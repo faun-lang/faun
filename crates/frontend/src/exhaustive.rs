@@ -27,6 +27,7 @@
 // whole so that a new kind of pattern shows where it is missed.
 #![allow(clippy::too_many_lines)]
 
+use crate::literal::{Notation, Sign};
 use rustc_hash::FxHashMap as HashMap;
 
 use num_bigint::BigUint;
@@ -297,7 +298,7 @@ enum Pattern {
     /// A structural tag, which belongs to its column's row.
     Tag(Symbol, Vec<Self>),
     /// A numeral, read as constructors once its column's type is known.
-    Number(BigUint, bool),
+    Number(BigUint, Sign),
     /// A range, which covers no constructor wholly.
     Range,
     /// A record, its fields ordered by name; a field it does not name, it
@@ -392,10 +393,8 @@ impl<'a> Coverage<'a> {
             ),
             t::Pattern::Dual(..) => unreachable!("typed patterns cannot be ambiguous"),
             t::Pattern::Number {
-                magnitude,
-                negative,
-                ..
-            } => Pattern::Number(magnitude.clone(), *negative),
+                magnitude, sign, ..
+            } => Pattern::Number(magnitude.clone(), *sign),
             // A range, or a string, which is a test, covers nothing.
             t::Pattern::Range(_, _) | t::Pattern::String(_) => Pattern::Range,
             t::Pattern::List(elements, rest) => {
@@ -695,14 +694,14 @@ impl<'a> Coverage<'a> {
     /// `None` for a range, which covers no constructor wholly.
     fn as_constructor(&self, head: &Pattern, owner: Symbol) -> Option<Pattern> {
         match head {
-            Pattern::Number(magnitude, negative) => self.numeral(magnitude, *negative, owner),
+            Pattern::Number(magnitude, sign) => self.numeral(magnitude, *sign, owner),
             Pattern::Range => None,
             other => Some(other.clone()),
         }
     }
 
     /// The outermost constructor a numeral of `owner`'s type is.
-    fn numeral(&self, magnitude: &BigUint, negative: bool, owner: Symbol) -> Option<Pattern> {
+    fn numeral(&self, magnitude: &BigUint, sign: Sign, owner: Symbol) -> Option<Pattern> {
         let constructors = &self.constructors[&owner];
         let [(first, _), (second, _)] = constructors.as_slice() else {
             return None;
@@ -711,15 +710,15 @@ impl<'a> Coverage<'a> {
             if *magnitude == BigUint::ZERO {
                 return Some(Pattern::Constructor(*first, Vec::new()));
             }
-            let smaller = Pattern::Number(magnitude - 1u8, false);
+            let smaller = Pattern::Number(magnitude - 1u8, Sign::Nonnegative);
             return Some(Pattern::Constructor(*second, vec![smaller]));
         }
         if owner == self.prelude.int {
-            if negative && *magnitude != BigUint::ZERO {
-                let smaller = Pattern::Number(magnitude - 1u8, false);
+            if sign.is_negative() && *magnitude != BigUint::ZERO {
+                let smaller = Pattern::Number(magnitude - 1u8, Sign::Nonnegative);
                 return Some(Pattern::Constructor(*second, vec![smaller]));
             }
-            let natural = Pattern::Number(magnitude.clone(), false);
+            let natural = Pattern::Number(magnitude.clone(), Sign::Nonnegative);
             return Some(Pattern::Constructor(*first, vec![natural]));
         }
         None
@@ -1062,12 +1061,12 @@ impl Coverage<'_> {
             t::Pattern::List(..) | t::Pattern::Ending(..) => "only some lists match".to_owned(),
             t::Pattern::Number {
                 magnitude,
-                negative,
-                character,
+                sign,
+                notation,
             } => {
                 let written = match u32::try_from(magnitude).ok().and_then(char::from_u32) {
-                    Some(written) if *character => format!("{written:?}"),
-                    _ if *negative => format!("-{magnitude}"),
+                    Some(written) if *notation == Notation::Character => format!("{written:?}"),
+                    _ if sign.is_negative() => format!("-{magnitude}"),
                     _ => magnitude.to_string(),
                 };
                 format!("only `{written}` matches")

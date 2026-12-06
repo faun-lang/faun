@@ -6,6 +6,7 @@
 
 #![allow(clippy::too_many_lines)]
 
+use crate::literal::Sign;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -156,6 +157,16 @@ fn compiled(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Value(pub(crate) u32);
+
+struct PatternMatrix<'a> {
+    rows: &'a [Row],
+    subjects: &'a [Subject],
+}
+
+struct JoinContinuation {
+    key: FunctionKey,
+    live: Vec<(LocalId, Type)>,
+}
 
 #[derive(Clone, Debug)]
 struct Subject {
@@ -440,7 +451,7 @@ impl Compiler<'_> {
                 key: join.clone(),
                 definition: Definition::Body(Box::new(Decision::Body { body, locals })),
             });
-            Some((join, live))
+            Some(JoinContinuation { key: join, live })
         };
         let (module, span) = (construct.value.module, construct.value.span);
         let value =
@@ -465,7 +476,7 @@ impl Compiler<'_> {
         &self,
         construct: Expr,
         result_type: Type,
-        join: Option<&(FunctionKey, Vec<(LocalId, Type)>)>,
+        join: Option<&JoinContinuation>,
         key: &FunctionKey,
     ) -> Result<Expr, PassError> {
         let branch = |branch: Expr| -> Result<Expr, PassError> {
@@ -481,7 +492,7 @@ impl Compiler<'_> {
                         ..body.result
                     };
                     match join {
-                        Some((join, live)) => {
+                        Some(JoinContinuation { key: join, live }) => {
                             let mut arguments = vec![result];
                             arguments.extend(live.iter().map(|(local, ty)| Expr {
                                 module: branch.module,
@@ -553,7 +564,7 @@ impl Compiler<'_> {
     fn test(
         &self,
         subject: Expr,
-        alternatives: Vec<(Pattern, Option<Expr>)>,
+        alternatives: Vec<d::GuardedPattern>,
         yes: d::Body,
         no: d::Body,
     ) -> Result<Bound, PassError> {
@@ -564,7 +575,7 @@ impl Compiler<'_> {
         let yes = self.compiled(yes)?;
         let mut rows: Vec<Row> = alternatives
             .into_iter()
-            .map(|(pattern, guard)| Row {
+            .map(|d::GuardedPattern { pattern, guard }| Row {
                 patterns: vec![pattern],
                 guard: guard.into_iter().collect(),
                 body: yes.clone(),
@@ -598,7 +609,7 @@ impl Compiler<'_> {
                 unreachable!("hoisting makes each arm a block")
             };
             let body = self.compiled(*body)?;
-            for (pattern, guard) in arm.rows {
+            for d::GuardedPattern { pattern, guard } in arm.rows {
                 rows.push(Row {
                     patterns: vec![pattern],
                     guard: guard.map(guard_tests).unwrap_or_default(),
@@ -621,12 +632,9 @@ impl Compiler<'_> {
             .bindings
             .into_iter()
             .map(|binding| {
-                let unpack =
-                    self.unpack(binding.pattern, binding.value.ty)
-                        .map_err(|mut error| {
-                            error.at = Some((binding.value.module, binding.value.span));
-                            error
-                        })?;
+                let unpack = self
+                    .unpack(binding.pattern, binding.value.ty)
+                    .map_err(|error| error.placed(binding.value.module, binding.value.span))?;
                 let value = match binding.value.kind {
                     ExprKind::If(condition, yes, no) => {
                         let (ExprKind::Block(yes), ExprKind::Block(no)) = (yes.kind, no.kind)
@@ -755,7 +763,13 @@ impl Compiler<'_> {
             }
             let condition = first.guard.remove(0);
             if let ExprKind::Is(subject, alternatives) = condition.kind {
-                return self.let_test(first, *subject, alternatives, (rows, subjects), next);
+                return self.let_test(
+                    first,
+                    *subject,
+                    alternatives,
+                    PatternMatrix { rows, subjects },
+                    next,
+                );
             }
             if matches!(condition.kind, ExprKind::Connective(Connective::Or, ..))
                 && binds(&condition)
@@ -966,8 +980,8 @@ impl Compiler<'_> {
         &self,
         first: Row,
         subject: Expr,
-        alternatives: Vec<(Pattern, Option<Expr>)>,
-        (rows, subjects): (&[Row], &[Subject]),
+        alternatives: Vec<d::GuardedPattern>,
+        PatternMatrix { rows, subjects }: PatternMatrix<'_>,
         next: &mut u32,
     ) -> Result<Decision, PassError> {
         let value = Value(*next);
@@ -978,7 +992,7 @@ impl Compiler<'_> {
             ty: subject.ty,
         });
         let mut below = Vec::with_capacity(alternatives.len() + rows.len());
-        for (pattern, guard) in alternatives {
+        for d::GuardedPattern { pattern, guard } in alternatives {
             let mut row = first.clone();
             row.patterns.push(pattern);
             row.guard = guard
@@ -1214,7 +1228,7 @@ impl Compiler<'_> {
             match &row.patterns[column] {
                 Pattern::Number {
                     magnitude,
-                    negative: false,
+                    sign: Sign::Nonnegative,
                 } => {
                     first.get_or_insert_with(|| magnitude.clone());
                     largest = largest.max(magnitude.clone());
@@ -1229,10 +1243,7 @@ impl Compiler<'_> {
 
     fn normalize_pattern(&self, pattern: Pattern, expected: Type) -> Result<Pattern, PassError> {
         match pattern {
-            Pattern::Number {
-                magnitude,
-                negative,
-            } => self.number_pattern(magnitude, negative, expected),
+            Pattern::Number { magnitude, sign } => self.number_pattern(magnitude, sign, expected),
             Pattern::Range => Err(error(
                 "a range pattern is a test, which only a clause's guard makes",
             )),
@@ -1282,7 +1293,7 @@ impl Compiler<'_> {
     fn number_pattern(
         &self,
         magnitude: num_bigint::BigUint,
-        negative: bool,
+        sign: Sign,
         expected: Type,
     ) -> Result<Pattern, PassError> {
         let TypeKind::Named(name, arguments) = expected.kind() else {
@@ -1292,7 +1303,7 @@ impl Compiler<'_> {
             return Err(error("numeric pattern type unexpectedly has arguments"));
         }
         if *name == self.prelude.nat {
-            if negative {
+            if sign.is_negative() {
                 return Err(error("a negative pattern cannot match Nat"));
             }
             return self.natural_pattern(&magnitude);
@@ -1304,13 +1315,13 @@ impl Compiler<'_> {
             }
             // The natural inside is a numeral too, tested where it is taken
             // apart rather than counted down here.
-            if negative && magnitude != num_bigint::BigUint::ZERO {
+            if sign.is_negative() && magnitude != num_bigint::BigUint::ZERO {
                 let predecessor = magnitude - 1u8;
                 return Ok(Pattern::Constructor(
                     constructors[1].name,
                     vec![Pattern::Number {
                         magnitude: predecessor,
-                        negative: false,
+                        sign: Sign::Nonnegative,
                     }],
                 ));
             }
@@ -1318,7 +1329,7 @@ impl Compiler<'_> {
                 constructors[0].name,
                 vec![Pattern::Number {
                     magnitude,
-                    negative: false,
+                    sign: Sign::Nonnegative,
                 }],
             ));
         }
@@ -1796,11 +1807,17 @@ fn outcome(condition: Expr, yes: Expr, no: Expr, prelude: &PreludeIds, symbols: 
             Box::new(chosen),
             vec![
                 d::Arm {
-                    rows: vec![(Pattern::Constructor(true_constructor, bindings), None)],
+                    rows: vec![d::GuardedPattern {
+                        pattern: Pattern::Constructor(true_constructor, bindings),
+                        guard: None,
+                    }],
                     body: yes,
                 },
                 d::Arm {
-                    rows: vec![(Pattern::Constructor(failed, Vec::new()), None)],
+                    rows: vec![d::GuardedPattern {
+                        pattern: Pattern::Constructor(failed, Vec::new()),
+                        guard: None,
+                    }],
                     body: no,
                 },
             ],
@@ -1826,16 +1843,18 @@ fn branches(expression: &Expr) -> bool {
 fn bound_by(condition: &Expr) -> HashSet<LocalId> {
     match &condition.kind {
         ExprKind::Is(_, alternatives) => {
-            let each = alternatives.iter().map(|(pattern, guard)| {
-                let mut bound = HashSet::default();
-                pattern.for_each_bound(&mut |local| {
-                    bound.insert(local);
+            let each = alternatives
+                .iter()
+                .map(|d::GuardedPattern { pattern, guard }| {
+                    let mut bound = HashSet::default();
+                    pattern.for_each_bound(&mut |local| {
+                        bound.insert(local);
+                    });
+                    if let Some(guard) = guard {
+                        bound.extend(bound_by(guard));
+                    }
+                    bound
                 });
-                if let Some(guard) = guard {
-                    bound.extend(bound_by(guard));
-                }
-                bound
-            });
             intersection(each)
         }
         ExprKind::Connective(Connective::And, left, right) => {
@@ -2190,7 +2209,7 @@ mod tests {
                 row(
                     Pattern::Number {
                         magnitude: number.into(),
-                        negative: false,
+                        sign: Sign::Nonnegative,
                     },
                     &checked,
                 ),
@@ -2259,7 +2278,13 @@ mod tests {
                 result: value.clone(),
             })
             .unwrap_err();
-        assert_eq!(failure.at, Some((value.module, value.span)));
+        assert_eq!(
+            failure.at,
+            Some(crate::diagnostic::ModuleSite {
+                module: value.module,
+                span: value.span
+            })
+        );
         assert!(failure.message.contains("one of several constructors"));
     }
 }

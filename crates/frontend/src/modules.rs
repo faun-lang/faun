@@ -18,7 +18,7 @@ use super::ast::{
     HeaderValue, Item, MethodItem, Module, Name, Span, Tree, Type, TypeId,
 };
 use super::diagnostic::Diagnostic;
-use super::packages::{PackageUrl, Packages};
+use super::packages::{DependencyScope, PackageUrl, Packages};
 use super::{ParseError, Source, SourceId, Sources, Symbol, Symbols, parse_in};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -121,7 +121,14 @@ pub struct LoadedProgram {
     pub host: ModuleId,
     /// The root modules of the packages the entry's package imports, each
     /// with whether its header names it in `test_uses`.
-    pub dependencies: Vec<(ModuleId, bool)>,
+    pub dependencies: Vec<LoadedDependency>,
+}
+
+/// A package imported by the entry package.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct LoadedDependency {
+    pub module: ModuleId,
+    pub scope: DependencyScope,
 }
 
 impl LoadedProgram {
@@ -217,15 +224,50 @@ pub fn load_program_using(
 struct Root {
     directory: PathBuf,
     /// Each dependency's root module, and whether it is in `test_uses`.
-    dependencies: HashMap<String, (PathBuf, bool)>,
+    dependencies: HashMap<String, DependencyRoot>,
     package: usize,
+}
+
+#[derive(Clone, Debug)]
+struct DependencyRoot {
+    path: PathBuf,
+    scope: DependencyScope,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct ImportedDependency {
+    package: usize,
+    dependency: LoadedDependency,
 }
 
 /// A module being loaded: a package's root, whose header may name its
 /// dependencies, or one of the modules within `Root`'s package.
 enum Loading<'a> {
+    Standard(Root),
     Package(Root),
     Within(&'a Root),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct StandardModule {
+    module: ModuleId,
+    path: PathBuf,
+}
+
+struct ImportPath {
+    item_index: usize,
+    span: Span,
+    parts: Vec<String>,
+}
+
+struct LinkedImport {
+    item_index: usize,
+    dependency: ModuleId,
+}
+
+struct Declaration<'a, D> {
+    item: &'a D,
+    tree: &'a Tree,
 }
 
 /// Loading under way: the standard package first, alone, and then the
@@ -254,10 +296,16 @@ pub(crate) struct Loader {
     fetched: Packages,
     /// The standard package's root module, once it has loaded, and the
     /// path it was loaded by, which the host's package is rooted beside.
-    standard: Option<(ModuleId, PathBuf)>,
+    standard: Option<StandardModule>,
     /// Each package's imported dependencies: the package, the dependency's
     /// root module, and whether it is in `test_uses`.
-    imported: Vec<(usize, ModuleId, bool)>,
+    imported: Vec<ImportedDependency>,
+}
+
+pub(crate) struct LoadedSources<'a> {
+    pub(crate) modules: &'a [LoadedModule],
+    pub(crate) sources: &'a Sources,
+    pub(crate) symbols: &'a mut Symbols,
 }
 
 impl Loader {
@@ -269,9 +317,12 @@ impl Loader {
     pub(crate) fn standard(prelude: &Path) -> Result<Self, Diagnostic> {
         let mut loader = Self::default();
         let root = loader.package_at(prelude);
-        let id = loader.load_module(prelude, Loading::Package(root), true)?;
+        let id = loader.load_module(prelude, Loading::Standard(root))?;
         loader.prelude = Some(loader.pending[id.index()].public.clone());
-        loader.standard = Some((id, prelude.to_path_buf()));
+        loader.standard = Some(StandardModule {
+            module: id,
+            path: prelude.to_path_buf(),
+        });
         Ok(loader)
     }
 
@@ -286,8 +337,12 @@ impl Loader {
 
     /// The modules loaded so far, the sources they are read from, and the
     /// symbols they and whatever names them intern.
-    pub(crate) fn parts(&mut self) -> (&[LoadedModule], &Sources, &mut Symbols) {
-        (&self.pending, &self.sources, &mut self.symbols)
+    pub(crate) fn parts(&mut self) -> LoadedSources<'_> {
+        LoadedSources {
+            modules: &self.pending,
+            sources: &self.sources,
+            symbols: &mut self.symbols,
+        }
     }
 
     /// Drop the syntax of every module loaded so far, once it is checked:
@@ -304,7 +359,7 @@ impl Loader {
         self.standard
             .as_ref()
             .expect("the standard package loads first")
-            .0
+            .module
     }
 
     /// Whether the module at `path` is already loaded, as one of the
@@ -332,16 +387,19 @@ impl Loader {
         packages: &Packages,
     ) -> Result<LoadedProgram, Diagnostic> {
         self.fetched = packages.clone();
-        let (prelude, written) = self
+        let StandardModule {
+            module: prelude,
+            path: written,
+        } = self
             .standard
             .clone()
             .expect("the standard package loads first");
         let root = self.package_at(&written);
-        let host_id = self.load_module(host, Loading::Package(root), false)?;
+        let host_id = self.load_module(host, Loading::Package(root))?;
         self.host = Some(host_id);
         // The standard library as the entry is its own package.
         let root = self.package_at(entry);
-        let entry_id = self.load_module(entry, Loading::Package(root), false)?;
+        let entry_id = self.load_module(entry, Loading::Package(root))?;
         Ok(self.into_loaded_program(entry_id, prelude, host_id))
     }
 
@@ -365,11 +423,11 @@ impl Loader {
         host: ModuleId,
     ) -> LoadedProgram {
         let own = self.packages_of[entry.index()];
-        let mut dependencies: Vec<(ModuleId, bool)> = self
+        let mut dependencies: Vec<_> = self
             .imported
             .iter()
-            .filter(|&&(package, ..)| package == own)
-            .map(|&(_, module, test)| (module, test))
+            .filter(|import| import.package == own)
+            .map(|import| import.dependency)
             .collect();
         dependencies.sort_unstable();
         dependencies.dedup();
@@ -396,7 +454,6 @@ impl Loader {
         &mut self,
         written: &Path,
         loading: Loading<'_>,
-        standard_root: bool,
     ) -> Result<ModuleId, Diagnostic> {
         // A built-in module's name is already the one it is known by.
         let built_in = crate::standard::built_in(written);
@@ -415,7 +472,7 @@ impl Loader {
                 path.display()
             )));
         }
-        if standard_root {
+        if matches!(loading, Loading::Standard(_)) {
             self.standard_root = path.parent().map(Path::to_path_buf);
         }
         let text = match built_in {
@@ -471,30 +528,35 @@ impl Loader {
         self.visiting.push(path.clone());
 
         let syntax = &self.pending[id.index()].syntax;
-        let imports: Vec<(usize, Span, Vec<String>)> = syntax
+        let imports: Vec<_> = syntax
             .items
             .iter()
             .enumerate()
             .filter_map(|(index, item)| match item {
-                Item::Import(import) => Some((
-                    index,
-                    import.span,
-                    syntax.tree[import.path]
+                Item::Import(import) => Some(ImportPath {
+                    item_index: index,
+                    span: import.span,
+                    parts: syntax.tree[import.path]
                         .iter()
                         .map(|part| part.text(&text).to_string())
                         .collect(),
-                )),
+                }),
                 _ => None,
             })
             .collect();
         let mut linked_imports = Vec::with_capacity(imports.len());
-        for (index, span, path_parts) in imports {
+        for ImportPath {
+            item_index,
+            span,
+            parts: path_parts,
+        } in imports
+        {
             let dependency = if path_parts == ["std", "host"] {
                 self.host.ok_or_else(|| {
                     Diagnostic::new("the host module cannot import `std.host`, which is itself")
                         .at(&file, span)
                 })?
-            } else if let Some((dependency, for_tests)) = root.dependencies.get(&path_parts[0]) {
+            } else if let Some(dependency) = root.dependencies.get(&path_parts[0]) {
                 if path_parts.len() > 1 {
                     let package = &path_parts[0];
                     let message = format!(
@@ -506,10 +568,15 @@ impl Loader {
                         .note("a package this one depends on keeps its modules its own")
                         .help(format!("import `{package}` itself")));
                 }
-                let (dependency, for_tests) = (dependency.clone(), *for_tests);
-                let package = self.package_at(&dependency);
-                let module = self.load_module(&dependency, Loading::Package(package), false)?;
-                self.imported.push((root.package, module, for_tests));
+                let package = self.package_at(&dependency.path);
+                let module = self.load_module(&dependency.path, Loading::Package(package))?;
+                self.imported.push(ImportedDependency {
+                    package: root.package,
+                    dependency: LoadedDependency {
+                        module,
+                        scope: dependency.scope,
+                    },
+                });
                 module
             } else {
                 let module = module_path(&root.directory, &path_parts).map_err(|diagnostic| {
@@ -519,14 +586,21 @@ impl Loader {
                         diagnostic.at(&file, span)
                     }
                 })?;
-                self.load_module(&module, Loading::Within(&root), false)?
+                self.load_module(&module, Loading::Within(&root))?
             };
-            linked_imports.push((index, dependency));
+            linked_imports.push(LinkedImport {
+                item_index,
+                dependency,
+            });
         }
         self.visiting.pop();
 
         let mut scope = self.prelude.clone().unwrap_or_default();
-        for &(item_index, dependency) in &linked_imports {
+        for LinkedImport {
+            item_index,
+            dependency,
+        } in linked_imports
+        {
             let syntax = &self.pending[id.index()].syntax;
             let Item::Import(import) = &syntax.items[item_index] else {
                 unreachable!("recorded imports remain imports")
@@ -535,7 +609,10 @@ impl Loader {
             expose_import(
                 &mut scope,
                 &face,
-                (import, &syntax.tree),
+                Declaration {
+                    item: import,
+                    tree: &syntax.tree,
+                },
                 &file,
                 &mut self.symbols,
             )?;
@@ -638,15 +715,17 @@ impl Loader {
         let text = self.sources.get(source).expect("the source just added");
         match (loading, header) {
             (Loading::Within(root), None) => Ok(root.clone()),
-            (Loading::Package(root), None) => Ok(root),
+            (Loading::Package(root) | Loading::Standard(root), None) => Ok(root),
             (Loading::Within(_), Some(header)) => Err(Diagnostic::new(
                 "only a package's root module has a `package` header",
             )
             .at(text, header.span)
             .label("this module is inside its package")),
-            (Loading::Package(mut root), Some(header)) => {
+            (Loading::Package(mut root) | Loading::Standard(mut root), Some(header)) => {
                 let directory = path.parent().unwrap_or_else(|| Path::new("."));
-                for (dependency, for_tests) in header_fields(header, &syntax.tree, text)? {
+                for HeaderDependency { dependency, scope } in
+                    header_fields(header, &syntax.tree, text)?
+                {
                     let name = dependency.name.text(text.text()).to_owned();
                     let written = decoded(&syntax.tree[dependency.path], text)
                         .map_err(|message| Diagnostic::new(message).at(text, dependency.span))?;
@@ -671,7 +750,13 @@ impl Loader {
                     };
                     if root
                         .dependencies
-                        .insert(name.clone(), (module, for_tests))
+                        .insert(
+                            name.clone(),
+                            DependencyRoot {
+                                path: module,
+                                scope,
+                            },
+                        )
                         .is_some()
                     {
                         return Err(Diagnostic::new(format!(
@@ -715,15 +800,26 @@ impl Loader {
 }
 
 /// The language version this compiler reads, `MAJOR.MINOR`: its own.
-fn language_version() -> (u64, u64) {
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct LanguageVersion {
+    major: u64,
+    minor: u64,
+}
+
+fn language_version() -> LanguageVersion {
     let part = |text: &str| {
         text.parse()
             .expect("Cargo writes a version's parts as numbers")
     };
-    (
-        part(env!("CARGO_PKG_VERSION_MAJOR")),
-        part(env!("CARGO_PKG_VERSION_MINOR")),
-    )
+    LanguageVersion {
+        major: part(env!("CARGO_PKG_VERSION_MAJOR")),
+        minor: part(env!("CARGO_PKG_VERSION_MINOR")),
+    }
+}
+
+pub(crate) struct HeaderDependency<'a> {
+    pub(crate) dependency: &'a Dependency,
+    pub(crate) scope: DependencyScope,
 }
 
 /// A header's dependencies, each with whether it is in `test_uses`, once
@@ -733,7 +829,7 @@ pub(crate) fn header_fields<'a>(
     header: &HeaderDecl,
     tree: &'a Tree,
     file: &Source,
-) -> Result<Vec<(&'a Dependency, bool)>, Diagnostic> {
+) -> Result<Vec<HeaderDependency<'a>>, Diagnostic> {
     let text = file.text();
     let mut seen = Vec::new();
     let mut dependencies = Vec::new();
@@ -758,15 +854,19 @@ pub(crate) fn header_fields<'a>(
                                 .then(|| part.parse::<u64>().ok())
                                 .flatten()
                         };
-                        Some((number(major)?, number(minor)?))
+                        Some(LanguageVersion {
+                            major: number(major)?,
+                            minor: number(minor)?,
+                        })
                     })
                     .ok_or_else(|| {
                         Diagnostic::new(format!("`{written}` is not a language version"))
                             .at(file, field.span)
                             .help("write a version as `MAJOR.MINOR`, as `faun: \"0.1\"`")
                     })?;
-                let (major, minor) = language_version();
-                if required_version > (major, minor) {
+                let installed = language_version();
+                if required_version > installed {
+                    let LanguageVersion { major, minor } = installed;
                     return Err(Diagnostic::new(format!(
                         "the package is written for Faun {written}, newer than this compiler's {major}.{minor}"
                     ))
@@ -775,11 +875,15 @@ pub(crate) fn header_fields<'a>(
                 }
             }
             ("uses" | "test_uses", HeaderValue::Packages(packages)) => {
-                let for_tests = name == "test_uses";
+                let scope = if name == "test_uses" {
+                    DependencyScope::Tests
+                } else {
+                    DependencyScope::Build
+                };
                 dependencies.extend(
                     tree[*packages]
                         .iter()
-                        .map(|dependency| (dependency, for_tests)),
+                        .map(|dependency| HeaderDependency { dependency, scope }),
                 );
             }
             ("faun", HeaderValue::Packages(_)) => {
@@ -882,7 +986,16 @@ fn declarations(
     for item in &module.items {
         match item {
             Item::Data(data) => {
-                declare_data(&mut own, (data, &module.tree), file, &namespace, symbols)?;
+                declare_data(
+                    &mut own,
+                    Declaration {
+                        item: data,
+                        tree: &module.tree,
+                    },
+                    file,
+                    &namespace,
+                    symbols,
+                )?;
             }
             // A constraint alias shares the types' namespace, so that it is
             // exported and imported as one is, and owns as little as an alias.
@@ -924,7 +1037,7 @@ fn declarations(
 
 fn declare_data(
     own: &mut Interface,
-    (data, tree): (&DataDecl, &Tree),
+    Declaration { item: data, tree }: Declaration<'_, DataDecl>,
     file: &Source,
     namespace: &str,
     symbols: &mut Symbols,
@@ -1137,7 +1250,7 @@ fn exports(
 fn expose_import(
     scope: &mut Interface,
     face: &Interface,
-    (import, tree): (&super::ast::ImportDecl, &Tree),
+    Declaration { item: import, tree }: Declaration<'_, super::ast::ImportDecl>,
     file: &Source,
     symbols: &mut Symbols,
 ) -> Result<(), Diagnostic> {

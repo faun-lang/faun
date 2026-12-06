@@ -29,6 +29,48 @@ pub(crate) struct Resolution {
     expanded: Aliases,
 }
 
+pub(crate) struct ResolutionInput<'a> {
+    pub(crate) modules: &'a [LoadedModule],
+    pub(crate) from: usize,
+    pub(crate) prelude: ModuleId,
+    pub(crate) dbg: Option<Symbol>,
+    pub(crate) sources: &'a Sources,
+    pub(crate) symbols: &'a mut Symbols,
+    pub(crate) sites: &'a mut h::Sites,
+}
+
+#[derive(Clone, Copy)]
+struct ModuleSyntax<'a> {
+    source: &'a str,
+    tree: &'a s::Tree,
+}
+
+#[derive(Clone, Copy)]
+struct ModuleScope<'a> {
+    scope: &'a Interface,
+    values: &'a Values,
+}
+
+struct ResolutionIds<'a> {
+    symbols: &'a mut Symbols,
+    sites: &'a mut h::Sites,
+}
+
+struct NewAliases<'a> {
+    aliases: &'a mut Aliases,
+    constraint_aliases: &'a mut ConstraintAliases,
+}
+
+struct AliasNames<'a> {
+    fresh: &'a [Symbol],
+    fresh_constraints: &'a [Symbol],
+}
+
+struct ExpandedAliases<'a> {
+    aliases: &'a Aliases,
+    constraint_aliases: &'a ConstraintAliases,
+}
+
 impl Resolution {
     /// Resolve the modules of `modules` from `from` on, which may name
     /// what those before them declare, and extend what resolution holds
@@ -45,10 +87,15 @@ impl Resolution {
     /// source identity is absent from its source collection.
     pub(crate) fn resolve(
         &mut self,
-        (modules, from): (&[LoadedModule], usize),
-        (prelude, dbg): (ModuleId, Option<Symbol>),
-        sources: &Sources,
-        (symbols, sites): (&mut Symbols, &mut h::Sites),
+        ResolutionInput {
+            modules,
+            from,
+            prelude,
+            dbg,
+            sources,
+            symbols,
+            sites,
+        }: ResolutionInput<'_>,
     ) -> Result<Vec<h::Module>, Diagnostic> {
         let to_diagnostic = |error: PassError| {
             error.into_diagnostic(|module| {
@@ -85,9 +132,15 @@ impl Resolution {
             let module = resolve_module(
                 module,
                 source,
-                (scope, &self.values),
-                (symbols, sites),
-                (&mut aliases, &mut constraint_aliases),
+                ModuleScope {
+                    scope,
+                    values: &self.values,
+                },
+                ResolutionIds { symbols, sites },
+                NewAliases {
+                    aliases: &mut aliases,
+                    constraint_aliases: &mut constraint_aliases,
+                },
             );
             resolved.push(module.map_err(to_diagnostic)?);
         }
@@ -95,8 +148,15 @@ impl Resolution {
         let new_constraints: Vec<Symbol> = constraint_aliases.keys().copied().collect();
         self.aliases.extend(aliases);
         self.constraint_aliases.extend(constraint_aliases);
-        self.expand_aliases(&mut resolved, (&new_aliases, &new_constraints), symbols)
-            .map_err(to_diagnostic)?;
+        self.expand_aliases(
+            &mut resolved,
+            AliasNames {
+                fresh: &new_aliases,
+                fresh_constraints: &new_constraints,
+            },
+            symbols,
+        )
+        .map_err(to_diagnostic)?;
         Ok(resolved)
     }
 }
@@ -196,9 +256,12 @@ fn in_order<'a>(items: &'a [s::Item], tree: &'a s::Tree) -> impl Iterator<Item =
 fn resolve_module(
     module: &LoadedModule,
     source: &str,
-    (scope, values): (&Interface, &Values),
-    (symbols, sites): (&mut Symbols, &mut h::Sites),
-    (aliases, constraint_aliases): (&mut Aliases, &mut ConstraintAliases),
+    ModuleScope { scope, values }: ModuleScope<'_>,
+    ResolutionIds { symbols, sites }: ResolutionIds<'_>,
+    NewAliases {
+        aliases,
+        constraint_aliases,
+    }: NewAliases<'_>,
 ) -> Result<h::Module, PassError> {
     let mut items = Vec::new();
     let mut expectations = Vec::new();
@@ -209,8 +272,8 @@ fn resolve_module(
             Step::Item(s::Item::Data(data)) => items.push(h::Item::Data(resolve_data(
                 module.id,
                 data,
-                (source, tree),
-                (scope, values),
+                ModuleSyntax { source, tree },
+                ModuleScope { scope, values },
                 symbols,
                 sites,
             )?)),
@@ -220,7 +283,7 @@ fn resolve_module(
                     module.id,
                     signature,
                     name,
-                    (source, tree),
+                    ModuleSyntax { source, tree },
                     scope,
                     symbols,
                 )?));
@@ -231,10 +294,10 @@ fn resolve_module(
                     module.id,
                     clause,
                     name,
-                    (source, tree),
-                    (scope, values),
+                    ModuleSyntax { source, tree },
+                    ModuleScope { scope, values },
                     None,
-                    (symbols, sites),
+                    ResolutionIds { symbols, sites },
                 )?;
                 items.extend(clauses.into_iter().map(h::Item::Clause));
             }
@@ -267,10 +330,13 @@ fn resolve_module(
                     module.id,
                     clause,
                     name,
-                    (source, tree),
-                    (scope, values),
-                    (None, None),
-                    (symbols, sites),
+                    ModuleSyntax { source, tree },
+                    ModuleScope { scope, values },
+                    ClauseScope {
+                        methods: None,
+                        standing: None,
+                    },
+                    ResolutionIds { symbols, sites },
                 )?));
                 expectations.push(name);
                 if let Some(example) = example_of {
@@ -280,8 +346,20 @@ fn resolve_module(
             Step::Item(s::Item::Alias(alias)) => {
                 let local = symbols.intern(alias.name.text(source));
                 let canonical = scope.types[&local].canonical;
-                let ty = written_type(module.id, alias.ty, (source, tree), scope, symbols)?;
-                let parameters = alias_parameters(module.id, alias, &ty, (source, tree), symbols)?;
+                let ty = written_type(
+                    module.id,
+                    alias.ty,
+                    ModuleSyntax { source, tree },
+                    scope,
+                    symbols,
+                )?;
+                let parameters = alias_parameters(
+                    module.id,
+                    alias,
+                    &ty,
+                    ModuleSyntax { source, tree },
+                    symbols,
+                )?;
                 aliases.insert(
                     canonical,
                     Alias {
@@ -314,7 +392,13 @@ fn resolve_module(
                 let constraints = tree[alias.constraints]
                     .iter()
                     .map(|constraint| {
-                        resolve_constraint(module.id, constraint, (source, tree), scope, symbols)
+                        resolve_constraint(
+                            module.id,
+                            constraint,
+                            ModuleSyntax { source, tree },
+                            scope,
+                            symbols,
+                        )
                     })
                     .collect::<Result<_, _>>()?;
                 constraint_aliases.insert(
@@ -356,7 +440,7 @@ fn alias_parameters(
     module: ModuleId,
     alias: &s::AliasDecl,
     ty: &h::Type,
-    (source, tree): (&str, &s::Tree),
+    ModuleSyntax { source, tree }: ModuleSyntax<'_>,
     symbols: &mut Symbols,
 ) -> Result<Vec<Symbol>, PassError> {
     let name = alias.name.text(source);
@@ -427,7 +511,10 @@ impl Resolution {
     fn expand_aliases(
         &mut self,
         modules: &mut [h::Module],
-        (fresh, fresh_constraints): (&[Symbol], &[Symbol]),
+        AliasNames {
+            fresh,
+            fresh_constraints,
+        }: AliasNames<'_>,
         symbols: &mut Symbols,
     ) -> Result<(), PassError> {
         let (aliases, constraint_aliases) = (&self.aliases, &self.constraint_aliases);
@@ -500,7 +587,10 @@ impl Resolution {
                             if let h::MethodItem::Signature(signature) = method {
                                 expand_signature(
                                     signature,
-                                    (expanded, constraint_aliases),
+                                    ExpandedAliases {
+                                        aliases: expanded,
+                                        constraint_aliases,
+                                    },
                                     symbols,
                                 )
                                 .map_err(|message| error(id, signature.span, message))?;
@@ -508,8 +598,15 @@ impl Resolution {
                         }
                     }
                     h::Item::Signature(signature) => {
-                        expand_signature(signature, (expanded, constraint_aliases), symbols)
-                            .map_err(|message| error(id, signature.span, message))?;
+                        expand_signature(
+                            signature,
+                            ExpandedAliases {
+                                aliases: expanded,
+                                constraint_aliases,
+                            },
+                            symbols,
+                        )
+                        .map_err(|message| error(id, signature.span, message))?;
                     }
                     h::Item::Clause(_) => {}
                 }
@@ -521,7 +618,10 @@ impl Resolution {
 
 fn expand_signature(
     signature: &mut h::SignatureDecl,
-    (aliases, constraint_aliases): (&Aliases, &ConstraintAliases),
+    ExpandedAliases {
+        aliases,
+        constraint_aliases,
+    }: ExpandedAliases<'_>,
     symbols: &mut Symbols,
 ) -> Result<(), PassError> {
     signature.constraints =
@@ -875,8 +975,8 @@ fn expand(
 fn resolve_data(
     module: ModuleId,
     data: &s::DataDecl,
-    (source, tree): (&str, &s::Tree),
-    (scope, values): (&Interface, &Values),
+    ModuleSyntax { source, tree }: ModuleSyntax<'_>,
+    ModuleScope { scope, values }: ModuleScope<'_>,
     symbols: &mut Symbols,
     sites: &mut h::Sites,
 ) -> Result<h::DataDecl, PassError> {
@@ -903,7 +1003,15 @@ fn resolve_data(
                     let name = binding.constructors[&spelling];
                     let fields = tree[constructor.fields]
                         .iter()
-                        .map(|&field| written_type(module, field, (source, tree), scope, symbols))
+                        .map(|&field| {
+                            written_type(
+                                module,
+                                field,
+                                ModuleSyntax { source, tree },
+                                scope,
+                                symbols,
+                            )
+                        })
                         .collect::<Result<_, _>>()?;
                     Ok(h::ConstructorDecl { name, fields })
                 })
@@ -914,7 +1022,13 @@ fn resolve_data(
             Vec::new(),
             Some(h::WrapperDecl {
                 constructor: binding.constructors[&local],
-                field: written_type(module, representation, (source, tree), scope, symbols)?,
+                field: written_type(
+                    module,
+                    representation,
+                    ModuleSyntax { source, tree },
+                    scope,
+                    symbols,
+                )?,
             }),
         ),
     };
@@ -927,7 +1041,7 @@ fn resolve_data(
                     module,
                     signature,
                     name,
-                    (source, tree),
+                    ModuleSyntax { source, tree },
                     scope,
                     symbols,
                 )?));
@@ -938,10 +1052,10 @@ fn resolve_data(
                     module,
                     clause,
                     name,
-                    (source, tree),
-                    (scope, values),
+                    ModuleSyntax { source, tree },
+                    ModuleScope { scope, values },
                     Some(binding),
-                    (symbols, sites),
+                    ResolutionIds { symbols, sites },
                 )?;
                 methods.extend(clauses.into_iter().map(h::MethodItem::Clause));
             }
@@ -964,7 +1078,7 @@ fn resolve_signature(
     module: ModuleId,
     signature: &s::SignatureDecl,
     name: Symbol,
-    (source, tree): (&str, &s::Tree),
+    ModuleSyntax { source, tree }: ModuleSyntax<'_>,
     scope: &Interface,
     symbols: &mut Symbols,
 ) -> Result<h::SignatureDecl, PassError> {
@@ -974,14 +1088,26 @@ fn resolve_signature(
         spelling: symbols.intern(signature.name.text(source)),
         parameters: tree[signature.parameters]
             .iter()
-            .map(|&ty| resolve_type(module, ty, (source, tree), scope, symbols))
+            .map(|&ty| resolve_type(module, ty, ModuleSyntax { source, tree }, scope, symbols))
             .collect::<Result<_, _>>()?,
-        result: resolve_type(module, signature.result, (source, tree), scope, symbols)?,
+        result: resolve_type(
+            module,
+            signature.result,
+            ModuleSyntax { source, tree },
+            scope,
+            symbols,
+        )?,
         result_span: Some(tree[signature.result].span()),
         constraints: tree[signature.constraints]
             .iter()
             .map(|constraint| {
-                resolve_constraint(module, constraint, (source, tree), scope, symbols)
+                resolve_constraint(
+                    module,
+                    constraint,
+                    ModuleSyntax { source, tree },
+                    scope,
+                    symbols,
+                )
             })
             .collect::<Result<_, PassError>>()?,
     })
@@ -990,7 +1116,7 @@ fn resolve_signature(
 fn resolve_constraint(
     module: ModuleId,
     constraint: &s::Constraint,
-    (source, tree): (&str, &s::Tree),
+    ModuleSyntax { source, tree }: ModuleSyntax<'_>,
     scope: &Interface,
     symbols: &mut Symbols,
 ) -> Result<h::Constraint, PassError> {
@@ -1007,12 +1133,14 @@ fn resolve_constraint(
             ty: h::Type::Function(
                 tree[*parameters]
                     .iter()
-                    .map(|&ty| written_type(module, ty, (source, tree), scope, symbols))
+                    .map(|&ty| {
+                        written_type(module, ty, ModuleSyntax { source, tree }, scope, symbols)
+                    })
                     .collect::<Result<_, _>>()?,
                 Box::new(written_type(
                     module,
                     *result,
-                    (source, tree),
+                    ModuleSyntax { source, tree },
                     scope,
                     symbols,
                 )?),
@@ -1036,7 +1164,9 @@ fn resolve_constraint(
                 name: binding.canonical,
                 arguments: tree[*arguments]
                     .iter()
-                    .map(|&ty| written_type(module, ty, (source, tree), scope, symbols))
+                    .map(|&ty| {
+                        written_type(module, ty, ModuleSyntax { source, tree }, scope, symbols)
+                    })
                     .collect::<Result<_, _>>()?,
             }
         }
@@ -1049,7 +1179,7 @@ fn resolve_constraint(
 fn written_type(
     module: ModuleId,
     ty: s::TypeId,
-    (source, tree): (&str, &s::Tree),
+    ModuleSyntax { source, tree }: ModuleSyntax<'_>,
     scope: &Interface,
     symbols: &mut Symbols,
 ) -> Result<h::Type, PassError> {
@@ -1060,7 +1190,7 @@ fn written_type(
             ),
         );
     }
-    resolve_type(module, ty, (source, tree), scope, symbols)
+    resolve_type(module, ty, ModuleSyntax { source, tree }, scope, symbols)
 }
 
 /// Where `ty` writes `_`, if it does.
@@ -1085,7 +1215,7 @@ fn hole(tree: &s::Tree, ty: s::TypeId) -> Option<crate::ast::Span> {
 fn resolve_type(
     module: ModuleId,
     ty: s::TypeId,
-    (source, tree): (&str, &s::Tree),
+    ModuleSyntax { source, tree }: ModuleSyntax<'_>,
     scope: &Interface,
     symbols: &mut Symbols,
 ) -> Result<h::Type, PassError> {
@@ -1098,7 +1228,15 @@ fn resolve_type(
             let spelling = symbols.intern(name.text(source));
             let arguments: Vec<h::Type> = tree[arguments]
                 .iter()
-                .map(|&argument| resolve_type(module, argument, (source, tree), scope, symbols))
+                .map(|&argument| {
+                    resolve_type(
+                        module,
+                        argument,
+                        ModuleSyntax { source, tree },
+                        scope,
+                        symbols,
+                    )
+                })
                 .collect::<Result<_, _>>()?;
             if name
                 .text(source)
@@ -1128,12 +1266,20 @@ fn resolve_type(
         } => Ok(h::Type::Function(
             tree[parameters]
                 .iter()
-                .map(|&parameter| resolve_type(module, parameter, (source, tree), scope, symbols))
+                .map(|&parameter| {
+                    resolve_type(
+                        module,
+                        parameter,
+                        ModuleSyntax { source, tree },
+                        scope,
+                        symbols,
+                    )
+                })
                 .collect::<Result<_, _>>()?,
             Box::new(resolve_type(
                 module,
                 result,
-                (source, tree),
+                ModuleSyntax { source, tree },
                 scope,
                 symbols,
             )?),
@@ -1149,7 +1295,13 @@ fn resolve_type(
                         fields: tree[constructor.fields]
                             .iter()
                             .map(|&field| {
-                                resolve_type(module, field, (source, tree), scope, symbols)
+                                resolve_type(
+                                    module,
+                                    field,
+                                    ModuleSyntax { source, tree },
+                                    scope,
+                                    symbols,
+                                )
                             })
                             .collect::<Result<_, _>>()?,
                     })
@@ -1160,7 +1312,15 @@ fn resolve_type(
         s::Type::Tuple { members, .. } => Ok(h::Type::Tuple(
             tree[members]
                 .iter()
-                .map(|&member| resolve_type(module, member, (source, tree), scope, symbols))
+                .map(|&member| {
+                    resolve_type(
+                        module,
+                        member,
+                        ModuleSyntax { source, tree },
+                        scope,
+                        symbols,
+                    )
+                })
                 .collect::<Result<_, _>>()?,
         )),
         s::Type::Record { fields, open, .. } => {
@@ -1169,7 +1329,13 @@ fn resolve_type(
                 .map(|field| {
                     Ok((
                         symbols.intern(field.name.text(source)),
-                        resolve_type(module, field.ty, (source, tree), scope, symbols)?,
+                        resolve_type(
+                            module,
+                            field.ty,
+                            ModuleSyntax { source, tree },
+                            scope,
+                            symbols,
+                        )?,
                     ))
                 })
                 .collect::<Result<Vec<_>, PassError>>()?;
@@ -1194,29 +1360,43 @@ fn resolve_clauses(
     module: ModuleId,
     clause: &s::Clause,
     name: Symbol,
-    (source, tree): (&str, &s::Tree),
-    (scope, values): (&Interface, &Values),
+    ModuleSyntax { source, tree }: ModuleSyntax<'_>,
+    ModuleScope { scope, values }: ModuleScope<'_>,
     methods: Option<&TypeBinding>,
-    (symbols, sites): (&mut Symbols, &mut h::Sites),
+    ResolutionIds { symbols, sites }: ResolutionIds<'_>,
 ) -> Result<Vec<h::Clause>, PassError> {
     let mut named = Vec::new();
     for &pattern in &tree[clause.patterns] {
-        standing_in((source, tree), pattern, scope, symbols, &mut named);
+        standing_in(
+            ModuleSyntax { source, tree },
+            pattern,
+            scope,
+            symbols,
+            &mut named,
+        );
     }
-    let Some(&(spelling, bound, span)) = named.first() else {
+    let Some(&SumPattern {
+        spelling,
+        fields: bound,
+        span,
+    }) = named.first()
+    else {
         let resolved = resolve_clause(
             module,
             clause,
             name,
-            (source, tree),
-            (scope, values),
-            (methods, None),
-            (symbols, sites),
+            ModuleSyntax { source, tree },
+            ModuleScope { scope, values },
+            ClauseScope {
+                methods,
+                standing: None,
+            },
+            ResolutionIds { symbols, sites },
         )?;
         return Ok(vec![resolved]);
     };
     let shown = symbols.text(spelling).to_owned();
-    if let Some(&(_, _, again)) = named.get(1) {
+    if let Some(&SumPattern { span: again, .. }) = named.get(1) {
         return Err(error(
             module,
             again,
@@ -1255,10 +1435,19 @@ fn resolve_clauses(
                 module,
                 clause,
                 name,
-                (source, tree),
-                (scope, values),
-                (methods, Some((spelling, constructor))),
-                (&mut *symbols, &mut *sites),
+                ModuleSyntax { source, tree },
+                ModuleScope { scope, values },
+                ClauseScope {
+                    methods,
+                    standing: Some(ConstructorSubstitution {
+                        sum: spelling,
+                        constructor,
+                    }),
+                },
+                ResolutionIds {
+                    symbols: &mut *symbols,
+                    sites: &mut *sites,
+                },
             )
         })
         .collect()
@@ -1278,14 +1467,20 @@ fn standing_sum(scope: &Interface, spelling: Symbol) -> Option<&TypeBinding> {
         .filter(|binding| !binding.variants.is_empty())
 }
 
+struct SumPattern {
+    spelling: Symbol,
+    fields: usize,
+    span: s::Span,
+}
+
 /// Every place in `pattern` a sum's name stands for its constructors, at
 /// any depth, with how many fields it binds there.
 fn standing_in(
-    (source, tree): (&str, &s::Tree),
+    ModuleSyntax { source, tree }: ModuleSyntax<'_>,
     pattern: s::PatternId,
     scope: &Interface,
     symbols: &Symbols,
-    found: &mut Vec<(Symbol, usize, s::Span)>,
+    found: &mut Vec<SumPattern>,
 ) {
     if let s::Pattern::Constructor {
         span,
@@ -1297,18 +1492,22 @@ fn standing_in(
         && let Some(spelling) = symbols.find(name.text(source))
         && standing_sum(scope, spelling).is_some()
     {
-        found.push((spelling, fields.len(), span));
+        found.push(SumPattern {
+            spelling,
+            fields: fields.len(),
+            span,
+        });
     }
     tree.for_each_subpattern(pattern, |part| {
-        standing_in((source, tree), part, scope, symbols, found);
+        standing_in(ModuleSyntax { source, tree }, part, scope, symbols, found);
     });
 }
 
 /// The names `pattern` binds, as written.
-fn names_bound<'s>(
-    (source, tree): (&'s str, &s::Tree),
+fn names_bound(
+    ModuleSyntax { source, tree }: ModuleSyntax<'_>,
     pattern: s::PatternId,
-) -> std::collections::BTreeSet<&'s str> {
+) -> std::collections::BTreeSet<&str> {
     let mut names = std::collections::BTreeSet::new();
     let mut waiting = vec![pattern];
     while let Some(pattern) = waiting.pop() {
@@ -1329,16 +1528,27 @@ fn named_whole(tree: &s::Tree, pattern: s::PatternId) -> Option<s::Span> {
         .err()
 }
 
+#[derive(Clone, Copy)]
+struct ConstructorSubstitution {
+    sum: Symbol,
+    constructor: Symbol,
+}
+
+struct ClauseScope<'a> {
+    methods: Option<&'a TypeBinding>,
+    standing: Option<ConstructorSubstitution>,
+}
+
 /// One clause, where `standing` is the sum's name its head takes apart and
 /// the constructor that name stands for in this copy of it.
 fn resolve_clause(
     module: ModuleId,
     clause: &s::Clause,
     name: Symbol,
-    (source, tree): (&str, &s::Tree),
-    (scope, values): (&Interface, &Values),
-    (methods, standing): (Option<&TypeBinding>, Option<(Symbol, Symbol)>),
-    (symbols, sites): (&mut Symbols, &mut h::Sites),
+    ModuleSyntax { source, tree }: ModuleSyntax<'_>,
+    ModuleScope { scope, values }: ModuleScope<'_>,
+    ClauseScope { methods, standing }: ClauseScope<'_>,
+    ResolutionIds { symbols, sites }: ResolutionIds<'_>,
 ) -> Result<h::Clause, PassError> {
     let mut resolver = ClauseResolver {
         module,
@@ -1434,8 +1644,8 @@ fn equalities(
     sites: &mut h::Sites,
 ) -> Option<h::Expr> {
     let mut joined = None;
-    for (value, again, span) in compared {
-        let again = sites.expr(span, h::ExprKind::Local(again));
+    for Compared { value, local, span } in compared {
+        let again = sites.expr(span, h::ExprKind::Local(local));
         let equal = sites.expr(
             span,
             h::ExprKind::Binary(s::BinaryOp::Equal, Box::new(value), Box::new(again)),
@@ -1453,7 +1663,18 @@ fn equalities(
 
 /// A value a pattern asks equal to what it matched: the name's value, the
 /// local the matched value is bound as, and where.
-type Compared = (h::Expr, h::LocalId, s::Span);
+struct Compared {
+    value: h::Expr,
+    local: h::LocalId,
+    span: s::Span,
+}
+
+struct Rebinding {
+    local: h::LocalId,
+    span: s::Span,
+    name: Symbol,
+    nested: bool,
+}
 
 struct ClauseResolver<'a> {
     module: ModuleId,
@@ -1465,7 +1686,7 @@ struct ClauseResolver<'a> {
     methods: Option<&'a TypeBinding>,
     /// In one copy of a clause whose head takes a sum apart by its own name,
     /// that name, and the constructor it stands for in this copy.
-    standing: Option<(Symbol, Symbol)>,
+    standing: Option<ConstructorSubstitution>,
     symbols: &'a mut Symbols,
     /// Identities for every HIR occurrence in the program.
     sites: &'a mut h::Sites,
@@ -1508,7 +1729,7 @@ struct ClauseResolver<'a> {
     /// Each local a binding bound a name in scope again as, where, the
     /// name, and whether in a branch: each must be read, or it binds for
     /// nothing.
-    rebound: Vec<(h::LocalId, s::Span, Symbol, bool)>,
+    rebound: Vec<Rebinding>,
     /// Every local some name was read as.
     read: HashSet<h::LocalId>,
 }
@@ -1667,8 +1888,12 @@ impl ClauseResolver<'_> {
         let local = self.fresh_local();
         self.locals.insert(spelling, local);
         if self.binding {
-            self.rebound
-                .push((local, name.0, spelling, self.nested > 0));
+            self.rebound.push(Rebinding {
+                local,
+                span: name.0,
+                name: spelling,
+                nested: self.nested > 0,
+            });
         }
         Ok(h::Pattern::Bind(local))
     }
@@ -1677,10 +1902,12 @@ impl ClauseResolver<'_> {
     /// name is seen only to the end of its block, so a branch's binding of
     /// one is gone after the branch.
     fn all_read(&self) -> Result<(), PassError> {
-        let Some(&(_, span, name, nested)) = self
+        let Some(&Rebinding {
+            span, name, nested, ..
+        }) = self
             .rebound
             .iter()
-            .find(|(local, ..)| !self.read.contains(local))
+            .find(|binding| !self.read.contains(&binding.local))
         else {
             return Ok(());
         };
@@ -2006,7 +2233,10 @@ impl ClauseResolver<'_> {
                     } if bound.text(self.source) == name => Some((at, span, pattern)),
                     _ => None,
                 })?;
-        let written = (self.source, tree);
+        let written = ModuleSyntax {
+            source: self.source,
+            tree,
+        };
         let inside = names_bound(written, inner);
         let others = alternatives
             .iter()
@@ -2120,7 +2350,11 @@ impl ClauseResolver<'_> {
                         .checked_add(1)
                         .expect("fewer than 2^32 locals");
                     if let Some(compared) = self.compared.as_mut() {
-                        compared.push((first, again, name.0));
+                        compared.push(Compared {
+                            value: first,
+                            local: again,
+                            span: name.0,
+                        });
                     }
                     return Ok(h::Pattern::Bind(again));
                 }
@@ -2174,7 +2408,7 @@ impl ClauseResolver<'_> {
                     let constructor = self.qualified(*qualifier, *name)?;
                     return Ok(h::Pattern::Constructor(constructor, fields));
                 }
-                if let Some((sum, constructor)) = self.standing
+                if let Some(ConstructorSubstitution { sum, constructor }) = self.standing
                     && sum == spelling
                 {
                     return Ok(h::Pattern::Constructor(constructor, fields));
@@ -2214,16 +2448,16 @@ impl ClauseResolver<'_> {
             } => Ok(h::Pattern::Number {
                 magnitude: literal::magnitude(*numeral, self.source)
                     .expect("literals were validated while parsing"),
-                negative: *negative,
-                character: numeral.kind == s::NumeralKind::Character,
+                sign: (*negative).into(),
+                notation: (numeral.kind == s::NumeralKind::Character).into(),
             }),
             s::Pattern::Range { start, end, .. } => {
                 let bound = |bound: &Option<s::Bound>| {
                     bound.map(|bound| h::Bound {
                         magnitude: literal::magnitude(bound.numeral, self.source)
                             .expect("literals were validated while parsing"),
-                        negative: bound.negative,
-                        character: bound.numeral.kind == s::NumeralKind::Character,
+                        sign: bound.negative.into(),
+                        notation: (bound.numeral.kind == s::NumeralKind::Character).into(),
                     })
                 };
                 Ok(h::Pattern::Range(bound(start), bound(end)))
@@ -2323,7 +2557,11 @@ impl ClauseResolver<'_> {
                     .checked_add(1)
                     .expect("fewer than 2^32 locals");
                 if let Some(compared) = self.compared.as_mut() {
-                    compared.push((value, local, *span));
+                    compared.push(Compared {
+                        value,
+                        local,
+                        span: *span,
+                    });
                 }
                 Ok(h::Pattern::Bind(local))
             }
@@ -2680,7 +2918,7 @@ impl ClauseResolver<'_> {
         let Some(spelling) = self.symbols.find(name.text(self.source)) else {
             return self.expr(id);
         };
-        if let Some((sum, constructor)) = self.standing
+        if let Some(ConstructorSubstitution { sum, constructor }) = self.standing
             && sum == spelling
         {
             return Ok(self
@@ -3053,7 +3291,7 @@ mod tests {
         );
         let loaded =
             modules::load_program(&entry, crate::standard_path(), &crate::test_host()).unwrap();
-        let (program, _) = crate::resolve(loaded).unwrap();
+        let program = crate::resolve(loaded).unwrap().program;
         let entry = &program.modules.last().unwrap().items;
         let h::Item::Clause(number) = &entry[1] else {
             panic!("number clause")

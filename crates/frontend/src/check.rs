@@ -43,6 +43,7 @@
 
 #![allow(clippy::too_many_lines)]
 
+use crate::literal::{Notation, Sign};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::{Deserialize, Serialize};
 
@@ -52,6 +53,7 @@ use super::diagnostic::{Advised, Diagnostic, PassError, counted, given};
 use super::hir as h;
 use super::{ModuleId, Symbol, Symbols};
 use crate::declarations as n;
+use crate::diagnostic::ModuleSite;
 
 pub use ty::{Ty, TypeVariable, View};
 
@@ -153,13 +155,13 @@ impl<T> FromIterator<(h::SiteId, T)> for SiteMap<T> {
 struct Facts {
     values: HashMap<Symbol, InferredScheme>,
     expressions: SiteMap<Ty>,
-    clauses: HashMap<h::SiteId, (crate::typed::Signature, Vec<InferredBound>)>,
+    clauses: HashMap<h::SiteId, ClauseSignature>,
     literals: SiteMap<LiteralExpr>,
     methods: HashMap<h::SiteId, Symbol>,
     projections: HashMap<h::SiteId, Symbol>,
     widenings: HashMap<h::SiteId, Ty>,
     readings: HashMap<h::SiteId, Reading>,
-    bound_sites: HashMap<h::SiteId, (Ty, Symbol)>,
+    bound_sites: HashMap<h::SiteId, BoundMember>,
     deferred_numerals: SiteMap<crate::typed::Numeral>,
     /// Each numeral whose type's `from_nat` is yet to be asked for it.
     narrowed: Vec<crate::typed::Written>,
@@ -239,7 +241,7 @@ pub(crate) struct Environment {
     #[serde(serialize_with = "crate::sorted::map")]
     partial: HashMap<Symbol, h::SignatureDecl>,
     #[serde(serialize_with = "crate::sorted::map")]
-    defined: HashMap<Symbol, (ModuleId, super::ast::Span)>,
+    defined: HashMap<Symbol, ModuleSite>,
 }
 
 impl std::fmt::Debug for Environment {
@@ -322,7 +324,7 @@ fn infer(
     effects::check(program, &cx.symbols, cx.host_module)?;
     let mut checker = Checker::new(
         std::mem::take(environment),
-        (program, earlier),
+        InferenceProgram { program, earlier },
         &cx.symbols,
         &cx.prelude,
         &cx.sites,
@@ -373,7 +375,7 @@ struct Bound {
     /// Where the member is written, in this definition's body or in that
     /// of a definition it uses, so a use that cannot meet it can say where
     /// it is asked for. None for a bound a signature writes.
-    origin: Option<(ModuleId, super::ast::Span)>,
+    origin: Option<ModuleSite>,
 }
 
 /// What a numeral asks of its type: to be built from a natural, to be built
@@ -434,18 +436,18 @@ struct PendingMethod {
     resolved: bool,
     /// The definition whose bound this is, and the alias that wrote it,
     /// where it is owed by a use rather than written.
-    required_by: Option<(Symbol, Option<Symbol>)>,
+    required_by: Option<Requirement>,
     /// The pending method whose implementation owes this, where one does.
     parent_requirement: Option<usize>,
     /// What a numeral of the receiver asks of it; see [`Bound::numeral`].
     numeral: Option<NumeralOperation>,
     /// Where the definition whose bound this is asks for it; see
     /// [`Bound::origin`].
-    origin: Option<(ModuleId, super::ast::Span)>,
+    origin: Option<ModuleSite>,
     /// The numeral whose default, and the type it took, gave the receiver
     /// its type, where one did: where the receiver then lacks the member,
     /// that numeral is why.
-    defaulted: Option<((ModuleId, super::ast::Span), Ty)>,
+    defaulted: Option<Defaulted>,
     /// Where a written call's parts are, which says which does not fit.
     places: Option<Places>,
     /// The `to_str` showing a failed expectation's side that this is, or
@@ -463,15 +465,109 @@ struct Places {
     arguments: Vec<super::ast::Span>,
 }
 
+#[derive(Clone)]
+struct ClauseSignature {
+    signature: crate::typed::Signature,
+    bounds: Vec<InferredBound>,
+}
+
+struct BoundMember {
+    owner: Ty,
+    member: Symbol,
+}
+
+struct BoundSite {
+    site: h::SiteId,
+    binding: BoundMember,
+}
+
+struct TypedSite {
+    site: h::SiteId,
+    ty: Ty,
+}
+
+struct ClauseType {
+    site: h::SiteId,
+    ty: Ty,
+    bounds: Vec<Bound>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ExpressionSite {
+    site: h::SiteId,
+    span: super::ast::Span,
+}
+
+struct InferenceProgram<'a> {
+    program: &'a n::Program,
+    earlier: &'a HashMap<Symbol, n::Data>,
+}
+
+struct ClauseExpectation<'a> {
+    function: &'a Ty,
+    join: Option<usize>,
+}
+
+struct ClauseJoin {
+    join: usize,
+    marks: Marks,
+}
+
+struct MethodName<'a> {
+    receiver: &'a h::Expr,
+    name: Symbol,
+    member: Option<super::ast::Span>,
+}
+
+struct MethodCall {
+    receiver: Ty,
+    name: Symbol,
+    arguments: Vec<Ty>,
+    reach: Reach,
+    places: Option<Places>,
+}
+
+struct WrittenCall<'a> {
+    span: super::ast::Span,
+    head: &'a h::Expr,
+    arguments: &'a [h::Expr],
+    argument_types: &'a [Ty],
+}
+
+struct SuppliedArguments<'a> {
+    name: &'a str,
+    argument_count: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Requirement {
+    definition: Symbol,
+    through: Option<Symbol>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Defaulted {
+    written: ModuleSite,
+    ty: Ty,
+}
+
+struct CallbackCounts {
+    argument_count: usize,
+    parameter_count: usize,
+}
+
 /// How many parameters a function is handed and how many it takes, where a
 /// function of one number stands for a function of another: a callback
 /// written with too few or too many.
-fn callback_counts(expected_type: &Ty, given: &Ty) -> Option<(usize, usize)> {
+fn callback_counts(expected_type: &Ty, given: &Ty) -> Option<CallbackCounts> {
     match (expected_type.view(), given.view()) {
         (View::Function(expected_parameters, _), View::Function(actual_parameters, _))
             if expected_parameters.len() != actual_parameters.len() =>
         {
-            Some((expected_parameters.len(), actual_parameters.len()))
+            Some(CallbackCounts {
+                argument_count: expected_parameters.len(),
+                parameter_count: actual_parameters.len(),
+            })
         }
         _ => None,
     }
@@ -482,7 +578,10 @@ fn callback_counts(expected_type: &Ty, given: &Ty) -> Option<(usize, usize)> {
 fn miscounted_callback(
     module: ModuleId,
     span: super::ast::Span,
-    (argument_count, parameter_count): (usize, usize),
+    CallbackCounts {
+        argument_count,
+        parameter_count,
+    }: CallbackCounts,
 ) -> PassError {
     let names = ["a", "b", "c", "d", "e", "f"];
     let shape = names
@@ -526,7 +625,7 @@ enum CallMismatch {
         given: String,
         /// Where a function is handed for one of another number of
         /// parameters: how many it is handed, and how many it takes.
-        callback: Option<(usize, usize)>,
+        callback: Option<CallbackCounts>,
     },
     /// It hands more or fewer arguments than the `taken`: the types of
     /// those `missing`, or of those handed beyond them, `extra`.
@@ -561,7 +660,7 @@ struct PendingTag {
     /// Where each field was written, for a word applied in an expression:
     /// a field is a value flowing into the constructor, which may be widened
     /// there. A pattern's fields flow out, and have none.
-    field_sites: Vec<(h::SiteId, super::ast::Span)>,
+    field_sites: Vec<ExpressionSite>,
     result: Ty,
     resolved: bool,
 }
@@ -617,12 +716,12 @@ struct PendingNumeral {
     module: ModuleId,
     span: super::ast::Span,
     magnitude: num_bigint::BigUint,
-    negative: bool,
+    sign: Sign,
     /// For a decimal, the power of ten `magnitude` is over: a float's
     /// numeral, where the others are integers'.
     scale: Option<u32>,
     /// Whether it was written as a character literal.
-    character: bool,
+    notation: Notation,
     ty: Ty,
     resolved: bool,
 }
@@ -706,7 +805,7 @@ struct Checker<'a> {
     /// name, rigid as its body sees them.
     current: Vec<Bound>,
     current_names: HashMap<Symbol, Ty>,
-    bound_sites: Vec<(ModuleId, super::ast::Span, h::SiteId, Ty, Symbol)>,
+    bound_sites: Vec<BoundSite>,
     /// The join of what the clause or lambda being checked answers,
     /// innermost last, which a `return` or a `?` in it answers early. A
     /// guard answers nothing.
@@ -716,7 +815,7 @@ struct Checker<'a> {
     written_result: Option<super::ast::Span>,
     /// Where each definition is introduced: its signature, or where it has
     /// none, its first clause.
-    defined: HashMap<Symbol, (ModuleId, super::ast::Span)>,
+    defined: HashMap<Symbol, ModuleSite>,
     /// Where the pending lists stood when the clause being checked began:
     /// what an answer, or a `?`, settles before its row meets the
     /// signature's.
@@ -724,12 +823,12 @@ struct Checker<'a> {
     /// Prefix operators read otherwise than they may look, with what to say
     /// where their operand has no method for them.
     prefix_helps: HashMap<h::SiteId, &'static str>,
-    expression_types: Vec<(ModuleId, super::ast::Span, h::SiteId, Ty)>,
+    expression_types: Vec<TypedSite>,
     /// Each expression handed a name or a lambda, in the order checked,
     /// for [`Self::stored_function`] to look at once types are known.
     function_inputs: Vec<FunctionInputs>,
-    clause_types: Vec<(ModuleId, super::ast::Span, h::SiteId, Ty, Vec<Bound>)>,
-    widenings: Vec<(ModuleId, super::ast::Span, h::SiteId, Ty)>,
+    clause_types: Vec<ClauseType>,
+    widenings: Vec<TypedSite>,
     checked: Facts,
 }
 
@@ -860,9 +959,9 @@ impl Checker<'_> {
                         .clause_types
                         .iter_mut()
                         .rev()
-                        .find(|(_, _, site, _, _)| *site == clause.site)
+                        .find(|typed| typed.site == clause.site)
                     {
-                        site.4.clone_from(&bounds);
+                        site.bounds.clone_from(&bounds);
                     }
                 }
             }
@@ -943,39 +1042,47 @@ impl Checker<'_> {
         self.checked.expressions = self
             .expression_types
             .iter()
-            .map(|(_, _, site, ty)| (*site, self.infer.resolve(ty)))
+            .map(|typed| (typed.site, self.infer.resolve(typed.ty)))
             .collect();
         self.checked.widenings = self
             .widenings
             .iter()
-            .map(|(_, _, site, ty)| (*site, self.infer.resolve(ty)))
+            .map(|typed| (typed.site, self.infer.resolve(typed.ty)))
             .collect();
         self.checked.clauses = self
             .clause_types
             .iter()
-            .map(|(_, _, site, ty, bounds)| {
+            .map(|ClauseType { site, ty, bounds }| {
                 let View::Function(parameters, result) = self.infer.resolve(ty).view() else {
                     unreachable!("a checked clause has a function type")
                 };
                 (
                     *site,
-                    (
-                        crate::typed::Signature {
+                    ClauseSignature {
+                        signature: crate::typed::Signature {
                             parameters: parameters.to_vec(),
                             result,
                         },
-                        bounds
+                        bounds: bounds
                             .iter()
                             .map(|bound| self.public_bound(bound))
                             .collect(),
-                    ),
+                    },
                 )
             })
             .collect();
         self.checked.bound_sites = self
             .bound_sites
             .iter()
-            .map(|(_, _, site, owner, member)| (*site, (self.infer.resolve(owner), *member)))
+            .map(|BoundSite { site, binding }| {
+                (
+                    *site,
+                    BoundMember {
+                        owner: self.infer.resolve(binding.owner),
+                        member: binding.member,
+                    },
+                )
+            })
             .collect();
         self.checked.unsigned_members = methods
             .iter()
@@ -1034,7 +1141,8 @@ impl Checker<'_> {
     ) -> Result<(), PassError> {
         let marks = self.marks();
         let outer = self.clause_marks.replace(marks);
-        let checked = self.check_clause_within(module, clause, (function, join), marks);
+        let checked =
+            self.check_clause_within(module, clause, ClauseExpectation { function, join }, marks);
         self.clause_marks = outer;
         checked
     }
@@ -1043,16 +1151,14 @@ impl Checker<'_> {
         &mut self,
         module: ModuleId,
         clause: &h::Clause,
-        (function, join): (&Ty, Option<usize>),
+        ClauseExpectation { function, join }: ClauseExpectation<'_>,
         marks: Marks,
     ) -> Result<(), PassError> {
-        self.clause_types.push((
-            module,
-            clause.span,
-            clause.site,
-            *function,
-            self.current.clone(),
-        ));
+        self.clause_types.push(ClauseType {
+            site: clause.site,
+            ty: *function,
+            bounds: self.current.clone(),
+        });
         let View::Function(parameters, result) = self.infer.resolve(function).view() else {
             return Err(failure(module, clause.span, "definition is not a function"));
         };
@@ -1082,7 +1188,7 @@ impl Checker<'_> {
         let join_kind = JoinKind::Returns(self.written_result);
         let join = join.unwrap_or_else(|| self.join(module, clause.span, join_kind, result));
         self.return_joins.push(Some(join));
-        let checked = self.clause_body(module, clause, &mut locals, (join, marks));
+        let checked = self.clause_body(module, clause, &mut locals, ClauseJoin { join, marks });
         self.return_joins.pop();
         checked?;
         if own {
@@ -1153,7 +1259,7 @@ impl Checker<'_> {
         module: ModuleId,
         clause: &h::Clause,
         locals: &mut Vec<Option<Scheme>>,
-        (join, marks): (usize, Marks),
+        ClauseJoin { join, marks }: ClauseJoin,
     ) -> Result<(), PassError> {
         self.bindings(module, &clause.body.bindings, locals)?;
         let actual = self.expr(module, &clause.body.result, locals)?;
@@ -1296,17 +1402,17 @@ impl Checker<'_> {
             }
             h::Pattern::Number {
                 magnitude,
-                negative,
-                character,
+                sign,
+                notation,
             } => {
                 self.pending_numerals.push(PendingNumeral {
                     site: None,
                     module,
                     span,
                     magnitude: magnitude.clone(),
-                    negative: *negative,
+                    sign: *sign,
                     scale: None,
-                    character: *character,
+                    notation: *notation,
                     ty: *expected,
                     resolved: false,
                 });
@@ -1319,9 +1425,9 @@ impl Checker<'_> {
                         module,
                         span,
                         magnitude: bound.magnitude.clone(),
-                        negative: bound.negative,
+                        sign: bound.sign,
                         scale: None,
-                        character: bound.character,
+                        notation: bound.notation,
                         ty: *expected,
                         resolved: false,
                     });
@@ -1386,8 +1492,10 @@ impl Checker<'_> {
         let children = self.expression_types.len();
         let ty = self.infer_expr(module, expression, locals)?;
         self.record_function_inputs(module, expression, &ty, children);
-        self.expression_types
-            .push((module, expression.span, expression.site, ty));
+        self.expression_types.push(TypedSite {
+            site: expression.site,
+            ty,
+        });
         Ok(ty)
     }
 
@@ -1419,12 +1527,9 @@ impl Checker<'_> {
             if !names_a_function(&child.kind) {
                 continue;
             }
-            let found = noted
-                .iter()
-                .rev()
-                .find(|(_, _, site, _)| *site == child.site);
-            if let Some((_, _, _, ty)) = found {
-                function_types.push(*ty);
+            let found = noted.iter().rev().find(|typed| typed.site == child.site);
+            if let Some(typed) = found {
+                function_types.push(typed.ty);
             }
         }
         if function_types.is_empty() {
@@ -1474,7 +1579,10 @@ impl Checker<'_> {
             }
             h::ExprKind::Associated(..) => self.associated_call(
                 module,
-                (expression.site, expression.span),
+                ExpressionSite {
+                    site: expression.site,
+                    span: expression.span,
+                },
                 expression,
                 None,
                 locals,
@@ -1484,7 +1592,10 @@ impl Checker<'_> {
             {
                 self.associated_call(
                     module,
-                    (expression.site, expression.span),
+                    ExpressionSite {
+                        site: expression.site,
+                        span: expression.span,
+                    },
                     head,
                     Some(arguments),
                     locals,
@@ -1608,9 +1719,11 @@ impl Checker<'_> {
                 Ok(self.defer_tag(module, expression.span, dual, None, Vec::new()))
             }
             h::ExprKind::Number(_) | h::ExprKind::Character(_) => {
-                let (magnitude, character) = match &expression.kind {
-                    h::ExprKind::Number(magnitude) => (magnitude.clone(), false),
-                    h::ExprKind::Character(scalar) => (u32::from(*scalar).into(), true),
+                let (magnitude, notation) = match &expression.kind {
+                    h::ExprKind::Number(magnitude) => (magnitude.clone(), Notation::Numeric),
+                    h::ExprKind::Character(scalar) => {
+                        (u32::from(*scalar).into(), Notation::Character)
+                    }
                     _ => unreachable!("guarded"),
                 };
                 let ty = self.infer.fresh();
@@ -1619,9 +1732,9 @@ impl Checker<'_> {
                     module,
                     span: expression.span,
                     magnitude,
-                    negative: false,
+                    sign: Sign::Nonnegative,
                     scale: None,
-                    character,
+                    notation,
                     ty,
                     resolved: false,
                 });
@@ -1634,9 +1747,9 @@ impl Checker<'_> {
                     module,
                     span: expression.span,
                     magnitude: digits.clone(),
-                    negative: false,
+                    sign: Sign::Nonnegative,
                     scale: Some(*scale),
-                    character: false,
+                    notation: Notation::Numeric,
                     ty,
                     resolved: false,
                 });
@@ -1757,7 +1870,10 @@ impl Checker<'_> {
                 }
                 let sites = arguments
                     .iter()
-                    .map(|argument| (argument.site, argument.span))
+                    .map(|argument| ExpressionSite {
+                        site: argument.site,
+                        span: argument.span,
+                    })
                     .collect();
                 Ok(self.defer_tag(module, expression.span, dual, Some(fields), sites))
             }
@@ -1781,12 +1897,12 @@ impl Checker<'_> {
                 // so what does not fit is told where it is written.
                 if let View::Function(parameters, result) = self.infer.resolve(head_type).view() {
                     if parameters.len() != arguments.len() {
-                        let call = (
-                            expression.span,
-                            &**head,
-                            &arguments[..],
-                            &argument_types[..],
-                        );
+                        let call = WrittenCall {
+                            span: expression.span,
+                            head,
+                            arguments,
+                            argument_types: &argument_types,
+                        };
                         return Err(self.miscounted_call(module, call, parameters));
                     }
                     let given = arguments.iter().zip(&argument_types);
@@ -1805,17 +1921,30 @@ impl Checker<'_> {
                 let receiver = self.expr(module, receiver, locals)?;
                 Ok(self.defer_method(
                     module,
-                    (expression.site, expression.span),
-                    receiver,
-                    *member,
-                    Vec::new(),
-                    (true, None),
+                    ExpressionSite {
+                        site: expression.site,
+                        span: expression.span,
+                    },
+                    MethodCall {
+                        receiver,
+                        name: *member,
+                        arguments: Vec::new(),
+                        reach: Reach::Bare,
+                        places: None,
+                    },
                 ))
             }
             h::ExprKind::Method(receiver, method, member, arguments) => self.method(
                 module,
-                (expression.site, expression.span),
-                (receiver, *method, Some(*member)),
+                ExpressionSite {
+                    site: expression.site,
+                    span: expression.span,
+                },
+                MethodName {
+                    receiver,
+                    name: *method,
+                    member: Some(*member),
+                },
                 arguments,
                 locals,
             ),
@@ -1825,10 +1954,14 @@ impl Checker<'_> {
                     h::ExprKind::Number(_) | h::ExprKind::Character(_) | h::ExprKind::Decimal(..)
                 ) =>
             {
-                let (magnitude, scale, character) = match &value.kind {
-                    h::ExprKind::Number(magnitude) => (magnitude.clone(), None, false),
-                    h::ExprKind::Character(scalar) => (u32::from(*scalar).into(), None, true),
-                    h::ExprKind::Decimal(digits, scale) => (digits.clone(), Some(*scale), false),
+                let (magnitude, scale, notation) = match &value.kind {
+                    h::ExprKind::Number(magnitude) => (magnitude.clone(), None, Notation::Numeric),
+                    h::ExprKind::Character(scalar) => {
+                        (u32::from(*scalar).into(), None, Notation::Character)
+                    }
+                    h::ExprKind::Decimal(digits, scale) => {
+                        (digits.clone(), Some(*scale), Notation::Numeric)
+                    }
                     _ => unreachable!("guarded"),
                 };
                 let ty = self.infer.fresh();
@@ -1837,9 +1970,9 @@ impl Checker<'_> {
                     module,
                     span: expression.span,
                     magnitude,
-                    negative: true,
+                    sign: Sign::Negative,
                     scale,
-                    character,
+                    notation,
                     ty,
                     resolved: false,
                 });
@@ -1863,8 +1996,15 @@ impl Checker<'_> {
                 }
                 self.method(
                     module,
-                    (expression.site, expression.span),
-                    (value, method, None),
+                    ExpressionSite {
+                        site: expression.site,
+                        span: expression.span,
+                    },
+                    MethodName {
+                        receiver: value,
+                        name: method,
+                        member: None,
+                    },
                     &[],
                     locals,
                 )
@@ -1874,8 +2014,15 @@ impl Checker<'_> {
                 let method = self.method_symbol(module, expression.span, name)?;
                 let result = self.method(
                     module,
-                    (expression.site, expression.span),
-                    (left, method, None),
+                    ExpressionSite {
+                        site: expression.site,
+                        span: expression.span,
+                    },
+                    MethodName {
+                        receiver: left,
+                        name: method,
+                        member: None,
+                    },
                     std::slice::from_ref(right),
                     locals,
                 )?;
@@ -2095,7 +2242,7 @@ impl Checker<'_> {
     fn associated_call(
         &mut self,
         module: ModuleId,
-        (site, span): (h::SiteId, super::ast::Span),
+        ExpressionSite { site, span }: ExpressionSite,
         head: &h::Expr,
         arguments: Option<&[h::Expr]>,
         locals: &mut Vec<Option<Scheme>>,
@@ -2176,7 +2323,10 @@ impl Checker<'_> {
             let given = self.expr(module, argument, locals)?;
             self.unify_at(module, argument.span, &given, parameter)?;
         }
-        self.bound_sites.push((module, span, site, owner, member));
+        self.bound_sites.push(BoundSite {
+            site,
+            binding: BoundMember { owner, member },
+        });
         Ok(result)
     }
 
@@ -2198,7 +2348,7 @@ impl Checker<'_> {
             _ => None,
         };
         match defined {
-            Some(&(at, span)) => error.also(at, span, "function defined here"),
+            Some(&ModuleSite { module, span }) => error.also(module, span, "function defined here"),
             None => error,
         }
     }
@@ -2206,7 +2356,12 @@ impl Checker<'_> {
     fn miscounted_call(
         &mut self,
         module: ModuleId,
-        (span, head, arguments, argument_types): (super::ast::Span, &h::Expr, &[h::Expr], &[Ty]),
+        WrittenCall {
+            span,
+            head,
+            arguments,
+            argument_types,
+        }: WrittenCall<'_>,
         parameters: &[Ty],
     ) -> PassError {
         let (parameter_count, argument_count) = (parameters.len(), arguments.len());
@@ -2251,7 +2406,10 @@ impl Checker<'_> {
             error,
             module,
             Some(parenthesized),
-            (name, argument_count),
+            SuppliedArguments {
+                name,
+                argument_count,
+            },
             &missing,
         );
         if argument_count == 0 {
@@ -2553,11 +2711,14 @@ fn component_name_set(monotypes: &HashMap<Symbol, Ty>) -> HashSet<Symbol> {
 /// A call of `name` handed `handed` arguments, where those `missing`,
 /// of these types, are wanted too: its argument list, where it is written,
 /// says which, and the help writes the call with them, as rustc does.
-pub(crate) fn missing_arguments(
+fn missing_arguments(
     error: PassError,
     module: ModuleId,
     parenthesized: Option<super::ast::Span>,
-    (name, argument_count): (&str, usize),
+    SuppliedArguments {
+        name,
+        argument_count,
+    }: SuppliedArguments<'_>,
     missing: &[String],
 ) -> PassError {
     let types: Vec<String> = missing.iter().map(|ty| format!("`{ty}`")).collect();
@@ -2627,7 +2788,7 @@ mod tests {
     use crate::scratch::Scratch as Fixture;
 
     impl Fixture {
-        fn load(&self, entry_source: &str) -> (h::Program, Context) {
+        fn load(&self, entry_source: &str) -> crate::ResolvedProgram {
             let standard = self.standard();
             let entry = self.write("main.fn", entry_source);
             let host = self.write(
@@ -2666,7 +2827,10 @@ mod tests {
     #[test]
     fn declarations_group_clauses_and_lift_unsigned_methods() {
         let fixture = Fixture::new("check");
-        let (program, cx) = fixture.load(
+        let crate::ResolvedProgram {
+            program,
+            context: cx,
+        } = fixture.load(
             "pick : Nat -> Nat\npick(0) -> 1\npick(_) -> 2\n\
              external : Nat -> Nat\n\
              Switch : [Off, On].(flip(Off) -> On\nflip(On) -> Off)\n",
@@ -2699,7 +2863,10 @@ mod tests {
     #[test]
     fn context_selects_nat_int_and_str_elaboration() {
         let fixture = Fixture::new("check");
-        let (program, mut cx) = fixture.load(
+        let crate::ResolvedProgram {
+            program,
+            context: mut cx,
+        } = fixture.load(
             "natural : Nat\nnatural = 42\ninteger : Int\ninteger = -42\ntext : Str\ntext = \"é\"\n",
         );
         let checked = crate::checked(program, &mut cx).unwrap();
@@ -2728,7 +2895,10 @@ mod tests {
     #[test]
     fn elaboration_preserves_unwrapped_expression_sites() {
         let fixture = Fixture::new("check");
-        let (program, mut cx) = fixture.load(
+        let crate::ResolvedProgram {
+            program,
+            context: mut cx,
+        } = fixture.load(
             "Label : [Label].(to_str : Label -> Str\nto_str(_) -> \"label\")\n\
              text : Label -> Str\ntext(value) -> \"${value}\"\n\
              rest : List(Nat) -> List(Nat)\nrest(values) -> [*values]\n",
@@ -2771,7 +2941,10 @@ mod tests {
     fn typed_hir_carries_projections_widenings_and_generic_operations() {
         use crate::typed::{ExprKind, Target};
         let fixture = Fixture::new("check");
-        let (program, mut cx) = fixture.load(
+        let crate::ResolvedProgram {
+            program,
+            context: mut cx,
+        } = fixture.load(
             "field : {value: Nat} -> Nat\nfield(record) -> record.value\n\
              wide : [A] -> [A, B]\nwide(x) -> x\n\
              Flip : [Off, On].(not : Flip -> Flip\nnot(Off) -> On\nnot(On) -> Off)\n\
@@ -2799,14 +2972,17 @@ mod tests {
     #[test]
     fn never_is_an_ordinary_constructor_name() {
         let fixture = Fixture::new("check");
-        let (program, mut cx) = fixture.load("Outcome : [Never]\nvalue : Outcome\nvalue = Never\n");
+        let crate::ResolvedProgram {
+            program,
+            context: mut cx,
+        } = fixture.load("Outcome : [Never]\nvalue : Outcome\nvalue = Never\n");
         crate::checked(program, &mut cx).unwrap();
     }
 
     #[test]
     fn polymorphic_functions_are_instantiated_at_each_call() {
         let fixture = Fixture::new("check");
-        let (program, mut cx) = fixture.load(
+        let crate::ResolvedProgram { program, context: mut cx } = fixture.load(
             "id : a -> a\nid(x) -> x\nnatural : Nat\nnatural = id(1)\ninteger : Int\ninteger = id(-1)\n",
         );
         let id = program
@@ -2840,7 +3016,10 @@ mod tests {
     #[test]
     fn a_polymorphic_signature_cannot_be_implemented_by_one_concrete_type() {
         let fixture = Fixture::new("check");
-        let (program, mut cx) = fixture.load("constant : a -> a\nconstant(_) -> 1\n");
+        let crate::ResolvedProgram {
+            program,
+            context: mut cx,
+        } = fixture.load("constant : a -> a\nconstant(_) -> 1\n");
         let failure = crate::checked(program, &mut cx).unwrap_err();
         assert!(failure.message.contains("numeral") || failure.message.contains("mismatch"));
     }
@@ -2848,7 +3027,10 @@ mod tests {
     #[test]
     fn unsigned_definitions_are_generalized_between_components() {
         let fixture = Fixture::new("check");
-        let (program, mut cx) = fixture
+        let crate::ResolvedProgram {
+            program,
+            context: mut cx,
+        } = fixture
             .load("id(x) -> x\nnatural : Nat\nnatural = id(1)\ninteger : Int\ninteger = id(-1)\n");
         crate::checked(program, &mut cx).unwrap();
     }
@@ -2858,8 +3040,10 @@ mod tests {
     #[test]
     fn a_function_is_not_bound() {
         let fixture = Fixture::new("check");
-        let (program, mut cx) =
-            fixture.load("id : a -> a\nid(x) -> x\nlocal : Int\nlocal = (\n  f = id\n  f(-1)\n)\n");
+        let crate::ResolvedProgram {
+            program,
+            context: mut cx,
+        } = fixture.load("id : a -> a\nid(x) -> x\nlocal : Int\nlocal = (\n  f = id\n  f(-1)\n)\n");
         let failure = crate::checked(program, &mut cx).unwrap_err();
         assert!(
             failure.message.contains("passed straight into a call"),
@@ -2884,7 +3068,10 @@ mod tests {
             let source = format!(
                 "increment : Nat -> Nat\nincrement(n) -> n + 1\n{builder}\nkept : Bool\nkept = (\n  patterns = keep(increment)\n  True\n)\n"
             );
-            let (program, mut cx) = fixture.load(&source);
+            let crate::ResolvedProgram {
+                program,
+                context: mut cx,
+            } = fixture.load(&source);
             let failure = crate::checked(program, &mut cx).unwrap_err();
             assert!(
                 failure.message.contains("holds a function"),
@@ -2897,7 +3084,7 @@ mod tests {
     #[test]
     fn receiver_type_selects_a_method() {
         let fixture = Fixture::new("check");
-        let (program, mut cx) = fixture.load(
+        let crate::ResolvedProgram { program, context: mut cx } = fixture.load(
             "increment : Nat -> Nat\nincrement(n) -> n.add(1)\ntruth : Bool -> Bool\ntruth(b) -> b.not()\n",
         );
         let checked = crate::checked(program, &mut cx).unwrap();
@@ -2916,7 +3103,7 @@ mod tests {
     #[test]
     fn a_method_several_types_have_is_a_bound() {
         let fixture = Fixture::new("check");
-        let (program, mut cx) = fixture.load(
+        let crate::ResolvedProgram { program, context: mut cx } = fixture.load(
             "Flip : [Off, On].(not : Flip -> Flip\nnot(Off) -> On\nnot(On) -> Off)\nflip(x) -> x.not()\n",
         );
         let checked = crate::checked(program, &mut cx).unwrap();
@@ -2936,7 +3123,7 @@ mod tests {
     #[test]
     fn a_method_one_type_in_scope_has_is_a_bound() {
         let fixture = Fixture::new("check");
-        let (program, mut cx) = fixture.load(
+        let crate::ResolvedProgram { program, context: mut cx } = fixture.load(
             "Fake : [Fake].(write_all! : (Fake, Nat) -> Nat\nwrite_all!(_, n) -> n)\nsay!(out, n) -> out.write_all!(n)\n",
         );
         let checked = crate::checked(program, &mut cx).unwrap();
@@ -2959,7 +3146,10 @@ mod tests {
         );
         // The receiver is nothing generic: what `anything` answers, which
         // nothing else says of, is the one type in scope having a `not`.
-        let (program, mut cx) = fixture.load(
+        let crate::ResolvedProgram {
+            program,
+            context: mut cx,
+        } = fixture.load(
             "import hidden {helper}\nanything(n) -> anything(n)\nchoose(n) -> anything(n).not()\n",
         );
         let checked = crate::checked(program, &mut cx).unwrap();
@@ -2971,7 +3161,10 @@ mod tests {
         let root = crate::standard_path();
         let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/utilities.fn");
         let loaded = modules::load_program(&entry, root, &crate::test_host()).unwrap();
-        let (program, mut cx) = crate::resolve(loaded).unwrap();
+        let crate::ResolvedProgram {
+            program,
+            context: mut cx,
+        } = crate::resolve(loaded).unwrap();
         let checked = crate::checked(program, &mut cx).unwrap();
         assert!(!methods(&checked).is_empty());
     }
@@ -2990,7 +3183,10 @@ mod tests {
         );
         let root = crate::standard_path();
         let loaded = modules::load_program(&entry, root, &crate::test_host()).unwrap();
-        let (program, mut cx) = crate::resolve(loaded).unwrap();
+        let crate::ResolvedProgram {
+            program,
+            context: mut cx,
+        } = crate::resolve(loaded).unwrap();
         let checked = crate::checked(program, &mut cx).unwrap();
         let methods: HashSet<_> = methods(&checked)
             .into_iter()
@@ -3011,8 +3207,10 @@ mod tests {
     #[test]
     fn pure_definitions_and_nested_expressions_cannot_hide_effects() {
         let fixture = Fixture::new("check");
-        let (program, mut cx) =
-            fixture.load("stop! : Nat -> Nat\nstop!(n) -> n\nbad : Nat\nbad = stop!(0)\n");
+        let crate::ResolvedProgram {
+            program,
+            context: mut cx,
+        } = fixture.load("stop! : Nat -> Nat\nstop!(n) -> n\nbad : Nat\nbad = stop!(0)\n");
         let failure = crate::checked(program, &mut cx).unwrap_err();
         assert!(
             failure
@@ -3020,7 +3218,7 @@ mod tests {
                 .contains("`bad` is a value, so it cannot call the effect")
         );
 
-        let (program, mut cx) = fixture.load(
+        let crate::ResolvedProgram { program, context: mut cx } = fixture.load(
             "stop! : Nat -> Nat\nstop!(n) -> n\nid : Nat -> Nat\nid(n) -> n\nbad! : Nat -> Nat\nbad!(n) -> id(stop!(n))\n",
         );
         let failure = crate::checked(program, &mut cx).unwrap_err();
@@ -3041,7 +3239,10 @@ mod tests {
             "ok = b & (if b then (\n    s = stop!(b)\n    s\n  ) else False)",
         ] {
             let source = format!("{stop}bad! : Bool -> Bool\nbad!(b) -> (\n  {body}\n  ok\n)\n");
-            let (program, mut cx) = fixture.load(&source);
+            let crate::ResolvedProgram {
+                program,
+                context: mut cx,
+            } = fixture.load(&source);
             let failure = crate::checked(program, &mut cx).unwrap_err();
             assert_eq!(
                 failure.message, "effect `stop!` must stand on its own",
@@ -3065,7 +3266,10 @@ mod tests {
             "ok = if b then (\n    s = stop!(b)\n    s\n  ) else False",
         ] {
             let source = format!("{stop}fine! : Bool -> Bool\nfine!(b) -> (\n  {body}\n  ok\n)\n");
-            let (program, mut cx) = fixture.load(&source);
+            let crate::ResolvedProgram {
+                program,
+                context: mut cx,
+            } = fixture.load(&source);
             crate::checked(program, &mut cx).expect(body);
         }
     }
@@ -3075,7 +3279,10 @@ mod tests {
     #[test]
     fn a_constructor_where_another_type_is_wanted_says_both() {
         let fixture = Fixture::new("check");
-        let (program, mut cx) = fixture.load("bad : Nat\nbad = Zero.add(True)\n");
+        let crate::ResolvedProgram {
+            program,
+            context: mut cx,
+        } = fixture.load("bad : Nat\nbad = Zero.add(True)\n");
         let failure = crate::checked(program, &mut cx).unwrap_err();
         assert_eq!(failure.message, "mismatched types");
         assert_eq!(failure.labels[0].text, "expected `Nat`, found `Bool`");
@@ -3087,7 +3294,7 @@ mod tests {
     #[test]
     fn a_record_asked_its_cmp_is_told_to_order_by_a_key() {
         let fixture = Fixture::new("check");
-        let (program, mut cx) = fixture.load(
+        let crate::ResolvedProgram { program, context: mut cx } = fixture.load(
             "less : ({score: Nat, id: Nat, name: Str}, {score: Nat, id: Nat, name: Str}) -> Order\nless(a, b) -> a.cmp(b)\n",
         );
         let failure = crate::checked(program, &mut cx).unwrap_err();
@@ -3108,7 +3315,10 @@ mod tests {
     #[test]
     fn a_type_over_a_record_is_told_to_write_its_cmp() {
         let fixture = Fixture::new("check");
-        let (program, mut cx) = fixture.load(
+        let crate::ResolvedProgram {
+            program,
+            context: mut cx,
+        } = fixture.load(
             "Item : {score: Nat, id: Nat}\nless : (Item, Item) -> Order\nless(a, b) -> a.cmp(b)\n",
         );
         let failure = crate::checked(program, &mut cx).unwrap_err();
@@ -3139,7 +3349,10 @@ mod tests {
             ),
         ] {
             let fixture = Fixture::new("check");
-            let (program, mut cx) = fixture.load(source);
+            let crate::ResolvedProgram {
+                program,
+                context: mut cx,
+            } = fixture.load(source);
             let failure = crate::checked(program, &mut cx).unwrap_err();
             assert_eq!(failure.message, message);
             assert_eq!(failure.help, [help]);
@@ -3149,7 +3362,10 @@ mod tests {
     #[test]
     fn a_negative_nat_is_rejected() {
         let fixture = Fixture::new("check");
-        let (program, mut cx) = fixture.load("bad : Nat\nbad = -1\n");
+        let crate::ResolvedProgram {
+            program,
+            context: mut cx,
+        } = fixture.load("bad : Nat\nbad = -1\n");
         let failure = crate::checked(program, &mut cx).unwrap_err();
         assert!(failure.message.contains("negative numeral"));
     }

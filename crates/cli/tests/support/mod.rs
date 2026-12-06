@@ -419,10 +419,22 @@ fn evaluate_expectations(
 fn describe_failure(failure: &faun_frontend::Failure<'_>) -> FailedExpectation {
     let at = format_location(&failure.expectation.location);
     let saw = match &failure.sides {
-        Some((faun_frontend::Side::Shown(left), faun_frontend::Side::Shown(right))) => {
+        Some(faun_frontend::Comparison {
+            left: faun_frontend::Side::Shown(left),
+            right: faun_frontend::Side::Shown(right),
+        }) => {
             format!("\n  left:  {left}\n  right: {right}")
         }
-        Some((faun_frontend::Side::Unshown(ty), _) | (_, faun_frontend::Side::Unshown(ty))) => {
+        Some(
+            faun_frontend::Comparison {
+                left: faun_frontend::Side::Unshown(ty),
+                ..
+            }
+            | faun_frontend::Comparison {
+                right: faun_frontend::Side::Unshown(ty),
+                ..
+            },
+        ) => {
             format!("\n  neither side is shown: `{ty}` has no `to_str`")
         }
         None => String::new(),

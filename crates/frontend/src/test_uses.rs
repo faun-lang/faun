@@ -38,9 +38,12 @@ impl Facts {
     pub(crate) fn of(loaded: &LoadedProgram) -> Self {
         let mut test = HashSet::default();
         let mut real = HashSet::default();
-        for &(module, is_test) in &loaded.dependencies {
-            let names = if is_test { &mut test } else { &mut real };
-            names.extend(interface_names(&loaded.module(module).public));
+        for dependency in &loaded.dependencies {
+            let names = match dependency.scope {
+                crate::packages::DependencyScope::Build => &mut real,
+                crate::packages::DependencyScope::Tests => &mut test,
+            };
+            names.extend(interface_names(&loaded.module(dependency.module).public));
         }
         let mut methods: HashMap<Symbol, Vec<Symbol>> = HashMap::default();
         for &id in &loaded.package {

@@ -22,9 +22,9 @@ use crate::check;
 use crate::context::Context;
 use crate::diagnostic::Diagnostic;
 use crate::hir as h;
-use crate::modules::{LoadedProgram, Loader};
+use crate::modules::{LoadedProgram, LoadedSources, Loader};
 use crate::packages::Packages;
-use crate::resolve::Resolution;
+use crate::resolve::{Resolution, ResolutionInput};
 use crate::typed;
 use crate::{Symbol, builders};
 
@@ -73,6 +73,11 @@ pub(crate) struct Library {
     earlier: Earlier,
 }
 
+pub(crate) struct LoadedWithLibrary {
+    pub(crate) loaded: LoadedProgram,
+    pub(crate) earlier: Earlier,
+}
+
 impl Library {
     /// Check the standard package `loader` holds, alone.
     ///
@@ -80,23 +85,50 @@ impl Library {
     /// Reports what resolving or checking the standard package refuses.
     pub(crate) fn check(mut loader: Loader) -> Result<Self, Diagnostic> {
         let mut earlier = Earlier::default();
-        let prelude = PreludeIds::find_among(&loader.view())?;
-        let prelude_module = loader.prelude();
-        let (modules, sources, symbols) = loader.parts();
-        let resolved = earlier.resolution.resolve(
-            (modules, 0),
-            (prelude_module, None),
-            sources,
-            (symbols, &mut earlier.sites),
-        )?;
-        earlier.modules = modules.len();
-        let expectations: HashSet<Symbol> = resolved
+        let crate::ResolvedProgram {
+            program,
+            context: mut cx,
+        } = Self::resolve_standard(&mut loader, &mut earlier)?;
+        let expectations: HashSet<Symbol> = program
+            .modules
             .iter()
             .flat_map(|module| module.expectations.iter().copied())
             .collect();
+        let program = builders::desugar(program, &mut cx, &mut earlier.pairings);
+        crate::checked_after(program, &mut cx, &mut earlier)?;
+        earlier.forget(&expectations);
+        loader.forget_syntax();
+        loader.sources = cx.sources;
+        loader.symbols = cx.symbols;
+        earlier.sites = cx.sites;
+        earlier.prelude = Some(cx.prelude);
+        Ok(Self { loader, earlier })
+    }
+
+    fn resolve_standard(
+        loader: &mut Loader,
+        earlier: &mut Earlier,
+    ) -> Result<crate::ResolvedProgram, Diagnostic> {
+        let prelude = PreludeIds::find_among(&loader.view())?;
+        let prelude_module = loader.prelude();
+        let LoadedSources {
+            modules,
+            sources,
+            symbols,
+        } = loader.parts();
+        let resolved = earlier.resolution.resolve(ResolutionInput {
+            modules,
+            from: 0,
+            prelude: prelude_module,
+            dbg: None,
+            sources,
+            symbols,
+            sites: &mut earlier.sites,
+        })?;
+        earlier.modules = modules.len();
         let module_sources = modules.iter().map(|module| module.source).collect();
         let package = modules.iter().map(|module| module.id).collect();
-        let mut cx = Context {
+        let cx = Context {
             sources: std::mem::take(&mut loader.sources),
             symbols: std::mem::take(&mut loader.symbols),
             sites: std::mem::take(&mut earlier.sites),
@@ -106,19 +138,10 @@ impl Library {
             prelude,
             host: None,
         };
-        let program = builders::desugar(
-            h::Program { modules: resolved },
-            &mut cx,
-            &mut earlier.pairings,
-        );
-        crate::checked_after(program, &mut cx, &mut earlier)?;
-        earlier.forget(&expectations);
-        loader.forget_syntax();
-        loader.sources = cx.sources;
-        loader.symbols = cx.symbols;
-        earlier.sites = cx.sites;
-        earlier.prelude = Some(cx.prelude);
-        Ok(Self { loader, earlier })
+        Ok(crate::ResolvedProgram {
+            program: h::Program { modules: resolved },
+            context: cx,
+        })
     }
 
     /// The library as a snapshot: everything it holds, each type in its
@@ -159,11 +182,11 @@ impl Library {
         entry: &Path,
         host: &Path,
         packages: &Packages,
-    ) -> Result<(LoadedProgram, Earlier), Diagnostic> {
-        Ok((
-            self.loader.load_package(entry, host, packages)?,
-            self.earlier,
-        ))
+    ) -> Result<LoadedWithLibrary, Diagnostic> {
+        Ok(LoadedWithLibrary {
+            loaded: self.loader.load_package(entry, host, packages)?,
+            earlier: self.earlier,
+        })
     }
 }
 
@@ -179,10 +202,17 @@ mod tests {
         let checked = library.earlier.typed.clone();
         let entry =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/benchmarks-game/n-body/main.fn");
-        let (loaded, mut earlier) = library
+        let LoadedWithLibrary {
+            loaded,
+            mut earlier,
+        } = library
             .load_package(&entry, &crate::test_host(), &Packages::default())
             .unwrap();
-        let (program, mut cx) = crate::resolve_after(loaded, &mut earlier, false).unwrap();
+        let crate::ResolvedProgram {
+            program,
+            context: mut cx,
+        } = crate::resolve_after(loaded, &mut earlier, crate::platform::DebugMode::Disabled)
+            .unwrap();
         crate::checked_after(program, &mut cx, &mut earlier).unwrap();
         let whole = &earlier.typed;
         let functions = checked.functions.len();

@@ -468,12 +468,15 @@ impl<'a> Callbacks<'a> {
             ExprKind::Is(value, rows) => d::ExprKind::Is(
                 Box::new(self.expr(frame, value)?),
                 rows.iter()
-                    .map(|(pattern, guard)| {
+                    .map(|crate::specialize::GuardedPattern { pattern, guard }| {
                         let guard = guard
                             .as_ref()
                             .map(|guard| self.expr(frame, guard))
                             .transpose()?;
-                        Ok((pattern.clone(), guard))
+                        Ok(d::GuardedPattern {
+                            pattern: pattern.clone(),
+                            guard,
+                        })
                     })
                     .collect::<Result<_, PassError>>()?,
             ),
@@ -494,12 +497,15 @@ impl<'a> Callbacks<'a> {
                         let rows = arm
                             .rows
                             .iter()
-                            .map(|(pattern, guard)| {
+                            .map(|crate::specialize::GuardedPattern { pattern, guard }| {
                                 let guard = guard
                                     .as_ref()
                                     .map(|guard| self.expr(frame, guard))
                                     .transpose()?;
-                                Ok((pattern.clone(), guard))
+                                Ok(d::GuardedPattern {
+                                    pattern: pattern.clone(),
+                                    guard,
+                                })
                             })
                             .collect::<Result<_, PassError>>()?;
                         Ok(d::Arm {

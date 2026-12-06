@@ -122,7 +122,7 @@ fn check_function_values(program: &Program, package: &[ModuleId]) -> Result<(), 
         for clause in clauses {
             if let Err(error) = clause
                 .exprs()
-                .try_for_each(|expression| value(expression, false))
+                .try_for_each(|expression| value(expression, Position::Value))
             {
                 return Err(blamed(program, package, &function.key, error));
             }
@@ -143,7 +143,7 @@ fn blamed(
     let Some(site) = error.at else {
         return error;
     };
-    if package.contains(&site.0) {
+    if package.contains(&site.module) {
         return error;
     }
     let callers = callers(program);
@@ -155,7 +155,10 @@ fn blamed(
                 let mut blamed = located(call, &error.message)
                     .label("this call hands on a function that would be held");
                 blamed.advice.notes = error.advice.notes;
-                blamed.secondary.push((site, "held here".to_owned()));
+                blamed.secondary.push(crate::diagnostic::SiteLabel {
+                    site,
+                    text: "held here".to_owned(),
+                });
                 return blamed;
             }
             if seen.insert(caller) {
@@ -188,22 +191,28 @@ fn callers(program: &Program) -> HashMap<&FunctionKey, Vec<(&FunctionKey, &Expr)
     callers
 }
 
-/// Check `expression`, which is a call's argument or head when `passed`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Position {
+    Call,
+    Value,
+}
+
+/// Check a function value where a call may use it as its head or argument.
 /// A block answers a value: a function stands in none of its lines.
-fn value(expression: &Expr, passed: bool) -> Result<(), PassError> {
-    placed(expression, passed)?;
+fn value(expression: &Expr, position: Position) -> Result<(), PassError> {
+    placed(expression, position)?;
     match &expression.kind {
         ExprKind::DirectCall(..) | ExprKind::Invoke(..) => {
-            expression.try_for_each_child(|inner| value(inner, true))
+            expression.try_for_each_child(|inner| value(inner, Position::Call))
         }
-        ExprKind::Widen(inner) => value(inner, passed),
-        _ => expression.try_for_each_child(|inner| value(inner, false)),
+        ExprKind::Widen(inner) => value(inner, position),
+        _ => expression.try_for_each_child(|inner| value(inner, Position::Value)),
     }
 }
 
 /// A function, which may only go straight into a call, and never one with
 /// no parameters, which is a value.
-fn placed(expression: &Expr, passed: bool) -> Result<(), PassError> {
+fn placed(expression: &Expr, position: Position) -> Result<(), PassError> {
     let TypeKind::Function(signature) = expression.ty.kind() else {
         return Ok(());
     };
@@ -213,7 +222,7 @@ fn placed(expression: &Expr, passed: bool) -> Result<(), PassError> {
             "a definition with no parameters is a value, reached by its name",
         ));
     }
-    if !passed {
+    if position == Position::Value {
         return Err(located(
             expression,
             "a function may only be passed straight into a call",

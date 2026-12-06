@@ -15,6 +15,8 @@
 
 #![allow(clippy::too_many_lines)]
 
+use crate::diagnostic::ModuleSite;
+use crate::literal::{IntegerLiteral, Notation, Sign};
 use rustc_hash::FxHashMap as HashMap;
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -218,7 +220,7 @@ pub(crate) enum Pattern {
     Constructor(Symbol, Vec<Self>),
     Number {
         magnitude: BigUint,
-        negative: bool,
+        sign: Sign,
     },
     /// A range, which only a clause's guard can test for; see
     /// [`Specializer::tested`].
@@ -370,13 +372,13 @@ impl<F: Phase> Expr<F> {
             ExprKind::Is(value, rows) => {
                 visit(value)?;
                 rows.iter()
-                    .filter_map(|(_, guard)| guard.as_ref())
+                    .filter_map(|row| row.guard.as_ref())
                     .try_for_each(visit)
             }
             ExprKind::Match(value, arms) => {
                 visit(value)?;
                 arms.iter().try_for_each(|arm| {
-                    let guards = arm.rows.iter().filter_map(|(_, guard)| guard.as_ref());
+                    let guards = arm.rows.iter().filter_map(|row| row.guard.as_ref());
                     guards.chain([&arm.body]).try_for_each(&mut visit)
                 })
             }
@@ -403,11 +405,11 @@ impl<F: Phase> Expr<F> {
             }
             ExprKind::Is(_, rows) => rows
                 .iter()
-                .for_each(|(pattern, _)| pattern.for_each_bound(visit)),
+                .for_each(|row| row.pattern.for_each_bound(visit)),
             ExprKind::Match(_, arms) => {
                 let rows = arms.iter().flat_map(|arm| &arm.rows);
-                for (pattern, _) in rows {
-                    pattern.for_each_bound(visit);
+                for row in rows {
+                    row.pattern.for_each_bound(visit);
                 }
             }
             ExprKind::Block(body) => {
@@ -460,7 +462,7 @@ pub(crate) enum ExprKind<F: Phase = Callable> {
     /// each choice of the pattern's alternatives, with the tests its
     /// literals ask. Pattern compiling makes each a match, the names it
     /// binds in scope where it holds.
-    Is(Box<Expr<F>>, Vec<(Pattern, Option<Expr<F>>)>),
+    Is(Box<Expr<F>>, Vec<GuardedPattern<F>>),
     /// `value is ( arms )`; see [`crate::hir::ExprKind::Match`]. Pattern
     /// compiling binds it on a line of its own, one decision for every arm.
     Match(Box<Expr<F>>, Vec<Arm<F>>),
@@ -479,12 +481,18 @@ pub(crate) enum Connective {
     Or,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct GuardedPattern<F: Phase = Callable> {
+    pub(crate) pattern: Pattern,
+    pub(crate) guard: Option<Expr<F>>,
+}
+
 /// One arm: a row for each choice of its pattern's alternatives, each
 /// asking the tests its literals do and then the arm's guard, and the
 /// body each answers.
 #[derive(Clone, Debug)]
 pub(crate) struct Arm<F: Phase = Callable> {
-    pub(crate) rows: Vec<(Pattern, Option<Expr<F>>)>,
+    pub(crate) rows: Vec<GuardedPattern<F>>,
     pub(crate) body: Expr<F>,
 }
 
@@ -607,6 +615,27 @@ struct Origin {
     caller: Option<usize>,
     /// How many askers it has above it.
     depth: usize,
+}
+
+struct RowBody {
+    guard: Option<Expr>,
+    body: Body,
+}
+
+struct PatternTests<'a> {
+    next: &'a mut u32,
+    tests: &'a mut Vec<Expr>,
+}
+
+struct BoundSubstitutions<'a> {
+    known: &'a mut HashMap<TypeVariable, Type>,
+    fixed: &'a mut HashMap<TypeVariable, Type>,
+}
+
+struct Conversion<'a> {
+    from_nat: Symbol,
+    written: &'a BigUint,
+    notation: Notation,
 }
 
 struct Specializer<'a> {
@@ -906,10 +935,13 @@ impl<'a> Specializer<'a> {
                 clause,
                 &row,
                 parameters,
-                (guard.clone(), body.clone()),
+                RowBody {
+                    guard: guard.clone(),
+                    body: body.clone(),
+                },
             )?);
         }
-        clauses.push(self.row(module, clause, &last, parameters, (guard, body))?);
+        clauses.push(self.row(module, clause, &last, parameters, RowBody { guard, body })?);
         Ok(clauses)
     }
 
@@ -920,7 +952,7 @@ impl<'a> Specializer<'a> {
         clause: &t::Clause,
         row: &[t::Pattern],
         parameters: &[Type],
-        (guard, body): (Option<Expr>, Body),
+        RowBody { guard, body }: RowBody,
     ) -> Result<Clause, PassError> {
         let mut next = clause.locals;
         let mut tests = Vec::new();
@@ -928,7 +960,18 @@ impl<'a> Specializer<'a> {
             .iter()
             .zip(parameters)
             .map(|(pattern, ty)| {
-                self.tested((module, clause.span), pattern, *ty, (&mut next, &mut tests))
+                self.tested(
+                    ModuleSite {
+                        module,
+                        span: clause.span,
+                    },
+                    pattern,
+                    *ty,
+                    PatternTests {
+                        next: &mut next,
+                        tests: &mut tests,
+                    },
+                )
             })
             .collect::<Result<_, _>>()?;
         let guard = self.joined(module, clause.span, tests, guard);
@@ -948,10 +991,10 @@ impl<'a> Specializer<'a> {
     /// guard asks first.
     fn tested(
         &mut self,
-        (module, span): (ModuleId, crate::ast::Span),
+        ModuleSite { module, span }: ModuleSite,
         pattern: &t::Pattern,
         ty: Type,
-        (next, tests): (&mut u32, &mut Vec<Expr>),
+        PatternTests { next, tests }: PatternTests<'_>,
     ) -> Result<Pattern, PassError> {
         // A range binds nothing it shows: a fresh name, and each end it has
         // asked of that name, through the type's `cmp`.
@@ -968,19 +1011,27 @@ impl<'a> Specializer<'a> {
                 let low = self.natural_numeral(
                     module,
                     span,
-                    (start.magnitude.clone(), start.negative, start.character),
+                    IntegerLiteral {
+                        magnitude: start.magnitude.clone(),
+                        sign: start.sign,
+                        notation: start.notation,
+                    },
                     ty,
                 )?;
-                tests.push(self.at_most((module, span), low, subject.clone(), ty)?);
+                tests.push(self.at_most(ModuleSite { module, span }, low, subject.clone(), ty)?);
             }
             if let Some(end) = end {
                 let high = self.natural_numeral(
                     module,
                     span,
-                    (end.magnitude.clone(), end.negative, end.character),
+                    IntegerLiteral {
+                        magnitude: end.magnitude.clone(),
+                        sign: end.sign,
+                        notation: end.notation,
+                    },
                     ty,
                 )?;
-                tests.push(self.at_most((module, span), subject, high, ty)?);
+                tests.push(self.at_most(ModuleSite { module, span }, subject, high, ty)?);
             }
             return Ok(Pattern::Bind(local));
         }
@@ -991,8 +1042,8 @@ impl<'a> Specializer<'a> {
             )),
             t::Pattern::Number {
                 magnitude,
-                negative,
-                character,
+                sign,
+                notation,
             } => match ty.kind() {
                 TypeKind::Named(name, _) => self
                     .prelude
@@ -1001,7 +1052,7 @@ impl<'a> Specializer<'a> {
                     .find(|word| word.ty == *name)
                     .map(|word| {
                         let kind = NumeralType::Word(word);
-                        if *character {
+                        if *notation == Notation::Character {
                             crate::blessed::character(magnitude, kind, self.prelude).map_err(
                                 |failure| {
                                     failure.advise(located(module, span, &failure.to_string()))
@@ -1009,9 +1060,11 @@ impl<'a> Specializer<'a> {
                             )?;
                         }
                         crate::blessed::numeral(
-                            magnitude.clone(),
-                            *negative,
-                            *character,
+                            IntegerLiteral {
+                                magnitude: magnitude.clone(),
+                                sign: *sign,
+                                notation: *notation,
+                            },
                             kind,
                             self.prelude,
                         )
@@ -1065,7 +1118,14 @@ impl<'a> Specializer<'a> {
         if let Some((constructor, fields)) = fields {
             let fields = fields
                 .into_iter()
-                .map(|(field, ty)| self.tested((module, span), field, ty, (next, tests)))
+                .map(|(field, ty)| {
+                    self.tested(
+                        ModuleSite { module, span },
+                        field,
+                        ty,
+                        PatternTests { next, tests },
+                    )
+                })
                 .collect::<Result<_, _>>()?;
             return Ok(Pattern::Constructor(constructor, fields));
         }
@@ -1077,10 +1137,24 @@ impl<'a> Specializer<'a> {
                 Pattern::List(
                     elements
                         .iter()
-                        .map(|item| self.tested((module, span), item, element, (next, tests)))
+                        .map(|item| {
+                            self.tested(
+                                ModuleSite { module, span },
+                                item,
+                                element,
+                                PatternTests { next, tests },
+                            )
+                        })
                         .collect::<Result<_, _>>()?,
                     rest.as_deref()
-                        .map(|rest| self.tested((module, span), rest, ty, (next, tests)))
+                        .map(|rest| {
+                            self.tested(
+                                ModuleSite { module, span },
+                                rest,
+                                ty,
+                                PatternTests { next, tests },
+                            )
+                        })
                         .transpose()?
                         .map(Box::new),
                 )
@@ -1098,10 +1172,22 @@ impl<'a> Specializer<'a> {
                     self.request(key.clone());
                 }
                 Pattern::Split(Box::new(Split {
-                    front: self.tested((module, span), front, ty, (next, tests))?,
+                    front: self.tested(
+                        ModuleSite { module, span },
+                        front,
+                        ty,
+                        PatternTests { next, tests },
+                    )?,
                     last: last
                         .iter()
-                        .map(|item| self.tested((module, span), item, element, (next, tests)))
+                        .map(|item| {
+                            self.tested(
+                                ModuleSite { module, span },
+                                item,
+                                element,
+                                PatternTests { next, tests },
+                            )
+                        })
                         .collect::<Result<_, _>>()?,
                     len,
                     take,
@@ -1121,7 +1207,12 @@ impl<'a> Specializer<'a> {
                             })?;
                         Ok((
                             *name,
-                            self.tested((module, span), field, field_ty, (next, tests))?,
+                            self.tested(
+                                ModuleSite { module, span },
+                                field,
+                                field_ty,
+                                PatternTests { next, tests },
+                            )?,
                         ))
                     })
                     .collect::<Result<_, PassError>>()?,
@@ -1130,12 +1221,24 @@ impl<'a> Specializer<'a> {
                 members
                     .iter()
                     .zip(types)
-                    .map(|(member, ty)| self.tested((module, span), member, *ty, (next, tests)))
+                    .map(|(member, ty)| {
+                        self.tested(
+                            ModuleSite { module, span },
+                            member,
+                            *ty,
+                            PatternTests { next, tests },
+                        )
+                    })
                     .collect::<Result<_, _>>()?,
             ),
             (t::Pattern::As(local, pattern), _) => Pattern::As(
                 *local,
-                Box::new(self.tested((module, span), pattern, ty, (next, tests))?),
+                Box::new(self.tested(
+                    ModuleSite { module, span },
+                    pattern,
+                    ty,
+                    PatternTests { next, tests },
+                )?),
             ),
             _ => convert_pattern(pattern),
         })
@@ -1340,9 +1443,19 @@ impl<'a> Specializer<'a> {
                 let mut rows = Vec::new();
                 for row in t::Pattern::rows(std::slice::from_ref(pattern)) {
                     let mut tests = Vec::new();
-                    let pattern =
-                        self.tested((module, span), &row[0], value.ty, (&mut next, &mut tests))?;
-                    rows.push((pattern, self.joined(module, span, tests, None)));
+                    let pattern = self.tested(
+                        ModuleSite { module, span },
+                        &row[0],
+                        value.ty,
+                        PatternTests {
+                            next: &mut next,
+                            tests: &mut tests,
+                        },
+                    )?;
+                    rows.push(GuardedPattern {
+                        pattern,
+                        guard: self.joined(module, span, tests, None),
+                    });
                 }
                 self.test_locals = next;
                 ExprKind::Is(Box::new(value), rows)
@@ -1361,12 +1474,18 @@ impl<'a> Specializer<'a> {
                     for row in t::Pattern::rows(std::slice::from_ref(&arm.pattern)) {
                         let mut tests = Vec::new();
                         let pattern = self.tested(
-                            (module, span),
+                            ModuleSite { module, span },
                             &row[0],
                             value.ty,
-                            (&mut next, &mut tests),
+                            PatternTests {
+                                next: &mut next,
+                                tests: &mut tests,
+                            },
                         )?;
-                        rows.push((pattern, self.joined(module, span, tests, guard.clone())));
+                        rows.push(GuardedPattern {
+                            pattern,
+                            guard: self.joined(module, span, tests, guard.clone()),
+                        });
                     }
                     self.test_locals = next;
                     let body = self.expr(module, &arm.body, substitution)?;
@@ -1579,7 +1698,10 @@ impl<'a> Specializer<'a> {
                 while meet(
                     &bound.ty,
                     &scheme.ty,
-                    (substitution, &mut fixed),
+                    BoundSubstitutions {
+                        known: substitution,
+                        fixed: &mut fixed,
+                    },
                     self.symbols,
                 ) {}
                 if substitute_type(&bound.ty, substitution, self.symbols).is_err() {
@@ -1617,17 +1739,17 @@ impl<'a> Specializer<'a> {
             }
             .ok_or_else(|| located(module, span, "a decimal numeral is an `F32` or an `F64`"))?;
             let literal =
-                crate::blessed::decimal(numeral.magnitude.clone(), scale, numeral.negative, float);
+                crate::blessed::decimal(numeral.magnitude.clone(), scale, numeral.sign, float);
             return self.literal(module, span, &literal, ty);
         }
         self.natural_numeral(
             module,
             span,
-            (
-                numeral.magnitude.clone(),
-                numeral.negative,
-                numeral.character,
-            ),
+            IntegerLiteral {
+                magnitude: numeral.magnitude.clone(),
+                sign: numeral.sign,
+                notation: numeral.notation,
+            },
             ty,
         )
     }
@@ -1639,7 +1761,7 @@ impl<'a> Specializer<'a> {
         &mut self,
         module: ModuleId,
         span: crate::ast::Span,
-        (magnitude, negative, character): (BigUint, bool, bool),
+        numeral: IntegerLiteral,
         ty: Type,
     ) -> Result<Expr, PassError> {
         let kind = match ty.kind() {
@@ -1671,11 +1793,11 @@ impl<'a> Specializer<'a> {
             located(module, span, &message)
                 .note("a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`")
         })?;
-        if character {
-            crate::blessed::character(&magnitude, kind, self.prelude)
+        if numeral.notation == Notation::Character {
+            crate::blessed::character(&numeral.magnitude, kind, self.prelude)
                 .map_err(|failure| failure.advise(located(module, span, &failure.to_string())))?;
         }
-        let literal = crate::blessed::numeral(magnitude, negative, character, kind, self.prelude)
+        let literal = crate::blessed::numeral(numeral, kind, self.prelude)
             .map_err(|failure| located(module, span, &failure.to_string()))?;
         self.literal(module, span, &literal, ty)
     }
@@ -1683,7 +1805,7 @@ impl<'a> Specializer<'a> {
     /// `low <= high` at `ty`: the `le` view of what `ty`'s `cmp` answers.
     fn at_most(
         &mut self,
-        (module, span): (ModuleId, crate::ast::Span),
+        ModuleSite { module, span }: ModuleSite,
         low: Expr,
         high: Expr,
         ty: Type,
@@ -1758,10 +1880,18 @@ impl<'a> Specializer<'a> {
             LiteralExpr::Narrowed {
                 from_nat,
                 written,
-                character,
+                notation,
             } => {
-                let value =
-                    self.narrowed(module, span, (*from_nat, written, *character), expected)?;
+                let value = self.narrowed(
+                    module,
+                    span,
+                    Conversion {
+                        from_nat: *from_nat,
+                        written,
+                        notation: *notation,
+                    },
+                    expected,
+                )?;
                 return self.literal(module, span, &value, expected);
             }
             LiteralExpr::Natural(magnitude) => ExprKind::Natural(magnitude.clone()),
@@ -1820,7 +1950,11 @@ impl<'a> Specializer<'a> {
         &self,
         module: ModuleId,
         span: crate::ast::Span,
-        (from_nat, written, character): (Symbol, &BigUint, bool),
+        Conversion {
+            from_nat,
+            written,
+            notation,
+        }: Conversion<'_>,
         expected: Type,
     ) -> Result<LiteralExpr, PassError> {
         let name = match expected.kind() {
@@ -1866,7 +2000,7 @@ impl<'a> Specializer<'a> {
             Narrowed::Rejected(rejected_value) => {
                 let failure = crate::blessed::LiteralElaborationError::TooLarge {
                     written: written.clone(),
-                    character,
+                    notation,
                     name,
                     result: rejected_value,
                 };
@@ -1922,12 +2056,10 @@ fn convert_pattern(pattern: &t::Pattern) -> Pattern {
             Pattern::Constructor(*constructor, fields.iter().map(convert).collect())
         }
         t::Pattern::Number {
-            magnitude,
-            negative,
-            ..
+            magnitude, sign, ..
         } => Pattern::Number {
             magnitude: magnitude.clone(),
-            negative: *negative,
+            sign: *sign,
         },
         t::Pattern::Range(..) => Pattern::Range,
         t::Pattern::Ending(..) => Pattern::Ending,
@@ -1992,10 +2124,7 @@ fn concrete_scheme(scheme: &InferredScheme, symbols: &Symbols) -> Result<Type, P
 fn meet(
     bound: &Ty,
     implementation: &Ty,
-    (known, fixed): (
-        &mut HashMap<TypeVariable, Type>,
-        &mut HashMap<TypeVariable, Type>,
-    ),
+    BoundSubstitutions { known, fixed }: BoundSubstitutions<'_>,
     symbols: &Symbols,
 ) -> bool {
     /// Match `template` against `concrete` where it fits, learning nothing
@@ -2025,7 +2154,12 @@ fn meet(
     let mut learnt = false;
     let mut each = |bounds: &[Ty], implementations: &[Ty]| {
         for (bound, implementation) in bounds.iter().zip(implementations) {
-            learnt |= meet(bound, implementation, (&mut *known, &mut *fixed), symbols);
+            learnt |= meet(
+                bound,
+                implementation,
+                BoundSubstitutions { known, fixed },
+                symbols,
+            );
         }
     };
     match (bound.view(), implementation.view()) {
@@ -2047,7 +2181,7 @@ fn meet(
             learnt |= meet(
                 &bound_result,
                 &implementation_result,
-                (known, fixed),
+                BoundSubstitutions { known, fixed },
                 symbols,
             );
         }

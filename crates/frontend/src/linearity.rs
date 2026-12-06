@@ -133,7 +133,11 @@ fn resources(
                 unreachable!("every definition has a function scheme")
             };
             match parameters.first().map(|ty| ty.view()) {
-                Some(crate::check::View::Named(resource, _)) if routine.consumes => Some(resource),
+                Some(crate::check::View::Named(resource, _))
+                    if routine.effect == crate::platform::ResourceEffect::Consume =>
+                {
+                    Some(resource)
+                }
                 _ => None,
             }
         })
@@ -198,7 +202,7 @@ impl<'a> Facts<'a> {
                     return None;
                 };
                 let routine = platform.routine(cx.symbols.text(provider))?;
-                routine.consumes.then_some(0)
+                (routine.effect == crate::platform::ResourceEffect::Consume).then_some(0)
             })
             .collect();
         let mut constructors = HashMap::default();
@@ -1014,7 +1018,7 @@ impl<'f, 'a> Walk<'f, 'a> {
             // A test whose names nothing sees only looks.
             ExprKind::Is(value, rows) => {
                 self.subject(value);
-                for guard in rows.iter().filter_map(|(_, guard)| guard.as_ref()) {
+                for guard in rows.iter().filter_map(|row| row.guard.as_ref()) {
                     self.lend(guard);
                 }
                 Vec::new()
@@ -1173,17 +1177,17 @@ impl<'f, 'a> Walk<'f, 'a> {
     /// pattern names a part holding a resource; where it fails, it is as
     /// it was. Either way, a value the test shows to hold no resource holds
     /// none.
-    fn test(&mut self, value: &d::Expr, rows: &[(Pattern, Option<d::Expr>)]) -> Outcome {
+    fn test(&mut self, value: &d::Expr, rows: &[d::GuardedPattern]) -> Outcome {
         let whole = self.subject(value);
-        for guard in rows.iter().filter_map(|(_, guard)| guard.as_ref()) {
+        for guard in rows.iter().filter_map(|row| row.guard.as_ref()) {
             self.lend(guard);
         }
         let mut fails = self.states();
         let Some(whole) = whole else {
             return Outcome::alike(fails);
         };
-        let unguarded = rows.iter().filter(|(_, guard)| guard.is_none());
-        let unmatched = unguarded.map(|(pattern, _)| pattern);
+        let unguarded = rows.iter().filter(|row| row.guard.is_none());
+        let unmatched = unguarded.map(|row| &row.pattern);
         let leaves = self.leaves(whole);
         if leaves.iter().all(|leaf| fails[*leaf] == State::Available)
             && !self.facts.unmatched_carries(unmatched, value.ty)
@@ -1192,7 +1196,7 @@ impl<'f, 'a> Walk<'f, 'a> {
                 fails[leaf] = State::Empty;
             }
         }
-        let patterns: Vec<&Pattern> = rows.iter().map(|(pattern, _)| pattern).collect();
+        let patterns: Vec<&Pattern> = rows.iter().map(|row| &row.pattern).collect();
         let apart = self.matched(whole, value, &patterns);
         Outcome {
             on_true: self.states(),
@@ -1386,19 +1390,17 @@ impl<'f, 'a> Walk<'f, 'a> {
             // rows bind the same names, so what the first's guard takes
             // apart every row's does: it is worked out as a condition, and
             // the others looked at.
-            for guard in arm
-                .rows
-                .iter()
-                .skip(1)
-                .filter_map(|(_, guard)| guard.as_ref())
-            {
+            for guard in arm.rows.iter().skip(1).filter_map(|row| row.guard.as_ref()) {
                 self.lend(guard);
             }
             if let Some(whole) = whole {
-                let patterns: Vec<&Pattern> = arm.rows.iter().map(|(pattern, _)| pattern).collect();
+                let patterns: Vec<&Pattern> = arm.rows.iter().map(|row| &row.pattern).collect();
                 self.matched(whole, value, &patterns);
             }
-            if let Some((_, Some(guard))) = arm.rows.first() {
+            if let Some(d::GuardedPattern {
+                guard: Some(guard), ..
+            }) = arm.rows.first()
+            {
                 self.guarded(guard);
             }
             returned.extend(self.value(&arm.body));

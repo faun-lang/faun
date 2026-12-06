@@ -81,7 +81,7 @@ struct Elaborator<'a> {
 
 impl Elaborator<'_> {
     fn clause(&mut self, clause: h::Clause) -> t::Clause {
-        let (signature, bounds) = self.facts.clauses[&clause.site].clone();
+        let super::ClauseSignature { signature, bounds } = self.facts.clauses[&clause.site].clone();
         t::Clause {
             span: clause.span,
             signature,
@@ -132,12 +132,12 @@ impl Elaborator<'_> {
             }
             h::Pattern::Number {
                 magnitude,
-                negative,
-                character,
+                sign,
+                notation,
             } => t::Pattern::Number {
                 magnitude,
-                negative,
-                character,
+                sign,
+                notation,
             },
             h::Pattern::Range(low, high) => t::Pattern::Range(low, high),
             h::Pattern::String(bytes) => t::Pattern::String(bytes),
@@ -171,7 +171,7 @@ impl Elaborator<'_> {
     /// What the member at `site` calls; `bare` where it is named with no
     /// call, `x.name`.
     fn target(&self, site: h::SiteId, bare: bool) -> t::Target {
-        if let Some((owner, member)) = self.facts.bound_sites.get(&site) {
+        if let Some(super::BoundMember { owner, member }) = self.facts.bound_sites.get(&site) {
             t::Target::Bound {
                 owner: *owner,
                 member: *member,
