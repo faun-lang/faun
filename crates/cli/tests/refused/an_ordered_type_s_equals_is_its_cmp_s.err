@@ -4,4 +4,5 @@ error: `Size` declares both `equals` and `cmp`
 4 |   equals : (Size, Size) -> Bool
   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = help: leave `equals` out: an ordered type's `equals` is its `cmp`'s `Eq`
+  = note: two values are equal when `cmp` returns `Eq`
+  = help: remove `equals`

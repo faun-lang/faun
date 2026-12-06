@@ -3,6 +3,20 @@ use super::{
     NumeralOperation, NumeralType, PassError, PendingMethod, PendingNumeral, Reach, Symbol, Ty,
     View, blessed, failure, free_variables, is_never, show,
 };
+use crate::check::{DECIMAL_NOTE, NEVER_RETURNS_HELP, NUMERAL_NOTE};
+
+fn without_point(numeral: &PendingNumeral, float: &str) -> PassError {
+    if numeral.notation == Notation::Character {
+        let message = format!("this character cannot be an `{float}`");
+        return failure(numeral.module, numeral.span, message);
+    }
+    let sign = if numeral.sign.is_negative() { "-" } else { "" };
+    let message = format!("this numeral needs a decimal point to be an `{float}`");
+    failure(numeral.module, numeral.span, message).help(format!(
+        "write a decimal point: `{sign}{}.0`",
+        numeral.magnitude
+    ))
+}
 
 impl Checker<'_> {
     /// Mark unresolved receivers that this numeral's default may decide. Retain
@@ -80,22 +94,13 @@ impl Checker<'_> {
                 let error = failure(
                     numeral.module,
                     numeral.span,
-                    format!(
-                        "a decimal numeral cannot be a `{}`: it is a float, an `F32` or an `F64`",
-                        show(ty, &self.names)
-                    ),
-                );
+                    format!("this numeral cannot be a `{}`", show(ty, &self.names)),
+                )
+                .note(DECIMAL_NOTE);
                 return Err(self.explain_recorded(error, at, Some(ty)));
             }
             (None, Some(float)) => {
-                return Err(failure(
-                    numeral.module,
-                    numeral.span,
-                    format!(
-                        "a numeral with no point is not a float: write the `{}` with one, as `3.0`",
-                        float.name
-                    ),
-                ));
+                return Err(without_point(numeral, &float.name));
             }
             (None, None) => {}
         }
@@ -122,20 +127,25 @@ impl Checker<'_> {
             // conversion only if the type provides it.
             _ => {
                 let shown = show(ty, &self.names);
-                let message = format!("a numeral cannot be a `{shown}`");
+                let message = format!("this numeral cannot be a `{shown}`");
                 let error = failure(numeral.module, numeral.span, message)
                     .label(format!("expected `{shown}`, found a numeral"))
-                    .note("a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`");
+                    .note(if is_never(&ty) {
+                        "no value has type `[]`"
+                    } else {
+                        NUMERAL_NOTE
+                    });
                 let error = self.explain_recorded(error, at, Some(ty));
                 let converts = matches!(ty.view(), View::Named(owner, _)
                     if self.symbols.find("of_nat").and_then(|of_nat| self.methods.get(&of_nat))
                         .is_some_and(|owned| owned.iter().any(|method| method.owner == owner)));
-                return Err(if converts {
-                    error.help(format!("make one from a `Nat` with `{shown}.of_nat`"))
+                return Err(if converts && !numeral.sign.is_negative() {
+                    error.help(format!(
+                        "build one from a `Nat`: `{shown}.of_nat({})`",
+                        numeral.magnitude
+                    ))
                 } else if is_never(&ty) {
-                    error.note(
-                        "no value has type `[]`, so end the body with a call that never returns, such as `host.exit!(0)`",
-                    )
+                    error.help(NEVER_RETURNS_HELP)
                 } else {
                     error
                 });

@@ -1,5 +1,7 @@
-error: `Bool` has no field or method `mul`
+error: `Bool` has no method `mul`
  --> a_bound_is_met_at_the_use.fn:6:37
   |
 6 | main!(host) -> host.exit!(U8.of_nat(double(True).to_nat()))
   |                                     ^^^^^^
+  |
+  = note: `double` needs `mul`

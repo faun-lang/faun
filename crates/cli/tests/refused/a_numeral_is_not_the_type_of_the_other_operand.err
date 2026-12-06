@@ -1,4 +1,4 @@
-error: a numeral cannot be a `Str`
+error: this numeral cannot be a `Str`
  --> a_numeral_is_not_the_type_of_the_other_operand.fn:2:9
   |
 2 | f(s) -> 1 == s

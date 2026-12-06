@@ -5,4 +5,4 @@ error: `add` takes 2 arguments, but 1 was given
   |               ^^^--- an argument of type `Nat` is missing
   |
   = help: provide the argument: `add(…, /* Nat */)`
-  = help: there is no partial application: to take the rest later, write a lambda, as `|x| add(…, x)`
+  = help: write a lambda to pass the rest later: `|x| add(…, x)`

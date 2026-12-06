@@ -1,7 +1,8 @@
-error: `Pair` contains the unordered record `{aardvark: Nat, zebra: Nat}`, so the compiler cannot derive its `cmp`
+error: the compiler cannot derive `cmp` for `Pair`
  --> a_record_shows_its_fields_in_the_order_of_their_names_not_the_order_first_met.fn:2:3
   |
 2 |   cmp : (Pair, Pair) -> Order
   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = help: write `cmp`'s clauses in `Pair`'s block, as `cmp(Pair(a), Pair(b)) -> a.aardvark.cmp(b.aardvark)`
+  = note: `Pair` contains `{aardvark: Nat, zebra: Nat}`, and a record has no order
+  = help: write a `cmp` clause in the block of `Pair`: `cmp(Pair(a), Pair(b)) -> a.aardvark.cmp(b.aardvark)`

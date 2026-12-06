@@ -1,0 +1,8 @@
+empty : a where a.zero : a, a.make : Nat -> a
+empty = a.none
+
+x : a where a.zero : a, a.make : Nat -> a
+x = a.make
+
+y : a where a.zero : a, a.make : Nat -> a
+y = a.make(1, 2)

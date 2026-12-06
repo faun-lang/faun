@@ -2,8 +2,10 @@ use super::{
     Advised, Cause, Checker, ClauseExpectation, ClauseJoin, ClauseType, Coverage, CoverageRow,
     FUNCTION_USE_NOTE, Finish, JoinConstraint, Marks, ModuleId, ModuleSite, PassError,
     PendingClosing, PendingNumeral, PendingTag, Scheme, TagPosition, Ty, TypedSpan,
-    UNIT_BLOCK_NOTE, View, collect_pattern_locals, failure, h, show,
+    UNDECLARED_CONSTRUCTOR, UNIT_BLOCK_NOTE, View, collect_pattern_locals, failure, h,
+    miscounted_fields, show,
 };
+use crate::diagnostic::defect;
 
 impl Checker<'_> {
     pub(super) fn check_clause(
@@ -34,7 +36,12 @@ impl Checker<'_> {
             bounds: self.current.clone(),
         });
         let View::Function(parameters, result) = self.infer.resolve(function).view() else {
-            return Err(failure(module, clause.span, "definition is not a function"));
+            return Err(
+                defect("a definition's type is not a function").at(ModuleSite {
+                    module,
+                    span: clause.span,
+                }),
+            );
         };
         let mut locals = vec![None; usize::try_from(clause.locals).expect("u32 fits usize")];
         for (at, (pattern, parameter)) in clause.patterns.iter().zip(parameters.iter()).enumerate()
@@ -216,10 +223,9 @@ impl Checker<'_> {
                     return self.infer.unify(expected, bound).map_err(|_| {
                         let first = show(self.infer.resolve(bound), &self.names);
                         let other = show(self.infer.resolve(expected), &self.names);
-                        let message = "the alternatives of this `|` bind a name at different types";
-                        failure(module, span, message).label(format!(
-                            "bound as `{first}` by one alternative and as `{other}` by another"
-                        ))
+                        failure(module, span, "this `|` binds one name to two types").label(
+                            format!("one alternative binds a `{first}`, and another a `{other}`"),
+                        )
                     });
                 }
                 locals[local.index()] = Some(Scheme {
@@ -240,7 +246,7 @@ impl Checker<'_> {
             }
             h::Pattern::Constructor(constructor, fields) => {
                 let Some(scheme) = self.constructors.get(constructor).cloned() else {
-                    return Err(failure(module, span, "constructor has no declared type"));
+                    return Err(defect(UNDECLARED_CONSTRUCTOR).at(ModuleSite { module, span }));
                 };
                 let ty = self.infer.instantiate(&scheme);
                 let (parameters, result) = match ty.view() {
@@ -248,11 +254,14 @@ impl Checker<'_> {
                     _ => (&[][..], ty),
                 };
                 if fields.len() != parameters.len() {
-                    return Err(failure(
-                        module,
-                        span,
-                        "constructor pattern has the wrong number of fields",
-                    ));
+                    let name = self.symbols.spelling(*constructor);
+                    return Err(miscounted_fields(
+                        name,
+                        parameters.len(),
+                        fields.len(),
+                        TagPosition::Pattern,
+                    )
+                    .at(module, span));
                 }
                 self.unify_pattern_at(module, span, expected, &result)?;
                 for (field, parameter) in fields.iter().zip(parameters.iter()) {

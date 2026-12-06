@@ -3,3 +3,5 @@ error: `Count` has no field or method `x`
    |
 10 | main!(host) -> host.exit!(U8.of_nat(x_of(Count.of(1))))
    |                                     ^^^^
+   |
+   = note: `x_of` needs `x`

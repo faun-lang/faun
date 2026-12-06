@@ -1,7 +1,7 @@
-error: the type variable `a` has no field or method `not`
+error: type variable `a` has no field or method `not`
  --> a_signed_body_has_only_the_members_its_bounds_give.fn:4:12
   |
 4 | flip(x) -> x.not()
   |            ^^^^^^^
   |
-  = help: write `a.not : a -> a` in the signature's `where`
+  = help: add a bound to the signature's `where`: `a.not : a -> a`

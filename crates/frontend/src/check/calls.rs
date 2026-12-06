@@ -71,11 +71,12 @@ impl Checker<'_> {
             })
             .copied()
         else {
-            return Err(failure(
-                module,
-                span,
-                format!("no `where` bound gives `{}`", spelled(self)),
-            ));
+            let name = self.symbols.text(variable);
+            let member = self.symbols.text(member);
+            let message = format!("type variable `{name}` has no member `{member}`");
+            return Err(failure(module, span, message).help(format!(
+                "add a bound to the signature's `where`: `{name}.{member} : …`"
+            )));
         };
         let View::Function(parameters, result) = bound.ty.view() else {
             unreachable!("a bound's member is a function")
@@ -89,21 +90,16 @@ impl Checker<'_> {
                     .help(format!("remove the parentheses: `{spelled}`")));
             }
             None => {
-                return Err(failure(
-                    module,
-                    span,
-                    format!(
-                        "a member a bound gives is called: write `{}(…)`",
-                        spelled(self)
-                    ),
-                ));
+                let spelled = spelled(self);
+                let message = format!("`{spelled}` is a function, not a value");
+                return Err(failure(module, span, message).help(format!("call it: `{spelled}(…)`")));
             }
             Some(arguments) => arguments,
         };
         if parameters.len() != arguments.len() {
             return Err(failure(
                 module,
-                span,
+                head.span,
                 format!(
                     "`{}` takes {}, but {} given",
                     spelled(self),
@@ -296,20 +292,22 @@ impl Checker<'_> {
     ) -> PassError {
         let (parameter_count, argument_count) = (parameters.len(), arguments.len());
         let name = match head.kind {
-            h::ExprKind::Global(global) => Some(self.symbols.spelling(global)),
+            h::ExprKind::Global(name) | h::ExprKind::Constructor(name) => {
+                Some(self.symbols.spelling(name))
+            }
             _ => None,
         };
-        let called = name.map_or_else(
-            || "the function called".to_owned(),
-            |name| format!("`{name}`"),
-        );
+        let (called, noun) = match (&head.kind, name) {
+            (h::ExprKind::Constructor(_), Some(name)) => (format!("constructor `{name}`"), "field"),
+            (_, Some(name)) => (format!("`{name}`"), "argument"),
+            (_, None) => ("this function".to_owned(), "argument"),
+        };
         let message = format!(
             "{called} takes {}, but {} given",
-            counted(parameter_count, "argument"),
+            counted(parameter_count, noun),
             given(argument_count)
         );
         let error = failure(module, head.span, message);
-        let name = name.unwrap_or("f");
         if argument_count > parameter_count {
             let extra: Vec<_> = arguments[parameter_count..]
                 .iter()
@@ -342,11 +340,9 @@ impl Checker<'_> {
             },
             &missing,
         );
-        if argument_count == 0 {
+        let Some(name) = name.filter(|_| argument_count > 0) else {
             return error;
-        }
-        // Suggest a lambda supplying the remaining arguments because calls are
-        // fully applied.
+        };
         let rest: Vec<String> = if missing.len() == 1 {
             vec!["x".to_owned()]
         } else {
@@ -354,9 +350,7 @@ impl Checker<'_> {
         };
         let rest = rest.join(", ");
         let lambda = format!("|{rest}| {name}(…, {rest})");
-        error.help(format!(
-            "there is no partial application: to take the rest later, write a lambda, as `{lambda}`"
-        ))
+        error.help(format!("write a lambda to pass the rest later: `{lambda}`"))
     }
 
     /// Unwrap the success of a `Result` and add its failure to the enclosing
@@ -376,11 +370,10 @@ impl Checker<'_> {
         // Settle the operand first so the join sees the producer's own row.
         self.settle(marks)?;
         let Some(Some(join)) = self.return_joins.last().copied() else {
-            return Err(failure(
-                module,
-                span,
-                "a guard cannot use `?` to return early from a clause or lambda",
-            ));
+            return Err(
+                failure(module, span, "this guard cannot return early with `?`")
+                    .help("match the `Result` in the clause's body"),
+            );
         };
         // An early `Err` counts as a result input.
         self.record_return_input(join);
@@ -419,7 +412,7 @@ impl Checker<'_> {
     ) -> Result<Symbol, PassError> {
         self.symbols
             .find(name)
-            .ok_or_else(|| failure(module, span, format!("no method `{name}` is in scope")))
+            .ok_or_else(|| failure(module, span, format!("unknown method `{name}`")))
     }
 
     pub(super) fn unify_at(
@@ -463,10 +456,16 @@ impl Checker<'_> {
                 return error.did_you_mean(Some(similar));
             }
             if reason.written_rest() {
-                let them = if tags.len() == 1 { "it" } else { "them" };
-                return error.help(format!(
-                    "a body names only the tags its row writes: write {them} there, before the `*`"
-                ));
+                let tags: Vec<_> = tags
+                    .iter()
+                    .map(|tag| format!("`{}`", self.symbols.spelling(*tag)))
+                    .collect();
+                return error
+                    .note("the caller chooses the tags that `*` stands for")
+                    .help(format!(
+                        "add {} to the row, before the `*`",
+                        tags.join(" and ")
+                    ));
             }
             return error;
         }

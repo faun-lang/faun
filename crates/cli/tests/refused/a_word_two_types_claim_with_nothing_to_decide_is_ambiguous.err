@@ -4,5 +4,5 @@ error: constructor `Failed` is ambiguous here
 6 | orphan(m) -> Failed(m)
   |              ^^^^^^^^^
   |
-  = note: this reference is ambiguous between `Match.Failed` and `Parse.Failed`
-  = help: qualify it, or let a signature decide
+  = note: more than one type has it
+  = help: name the type: `Match.Failed` or `Parse.Failed`

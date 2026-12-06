@@ -1,4 +1,4 @@
-error: a numeral cannot be a `Money`
+error: `bumped` needs a numeral type, not a `Money`
   --> a_generic_numeral_is_refused_where_a_type_taking_none_is_handed.fn:17:35
    |
 14 | bumped(amount) -> amount + 3

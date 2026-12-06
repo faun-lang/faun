@@ -1,8 +1,8 @@
-error: the bare `Failed` reads as `Match.Failed` here
+error: `Failed` is `Match.Failed` here, not `Parse.Failed`
  --> inside_a_block_the_block_s_word_is_its_own_constructor.fn:6:15
   |
 6 |   wrong(n) -> Failed(n)
   |               ^^^^^^^^^
   |
-  = note: inside `Match`'s block, a bare constructor is `Match`'s own
-  = help: write `Parse.Failed` for `Parse`'s
+  = note: inside the block of `Match`, its own constructors need no type name
+  = help: name the other type: `Parse.Failed`

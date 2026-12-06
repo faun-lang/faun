@@ -87,7 +87,7 @@ impl<'a> Checker<'a> {
             causes: HashMap::default(),
             defined,
             clause_marks: None,
-            prefix_helps: HashMap::default(),
+            prefixes: HashMap::default(),
             bounds,
             variable_names,
             partial,

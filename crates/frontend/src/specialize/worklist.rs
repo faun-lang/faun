@@ -218,8 +218,8 @@ impl<'a> Specializer<'a> {
             let name = self.symbols.spelling(key.name);
             let message = format!("this recursive call uses `{name}` at a larger type");
             return Err(located(at.module, at.span, &message)
-                .note("each recursive call would require another definition")
-                .help("recurse at the types the definition was given"));
+                .note("the compiler builds a definition for each type, without end")
+                .help(format!("pass `{name}` arguments of the same types")));
         }
         let index = self.enqueue(key);
         self.instances_by_call_site
@@ -303,7 +303,7 @@ impl<'a> Specializer<'a> {
         let name = self.symbols.spelling(function.name);
         if is_signed(bound.ty) {
             let member = self.symbols.text(bound.member);
-            let message = format!("the `{member}` bound of `{name}` has a type nothing determines");
+            let message = format!("`{name}` bounds `{member}` with a type that no call determines");
             return located(function.module, clause.span, &message)
                 .help("name each of the bound's types in a parameter or the result");
         }

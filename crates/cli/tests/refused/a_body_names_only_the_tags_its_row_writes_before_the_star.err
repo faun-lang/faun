@@ -1,7 +1,8 @@
-error: `Denied` is not a tag of `[NotFound, *]`: its `*` permits tags chosen by the caller
+error: `[NotFound, *]` has no tag `Denied`
  --> a_body_names_only_the_tags_its_row_writes_before_the_star.fn:6:10
   |
 6 | describe(Denied) -> 2
   |          ^^^^^^
   |
-  = help: a body names only the tags its row writes: write it there, before the `*`
+  = note: the caller chooses the tags that `*` stands for
+  = help: add `Denied` to the row, before the `*`

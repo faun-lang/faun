@@ -1,4 +1,4 @@
-error: a numeral cannot be a `Bool`
+error: this numeral cannot be a `Bool`
  --> an_expectation_must_be_a_bool.fn:3:8
   |
 3 | expect 3

@@ -1,0 +1,21 @@
+error: type variable `a` has no member `none`
+ --> a_member_of_a_type_variable_is_used_as_its_bound_says.fn:2:9
+  |
+2 | empty = a.none
+  |         ^^^^^^
+  |
+  = help: add a bound to the signature's `where`: `a.none : …`
+
+error: `a.make` is a function, not a value
+ --> a_member_of_a_type_variable_is_used_as_its_bound_says.fn:5:5
+  |
+5 | x = a.make
+  |     ^^^^^^
+  |
+  = help: call it: `a.make(…)`
+
+error: `a.make` takes 1 argument, but 2 were given
+ --> a_member_of_a_type_variable_is_used_as_its_bound_says.fn:8:5
+  |
+8 | y = a.make(1, 2)
+  |     ^^^^^^

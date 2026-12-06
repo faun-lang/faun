@@ -1,0 +1,2 @@
+apply : ((Nat, Nat) -> Nat) -> Nat
+apply(f) -> f(1)

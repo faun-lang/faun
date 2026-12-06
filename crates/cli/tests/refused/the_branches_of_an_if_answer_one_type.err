@@ -1,4 +1,4 @@
-error: `if` and `else` have incompatible types
+error: these `if` branches have incompatible types
  --> the_branches_of_an_if_answer_one_type.fn:4:40
   |
 4 | label(n) -> if n == 0 then "none" else n

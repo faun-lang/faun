@@ -5,6 +5,8 @@ use super::{
     match_type, scheme_result, substitute_type, surface_type, t,
 };
 
+use crate::check::{DECIMAL_NOTE, NUMERAL_NOTE};
+
 impl Specializer<'_> {
     /// A numeral at its type here: elaborated by checking where that type
     /// was known there, and here where it was generic.
@@ -22,7 +24,10 @@ impl Specializer<'_> {
                 }
                 _ => None,
             }
-            .ok_or_else(|| located(module, span, "a decimal numeral is an `F32` or an `F64`"))?;
+            .ok_or_else(|| {
+                self.not_numeric(ModuleSite { module, span }, ty)
+                    .note(DECIMAL_NOTE)
+            })?;
             let literal =
                 crate::blessed::decimal(numeral.magnitude.clone(), scale, numeral.sign, float);
             return self.literal(module, span, &literal, ty);
@@ -69,14 +74,8 @@ impl Specializer<'_> {
             _ => None,
         }
         .ok_or_else(|| {
-            let message = match ty.kind() {
-                TypeKind::Named(name, _) => {
-                    format!("a numeral cannot be a `{}`", self.symbols.spelling(*name))
-                }
-                _ => "a numeral cannot be of this type".to_owned(),
-            };
-            located(module, span, &message)
-                .note("a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`")
+            self.not_numeric(ModuleSite { module, span }, ty)
+                .note(NUMERAL_NOTE)
         })?;
         if numeral.notation == Notation::Character {
             crate::blessed::character(&numeral.magnitude, kind, self.prelude)
@@ -85,6 +84,19 @@ impl Specializer<'_> {
         let literal = crate::blessed::numeral(numeral, kind, self.prelude)
             .map_err(|failure| located(module, span, &failure.to_string()))?;
         self.literal(module, span, &literal, ty)
+    }
+
+    fn not_numeric(&self, ModuleSite { module, span }: ModuleSite, ty: Type) -> PassError {
+        let message = match ty.kind() {
+            TypeKind::Named(name, _) => {
+                format!(
+                    "this numeral cannot be a `{}`",
+                    self.symbols.spelling(*name)
+                )
+            }
+            _ => "this numeral cannot have the type it is used at".to_owned(),
+        };
+        located(module, span, &message)
     }
 
     /// `low <= high` at `ty`: the `le` view of what `ty`'s `cmp` answers.
@@ -105,7 +117,7 @@ impl Specializer<'_> {
         let bool_ty = Type::named(self.prelude.bool_, Vec::new());
         let target = self
             .implementation(ty, cmp)
-            .map_err(|_| located(module, span, "a range is tested with its type's `cmp`"))?;
+            .map_err(|_| defect("a range's type has no `cmp`").at(site))?;
         let compare = self
             .method_key(target, ty, std::slice::from_ref(&ty), order)
             .or_defect_at(site)?;
@@ -273,13 +285,7 @@ impl Specializer<'_> {
             },
             _ => None,
         }
-        .ok_or_else(|| {
-            located(
-                module,
-                span,
-                &format!("`{name}.from_nat` must take a `Nat` and return a `Result` to allow numerals of type `{name}`"),
-            )
-        })?;
+        .ok_or_else(|| defect(format!("`{name}.from_nat` does not return a `Result`")).at(site))?;
         let mut substitution = HashMap::default();
         match_type(&ok, expected, &mut substitution).or_defect_at(site)?;
         let key = FunctionKey {

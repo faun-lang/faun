@@ -1,0 +1,7 @@
+nested(x) -> [x, [x]]
+
+f : [A(Nat), B] -> Nat
+f(A(1)) -> 1
+f(_) -> 2
+g : [A(Nat, Nat)] -> Nat
+g(r) -> f(r)

@@ -1,5 +1,8 @@
-error: `hash_into` without a body is derived, and is derived only as `(Point, h) -> h`
+error: the compiler cannot derive `hash_into` with this type
  --> a_derived_hash_into_feeds_any_hasher.fn:2:3
   |
 2 |   hash_into : (Point, U64) -> U64
   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: a member without clauses is derived
+  = help: write its clauses, or change its type: `hash_into : (Point, h) -> h`

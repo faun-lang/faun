@@ -3,3 +3,5 @@ error: `(Nat, Nat)` has no field or method `x`
   |
 6 | main!(host) -> host.exit!(U8.of_nat(x_of((1, 2))))
   |                                     ^^^^
+  |
+  = note: `x_of` needs `x`

@@ -4,5 +4,5 @@ error: this recursive call uses `nest` at a larger type
 5 | nest(x, n) -> 1 + nest([x], n - 1)
   |                   ^^^^
   |
-  = note: each recursive call would require another definition
-  = help: recurse at the types the definition was given
+  = note: the compiler builds a definition for each type, without end
+  = help: pass `nest` arguments of the same types

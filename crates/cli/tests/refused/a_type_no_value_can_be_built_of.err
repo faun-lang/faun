@@ -1,7 +1,8 @@
-error: `Node` has no values: building one needs another
+error: type `Node` has no values
  --> a_type_no_value_can_be_built_of.fn:4:1
   |
 4 | Node : {file: File, next: Node}
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = help: add a constructor with no recursive fields, like the empty list
+  = note: a `Node` would contain recursive values without end
+  = help: add a constructor without recursive fields, such as `Empty`

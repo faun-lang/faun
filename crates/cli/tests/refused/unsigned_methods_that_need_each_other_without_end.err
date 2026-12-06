@@ -1,8 +1,8 @@
-error: cannot infer a type needed to resolve `since`
+error: the compiler cannot infer which `since` this calls
  --> unsigned_methods_that_need_each_other_without_end.fn:6:8
   |
 6 | expect Monday.until(Friday) == 4
   |        ^^^^^^^^^^^^^^^^^^^^
   |
-  = note: `Day`'s `until` needs `since` for an inferred type written as `_`
-  = help: let a signature decide it
+  = note: `until` on a `Day` needs the `since` of an unknown type, `_`
+  = help: give the value a type in a signature

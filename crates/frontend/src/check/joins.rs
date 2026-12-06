@@ -240,8 +240,8 @@ impl Checker<'_> {
         let is_missing_tag = matches!(reason, Mismatch::NotAmong { .. })
             || self.missing_constructor(&ty, result_ty).is_some();
         let title = match kind {
-            JoinKind::Branches => Some("`if` and `else` have incompatible types"),
-            JoinKind::Arms => Some("`is` arms have incompatible types"),
+            JoinKind::Branches => Some("these `if` branches have incompatible types"),
+            JoinKind::Arms => Some("these `is` arms have incompatible types"),
             JoinKind::Value(_) | JoinKind::Returns(_) | JoinKind::Lambda(_) | JoinKind::Expect => {
                 None
             }
@@ -269,7 +269,7 @@ impl Checker<'_> {
             error
         };
         if is_never(&self.infer.resolve(result_ty)) {
-            error.help("end the body with a call that never returns, such as `host.exit!(0)`")
+            error.help(super::NEVER_RETURNS_HELP)
         } else {
             error
         }

@@ -1,5 +1,8 @@
-error: `equals` without a body is derived, and is derived only as `(Point, Point) -> Bool`
+error: the compiler cannot derive `equals` with this type
  --> a_member_without_a_body_is_derived_only_over_its_own_type.fn:2:3
   |
 2 |   equals : (Point, Nat) -> Bool
   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: a member without clauses is derived
+  = help: write its clauses, or change its type: `equals : (Point, Point) -> Bool`

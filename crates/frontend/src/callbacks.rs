@@ -631,10 +631,10 @@ fn callback(frame: &Frame, expression: &Expr) -> Result<CallbackValue<d::Expr>, 
                 .iter()
                 .any(|callback| callback.contains_lambda(&frame.owner, site))
             {
-                let message = "this lambda wraps the callback it receives and passes itself as the next callback";
+                let message = "this lambda wraps another one in each recursive call";
                 return Err(located(expression, message)
-                    .note("each recursive call would require another definition")
-                    .help("recurse on data that says what to call instead"));
+                    .note("the compiler builds a definition for each lambda, without end")
+                    .help("pass data in place of the lambda, and choose the call from it"));
             }
             let lambda = LambdaCallback {
                 owner: frame.owner.clone(),

@@ -19,11 +19,13 @@ error: mismatched types
   = note: expected `Account`
              found `Nat`
 
-error: `Str` has no field or method `add`
+error: `Str` has no method `add`
  --> type_errors_in_a_type_s_methods_are_all_reported.fn:9:10
   |
 9 |   expect Account.open("Ada").label() == "Ada 0"
   |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `Account.label` needs `add`
 
 error: mismatched types
   --> type_errors_in_a_type_s_methods_are_all_reported.fn:17:19

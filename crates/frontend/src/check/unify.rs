@@ -10,6 +10,7 @@ use std::cell::RefCell;
 use super::render::{TypeNames, show};
 use super::ty::{TagList, Ty, View};
 use crate::Symbol;
+use crate::diagnostic::counted;
 
 /// Represent a record field as a row entry with one type.
 pub(super) type Tag = (Symbol, &'static [Ty]);
@@ -112,7 +113,10 @@ impl Mismatch {
         match self {
             Self::Reason(reason) => (*reason).to_owned(),
             Self::Fields(one, other) => {
-                format!("one tag is written with {one} and with {other} fields")
+                format!(
+                    "a tag has {} in one type and {other} in the other",
+                    counted(*one, "field")
+                )
             }
             Self::NotAmong { tags: fields, row } if matches!(row.view(), View::Record(..)) => {
                 let mut fields = fields.clone();
@@ -122,7 +126,7 @@ impl Mismatch {
                     .map(|field| format!("`{}`", symbols.text(*field)))
                     .collect();
                 format!(
-                    "the record `{}` has no field {}",
+                    "`{}` has no field {}",
                     show(*row, names),
                     fields.join(" or ")
                 )
@@ -134,17 +138,7 @@ impl Mismatch {
                     .iter()
                     .map(|tag| format!("`{}`", symbols.spelling(*tag)))
                     .collect();
-                let (subject, verb) = if tags.len() == 1 {
-                    (tags[0].clone(), "is not a tag")
-                } else {
-                    (tags.join(" and "), "are not tags")
-                };
-                let others = if self.written_rest() {
-                    ": its `*` permits tags chosen by the caller"
-                } else {
-                    ""
-                };
-                format!("{subject} {verb} of `{}`{others}", show(*row, names))
+                format!("`{}` has no tag {}", show(*row, names), tags.join(" or "))
             }
         }
     }
@@ -347,7 +341,9 @@ impl Infer {
 
     fn bind_checked(&mut self, id: u32, ty: Ty) -> Result<(), Mismatch> {
         if contains(ty, id) {
-            Err(Mismatch::Reason("a type would contain itself"))
+            Err(Mismatch::Reason(
+                "the unknown type `_` would contain itself",
+            ))
         } else {
             self.bind(id, ty);
             Ok(())
@@ -535,7 +531,7 @@ impl Infer {
                         Ok(())
                     } else {
                         Err(Mismatch::Reason(
-                            "rows that share a rest must contain the same entries",
+                            "two rows with the same rest have different entries",
                         ))
                     };
                 }
@@ -566,7 +562,7 @@ impl Infer {
             }
             (Some(View::Rigid(_)), Some(View::Rigid(_))) => Err(Mismatch::Reason(OTHER_REST)),
             _ => Err(Mismatch::Reason(
-                "a `*` a signature writes is a rest its caller chooses, so a row with it is not a closed one",
+                "the caller chooses what `*` stands for, and the other type has none",
             )),
         }
     }
@@ -819,4 +815,5 @@ impl TyEmbedding {
 pub(super) const INCOMPATIBLE: &str = "incompatible types";
 
 /// Explain why independently quantified rigid tails cannot unify.
-pub(super) const OTHER_REST: &str = "each `*` a signature writes is a rest of its own, which its caller chooses, so a row with one `*` is not a row with another";
+pub(super) const OTHER_REST: &str =
+    "each `*` in a signature stands for a different rest, which the caller chooses";

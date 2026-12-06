@@ -1,8 +1,8 @@
-error: `fd_put!` has a signature and no clauses
+error: `fd_put!` needs a clause
  --> only_the_host_leaves_a_definition_for_its_target_to_answer.fn:5:1
   |
 5 | fd_put! : (U32, List(U8)) -> Nat
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = note: only the host may declare a routine that the target implements
-  = help: write the clauses of `fd_put!`
+  = note: only the host can declare a definition without one
+  = help: write a clause: `fd_put!(_, _) -> …`

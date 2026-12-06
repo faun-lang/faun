@@ -39,13 +39,27 @@ fn externals(
         .as_ref()
         .map_or_else(crate::ast::Span::default, |signature| signature.span);
     let name = symbols.spelling(function.name);
-    Err(failure(
-        function.module,
-        span,
-        format!("`{name}` has a signature and no clauses"),
+    Err(
+        failure(function.module, span, format!("`{name}` needs a clause"))
+            .note("only the host can declare a definition without one")
+            .help(format!(
+                "write a clause: `{}`",
+                empty_clause(function, symbols)
+            )),
     )
-    .note("only the host may declare a routine that the target implements")
-    .help(format!("write the clauses of `{name}`")))
+}
+
+fn empty_clause(function: &n::Function, symbols: &Symbols) -> String {
+    let name = symbols.spelling(function.name);
+    let name = name.rsplit_once('.').map_or(name, |(_, member)| member);
+    let count = function
+        .signature
+        .as_ref()
+        .map_or(0, |signature| signature.parameters.len());
+    match count {
+        0 => format!("{name} = …"),
+        _ => format!("{name}({}) -> …", vec!["_"; count].join(", ")),
+    }
 }
 
 /// Reject recursive types such as `Nest(a) : [Flat(a), Deeper(Nest((a, a)))]`
@@ -78,13 +92,21 @@ fn check_regular_recursion(
             });
             if grows {
                 let name = symbols.spelling(declared.name);
+                let parameters: Vec<_> = declared
+                    .parameters
+                    .iter()
+                    .map(|parameter| symbols.text(*parameter))
+                    .collect();
                 return Err(failure(
                     declared.module,
                     declared.span,
-                    format!("`{name}` contains itself with larger type arguments"),
+                    format!("type `{name}` contains itself at a larger type"),
                 )
-                .note("every size of it would be a type of its own, without end")
-                .help("use the type parameters from its declaration for the recursive reference"));
+                .note("each level would be a larger type, without end")
+                .help(format!(
+                    "write the inner type as it is declared: `{name}({})`",
+                    parameters.join(", ")
+                )));
             }
         }
     }
@@ -131,9 +153,12 @@ fn check_inhabited(data: &HashMap<Symbol, n::Data>, symbols: &Symbols) -> Result
     Err(failure(
         declared.module,
         declared.span,
-        format!("`{name}` has no values: building one needs another"),
+        format!("type `{name}` has no values"),
     )
-    .help("add a constructor with no recursive fields, like the empty list"))
+    .note(format!(
+        "a `{name}` would contain recursive values without end"
+    ))
+    .help("add a constructor without recursive fields, such as `Empty`"))
 }
 
 /// Treat type variables, functions, and the empty row as inhabited for this

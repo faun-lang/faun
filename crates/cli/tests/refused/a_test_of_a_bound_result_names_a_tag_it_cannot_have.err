@@ -1,4 +1,4 @@
-error: `Dnoe` is not a tag of `[Done, Failed]`
+error: `[Done, Failed]` has no tag `Dnoe`
  --> a_test_of_a_bound_result_names_a_tag_it_cannot_have.fn:6:11
   |
 6 |   if s is Dnoe then 1 else 2
