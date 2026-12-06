@@ -1,0 +1,10 @@
+#version 450
+
+layout(local_size_x = 1) in;
+layout(set = 0, binding = 0, std430) readonly buffer Heights { uint tiles[]; } heights;
+layout(set = 1, binding = 0, std430) writeonly buffer Answer { uvec4 value; } answer;
+layout(set = 2, binding = 0) uniform Pick { uint tile; uint chunk; uint revision; uint ticket; } pick;
+
+void main() {
+    answer.value = uvec4(pick.chunk, pick.revision, pick.ticket, heights.tiles[pick.tile]);
+}

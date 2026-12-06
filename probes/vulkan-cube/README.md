@@ -214,3 +214,10 @@ lifetime across submits. The next stress case is a single frame containing
 both streamed terrain and picking on one host, with a replaced chunk and
 a readback still pending. No hardware performance or second-backend
 runtime claim follows from these tests.
+
+The [combined terrain and picking fixture](terrain/README.md#terrain-picking-on-the-same-gpu-queue)
+runs both workloads against the same GPU buffer on one queue. A pick extends
+the lifetime of a retired draw slot; the replacement can reuse it only
+after the pick completes. The delayed result remains intact and the Faun
+app rejects it. The script compares pixels and recorded GPU work against
+a direct baseline using the same shaders.
