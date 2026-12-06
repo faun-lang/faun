@@ -98,8 +98,8 @@ should be `U8`, but is `Bool`".
 
 `&` binds before `|`, so `b & c | !b & d` is `(b & c) | (!b & d)`. `^`
 has no order with either: beside `&` or `|` it takes parentheses, and
-`a ^ b & c` is rejected as it is read, "`^` and `&` need parentheses
-together: write `(a ^ b) & c` or `a ^ (b & c)`". It chains with itself,
+`a ^ b & c` is rejected as it is read, "`^` beside `&` needs
+parentheses". It chains with itself,
 `a ^ b ^ c`, read left first.
 
 ### On `Bool`, the right side waits
@@ -158,10 +158,10 @@ word : (U8, U8) -> U16
 word(hi, lo) -> (U16.of_u8(hi) << 8) | U16.of_u8(lo)
 ```
 
-Without them, `hi << 8 | lo` is rejected at the second operator: "`<<` and
-`|` need parentheses together: write `(hi << 8) | lo` or
+Without them, `hi << 8 | lo` is rejected at the second operator: "`<<`
+beside `|` needs parentheses", with the help "write `(hi << 8) | lo` or
 `hi << (8 | lo)`". A shift does not chain: `x << a << b` is rejected with
-"`<<` does not chain: write `(x << a) << b`". The names stay, and
+the help "write `(x << a) << b`". The names stay, and
 `x.shift_left(3)` is the same call as `x << 3`.
 
 ## What an operator should mean

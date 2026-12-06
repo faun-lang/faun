@@ -176,18 +176,19 @@ A package's test code is its expectations and what only they reach, a
 helper they share included. Its real code is the rest: what its root
 exports and its `main!` reach, and any definition nothing reaches. Real
 code that names something only a `test_uses` package gives is rejected, at
-that name, with the chain real code reaches it by, and the advice to move
-the dependency to `uses`:
+that name, with the definitions that use it, and the advice to move the
+dependency to `uses`:
 
 ```text
-error: `double_square` is from a test dependency, and real code uses it
+error: `scaled` uses `double_square`, which is from a test dependency
   --> main.fn:13:14
    |
 13 | scaled(n) -> double_square(n)
-   |              ^^^^^^^^^^^^^ `scaled` uses it
+   |              ^^^^^^^^^^^^^
    |
-   = note: only expectations, and what only they reach, may use a package in `test_uses`
-   = note: real code reaches it: `area` calls `scaled`
+   = note: only expectations, and definitions that only they use, can use a package in `test_uses`
+   = note: `area` uses `scaled`
+   = help: move the package of `double_square` from `test_uses` to `uses`
 ```
 
 A definition reaches the globals, constructors and types it names, and,
