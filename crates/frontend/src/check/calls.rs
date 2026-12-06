@@ -1,8 +1,8 @@
 use super::{
     Advised, BoundMember, BoundSite, Checker, ExpressionSite, HashSet, Mismatch, ModuleId,
-    ModuleSite, PassError, Reach, Scheme, SuppliedArguments, Symbol, Ty, UNIT_BLOCK_NOTE, View,
-    WrittenCall, callback_counts, counted, extra_arguments, failure, format_type_pair, free_scheme,
-    free_variables, given, h, miscounted_callback, missing_arguments, n, show,
+    ModuleSite, PassError, Reach, Scheme, SuppliedArguments, Symbol, Ty, TypePair, UNIT_BLOCK_NOTE,
+    View, WrittenCall, callback_counts, counted, extra_arguments, failure, free_scheme,
+    free_variables, given, h, miscounted_callback, missing_arguments, n, show, show_pair,
 };
 use crate::spelling::closest;
 
@@ -327,10 +327,9 @@ impl Checker<'_> {
             return miscounted_callback(module, span, counts);
         }
         let nothing = matches!(actual.view(), View::Record(fields, None) if fields.is_empty());
-        let (expected, actual) =
-            format_type_pair(self.infer.resolve(expected), actual, self.symbols);
-        let error = failure(module, span, "mismatched types");
-        let error = error.expected_found(expected, actual);
+        let TypePair { expected, found } =
+            show_pair(self.infer.resolve(expected), actual, self.symbols);
+        let error = failure(module, span, "mismatched types").expected_found(expected, found);
         let error = if nothing {
             error.note(UNIT_BLOCK_NOTE)
         } else {

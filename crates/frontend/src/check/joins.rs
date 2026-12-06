@@ -4,7 +4,7 @@
 //! also has type `[]`. Delay inputs whose types may resolve to `[]`. At
 //! defaulting, constrain remaining unknowns to the join type.
 
-use super::render::{format_type_pair, rests_tags, show};
+use super::render::{TypePair, rests_tags, show, show_pair};
 use super::unify::{Mismatch, OTHER_REST};
 use super::{Checker, Marks};
 use super::{Ty, View};
@@ -244,7 +244,7 @@ impl Checker<'_> {
                 },
             ),
             JoinKind::Returns(Some(written)) => {
-                let (expected, _) = format_type_pair(
+                let TypePair { expected, .. } = show_pair(
                     self.infer.resolve(result_ty),
                     self.infer.resolve(ty),
                     self.symbols,
