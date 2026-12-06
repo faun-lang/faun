@@ -1,0 +1,5 @@
+import std {Succ}
+
+half : Nat -> Nat
+half(0) -> 0
+half(Succ(Succ(n))) -> half(n) + 1

@@ -1,0 +1,7 @@
+error: `size` does not handle every case
+ --> a_missing_number_whose_constructor_is_not_imported_needs_a_catch_all.fn:4:6
+  |
+4 | size(Pos(n), _) -> n
+  |      ^^^^^^ only this pattern matches
+  |
+  = help: add a catch-all clause: `size(_, _) -> …`

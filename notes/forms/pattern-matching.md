@@ -155,10 +155,12 @@ error: `parse_cmd` does not handle every list
 ```
 
 A numeral on `Nat` stands for its constructors, so `0` and an imported
-`Succ(n)` cover a `Nat`; numerals alone never do. Clauses, or an `is`'s
-arms, that take a tag row apart with no catch-all close it, so a caller
-cannot hand them a tag nothing matches. An `if … is … then … else` closes
-nothing, since its `else` takes everything the test does not match.
+`Succ(n)` cover a `Nat`; numerals alone never do. A missing number is shown
+as a numeral, or by its constructor if that is imported. Otherwise only a
+catch-all matches it. Clauses, or an `is`'s arms, that take a tag row apart
+with no catch-all close it, so a caller cannot hand them a tag nothing
+matches. An `if … is … then … else` closes nothing, since its `else` takes
+everything the test does not match.
 
 ## Comparing in a pattern
 

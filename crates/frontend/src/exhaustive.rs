@@ -11,7 +11,7 @@
 #![allow(clippy::too_many_lines)]
 
 use crate::literal::Sign;
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use num_bigint::BigUint;
 
@@ -22,9 +22,10 @@ use crate::context::Context;
 use crate::diagnostic::{Diagnostic, PassError};
 use crate::hir as h;
 use crate::typed as t;
-use crate::{Symbol, Symbols};
+use crate::{ModuleId, Symbol, Symbols};
 
 mod errors;
+mod numbers;
 
 use errors::{destructured, unreachable_head};
 
@@ -36,14 +37,25 @@ const ENUMERATED: usize = 64;
 const NAMED: usize = 3;
 
 /// Check newly added definitions, starting at `from`.
-pub(crate) fn check(program: &t::Program, from: usize, cx: &Context) -> Result<(), Diagnostic> {
-    covered(program, from, cx).map_err(|error| cx.to_diagnostic(error))
+pub(crate) fn check(
+    program: &t::Program,
+    from: usize,
+    visible_constructors: &VisibleConstructors,
+    cx: &Context,
+) -> Result<(), Diagnostic> {
+    let checker = Coverage::new(program, visible_constructors, cx);
+    let functions = &program.functions[from..];
+    covered(functions, &checker, cx).map_err(|error| cx.to_diagnostic(error))
 }
 
-fn covered(program: &t::Program, from: usize, cx: &Context) -> Result<(), PassError> {
-    let symbols = &cx.symbols;
-    let checker = Coverage::new(program, &cx.prelude, symbols);
-    for function in &program.functions[from..] {
+type VisibleConstructors = HashMap<ModuleId, HashSet<Symbol>>;
+
+fn covered(
+    functions: &[t::Function],
+    checker: &Coverage<'_>,
+    cx: &Context,
+) -> Result<(), PassError> {
+    for function in functions {
         let t::Definition::Body(clauses) = &function.definition else {
             continue;
         };
@@ -298,13 +310,18 @@ enum Pattern {
 struct Coverage<'a> {
     prelude: &'a PreludeIds,
     symbols: &'a Symbols,
+    visible_constructors: &'a VisibleConstructors,
     owners: HashMap<Symbol, Symbol>,
     constructors: HashMap<Symbol, Vec<(Symbol, usize)>>,
     declarations: HashMap<Symbol, Declaration<'a>>,
 }
 
 impl<'a> Coverage<'a> {
-    fn new(program: &'a t::Program, prelude: &'a PreludeIds, symbols: &'a Symbols) -> Self {
+    fn new(
+        program: &'a t::Program,
+        visible_constructors: &'a VisibleConstructors,
+        cx: &'a Context,
+    ) -> Self {
         let mut owners = HashMap::default();
         let mut constructors = HashMap::default();
         let mut declared = HashMap::default();
@@ -339,8 +356,9 @@ impl<'a> Coverage<'a> {
             );
         }
         Self {
-            prelude,
-            symbols,
+            prelude: &cx.prelude,
+            symbols: &cx.symbols,
+            visible_constructors,
             owners,
             constructors,
             declarations: declared,
@@ -956,7 +974,7 @@ fn field_names<'p>(patterns: impl Iterator<Item = &'p Pattern>) -> Vec<Symbol> {
 impl Coverage<'_> {
     fn covered_alone(
         &self,
-        module: crate::ModuleId,
+        module: ModuleId,
         written: &Alone<'_>,
         text: &str,
     ) -> Result<(), PassError> {

@@ -12,13 +12,9 @@ use crate::check::{Ty, View, failure};
 use crate::diagnostic::{Advised, PassError};
 use crate::literal::Notation;
 use crate::typed as t;
-use crate::{Symbol, Symbols};
+use crate::{ModuleId, Symbol, Symbols};
 
-pub(super) fn unreachable_head(
-    module: crate::ModuleId,
-    what: &str,
-    found: &Unreachable,
-) -> PassError {
+pub(super) fn unreachable_head(module: ModuleId, what: &str, found: &Unreachable) -> PassError {
     let error = failure(module, found.span, format!("this {what} cannot run"))
         .label(format!("earlier {what}s match all of these values"));
     let error = match found.covered_by {
@@ -29,7 +25,7 @@ pub(super) fn unreachable_head(
 }
 
 /// Rejects a pattern that always matches but that lowering cannot unpack.
-pub(super) fn destructured(module: crate::ModuleId, binding: &t::Binding) -> Result<(), PassError> {
+pub(super) fn destructured(module: ModuleId, binding: &t::Binding) -> Result<(), PassError> {
     let Some(part) = unsupported_part(&binding.pattern) else {
         return Ok(());
     };
@@ -58,7 +54,7 @@ impl Alone<'_> {
 impl Coverage<'_> {
     pub(super) fn uncovered_alone(
         &self,
-        module: crate::ModuleId,
+        module: ModuleId,
         written: &Alone<'_>,
         missing: &[Vec<Pattern>],
         ends: &[bool],
@@ -79,7 +75,7 @@ impl Coverage<'_> {
             [pattern] => error.label(Self::matched(pattern)),
             _ => error.label("only arguments like these match"),
         };
-        let error = match self.cases(missing, ends, patterns.len()).note() {
+        let error = match self.cases(module, missing, ends, patterns.len()).note() {
             Some(note) => error.note(note),
             None => error,
         };
@@ -103,7 +99,7 @@ impl Coverage<'_> {
             _ => "every case".to_owned(),
         };
         let message = format!("`{spelled}` does not handle {headline}");
-        let cases = self.cases(missing, ends, parameters);
+        let cases = self.cases(function.module, missing, ends, parameters);
         let catch = format!("`{spelled}({}) -> …`", vec!["_"; parameters].join(", "));
         let spans = (first.pattern_spans.len() == parameters).then_some(&first.pattern_spans);
         let (span, label, named) = if let ([only], Some(spans)) = (clauses, spans) {
@@ -135,14 +131,14 @@ impl Coverage<'_> {
 
     pub(super) fn uncovered_match(
         &self,
-        module: crate::ModuleId,
+        module: ModuleId,
         value: &t::Expr,
         arms: &[t::Arm],
         missing: &[Vec<Pattern>],
         ends: &[bool],
     ) -> PassError {
         let message = format!("this `is` does not handle {}", self.every(value.ty));
-        let cases = self.cases(missing, ends, 1);
+        let cases = self.cases(module, missing, ends, 1);
         let mut error = failure(module, value.span, message).label(cases.label("arm"));
         if matches!(cases, Missing::Several(..))
             && let Some(note) = cases.note()
@@ -176,7 +172,15 @@ impl Coverage<'_> {
         }
     }
 
-    fn cases(&self, missing: &[Vec<Pattern>], ends: &[bool], parameters: usize) -> Missing {
+    fn cases(
+        &self,
+        module: ModuleId,
+        missing: &[Vec<Pattern>],
+        ends: &[bool],
+        parameters: usize,
+    ) -> Missing {
+        let is_complete = missing.len() < ENUMERATED;
+        let missing = &self.writable_rows(module, missing)[..];
         if let [only] = missing
             && only.iter().all(|pattern| matches!(pattern, Pattern::Wild))
         {
@@ -205,7 +209,7 @@ impl Coverage<'_> {
         } else {
             NAMED.min(missing.len())
         };
-        let more = (missing.len() < ENUMERATED).then(|| missing.len() - shown);
+        let more = is_complete.then(|| missing.len() - shown);
         Missing::Several(missing[..shown].iter().map(case).collect(), more)
     }
 
@@ -357,6 +361,7 @@ impl Coverage<'_> {
             Pattern::Wild | Pattern::Range | Pattern::Text(_) | Pattern::Number(..) => {
                 "_".to_owned()
             }
+            _ if let Some(number) = self.number(pattern) => number.to_string(),
             Pattern::Constructor(name, fields) if *name == self.prelude.list_nil => {
                 debug_assert!(fields.is_empty());
                 "[]".to_owned()

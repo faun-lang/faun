@@ -1,0 +1,7 @@
+error: `half` does not handle every number
+ --> a_missing_number_is_shown_as_a_numeral.fn:4:1
+  |
+4 | half(0) -> 0
+  | ^^^^ no clause matches `1`
+  |
+  = help: add a clause for it, or a catch-all: `half(_) -> …`
