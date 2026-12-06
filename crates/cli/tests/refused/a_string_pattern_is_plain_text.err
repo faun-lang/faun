@@ -1,0 +1,7 @@
+error: this string pattern cannot contain `${…}`
+ --> a_string_pattern_is_plain_text.fn:1:14
+  |
+1 | greets("hi ${name}") -> True
+  |              ^^^^
+  |
+  = help: name the string, and compare it in a guard

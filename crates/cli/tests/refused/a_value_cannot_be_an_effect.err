@@ -1,0 +1,8 @@
+error: value `limit!` cannot be an effect
+ --> a_value_cannot_be_an_effect.fn:1:1
+  |
+1 | limit! = 10
+  | ^^^^^^
+  |
+  = help: remove the `!`: `limit = …`
+  = help: define an effect with parameters: `limit!(host) -> …`

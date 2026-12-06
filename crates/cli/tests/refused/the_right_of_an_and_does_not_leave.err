@@ -2,6 +2,6 @@ error: `?` cannot return early from the right side of `&` or `|`
  --> the_right_of_an_and_does_not_leave.fn:4:42
   |
 4 | checked(r, text) -> Ok(r is Ok(v) & v == Nat.from_str(text)?)
-  |                                          ^^^^^^^^^^^^^^^^^^^ would leave here
+  |                                          ^^^^^^^^^^^^^^^^^^^
   |
-  = help: bind it with `?` on a line before, and use the name here
+  = help: bind the value with `?` on the line above, and use its name here

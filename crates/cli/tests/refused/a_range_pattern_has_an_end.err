@@ -1,0 +1,7 @@
+error: this range has no start and no end
+ --> a_range_pattern_has_an_end.fn:1:5
+  |
+1 | any(_.._) -> True
+  |     ^^^^
+  |
+  = help: write `_` to match every value

@@ -1,8 +1,8 @@
-error: `*rest` must come last when building a list
- --> a_list_s_rest_stands_last_where_the_list_is_built.fn:6:26
+error: this list cannot have elements after its `*`
+ --> a_list_s_rest_stands_last_where_the_list_is_built.fn:6:30
   |
 6 |   host.exit!(U8.of_nat([*xs, 3].len()))
-  |                          ^^^^^
+  |                              ^
   |
-  = note: `[*front, last]` works only as a pattern
-  = help: build it with `front.append(last)`
+  = note: only a pattern can have elements after `*`
+  = help: add them to the end: `xs.append(3)`

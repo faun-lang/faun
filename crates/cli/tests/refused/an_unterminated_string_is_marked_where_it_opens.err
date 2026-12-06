@@ -1,0 +1,5 @@
+error: this string needs a closing `"`
+ --> an_unterminated_string_is_marked_where_it_opens.fn:1:8
+  |
+1 | name = "Ada
+  |        ^

@@ -1,0 +1,2 @@
+double(n) : Nat -> Nat
+double(n) -> n * 2

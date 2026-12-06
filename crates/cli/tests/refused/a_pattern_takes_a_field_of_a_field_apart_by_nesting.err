@@ -1,5 +1,7 @@
-error: a pattern takes a field of a field apart by nesting: `{a: {b, *}, *}`
- --> a_pattern_takes_a_field_of_a_field_apart_by_nesting.fn:2:3
+error: this pattern cannot name a field of a field
+ --> a_pattern_takes_a_field_of_a_field_apart_by_nesting.fn:2:4
   |
 2 | f({a.b: n, *}) -> n
-  |   ^^^^^^^^^^^
+  |    ^^^
+  |
+  = help: write a pattern inside the pattern: `a: {b, *}`

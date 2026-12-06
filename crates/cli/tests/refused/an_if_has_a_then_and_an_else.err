@@ -1,0 +1,33 @@
+error: expected `then`, found `{`
+ --> an_if_has_a_then_and_an_else.fn:1:19
+  |
+1 | braces(a) -> if a { 1 } else { 2 }
+  |                   ^
+
+error: this `if` needs an `else`
+ --> an_if_has_a_then_and_an_else.fn:2:15
+  |
+2 | missing(a) -> if a then 1
+  |               ^^
+  |
+  = help: write the value for a false condition: `if a then b else c`
+
+error: expected `return` or `then`, found `:`
+ --> an_if_has_a_then_and_an_else.fn:4:7
+  |
+4 |   if a: 1
+  |       ^
+
+error: this `if` has a second `else`
+ --> an_if_has_a_then_and_an_else.fn:7:29
+  |
+7 |   if a then True else False else return 1
+  |                             ^^^^
+  |
+  = help: group the `if` to return early where it is false: `(if a then b else c) else return …`
+
+error: this `if` is a value, not a pattern
+  --> an_if_has_a_then_and_an_else.fn:11:3
+   |
+11 |   if a then b else c = 1
+   |   ^^^^^^^^^^^^^^^^^^

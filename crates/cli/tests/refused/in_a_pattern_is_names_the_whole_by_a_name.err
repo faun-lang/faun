@@ -1,5 +1,7 @@
-error: put a name to the left of `is` to bind the whole value
+error: this pattern needs a name before `is`
  --> in_a_pattern_is_names_the_whole_by_a_name.fn:4:7
   |
 4 | first(Ok(_) is [x, *_]) -> x
   |       ^^^^^
+  |
+  = help: write a name for the whole value: `name is pattern`

@@ -41,6 +41,7 @@ Write one of these. Add a row only when none fits.
 | written twice     | _subject_ names `x` twice                   |
 | cases left out    | _subject_ does not handle …                 |
 | types differ      | mismatched types                            |
+| wrong token       | expected `->`, `:` or `=`, found `x`        |
 | any other fault   | _subject_ _verb_ …, in the present tense    |
 
 The **subject** is the reader's code: a name in backticks, its kind and

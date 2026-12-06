@@ -1,0 +1,15 @@
+error: this lambda cannot be used outside a call's arguments
+ --> a_lambda_written_where_none_can_be.fn:1:13
+  |
+1 | increment = |x| x + 1
+  |             ^
+  |
+  = help: pass it to a call, or define a function: `name(x) -> …`
+
+error: this lambda needs a parameter
+ --> a_lambda_written_where_none_can_be.fn:2:24
+  |
+2 | constant(xs) -> xs.map(|| 3)
+  |                        ^^
+  |
+  = help: write `_` for a parameter it does not use: `|_| …`

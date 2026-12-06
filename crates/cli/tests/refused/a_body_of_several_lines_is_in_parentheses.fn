@@ -1,0 +1,7 @@
+double(n) ->
+  m = n * 2
+  m
+triple(n) -> {
+  m = n * 3
+  m
+}
