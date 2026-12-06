@@ -71,6 +71,7 @@ impl<'a> Checker<'a> {
             bound_sites: Vec::new(),
             expression_types: Vec::new(),
             function_inputs: Vec::new(),
+            component_uses: Vec::new(),
             clause_types: Vec::new(),
             widenings: Vec::new(),
             checked: Facts::default(),

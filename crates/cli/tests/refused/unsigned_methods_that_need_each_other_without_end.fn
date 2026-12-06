@@ -1,0 +1,6 @@
+Day : [Monday, Friday].(
+  since(day, other) -> day.until(other).negate() + other.until(day).negate()
+  until(day, other) -> other.since(day) + day.since(other).negate()
+)
+
+expect Monday.until(Friday) == 4
