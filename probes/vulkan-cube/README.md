@@ -232,3 +232,11 @@ The [shared Rust host](rust-host/README.md#one-host-for-both-workloads) runs
 both the standalone picker and the combined terrain fixture. It uses the
 same decoder, compute dispatch, fence queue, and readback handling for both,
 without a C build. The direct C terrain fixture stays as a comparison.
+
+## Browser WebGPU
+
+The [browser probe](webgpu/README.md) executes a Faun Wasm plan using
+WebGPU with the SwiftShader software adapter. Its native and Wasm plans
+match. Compute feeds a render pass, and independent readbacks preserve two
+frames while result storage is reused. This is a second API execution
+path, not a port of the full terrain or picking demo.
