@@ -3,6 +3,7 @@
 package {}
 
 import std.host {Host}
+import std {Succ}
 
 gather : (Nat, Nat, List(U32)) -> List(U32)
 gather(0, _, symbols) -> symbols

@@ -1,18 +1,20 @@
 # What every module sees without an import. Adding a name here adds it to
 # every program, so a type the standard package offers is listed here only
 # when nearly every program needs it; the rest are imported from `std`.
+# Numbers and lists have a syntax of their own, so their constructors are
+# among the rest, and leave words such as `Zero` and `Pos` to programs.
 
 import bool {Bool.*}
 import order {Order.*}
-import nat {Nat.*}
-import int {Int.*}
+import nat {Nat}
+import int {Int}
 import u8 {U8}
 import u16 {U16}
 import u32 {U32}
 import u64 {U64}
 import duration {Duration}
 import timestamp {Timestamp}
-import list {List.*}
+import list {List}
 import result {Result.*}
 import str {Str}
 import float.f32 {F32}
@@ -25,4 +27,4 @@ import set {Set}
 import sorted_map {SortedMap}
 import sorted_set {SortedSet}
 
-export {Bool.*, Order.*, Nat.*, Int.*, U8, U16, U32, U64, Duration, Timestamp, List.*, Result.*, Str, F32, F64, Hasher, Equatable, Ordered, Printable, Hashable, Map, Mixer, Set, SortedMap, SortedSet}
+export {Bool.*, Order.*, Nat, Int, U8, U16, U32, U64, Duration, Timestamp, List, Result.*, Str, F32, F64, Hasher, Equatable, Ordered, Printable, Hashable, Map, Mixer, Set, SortedMap, SortedSet}

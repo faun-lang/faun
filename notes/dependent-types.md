@@ -122,6 +122,8 @@ defines it through an eliminator and a separately declared motive. Faun's
 `Nat.add` is two clauses (`std/nat.fn`):
 
 ```ruby
+import std {Succ}
+
 add(0, y) -> y
 add(Succ(n), y) -> Succ(n + y)
 ```

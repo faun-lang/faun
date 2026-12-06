@@ -3,7 +3,10 @@
 
 package {}
 
-import prelude {Bool.*, Order.*, Nat.*, Int.*, U8, U16, U32, U64, Duration, Timestamp, List.*, Result.*, Str, F32, F64, Hasher, Equatable, Ordered, Printable, Hashable, Map, Mixer, Set, SortedMap, SortedSet}
+import prelude {Bool.*, Order.*, U8, U16, U32, U64, Duration, Timestamp, Result.*, Str, F32, F64, Hasher, Equatable, Ordered, Printable, Hashable, Map, Mixer, Set, SortedMap, SortedSet}
+import nat {Nat.*}
+import int {Int.*}
+import list {List.*}
 import combinatorics
 
 export {Bool.*, Order.*, Nat.*, Int.*, U8, U16, U32, U64, Duration, Timestamp, List.*, Result.*, Str, F32, F64, Hasher, Equatable, Ordered, Printable, Hashable, Map, Mixer, Set, SortedMap, SortedSet, combinatorics}

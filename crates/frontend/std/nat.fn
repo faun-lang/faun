@@ -132,8 +132,8 @@ Nat : [Zero, Succ(Nat)].(
   # fallible narrowing `Int.of_nat` widens from, where `Int.abs` drops the
   # sign instead.
   from_int : Int -> Result(Nat, [Negative])
-  from_int(Pos(n)) -> Ok(n)
-  from_int(NegSucc(_)) -> Err(Negative)
+  from_int(n) if n.is_negative() -> Err(Negative)
+  from_int(n) -> Ok(n.abs())
   expect Nat.from_int(4) == Ok(4)
   expect Nat.from_int(-2) == Err(Negative)
 

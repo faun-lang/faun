@@ -3,6 +3,7 @@
 package {}
 
 import std.host {Host}
+import std {Succ}
 
 Writer = {out: List(U8), bits: Nat, count: Nat}
 

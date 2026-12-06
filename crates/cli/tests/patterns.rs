@@ -592,7 +592,7 @@ fn without_unreachable(mut function: Function) -> Function {
 }
 
 fn write_program(functions: &[&Function], spell_calls: impl Fn(&Function) -> String) -> String {
-    let mut written = "Opt : [Some(Nat), None]\n\n".to_owned();
+    let mut written = "import std {Succ}\n\nOpt : [Some(Nat), None]\n\n".to_owned();
     for function in functions {
         written.push_str(&spell_function(function));
         written.push('\n');

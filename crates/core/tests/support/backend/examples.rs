@@ -713,7 +713,9 @@ fn replaces_overlapping_molecule_matches() {
 fn orders_molecule_search_by_estimated_cost() {
     let text = include_str!("../../../../frontend/examples/aoc/201519.fn").replace(
         "main!(host) -> host.run_stdin!(app)",
-        "ordered : (Work, Nat, Nat) -> Bool
+        "import std {Succ}
+
+         ordered : (Work, Nat, Nat) -> Bool
          ordered(Empty, _, 0) -> True
          ordered(Queued(cost, _, _, left, right), expected, Succ(fuel)) if cost == expected ->
            ordered(merge_work(left, right), expected + 1, fuel)

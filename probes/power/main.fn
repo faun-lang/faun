@@ -4,6 +4,7 @@
 package {}
 
 import std.host {Host}
+import std {Succ}
 
 walk : (Nat, Nat, Nat, Nat) -> Nat
 walk(0, _, _, sum) -> sum

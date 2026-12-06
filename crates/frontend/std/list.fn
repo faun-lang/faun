@@ -11,6 +11,7 @@
 # what it returns, `[f(head), *map(tail, f)]`, and the compiler builds that
 # front to back in a loop; one building something else calls itself last.
 
+import nat {Succ}
 import hasher {Hasher}
 import bounds {Equatable, Ordered, Printable}
 

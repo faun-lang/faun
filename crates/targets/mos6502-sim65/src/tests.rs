@@ -361,6 +361,7 @@ fn define_countdown(program: &mut Program, kept: u64) -> FunctionId {
 fn deep_recursion_reports_stack_overflow() {
     let program = shared::read(
         "import std.host {Host}
+         import std {Succ}
 
          again : Nat -> Nat
          again(0) -> 0

@@ -28,6 +28,8 @@ fn hoists_string_list_from_loop() {
     let package = Package::new(
         "hoisted-words",
         r#"
+        import std {Succ}
+
         walk : (Nat, Nat, List(U8)) -> Str
         walk(0, total, out) -> "${out.len()} ${total} ${Str.from_utf8(out.take(24)).ok_or("")}"
         walk(Succ(left), total, out) -> (

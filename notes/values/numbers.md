@@ -93,10 +93,23 @@ Int : [Pos(Nat), NegSucc(Nat)]
 ```
 
 (Excerpts from `nat.fn` and `int.fn`.) `NegSucc(n)` is `-(n + 1)`, so zero
-is only `Pos(0)` and every integer has one spelling. `Int.abs` returns a
-`Nat`; `Nat.from_int` returns `Err(Negative)` for a negative one.
-`Nat.gcd` is the greatest common divisor, zero only for two zeros, and
-there is no `Int.gcd`: two integers' is their magnitudes',
+is only `Pos(0)` and every integer has one spelling. A program writes
+numerals, and imports a constructor from `std` where it wants one
+([why](../forms/modules.md#why-does-the-prelude-leave-out-the-constructors-of-numbers-and-lists)):
+
+```ruby
+import std {Succ}
+
+half : Nat -> Nat
+half(Succ(Succ(n))) -> half(n) + 1
+half(_) -> 0
+
+expect half(7) == 3
+```
+
+`Int.abs` returns a `Nat`; `Nat.from_int` returns `Err(Negative)` for a
+negative one. `Nat.gcd` is the greatest common divisor, zero only for two
+zeros, and there is no `Int.gcd`: two integers' is their magnitudes',
 `Nat.gcd(a.abs(), b.abs())`, a natural whatever the signs.
 
 ```ruby

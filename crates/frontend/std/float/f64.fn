@@ -4,6 +4,7 @@
 # the core. The contract is demonstrated at this width in
 # `examples/floats/f64.fn`.
 
+import int {Pos, NegSucc}
 import float.format {
   add_unpacked, binary32, binary64, bits, div_unpacked, even, exponent, fixed,
   fma_unpacked, from_decimal, integer, is_eq, mul_unpacked, observe, parse_sign,

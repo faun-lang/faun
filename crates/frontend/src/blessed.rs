@@ -110,9 +110,9 @@ impl PreludeIds {
         let bool_ = binding(program, "Bool")?;
         let nat = binding(program, "Nat")?;
         let int = binding(program, "Int")?;
-        let str_ = binding_with_private_constructor(program, "Str")?;
-        let u8_ = binding_with_private_constructor(program, "U8")?;
-        let list = binding(program, "List")?;
+        let str_ = binding_with_constructors(program, "Str")?;
+        let u8_ = binding_with_constructors(program, "U8")?;
+        let list = binding_with_constructors(program, "List")?;
         let order = binding(program, "Order")?;
         let result = binding(program, "Result")?;
         let words = ["U8", "U16", "U32", "U64"]
@@ -427,25 +427,16 @@ fn binding(program: &Modules<'_>, name: &str) -> Result<TypeBinding, Diagnostic>
         .ok_or_else(|| Diagnostic::new(format!("the prelude needs to export type `{name}`")))
 }
 
-fn binding_with_private_constructor(
-    program: &Modules<'_>,
-    name: &str,
-) -> Result<TypeBinding, Diagnostic> {
+fn binding_with_constructors(program: &Modules<'_>, name: &str) -> Result<TypeBinding, Diagnostic> {
     let public = binding(program, name)?;
     let local = symbol(program.symbols, name)?;
     program
         .modules
         .iter()
         .filter_map(|module| module.scope.types.get(&local))
-        .find(|binding| {
-            binding.canonical == public.canonical && binding.constructors.contains_key(&local)
-        })
+        .find(|binding| binding.canonical == public.canonical && !binding.constructors.is_empty())
         .cloned()
-        .ok_or_else(|| {
-            Diagnostic::new(format!(
-                "standard type `{name}` has no private constructor `{name}`"
-            ))
-        })
+        .ok_or_else(|| Diagnostic::new(format!("standard type `{name}` has no constructors")))
 }
 
 fn method(

@@ -55,7 +55,7 @@ fn omits_unreachable_functions_from_image() {
 fn encodes_successor_chain_as_scalar() {
     let chain = |depth: usize| {
         let text = format!(
-            "import std.host {{Host}}\n\nmain! : Host -> []\nmain!(host) -> host.exit!(U8.of_nat({}0{}))",
+            "import std.host {{Host}}\nimport std {{Succ}}\n\nmain! : Host -> []\nmain!(host) -> host.exit!(U8.of_nat({}0{}))",
             "Succ(".repeat(depth),
             ")".repeat(depth)
         );
@@ -229,6 +229,7 @@ fn has_constant_only_multiply(program: &Program, instructions: &[(&Op, &[ValueId
 fn prints_factorial_beyond_machine_width() {
     let program = read(
         "import std.host {Host}
+         import std {Succ}
 
          fact : (Nat, Nat) -> Nat
          fact(0, acc) -> acc
@@ -367,6 +368,7 @@ fn evaluates_expression_example_from_argc() {
 /// Computing it calls argc again: knowing the result must not erase that
 /// call.
 const ZERO_WIDTH: &str = "import std.host {Host}
+                          import std {Succ}
 
                           keep_zero! : (Host, Nat) -> Nat
                           keep_zero!(host, n) -> (

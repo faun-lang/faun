@@ -87,8 +87,8 @@ Reuse : [Once, Reused]
 Arrangement : [InOrder, AnyOrder]
 
 generate : (List(a), Nat, Reuse, Arrangement) -> List(List(a))
-generate(_, Zero, _, _) -> [[]]
-generate(xs, Succ(remaining), reuse, order) -> walk(choices(xs, reuse, order), remaining, reuse, order)
+generate(_, 0, _, _) -> [[]]
+generate(xs, count, reuse, order) -> walk(choices(xs, reuse, order), count - 1, reuse, order)
 
 # Each choice extended by every shorter selection from what it leaves.
 walk : (List((a, List(a))), Nat, Reuse, Arrangement) -> List(List(a))

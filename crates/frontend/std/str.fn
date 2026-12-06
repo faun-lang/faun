@@ -2,6 +2,7 @@
 # the private Str and U8 wrappers directly; everything else reaches a string
 # through these methods, and cannot take one apart by shape.
 
+import nat {Succ}
 import hasher {Hasher}
 
 export {Str}

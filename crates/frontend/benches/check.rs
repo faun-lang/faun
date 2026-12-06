@@ -98,7 +98,7 @@ fn unsigned_definitions(count: usize) -> String {
 /// Definitions calling each other round a ring, with no signatures, so
 /// they are inferred as one component.
 fn recursive_group(count: usize) -> String {
-    let mut source = String::new();
+    let mut source = String::from("import std {Succ, Zero}\n");
     for i in 0..count {
         let next = (i + 1) % count;
         writeln!(source, "g{i}(Succ(n)) -> g{next}(n)\ng{i}(Zero) -> 0").unwrap();

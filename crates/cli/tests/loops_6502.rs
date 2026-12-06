@@ -65,7 +65,9 @@ fn fill_and_sum() {
 fn count_to_limit() {
     let package = Package::new(
         "loops-count",
-        r#"below : (U8, U8, U16) -> U16
+        r#"import std {Succ}
+
+        below : (U8, U8, U16) -> U16
         below(at, limit, sum) if at >= limit -> sum
         below(at, limit, sum) -> below(at + 1, limit, sum + U16.wrap(at))
 
@@ -113,7 +115,9 @@ fn multiply_by_constant() {
 fn move_records_in_place() {
     let package = Package::new(
         "loops-records",
-        r#"step : {x: U8, y: U8, dx: U8, dy: U8} -> {x: U8, y: U8, dx: U8, dy: U8}
+        r#"import std {Succ}
+
+        step : {x: U8, y: U8, dx: U8, dy: U8} -> {x: U8, y: U8, dx: U8, dy: U8}
         step(thing) -> turned({x: thing.x + thing.dx, y: thing.y + thing.dy, *thing})
 
         turned : {x: U8, y: U8, dx: U8, dy: U8} -> {x: U8, y: U8, dx: U8, dy: U8}
@@ -171,13 +175,9 @@ fn count_to_known_length() {
     }
 }
 
-/// Two and four values return in the pairs a function leaves its results
-/// in; five are more than there are pairs for and return another way.
-#[test]
-fn return_several_values() {
-    let package = Package::new(
-        "loops-answers",
-        r#"pair : Nat -> (U16, U16)
+const SEVERAL_VALUES: &str = r#"import std {Succ}
+
+        pair : Nat -> (U16, U16)
         pair(0) -> (0, 1)
         pair(Succ(n)) -> (
           (a, b) = pair(n)
@@ -214,8 +214,13 @@ fn return_several_values() {
           (left, right) = halves(List.range(n).map(U8.wrap))
           printed = host.println!("${a} ${b} ${f.x} ${f.y} ${f.dx} ${f.dy} ${g.a} ${g.b} ${g.c} ${g.d} ${g.e} ${left.to_str()} ${right.to_str()}")
           host.exit!(0)
-        )"#,
-    );
+        )"#;
+
+/// Two and four values return in the pairs a function leaves its results
+/// in; five are more than there are pairs for and return another way.
+#[test]
+fn return_several_values() {
+    let package = Package::new("loops-answers", SEVERAL_VALUES);
     for count in ["0", "1", "2", "7", "20"] {
         run_alike(&package, count);
     }
@@ -228,7 +233,9 @@ fn return_several_values() {
 fn bounce_records_off_walls() {
     let package = Package::new(
         "loops-walls",
-        r#"step : {x: U8, y: U8, dx: U8, dy: U8} -> {x: U8, y: U8, dx: U8, dy: U8}
+        r#"import std {Succ}
+
+        step : {x: U8, y: U8, dx: U8, dy: U8} -> {x: U8, y: U8, dx: U8, dy: U8}
         step(thing) -> turned({x: thing.x + thing.dx, y: thing.y + thing.dy, *thing})
 
         turned : {x: U8, y: U8, dx: U8, dy: U8} -> {x: U8, y: U8, dx: U8, dy: U8}
@@ -322,7 +329,9 @@ fn search_stops_at_match() {
 fn step_records_of_pairs() {
     let package = Package::new(
         "loops-glide",
-        r#"frames(things, 0) -> things
+        r#"import std {Succ}
+
+        frames(things, 0) -> things
         frames(things, Succ(left)) -> frames(things.map(|thing| {at: thing.at + thing.by, *thing}), left)
 
         made : (Nat, Nat, List({at: U16, by: U16})) -> List({at: U16, by: U16})

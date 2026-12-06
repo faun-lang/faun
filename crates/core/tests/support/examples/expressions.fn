@@ -2,6 +2,7 @@
 # constants fold; what depends on the count is evaluated as it runs.
 
 import std.host {Host}
+import std {Succ}
 
 below : (Nat, Nat) -> Bool
 below(_, 0) -> False

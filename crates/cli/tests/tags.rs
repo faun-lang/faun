@@ -68,6 +68,22 @@ const RUNNING: &[Program] = &[
         expected: 35,
     },
     Program {
+        name: "the words of numbers' constructors are ordinary tags",
+        source: "eval(0, _) -> Err(Zero)
+         eval(v, env) -> env.get(v).map_err(|_| Unbound)
+
+         code(Ok(n)) -> n
+         code(Err(Zero)) -> 10
+         code(Err(Unbound)) -> 20
+
+         main! : Host -> []
+         main!(host) -> (
+           unbound = if eval(7, [1]) == Err(Unbound) then 100 else 0
+           host.exit!(U8.of_nat(unbound + code(eval(0, [1])) + code(eval(7, [1])) + code(eval(1, [1, 5]))))
+         )",
+        expected: 135,
+    },
+    Program {
         name: "a closed row answered where a caller widens it is widened",
         source: "same : [A, B] -> [A, B]
          same(x) -> x

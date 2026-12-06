@@ -2,6 +2,7 @@
 # count nothing knows before the program runs.
 
 import std.host {Host}
+import std {Succ}
 
 cmp : (Nat, Nat) -> Order
 cmp(0, 0) -> Eq

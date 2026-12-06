@@ -1,7 +1,7 @@
 error: this lambda wraps another one in each recursive call
- --> a_callback_wrapped_anew_each_time_round_would_need_a_definition_for_each_round.fn:5:29
+ --> a_callback_wrapped_anew_each_time_round_would_need_a_definition_for_each_round.fn:6:29
   |
-5 | nest(Succ(n), f) -> nest(n, |x| f(x) + 1)
+6 | nest(Succ(n), f) -> nest(n, |x| f(x) + 1)
   |                             ^^^^^^^^^^^^
   |
   = note: the compiler builds a definition for each lambda, without end

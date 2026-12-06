@@ -2,6 +2,7 @@
 package {}
 
 import std.host {Host}
+import std {Succ}
 
 adler_bytes : (U64, U64, Nat, List(U8)) -> (U64, U64)
 adler_bytes(low, high, _, []) -> (low % 65521, high % 65521)

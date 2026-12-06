@@ -11,6 +11,7 @@
 # holds three bits, and what it holds above them is zero.
 
 import std.host {Host}
+import std {Succ}
 
 double : Nat -> Nat
 double(n) -> n + n

@@ -13,6 +13,8 @@ use std::process::{Command, Stdio};
 use support::{Exited, Package, Ran, faun, run_file};
 
 const SYMBOLS: &str = r#"
+    import std {Succ}
+
     Symbol = [Literal(U8), Match(Nat, Nat)]
 
     gather : (Nat, Nat, List(Symbol)) -> List(Symbol)
@@ -67,6 +69,8 @@ fn write_gathering_program(
 ) -> String {
     format!(
         r#"
+    import std {{Succ}}
+
     gather : (Nat, Nat, List({symbol})) -> List({symbol})
     gather(0, _, symbols) -> symbols
     gather(Succ(left), x, symbols) if x % 3 == 0 -> gather(left, (x * 5 + 1) % 65536, symbols.append({every_third}))
