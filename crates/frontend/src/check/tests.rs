@@ -1,0 +1,586 @@
+use super::*;
+use crate::modules;
+use std::path::PathBuf;
+
+use crate::scratch::Scratch as Fixture;
+
+impl Fixture {
+    fn load(&self, entry_source: &str) -> crate::ResolvedProgram {
+        let standard = self.standard();
+        let entry = self.write("main.fn", entry_source);
+        let host = self.write(
+            "host.fn",
+            "export {Host}\nHost : {argc: Nat}.(\n  exit! : (Host, Nat) -> []\n)\n",
+        );
+        let loaded = modules::load_program(&entry, &standard, &host).unwrap();
+        crate::resolve(loaded).unwrap()
+    }
+}
+
+fn expressions(checked: &crate::typed::Program) -> Vec<&crate::typed::Expr> {
+    let mut expressions = Vec::new();
+    for function in &checked.functions {
+        if let crate::typed::Definition::Body(clauses) = &function.definition {
+            for expression in clauses.iter().flat_map(crate::typed::Clause::exprs) {
+                expression.for_each_within(&mut |inner| expressions.push(inner));
+            }
+        }
+    }
+    expressions
+}
+
+fn methods(checked: &crate::typed::Program) -> Vec<Symbol> {
+    expressions(checked)
+        .into_iter()
+        .filter_map(|expr| match expr.kind {
+            crate::typed::ExprKind::Method(crate::typed::Target::Direct(target), _) => Some(target),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn groups_clauses_and_lifts_methods() {
+    let fixture = Fixture::new("check");
+    let crate::ResolvedProgram {
+        program,
+        context: cx,
+    } = fixture.load(
+        "pick : Nat -> Nat\npick(0) -> 1\npick(_) -> 2\n\
+         external : Nat -> Nat\n\
+         Switch : [Off, On].(flip(Off) -> On\nflip(On) -> Off)\n",
+    );
+    let declared = n::normalize(program);
+    let named = |suffix| {
+        declared
+            .functions
+            .iter()
+            .find(|function| cx.symbols.text(function.name).ends_with(suffix))
+            .unwrap()
+    };
+    let pick = named("$$pick");
+    assert!(pick.signature.is_some());
+    assert_eq!(pick.clauses.len(), 2);
+    for (clause, expected) in pick.clauses.iter().zip([1u32, 2]) {
+        assert_eq!(
+            clause.body.result.kind,
+            h::ExprKind::Number(expected.into())
+        );
+    }
+    assert!(named("$$external").clauses.is_empty());
+    assert!(named("$$external").signature.is_some());
+    let method = named("Switch.flip");
+    assert!(method.signature.is_none());
+    assert_eq!(method.clauses.len(), 2);
+    assert!(declared.data.contains_key(&method.owner.unwrap()));
+}
+
+#[test]
+fn elaborates_literals_by_type() {
+    let fixture = Fixture::new("check");
+    let crate::ResolvedProgram {
+        program,
+        context: mut cx,
+    } = fixture.load(
+        "natural : Nat\nnatural = 42\ninteger : Int\ninteger = -42\ntext : Str\ntext = \"é\"\n",
+    );
+    let checked = crate::checked(program, &mut cx).unwrap();
+    let entry = *cx.package.last().unwrap();
+    let expressions: Vec<_> = checked
+        .functions
+        .iter()
+        .filter(|function| function.module == entry)
+        .flat_map(|function| match &function.definition {
+            crate::typed::Definition::Body(clauses) => clauses.as_slice(),
+            crate::typed::Definition::External(_) => &[],
+        })
+        .map(|clause| &clause.body.result)
+        .collect();
+    assert_eq!(expressions.len(), 3);
+    for ty in [cx.prelude.str_, cx.prelude.nat, cx.prelude.int] {
+        assert!(
+            expressions
+                .iter()
+                .any(|expr| expr.ty == Ty::named(ty, Vec::new())
+                    && matches!(expr.kind, crate::typed::ExprKind::Literal(_)))
+        );
+    }
+}
+
+#[test]
+fn preserves_unwrapped_expression_sites() {
+    let fixture = Fixture::new("check");
+    let crate::ResolvedProgram {
+        program,
+        context: mut cx,
+    } = fixture.load(
+        "Label : [Label].(to_str : Label -> Str\nto_str(_) -> \"label\")\n\
+         text : Label -> Str\ntext(value) -> \"${value}\"\n\
+         rest : List(Nat) -> List(Nat)\nrest(values) -> [*values]\n",
+    );
+    let declared = n::normalize(program);
+    let expected: Vec<_> = declared
+        .functions
+        .iter()
+        .filter_map(|function| {
+            let expression = &function.clauses.first()?.body.result;
+            let inner = match &expression.kind {
+                h::ExprKind::String(parts) => match parts.as_slice() {
+                    [h::StringPart::Splice(splice)] => splice,
+                    _ => return None,
+                },
+                h::ExprKind::List(elements, Some(rest)) if elements.is_empty() => rest,
+                _ => return None,
+            };
+            Some((function.name, inner.site, inner.span))
+        })
+        .collect();
+    assert_eq!(expected.len(), 2);
+    let checked = type_check(declared, &mut cx).unwrap();
+    for (name, site, span) in expected {
+        let function = checked
+            .functions
+            .iter()
+            .find(|function| function.name == name)
+            .unwrap();
+        let crate::typed::Definition::Body(clauses) = &function.definition else {
+            panic!("a written body")
+        };
+        let expression = &clauses[0].body.result;
+        assert_eq!(expression.site, site);
+        assert_eq!(expression.span, span);
+    }
+}
+
+#[test]
+fn retains_inferred_operations() {
+    use crate::typed::{ExprKind, Target};
+    let fixture = Fixture::new("check");
+    let crate::ResolvedProgram {
+        program,
+        context: mut cx,
+    } = fixture.load(
+        "field : {value: Nat} -> Nat\nfield(record) -> record.value\n\
+         wide : [A] -> [A, B]\nwide(x) -> x\n\
+         Flip : [Off, On].(not : Flip -> Flip\nnot(Off) -> On\nnot(On) -> Off)\n\
+         flip(x) -> x.not()\n",
+    );
+    let checked = crate::checked(program, &mut cx).unwrap();
+    let expressions = expressions(&checked);
+    assert!(
+        expressions
+            .iter()
+            .any(|expr| matches!(expr.kind, ExprKind::Project(..)))
+    );
+    assert!(
+        expressions
+            .iter()
+            .any(|expr| matches!(expr.kind, ExprKind::Widen(_)))
+    );
+    assert!(
+        expressions
+            .iter()
+            .any(|expr| matches!(expr.kind, ExprKind::Method(Target::Bound { .. }, _)))
+    );
+}
+
+#[test]
+fn accepts_never_constructor() {
+    let fixture = Fixture::new("check");
+    let crate::ResolvedProgram {
+        program,
+        context: mut cx,
+    } = fixture.load("Outcome : [Never]\nvalue : Outcome\nvalue = Never\n");
+    crate::checked(program, &mut cx).unwrap();
+}
+
+#[test]
+fn instantiates_each_call() {
+    let fixture = Fixture::new("check");
+    let crate::ResolvedProgram { program, context: mut cx } = fixture.load(
+        "id : a -> a\nid(x) -> x\nnatural : Nat\nnatural = id(1)\ninteger : Int\ninteger = id(-1)\n",
+    );
+    let id = program
+        .modules
+        .last()
+        .unwrap()
+        .items
+        .iter()
+        .find_map(|item| {
+            if let h::Item::Signature(signature) = item {
+                Some(signature.name)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    let checked = crate::checked(program, &mut cx).unwrap();
+    let scheme = &checked
+        .functions
+        .iter()
+        .find(|function| function.name == id)
+        .unwrap()
+        .scheme;
+    assert_eq!(scheme.variables.len(), 1);
+    let View::Function(parameters, result) = scheme.ty.view() else {
+        panic!("id function type")
+    };
+    assert_eq!(parameters, [result]);
+}
+
+#[test]
+fn rejects_concrete_polymorphic_body() {
+    let fixture = Fixture::new("check");
+    let crate::ResolvedProgram {
+        program,
+        context: mut cx,
+    } = fixture.load("constant : a -> a\nconstant(_) -> 1\n");
+    let failure = crate::checked(program, &mut cx).unwrap_err();
+    assert!(failure.message.contains("numeral") || failure.message.contains("mismatch"));
+}
+
+#[test]
+fn generalizes_between_components() {
+    let fixture = Fixture::new("check");
+    let crate::ResolvedProgram {
+        program,
+        context: mut cx,
+    } = fixture
+        .load("id(x) -> x\nnatural : Nat\nnatural = id(1)\ninteger : Int\ninteger = id(-1)\n");
+    crate::checked(program, &mut cx).unwrap();
+}
+
+/// A function is passed into a call; bound to a name, it would be a
+/// value a program holds.
+#[test]
+fn rejects_function_binding() {
+    let fixture = Fixture::new("check");
+    let crate::ResolvedProgram {
+        program,
+        context: mut cx,
+    } = fixture.load("id : a -> a\nid(x) -> x\nlocal : Int\nlocal = (\n  f = id\n  f(-1)\n)\n");
+    let failure = crate::checked(program, &mut cx).unwrap_err();
+    assert!(
+        failure.message.contains("passed straight into a call"),
+        "{}",
+        failure.message
+    );
+}
+
+/// Data a generic definition builds from a function it is handed holds
+/// that function, though nothing it writes says so: refused at the
+/// call, whether a record, a tuple, a list or a tag holds it.
+#[test]
+fn rejects_functions_in_generic_data() {
+    let builders = [
+        "keep(f) -> {call: f}",
+        "keep(f) -> (f, True)",
+        "keep(f) -> [f]",
+        "keep(f) -> Some(f)",
+    ];
+    for builder in builders {
+        let fixture = Fixture::new("check");
+        let source = format!(
+            "increment : Nat -> Nat\nincrement(n) -> n + 1\n{builder}\nkept : Bool\nkept = (\n  patterns = keep(increment)\n  True\n)\n"
+        );
+        let crate::ResolvedProgram {
+            program,
+            context: mut cx,
+        } = fixture.load(&source);
+        let failure = crate::checked(program, &mut cx).unwrap_err();
+        assert!(
+            failure.message.contains("holds a function"),
+            "{builder}: {}",
+            failure.message
+        );
+    }
+}
+
+#[test]
+fn selects_method_by_receiver() {
+    let fixture = Fixture::new("check");
+    let crate::ResolvedProgram { program, context: mut cx } = fixture.load(
+        "increment : Nat -> Nat\nincrement(n) -> n.add(1)\ntruth : Bool -> Bool\ntruth(b) -> b.not()\n",
+    );
+    let checked = crate::checked(program, &mut cx).unwrap();
+    let targets = methods(&checked);
+    assert!(targets.contains(&cx.prelude.bool_not));
+    assert!(
+        targets
+            .iter()
+            .any(|target| cx.symbols.text(*target).ends_with("Nat.add"))
+    );
+}
+
+/// A method several types have, called on a value nothing else says the
+/// type of, is a bound the definition carries: `flip` is generic over
+/// every type with a `not`.
+#[test]
+fn infers_bound_for_shared_method() {
+    let fixture = Fixture::new("check");
+    let crate::ResolvedProgram { program, context: mut cx } = fixture.load(
+        "Flip : [Off, On].(not : Flip -> Flip\nnot(Off) -> On\nnot(On) -> Off)\nflip(x) -> x.not()\n",
+    );
+    let checked = crate::checked(program, &mut cx).unwrap();
+    let scheme = &checked
+        .functions
+        .iter()
+        .find(|function| cx.symbols.text(function.name).ends_with("$$flip"))
+        .unwrap()
+        .scheme;
+    assert_eq!(scheme.bounds.len(), 1);
+    assert_eq!(cx.symbols.text(scheme.bounds[0].member), "not");
+}
+
+/// So is a method only one type in scope has: a type out of scope may
+/// have it too, as `Stdout` has `write_all!` where only `Host` is
+/// imported, and `say!` is generic over both.
+#[test]
+fn infers_bound_for_unique_method() {
+    let fixture = Fixture::new("check");
+    let crate::ResolvedProgram { program, context: mut cx } = fixture.load(
+        "Fake : [Fake].(write_all! : (Fake, Nat) -> Nat\nwrite_all!(_, n) -> n)\nsay!(out, n) -> out.write_all!(n)\n",
+    );
+    let checked = crate::checked(program, &mut cx).unwrap();
+    let scheme = &checked
+        .functions
+        .iter()
+        .find(|function| cx.symbols.text(function.name).ends_with("$$say!"))
+        .unwrap()
+        .scheme;
+    assert_eq!(scheme.bounds.len(), 1);
+    assert_eq!(cx.symbols.text(scheme.bounds[0].member), "write_all!");
+}
+
+#[test]
+fn ignores_private_method_candidates() {
+    let fixture = Fixture::new("check");
+    fixture.write(
+        "hidden.fn",
+        "export {helper}\nSecret : [Hidden].(not : Secret -> Secret\nnot(Hidden) -> Hidden)\nhelper : Nat\nhelper = 0\n",
+    );
+    // The receiver is nothing generic: what `anything` answers, which
+    // nothing else says of, is the one type in scope having a `not`.
+    let crate::ResolvedProgram {
+        program,
+        context: mut cx,
+    } = fixture.load(
+        "import hidden {helper}\nanything(n) -> anything(n)\nchoose(n) -> anything(n).not()\n",
+    );
+    let checked = crate::checked(program, &mut cx).unwrap();
+    assert!(methods(&checked).contains(&cx.prelude.bool_not));
+}
+
+#[test]
+fn checks_polymorphic_utilities() {
+    let root = crate::standard_path();
+    let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/utilities.fn");
+    let loaded = modules::load_program(&entry, root, &crate::test_host()).unwrap();
+    let crate::ResolvedProgram {
+        program,
+        context: mut cx,
+    } = crate::resolve(loaded).unwrap();
+    let checked = crate::checked(program, &mut cx).unwrap();
+    assert!(!methods(&checked).is_empty());
+}
+
+#[test]
+fn exposes_standard_arithmetic() {
+    let fixture = Fixture::new("check");
+    let entry = fixture.write(
+        "arithmetic.fn",
+        "nat_ops : (Nat, Nat) -> Nat\n\
+         nat_ops(a, b) -> ((((a + b) - b) * b) / b) % b\n\
+         int_ops : (Int, Int) -> Int\n\
+         int_ops(a, b) -> ((((a + b) - b) * b) / b) % b\n\
+         u8_ops : (U8, U8) -> U8\n\
+         u8_ops(a, b) -> ((((a + b) - b) * b) / b) % b\n",
+    );
+    let root = crate::standard_path();
+    let loaded = modules::load_program(&entry, root, &crate::test_host()).unwrap();
+    let crate::ResolvedProgram {
+        program,
+        context: mut cx,
+    } = crate::resolve(loaded).unwrap();
+    let checked = crate::checked(program, &mut cx).unwrap();
+    let methods: HashSet<_> = methods(&checked)
+        .into_iter()
+        .map(|target| cx.symbols.text(target))
+        .collect();
+    for ty in ["Nat", "Int", "U8"] {
+        for operation in ["add", "sub", "mul", "div", "mod"] {
+            assert!(
+                methods
+                    .iter()
+                    .any(|name| name.ends_with(&format!("{ty}.{operation}"))),
+                "missing {ty}.{operation}"
+            );
+        }
+    }
+}
+
+#[test]
+fn rejects_effects_in_pure_contexts() {
+    let fixture = Fixture::new("check");
+    let crate::ResolvedProgram {
+        program,
+        context: mut cx,
+    } = fixture.load("stop! : Nat -> Nat\nstop!(n) -> n\nbad : Nat\nbad = stop!(0)\n");
+    let failure = crate::checked(program, &mut cx).unwrap_err();
+    assert!(
+        failure
+            .message
+            .contains("`bad` is a value, so it cannot call the effect")
+    );
+
+    let crate::ResolvedProgram { program, context: mut cx } = fixture.load(
+        "stop! : Nat -> Nat\nstop!(n) -> n\nid : Nat -> Nat\nid(n) -> n\nbad! : Nat -> Nat\nbad!(n) -> id(stop!(n))\n",
+    );
+    let failure = crate::checked(program, &mut cx).unwrap_err();
+    assert!(failure.message.contains("must stand on its own"));
+}
+
+/// The right of `&` or `|` on `Bool` may not be worked out, so an
+/// effect on a line of a block there would be skipped: it is refused,
+/// as it is in a block in any other operand or argument.
+#[test]
+fn rejects_effect_in_expression_block() {
+    let fixture = Fixture::new("check");
+    let stop = "stop! : Bool -> Bool\nstop!(b) -> b\nid : Bool -> Bool\nid(b) -> b\n";
+    for body in [
+        "ok = b & (\n    s = stop!(b)\n    s\n  )",
+        "ok = b | (\n    s = stop!(b)\n    s\n  )",
+        "ok = id((\n    s = stop!(b)\n    s\n  ))",
+        "ok = b & (if b then (\n    s = stop!(b)\n    s\n  ) else False)",
+    ] {
+        let source = format!("{stop}bad! : Bool -> Bool\nbad!(b) -> (\n  {body}\n  ok\n)\n");
+        let crate::ResolvedProgram {
+            program,
+            context: mut cx,
+        } = fixture.load(&source);
+        let failure = crate::checked(program, &mut cx).unwrap_err();
+        assert_eq!(
+            failure.message, "effect `stop!` must stand on its own",
+            "{body}"
+        );
+        assert_eq!(
+            failure.labels[0].text, "on a line of a block inside an expression",
+            "{body}"
+        );
+    }
+}
+
+/// A block standing where a line's value does keeps its lines on their
+/// own, an `if`'s branches included.
+#[test]
+fn allows_effect_in_statement_block() {
+    let fixture = Fixture::new("check");
+    let stop = "stop! : Bool -> Bool\nstop!(b) -> b\n";
+    for body in [
+        "ok = (\n    s = stop!(b)\n    s\n  )",
+        "ok = if b then (\n    s = stop!(b)\n    s\n  ) else False",
+    ] {
+        let source = format!("{stop}fine! : Bool -> Bool\nfine!(b) -> (\n  {body}\n  ok\n)\n");
+        let crate::ResolvedProgram {
+            program,
+            context: mut cx,
+        } = fixture.load(&source);
+        crate::checked(program, &mut cx).expect(body);
+    }
+}
+
+/// A constructor handed where its position wants another type says what
+/// it builds and what is wanted, rather than that there is no method.
+#[test]
+fn reports_constructor_type_mismatch() {
+    let fixture = Fixture::new("check");
+    let crate::ResolvedProgram {
+        program,
+        context: mut cx,
+    } = fixture.load("bad : Nat\nbad = Zero.add(True)\n");
+    let failure = crate::checked(program, &mut cx).unwrap_err();
+    assert_eq!(failure.message, "mismatched types");
+    assert_eq!(failure.labels[0].text, "expected `Nat`, found `Bool`");
+}
+
+/// A record has no `cmp`: asked of one, the help names a key to order
+/// by, its first two fields in name order, rather than offering to
+/// derive what no record has.
+#[test]
+fn suggests_record_sort_key() {
+    let fixture = Fixture::new("check");
+    let crate::ResolvedProgram { program, context: mut cx } = fixture.load(
+        "less : ({score: Nat, id: Nat, name: Str}, {score: Nat, id: Nat, name: Str}) -> Order\nless(a, b) -> a.cmp(b)\n",
+    );
+    let failure = crate::checked(program, &mut cx).unwrap_err();
+    assert_eq!(
+        failure.message,
+        "`{id: Nat, name: Str, score: Nat}` has no field or method `cmp`"
+    );
+    assert_eq!(
+        failure.help,
+        [
+            "a record has no order: order by a key, as `sort_on(|r| (r.id, r.name))` does, or wrap it in a type whose block writes `cmp`"
+        ]
+    );
+}
+
+/// A type over a record is not offered a derived `cmp`, which would be
+/// refused: it is told to write one.
+#[test]
+fn suggests_explicit_record_cmp() {
+    let fixture = Fixture::new("check");
+    let crate::ResolvedProgram {
+        program,
+        context: mut cx,
+    } = fixture.load(
+        "Item : {score: Nat, id: Nat}\nless : (Item, Item) -> Order\nless(a, b) -> a.cmp(b)\n",
+    );
+    let failure = crate::checked(program, &mut cx).unwrap_err();
+    assert_eq!(failure.message, "`Item` has no field or method `cmp`");
+    assert_eq!(
+        failure.help,
+        [
+            "`Item` holds a record, which has no order: write `cmp`'s clauses in `Item`'s block, as `cmp(Item(a), Item(b)) -> a.id.cmp(b.id)`"
+        ]
+    );
+}
+
+/// A bodyless `cmp` over a record, or over a sum with a record in a
+/// constructor, is refused as the type's, not as the record's missing
+/// method; only a wrapper's help shows the clause to write.
+#[test]
+fn rejects_derived_record_cmp() {
+    for (source, message, help) in [
+        (
+            "Item : {score: Nat, id: Nat}.(\n  cmp : (Item, Item) -> Order\n)\n",
+            "`Item`'s `cmp` cannot be derived: it holds `{id: Nat, score: Nat}`, and a record has no order",
+            "write `cmp`'s clauses in `Item`'s block, as `cmp(Item(a), Item(b)) -> a.id.cmp(b.id)`",
+        ),
+        (
+            "Shape : [Dot, Box({w: Nat})].(\n  cmp : (Shape, Shape) -> Order\n)\n",
+            "`Shape`'s `cmp` cannot be derived: it holds `{w: Nat}`, and a record has no order",
+            "write `cmp`'s clauses in `Shape`'s block",
+        ),
+    ] {
+        let fixture = Fixture::new("check");
+        let crate::ResolvedProgram {
+            program,
+            context: mut cx,
+        } = fixture.load(source);
+        let failure = crate::checked(program, &mut cx).unwrap_err();
+        assert_eq!(failure.message, message);
+        assert_eq!(failure.help, [help]);
+    }
+}
+
+#[test]
+fn rejects_negative_nat() {
+    let fixture = Fixture::new("check");
+    let crate::ResolvedProgram {
+        program,
+        context: mut cx,
+    } = fixture.load("bad : Nat\nbad = -1\n");
+    let failure = crate::checked(program, &mut cx).unwrap_err();
+    assert!(failure.message.contains("negative numeral"));
+}

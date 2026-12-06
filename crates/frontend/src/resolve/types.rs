@@ -1,0 +1,381 @@
+use super::{
+    Advised, Interface, ModuleId, ModuleScope, ModuleSyntax, PassError, ResolutionIds, Symbol,
+    Symbols, error, h, method_name, repeated, resolve_clauses, s, twice,
+};
+
+pub(super) fn resolve_data(
+    module: ModuleId,
+    data: &s::DataDecl,
+    ModuleSyntax { source, tree }: ModuleSyntax<'_>,
+    ModuleScope { scope, values }: ModuleScope<'_>,
+    symbols: &mut Symbols,
+    sites: &mut h::Sites,
+) -> Result<h::DataDecl, PassError> {
+    let local = symbols
+        .find(data.name.text(source))
+        .expect("declaration collection interns type names");
+    let binding = scope.types.get(&local).ok_or_else(|| {
+        error(
+            module,
+            data.name.0,
+            format!("unknown type `{}`", data.name.text(source)),
+        )
+    })?;
+    let parameters = tree[data.params]
+        .iter()
+        .map(|parameter| symbols.intern(parameter.text(source)))
+        .collect();
+    let (constructors, wrapper) = match data.representation {
+        s::DataRepresentation::Sum(constructors) => (
+            tree[constructors]
+                .iter()
+                .map(|constructor| {
+                    let spelling = symbols.intern(constructor.name.text(source));
+                    let name = binding.constructors[&spelling];
+                    let fields = tree[constructor.fields]
+                        .iter()
+                        .map(|&field| {
+                            written_type(
+                                module,
+                                field,
+                                ModuleSyntax { source, tree },
+                                scope,
+                                symbols,
+                            )
+                        })
+                        .collect::<Result<_, _>>()?;
+                    Ok(h::ConstructorDecl { name, fields })
+                })
+                .collect::<Result<_, PassError>>()?,
+            None,
+        ),
+        s::DataRepresentation::Wrapper(representation) => (
+            Vec::new(),
+            Some(h::WrapperDecl {
+                constructor: binding.constructors[&local],
+                field: written_type(
+                    module,
+                    representation,
+                    ModuleSyntax { source, tree },
+                    scope,
+                    symbols,
+                )?,
+            }),
+        ),
+    };
+    let mut methods = Vec::with_capacity(data.methods.len());
+    for method in &tree[data.methods] {
+        match method {
+            s::MethodItem::Signature(signature) => {
+                let name = method_name(module, signature.name, source, binding, symbols)?;
+                methods.push(h::MethodItem::Signature(resolve_signature(
+                    module,
+                    signature,
+                    name,
+                    ModuleSyntax { source, tree },
+                    scope,
+                    symbols,
+                )?));
+            }
+            s::MethodItem::Clause(clause) => {
+                let name = method_name(module, clause.name, source, binding, symbols)?;
+                let clauses = resolve_clauses(
+                    module,
+                    clause,
+                    name,
+                    ModuleSyntax { source, tree },
+                    ModuleScope { scope, values },
+                    Some(binding),
+                    ResolutionIds { symbols, sites },
+                )?;
+                methods.extend(clauses.into_iter().map(h::MethodItem::Clause));
+            }
+            // An example is resolved after the type, as the module's.
+            s::MethodItem::Expect(_) => {}
+            s::MethodItem::Error(_) => unreachable!("a module that did not parse is not loaded"),
+        }
+    }
+    Ok(h::DataDecl {
+        span: data.span,
+        name: binding.canonical,
+        parameters,
+        constructors,
+        wrapper,
+        methods,
+    })
+}
+
+pub(super) fn resolve_signature(
+    module: ModuleId,
+    signature: &s::SignatureDecl,
+    name: Symbol,
+    ModuleSyntax { source, tree }: ModuleSyntax<'_>,
+    scope: &Interface,
+    symbols: &mut Symbols,
+) -> Result<h::SignatureDecl, PassError> {
+    Ok(h::SignatureDecl {
+        span: signature.span,
+        name,
+        spelling: symbols.intern(signature.name.text(source)),
+        parameters: tree[signature.parameters]
+            .iter()
+            .map(|&ty| resolve_type(module, ty, ModuleSyntax { source, tree }, scope, symbols))
+            .collect::<Result<_, _>>()?,
+        result: resolve_type(
+            module,
+            signature.result,
+            ModuleSyntax { source, tree },
+            scope,
+            symbols,
+        )?,
+        result_span: Some(tree[signature.result].span()),
+        constraints: tree[signature.constraints]
+            .iter()
+            .map(|constraint| {
+                resolve_constraint(
+                    module,
+                    constraint,
+                    ModuleSyntax { source, tree },
+                    scope,
+                    symbols,
+                )
+            })
+            .collect::<Result<_, PassError>>()?,
+    })
+}
+
+pub(super) fn resolve_constraint(
+    module: ModuleId,
+    constraint: &s::Constraint,
+    ModuleSyntax { source, tree }: ModuleSyntax<'_>,
+    scope: &Interface,
+    symbols: &mut Symbols,
+) -> Result<h::Constraint, PassError> {
+    Ok(match constraint {
+        s::Constraint::Member {
+            variable,
+            member,
+            parameters,
+            result,
+            ..
+        } => h::Constraint::Member {
+            variable: symbols.intern(variable.text(source)),
+            member: symbols.intern(member.text(source)),
+            ty: h::Type::Function(
+                tree[*parameters]
+                    .iter()
+                    .map(|&ty| {
+                        written_type(module, ty, ModuleSyntax { source, tree }, scope, symbols)
+                    })
+                    .collect::<Result<_, _>>()?,
+                Box::new(written_type(
+                    module,
+                    *result,
+                    ModuleSyntax { source, tree },
+                    scope,
+                    symbols,
+                )?),
+            ),
+            through: None,
+        },
+        s::Constraint::Alias {
+            span,
+            name,
+            arguments,
+        } => {
+            let spelling = symbols.intern(name.text(source));
+            let binding = scope.types.get(&spelling).ok_or_else(|| {
+                error(
+                    module,
+                    *span,
+                    format!("unknown constraint alias `{}`", name.text(source)),
+                )
+            })?;
+            h::Constraint::Alias {
+                name: binding.canonical,
+                arguments: tree[*arguments]
+                    .iter()
+                    .map(|&ty| {
+                        written_type(module, ty, ModuleSyntax { source, tree }, scope, symbols)
+                    })
+                    .collect::<Result<_, _>>()?,
+            }
+        }
+    })
+}
+
+/// A type written anywhere but a function's own signature, which says
+/// what it is in full: `_` leaves a signature's rest to its clauses, and
+/// nothing else has clauses to leave it to.
+pub(super) fn written_type(
+    module: ModuleId,
+    ty: s::TypeId,
+    ModuleSyntax { source, tree }: ModuleSyntax<'_>,
+    scope: &Interface,
+    symbols: &mut Symbols,
+) -> Result<h::Type, PassError> {
+    if let Some(span) = hole(tree, ty) {
+        return Err(
+            error(module, span, "`_` cannot stand for a type here").note(
+                "`_` is allowed only in a function's signature, where the clauses decide the type",
+            ),
+        );
+    }
+    resolve_type(module, ty, ModuleSyntax { source, tree }, scope, symbols)
+}
+
+/// Where `ty` writes `_`, if it does.
+fn hole(tree: &s::Tree, ty: s::TypeId) -> Option<crate::ast::Span> {
+    let each = |types: s::Run<s::TypeId>| tree[types].iter().find_map(|&ty| hole(tree, ty));
+    match tree[ty] {
+        s::Type::Hole { span } => Some(span),
+        s::Type::Named { arguments, .. } => each(arguments),
+        s::Type::Tuple { members, .. } => each(members),
+        s::Type::Function {
+            parameters, result, ..
+        } => each(parameters).or_else(|| hole(tree, result)),
+        s::Type::Variants { constructors, .. } => tree[constructors]
+            .iter()
+            .find_map(|constructor| each(constructor.fields)),
+        s::Type::Record { fields, .. } => {
+            tree[fields].iter().find_map(|field| hole(tree, field.ty))
+        }
+    }
+}
+
+fn resolve_type(
+    module: ModuleId,
+    ty: s::TypeId,
+    ModuleSyntax { source, tree }: ModuleSyntax<'_>,
+    scope: &Interface,
+    symbols: &mut Symbols,
+) -> Result<h::Type, PassError> {
+    match tree[ty] {
+        s::Type::Named {
+            span,
+            name,
+            arguments,
+        } => {
+            let spelling = symbols.intern(name.text(source));
+            let arguments: Vec<h::Type> = tree[arguments]
+                .iter()
+                .map(|&argument| {
+                    resolve_type(
+                        module,
+                        argument,
+                        ModuleSyntax { source, tree },
+                        scope,
+                        symbols,
+                    )
+                })
+                .collect::<Result<_, _>>()?;
+            if name
+                .text(source)
+                .starts_with(|character: char| character.is_ascii_lowercase())
+            {
+                if arguments.is_empty() {
+                    Ok(h::Type::Variable(spelling))
+                } else {
+                    Err(error(module, span, "a type variable cannot take arguments"))
+                }
+            } else {
+                scope
+                    .types
+                    .get(&spelling)
+                    .map(|binding| h::Type::Named(binding.canonical, arguments))
+                    .ok_or_else(|| {
+                        error(
+                            module,
+                            span,
+                            format!("unknown type `{}`", name.text(source)),
+                        )
+                    })
+            }
+        }
+        s::Type::Function {
+            parameters, result, ..
+        } => Ok(h::Type::Function(
+            tree[parameters]
+                .iter()
+                .map(|&parameter| {
+                    resolve_type(
+                        module,
+                        parameter,
+                        ModuleSyntax { source, tree },
+                        scope,
+                        symbols,
+                    )
+                })
+                .collect::<Result<_, _>>()?,
+            Box::new(resolve_type(
+                module,
+                result,
+                ModuleSyntax { source, tree },
+                scope,
+                symbols,
+            )?),
+        )),
+        s::Type::Variants {
+            constructors, open, ..
+        } => Ok(h::Type::Variants(
+            tree[constructors]
+                .iter()
+                .map(|constructor| {
+                    Ok(h::ConstructorDecl {
+                        name: symbols.intern(constructor.name.text(source)),
+                        fields: tree[constructor.fields]
+                            .iter()
+                            .map(|&field| {
+                                resolve_type(
+                                    module,
+                                    field,
+                                    ModuleSyntax { source, tree },
+                                    scope,
+                                    symbols,
+                                )
+                            })
+                            .collect::<Result<_, _>>()?,
+                    })
+                })
+                .collect::<Result<_, PassError>>()?,
+            open,
+        )),
+        s::Type::Tuple { members, .. } => Ok(h::Type::Tuple(
+            tree[members]
+                .iter()
+                .map(|&member| {
+                    resolve_type(
+                        module,
+                        member,
+                        ModuleSyntax { source, tree },
+                        scope,
+                        symbols,
+                    )
+                })
+                .collect::<Result<_, _>>()?,
+        )),
+        s::Type::Record { fields, open, .. } => {
+            let mut resolved = tree[fields]
+                .iter()
+                .map(|field| {
+                    Ok((
+                        symbols.intern(field.name.text(source)),
+                        resolve_type(
+                            module,
+                            field.ty,
+                            ModuleSyntax { source, tree },
+                            scope,
+                            symbols,
+                        )?,
+                    ))
+                })
+                .collect::<Result<Vec<_>, PassError>>()?;
+            if let Some(written) = twice(tree[fields].iter().map(|field| field.name), source) {
+                return Err(repeated(module, written.0, written.text(source)));
+            }
+            resolved.sort_by_key(|(name, _)| *name);
+            Ok(h::Type::Record(resolved, open))
+        }
+        s::Type::Hole { .. } => Ok(h::Type::Hole),
+    }
+}
