@@ -17,11 +17,12 @@ and the shaders translate to MSL. Metal runtime was not tested.
 
 ## Three allocation choices
 
-| Layout                         | Unchanged bytes recopied | Peak geometry bytes | Indirect groups |
-| ------------------------------ | -----------------------: | ------------------: | --------------: |
-| Packed rebuild                 |                       88 |                 340 |               1 |
-| New page for B                 |                        0 |                 252 |               2 |
-| Reserved tail in original page |                        0 |                 252 |               1 |
+- Packed rebuild: 88 unchanged bytes recopied, 340 peak geometry bytes,
+  one indirect group.
+- New page for B: no unchanged bytes recopied, 252 peak geometry bytes,
+  two indirect groups.
+- Reserved tail: no unchanged bytes recopied, 252 peak geometry bytes,
+  one indirect group.
 
 The original packed page contains 132 bytes, including 44 for B. The
 replacement B needs 120 bytes. A rebuild retains the old 132-byte page
