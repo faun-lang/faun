@@ -2,9 +2,9 @@ package {}
 
 import std.host {Host}
 
-export {Event, Frame, PixelSize, Mesh, Pipeline, Upload, open!, event!, pixels!, frame_pixels!, present!, collect!, close!, abort!, mesh!, pipeline!, draw!, retire!}
+export {Event, Frame, PixelSize, Mesh, Pipeline, Upload, open!, event!, pixels!, frame_pixels!, present!, collect!, close!, abort!, mesh!, pipeline!, draw!, retire!, indexed_mesh!, depth_pipeline!, draw_indexed!}
 
-Event = [Quiet, Closed, Resized, Key(U32)]
+Event = [Quiet, Closed, Resized, Redraw, Key(U32)]
 Frame = [Deferred, Presented(U64)]
 PixelSize = {width: U32, height: U32}
 Mesh : U32
@@ -35,6 +35,7 @@ event!(host) -> (
 decode_event(0) -> Ok(Quiet)
 decode_event(1) -> Ok(Closed)
 decode_event(2) -> Ok(Resized)
+decode_event(4) -> Ok(Redraw)
 decode_event(value) -> (
   (tag,a,b,c,d,_,_,_) = value.le_bytes()
   (tag == 3).select(Ok(Key(U32.of_le_bytes(a,b,c,d))), Err("unknown window event"))
@@ -87,10 +88,15 @@ decode_mesh(value) -> (
 )
 
 pipeline! : (Host, List(U8), List(U8)) -> Result(Pipeline, Str)
-pipeline!(_, vs, fs) if vs.len() + fs.len() > 32764 -> Err("shader pair is too large")
-pipeline!(host, vs, fs) -> (
+pipeline!(host, vs, fs) -> make_pipeline!(host, 'l', vs, fs)
+
+depth_pipeline! : (Host, List(U8), List(U8)) -> Result(Pipeline, Str)
+depth_pipeline!(host, vs, fs) -> make_pipeline!(host, 'L', vs, fs)
+
+make_pipeline!(_, _, vs, fs) if vs.len() + fs.len() > 32764 -> Err("shader pair is too large")
+make_pipeline!(host, kind, vs, fs) -> (
   (a,b) = U16.wrap(vs.len()).le_bytes()
-  number = send!(host, ['l',a,b, *vs].concat(fs))?
+  number = send!(host, [kind,a,b, *vs].concat(fs))?
   Ok(Pipeline(U32.wrap(number.to_nat())))
 )
 
@@ -107,4 +113,26 @@ retire!(host, Mesh(mesh)) -> (
   (a,b,c,d) = mesh.le_bytes()
   value = send!(host, ['r',a,b,c,d])?
   Ok(value == 1)
+)
+
+indexed_mesh! : (Host, List(U8), List(U8)) -> Result(Upload, Str)
+indexed_mesh!(_, vertices, indices) if vertices.len() + indices.len() > 32764 -> Err("mesh upload is too large")
+indexed_mesh!(host, vertices, indices) -> (
+  (a,b) = U16.wrap(vertices.len()).le_bytes()
+  value = send!(host, ['j',a,b,*vertices].concat(indices))?
+  decode_mesh(value)
+)
+
+draw_indexed! : (Host, Pipeline, List(Mesh), List(U8), U8, U8, U8) -> Result(Frame, Str)
+draw_indexed!(_, _, meshes, uniform, _, _, _) if uniform.len() != 32 | meshes.is_empty() | meshes.len() > 16 ->
+  Err("bad indexed draw packet")
+draw_indexed!(host, Pipeline(pipeline), meshes, uniform, r, g, b) -> (
+  (p0,p1,p2,p3) = pipeline.le_bytes()
+  value = send!(host, ['d',r,g,b,p0,p1,p2,p3,*uniform].concat(meshes.flat_map(mesh_bytes)))?
+  Ok((value == 0).select(Deferred, Presented(value)))
+)
+
+mesh_bytes(Mesh(mesh)) -> (
+  (a,b,c,d) = mesh.le_bytes()
+  [a,b,c,d]
 )

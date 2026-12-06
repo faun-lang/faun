@@ -79,6 +79,7 @@ act!(host, _, _, Closed) -> stop!(host, 5000)
 act!(host, _, _, Key(41)) -> stop!(host, 5000)
 act!(host, view, _, Key(code)) -> loop!(host, move(view, control(code)), True)
 act!(host, view, _, Resized) -> loop!(host, view, True)
+act!(host, view, _, Redraw) -> loop!(host, view, True)
 act!(host, view, dirty, Quiet) -> (
   _ = collect!(host)?
   redraw!(host, view, dirty)
