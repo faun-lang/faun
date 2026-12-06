@@ -1,18 +1,16 @@
-//! The language as Ori defines it, case by case: what a program answers.
-//! Why one is refused is in `refused/`, beside the program.
+//! The language as Ori defines it, case by case: what a program returns.
+//! Why a program is rejected is in `refused/`, beside the program.
 
 mod support;
 
 use support::Package;
 
-/// A program, and the status it exits with.
 struct Program {
     name: &'static str,
     source: &'static str,
     expected: u32,
 }
 
-/// Programs and the status each exits with.
 const RUNNING: &[Program] = &[
     Program {
         name: "a numeral an expression's arms test is tested as a clause's is",
@@ -1487,8 +1485,6 @@ fn programs_answer_what_they_say() {
     }
 }
 
-/// A list dropped past its end is empty, and grows as an empty list does,
-/// whether or not anything else holds what it was dropped from.
 #[test]
 fn a_list_dropped_past_its_end_grows_from_nothing() {
     let package = Package::new(

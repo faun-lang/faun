@@ -1,8 +1,7 @@
-//! A buffer nothing else holds is written where it lies, even where the
-//! program reads it around the write: a run of a list joined to it, a read
-//! of a list written beside it in the same record, and an element read out
-//! of a list and written back grown, each leave the list held once when it
-//! is written, so a step costs what it writes and not the whole list.
+//! Tests that a buffer with no other owner is written in place, even where
+//! the program reads it around the write.
+//!
+//! A step then costs what it writes, not the whole list.
 mod support;
 
 use faun_core::targets::Target;
@@ -11,14 +10,12 @@ use faun_wasm32_wasi::Wasm32Wasi;
 use faun_x86_64_linux::X86_64Linux;
 use support::{Counted, Package, run_counting_fuel};
 
-/// What a program printed, and the fuel it spent.
 struct Measured {
     printed: String,
     fuel: u64,
 }
 
-/// The fuel a program spends on `steps` bytes of input, which it takes as
-/// how many steps to make, and what it prints.
+/// The program takes the length of its input as the number of steps.
 fn measure_fuel(package: &Package, steps: usize) -> Measured {
     let Counted {
         status,
@@ -32,14 +29,11 @@ fn measure_fuel(package: &Package, steps: usize) -> Measured {
     }
 }
 
-/// What a program printed after few steps and after many.
 struct Stepped {
     few: String,
     many: String,
 }
 
-/// Whether 100 steps more cost far less, a step, than the `len` elements of
-/// the list a copy would move.
 fn measure_step_cost(package: &Package, len: u64) -> Stepped {
     let Measured {
         printed: few,
@@ -59,7 +53,7 @@ fn measure_step_cost(package: &Package, len: u64) -> Stepped {
 
 #[test]
 fn a_list_joined_to_a_run_of_itself_grows_where_it_lies() {
-    // LZ77's copy: three bytes from a distance back, joined to the window.
+    // LZ77's copy: three bytes from a distance back.
     let package = Package::new(
         "in-place-run",
         r#"
@@ -98,9 +92,7 @@ fn a_list_joined_to_a_run_of_itself_grows_where_it_lies() {
 
 #[test]
 fn a_run_of_words_joined_to_its_list_keeps_every_claim() {
-    // Elements holding counts: each copied word is claimed again, and the
-    // runs taken from inside, before and across the list are each what
-    // they were before the join.
+    // The elements are counted, so each copied word is claimed again.
     let package = Package::new(
         "in-place-words",
         r#"
@@ -131,8 +123,8 @@ fn a_run_of_words_joined_to_its_list_keeps_every_claim() {
 
 #[test]
 fn a_read_beside_a_write_of_the_same_list_is_made_before_it() {
-    // Hash chains' insert: the second field reads the head the first
-    // writes over, so the read is worked out first.
+    // Hash chains' insert: the second field reads the head that the first
+    // field writes over, so the read is evaluated first.
     let package = Package::new(
         "in-place-record",
         r#"
@@ -176,11 +168,8 @@ fn a_read_beside_a_write_of_the_same_list_is_made_before_it() {
 
 #[test]
 fn an_element_read_out_and_written_back_grows_where_it_lies() {
-    // Buckets of a radix sort: each step appends to the bucket it reads,
-    // in a binding, in an arm of a match on the read, and in a definition
-    // answering the write, and a step past the last bucket changes nothing. Every bucket starts as one list,
-    // held four times, so each is copied once, by its first append, and
-    // grows where it lies after.
+    // Radix sort's buckets. Every bucket starts as one list shared four
+    // times, so its first append copies it and later appends grow it in place.
     let package = Package::new(
         "in-place-element",
         r#"
@@ -227,9 +216,6 @@ fn an_element_read_out_and_written_back_grows_where_it_lies() {
 
 #[test]
 fn an_element_written_back_leaves_every_kept_list_as_it_was() {
-    // The list of rows kept beside the one written, a row read out and
-    // kept, a write past the end, rows of cells each grown where it is
-    // read, and words, each a wrapped list.
     let package = Package::new(
         "in-place-kept",
         r#"
@@ -265,10 +251,6 @@ fn an_element_written_back_leaves_every_kept_list_as_it_was() {
     );
 }
 
-/// A front of a list built again from its own pieces -- its first put after
-/// the rest of it, or something else put in front of that rest -- and the
-/// list behind it put back is written where it lies: a step costs the front
-/// it moves, not the whole list.
 #[test]
 fn a_front_built_again_from_its_own_pieces_is_written_where_it_lies() {
     let package = Package::new(
@@ -314,8 +296,7 @@ fn a_front_built_again_from_its_own_pieces_is_written_where_it_lies() {
     assert_eq!(many, expected(200));
 }
 
-/// `reset` as the program below writes it: each step puts the first
-/// `left % 5` numbers counted from `left` before what follows as many.
+/// Mirrors the `reset` that the program below defines.
 fn reset(mut out: Vec<u64>, steps: u64) -> Vec<u64> {
     for left in (0..steps).rev() {
         let k = left % 5;
@@ -328,13 +309,11 @@ fn reset(mut out: Vec<u64>, steps: u64) -> Vec<u64> {
     out
 }
 
-/// A list as Faun shows it.
 fn format_list(list: &[u64]) -> String {
     let shown: Vec<String> = list.iter().map(u64::to_string).collect();
     format!("[{}]", shown.join(", "))
 }
 
-/// Whether `package` writes a front over its list on wide targets alone.
 fn assert_written_over(package: &Package) {
     let platform = faun_driver::platform(&X86_64Linux);
     let barb = faun_frontend::lower_to_barb(&package.entry(), &platform).unwrap();
@@ -349,13 +328,7 @@ fn assert_written_over(package: &Package) {
     assert!(!written(Mos6502Sim65.routines()).contains(".place"));
 }
 
-/// A front a walk counts out, as `List.range(k).map(f)` does, joined to the
-/// list behind as many of its elements is written over that list, by a
-/// walk replacing them, on a target of 32 bits or more, where before the
-/// front was built and what follows it copied after. Where the list is
-/// shorter than the front, the front is all there is, and a list something
-/// else still holds is as it was. A 16-bit target, short of room, builds
-/// the front.
+/// A 16-bit target builds the front instead, as it is short of room.
 #[test]
 fn a_front_counted_out_over_a_list_is_written_where_it_lies() {
     let package = Package::new(

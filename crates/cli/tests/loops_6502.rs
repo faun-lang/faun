@@ -1,19 +1,17 @@
-//! What the 6502 does to a loop, held to what WebAssembly prints.
+//! Checks that loops on the 6502 print what they print on WebAssembly.
 //!
-//! The 6502's code generator works a loop's next values out in their
-//! parameters' places, keeps what a loop reads out of the frame in a
+//! The 6502's code generator computes a loop's next values in their
+//! parameters' places, keeps what a loop reads from the frame in a
 //! zero-page pair, reads a count never past 255 as a byte, and reaches a
-//! list's elements through a pair and `Y`. Each turns on what a loop
-//! counts to and how wide what it reads is, so each program here is run at
-//! the sizes where that changes: no elements, one, the last a byte counts,
-//! the first it does not, and past it.
+//! list's elements through a pair and `Y`. Each choice depends on a loop's
+//! limit and on how wide its reads are, so each program runs at the sizes
+//! where that changes: no elements, one, the last a byte counts, the first
+//! it does not, and past it.
 mod support;
 
 use std::fmt::Write as _;
 use support::{Package, Ran, faun};
 
-/// What `source` prints handed `argument`, on WebAssembly and on the 6502,
-/// which must be the same thing.
 fn run_alike(package: &Package, argument: &str) -> String {
     let run = |target: &str| {
         let Ran {
@@ -34,9 +32,8 @@ fn run_alike(package: &Package, argument: &str) -> String {
     printed
 }
 
-/// Bytes filled in place and added up, by a count that is the index: at
-/// 256 elements the count reaches 256 only on the way out, and past that
-/// it is no byte at all.
+/// At 256 elements the count reaches 256 only on the way out, and past
+/// that it is no byte at all.
 #[test]
 fn a_list_filled_and_summed_counts_alike_at_every_length() {
     let package = Package::new(
@@ -64,8 +61,6 @@ fn a_list_filled_and_summed_counts_alike_at_every_length() {
     assert_eq!(seen[5], "32640 249\n");
 }
 
-/// A byte counted to a limit and summed, the count and the sum each
-/// worked out where its parameter lives.
 #[test]
 fn a_count_to_a_limit_sums_alike_at_every_limit() {
     let package = Package::new(
@@ -89,8 +84,7 @@ fn a_count_to_a_limit_sums_alike_at_every_limit() {
     }
 }
 
-/// A byte multiplied by every number a byte can be, each known before the
-/// program runs, which the 6502 doubles and adds for.
+/// The 6502 multiplies by a known number by doubling and adding.
 #[test]
 fn a_byte_times_each_known_number_is_the_same_byte() {
     let mut source = String::from("mix : U8 -> U8\n        mix(x) -> (\n          t1 = x\n");
@@ -113,9 +107,8 @@ fn a_byte_times_each_known_number_is_the_same_byte() {
     }
 }
 
-/// Records moved in place, their four fields read and written one after
-/// another: at 64 records the fourth field of the last lies 255 bytes
-/// from the list's start, and past that no byte reaches it.
+/// At 64 records the fourth field of the last lies 255 bytes from the
+/// list's start, and past that no byte reaches it.
 #[test]
 fn records_moved_in_place_land_alike_at_every_length() {
     let package = Package::new(
@@ -146,10 +139,9 @@ fn records_moved_in_place_land_alike_at_every_length() {
     }
 }
 
-/// A count to a length known before the program runs, asked whether it has
-/// come to it by its low byte where 256 lengths differ in theirs, and a
-/// total of which only the low byte is ever read, so the rest is never
-/// worked out: each at the lengths either side of what a byte counts.
+/// The count is compared by its low byte where 256 lengths differ in
+/// theirs, and of one total only the low byte is read, so the rest is never
+/// computed. The lengths sit either side of what a byte counts.
 #[test]
 fn a_count_to_a_known_length_stops_alike_at_every_length() {
     for length in [1, 2, 16, 255, 256, 257, 300] {
@@ -179,9 +171,8 @@ fn a_count_to_a_known_length_stops_alike_at_every_length() {
     }
 }
 
-/// Functions that call themselves and answer two values, four, and five:
-/// the first two in the pairs a function leaves its answers in, and the
-/// last, more than there are pairs for, another way.
+/// Two and four values return in the pairs a function leaves its results
+/// in; five are more than there are pairs for and return another way.
 #[test]
 fn several_values_answered_come_back_alike() {
     let package = Package::new(
@@ -230,12 +221,9 @@ fn several_values_answered_come_back_alike() {
     }
 }
 
-/// Records turned back at both walls, so that each field is answered by a
-/// branch inside a branch: unchanged down most arms, where the answer is
-/// the field itself and nothing moves, and changed down the others. The
-/// fields are written back from the last to the first reached, `Y`
-/// stepping down, and the one counted from sixteen is a subtraction that
-/// cannot borrow.
+/// Each field is returned by a branch inside a branch, unchanged on most
+/// arms. The fields are written back last to first with `Y` stepping down,
+/// and the count from sixteen is a subtraction that cannot borrow.
 #[test]
 fn records_turned_at_both_walls_land_alike() {
     let package = Package::new(
@@ -270,9 +258,9 @@ fn records_turned_at_both_walls_land_alike() {
     }
 }
 
-/// Sixteen bits moved every number of places, up and down: a byte's move
-/// and the places left over at eight and more, seven by one place the
-/// other way, and the rest a place at a time.
+/// A shift of eight or more places moves a byte and then the places left
+/// over, seven moves one place the other way, and the rest move a place at
+/// a time.
 #[test]
 fn a_pair_moved_any_number_of_places_is_the_same_pair() {
     let mut source = String::from("mix : U16 -> U16\n        mix(x) -> (\n          t0 = x\n");
@@ -301,9 +289,8 @@ fn a_pair_moved_any_number_of_places_is_the_same_pair() {
     }
 }
 
-/// A search left at what it seeks or at the end, whichever comes first:
-/// the loop asks whether it is at the end where it goes round, and counts
-/// by a byte up to 256 elements and by more past them.
+/// The loop checks for the end where it repeats, and counts by a byte up
+/// to 256 elements and by more past them.
 #[test]
 fn a_search_stops_alike_wherever_what_it_seeks_is() {
     let package = Package::new(
@@ -329,9 +316,8 @@ fn a_search_stops_alike_wherever_what_it_seeks_is() {
     }
 }
 
-/// Records of two sixteen-bit fields stepped in place, each field's two
-/// bytes reached through a pair and `Y`: at 64 records the last byte of
-/// the last lies 255 bytes from the list's start.
+/// At 64 records the last byte of the last lies 255 bytes from the list's
+/// start.
 #[test]
 fn records_of_pairs_step_alike_at_every_length() {
     let package = Package::new(
@@ -355,9 +341,8 @@ fn records_of_pairs_step_alike_at_every_length() {
     }
 }
 
-/// A byte counted down to nought, and a byte less one where it may be
-/// nought and comes round to 255: written as the byte and 256 less one,
-/// which is the byte stepped down where it lives.
+/// A byte less one, where the byte may be 0, wraps to 255. It is written as
+/// the byte plus 256 less one, which steps the byte down in place.
 #[test]
 fn a_byte_counted_down_steps_alike_from_every_start() {
     let package = Package::new(

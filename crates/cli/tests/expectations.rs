@@ -1,5 +1,6 @@
-//! `expect`: what a package claims of its definitions, which `faun test`
-//! asks, and which checking a package checks whether or not it is asked.
+//! Tests for `expect`, a package's claims about its own definitions.
+//! `faun test` evaluates them, and checking a package checks them whether
+//! or not they are evaluated.
 
 mod support;
 
@@ -9,9 +10,7 @@ use std::fs;
 use faun_x86_64_linux::X86_64Linux;
 use support::{Checked, Exited, Package};
 
-/// Every expectation in the package is asked, the entry's and those of the
-/// modules it imports, numbered in the order the modules were loaded; the
-/// test entry takes the place of the application's own `main!`.
+/// Expectations are numbered in the order their modules were loaded.
 #[test]
 fn a_test_build_asks_every_expectation_in_the_package() {
     let package = Package::new(
@@ -44,11 +43,9 @@ fn a_test_build_asks_every_expectation_in_the_package() {
     assert_eq!(package.run(), 9);
 }
 
-/// A package of thousands of expectations is asked as one of a few. The
-/// test entry that prints only those that do not hold joins a record of
-/// each into one string, which is not nested a level deeper for every
-/// expectation before it, so building it takes no deeper a stack than a
-/// test's thread has, and each is still numbered in its place.
+/// The test entry joins a record of each expectation into one string
+/// without nesting a level per expectation, so building it needs no deeper
+/// a stack than a test's thread has.
 #[test]
 fn a_package_of_thousands_of_expectations_is_asked() {
     let expectation_count = 3000;
@@ -67,12 +64,6 @@ fn a_package_of_thousands_of_expectations_is_asked() {
     assert_eq!(failed, [format!("main.fn:{}", failing + 4)]);
 }
 
-/// An `expect` written directly beneath a definition, with no blank line
-/// between, is an example of it, as is one directly beneath another of its
-/// examples; a comment or the end of a block between keeps them together.
-/// A method's examples are written in its type's block, and named after
-/// the type. One after a blank line is an expectation of no definition.
-/// A failing example says which definition it is an example of.
 #[test]
 fn an_expect_directly_beneath_a_definition_is_its_example() {
     let package = Package::new(
@@ -114,9 +105,8 @@ fn an_expect_directly_beneath_a_definition_is_its_example() {
     assert_eq!(reported.matches("an example of").count(), 1, "{reported}");
 }
 
-/// A record literal handed alone to a function pairing two values of one
-/// shape is that function applied a field at a time, each step answering a
-/// record, as Ori's record builders are: the signature asks, not the name.
+/// Ori's record builders work the same way: the signature decides, not the
+/// name.
 #[test]
 fn a_record_literal_builds_through_a_pairing() {
     let package = Package::new(
@@ -156,8 +146,6 @@ fn record_builders_do_not_depend_on_whitespace() {
     }
 }
 
-/// A method a type's block writes without a signature is called with a dot
-/// like any other, in its module and from another.
 #[test]
 fn a_method_without_a_signature_is_called_with_a_dot() {
     let package = Package::new(
@@ -174,9 +162,6 @@ fn a_method_without_a_signature_is_called_with_a_dot() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(2));
 }
 
-/// An operator spelled as a method written without a signature is settled
-/// before whatever uses it, as a dot call to it is, inside a lambda too; a
-/// generic definition's bound on it is met by it.
 #[test]
 fn an_operator_reaches_a_method_without_a_signature() {
     let package = Package::new(
@@ -198,12 +183,6 @@ fn an_operator_reaches_a_method_without_a_signature() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
 }
 
-/// A field read in a definition without a signature, off a value it takes
-/// generically, is a `where` bound: met by a record having the field,
-/// whatever else it holds, and by a declared type whose record has it, at
-/// the declared type's own arguments. The bound passes to a caller that
-/// takes the value generically in turn, and is met inside a lambda and off
-/// what an operator answers.
 #[test]
 fn a_generic_field_read_is_met_by_any_type_having_the_field() {
     let package = Package::new(
@@ -236,8 +215,6 @@ fn a_generic_field_read_is_met_by_any_type_having_the_field() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(8));
 }
 
-/// A generic field read written in one module is met by a declared type
-/// from another, and by one its caller declares.
 #[test]
 fn a_generic_field_read_reaches_across_modules() {
     let package = Package::new(
@@ -259,9 +236,6 @@ fn a_generic_field_read_reaches_across_modules() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(2));
 }
 
-/// A name read with no call is the field where a declared type has a field
-/// and a method of that name, generically as where the type is known, and
-/// the method where it has only the method; called, it is the method.
 #[test]
 fn a_bare_read_is_the_field_before_the_method() {
     let package = Package::new(
@@ -283,10 +257,8 @@ fn a_bare_read_is_the_field_before_the_method() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
 }
 
-/// A closed record and a tuple say themselves as Ori writes them: a
-/// record's fields in the order of their names, whatever order they were
-/// written in, and a tuple's members in order, each by its own `to_str`,
-/// so a string among them is quoted.
+/// The expected strings follow Ori: a record's fields in the order of their
+/// names, and each member by its own `to_str`, so a string is quoted.
 #[test]
 fn records_and_tuples_say_themselves() {
     let package = Package::new(
@@ -311,7 +283,6 @@ fn a_result_that_cannot_fail_is_shown_and_compared() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(2));
 }
 
-/// A type nothing decides, whose values are only shown or compared, is `[]`.
 #[test]
 fn an_undecided_type_only_read_defaults_to_the_empty_row() {
     let package = Package::new(
@@ -325,9 +296,9 @@ fn an_undecided_type_only_read_defaults_to_the_empty_row() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
 }
 
-/// A constructor its module exports with its type's `.*` may be imported
-/// by itself, as Ori imports `Read` from the host. One exported only with
-/// its type, without `.*`, may not: see `refused/`.
+/// Ori imports `Read` from the host this way.
+///
+/// A constructor exported without `.*` is rejected: see `refused/`.
 #[test]
 fn a_constructor_is_imported_by_itself() {
     let package = Package::new(
@@ -350,9 +321,6 @@ fn a_package_without_expectations_has_nothing_to_ask() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(0));
 }
 
-/// `faun test` tells an expectation that does not hold as it tells any
-/// diagnostic, at the line it was written, with both sides where it is a
-/// comparison, and fails with how many did.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn a_failing_expectation_is_told_as_a_diagnostic() {
@@ -386,11 +354,6 @@ fn a_failing_expectation_is_told_as_a_diagnostic() {
     assert_eq!(reported, expected);
 }
 
-/// A failed expectation whose last line is a comparison says what each
-/// side was, by its `to_str`, as Rust's `assert_eq!` does; a side whose
-/// type has no `to_str`, or holds one that has none, is named by that type
-/// rather than the build being refused. Any other expectation says only
-/// that it does not hold.
 #[test]
 fn a_failed_comparison_says_both_sides() {
     let package = Package::new(
@@ -435,9 +398,6 @@ fn a_failed_comparison_says_both_sides() {
     );
 }
 
-/// Expectations asked on the reference interpreter share a budget of its
-/// steps; the one that runs out of them is named, with what those before
-/// it took, the most of them named too.
 #[test]
 fn the_expectation_that_runs_out_of_steps_is_named() {
     let package = Package::new(
@@ -468,8 +428,6 @@ fn the_expectation_that_runs_out_of_steps_is_named() {
     assert!(most < total && total < 1_000_000, "{error}");
 }
 
-/// The standard library is a package like any other, and holds what it
-/// expects of itself.
 #[test]
 fn the_standard_library_holds_its_expectations() {
     let Checked { failed, count } = support::test_file(faun_frontend::standard_path());
@@ -477,8 +435,7 @@ fn the_standard_library_holds_its_expectations() {
     assert_eq!(failed, Vec::<String>::new());
 }
 
-/// The native CLI checks the source stdlib, without using its built-in
-/// snapshot. Use the binary Cargo already built for this test suite.
+/// The CLI checks the source standard library, not its built-in snapshot.
 #[cfg(any(
     all(target_arch = "x86_64", target_os = "linux"),
     all(target_arch = "aarch64", target_os = "macos")
@@ -505,9 +462,9 @@ fn the_cli_checks_the_standard_library_from_source() {
     );
 }
 
-/// Wide words work bit by bit. The standard library holds what every
-/// target runs, and neither the 6502 nor wasm32 yet holds a 64-bit word
-/// worked out at run time, so these are asked here.
+/// These live here, not in the standard library that every target runs,
+/// because neither the 6502 nor wasm32 yet computes a 64-bit word at run
+/// time.
 #[test]
 fn wide_words_work_bit_by_bit() {
     let package = Package::new(
@@ -521,8 +478,6 @@ fn wide_words_work_bit_by_bit() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(5));
 }
 
-/// A package asks its own expectations, which may call into a package it
-/// depends on, and not that package's, which its own test run asks.
 #[test]
 fn a_dependency_is_called_and_its_expectations_are_its_own() {
     let package = Package::new(
@@ -545,9 +500,6 @@ fn a_dependency_is_called_and_its_expectations_are_its_own() {
     assert_eq!((failed, count), (vec!["main.fn:8".to_owned()], 2));
 }
 
-/// Decimal numerals are floats, `F64` where nothing else decides, and the
-/// basic operations round as the standard says, on the reference
-/// interpreter.
 #[test]
 fn floats_read_add_divide_and_say_themselves() {
     let package = Package::new(
@@ -565,7 +517,6 @@ fn floats_read_add_divide_and_say_themselves() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(6));
 }
 
-/// Two numbers a program is handed, and what `bitwise-input` says of them.
 const BITWISE: [(&str, &str); 4] = [
     ("12 10", "8 14 6 12 1 12288 0 8"),
     ("0 0", "0 0 0 1 1 0 0 0"),
@@ -582,10 +533,8 @@ const BITWISE: [(&str, &str); 4] = [
     ),
 ];
 
-/// Bitwise operations and powers of numbers read from what a program is
-/// handed, which nothing works out before it runs: each is recognized and
-/// answered as one operation, at a word where its operands' ranges say
-/// one holds it and on the natural runtime past that.
+/// The numbers come from standard input so that nothing evaluates them
+/// before the program runs.
 #[test]
 fn bitwise_and_powers_of_numbers_read_at_run_time() {
     let package = Package::new(
@@ -622,9 +571,8 @@ fn bitwise_and_powers_of_numbers_read_at_run_time() {
     }
 }
 
-/// A float read from what a program is handed, which nothing works out
-/// before it runs: the comparisons parsing a decimal answers with meet
-/// wherever they join.
+/// The float comes from standard input so that nothing evaluates it before
+/// the program runs.
 #[test]
 fn a_float_is_read_from_standard_input() {
     let package = Package::new(
@@ -653,11 +601,10 @@ fn a_float_is_read_from_standard_input() {
     }
 }
 
-/// `F32` and `F64` keep the IEEE 754 contract Ori's floats state, rule by
-/// rule, each expectation the host FPU's answer, built and run on this
-/// machine as `faun test` does, and asked again of the standard's own
-/// definitions on the reference interpreter. The definitions take several
-/// times the rest of the suite, so they are asked with
+/// Each expected value is the host FPU's result.
+///
+/// The standard's own definitions take several times the rest of the
+/// suite, so this runs with
 /// `cargo nextest run -p faun --test expectations --run-ignored only`.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
@@ -674,8 +621,8 @@ fn floats_keep_the_ieee_contract() {
         let said = String::from_utf8(output.stdout).unwrap();
         assert!(output.status.success(), "{entry}: {said}");
         assert_eq!(said, format!("{count} expectations hold\n"), "{entry}");
-        // The machine answers with its instructions; the standard's own
-        // definitions must answer the same, where no instruction does.
+        // The machine computes these with its instructions; the standard's own
+        // definitions must return the same where no instruction does.
         assert_eq!(
             support::test_file_by_definitions(&floats.join(entry)),
             Checked {

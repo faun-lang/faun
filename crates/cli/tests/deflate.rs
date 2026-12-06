@@ -1,7 +1,7 @@
-//! The flate library's gzip example, built for this machine, compressing:
-//! every input at every level, in every container, reads back through the
-//! library's own inflate, and through `gzip -d` and Python's zlib, as the
-//! input; and comes out within a little of zlib's size at the same level.
+//! Tests the flate library's gzip example compressing every input at every
+//! level, in every container: the output reads back as the input through the
+//! library's own inflate, `gzip -d` and Python's zlib, and comes out within a
+//! little of zlib's size at the same level.
 
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 
@@ -11,7 +11,6 @@ use std::process::Command;
 
 use support::{BuiltExamples, file_name as name, library, pipe};
 
-/// What `gzip` writes, given `args`, with `input` on its standard input.
 fn run(gzip: &BuiltExamples, args: &[&str], input: &[u8]) -> Vec<u8> {
     let output = pipe(gzip.command("gzip").args(args), input);
     assert!(
@@ -22,15 +21,12 @@ fn run(gzip: &BuiltExamples, args: &[&str], input: &[u8]) -> Vec<u8> {
     output.stdout
 }
 
-/// Python's zlib reading `stream` as `format` (`gzip`, `zlib` or `raw`)
-/// and writing what it holds.
 const PYTHON_READ: &str = "import sys, zlib
 bits = {'gzip': 31, 'zlib': 15, 'raw': -15}[sys.argv[1]]
 d = zlib.decompressobj(bits)
 sys.stdout.buffer.write(d.decompress(sys.stdin.buffer.read()) + d.flush())
 assert d.eof and not d.unused_data";
 
-/// The size of zlib's own `format` stream of `input` at `level`.
 const PYTHON_SIZE: &str = "import sys, zlib
 bits = {'gzip': 31, 'zlib': 15, 'raw': -15}[sys.argv[1]]
 c = zlib.compressobj(int(sys.argv[2]), zlib.DEFLATED, bits)
@@ -49,15 +45,14 @@ fn run_python(script: &str, args: &[&str], input: &[u8]) -> Vec<u8> {
     output.stdout
 }
 
-/// An input to compress, and its name.
 struct Input {
     name: String,
     bytes: Vec<u8>,
 }
 
-/// The inflate fixtures' inputs, and inputs made to reach the window's
-/// edges: a run longer than any match, every byte value, and random blocks
-/// repeated exactly a window apart and just past one.
+/// The added inputs reach the window's edges: a run longer than any match,
+/// every byte value, and random blocks repeated exactly a window apart and
+/// just past one.
 fn collect_inputs() -> Vec<Input> {
     let dir = library("flate").join("fixtures/input");
     let mut found: Vec<_> = std::fs::read_dir(&dir)
@@ -131,8 +126,8 @@ fn every_level_reads_back_through_every_reader() {
     }
 }
 
-/// Within 2% and 16 bytes of zlib at the same level, on every input: the
-/// search and the codes are zlib's, so falling further behind is a fault.
+/// The search and the codes are zlib's, so falling more than 2% and 16
+/// bytes behind zlib at the same level is a fault.
 #[test]
 fn sizes_stay_near_zlib() {
     let gzip = BuiltExamples::new("flate", &["gzip"]);

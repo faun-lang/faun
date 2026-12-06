@@ -1,12 +1,11 @@
-//! A value built from constants alone inside a loop is built once before
-//! it, and the loop reads that one: what each round reads is the same, and
-//! a round that changes it changes its own copy, on every target.
+//! Tests that a value built from constants alone inside a loop is built once
+//! before it, on every target: each round reads the same value, and a round
+//! that changes it changes its own copy.
 
 mod support;
 
 use support::{MACHINES, Package, Ran, faun};
 
-/// That `package` prints `expected` built for every target.
 fn assert_prints_everywhere(package: &Package, expected: &str) {
     for target in MACHINES {
         let Ran {
@@ -24,10 +23,8 @@ fn assert_prints_everywhere(package: &Package, expected: &str) {
 
 #[test]
 fn a_list_of_strings_read_every_round_is_the_same_every_round() {
-    // Every round reads a word of a constant list, and appends one to the
-    // list it reads and measures it: built once, the list is shared by the
-    // rounds, so each append is to a copy, and the next round reads the
-    // list as it was.
+    // Built once, the list is shared by the rounds, so each append is to a
+    // copy and the next round reads the list as it was.
     let package = Package::new(
         "hoisted-words",
         r#"
@@ -58,9 +55,8 @@ fn a_list_of_strings_read_every_round_is_the_same_every_round() {
 
 #[test]
 fn a_constant_list_of_small_naturals_is_laid_out_in_the_image() {
-    // Three hundred noughts and a table of digits are known before the
-    // program runs, each element a natural held in place: they are data
-    // in the image, read where they are, not built a push at a time.
+    // Both lists are known before the program runs, so they are data in the
+    // image, read where they are, not built a push at a time.
     let package = Package::new(
         "laid-out-naturals",
         r#"
@@ -93,11 +89,9 @@ fn a_constant_list_of_small_naturals_is_laid_out_in_the_image() {
 
 #[test]
 fn a_constant_table_of_records_is_laid_out_in_the_image() {
-    // Three hundred records, each with a name, a list of tags, and a size
-    // that is a small number or one too wide for any word: far more than
-    // the tier above works out as one value, and every part of it known.
-    // It is laid out in the image whole, read where it lies, and a record
-    // grown from it grows a copy, on every target.
+    // The table is far more than the tier above computes as one value, but
+    // every part is known, so it is laid out in the image whole, and a
+    // record grown from it grows a copy.
     let package = Package::new("laid-out-records", &write_records_source());
     assert_prints_everywhere(&package, "row150 t3,u0 3 7 300");
     let result = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
@@ -110,8 +104,6 @@ fn a_constant_table_of_records_is_laid_out_in_the_image() {
     assert!(built < 16, "{built} built\n{machine}");
 }
 
-/// Three hundred records, each with a name, two tags, and a size, small or
-/// too wide for any word, and a program reading one.
 fn write_records_source() -> String {
     let rows: Vec<String> = (0..300)
         .map(|at| {
