@@ -1,0 +1,7 @@
+error: `shapes` does not export `circle`
+ --> a_misspelled_renamed_import_keeps_its_case/main.fn:1:16
+  |
+1 | import shapes {circle: round}
+  |                ^^^^^^
+  |
+  = help: did you mean `circles`?

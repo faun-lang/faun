@@ -1,0 +1,2 @@
+export {duble}
+double(n) -> n * 2

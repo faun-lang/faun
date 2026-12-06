@@ -1,0 +1,7 @@
+error: `std` has no module `combinatoric`
+ --> a_misspelled_standard_module_suggests_one.fn:1:12
+  |
+1 | import std.combinatoric {permutations}
+  |            ^^^^^^^^^^^^
+  |
+  = help: did you mean `combinatorics`?

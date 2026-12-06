@@ -8,6 +8,7 @@
 #![allow(clippy::too_many_lines, clippy::useless_let_if_seq)]
 
 mod errors;
+mod similar;
 
 use rustc_hash::FxHashMap as HashMap;
 use serde::{Deserialize, Serialize};
@@ -20,8 +21,9 @@ use super::ast::{
 };
 use super::diagnostic::Diagnostic;
 use super::packages::{DependencyScope, PackageError, PackageUrl, Packages};
+use super::spelling::closest;
 use super::{ParseError, Source, SourceId, Sources, Symbol, Symbols, parse_in};
-use errors::{LoadError, ModuleFileError, OtherName};
+use errors::{LoadError, ModuleFileError, NotExportedCause, OtherName};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ModuleId(u32);
@@ -257,7 +259,11 @@ struct ImportPath {
 
 /// The index of the path part that names a module its package keeps private
 /// or does not have.
-struct NotPublic(usize);
+struct NotPublic {
+    at: usize,
+    /// The module that does not export it.
+    outer: ModuleId,
+}
 
 /// A lowercase name an import binds: a module, or a value from one.
 struct ImportedName {
@@ -274,6 +280,8 @@ struct LinkedImport {
 struct ImportedModule<'a> {
     id: ModuleId,
     face: &'a Interface,
+    /// All the names it has, where the importing package can export them.
+    own_package: Option<&'a Interface>,
 }
 
 #[derive(Clone, Copy)]
@@ -568,12 +576,22 @@ impl Loader {
                 .map_err(|diagnostic| diagnostic.or_at(&file, span))?
             {
                 self.exported_module(package, &path_parts)
-                    .map_err(|NotPublic(at)| {
-                        self.not_public(package, &path_parts[..=at], &file, part_spans[at])
+                    .map_err(|not_public| {
+                        let at = part_spans[not_public.at];
+                        self.not_public(package, &path_parts, &not_public)
+                            .at(&file, at)
                     })?
             } else {
-                module_path(&root.directory, &path_parts)
-                    .and_then(|module| self.load_module(&module, Loading::Within(&root)))
+                let module = module_path(&root.directory, &path_parts).map_err(|error| {
+                    let written = part_spans[0].through(part_spans[part_spans.len() - 1]);
+                    LoadError::ImportedModule {
+                        path: path_parts.join("."),
+                        similar: similar::module(self, &root, &path_parts, &path),
+                        error,
+                    }
+                    .at(&file, written)
+                })?;
+                self.load_module(&module, Loading::Within(&root))
                     .map_err(|diagnostic| diagnostic.or_at(&file, span))?
             };
             linked_imports.push(LinkedImport {
@@ -594,12 +612,14 @@ impl Loader {
             dependency,
         } in linked_imports
         {
-            let face = self.pending[dependency.index()].public.clone();
+            let imported = &self.pending[dependency.index()];
             expose_import(
                 &mut scope,
                 ImportedModule {
                     id: dependency,
-                    face: &face,
+                    face: &imported.public,
+                    own_package: (self.packages_of[dependency.index()] == root.package)
+                        .then_some(&imported.scope),
                 },
                 ImportItem {
                     syntax: &self.pending[id.index()].syntax,
@@ -617,6 +637,7 @@ impl Loader {
             &self.pending[id.index()].syntax,
             &file,
             &scope,
+            self.prelude.as_ref(),
             &mut self.symbols,
         )?;
 
@@ -726,31 +747,47 @@ impl Loader {
                 .find(name)
                 .and_then(|name| self.pending[module.index()].public.modules.get(&name))
                 .copied()
-                .ok_or(NotPublic(at))?;
+                .ok_or(NotPublic { at, outer: module })?;
         }
         Ok(module)
     }
 
-    fn not_public(&self, root: ModuleId, path: &[String], file: &Source, span: Span) -> Diagnostic {
-        let (name, outer) = path.split_last().expect("an import names a module");
-        let outer = outer.join(".");
+    /// Whether `path` names a module of another package. Those of a package
+    /// not loaded yet, past its root, are not known.
+    fn can_import_package(&self, root: &Root, path: &[String]) -> bool {
+        if path[0] == "std"
+            && let Some(standard) = &self.standard
+        {
+            return path == ["std", "host"] && self.host.is_some()
+                || self.exported_module(standard.module, path).is_ok();
+        }
+        path.len() == 1 && root.dependencies.contains_key(&path[0])
+    }
+
+    fn not_public(
+        &self,
+        root: ModuleId,
+        path: &[String],
+        &NotPublic { at, outer }: &NotPublic,
+    ) -> LoadError {
+        let package = path[..at].join(".");
+        let module = path[at].clone();
         let directory = self.pending[root.index()].path.parent();
         // Past the root, a public path need not be a file's path.
-        let exists = path.len() == 2
-            && directory.is_some_and(|directory| module_path(directory, &path[1..]).is_ok());
-        let module = name.clone();
-        let error = if exists {
-            LoadError::PrivateModule {
-                package: outer,
-                module,
-            }
-        } else {
-            LoadError::MissingModule {
-                package: outer,
-                module,
-            }
-        };
-        error.at(file, span)
+        let exists = at == 1
+            && directory.is_some_and(|directory| module_path(directory, &path[1..2]).is_ok());
+        if exists {
+            return LoadError::PrivateModule { package, module };
+        }
+        let exported = &self.pending[outer.index()].public.modules;
+        let host = (package == "std").then_some("host");
+        let names = exported.keys().map(|&name| self.symbols.text(name));
+        let similar = closest(&module, names.chain(host)).map(str::to_owned);
+        LoadError::MissingModule {
+            package,
+            module,
+            similar,
+        }
     }
 
     /// Standard paths use `std/` regardless of installation location.
@@ -874,6 +911,7 @@ pub(crate) fn header_fields<'a>(
             _ => {
                 return Err(LoadError::UnknownHeaderField {
                     field: name.to_owned(),
+                    similar: closest(name, ["faun", "uses", "test_uses"]),
                 }
                 .at(file, field.name.0));
             }
@@ -901,17 +939,11 @@ fn unreadable(path: &Path, reason: &dyn std::fmt::Display) -> Diagnostic {
     .unplaced()
 }
 
-fn module_path(root: &Path, parts: &[String]) -> Result<PathBuf, Diagnostic> {
+fn module_path(root: &Path, parts: &[String]) -> Result<PathBuf, ModuleFileError> {
     let joined = parts
         .iter()
         .fold(root.to_path_buf(), |path, part| path.join(part));
-    module_base(root, &joined).map_err(|error| {
-        LoadError::ImportedModule {
-            path: parts.join("."),
-            error,
-        }
-        .unplaced()
-    })
+    module_base(root, &joined)
 }
 
 /// The scheme of `written` where it is a URL, as `https` of
@@ -1155,6 +1187,7 @@ fn exports(
     module: &Module,
     file: &Source,
     scope: &Interface,
+    prelude: Option<&Interface>,
     symbols: &mut Symbols,
 ) -> Result<Interface, Diagnostic> {
     let source = file.text();
@@ -1201,13 +1234,31 @@ fn exports(
             && !scope.types.contains_key(&local)
             && !scope.modules.contains_key(&local)
         {
+            let name = export.name.text(source);
             return Err(LoadError::UnknownExport {
-                name: export.name.text(source).to_owned(),
+                name: name.to_owned(),
+                owner: constructor_owner(module, name, source),
+                similar: similar::exported_name(name, scope, prelude, symbols),
             }
             .at(file, export.name.0));
         }
     }
     Ok(public)
+}
+
+/// The type of `module` that declares `constructor`.
+fn constructor_owner(module: &Module, constructor: &str, source: &str) -> Option<String> {
+    module.items.iter().find_map(|item| match item {
+        Item::Data(DataDecl {
+            name,
+            representation: DataRepresentation::Sum(constructors),
+            ..
+        }) => module.tree[*constructors]
+            .iter()
+            .any(|declared| declared.name.text(source) == constructor)
+            .then(|| name.text(source).to_owned()),
+        _ => None,
+    })
 }
 
 pub(crate) fn name_clash(
@@ -1371,7 +1422,11 @@ fn module_name_clash(
 
 fn expose_import(
     scope: &mut Interface,
-    ImportedModule { id: module, face }: ImportedModule<'_>,
+    ImportedModule {
+        id: module,
+        face,
+        own_package,
+    }: ImportedModule<'_>,
     item: ImportItem<'_>,
     file: &Source,
     symbols: &mut Symbols,
@@ -1452,9 +1507,22 @@ fn expose_import(
                 .map(|part| part.text(source))
                 .collect::<Vec<_>>()
                 .join(".");
+            let has = |names: &Interface| {
+                names.values.contains_key(&exported) || names.types.contains_key(&exported)
+            };
+            // The prelude's names are in every module's scope.
+            let cause = if own_package.is_some_and(has) && !has(scope) {
+                NotExportedCause::Private
+            } else if face.modules.contains_key(&exported) {
+                NotExportedCause::Module
+            } else {
+                let similar = similar::imported_name(exposure, face, source, symbols);
+                NotExportedCause::Unknown { similar }
+            };
             return Err(LoadError::NotExported {
                 module,
                 name: exposure.exported.text(source).to_owned(),
+                cause,
             }
             .at(file, exposure.exported.0));
         }

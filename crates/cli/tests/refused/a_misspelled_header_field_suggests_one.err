@@ -1,0 +1,7 @@
+error: unknown header field `use`
+ --> a_misspelled_header_field_suggests_one.fn:1:10
+  |
+1 | package {use: {}}
+  |          ^^^
+  |
+  = help: did you mean `uses`?

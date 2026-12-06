@@ -21,6 +21,7 @@ pub(super) enum LoadError {
     HeaderInsidePackage,
     UnknownHeaderField {
         field: String,
+        similar: Option<&'static str>,
     },
     RepeatedHeaderField {
         field: String,
@@ -51,6 +52,7 @@ pub(super) enum LoadError {
     ImportedModule {
         path: String,
         error: ModuleFileError,
+        similar: Option<String>,
     },
     PrivateModule {
         package: String,
@@ -59,10 +61,12 @@ pub(super) enum LoadError {
     MissingModule {
         package: String,
         module: String,
+        similar: Option<String>,
     },
     NotExported {
         module: String,
         name: String,
+        cause: NotExportedCause,
     },
     RenamedToOtherCase {
         exported: String,
@@ -84,6 +88,9 @@ pub(super) enum LoadError {
     },
     UnknownExport {
         name: String,
+        /// The type that declares a constructor of this name.
+        owner: Option<String>,
+        similar: Option<String>,
     },
 
     ImportedTwice {
@@ -110,6 +117,16 @@ pub(super) enum LoadError {
         name: String,
         /// What the braces contain where the name is imported under another.
         renamed: String,
+    },
+}
+
+pub(super) enum NotExportedCause {
+    /// The importing package has the name, and can export it.
+    Private,
+    /// The name is a module's, which is imported by its path.
+    Module,
+    Unknown {
+        similar: Option<String>,
     },
 }
 
@@ -171,9 +188,12 @@ impl From<LoadError> for Unplaced {
             E::HeaderInsidePackage => Self::from("this module cannot have a `package` header")
                 .note("only a package's root module has one")
                 .help("move the header to the root module"),
-            E::UnknownHeaderField { field } => {
-                Self::from(format!("unknown header field `{field}`"))
-                    .note("the fields are `faun`, `uses` and `test_uses`")
+            E::UnknownHeaderField { field, similar } => {
+                let error = Self::from(format!("unknown header field `{field}`"));
+                match similar {
+                    Some(_) => error.did_you_mean(similar),
+                    None => error.note("the fields are `faun`, `uses` and `test_uses`"),
+                }
             }
             E::RepeatedHeaderField { field } => {
                 Self::from(format!("this header names `{field}` twice")).label("named again here")
@@ -209,19 +229,41 @@ impl From<LoadError> for Unplaced {
             E::ImportedModule {
                 path,
                 error: ModuleFileError::Missing { flat, nested },
-            } => Self::from(format!("unknown module `{path}`"))
-                .note(format!("neither `{flat}` nor `{nested}` exists")),
-            E::ImportedModule { path, error } => {
+                similar,
+            } => {
+                let error = Self::from(format!("unknown module `{path}`"));
+                match similar {
+                    Some(_) => error.did_you_mean(similar.as_deref()),
+                    None => error.note(format!("neither `{flat}` nor `{nested}` exists")),
+                }
+            }
+            E::ImportedModule { path, error, .. } => {
                 error.describe(&format!("module `{path}`"), "file")
             }
             E::PrivateModule { package, module } => {
                 Self::from(format!("`{package}` does not export module `{module}`"))
             }
-            E::MissingModule { package, module } => {
-                Self::from(format!("`{package}` has no module `{module}`"))
-            }
-            E::NotExported { module, name } => {
-                Self::from(format!("`{module}` does not export `{name}`"))
+            E::MissingModule {
+                package,
+                module,
+                similar,
+            } => Self::from(format!("`{package}` has no module `{module}`"))
+                .did_you_mean(similar.as_deref()),
+            E::NotExported {
+                module,
+                name,
+                cause,
+            } => {
+                let error = Self::from(format!("`{module}` does not export `{name}`"));
+                match cause {
+                    NotExportedCause::Private => {
+                        error.help(format!("export it from `{module}`: `export {{{name}}}`"))
+                    }
+                    NotExportedCause::Module => {
+                        error.help(format!("import the module: `import {module}.{name}`"))
+                    }
+                    NotExportedCause::Unknown { similar } => error.did_you_mean(similar.as_deref()),
+                }
             }
             E::RenamedToOtherCase {
                 exported,
@@ -256,7 +298,15 @@ impl From<LoadError> for Unplaced {
                 Self::from(format!("alias `{name}` has no constructors to export"))
                     .help(format!("remove the `.*`: `export {{{name}}}`"))
             }
-            E::UnknownExport { name } => Self::from(format!("unknown name `{name}`")),
+            E::UnknownExport {
+                owner: Some(owner),
+                name,
+                ..
+            } => Self::from(format!("`{name}` is a constructor, not a definition"))
+                .help(format!("export it with its type: `export {{{owner}.*}}`")),
+            E::UnknownExport { name, similar, .. } => {
+                Self::from(format!("unknown name `{name}`")).did_you_mean(similar.as_deref())
+            }
 
             E::ImportedTwice { namespace, name } => Self::from(format!(
                 "this module imports two {}s named `{name}`",
