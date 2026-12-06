@@ -15,6 +15,7 @@ mod grammar;
 pub mod lex;
 mod lines;
 pub mod literal;
+mod unexpected;
 pub mod visit;
 
 #[cfg(test)]
