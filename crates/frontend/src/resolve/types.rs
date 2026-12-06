@@ -1,6 +1,6 @@
 use super::{
-    Advised, Interface, ModuleId, ModuleScope, ModuleSyntax, PassError, ResolutionIds, Symbol,
-    Symbols, error, h, method_name, repeated, resolve_clauses, s, twice,
+    Interface, ModuleId, ModuleScope, ModuleSyntax, NameKind, PassError, ResolutionIds,
+    ResolveError, Symbol, Symbols, error, h, method_name, repeated, resolve_clauses, s, twice,
 };
 
 pub(super) fn resolve_data(
@@ -22,7 +22,10 @@ pub(super) fn resolve_data(
         error(
             module,
             data.name.0,
-            format!("unknown type `{}`", data.name.text(source)),
+            ResolveError::Unknown {
+                kind: NameKind::Type,
+                name: data.name.text(source).to_owned(),
+            },
         )
     })?;
     let parameters = tree[data.params]
@@ -196,7 +199,10 @@ pub(super) fn resolve_constraint(
                 error(
                     module,
                     *span,
-                    format!("unknown constraint alias `{}`", name.text(source)),
+                    ResolveError::Unknown {
+                        kind: NameKind::ConstraintAlias,
+                        name: name.text(source).to_owned(),
+                    },
                 )
             })?;
             h::Constraint::Alias {
@@ -221,11 +227,7 @@ pub(super) fn written_type(
     symbols: &mut Symbols,
 ) -> Result<h::Type, PassError> {
     if let Some(span) = hole(tree, ty) {
-        return Err(
-            error(module, span, "`_` is not allowed as a type here").note(
-                "`_` is allowed only in a function's signature, where the clauses decide the type",
-            ),
-        );
+        return Err(error(module, span, ResolveError::MisplacedHole));
     }
     resolve_type(module, ty, ModuleSyntax { source, tree }, scope, symbols)
 }
@@ -281,7 +283,7 @@ fn resolve_type(
                 if arguments.is_empty() {
                     Ok(h::Type::Variable(spelling))
                 } else {
-                    Err(error(module, span, "a type variable cannot take arguments"))
+                    Err(error(module, span, ResolveError::VariableWithArguments))
                 }
             } else {
                 scope
@@ -292,7 +294,10 @@ fn resolve_type(
                         error(
                             module,
                             span,
-                            format!("unknown type `{}`", name.text(source)),
+                            ResolveError::Unknown {
+                                kind: NameKind::Type,
+                                name: name.text(source).to_owned(),
+                            },
                         )
                     })
             }
