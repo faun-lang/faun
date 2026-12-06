@@ -1,7 +1,7 @@
-error: `n` is bound again here and nothing reads it
+error: this binding of `n` is unused
  --> a_name_bound_again_in_a_branch_is_gone_after_it.fn:7:22
   |
 7 |   if n > limit then (n = limit) else {}
-  |                      ^ bound for nothing
+  |                      ^ bound again here
   |
-  = help: bind the branch result to keep the updated value: `n = if … then … else n`
+  = help: bind the branch result to keep the new value: `n = if … then … else n`

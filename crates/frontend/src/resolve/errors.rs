@@ -4,7 +4,7 @@
 //! [`PassError`] is the only place that writes sentences, so the wording of
 //! the whole stage is read and edited here, by `notes/diagnostics.md`.
 
-use super::{ALIAS_PARTS, Advised, PassError, RebindingScope, counted};
+use super::{ALIAS_PARTS, Advised, PassError, RebindingScope, counted, given};
 
 pub(super) enum ResolveError {
     Unknown {
@@ -112,7 +112,9 @@ pub(super) enum ResolveError {
     },
 
     MisplacedHole,
-    VariableWithArguments,
+    VariableWithArguments {
+        variable: String,
+    },
 
     RepeatedParameter {
         alias: AliasKind,
@@ -229,10 +231,9 @@ impl From<ResolveError> for PassError {
                 verb,
                 import,
             } => {
-                let error = Self::from(format!(
-                    "`{module}` is a module, and its functions are imported by name"
-                ))
-                .label("this module cannot be used as a value");
+                let error = Self::from(format!("`{module}` is a module, not a value"))
+                    .label("this module cannot be used as a value")
+                    .note("a module's names are imported one by one");
                 match import {
                     Some(import) => error.help(format!("write `{import}` and {verb} `{member}`")),
                     None => error,
@@ -251,66 +252,59 @@ impl From<ResolveError> for PassError {
                 kind: MemberKind::Constructor,
                 similar,
             } => Self::from(format!(
-                "type `{owner}` has no constructor `{member}` visible here"
+                "type `{owner}` has no visible constructor `{member}`"
             ))
             .did_you_mean(similar.as_deref()),
             E::UntestedName { name, place } => {
-                let error = Self::from(format!(
-                    "`{name}` is in scope only where its pattern test succeeds"
-                ))
-                .label("this test might not succeed here");
-                let error = match place {
+                let error = Self::from(format!("`{name}` is not in scope here"))
+                    .label(format!("the test that binds `{name}` might not succeed here"))
+                    .note("a test binds its names along `&`, in `then`, below its `else` line, and in its clause or arm; an `|` keeps only the names both sides bind");
+                match place {
                     HiddenPlace::Elsewhere => error,
-                    HiddenPlace::Arguments => error.help(
-                        "a test's names go along `&`, not into a call's arguments: `r is Ok(v) & v < 100`",
-                    ),
-                };
-                error.help("a test binds along its `&` chain, into `then`, into its clause from a guard, for the lines below its `else` line, and into its arm from an arm's pattern; past an `|` only what both sides bind, and nothing under `!` or in `else`")
+                    HiddenPlace::Arguments => {
+                        error.help("join the test and its use with `&`: `r is Ok(v) & v < 100`")
+                    }
+                }
             }
-            E::CalledValue { written } => Self::from(format!(
-                "`{written}` is a value, not a function: write `{written}`"
-            )),
-            E::ExpectWithoutBool => {
-                Self::from("`expect` needs `Bool`, but the type is not in scope")
+            E::CalledValue { written } => {
+                Self::from(format!("`{written}` is a value, not a function"))
+                    .help(format!("remove the parentheses: `{written}`"))
             }
+            E::ExpectWithoutBool => Self::from("`expect` needs `Bool`, but it is not in scope"),
 
             E::BindingNamesWhole => {
-                Self::from("this binding names the value and takes it apart at once")
-                    .help("bind the name on its own line, then take that name apart on the next")
+                Self::from("this binding names the value and destructures it")
+                    .help("bind the name on its own line, then destructure it on the next")
             }
-            E::BindingWithAlternatives => Self::from(
-                "a binding cannot contain alternatives: use `|` in a clause parameter or a test",
-            )
-            .help("test the value: `value is (A(x) | B(x)) else return …`"),
-            E::RepeatedInBinding { name } => Self::from(format!(
-                "`{name}` is written twice in a pattern that cannot fail"
-            ))
-            .label("written again here")
-            .help("give each part a separate name: only clause parameters and tests can compare repeated names"),
-            E::RepeatedInAlternative { name } => Self::from(format!(
-                "`{name}` is written twice in an alternative of an `|`"
-            ))
-            .label("written again here")
-            .help("compare the parts in a guard instead of repeating a name within an alternative"),
-            E::RepeatedLocal { name } => {
-                Self::from(format!("local `{name}` is bound more than once"))
+            E::BindingWithAlternatives => Self::from("this binding cannot contain alternatives")
+                .help("test the value: `value is (A(x) | B(x)) else return …`"),
+            E::RepeatedInBinding { name } => Self::from(format!("this pattern names `{name}` twice"))
+                .label("named again here")
+                .note("only clause parameters and tests can compare repeated names")
+                .help("give each part its own name"),
+            E::RepeatedInAlternative { name } => {
+                Self::from(format!("this alternative names `{name}` twice"))
+                    .label("named again here")
+                    .help("give each part its own name, and compare them in a guard")
             }
+            E::RepeatedLocal { name } => Self::from(format!("this pattern names `{name}` twice"))
+                .label("named again here"),
             E::ConditionalAssignment { name } => {
                 Self::from(format!("this assignment to `{name}` might not execute"))
-                    .label("in a condition, or the right of `&` or `|`")
-                    .help("assign it on a line of its own, before or after")
+                    .label("this is in a condition, or the right of `&` or `|`")
+                    .help(format!("assign `{name}` on its own line"))
             }
             E::UnreadBinding { name, scope } => {
                 let help = match scope {
                     RebindingScope::Nested => format!(
-                        "bind the branch result to keep the updated value: `{name} = if … then … else {name}`"
+                        "bind the branch result to keep the new value: `{name} = if … then … else {name}`"
                     ),
                     RebindingScope::Clause => {
-                        "read what it binds, or leave the binding out".to_owned()
+                        format!("read `{name}` after this line, or remove the binding")
                     }
                 };
-                Self::from(format!("`{name}` is bound again here and nothing reads it"))
-                    .label("bound for nothing")
+                Self::from(format!("this binding of `{name}` is unused"))
+                    .label("bound again here")
                     .help(help)
             }
             E::UnevenAlternatives { name } => Self::from(uneven(&name)),
@@ -321,73 +315,85 @@ impl From<ResolveError> for PassError {
             } => Self::from(uneven(&name))
                 .label(format!("this binds `{name}` to `{bound}` alone"))
                 .help(format!(
-                    "to bind `{name}` to any of them, bracket the alternatives: `{name} is ({})`",
+                    "group the alternatives: `{name} is ({})`",
                     alternatives.join(" | ")
                 )),
 
-            E::EqualityInAlternative { written } => Self::from(format!(
-                "`{written}` compares across alternatives, but another alternative may not bind it"
-            ))
-            .help("test each alternative on its own, joined by `|`: `r is Ok(==n) | r is Err(_)`"),
-            E::EqualityInBinding { written } => Self::from(format!(
-                "`{written}` compares only in a clause's head or a test"
-            ))
-            .help("a binding's pattern cannot fail: test the value with `value is pattern else return …`"),
+            E::EqualityInAlternative { written } => {
+                Self::from(format!("this alternative cannot contain `{written}`"))
+                    .note("the comparison guards the whole pattern, not one alternative")
+                    .help("test each alternative on its own: `r is Ok(==n) | r is Err(_)`")
+            }
+            E::EqualityInBinding { written } => {
+                Self::from(format!("this pattern cannot contain `{written}`"))
+                    .note("a comparison can fail, and this pattern must always match")
+                    .help("test the value: `value is pattern else return …`")
+            }
             E::EqualityWithOwnName { written, name } => Self::from(format!(
-                "`{written}` compares with a name from outside its pattern, and this pattern binds `{name}`"
+                "`{written}` cannot compare with a name its own pattern binds"
             ))
             .help(format!(
-                "write `{name}` again in place of `{written}` to compare the two parts for equality"
+                "write `{name}` in place of `{written}` to compare the two parts"
             )),
-            E::EqualityWithWhole { name, value } => Self::from(format!(
-                "`=={name}` compares a part of a pattern, not the whole value"
-            ))
-            .help(format!(
-                "to compare the whole value, write `==` between values: `{value} == {name}`"
-            )),
+            E::EqualityWithWhole { name, value } => {
+                Self::from(format!("`=={name}` cannot compare the whole value"))
+                    .note("a pattern's `==` compares one part of the value")
+                    .help(format!("compare the values directly: `{value} == {name}`"))
+            }
 
-            E::SumPatternOutsideParameters { sum } => Self::from(format!(
-                "`{sum}(…)` can match every constructor of `{sum}` only in clause parameters"
-            ))
-            .help("take the value apart in a clause of its own"),
-            E::SumPatternTwice { sum } => Self::from(format!(
-                "this clause names `{sum}`'s payload twice, so `{sum}(…)` in its body would have no one constructor to put back"
-            ))
-            .help("match the constructors instead"),
+            E::SumPatternOutsideParameters { sum } => {
+                Self::from(format!("`{sum}(…)` cannot match every constructor here"))
+                    .note("a type's name matches every constructor only in clause parameters")
+                    .help("destructure the value in a clause of its own")
+            }
+            E::SumPatternTwice { sum } => {
+                Self::from(format!("this clause destructures `{sum}(…)` twice"))
+                    .note(format!(
+                        "`{sum}(…)` in the body rebuilds the one constructor the clause matched"
+                    ))
+                    .help("match the constructors instead")
+            }
             E::SumPatternFields {
                 sum,
                 bound,
                 constructor,
                 carried,
             } => Self::from(format!(
-                "`{constructor}` has {}, but `{sum}` binds {bound}",
+                "`{constructor}` has {}, but `{sum}(…)` binds {bound}",
                 counted(carried, "field")
             ))
-            .help(format!(
-                "`{sum}(…)` covers every constructor only where each carries as many fields as it names; match the constructors instead"
-            )),
-            E::SumBuiltWithoutPattern { sum } => Self::from(format!(
-                "`{sum}(…)` builds the constructor its clause took apart, and this clause takes none apart as `{sum}`"
+            .note(format!(
+                "`{sum}(…)` matches every constructor, so each needs as many fields as it binds"
             ))
-            .help(format!(
-                "name the constructor, or take the value apart as `{sum}(…)` among the clause's parameters"
-            )),
+            .help("match the constructors instead"),
+            E::SumBuiltWithoutPattern { sum } => {
+                Self::from(format!("`{sum}(…)` has no constructor to build here"))
+                    .note(format!(
+                        "`{sum}(…)` rebuilds the constructor that `{sum}(…)` matched in the clause's parameters"
+                    ))
+                    .help(format!(
+                        "write the constructor, or match `{sum}(…)` in the clause's parameters"
+                    ))
+            }
 
             E::RepeatedField { field } => {
                 Self::from(format!("this record names `{field}` twice")).label("named again here")
             }
-            E::NestedFieldOutsideUpdate => Self::from(
-                "a field of a field is replaced only in an update: `{a.b: value, *base}`",
-            ),
-            E::OverlappingUpdate { field } => {
-                Self::from(format!("`{field}` is replaced whole and in part"))
-                    .help("replace it whole, or each part of it, not both")
+            E::NestedFieldOutsideUpdate => {
+                Self::from("this record cannot set a field of a field")
+                    .help("update a record that has the field: `{a.b: value, *base}`")
             }
+            E::OverlappingUpdate { field } => Self::from(format!(
+                "this update replaces both `{field}` and a part of `{field}`"
+            ))
+            .help("replace the whole field or its parts, not both"),
 
-            E::MisplacedHole => Self::from("`_` is not allowed as a type here").note(
-                "`_` is allowed only in a function's signature, where the clauses decide the type",
+            E::MisplacedHole => Self::from("`_` cannot be a type here").note(
+                "`_` is a type only in a function's signature, where the compiler infers it from the clauses",
             ),
-            E::VariableWithArguments => Self::from("a type variable cannot take arguments"),
+            E::VariableWithArguments { variable } => Self::from(format!(
+                "type variable `{variable}` cannot take arguments"
+            )),
 
             E::RepeatedParameter {
                 alias,
@@ -398,67 +404,68 @@ impl From<ResolveError> for PassError {
                     AliasKind::Type => "alias",
                     AliasKind::Constraint => "constraint alias",
                 };
-                Self::from(format!(
-                    "{noun} `{name}` names its parameter `{parameter}` twice"
+                Self::from(format!("{noun} `{name}` names `{parameter}` twice"))
+            }
+            E::UndeclaredParameter { alias, variable } => {
+                Self::from(format!("alias `{alias}` has no parameter `{variable}`")).help(format!(
+                    "add `{variable}` to the alias's parameters, or write a type in its place"
                 ))
             }
-            E::UndeclaredParameter { alias, variable } => Self::from(format!(
-                "`{variable}` is not among the parameters of alias `{alias}`"
-            ))
-            .help(format!(
-                "write it among them, `{alias}({variable})`, or name a type"
-            )),
             E::UnusedParameter { alias, parameter } => Self::from(format!(
-                "alias `{alias}` never uses its parameter `{parameter}`"
+                "alias `{alias}` does not use its parameter `{parameter}`"
             ))
-            .help("this alias omits a type parameter, so it cannot distinguish its instantiations: declare a type with `:`"),
-            E::AliasArguments {
-                alias, expected: 0, ..
-            } => Self::from(format!("`{alias}` is an alias and takes no arguments")),
+            .note(format!(
+                "an alias is the same type as its definition, so `{parameter}` would change nothing"
+            ))
+            .help("remove the parameter, or declare a type with `:`"),
             E::AliasArguments {
                 alias,
                 expected,
-                given,
+                given: count,
             } => Self::from(format!(
-                "alias `{alias}` expects {}, but this use supplies {given}",
-                counted(expected, "type")
+                "alias `{alias}` takes {}, but {} given",
+                counted(expected, "type"),
+                given(count)
             )),
-            E::RecursiveAlias { alias } => Self::from(format!("alias `{alias}` names itself"))
+            E::RecursiveAlias { alias } => Self::from(format!("alias `{alias}` contains itself"))
                 .help("declare a recursive type with `:`"),
             E::OversizedAlias { alias } => Self::from(format!(
-                "alias `{alias}` names a type of more than {ALIAS_PARTS} parts"
+                "alias `{alias}` expands to more than {ALIAS_PARTS} parts"
             )),
 
-            E::ConstraintAliasAsType { alias } => Self::from(format!(
-                "`{alias}` is a constraint alias, which is applied in a `where` clause and is no type"
-            )),
+            E::ConstraintAliasAsType { alias } => {
+                Self::from(format!("`{alias}` is a constraint alias, not a type"))
+                    .help("apply it in a `where` clause")
+            }
             E::NotConstraintAlias { name } => {
-                Self::from(format!("`{name}` is not a constraint alias"))
+                Self::from(format!("`{name}` is a type, not a constraint alias"))
             }
             E::ConstraintAliasArguments {
                 alias,
                 expected,
-                given,
+                given: count,
             } => Self::from(format!(
-                "constraint alias `{alias}` takes {}, and is given {given}",
-                counted(expected, "argument")
+                "constraint alias `{alias}` takes {}, but {} given",
+                counted(expected, "argument"),
+                given(count)
             )),
             E::RecursiveConstraintAlias { alias } => {
-                Self::from(format!("constraint alias `{alias}` applies itself"))
+                Self::from(format!("constraint alias `{alias}` contains itself"))
             }
             E::OversizedConstraintAlias { alias } => Self::from(format!(
-                "constraint alias `{alias}` applies more than {ALIAS_PARTS} aliases"
+                "constraint alias `{alias}` expands to more than {ALIAS_PARTS} aliases"
             )),
             E::BoundOnType { alias, parameter } => Self::from(format!(
-                "constraint alias `{alias}` bounds `{parameter}`, which is given a type rather than a type variable"
-            )),
+                "constraint alias `{alias}` needs a type variable for `{parameter}`"
+            ))
+            .note(format!("it bounds `{parameter}`, and a bound applies only to a type variable")),
             E::ConflictingBounds { variable, member } => Self::from(format!(
-                "`{variable}.{member}` is required twice, at two different types"
+                "these bounds give `{variable}.{member}` two different types"
             )),
         }
     }
 }
 
 fn uneven(name: &str) -> String {
-    format!("`{name}` is bound by some alternatives of this `|` and not others")
+    format!("this `|` binds `{name}` in only some alternatives")
 }
