@@ -67,7 +67,7 @@ fn parses_parameterless_values() {
         ),
         ("(x, y) = (0, 0)\n", "this line needs a name to define"),
         ("(origin) = (0, 0)\n", "this line needs a name to define"),
-        ("f(x).y -> 1\n", "expected `->`, `:` or `=`"),
+        ("f(x).y -> 1\n", "this line defines nothing"),
         ("Origin = (0, 0)\n", "expected"),
     ] {
         let error = parse(source).unwrap_err();
