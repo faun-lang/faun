@@ -1,0 +1,2 @@
+f : a -> a where a.empty : a
+f(b) -> b.empty()

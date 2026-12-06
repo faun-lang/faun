@@ -1,0 +1,6 @@
+Box : Nat.(
+  add : Box
+  add = Box(0)
+)
+f : Box -> Box
+f(b) -> b + b

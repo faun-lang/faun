@@ -1,0 +1,7 @@
+error: `Box.empty` is a value, not a method
+ --> a_value_of_a_type_is_not_called_on_a_lambda_s_parameter.fn:6:21
+  |
+6 | g(bs) -> bs.map(|b| b.empty())
+  |                     ^^^^^^^^^
+  |
+  = help: write it without a receiver: `Box.empty`

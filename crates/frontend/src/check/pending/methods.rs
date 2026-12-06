@@ -268,12 +268,10 @@ impl Checker<'_> {
     /// Suggest only for a member the program writes, which an operator's or a
     /// bound's is not.
     fn similar_member(&self, pending: &PendingMethod, receiver: &Ty) -> Option<&str> {
-        let written = pending.reach == Reach::Bare
-            || pending
-                .places
-                .as_ref()
-                .is_some_and(|places| places.member.is_some());
-        if !written || pending.required_by.is_some() || pending.parent_requirement.is_some() {
+        if !names_member(pending)
+            || pending.required_by.is_some()
+            || pending.parent_requirement.is_some()
+        {
             return None;
         }
         let members: Vec<Symbol> = match receiver.view() {
@@ -496,6 +494,17 @@ impl Checker<'_> {
             .iter()
             .find(|(_, ty)| self.infer.resolve(*ty) == receiver)
             .map(|(name, _)| self.symbols.text(*name));
+        let is_type_member = self.current.iter().any(|bound| {
+            bound.reach == Reach::Type
+                && bound.member == pending.name
+                && self.infer.resolve(bound.owner) == receiver
+                && matches!(bound.ty.view(), View::Function([], _))
+        });
+        if let Some(variable) = variable
+            && is_type_member
+        {
+            return self.type_member(pending, variable);
+        }
         let message = variable.map_or_else(
             || format!("a type variable has no field or method `{member}`"),
             |variable| format!("the type variable `{variable}` has no field or method `{member}`"),
@@ -880,6 +889,16 @@ impl Checker<'_> {
             CallMismatch::Result { returned, reason } => {
                 return self.wrong_result(pending, returned, &reason);
             }
+            CallMismatch::TypeMember => {
+                let owner = self
+                    .methods
+                    .get(&pending.name)
+                    .into_iter()
+                    .flatten()
+                    .find(|method| Some(method.target) == target)
+                    .map_or(pending.name, |method| method.owner);
+                return self.type_member(pending, self.symbols.spelling(owner));
+            }
             CallMismatch::Count {
                 parameter_count,
                 missing,
@@ -905,6 +924,33 @@ impl Checker<'_> {
             parameters,
         };
         self.argument_mismatch(module, error, passed, at - 1)
+    }
+
+    fn type_member(&self, pending: &PendingMethod, owner: &str) -> PassError {
+        let member = self.symbols.text(pending.name);
+        let message = format!("`{owner}.{member}` is a value, not a method");
+        let at = ModuleSite {
+            module: pending.module,
+            span: pending.span,
+        };
+        let error = failure(at.module, at.span, message);
+        let Some(Requirement { definition, .. }) = pending.required_by else {
+            return if names_member(pending) {
+                error.help(format!("write it without a receiver: `{owner}.{member}`"))
+            } else {
+                error.note(format!("this operator calls `{member}`"))
+            };
+        };
+        let definition = self.symbols.spelling(definition);
+        let error = error.note(format!("`{definition}` needs `{member}` to be a method"));
+        match pending.origin {
+            Some(origin) if origin != at => error.also(
+                origin.module,
+                origin.span,
+                format!("this reads `{member}` from a `{owner}`"),
+            ),
+            _ => error,
+        }
     }
 
     /// A bound's member is called where no argument is written.
@@ -1041,4 +1087,10 @@ impl Checker<'_> {
         }
         Ok(())
     }
+}
+
+/// An operator's member is not written.
+fn names_member(pending: &PendingMethod) -> bool {
+    let places = pending.places.as_ref();
+    pending.reach == Reach::Bare || places.is_some_and(|places| places.member.is_some())
 }

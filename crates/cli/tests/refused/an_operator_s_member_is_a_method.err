@@ -1,0 +1,7 @@
+error: `Box.add` is a value, not a method
+ --> an_operator_s_member_is_a_method.fn:6:9
+  |
+6 | f(b) -> b + b
+  |         ^^^^^
+  |
+  = note: this operator calls `add`

@@ -1,0 +1,10 @@
+error: `Box.empty` is a value, not a method
+ --> a_value_of_a_type_does_not_meet_an_inferred_bound.fn:7:9
+  |
+5 | g(b) -> b.empty()
+  |         --------- this reads `empty` from a `Box`
+...
+7 | f(b) -> g(b)
+  |         ^
+  |
+  = note: `g` needs `empty` to be a method

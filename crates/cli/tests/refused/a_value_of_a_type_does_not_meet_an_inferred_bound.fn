@@ -1,0 +1,7 @@
+Box : Nat.(
+  empty : Box
+  empty = Box(0)
+)
+g(b) -> b.empty()
+f : Box -> Box
+f(b) -> g(b)

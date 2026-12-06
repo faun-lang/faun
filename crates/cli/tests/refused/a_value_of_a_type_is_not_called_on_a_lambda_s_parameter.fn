@@ -1,0 +1,6 @@
+Box : Nat.(
+  empty : Box
+  empty = Box(0)
+)
+g : List(Box) -> List(Box)
+g(bs) -> bs.map(|b| b.empty())
