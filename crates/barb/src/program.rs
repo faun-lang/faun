@@ -1,4 +1,4 @@
-//! Program storage, queries, and construction entry points.
+//! This module owns Barb's program storage and construction interfaces.
 
 use rustc_hash::FxHashMap as HashMap;
 use std::borrow::Cow;
@@ -50,41 +50,27 @@ impl FunctionBody {
     }
 }
 
-/// A program, and the pools every part of it lives in.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Program {
     pub(super) types: Pool<TypeId, Type>,
     pub(super) ctors: Pool<CtorId, Ctor>,
     pub(super) functions: Pool<FnId, Function>,
     pub(super) terms: TermArena,
-    /// Field and parameter types.
     pub(super) types_pool: Vec<TypeId>,
-    /// Function parameter names.
     pub(super) parameters: Vec<Parameter>,
-    /// Constructor field names.
     pub(super) field_details: Vec<FieldDetail>,
-    /// Known values, encoded. See [`super::constant`].
     pub(super) constants: ConstantPool,
-    /// Every name the program uses, each once, end to end. A [`Symbol`] is
-    /// an index into `symbols`, which says where in here its characters are,
-    /// so naming something allocates nothing.
+    /// A `Symbol` refers to stored name bytes without allocating.
     pub(super) names: Vec<u8>,
     pub(super) symbols: Pool<Symbol, Range>,
-    /// Each name's symbol, by its characters, so that naming something
-    /// again finds it without reading every name before it.
     spelled: Derived<HashMap<Box<str>, Symbol>>,
     pub(super) entry: Option<FnId>,
-    /// Which functions are recognised equations, one entry per function once
-    /// worked out. Rewriting a body keeps what it means, so this outlives
-    /// every optimization; only defining a body or a type forgets it.
+    /// Equivalent body rewrites preserve recognition results.
     recognised: Derived<Recognised>,
-    /// Whether every float operation answers by its body: see
-    /// [`Program::walk_floats`].
     floats_walked: bool,
 }
 
-/// What was worked out from a program rather than said by it. Two programs
-/// saying the same thing are equal whatever either has worked out so far.
+/// Cached results do not affect program equality.
 #[derive(Clone, Debug, Default)]
 struct Derived<T>(T);
 
@@ -96,16 +82,13 @@ impl<T> PartialEq for Derived<T> {
 
 impl<T> Eq for Derived<T> {}
 
-/// How a type's constants are encoded, derived from its declaration.
 #[must_use]
 pub(crate) fn shape(program: &Program, id: TypeId) -> Shape {
     constant::shape(program.type_info(), id)
 }
 
-/// A constructor's fields' types and names, as a copy of its type gives them.
 type NamedFields = Vec<(TypeId, Option<String>)>;
 
-/// Classify a type for representation selection from its declaration alone.
 #[must_use]
 pub fn type_shape(program: &Program, id: TypeId) -> TypeShape {
     program.type_info().shape(id)
@@ -117,7 +100,6 @@ pub struct SingleField {
     pub field: TypeId,
 }
 
-/// The sole constructor and field of a one-field product.
 #[must_use]
 pub fn single_field(program: &Program, id: TypeId) -> Option<SingleField> {
     match type_shape(program, id) {
@@ -126,10 +108,10 @@ pub fn single_field(program: &Program, id: TypeId) -> Option<SingleField> {
     }
 }
 
-/// Peel nested one-field products from an already validated constant.
+/// This operation expects a validated constant.
 ///
 /// # Panics
-/// If the constant does not have the validated encoding for its type.
+/// Panics if the constant's encoding does not match its type.
 #[must_use]
 pub fn single_field_constant<'a>(program: &'a Program, mut value: Constant<'a>) -> Constant<'a> {
     let mut budget = Budget::new(super::FoldLimits {
@@ -155,8 +137,7 @@ impl Program {
         TypeInfo::new(&self.types, &self.ctors, &self.types_pool)
     }
 
-    // Keep the pool paired with this program's declarations while splitting the
-    // mutable storage borrow from immutable metadata. No public schema argument.
+    // The constant pool and its declarations must come from the same program.
     fn constant_parts(&mut self) -> (TypeInfo<'_>, &mut ConstantPool) {
         (
             TypeInfo::new(&self.types, &self.ctors, &self.types_pool),
@@ -164,11 +145,10 @@ impl Program {
         )
     }
 
-    /// The name a symbol stands for.
+    /// Symbols are local to their program.
     ///
     /// # Panics
-    ///
-    /// If the symbol came from another program.
+    /// Panics if the symbol came from another program.
     #[must_use]
     pub fn name(&self, symbol: Symbol) -> &str {
         let at = self.symbols[symbol];
@@ -195,23 +175,16 @@ impl Program {
         self.terms.expr(id)
     }
 
-    /// How many terms the program holds, which is what anything keeping an
-    /// answer per term needs.
     #[must_use]
     pub const fn exprs_count(&self) -> usize {
         self.terms.exprs_count()
     }
 
-    /// Put another term where one is. A term is a slot in the arena rather
-    /// than something owned, so replacing one is a store and nothing that
-    /// named it has to hear about it.
+    /// Replacement preserves existing expression IDs.
     pub(super) fn write(&mut self, id: ExprId, expr: Expr) {
         self.terms.write(id, expr);
     }
 
-    /// Which functions are recognised equations or questions about a
-    /// sequence, by function: worked out the first time anything asks, and
-    /// kept while bodies are only rewritten.
     pub(super) fn recognised(&mut self) -> &Recognised {
         if !self.has_cached_recognition() {
             self.recognised.0 = self.recognise();
@@ -219,8 +192,6 @@ impl Program {
         &self.recognised.0
     }
 
-    /// The same, for a reader: what was kept where it still holds, and
-    /// otherwise worked out afresh and not kept.
     pub(super) fn recognition(&self) -> Cow<'_, Recognised> {
         if self.has_cached_recognition() {
             Cow::Borrowed(&self.recognised.0)
@@ -229,8 +200,7 @@ impl Program {
         }
     }
 
-    /// Whether what was recognised was recognised of these functions: no
-    /// function has been added or taken away since, and nothing redefined.
+    /// Redefinition clears recognition even if the function count stays fixed.
     const fn has_cached_recognition(&self) -> bool {
         self.recognised.0.operations.len() == self.functions.len()
     }
@@ -254,25 +224,17 @@ impl Program {
         }
     }
 
-    /// What every term, parameter, result and field can hold, as the
-    /// program alone says: nothing known of anything from outside it.
     #[cfg(test)]
     #[must_use]
     pub(crate) fn analyze(&self) -> Facts {
         self.assuming(&super::Assumed::default())
     }
 
-    /// What analysis finds when values from outside the program are what
-    /// `assumed` says.
     #[must_use]
     pub(crate) fn assuming(&self, assumed: &super::Assumed) -> Facts {
         super::facts::analyze(self, self.recognition().into_owned(), assumed)
     }
 
-    /// The program a target lowers, and its facts under `assumed`: this
-    /// one, or, where the program has a counted walk, a copy with each such
-    /// walk split from one handed only numbers as small as `counted` says. Whether that trade is worth it, and how small,
-    /// is the target's to say; the rewrite is Barb's.
     pub(crate) fn for_target(
         self,
         assumed: &super::Assumed,
@@ -287,8 +249,6 @@ impl Program {
         if let Some(split) = super::split::counted(&program, counted) {
             program = split;
         }
-        // Each family of lists of numbers is then a type of its own, held
-        // as its own elements say: see `instances`.
         if let Some(split) = super::instances::split(&program, assumed) {
             program = split;
         }
@@ -296,8 +256,6 @@ impl Program {
         super::Optimized::new(program, facts)
     }
 
-    /// Forget what was recognised of this program: a declaration or a body
-    /// now says something it did not.
     pub(super) fn redefined(&mut self) {
         self.recognised.0 = Recognised::default();
     }
@@ -307,8 +265,6 @@ impl Program {
         self.type_info().ctors(id)
     }
 
-    /// Where `ctor` sits among its type's constructors, which is the tag a
-    /// known value carries.
     #[must_use]
     pub fn tag(&self, ctor: CtorId) -> u32 {
         self.type_info().tag(ctor)
@@ -319,7 +275,6 @@ impl Program {
         self.type_info().ctor_at(owner, tag)
     }
 
-    /// The types a range of the pool holds.
     #[must_use]
     pub fn types_of(&self, range: Range) -> &[TypeId] {
         &self.types_pool[range.range()]
@@ -335,7 +290,7 @@ impl Program {
         &self.types_pool[self.function(id).params.range()]
     }
 
-    /// Parameter names, in signature order.
+    /// Names follow signature order.
     pub fn parameter_names(&self, id: FnId) -> impl Iterator<Item = &str> {
         self.parameters[self.function(id).parameters.range()]
             .iter()
@@ -357,18 +312,16 @@ impl Program {
         self.terms.arms(range)
     }
 
-    /// A constant carries its own type; callers cannot reinterpret its bytes.
+    /// The constant's own type determines how its bytes are interpreted.
     #[must_use]
     pub fn constant(&self, value: ConstId) -> Constant<'_> {
         self.constants.get(self.type_info(), value)
     }
 
-    /// The function a target enters, which every reachability question and
-    /// every assumption about what comes in from outside starts from.
+    /// The entry is the root for reachability and external input assumptions.
     ///
     /// # Panics
-    ///
-    /// If no entry was set, which [`super::optimize`] refuses.
+    /// Panics if no entry was set.
     #[must_use]
     pub const fn entry(&self) -> FnId {
         self.entry
@@ -385,7 +338,7 @@ impl Program {
         self.functions.as_slice()
     }
 
-    /// Every function's ID, in the order [`Self::functions`] holds them.
+    /// IDs follow the order of [`Self::functions`].
     #[must_use]
     pub fn function_ids(
         &self,
@@ -395,16 +348,10 @@ impl Program {
 }
 
 impl Program {
-    /// The symbol for `name`, the same symbol every time.
-    ///
-    /// A scan rather than a table beside it. This runs once per declaration
-    /// and nowhere else: nothing here mints a name, since specialisation
-    /// happens above this tier, so the cost is over what a program declares
-    /// rather than over its terms. Reading one back is an index and a slice.
+    /// Repeated names resolve to the same symbol.
     ///
     /// # Panics
-    ///
-    /// If the program outgrew the names it may have.
+    /// Panics if the name pool overflows.
     pub fn symbol(&mut self, name: &str) -> Symbol {
         if let Some(&id) = self.spelled.0.get(name) {
             return id;
@@ -415,14 +362,12 @@ impl Program {
         id
     }
 
-    /// Reserve a nominal type. Its constructors follow, so that a field may
-    /// name the type being declared.
+    /// Separate constructor definitions allow self-referential fields.
     pub fn declare_type(&mut self, name: &str) -> TypeId {
         self.declare_type_with_display(name, false)
     }
 
-    /// Reserve a structural type whose diagnostic name is its complete inline
-    /// spelling. Rendering omits a redundant top-level declaration.
+    /// Rendering omits a standalone declaration because the name is complete.
     pub fn declare_inline_type(&mut self, name: &str) -> TypeId {
         self.declare_type_with_display(name, true)
     }
@@ -437,10 +382,10 @@ impl Program {
         })
     }
 
-    /// Give a reserved type its constructors, once, in tag order.
+    /// Constructors must appear in tag order.
     ///
     /// # Panics
-    /// If the type was already defined, a field is undeclared, or a pool overflows.
+    /// Panics for a redefinition, an undeclared field type, or pool overflow.
     pub fn define_type(&mut self, id: TypeId, ctors: &[ConstructorDeclaration<'_, TypeId>]) {
         let fields: Vec<Vec<Field>> = ctors
             .iter()
@@ -454,10 +399,10 @@ impl Program {
         self.define_fields(id, &ctors);
     }
 
-    /// Define a type whose constructors' fields may be named.
+    /// Constructors may have named fields.
     ///
     /// # Panics
-    /// If the type is already defined, or a field's type is not declared.
+    /// Panics for a redefinition or an undeclared field type.
     pub fn define_fields(&mut self, id: TypeId, ctors: &[ConstructorDeclaration<'_, Field<'_>>]) {
         assert_eq!(
             self.types[id].definition,
@@ -492,23 +437,18 @@ impl Program {
         self.types[id].definition = TypeDefinition::Defined(Range::of(start, ctors.len()));
     }
 
-    /// Each field's name, in order, where its definition gave one.
     pub(super) fn field_names(&self, ctor: &Ctor) -> impl Iterator<Item = Option<&str>> + '_ {
         self.field_details[ctor.details.range()]
             .iter()
             .map(|detail| detail.name.map(|name| self.name(name)))
     }
 
-    /// What field `at` of `ctor` is called, if its definition named it.
     #[must_use]
     pub fn field_name(&self, ctor: CtorId, at: usize) -> Option<&str> {
         let detail = self.field_details[self.ctor(ctor).details.range()].get(at)?;
         detail.name.map(|name| self.name(name))
     }
 
-    /// A definition declared beside `id`, named after it with `suffix`,
-    /// taking its parameters, names and all, as `edit` leaves them and
-    /// answering what it answers.
     pub(super) fn declare_variant(
         &mut self,
         id: FnId,
@@ -532,9 +472,10 @@ impl Program {
         self.declare_named(&name, &named, result)
     }
 
-    /// # Panics
+    /// This reserves a function declaration.
     ///
-    /// If the program outgrew the pools it may have.
+    /// # Panics
+    /// Panics if a program pool overflows.
     pub fn declare(&mut self, name: &str, params: &[TypeId], result: TypeId) -> FnId {
         let names: Vec<_> = (0..params.len()).map(|at| format!("v{at}")).collect();
         let params: Vec<_> = names
@@ -545,7 +486,6 @@ impl Program {
         self.declare_named(name, &params, result)
     }
 
-    /// Declare a function with source-level parameter names.
     pub fn declare_named(
         &mut self,
         name: &str,
@@ -571,18 +511,13 @@ impl Program {
         })
     }
 
-    /// Record that `id`'s code is the reference routine for `float`: see
-    /// [`super::floats::recognise`].
+    /// See [`super::floats::recognise`] for reference routine recognition.
     pub(super) fn recognise_float(&mut self, id: FnId, float: crate::float::Float) {
         self.redefined();
         self.functions[id].float = Some(float);
     }
 
-    /// Recognize no float operation, so that each answers by its body
-    /// wherever it is called: how the reference routines are checked
-    /// against the host's arithmetic, and nothing else. A test asks it,
-    /// through `test_support`; what is recognized of a program otherwise
-    /// turns on its code alone.
+    /// Reference tests compare float bodies with host arithmetic.
     #[cfg_attr(
         not(feature = "test-support"),
         expect(dead_code, reason = "only the tests of the tiers below walk floats")
@@ -595,17 +530,14 @@ impl Program {
         }
     }
 
-    /// Whether [`Program::walk_floats`] was asked for.
     pub(super) const fn floats_walked(&self) -> bool {
         self.floats_walked
     }
 
-    /// Say what answers for a declaration out there, where a program calls
-    /// it by another name. Two declarations may name the same one, which is
-    /// how a program reaches it at more than one type.
+    /// Several typed declarations may refer to the same external symbol.
     ///
     /// # Panics
-    /// If the function already has a body.
+    /// Panics if the function already has a body.
     pub fn set_external_symbol(&mut self, id: FnId, name: &str) {
         self.redefined();
         let name = self.symbol(name);
@@ -615,33 +547,33 @@ impl Program {
         *symbol = name;
     }
 
-    /// The function a target enters. Every program has one.
+    /// A valid program must have an entry.
     pub const fn set_entry(&mut self, id: FnId) {
         self.entry = Some(id);
     }
 
-    /// Validate and encode a constructor tree.
+    /// Encoding checks the tree against its declarations.
     ///
     /// # Errors
-    /// If its constructors, field counts or field types do not match declarations.
+    /// Returns an error for mismatched constructors, field counts or types.
     pub fn intern(&mut self, id: TypeId, value: &Value) -> Result<ConstId, ConstructionError> {
         let (types, pool) = self.constant_parts();
         pool.intern(types, id, value)
     }
 
-    /// Encode a number directly, without building its unary constructor chain.
+    /// The encoding avoids allocating a unary constructor chain.
     ///
     /// # Errors
-    /// If the type is undefined or is not a natural-number shape.
+    /// Returns an error if the type is undefined or has a non-natural shape.
     pub fn intern_number(&mut self, id: TypeId, value: u64) -> Result<ConstId, ConstructionError> {
         let (types, pool) = self.constant_parts();
         pool.number(types, id, value)
     }
 
-    /// Encode an arbitrary-precision natural without constructing its spine.
+    /// The encoding avoids building the natural's constructor spine.
     ///
     /// # Errors
-    /// If the type is undefined or is not a natural-number shape.
+    /// Returns an error if the type is undefined or has a non-natural shape.
     pub fn intern_natural(
         &mut self,
         id: TypeId,
@@ -651,10 +583,10 @@ impl Program {
         pool.natural(types, id, value)
     }
 
-    /// Encode bytes as a spine whose one element field is a natural, or wraps one.
+    /// The spine's element field must be a natural or wrap one.
     ///
     /// # Errors
-    /// If the owner is undefined or does not have that structural shape.
+    /// Returns an error if the owner is undefined or has an incompatible shape.
     pub fn intern_byte_spine(
         &mut self,
         owner: TypeId,
@@ -668,11 +600,7 @@ impl Program {
         self.constants.intern_owned(value)
     }
 
-    /// A type of its own built as `of` is, constructor for constructor,
-    /// each field of the type `field` says: handed where the field is, by
-    /// constructor and place, its type, and the new type's id. A list of
-    /// the same elements, or a pair of such lists, whose values a target
-    /// may hold apart from those of `of`.
+    /// A target can give the copied type its own representation.
     pub(super) fn copy_type(
         &mut self,
         of: TypeId,
@@ -718,22 +646,19 @@ impl Program {
         id
     }
 
-    /// Hold field `at` of `ctor` as a value of `ty`, built as the type it
-    /// held is: see [`Self::copy_type`].
+    /// The replacement type must have the same constructor structure.
     pub(super) fn retype_field(&mut self, ctor: CtorId, at: usize, ty: TypeId) {
         self.redefined();
         let fields = self.ctors[ctor].fields;
         self.types_pool[fields.range()][at] = ty;
     }
 
-    /// The constant `id` holds, held as a value of `owner`, built as its
-    /// own type is: see [`Self::copy_type`].
+    /// The replacement type must have the same constructor structure.
     pub(super) fn retype_constant(&mut self, id: ConstId, owner: TypeId) -> ConstId {
         self.constants.retyped(id, owner)
     }
 
-    /// Give `id` these parameter and result types, each built as the one
-    /// it had is: see [`Self::copy_type`].
+    /// The new types must have the original constructor structures.
     pub(super) fn retype_function(&mut self, id: FnId, params: &[TypeId], result: TypeId) {
         self.redefined();
         let params = append_range(&mut self.types_pool, params);
@@ -742,9 +667,7 @@ impl Program {
         function.result = result;
     }
 
-    /// A copy of `id`, named after it with `suffix`, taking parameters of
-    /// these types and answering `result`. Its body is `id`'s until a pass
-    /// replaces it.
+    /// The copy retains the original body until the caller replaces it.
     pub(super) fn copy_function(
         &mut self,
         id: FnId,
@@ -769,9 +692,7 @@ impl Program {
         })
     }
 
-    /// Give `id` the parameters `extra` after those it has. Its body and
-    /// every call of it must then be rewritten to match, which the caller
-    /// does before anything reads them.
+    /// The caller must update the body and calls before any further reads.
     pub(super) fn add_params(&mut self, id: FnId, extra: &[NamedParameter<&str>]) {
         self.redefined();
         let mut types = self.params(id).to_vec();
@@ -792,26 +713,24 @@ impl Program {
         self.functions[function].define(body);
     }
 
-    /// Publish roots only after a pass has finished reading the original bodies.
+    /// Passes must read the original bodies before publishing replacements.
     pub(super) fn replace_bodies(&mut self, bodies: Vec<FunctionBody>) {
         for FunctionBody { function, body } in bodies {
             self.replace_body(function, body);
         }
     }
 
-    /// Install a rebuilt arena and its roots without moving declarations or constants.
-    /// The rebuilder must supply every defined function's remapped body; old term
-    /// IDs, ranges and expression-indexed analyses are invalid after this operation.
+    /// Every defined function needs a remapped body.
+    /// Old term IDs, ranges and expression analyses become invalid.
     pub(super) fn replace_terms(&mut self, terms: TermArena, bodies: Vec<FunctionBody>) {
         self.terms = terms;
         self.replace_bodies(bodies);
     }
 
-    /// Build a declared function's body. Its parameters are the first locals.
+    /// Parameters occupy the first locals in the body.
     ///
     /// # Panics
-    ///
-    /// If the function takes more parameters than the tier allows.
+    /// Panics if the function exceeds the parameter limit.
     pub fn define(&mut self, id: FnId, build: impl FnOnce(&mut Builder, &[Atom]) -> Atom) {
         self.redefined();
         let arity = u32::try_from(self.params(id).len()).expect("a sane arity");

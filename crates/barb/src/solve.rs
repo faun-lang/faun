@@ -1,28 +1,8 @@
-//! What every value of a numeric program can be.
+//! [`solve`] computes value bounds for a [`Numeric`] program.
 //!
-//! The solver takes a [`Numeric`] program and answers, for every term it
-//! records, what the term answers, what each match matched, what each call
-//! and constructor was handed, what each definition is handed and answers,
-//! and what each slot was built with ([`Solution`]). It knows nothing of
-//! Barb: a numeric program says all it reads.
-//!
-//! Every value has an interval. Values a definition relates -- compares,
-//! sums, steps, hands round a recursion ([`super::packs`]) -- also have a
-//! relational domain `D`, an octagon or a zone, kept closed. The domain is
-//! a type parameter, so the solver is written once over [`Domain`] and the
-//! caller chooses; with [`Intervals`] it keeps intervals alone.
-//!
-//! Definitions are walked from a worklist in sweeps over the call graph's
-//! rounds, callees first, and again when what they are handed, what they
-//! call answers or a slot they read grows. A round that goes round, a
-//! recursion, is gone round until it settles before the sweep goes on, so
-//! what calls it reads where it settled rather than each step of its
-//! climb. A value that grows in [`WIDEN`] sweeps, or as many times round
-//! the round going round, is widened to a threshold; every value has
-//! finitely many to pass, so the walk settles with no round limit.
-//! Narrowing then walks every definition again without widening.
-//!
-//! [`Intervals`]: super::octagon::Intervals
+//! The caller supplies the [`Domain`] used for packs of related values.
+//! Recursive call groups stabilize before their callers are revisited.
+//! A finite set of widening thresholds ensures convergence.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashSet};
@@ -34,53 +14,41 @@ use super::octagon::{Bound, Constraint, Domain, INFINITE, node};
 use super::packs::{Layout, Place};
 use crate::Bounds;
 
-/// How many sweeps a value may grow in before it is widened.
 const WIDEN: usize = 8;
 
-/// How many times the walk goes round afterwards to take back what widening
-/// gave up. Each round carries a narrower bound one call further.
+/// Each narrowing pass propagates a tighter bound one call further.
 const NARROWINGS: usize = 8;
 
-/// The most a parameter a definition counts down may be for a call of it
-/// to walk it apart, once for each step of the count: see
-/// [`FunctionWalk::try_specialize_call`].
+/// Small countdowns are specialized once per step.
+/// See [`FunctionWalk::try_specialize_call`].
 const COUNTED: u64 = 16;
 
-/// The most walks apart one walk of a definition may take.
 const SPECIALIZATION_BUDGET: usize = 64;
 
-/// How many times round narrowing goes again walking apart, once it has
-/// settled without: see [`FunctionWalk::try_specialize_call`].
+/// Specialized narrowing starts from the bounds found without specialization.
 const SPECIALIZATION_PASSES: usize = 3;
 
-/// An entry of what a definition is handed that no call has said yet:
-/// joining anything to it is that thing.
+/// Joining a known bound replaces this sentinel.
 const UNSAID: Bound = -INFINITE;
 
-/// What the solver found, by the terms, definitions and slots of the
-/// numeric program. Nothing, `None` or [`Bounds::NOTHING`], is what no walk
-/// reached.
+/// Unreachable values are `None` or [`Bounds::NOTHING`].
 #[derive(Debug, Default)]
 pub(super) struct Solution {
-    /// What each term answers, by its Barb term.
+    /// These bounds are indexed by Barb term.
     pub terms: Vec<Bounds>,
-    /// What each match's value was, by its Barb term.
+    /// Scrutinee bounds are indexed by Barb term.
     pub matched: Vec<Bounds>,
-    /// What each call's or constructor's arguments were where it was made,
-    /// by its Barb term.
+    /// Argument bounds are indexed by Barb call or constructor term.
     pub arguments: Vec<Vec<Bounds>>,
-    /// What each definition is handed, as its walk starts: `None` where
-    /// nothing handed it all of them, or what it is handed cannot all hold.
+    /// `None` means some inputs are missing or their bounds are infeasible.
     pub parameter_bounds: Vec<Option<Vec<Bounds>>>,
     pub result_bounds: Vec<Option<Bounds>>,
     pub slots: Vec<Option<Bounds>>,
-    /// How many times each definition was walked while the walk climbed.
+    /// Visits are counted during widening.
     #[cfg(test)]
     pub walks: Vec<usize>,
 }
 
-/// Solve `numeric` over the relational domain `D`, relating values in every
-/// definition.
 #[must_use]
 #[expect(
     clippy::too_many_lines,
@@ -91,11 +59,7 @@ pub(super) fn solve<D: Domain>(numeric: &Numeric) -> Solution {
     let mut stored = Propagation::<D>::start(numeric);
     let count = numeric.functions.len();
 
-    // A sweep walks what is waiting in order, going on past each to the
-    // next waiting after it, and the next sweep starts from the first. A
-    // round that goes round is gone round until none of it waits before
-    // the sweep goes on, so what reads it reads what it settled at rather
-    // than each step of its climb.
+    // Settling recursive bounds first avoids revisiting callers at each step.
     let mut waiting: BTreeSet<(usize, usize)> = (0..count).map(|at| (plan.rank[at], at)).collect();
     let mut after = (0, 0);
     loop {
@@ -134,10 +98,8 @@ pub(super) fn solve<D: Domain>(numeric: &Numeric) -> Solution {
         after = (round + 1, 0);
     }
 
-    // Widening gives up more than recursion needs it to: a remainder of a
-    // count that grew is still below its divisor, and what is handed that
-    // remainder is too. Going round again from a bound that holds, without
-    // widening, only parameter_bounds away what nothing reaches.
+    // Narrowing can recover bounds lost to widening, such as a divisor's
+    // upper bound on the remainder.
     stored.settled = true;
     for _ in 0..NARROWINGS {
         let next = narrowed(numeric, &plan, &stored);
@@ -146,9 +108,8 @@ pub(super) fn solve<D: Domain>(numeric: &Numeric) -> Solution {
         }
         stored = next;
     }
-    // Then a few times round walking definitions apart, each going down
-    // from a bound that holds; not from the start, since what each call
-    // answering less says can take many times round to settle.
+    // Specialization starts from stable bounds because its tighter results
+    // can take many passes to propagate.
     stored.apart = true;
     for _ in 0..SPECIALIZATION_PASSES {
         let next = narrowed(numeric, &plan, &stored);
@@ -187,8 +148,7 @@ pub(super) fn solve<D: Domain>(numeric: &Numeric) -> Solution {
         })
         .collect();
     let mut result_bounds = stored.results;
-    // A definition walked apart for some calls is handed and answers what
-    // each of those walks was and did, besides what its entry says.
+    // Function summaries must include specialized calls and the general entry.
     for (at, taken, computed) in apart {
         parameter_bounds[at] = Some(match parameter_bounds[at].take() {
             Some(stored) => stored.iter().zip(&taken).map(|(a, b)| a.or(*b)).collect(),
@@ -208,16 +168,10 @@ pub(super) fn solve<D: Domain>(numeric: &Numeric) -> Solution {
     }
 }
 
-/// A definition's last walk while narrowing, and whether calls were walked
-/// apart then.
 type Walked<D> = (bool, Rc<Kept<D>>);
 
-/// Who calls whom for its answer, who reads each slot, and the parameters
-/// each definition counts down.
 type Graph<'a> = (&'a [Vec<usize>], &'a [Vec<usize>], &'a [Vec<usize>]);
 
-/// What every definition answers, what its answer was built as, what each
-/// slot holds and what each definition was handed.
 type Known<'a> = (
     &'a [Option<Bounds>],
     &'a [Shape],
@@ -225,43 +179,27 @@ type Known<'a> = (
     &'a [Entry],
 );
 
-/// What a definition was handed, what held where its walk started, and
-/// whether it could all hold.
 type Start<D> = (Entry, State<D>, bool);
 
-/// What stays the same while the walk goes round.
 struct Plan<D> {
     layouts: Vec<Layout>,
-    /// Where each definition comes in the order walked.
     rank: Vec<usize>,
-    /// Whether each round goes round: a definition calling itself, or
-    /// several calling each other.
+    /// A singleton group counts as recursive only if it calls itself.
     goes_round: Vec<bool>,
-    /// Who reads what each definition answers.
     callers: Vec<Vec<usize>>,
-    /// Who reads each slot.
     readers: Vec<Vec<usize>>,
-    /// The parameters each definition counts down: matched as a step, the
-    /// rest handed to itself in their place. A definition going round
-    /// alone and counting one down is walked apart by each call handing a
-    /// count small enough: see [`FunctionWalk::try_specialize_call`].
+    /// Small countdowns can specialize functions with no mutual recursion.
+    /// See [`FunctionWalk::try_specialize_call`].
     counts_down: Vec<Vec<usize>>,
-    /// What a walk of each definition reads, through every walk apart
-    /// within it.
     reads: Vec<Reads>,
-    /// Each definition's last walk while narrowing, kept for as long as
-    /// what it read is as it was.
+    /// Cached narrowing results require unchanged dependencies.
     walked: RefCell<Vec<Option<Walked<D>>>>,
-    /// Which calls have been walked apart, by term.
     specialized_sites: RefCell<Vec<bool>>,
-    /// Each walk apart taken, by definition, kept for as long as what it
-    /// read is as it was: see [`Kept`].
+    /// Specialization results require unchanged dependencies.
     kept: RefCell<Vec<Vec<Rc<Kept<D>>>>>,
     thresholds: Thresholds,
-    /// What held where each definition's walk last started, and what it
-    /// was handed then: a definition walked again for what something it
-    /// calls answers, handed the same, starts the same, and closing what
-    /// it is handed again would cost a cube of its packs each time.
+    /// Caching the start state avoids repeatedly closing unchanged inputs.
+    /// Closure costs cubic time in each pack's size.
     started: RefCell<Vec<Option<Start<D>>>>,
     #[cfg(test)]
     walks: RefCell<Vec<usize>>,
@@ -288,9 +226,7 @@ impl<D: Domain> Plan<D> {
                         ..
                     } => {
                         calls[at].push(super::FnId::at(*callee));
-                        // A call of an operation works out its answer from
-                        // its operands where it is made, and reads nothing
-                        // its callee answers.
+                        // Recognized operations depend on their operands alone.
                         if operation.is_none() && sequence.is_none() {
                             callers[*callee].push(at);
                             result_dependencies[at].push(*callee);
@@ -326,8 +262,7 @@ impl<D: Domain> Plan<D> {
                 }
             }
         }
-        // A caller walking a definition apart reads what that definition's
-        // body reads, and so does whatever walks that caller apart.
+        // Specialization inherits the callee's dependencies transitively.
         for at in 0..count {
             if counts_down[at].is_empty() {
                 continue;
@@ -403,12 +338,8 @@ impl<D: Domain> Plan<D> {
     }
 }
 
-/// The parameters of definition `at`, taking `params`, that `body` counts
-/// down: each matched as a step somewhere, the rest that arm binds handed
-/// back to `at` in its place.
+/// A countdown passes the matched remainder back in the same position.
 fn counted(body: &Block, at: usize, params: usize) -> Vec<usize> {
-    // Which parameter each value is, as copied, and which each is the
-    // rest of, by level.
     let mut scan = CountScan {
         at,
         is: (0..params).map(Some).collect(),
@@ -421,7 +352,6 @@ fn counted(body: &Block, at: usize, params: usize) -> Vec<usize> {
     scan.found
 }
 
-/// A walk over a body for [`counted`].
 struct CountScan {
     at: usize,
     is: Vec<Option<usize>>,
@@ -483,8 +413,6 @@ impl CountScan {
     }
 }
 
-/// One walk: what it was handed and what everything else it read held;
-/// and what it answered and found.
 struct Kept<D> {
     callee: usize,
     entry: Entry,
@@ -494,10 +422,7 @@ struct Kept<D> {
     found: Found<D>,
 }
 
-/// What a walk of a definition reads besides what it is handed: the
-/// answers of what it calls, the slots it reads, and the entries of what
-/// it may walk apart, which say whether it does; through every walk apart
-/// within it.
+/// Dependencies include those of nested specializations.
 #[derive(Clone, Default)]
 struct Reads {
     result_bounds: Vec<usize>,
@@ -514,7 +439,7 @@ impl Reads {
         if !matches!(numeric.functions[at].evaluation, Evaluation::Body(_)) {
             return Self::default();
         }
-        // Its own answer too, read by a call of itself.
+        // A recursive call can depend on the function's own result.
         let mut result_bounds = vec![at];
         let mut walked = vec![at];
         let mut next = vec![at];
@@ -546,7 +471,6 @@ impl Reads {
     }
 }
 
-/// What everything a walk reads besides what it is handed holds.
 #[derive(PartialEq, Eq)]
 struct Read {
     result_bounds: Vec<(Option<Bounds>, Shape)>,
@@ -555,8 +479,6 @@ struct Read {
 }
 
 impl<D: Domain> Plan<D> {
-    /// What the answers and fields a walk apart of `at` reads hold, of
-    /// `results`, `answered` and `fields`.
     fn read(&self, at: usize, (results, result_shape, fields, entries): Known<'_>) -> Read {
         let reads = &self.reads[at];
         Read {
@@ -574,8 +496,6 @@ impl<D: Domain> Plan<D> {
         }
     }
 
-    /// The walk apart of `at` handed `entry` that read what is read now,
-    /// where one was kept.
     fn kept(&self, at: usize, entry: &Entry, read: &Read) -> Option<Rc<Kept<D>>> {
         self.kept.borrow()[at]
             .iter()
@@ -583,14 +503,11 @@ impl<D: Domain> Plan<D> {
             .cloned()
     }
 
-    /// The last walk of `at` while narrowing, where it was handed what
-    /// `stored` says `at` is handed and read what is read now.
     fn last_walk(&self, at: usize, stored: &Propagation<D>, read: &Read) -> Option<Rc<Kept<D>>> {
         self.walked.borrow()[at]
             .clone()
             .filter(|(apart, last)| {
-                // Whether calls are walked apart only matters to one that
-                // may walk something apart.
+                // Mode does not matter when no call can specialize.
                 (*apart == stored.apart || self.reads[at].entries.is_empty())
                     && last.entry == stored.entries[at]
                     && last.read == *read
@@ -609,8 +526,7 @@ impl<D: Domain> Plan<D> {
     }
 }
 
-/// What `found` found with what every walk apart within it found, each
-/// walk apart once however many ways it is reached.
+/// Shared specializations contribute once, even if several paths reach them.
 fn flattened<D: Clone>(found: &Found<D>) -> Found<D> {
     let mut flat = Found {
         result_shape: found.result_shape.clone(),
@@ -640,7 +556,6 @@ fn flattened<D: Clone>(found: &Found<D>) -> Found<D> {
     flat
 }
 
-/// Record again what a walk recorded.
 fn replay(written: &[(usize, Bounds, bool)], terms: &mut [Bounds], matched: &mut [Bounds]) {
     for &(expr, stored, is_matched) in written {
         let into = if is_matched {
@@ -652,8 +567,7 @@ fn replay(written: &[(usize, Bounds, bool)], terms: &mut [Bounds], matched: &mut
     }
 }
 
-/// How a term works its value out, where an answer narrowed later says
-/// something of its operands: see [`FunctionWalk::backward`].
+/// See [`FunctionWalk::backward`] for operand constraints.
 fn defined_by(term: &Term) -> Option<Defined> {
     match &term.kind {
         Kind::Call {
@@ -661,9 +575,7 @@ fn defined_by(term: &Term) -> Option<Defined> {
             args,
             ..
         } if args.len() == 2 => Some(Defined::Operation(*op, args[0], args[1])),
-        // A sequence's number is its length: what is left after
-        // dropping some is the length less as many, so a rest
-        // found not empty was dropped fewer than the length.
+        // A nonempty suffix proves the drop count was below the length.
         Kind::Call {
             sequence: Some(SequenceOperation::Drop),
             args,
@@ -674,7 +586,7 @@ fn defined_by(term: &Term) -> Option<Defined> {
     }
 }
 
-/// Every term of `block`, however deep, each before what its arms hold.
+/// A match precedes the terms in its arms.
 fn visit(block: &Block, each: &mut impl FnMut(&Term)) {
     for statement in &block.statements {
         visit_term(&statement.term, each);
@@ -691,28 +603,13 @@ fn visit_term(term: &Term, each: &mut impl FnMut(&Term)) {
     }
 }
 
-/// Where a growing bound is widened to: the next width a machine holds a
-/// number in, the most any sequence's length can be, or one less than a
-/// number the program takes a remainder by, and no bound past the widest.
-/// A value kept below a divisor by a remainder settles there rather than at
-/// the next width, and so does a length below the most a length can be: a
-/// field copied into itself, or an answer read back by the call that
-/// answers it, keeps what it was widened to, which narrowing cannot take
-/// back. What holds between two values is widened only to the widths.
-///
-/// What a definition is handed is widened besides to a number the
-/// definition tests that parameter for being. A count stepping up to a
-/// number and stopping there by that test settles at it: once no more than
-/// the number, a count found not to be it is less, so its step is no more
-/// than it either, which no bound past it would ever show. Only the
-/// parameter tested stops there: every number a program tests anything for
-/// being, taken as a stop for every growing bound, made a bound with none
-/// climb through all of them.
+/// Divisor and length thresholds keep permanent bounds through widening.
+/// Equality thresholds apply only to the tested parameter.
+/// Unrelated equality thresholds would delay convergence.
 struct Thresholds {
     bounds: Vec<Bound>,
     relations: Vec<Bound>,
-    /// The numbers each definition tests each of its parameters for being,
-    /// least first, by definition and parameter; none for most.
+    /// Tested thresholds are sorted by value within each parameter.
     tested: Vec<Vec<Vec<Bound>>>,
 }
 
@@ -751,7 +648,6 @@ impl Thresholds {
         }
     }
 
-    /// The numbers `function` tests each of its parameters for being.
     fn tested(&self, function: usize) -> &[Vec<Bound>] {
         &self.tested[function]
     }
@@ -770,16 +666,12 @@ impl Thresholds {
     }
 }
 
-/// What every call so far has handed a definition: each parameter's bounds,
-/// and what holds between any two of them, as a domain's entries over the
-/// parameters. An entry no call has said is [`UNSAID`].
+/// [`UNSAID`] marks a relation that no call has constrained.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Entry {
     values: Vec<Option<Bounds>>,
-    /// What each parameter was built as, by every call so far.
     records: Vec<Shape>,
-    /// The side of `relations`: twice the parameters, where there are two
-    /// to relate, and nought otherwise.
+    /// The matrix has two nodes per parameter if there are at least two.
     side: usize,
     relations: Vec<Bound>,
 }
@@ -799,8 +691,6 @@ impl Entry {
         self.relations[from * self.side + to]
     }
 
-    /// Take in what one call hands, widened where `widen` says. Answers
-    /// whether anything grew.
     fn merge_inputs<D: Domain>(
         &mut self,
         inputs: &CallInputs<D>,
@@ -809,8 +699,7 @@ impl Entry {
         self.merge_inputs_with_limits(inputs, widen, &[])
     }
 
-    /// [`Self::merge_inputs`], each parameter's bound stopping, where it is
-    /// widened, at the least of `stops` for it that it has not passed.
+    /// Widening uses the smallest threshold that the bound has not passed.
     fn merge_inputs_with_limits<D: Domain>(
         &mut self,
         inputs: &CallInputs<D>,
@@ -828,7 +717,6 @@ impl Entry {
             .zip(&inputs.records)
             .zip(&inputs.values)
         {
-            // An argument that is nothing is not handed at all.
             if !value.is_nothing() || found.is_some() {
                 grew |= stored.take(found.as_ref(), widen);
             }
@@ -860,16 +748,13 @@ impl Entry {
     }
 }
 
-/// What one call hands the definition it calls.
 #[derive(Clone, Debug)]
 struct CallInputs<D> {
     values: Vec<Bounds>,
-    /// What each argument was built as, where every way it was made is
-    /// seen.
+    /// A record is tracked only when all its possible constructions are known.
     records: Vec<Option<Rc<Record>>>,
     relations: Option<D>,
-    /// Arguments nothing is known of yet, which say nothing of how they
-    /// relate to the rest.
+    /// Unknown arguments contribute no relations.
     unknown: Vec<bool>,
 }
 

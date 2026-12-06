@@ -1,23 +1,8 @@
-//! A program's numbers, apart from everything else it does.
+//! [`extract`] projects Barb into a numeric IR for range analysis.
 //!
-//! Range analysis asks what each number can be. A Barb definition does
-//! much besides counting -- builds records, picks tags, calls the host --
-//! and walking all of it every time round a recursion is most of what the
-//! analysis costs. So each definition is first read once into a small
-//! numeric program ([`extract`]): a run of statements over values, each a
-//! constant, a copy, a step, an operation, a call, a read of a field or a
-//! match whose arms say what holds on entry. A tag is the number it is, a
-//! sequence is its length, a field is a slot shared by every value built
-//! into it, and a record or a function value is a value nothing is known
-//! of. What the solver works out of it ([`super::solve`]) is mapped back
-//! to Barb by the term each statement came from.
-//!
-//! The numeric program keeps Barb's scoping: each statement binds the next
-//! value, an arm binds its fields after the values before its match, and
-//! two arms side by side bind the same places to different values. So a
-//! value is named by its place in scope, as a Barb local is, and the
-//! solver walks a numeric body as it would the Barb body, without asking
-//! the program what any of it is.
+//! The projection avoids traversing full Barb bodies on each recursive pass.
+//! The solver reports results by the original Barb term.
+//! Sibling arms can reuse scope indices while defining different values.
 
 use std::rc::Rc;
 
@@ -29,86 +14,62 @@ use super::program::Program;
 use super::{Shape, shape, single_field};
 use crate::Bounds;
 
-/// A value of a definition, by its place in scope: the parameters first,
-/// then each statement and each arm's fields in turn.
+/// Parameters occupy the first positions in scope.
 pub(super) type Var = usize;
 
-/// Where a value is made, numbered across a definition: a parameter, a
-/// statement or a field an arm binds. What the solver relates is the value
-/// made, not the place in scope, which two arms side by side share.
+/// Sites distinguish values that share a scope index across arms.
 pub(super) type Site = usize;
 
-/// A whole program's numbers.
 #[derive(Debug, Default)]
 pub(super) struct Numeric {
     pub functions: Vec<Function>,
-    /// How many field slots there are.
     pub slots: usize,
-    /// What each slot holds before anything is built: what is assumed of a
-    /// field of a value built out of sight, by slot.
+    /// External values use assumed field bounds before the solver runs.
     pub outside: Vec<(usize, Bounds)>,
-    /// Every number a remainder is taken by, less one: where a value kept
-    /// below one by a remainder is widened to.
+    /// A divisor minus one is a widening threshold for its remainder.
     pub divisors: Vec<u64>,
-    /// Every number a definition tests one of its own parameters for
-    /// being, as the definition, the parameter and the number: where that
-    /// parameter is widened to, since a count that stops on reaching a
-    /// number never passes it.
+    /// An equality test gives a widening threshold to the parameter it checks.
     pub tested: Vec<(usize, usize, u64)>,
-    /// The most any sequence's length can be, where anything says.
     pub length: Option<Bounds>,
-    /// What a sequence built a push at a time is known to be no longer
-    /// than: the most any can be, where a target says what is worked out
-    /// of a length still fits a word with room to spare. Where it does not,
-    /// a count bounded by a length is no narrower than a natural is held.
+    /// The limit applies if length arithmetic fits in the target word.
     pub pushed: Option<Bounds>,
-    /// How many terms the Barb program has, which the solver's findings are
-    /// indexed by.
+    /// The solver indexes its findings by Barb term.
     pub terms: usize,
 }
 
-/// One definition.
 #[derive(Debug)]
 pub(super) struct Function {
-    /// How many parameters it takes, and whether each is a count, a number
-    /// or a length, worth relating to the others.
+    /// Only counts, numbers and lengths participate in relations.
     pub counts: Vec<bool>,
-    /// What its entry is handed from outside, where it is the entry.
+    /// This field is set only for the entry function.
     pub entry_inputs: Option<Vec<Bounds>>,
     pub evaluation: Evaluation,
 }
 
-/// How a definition answers.
 #[derive(Debug)]
 pub(super) enum Evaluation {
-    /// By walking its body.
     Body(Block),
-    /// By what is assumed of it: a declaration, or a length.
     Known(Bounds),
-    /// As what it is handed, no more than these bounds allow: a number
-    /// handed on as a list's length.
+    /// A forwarded list length is capped at the given bounds.
     Capped(Bounds),
-    /// As the operation it was recognized as, a comparison answering the
-    /// tags given.
+    /// The comparison's true tag comes first.
     Operation(Operation, (u64, u64)),
 }
 
-/// A run of statements and the term they are for.
 #[derive(Debug, Default)]
 pub(super) struct Block {
     pub statements: Vec<Statement>,
     pub tail: Term,
 }
 
-/// A term bound to the next value.
+/// Each statement binds the next scope index.
 #[derive(Debug)]
 pub(super) struct Statement {
     pub site: Site,
     pub term: Term,
 }
 
-/// A term, and the Barb term it came from, which what it answers is
-/// recorded against.
+/// Results are recorded against the original Barb term.
 #[derive(Debug)]
 pub(super) struct Term {
     pub expr: usize,
@@ -124,48 +85,35 @@ impl Default for Term {
     }
 }
 
-/// What a term computes.
 #[derive(Debug)]
 pub(super) enum Kind {
-    /// The value another names.
     Copy(Var),
-    /// A value known outright, `exact` where past what a bound says, and
-    /// what it puts in each slot, all the way down.
+    /// An exact constant can exceed the bounds representation.
     Const {
         value: Bounds,
         exact: Option<u128>,
         stores: Vec<(usize, Bounds)>,
-        /// Slots of values it holds that are built out of sight, each now
-        /// what is assumed of it.
+        /// Externally built fields revert to their assumed bounds.
         resets: Vec<(usize, Bounds)>,
-        /// The constructor it is and what each of its fields holds, where
-        /// it is a constructor applied.
+        /// The constructor precedes its field bounds.
         record: Option<(usize, Vec<Bounds>)>,
     },
-    /// A constructor applied: each argument stored in its slot.
     Build {
         ctor: usize,
         args: Vec<Var>,
         slots: usize,
         built: Built,
     },
-    /// A call: of a recognized operation, a sequence operation, or a
-    /// definition answering what it answers. `float` is the pattern a
-    /// machine's float operation may answer, and the wrapper slots it is
-    /// built into; `never` says the call does not come back.
     Call {
         callee: usize,
         args: Vec<Var>,
         operation: Option<Operation>,
-        /// The tags a comparison answers, true first.
+        /// The true tag comes before the false tag.
         tags: (u64, u64),
         sequence: Option<SequenceOperation>,
         float: Option<(Bounds, Vec<usize>)>,
         never: bool,
     },
-    /// A match on a value, an arm a constructor. `told` says what each tag
-    /// the match answers says is worth gathering, since it is matched on
-    /// its tag later.
     Match {
         on: Var,
         arms: Vec<Arm>,
@@ -173,58 +121,43 @@ pub(super) enum Kind {
     },
 }
 
-/// What a constructor builds.
 #[derive(Debug)]
 pub(super) enum Built {
-    /// A wrapper: its one argument.
     Wrap,
-    /// A number's or a sequence's empty end: nought.
+    /// An empty constructor contributes zero.
     Empty,
-    /// A step of a number: one more than the rest at `rest`.
+    /// A numeric step increases the rest by one.
     Step(usize),
-    /// A step of a sequence: one more than the rest at `rest`, and no
-    /// longer than [`Numeric::pushed`] says.
+    /// The length must respect [`Numeric::pushed`].
     Push(usize),
-    /// A tag: the number it is.
     Tag(u64),
 }
 
-/// One arm: which constructor it takes, what that says of the value
-/// matched, and what its fields are.
 #[derive(Debug)]
 pub(super) struct Arm {
-    /// The constructor it takes.
     pub ctor: usize,
     pub test: Test,
     pub fields: Vec<(Site, Field)>,
     pub body: Block,
 }
 
-/// What an arm says of the value it matched.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Test {
-    /// A wrapper's arm: always reached, its field the value.
+    /// A wrapper imposes no test on its scrutinee.
     Wrapper,
-    /// The empty end: nought.
     Empty,
-    /// A step: at least one, its field at `rest` one less.
+    /// A step requires a count of at least one.
     Step(usize),
-    /// A tag: the number it is.
     Tag(u64),
 }
 
-/// What a field an arm binds holds.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Field {
-    /// The value matched, as a wrapper's arm binds it, or nothing, as an
-    /// empty end's does.
+    /// A wrapper's field contains the scrutinee.
     Whole,
-    /// A step's rest: one less than the value matched.
+    /// The rest is one less than the matched count.
     Rest,
-    /// What was built into a slot, below `tags` where its type is a run of
-    /// bare tags; or, where the value matched is known to be part of a
-    /// sequence known before the program runs, what that sequence holds
-    /// there, `within`.
+    /// Known sequence elements can strengthen a slot's bounds.
     Slot {
         slot: usize,
         tags: Option<u64>,
@@ -232,7 +165,6 @@ pub(super) enum Field {
     },
 }
 
-/// Read every definition of `program` into numbers.
 #[expect(
     clippy::too_many_lines,
     reason = "every definition read, then what comes in from outside"
@@ -245,8 +177,7 @@ pub(super) fn extract(
     let entry = program.entry();
     let mut divisors = Vec::new();
     let mut tested = Vec::new();
-    // What comes in from outside was built where no walk sees it, so what
-    // it holds is what the target says.
+    // Analysis uses target assumptions for externally constructed values.
     let mut seeds = super::external_bounds::Seeds::new(program);
     let functions = (0..program.functions().len())
         .map(|at| {
@@ -261,7 +192,7 @@ pub(super) fn extract(
                     .collect()
             });
             let evaluation = match program.function(id).body() {
-                // Running out of room answers nothing: the program stops.
+                // Allocation failure has no result because the program stops.
                 None if super::split::never_returns(program, id) => {
                     Evaluation::Known(Bounds::NOTHING)
                 }
@@ -323,7 +254,6 @@ pub(super) fn extract(
     }
 }
 
-/// The tags a comparison answers, true first; none for anything else.
 fn tags(program: &Program, operation: Operation) -> (u64, u64) {
     match operation {
         Operation::Equals { yes, no } | Operation::LessThan { yes, no } => {
@@ -333,8 +263,7 @@ fn tags(program: &Program, operation: Operation) -> (u64, u64) {
     }
 }
 
-/// What every field reachable from `roots` holds, by slot: anything, since
-/// values of those types were built where nothing here walks.
+/// Fields reachable from these types were constructed outside the analysis.
 pub(super) fn unknown(program: &Program, roots: &[TypeId]) -> Vec<(usize, Bounds)> {
     let mut seeds = super::external_bounds::Seeds::new(program);
     for &root in roots {
@@ -343,8 +272,6 @@ pub(super) fn unknown(program: &Program, roots: &[TypeId]) -> Vec<(usize, Bounds
     seeds.finish()
 }
 
-/// Whether a value of `ty` is a count: a number or a sequence, whose
-/// bounds are how many steps it takes, or a wrapper of one.
 fn counts(program: &Program, ty: TypeId) -> bool {
     let mut ty = ty;
     for _ in 0..program.types().len() {
@@ -356,33 +283,23 @@ fn counts(program: &Program, ty: TypeId) -> bool {
     matches!(shape(program, ty), Shape::Spine { .. })
 }
 
-/// How many tags a type has, where its constructors all carry nothing and
-/// there are at least two of them: a value of one is a tag below this.
 fn tag_count(program: &Program, ty: TypeId) -> Option<u64> {
     (super::type_shape(program, ty) == super::TypeShape::Enumeration)
         .then(|| u64::try_from(program.ctors(ty).len()).expect("a count of constructors"))
 }
 
-/// The most elements of a constant sequence read one by one for what its
-/// fields hold; past this, its fields could hold anything.
+/// The limit avoids inspecting long constant sequences element by element.
 const ELEMENTS_READ: u64 = 4096;
 
 struct Reading<'a> {
     program: &'a Program,
     recognised: &'a Recognised,
     tracks_implications: HashSet<ExprId>,
-    /// How many sites are numbered so far.
     sites: Site,
-    /// The natural each value in scope is outright, where it is one.
     known: Vec<Option<u128>>,
-    /// What each value in scope holds in each field of its steps, where it
-    /// is part of a sequence known before the program runs: a sequence
-    /// known outright, or what dropping or taking leaves of one, or the
-    /// rest of a step of one.
+    /// Taking or dropping a prefix preserves known element bounds.
     elements: Vec<Option<Rc<Elements>>>,
     divisors: &'a mut Vec<u64>,
-    /// Which definition this is, and how many parameters it takes: they
-    /// are the first values in scope.
     function: usize,
     params: usize,
     tested: &'a mut Vec<(usize, usize, u64)>,
@@ -450,8 +367,6 @@ impl Reading<'_> {
         }
     }
 
-    /// What each field an arm for `ctor` binds holds, each at a site of its
-    /// own.
     fn fields(
         &mut self,
         ctor: CtorId,
@@ -477,8 +392,6 @@ impl Reading<'_> {
             .collect()
     }
 
-    /// What the value `binding` makes holds in each field of its steps,
-    /// where it is part of a sequence known before the program runs.
     fn elements_of(&self, binding: ExprId, kind: &Kind) -> Option<Rc<Elements>> {
         match (kind, self.program.expr(binding)) {
             (_, Expr::Static(value)) => {
@@ -555,8 +468,7 @@ impl Reading<'_> {
         }
     }
 
-    /// Note a parameter tested for being a number outright: either side
-    /// of the test may be the number.
+    /// The constant may occur on either side of the test.
     fn test(&mut self, args: &[usize]) {
         let &[left, right] = args else { return };
         for (param, number) in [(left, right), (right, left)] {
@@ -623,7 +535,6 @@ impl Reading<'_> {
         let level = self.known.len();
         self.known.resize(level + types.len(), None);
         self.elements.resize(level + types.len(), None);
-        // The rest of a step of a known sequence is part of it.
         if let (Some(elements), Some(rest)) = (elements, rest) {
             self.elements[level + rest] = Some(Rc::new(elements.clone()));
         }
@@ -639,9 +550,6 @@ impl Reading<'_> {
     }
 }
 
-/// What every step of a sequence known before the program runs holds in
-/// each of its fields: nothing said of its rest, and of a field it holds
-/// anything in.
 #[derive(Clone, Debug)]
 pub(super) struct Elements {
     cons: CtorId,
@@ -649,8 +557,6 @@ pub(super) struct Elements {
 }
 
 impl Elements {
-    /// What `value` holds, where it is a sequence of no more than
-    /// [`ELEMENTS_READ`] steps.
     fn of(program: &Program, value: super::Constant<'_>) -> Option<Self> {
         let super::ConstantView::Spine(spine) = value.view() else {
             return None;
@@ -684,7 +590,7 @@ impl Elements {
                 }
             }
         }
-        // A field said to be anything says nothing a slot does not.
+        // An unconstrained field gives no information beyond the slot's bounds.
         for stored in &mut fields {
             if stored.is_some_and(|bounds| bounds.high.is_none()) {
                 *stored = None;
@@ -694,8 +600,6 @@ impl Elements {
     }
 }
 
-/// What a known value holds in each field, all the way down, and the types
-/// of what it holds that are read as anything.
 struct Constants<'a> {
     program: &'a Program,
     stores: Vec<(usize, Bounds)>,
@@ -703,8 +607,6 @@ struct Constants<'a> {
 }
 
 impl Constants<'_> {
-    /// A spine is read as a count, not field by field, so what one holds is
-    /// said element by element where short, and to be anything where long.
     fn fields(&mut self, value: super::Constant<'_>) {
         let super::ConstantView::Constructor(ctor) = value.view() else {
             if let super::ConstantView::Spine(spine) = value.view() {
@@ -720,9 +622,7 @@ impl Constants<'_> {
         }
     }
 
-    /// A run of bytes holds each byte in its element field. A short spine
-    /// of anything else is read element by element, as a constructor's
-    /// fields are; a long one is not, so its fields could hold anything.
+    /// Long non-byte spines contribute unknown field bounds.
     fn spine_fields(&mut self, owner: TypeId, spine: super::SpineView<'_>) {
         let Shape::Spine {
             cons, recursive, ..
@@ -766,14 +666,10 @@ impl Constants<'_> {
     }
 }
 
-/// What a known value is as a number: a natural itself, a tag its number, a
-/// sequence its length; anything for a record or a wrapper.
 pub(super) fn constant_bounds(program: &Program, value: super::Constant<'_>) -> Bounds {
     let value = super::single_field_constant(program, value);
     match value.view() {
         super::ConstantView::Natural(number) => number.try_u64().map_or(Bounds::ANY, Bounds::at),
-        // A tag its number, as one built is: a type of bare tags, or one
-        // told apart by its tag whatever its constructors carry.
         super::ConstantView::Constructor(ctor)
             if program
                 .ctors(value.owner())
@@ -790,12 +686,7 @@ pub(super) fn constant_bounds(program: &Program, value: super::Constant<'_>) -> 
     }
 }
 
-/// The matches of a body whose answer is matched again on its tag, where
-/// what each tag says of the values before it is worth gathering: a match
-/// whose answer is bound and matched later as a tag, or handed through a
-/// binding or as the last term of an arm of one that is; and one whose
-/// answer a comparison so matched compares, where what each arm says can
-/// tell which arms the comparison leaves.
+/// Tracking tag implications helps only when a later match can use them.
 fn collect_tag_uses(
     program: &Program,
     body: Body,
@@ -837,17 +728,13 @@ fn collect_tag_uses(
 struct TagUses<'a> {
     program: &'a Program,
     operations: &'a [Option<Operation>],
-    /// The binding each level in scope is, where it is one.
     scope: Vec<Option<ExprId>>,
-    /// The binding each atom read as a term names, where it names one.
     aliases: HashMap<ExprId, ExprId>,
-    /// The bindings each comparison compares, where they are bindings.
     compared: HashMap<ExprId, Vec<ExprId>>,
     pending: Vec<ExprId>,
 }
 
 impl TagUses<'_> {
-    /// Note what a comparison compares, where it is one.
     fn call(&mut self, id: ExprId, callee: FnId, args: super::model::Range) {
         if matches!(
             self.operations.get(callee.index()).copied().flatten(),
