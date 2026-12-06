@@ -1,7 +1,5 @@
-//! Scoped construction of instruction regions.
-//!
-//! [`Program::define`] and [`Program::try_define`] start construction; this
-//! module owns the temporary instructions, results, and transfer state.
+//! Build regions through [`Program::define`] or [`Program::try_define`].
+//! A region’s instructions stay contiguous even when it builds nested regions.
 
 use super::model::{
     Binary, BufferMove, BufferPosition, BufferSlice, Class, DataId, Direction, Exit, FunctionId,
@@ -9,11 +7,7 @@ use super::model::{
 };
 use super::program::Program;
 
-/// Accumulates one region.
-///
-/// Its instructions are appended to the program only when the region is
-/// finished, which is what keeps a region's run of them contiguous while
-/// nested regions are being built inside it.
+/// Regions append their instructions only when complete.
 #[derive(Debug)]
 pub struct Builder<'a> {
     program: &'a mut Program,
@@ -24,7 +18,6 @@ pub struct Builder<'a> {
 }
 
 impl Builder<'_> {
-    /// Build a root region using its already-reserved parameter values.
     pub(super) fn build<E>(
         program: &mut Program,
         entry: Range,
@@ -42,16 +35,12 @@ impl Builder<'_> {
         Ok(builder.finish())
     }
 
-    /// What class a value has, for a decision that has to be made before
-    /// the values it is about are built -- an `if` is told what its arms
-    /// leave with before either arm is lowered.
+    /// Lowering can query classes before building the branches that use them.
     #[must_use]
     pub fn class(&self, value: ValueId) -> Class {
         self.program.class(value)
     }
 
-    /// The classes a function's parameters were declared at, which is what
-    /// a call to it hands over.
     #[must_use]
     pub fn parameter_classes(&self, function: FunctionId) -> &[Class] {
         self.program
@@ -63,20 +52,16 @@ impl Builder<'_> {
         self.push_one(Op::Constant { value }, class)
     }
 
-    /// An arbitrary-precision constant, kept compactly in the data pool.
     pub fn natural(&mut self, value: &num_bigint::BigUint) -> ValueId {
         let data = self.program.intern(&value.to_bytes_le());
         self.push_one(Op::NaturalConstant(data), Class::Natural)
     }
 
-    /// One already placed in the data pool, which is how a pass rebuilding
-    /// a program keeps the bytes it was given rather than placing a second
-    /// copy of them beside the first.
+    /// Reuses the existing datum when rebuilding a program.
     pub fn natural_constant_at(&mut self, data: DataId) -> ValueId {
         self.push_one(Op::NaturalConstant(data), Class::Natural)
     }
 
-    /// Place immutable bytes in the program and return their datum handle.
     pub fn data(&mut self, bytes: &[u8]) -> DataId {
         self.program.intern(bytes)
     }
@@ -85,24 +70,20 @@ impl Builder<'_> {
         self.push_one(Op::AddressOf(data), Class::Address)
     }
 
-    /// Construct an immutable algebraic object from borrowed fields.
+    /// Construction borrows its fields.
     pub fn cell(&mut self, tag: u32, shape: ShapeId, fields: &[ValueId]) -> ValueId {
         let fields = self.program.store_operands(fields);
         self.push_one(Op::Cell { tag, fields, shape }, Class::Cell)
     }
 
-    /// The shape whose leaves are `classes`, which an object or a buffer's
-    /// elements are stored as.
     pub fn shape(&mut self, classes: &[Class]) -> ShapeId {
         self.program.shape(classes)
     }
 
-    /// Read a cell's constructor tag.
     pub fn cell_tag(&mut self, cell: ValueId) -> ValueId {
         self.push_one(Op::CellTag { cell }, Class::Word)
     }
 
-    /// Read one field of an object of `shape` as `class`.
     pub fn cell_field(
         &mut self,
         class: Class,
@@ -113,14 +94,11 @@ impl Builder<'_> {
         self.push_one(Op::CellField { cell, index, shape }, class)
     }
 
-    /// A buffer holding no elements, which is to hold elements of `shape`.
     pub fn buffer_empty(&mut self, shape: ShapeId) -> ValueId {
         self.push_one(Op::BufferEmpty { shape }, Class::Buffer)
     }
 
-    /// The object `known` describes, laid out before the program runs: a
-    /// cell where it has a tag, and otherwise a buffer. The same object
-    /// asked for twice is one object.
+    /// Equal objects share one declaration in the image.
     pub fn known(&mut self, known: super::Known) -> ValueId {
         let class = if known.tag.is_some() {
             Class::Cell
@@ -131,23 +109,19 @@ impl Builder<'_> {
         self.push_one(Op::Known(id), class)
     }
 
-    /// Where an object known before the program runs is described, the
-    /// same id for the same object.
     pub fn known_object(&mut self, known: super::Known) -> super::KnownId {
         self.program.known_object(known)
     }
 
-    /// The object known before the program runs that `id` names.
     pub(super) fn known_of(&self, id: super::KnownId) -> &super::Known {
         self.program.known(id)
     }
 
-    /// The known object `id` already names, as `class`.
     pub(super) fn push_known(&mut self, id: super::KnownId, class: Class) -> ValueId {
         self.push_one(Op::Known(id), class)
     }
 
-    /// The number a constant of this region wrote `value` as, where one did.
+    /// Looks only at constants in the current region.
     #[must_use]
     pub fn known_number(&self, value: ValueId) -> Option<u64> {
         let at = self
@@ -160,8 +134,7 @@ impl Builder<'_> {
         }
     }
 
-    /// Put one element, as its leaves, before the sequence of `len` elements
-    /// from `start` of `buffer`: the buffer and start of the longer one.
+    /// Returns the new buffer and start in that order.
     pub fn buffer_push(
         &mut self,
         BufferSlice { buffer, start, len }: BufferSlice,
@@ -174,9 +147,7 @@ impl Builder<'_> {
         self.two(Op::BufferPush { operands, shape })
     }
 
-    /// The sequence `(buffer, start, len)`, its elements of `shape`,
-    /// followed by the element whose leaves are `fields`: the buffer and
-    /// start of the longer one.
+    /// Returns the new buffer and start in that order.
     pub fn buffer_append(
         &mut self,
         BufferSlice { buffer, start, len }: BufferSlice,
@@ -189,9 +160,7 @@ impl Builder<'_> {
         self.two(Op::BufferAppend { operands, shape })
     }
 
-    /// The sequence `(buffer, start, len)`, its elements of `shape`, with
-    /// the element at `index`, below `len`, replaced by the one whose leaves
-    /// are `fields`: the buffer and start of the sequence written.
+    /// The replacement index must be below the sequence length.
     pub fn buffer_replace(
         &mut self,
         BufferSlice { buffer, start, len }: BufferSlice,
@@ -205,9 +174,7 @@ impl Builder<'_> {
         self.two(Op::BufferReplace { operands, shape })
     }
 
-    /// The sequence `(buffer, start, len)`, its elements of `shape`, with
-    /// the `count` elements from `from` written over those from `to`, no
-    /// later than `from`: the buffer and start of the sequence written.
+    /// The destination index must be at or before the source index.
     pub fn buffer_move(
         &mut self,
         BufferSlice { buffer, start, len }: BufferSlice,
@@ -220,9 +187,7 @@ impl Builder<'_> {
         self.two(Op::BufferMove { operands, shape })
     }
 
-    /// Put the elements of the sequence `from`, last first, before the
-    /// sequence `onto`, each a buffer, a start and a length, their elements
-    /// of `shape`: the buffer and start of the joined one.
+    /// Prepends the source elements in reverse order.
     pub fn buffer_prepend(
         &mut self,
         BufferSlice { buffer, start, len }: BufferSlice,
@@ -235,9 +200,6 @@ impl Builder<'_> {
         self.two(Op::BufferPrepend { operands, shape })
     }
 
-    /// The elements of the sequence `first`, in order, followed by those of
-    /// `then`, each a buffer, a start and a length, their elements of
-    /// `shape`: the buffer and start of the joined one.
     pub fn buffer_extend(
         &mut self,
         first: BufferSlice,
@@ -255,14 +217,11 @@ impl Builder<'_> {
         self.two(Op::BufferExtend { operands, shape })
     }
 
-    /// A buffer nothing else holds with room for `count` elements of `shape`,
-    /// holding none of them.
+    /// The buffer has capacity but no initialized elements.
     pub fn buffer_room(&mut self, count: ValueId, shape: ShapeId) -> ValueId {
         self.push_one(Op::BufferRoom { count, shape }, Class::Buffer)
     }
 
-    /// Where element `start` of `buffer`, whose elements are of `shape`,
-    /// lies.
     pub fn buffer_at(
         &mut self,
         BufferPosition { buffer, start }: BufferPosition,
@@ -278,22 +237,18 @@ impl Builder<'_> {
         )
     }
 
-    /// Hold `value` until here.
     pub fn keep(&mut self, value: ValueId) {
         self.push(Op::Keep { value }, &[]);
     }
 
-    /// Take another claim to `value`.
     pub fn claim(&mut self, value: ValueId) {
         self.push(Op::Claim { value }, &[]);
     }
 
-    /// Give up a claim to `value`.
     pub fn release(&mut self, value: ValueId) {
         self.push(Op::Release { value }, &[]);
     }
 
-    /// An instruction answering a sequence's buffer and start.
     fn two(&mut self, op: Op) -> [ValueId; 2] {
         let [buffer, start] = self.push(op, &[Class::Buffer, Class::Word])[..] else {
             unreachable!("a sequence is answered as a buffer and a start")
@@ -301,8 +256,6 @@ impl Builder<'_> {
         [buffer, start]
     }
 
-    /// Read leaf `index` of element `start` of `buffer`, whose elements are
-    /// of `shape`, as `class`.
     pub fn buffer_field(
         &mut self,
         class: Class,
@@ -326,16 +279,12 @@ impl Builder<'_> {
         self.constant(Class::Word, u64::from(len))
     }
 
-    /// As wide as its left operand, which is what a program building its own
-    /// IR means by an operation on two values of one width.
+    /// Uses the left operand’s class for the result.
     pub fn binary(&mut self, op: Binary, left: ValueId, right: ValueId) -> ValueId {
         let class = self.program.class(left);
         self.binary_at(class, op, left, right)
     }
 
-    /// And at a width said outright, for a tier that worked out what the
-    /// answer can be before working out what reads it: two and two are two
-    /// bits each and four is three.
     pub fn binary_at(
         &mut self,
         class: Class,
@@ -346,11 +295,7 @@ impl Builder<'_> {
         self.push_one(Op::Binary { op, left, right }, class)
     }
 
-    /// A value with its bits moved, written at `class`.
-    ///
-    /// The distance is a number here rather than a value, because a shift is
-    /// only ever written by recognising a product or quotient by a power of
-    /// two known before the program runs.
+    /// A compile-time distance permits a single machine shift.
     pub fn shift(
         &mut self,
         class: Class,
@@ -368,8 +313,7 @@ impl Builder<'_> {
         )
     }
 
-    /// Unordered-or-less-or-equal, as one comparison: for a machine that
-    /// compares IEEE values itself.
+    /// Use only on targets with native IEEE comparisons.
     pub(crate) fn float_not_above(
         &mut self,
         format: barb::float::Format,
@@ -382,7 +326,6 @@ impl Builder<'_> {
         self.compare(Relation::FloatNotAbove(format), left, right)
     }
 
-    /// Unordered-or-less-or-equal, expressed on IEEE bit patterns.
     pub(crate) fn float_not_above_in_bits(
         &mut self,
         format: barb::float::Format,
@@ -455,8 +398,7 @@ impl Builder<'_> {
         self.push_one(op, Class::Word)
     }
 
-    /// A load whose value is known to be one `class` holds: what was written
-    /// there was, so reading it as that takes nothing off.
+    /// The stored value must fit the supplied class.
     pub fn load_as(
         &mut self,
         width: Width,
@@ -482,7 +424,6 @@ impl Builder<'_> {
         self.push(op, &[]);
     }
 
-    /// `float` of the patterns `operands` hold, a pattern of its format.
     pub fn float(&mut self, float: barb::float::Float, operands: &[ValueId]) -> ValueId {
         let operands = self.program.store_operands(operands);
         self.push_one(
@@ -491,7 +432,6 @@ impl Builder<'_> {
         )
     }
 
-    /// `count` of the bits of `value`, a number of its width.
     pub fn count(&mut self, count: barb::BitCount, value: ValueId) -> ValueId {
         self.push_one(
             Op::Count { count, value },
@@ -512,14 +452,10 @@ impl Builder<'_> {
         self.push_from(Op::Call { function, args }, returns)
     }
 
-    /// Call a function declared to return exactly one value, without building
-    /// a temporary result vector. The result class comes from its signature.
-    /// Argument and control-flow validity are still checked by validation.
+    /// Check result arity before appending operands or values.
     ///
     /// # Panics
-    /// If the function ID is invalid, the region already has an explicit
-    /// transfer, or the signature has zero/multiple results or never returns.
-    /// Result-arity rejection happens before appending call operands or values.
+    /// If the ID is invalid, the region is closed, or arity is not one.
     pub fn call_one(&mut self, function: FunctionId, args: &[ValueId]) -> ValueId {
         self.open();
         let returns = self.program.function(function).returns.classes();
@@ -547,9 +483,7 @@ impl Builder<'_> {
         self.push(op, results)
     }
 
-    /// One where `first` holds and then what `second` works out holds,
-    /// nought otherwise: `second` is asked only where `first` holds, so a
-    /// target tests the two in turn and writes no number for either.
+    /// Short-circuiting lets a target branch without materializing booleans.
     pub fn both(
         &mut self,
         first: ValueId,
@@ -569,7 +503,6 @@ impl Builder<'_> {
         )[0]
     }
 
-    /// Do `then` where `condition` holds, and nothing where it does not.
     pub fn when(&mut self, condition: ValueId, then: impl FnOnce(&mut Builder)) {
         self.if_(
             condition,
@@ -582,7 +515,6 @@ impl Builder<'_> {
         );
     }
 
-    /// Do `otherwise` where `condition` does not hold.
     pub fn unless(&mut self, condition: ValueId, otherwise: impl FnOnce(&mut Builder)) {
         self.if_(
             condition,
@@ -595,34 +527,31 @@ impl Builder<'_> {
         );
     }
 
-    /// Where `condition` holds, do `then`, which leaves the region itself:
-    /// it returns, breaks, continues or calls what never returns.
+    /// The callback must close its region.
     pub fn exit_if(&mut self, condition: ValueId, then: impl FnOnce(&mut Builder)) {
         self.if_(condition, &[], then, |b| b.yield_(&[]));
     }
 
-    /// Where `condition` does not hold, do `otherwise`, which leaves the
-    /// region itself.
+    /// The callback must close its region.
     pub fn exit_unless(&mut self, condition: ValueId, otherwise: impl FnOnce(&mut Builder)) {
         self.if_(condition, &[], |b| b.yield_(&[]), otherwise);
     }
 
-    /// Call `fail`, which never returns, where `condition` holds.
+    /// The failure routine must never return.
     pub fn fail_if(&mut self, condition: ValueId, fail: FunctionId) {
         self.exit_if(condition, |b| {
             b.call(fail, &[]);
         });
     }
 
-    /// Call `fail`, which never returns, where `condition` does not hold.
+    /// The failure routine must never return.
     pub fn fail_unless(&mut self, condition: ValueId, fail: FunctionId) {
         self.exit_unless(condition, |b| {
             b.call(fail, &[]);
         });
     }
 
-    /// The body runs with `initial`, then with whatever each `Continue`
-    /// carries. `results` are the classes a `Break` leaves with.
+    /// Break values must fit the declared result classes.
     pub fn loop_(
         &mut self,
         initial: &[ValueId],
@@ -637,8 +566,6 @@ impl Builder<'_> {
         let initial = self.program.store_operands(initial);
         self.push(Op::Loop { initial, body }, results)
     }
-
-    // Explicit transfers close the region. Its callback returns no token.
 
     pub fn ret(&mut self, values: &[ValueId]) {
         self.exit(Exit::Return, values);
@@ -693,7 +620,6 @@ impl Builder<'_> {
         self.program.regions.push(region)
     }
 
-    /// The same, for results a signature already names.
     fn push_from(&mut self, op: Op, returns: Range) -> Vec<ValueId> {
         self.open();
         let results = self.program.mint_from(returns);
@@ -703,9 +629,7 @@ impl Builder<'_> {
         values
     }
 
-    /// One result, which is every operation but a call and a construct that
-    /// carries values out. Answers the value itself, so that the common case
-    /// never builds a list to take the first of.
+    /// Avoid allocating a result vector for a single value.
     fn push_one(&mut self, op: Op, class: Class) -> ValueId {
         self.open();
         let (value, results) = self.program.mint_one(class);
@@ -723,8 +647,6 @@ impl Builder<'_> {
         values
     }
 
-    /// Append this region's instructions to the program, where they become
-    /// one contiguous run.
     fn finish(self) -> Region {
         let start = self.program.ops.len();
         let len = self.ops.len();

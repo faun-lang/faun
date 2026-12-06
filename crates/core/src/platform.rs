@@ -1,55 +1,24 @@
-//! What a target answers for, said once.
+//! Define host routine contracts through [`Routines`].
 //!
-//! A routine describes a chosen environment: what a source program may name,
-//! and the machine contract a target supplies. Machine lowering reads these
-//! contracts, and target acceptance checks calls against its own set. The
-//! frontend reads only their names and which use up what they are handed,
-//! which the driver copies into a `faun_frontend::Platform`, so it never
-//! depends on this crate.
-//! Machine programs keep ordinary external function declarations, not this
-//! catalog. barb reads none of it -- an external there is a name with no body,
-//! like any other.
-//!
-//! Saying it once is the point. It was said twice before, in two
-//! vocabularies that had to agree and nothing checked, and a third time in
-//! each target as a `match` on the name with a signature assumed per arm.
-//!
-//! What a compiler knows is [`Routines::builtin`], and a set is something a
-//! program is read against rather than something the compiler is: a routine
-//! a target reaches by name and nothing else -- a symbol in a library, a
-//! function another module exports -- is one somebody writes down, and a set
-//! that cannot grow is a set nobody can write into.
+//! The driver copies names and resource consumption into the frontend.
+//! Machine IR stores external declarations, which targets check against
+//! their contracts before emission.
 
 use crate::ir::Class;
 
-/// What one of a routine's parameters is handed.
-///
-/// A routine reads machine values, and a source value is not always one of
-/// them. A byte string is the case that matters here: a machine reads where
-/// it starts and how long it is, which is two values where a program wrote
-/// one. Saying that here means lowering reads a contract rather than
-/// recognising a name, and a second routine taking a string needs nothing
-/// added to the tier below.
+/// One source parameter may require more than one machine argument.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Parameter {
-    /// One value, in the machine's terms.
     Scalar(Class),
-    /// A run of bytes known before the program runs, handed over as the
-    /// address it starts at and the number of bytes it is.
+    /// Pass immutable bytes by address and length.
     StaticBytes,
-    /// A byte string of any kind, handed over where it lies: in data where
-    /// it is known before the program runs, and otherwise in the buffer
-    /// holding it, which lives until the primitive answers.
+    /// The buffer must remain live until the primitive returns.
     Bytes,
-    /// A byte string handed over as where its first byte lies alone, for a
-    /// primitive that knows how many it reads, as a kernel reads a signal
-    /// set of a size it is told apart.
+    /// Use only an address when the primitive obtains its length separately.
     Address,
 }
 
 impl Parameter {
-    /// The machine values one source argument becomes, in order. A byte
-    /// string becomes two; everything else so far becomes itself.
     #[must_use]
     pub fn classes(self) -> Vec<Class> {
         match self {
@@ -59,7 +28,6 @@ impl Parameter {
         }
     }
 
-    /// How many machine values one source argument becomes.
     #[must_use]
     pub const fn width(self) -> usize {
         match self {
@@ -69,57 +37,29 @@ impl Parameter {
     }
 }
 
-/// A host call's control-flow and result contract.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Returns {
     Never,
     Unit,
     Value(Class),
-    /// A byte string the primitive the routine is built on filled, and what
-    /// the primitive answered: the program holds both.
+    /// The filled byte string and the primitive’s result.
     Filled,
 }
 
-/// A routine, as every tier that reads one reads it.
 #[derive(Clone)]
 pub struct Routine {
-    /// The one name it has: what a program writes, and what a target is
-    /// asked by. Nothing translates between those, so no two tiers can
-    /// disagree about which routine a call meant.
-    ///
-    /// The `!` in one is this language's, and a target knowing it is the
-    /// coupling between a frontend and a target that the host interface
-    /// gave up trying to avoid.
+    /// The source and the target use the same name, including any `!`.
     pub name: String,
-    /// Whether a program may name it.
-    ///
-    /// One offered to nothing is a routine a target answers for and no
-    /// program may reach: the heap's own hook, or anything a target uses to
-    /// build what it offers. The tier below still reaches it, since a
-    /// program built rather than written is a program too.
+    /// A private target primitive is unavailable to source programs.
     pub offered: bool,
-    /// Whether a program asks it with authority: the first argument a
-    /// declaration of it takes is what a program was handed to be allowed
-    /// to ask, and nothing of it is read. It orders what a program asks and
-    /// says who may; a machine hands nothing for it, and handing it over is
-    /// not reading what it carries.
+    /// The first argument grants authority without occupying a machine slot.
     pub authority: bool,
-    /// What it reads and what it leaves.
-    ///
-    /// One entry per argument a program hands it, which is not always one
-    /// machine value: [`Parameter::StaticBytes`] is two. A token carrying
-    /// nothing takes no slot here and is still written at the call, so what
-    /// this counts is what a machine reads rather than what a source wrote.
+    /// Authority tokens have no parameter entry.
     pub parameters: Vec<Parameter>,
     pub returns: Returns,
-    /// What lowering builds this from, where it is not a routine a target
-    /// answers for itself. A target answers only for primitives, which never
-    /// see a program's string.
+    /// Only primitives are provided directly by the target.
     pub built: Option<Built>,
-    /// Whether it uses up what it is handed first: a resource, such as an
-    /// open file, of which nothing may be asked afterwards. A type some
-    /// routine uses up is a resource, which a program must use up exactly
-    /// once; nothing else says what one is.
+    /// The consumed first argument must be a resource used exactly once.
     pub consumes: bool,
 }
 
@@ -138,33 +78,16 @@ impl std::fmt::Debug for Routine {
     }
 }
 
-/// A routine lowering builds on a primitive.
-///
-/// Each answers what its primitive does, as the primitive answers it: how
-/// many bytes a stream moved, or the descriptor a name opened as, or the
-/// error it met that far short of the top of a word, which is how a kernel
-/// answers `-errno`. Telling which is the program's to do, so nothing is
-/// kept between one call and the next. Every argument but a byte string or
-/// the count is handed on as it is, in order.
+/// Wrappers forward raw results, including kernel errors encoded as `-errno`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Built {
-    /// Hand the primitive a byte string where it lies: where its first byte
-    /// is and how many bytes it has, whether it was known before the
-    /// program ran or worked out since. What the primitive answers.
+    /// Pass the byte string by address and length without copying it.
     Put(String),
-    /// Ask the primitive for up to a count of bytes, the last argument,
-    /// into a new byte string's buffer, from its first byte: the string of
-    /// as many as came, none where the primitive answered an error, and
-    /// what the primitive answered. Every argument before the count, such
-    /// as a descriptor, is handed on first, then where the buffer starts,
-    /// then the count.
+    /// Return the bytes read and the raw result, with no bytes on error.
     Read(String),
 }
 
 impl Routine {
-    /// Copy this environment contract into an ordinary machine declaration.
-    /// The machine program retains no catalog; targets check the declaration
-    /// against their own contracts before emission.
     pub fn declare(&self, program: &mut crate::ir::Program) -> crate::ir::FunctionId {
         let result_class = self.result_class();
         let returns = if self.can_return() {
@@ -175,7 +98,6 @@ impl Routine {
         program.external(&self.name, &self.parameter_classes(), returns)
     }
 
-    /// The machine classes it reads, one argument expanded at a time.
     #[must_use]
     pub fn parameter_classes(&self) -> Vec<Class> {
         self.parameters
@@ -185,8 +107,7 @@ impl Routine {
             .collect()
     }
 
-    /// Copy this contract while retaining parameter names from the source
-    /// declaration.
+    /// Retain the source parameter names on the external declaration.
     ///
     /// # Panics
     /// If there is not exactly one name for each parameter.
@@ -196,9 +117,7 @@ impl Routine {
         names: &[&str],
     ) -> crate::ir::FunctionId {
         assert_eq!(names.len(), self.parameters.len(), "one name per argument");
-        // An argument becoming two machine values needs a name for each. The
-        // source wrote one, so the second is derived from it rather than
-        // asked for: a name is diagnostic here, not part of the contract.
+        // ABI expansion derives extra names for diagnostics only.
         let mut owned: Vec<(String, Class)> = Vec::with_capacity(self.parameters.len());
         for (&name, parameter) in names.iter().zip(&self.parameters) {
             match parameter {
@@ -236,24 +155,14 @@ impl Routine {
         !matches!(self.returns, Returns::Never)
     }
 
-    /// What a program may assume about the number it answers with.
-    ///
-    /// A target answers in a machine's width, so nothing wider than that
-    /// width comes back, and the tier above is entitled to know it: a count
-    /// a program adds to is a count it has a bound for. One that answers
-    /// nothing, or answers something that is not a number, bounds nothing.
+    /// The machine width bounds a numeric result.
     #[must_use]
     pub fn bounds(&self) -> Option<barb::Bounds> {
         self.result_class().map(natural_bounds)
     }
 }
 
-/// A value a target hands the entry when the program starts, by name.
-///
-/// The target produces it where it starts the program, into the entry's
-/// frame, and nothing asks for it again. An entry that never reads one has
-/// no parameter for it once lowering drops unused ones, so the target never
-/// produces it.
+/// Targets produce startup values only for retained entry parameters.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Startup {
     pub name: String,
@@ -261,14 +170,12 @@ pub struct Startup {
 }
 
 impl Startup {
-    /// What a program may assume about the number it is handed.
     #[must_use]
     pub fn bounds(&self) -> barb::Bounds {
         natural_bounds(self.class)
     }
 }
 
-/// The numbers a machine value of `class` can hold.
 fn natural_bounds(class: Class) -> barb::Bounds {
     let high = match class {
         Class::Word => Some(u64::MAX),
@@ -279,48 +186,28 @@ fn natural_bounds(class: Class) -> barb::Bounds {
                 u64::MAX
             }
         }),
-        // A natural, an address, or a width no machine here has: a number
-        // with no bound rather than no number.
+        // Non-numeric or unknown-width values supply no useful bound.
         _ => None,
     };
     barb::Bounds { low: 0, high }
 }
 
-/// The routines a program is read against.
-///
-/// Every one of them is observable. A name with no body is something outside
-/// answers for, and what it does while answering cannot be seen from here,
-/// so a program calling one is a program that may be watched working.
-///
-/// A source program naming anything outside the set it was read with is not a
-/// program any target can be handed, and one naming something in it that
-/// its own target does not answer for is refused by the target.
+/// External calls remain observable because their effects are opaque.
 #[derive(Clone, Debug)]
 pub struct Routines {
     contracts: Vec<Routine>,
     startup: Vec<Startup>,
-    /// How many bits a host word is: 64 until a target says otherwise. A
-    /// routine answering a word answers [`Class::Word`] until then, and a
-    /// number that wide once a target has said.
+    /// Word results remain target-independent until the target sets a width.
     word: u16,
-    /// How many bits of address a program's memory lies below, once a
-    /// target has said: see [`Self::with_address`].
     address: Option<u16>,
-    /// Whether its machine computes IEEE 754 arithmetic itself: see
-    /// [`Self::with_floats`].
     floats: bool,
-    /// Which counts of a word's bits its machine answers with instructions
-    /// of its own: see [`Self::with_counts`].
     counts: barb::Counts,
 }
 
-/// How many bits a word holds where nothing says otherwise: every machine
-/// the compiler targets says, and a table built without one, as a test's
-/// is, is a 64-bit machine's.
+/// Tests without a target use 64-bit words.
 const DEFAULT_WORD: u16 = 64;
 
 impl Default for Routines {
-    /// No routines, on a machine of 64-bit words.
     fn default() -> Self {
         Self {
             contracts: Vec::new(),
@@ -334,8 +221,7 @@ impl Default for Routines {
 }
 
 impl Routines {
-    /// What every compiler knows: the routines a target answers for out of
-    /// its own machine, rather than by reaching a name somebody wrote down.
+    /// Built-in contracts describe routines provided by the target itself.
     #[must_use]
     #[expect(
         clippy::too_many_lines,
@@ -363,17 +249,12 @@ impl Routines {
                 built,
                 consumes: false,
             };
-        // What a program asks, it asks with the authority it was handed.
         let offered = |name: &str, parameters: &[Parameter], returns| {
             define_routine(name, Access::PublicWithAuthority, parameters, returns, None)
         };
-        // What a descriptor names, a program asks of by holding the
-        // descriptor, which the routine reads.
         let described = |name: &str, parameters: &[Parameter], returns, built: Built| {
             define_routine(name, Access::Public, parameters, returns, Some(built))
         };
-        // A primitive a program's routines are built on is asked with the
-        // same authority, though no program names it.
         let primitive = |name: &str, parameters: &[Parameter], returns| {
             define_routine(
                 name,
@@ -383,16 +264,12 @@ impl Routines {
                 None,
             )
         };
-        // What a target uses to build what it offers, nobody asks.
         let hidden = |name: &str, parameters: &[Parameter], returns| {
             define_routine(name, Access::Internal, parameters, returns, None)
         };
         let word = Parameter::Scalar(Class::Word);
         let count = Returns::Value(Class::Word);
         let contracts = vec![
-            // What a descriptor names, bytes where they lie, and a name
-            // opened as one: standard input, output and error are the first
-            // three. How many bytes moved, or the descriptor, or an error.
             described(
                 "fd_put!",
                 &[word, Parameter::Bytes],
@@ -405,10 +282,7 @@ impl Routines {
                 Returns::Filled,
                 Built::Read("read_fd!".into()),
             ),
-            // A name beneath where the program runs, how it is opened, and
-            // who may then read or write what it names, where it is made.
-            // A target whose kernel reads names up to a nought byte has its
-            // host module end the name with one.
+            // Host modules terminate paths with zero where required.
             define_routine(
                 "fd_open!",
                 Access::PublicWithAuthority,
@@ -420,9 +294,6 @@ impl Routines {
                 consumes: true,
                 ..define_routine("fd_close!", Access::Public, &[word], count, None)
             },
-            // Up to a count of bytes from the target's cryptographically
-            // secure generator, into a new byte string: as many as came, and
-            // what the generator answered.
             define_routine(
                 "random_fill!",
                 Access::PublicWithAuthority,
@@ -430,9 +301,7 @@ impl Routines {
                 Returns::Filled,
                 Some(Built::Read("random!".into())),
             ),
-            // A clock, by the number the target names it by: its time in
-            // nanoseconds, 64 bits wherever a word is narrower, which a
-            // machine of 32-bit words answers as two.
+            // Nanoseconds stay 64-bit on targets with narrower words.
             define_routine(
                 "clock_now!",
                 Access::PublicWithAuthority,
@@ -440,10 +309,7 @@ impl Routines {
                 Returns::Value(Class::fixed(64)),
                 None,
             ),
-            // Sleep until a clock, by the number the target names it by,
-            // reads a time in nanoseconds, handed as `clock_now!` answers
-            // one: nought, or the error that woke it sooner, as a kernel
-            // answers `-errno`.
+            // Sleep uses the same nanosecond representation as `clock_now!`.
             define_routine(
                 "clock_sleep!",
                 Access::PublicWithAuthority,
@@ -452,11 +318,6 @@ impl Routines {
                 None,
             ),
             offered("exit!", &[word], Returns::Never),
-            // Sockets and the poller, as Linux's system calls answer them:
-            // a descriptor, nought, or a count, or `-errno`. A socket is
-            // opened with the authority to listen; what a descriptor names
-            // is asked of by holding the descriptor; a listener, a
-            // connection and a poller are each used up by closing them.
             offered("socket_open!", &[word, word, word], count),
             define_routine("socket_listen!", Access::Public, &[word, word], count, None),
             define_routine(
@@ -498,18 +359,13 @@ impl Routines {
                 count,
                 Built::Put("epoll_ctl!".into()),
             ),
-            // The poller's events, into a new byte string of a count of
-            // bytes: as many as came, and what the poller answered.
             described(
                 "poller_wait!",
                 &[word, word, word],
                 Returns::Filled,
                 Built::Read("epoll_wait!".into()),
             ),
-            // Signals, as the kernel's calls answer them: which are held
-            // back from what they would do and how, a set handed where it
-            // lies with its size told apart; a descriptor that reads those
-            // held back, on Linux; and what one does, on Darwin.
+            // The kernel receives the signal set and its size separately.
             described(
                 "signal_mask!",
                 &[word, Parameter::Address, word, word],
@@ -540,10 +396,7 @@ impl Routines {
                 consumes: true,
                 ..define_routine("poller_close!", Access::Public, &[word], count, None)
             },
-            // A connection or a listener handed into a poller's custody:
-            // its descriptor, which the poller hands back as a connection
-            // or a listener once what it waits for is done. Nothing
-            // happens outside the program.
+            // Poller custody transfers ownership without an external effect.
             Routine {
                 consumes: true,
                 ..define_routine("stream_held!", Access::Public, &[word], count, None)
@@ -552,8 +405,6 @@ impl Routines {
                 consumes: true,
                 ..define_routine("listener_held!", Access::Public, &[word], count, None)
             },
-            // Bytes where they lie to or from what a descriptor names, and a
-            // name opened: how many, or the descriptor, or an error.
             primitive("write_fd!", &[word, Parameter::StaticBytes], count),
             primitive(
                 "read_fd!",
@@ -594,18 +445,12 @@ impl Routines {
                 &[word, Parameter::Scalar(Class::Address), word],
                 count,
             ),
-            // One argument, two machine values: a machine reads where a run
-            // of bytes starts and how long it is.
             primitive("write!", &[Parameter::StaticBytes], Returns::Unit),
-            // One byte from standard input, offset by one so nought can say
-            // EOF without losing the byte whose bits are all nought.
+            // Add one to every byte so zero can represent EOF.
             primitive("read_byte!", &[], Returns::Value(Class::fixed(9))),
-            // The kernel picks the address, so nothing asking for a page
-            // says where.
             hidden("grow", &[word], Returns::Value(Class::Address)),
         ];
-        // The loops over a natural's digits a target may run itself, each
-        // answering what carries out of its last digit.
+        // Digit routines return the carry from their last digit.
         let contracts = contracts
             .into_iter()
             .chain(crate::ir::natural::Run::ALL.map(|run| {
@@ -614,13 +459,11 @@ impl Routines {
             }))
             .collect();
         let startup = vec![
-            // How many arguments a program was handed.
             Startup {
                 name: "argc".to_owned(),
                 class: Class::Word,
             },
-            // Where the arguments' addresses lie, one word each, and each
-            // argument where its address says, ended by a nought byte.
+            // Each argument is zero-terminated and has one word of address.
             Startup {
                 name: "argv".to_owned(),
                 class: Class::Address,
@@ -636,8 +479,7 @@ impl Routines {
         }
     }
 
-    /// Resolve the finite range of a host word for a particular target.
-    /// The range is a host contract, not a bound on the language's Nat type.
+    /// Set the word width used in the target contract.
     #[must_use]
     pub fn with_word(mut self, bits: u16) -> Self {
         for routine in &mut self.contracts {
@@ -654,72 +496,49 @@ impl Routines {
         self
     }
 
-    /// How many bits a host word is.
     #[must_use]
     pub const fn word(&self) -> u16 {
         self.word
     }
 
-    /// Say that everything a program holds in memory lies below `2^bits`,
-    /// as a process's addresses do on its machine: x86-64 Linux gives a
-    /// process the low 47 bits of address unless it asks for more, which a
-    /// Faun program never does, wasm32's memory is at most 4 GiB, and the
-    /// 6502 addresses 64 KiB. Every element of a sequence takes a byte at
-    /// least, so this bounds how long a sequence is.
+    /// Every sequence element needs at least one addressable byte.
     #[must_use]
     pub const fn with_address(mut self, bits: u16) -> Self {
         self.address = Some(bits);
         self
     }
 
-    /// Say that the machine computes each [`barb::float::Float`] with an
-    /// instruction of its own, correctly rounded to nearest-even and never
-    /// trapping, so that a definition recognized as one is answered by
-    /// the instruction rather than by its body.
+    /// Native float operations must round to nearest-even without traps.
     #[must_use]
     pub const fn with_floats(mut self) -> Self {
         self.floats = true;
         self
     }
 
-    /// Whether its machine computes IEEE 754 arithmetic itself.
     #[must_use]
     pub const fn floats(&self) -> bool {
         self.floats
     }
 
-    /// Say that the machine works out each of `counts` of a word's bits
-    /// with instructions of its own, at every width up to its word, so that
-    /// a definition recognized as one is answered by them rather than by
-    /// its body. Barb keeps such a definition whole, and inlines the others.
+    /// Counts are native at every width up to the machine word.
     #[must_use]
     pub const fn with_counts(mut self, counts: barb::Counts) -> Self {
         self.counts = counts;
         self
     }
 
-    /// Which counts of a word's bits its machine answers itself.
     #[must_use]
     pub const fn counts(&self) -> barb::Counts {
         self.counts
     }
 
-    /// What a machine word holds: any number of its width, which is what a
-    /// routine answers beside the bytes it fills, a count or `-errno` far
-    /// above any count.
+    /// This includes encoded errors returned alongside filled bytes.
     #[must_use]
     pub fn word_bounds(&self) -> barb::Bounds {
         natural_bounds(Class::fixed(self.word))
     }
 
-    /// What a sequence's length can be. A sequence is held in memory, and
-    /// how many elements it has is a word, so no more than a word holds;
-    /// and its buffer's header takes memory too, so fewer than that: one
-    /// more than an index into it still fits a word. Where a target says
-    /// how much memory there is, every element takes a byte of it at least
-    /// (a buffer of elements that take none still allocates a byte for
-    /// each), so no more elements than bytes: on x86-64 a length times
-    /// eight, a count of bits, still fits a word.
+    /// The buffer header leaves room for one more than any valid index.
     #[must_use]
     pub fn length(&self) -> barb::Bounds {
         let word = natural_bounds(Class::fixed(self.word));
@@ -735,29 +554,26 @@ impl Routines {
         }
     }
 
-    /// Every routine it answers for, offered to a program or not.
+    /// Includes routines reserved for the target.
     pub fn all(&self) -> impl Iterator<Item = &Routine> {
         self.contracts.iter()
     }
 
-    /// Every routine a program may call by name.
     pub fn offered(&self) -> impl Iterator<Item = &Routine> {
         self.contracts.iter().filter(|routine| routine.offered)
     }
 
-    /// The routine a target answers to by `name`.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&Routine> {
         self.contracts.iter().find(|routine| routine.name == name)
     }
 
-    /// The startup value a target hands the entry by `name`.
     #[must_use]
     pub fn startup(&self, name: &str) -> Option<&Startup> {
         self.startup.iter().find(|value| value.name == name)
     }
 
-    /// Declare one of this environment's contracts in a machine program.
+    /// Declare a routine with this environment’s contract.
     ///
     /// # Panics
     /// If the environment has no routine with this name.
@@ -767,9 +583,6 @@ impl Routines {
             .declare(program)
     }
 
-    /// The ones named, and no others. What a target answers for is not what
-    /// every target answers for, and a program is read against the one it
-    /// is being compiled for.
     #[must_use]
     pub fn only(&self, names: &[&str]) -> Self {
         Self {
@@ -792,13 +605,11 @@ impl Routines {
         }
     }
 
-    /// Take one more in, which is how a routine somebody wrote down arrives.
     pub fn push(&mut self, routine: Routine) {
         self.contracts.push(routine);
     }
 }
 
-/// A run of arguments as a sentence, for saying what a routine wanted.
 #[must_use]
 pub fn describe_parameters(parameters: &[Parameter]) -> String {
     if parameters.is_empty() {
@@ -816,8 +627,6 @@ pub fn describe_parameters(parameters: &[Parameter]) -> String {
         .join(" and ")
 }
 
-/// A run of classes as a sentence, for saying what a routine wanted and
-/// what it was handed instead.
 #[must_use]
 pub fn describe_classes(classes: &[Class]) -> String {
     if classes.is_empty() {

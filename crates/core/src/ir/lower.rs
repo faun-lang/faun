@@ -1,50 +1,9 @@
-//! Lowering barb into the machine tier.
-//!
-//! This is where a value stops being a term and becomes storage, which is
-//! this tier's job rather than barb's or a target's. The rules so far:
-//!
-//! - a spine-shaped type whose elements carry nothing is an unbounded
-//!   natural. Proven bounds can select a fixed width; unknown bounds cannot.
-//!   `Zero` is nought, `Succ(n)` is `n + 1`, and a match tests for nought.
-//! - a type with no constructors has no values, so a term answering one
-//!   does not answer: what it does is laid out, and nothing after it is.
-//! - a type with one value says nothing by being itself, so it is not held:
-//!   nothing is passed, nothing is tested, and its one arm runs.
-//! - a one-constructor, one-field product has the representation of its field;
-//!   construction and projection add no machine operation. This is asked
-//!   before anything asks whether a value is held as a cell, since a wrapper
-//!   around a product is held as that product.
-//! - a product -- one constructor, several fields -- is held flat: as the
-//!   values its fields are held as, end to end, with no object of its own.
-//!   Constructing one allocates nothing and taking it apart reads nothing.
-//!   Whether it fits a target's registers is the target's question, answered
-//!   by [`crate::ir::fit`]. A product on a cycle made only of products has no
-//!   values, and one with more than [`FLAT_LEAVES`] leaves is a cell: a
-//!   value that large is cheaper shared than copied.
-//! - a sequence -- a two-constructor sum whose step holds one element and
-//!   the rest of itself -- is a buffer and a length, held flat like a
-//!   product of two leaves. The sequence is the buffer's last `len`
-//!   elements, so its rest is the same buffer one shorter: taking a sequence
-//!   apart builds nothing, and adding to one writes in place where nothing
-//!   else holds the buffer. A definition recognized as its length is never
-//!   emitted; a call to one reads the length leaf. Nor is one recognized as
-//!   putting one sequence's elements before another's, reversed or in
-//!   order: a call to one is a single buffer operation.
-//! - a bounded, nonrecursive sum of numbers and at most one sequence buffer
-//!   per arm is held flat: a tag, scalar slots, natural slots, then an optional
-//!   buffer slot. An unused numeric slot holds zero. An unused buffer slot
-//!   holds an immortal empty buffer, safe to retain and release like any other.
-//! - everything else with fields is a managed cell.
-//! - a cell's fields are held at the class the cell says, which is the class
-//!   a projection reads them back at. A field held flat is its leaves, laid
-//!   inline among the cell's own fields.
-//!
-//! Nothing here recognises a routine by name. What a call to something
-//! outside hands over is read off that routine's contract, so a byte string
-//! becoming an address and a length is one entry in [`crate::platform::Takes`]
-//! rather than a rule about one routine.
-//!
-//! Targets without arbitrary-precision support reject that class explicitly.
+//! Lower Barb into machine IR through [`lower`].
+//! Bounds select scalar widths only when they prove that values fit.
+//! Large products use cells because sharing is cheaper than copying.
+//! Sequence slices share buffers, so dropping a prefix allocates nothing.
+//! External argument layouts come from the routine contract, including
+//! passing a byte string as an address and length.
 
 use super::{BufferPosition, BufferSlice};
 use std::collections::BTreeMap;
@@ -68,40 +27,26 @@ mod modular_powers;
 #[path = "lower/tests.rs"]
 mod tests;
 
-/// Lower a whole program, or say what it holds that this tier cannot yet
-/// represent.
-///
-/// Ranges are worked out here, from what the program says and what the
-/// target says of values from outside it: what its routines answer and what
-/// it hands the entry. Barb knows no target, so how wide anything is held is
-/// decided here, and the program's own facts are left as they were.
+/// Select representations using Barb facts and the target’s routine bounds.
 ///
 /// # Errors
-///
-/// Names the first type whose representation is not decided.
+/// Reports the first type for which lowering cannot choose a representation.
 pub fn lower(optimized: &barb::Optimized, routines: &Routines) -> Result<Program, String> {
     Prepared::new(optimized, routines).build_with_arguments()
 }
 
-/// [`lower`], for a program built by hand and not optimized: what a test of
-/// a shape the schedule would have rewritten lowers.
-///
-/// # Errors
-/// As [`lower`].
+/// Tests can lower a shape the optimization schedule would rewrite.
 #[cfg(test)]
 pub(crate) fn lower_built(program: &barb::Program, routines: &Routines) -> Result<Program, String> {
     lower(&built(program, routines), routines)
 }
 
-/// `program`, built by hand, as lowering for `routines` reads it, without
-/// the schedule.
 #[cfg(test)]
 pub(crate) fn built(program: &barb::Program, routines: &Routines) -> barb::Optimized {
     barb::test_support::unoptimized(program.clone(), &barb_target(program, routines))
 }
 
-/// The same, where the program is known to read only how many arguments it
-/// was handed: the list is never made, and nothing of it is left to hold.
+/// Lower a program that needs only the argument count.
 ///
 /// # Errors
 /// As [`lower`].
@@ -112,21 +57,17 @@ pub fn lower_counting_arguments(
     Prepared::new(optimized, routines).counted()
 }
 
-/// The name of the routine making the arguments a list, which a caller may
-/// look for to learn whether anything still reads the list.
+/// This symbol identifies whether lowering still uses the argument list.
 pub const BUILD_ARGUMENTS: &str = "host.arguments";
 
-/// What the entry does with the arguments it is handed.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Arguments {
-    /// Makes them the list of strings the program holds.
     Constructed,
-    /// Counts them, and holds an empty list the program never reads.
+    /// The unused argument list is empty.
     Counted,
 }
 
-/// Barb optimized for the target and its facts, shared by both ways of
-/// passing arguments.
+/// Both argument modes reuse optimized Barb and its facts.
 pub(crate) struct Prepared<'a> {
     program: &'a barb::Program,
     routines: &'a Routines,
@@ -156,7 +97,6 @@ impl<'a> Prepared<'a> {
     }
 }
 
-/// Lay out the prepared program with the selected way of passing arguments.
 fn lowered(
     program: &barb::Program,
     routines: &Routines,
@@ -164,8 +104,7 @@ fn lowered(
     required: Arguments,
 ) -> Result<Program, String> {
     let entry = program.entry();
-    // Only values actually lowered need a representation. Merely declaring
-    // a library type (or retaining an old expression in the arena) does not.
+    // Unused declarations and detached expressions need no representation.
     let demand = Demand::discover(program, facts, routines, entry)?;
     let (entry_params, arguments) = entry_parameters(&demand, entry, routines, required)?;
     let (mut machine, main) = begun(program, entry, &entry_params);
@@ -201,7 +140,7 @@ fn lowered(
     Ok(constant_calls::replace_constant_calls(&machine))
 }
 
-/// Carry semantic summaries into machine IR; never remove its terminators.
+/// Semantic facts do not replace machine IR terminators.
 fn transfer_facts(
     machine: &mut Program,
     program: &barb::Program,
@@ -219,7 +158,6 @@ fn transfer_facts(
     }
 }
 
-/// The machine program, begun with its entry taking `params`.
 fn begun(
     program: &barb::Program,
     entry: barb::FnId,
@@ -232,14 +170,9 @@ fn begun(
     Program::new_with_params(program.name(program.function(entry).name), &borrowed)
 }
 
-/// Parameters by name and class, in order.
 type NamedParams = Vec<(String, Class)>;
 
-/// The entry's parameters as a machine hands them over, and where among them
-/// the arguments are, where the entry reads them. The arguments come as C
-/// lays them out, a count and where their addresses lie, and are made a list
-/// of strings where the entry begins; only a program reading the list is
-/// handed where it lies. Each is held as the target's startup table says.
+/// Request the argument array’s address only if the list is used.
 fn entry_parameters(
     demand: &Demand<'_>,
     entry: barb::FnId,
@@ -273,8 +206,7 @@ fn entry_parameters(
     Ok((params, arguments))
 }
 
-/// The routine making the arguments a list of strings, which does nothing
-/// else, so a call of it nothing reads goes.
+/// Marking the helper inert lets pruning remove unused argument construction.
 fn declare_argument_builder(
     machine: &mut Program,
     routines: &Routines,
@@ -294,17 +226,13 @@ fn declare_argument_builder(
     constructor
 }
 
-/// A run of bytes known before the program runs, as a local holding one is:
-/// all of it, or all but as many of its first as a local counts.
 #[derive(Clone, Copy)]
 struct Known {
     value: barb::ConstId,
     skip: Option<barb::Atom>,
 }
 
-/// What lowering knows of a local before the program runs: a run of bytes
-/// something outside may read where it lies, or a value formed of known
-/// parts alone, which is laid out in the image rather than built.
+/// The image can store these values instead of constructing them at runtime.
 #[derive(Clone)]
 enum Fact {
     Bytes(Known),
@@ -320,15 +248,10 @@ impl Fact {
     }
 }
 
-/// A value formed of known parts alone.
 enum Formed {
-    /// One the tier above worked out.
     Constant(barb::ConstId),
-    /// The leaves it is carried in, one for a value carried as one.
     Leaves(Rc<[super::KnownLeaf]>),
-    /// A sequence of one element, its leaves, before a known rest, and how
-    /// long the whole is: laid out, element after element, only where it
-    /// is read, so a list written out as pushes is laid out once.
+    /// Defer flattening so a chain of pushes is laid out once.
     Pushed {
         element: Vec<super::KnownLeaf>,
         rest: Rc<Self>,
@@ -336,37 +259,22 @@ enum Formed {
     },
 }
 
-/// One entry per source function; no fabricated IDs for non-functions.
+/// Keep one entry per source function without inventing IDs for intrinsics.
 #[derive(Clone)]
 enum Callee<'a> {
     Unreachable,
     Instruction(barb::Operation),
-    /// Answered by the target's own IEEE 754 instruction.
     Float(barb::float::Float),
     Rotation(barb::Rotation),
-    /// A count of a word's bits, on a machine whose word is this many bits:
-    /// answered by the machine's own instruction where it has one, and
-    /// otherwise worked out where it is called with shifts and masks.
     Count(barb::BitCount, u16, bool),
-    /// Answered from how the sequence it is handed is held.
     Sequence(barb::SequenceOperation),
     Function(FunctionId),
-    /// Running out of room: what a walk building a list a step at a time
-    /// calls where it is handed more steps than a list could hold elements.
-    /// The routine it calls leaves as one allocation too large does.
     TooLong(FunctionId),
-    /// A routine nothing calls as the program runs, though code it never
-    /// reaches names it: a call that does not come back, to the function
-    /// it is, which stops the program, were it ever made.
+    /// An unreachable external uses a nonreturning placeholder.
     NeverCalled(FunctionId),
-    /// A number handed on as a list's length: itself, where it is no more
-    /// than the longest list a target holds, and running out of room, with
-    /// the routine `TooLong` calls, where it is. Itself alone where the
-    /// target says nothing of how long a list may be.
+    /// A target maximum beyond which the length conversion exits.
     AsLength(Option<(u64, FunctionId)>),
-    /// A loop called from one place, written there: nothing else calls it,
-    /// so it need not be a function of its own. What it goes round with,
-    /// and what it leaves with, at the classes a function would take them.
+    /// A loop with one call site needs no separate function.
     Inline {
         params: Vec<Class>,
         returns: Vec<Class>,
@@ -374,11 +282,8 @@ enum Callee<'a> {
     External {
         id: FunctionId,
         routine: &'a Routine,
-        /// What each argument it is handed becomes, after erasure.
         host_args: Vec<HostArgument>,
     },
-    /// A routine built here on a primitive, which reads or fills bytes
-    /// where they lie.
     Built {
         routine: &'a Routine,
         built: &'a Built,
@@ -386,9 +291,6 @@ enum Callee<'a> {
     },
 }
 
-/// `count` of the bits of `value`, a number of the count's width and no
-/// wider than a word: the machine's instruction where it has one, and
-/// otherwise shifts and masks written where the count is asked for.
 fn bits_of(
     b: &mut super::Builder,
     count: barb::BitCount,
@@ -402,8 +304,6 @@ fn bits_of(
     let ones = |b: &mut super::Builder, value: ValueId| ones(b, bits, value, word);
     match count.count {
         barb::Count::Ones => ones(b, value),
-        // Every bit below the highest set one set, so that what is not set
-        // is what lies above it.
         barb::Count::LeadingZeros => {
             let class = Class::fixed(bits);
             let mut smeared = value;
@@ -418,8 +318,7 @@ fn bits_of(
             let width = b.constant(most, u64::from(bits));
             b.binary_at(most, Binary::Sub, width, set)
         }
-        // The bits below the lowest set one are the set bits of `!x & (x -
-        // 1)`, taken modulo the width: every bit, where `x` is nought.
+        // The mask includes every bit when the input is zero.
         barb::Count::TrailingZeros => {
             let class = Class::fixed(bits);
             let all = mask(bits);
@@ -440,7 +339,6 @@ fn bits_of(
     }
 }
 
-/// Every bit of a number `bits` wide.
 const fn mask(bits: u16) -> u64 {
     if bits >= 64 {
         u64::MAX
@@ -449,7 +347,6 @@ const fn mask(bits: u16) -> u64 {
     }
 }
 
-/// What a count of a number `bits` wide can be: nought to the width.
 fn counted_class(bits: u16) -> Class {
     Class::Bounded(barb::Bounds {
         low: 0,
@@ -457,11 +354,8 @@ fn counted_class(bits: u16) -> Class {
     })
 }
 
-/// The set bits of `value`, a number `bits` wide, as Hacker's Delight
-/// counts them: in pairs, then nibbles, then bytes. The bytes are summed by
-/// one product where the machine's word is at least 32 bits, as rustc sums
-/// them, and by shifting on a narrower one, which would work a product out
-/// with a routine of its own.
+/// Population count from Hacker’s Delight.
+/// Narrow targets add byte counts with shifts to avoid a multiply routine.
 fn ones(b: &mut super::Builder, bits: u16, value: ValueId, word: u16) -> ValueId {
     let class = Class::fixed(bits);
     let all = mask(bits);
@@ -469,27 +363,23 @@ fn ones(b: &mut super::Builder, bits: u16, value: ValueId, word: u16) -> ValueId
     let down = |b: &mut super::Builder, value: ValueId, by: u16| {
         b.shift(class, super::Direction::Down, value, by)
     };
-    // Each pair of bits holds how many of its two were set, which is never
-    // more than the pair was, so nothing is borrowed.
+    // The count in each pair cannot borrow from its neighbor.
     let halves = down(b, value, 1);
     let odd = pattern(b, 0x5555_5555_5555_5555);
     let high = b.binary_at(class, Binary::And, halves, odd);
     let pairs = b.binary_at(class, Binary::Sub, value, high);
-    // Each nibble holds how many of its four were set.
     let even = pattern(b, 0x3333_3333_3333_3333);
     let low = b.binary_at(class, Binary::And, pairs, even);
     let moved = down(b, pairs, 2);
     let upper = b.binary_at(class, Binary::And, moved, even);
     let nibbles = b.binary_at(class, Binary::Add, low, upper);
-    // Each byte holds how many of its eight were set.
     let moved = down(b, nibbles, 4);
     let both = b.binary_at(class, Binary::Add, nibbles, moved);
     let nibble = pattern(b, 0x0f0f_0f0f_0f0f_0f0f);
     let mut summed = b.binary_at(class, Binary::And, both, nibble);
     let most = counted_class(bits);
     if bits > 8 && word >= 32 {
-        // A product by a byte of one in every byte adds every byte into
-        // the highest, taken modulo sixty-four bits, which wrap.
+        // Multiplication modulo 64 bits sums the bytes into the highest byte.
         let wide = Class::fixed(64);
         let lowered = b.convert(wide, summed);
         let ones = b.constant(wide, 0x0101_0101_0101_0101 & all);
@@ -499,8 +389,6 @@ fn ones(b: &mut super::Builder, bits: u16, value: ValueId, word: u16) -> ValueId
         let counted = b.binary_at(wide, Binary::And, top, low_byte);
         return b.convert(most, counted);
     }
-    // And the lowest byte, once each byte is added into it, how many of
-    // them all were.
     let mut by = 8;
     while by < bits {
         let moved = down(b, summed, by);
@@ -512,8 +400,6 @@ fn ones(b: &mut super::Builder, bits: u16, value: ValueId, word: u16) -> ValueId
     b.convert(most, counted)
 }
 
-/// `count` of each word of `value`, a number wider than one word, at a
-/// word's width, the lowest word's first.
 fn word_counts(
     b: &mut super::Builder,
     count: barb::BitCount,
@@ -529,8 +415,6 @@ fn word_counts(
             let moved = if at == 0 {
                 value
             } else {
-                // A shift answers at its operand's width, and the word is
-                // then read below it.
                 let class = b.class(value);
                 b.shift(class, super::Direction::Down, value, at * word)
             };
@@ -540,10 +424,7 @@ fn word_counts(
         .collect()
 }
 
-/// `count` of the bits of `value`, on a machine whose word is `word` bits:
-/// one count where the value fits a word, and otherwise one a word, put
-/// together. A word's count of zeros is the word's width only where the
-/// word is nought, and only then does the count go on into the next word.
+/// A zero count extends across the next word only if this word is zero.
 fn bits_counted(
     b: &mut super::Builder,
     count: barb::BitCount,
@@ -558,8 +439,6 @@ fn bits_counted(
         high: Some(u64::from(count.bits)),
     });
     let counts = word_counts(b, count, value, (word, has_native_count));
-    // Where a word is nought, its count, the word's width, and what the
-    // words after it count.
     let onward = |b: &mut super::Builder, here: ValueId, after: ValueId| {
         let class = b.class(here);
         let whole = b.shift(
@@ -589,18 +468,12 @@ fn bits_counted(
     }
 }
 
-/// What one argument of a call to something outside becomes.
-///
-/// A byte string is not one machine value, so what a routine is handed is
-/// not always what a program wrote. This is read from the routine's
-/// contract, so a second routine taking a string needs nothing added here.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HostArgument {
     Value(Class),
     Bytes,
 }
 
-/// What a call hands over, for saying so beside what a routine reads.
 fn describe_host_arguments(arguments: &[HostArgument]) -> String {
     if arguments.is_empty() {
         return "nothing".to_owned();
@@ -635,9 +508,7 @@ fn declare<'a>(
             callees.push(Callee::Function(main));
             continue;
         }
-        // A definition the tier below has an instruction for is never
-        // emitted: its callers write the instruction instead. Neither is one
-        // nothing reaches, which has no callers to write anything.
+        // Callers emit intrinsics directly, so no definition is needed.
         if !reached {
             callees.push(Callee::Unreachable);
             continue;
@@ -675,8 +546,7 @@ fn declare<'a>(
             .iter()
             .map(|(name, class)| (name.as_str(), *class))
             .collect();
-        // External functions carry the provider's machine contract. They
-        // share function IDs and calls with bodies, not the narrowing policy.
+        // External signatures use the provider contract before width analysis.
         if written[id.index()] {
             let (params, returns) = demand.signature(id);
             callees.push(Callee::Inline { params, returns });
@@ -691,7 +561,7 @@ fn declare<'a>(
                 })
             }
             barb::Definition::External { symbol, .. } => {
-                // A provider may answer for several source declarations.
+                // Several source declarations can share a provider symbol.
                 let outside = program.name(symbol);
                 if outside == barb::TOO_LONG {
                     let fail = *too_long.get_or_insert_with(|| out_of_room(machine));
@@ -707,10 +577,7 @@ fn declare<'a>(
                 let Some(required) = routines.get(outside) else {
                     return Err(format!("nothing answers for `{name}`"));
                 };
-                // A routine the walk found nothing calling is named only
-                // where the program never goes, so nothing bounds what it
-                // would be handed, and nothing need: a call to it is never
-                // made, and stands as one that does not come back.
+                // No reachable call bounds this routine’s parameters.
                 if !facts.is_called(id) {
                     let fail = *never.get_or_insert_with(|| never_called(machine));
                     callees.push(Callee::NeverCalled(fail));
@@ -761,12 +628,8 @@ fn declare<'a>(
     Ok(callees)
 }
 
-/// The most a number handed on as a list's length is taken to be: the
-/// longest list the target holds, where what is worked out of one still fits
-/// a word with sixteen bits to spare, as a 47-bit length does a 64-bit word.
-/// Where a length is nearly a word, a product of one is wider than a word,
-/// worked out a word at a time, which costs more than a natural's arithmetic
-/// on the small numbers it mostly is; there a length is handed on as it is.
+/// Require 16 spare bits before forwarding a list length bound.
+/// Otherwise products can require multiword arithmetic for small values.
 fn forwarded_length_bound(routines: &Routines) -> Option<u64> {
     let word = routines.word();
     let most = routines.length().high?;
@@ -774,8 +637,7 @@ fn forwarded_length_bound(routines: &Routines) -> Option<u64> {
     (bits + 16 <= word).then_some(most)
 }
 
-/// The routine a program calls where it has run out of room: it leaves with
-/// the status an allocation too large leaves with.
+/// Use the same exit status as an oversized allocation.
 fn out_of_room(machine: &mut Program) -> FunctionId {
     let exit = machine.external("exit!", &[Class::Word], super::Returns::Never);
     let fail = machine.declare_never("seq.too_long", &[]);
@@ -786,8 +648,7 @@ fn out_of_room(machine: &mut Program) -> FunctionId {
     fail
 }
 
-/// What a call never made calls in its place: the program stopped, with
-/// the status a broken invariant has, were it ever reached.
+/// Reaching this routine means the reachability analysis was wrong.
 fn never_called(machine: &mut Program) -> FunctionId {
     let exit = machine.external("exit!", &[Class::Word], super::Returns::Never);
     let fail = machine.declare_never("never.called", &[]);
@@ -798,13 +659,8 @@ fn never_called(machine: &mut Program) -> FunctionId {
     fail
 }
 
-/// Which loops are written where they are called rather than as functions
-/// of their own: each called from one place besides itself, or from one
-/// place besides itself and the loops it holds. A loop it holds is written
-/// where it answers and goes on to its next round only by calling it as
-/// what it answers, which lowering makes leave for that round rather than
-/// call it; so that one place must hold it too, being a function lowered
-/// as a loop, other than the entry, or held itself.
+/// Inline a loop only if it has one call site outside its own loop nest.
+/// Tail calls from within the nest become continues in the enclosing loop.
 fn written_where_called(demand: &Demand<'_>, entry: barb::FnId) -> Vec<bool> {
     let program = demand.program;
     let looping = loops(demand, entry);
@@ -843,10 +699,7 @@ fn written_where_called(demand: &Demand<'_>, entry: barb::FnId) -> Vec<bool> {
     hosts.iter().map(Option::is_some).collect()
 }
 
-/// The IEEE 754 operation a call of `id` is answered by, where Barb
-/// recognized one and the machine computes it itself. Barb recognizes the
-/// standard's float routines whatever the target; a machine without float
-/// instructions walks the routine's body as it would any definition's.
+/// A target without native floating-point instructions uses the routine body.
 fn float_here(
     facts: &barb::Facts,
     routines: &Routines,
@@ -855,10 +708,6 @@ fn float_here(
     facts.float(id).filter(|_| routines.floats())
 }
 
-/// Whether a call of `id` is answered here without walking its body: an
-/// operation, a sequence question, a rotation or a count of a word's bits
-/// the tier below writes as what it is, and a float the machine works out
-/// itself.
 fn is_intrinsic(facts: &barb::Facts, routines: &Routines, id: barb::FnId) -> bool {
     facts.operation(id).is_some()
         || facts.sequence_operation(id).is_some()
@@ -867,8 +716,6 @@ fn is_intrinsic(facts: &barb::Facts, routines: &Routines, id: barb::FnId) -> boo
         || float_here(facts, routines, id).is_some()
 }
 
-/// Which definitions reached are loops lowering may write where they are
-/// called: neither the entry nor answered by the tier below.
 fn loops(demand: &Demand<'_>, entry: barb::FnId) -> Vec<bool> {
     let (program, facts) = (demand.program, demand.facts);
     program
@@ -884,10 +731,7 @@ fn loops(demand: &Demand<'_>, entry: barb::FnId) -> Vec<bool> {
         .collect()
 }
 
-/// Whether `id` goes round by calling itself only as what it answers, and
-/// leaves on some path: a loop. One answering nothing is left a function,
-/// since it never leaves, and so is one every path of which goes round
-/// again: nothing follows a loop that never leaves.
+/// A loop must have an exit and every recursive call must be in tail position.
 fn is_recursive_or_diverging(program: &barb::Program, id: barb::FnId) -> bool {
     let Some(body) = program.function(id).body() else {
         return false;
