@@ -1,0 +1,7 @@
+error: constructor `Square` is not imported
+ --> a_constructor_not_imported_from_a_module/main.fn:4:6
+  |
+4 | area(Square(side)) -> side * side
+  |      ^^^^^^^^^^^^
+  |
+  = help: import it: `import shapes {Square}`

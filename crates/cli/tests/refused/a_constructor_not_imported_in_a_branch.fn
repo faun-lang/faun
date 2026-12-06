@@ -1,0 +1,2 @@
+next : Nat -> Nat
+next(n) -> if n > 3 then Zero else Succ(n)

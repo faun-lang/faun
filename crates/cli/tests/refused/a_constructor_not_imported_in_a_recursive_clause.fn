@@ -1,0 +1,2 @@
+length([]) -> 0
+length(Cons(_, rest)) -> length(rest) + 1

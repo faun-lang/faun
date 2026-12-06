@@ -303,10 +303,12 @@ impl Checker<'_> {
             // A bare tag can be a nullary value or a constructor function, as
             // in `map_err(Wrap)`.
             h::ExprKind::Tag(label) => {
+                let span = expression.span;
                 let ty = self.infer.fresh();
+                self.record_tag(ModuleSite { module, span }, *label, ty);
                 self.pending_bare.push(PendingBare {
                     module,
-                    span: expression.span,
+                    span,
                     label: *label,
                     ty,
                     resolved: false,
@@ -507,7 +509,10 @@ impl Checker<'_> {
                     self.set_cause(module, argument, Cause::Within(expression.span));
                     fields.push(ty);
                 }
-                Ok(self.tag(label, fields))
+                let ty = self.tag(label, fields);
+                let span = expression.span;
+                self.record_tag(ModuleSite { module, span }, label, ty);
+                Ok(ty)
             }
             h::ExprKind::Call(head, arguments) => {
                 self.call(module, expression.span, head, arguments, locals)

@@ -1,0 +1,15 @@
+error: constructor `Zero` is not imported
+ --> a_constructor_not_imported_where_a_literal_is_meant.fn:2:9
+  |
+2 | first = Zero
+  |         ^^^^
+  |
+  = help: write `0`, or import it: `import std {Zero}`
+
+error: constructor `Nil` is not imported
+ --> a_constructor_not_imported_where_a_literal_is_meant.fn:5:8
+  |
+5 | none = Nil
+  |        ^^^
+  |
+  = help: write `[]`, or import it: `import std {Nil}`

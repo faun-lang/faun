@@ -1,0 +1,181 @@
+//! Report a tag that was meant as a constructor the module has not imported.
+
+use super::unify::CONTAINS_ITSELF;
+use super::{
+    Advised, Checker, Mismatch, ModuleId, ModuleSite, PassError, Symbol, Ty, View, failure,
+};
+use crate::unimported::UnimportedConstructor;
+
+/// A tag with the spelling of a constructor that its module could import.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SuspectTag {
+    at: ModuleSite,
+    tag: Symbol,
+    ty: Ty,
+}
+
+impl Checker<'_> {
+    pub(super) fn record_tag(&mut self, at: ModuleSite, tag: Symbol, ty: Ty) {
+        let unimported = &self.unimported_constructors[&at.module];
+        if unimported.iter().any(|found| found.spelling == tag) {
+            self.suspect_tags.push(SuspectTag { at, tag, ty });
+        }
+    }
+
+    /// The constructor of `owner` that `tag` spells, if `module` could import
+    /// it but has not.
+    pub(super) fn unimported_constructor(
+        &self,
+        module: ModuleId,
+        owner: Symbol,
+        tag: Symbol,
+    ) -> Option<&UnimportedConstructor> {
+        self.unimported_constructors[&module].iter().find(|found| {
+            found.spelling == tag && self.constructor_owner(found.constructor) == Some(owner)
+        })
+    }
+
+    pub(super) fn not_imported(
+        &self,
+        at: ModuleSite,
+        unimported: &UnimportedConstructor,
+    ) -> PassError {
+        let message = self.not_imported_message(unimported);
+        unimported.advise(failure(at.module, at.span, message))
+    }
+
+    pub(super) fn unimported_in_mismatch(
+        &self,
+        error: &PassError,
+        module: ModuleId,
+        types: [Ty; 2],
+        reason: &Mismatch,
+    ) -> Option<PassError> {
+        if matches!(reason, Mismatch::Reason(CONTAINS_ITSELF)) {
+            return self.unimported_recursive(types);
+        }
+        let TagsForType { owner, row } = TagsForType::find(types)?;
+        self.unimported_in_row(error, module, owner, row)
+    }
+
+    /// `f(Succ(n)) -> f(n)` makes a tag contain its own type, which only a
+    /// constructor can.
+    fn unimported_recursive(&self, types: [Ty; 2]) -> Option<PassError> {
+        self.suspect_tags.iter().find_map(|suspect| {
+            let row = self.infer.resolve(suspect.ty);
+            if !types.iter().any(|ty| contains(*ty, row)) {
+                return None;
+            }
+            let unimported = self.unimported_constructors[&suspect.at.module]
+                .iter()
+                .filter(|found| found.spelling == suspect.tag)
+                .find(|found| {
+                    self.constructor_owner(found.constructor)
+                        .is_some_and(|owner| self.is_recursive(owner) && self.spells(owner, row))
+                })?;
+            Some(self.not_imported(suspect.at, unimported))
+        })
+    }
+
+    fn is_recursive(&self, owner: Symbol) -> bool {
+        let declared = self.declaration(owner).into_iter();
+        declared.flat_map(|data| &data.constructors).any(|found| {
+            let scheme = self.constructors.get(&found.name);
+            scheme.is_some_and(|scheme| match scheme.ty.view() {
+                View::Function(fields, built) => fields.iter().any(|field| contains(*field, built)),
+                _ => false,
+            })
+        })
+    }
+
+    /// Whether `row` has only tags that spell `owner`'s constructors.
+    fn spells(&self, owner: Symbol, row: Ty) -> bool {
+        let (Some(data), View::Variants(tags, _)) = (self.declaration(owner), row.view()) else {
+            return false;
+        };
+        tags.iter().all(|(tag, _)| {
+            let spelled = self.symbols.text(*tag);
+            data.constructors
+                .iter()
+                .any(|found| self.symbols.spelling(found.name) == spelled)
+        })
+    }
+
+    /// Explains a value of type `owner` used as the type `row`, if tags that
+    /// spell `owner`'s constructors gave it that type.
+    pub(super) fn unimported_in_row(
+        &self,
+        error: &PassError,
+        module: ModuleId,
+        owner: Symbol,
+        row: Ty,
+    ) -> Option<PassError> {
+        let row = self.infer.resolve(row);
+        let View::Variants(tags, _) = row.view() else {
+            return None;
+        };
+        if !self.spells(owner, row) {
+            return None;
+        }
+        let suspects = || {
+            self.suspect_tags
+                .iter()
+                .filter(|suspect| tags.iter().any(|(tag, _)| *tag == suspect.tag))
+                .filter_map(|suspect| {
+                    let module = suspect.at.module;
+                    let unimported = self.unimported_constructor(module, owner, suspect.tag)?;
+                    Some((suspect, unimported))
+                })
+        };
+        if let Some((suspect, unimported)) =
+            suspects().find(|(suspect, _)| is_same(self.infer.resolve(suspect.ty), row))
+        {
+            return Some(self.not_imported(suspect.at, unimported));
+        }
+        // A use of a generalized definition has a row of its own.
+        let (_, unimported) = suspects().find(|(suspect, _)| suspect.at.module == module)?;
+        let note = self.not_imported_message(unimported);
+        Some(unimported.advise(error.clone().note(note)))
+    }
+
+    fn not_imported_message(&self, unimported: &UnimportedConstructor) -> String {
+        let spelled = self.symbols.text(unimported.spelling);
+        format!("constructor `{spelled}` is not imported")
+    }
+}
+
+/// Two references to one row may list its tags in different orders.
+fn is_same(a: Ty, b: Ty) -> bool {
+    match (a.view(), b.view()) {
+        (View::Variants(xs, x), View::Variants(ys, y)) => {
+            x == y && xs.len() == ys.len() && xs.iter().all(|tag| ys.contains(tag))
+        }
+        _ => a == b,
+    }
+}
+
+fn contains(ty: Ty, part: Ty) -> bool {
+    is_same(ty, part) || ty.parts().into_iter().any(|inner| contains(inner, part))
+}
+
+/// Where two types differ, one contains tags and the other a declared type.
+struct TagsForType {
+    owner: Symbol,
+    row: Ty,
+}
+
+impl TagsForType {
+    fn find([a, b]: [Ty; 2]) -> Option<Self> {
+        let within = |xs: &[Ty], ys: &[Ty]| {
+            let mut pairs = xs.iter().zip(ys);
+            pairs.find_map(|(x, y)| Self::find([*x, *y]))
+        };
+        match (a.view(), b.view()) {
+            (View::Named(owner, _), View::Variants(..)) => Some(Self { owner, row: b }),
+            (View::Variants(..), View::Named(owner, _)) => Some(Self { owner, row: a }),
+            (View::Named(x, xs), View::Named(y, ys)) if x == y => within(xs, ys),
+            (View::Tuple(xs), View::Tuple(ys)) => within(xs, ys),
+            _ => None,
+        }
+    }
+}

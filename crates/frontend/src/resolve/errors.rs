@@ -4,7 +4,7 @@
 //! [`Unplaced`] is the only place that writes sentences, so the wording of
 //! the whole stage is read and edited here, by `notes/diagnostics.md`.
 
-use super::{ALIAS_PARTS, Advised, RebindingScope, Unplaced, counted, given};
+use super::{ALIAS_PARTS, Advised, RebindingScope, UnimportedMember, Unplaced, counted, given};
 
 pub(super) enum ResolveError {
     Unknown {
@@ -32,6 +32,11 @@ pub(super) enum ResolveError {
         member: String,
         kind: MemberKind,
         similar: Option<String>,
+    },
+    UnimportedMember {
+        owner: String,
+        member: String,
+        unimported: UnimportedMember,
     },
     /// A test binds the name, but may not have succeeded here.
     UntestedName {
@@ -241,6 +246,13 @@ impl From<ResolveError> for Unplaced {
                 "type `{owner}` has no visible constructor `{member}`"
             ))
             .did_you_mean(similar.as_deref()),
+            E::UnimportedMember {
+                owner,
+                member,
+                unimported,
+            } => unimported.advise(Self::from(format!(
+                "constructor `{owner}.{member}` is not imported"
+            ))),
             E::UntestedName { name, place } => {
                 let error = Self::from(format!("`{name}` is not in scope here"))
                     .label(format!("the test that binds `{name}` might not succeed here"))
