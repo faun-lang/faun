@@ -134,6 +134,7 @@ mod environment;
 mod equations;
 mod failures;
 mod joins;
+mod parameter_counts;
 mod pending;
 mod precedence;
 mod render;
