@@ -8,7 +8,7 @@ use super::render::TypeNames;
 use super::unify::{Scheme, Variance, free_variables};
 use super::{
     Bound, Checker, Environment, FUNCTION_USE_NOTE, Facts, FieldImpl, MethodImpl, MethodSource,
-    Reach, UnsignedMethod, failure, first_order, has_hole, passable,
+    Reach, UnsignedMethod, Untyped, failure, first_order, has_hole, passable,
 };
 use crate::ast::Span;
 use crate::blessed::PreludeIds;
@@ -97,6 +97,7 @@ impl<'a> Checker<'a> {
             expression_types: Vec::new(),
             function_inputs: Vec::new(),
             component_uses: Vec::new(),
+            untyped: Untyped::default(),
             clause_types: Vec::new(),
             widenings: Vec::new(),
             checked: Facts::default(),
@@ -112,7 +113,9 @@ impl<'a> Checker<'a> {
             program,
             earlier: self.earlier,
         };
+        let untyped = std::mem::take(&mut self.untyped);
         *self = Self::after(environment, input, self.symbols, self.prelude, self.sites);
+        self.untyped = untyped;
     }
 
     pub(super) fn take_environment(&mut self) -> Environment {

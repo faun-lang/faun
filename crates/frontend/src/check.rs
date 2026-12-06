@@ -137,6 +137,7 @@ struct Facts {
 }
 
 mod cause;
+mod circular;
 mod component_bounds;
 mod components;
 mod declared;
@@ -154,6 +155,7 @@ mod ty;
 mod unify;
 
 use cause::{Callee, Cause, Collection, TypedSpan};
+use circular::Untyped;
 use component_bounds::{ComponentUse, RequiredBound};
 use components::{RequiredMembers, binary_member, components, names_used, unary_member};
 use joins::{Join, JoinConstraint, JoinKind, PendingJoinInput};
@@ -792,6 +794,7 @@ struct Checker<'a> {
     expression_types: Vec<TypedSite>,
     function_inputs: Vec<FunctionInputs>,
     component_uses: Vec<ComponentUse>,
+    untyped: Untyped,
     clause_types: Vec<ClauseType>,
     widenings: Vec<TypedSite>,
     checked: Facts,
