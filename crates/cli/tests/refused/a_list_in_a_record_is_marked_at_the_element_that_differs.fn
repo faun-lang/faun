@@ -1,0 +1,2 @@
+r : {xs: List(Nat), n: Nat}
+r = {xs: [1, "two"], n: 1}

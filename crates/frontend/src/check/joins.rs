@@ -43,6 +43,8 @@ enum JoinPhase {
 pub(super) enum JoinKind {
     Branches,
     Arms,
+    /// The span is the type a signature gives a value with no parameters.
+    Value(Span),
     /// Include the result type's span for a signed clause.
     Returns(Option<Span>),
     /// The span covers the parameters too.
@@ -126,6 +128,9 @@ impl Checker<'_> {
     pub(super) fn return_kind(&self) -> JoinKind {
         match self.signature {
             Some(signature) if signature.result != h::Type::Hole => match signature.source {
+                h::SignatureSource::Written { result, .. } if signature.parameters.is_empty() => {
+                    JoinKind::Value(result)
+                }
                 h::SignatureSource::Written { result, .. } => JoinKind::Returns(Some(result)),
                 h::SignatureSource::Expect => JoinKind::Expect,
                 h::SignatureSource::Implied => JoinKind::Returns(None),
@@ -237,7 +242,9 @@ impl Checker<'_> {
         let title = match kind {
             JoinKind::Branches => Some("`if` and `else` have incompatible types"),
             JoinKind::Arms => Some("`is` arms have incompatible types"),
-            JoinKind::Returns(_) | JoinKind::Lambda(_) | JoinKind::Expect => None,
+            JoinKind::Value(_) | JoinKind::Returns(_) | JoinKind::Lambda(_) | JoinKind::Expect => {
+                None
+            }
         };
         let error = match title {
             Some(_) if is_missing_tag => return error,
@@ -245,7 +252,7 @@ impl Checker<'_> {
             _ => error,
         };
         let error = self.explain(error, module, Cause::Join(join), None);
-        if !matches!(kind, JoinKind::Returns(Some(_))) {
+        if !matches!(kind, JoinKind::Value(_) | JoinKind::Returns(Some(_))) {
             return error;
         }
         // Independently quantified signature tails cannot unify.
@@ -273,7 +280,7 @@ impl Checker<'_> {
         match self.joins[join].kind {
             JoinKind::Branches | JoinKind::Arms => Some(self.joins[join].span),
             JoinKind::Lambda(span) => Some(span),
-            JoinKind::Returns(_) | JoinKind::Expect => None,
+            JoinKind::Value(_) | JoinKind::Returns(_) | JoinKind::Expect => None,
         }
     }
 
@@ -286,6 +293,9 @@ impl Checker<'_> {
         } = self.joins[join];
         match (kind, decided_by, self.outer_span(join)) {
             (JoinKind::Expect, ..) => error.note("`expect` takes a `Bool`"),
+            (JoinKind::Value(written), ..) => {
+                error.also(module, written, "expected because of this type")
+            }
             (JoinKind::Returns(Some(written)), ..) => {
                 error.also(module, written, "expected because of this return type")
             }

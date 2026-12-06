@@ -247,18 +247,20 @@ impl Checker<'_> {
                 show_pair(expected, self.infer.resolve(actual), self.symbols);
             return Some(format!("expected `{expected}`, found `{found}`"));
         };
-        let is_numeral = self
-            .pending_numerals
-            .iter()
-            .any(|numeral| numeral.module == module && numeral.span == span);
-        (is_numeral && !self.is_numeric(expected)).then(|| {
+        (self.is_numeral(ModuleSite { module, span }) && !self.is_numeric(expected)).then(|| {
             let expected = show(expected, self.symbols);
             format!("expected `{expected}`, found a numeral")
         })
     }
 
+    pub(super) fn is_numeral(&self, ModuleSite { module, span }: ModuleSite) -> bool {
+        self.pending_numerals
+            .iter()
+            .any(|numeral| numeral.module == module && numeral.span == span)
+    }
+
     /// Whether a numeral of some form can have this type.
-    fn is_numeric(&self, ty: Ty) -> bool {
+    pub(super) fn is_numeric(&self, ty: Ty) -> bool {
         match ty.view() {
             View::Var(_) | View::Rigid(_) => true,
             View::Named(name, []) => {

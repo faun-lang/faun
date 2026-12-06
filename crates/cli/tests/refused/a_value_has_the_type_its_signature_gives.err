@@ -1,0 +1,7 @@
+error: mismatched types
+ --> a_value_has_the_type_its_signature_gives.fn:2:5
+  |
+1 | x : Nat
+  |     --- expected because of this type
+2 | x = "a"
+  |     ^^^ expected `Nat`, found `Str`
