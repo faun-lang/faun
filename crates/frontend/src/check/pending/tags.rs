@@ -5,6 +5,7 @@ use super::{
 };
 
 use crate::check::cause::{Cause, Field};
+use crate::check::component_bounds::RequiredBound;
 
 impl Checker<'_> {
     /// Turn unresolved members on generic variables into bounds. Repeated uses
@@ -12,8 +13,8 @@ impl Checker<'_> {
     pub(in crate::check) fn inferred_bounds(
         &mut self,
         marks: Marks,
-    ) -> Result<Vec<Bound>, PassError> {
-        let mut bounds: Vec<Bound> = Vec::new();
+    ) -> Result<Vec<RequiredBound>, PassError> {
+        let mut bounds: Vec<RequiredBound> = Vec::new();
         for index in marks.methods..self.pending_methods.len() {
             let pending = self.pending_methods[index].clone();
             if pending.resolved {
@@ -26,27 +27,33 @@ impl Checker<'_> {
             }
             let ty = Ty::function(parameters, pending.result);
             let member = pending.name;
-            match bounds.iter().position(|bound| {
+            let site = ModuleSite {
+                module: pending.module,
+                span: pending.span,
+            };
+            match bounds.iter().position(|RequiredBound { bound, .. }| {
                 bound.member == member
                     && bound.reach == pending.reach
                     && self.infer.resolve(bound.owner) == owner
             }) {
                 Some(at) => {
-                    bounds[at].numeral = bounds[at].numeral.or(pending.numeral);
-                    let existing = bounds[at].ty;
+                    let RequiredBound { bound, sites } = &mut bounds[at];
+                    sites.push(site);
+                    bound.numeral = bound.numeral.or(pending.numeral);
+                    let existing = bound.ty;
                     self.unify_at(pending.module, pending.span, &ty, &existing)?;
                 }
-                None => bounds.push(Bound {
-                    owner,
-                    member: pending.name,
-                    ty,
-                    reach: pending.reach,
-                    through: None,
-                    numeral: pending.numeral,
-                    origin: pending.origin.or(Some(ModuleSite {
-                        module: pending.module,
-                        span: pending.span,
-                    })),
+                None => bounds.push(RequiredBound {
+                    bound: Bound {
+                        owner,
+                        member,
+                        ty,
+                        reach: pending.reach,
+                        through: None,
+                        numeral: pending.numeral,
+                        origin: pending.origin.or(Some(site)),
+                    },
+                    sites: vec![site],
                 }),
             }
             if let Some(site) = pending.site {

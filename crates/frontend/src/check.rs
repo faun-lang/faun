@@ -124,6 +124,7 @@ struct Facts {
 }
 
 mod cause;
+mod component_bounds;
 mod components;
 mod declared;
 mod effects;
@@ -138,6 +139,7 @@ mod ty;
 mod unify;
 
 use cause::{Callee, Cause, Collection, TypedSpan};
+use component_bounds::{ComponentUse, RequiredBound};
 use components::{binary_member, components, unary_member};
 use joins::{Join, JoinConstraint, JoinKind, PendingJoinInput};
 use render::{TypePair, show, show_pair};
@@ -508,6 +510,8 @@ struct SuppliedArguments<'a> {
 struct Requirement {
     definition: Symbol,
     through: Option<Symbol>,
+    /// See [`Checker::requirement_repeats`].
+    repeats: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -774,6 +778,7 @@ struct Checker<'a> {
     prefix_helps: HashMap<h::SiteId, &'static str>,
     expression_types: Vec<TypedSite>,
     function_inputs: Vec<FunctionInputs>,
+    component_uses: Vec<ComponentUse>,
     clause_types: Vec<ClauseType>,
     widenings: Vec<TypedSite>,
     checked: Facts,

@@ -1,8 +1,9 @@
+use super::component_bounds::divide;
 use super::{
     Advised, Bound, BoundMember, BoundSite, Checker, ClauseSignature, ClauseType, CoverageRow,
-    Facts, Finish, HashMap, HashSet, InferredBound, InferredScheme, PassError, Reach, Scheme,
-    Symbol, Ty, TypeVariable, UnsignedMethod, View, component_name_set, components, counted,
-    failure, free_variables, n,
+    Facts, Finish, HashMap, HashSet, InferredBound, InferredScheme, PassError, Reach,
+    RequiredBound, Scheme, Symbol, Ty, TypeVariable, UnsignedMethod, View, component_name_set,
+    components, counted, failure, free_variables, n,
 };
 
 impl<'a> Checker<'a> {
@@ -136,15 +137,14 @@ impl<'a> Checker<'a> {
         }
         // Resolve bound types so instantiation freshens all their
         // variables.
-        let bounds: Vec<Bound> = self
-            .inferred_bounds(marks)?
-            .into_iter()
-            .map(|bound| Bound {
-                owner: self.infer.resolve(bound.owner),
-                ty: self.infer.resolve(bound.ty),
-                ..bound
-            })
-            .collect();
+        let mut bounds = self.inferred_bounds(marks)?;
+        for RequiredBound { bound, .. } in &mut bounds {
+            bound.owner = self.infer.resolve(bound.owner);
+            bound.ty = self.infer.resolve(bound.ty);
+        }
+        let functions: Vec<_> = component.iter().map(|name| definitions[name]).collect();
+        let uses = std::mem::take(&mut self.component_uses);
+        let mut bounds = divide(&functions, &uses, &bounds);
         for name in component {
             for clause in &definitions[name].clauses {
                 if let Some(site) = self
@@ -153,7 +153,7 @@ impl<'a> Checker<'a> {
                     .rev()
                     .find(|typed| typed.site == clause.site)
                 {
-                    site.bounds.clone_from(&bounds);
+                    site.bounds.clone_from(&bounds[name]);
                 }
             }
         }
@@ -161,6 +161,7 @@ impl<'a> Checker<'a> {
         for &name in component {
             let ty = self.infer.resolve(monotypes[&name]);
             let mut scheme = self.generalize(&ty, &fixed);
+            let bounds = bounds.remove(&name).unwrap_or_default();
             // Quantify variables that occur only in bounds too.
             let mentioned = bounds
                 .iter()
@@ -170,7 +171,7 @@ impl<'a> Checker<'a> {
                     scheme.variables.push(variable);
                 }
             }
-            self.bounds.insert(name, bounds.clone());
+            self.bounds.insert(name, bounds);
             self.register_unsigned(methods, name, scheme.clone());
             self.set_value(name, scheme);
         }
