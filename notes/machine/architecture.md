@@ -8,7 +8,9 @@ written out by a target for x86-64 Linux, wasm32 WASI, or the 6502 under
 cc65's sim65 simulator. A fourth, for Apple Silicon macOS, takes only a
 baseline so far: exiting, the argument count and writes of static data. The 6502's code generator
 writes for a second machine too, a Nintendo Entertainment System, whose
-cartridge is the same instructions around a different memory and host. How values are counted and reused in memory is in
+cartridge is the same instructions around a different memory and host. A
+fifth writes Thumb for a microcontroller board, an Arduino MKR WiFi 1010,
+and has [no heap yet](../../crates/targets/armv6m-mkr1010/README.md). How values are counted and reused in memory is in
 [memory](memory.md).
 
 ## The tiers
@@ -70,7 +72,9 @@ faun-barb      Barb (read as `barb`), with the indices, IEEE float
                operations and number bounds every tier below reads
 faun-frontend  source to Barb, on faun-barb alone
 faun-core      machine IR, platform, shared codegen, on faun-barb
-faun-<target>  one target each, on faun-core and faun-barb
+faun-regalloc  register allocation, for targets with a register file
+faun-thumb     Armv6-M Thumb code, for boards whose processor runs it
+faun-<target>  one target each, on faun-core and what it shares of these
 faun-driver    the line: source, Barb, optimized Barb, machine IR,
                image, on faun-frontend, faun-barb and faun-core
 faun           the command: chooses the target, on all
