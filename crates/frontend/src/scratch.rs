@@ -70,7 +70,7 @@ impl Scratch {
             "import bool {Bool.*}\nimport order {Order.*}\nimport nat {Nat.*}\nimport int {Int.*}\nimport u8 {U8}\nimport list {List.*}\nimport result {Result.*}\nimport str {Str}\nexport {Bool.*, Order.*, Nat.*, Int.*, U8, List.*, Result.*, Str}\n",
         );
         self.write(
-            "standard.fn",
+            "std.fn",
             "package {}\nimport prelude {Bool.*, Order.*, Nat.*, Int.*, U8, List.*, Result.*, Str}\nexport {Bool.*, Order.*, Nat.*, Int.*, U8, List.*, Result.*, Str}\n",
         )
     }

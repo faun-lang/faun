@@ -23,7 +23,7 @@ The work goes in steps, each a pull request reviewed before the next:
 
 ## The boundary
 
-The standard package is everything the prelude, `standard.fn`, reaches:
+The standard package is everything the root, `std.fn`, reaches:
 every library module, `float.format` through the float modules. It never
 imports `std.host`, so it is the same on every target. The host, with
 `hosts/common.fn`, and the program's own package come after it, and are
