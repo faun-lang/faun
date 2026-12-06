@@ -845,11 +845,16 @@ fn first_walked(p: &mut Program, w: &Walks, tree: FnId, walk: FnId) -> FnId {
     first
 }
 
+#[derive(Clone, Copy)]
+struct DeepTreeCase {
+    bound: u64,
+    expected: u64,
+}
+
 /// That `walk`, read for its first element, is pushed into `tree`: its
 /// caller calls the copy `name`, which agrees with the original on small
-/// trees and answers on a tree of a billion leaves `deep.1` for the bound
-/// `deep.0`.
-fn walked_no_further(walk: fn(&mut Program, &Walks) -> FnId, name: &str, deep: (u64, u64)) {
+/// trees and returns the expected value for the bound on a billion leaves.
+fn walked_no_further(walk: fn(&mut Program, &Walks) -> FnId, name: &str, deep: DeepTreeCase) {
     let (mut p, w) = walks();
     let tree = declare_leaf_list(&mut p, &w, None);
     let walk = walk(&mut p, &w);
@@ -881,8 +886,8 @@ fn walked_no_further(walk: fn(&mut Program, &Walks) -> FnId, name: &str, deep: (
             );
         }
     }
-    let args = vec![nat(&p, 30), nat(&p, deep.0)];
-    assert_eq!(run(&p, first, args, &mut vec![]), nat(&p, deep.1));
+    let args = vec![nat(&p, 30), nat(&p, deep.bound)];
+    assert_eq!(run(&p, first, args, &mut vec![]), nat(&p, deep.expected));
 }
 
 /// A filter over a joined list, read for its first element, keeps that of
@@ -891,13 +896,27 @@ fn walked_no_further(walk: fn(&mut Program, &Walks) -> FnId, name: &str, deep: (
 /// first kept nothing.
 #[test]
 fn stops_filter_at_first_element() {
-    walked_no_further(filter_at_least, "tree+kept", (5, 5));
+    walked_no_further(
+        filter_at_least,
+        "tree+kept",
+        DeepTreeCase {
+            bound: 5,
+            expected: 5,
+        },
+    );
 }
 
 /// So is a map.
 #[test]
 fn stops_map_at_first_element() {
-    walked_no_further(bumped, "tree+bumped", (0, 1));
+    walked_no_further(
+        bumped,
+        "tree+bumped",
+        DeepTreeCase {
+            bound: 0,
+            expected: 1,
+        },
+    );
 }
 
 /// A walk that may stop before the end of its list answers on a joined

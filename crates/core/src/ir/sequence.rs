@@ -30,7 +30,7 @@ pub(super) use runtime::{acquire_input, allocate, input_storage};
 use std::collections::BTreeMap;
 
 use super::cell::{self, Claims, byte_offset, number};
-use super::natural::{Helper, Library as NaturalLibrary};
+use super::natural::{Helper, Library as NaturalLibrary, SmallPaths};
 use super::packing::{BUFFER, NATURAL, Packed};
 use super::{
     Binary, BufferMove, BufferSlice, Builder, Class, DataId, FunctionId, Offset, Program, Relation,
@@ -83,7 +83,7 @@ pub(super) struct Library {
     moving: FunctionId,
     word_bits: u16,
     claims: Claims,
-    giving_inline: bool,
+    giving: SmallPaths,
     runtime: Runtime,
 }
 
@@ -196,7 +196,8 @@ impl Library {
         index: ValueId,
     ) -> [ValueId; 3] {
         let own = self.routines[&(Growth::Replace, key(element))];
-        let owned = if !self.giving_inline || element.managed().count() > INLINE_GIVING {
+        let owned = if self.giving == SmallPaths::Call || element.managed().count() > INLINE_GIVING
+        {
             b.call_one(own, &[buffer, start, len, index])
         } else if element.managed().next().is_some() {
             self.replace_existing(b, element, BufferSlice::new(buffer, start, len), index)
@@ -383,7 +384,10 @@ impl Library {
     }
 
     pub(super) fn copied_width(&self, element: &Packed) -> Option<Width> {
-        if !self.giving_inline || self.word_bits < 64 || element.managed().next().is_some() {
+        if self.giving == SmallPaths::Call
+            || self.word_bits < 64
+            || element.managed().next().is_some()
+        {
             return None;
         }
         scalar_width(element.size, self.word_bits)
@@ -1002,7 +1006,7 @@ pub(super) fn append(
         moving: runtime.moving,
         word_bits,
         claims: runtime.claims,
-        giving_inline: config.inline_small,
+        giving: SmallPaths::from_config(config),
         runtime,
     };
     define_joins(program, &mut library, &joins);

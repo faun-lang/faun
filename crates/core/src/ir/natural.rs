@@ -244,6 +244,22 @@ impl Counting {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SmallPaths {
+    Inline,
+    Call,
+}
+
+impl SmallPaths {
+    pub(super) const fn from_config(config: Config) -> Self {
+        if config.inline_small {
+            Self::Inline
+        } else {
+            Self::Call
+        }
+    }
+}
+
 /// Use [`Library::retain_value`] and [`Library::release_value`] for tagged
 /// naturals.
 #[derive(Clone, Debug)]
@@ -253,7 +269,7 @@ pub(super) struct Library {
     /// Sharing one call reduces code size at sites that retain naturals.
     keep: FunctionId,
     drop: FunctionId,
-    inline_small: bool,
+    small_paths: SmallPaths,
     pub counting: Option<Counting>,
     pub half: u64,
     helpers: [Option<FunctionId>; Helper::ALL.len()],
@@ -276,7 +292,7 @@ impl Library {
         from_word: FunctionId,
         n: ValueId,
     ) -> ValueId {
-        if !self.inline_small {
+        if self.small_paths == SmallPaths::Call {
             return b.call_one(from_word, &[n]);
         }
         let top = number(b, self.half);
@@ -362,7 +378,7 @@ impl Library {
             Inline::Add => self.require(Helper::Add),
             Inline::Monus => self.require(Helper::Sub),
         };
-        if !self.inline_small {
+        if self.small_paths == SmallPaths::Call {
             return b.call_one(helper, &[a, c]);
         }
         let result = A;
@@ -404,7 +420,7 @@ impl Library {
         factor: u64,
     ) -> ValueId {
         let helper = self.require(Helper::Mul);
-        if !self.inline_small || factor == 0 {
+        if self.small_paths == SmallPaths::Call || factor == 0 {
             return b.call_one(helper, &[a, c]);
         }
         let top = (self.half - 1) * 2 + 1;
@@ -445,7 +461,7 @@ impl Library {
             let expected_order = b.constant(W, u64::from(relation == Relation::Equal));
             b.compare(Relation::Equal, order, expected_order)
         };
-        if !self.inline_small {
+        if self.small_paths == SmallPaths::Call {
             return ordered(b);
         }
         let objects = either_object(b, a, c);
@@ -477,7 +493,7 @@ impl Library {
         divisor: ValueId,
         remainder: Option<Class>,
     ) -> ValueId {
-        if !self.inline_small {
+        if self.small_paths == SmallPaths::Call {
             return b.call_one(helper, &[a, divisor]);
         }
         let small_a = is_small(b, a);
@@ -518,7 +534,7 @@ impl Library {
     }
 
     pub(super) fn narrowed(&self, b: &mut Builder<'_>, helper: FunctionId, a: ValueId) -> ValueId {
-        if !self.inline_small {
+        if self.small_paths == SmallPaths::Call {
             return b.call_one(helper, &[a]);
         }
         let small_a = is_small(b, a);
@@ -724,7 +740,7 @@ pub(super) fn append(
         release,
         keep: unless_small(program, "nat.keep", retain),
         drop: unless_small(program, "nat.drop", release),
-        inline_small: config.inline_small,
+        small_paths: SmallPaths::from_config(config),
         counting: (config.reference_counts == ReferenceCounts::Inline)
             .then_some(Counting { immortal: max }),
         half,
