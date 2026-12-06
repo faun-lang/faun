@@ -14,7 +14,7 @@ Nat : [Zero, Succ(Nat)].(
   # the number written, and a natural is already one, whichever it is.
   from_nat : Nat -> Result(Nat, [])
   from_nat(n) -> Ok(n)
-  expect Nat.from_nat(3).ok_or(0) == 3
+  expect Nat.from_nat(3) == Ok(3)
 
   # The natural itself, for operations generic over a natural projection.
   to_nat : Nat -> Nat
