@@ -1,7 +1,8 @@
-error: a declared type cannot contain a row with `*`
+error: type `Shape` cannot contain `*`
  --> a_declared_type_holds_no_row_with_a_caller_s_rest.fn:3:1
   |
 3 | Shape : [Labelled({label: Str, *}), Plain]
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = help: write the row with `*` in the signatures that take it
+  = note: a declared type lists all of its fields and tags
+  = help: write the `*` in the signatures that take more

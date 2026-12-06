@@ -1,0 +1,3 @@
+twice(x) -> x * 2
+pick(b) -> if b then twice else twice
+expect pick(True)(1) == 2

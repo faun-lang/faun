@@ -261,7 +261,7 @@ fn rejects_function_binding() {
     } = fixture.load("id : a -> a\nid(x) -> x\nlocal : Int\nlocal = (\n  f = id\n  f(-1)\n)\n");
     let failure = crate::checked(program, &mut cx).unwrap_err();
     assert!(
-        failure.message.contains("passed straight into a call"),
+        failure.message.contains("cannot name a function"),
         "{}",
         failure.message
     );
@@ -289,7 +289,7 @@ fn rejects_functions_in_generic_data() {
         } = fixture.load(&source);
         let failure = crate::checked(program, &mut cx).unwrap_err();
         assert!(
-            failure.message.contains("contains a function"),
+            failure.message.contains("cannot contain a function"),
             "{builder}: {}",
             failure.message
         );

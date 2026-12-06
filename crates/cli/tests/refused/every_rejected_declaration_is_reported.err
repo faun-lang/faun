@@ -1,15 +1,16 @@
-error: constructor `Handler` contains a function
+error: constructor `Handler` cannot contain a function
  --> every_rejected_declaration_is_reported.fn:1:1
   |
 1 | Handler : [Handler(Nat -> Nat)]
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = note: data may not store functions; a function is passed into a call
+  = note: a function can only be called or passed as an argument
 
-error: `adder` uses a function type outside its parameters
- --> every_rejected_declaration_is_reported.fn:3:1
+error: `adder` cannot return a function
+ --> every_rejected_declaration_is_reported.fn:3:17
   |
 3 | adder : Nat -> (Nat -> Nat)
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |                 ^^^^^^^^^^
   |
-  = note: only call arguments can pass function values
+  = note: a function can only be called or passed as an argument
+  = help: add its parameters to those of `adder`, and return its result

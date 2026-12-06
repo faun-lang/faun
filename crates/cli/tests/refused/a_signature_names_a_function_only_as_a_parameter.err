@@ -1,0 +1,32 @@
+error: `curried` cannot return a function
+ --> a_signature_names_a_function_only_as_a_parameter.fn:1:19
+  |
+1 | curried : Nat -> (Nat -> Nat)
+  |                   ^^^^^^^^^^
+  |
+  = note: a function can only be called or passed as an argument
+  = help: add its parameters to those of `curried`, and return its result
+
+error: `listed` cannot return a value that contains a function
+ --> a_signature_names_a_function_only_as_a_parameter.fn:4:17
+  |
+4 | listed : Nat -> List(Nat -> Nat)
+  |                 ^^^^^^^^^^^^^^^^
+  |
+  = note: a function can only be called or passed as an argument
+
+error: this callback cannot return a function
+ --> a_signature_names_a_function_only_as_a_parameter.fn:7:10
+  |
+7 | maker : (Nat -> (Nat -> Nat)) -> Nat
+  |          ^^^^^^^^^^^^^^^^^^
+  |
+  = note: a function can only be called or passed as an argument
+
+error: `all` cannot take a value that contains a function
+  --> a_signature_names_a_function_only_as_a_parameter.fn:10:7
+   |
+10 | all : List(Nat -> Nat) -> Nat
+   |       ^^^^^^^^^^^^^^^^
+   |
+   = note: a function can only be called or passed as an argument

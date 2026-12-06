@@ -2,9 +2,9 @@ use super::component_bounds::divide;
 use super::failures::Failures;
 use super::{
     Advised, Bound, BoundMember, BoundSite, Checker, ClauseSignature, ClauseType, CoverageRow,
-    Facts, Finish, HashMap, HashSet, InferredBound, InferredScheme, PassError, Reach,
-    RequiredBound, Scheme, Symbol, Ty, TypeVariable, UnsignedMethod, View, component_name_set,
-    components, failure, free_variables, n, parameter_counts,
+    FUNCTION_USE_NOTE, Facts, Finish, HashMap, HashSet, InferredBound, InferredScheme, PassError,
+    Reach, RequiredBound, Scheme, Symbol, Ty, TypeVariable, UnsignedMethod, View,
+    component_name_set, components, failure, free_variables, n, parameter_counts,
 };
 use crate::pass_errors::PassErrors;
 
@@ -141,9 +141,11 @@ impl<'a> Checker<'a> {
                 && matches!(result.view(), View::Function(..))
             {
                 let (module, clause) = (definitions[name].module, &definitions[name].clauses[0]);
-                let message = format!("`{}` returns a function", self.symbols.spelling(*name));
-                return Err(failure(module, clause.span, message)
-                    .note("a function value can be passed as an argument but cannot be returned"));
+                let name = self.symbols.spelling(*name);
+                let message = format!("`{name}` cannot return a function");
+                return Err(
+                    failure(module, clause.body.result.span, message).note(FUNCTION_USE_NOTE)
+                );
             }
         }
         // Resolve bound types so instantiation freshens all their

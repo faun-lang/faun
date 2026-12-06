@@ -1,0 +1,11 @@
+curried : Nat -> (Nat -> Nat)
+curried(n) -> n
+
+listed : Nat -> List(Nat -> Nat)
+listed(n) -> []
+
+maker : (Nat -> (Nat -> Nat)) -> Nat
+maker(f) -> 1
+
+all : List(Nat -> Nat) -> Nat
+all(fs) -> 1

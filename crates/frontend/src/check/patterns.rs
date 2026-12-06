@@ -1,8 +1,8 @@
 use super::{
     Advised, Cause, Checker, ClauseExpectation, ClauseJoin, ClauseType, Coverage, CoverageRow,
-    Finish, JoinConstraint, Marks, ModuleId, ModuleSite, PassError, PendingClosing, PendingNumeral,
-    PendingTag, Scheme, TagPosition, Ty, TypedSpan, UNIT_BLOCK_NOTE, View, collect_pattern_locals,
-    failure, h, show,
+    FUNCTION_USE_NOTE, Finish, JoinConstraint, Marks, ModuleId, ModuleSite, PassError,
+    PendingClosing, PendingNumeral, PendingTag, Scheme, TagPosition, Ty, TypedSpan,
+    UNIT_BLOCK_NOTE, View, collect_pattern_locals, failure, h, show,
 };
 
 impl Checker<'_> {
@@ -108,10 +108,11 @@ impl Checker<'_> {
             });
             self.finish_pending(marks, Finish::Binding)?;
             if matches!(self.infer.resolve(value).view(), View::Function(..)) {
-                let message = "a function may only be passed straight into a call";
+                let message = "this binding cannot name a function";
                 return Err(failure(module, binding.value.span, message)
-                    .label("bound here")
-                    .note("a function cannot be bound, returned, or stored"));
+                    .label("this is a function")
+                    .note(FUNCTION_USE_NOTE)
+                    .help("write the function itself where the name is used"));
             }
             for local in bound {
                 let ty = locals[local.index()]

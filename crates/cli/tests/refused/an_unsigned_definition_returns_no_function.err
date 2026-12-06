@@ -1,0 +1,7 @@
+error: `pick` cannot return a function
+ --> an_unsigned_definition_returns_no_function.fn:2:12
+  |
+2 | pick(b) -> if b then twice else twice
+  |            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: a function can only be called or passed as an argument

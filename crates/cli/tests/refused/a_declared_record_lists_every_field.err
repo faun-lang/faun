@@ -1,0 +1,17 @@
+error: type `Open` cannot contain `*`
+ --> a_declared_record_lists_every_field.fn:1:1
+  |
+1 | Open : {x: Nat, *}
+  | ^^^^^^^^^^^^^^^^^^
+  |
+  = note: a declared type lists all of its fields and tags
+  = help: write the `*` in the signatures that take more
+
+error: type `Row` cannot contain `*`
+ --> a_declared_record_lists_every_field.fn:2:1
+  |
+2 | Row : [Row({x: Nat, *})]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: a declared type lists all of its fields and tags
+  = help: write the `*` in the signatures that take more

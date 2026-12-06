@@ -1,5 +1,7 @@
-error: `where` bounds `b`, which neither the signature nor another bound determines
+error: `where` bounds `b`, but no parameter or result names it
  --> a_bound_names_a_variable_its_signature_has.fn:3:1
   |
 3 | pick : a -> a where b.zero : b
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: name `b` in a parameter or the result, or remove the bound

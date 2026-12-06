@@ -1,7 +1,8 @@
-error: `pick` uses a function type outside its parameters
- --> a_function_is_not_answered.fn:6:1
+error: `pick` cannot return a function
+ --> a_function_is_not_answered.fn:6:17
   |
 6 | pick : Bool -> (Nat -> Nat)
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |                 ^^^^^^^^^^
   |
-  = note: only call arguments can pass function values
+  = note: a function can only be called or passed as an argument
+  = help: add its parameters to those of `pick`, and return its result
