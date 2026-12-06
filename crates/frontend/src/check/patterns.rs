@@ -2,7 +2,7 @@ use super::{
     Advised, Cause, Checker, ClauseExpectation, ClauseJoin, ClauseType, Coverage, CoverageRow,
     Finish, JoinConstraint, Marks, ModuleId, ModuleSite, PassError, PendingClosing, PendingNumeral,
     PendingTag, Scheme, TagPosition, Ty, TypedSpan, UNIT_BLOCK_NOTE, View, collect_pattern_locals,
-    counted, failure, h, show,
+    failure, h, show,
 };
 
 impl Checker<'_> {
@@ -36,17 +36,6 @@ impl Checker<'_> {
         let View::Function(parameters, result) = self.infer.resolve(function).view() else {
             return Err(failure(module, clause.span, "definition is not a function"));
         };
-        if parameters.len() != clause.patterns.len() {
-            return Err(failure(
-                module,
-                clause.span,
-                format!(
-                    "clause takes {} but its signature takes {}",
-                    counted(clause.patterns.len(), "pattern"),
-                    counted(parameters.len(), "parameter")
-                ),
-            ));
-        }
         let mut locals = vec![None; usize::try_from(clause.locals).expect("u32 fits usize")];
         for (at, (pattern, parameter)) in clause.patterns.iter().zip(parameters.iter()).enumerate()
         {

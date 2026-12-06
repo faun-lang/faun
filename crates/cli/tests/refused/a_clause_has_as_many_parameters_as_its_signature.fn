@@ -1,0 +1,12 @@
+pair_sum : (Nat, Nat) -> Nat
+pair_sum(pair) -> 3
+
+swap : ((Nat, Nat)) -> (Nat, Nat)
+swap(a, b) -> (b, a)
+
+limit : Nat -> Nat
+limit = 3
+
+clamp : (Nat, _) -> Nat
+clamp(0, _) -> 0
+clamp(x, low, high) -> x

@@ -1,0 +1,7 @@
+error: `area` takes 2 parameters, but this clause has 1
+ --> clauses_have_as_many_parameters_as_the_first.fn:2:6
+  |
+1 | area(width, height) -> width * height
+  |      ------------- this clause has 2 parameters
+2 | area(side) -> side * side
+  |      ^^^^

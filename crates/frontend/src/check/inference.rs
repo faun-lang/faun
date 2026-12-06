@@ -4,7 +4,7 @@ use super::{
     Advised, Bound, BoundMember, BoundSite, Checker, ClauseSignature, ClauseType, CoverageRow,
     Facts, Finish, HashMap, HashSet, InferredBound, InferredScheme, PassError, Reach,
     RequiredBound, Scheme, Symbol, Ty, TypeVariable, UnsignedMethod, View, component_name_set,
-    components, counted, failure, free_variables, n,
+    components, failure, free_variables, n, parameter_counts,
 };
 use crate::pass_errors::PassErrors;
 
@@ -73,26 +73,8 @@ impl<'a> Checker<'a> {
             let function = definitions[name];
             let clauses = &function.clauses;
             let arity = clauses.first().map_or(0, |clause| clause.patterns.len());
-            if clauses.iter().any(|clause| clause.patterns.len() != arity) {
-                let (module, clause) = (function.module, &clauses[0]);
-                return Err(failure(
-                    module,
-                    clause.span,
-                    "clauses of one function have different arities",
-                ));
-            }
+            parameter_counts::check(function, self.symbols)?;
             let ty = if let Some(signature) = self.partial.get(name).cloned() {
-                if signature.parameters.len() != arity {
-                    return Err(failure(
-                        function.module,
-                        clauses[0].span,
-                        format!(
-                            "clause takes {} but its signature takes {}",
-                            counted(arity, "pattern"),
-                            counted(signature.parameters.len(), "parameter")
-                        ),
-                    ));
-                }
                 self.signed_type(&signature, &mut HashMap::default())
             } else {
                 let parameters = (0..arity).map(|_| self.infer.fresh()).collect();
@@ -211,6 +193,7 @@ impl<'a> Checker<'a> {
         let name = &function.name;
         let scheme = self.values[name].clone();
         let module = function.module;
+        parameter_counts::check(function, self.symbols)?;
         for clause in &function.clauses {
             let marks = self.marks();
             let super::unify::Instantiation {

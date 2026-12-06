@@ -1,0 +1,36 @@
+error: `pair_sum` takes 2 parameters, but this clause has 1
+ --> a_clause_has_as_many_parameters_as_its_signature.fn:2:10
+  |
+1 | pair_sum : (Nat, Nat) -> Nat
+  |             -------- the signature has 2 parameters
+2 | pair_sum(pair) -> 3
+  |          ^^^^
+  |
+  = note: `(A, B) -> C` takes 2 parameters, and `((A, B)) -> C` takes one tuple
+
+error: `swap` takes 1 parameter, but this clause has 2
+ --> a_clause_has_as_many_parameters_as_its_signature.fn:5:6
+  |
+4 | swap : ((Nat, Nat)) -> (Nat, Nat)
+  |         ---------- the signature has 1 parameter
+5 | swap(a, b) -> (b, a)
+  |      ^^^^
+  |
+  = note: `(A, B) -> C` takes 2 parameters, and `((A, B)) -> C` takes one tuple
+
+error: `limit` takes 1 parameter, but this clause has 0
+ --> a_clause_has_as_many_parameters_as_its_signature.fn:8:1
+  |
+7 | limit : Nat -> Nat
+  |         --- the signature has 1 parameter
+8 | limit = 3
+  | ^^^^^
+
+error: `clamp` takes 2 parameters, but this clause has 3
+  --> a_clause_has_as_many_parameters_as_its_signature.fn:12:7
+   |
+10 | clamp : (Nat, _) -> Nat
+   |          ------ the signature has 2 parameters
+...
+12 | clamp(x, low, high) -> x
+   |       ^^^^^^^^^^^^
