@@ -139,6 +139,16 @@ impl Unplaced {
             secondary: Vec::new(),
         }
     }
+
+    pub(crate) fn at_source(self, source: &Source, span: Span) -> Diagnostic {
+        Diagnostic::new(self.message)
+            .at(source, span)
+            .advised(*self.advice)
+    }
+
+    pub(crate) fn without_place(self) -> Diagnostic {
+        Diagnostic::new(self.message).advised(*self.advice)
+    }
 }
 
 impl From<String> for Unplaced {
