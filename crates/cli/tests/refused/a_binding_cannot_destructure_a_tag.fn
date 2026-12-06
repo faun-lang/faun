@@ -1,0 +1,4 @@
+radius(shape) -> (
+  Circle(r) = shape
+  r
+)

@@ -1,0 +1,8 @@
+error: this binding does not handle every list
+ --> a_binding_must_match_every_value.fn:3:3
+  |
+3 |   [a, b] = pair
+  |   ^^^^^^ only lists of exactly two match
+  |
+  = note: not handled: `[]`, `[_]`, and lists of three or more, `[_, _, _, *_]`
+  = help: test the value: `value is … else return …`

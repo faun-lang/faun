@@ -112,6 +112,7 @@ impl Elaborator<'_> {
                 .into_iter()
                 .map(|binding| t::Binding {
                     pattern: self.pattern(binding.pattern),
+                    pattern_span: binding.pattern_span,
                     value: self.expr(binding.value),
                 })
                 .collect(),
