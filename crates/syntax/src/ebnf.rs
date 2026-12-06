@@ -526,9 +526,10 @@ fn grammar_is_ll1_and_fully_used() {
 fn grammar_matches_parser_on_repository_programs() {
     let grammar = Grammar::read(GRAMMAR);
     for SourceFile { path, source } in repository_programs() {
-        // A program in `tests/refused` may fail to parse; both must agree.
+        // A program in `tests/refused` or `tests/refused_syntax` may fail to
+        // parse; both must agree.
         let read = parse_with_both(&grammar, &path, &source);
-        assert!(read || path.contains("tests/refused/"), "{path} is read");
+        assert!(read || path.contains("tests/refused"), "{path} is read");
     }
 }
 
