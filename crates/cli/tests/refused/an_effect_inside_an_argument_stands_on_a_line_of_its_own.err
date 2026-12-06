@@ -1,7 +1,7 @@
-error: effect `read_to_end!` must be called on its own line
+error: effect `read_to_end!` needs its own line
  --> an_effect_inside_an_argument_stands_on_a_line_of_its_own.fn:4:37
   |
 4 | main!(host) -> host.exit!(U8.of_nat(host.stdin.read_to_end!().ok_or([]).len()))
-  |                                     ^^^^^^^^^^^^^^^^^^^^^^^^^ inside an expression
+  |                                     ^^^^^^^^^^^^^^^^^^^^^^^^^ this call is inside an expression
   |
   = help: bind the result on its own line and use that name here

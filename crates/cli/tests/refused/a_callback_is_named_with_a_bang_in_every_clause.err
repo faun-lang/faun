@@ -1,7 +1,9 @@
-error: `each!` receives an effectful callback here and another clause names that parameter with `!`
+error: this callback needs a `!` in its name
  --> a_callback_is_named_with_a_bang_in_every_clause.fn:4:11
   |
 4 | each!([], visit) -> {}
   |           ^^^^^
+5 | each!([x, *rest], visit!) -> (
+  |                   ------ another clause names it `visit!`
   |
-  = help: name the callback with a `!` in every clause that names it
+  = help: name it `visit!`, or `_` if it is unused

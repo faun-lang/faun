@@ -1,8 +1,8 @@
-error: a lambda cannot call the effect `shout!`
+error: this lambda cannot call the effect `shout!`
  --> a_section_calls_no_effect.fn:6:18
   |
 6 | expect ["a"].map(.shout!()) == [{}]
   |                  ^^^^^^^^^
   |
-  = note: a lambda is pure; an effect takes an effectful callback as a parameter named with a `!`
-  = help: write a recursive effect with a name ending in `!`, or pass an effect as its callback
+  = note: a lambda is pure
+  = help: move the call to a definition whose name ends in `!`

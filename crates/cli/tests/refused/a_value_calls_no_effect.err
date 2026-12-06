@@ -1,0 +1,8 @@
+error: `greeting` cannot call the effect `shout!`
+ --> a_value_calls_no_effect.fn:5:12
+  |
+5 | greeting = shout!("a")
+  |            ^^^^^^^^^^^
+  |
+  = note: `greeting` is a value, and a value is pure
+  = help: call `shout!` in an effect, and pass the result to what uses `greeting`
