@@ -1,0 +1,4 @@
+import main {side}
+
+export {scale}
+scale = side

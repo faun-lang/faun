@@ -1,0 +1,7 @@
+error: `main!` needs a clause in this module
+ --> a_signed_main_needs_a_clause.fn:3:1
+  |
+3 | main! : Host -> []
+  | ^^^^^
+  |
+  = help: write a clause: `main!(host) -> …`

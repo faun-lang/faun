@@ -1,0 +1,8 @@
+error: this import creates a cycle
+ --> imports_cannot_form_a_cycle/units.fn:1:1
+  |
+1 | import main {side}
+  | ^^^^^^^^^^^^^^^^^^
+  |
+  = note: `main` imports `shapes`, which imports `units`, which imports `main`
+  = help: move what the modules share into another module
