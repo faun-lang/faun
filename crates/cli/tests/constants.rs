@@ -59,7 +59,7 @@ fn find_name(program: &barb::Program, name: &str) -> Found {
 }
 
 #[test]
-fn a_table_named_in_a_walk_is_built_once() {
+fn builds_walked_table_once() {
     let package = Package::new("constant-crc", CRC);
     let bytes: Vec<u8> = (0..128u32)
         .map(|n| u8::try_from(n * 37 % 251).unwrap())
@@ -89,7 +89,7 @@ fn a_table_named_in_a_walk_is_built_once() {
 }
 
 #[test]
-fn a_constant_read_once_is_left_where_it_is_read() {
+fn leaves_single_read_in_place() {
     let package = Package::new(
         "constant-once",
         r"
@@ -113,7 +113,7 @@ fn a_constant_read_once_is_left_where_it_is_read() {
 }
 
 #[test]
-fn a_constant_that_folds_is_a_known_value() {
+fn folds_constant_to_value() {
     let package = Package::new(
         "constant-folds",
         r"
@@ -148,7 +148,7 @@ fn a_constant_that_folds_is_a_known_value() {
 /// which is known when the count is, so the walk is evaluated before the
 /// program runs.
 #[test]
-fn a_walk_over_a_fused_range_handed_a_known_count_folds() {
+fn folds_fused_range_of_known_count() {
     let package = Package::new(
         "range-length-folds",
         r"
@@ -205,7 +205,7 @@ fn closed_sum(bytes: &[u8]) -> u64 {
 }
 
 #[test]
-fn a_closed_call_named_in_a_walk_is_worked_out_once() {
+fn computes_walked_closed_call_once() {
     let package = Package::new("closed-call", CLOSED);
     let bytes: Vec<u8> = (0..128u32)
         .map(|n| u8::try_from(n * 37 % 251).unwrap())
@@ -234,7 +234,7 @@ fn a_closed_call_named_in_a_walk_is_worked_out_once() {
 }
 
 #[test]
-fn closed_calls_written_alike_are_one_constant() {
+fn merges_identical_closed_calls() {
     let package = Package::new(
         "closed-alike",
         r"
@@ -275,7 +275,7 @@ fn closed_calls_written_alike_are_one_constant() {
 }
 
 #[test]
-fn a_closed_argument_handed_a_helper_is_worked_out_once() {
+fn computes_closed_argument_once() {
     let package = Package::new(
         "closed-helper",
         r"

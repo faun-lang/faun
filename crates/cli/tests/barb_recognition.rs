@@ -19,7 +19,7 @@ fn optimize_for(package: &Package, target: &dyn Target) -> barb::Optimized {
 }
 
 #[test]
-fn rotations_are_recognized_by_equations_with_a_checked_input_range() {
+fn recognizes_rotations_by_equation() {
     for (modulus, recognized) in [(256, true), (1024, false)] {
         let package = Package::new(
             &format!("rotation-{modulus}"),
@@ -82,7 +82,7 @@ fn every_bit_count() -> Package {
 }
 
 #[test]
-fn the_words_counts_of_their_bits_are_recognized_at_their_widths() {
+fn recognizes_bit_counts_at_each_width() {
     use barb::Count::{LeadingZeros, Ones, TrailingZeros};
     let found = bit_counts(&every_bit_count(), &faun_wasm32_wasi::Wasm32Wasi);
     let mut expected = BTreeMap::new();
@@ -104,7 +104,7 @@ fn the_words_counts_of_their_bits_are_recognized_at_their_widths() {
 /// no `popcnt`, and the 6502, which has none, get the same counts. The
 /// machine tier decides which counts become instructions.
 #[test]
-fn every_target_is_told_of_the_same_counts() {
+fn reports_same_counts_on_every_target() {
     let package = every_bit_count();
     let wasm = bit_counts(&package, &faun_wasm32_wasi::Wasm32Wasi);
     assert!(!wasm.is_empty());
@@ -116,7 +116,7 @@ fn every_target_is_told_of_the_same_counts() {
 }
 
 #[test]
-fn bit_counts_written_in_a_program_are_recognized_by_shape() {
+fn recognizes_written_bit_counts() {
     use barb::Count::{LeadingZeros, Ones, TrailingZeros};
     let package = Package::new(
         "own-bit-counts",
@@ -161,7 +161,7 @@ fn bit_counts_written_in_a_program_are_recognized_by_shape() {
     clippy::too_many_lines,
     reason = "each near miss written beside the arithmetic its body comes to"
 )]
-fn near_misses_and_loops_are_not_recognized_and_run_their_bodies() {
+fn near_misses_run_their_bodies() {
     let count = |mask: &str, by: u32| {
         format!(
             "(
@@ -245,7 +245,7 @@ fn near_misses_and_loops_are_not_recognized_and_run_their_bodies() {
 }
 
 #[test]
-fn floating_sign_recognition_preserves_the_signed_zero_exception() {
+fn float_sign_keeps_signed_zero() {
     for (left, found) in [("4.0", true), ("-0.0", false)] {
         let package = Package::new(
             &format!("float-sign-{found}"),
@@ -267,7 +267,7 @@ fn floating_sign_recognition_preserves_the_signed_zero_exception() {
 }
 
 #[test]
-fn final_tree_facts_identify_the_builder_and_reader_before_lowering() {
+fn tree_facts_name_builder_and_reader() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../frontend/examples/benchmarks-game/binary-trees/main.fn");
     let program =
@@ -283,7 +283,7 @@ fn final_tree_facts_identify_the_builder_and_reader_before_lowering() {
 }
 
 #[test]
-fn float_doubling_is_rewritten_before_machine_lowering() {
+fn rewrites_float_doubling_early() {
     let package = Package::new(
         "float-doubling",
         r"
@@ -439,7 +439,7 @@ fn reference_table() -> String {
 }
 
 #[test]
-fn the_reference_float_table_is_the_standards_code() {
+fn float_table_matches_standard() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../barb/src/floats/known.rs");
     let table = reference_table();
     if std::env::var_os("FAUN_BLESS").is_some_and(|value| value != "0") {
@@ -487,7 +487,7 @@ fn program_calling(float: &str, method: &str) -> Package {
 /// blessing the table would silently leave float code on the software
 /// routines.
 #[test]
-fn every_float_operation_is_recognized_by_its_code() {
+fn recognizes_every_float_operation() {
     for Spelling {
         faun: float,
         barb: format,

@@ -43,7 +43,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 #[test]
-fn a_million_as_hash_to_the_digest_fips_180_4_gives() {
+fn million_a_matches_fips() {
     let built = BuiltExamples::new("sha256", &["stream"]);
     assert_eq!(
         run_example(&built, "stream", &vec![b'a'; 1_000_000]),
@@ -55,7 +55,7 @@ fn a_million_as_hash_to_the_digest_fips_180_4_gives() {
 /// the stream example's 64 KiB reads, so its pieces end everywhere a block
 /// can.
 #[test]
-fn every_length_agrees_with_the_sha2_crates_digest() {
+fn lengths_match_sha2_crate() {
     let built = BuiltExamples::new("sha256", &["basic", "stream"]);
     let lengths = [
         0, 1, 55, 56, 63, 64, 65, 119, 120, 128, 1000, 65_535, 65_536, 65_537, 65_600, 3_000_017,

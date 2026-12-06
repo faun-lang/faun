@@ -181,7 +181,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_bundled_root_says_which_language_version_it_is_written_for() {
+    fn root_names_language_version() {
         let version = concat!(
             "\"",
             env!("CARGO_PKG_VERSION_MAJOR"),

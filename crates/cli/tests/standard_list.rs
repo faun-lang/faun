@@ -201,7 +201,7 @@ const CASES: &[Case] = &[
 ];
 
 #[test]
-fn every_list_function_answers_what_ori_says() {
+fn functions_match_ori() {
     for Case {
         name,
         expression,
@@ -231,7 +231,7 @@ fn every_list_function_answers_what_ori_says() {
 /// them, splitting a list, and cutting one into blocks copy nothing: the
 /// standard library's walk for `take` becomes a view, and no walk is left.
 #[test]
-fn taking_a_lists_first_elements_is_a_view_of_it() {
+fn take_is_view() {
     let package = Package::new(
         "take-view",
         "main!(host) -> host.run_stdin!(app)
@@ -276,7 +276,7 @@ fn taking_a_lists_first_elements_is_a_view_of_it() {
 /// `join` is one walk over its list, which fusion reads, so no list of the
 /// pieces is built.
 #[test]
-fn pieces_made_only_to_be_joined_are_never_held_as_a_list() {
+fn join_builds_no_list() {
     let package = Package::new(
         "joined",
         "main!(host) -> host.run_stdin!(app)
@@ -305,7 +305,7 @@ fn pieces_made_only_to_be_joined_are_never_held_as_a_list() {
 /// walk of its own, which fusion reads as any walk, so no list of the values
 /// is built.
 #[test]
-fn the_first_element_and_a_fold_of_the_rest_build_no_list() {
+fn head_and_fold_build_no_list() {
     let package = Package::new(
         "extremes",
         "main!(host) -> host.run_stdin!(app)

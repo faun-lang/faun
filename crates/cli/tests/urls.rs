@@ -130,7 +130,7 @@ fn write_app(scratch: &Scratch, url: &str) -> PathBuf {
 }
 
 #[test]
-fn a_package_is_bundled_served_fetched_and_built_against() {
+fn fetches_served_bundle() {
     let scratch = Scratch::new("served");
     let bundle = bundle_library(&scratch);
     let again = bundle_library(&scratch);
@@ -170,7 +170,7 @@ fn a_package_is_bundled_served_fetched_and_built_against() {
 }
 
 #[test]
-fn a_redirect_is_followed_and_a_bundle_not_the_one_named_is_refused() {
+fn follows_redirect_rejects_wrong() {
     let scratch = Scratch::new("redirect");
     let bundle = bundle_library(&scratch);
     let address = serve(&scratch.0.join("served"));
@@ -194,7 +194,7 @@ fn a_redirect_is_followed_and_a_bundle_not_the_one_named_is_refused() {
 }
 
 #[test]
-fn a_bundle_holds_no_path_dependency() {
+fn bundle_has_no_path_dependency() {
     let scratch = Scratch::new("paths");
     scratch.write("library/area.fn", AREA);
     let root = scratch.write(

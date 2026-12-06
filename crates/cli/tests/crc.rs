@@ -38,7 +38,7 @@ fn run_example(built: &BuiltExamples, input: &[u8]) -> String {
 }
 
 #[test]
-fn long_inputs_agree_with_checksums_worked_out_here() {
+fn long_inputs_match_checksums() {
     let built = BuiltExamples::new("crc", &["basic"]);
     // 0xff is the largest each sum can grow by, and 17 MB passes four
     // reductions of Adler-32; the lengths leave each tail of eight.

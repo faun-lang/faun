@@ -69,12 +69,12 @@ fn collect_suite() -> Vec<Image> {
 }
 
 #[test]
-fn crc32_is_zlibs() {
+fn crc32_matches_zlib() {
     assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
 }
 
 #[test]
-fn every_image_decodes_to_the_reference_and_every_corrupt_one_is_refused() {
+fn decodes_reference_images() {
     let decoder = BuiltExamples::new("png", &["topam"]);
     let all = collect_suite();
     assert!(all.len() >= 170, "{} images", all.len());
@@ -101,7 +101,7 @@ fn every_image_decodes_to_the_reference_and_every_corrupt_one_is_refused() {
 /// A flipped bit either breaks the signature or fails a chunk's CRC-32,
 /// which covers its length, type and data, in ancillary chunks too.
 #[test]
-fn a_file_cut_short_or_flipped_is_refused() {
+fn rejects_cut_or_flipped_file() {
     let decoder = BuiltExamples::new("png", &["topam"]);
     let mut seed: u64 = 2003;
     let mut next = move || {

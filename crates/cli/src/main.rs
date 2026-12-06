@@ -446,7 +446,7 @@ mod tests {
     use std::ffi::OsString;
 
     #[test]
-    fn the_flag_and_the_environment_say_when_to_colour() {
+    fn flag_and_env_set_colour() {
         let set = |names: &'static [(&'static str, &'static str)]| {
             move |name: &str| {
                 names

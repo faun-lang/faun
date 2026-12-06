@@ -253,7 +253,7 @@ fn connect(port: u16) -> TcpStream {
 }
 
 #[test]
-fn a_blocking_server_echoes_one_connection() {
+fn blocking_server_echoes() {
     let package = support::Package::new("echo-once", ECHO_ONCE);
     let program = build_program(&package);
     let port = find_free_port();
@@ -281,7 +281,7 @@ fn a_blocking_server_echoes_one_connection() {
 
 /// The idle client is closed once its receive's one-second timeout runs out.
 #[test]
-fn a_poller_serves_many_connections_and_gives_up_on_an_idle_one() {
+fn poller_drops_idle_client() {
     let package = support::Package::new("echo-many", ECHO_MANY);
     let program = build_program(&package);
     let port = find_free_port();
@@ -337,7 +337,7 @@ fn read_response(stream: &mut TcpStream) -> Response {
 }
 
 #[test]
-fn the_hello_server_keeps_connections_alive() {
+fn hello_server_keeps_alive() {
     let build_program = support::BuiltExamples::new("http", &["hello"]);
     let port = find_free_port();
     let directory = std::env::temp_dir();
@@ -363,7 +363,7 @@ fn the_hello_server_keeps_connections_alive() {
 
 /// The site counts requests by path, without the query.
 #[test]
-fn the_site_serves_its_files_and_counts_requests() {
+fn site_serves_and_counts() {
     let build_program = support::BuiltExamples::new("http", &["site"]);
     let port = find_free_port();
     let directory = support::library("http").join("examples/site");
@@ -401,7 +401,7 @@ fn the_site_serves_its_files_and_counts_requests() {
 }
 
 #[test]
-fn a_timer_fires_on_time_and_then_the_poller_is_empty() {
+fn timer_fires_on_time() {
     let package = support::Package::new("timer", TIMER);
     let program = build_program(&package);
     let status = Command::new(&program).status().unwrap();
@@ -409,7 +409,7 @@ fn a_timer_fires_on_time_and_then_the_poller_is_empty() {
 }
 
 #[test]
-fn ctrl_c_stops_the_site_cleanly() {
+fn ctrl_c_stops_site() {
     let build_program = support::BuiltExamples::new("http", &["site"]);
     let port = find_free_port();
     let directory = support::library("http").join("examples/site");

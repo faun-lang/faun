@@ -375,7 +375,7 @@ const RUNNING: &[Program] = &[
 ];
 
 #[test]
-fn tag_programs_answer_what_they_say() {
+fn programs_return_expected() {
     for Program {
         name,
         source,

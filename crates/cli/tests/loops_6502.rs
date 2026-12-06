@@ -35,7 +35,7 @@ fn run_alike(package: &Package, argument: &str) -> String {
 /// At 256 elements the count reaches 256 only on the way out, and past
 /// that it is no byte at all.
 #[test]
-fn a_list_filled_and_summed_counts_alike_at_every_length() {
+fn fill_and_sum() {
     let package = Package::new(
         "loops-fill",
         r#"fill : (List(U8), Nat, U8) -> List(U8)
@@ -62,7 +62,7 @@ fn a_list_filled_and_summed_counts_alike_at_every_length() {
 }
 
 #[test]
-fn a_count_to_a_limit_sums_alike_at_every_limit() {
+fn count_to_limit() {
     let package = Package::new(
         "loops-count",
         r#"below : (U8, U8, U16) -> U16
@@ -86,7 +86,7 @@ fn a_count_to_a_limit_sums_alike_at_every_limit() {
 
 /// The 6502 multiplies by a known number by doubling and adding.
 #[test]
-fn a_byte_times_each_known_number_is_the_same_byte() {
+fn multiply_by_constant() {
     let mut source = String::from("mix : U8 -> U8\n        mix(x) -> (\n          t1 = x\n");
     for by in 2..=255 {
         writeln!(source, "          t{by} = t{}.xor(x * {by})", by - 1).unwrap();
@@ -110,7 +110,7 @@ fn a_byte_times_each_known_number_is_the_same_byte() {
 /// At 64 records the fourth field of the last lies 255 bytes from the
 /// list's start, and past that no byte reaches it.
 #[test]
-fn records_moved_in_place_land_alike_at_every_length() {
+fn move_records_in_place() {
     let package = Package::new(
         "loops-records",
         r#"step : {x: U8, y: U8, dx: U8, dy: U8} -> {x: U8, y: U8, dx: U8, dy: U8}
@@ -143,7 +143,7 @@ fn records_moved_in_place_land_alike_at_every_length() {
 /// theirs, and of one total only the low byte is read, so the rest is never
 /// computed. The lengths sit either side of what a byte counts.
 #[test]
-fn a_count_to_a_known_length_stops_alike_at_every_length() {
+fn count_to_known_length() {
     for length in [1, 2, 16, 255, 256, 257, 300] {
         let package = Package::new(
             &format!("loops-known-{length}"),
@@ -174,7 +174,7 @@ fn a_count_to_a_known_length_stops_alike_at_every_length() {
 /// Two and four values return in the pairs a function leaves its results
 /// in; five are more than there are pairs for and return another way.
 #[test]
-fn several_values_answered_come_back_alike() {
+fn return_several_values() {
     let package = Package::new(
         "loops-answers",
         r#"pair : Nat -> (U16, U16)
@@ -225,7 +225,7 @@ fn several_values_answered_come_back_alike() {
 /// arms. The fields are written back last to first with `Y` stepping down,
 /// and the count from sixteen is a subtraction that cannot borrow.
 #[test]
-fn records_turned_at_both_walls_land_alike() {
+fn bounce_records_off_walls() {
     let package = Package::new(
         "loops-walls",
         r#"step : {x: U8, y: U8, dx: U8, dy: U8} -> {x: U8, y: U8, dx: U8, dy: U8}
@@ -262,7 +262,7 @@ fn records_turned_at_both_walls_land_alike() {
 /// over, seven moves one place the other way, and the rest move a place at
 /// a time.
 #[test]
-fn a_pair_moved_any_number_of_places_is_the_same_pair() {
+fn shift_pair() {
     let mut source = String::from("mix : U16 -> U16\n        mix(x) -> (\n          t0 = x\n");
     for (at, by) in (0..16).enumerate() {
         let power = 1u32 << by;
@@ -292,7 +292,7 @@ fn a_pair_moved_any_number_of_places_is_the_same_pair() {
 /// The loop checks for the end where it repeats, and counts by a byte up
 /// to 256 elements and by more past them.
 #[test]
-fn a_search_stops_alike_wherever_what_it_seeks_is() {
+fn search_stops_at_match() {
     let package = Package::new(
         "loops-search",
         r#"fill : (List(U8), Nat) -> List(U8)
@@ -319,7 +319,7 @@ fn a_search_stops_alike_wherever_what_it_seeks_is() {
 /// At 64 records the last byte of the last lies 255 bytes from the list's
 /// start.
 #[test]
-fn records_of_pairs_step_alike_at_every_length() {
+fn step_records_of_pairs() {
     let package = Package::new(
         "loops-glide",
         r#"frames(things, 0) -> things
@@ -344,7 +344,7 @@ fn records_of_pairs_step_alike_at_every_length() {
 /// A byte less one, where the byte may be 0, wraps to 255. It is written as
 /// the byte plus 256 less one, which steps the byte down in place.
 #[test]
-fn a_byte_counted_down_steps_alike_from_every_start() {
+fn count_byte_down() {
     let package = Package::new(
         "loops-down",
         r#"down : (U8, U16) -> U16

@@ -90,7 +90,7 @@ fn pixels(pam: &[u8]) -> &[u8] {
 }
 
 #[test]
-fn every_image_encoded_reads_back_through_both_readers() {
+fn images_round_trip() {
     let examples = BuiltExamples::new("png", &["topam", "topng"]);
     let written = examples.0.join("written");
     std::fs::create_dir_all(&written).unwrap();
@@ -134,7 +134,7 @@ fn every_image_encoded_reads_back_through_both_readers() {
 }
 
 #[test]
-fn a_file_not_understood_is_refused() {
+fn rejects_unknown_file() {
     let examples = BuiltExamples::new("png", &["topam", "topng"]);
     for input in [
         &b""[..],

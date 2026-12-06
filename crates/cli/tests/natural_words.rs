@@ -76,7 +76,7 @@ fn assert_as_cheap(name: &str, slack: u64, natural: &str, workaround: &str) {
 }
 
 #[test]
-fn a_position_below_a_length_is_a_word() {
+fn index_below_length() {
     // `at + 2 < input.len()` bounds `at` itself, and the walk passes `at + 1`
     // on only there, so every position is below the length.
     assert_as_cheap(
@@ -106,7 +106,7 @@ fn a_position_below_a_length_is_a_word() {
 }
 
 #[test]
-fn a_count_up_to_the_number_that_stops_it_is_a_word() {
+fn count_to_stop() {
     // `spread(48, sum)` stops the count at 48, so a count past that clause is
     // 47 or less and one more is 48 or less again. Only a bound that stops at
     // 48 on its way up shows this.
@@ -145,7 +145,7 @@ fn a_count_up_to_the_number_that_stops_it_is_a_word() {
 }
 
 #[test]
-fn a_symbol_found_in_a_table_is_a_word() {
+fn table_symbol() {
     // `bases.get(symbol + 1).ok_or(value + 1) <= value` holds only where the
     // get found an element, because the default is more than `value`. So the
     // symbol passed on is below the table's length.
@@ -190,7 +190,7 @@ fn a_symbol_found_in_a_table_is_a_word() {
 }
 
 #[test]
-fn two_lookups_compared_build_nothing_to_compare() {
+fn compare_lookups_unbuilt() {
     // `input.get(a) == input.get(b)` compares two `Result`s. Evaluated where
     // each is destructured, it builds nothing and costs what comparing the
     // two bytes found costs.
@@ -231,7 +231,7 @@ fn two_lookups_compared_build_nothing_to_compare() {
 }
 
 #[test]
-fn a_record_answered_whole_past_a_guard_keeps_what_the_guard_said() {
+fn record_keeps_guard_bound() {
     // `flush(writer) -> writer` is reached only where `count >= 8` failed,
     // so the writer it returns has a count below 8, as one rebuilt from its
     // fields does, and what is shifted by it is a word.
@@ -280,7 +280,7 @@ fn a_record_answered_whole_past_a_guard_keeps_what_the_guard_said() {
 }
 
 #[test]
-fn a_count_below_a_constant_joined_by_and_is_a_word() {
+fn count_below_constant_and() {
     // `count < 16 & ...` is a `Bool` evaluated by a match: its `True` says
     // the first comparison held, so the count passed on is below 17.
     assert_as_cheap(
@@ -320,7 +320,7 @@ fn a_count_below_a_constant_joined_by_and_is_a_word() {
 }
 
 #[test]
-fn a_words_difference_from_nought_is_worked_out_in_the_word() {
+fn negate_in_word() {
     // `0 - w` on a `U64` is `(0 + 2^64) - w` modulo 2^64, whose sum is a
     // number known before the program runs: it is the word's own negation,
     // as `!w + 1` is, never a natural as wide as 2^64.
@@ -378,7 +378,7 @@ fn compute_stepped_sum(start: u128, step: u128, limit: u128) -> String {
 }
 
 #[test]
-fn a_natural_guarded_by_no_length_crosses_every_word_exactly() {
+fn unbounded_natural_exact() {
     // The limit is no list's length, so nothing bounds the position but the
     // natural it is: each walk starts a few steps below a word's top and
     // goes past it, which a position stored in a word would wrap.
@@ -407,7 +407,7 @@ fn a_natural_guarded_by_no_length_crosses_every_word_exactly() {
 }
 
 #[test]
-fn a_natural_a_branch_bounds_is_narrowed_where_it_is_operated_on() {
+fn branch_narrows_natural() {
     // Below ten the branch proves `n` a digit, so the operation writing it out
     // reads it as one on every backend, not as the widest number a word pair
     // contains, which a 32-bit target splits in two and the 6502 in four.
@@ -443,7 +443,7 @@ fn a_natural_a_branch_bounds_is_narrowed_where_it_is_operated_on() {
 }
 
 #[test]
-fn a_quotient_or_remainder_by_a_power_of_two_is_a_shift_or_a_mask() {
+fn power_of_two_divide_shifts() {
     // `k` is read while the program runs: below the 16 bits of `x`, at them,
     // past them, and as a natural no word contains, whose power would never
     // finish being built.
@@ -476,7 +476,7 @@ fn a_quotient_or_remainder_by_a_power_of_two_is_a_shift_or_a_mask() {
 }
 
 #[test]
-fn a_power_of_two_divided_by_is_never_built() {
+fn power_of_two_divisor_unbuilt() {
     // `k` is known only while the program runs, so `2.pow(k)` is no constant,
     // and nothing else in the program multiplies. Built, the power would be
     // squared and multiplied in, a step for each bit of `k`.
@@ -508,7 +508,7 @@ fn a_power_of_two_divided_by_is_never_built() {
 }
 
 #[test]
-fn a_natural_moves_by_whole_digits_and_the_bits_between() {
+fn natural_shifts_by_digits() {
     // Each distance is read while the program runs. Moved up and back down,
     // a number is itself; moved down, it is its quotient.
     let package = Package::new(

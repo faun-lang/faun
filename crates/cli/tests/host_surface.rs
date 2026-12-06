@@ -38,7 +38,7 @@ const TIERS: [(&str, &[&str]); 3] = [
 ];
 
 #[test]
-fn every_host_in_a_tier_answers_for_it_alike() {
+fn hosts_in_tier_agree() {
     for (tier, supporting) in TIERS {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/host-surface")
@@ -61,7 +61,7 @@ fn every_host_in_a_tier_answers_for_it_alike() {
 /// The standard package's tests do not reach the shared host module's
 /// expectations, such as the shared poller's bookkeeping.
 #[test]
-fn the_shared_host_module_holds_its_expectations() {
+fn shared_host_module_passes() {
     let standard = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/standard");
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
         .args(["test"])

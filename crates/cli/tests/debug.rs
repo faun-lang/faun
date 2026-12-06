@@ -26,7 +26,7 @@ const WRITTEN: &str = "[main.fn:4] n = 1\n\
     [main.fn:11] total([1, 2, 3], 0) = 14\n";
 
 #[test]
-fn with_debug_each_dbg_writes_where_it_is_and_what_it_was_handed() {
+fn dbg_writes_location_and_value() {
     let package = Package::new("dbg-shown", WALK);
     for target in ["x86_64-linux", "wasm32-wasi", "mos6502-sim65"] {
         let Ran {
@@ -46,7 +46,7 @@ fn with_debug_each_dbg_writes_where_it_is_and_what_it_was_handed() {
 }
 
 #[test]
-fn without_debug_a_dbg_is_what_it_was_handed_and_writes_nothing() {
+fn dbg_without_debug_is_silent() {
     let package = Package::new("dbg-hidden", WALK);
     let Ran {
         status,
@@ -57,7 +57,7 @@ fn without_debug_a_dbg_is_what_it_was_handed_and_writes_nothing() {
 }
 
 #[test]
-fn a_test_with_debug_writes_what_its_expectations_dbg() {
+fn test_writes_expectation_dbg() {
     let package = Package::new("dbg-tested", WALK);
     let Ran {
         status,
@@ -75,7 +75,7 @@ fn a_test_with_debug_writes_what_its_expectations_dbg() {
 }
 
 #[test]
-fn a_dbg_may_stand_on_a_line_of_its_own() {
+fn dbg_stands_on_own_line() {
     let package = Package::new(
         "dbg-alone",
         r"total : List(Nat) -> Nat

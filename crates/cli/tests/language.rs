@@ -1474,7 +1474,7 @@ const RUNNING: &[Program] = &[
 ];
 
 #[test]
-fn programs_answer_what_they_say() {
+fn programs_return_expected() {
     for Program {
         name,
         source,
@@ -1486,7 +1486,7 @@ fn programs_answer_what_they_say() {
 }
 
 #[test]
-fn a_list_dropped_past_its_end_grows_from_nothing() {
+fn drop_past_end_is_empty() {
     let package = Package::new(
         "dropped-past-the-end",
         r"
@@ -1505,7 +1505,7 @@ fn a_list_dropped_past_its_end_grows_from_nothing() {
 }
 
 #[test]
-fn wrapping_uses_a_library_types_natural_projection() {
+fn wrapping_uses_projection() {
     let package = Package::new(
         "wrapping-a-natural-projection",
         r"

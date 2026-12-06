@@ -52,7 +52,7 @@ fn measure_step_cost(package: &Package, len: u64) -> Stepped {
 }
 
 #[test]
-fn a_list_joined_to_a_run_of_itself_grows_where_it_lies() {
+fn self_join_grows_in_place() {
     // LZ77's copy: three bytes from a distance back.
     let package = Package::new(
         "in-place-run",
@@ -91,7 +91,7 @@ fn a_list_joined_to_a_run_of_itself_grows_where_it_lies() {
 }
 
 #[test]
-fn a_run_of_words_joined_to_its_list_keeps_every_claim() {
+fn word_run_join_keeps_claims() {
     // The elements are counted, so each copied word is claimed again.
     let package = Package::new(
         "in-place-words",
@@ -122,7 +122,7 @@ fn a_run_of_words_joined_to_its_list_keeps_every_claim() {
 }
 
 #[test]
-fn a_read_beside_a_write_of_the_same_list_is_made_before_it() {
+fn reads_before_write() {
     // Hash chains' insert: the second field reads the head that the first
     // field writes over, so the read is evaluated first.
     let package = Package::new(
@@ -167,7 +167,7 @@ fn a_read_beside_a_write_of_the_same_list_is_made_before_it() {
 }
 
 #[test]
-fn an_element_read_out_and_written_back_grows_where_it_lies() {
+fn element_write_back_in_place() {
     // Radix sort's buckets. Every bucket starts as one list shared four
     // times, so its first append copies it and later appends grow it in place.
     let package = Package::new(
@@ -215,7 +215,7 @@ fn an_element_read_out_and_written_back_grows_where_it_lies() {
 }
 
 #[test]
-fn an_element_written_back_leaves_every_kept_list_as_it_was() {
+fn write_back_keeps_old_lists() {
     let package = Package::new(
         "in-place-kept",
         r#"
@@ -252,7 +252,7 @@ fn an_element_written_back_leaves_every_kept_list_as_it_was() {
 }
 
 #[test]
-fn a_front_built_again_from_its_own_pieces_is_written_where_it_lies() {
+fn rebuilt_front_in_place() {
     let package = Package::new(
         "in-place-front",
         r#"
@@ -330,7 +330,7 @@ fn assert_written_over(package: &Package) {
 
 /// A 16-bit target builds the front instead, as it is short of room.
 #[test]
-fn a_front_counted_out_over_a_list_is_written_where_it_lies() {
+fn counted_front_in_place() {
     let package = Package::new(
         "in-place-counted-front",
         r#"

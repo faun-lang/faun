@@ -12,7 +12,7 @@ use support::{Checked, Exited, Package};
 
 /// Expectations are numbered in the order their modules were loaded.
 #[test]
-fn a_test_build_asks_every_expectation_in_the_package() {
+fn runs_every_expectation() {
     let package = Package::new(
         "expectations",
         "import halves {half}
@@ -47,7 +47,7 @@ fn a_test_build_asks_every_expectation_in_the_package() {
 /// without nesting a level per expectation, so building it needs no deeper
 /// a stack than a test's thread has.
 #[test]
-fn a_package_of_thousands_of_expectations_is_asked() {
+fn runs_thousands_of_expectations() {
     let expectation_count = 3000;
     let failing = 2345;
     let mut source = String::from("main!(host) -> host.exit!(0)\n");
@@ -65,7 +65,7 @@ fn a_package_of_thousands_of_expectations_is_asked() {
 }
 
 #[test]
-fn an_expect_directly_beneath_a_definition_is_its_example() {
+fn expect_below_definition_is_example() {
     let package = Package::new(
         "examples",
         "double : Nat -> Nat
@@ -108,7 +108,7 @@ fn an_expect_directly_beneath_a_definition_is_its_example() {
 /// Ori's record builders work the same way: the signature decides, not the
 /// name.
 #[test]
-fn a_record_literal_builds_through_a_pairing() {
+fn record_literal_uses_pairing() {
     let package = Package::new(
         "record-builder",
         "both : (Result(a, e), Result(b, e), (a, b) -> c) -> Result(c, e)
@@ -127,7 +127,7 @@ fn a_record_literal_builds_through_a_pairing() {
 
 /// Generated expressions must not need spare bytes in their source span.
 #[test]
-fn record_builders_do_not_depend_on_whitespace() {
+fn record_builders_ignore_whitespace() {
     for (name, padding) in [("compact", String::new()), ("padded", " ".repeat(300))] {
         let package = Package::new(
             &format!("record-builder-{name}"),
@@ -147,7 +147,7 @@ fn record_builders_do_not_depend_on_whitespace() {
 }
 
 #[test]
-fn a_method_without_a_signature_is_called_with_a_dot() {
+fn unsigned_method_dot_call() {
     let package = Package::new(
         "unsigned-method",
         "import boxes {Box}
@@ -163,7 +163,7 @@ fn a_method_without_a_signature_is_called_with_a_dot() {
 }
 
 #[test]
-fn an_operator_reaches_a_method_without_a_signature() {
+fn operator_reaches_unsigned_method() {
     let package = Package::new(
         "unsigned-operator",
         "Pair : {a: Nat, b: Nat}.(
@@ -184,7 +184,7 @@ fn an_operator_reaches_a_method_without_a_signature() {
 }
 
 #[test]
-fn a_generic_field_read_is_met_by_any_type_having_the_field() {
+fn generic_field_read_any_type() {
     let package = Package::new(
         "generic-field",
         "Point : {x: Nat, y: Nat}.(
@@ -216,7 +216,7 @@ fn a_generic_field_read_is_met_by_any_type_having_the_field() {
 }
 
 #[test]
-fn a_generic_field_read_reaches_across_modules() {
+fn generic_field_read_across_modules() {
     let package = Package::new(
         "generic-field-modules",
         "import shapes {Point, x_of}
@@ -237,7 +237,7 @@ fn a_generic_field_read_reaches_across_modules() {
 }
 
 #[test]
-fn a_bare_read_is_the_field_before_the_method() {
+fn bare_read_prefers_field() {
     let package = Package::new(
         "bare-read",
         "Both : {a: Nat}.(
@@ -260,7 +260,7 @@ fn a_bare_read_is_the_field_before_the_method() {
 /// The expected strings follow Ori: a record's fields in the order of their
 /// names, and each member by its own `to_str`, so a string is quoted.
 #[test]
-fn records_and_tuples_say_themselves() {
+fn records_and_tuples_print() {
     let package = Package::new(
         "structural-to-str",
         "expect {y: 2, x: 1}.to_str() == \"{x: 1, y: 2}\"
@@ -271,7 +271,7 @@ fn records_and_tuples_say_themselves() {
 }
 
 #[test]
-fn a_result_that_cannot_fail_is_shown_and_compared() {
+fn infallible_result_compares() {
     let package = Package::new(
         "empty-row",
         "never : Result(Nat, [])
@@ -284,7 +284,7 @@ fn a_result_that_cannot_fail_is_shown_and_compared() {
 }
 
 #[test]
-fn an_undecided_type_only_read_defaults_to_the_empty_row() {
+fn unknown_read_defaults_to_empty_row() {
     let package = Package::new(
         "undecided-row",
         "stub(_) -> Ok(\"\")
@@ -300,7 +300,7 @@ fn an_undecided_type_only_read_defaults_to_the_empty_row() {
 ///
 /// A constructor exported without `.*` is rejected: see `refused/`.
 #[test]
-fn a_constructor_is_imported_by_itself() {
+fn imports_constructor_alone() {
     let package = Package::new(
         "constructor-import",
         "import shapes {Circle, area}
@@ -316,14 +316,14 @@ fn a_constructor_is_imported_by_itself() {
 }
 
 #[test]
-fn a_package_without_expectations_has_nothing_to_ask() {
+fn no_expectations_runs_nothing() {
     let package = Package::new("no-expectations", "main!(host) -> host.exit!(0)");
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(0));
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
-fn a_failing_expectation_is_told_as_a_diagnostic() {
+fn reports_failing_expectation() {
     let package = Package::new(
         "failing-expectation",
         "expect 1 + 1 == 2
@@ -355,7 +355,7 @@ fn a_failing_expectation_is_told_as_a_diagnostic() {
 }
 
 #[test]
-fn a_failed_comparison_says_both_sides() {
+fn failed_comparison_shows_both() {
     let package = Package::new(
         "failed-comparison",
         "Level : Nat.(
@@ -399,7 +399,7 @@ fn a_failed_comparison_says_both_sides() {
 }
 
 #[test]
-fn the_expectation_that_runs_out_of_steps_is_named() {
+fn names_expectation_out_of_steps() {
     let package = Package::new(
         "out-of-steps",
         "count : (Nat, Nat) -> Nat
@@ -429,7 +429,7 @@ fn the_expectation_that_runs_out_of_steps_is_named() {
 }
 
 #[test]
-fn the_standard_library_holds_its_expectations() {
+fn standard_library_passes() {
     let Checked { failed, count } = support::test_file(faun_frontend::standard_path());
     assert!(count > 0);
     assert_eq!(failed, Vec::<String>::new());
@@ -441,7 +441,7 @@ fn the_standard_library_holds_its_expectations() {
     all(target_arch = "aarch64", target_os = "macos")
 ))]
 #[test]
-fn the_cli_checks_the_standard_library_from_source() {
+fn checks_standard_library_source() {
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/standard");
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
         .env("FAUN_STD", &source)
@@ -466,7 +466,7 @@ fn the_cli_checks_the_standard_library_from_source() {
 /// because neither the 6502 nor wasm32 yet computes a 64-bit word at run
 /// time.
 #[test]
-fn wide_words_work_bit_by_bit() {
+fn wide_words_bitwise() {
     let package = Package::new(
         "wide-words",
         "expect U64.of_nat(1).shift_left(63).rotate_left(1) == 1
@@ -479,7 +479,7 @@ fn wide_words_work_bit_by_bit() {
 }
 
 #[test]
-fn a_dependency_is_called_and_its_expectations_are_its_own() {
+fn dependency_keeps_own_expectations() {
     let package = Package::new(
         "with-dependency",
         "package {uses: {shapes: \"vendor/shapes\"}}
@@ -501,7 +501,7 @@ fn a_dependency_is_called_and_its_expectations_are_its_own() {
 }
 
 #[test]
-fn floats_read_add_divide_and_say_themselves() {
+fn floats_parse_compute_and_print() {
     let package = Package::new(
         "floats",
         "third : F32
@@ -536,7 +536,7 @@ const BITWISE: [(&str, &str); 4] = [
 /// The numbers come from standard input so that nothing evaluates them
 /// before the program runs.
 #[test]
-fn bitwise_and_powers_of_numbers_read_at_run_time() {
+fn runtime_bitwise_and_powers() {
     let package = Package::new(
         "bitwise-input",
         "main!(host) -> host.run_stdin!(app)
@@ -574,7 +574,7 @@ fn bitwise_and_powers_of_numbers_read_at_run_time() {
 /// The float comes from standard input so that nothing evaluates it before
 /// the program runs.
 #[test]
-fn a_float_is_read_from_standard_input() {
+fn reads_float_from_stdin() {
     let package = Package::new(
         "float-input",
         "main!(host) -> host.run_stdin!(app)
@@ -609,7 +609,7 @@ fn a_float_is_read_from_standard_input() {
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 #[ignore = "longer than the rest of the suite; run with --run-ignored only"]
-fn floats_keep_the_ieee_contract() {
+fn floats_follow_ieee() {
     let floats =
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../frontend/examples/floats");
     for (entry, count) in [("f32.fn", 105), ("f64.fn", 75)] {

@@ -32,7 +32,7 @@ impl Drop for Package {
 }
 
 #[test]
-fn a_library_is_checked_by_the_frontend_alone_and_has_no_barb() {
+fn library_checks_frontend_only() {
     let package = Package::new("library", "double : Nat -> Nat\ndouble(n) -> n + n\n");
     assert!(matches!(
         faun_frontend::check_package(&package.entry(), &faun_driver::platform(&X86_64Linux))
@@ -53,7 +53,7 @@ fn a_library_is_checked_by_the_frontend_alone_and_has_no_barb() {
 }
 
 #[test]
-fn an_application_builds_only_what_main_reaches() {
+fn builds_only_reachable() {
     let package = Package::new(
         "unused",
         "import std.host {Host}\n\nunused : Nat -> Nat\nunused(n) -> n * 3\n\n\
@@ -72,7 +72,7 @@ fn an_application_builds_only_what_main_reaches() {
 /// yet it bounds the field: a number read back out of the wrapper is a word
 /// below the guard's bound, not a natural of any size.
 #[test]
-fn a_guard_worked_out_into_a_bool_bounds_what_its_match_builds() {
+fn bool_guard_bounds_match() {
     let package = Package::new(
         "guarded",
         "import std.host {Host}\n\n\
@@ -103,7 +103,7 @@ fn a_guard_worked_out_into_a_bool_bounds_what_its_match_builds() {
 }
 
 #[test]
-fn what_a_loop_asks_of_a_value_every_caller_hands_it_is_folded() {
+fn folds_shared_loop_argument() {
     let package = Package::new(
         "invariant",
         "import std.host {Host}\n\n\
@@ -123,7 +123,7 @@ fn what_a_loop_asks_of_a_value_every_caller_hands_it_is_folded() {
 }
 
 #[test]
-fn a_loop_handed_different_strings_is_copied_for_each_where_that_decides_something() {
+fn specializes_loop_per_string() {
     let seek = "seek : (List(U8), Nat) -> Nat\n\
                 seek(name, _) if name.contains(0) -> 1\n\
                 seek(_, 0) -> 0\n\
@@ -158,7 +158,7 @@ fn a_loop_handed_different_strings_is_copied_for_each_where_that_decides_somethi
 }
 
 #[test]
-fn a_definition_taking_a_function_is_compiled_where_it_is_called() {
+fn inlines_higher_order_definition() {
     let package = Package::new(
         "higher-order",
         "twice : (Nat -> Nat, Nat) -> Nat\ntwice(f, n) -> f(f(n))\n\nmain!(host) -> host.exit!(0)\n",
@@ -170,7 +170,7 @@ fn a_definition_taking_a_function_is_compiled_where_it_is_called() {
 
 /// Clauses that leave a case unmatched are in `refused/`.
 #[test]
-fn clauses_that_cover_every_case_are_accepted() {
+fn accepts_exhaustive_clauses() {
     let covered = Package::new(
         "covered",
         "sign : Int -> Nat\nsign(0) -> 0\nsign(Pos(Succ(_))) -> 1\nsign(NegSucc(_)) -> 2\n",
@@ -179,7 +179,7 @@ fn clauses_that_cover_every_case_are_accepted() {
 }
 
 #[test]
-fn a_generic_definition_nothing_calls_is_judged_at_the_empty_type() {
+fn checks_uncalled_generic() {
     let total = Package::new(
         "length",
         "length : List(a) -> Nat\nlength([]) -> 0\nlength([_, *rest]) -> 1 + length(rest)\n\nmain!(host) -> host.exit!(0)\n",
@@ -209,7 +209,7 @@ fn create_with_dependency(name: &str, entry: &str) -> Package {
 /// A dependency's expectations are its package's, not the one depending on
 /// it.
 #[test]
-fn a_package_imports_the_root_of_one_it_depends_on() {
+fn imports_dependency_root() {
     let package = create_with_dependency(
         "dependency",
         "package {\n  uses: {\n    shapes: \"vendor/shapes/shapes\",\n  },\n}\n\nimport shapes {double_square}\n\neight : Nat\neight = double_square(2)\n\nexpect eight == 8\n",
@@ -222,7 +222,7 @@ fn a_package_imports_the_root_of_one_it_depends_on() {
 }
 
 #[test]
-fn a_test_dependency_is_reached_by_expectations_and_their_helpers() {
+fn test_dependency_reachable() {
     let package = create_with_dependency(
         "test-dependency",
         "package {\n  faun: \"0.1\",\n  test_uses: {shapes: \"vendor/shapes/shapes\"},\n}\n\n\
@@ -242,7 +242,7 @@ fn a_test_dependency_is_reached_by_expectations_and_their_helpers() {
 /// the arm where the left has not decided, even where the right has lines of
 /// its own; `a.or(b)` and `Bool.and(a, b)` evaluate both sides first.
 #[test]
-fn only_the_operators_on_bool_leave_their_right_side_unworked() {
+fn bool_operators_short_circuit() {
     let package = Package::new(
         "connectives",
         "spin : Nat -> Bool\nspin(n) -> spin(n)\n\n\

@@ -260,13 +260,13 @@ fn check_program(source: &Path, input: Input, backend: Backend, scratch: &Path) 
 }
 
 #[test]
-fn walked_floats_write_what_recognized_floats_write_on_x86_64() {
+fn match_recognized_on_x86_64() {
     check(Backend::X86);
 }
 
 /// On wasm32 every float operation runs its body anyway; recognizing one
 /// only lets the compiler fold it with the host's arithmetic.
 #[test]
-fn walked_floats_write_what_recognized_floats_write_on_wasm32() {
+fn match_recognized_on_wasm32() {
     check(Backend::Wasm);
 }
