@@ -1,0 +1,2 @@
+xs : List(Nat)
+xs = ["one", 2, "three"]

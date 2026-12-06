@@ -1,0 +1,7 @@
+error: mismatched types
+ --> a_list_is_marked_at_the_copied_list_that_differs.fn:2:20
+  |
+1 | f : List(Str) -> List(Nat)
+  |                  --------- expected because of this return type
+2 | f(rest) -> [1, 2, *rest]
+  |                    ^^^^ expected `List(Nat)`, found `List(Str)`

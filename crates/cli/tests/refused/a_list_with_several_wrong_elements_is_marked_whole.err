@@ -1,0 +1,7 @@
+error: mismatched types
+ --> a_list_with_several_wrong_elements_is_marked_whole.fn:2:6
+  |
+1 | xs : List(Nat)
+  |      --------- expected because of this type
+2 | xs = ["one", 2, "three"]
+  |      ^^^^^^^^^^^^^^^^^^^ expected `List(Nat)`, found `List(Str)`

@@ -276,87 +276,150 @@ impl Checker<'_> {
     ) -> PassError {
         let mut wrong = Part {
             expression,
-            actual: self.infer.resolve(actual),
             expected: self.infer.resolve(expected),
         };
+        let mut actual = *actual;
         if matches!(reason, Mismatch::Reason(INCOMPATIBLE)) {
-            while let Some(part) = wrong.only_differing() {
+            while let Some(part) = self.only_wrong_part(module, wrong) {
                 wrong = part;
+                actual = self.type_of(part.expression);
             }
         }
-        let span = wrong.expression.span;
-        self.mismatch(module, span, &wrong.actual, &wrong.expected, reason)
+        self.mismatch(
+            module,
+            wrong.expression.span,
+            &actual,
+            &wrong.expected,
+            reason,
+        )
+    }
+
+    fn only_wrong_part<'e>(&self, module: ModuleId, whole: Part<'e>) -> Option<Part<'e>> {
+        let parts = self.parts(whole)?;
+        let wrong = |evidence| -> Vec<Part<'e>> {
+            let wrong = |part: &&Part<'e>| self.is_wrong(module, **part, evidence);
+            parts.iter().filter(wrong).copied().collect()
+        };
+        let mut known = wrong(Evidence::Known);
+        if known.is_empty() {
+            known = wrong(Evidence::Any);
+        }
+        match known[..] {
+            [part] => Some(part),
+            _ => None,
+        }
+    }
+
+    /// Elements share one inferred type, so each is judged by what is written:
+    /// in `[1, "a"]`, `1` was inferred to be a `Str` but can be a `Nat`.
+    fn is_wrong(&self, module: ModuleId, part: Part<'_>, evidence: Evidence) -> bool {
+        let Part {
+            expression,
+            expected,
+        } = part;
+        let span = expression.span;
+        if self.is_numeral(ModuleSite { module, span }) {
+            return evidence == Evidence::Any && !self.is_numeric(expected);
+        }
+        // The fields an update copies can be wrong too.
+        if !matches!(expression.kind, h::ExprKind::Update(..))
+            && let Some(parts) = self.parts(part)
+        {
+            return parts
+                .into_iter()
+                .any(|part| self.is_wrong(module, part, evidence));
+        }
+        let was_unknown = self.causes.contains_key(&ModuleSite { module, span });
+        (evidence == Evidence::Any || !was_unknown) && differ(self.type_of(expression), expected)
+    }
+
+    fn type_of(&self, expression: &h::Expr) -> Ty {
+        let typed = self
+            .expression_types
+            .iter()
+            .rev()
+            .find(|typed| typed.site == expression.site)
+            .expect("a checked expression has a type");
+        self.infer.resolve(typed.ty)
+    }
+
+    /// The parts of a written value, if it has the form that is expected.
+    fn parts<'e>(
+        &self,
+        Part {
+            expression,
+            expected,
+        }: Part<'e>,
+    ) -> Option<Vec<Part<'e>>> {
+        match (&expression.kind, expected.view()) {
+            (h::ExprKind::Block(body), _) => Some(vec![Part {
+                expression: &body.result,
+                expected,
+            }]),
+            (h::ExprKind::List(elements, rest), View::Named(name, &[element]))
+                if name == self.prelude.list =>
+            {
+                let elements = elements.iter().map(|expression| Part {
+                    expression,
+                    expected: element,
+                });
+                let rest = rest.as_deref().map(|expression| Part {
+                    expression,
+                    expected,
+                });
+                Some(elements.chain(rest).collect())
+            }
+            (h::ExprKind::Record(written), View::Record(fields, tail)) => {
+                let is_complete = tail.is_some() || written.len() == fields.len();
+                let has_all = fields
+                    .iter()
+                    .all(|(name, _)| entry(written, *name).is_some());
+                (is_complete && has_all).then(|| named_parts(written, fields))
+            }
+            (h::ExprKind::Update(_, written), View::Record(fields, _)) => {
+                Some(named_parts(written, fields))
+            }
+            (h::ExprKind::Tuple(written), View::Tuple(members)) => positional(written, members),
+            (h::ExprKind::Call(head, written), View::Variants(tags, _)) => match head.kind {
+                h::ExprKind::Tag(label) => positional(written, entry(tags, label)?),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 }
 
+#[derive(Clone, Copy)]
 struct Part<'e> {
     expression: &'e h::Expr,
-    actual: Ty,
     expected: Ty,
 }
 
-impl Part<'_> {
-    fn only_differing(&self) -> Option<Self> {
-        let mut differing = self
-            .parts()
-            .into_iter()
-            .filter(|part| differ(part.actual, part.expected));
-        let first = differing.next()?;
-        differing.next().is_none().then_some(first)
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Evidence {
+    /// Types that were known before anything was expected of them.
+    Known,
+    Any,
+}
 
-    fn parts(&self) -> Vec<Self> {
-        match (
-            &self.expression.kind,
-            self.actual.view(),
-            self.expected.view(),
-        ) {
-            (
-                h::ExprKind::Record(written) | h::ExprKind::Update(_, written),
-                View::Record(actual, _),
-                View::Record(expected, _),
-            ) => written
-                .iter()
-                .filter_map(|(name, expression)| {
-                    Some(Part {
-                        expression,
-                        actual: *entry(actual, *name)?,
-                        expected: *entry(expected, *name)?,
-                    })
-                })
-                .collect(),
-            (h::ExprKind::Tuple(written), View::Tuple(actual), View::Tuple(expected)) => {
-                Self::positional(written, actual, expected)
-            }
-            (
-                h::ExprKind::Call(head, written),
-                View::Variants(actual, _),
-                View::Variants(expected, _),
-            ) => {
-                let h::ExprKind::Tag(label) = head.kind else {
-                    return Vec::new();
-                };
-                match (entry(actual, label), entry(expected, label)) {
-                    (Some(actual), Some(expected)) => Self::positional(written, actual, expected),
-                    _ => Vec::new(),
-                }
-            }
-            _ => Vec::new(),
-        }
-    }
-
-    fn positional<'e>(written: &'e [h::Expr], actual: &[Ty], expected: &[Ty]) -> Vec<Part<'e>> {
-        written
-            .iter()
-            .zip(actual)
-            .zip(expected)
-            .map(|((expression, actual), expected)| Part {
+fn named_parts<'e>(written: &'e [(Symbol, h::Expr)], fields: &[(Symbol, Ty)]) -> Vec<Part<'e>> {
+    written
+        .iter()
+        .filter_map(|(name, expression)| {
+            Some(Part {
                 expression,
-                actual: *actual,
-                expected: *expected,
+                expected: *entry(fields, *name)?,
             })
-            .collect()
-    }
+        })
+        .collect()
+}
+
+fn positional<'e>(written: &'e [h::Expr], types: &[Ty]) -> Option<Vec<Part<'e>>> {
+    let parts = written.iter().zip(types).map(|(expression, ty)| Part {
+        expression,
+        expected: *ty,
+    });
+    (written.len() == types.len()).then(|| parts.collect())
 }
 
 pub(super) fn entry<T>(entries: &[(Symbol, T)], name: Symbol) -> Option<&T> {
