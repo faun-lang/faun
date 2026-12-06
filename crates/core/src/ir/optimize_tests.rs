@@ -41,7 +41,7 @@ const fn is_if(op: &Op) -> bool {
     matches!(*op, Op::If { .. })
 }
 
-fn tagged(tags: (u64, u64)) -> Program {
+fn tagged([then_tag, else_tag]: [u64; 2]) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let three = opaque(b, 3);
@@ -51,11 +51,11 @@ fn tagged(tags: (u64, u64)) -> Program {
             test,
             &[BIT],
             |b| {
-                let held = b.constant(BIT, tags.0);
+                let held = b.constant(BIT, then_tag);
                 b.yield_(&[held]);
             },
             |b| {
-                let held = b.constant(BIT, tags.1);
+                let held = b.constant(BIT, else_tag);
                 b.yield_(&[held]);
             },
         )[0];
@@ -84,7 +84,7 @@ fn arms(b: &mut super::Builder, condition: ValueId) -> ValueId {
 
 #[test]
 fn branches_directly_on_comparison() {
-    let held = settled(&tagged((1, 0)));
+    let held = settled(&tagged([1, 0]));
     assert_eq!(count(&held, is_if), 1, "one branch, not two");
     assert_eq!(
         count(&held, |op| matches!(
@@ -103,7 +103,7 @@ fn branches_directly_on_comparison() {
 /// Constructor order can differ from the order used by the comparison.
 #[test]
 fn preserves_tag_arm_order_when_fusing() {
-    for (tags, answer) in [((1, 0), 20u8), ((0, 1), 10)] {
+    for (tags, answer) in [([1, 0], 20u8), ([0, 1], 10)] {
         let held = settled(&tagged(tags));
         assert_eq!(count(&held, is_if), 1);
         assert_eq!(returns(&held), BigUint::from(answer), "tags {tags:?}");
@@ -112,7 +112,7 @@ fn preserves_tag_arm_order_when_fusing() {
 
 #[test]
 fn skips_fusing_noncomparison_tag() {
-    let held = settled(&tagged((1, 1)));
+    let held = settled(&tagged([1, 1]));
     assert_eq!(count(&held, is_if), 2, "neither branch is the other");
 }
 
@@ -255,7 +255,7 @@ fn removes_unused_pure_branch() {
 
 #[test]
 fn runs_optimization_stages_independently() {
-    let p = tagged((1, 0));
+    let p = tagged([1, 0]);
     let fused = super::simplify::simplify(&p);
     assert_eq!(count(&fused, is_if), 2, "the tag is written and unread");
     let swept = super::prune::prune(&p);

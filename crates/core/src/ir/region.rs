@@ -220,15 +220,24 @@ fn caller_roots(p: &Program, constructors: &HashSet<FunctionId>) -> HashMap<Valu
     roots
 }
 
+#[derive(Clone, Copy)]
+enum AllocationSites {
+    Ordinary,
+    Regional,
+}
+
 impl Plan {
     fn shapes<'a>(
         &'a self,
         p: &'a Program,
-        regional: bool,
+        sites: AllocationSites,
     ) -> impl Iterator<Item = super::ShapeId> + 'a {
         p.functions
             .iter_enumerated()
-            .filter(move |(id, _)| self.constructors.contains(id) == regional)
+            .filter(move |(id, _)| match sites {
+                AllocationSites::Ordinary => !self.constructors.contains(id),
+                AllocationSites::Regional => self.constructors.contains(id),
+            })
             .filter_map(|(_, f)| f.body())
             .flat_map(|body| p.every(body))
             .filter_map(|op| match *op {
@@ -258,12 +267,12 @@ impl Plan {
                 return None;
             }
         }
-        let mut shapes = self.shapes(p, false);
+        let mut shapes = self.shapes(p, AllocationSites::Ordinary);
         let fixed: Vec<_> = packed[shapes.next()?.index()].managed().collect();
         if fixed.len() <= 1
             && shapes.all(|s| packed[s.index()].managed().eq(fixed.iter().copied()))
             && self
-                .shapes(p, true)
+                .shapes(p, AllocationSites::Regional)
                 .any(|s| !packed[s.index()].managed().eq(fixed.iter().copied()))
         {
             Some(fixed)

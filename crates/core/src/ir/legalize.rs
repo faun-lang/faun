@@ -565,8 +565,9 @@ fn inspect(
                     needs.insert(Helper::Compare);
                 }
                 Op::Convert { value } => {
-                    let classes = (source.class(value), source.class(results[0]));
-                    if let Some(helper) = conversion(classes, config.word_bits)? {
+                    let from = source.class(value);
+                    let to = source.class(results[0]);
+                    if let Some(helper) = conversion(from, to, config.word_bits)? {
                         needs.insert(helper);
                     }
                 }
@@ -583,8 +584,8 @@ fn inspect(
 }
 
 /// The helper converting a value of one class to another asks for, if any.
-fn conversion(classes: (Class, Class), word_bits: u16) -> Result<Option<Helper>, String> {
-    Ok(match classes {
+fn conversion(from: Class, to: Class, word_bits: u16) -> Result<Option<Helper>, String> {
+    Ok(match (from, to) {
         (Class::Address, Class::Natural) | (Class::Natural, Class::Address) => {
             return Err("addresses cannot be reinterpreted as naturals or vice versa".into());
         }

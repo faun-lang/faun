@@ -272,7 +272,7 @@ fn releases_last_use_in_each_branch() {
             _ => None,
         })
         .unwrap();
-    let branch = (then_region, else_region);
+    let branch = [then_region, else_region];
     let releases = |region| releases_in(&scalar, region, release, branch);
     assert_eq!(releases(body), 0, "{}", scalar.render());
     assert_eq!(releases(then_region), 1, "{}", scalar.render());
@@ -285,7 +285,7 @@ fn releases_in(
     scalar: &Program,
     region: RegionId,
     release: FunctionId,
-    skip: (RegionId, RegionId),
+    skip: [RegionId; 2],
 ) -> usize {
     scalar
         .walk(region)
@@ -295,7 +295,7 @@ fn releases_in(
                 then_region,
                 else_region,
                 ..
-            } if (then_region, else_region) != skip => {
+            } if [then_region, else_region] != skip => {
                 releases_in(scalar, then_region, release, skip)
                     + releases_in(scalar, else_region, release, skip)
             }

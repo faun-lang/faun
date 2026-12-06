@@ -21,6 +21,13 @@ enum Value {
     Choice(usize, Vec<(CtorId, usize)>),
 }
 
+#[derive(Clone, Copy)]
+struct FloatLimits {
+    format: Format,
+    sign: u64,
+    infinity: u64,
+}
+
 struct Analysis<'a> {
     program: &'a Program,
     operations: &'a [Option<Operation>],
@@ -170,14 +177,18 @@ impl Analysis<'_> {
         }
     }
 
-    fn limits(&self, limit: usize) -> Option<(Format, u64, u64)> {
+    fn limits(&self, limit: usize) -> Option<FloatLimits> {
         Some(match self.number(limit)? {
-            0x8000_0000 => (Format::Binary32, 0x8000_0000, 0x7f80_0000),
-            0x8000_0000_0000_0000 => (
-                Format::Binary64,
-                0x8000_0000_0000_0000,
-                0x7ff0_0000_0000_0000,
-            ),
+            0x8000_0000 => FloatLimits {
+                format: Format::Binary32,
+                sign: 0x8000_0000,
+                infinity: 0x7f80_0000,
+            },
+            0x8000_0000_0000_0000 => FloatLimits {
+                format: Format::Binary64,
+                sign: 0x8000_0000_0000_0000,
+                infinity: 0x7ff0_0000_0000_0000,
+            },
             _ => return None,
         })
     }
@@ -200,7 +211,8 @@ impl Analysis<'_> {
         else {
             return None;
         };
-        let (format, sign, infinity) = self.limits(limit)?;
+        let limits = self.limits(limit)?;
+        let FloatLimits { format, sign, .. } = limits;
         let Value::Choice(_, ref arms) = self.values[observed] else {
             return None;
         };
@@ -214,7 +226,7 @@ impl Analysis<'_> {
             {
                 continue;
             }
-            let select = |category| self.select(observed, raw, (sign, infinity), category, 16);
+            let select = |category| self.select(observed, raw, limits, category, 16);
             if select(0) != Some(raw) || select(1) != Some(raw) {
                 continue;
             }
@@ -253,7 +265,7 @@ impl Analysis<'_> {
         &self,
         id: usize,
         raw: usize,
-        limits: (u64, u64),
+        limits: FloatLimits,
         category: u8,
         depth: u8,
     ) -> Option<usize> {
@@ -265,7 +277,8 @@ impl Analysis<'_> {
         let tag = match self.values[selected] {
             Value::Number(n) => n,
             Value::Natural(operation, left, right)
-                if self.magnitude(left, raw, limits.0) && self.number(right) == Some(limits.1) =>
+                if self.magnitude(left, raw, limits.sign)
+                    && self.number(right) == Some(limits.infinity) =>
             {
                 let ctor = match operation {
                     Operation::LessThan { yes, no } => {
