@@ -3,11 +3,3 @@ error: this `(` needs a closing `)`
   |
 1 | double(n) -> (
   |              ^
-
-error: this line defines nothing
- --> an_unclosed_block_is_marked_where_it_opens.fn:3:3
-  |
-3 |   m
-  |   ^
-  |
-  = help: write a body of several lines in parentheses: `-> ( … )`
