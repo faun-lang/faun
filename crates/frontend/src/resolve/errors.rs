@@ -87,22 +87,6 @@ pub(super) enum ResolveError {
         value: String,
     },
 
-    SumPatternOutsideParameters {
-        sum: String,
-    },
-    SumPatternTwice {
-        sum: String,
-    },
-    SumPatternFields {
-        sum: String,
-        bound: usize,
-        constructor: String,
-        carried: usize,
-    },
-    SumBuiltWithoutPattern {
-        sum: String,
-    },
-
     RepeatedField {
         field: String,
     },
@@ -340,41 +324,6 @@ impl From<ResolveError> for PassError {
                 Self::from(format!("`=={name}` cannot compare the whole value"))
                     .note("a pattern's `==` compares one part of the value")
                     .help(format!("compare the values directly: `{value} == {name}`"))
-            }
-
-            E::SumPatternOutsideParameters { sum } => {
-                Self::from(format!("`{sum}(…)` cannot match every constructor here"))
-                    .note("a type's name matches every constructor only in clause parameters")
-                    .help("destructure the value in a clause of its own")
-            }
-            E::SumPatternTwice { sum } => {
-                Self::from(format!("this clause destructures `{sum}(…)` twice"))
-                    .note(format!(
-                        "`{sum}(…)` in the body rebuilds the one constructor the clause matched"
-                    ))
-                    .help("match the constructors instead")
-            }
-            E::SumPatternFields {
-                sum,
-                bound,
-                constructor,
-                carried,
-            } => Self::from(format!(
-                "`{constructor}` has {}, but `{sum}(…)` binds {bound}",
-                counted(carried, "field")
-            ))
-            .note(format!(
-                "`{sum}(…)` matches every constructor, so each needs as many fields as it binds"
-            ))
-            .help("match the constructors instead"),
-            E::SumBuiltWithoutPattern { sum } => {
-                Self::from(format!("`{sum}(…)` has no constructor to build here"))
-                    .note(format!(
-                        "`{sum}(…)` rebuilds the constructor that `{sum}(…)` matched in the clause's parameters"
-                    ))
-                    .help(format!(
-                        "write the constructor, or match `{sum}(…)` in the clause's parameters"
-                    ))
             }
 
             E::RepeatedField { field } => {

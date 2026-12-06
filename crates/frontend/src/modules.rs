@@ -35,8 +35,6 @@ pub struct TypeBinding {
     pub canonical: Symbol,
     #[serde(serialize_with = "crate::sorted::map")]
     pub constructors: HashMap<Symbol, Symbol>,
-    /// This lists visible sum constructors in declaration order.
-    pub variants: Vec<(Symbol, usize)>,
     #[serde(serialize_with = "crate::sorted::map")]
     pub methods: HashMap<Symbol, Symbol>,
     pub alias: bool,
@@ -1051,7 +1049,6 @@ fn declarations(
                     TypeBinding {
                         canonical,
                         constructors: HashMap::default(),
-                        variants: Vec::new(),
                         methods: HashMap::default(),
                         alias: true,
                     },
@@ -1093,7 +1090,6 @@ fn declare_data(
     let mut binding = TypeBinding {
         canonical,
         constructors: HashMap::default(),
-        variants: Vec::new(),
         methods: HashMap::default(),
         alias: false,
     };
@@ -1117,7 +1113,6 @@ fn declare_data(
                         .label("declared again here"));
                 }
                 claim(&mut own.constructors, spelling, canonical);
-                binding.variants.push((canonical, constructor.fields.len()));
             }
         }
         DataRepresentation::Wrapper(representation) => {
@@ -1263,7 +1258,6 @@ fn exports(
             let mut visible = binding.clone();
             if !export.constructors {
                 visible.constructors.clear();
-                visible.variants.clear();
             }
             public.types.insert(local, visible.clone());
             if export.constructors {
