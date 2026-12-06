@@ -4,14 +4,14 @@
 //! A package's test code is its expectations and what only they reach; the
 //! rest is real code, what its root exports and its `main!` reach, and any
 //! definition that nothing in the package reaches. A name a package imports
-//! only from a `test_uses` package is refused in real code, told where real
+//! only from a `test_uses` package is rejected in real code, told where real
 //! code first reaches the definition that names it, so a test helper can
 //! never quietly become a dependency of every package depending on this one.
 //!
 //! The edges are what a definition names: a global, a constructor, a type,
 //! and, since a method is found by its type, every method of the package
 //! spelled as a member it asks for. Over-approximating them only widens
-//! both test and real code; a name is refused only where it is written.
+//! both test and real code; a name is rejected only where it is written.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::collections::VecDeque;
@@ -38,9 +38,12 @@ impl Facts {
     pub(crate) fn of(loaded: &LoadedProgram) -> Self {
         let mut test = HashSet::default();
         let mut real = HashSet::default();
-        for &(module, is_test) in &loaded.dependencies {
-            let names = if is_test { &mut test } else { &mut real };
-            names.extend(interface_names(&loaded.module(module).public));
+        for dependency in &loaded.dependencies {
+            let names = match dependency.scope {
+                crate::packages::DependencyScope::Build => &mut real,
+                crate::packages::DependencyScope::Tests => &mut test,
+            };
+            names.extend(interface_names(&loaded.module(dependency.module).public));
         }
         let mut methods: HashMap<Symbol, Vec<Symbol>> = HashMap::default();
         for &id in &loaded.package {
@@ -77,20 +80,23 @@ struct Definition {
     names: Vec<Named>,
 }
 
-/// A name a definition writes, and where; or, where it is not `written`,
-/// one a word it writes may stand for, which only widens what it reaches.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NameOrigin {
+    Written,
+    Candidate,
+}
 #[derive(Clone, Copy)]
 struct Named {
     name: Symbol,
     at: Span,
-    written: bool,
+    origin: NameOrigin,
 }
 
 const fn written(name: Symbol, at: Span) -> Named {
     Named {
         name,
         at,
-        written: true,
+        origin: NameOrigin::Written,
     }
 }
 
@@ -98,11 +104,11 @@ const fn may_be(name: Symbol, at: Span) -> Named {
     Named {
         name,
         at,
-        written: false,
+        origin: NameOrigin::Candidate,
     }
 }
 
-/// Refuse real code of `program`'s package that names what only a
+/// Reject real code of `program`'s package that names what only a
 /// `test_uses` package gives it.
 ///
 /// # Errors
@@ -129,9 +135,15 @@ pub(crate) fn check(program: &h::Program, cx: &Context, facts: &Facts) -> Result
         if let Some(named) = definition
             .names
             .iter()
-            .find(|named| named.written && facts.test.contains(&named.name))
+            .find(|named| named.origin == NameOrigin::Written && facts.test.contains(&named.name))
         {
-            return Err(refused(cx, &real, *name, definition.module, named));
+            return Err(test_dependency_error(
+                cx,
+                &real,
+                *name,
+                definition.module,
+                named,
+            ));
         }
     }
     Ok(())
@@ -218,9 +230,9 @@ impl Package {
     }
 }
 
-/// The refusal of `name`, which real code reaches by `parents`, for naming
+/// The error of `name`, which real code reaches by `parents`, for naming
 /// `used`, a test dependency's, in `module`.
-fn refused(
+fn test_dependency_error(
     cx: &Context,
     parents: &HashMap<Symbol, Option<Symbol>>,
     name: Symbol,

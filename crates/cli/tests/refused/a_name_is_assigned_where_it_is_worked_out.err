@@ -1,4 +1,4 @@
-error: `n` is assigned where it may not be worked out
+error: this assignment to `n` might not execute
  --> a_name_is_assigned_where_it_is_worked_out.fn:5:3
   |
 5 |   n = n + 1

@@ -5,8 +5,8 @@
 //! A natural's digits are multiplied a word by a word, and the runtime asks
 //! for the product's two words as its high word and then its product at the
 //! word. A target with such an instruction answers both from it; one without
-//! has the high word worked out of the halves of each, a word holding any
-//! product of two halves, which works out the low word too: a product of
+//! has the high word evaluated of the halves of each, a word holding any
+//! product of two halves, which evaluates the low word too: a product of
 //! the same two words after it is that.
 
 use rustc_hash::FxHashMap as HashMap;
@@ -18,7 +18,7 @@ use super::{Binary, Builder, Op, Program, ValueId};
 /// halves of words `word_bits` wide.
 #[must_use]
 pub fn expand_high_products(program: &Program, word_bits: u16) -> Program {
-    let asked = program.ops.iter().any(|op| {
+    let needed = program.ops.iter().any(|op| {
         matches!(
             op,
             Op::Binary {
@@ -27,7 +27,7 @@ pub fn expand_high_products(program: &Program, word_bits: u16) -> Program {
             }
         )
     });
-    if !asked {
+    if !needed {
         return program.clone();
     }
     rewrite::rebuild(
@@ -41,7 +41,7 @@ pub fn expand_high_products(program: &Program, word_bits: u16) -> Program {
 
 struct Halves {
     word_bits: u16,
-    /// The low word each pair of words' high word worked out, by the pair
+    /// The low word each pair of words' high word evaluated, by the pair
     /// as rewritten.
     lows: HashMap<(ValueId, ValueId), ValueId>,
 }
@@ -54,7 +54,8 @@ impl Pass for Halves {
         let (x, y) = (rebuild.value(left), rebuild.value(right));
         match op {
             Binary::MulHigh => {
-                let (low, high) = super::digits::mul_halves(b, x, y, self.word_bits);
+                let super::digits::WideProduct { low, high } =
+                    super::digits::mul_halves(b, x, y, self.word_bits);
                 self.lows.insert((x, y), low);
                 rebuild.stands_for(results[0], high);
                 true

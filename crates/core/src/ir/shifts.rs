@@ -1,25 +1,60 @@
-//! Shifts by a distance worked out while the program runs, written as a
+//! Shifts by a distance evaluated while the program runs, written as a
 //! loop of shifts by one place where a target has no instruction for them,
 //! where the value is wider than its word and splitting will hold it as
 //! several -- a shift by one is what splitting knows how to carry across --
 //! or where a shift down may be by the word or more, which an instruction
-//! takes modulo the word. A target that shifts by a register is handed
+//! takes modulo the word. A target that shifts by a register is passed
 //! only shifts it can do in one instruction.
 
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Binary, Builder, Class, Direction, Op, Program, Relation, ValueId};
 
+/// Whether the target can shift by a runtime distance in one instruction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RegisterShifts {
+    Supported,
+    Unavailable,
+}
+
 /// `program` with every shift by a worked-out distance a target on words of
-/// `word_bits` cannot do in one instruction -- all of them, where `native`
-/// says it has none -- written as a loop.
+/// `word_bits` cannot do in one instruction -- all of them, where the target has
+/// no register shifts -- written as a loop.
 #[must_use]
-pub fn expand_shifts(program: &Program, word_bits: u16, native: bool) -> Program {
-    rewrite::rebuild(program, &mut Expand { word_bits, native })
+pub(crate) fn expand_shifts(
+    program: &Program,
+    word_bits: u16,
+    register_shifts: RegisterShifts,
+) -> Program {
+    rewrite::rebuild(
+        program,
+        &mut Expand {
+            word_bits,
+            register_shifts,
+        },
+    )
 }
 
 struct Expand {
     word_bits: u16,
-    native: bool,
+    register_shifts: RegisterShifts,
+}
+
+#[derive(Clone, Copy)]
+struct Shift {
+    op: Binary,
+    class: Class,
+}
+
+#[derive(Clone, Copy)]
+struct Operands {
+    value: ValueId,
+    count: ValueId,
+}
+
+impl Operands {
+    const fn new(value: ValueId, count: ValueId) -> Self {
+        Self { value, count }
+    }
 }
 
 impl Pass for Expand {
@@ -33,9 +68,11 @@ impl Pass for Expand {
             return false;
         };
         let class = rebuild.source().class(results[0]);
+        let operands = Operands::new(left, right);
         if class == Class::Natural {
-            return self.natural(rebuild, b, op, (left, right), results[0]);
+            return self.natural(rebuild, b, op, operands, results[0]);
         }
+        let shift = Shift { op, class };
         let bits = class.width().unwrap_or(self.word_bits);
         let wide = bits > self.word_bits;
         let most = rebuild
@@ -45,28 +82,31 @@ impl Pass for Expand {
             .and_then(|facts| facts.high);
         // An instruction moves by the distance modulo the word, which is the
         // distance itself where it is below the word. Up, a value moved a
-        // word or more fits only where it is nought, which that answers too,
+        // word or more fits only where it is zero, which that answers too,
         // once the distance is read at a word.
         let below = most.is_some_and(|most| most < u64::from(self.word_bits));
-        if self.native && !wide && (op == Binary::ShiftUp || below) {
-            return self.in_one(rebuild, b, (op, class), (left, right), results[0]);
+        if self.register_shifts == RegisterShifts::Supported
+            && !wide
+            && (op == Binary::ShiftUp || below)
+        {
+            return self.in_one(rebuild, b, shift, operands, results[0]);
         }
         let direction = direction(op);
         let value = at_class(b, rebuild.value(left), class);
         let count = rebuild.value(right);
-        let answer = if most.is_some_and(|most| most < u64::from(bits)) {
-            self.moved(b, direction, (op, class), value, count)
+        let result = if most.is_some_and(|most| most < u64::from(bits)) {
+            self.moved(b, direction, shift, value, count)
         } else {
-            self.clamped(b, direction, (op, class), value, count)
+            self.clamped(b, direction, shift, value, count)
         };
-        rebuild.stands_for(results[0], answer);
+        rebuild.stands_for(results[0], result);
         true
     }
 }
 
 impl Expand {
     /// A natural's shift, which is the natural runtime's and legalization
-    /// writes, handed a distance a word holds or a natural: one wider than
+    /// writes, passed a distance a word holds or a natural: one wider than
     /// the target's word is read as a natural, which it is exactly.
     /// Whether it was rewritten.
     fn natural(
@@ -74,7 +114,10 @@ impl Expand {
         rebuild: &Rebuild<'_>,
         b: &mut Builder,
         op: Binary,
-        (left, right): (ValueId, ValueId),
+        Operands {
+            value: left,
+            count: right,
+        }: Operands,
         result: ValueId,
     ) -> bool {
         let by = rebuild.value(right);
@@ -97,13 +140,18 @@ impl Expand {
         &self,
         rebuild: &Rebuild<'_>,
         b: &mut Builder,
-        (op, class): (Binary, Class),
-        (left, right): (ValueId, ValueId),
+        Shift { op, class }: Shift,
+        Operands {
+            value: left,
+            count: right,
+        }: Operands,
         result: ValueId,
     ) -> bool {
-        let held = b.class(rebuild.value(right));
-        let in_word =
-            held == Class::Word || held.width().is_some_and(|width| width <= self.word_bits);
+        let distance_class = b.class(rebuild.value(right));
+        let in_word = distance_class == Class::Word
+            || distance_class
+                .width()
+                .is_some_and(|width| width <= self.word_bits);
         if in_word {
             return false;
         }
@@ -114,17 +162,18 @@ impl Expand {
     }
 
     /// `value` moved `count` places, which may be its width or more: that
-    /// moves every bit out, down; up, it fits only a nought. Below it, the
+    /// moves every bit out, down; up, it fits only a zero. Below it, the
     /// count is read in as few bits as hold it, so a loop of places goes
     /// round fewer times than the width.
     fn clamped(
         &self,
         b: &mut Builder,
         direction: Direction,
-        (op, class): (Binary, Class),
+        shift: Shift,
         value: ValueId,
         count: ValueId,
     ) -> ValueId {
+        let class = shift.class;
         let bits = class.width().unwrap_or(self.word_bits);
         let width = b.constant(Class::fixed(16), u64::from(bits));
         let near = super::arithmetic::compare(b, Relation::Less, count, width);
@@ -135,12 +184,12 @@ impl Expand {
                 let needed = (u16::BITS - (bits - 1).leading_zeros()).max(1);
                 let narrow = Class::fixed(u16::try_from(needed).expect("a width's bits"));
                 let count = b.convert(narrow, count);
-                let moved = self.moved(b, direction, (op, class), value, count);
+                let moved = self.moved(b, direction, shift, value, count);
                 b.yield_(&[moved]);
             },
             |b| {
-                let nought = b.constant(class, 0);
-                b.yield_(&[nought]);
+                let zero = b.constant(class, 0);
+                b.yield_(&[zero]);
             },
         )[0]
     }
@@ -151,12 +200,12 @@ impl Expand {
         &self,
         b: &mut Builder,
         direction: Direction,
-        (op, class): (Binary, Class),
+        Shift { op, class }: Shift,
         value: ValueId,
         count: ValueId,
     ) -> ValueId {
         let wide = class.width().unwrap_or(self.word_bits) > self.word_bits;
-        if self.native
+        if self.register_shifts == RegisterShifts::Supported
             && !wide
             && b.class(count)
                 .facts()
@@ -195,7 +244,7 @@ fn looped(b: &mut Builder, direction: Direction, value: ValueId, count: ValueId)
         let (value, count) = (state[0], state[1]);
         let zero = b.constant(counted, 0);
         let done = b.compare(Relation::Equal, count, zero);
-        b.leave_if(done, |b| b.break_(&[value]));
+        b.exit_if(done, |b| b.break_(&[value]));
         let moved = b.shift(class, direction, value, 1);
         let one = b.constant(counted, 1);
         let rest = b.binary_at(counted, Binary::Sub, count, one);

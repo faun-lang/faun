@@ -38,11 +38,11 @@ solar_mass : F64
 solar_mass = 4.0 * F64.pi * F64.pi
 ```
 
-`zero() -> 0` is refused with "a definition of no parameters is a value:
+`zero() -> 0` is rejected with "a definition of no parameters is a value:
 `zero = ...`", and `zero()` with "`zero` is a value, not a function". The
 same holds for a type's value, `Vec3.zero`, and for one a `where` bound
 gives, `a.zero` where the bound is `a.zero : a`. The head is one name: a
-pattern before `=` is refused, and so is an effect's name, since a value is
+pattern before `=` is rejected, and so is an effect's name, since a value is
 no effect. A value's expression may start on the line after `=`, as a body
 may after `->`. Below name resolution a value is still a definition of no
 parameters, and a use of it is a call.
@@ -51,7 +51,7 @@ parameters, and a use of it is a call.
 
 A lambda is `|patterns| body`, and stands only as a call's argument. It
 takes one parameter or more, each a pattern that matches whatever it is
-handed, so a tuple or record may be taken apart but `(1 | 2)` is refused.
+passed, so a tuple or record may be destructured but `(1 | 2)` is rejected.
 Its body is an expression or a block:
 
 ```ruby
@@ -63,24 +63,24 @@ summed(xs) -> xs.fold(0, |total, x| (
 ```
 
 A lambda reads the names around it. Its own `=` binds only its own names:
-assigning `total = total + x` to a name of the body around it is refused,
+assigning `total = total + x` to a name of the body around it is rejected,
 since whatever calls the lambda may call it any number of times. `?` inside
-a lambda answers the lambda, not the clause it is written in:
+a lambda returns the lambda, not the clause it is written in:
 
 ```ruby
 doubled : List(Str) -> Result(List(Nat), [Malformed])
 doubled(texts) -> texts.try_map(|text| Ok(Nat.from_str(text)? * 2))
 ```
 
-A lambda handed to a pure
-definition is pure: `names.map(|name| host.println!(name))` is refused, as
+A lambda passed to a pure
+definition is pure: `names.map(|name| host.println!(name))` is rejected, as
 `map` calls no effect ([effects](../forms/effects.md)).
 
 ## Sections
 
 A section is `.member…` written as a call's argument: a lambda of one
 parameter it does not write, a chain of members read from the argument it
-is handed, through further members, calls and `?`. `.cost` is `|x|
+is passed, through further members, calls and `?`. `.cost` is `|x|
 x.cost`, and `.trim().len()` is `|x| x.trim().len()`:
 
 ```ruby
@@ -91,15 +91,15 @@ expect [[1, 2], [3]].map(.map(.add(1))) == [[2, 3], [4]]
 expect gear.filter(.damage.cmp(5).ge()).map(.cost) == [74, 10]
 ```
 
-A section stops before an operator. `.damage >= 5` is refused with the
+A section stops before an operator. `.damage >= 5` is rejected with the
 method a chain may call in its place, `.damage.cmp(5).ge()`, and the
 lambda, `|x| x.damage >= 5`. A section in a section's arguments is its
-own, reading the argument handed to it. Where the argument goes on past
+own, reading the argument passed to it. Where the argument continues past
 its chain, is read again, `|n| n > 2 & n < 5`, or stands anywhere but
 first, `|x| f(x)`, the lambda is written. A section names a field or a
-method, never a tuple's position: `.0` is refused as `pair.0` is
+method, never a tuple's position: `.0` is rejected as `pair.0` is
 ([tuples](tuples.md)). Being a lambda, a section is pure, and its `?`
-answers it.
+returns it.
 
 The parser makes a section the lambda it stands for, its parameter named by
 its own dot, which no written name can be, so nothing after parsing knows
@@ -124,7 +124,7 @@ wrapped(xs) -> xs.map(Ok)
 ```
 
 Functions are second-class: a function is passed straight into a call and
-goes nowhere else. Each of these is refused:
+goes nowhere else. Each of these is rejected:
 
 | Written                             | Refused because                     |
 | ----------------------------------- | ----------------------------------- |
@@ -141,13 +141,13 @@ filled with a function and its body would answer one.
 
 A function parameter named with a `!` is an effectful callback: only an
 effect takes one, calls it as an effect, and hands it on, and a named
-effect is handed for it. The rules, and why they stop short of effect
+effect is passed for it. The rules, and why they stop short of effect
 polymorphism, are in [effects](../forms/effects.md).
 
 ### How a callback is compiled
 
 Every function value is known where it is passed: a definition, a
-constructor, a lambda written there, or a callback the caller was handed in
+constructor, a lambda written there, or a callback the caller was passed in
 turn. So a definition taking a function is made once for each set of
 callbacks it is called with, and calling its parameter becomes a direct
 call of the callback. A lambda becomes a definition of its own, taking what
@@ -162,8 +162,8 @@ A second `count` with another lambda gets a second `count_from`;
 
 ### What cannot be made
 
-A recursive call that wraps the callback it was handed in a new lambda
-would need a new definition every time round, so it is refused at the
+A recursive call that wraps the callback it was passed in a new lambda
+would need a new definition every time round, so it is rejected at the
 lambda:
 
 ```ruby
@@ -179,7 +179,7 @@ error: this lambda wraps the callback it was handed and hands itself on
 ```
 
 Wrapping a callback once is fine: `twice(n, f) -> apply(n, |x| f(f(x)))`
-builds. Only the chain that grows each round is refused. The data that says
+builds. Only the chain that grows each round is rejected. The data that says
 what to call is a type of its own:
 
 ```ruby
@@ -210,13 +210,13 @@ It also keeps every value first-order data. A value holding no function has
 an equality, an order, a text and a hash that follow from its type, which
 is how structural records, tuples and tags get them without being asked
 ([methods](../forms/methods.md)). Resource checking and pattern compiling
-run on a program with no function values in it, and every target is handed
+run on a program with no function values in it, and every target is passed
 a first-order IR ([architecture](../machine/architecture.md)).
 
 Faun tried the other way first. Every function value of one type was a
 constructor of one closure type, and every call of a function parameter
 went through one `apply` matching on it, so `count` called `apply` rather
-than the lambda it was handed. Specializing per callback set replaced that,
+than the lambda it was passed. Specializing per callback set replaced that,
 and the closure types and their lowering went.
 
 The cost is real. A callback cannot be kept in a record, a combinator
@@ -246,7 +246,7 @@ passes.
 
 Specialization makes one definition per set of callbacks, and the wrapped
 callback is a new set each round: the lambda holds the callback it was
-handed, which held the one before. Making them would never finish. This is
+passed, which held the one before. Making them would never finish. This is
 not a check that the program stops, which Faun does not make
 ([computation](../computation.md#why-not-check-termination)); that
 decision kept this one refusal because it is about what can be compiled, not about stopping. The
@@ -290,14 +290,14 @@ arguments, and a field left out is a type error rather than a default.
 
 Nothing else in Faun is a function of nothing: a lambda takes at least one
 parameter and a function type at least one type. Faun is pure, so whether a
-value is worked out once or at each use cannot be told. The corpus had 178
+value is evaluated once or at each use cannot be told. The corpus had 178
 such definitions, constants and each type's `zero` or `empty`, all written
 and used with `()` at every use, and defined with a head naming parameters
 it does not have. An effect cannot hide behind the notation, since a value's
 name takes no `!`.
 
 The cost is that a value cannot be a function: `f = |x| x` does not parse,
-since a lambda stands only as an argument, and `f = g` is refused, as
+since a lambda stands only as an argument, and `f = g` is rejected, as
 binding a function always was. Moving to values changed every program at
 once, which a script did.
 
@@ -322,10 +322,10 @@ from the slot it filled, so `.mul` could be a function of two; a call's
 written arguments could be filled from outside them, so `.equals()`
 consumed an argument its parentheses never showed; and inference had forms
 for sections it had to materialise. Faun's takes none of them. A section is
-always one parameter, its written arguments are all it is handed, and it is
+always one parameter, its written arguments are all it is passed, and it is
 a lambda before anything reads it, so the cost is the parser's alone. It
 reads only where an argument begins, and its dot touches its member, so a
-leading `.` that goes on with a method chain on the line before is never
+leading `.` that continues with a method chain on the line before is never
 read as one.
 
 ### Why does a section stop before an operator?
@@ -334,18 +334,18 @@ An operator after a chain would take in the whole argument, and the names
 past it, `.target > cell`, would come from around the call with nothing to
 tell them from the part read from the argument. The value would also have
 to stand first, so `.damage >= 5` would be a section and `5 <= .damage`
-not, and comparing two of its members, `.low <= .high`, would be refused
+not, and comparing two of its members, `.low <= .high`, would be rejected
 as a second section. A chain bounds itself: each step is read from what
-the step before answered. Every operator is a method, so a chain can call
+the step before returned. Every operator is a method, so a chain can call
 one, `.equals(3)` or `.cmp(5).ge()`, and a lambda writes the rest. Letting
-a section go on past its chain would only make what is refused now read,
+a section go on past its chain would only make what is rejected now read,
 so it can come later without changing what any program means.
 
 ### Why may a lambda not assign the names around it?
 
-A lambda is called by the definition it is handed to, as many times as that
+A lambda is called by the definition it is passed to, as many times as that
 definition likes, perhaps none. An assignment to a name outside it would
-have no single meaning after the call. The lambda answers the new value
+have no single meaning after the call. The lambda returns the new value
 instead, and the code around it assigns:
 `total = xs.fold(total, |t, x| t + x)`.
 
@@ -359,13 +359,13 @@ instead, and the code around it assigns:
   prompted the change. Rewriting the type-qualified uses needed the list of
   types' values, since `False.not()` is a method call on a constructor.
 - **2026-11-10:** loops were removed ([iteration](../iteration.md)), and
-  with them the refusal of `continue` and `break` in a lambda written
+  with them the error of `continue` and `break` in a lambda written
   inside a loop's body.
 - **2026-12-01:** sections, `.member…` as a lambda of one parameter,
   prototyped, stopping before an operator, and the corpus's 80 lambdas
   that only call a chain on their parameter, on one line, written as
   sections. A callback taking another number of parameters than it is
-  handed, a section or a lambda, is told so with the lambda to write.
+  passed, a section or a lambda, is told so with the lambda to write.
 
 ## Related
 

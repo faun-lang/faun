@@ -12,7 +12,7 @@
 # Shrinking spends explicit fuel. That a shrinker's candidates get *smaller* is
 # the shrinker author's promise, which nothing checks — so the descent is
 # bounded by a counter, and a shrinker that does not shrink runs out of it
-# rather than going on forever.
+# rather than continuing forever.
 
 package {
   uses: {

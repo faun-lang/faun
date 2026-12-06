@@ -1,6 +1,6 @@
 # Every way a file is opened, beneath where the program runs: one read, one
 # made or written over, one written after its end, and one made new, which is
-# there the second time it is asked for, and a name reaching above refused,
+# there the second time it is asked for, and a name reaching above rejected,
 # as is one longer than any target reads.
 # Each file opened is the program's to close, and is closed. Nothing to read
 # is status two.

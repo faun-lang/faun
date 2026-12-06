@@ -5,7 +5,7 @@
 # three integers that grow by a few digits for every digit it gives, so it
 # measures `Int`'s arithmetic on many-digit numbers: multiplying and
 # dividing by small numbers, and dividing one large number by another. The
-# accumulator goes below nought where a digit is taken off, so they are
+# accumulator goes below zero where a digit is taken off, so they are
 # integers rather than naturals.
 #
 # The first argument is `n`. What is printed is the game's own output.

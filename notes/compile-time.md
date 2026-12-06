@@ -1,11 +1,10 @@
 # Compile time
 
-Every compile reads the whole standard library again: about 4,900 lines,
-embedded in the compiler as text, lexed, parsed, resolved and type-checked
-beside the program in one shared `Context`. So even
-`main!(host) -> host.exit!(0)` takes 170 million instructions. This note
-says where a compile's work goes, and how much of it a standard library
-checked once, when the compiler is built, would save.
+The original frontend parsed, resolved, and type-checked about 4,900
+lines of standard-library source for every compilation. Even
+`main!(host) -> host.exit!(0)` took about 170 million instructions.
+The measurements below compare that implementation with the snapshot
+built into the compiler.
 
 ## Where it goes (2026-11-18)
 
@@ -133,7 +132,7 @@ What the first step leaves, and a snapshot would hold:
   expands;
 - the library's typed definitions, which specialization copies;
 - the checker's environment: schemes, bounds, `where` constraints, the
-  methods each type answers and the variable names signatures use;
+  methods each type returns and the variable names signatures use;
 - the declarations and derived members, and the prelude's identities.
 
 None of these types is serializable today: the frontend has no serde, so

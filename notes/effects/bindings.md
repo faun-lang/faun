@@ -11,7 +11,7 @@ The archived host-interface draft rejected a general declaration format: a C
 header only works because a C compiler stands behind it and supplies layout,
 aliasing and lifetimes, and a format that says all of that would be a
 research language. That still holds. The proposal here is the opposite kind
-of format: one that says very little, and refuses whatever it can't say.
+of format: one that says very little, and rejects whatever it can't say.
 
 ## Where routines live
 
@@ -19,12 +19,12 @@ of format: one that says very little, and refuses whatever it can't say.
 target, and each target repeats the names in `provides`. That list moves into
 the target crates. A target, or a binding crate a target depends on, registers
 its own routines, and core keeps only the vocabulary for describing them
-(`Takes`, `Returns`, `consumes`). The archived draft planned the same move.
+(`Parameter`, `Returns`, `consumes`). The archived draft planned the same move.
 
 ## A flat-C vocabulary
 
-`Takes` and `Returns` are already a small binding language: a scalar, bytes
-handed where they lie, a filled buffer, a consumed argument. A few more words
+`Parameter` and `Returns` are already a small binding language: a scalar, bytes
+passed where they lie, a filled buffer, a consumed argument. A few more words
 cover a large share of C libraries that look like syscalls. The C header gives
 types and the calling convention mechanically. A small annotation file adds
 what the types don't say:
@@ -53,7 +53,7 @@ The roles:
 
 - **Scalars:** `in i32`, `in u32`, and so on.
 - **Byte input:** `in bytes(len = p)` pairs a pointer argument with a length
-  argument, both from one Faun `List(U8)` handed where it lies. `in str`
+  argument, both from one Faun `List(U8)` passed where it lies. `in str`
   appends a nul byte.
 - **Output buffers:** `out buffer(cap = p, filled = ...)` gives C room inside
   a new list and sets the list's length from the return value or another
@@ -61,7 +61,7 @@ The roles:
 - **Handles:** `out T fresh` gives C a slot to write a handle into and
   creates a linear resource. `borrow T` and `consume T` feed straight into the
   linearity checker.
-- **Out-scalars:** `out u64` answers an extra value beside the return value.
+- **Out-scalars:** `out u64` returns an extra value beside the return value.
   This is the same extension `Returns` needs for host functions that answer
   several values, such as `accept` or `wait`.
 - **Fixed arguments:** `null` and `const X` pin arguments the program must not
@@ -83,7 +83,7 @@ From one file the tool generates:
 The target then needs to know only one thing: how to call a C symbol with
 scalar and address arguments in its C calling convention (System V on x86-64,
 AAPCS64 on ARM, Win64). Passing structs by value is the hard part of System V,
-so the first version refuses it.
+so the first version rejects it.
 
 ### What it refuses
 
@@ -94,7 +94,7 @@ so the first version refuses it.
 - varargs;
 - APIs that must be called from one particular thread.
 
-Anything refused gets a hand-written adapter (below).
+Anything rejected gets a hand-written adapter (below).
 
 ### Trust
 
@@ -132,14 +132,14 @@ Everything else gets a hand-written file.
 
 ## Adapters for what doesn't fit
 
-What the flat vocabulary refuses is handled by a small set of adapter
+What the flat vocabulary rejects is handled by a small set of adapter
 patterns. Each pattern is written once, not once per API:
 
 1. **Flat call:** a syscall-like function. Covered by the vocabulary.
 2. **Handle lifecycle:** create, borrow, consume. Covered by the vocabulary.
 3. **Notifying callback:** "something happened". The adapter queues an event
    and wakes the poller. A Win32 window procedure is mostly this.
-4. **Demanding callback:** "give me samples now". The adapter answers from a
+4. **Demanding callback:** "give me samples now". The adapter returns from a
    ring buffer the program filled in advance, or with a default, then wakes
    the poller. CoreAudio, AAudio's callback mode and the browser's
    `AudioWorklet` all use this (see [audio.md](audio.md)).

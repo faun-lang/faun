@@ -3,7 +3,7 @@
 [`main.fn`](../crates/frontend/examples/benchmarks-game/spectral-norm/main.fn) ports the benchmarks
 game's [spectral-norm](https://benchmarksgame-team.pages.debian.net/benchmarksgame/description/spectralnorm.html):
 ten rounds of the power method on the leading `n` by `n` corner of the
-matrix whose entry at row `i` and column `j`, from nought, is
+matrix whose entry at row `i` and column `j`, from zero, is
 `1 / ((i + j)(i + j + 1) / 2 + i + 1)`. Each round multiplies by the matrix
 and its transpose twice, so a run computes `40 n²` entries. Where n-body
 steps five records many times, this walks long lists of `F64`: a multiply
@@ -22,7 +22,7 @@ compilation excluded, process startup and output included:
 | C (auto-vectorized) |            |    0.922 s |
 
 Faun is **1.54×** behind scalar C at the game's workload of 5,500, whose
-norm both print as the game's `1.274224153`. The answers also agree at 1,
+norm both print as the game's `1.274224153`. The returns also agree at 1,
 2, 3, 7, 10, 100, 500, 1,000 and 2,000; at 100 the norm is the game's
 `1.274219991`. C computes 1.2 billion entries in 0.92 s, about four cycles
 each, which is about what one core's divider allows, so vectorizing gains it
@@ -76,15 +76,15 @@ row measured again on 2026-11-03:
 run. Below `2⁵²` it now takes `2⁵²` away from
 `of_bits(0x4330000000000000 + n)`, the pattern of `2⁵² + n`, which leaves
 `n`; both steps are exact, and the subtraction is the claimed one, so x86-64
-answers it with `subsd`. `F32.of_nat` does the same below `2²³`. Claiming
+returns it with `subsd`. `F32.of_nat` does the same below `2²³`. Claiming
 `of_nat` itself, as `add` is claimed, would not have been simpler: a claim
-takes and answers patterns of one format, and a claimed definition is never
+takes and returns patterns of one format, and a claimed definition is never
 emitted, so a natural of any size would need a new operand kind and a
 software path kept for numbers past a word.
 
 What was left was the `Nat` arithmetic. Single runs at `n = 1000`, each a
 different spelling of the integer version, measured again on 2026-11-03,
-once a `U64`'s arithmetic was worked out in machine words:
+once a `U64`'s arithmetic was evaluated in machine words:
 
 | Entry                                           | Elapsed |
 | ----------------------------------------------- | ------: |
@@ -100,7 +100,7 @@ The machine IR says why:
   which nothing ties to the list's length, so it is a `natural`, and every
   sum, product and quotient of it checks for an immediate.
 - A guard narrows nothing: inside `j < 2³⁰` the arithmetic is still
-  `natural`. The fast path of `of_nat` works out its `n + 0x4330…` in
+  `natural`. The fast path of `of_nat` evaluates its `n + 0x4330…` in
   words, but passes it to `wrap64` as a `natural`, a call for every entry.
 - `U64.mul` is `(a * b) % 2⁶⁴`, which is one `imul`: the `U64` entry's sum,
   product and halving are word instructions, and only `F64.of_nat` is a
@@ -149,6 +149,6 @@ python3 crates/frontend/examples/compare.py --cpu 10 --argument 5500 \
 
 [`reference.c`](../crates/frontend/examples/benchmarks-game/spectral-norm/reference.c) keeps
 Faun's order of operations: the indices as doubles, the column counted in
-them, each row summed left to right from nought, and the two final sums in
+them, each row summed left to right from zero, and the two final sums in
 one pass. At `n = 0` Faun prints `NaN` and C `-nan`, so the comparison
 starts at one.

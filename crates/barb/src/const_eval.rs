@@ -1,6 +1,6 @@
 //! What a definition answers on naturals known before the program runs,
 //! for a frontend that must know: a numeral is its type's `from_nat` of
-//! the number written, worked out where it is compiled.
+//! the number written, evaluated where it is compiled.
 //!
 //! This is the evaluator the schedule folds with, asked directly. Nothing
 //! is rewritten for it but each body alone, so that arithmetic is
@@ -10,9 +10,9 @@
 use num_bigint::BigUint;
 
 use super::budget::{Budget, FoldLimits};
-use super::constant::{Constant, Held};
+use super::constant::{Constant, OwnedConstant};
 use super::evaluate::{CannotFold, Evaluator};
-use super::{FnId, LimitExceeded, Program, Refusal};
+use super::{FnId, LimitExceeded, Program, ValidationError};
 
 /// A program whose definitions can be asked what they answer.
 #[derive(Debug)]
@@ -23,13 +23,13 @@ pub struct ConstEvaluator {
 /// What a definition answered: a constant of the program asked.
 #[derive(Clone, Debug)]
 pub struct EvaluatedConstant {
-    held: Held,
+    value: OwnedConstant,
 }
 
 /// Why a definition gave no answer before the program runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConstEvalError {
-    /// The answer turns on something outside the program: a routine of the
+    /// The result turns on something outside the program: a routine of the
     /// host's, or a value only a run supplies.
     NeedsRuntime,
     /// Working it out took more than evaluation is allowed.
@@ -41,7 +41,7 @@ impl ConstEvaluator {
     ///
     /// # Errors
     /// Where `program` is not a valid Barb program.
-    pub fn new(mut program: Program) -> Result<Self, Refusal> {
+    pub fn new(mut program: Program) -> Result<Self, ValidationError> {
         super::validate(&program)?;
         super::canonical(&mut program);
         super::floats::recognise(&mut program);
@@ -52,7 +52,7 @@ impl ConstEvaluator {
     /// What `function` answers on `arguments`.
     ///
     /// # Errors
-    /// Where the answer is not to be had here; see [`ConstEvalError`].
+    /// Where the result is not to be had here; see [`ConstEvalError`].
     ///
     /// # Panics
     /// Where `function` takes other than these many naturals.
@@ -67,7 +67,7 @@ impl ConstEvaluator {
         let fields = parameters
             .iter()
             .zip(arguments)
-            .map(|(owner, number)| Held::number(types, *owner, number))
+            .map(|(owner, number)| OwnedConstant::number(types, *owner, number))
             .collect();
         let recognised = self.program.recognition();
         let evaluator = Evaluator {
@@ -76,7 +76,7 @@ impl ConstEvaluator {
         };
         let mut budget = Budget::new(FoldLimits::default());
         match evaluator.call(function, fields, &mut budget) {
-            Ok(held) => Ok(EvaluatedConstant { held }),
+            Ok(value) => Ok(EvaluatedConstant { value }),
             Err(CannotFold::DynamicInput | CannotFold::ExternalCall) => {
                 Err(ConstEvalError::NeedsRuntime)
             }
@@ -84,10 +84,10 @@ impl ConstEvaluator {
         }
     }
 
-    /// `answer`, which this program gave, to be read.
+    /// View the evaluated constant from this program.
     #[must_use]
-    pub fn view<'a>(&'a self, answer: &'a EvaluatedConstant) -> Constant<'a> {
-        answer.held.as_constant(self.program.type_info())
+    pub fn view<'a>(&'a self, result: &'a EvaluatedConstant) -> Constant<'a> {
+        result.value.as_constant(self.program.type_info())
     }
 }
 
@@ -96,6 +96,7 @@ mod tests {
     use num_bigint::BigUint;
 
     use super::ConstEvaluator;
+    use crate::constructor;
     use crate::fixture::Library;
     use crate::{ConstantView, CtorId, FnId};
 
@@ -112,7 +113,10 @@ mod tests {
             ..
         } = Library::new();
         let narrowed = program.declare_type("Narrowed");
-        program.define_type(narrowed, &[("TooBig", &[]), ("Fits", &[nat])]);
+        program.define_type(
+            narrowed,
+            &[constructor("TooBig", &[]), constructor("Fits", &[nat])],
+        );
         let (too_big, fits) = (program.ctor_at(narrowed, 0), program.ctor_at(narrowed, 1));
         let narrow = program.declare("narrow", &[nat, nat], narrowed);
         program.define(narrow, |b, args| {
@@ -131,30 +135,30 @@ mod tests {
     }
 
     #[test]
-    fn a_narrowing_past_any_machine_word_is_answered_from_its_operands() {
+    fn narrows_constants_beyond_word_width() {
         let (evaluator, narrow, too_big, fits) = narrowing();
         // Walked as `Succ` chains, either comparison would never end.
         let limit = BigUint::from(1_u8) << 64_u32;
         let largest = &limit - 1_u8;
-        let answer = evaluator
+        let result = evaluator
             .evaluate(narrow, &[largest.clone(), limit.clone()])
-            .expect("an answer");
-        let answer = evaluator.view(&answer);
-        assert_eq!(answer.constructor(), fits);
-        let ConstantView::Constructor(view) = answer.view() else {
+            .expect("evaluation must return a result");
+        let result = evaluator.view(&result);
+        assert_eq!(result.constructor(), fits);
+        let ConstantView::Constructor(view) = result.view() else {
             panic!("a constructor");
         };
-        let [held] = view.fields()[..] else {
+        let [value] = view.fields()[..] else {
             panic!("one field");
         };
-        let ConstantView::Natural(held) = held.view() else {
+        let ConstantView::Natural(value) = value.view() else {
             panic!("a natural");
         };
-        assert_eq!(held.to_biguint(), largest);
+        assert_eq!(value.to_biguint(), largest);
 
-        let answer = evaluator
+        let result = evaluator
             .evaluate(narrow, &[limit.clone(), limit])
-            .expect("an answer");
-        assert_eq!(evaluator.view(&answer).constructor(), too_big);
+            .expect("evaluation must return a result");
+        assert_eq!(evaluator.view(&result).constructor(), too_big);
     }
 }

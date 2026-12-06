@@ -1,4 +1,4 @@
-# Egyptian fractions, observed from outside: a fraction between nought and
+# Egyptian fractions, observed from outside: a fraction between zero and
 # one written as a sum of distinct unit fractions, greedily, Fibonacci's
 # way, each the largest unit fraction no greater than what is left.
 

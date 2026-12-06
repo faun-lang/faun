@@ -1,18 +1,18 @@
 //! What a bound on an operation's answer says of its operands.
 //!
 //! A guard narrows what it compares: `n >= 2.pow(high)` holding says the
-//! power is at most `n`. The power is worked out from `high`, so a bound on
+//! power is at most `n`. The power is evaluated from `high`, so a bound on
 //! it is a bound on `high` too, `high <= log2(n)`; and a quotient below `k`
 //! says its dividend is below `k` times the divisor. An octagon relates
 //! sums and differences, but a product, a quotient, a remainder or a power
 //! is opaque to it, so this narrows their operands by intervals alone,
-//! wherever an answer is narrowed (`notes/machine/ranges.md`).
+//! wherever a result is narrowed (`notes/machine/ranges.md`).
 //!
-//! Each rule answers, given the answer `r = a op b` lies within `held` and
+//! Each rule answers, given the result `r = a op b` lies within `result_bounds` and
 //! its operands within `a` and `b`, intervals each operand must lie within
 //! for that to be so. A rule may give back what it was given; it must
-//! never give less than every operand value for which the answer is in
-//! `held`, since a bound too narrow compiles a word that can overflow.
+//! never give less than every operand value for which the result is in
+//! `result_bounds`, since a bound too narrow compiles a word that can overflow.
 
 use super::facts::Operation;
 use crate::Bounds;
@@ -41,7 +41,7 @@ fn low(bounds: Bounds) -> u128 {
 
 /// The numbers from `least` up to `most` whose remainder by `m` lies from
 /// `rl` up to `rh`, as an interval: from the least such to the greatest.
-fn residues(least: u128, most: Option<u128>, m: u128, (rl, rh): (u128, Option<u128>)) -> Bounds {
+fn residues(least: u128, most: Option<u128>, m: u128, rl: u128, rh: Option<u128>) -> Bounds {
     let rh = rh.map_or(m - 1, |rh| rh.min(m - 1));
     if rl > rh {
         return Bounds::NOTHING;
@@ -98,7 +98,18 @@ const fn log_ceiling(base: u128, n: u128) -> u128 {
     exponent
 }
 
-/// Intervals `a` and `b` lie within where `a op b` lies within `held`, or
+pub(super) struct OperandBounds {
+    pub first: Bounds,
+    pub second: Bounds,
+}
+
+impl OperandBounds {
+    const fn new(first: Bounds, second: Bounds) -> Self {
+        Self { first, second }
+    }
+}
+
+/// Intervals `a` and `b` lie within where `a op b` lies within `result_bounds`, or
 /// nothing where no rule says anything.
 #[expect(
     clippy::too_many_lines,
@@ -106,16 +117,17 @@ const fn log_ceiling(base: u128, n: u128) -> u128 {
 )]
 pub(super) fn operands(
     op: Operation,
-    held: Bounds,
-    (a, b): (Bounds, Bounds),
-) -> Option<(Bounds, Bounds)> {
-    if held.is_nothing() || a.is_nothing() || b.is_nothing() {
+    result_bounds: Bounds,
+    a: Bounds,
+    b: Bounds,
+) -> Option<OperandBounds> {
+    if result_bounds.is_nothing() || a.is_nothing() || b.is_nothing() {
         return None;
     }
-    let (rl, rh) = (low(held), high(held));
+    let (rl, rh) = (low(result_bounds), high(result_bounds));
     match op {
         // `r = a + b`: `a = r - b`.
-        Operation::Add => Some((
+        Operation::Add => Some(OperandBounds::new(
             between(
                 rl.saturating_sub(high(b).unwrap_or(u128::MAX)),
                 rh.map(|rh| rh.saturating_sub(low(b))),
@@ -131,15 +143,15 @@ pub(super) fn operands(
             let a_high = rh.zip(high(b)).map(|(rh, bh)| rh + bh);
             let b_low = low(a).saturating_sub(rh.unwrap_or(u128::MAX));
             if rl >= 1 {
-                Some((
+                Some(OperandBounds::new(
                     between(rl + low(b), a_high),
                     between(b_low, high(a).map(|ah| ah.saturating_sub(rl))),
                 ))
             } else {
-                Some((between(0, a_high), between(b_low, None)))
+                Some(OperandBounds::new(between(0, a_high), between(b_low, None)))
             }
         }
-        // `r = a * b`. Where `r >= 1`, neither is nought. Where the other
+        // `r = a * b`. Where `r >= 1`, neither is zero. Where the other
         // is at least `m`, this one is at most `r / m`; where the other is
         // at most `m`, this one is at least `r / m`, rounded up.
         Operation::Mul => {
@@ -160,22 +172,22 @@ pub(super) fn operands(
                     .flatten();
                 between(least, most)
             };
-            Some((side(b), side(a)))
+            Some(OperandBounds::new(side(b), side(a)))
         }
-        // `r = a / b`, nought where `b` is. Where `r >= 1`, `b >= 1`; then
+        // `r = a / b`, zero where `b` is. Where `r >= 1`, `b >= 1`; then
         // `r * b <= a < (r + 1) * b`, so `a` lies within `r` times `b`'s
         // least and one less than `r + 1` times its most.
         Operation::Div => {
             let b_least = u128::from(rl >= 1);
             if b.low == 0 && rl == 0 {
-                return Some((Bounds::ANY, Bounds::ANY));
+                return Some(OperandBounds::new(Bounds::ANY, Bounds::ANY));
             }
             let a_least = rl.saturating_mul(low(b).max(b_least));
             let a_most = rh
                 .zip(high(b))
                 .and_then(|(rh, bh)| (rh + 1).checked_mul(bh))
                 .map(|most| most - 1);
-            // Where `b` may be nought the quotient is nought, which says
+            // Where `b` may be zero the quotient is zero, which says
             // nothing of `a` but where `r >= 1` rules it out.
             let a_most = if b.low == 0 && rl == 0 { None } else { a_most };
             // `b <= a / r` where `r >= 1`.
@@ -184,9 +196,12 @@ pub(super) fn operands(
             } else {
                 None
             };
-            Some((between(a_least, a_most), between(b_least, b_most)))
+            Some(OperandBounds::new(
+                between(a_least, a_most),
+                between(b_least, b_most),
+            ))
         }
-        // `r = a % b`, `a` where `b` is nought: `r <= a` always, and where
+        // `r = a % b`, `a` where `b` is zero: `r <= a` always, and where
         // `b >= 1`, `b > r`. Where `b` is a number `m`, `a`'s remainder lies
         // within `r`'s bounds, so `a` lies between the least number from its
         // own least, and the greatest up to its own most, whose remainder by
@@ -194,15 +209,15 @@ pub(super) fn operands(
         Operation::Mod => {
             let b_least = if b.low >= 1 { rl + 1 } else { 0 };
             let a_bounds = match high(b) {
-                Some(m) if m == low(b) && m >= 1 => residues(low(a), high(a), m, (rl, rh)),
+                Some(m) if m == low(b) && m >= 1 => residues(low(a), high(a), m, rl, rh),
                 _ => between(rl, None),
             };
-            Some((a_bounds, between(b_least, None)))
+            Some(OperandBounds::new(a_bounds, between(b_least, None)))
         }
         // `r = a & b <= each`, and `r = a | b >= each`.
-        Operation::And => Some((between(rl, None), between(rl, None))),
-        Operation::Or => Some((between(0, rh), between(0, rh))),
-        // `r = a ^ b`, one where `b` is nought. With `a >= 2`, `a^b` grows
+        Operation::And => Some(OperandBounds::new(between(rl, None), between(rl, None))),
+        Operation::Or => Some(OperandBounds::new(between(0, rh), between(0, rh))),
+        // `r = a ^ b`, one where `b` is zero. With `a >= 2`, `a^b` grows
         // with `b`, so `b` lies between the logs of `r`'s bounds by `a`'s
         // most and least; with `b >= 1`, `a <= r`.
         Operation::Pow => {
@@ -218,7 +233,7 @@ pub(super) fn operands(
             } else {
                 Bounds::ANY
             };
-            Some((base, exponent))
+            Some(OperandBounds::new(base, exponent))
         }
         Operation::Xor | Operation::Equals { .. } | Operation::LessThan { .. } => None,
     }
@@ -236,7 +251,7 @@ mod tests {
             && bounds.high.is_none_or(|high| *value <= BigUint::from(high))
     }
 
-    /// Values at the edges: nought, one, powers of two and their
+    /// Values at the edges: zero, one, powers of two and their
     /// neighbours, near the most a `u64` holds, and past it.
     fn edges() -> Vec<BigUint> {
         let mut values: Vec<BigUint> = (0u64..=20).map(BigUint::from).collect();
@@ -290,14 +305,14 @@ mod tests {
     }
 
     /// For every operation, operands drawn from the edges and intervals
-    /// drawn round them: wherever the answer lies in the answer's interval,
+    /// drawn round them: wherever the result lies in the result's interval,
     /// each operand lies in what the rule narrowed it to.
     #[test]
     #[expect(
         clippy::too_many_lines,
         reason = "drawing operands, intervals and answers, and checking each"
     )]
-    fn narrowing_an_answer_keeps_every_operand_that_reaches_it() {
+    fn preserves_feasible_operands() {
         let (yes, no) = (CtorId::at(1), CtorId::at(0));
         let operations = [
             Operation::Add,
@@ -319,20 +334,24 @@ mod tests {
         let mut powers = std::collections::BTreeMap::new();
         for _ in 0..1200 {
             let op = operations[random.next(operations.len())];
-            let (a, b, held) = (
+            let (a, b, result_bounds) = (
                 interval(&mut random, &values),
                 interval(&mut random, &values),
                 interval(&mut random, &values),
             );
-            let Some((narrow_a, narrow_b)) = operands(op, held, (a, b)) else {
+            let Some(OperandBounds {
+                first: narrow_a,
+                second: narrow_b,
+            }) = operands(op, result_bounds, a, b)
+            else {
                 continue;
             };
             for x in values.iter().filter(|x| contains(a, x)) {
                 for y in values.iter().filter(|y| contains(b, y)) {
-                    // A power past what `calculate` works out is past any
+                    // A power past what `calculate` evaluates is past any
                     // bound too.
                     let calculated;
-                    let answer = if op == Operation::Pow {
+                    let result = if op == Operation::Pow {
                         powers
                             .entry((x, y))
                             .or_insert_with(|| op.calculate(x, y))
@@ -341,16 +360,16 @@ mod tests {
                         calculated = op.calculate(x, y);
                         calculated.as_ref()
                     };
-                    let Some(answer) = answer else {
+                    let Some(result) = result else {
                         continue;
                     };
-                    if !contains(held, answer) {
+                    if !contains(result_bounds, result) {
                         continue;
                     }
                     checked += 1;
                     assert!(
                         contains(narrow_a, x) && contains(narrow_b, y),
-                        "{op:?} {x} {y} = {answer} in {held:?}: {a:?} {b:?} narrowed to {narrow_a:?} {narrow_b:?}"
+                        "{op:?} {x} {y} = {result} in {result_bounds:?}: {a:?} {b:?} narrowed to {narrow_a:?} {narrow_b:?}"
                     );
                 }
             }
@@ -359,82 +378,85 @@ mod tests {
     }
 
     #[test]
-    fn a_power_bounds_its_exponent() {
+    fn bounds_exponent_from_power() {
         let two = Bounds::at(2);
-        let held = Bounds {
+        let result_bounds = Bounds {
             low: 0,
             high: Some(1 << 20),
         };
-        let (_, exponent) = operands(Operation::Pow, held, (two, Bounds::ANY)).unwrap();
+        let OperandBounds {
+            second: exponent, ..
+        } = operands(Operation::Pow, result_bounds, two, Bounds::ANY).unwrap();
         assert_eq!(exponent.high, Some(20));
-        // A base of nought or one says nothing of its exponent.
+        // A base of zero or one says nothing of its exponent.
         let small = Bounds {
             low: 0,
             high: Some(1),
         };
-        let (_, exponent) = operands(Operation::Pow, held, (small, Bounds::ANY)).unwrap();
+        let OperandBounds {
+            second: exponent, ..
+        } = operands(Operation::Pow, result_bounds, small, Bounds::ANY).unwrap();
         assert_eq!(exponent, Bounds::ANY);
     }
 
     #[test]
-    fn a_product_bounds_a_factor_by_the_other() {
-        let held = Bounds {
+    fn bounds_factors_from_product() {
+        let result_bounds = Bounds {
             low: 0,
             high: Some(99),
         };
-        let (x, _) = operands(Operation::Mul, held, (Bounds::ANY, Bounds::at(8))).unwrap();
+        let OperandBounds { first: x, .. } =
+            operands(Operation::Mul, result_bounds, Bounds::ANY, Bounds::at(8)).unwrap();
         assert_eq!(x.high, Some(12));
-        // A factor that may be nought bounds nothing.
-        let (x, _) = operands(
+        // A factor that may be zero bounds nothing.
+        let OperandBounds { first: x, .. } = operands(
             Operation::Mul,
-            held,
-            (
-                Bounds::ANY,
-                Bounds {
-                    low: 0,
-                    high: Some(8),
-                },
-            ),
+            result_bounds,
+            Bounds::ANY,
+            Bounds {
+                low: 0,
+                high: Some(8),
+            },
         )
         .unwrap();
         assert_eq!(x.high, None);
     }
 
     #[test]
-    fn a_quotient_bounds_its_dividend() {
-        let held = Bounds {
+    fn bounds_dividend_from_quotient() {
+        let result_bounds = Bounds {
             low: 0,
             high: Some(9),
         };
-        let (x, _) = operands(Operation::Div, held, (Bounds::ANY, Bounds::at(8))).unwrap();
+        let OperandBounds { first: x, .. } =
+            operands(Operation::Div, result_bounds, Bounds::ANY, Bounds::at(8)).unwrap();
         assert_eq!(x.high, Some(79));
     }
 
     #[test]
-    fn a_difference_of_nought_bounds_the_first_by_the_second() {
-        let (a, _) = operands(
+    fn zero_monus_bounds_minuend() {
+        let OperandBounds { first: a, .. } = operands(
             Operation::Monus,
             Bounds::at(0),
-            (
-                Bounds::ANY,
-                Bounds {
-                    low: 0,
-                    high: Some(40),
-                },
-            ),
+            Bounds::ANY,
+            Bounds {
+                low: 0,
+                high: Some(40),
+            },
         )
         .unwrap();
         assert_eq!(a.high, Some(40));
-        let (a, b) = operands(
+        let OperandBounds {
+            first: a,
+            second: b,
+        } = operands(
             Operation::Monus,
             Bounds { low: 3, high: None },
-            (
-                Bounds::ANY,
-                Bounds {
-                    low: 5,
-                    high: Some(40),
-                },
-            ),
+            Bounds::ANY,
+            Bounds {
+                low: 5,
+                high: Some(40),
+            },
         )
         .unwrap();
         assert_eq!((a.low, b.low), (8, 0));

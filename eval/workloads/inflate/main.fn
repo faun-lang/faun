@@ -98,7 +98,7 @@ hash(input, at) -> ((byte(input, at) * 64) ^ (byte(input, at + 1) * 8) ^ byte(in
 
 # The chains: for each hash, the latest position that had it, plus one,
 # and for each position, the one before it with the same hash, plus one.
-# Nought is none.
+# Zero is none.
 Chains = {head: List(Nat), prev: List(Nat)}
 
 # `at` put at the head of its chain.
@@ -144,7 +144,7 @@ compress_from(input, chains, at, writer) -> (
   compress_from(input, insert_until(input, inserted, at + 1, at + length), at + length, put_match(writer, length, distance))
 )
 
-# One final block under the fixed code, its last byte filled with noughts.
+# One final block under the fixed code, its last byte filled with zeros.
 compress : List(U8) -> List(U8)
 compress(input) -> (
   chains = {head: List.repeat(0, hashes), prev: List.repeat(0, input.len())}
@@ -187,7 +187,7 @@ InflateError = [BadBlock, BadSymbol, BadDistance]
 
 # The block's symbols from `at` to its end, appended to `out`. A stream
 # read further than its last byte's bits is corrupt: past the end every
-# bit reads nought, so no well formed stream gets there.
+# bit reads zero, so no well formed stream gets there.
 symbols : (List(U8), Nat, List(U8)) -> Result(List(U8), InflateError)
 symbols(input, at, out) -> (
   if at > input.len() * 8 + 64 return Err(BadBlock)

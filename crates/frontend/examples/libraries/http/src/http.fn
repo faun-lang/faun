@@ -1,19 +1,9 @@
-# HTTP/1.1 as values: bytes read so far parsed into a `Request`, and a
-# `Response` written out as bytes. Nothing here does any input or output:
-# a server hands `parse` what has arrived and sends what `encode` answers,
-# so all of it is tested without a network, as the "sans-I/O" protocol
-# libraries of other languages are.
-#
-# `serve!` is the runner: it listens, takes as many connections as come,
-# keeps each open between requests, gives up on one that says nothing for
-# ten seconds, and answers each request with a function the program
-# writes, threading the program's own state through it, until Ctrl-C asks
-# it to stop, when it answers that state. The program never sees a
-# connection or an event.
-#
-# A request is its method, target, headers and body, read to the length
-# its `Content-Length` says; a chunked body is refused, as is a head over
-# 64 KiB. Header names are lowercased, since HTTP compares them so.
+# The HTTP/1.1 parser and encoder are independent of network I/O.
+# `serve!` keeps connections open between requests and closes idle
+# connections after ten seconds.
+# The parser rejects chunked request bodies and heads over 64 KiB.
+# It lowercases header names because HTTP compares them
+# case-insensitively.
 
 package {}
 
@@ -80,7 +70,7 @@ redirect(location) -> {status: 303, headers: [("Location", location)], body: []}
 with_header : (Response, Str, Str) -> Response
 with_header(response, name, value) -> {status: response.status, headers: response.headers.append((name, value)), body: response.body}
 
-# What parsing what has arrived answers: a whole request and the bytes
+# What parsing what has arrived returns: a whole request and the bytes
 # after it, which begin the next; or that more must come first; or that
 # it is not a request this reads.
 Parsed : [Complete(Request, List(U8)), Incomplete, Malformed].(
@@ -92,7 +82,7 @@ Parsed : [Complete(Request, List(U8)), Incomplete, Malformed].(
 parse : List(U8) -> Parsed
 parse(bytes) -> head_at(bytes, end_of_head(bytes, 0))
 
-# Where the blank line ending the head starts, as an index, or nought
+# Where the blank line ending the head starts, as an index, or zero
 # where it has not come yet; and at most 64 KiB of head is looked at.
 end_of_head : (List(U8), Nat) -> Nat
 end_of_head(bytes, at) if at + 4 > bytes.len() -> 0
@@ -284,7 +274,7 @@ connection(version, _) -> version == "HTTP/1.1"
 
 # `response` as the bytes sent: the status line, its headers, how long its
 # body is, whether the connection stays open, a blank line and the body.
-# Each piece goes on the end of the bytes before it, which nothing else
+# Each piece continues the end of the bytes before it, which nothing else
 # holds, so they are written where they lie rather than joined afresh.
 encode : (Response, Bool) -> List(U8)
 encode(response, alive) -> (
@@ -362,20 +352,20 @@ idle = Duration.of_secs(10)
 # What each operation the runner asks of its poller is for: taking
 # connections; reading a request, with what has come so far; or writing a
 # response, with whether the connection stays open after it and what came
-# after the request it answers; or stopping, once the program is asked to.
+# after the request it returns; or stopping, once the program is asked to.
 Step : [Listening, Reading(List(U8)), Writing(List(U8), Bool, List(U8)), Stopping]
 
 # Serve HTTP on `address` until the program is asked to stop: each request
-# is answered by `route!`, handed the state the previous one left. `route!`
+# is returned by `route!`, passed the state the previous one left. `route!`
 # may be pure, or an effect that reads a file or writes a log line for each
 # request, with what it needs to do so held in the state, as a `Files` is;
 # every connection waits while it runs, so anything slow belongs elsewhere.
 #
 # Ctrl-C, or whatever runs the program asking it to stop, ends serving
-# cleanly: every connection is closed, and what it answers is the state the
-# last request left and a status, nought, so the program may save what it
+# cleanly: every connection is closed, and what it returns is the state the
+# last request left and a status, zero, so the program may save what it
 # holds before it finishes. A second asking while it does stops it there
-# and then. A failure to listen answers the state it was handed and 1.
+# and then. A failure to listen returns the state it was passed and 1.
 serve! : (Host, Address, app, (app, Request) -> (app, Response)) -> (app, U8)
 serve!(host, address, app, route!) -> (
   bound = host.listen.bind!(address)

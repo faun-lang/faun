@@ -1,32 +1,13 @@
-//! Whether each definition's clauses cover every value its parameters hold,
-//! and each `is` with arms every value it tests.
+//! Check pattern coverage on typed HIR.
 //!
-//! This runs on checked HIR, before specialization, so a generic definition
-//! nothing calls is judged too: whether `[]` and `[x, *rest]` cover a list
-//! does not depend on what the list holds. It is Maranget's usefulness
-//! ("Warnings for pattern matching", 2007): the clauses cover everything
-//! exactly when a row of wildcards after them would match nothing, and when
-//! it would, what it matches are examples the diagnostic names: a few of
-//! them, gathered by asking past the first, and how many more there are.
-//!
-//! A clause with a guard covers nothing here, since the guard may fail. A
-//! place whose patterns take a list apart from its end, as a stack popped
-//! from its end is, is judged as that list turned round, where every list
-//! pattern there reads the same from either end.
-//! Numerals match as the `Nat` and `Int` constructors they stand for, so
-//! `0` and `Succ(n)` cover a `Nat`; numerals alone never do. A column whose
-//! constructors belong to no declared type is not judged.
-//!
-//! Each column carries the type checking gave it, where it knows one, which
-//! is what says which tags a tag row holds. A closed row is covered by its
-//! tags. An open one kept a catch-all when checking closed the others, and
-//! what a caller adds to it only the catch-all rows can match, so those
-//! must cover the rest.
+//! Coverage runs before specialization so unused generic definitions are
+//! checked. It uses Maranget's usefulness algorithm. A guard or scalar test
+//! cannot cover a constructor completely.
 
-// Coverage reads patterns in cohesive exhaustive matches, which are kept
-// whole so that a new kind of pattern shows where it is missed.
+// Keeping exhaustive matches together exposes omitted pattern variants.
 #![allow(clippy::too_many_lines)]
 
+use crate::literal::{Notation, Sign};
 use rustc_hash::FxHashMap as HashMap;
 
 use num_bigint::BigUint;
@@ -36,31 +17,24 @@ use crate::blessed::PreludeIds;
 use crate::check::{Ty, View, failure};
 use crate::context::Context;
 use crate::diagnostic::Advised;
-use crate::diagnostic::{Diagnostic, Refusal};
+use crate::diagnostic::{Diagnostic, PassError};
 use crate::hir as h;
 use crate::typed as t;
 use crate::{Symbol, Symbols};
 
-/// A column's type, where checking knew one.
 type Column = Option<Ty>;
 
-/// How many missing cases are looked for: enough to count those a
-/// diagnostic leaves unnamed, few enough to stay cheap however many there
-/// are.
+/// Cap example enumeration to bound diagnostic cost.
 const ENUMERATED: usize = 64;
 
-/// How many missing cases a diagnostic names before counting the rest.
 const NAMED: usize = 3;
 
-/// Refuse the first definition whose clauses leave some value unmatched,
-/// and the first `is` whose arms do.
-/// Only the functions from `from` on are looked at: those before are
-/// already checked.
+/// Check newly added definitions, starting at `from`.
 pub(crate) fn check(program: &t::Program, from: usize, cx: &Context) -> Result<(), Diagnostic> {
-    covered(program, from, cx).map_err(|refusal| cx.told(refusal))
+    covered(program, from, cx).map_err(|error| cx.to_diagnostic(error))
 }
 
-fn covered(program: &t::Program, from: usize, cx: &Context) -> Result<(), Refusal> {
+fn covered(program: &t::Program, from: usize, cx: &Context) -> Result<(), PassError> {
     let symbols = &cx.symbols;
     let checker = Coverage::new(program, &cx.prelude, symbols);
     for function in &program.functions[from..] {
@@ -113,19 +87,13 @@ fn covered(program: &t::Program, from: usize, cx: &Context) -> Result<(), Refusa
     Ok(())
 }
 
-/// What is missing, as a diagnostic says it: one case named alone, a few
-/// listed, or the rest, where every case missing is anything at all.
 enum Missing {
-    /// Anything at all: nothing narrower to name.
     Rest,
     One(String),
-    /// The cases named, and how many more there are, where that was
-    /// counted.
     Several(Vec<String>, Option<usize>),
 }
 
 impl Missing {
-    /// The note listing the cases, where there is more than the rest.
     fn note(&self) -> Option<String> {
         match self {
             Self::Rest => None,
@@ -142,7 +110,6 @@ impl Missing {
         }
     }
 
-    /// What no clause or arm (`what`) matches, as a label says it.
     fn label(&self, what: &str) -> String {
         match self {
             Self::Rest => format!("no {what} catches the rest"),
@@ -154,7 +121,6 @@ impl Missing {
         }
     }
 
-    /// What to add, one `what` that catches the rest written `catch`.
     fn help(&self, what: &str, catch: &str) -> String {
         match self {
             Self::Rest => format!("add {} that catches the rest: {catch}", article(what)),
@@ -169,7 +135,6 @@ impl Missing {
     }
 }
 
-/// `a clause`, `an arm`.
 fn article(noun: &str) -> String {
     if noun.starts_with(['a', 'e', 'i', 'o', 'u']) {
         format!("an {noun}")
@@ -178,7 +143,6 @@ fn article(noun: &str) -> String {
     }
 }
 
-/// Items as a sentence lists them: `a`, `a and b`, `a, b, and c`.
 fn listed(items: &[String]) -> String {
     match items {
         [] => String::new(),
@@ -188,7 +152,6 @@ fn listed(items: &[String]) -> String {
     }
 }
 
-/// A small count in words, as `lists of three or more` says it.
 fn words(count: usize) -> String {
     const WORDS: [&str; 11] = [
         "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
@@ -198,7 +161,6 @@ fn words(count: usize) -> String {
         .map_or_else(|| count.to_string(), |word| (*word).to_owned())
 }
 
-/// The span from the start of the first of `spans` to the end of the last.
 fn spanning(spans: &[Span]) -> Option<Span> {
     let (first, last) = (spans.first()?, spans.last()?);
     Some(Span {
@@ -207,9 +169,8 @@ fn spanning(spans: &[Span]) -> Option<Span> {
     })
 }
 
-/// Whether `clause`'s guard is only what its head compares: a name
-/// written twice, or `==name`, asks its values equal as a guard would, and
-/// that guard lies within the head.
+/// A guard within the last parameter span is an equality test from the clause
+/// head.
 fn compares_in_head(clause: &t::Clause) -> bool {
     match (&clause.guard, clause.pattern_spans.last()) {
         (Some(guard), Some(last)) => guard.span.end <= last.end,
@@ -217,29 +178,30 @@ fn compares_in_head(clause: &t::Clause) -> bool {
     }
 }
 
-/// A declared type's parameters, and each constructor's field types
-/// written over them.
-type Declaration<'a> = (&'a [Symbol], HashMap<Symbol, &'a [h::Type]>);
+struct Declaration<'a> {
+    parameters: &'a [Symbol],
+    fields: HashMap<Symbol, &'a [h::Type]>,
+}
 
-/// Which columns of `rows` are lists read from their end: those where some
-/// pattern takes the end of a list apart with one that can fail, as
-/// `[*rest, Leave(node)]` does, and every list pattern can be read from the
-/// end. Such a column is judged as the list turned round, its last element
-/// first, which is Maranget's usefulness asked of the reversed list: a
-/// pattern matches a list exactly when its reversal matches the reversal.
+struct ListEnd<'a> {
+    prefix: &'a [t::Pattern],
+    rest: &'a t::Pattern,
+    suffix: &'a [t::Pattern],
+}
+
+/// Inspect a list column from the end only when every pattern can be reversed
+/// without changing coverage.
 fn from_the_end(rows: &[Vec<t::Pattern>], columns: usize) -> Vec<bool> {
     (0..columns)
         .map(|at| {
             let column = || rows.iter().filter_map(|row| row.get(at));
             column().any(|pattern| {
-                ending(unwrapped(pattern))
-                    .is_some_and(|(_, _, last)| !last.iter().all(takes_anything))
+                ending(unwrapped(pattern)).is_some_and(|end| !end.suffix.iter().all(is_irrefutable))
             }) && column().all(|pattern| reversible(unwrapped(pattern)))
         })
         .collect()
 }
 
-/// A pattern beneath any names it binds as a whole.
 fn unwrapped(pattern: &t::Pattern) -> &t::Pattern {
     match pattern {
         t::Pattern::As(_, pattern) => unwrapped(pattern),
@@ -247,77 +209,74 @@ fn unwrapped(pattern: &t::Pattern) -> &t::Pattern {
     }
 }
 
-/// A pattern taking a list's end apart: the elements before its rest, what
-/// the rest's front must match, and the elements ending it. `[*front, a]`
-/// is one, and so is `[x, *front, a]`, a list whose rest is an ending.
-fn ending(pattern: &t::Pattern) -> Option<(&[t::Pattern], &t::Pattern, &[t::Pattern])> {
+fn ending(pattern: &t::Pattern) -> Option<ListEnd<'_>> {
     match pattern {
-        t::Pattern::Ending(front, last) => Some((&[], front, last)),
+        t::Pattern::Ending(front, last) => Some(ListEnd {
+            prefix: &[],
+            rest: front,
+            suffix: last,
+        }),
         t::Pattern::List(first, Some(rest)) => match unwrapped(rest) {
-            t::Pattern::Ending(front, last) => Some((first, front, last)),
+            t::Pattern::Ending(front, last) => Some(ListEnd {
+                prefix: first,
+                rest: front,
+                suffix: last,
+            }),
             _ => None,
         },
         _ => None,
     }
 }
 
-/// Whether a list pattern says the same read from either end: anything,
-/// a list of a fixed length, a front that cannot fail before any rest, or
-/// an end after a middle that cannot fail.
 fn reversible(pattern: &t::Pattern) -> bool {
-    if let Some((first, front, _)) = ending(pattern) {
-        return first.iter().all(takes_anything) && takes_anything(front);
+    if let Some(ListEnd {
+        prefix: first,
+        rest: front,
+        ..
+    }) = ending(pattern)
+    {
+        return first.iter().all(is_irrefutable) && is_irrefutable(front);
     }
     match pattern {
         t::Pattern::Wild | t::Pattern::Bind(_) | t::Pattern::List(_, None) => true,
         t::Pattern::List(elements, Some(rest)) => {
-            elements.iter().all(takes_anything) && takes_anything(rest)
+            elements.iter().all(is_irrefutable) && is_irrefutable(rest)
         }
         _ => false,
     }
 }
 
-/// Whether `pattern` matches every value of its type.
-fn takes_anything(pattern: &t::Pattern) -> bool {
+fn is_irrefutable(pattern: &t::Pattern) -> bool {
     match pattern {
         t::Pattern::Wild | t::Pattern::Bind(_) => true,
-        t::Pattern::As(_, pattern) => takes_anything(pattern),
-        t::Pattern::Tuple(members) => members.iter().all(takes_anything),
-        t::Pattern::Record(fields, _) => fields.iter().all(|(_, field)| takes_anything(field)),
+        t::Pattern::As(_, pattern) => is_irrefutable(pattern),
+        t::Pattern::Tuple(members) => members.iter().all(is_irrefutable),
+        t::Pattern::Record(fields, _) => fields.iter().all(|(_, field)| is_irrefutable(field)),
         _ => false,
     }
 }
 
-/// A pattern as coverage reads it.
 #[derive(Clone, Debug)]
 enum Pattern {
-    /// Matches anything: a wildcard or a binding.
     Wild,
     Constructor(Symbol, Vec<Self>),
-    /// A structural tag, which belongs to its column's row.
+    /// A structural tag belongs to its column's row.
     Tag(Symbol, Vec<Self>),
-    /// A numeral, read as constructors once its column's type is known.
-    Number(BigUint, bool),
-    /// A range, which covers no constructor wholly.
+    /// Constructor coverage needs the column's type before interpreting a
+    /// numeral.
+    Number(BigUint, Sign),
+    /// A range covers no constructor wholly.
     Range,
-    /// A record, its fields ordered by name; a field it does not name, it
-    /// takes whatever of.
+    /// The fields are ordered by name. Omitted fields match any value.
     Record(Vec<(Symbol, Self)>),
-    /// A tuple, member by member.
     Tuple(Vec<Self>),
 }
 
 struct Coverage<'a> {
     prelude: &'a PreludeIds,
-    /// What orders a record's fields and a row's tags, as the program
-    /// would be told of them.
     symbols: &'a Symbols,
-    /// Each constructor's declared type.
     owners: HashMap<Symbol, Symbol>,
-    /// Each declared type's constructors, and how many fields each takes.
     constructors: HashMap<Symbol, Vec<(Symbol, usize)>>,
-    /// Each declared type's parameters, and each constructor's field types
-    /// written over them.
     declarations: HashMap<Symbol, Declaration<'a>>,
 }
 
@@ -328,18 +287,18 @@ impl<'a> Coverage<'a> {
         let mut declared = HashMap::default();
         let declarations = program.data.values();
         for data in declarations {
-            let mut held: Vec<_> = data
+            let mut variants: Vec<_> = data
                 .constructors
                 .iter()
                 .map(|constructor| (constructor.name, constructor.fields.len()))
                 .collect();
             if let Some(wrapper) = &data.wrapper {
-                held.push((wrapper.constructor, 1));
+                variants.push((wrapper.constructor, 1));
             }
-            for (name, _) in &held {
+            for (name, _) in &variants {
                 owners.insert(*name, data.name);
             }
-            constructors.insert(data.name, held);
+            constructors.insert(data.name, variants);
             let mut fields: HashMap<_, _> = data
                 .constructors
                 .iter()
@@ -348,7 +307,13 @@ impl<'a> Coverage<'a> {
             if let Some(wrapper) = &data.wrapper {
                 fields.insert(wrapper.constructor, std::slice::from_ref(&wrapper.field));
             }
-            declared.insert(data.name, (data.parameters.as_slice(), fields));
+            declared.insert(
+                data.name,
+                Declaration {
+                    parameters: data.parameters.as_slice(),
+                    fields,
+                },
+            );
         }
         Self {
             prelude,
@@ -359,13 +324,12 @@ impl<'a> Coverage<'a> {
         }
     }
 
-    /// The types of `constructor`'s fields in a column of type `owner`.
     fn field_types(&self, owner: &Column, constructor: Symbol, arity: usize) -> Vec<Column> {
         let found = owner.as_ref().and_then(|owner| {
             let View::Named(name, arguments) = owner.view() else {
                 return None;
             };
-            let (parameters, fields) = self.declarations.get(&name)?;
+            let Declaration { parameters, fields } = self.declarations.get(&name)?;
             let fields = fields.get(&constructor)?;
             let bound: HashMap<_, _> = parameters
                 .iter()
@@ -392,11 +356,9 @@ impl<'a> Coverage<'a> {
             ),
             t::Pattern::Dual(..) => unreachable!("typed patterns cannot be ambiguous"),
             t::Pattern::Number {
-                magnitude,
-                negative,
-                ..
-            } => Pattern::Number(magnitude.clone(), *negative),
-            // A range, or a string, which is a test, covers nothing.
+                magnitude, sign, ..
+            } => Pattern::Number(magnitude.clone(), *sign),
+            // A string or range test covers no constructor wholly.
             t::Pattern::Range(_, _) | t::Pattern::String(_) => Pattern::Range,
             t::Pattern::List(elements, rest) => {
                 let mut tail = rest.as_ref().map_or_else(
@@ -411,10 +373,10 @@ impl<'a> Coverage<'a> {
                 }
                 tail
             }
-            // Where nothing in it can fail, a list ending in `m` elements is
-            // any list of `m` or more; otherwise it covers nothing whole.
+            // A suffix with only irrefutable patterns matches any list long
+            // enough.
             t::Pattern::Ending(front, last) => {
-                if !takes_anything(front) || !last.iter().all(takes_anything) {
+                if !is_irrefutable(front) || !last.iter().all(is_irrefutable) {
                     return Pattern::Range;
                 }
                 let mut tail = Pattern::Wild;
@@ -437,9 +399,6 @@ impl<'a> Coverage<'a> {
         }
     }
 
-    /// Values of the columns no row matches, as example patterns, one per
-    /// column, at most `budget` of them; none when the rows cover
-    /// everything.
     fn missing(
         &self,
         rows: Vec<Vec<Pattern>>,
@@ -474,14 +433,12 @@ impl<'a> Coverage<'a> {
             _ => None,
         });
         match owner {
-            // Constructors of no declared type: nothing to enumerate.
             Some(None) => Vec::new(),
             Some(Some(owner)) => self.missing_constructor(&rows, columns, owner, budget),
             None => self.missing_default(rows, columns, budget),
         }
     }
 
-    /// What the rows taking anything in the first column leave unmatched.
     fn missing_default(
         &self,
         rows: Vec<Vec<Pattern>>,
@@ -500,9 +457,6 @@ impl<'a> Coverage<'a> {
         missing
     }
 
-    /// The cases missing under one constructor or tag: those the rows
-    /// specialized to it leave, its fields, the first `arity` columns,
-    /// gathered back under it by `whole`.
     fn missing_under(
         &self,
         specialized: Vec<Vec<Pattern>>,
@@ -522,8 +476,7 @@ impl<'a> Coverage<'a> {
             .collect()
     }
 
-    /// A tag row is covered by its tags, each with its fields covered. What
-    /// an open row may yet hold, only the rows taking anything can match.
+    /// Only a wildcard can cover tags from an open row tail.
     fn missing_tag(
         &self,
         rows: &[Vec<Pattern>],
@@ -531,11 +484,9 @@ impl<'a> Coverage<'a> {
         budget: usize,
     ) -> Vec<Vec<Pattern>> {
         let Some(View::Variants(tags, tail)) = columns[0].map(Ty::view) else {
-            // A row checking did not settle: nothing to enumerate.
             return Vec::new();
         };
-        // Tried in the order of their names, so the cases missing are named
-        // in the same order whatever order checking holds them in.
+        // Sort tags by name to make missing-case diagnostics deterministic.
         let mut tags: Vec<_> = tags
             .iter()
             .map(|(label, fields)| (*label, fields))
@@ -572,8 +523,8 @@ impl<'a> Coverage<'a> {
         found
     }
 
-    /// A record is one shape, whose fields are its columns: every field its
-    /// type has, or where that is not known, every field a pattern names.
+    /// Use the type's fields when known, because an omitted field matches any
+    /// value.
     fn missing_record(
         &self,
         rows: Vec<Vec<Pattern>>,
@@ -628,7 +579,6 @@ impl<'a> Coverage<'a> {
         })
     }
 
-    /// A tuple is one shape, whose members are its columns.
     fn missing_tuple(
         &self,
         rows: Vec<Vec<Pattern>>,
@@ -691,18 +641,15 @@ impl<'a> Coverage<'a> {
         found
     }
 
-    /// A column head of `owner`'s type as a wildcard or one constructor, or
-    /// `None` for a range, which covers no constructor wholly.
     fn as_constructor(&self, head: &Pattern, owner: Symbol) -> Option<Pattern> {
         match head {
-            Pattern::Number(magnitude, negative) => self.numeral(magnitude, *negative, owner),
+            Pattern::Number(magnitude, sign) => self.numeral(magnitude, *sign, owner),
             Pattern::Range => None,
             other => Some(other.clone()),
         }
     }
 
-    /// The outermost constructor a numeral of `owner`'s type is.
-    fn numeral(&self, magnitude: &BigUint, negative: bool, owner: Symbol) -> Option<Pattern> {
+    fn numeral(&self, magnitude: &BigUint, sign: Sign, owner: Symbol) -> Option<Pattern> {
         let constructors = &self.constructors[&owner];
         let [(first, _), (second, _)] = constructors.as_slice() else {
             return None;
@@ -711,22 +658,20 @@ impl<'a> Coverage<'a> {
             if *magnitude == BigUint::ZERO {
                 return Some(Pattern::Constructor(*first, Vec::new()));
             }
-            let smaller = Pattern::Number(magnitude - 1u8, false);
+            let smaller = Pattern::Number(magnitude - 1u8, Sign::Nonnegative);
             return Some(Pattern::Constructor(*second, vec![smaller]));
         }
         if owner == self.prelude.int {
-            if negative && *magnitude != BigUint::ZERO {
-                let smaller = Pattern::Number(magnitude - 1u8, false);
+            if sign.is_negative() && *magnitude != BigUint::ZERO {
+                let smaller = Pattern::Number(magnitude - 1u8, Sign::Nonnegative);
                 return Some(Pattern::Constructor(*second, vec![smaller]));
             }
-            let natural = Pattern::Number(magnitude.clone(), false);
+            let natural = Pattern::Number(magnitude.clone(), Sign::Nonnegative);
             return Some(Pattern::Constructor(*first, vec![natural]));
         }
         None
     }
 
-    /// A row of patterns as coverage reads them, each column marked in
-    /// `ends` read from the end of its list.
     fn row(&self, row: &[t::Pattern], ends: &[bool]) -> Vec<Pattern> {
         row.iter()
             .zip(ends)
@@ -740,13 +685,15 @@ impl<'a> Coverage<'a> {
             .collect()
     }
 
-    /// A list pattern as one of the list turned round would be written: its
-    /// last element first. Only a [`reversible`] pattern is asked.
+    /// The caller must confirm that the pattern is reversible.
     fn turned(&self, pattern: &t::Pattern) -> Pattern {
         let cons = |head, tail| Pattern::Constructor(self.prelude.list_cons, vec![head, tail]);
-        if let Some((first, _, last)) = ending(pattern) {
-            // At least as many elements as stand before the rest, after the
-            // last ones turned round.
+        if let Some(ListEnd {
+            prefix: first,
+            suffix: last,
+            ..
+        }) = ending(pattern)
+        {
             let longer = first
                 .iter()
                 .fold(Pattern::Wild, |tail, _| cons(Pattern::Wild, tail));
@@ -766,8 +713,6 @@ impl<'a> Coverage<'a> {
         }
     }
 
-    /// Example patterns side by side, each column marked in `ends` turned
-    /// back round.
     fn render_row(&self, patterns: &[Pattern], ends: &[bool], symbols: &Symbols) -> String {
         patterns
             .iter()
@@ -783,8 +728,6 @@ impl<'a> Coverage<'a> {
             .join(", ")
     }
 
-    /// A turned list's example as the program would write it: `[a, b]` where
-    /// it is that long, and `[*_, a, b]` where anything may come before.
     fn render_turned(&self, mut pattern: &Pattern, symbols: &Symbols) -> String {
         let mut elements = Vec::new();
         let open = loop {
@@ -807,7 +750,6 @@ impl<'a> Coverage<'a> {
         format!("[{}]", elements.join(", "))
     }
 
-    /// Example patterns side by side, as arguments are written.
     fn render_all(&self, patterns: &[Pattern], symbols: &Symbols) -> String {
         patterns
             .iter()
@@ -816,8 +758,6 @@ impl<'a> Coverage<'a> {
             .join(", ")
     }
 
-    /// A list's elements as a list pattern writes them: `[a, b]` where it
-    /// ends, and `[a, b, *_]` where anything may follow.
     fn render_list(&self, mut pattern: &Pattern, symbols: &Symbols) -> String {
         let mut elements = Vec::new();
         let rest = loop {
@@ -839,7 +779,6 @@ impl<'a> Coverage<'a> {
         format!("[{}]", elements.join(", "))
     }
 
-    /// An example pattern as the program would write it.
     fn render(&self, pattern: &Pattern, symbols: &Symbols) -> String {
         match pattern {
             Pattern::Wild | Pattern::Range | Pattern::Number(..) => "_".to_owned(),
@@ -877,10 +816,7 @@ impl<'a> Coverage<'a> {
     }
 }
 
-/// What a refusal of patterns left uncovered says.
 impl Coverage<'_> {
-    /// The refusal of `function`, whose `clauses` leave `missing`
-    /// unmatched; `text` is its module's source.
     fn uncovered_function(
         &self,
         function: &t::Function,
@@ -888,7 +824,7 @@ impl Coverage<'_> {
         missing: &[Vec<Pattern>],
         ends: &[bool],
         text: &str,
-    ) -> Refusal {
+    ) -> PassError {
         let first = &clauses[0];
         let spelled = self.symbols.spelling(function.name);
         let parameters = first.patterns.len();
@@ -910,26 +846,24 @@ impl Coverage<'_> {
                 .unwrap_or(first.span);
             (name, cases.label("clause"), true)
         };
-        let mut refusal = failure(function.module, span, message).label(label);
+        let mut error = failure(function.module, span, message).label(label);
         if (!named || matches!(cases, Missing::Several(..)))
             && let Some(note) = cases.note()
         {
-            refusal = refusal.note(note);
+            error = error.note(note);
         }
         if clauses.len() > 1
             && let Some(guarded) = clauses.iter().find(|clause| clause.guard.is_some())
         {
-            refusal = refusal.note(if compares_in_head(guarded) {
+            error = error.note(if compares_in_head(guarded) {
                 "a clause whose head compares values covers nothing here, since they may differ"
             } else {
                 "a clause with a guard covers nothing here, since the guard may fail"
             });
         }
-        refusal.help(cases.help("clause", &catch))
+        error.help(cases.help("clause", &catch))
     }
 
-    /// The refusal of an `is` testing `value`, whose `arms` leave `missing`
-    /// unmatched.
     fn uncovered_match(
         &self,
         module: crate::ModuleId,
@@ -937,24 +871,21 @@ impl Coverage<'_> {
         arms: &[t::Arm],
         missing: &[Vec<Pattern>],
         ends: &[bool],
-    ) -> Refusal {
+    ) -> PassError {
         let message = format!("this `is` does not handle {}", self.every(value.ty));
         let cases = self.cases(missing, ends, 1);
-        let mut refusal = failure(module, value.span, message).label(cases.label("arm"));
+        let mut error = failure(module, value.span, message).label(cases.label("arm"));
         if matches!(cases, Missing::Several(..))
             && let Some(note) = cases.note()
         {
-            refusal = refusal.note(note);
+            error = error.note(note);
         }
         if arms.iter().any(|arm| arm.guard.is_some()) {
-            refusal =
-                refusal.note("an arm with a guard covers nothing here, since the guard may fail");
+            error = error.note("an arm with a guard covers nothing here, since the guard may fail");
         }
-        refusal.help(cases.help("arm", "`_ then …`"))
+        error.help(cases.help("arm", "`_ then …`"))
     }
 
-    /// What a headline says the patterns do not handle every one of, by the
-    /// type they take apart.
     fn every(&self, ty: Ty) -> String {
         match ty.view() {
             View::Named(name, _) if name == self.prelude.list => "every list".to_owned(),
@@ -967,7 +898,7 @@ impl Coverage<'_> {
                     && self
                         .constructors
                         .get(&name)
-                        .is_some_and(|held| held.len() > 1) =>
+                        .is_some_and(|variants| variants.len() > 1) =>
             {
                 format!("every tag of `{}`", self.symbols.spelling(name))
             }
@@ -976,8 +907,6 @@ impl Coverage<'_> {
         }
     }
 
-    /// The cases `missing` as a diagnostic names them, each row of
-    /// `parameters` columns written as a tuple where there are several.
     fn cases(&self, missing: &[Vec<Pattern>], ends: &[bool], parameters: usize) -> Missing {
         if let [only] = missing
             && only.iter().all(|pattern| matches!(pattern, Pattern::Wild))
@@ -998,7 +927,7 @@ impl Coverage<'_> {
         if let [only] = missing {
             return Missing::One(case(only));
         }
-        // Four are named rather than three and `1 more`.
+        // Name the fourth case instead of listing it as a count of one.
         let shown = if missing.len() == NAMED + 1 {
             missing.len()
         } else {
@@ -1008,15 +937,12 @@ impl Coverage<'_> {
         Missing::Several(missing[..shown].iter().map(case).collect(), more)
     }
 
-    /// Where the one clause `clause` is too narrow, and what it matches:
-    /// the one parameter that can fail, those that can, or where it has a
-    /// guard, all of them. `spans` is where each of its patterns is.
     fn narrowest(clause: &t::Clause, spans: &[Span]) -> (Option<Span>, String) {
         if clause.guard.is_some() {
             let label = if compares_in_head(clause) {
                 "only equal values match"
             } else {
-                "matches only where its guard holds"
+                "matches only when its guard evaluates to `True`"
             };
             return (spanning(spans), label.to_owned());
         }
@@ -1024,7 +950,7 @@ impl Coverage<'_> {
             .patterns
             .iter()
             .zip(spans)
-            .filter(|(pattern, _)| !takes_anything(pattern))
+            .filter(|(pattern, _)| !is_irrefutable(pattern))
             .collect();
         match narrow.as_slice() {
             [(pattern, span)] => (Some(**span), Self::matched(pattern)),
@@ -1039,11 +965,15 @@ impl Coverage<'_> {
         }
     }
 
-    /// What a parameter's pattern matches, as a label under it says it.
     fn matched(pattern: &t::Pattern) -> String {
         let pattern = unwrapped(pattern);
-        if let Some((first, front, last)) = ending(pattern) {
-            if first.iter().chain(last).all(takes_anything) && takes_anything(front) {
+        if let Some(ListEnd {
+            prefix: first,
+            rest: front,
+            suffix: last,
+        }) = ending(pattern)
+        {
+            if first.iter().chain(last).all(is_irrefutable) && is_irrefutable(front) {
                 return format!(
                     "only lists of {} or more match",
                     words(first.len() + last.len())
@@ -1052,10 +982,10 @@ impl Coverage<'_> {
             return "only some lists match".to_owned();
         }
         match pattern {
-            t::Pattern::List(elements, rest) if elements.iter().all(takes_anything) => match rest {
+            t::Pattern::List(elements, rest) if elements.iter().all(is_irrefutable) => match rest {
                 None if elements.is_empty() => "only the empty list matches".to_owned(),
                 None => format!("only lists of exactly {} match", words(elements.len())),
-                Some(rest) if takes_anything(rest) => {
+                Some(rest) if is_irrefutable(rest) => {
                     format!("only lists of {} or more match", words(elements.len()))
                 }
                 Some(_) => "only some lists match".to_owned(),
@@ -1063,12 +993,12 @@ impl Coverage<'_> {
             t::Pattern::List(..) | t::Pattern::Ending(..) => "only some lists match".to_owned(),
             t::Pattern::Number {
                 magnitude,
-                negative,
-                character,
+                sign,
+                notation,
             } => {
                 let written = match u32::try_from(magnitude).ok().and_then(char::from_u32) {
-                    Some(written) if *character => format!("{written:?}"),
-                    _ if *negative => format!("-{magnitude}"),
+                    Some(written) if *notation == Notation::Character => format!("{written:?}"),
+                    _ if sign.is_negative() => format!("-{magnitude}"),
                     _ => magnitude.to_string(),
                 };
                 format!("only `{written}` matches")
@@ -1085,9 +1015,6 @@ impl Coverage<'_> {
     }
 }
 
-/// How many elements an example list holds before a rest that may be
-/// anything, as `[_, _, *_]` does: lists of that many or more. `None` for
-/// a list of a fixed length, one whose elements are narrower, or no list.
 fn open_length(mut pattern: &Pattern, cons: Symbol) -> Option<usize> {
     let mut count = 0;
     loop {
@@ -1105,8 +1032,6 @@ fn open_length(mut pattern: &Pattern, cons: Symbol) -> Option<usize> {
     }
 }
 
-/// Where a clause starting at `clause` names its function: up to the `(`
-/// before its first parameter, at `spans[0]`.
 fn name_span(clause: Span, spans: &[Span], text: &str) -> Option<Span> {
     let start = usize::try_from(clause.start).ok()?;
     let first = usize::try_from(spans.first()?.start).ok()?;
@@ -1118,7 +1043,6 @@ fn name_span(clause: Span, spans: &[Span], text: &str) -> Option<Span> {
     (!name.is_empty()).then(|| Span::new(start, start + name.len()))
 }
 
-/// A type written in a declaration, over its parameters' bindings.
 fn written(ty: &h::Type, bound: &HashMap<Symbol, Ty>) -> Column {
     let all = |types: &[h::Type]| -> Option<Vec<Ty>> {
         types.iter().map(|ty| written(ty, bound)).collect()

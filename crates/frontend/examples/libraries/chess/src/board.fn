@@ -106,7 +106,7 @@ Board : Sets.(
   expect Board.start.pieces().len() == 32
 
   # Where `color`'s king stands. A position always has one; a board
-  # without one answers `a1`.
+  # without one returns `a1`.
   king : (Board, Color) -> Square
   king(board, color) -> (board.by_color(color) & board.by_role(King)).squares().first().ok_or(Square(0))
   expect Board.start.king(Black).to_str() == "e8"
@@ -215,7 +215,7 @@ attacks(Rook, _, square, occupied) -> sliding(Direction.straight, square, occupi
 attacks(Queen, _, square, occupied) -> sliding(Direction.all, square, occupied)
 attacks(King, _, square, _) -> king_attacks(square)
 
-# The squares a knight on `square` attacks, worked out once for every
+# The squares a knight on `square` attacks, evaluated once for every
 # square: one step along a file or a rank, then one along a diagonal
 # leading on from it.
 knight_attacks : Square -> Bitboard
@@ -232,7 +232,7 @@ knight_table = List.range(64).map(|n| [
   Err(OffBoard) then jumps
 )))
 
-# The squares a king on `square` attacks, worked out once for every
+# The squares a king on `square` attacks, evaluated once for every
 # square: one step any way.
 king_attacks : Square -> Bitboard
 king_attacks(Square(n)) -> king_table.get(n).ok_or(Bitboard.empty)

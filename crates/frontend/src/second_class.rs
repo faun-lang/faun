@@ -6,10 +6,10 @@
 //! Checked on the specialized program, where every type is concrete: a type
 //! variable a caller fills with a function is caught where the function
 //! would be held. Where that is outside the package, in a definition it
-//! depends on, the package's call that handed the function on is blamed.
+//! depends on, the package's call that passed the function on is blamed.
 //!
 //! An effectful function, a named effect or a callback an effect was
-//! handed, goes only where its callee names the parameter with a `!`, so it
+//! passed, goes only where its callee names the parameter with a `!`, so it
 //! is called as an effect there and never where a pure function is free to
 //! call it once, twice or not at all.
 
@@ -18,24 +18,24 @@ use std::collections::VecDeque;
 
 use crate::ModuleId;
 use crate::context::Context;
-use crate::diagnostic::{Advised, Diagnostic, Refusal};
+use crate::diagnostic::{Advised, Diagnostic, PassError};
 use crate::specialize::{Clause, Definition, Expr, ExprKind, FunctionKey, Program, TypeKind};
 
-/// Refuse the first function value held anywhere but a call's argument,
-/// and the first effectful one handed to a parameter that is no callback.
+/// Reject the first function value held anywhere but a call's argument,
+/// and the first effectful one passed to a parameter that is no callback.
 pub(crate) fn check(program: &Program, cx: &Context) -> Result<(), Diagnostic> {
-    first_held(program, &cx.package)
+    check_function_values(program, &cx.package)
         .and_then(|()| first_effect_misplaced(program, &cx.package, &cx.symbols))
-        .map_err(|refusal| cx.told(refusal))
+        .map_err(|error| cx.to_diagnostic(error))
 }
 
-/// Refuse the first effectful function handed to a parameter its callee
+/// Reject the first effectful function passed to a parameter its callee
 /// does not name with a `!`.
 fn first_effect_misplaced(
     program: &Program,
     package: &[ModuleId],
     symbols: &crate::Symbols,
-) -> Result<(), Refusal> {
+) -> Result<(), PassError> {
     let callbacks = callback_parameters(program);
     for function in &program.functions {
         let Definition::Body(clauses) = &function.definition else {
@@ -70,12 +70,12 @@ fn callback_parameters(program: &Program) -> HashMap<&FunctionKey, HashSet<usize
 
 /// The first effectful function `clause` hands to a parameter its callee
 /// does not take one at: a named effect, or a callback the clause was
-/// itself handed.
+/// itself passed.
 fn misplaced_in(
     clause: &Clause,
     callbacks: &HashMap<&FunctionKey, HashSet<usize>>,
     symbols: &crate::Symbols,
-) -> Result<(), Refusal> {
+) -> Result<(), PassError> {
     let mut found = Ok(());
     for expression in clause.exprs() {
         expression.for_each_within(&mut |call| {
@@ -85,20 +85,24 @@ fn misplaced_in(
             for (at, argument) in arguments.iter().enumerate() {
                 let effectful = match &argument.kind {
                     ExprKind::Function(key, _) => symbols.text(key.name).ends_with('!'),
-                    ExprKind::Local(local) => clause.effects.iter().any(|effect| effect.local == *local),
+                    ExprKind::Local(local) => {
+                        clause.effects.iter().any(|effect| effect.local == *local)
+                    }
                     _ => false,
                 };
-                let taken = callbacks.get(callee).is_some_and(|taking| taking.contains(&at));
+                let taken = callbacks
+                    .get(callee)
+                    .is_some_and(|taking| taking.contains(&at));
                 if effectful && !taken && found.is_ok() {
                     found = Err(located(
                         argument,
                         &format!(
-                            "`{}` is handed an effect where it takes no effectful callback",
+                            "`{}` does not accept an effectful callback here",
                             spelled(symbols, callee.name)
                         ),
                     )
-                    .note("a parameter that is handed an effect is named with a `!`, so calling it is an effect, as `each!(list, visit!)` calls `visit!`")
-                    .help("hand the effect to an effect whose parameter is named with a `!`"));
+                    .note("effectful callback parameters end in `!`, as in `each!(list, visit!)`")
+                    .help("pass this callback to an effect whose callback parameter ends in `!`"));
                 }
             }
         });
@@ -114,7 +118,7 @@ fn spelled(symbols: &crate::Symbols, name: crate::Symbol) -> &str {
         .map_or(spelled, |(_, member)| member)
 }
 
-fn first_held(program: &Program, package: &[ModuleId]) -> Result<(), Refusal> {
+fn check_function_values(program: &Program, package: &[ModuleId]) -> Result<(), PassError> {
     for function in &program.functions {
         let Definition::Body(clauses) = &function.definition else {
             continue;
@@ -122,7 +126,7 @@ fn first_held(program: &Program, package: &[ModuleId]) -> Result<(), Refusal> {
         for clause in clauses {
             if let Err(error) = clause
                 .exprs()
-                .try_for_each(|expression| value(expression, false))
+                .try_for_each(|expression| value(expression, Position::Value))
             {
                 return Err(blamed(program, package, &function.key, error));
             }
@@ -131,31 +135,34 @@ fn first_held(program: &Program, package: &[ModuleId]) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// A refusal in `refused`, placed at the first call written in `package`
+/// An error in `callee`, placed at the first call written in `package`
 /// on the way to it where it is outside the package, since that call
-/// handed on the function; where it would be held is shown beside it.
+/// forwarded the function; where it would be held is shown beside it.
 fn blamed(
     program: &Program,
     package: &[ModuleId],
-    refused: &FunctionKey,
-    error: Refusal,
-) -> Refusal {
-    let Some(held) = error.at else {
+    callee: &FunctionKey,
+    error: PassError,
+) -> PassError {
+    let Some(site) = error.at else {
         return error;
     };
-    if package.contains(&held.0) {
+    if package.contains(&site.module) {
         return error;
     }
     let callers = callers(program);
-    let mut seen: HashSet<_> = std::iter::once(refused).collect();
-    let mut waiting = VecDeque::from([refused]);
+    let mut seen: HashSet<_> = std::iter::once(callee).collect();
+    let mut waiting = VecDeque::from([callee]);
     while let Some(callee) = waiting.pop_front() {
-        for &(caller, call) in callers.get(callee).into_iter().flatten() {
+        for &CallSite { caller, call } in callers.get(callee).into_iter().flatten() {
             if package.contains(&call.module) {
                 let mut blamed = located(call, &error.message)
-                    .label("this call hands on a function that would be held");
+                    .label("this call passes a function that would be stored");
                 blamed.advice.notes = error.advice.notes;
-                blamed.secondary.push((held, "held here".to_owned()));
+                blamed.secondary.push(crate::diagnostic::SiteLabel {
+                    site,
+                    text: "this function would be stored here".to_owned(),
+                });
                 return blamed;
             }
             if seen.insert(caller) {
@@ -166,9 +173,14 @@ fn blamed(
     error
 }
 
+struct CallSite<'a> {
+    caller: &'a FunctionKey,
+    call: &'a Expr,
+}
+
 /// Every call naming a definition, by the definition it names: the caller
 /// and the call.
-fn callers(program: &Program) -> HashMap<&FunctionKey, Vec<(&FunctionKey, &Expr)>> {
+fn callers(program: &Program) -> HashMap<&FunctionKey, Vec<CallSite<'_>>> {
     let mut callers: HashMap<_, Vec<_>> = HashMap::default();
     for function in &program.functions {
         let Definition::Body(clauses) = &function.definition else {
@@ -177,10 +189,10 @@ fn callers(program: &Program) -> HashMap<&FunctionKey, Vec<(&FunctionKey, &Expr)
         for expression in clauses.iter().flat_map(Clause::exprs) {
             expression.for_each_within(&mut |call| {
                 if let ExprKind::DirectCall(callee, _) = &call.kind {
-                    callers
-                        .entry(callee)
-                        .or_default()
-                        .push((&function.key, call));
+                    callers.entry(callee).or_default().push(CallSite {
+                        caller: &function.key,
+                        call,
+                    });
                 }
             });
         }
@@ -188,22 +200,28 @@ fn callers(program: &Program) -> HashMap<&FunctionKey, Vec<(&FunctionKey, &Expr)
     callers
 }
 
-/// Check `expression`, which is a call's argument or head when `passed`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Position {
+    Call,
+    Value,
+}
+
+/// Check a function value where a call may use it as its head or argument.
 /// A block answers a value: a function stands in none of its lines.
-fn value(expression: &Expr, passed: bool) -> Result<(), Refusal> {
-    placed(expression, passed)?;
+fn value(expression: &Expr, position: Position) -> Result<(), PassError> {
+    placed(expression, position)?;
     match &expression.kind {
         ExprKind::DirectCall(..) | ExprKind::Invoke(..) => {
-            expression.try_for_each_child(|inner| value(inner, true))
+            expression.try_for_each_child(|inner| value(inner, Position::Call))
         }
-        ExprKind::Widen(inner) => value(inner, passed),
-        _ => expression.try_for_each_child(|inner| value(inner, false)),
+        ExprKind::Widen(inner) => value(inner, position),
+        _ => expression.try_for_each_child(|inner| value(inner, Position::Value)),
     }
 }
 
 /// A function, which may only go straight into a call, and never one with
 /// no parameters, which is a value.
-fn placed(expression: &Expr, passed: bool) -> Result<(), Refusal> {
+fn placed(expression: &Expr, position: Position) -> Result<(), PassError> {
     let TypeKind::Function(signature) = expression.ty.kind() else {
         return Ok(());
     };
@@ -213,16 +231,16 @@ fn placed(expression: &Expr, passed: bool) -> Result<(), Refusal> {
             "a definition with no parameters is a value, reached by its name",
         ));
     }
-    if !passed {
+    if position == Position::Value {
         return Err(located(
             expression,
             "a function may only be passed straight into a call",
         )
-        .note("a function cannot be bound, answered, or stored"));
+        .note("a function cannot be bound, returned, or stored"));
     }
     Ok(())
 }
 
-fn located(expression: &Expr, message: &str) -> Refusal {
-    Refusal::at(expression.module, expression.span, message)
+fn located(expression: &Expr, message: &str) -> PassError {
+    PassError::at(expression.module, expression.span, message)
 }

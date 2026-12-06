@@ -1,20 +1,8 @@
-# The host x86_64-linux supplies, mounted at `std.host`. `Host` is the authority a
-# program is handed. Its fields are startup values the target produces
-# before `main!` runs; a field nothing reads is never produced. Its bodyless
-# methods are the effects the program may ask of the target.
-#
-# Standard input, output and error are Ori's streams, and so is a file: a
-# read moves some bytes or says the stream has ended, a write moves some
-# bytes and answers how many, and either may answer the error it met;
-# `read_to_end!` and `write_all!` go on until the stream is done, and on a
-# stream that never ends, `read_to_end!` never does either. Each stream is
-# what a descriptor names, and the three standard ones are the first three.
-#
-# What every target shares is in `common.fn`; what is here is Linux's: its
-# descriptors, its `open` flags and its error numbers.
-#
-# A `File` is a resource: what opens one is the program's to close, once,
-# on every way it goes on, and nothing is asked of it afterwards.
+# This module provides `std.host` on x86-64 Linux.
+# The target initializes only the startup fields that the program reads.
+# The standard streams are descriptors 0, 1, and 2. Shared stream loops
+# live in `common.fn`. The flags and error numbers here follow Linux.
+# Close each opened `File` exactly once on every path that continues.
 
 import hosts.common {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, Pending.*, Polling, Step.*, Watch.*, polling, watching, watch_handle, asked, readable, writable, registered, enrolled, pend, unpend, spent, fresh, reported, timed, busy_fds, poller_step, poller_due, nanos, sockaddr, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
 import bounds {Printable}
@@ -23,7 +11,7 @@ export {Host, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, W
 
 # The arguments the program was run with, its own name first.
 Host : {args: List(Str)}.(
-  # Finish with `status`: nought is done, and anything else says what went
+  # Finish with `status`: zero is done, and anything else says what went
   # wrong. A status is a byte, which is all of one every target keeps.
   exit! : (Host, U8) -> []
 
@@ -88,10 +76,10 @@ Host : {args: List(Str)}.(
   print_lines!(host, lines) -> host.print!(lines.map(|line| "${line}\n").join(""))
 
   # Run `app` on the arguments the program was run with, its own name
-  # first, and print what it answers and a line's end, finishing with
-  # status nought. It
+  # first, and print what it returns and a line's end, finishing with
+  # status zero. It
   # declares the fields it reads, `{args: List(Str), *}` or none at all.
-  # This is the quick way to a whole program: an app answering a `Result`
+  # This is the quick way to a whole program: an app returning a `Result`
   # prints `Ok(...)` or `Err(...)`, which says which it was, and one that
   # must finish with another status writes its own `main!`.
   run! : (Host, {args: List(Str)} -> a) -> [] where Printable(a)
@@ -100,7 +88,7 @@ Host : {args: List(Str)}.(
     host.exit!(status)
   )
 
-  # The same, having read standard input to its end first, handed to `app`
+  # The same, having read standard input to its end first, passed to `app`
   # as bytes beside the arguments: an app wanting text asks
   # `Str.from_utf8` itself. Input that cannot be read is reported on
   # standard error, and the app is not run.
@@ -114,7 +102,7 @@ Host : {args: List(Str)}.(
 
 Stdin : [Stdin].(
   # Up to `count` bytes, fewer where fewer are ready, or `End` where none
-  # are left. Asked for none, it answers none and asks the target nothing.
+  # are left. Asked for none, it returns none and asks the target nothing.
   read! : (Stdin, Nat) -> Result(Chunk, ReadError)
   read!(_, count) -> read_from!(Fd(0), count)
 
@@ -154,16 +142,16 @@ Stderr : [Stderr].(
 # Where a program opens files: beneath where it runs, and nowhere else.
 Files : [Files].(
   # What `name` names, opened as `mode` says. A name reaching above where
-  # the program runs, by `..` or from the root or through a link, is refused
+  # the program runs, by `..` or from the root or through a link, is rejected
   # as `Escapes`.
   open! : (Files, Str, Mode) -> Result(File, OpenError)
   open!(files, name, mode) -> named!(files, name.to_utf8(), (flags(mode), made(mode)))
 )
 
-# An open file: what `Files.open!` answers, and the program's to close.
+# An open file: what `Files.open!` returns, and the program's to close.
 File : [File(Fd)].(
   # Up to `count` bytes, fewer where fewer are ready, or `End` where none
-  # are left. Asked for none, it answers none and asks the target nothing.
+  # are left. Asked for none, it returns none and asks the target nothing.
   read! : (File, Nat) -> Result(Chunk, ReadError)
   read!(File(fd), count) -> read_from!(fd, count)
 
@@ -222,7 +210,7 @@ WallClock : [WallClock].(
 )
 
 # Where a program reads the monotonic clock, as moments to measure between.
-# Its number for the clock is 1, `CLOCK_MONOTONIC`, and the target answers
+# Its number for the clock is 1, `CLOCK_MONOTONIC`, and the target returns
 # its time in nanoseconds.
 Monotonic : [Monotonic].(
   # The moment it is now, never earlier than one read before it.
@@ -302,7 +290,7 @@ bind_error(98) -> AddressInUse
 bind_error(99) -> AddressUnavailable
 bind_error(code) -> Other(code)
 
-# A socket taking connections: what `Listen.bind!` answers, and the
+# A socket taking connections: what `Listen.bind!` returns, and the
 # program's to close.
 TcpListener : [TcpListener(Fd)].(
   # The next connection, waiting for one where none has come.
@@ -321,7 +309,7 @@ TcpListener : [TcpListener(Fd)].(
 close_on_exec : Nat
 close_on_exec = 524288
 
-# What accepting answered: a connection, or an error, asking again where a
+# What accepting returned: a connection, or an error, asking again where a
 # connection was given up before it was taken or a signal came first.
 accepting! : Fd -> Result(TcpStream, AcceptError)
 accepting!(fd) -> (
@@ -341,7 +329,7 @@ taken!(_, Err(code)) -> Err(Other(code))
 TcpStream : [TcpStream(Fd)].(
   # Up to `count` bytes, fewer where fewer have come, waiting for some
   # where none have, or `End` where the peer has closed its side. Asked
-  # for none, it answers none and asks the target nothing.
+  # for none, it returns none and asks the target nothing.
   receive! : (TcpStream, Nat) -> Result(Chunk, ReceiveError)
   receive!(TcpStream(fd), count) -> received!(fd, count)
 
@@ -363,7 +351,7 @@ TcpStream : [TcpStream(Fd)].(
 )
 
 # A send never raises `SIGPIPE`, which the program ignores anyway; and one
-# that will not wait answers `EAGAIN` where there is no room.
+# that will not wait returns `EAGAIN` where there is no room.
 no_signal : Nat
 no_signal = 16384
 
@@ -418,11 +406,11 @@ opened_poller(Ok(fd)) -> Ok(Poller(Epoll(descriptor(fd)), polling))
 Source(c) : [Accept(TcpListener, c), Receive(TcpStream, Nat, Duration, c), Send(TcpStream, List(U8), Duration, c), After(Duration, c), Interrupt(Signals, c)]
 
 # What a poller hands back once a source is done: the listener or
-# connection it held, what the operation answered, and the source's `c`.
+# connection it held, what the operation returned, and the source's `c`.
 Event(c) : [Accepted(TcpListener, Result(TcpStream, AcceptError), c), Received(TcpStream, Result(Chunk, ReceiveError), c), Sent(TcpStream, Result(Nat, SendError), c), Timer(c), Interrupted(Signals, c)]
 
 # A poller: Linux's `epoll`, and what it holds in custody. Each source a
-# program adds is waited on until it is done, and then handed back in one
+# program adds is waited on until it is done, and then passed back in one
 # event, so a program's loop asks for one event at a time and decides what
 # to add next. A source's listener or connection is the poller's until its
 # event comes: the program cannot use it meanwhile, so nothing reads a
@@ -464,7 +452,7 @@ Poller(c) : [Poller(Epoll, Polling(c))].(
     Poller(epoll, watched)
   )
 
-  # The next source done, with what it answered, or `Empty` where nothing
+  # The next source done, with what it returned, or `Empty` where nothing
   # is left to wait on.
   wait! : Poller(c) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
   wait!(Poller(epoll, state)) -> next!(epoll, state)
@@ -491,7 +479,7 @@ deadline!(within) -> (
   nanos(now.plus(within))
 )
 
-# A poller's own descriptor, which closing it uses up.
+# A poller's own descriptor, which closing it consumes.
 Epoll : [Epoll(Fd)].(
   # `state` with `fd` registered, where it is not yet: edge-triggered, for
   # reading and writing both, and its own operations made never to wait,
@@ -532,7 +520,7 @@ stop_signals : List(U8)
 stop_signals = [2, 64, 0, 0, 0, 0, 0, 0]
 
 # What marks the event of the signals' descriptor, in the word after its
-# number, which a descriptor's event leaves nought.
+# number, which a descriptor's event leaves zero.
 signalled : Nat
 signalled = 1
 
@@ -548,7 +536,7 @@ released!(Ok(handle)) -> (
   {}
 )
 
-# What doing an operation answers where it would wait: `EAGAIN`.
+# What doing an operation returns where it would wait: `EAGAIN`.
 again : Nat
 again = 11
 
@@ -562,7 +550,7 @@ le32 : U32 -> List(U8)
 le32(word) -> [U8.wrap(word), U8.wrap(word >> 8), U8.wrap(word >> 16), U8.wrap(word >> 24)]
 
 # The next event, as the shared bookkeeping says to find it: a ready
-# descriptor's operation, done; an operation past its deadline, handed back;
+# descriptor's operation, done; an operation past its deadline, passed back;
 # a timer due; or Linux asked which descriptors are ready, for no longer
 # than the nearest deadline.
 next! : (Epoll, Polling(c)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
@@ -617,7 +605,7 @@ word_at(bytes, at) -> [0, 1, 2, 3].fold(0, |word, k| word + bytes.get(at + k).ok
 ways_of : Nat -> Nat
 ways_of(bits) -> ((bits & 8217) != 0).select(readable, 0) | ((bits & 28) != 0).select(writable, 0)
 
-# An operation past its deadline, handed back as timed out. Its descriptor
+# An operation past its deadline, passed back as timed out. Its descriptor
 # stays registered, which costs nothing while it waits for nothing.
 expire! : (Epoll, Polling(c), Nat, Pending(c)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
 expire!(epoll, state, fd, Receiving(_, _, payload)) ->
@@ -641,7 +629,7 @@ perform!(epoll, state, fd, Sending(bytes, _, payload)) -> (
   sent_now!(epoll, state, (fd, bytes.len(), payload), outcome(went))
 )
 
-# What accepting answered: where no connection was there after all, wait
+# What accepting returned: where no connection was there after all, wait
 # for the next; a connection taken is new to the poller.
 accepted_now! : (Epoll, Polling(c), (Nat, c), Result(Nat, Nat)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
 accepted_now!(epoll, state, (fd, _), Err(code)) if code == again -> next!(epoll, spent(state, fd, readable))
@@ -654,7 +642,7 @@ accept_error : Nat -> AcceptError
 accept_error(24) -> TooManyOpen
 accept_error(code) -> Other(code)
 
-# What receiving answered: where nothing had come after all, wait for
+# What receiving returned: where nothing had come after all, wait for
 # something; fewer bytes than asked for leave nothing more to read.
 received_now! : (Epoll, Polling(c), (Nat, Nat, c), Result(Chunk, ReceiveError)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
 received_now!(epoll, state, (fd, _, _), Err(Other(code))) if code == again -> next!(epoll, spent(state, fd, readable))
@@ -663,7 +651,7 @@ received_now!(epoll, state, (fd, count, payload), Ok(Data(bytes))) if bytes.len(
 received_now!(epoll, state, (fd, _, payload), got) ->
   Fired(Poller(epoll, unpend(state, fd, 0)), Received(TcpStream(descriptor(fd)), got, payload))
 
-# What sending answered: where there was no room after all, wait for some;
+# What sending returned: where there was no room after all, wait for some;
 # fewer bytes than offered leave no more room.
 sent_now! : (Epoll, Polling(c), (Nat, Nat, c), Result(Nat, Nat)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
 sent_now!(epoll, state, (fd, _, _), Err(code)) if code == again -> next!(epoll, spent(state, fd, writable))
@@ -700,14 +688,12 @@ woke!(clock, deadline, Err(4)) -> sleeping!(clock, deadline)
 woke!(_, _, _) -> {}
 
 # What Linux names an open stream by. Only this module makes one, so no
-# number a program worked out can be handed to a routine as one.
+# number a program evaluated can be passed to a routine as one.
 Fd : [Fd(U32)]
 
-# What the target answers for: how many bytes moved, or the descriptor
-# opened, or the error met, as `outcome` reads it. Bytes are handed where
-# they lie, and a read fills a list of its own, answered beside what the
-# target said. A name is handed ended by a nought byte, so one holding a
-# nought byte is not handed.
+# These routines return a byte count, a descriptor, or an error decoded
+# by `outcome`. A read returns its own buffer. Names containing zero bytes
+# cannot cross the ABI because it uses zero-terminated strings.
 fd_put! : (Fd, List(U8)) -> Nat
 fd_read! : (Fd, Nat) -> (List(U8), Nat)
 fd_open! : (Files, List(U8), Nat, Nat) -> Nat
@@ -734,7 +720,7 @@ listener_held! : TcpListener -> Nat
 clock_sleep! : (Monotonic, Nat, U64) -> Nat
 
 # Exactly `count` more random bytes after `got`, drawing no more than 65536
-# at once and however few each draw answers. A draw that answers none where
+# at once and however few each draw returns. A draw that returns none where
 # some were asked is the generator having none to give, rather than a
 # reason to ask forever.
 drawing! : (Entropy, Nat, List(U8)) -> Result(List(U8), EntropyError)
@@ -750,7 +736,7 @@ drew!(_, _, _, [], Ok(_)) -> Err(EntropyUnavailable)
 drew!(entropy, count, got, bytes, Ok(_)) -> drawing!(entropy, count - bytes.len(), got.concat(bytes))
 
 # Linux's `open` flags for each mode, each with `O_CLOEXEC`, so that no file
-# the program opens is handed on to a program it starts.
+# the program opens is forwarded to a program it starts.
 flags : Mode -> Nat
 flags(Read) -> 524288
 flags(Overwrite) -> 524865
@@ -760,13 +746,13 @@ flags(Edit) -> 524290
 flags(Load) -> 524354
 
 # Who may read and write a file a mode makes, before the umask: anyone, and
-# nought for a mode that makes none, which is what Linux asks of one.
+# zero for a mode that makes none, which is what Linux asks of one.
 made : Mode -> Nat
 made(Read) -> 0
 made(Edit) -> 0
 made(_) -> 438
 
-# Open `name`, ended by a nought byte as Linux reads one, so none may be in it.
+# Open `name`, ended by a zero byte as Linux reads one, so none may be in it.
 named! : (Files, List(U8), (Nat, Nat)) -> Result(File, OpenError)
 named!(_, name, _) if name.contains(0) -> Err(Other(22))
 named!(files, name, how) -> opening!(files, name.append(0), how, 8)
@@ -800,9 +786,9 @@ put!(fd, bytes) -> (
   outcome(went).map_err(write_error)
 )
 
-# What the target answers: a number, or an error number that far short of
-# the top of a word, as a kernel answers `-errno`. No error is more than
-# 4095, so an answer that far from the top or nearer is one.
+# What the target returns: a number, or an error number that far short of
+# the top of a word, as a kernel returns `-errno`. No error is more than
+# 4095, so a result that far from the top or nearer is one.
 outcome : Nat -> Result(Nat, Nat)
 outcome(answer) -> answered(answer, answer - 18446744073709547520)
 
@@ -830,7 +816,7 @@ read_error(21) -> IsADirectory
 read_error(code) -> Other(code)
 
 # A write to a pipe nobody reads is `BrokenPipe`: the target ignores
-# `SIGPIPE` before anything runs, so the write answers rather than ending the
+# `SIGPIPE` before anything runs, so the write returns rather than ending the
 # program from inside it.
 write_error : Nat -> WriteError
 write_error(28) -> NoSpace

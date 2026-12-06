@@ -2,7 +2,7 @@
 //! A value's structural kind and a reason not to fold are separate concepts.
 
 use super::budget::{Budget, LimitExceeded};
-use super::constant::{ConstantView, ConstructionError, Held, natural_size};
+use super::constant::{ConstantView, ConstructionError, OwnedConstant, natural_size};
 use super::{Body, Expr, ExprId, Operation, Program, TypeId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,7 +18,7 @@ impl From<LimitExceeded> for CannotFold {
     }
 }
 
-pub(super) type Evaluation = Result<Held, CannotFold>;
+pub(super) type Evaluation = Result<OwnedConstant, CannotFold>;
 
 pub(super) struct Evaluator<'a> {
     pub program: &'a Program,
@@ -43,7 +43,7 @@ impl Evaluator<'_> {
         range: super::Range,
         env: &[Evaluation],
         budget: &mut Budget,
-    ) -> Result<Vec<Held>, CannotFold> {
+    ) -> Result<Vec<OwnedConstant>, CannotFold> {
         let atoms = self.program.atoms(range);
         budget.spend(u64::try_from(atoms.len()).map_err(|_| LimitExceeded::Work)?)?;
         // Charge before allocating the argument vector or cloning values.
@@ -71,9 +71,9 @@ impl Evaluator<'_> {
             Expr::Match(value, arms) => {
                 let level = env.len();
                 let arm = self.arm(value, arms, env, budget)?;
-                let answer = self.run(arm, env, level, budget);
+                let result = self.run(arm, env, level, budget);
                 env.truncate(level);
-                answer
+                result
             }
         }
     }
@@ -83,11 +83,11 @@ impl Evaluator<'_> {
     pub(super) fn call(
         &self,
         called: super::FnId,
-        fields: Vec<Held>,
+        fields: Vec<OwnedConstant>,
         budget: &mut Budget,
     ) -> Evaluation {
-        if let Some(answered) = self.answered(called, &fields, budget) {
-            return answered;
+        if let Some(result) = self.evaluate_recognised(called, &fields, budget) {
+            return result;
         }
         let body = self
             .program
@@ -98,13 +98,13 @@ impl Evaluator<'_> {
     }
 
     /// A call's answer from its operands, where it is recognized.
-    fn answered(
+    fn evaluate_recognised(
         &self,
         called: super::FnId,
-        fields: &[Held],
+        fields: &[OwnedConstant],
         budget: &mut Budget,
     ) -> Option<Evaluation> {
-        // A number handed on as a list's length is that number.
+        // A number forwarded as a list's length is that number.
         if super::split::as_length(self.program, called) {
             return Some(Ok(fields[0].clone()));
         }
@@ -113,10 +113,10 @@ impl Evaluator<'_> {
             if let Err(limit) = budget.spend(u64::try_from(fields.len()).unwrap_or(u64::MAX)) {
                 return Some(Err(limit.into()));
             }
-            let answered =
-                super::floats::answer(self.program, float, function.result, fields, budget);
-            if answered.is_some() {
-                return answered;
+            let result =
+                super::floats::evaluate(self.program, float, function.result, fields, budget);
+            if result.is_some() {
+                return result;
             }
         }
         let op = self.operations[called.index()]?;
@@ -126,10 +126,10 @@ impl Evaluator<'_> {
     pub(super) fn construct(
         &self,
         ctor: super::CtorId,
-        fields: &[Held],
+        fields: &[OwnedConstant],
         budget: &mut Budget,
     ) -> Evaluation {
-        match Held::build(self.program.type_info(), ctor, fields, budget) {
+        match OwnedConstant::build(self.program.type_info(), ctor, fields, budget) {
             Ok(value) => Ok(value),
             Err(ConstructionError::Limit(limit)) => Err(limit.into()),
             Err(error) => panic!("ill-typed Barb construction: {error}"),
@@ -145,8 +145,10 @@ impl Evaluator<'_> {
         budget: &mut Budget,
     ) -> Result<Body, CannotFold> {
         budget.spend(1)?;
-        let held = env[value.0.index()].as_ref().map_err(|e| *e)?;
-        let (ctor, fields) = held.as_constant(self.program.type_info()).parts(budget)?;
+        let scrutinee = env[value.0.index()].as_ref().map_err(|e| *e)?;
+        let super::constant::DecodedConstructor { ctor, fields } = scrutinee
+            .as_constant(self.program.type_info())
+            .parts(budget)?;
         let arm = self
             .program
             .arms(arms)
@@ -161,7 +163,7 @@ impl Evaluator<'_> {
         &self,
         op: Operation,
         result: TypeId,
-        fields: &[Held],
+        fields: &[OwnedConstant],
         budget: &mut Budget,
     ) -> Evaluation {
         // Recognition proves the operand shapes. Arguments are already size-checked.
@@ -192,7 +194,7 @@ impl Evaluator<'_> {
         };
         budget.spend(work)?;
         if let Some(n) = op.calculate(&a, &b) {
-            return Ok(Held::number(self.program.type_info(), result, &n));
+            return Ok(OwnedConstant::number(self.program.type_info(), result, &n));
         }
         let Some(ctor) = op.compare(&a, &b) else {
             return Err(LimitExceeded::ValueSize.into());
@@ -211,19 +213,19 @@ impl Evaluator<'_> {
     }
 
     /// What `body` answers, its bindings pushed onto `env`, whose first
-    /// `kept` locals belong to what is evaluating it.
+    /// `parent_local_count` locals belong to what is evaluating it.
     ///
     /// A tail taking a match's arm, or calling a definition answered by
-    /// walking its body, goes on into that body here, in a loop rather than
+    /// walking its body, continues into that body here, in a loop rather than
     /// a level deeper: a loop as long as its input costs work, which the
     /// budget bounds, but not depth, which bounds what is nested. A call
-    /// goes on in `env` where nothing before it is kept, and in a new one
+    /// continues in `env` where nothing before it is kept, and in a new one
     /// otherwise.
     fn run(
         &self,
         mut body: Body,
         env: &mut Vec<Evaluation>,
-        kept: usize,
+        parent_local_count: usize,
         budget: &mut Budget,
     ) -> Evaluation {
         loop {
@@ -236,8 +238,8 @@ impl Evaluator<'_> {
                 Expr::Match(value, arms) => body = self.arm(value, arms, env, budget)?,
                 Expr::Call(called, args) => {
                     let fields = self.args(args, env, budget)?;
-                    if let Some(answered) = self.answered(called, &fields, budget) {
-                        return answered;
+                    if let Some(result) = self.evaluate_recognised(called, &fields, budget) {
+                        return result;
                     }
                     budget.spend(1)?;
                     body = self
@@ -246,7 +248,7 @@ impl Evaluator<'_> {
                         .body()
                         .ok_or(CannotFold::ExternalCall)?;
                     let fields = fields.into_iter().map(Ok);
-                    if kept > 0 {
+                    if parent_local_count > 0 {
                         return self.body(body, fields.collect(), budget);
                     }
                     env.clear();

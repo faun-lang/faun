@@ -368,7 +368,7 @@ fn sum_beside_operand_is_one_instruction() {
     // A sum bounded below 2^47 is still computed in the full register, so
     // it gives the same result as a word sum.
     let bounded = |high| {
-        Class::Held(barb::Bounds {
+        Class::Bounded(barb::Bounds {
             low: 0,
             high: Some(high),
         })

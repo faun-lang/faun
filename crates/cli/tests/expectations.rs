@@ -10,7 +10,6 @@ use std::fs;
 use faun_x86_64_linux::X86_64Linux;
 use support::{Checked, Exited, Package};
 
-/// Expectations are numbered in the order their modules were loaded.
 #[test]
 fn runs_every_expectation() {
     let package = Package::new(
@@ -420,7 +419,7 @@ fn names_expectation_out_of_steps() {
     );
     let spent = before
         .strip_prefix("the 2 before it took ")
-        .expect("how many were asked before it");
+        .expect("the fuel report must include the count of earlier expectations");
     let (total, most) = spent
         .split_once(", the most main.fn:8 with ")
         .expect("the most");
@@ -435,7 +434,6 @@ fn standard_library_passes() {
     assert_eq!(failed, Vec::<String>::new());
 }
 
-/// The CLI checks the source standard library, not its built-in snapshot.
 #[cfg(any(
     all(target_arch = "x86_64", target_os = "linux"),
     all(target_arch = "aarch64", target_os = "macos")

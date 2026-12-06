@@ -1,5 +1,5 @@
 # Heapsort as a benchmark: `count` scattered keys pushed one at a time, then
-# popped cheapest first, answering how many came out, whether they came out
+# popped cheapest first, returning how many came out, whether they came out
 # in order, and their sum.
 
 package {

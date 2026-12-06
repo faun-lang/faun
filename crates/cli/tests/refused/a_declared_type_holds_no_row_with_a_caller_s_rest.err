@@ -1,4 +1,4 @@
-error: a declared type cannot hold a row with `*`
+error: a declared type cannot contain a row with `*`
  --> a_declared_type_holds_no_row_with_a_caller_s_rest.fn:3:1
   |
 3 | Shape : [Labelled({label: Str, *}), Plain]

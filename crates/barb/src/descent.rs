@@ -34,6 +34,7 @@
 
 use super::copy::{self, Scope};
 use super::facts::Recognised;
+use super::program::FunctionBody;
 use super::walk::{calls, split_arms, top_match};
 use super::{Atom, Body, CtorId, Expr, FnId, Local, Operation, Program, TypeId, TypeShape};
 
@@ -44,26 +45,26 @@ pub(crate) fn descend(program: &mut Program) {
     let mut bodies = Vec::new();
     for at in 0..count {
         let id = FnId::at(at);
-        if recognised.answered(id) {
+        if recognised.is_recognised(id) {
             continue;
         }
         let Some(found) = descent(program, id) else {
             continue;
         };
         let monus = monus(program, &recognised, found.number);
-        bodies.push((id, rewritten(program, id, &found, monus)));
+        bodies.push(FunctionBody::new(id, rewritten(program, id, &found, monus)));
     }
     program.replace_bodies(bodies);
 }
 
 /// Where a definition of the shape takes its two numbers down, and the
-/// arms answering once one of them is nought.
+/// arms answering once one of them is zero.
 struct Descent {
     number: TypeId,
     /// The parameters taken down, the first the one matched first.
     first: usize,
     second: usize,
-    /// What answers where the first is nought, and where only the second is.
+    /// What answers where the first is zero, and where only the second is.
     first_empty: Body,
     second_empty: Body,
     /// The constructors, in the order a match on the type takes them.
@@ -79,13 +80,19 @@ fn descent(program: &Program, id: FnId) -> Option<Descent> {
     let body = program.function(id).body()?;
     let params = program.params(id);
     let arity = params.len();
-    let (first, outer) = top_match(program, body)?;
+    let crate::walk::TopMatch {
+        subject: first,
+        arms: outer,
+    } = top_match(program, body)?;
     let number = params[first];
     let TypeShape::Natural { empty, push, .. } = super::type_shape(program, number) else {
         return None;
     };
     let [first_empty, first_step] = split_arms(program, outer, empty, push)?.map(|arm| arm.body);
-    let (second, inner) = top_match(program, first_step)?;
+    let crate::walk::TopMatch {
+        subject: second,
+        arms: inner,
+    } = top_match(program, first_step)?;
     if second == first || second >= arity || params[second] != number {
         return None;
     }
@@ -140,9 +147,9 @@ fn rewritten(program: &mut Program, id: FnId, found: &Descent, monus: FnId) -> B
     let mut scope = Scope::at(arity);
     let param = |at: usize| Atom(Local::at(at));
     let (a, b) = (param(found.first), param(found.second));
-    let args = program.terms.hold_atoms([a, b].into_iter());
+    let args = program.terms.store_atoms([a, b].into_iter());
     let less = copy::push(program, &mut scope, Expr::Call(monus, args));
-    let args = program.terms.hold_atoms([b, a].into_iter());
+    let args = program.terms.store_atoms([b, a].into_iter());
     let more = copy::push(program, &mut scope, Expr::Call(monus, args));
     let locals: Vec<_> = (0..arity)
         .map(|at| match at {
@@ -171,7 +178,7 @@ fn rewritten(program: &mut Program, id: FnId, found: &Descent, monus: FnId) -> B
             super::Arm { ctor, body }
         })
         .collect();
-    let arms = program.terms.hold_arms(&arms);
-    let answer = copy::push(program, &mut scope, Expr::Match(less, arms));
-    copy::close(program, scope, answer)
+    let arms = program.terms.store_arms(&arms);
+    let result = copy::push(program, &mut scope, Expr::Match(less, arms));
+    copy::close(program, scope, result)
 }

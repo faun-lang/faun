@@ -5,7 +5,7 @@ use super::evaluate::{self, RejectHost};
 use super::*;
 use crate::programs::abi::{self, Transfer};
 
-fn answer(program: &Program) -> Vec<BigUint> {
+fn result(program: &Program) -> Vec<BigUint> {
     validate(program).expect("a valid program");
     evaluate::evaluate(
         program,
@@ -30,40 +30,40 @@ fn within(program: &Program, params: usize, results: usize, transfers: usize) ->
         .ops
         .iter()
         .zip(&program.results)
-        .all(|(op, answered)| match *op {
-            Op::If { .. } => answered.len() <= transfers,
-            Op::Loop { initial, .. } => initial.len() <= transfers && answered.len() <= transfers,
+        .all(|(op, returned)| match *op {
+            Op::If { .. } => returned.len() <= transfers,
+            Op::Loop { initial, .. } => initial.len() <= transfers && returned.len() <= transfers,
             _ => true,
         })
 }
 
 fn programs() -> Vec<Program> {
-    let mut held = vec![
+    let mut value = vec![
         abi::function(7, 3),
         abi::function(5, 2),
         abi::function(1, 1),
         abi::function(0, 0),
     ];
     for kind in [Transfer::If, Transfer::LoopState, Transfer::LoopResults] {
-        held.push(abi::region(kind, 3));
+        value.push(abi::region(kind, 3));
     }
-    held
+    value
 }
 
 #[test]
-fn packing_to_any_budget_answers_what_the_program_did() {
+fn preserves_results_at_each_packing_budget() {
     for original in programs() {
-        let expected = answer(&original);
+        let expected = result(&original);
         for (params, results, transfers) in [(1, 1, 1), (2, 1, 2), (4, 1, 2), (6, 2, 3)] {
             let fitted = fit(&original, Budget::new(params, results, transfers));
             assert!(within(&fitted, params, results, transfers));
-            assert_eq!(answer(&fitted), expected, "{params}/{results}/{transfers}");
+            assert_eq!(result(&fitted), expected, "{params}/{results}/{transfers}");
         }
     }
 }
 
 #[test]
-fn a_program_within_its_budget_is_unchanged() {
+fn preserves_ir_within_budget() {
     for original in programs() {
         let fitted = fit(&original, Budget::UNLIMITED);
         assert_eq!(fitted.ops, original.ops);
@@ -72,7 +72,7 @@ fn a_program_within_its_budget_is_unchanged() {
 }
 
 #[test]
-fn a_packed_run_keeps_the_leading_places_and_the_first_packed_name() {
+fn preserves_leading_and_first_packed_names() {
     let original = abi::function(7, 3);
     let fitted = fit(&original, Budget::new(4, 2, 2));
     let wide = FunctionId::at(1);

@@ -1,7 +1,7 @@
 # Floats
 
 This note owns `F32` and `F64`, IEEE 754 binary32 and binary64: how a float
-is written, what each operation answers, how floats compare and hash, and
+is written, what each operation returns, how floats compare and hash, and
 how they run. The standard library's `float/format.fn` points here for the
 contract as a whole.
 
@@ -17,7 +17,7 @@ nothing decides it is an `F64`. It is built through the float's
 error: a numeral with no point is not a float: write the `F64` with one, as `3.0`
 ```
 
-A decimal is refused at a `Nat` or a word, and it cannot be a pattern; a
+A decimal is rejected at a `Nat` or a word, and it cannot be a pattern; a
 clause tests a float in a guard. Integers become floats through explicit,
 correctly rounded conversions: `of_nat`, `of_int`, and `of_u8` through
 `of_u64`. `from_nat` and `from_int` answer `Err(Inexact)` rather than round,
@@ -26,16 +26,16 @@ so `F64.from_nat(2.pow(53) + 1)` is `Err(Inexact)`.
 ## The contract
 
 Every exported operation keeps these rules. `examples/floats/` asks each of
-them of both widths as expectations whose answers are the host FPU's.
+them of both widths as expectations whose returns are the host FPU's.
 
 - **Correctly rounded.** `add`, `sub`, `mul`, `div`, `sqrt` and `fma`
   compute the exact result and round it once, to nearest, ties to even, as
   the standard specifies. So do the conversions and the roundings to an
   integer value (`trunc`, `floor`, `ceil`, `round`, `round_even`).
-  `integer_part` answers the integer exactly, or `Err(NotFinite)` for a NaN
+  `integer_part` returns the integer exactly, or `Err(NotFinite)` for a NaN
   or an infinity.
 - **One rounding, always.** There is no rounding mode, no status flag and no
-  trap. An invalid operation answers the NaN, overflow an infinity, and a
+  trap. An invalid operation returns the NaN, overflow an infinity, and a
   nonzero over zero a signed infinity. Subnormals are values like any other.
 - **No contraction.** `a * b + c` rounds twice on every target. `fma(a, b,
   c)` rounds once, and is the only way to get that.
@@ -97,13 +97,13 @@ bit pattern. The definitions came over from Ori whole.
 Barb recognizes `add`, `sub`, `mul`, `div` and `sqrt` at each float's own
 type by their code: a fingerprint of each and everything it calls, checked
 against a table written from the standard by `just bless`. Nothing is taken
-from a name. The definition stays, and answers wherever nothing faster
+from a name. The definition stays, and returns wherever nothing faster
 does:
 
 - **x86-64** emits one SSE2 instruction, `addsd` or `sqrtss` and so on.
 - **wasm32 and the 6502** have no float instructions in Faun today, and run
   the definitions.
-- **Constant folding** answers a recognized call with the compiler's host
+- **Constant folding** returns a recognized call with the compiler's host
   arithmetic.
 
 A hardware NaN may be any NaN's pattern, which no program can tell. The
@@ -132,14 +132,14 @@ literals ([n-body](../nbody-performance.md)).
 ### Why is `3` never an `F64`?
 
 Because a plain numeral means an exact integer, and every type it may be
-holds the value or refuses it. An `F64` holds every integer only up to
+holds the value or rejects it. An `F64` holds every integer only up to
 `2^53`, so `9007199254740993` at an `F64` would silently be one less. The
 point says which arithmetic is in play. A reader of `x * 2` knows it is
 exact, and of `x * 2.0` that it rounds. `1.5` is never a `Nat`, for the
 same reason in reverse.
 
 The cost lands on generic code. `double(x) -> x.mul(2)` serves every
-integer type but is refused at `F64`, since its `2` cannot be a float. Write
+integer type but is rejected at `F64`, since its `2` cannot be a float. Write
 `x + x`, or take the constant as a parameter. Haskell's `fromInteger` lets
 `3 :: Double` through, and with it every integer literal into rounded
 arithmetic.
@@ -156,17 +156,17 @@ defines a total order, so none was invented. The same reasoning makes
 
 The cost is that `-0.0 == 0.0` is false, and that `<` is the total order's,
 so `1.0 < F64.nan` is true where the hardware says false. Code that wants
-the hardware's answers names them: `numeric_equals`, `partial_cmp`,
+the hardware's returns names them: `numeric_equals`, `partial_cmp`,
 `is_nan`. It costs little time: an `F64`'s place in the order is its
 pattern with the bits of a negative one flipped and the sign bit of any
-other set, a word, so a comparison is one of two words. Worked out as a
+other set, a word, so a comparison is one of two words. Evaluated as a
 natural, as the core's `rank` gives it, a positive pattern's place lies
 past a word, and mandelbrot's escape test ran eight times slower.
 
 ### Why one NaN?
 
 Hardware disagrees about NaN bits. x86 and ARM answer `0.0 / 0.0` with NaNs
-of different signs, and wasm leaves the bits open. Faun answers the same on
+of different signs, and wasm leaves the bits open. Faun returns the same on
 every target, so those bits must not reach a program. Making every
 operation fix its NaN up would cost a compare and a blend after each one.
 Instead the three methods that read a pattern read every NaN as one, which
@@ -186,7 +186,7 @@ exist.
 
 So the definition is the specification, and it runs. Written over unbounded
 naturals, each operation is its exact result and one rounding, with the
-standard's special cases as clauses. It answers the same bits on every
+standard's special cases as clauses. It returns the same bits on every
 target, including those with no float unit, and in the compiler's own
 folding. Ori's oracle harness held these definitions to the host FPU over
 roughly 166,000 adversarial cases per width before Faun ported them, so
@@ -210,7 +210,7 @@ of what remains of the gap is its lists.
 
 ### Why not contract `a * b + c` into an `fma`?
 
-Because it changes the answer. `0.1 * 10.0 - 1.0` is `0.0`, and
+Because it changes the result. `0.1 * 10.0 - 1.0` is `0.0`, and
 `0.1.fma(10.0, -1.0)` is about `5.55e-17`. A compiler that fused when the
 machine allowed it would answer differently on different machines. `fma` is
 there to ask for one rounding, and it runs in software today, since it is

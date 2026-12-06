@@ -7,7 +7,7 @@
 # was last changed, a comment, an extra field and the system that wrote
 # it, each optional. Reading checks all of it: the magic bytes, the
 # method, the reserved flags, the header's own CRC-16 where it has one,
-# the compressed data, and the trailer. What is refused answers `Err`
+# the compressed data, and the trailer. What is rejected returns `Err`
 # naming why; nothing panics or reads past the end.
 #
 # The flate library compresses and inflates, and the crc library checks.
@@ -38,7 +38,7 @@ expect compress([], Level.none) == [
 
 # The bytes a gzip file holds: every member's data, one after another, as
 # `gunzip` writes them, each checked by its CRC-32 and length. `members`
-# also answers each member's header.
+# also returns each member's header.
 decompress : List(U8) -> Result(List(U8), GzipError)
 decompress(input) -> members(input).map_ok(.map(.data).flatten())
 # What `gzip -n` writes for "hello".
@@ -54,7 +54,7 @@ expect decompress(compress("ab".to_utf8(), Level.best).concat(compress("cd".to_u
 # Each member of a gzip file, in order: its header and its data. A file
 # holds one or more. Zero bytes after the last are padding, which `gzip`
 # ignores and so does this; anything else there that is not a member is
-# refused, as `TrailingData`.
+# rejected, as `TrailingData`.
 members : List(U8) -> Result(List(Member), GzipError)
 members(input) -> members_from(input, 0, [])
 expect (
@@ -102,13 +102,13 @@ Header : {
 
   # The extra field: subfields, each two bytes naming it, two giving its
   # length, least significant first, and that many bytes, as RFC 1952 lays
-  # them out. They are answered as they were read.
+  # them out. They are returned as they were read.
   extra : Header -> Result(List(U8), [Missing])
   extra(Header({extra, *})) -> extra
   expect Header.empty.with_extra(['A', 'B', 1, 0, 'x']).extra() == Ok(['A', 'B', 1, 0, 'x'])
 
   # When the original file was last changed, in seconds since the start
-  # of 1970 UTC, or nought where the header gives no time.
+  # of 1970 UTC, or zero where the header gives no time.
   mtime : Header -> U32
   mtime(Header({mtime, *})) -> mtime
   expect Header.empty.with_mtime(1700000000).mtime() == 1700000000
@@ -135,7 +135,7 @@ Header : {
   expect Header.empty.with_extra(List.repeat(0, 70000)).extra().map_ok(.len()) == Ok(65535)
 
   # `header` saying the original file was last changed at `mtime`, in
-  # seconds since the start of 1970 UTC; nought gives no time.
+  # seconds since the start of 1970 UTC; zero gives no time.
   with_mtime : (Header, U32) -> Header
   with_mtime(Header(fields), mtime) -> Header({mtime, *fields})
   expect Header.empty.with_mtime(86400).mtime() == 86400
@@ -201,7 +201,7 @@ Os = [
   Unknown,
 ]
 
-# Every way a gzip file can be refused.
+# Every way a gzip file can be rejected.
 GzipError = [
   # The input does not begin with gzip's magic bytes, 1f 8b.
   NotGzip,
@@ -385,7 +385,7 @@ os_of(number) -> number is (
 expect List.range(14).all(|n| os_byte(os_of(U8.of_nat(n))) == U8.of_nat(n))
 expect os_of(200) == Unknown
 
-# Every way a member is refused, each from a good one changed.
+# Every way a member is rejected, each from a good one changed.
 expect (
   good = compress("hello, hello".to_utf8(), Level.default)
   [

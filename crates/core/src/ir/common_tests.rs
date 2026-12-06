@@ -3,25 +3,25 @@ use super::{Binary, Class, Offset, Op, Program, Width, common::common, validate}
 
 fn checked(source: &Program) -> Program {
     let result = common(source);
-    let answers: Vec<_> = [source, &result]
+    let outcomes: Vec<_> = [source, &result]
         .into_iter()
         .map(|p| {
             validate(p).unwrap();
             returned(p, p.entry())
         })
         .collect();
-    assert_eq!(answers[0], answers[1]);
+    assert_eq!(outcomes[0], outcomes[1]);
     result
 }
 
-fn count(p: &Program, wanted: impl Fn(&Op) -> bool) -> usize {
+fn count(p: &Program, predicate: impl Fn(&Op) -> bool) -> usize {
     p.every(p.function(p.entry()).body().unwrap())
-        .filter(|op| wanted(op))
+        .filter(|op| predicate(op))
         .count()
 }
 
 #[test]
-fn identical_element_addresses_share_arithmetic_but_not_literal_instructions() {
+fn shares_identical_element_address_computations() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let start = b.constant(Class::Word, 9);
@@ -34,9 +34,9 @@ fn identical_element_addresses_share_arithmetic_but_not_literal_instructions() {
         let sum = b.binary(Binary::Add, first, second);
         b.ret(&[sum]);
     });
-    let held = checked(&p);
+    let optimized = checked(&p);
     assert_eq!(
-        count(&held, |op| matches!(
+        count(&optimized, |op| matches!(
             op,
             Op::Binary {
                 op: Binary::Mul,
@@ -46,7 +46,7 @@ fn identical_element_addresses_share_arithmetic_but_not_literal_instructions() {
         1
     );
     assert_eq!(
-        count(&held, |op| matches!(
+        count(&optimized, |op| matches!(
             op,
             Op::Binary {
                 op: Binary::Add,
@@ -56,13 +56,13 @@ fn identical_element_addresses_share_arithmetic_but_not_literal_instructions() {
         2
     );
     assert_eq!(
-        count(&held, |op| matches!(op, Op::Constant { value: 56 })),
+        count(&optimized, |op| matches!(op, Op::Constant { value: 56 })),
         2
     );
 }
 
 #[test]
-fn sibling_arms_and_their_join_do_not_share_local_values() {
+fn confines_local_values_to_their_branches() {
     for condition in [0, 1] {
         let (mut p, main) = Program::new("main");
         p.define(main, |b, _| {
@@ -84,9 +84,9 @@ fn sibling_arms_and_their_join_do_not_share_local_values() {
             let sum = b.binary(Binary::Add, chosen, squared);
             b.ret(&[sum]);
         });
-        let held = checked(&p);
+        let optimized = checked(&p);
         assert_eq!(
-            count(&held, |op| matches!(
+            count(&optimized, |op| matches!(
                 op,
                 Op::Binary {
                     op: Binary::Mul,
@@ -99,7 +99,7 @@ fn sibling_arms_and_their_join_do_not_share_local_values() {
 }
 
 #[test]
-fn loads_stay_distinct_across_stores() {
+fn keeps_loads_distinct_across_stores() {
     let (mut p, main) = Program::new("main");
     let data = p.global(&[0; 8]);
     p.define(main, |b, _| {
@@ -113,13 +113,13 @@ fn loads_stay_distinct_across_stores() {
         let sum = b.binary(Binary::Add, first, second);
         b.ret(&[sum]);
     });
-    let held = checked(&p);
-    assert_eq!(count(&held, |op| matches!(op, Op::Load { .. })), 2);
-    assert_eq!(count(&held, |op| matches!(op, Op::Store { .. })), 2);
+    let optimized = checked(&p);
+    assert_eq!(count(&optimized, |op| matches!(op, Op::Load { .. })), 2);
+    assert_eq!(count(&optimized, |op| matches!(op, Op::Store { .. })), 2);
 }
 
 #[test]
-fn calls_are_not_common_expressions_even_with_the_same_operands() {
+fn keeps_identical_calls_distinct() {
     let (mut p, main) = Program::new("main");
     let opaque = p.declare("opaque", &[Class::Word], &[Class::Word]);
     p.define(opaque, |b, args| b.ret(&[args[0]]));
@@ -130,12 +130,12 @@ fn calls_are_not_common_expressions_even_with_the_same_operands() {
         let sum = b.binary(Binary::Add, first, second);
         b.ret(&[sum]);
     });
-    let held = checked(&p);
-    assert_eq!(count(&held, |op| matches!(op, Op::Call { .. })), 2);
+    let optimized = checked(&p);
+    assert_eq!(count(&optimized, |op| matches!(op, Op::Call { .. })), 2);
 }
 
 #[test]
-fn widths_are_part_of_an_expressions_identity() {
+fn distinguishes_expressions_by_width() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let value = b.constant(Class::Word, 300);
@@ -146,12 +146,12 @@ fn widths_are_part_of_an_expressions_identity() {
         let sum = b.binary(Binary::Add, byte, short);
         b.ret(&[sum]);
     });
-    let held = checked(&p);
-    assert_eq!(count(&held, |op| matches!(op, Op::Convert { .. })), 4);
+    let optimized = checked(&p);
+    assert_eq!(count(&optimized, |op| matches!(op, Op::Convert { .. })), 4);
 }
 
 #[test]
-fn float_expressions_share_only_with_the_same_operand_order() {
+fn distinguishes_float_operand_order() {
     use barb::float::{Float, Format, Operation};
     let subtract = Float {
         format: Format::Binary64,
@@ -168,6 +168,6 @@ fn float_expressions_share_only_with_the_same_operand_order() {
         let sum = b.binary(Binary::Xor, sum, reversed);
         b.ret(&[sum]);
     });
-    let held = checked(&p);
-    assert_eq!(count(&held, |op| matches!(op, Op::Float { .. })), 2);
+    let optimized = checked(&p);
+    assert_eq!(count(&optimized, |op| matches!(op, Op::Float { .. })), 2);
 }

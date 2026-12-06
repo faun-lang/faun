@@ -36,34 +36,63 @@
 //! the walk writing the front counts its place with numbers no list bounds:
 //! see [`super::Counted::fronts`].
 
+use crate::parameter;
 use rustc_hash::FxHashMap as HashMap;
 
 use super::copy::{self, Scope};
 use super::facts::Recognised;
-use super::inplace::{self, Answer, Operations, Steps};
+use super::inplace::{self, AccumulatorResult, Operations, Steps};
 use super::{
     Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, SequenceOperation, TypeShape,
 };
+
+#[derive(Clone, Copy)]
+struct Walks<'a> {
+    recognised: &'a Recognised,
+    walks: &'a HashMap<FnId, Counted>,
+}
+
+struct CountedParameters {
+    count: usize,
+    accumulator: usize,
+}
+
+struct LocatedBindings<'a> {
+    body: Body,
+    depth: usize,
+    written: &'a [Option<ExprId>],
+}
+
+#[derive(Clone, Copy)]
+struct PlacedWalk<'a> {
+    walk: &'a Counted,
+    operations: Operations,
+    id: FnId,
+}
 
 /// `program` with every such join rewritten, where it has one.
 pub(crate) fn fronts(program: &Program) -> Option<Program> {
     let recognised = program.recognition().into_owned();
     let walks: HashMap<FnId, Counted> = (0..program.functions().len())
         .map(FnId::at)
-        .filter(|&id| !recognised.answered(id))
+        .filter(|&id| !recognised.is_recognised(id))
         .filter_map(|id| Counted::of(program, &recognised, id).map(|walk| (id, walk)))
         .collect();
     if walks.is_empty() {
         return None;
     }
-    let joins = every_join(program, (&recognised, &walks));
+    let walks = Walks {
+        recognised: &recognised,
+        walks: &walks,
+    };
+    let joins = every_join(program, walks);
     if joins.is_empty() {
         return None;
     }
     let mut written = program.clone();
     let mut callers: Vec<FnId> = joins.iter().map(|join| join.caller).collect();
     callers.dedup();
-    rewrite(&mut written, (&recognised, &walks), joins);
+    rewrite(&mut written, walks, joins);
     // Each join's entry is small enough to be written where it is called,
     // and the walk building the front there, and what it dropped, are
     // read no more.
@@ -79,10 +108,7 @@ pub(crate) fn fronts(program: &Program) -> Option<Program> {
 
 /// Every join in `program` of a front one of `walks` builds, each with the
 /// definition it is in.
-fn every_join(
-    program: &Program,
-    (recognised, walks): (&Recognised, &HashMap<FnId, Counted>),
-) -> Vec<Join> {
+fn every_join(program: &Program, context: Walks<'_>) -> Vec<Join> {
     let mut joins = Vec::new();
     for at in 0..program.functions().len() {
         let Some(body) = program.function(FnId::at(at)).body() else {
@@ -90,7 +116,7 @@ fn every_join(
         };
         let mut written = vec![None; program.params(FnId::at(at)).len()];
         let before = joins.len();
-        found(program, (recognised, walks), body, &mut written, &mut joins);
+        found(program, context, body, &mut written, &mut joins);
         for join in &mut joins[before..] {
             join.caller = FnId::at(at);
         }
@@ -99,11 +125,8 @@ fn every_join(
 }
 
 /// Send each join to the entry of its walk's rewriting.
-fn rewrite(
-    program: &mut Program,
-    (recognised, walks): (&Recognised, &HashMap<FnId, Counted>),
-    joins: Vec<Join>,
-) {
+fn rewrite(program: &mut Program, context: Walks<'_>, joins: Vec<Join>) {
+    let Walks { recognised, walks } = context;
     let mut entries: HashMap<FnId, Option<FnId>> = HashMap::default();
     for join in joins {
         let walk = &walks[&join.walk];
@@ -111,20 +134,20 @@ fn rewrite(
             let list = program.params(join.walk)[walk.acc];
             let ops = Operations::for_list(program, recognised, list)?;
             (ops.count == program.params(join.walk)[walk.count])
-                .then(|| entry(program, (join.walk, walk), ops))
+                .then(|| entry(program, join.walk, walk, ops))
         });
         let Some(entry) = entry else {
             continue;
         };
         let mut args = program.atoms(join.args).to_vec();
         args.push(join.list);
-        let args = program.terms.hold_atoms(args.into_iter());
+        let args = program.terms.store_atoms(args.into_iter());
         program.write(join.expr, Expr::Call(entry, args));
     }
 }
 
 /// A walk this rewrites: the parameter it counts down and the one it
-/// builds in, its two arms, the appends and the calls going round in its
+/// builds in, its two arms, the appends and the calls iterating in its
 /// step.
 struct Counted {
     count: usize,
@@ -138,7 +161,10 @@ struct Counted {
 impl Counted {
     fn of(program: &Program, recognised: &Recognised, id: FnId) -> Option<Self> {
         let body = program.function(id).body()?;
-        let (count, arms) = super::walk::top_match(program, body)?;
+        let crate::walk::TopMatch {
+            subject: count,
+            arms,
+        } = super::walk::top_match(program, body)?;
         let params = program.params(id);
         let TypeShape::Natural {
             empty: zero,
@@ -154,9 +180,18 @@ impl Counted {
         {
             return None;
         }
-        (0..arity)
-            .filter(|&acc| acc != count)
-            .find_map(|acc| Self::building(program, recognised, id, (count, acc), [zero, succ]))
+        (0..arity).filter(|&acc| acc != count).find_map(|acc| {
+            Self::building(
+                program,
+                recognised,
+                id,
+                CountedParameters {
+                    count,
+                    accumulator: acc,
+                },
+                [zero, succ],
+            )
+        })
     }
 
     /// The walk `id` counting down its parameter `count`, building in
@@ -165,25 +200,42 @@ impl Counted {
         program: &Program,
         recognised: &Recognised,
         id: FnId,
-        (count, acc): (usize, usize),
+        CountedParameters {
+            count,
+            accumulator: acc,
+        }: CountedParameters,
         [zero, succ]: [Arm; 2],
     ) -> Option<Self> {
         let arity = program.params(id).len();
-        let (empty, _, _) = super::sequence::sequence(program, program.params(id)[acc])?;
-        if inplace::answer(program, zero.body, acc) != Some(Answer::Whole) {
+        let crate::sequence::SequenceConstructors { empty, .. } =
+            super::sequence::sequence(program, program.params(id)[acc])?;
+        if inplace::find_accumulator_result(program, zero.body, acc)
+            != Some(AccumulatorResult::Whole)
+        {
             return None;
         }
         // The step binds the one fewer after the parameters.
         let known = HashMap::default();
-        let mut steps = Steps::new((id, count, acc, arity, empty), recognised, &known);
+        let walk = inplace::WalkStep {
+            id,
+            walked: count,
+            acc,
+            rest: arity,
+            empty,
+        };
+        let mut steps = Steps::new(walk, recognised, &known);
         let mut scope = vec![None; arity + 1];
         steps.body(program, succ.body, &mut scope);
-        let (appends, rounds, inner) = steps.builds(program, succ.body)?;
+        let inplace::StepEdits {
+            appends,
+            rounds,
+            inner,
+        } = steps.builds(program, succ.body)?;
         let mut tails = Vec::new();
         ends(program, succ.body, &mut tails);
-        let answers_rounds = tails.iter().all(|tail| rounds.contains(tail))
+        let returns_recursive_result = tails.iter().all(|tail| rounds.contains(tail))
             && rounds.iter().all(|round| tails.contains(round));
-        (inner.is_none() && answers_rounds).then_some(Self {
+        (inner.is_none() && returns_recursive_result).then_some(Self {
             count,
             acc,
             zero,
@@ -224,20 +276,24 @@ struct Join {
 /// binding did.
 fn found(
     program: &Program,
-    (recognised, walks): (&Recognised, &HashMap<FnId, Counted>),
+    context: Walks<'_>,
     body: Body,
     written: &mut Vec<Option<ExprId>>,
     joins: &mut Vec<Join>,
 ) {
     let depth = written.len();
+    let recognised = context.recognised;
     for &expr in program.bindings(body.bindings).iter().chain([&body.tail]) {
         match program.expr(expr) {
             Expr::Call(concat, args)
                 if recognised.sequences[concat.index()] == Some(SequenceOperation::Prepend) =>
             {
-                let read = (body, depth, written.as_slice());
-                if let Some(join) = joined(program, (recognised, walks), read, program.atoms(args))
-                {
+                let read = LocatedBindings {
+                    body,
+                    depth,
+                    written,
+                };
+                if let Some(join) = joined(program, context, read, program.atoms(args)) {
                     joins.push(Join { expr, ..join });
                 }
             }
@@ -245,7 +301,7 @@ fn found(
                 for arm in program.arms(arms) {
                     let fields = program.fields(arm.ctor).len();
                     written.extend(std::iter::repeat_n(None, fields));
-                    found(program, (recognised, walks), arm.body, written, joins);
+                    found(program, context, arm.body, written, joins);
                     written.truncate(written.len() - fields);
                 }
             }
@@ -262,8 +318,12 @@ fn found(
 /// and read nowhere else in it: the join but for where it is.
 fn joined(
     program: &Program,
-    (recognised, walks): (&Recognised, &HashMap<FnId, Counted>),
-    (body, depth, written): (Body, usize, &[Option<ExprId>]),
+    Walks { recognised, walks }: Walks<'_>,
+    LocatedBindings {
+        body,
+        depth,
+        written,
+    }: LocatedBindings<'_>,
     joined: &[Atom],
 ) -> Option<Join> {
     let &[front, rest] = joined else {
@@ -292,10 +352,12 @@ fn joined(
     let &[list, many] = program.atoms(dropped) else {
         return None;
     };
-    let handed = program.atoms(args);
-    let (empty, _, _) = super::sequence::sequence(program, program.params(walk)[counted.acc])?;
-    let nothing = wrote(handed[counted.acc]).is_some_and(|built| constructs(program, built, empty));
-    let same = counts(program, written, handed[counted.count], many);
+    let arguments = program.atoms(args);
+    let crate::sequence::SequenceConstructors { empty, .. } =
+        super::sequence::sequence(program, program.params(walk)[counted.acc])?;
+    let nothing =
+        wrote(arguments[counted.acc]).is_some_and(|built| constructs(program, built, empty));
+    let same = counts(program, written, arguments[counted.count], many);
     let list_type = program.params(drop)[0];
     (nothing && same && list_type == program.params(walk)[counted.acc]).then_some(Join {
         expr: built,
@@ -316,7 +378,7 @@ fn constructs(program: &Program, expr: ExprId, ctor: CtorId) -> bool {
 }
 
 /// Whether the count `n` is the number `many` dropped, or that number
-/// handed on as a list's length, which is it where it answers.
+/// forwarded as a list's length, which is it where it answers.
 fn counts(program: &Program, written: &[Option<ExprId>], n: Atom, many: Atom) -> bool {
     n == many
         || written
@@ -324,8 +386,8 @@ fn counts(program: &Program, written: &[Option<ExprId>], n: Atom, many: Atom) ->
             .copied()
             .flatten()
             .is_some_and(|checked| match program.expr(checked) {
-                Expr::Call(check, held) => {
-                    super::split::as_length(program, check) && program.atoms(held) == [many]
+                Expr::Call(check, arguments) => {
+                    super::split::as_length(program, check) && program.atoms(arguments) == [many]
                 }
                 _ => false,
             })
@@ -335,11 +397,11 @@ fn counts(program: &Program, written: &[Option<ExprId>], n: Atom, many: Atom) ->
 /// into a list, which it takes after the walk's own parameters: the walk
 /// rewritten over the list where the list is that long, and the front
 /// alone where it is not.
-fn entry(program: &mut Program, (id, walk): (FnId, &Counted), ops: Operations) -> FnId {
-    let placed = placed(program, (id, walk), ops);
+fn entry(program: &mut Program, id: FnId, walk: &Counted, ops: Operations) -> FnId {
+    let placed = placed(program, id, walk, ops);
     let list = program.params(id)[walk.acc];
-    let entry = program.declare_beside(id, "over", |params| {
-        params.push(("list".to_owned(), list));
+    let entry = program.declare_variant(id, "over", |params| {
+        params.push(parameter("list".to_owned(), list));
     });
     let arity = program.params(id).len();
     program.define(entry, |b, args| {
@@ -367,20 +429,25 @@ fn entry(program: &mut Program, (id, walk): (FnId, &Counted), ops: Operations) -
 /// built, and then where the next is written, counted up as the count
 /// goes down: a target running the walk with narrow numbers narrows it
 /// too.
-fn placed(program: &mut Program, (id, walk): (FnId, &Counted), ops: Operations) -> FnId {
+fn placed(program: &mut Program, id: FnId, walk: &Counted, ops: Operations) -> FnId {
     let arity = program.params(id).len();
-    let placed = program.declare_beside(id, "place", |params| {
-        "whole".clone_into(&mut params[walk.acc].0);
-        params.push(("at".to_owned(), ops.count));
+    let placed = program.declare_variant(id, "place", |params| {
+        "whole".clone_into(&mut params[walk.acc].name);
+        params.push(parameter("at".to_owned(), ops.count));
     });
     let param = |at: usize| Atom(Local::at(at));
     let own: Vec<Atom> = (0..arity).map(param).collect();
     let base = copy::body(program, walk.zero.body, own.clone(), arity + 1, None);
     let mut inner = own;
     inner.push(param(arity + 1));
-    let held = [param(walk.acc), param(arity)];
+    let arguments = [param(walk.acc), param(arity)];
+    let writing = PlacedWalk {
+        walk,
+        operations: ops,
+        id: placed,
+    };
     let mut edit = |program: &mut Program, scope: &mut Scope, source: ExprId, expr: Expr| {
-        written(program, scope, (walk, ops, placed), source, expr, held)
+        written(program, scope, writing, source, expr, arguments)
     };
     let step = copy::body(program, walk.succ.body, inner, arity + 2, Some(&mut edit));
     let arms = [
@@ -393,21 +460,25 @@ fn placed(program: &mut Program, (id, walk): (FnId, &Counted), ops: Operations) 
             body: step,
         },
     ];
-    let arms = program.terms.hold_arms(&arms);
+    let arms = program.terms.store_arms(&arms);
     let mut scope = Scope::at(arity + 1);
-    let answer = copy::push(program, &mut scope, Expr::Match(param(walk.count), arms));
-    let body = copy::close(program, scope, answer);
-    program.replace_bodies(vec![(placed, body)]);
+    let result = copy::push(program, &mut scope, Expr::Match(param(walk.count), arms));
+    let body = copy::close(program, scope, result);
+    program.replace_body(placed, body);
     placed
 }
 
 /// An expression of the walk's step, copied into `w'`. An append to what
-/// it built is the element alone, which going round writes over the
-/// `whole` `at` its place, going round as `w'` on the place after.
+/// it built is the element alone, which iterating writes over the
+/// `whole` `at` its place, iterating as `w'` on the place after.
 fn written(
     program: &mut Program,
     scope: &mut Scope,
-    (walk, ops, placed): (&Counted, Operations, FnId),
+    PlacedWalk {
+        walk,
+        operations: ops,
+        id: placed,
+    }: PlacedWalk<'_>,
     source: ExprId,
     expr: Expr,
     [whole, at]: [Atom; 2],
@@ -424,11 +495,11 @@ fn written(
     }
     let args = program
         .terms
-        .hold_atoms([whole, at, going[walk.acc]].into_iter());
+        .store_atoms([whole, at, going[walk.acc]].into_iter());
     let written = copy::push(program, scope, Expr::Call(ops.replace, args));
-    let args = program.terms.hold_atoms(std::iter::once(at));
+    let args = program.terms.store_atoms(std::iter::once(at));
     let next = copy::push(program, scope, Expr::Con(ops.succ, args));
     going[walk.acc] = written;
     going.push(next);
-    Expr::Call(placed, program.terms.hold_atoms(going.into_iter()))
+    Expr::Call(placed, program.terms.store_atoms(going.into_iter()))
 }

@@ -11,12 +11,9 @@ use super::{
     Body, Clause, Connective, Definition, Expr, ExprKind, Function, FunctionKey, Pattern,
     Specializer, Type, TypeKind, error,
 };
-use crate::diagnostic::Refusal;
+use crate::Symbol;
+use crate::diagnostic::{ModuleSite, PassError};
 use crate::hir as h;
-use crate::{ModuleId, Symbol};
-
-/// Where the member was first asked for, which its parts are placed at.
-type At = (ModuleId, crate::ast::Span);
 
 /// One way a value of a structural type is built: a tag of a row, a tuple,
 /// or a record, and the types of its components in the order it is taken
@@ -98,11 +95,11 @@ impl Specializer<'_> {
     pub(super) fn structural_function(
         &mut self,
         key: &FunctionKey,
-        at: At,
-    ) -> Result<Function, Refusal> {
+        at: ModuleSite,
+    ) -> Result<Function, PassError> {
         let member = Some(key.name);
         let receiver = &key.signature.parameters[0];
-        let answer = key.signature.result;
+        let result_type = key.signature.result;
         let shapes = Shape::of(*receiver);
         let mut clauses = Vec::with_capacity(shapes.len() + 1);
         if member == self.prelude.to_str {
@@ -111,17 +108,17 @@ impl Specializer<'_> {
             }
         } else if member == self.prelude.hash_into {
             for shape in &shapes {
-                clauses.push(self.fed(key.name, at, answer, shape)?);
+                clauses.push(self.fed(key.name, at, result_type, shape)?);
             }
         } else {
             for shape in &shapes {
-                clauses.push(self.componentwise(key.name, at, answer, shape)?);
+                clauses.push(self.componentwise(key.name, at, result_type, shape)?);
             }
             // Two different tags, where there are two to differ.
             if matches!(receiver.kind(), TypeKind::Variants(tags) if tags.len() != 1) {
                 let unequal = expr(
                     at,
-                    answer,
+                    result_type,
                     ExprKind::Construct(self.prelude.bool_false, Vec::new()),
                 );
                 clauses.push(clause(vec![Pattern::Wild, Pattern::Wild], unequal));
@@ -137,7 +134,12 @@ impl Specializer<'_> {
     /// own text after it in parentheses, `Invalid(3)`; a tuple's members in
     /// parentheses, `(1, "a")`; a record's fields after their names in
     /// braces, in the order of their names, `{x: 1, y: 2}`.
-    fn shown(&mut self, member: Symbol, at: At, shape: &Shape) -> Result<Clause, Refusal> {
+    fn shown(
+        &mut self,
+        member: Symbol,
+        at: ModuleSite,
+        shape: &Shape,
+    ) -> Result<Clause, PassError> {
         let (open, close, empty) = match &shape.kind {
             Kind::Tag(label) => {
                 let name = self.symbols.text(*label);
@@ -194,10 +196,10 @@ impl Specializer<'_> {
     fn componentwise(
         &mut self,
         member: Symbol,
-        at: At,
-        answer: Type,
+        at: ModuleSite,
+        result_type: Type,
         shape: &Shape,
-    ) -> Result<Clause, Refusal> {
+    ) -> Result<Clause, PassError> {
         let count = components(shape)?;
         let mut compared = Vec::with_capacity(shape.components.len());
         for (index, component) in (0..count).zip(&shape.components) {
@@ -206,7 +208,7 @@ impl Specializer<'_> {
                 local(at, count + index, *component),
             ];
             let others = std::slice::from_ref(component);
-            compared.push(self.component(member, at, *component, others, answer, sides)?);
+            compared.push(self.component(member, at, *component, others, result_type, sides)?);
         }
         let (join, unit) = if Some(member) == self.prelude.cmp {
             (Some(self.prelude.order_or), self.prelude.order_eq)
@@ -214,9 +216,16 @@ impl Specializer<'_> {
             (None, self.prelude.bool_true)
         };
         let join = join
-            .map(|join| self.method_key(join, answer, std::slice::from_ref(&answer), answer))
+            .map(|join| {
+                self.method_key(
+                    join,
+                    result_type,
+                    std::slice::from_ref(&result_type),
+                    result_type,
+                )
+            })
             .transpose()?;
-        let mut result = expr(at, answer, ExprKind::Construct(unit, Vec::new()));
+        let mut result = expr(at, result_type, ExprKind::Construct(unit, Vec::new()));
         if let Some(last) = compared.pop() {
             result = last;
             if let Some(join) = &join {
@@ -229,7 +238,7 @@ impl Specializer<'_> {
                 Some(join) => ExprKind::DirectCall(join.clone(), vec![earlier, result]),
                 None => ExprKind::Connective(Connective::And, Box::new(earlier), Box::new(result)),
             };
-            result = expr(at, answer, joined);
+            result = expr(at, result_type, joined);
         }
         Ok(clause(vec![shape.pattern(0), shape.pattern(count)], result))
     }
@@ -239,10 +248,10 @@ impl Specializer<'_> {
     fn fed(
         &mut self,
         member: Symbol,
-        at: At,
+        at: ModuleSite,
         hasher: Type,
         shape: &Shape,
-    ) -> Result<Clause, Refusal> {
+    ) -> Result<Clause, PassError> {
         let count = components(shape)?;
         let mut result = local(at, count, hasher);
         for (index, component) in (0..count).zip(&shape.components) {
@@ -255,40 +264,44 @@ impl Specializer<'_> {
     }
 
     /// A string literal of `text`.
-    fn text(&mut self, (module, span): At, text: &str) -> Result<Expr, Refusal> {
+    fn text(
+        &mut self,
+        ModuleSite { module, span }: ModuleSite,
+        text: &str,
+    ) -> Result<Expr, PassError> {
         let literal = crate::blessed::string(text.as_bytes(), self.prelude);
         let str_ = Type::named(self.prelude.str_, Vec::new());
         self.literal(module, span, &literal, str_)
     }
 
     /// A call of `component`'s own `member`, taking `others` after it and
-    /// answering `answer`, on `arguments`.
+    /// answering `result_type`, on `arguments`.
     fn component(
         &mut self,
         member: Symbol,
-        at: At,
+        at: ModuleSite,
         component: Type,
         others: &[Type],
-        answer: Type,
+        result_type: Type,
         arguments: Vec<Expr>,
-    ) -> Result<Expr, Refusal> {
+    ) -> Result<Expr, PassError> {
         let target = self.implementation(component, member)?;
-        let call = self.method_key(target, component, others, answer)?;
+        let call = self.method_key(target, component, others, result_type)?;
         self.request_at(call.clone(), at)?;
-        Ok(expr(at, answer, ExprKind::DirectCall(call, arguments)))
+        Ok(expr(at, result_type, ExprKind::DirectCall(call, arguments)))
     }
 }
 
 /// How many components `shape` has, as locals count.
-fn components(shape: &Shape) -> Result<u32, Refusal> {
+fn components(shape: &Shape) -> Result<u32, PassError> {
     u32::try_from(shape.components.len()).map_err(|_| error("a shape has too many components"))
 }
 
-const fn local(at: At, index: u32, ty: Type) -> Expr {
+const fn local(at: ModuleSite, index: u32, ty: Type) -> Expr {
     expr(at, ty, ExprKind::Local(h::LocalId(index)))
 }
 
-const fn expr((module, span): At, ty: Type, kind: ExprKind) -> Expr {
+const fn expr(ModuleSite { module, span }: ModuleSite, ty: Type, kind: ExprKind) -> Expr {
     Expr {
         module,
         span,

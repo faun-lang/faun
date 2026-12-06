@@ -30,8 +30,8 @@ a `fold`. Bound once to a local and passed down, the same loop took 12 ms.
 Nothing said so, and the program read as if the table were a value. The
 workaround in `crc.fn` bound the table at the top of `update` and threaded
 it through the walk as a parameter. Barb now does that itself: a constant
-that does work and cannot be folded is worked out once by the entry and
-handed down to every definition reaching it
+that does work and cannot be folded is evaluated once by the entry and
+passed down to every definition reaching it
 ([computation](computation.md#a-constant-is-worked-out-once)). `crc.fn`
 names `crc_table` inside `lookup` again, and its example checksums 16 MB in
 40 ms, CRC-32 and Adler-32 together, as fast as with the workaround; the
@@ -41,7 +41,7 @@ same source built before the fix took 0.6 seconds for 100 KB.
 
 `List.get` reads a buffer at an offset: 4 million reads at scattered
 indices into a 4 MB list took 28 ms, so a DEFLATE window can be a list
-indexed directly. `get` answers a `Result`, so a read that cannot miss
+indexed directly. `get` returns a `Result`, so a read that cannot miss
 still pays for `.ok_or(0)` in the source.
 
 ### A failed expectation does not say what it saw
@@ -49,10 +49,10 @@ still pays for `.ok_or(0)` in the source.
 `expect a == b` that fails points at the line, but prints neither side, so
 finding the right Adler-32 of a test vector took a run of Python. A failed
 `==` could print both values, as Rust's `assert_eq!` does. Inflate's first
-fixed-Huffman test failed the same way, and finding that it answered
+fixed-Huffman test failed the same way, and finding that it returned
 `Err(BadDistance)` took a throwaway program that printed it with
 `faun run`. PNG's first Paeth expectation, and the PAM example's header
-length, failed the same way, each found by working the answer out by
+length, failed the same way, each found by working the result out by
 hand.
 
 Fixed: a failed comparison now says both sides, `left:  6` and
@@ -81,7 +81,7 @@ naturals again, and the cost is the first of
 
 `&` on `Nat` and the words is the method `and`, at the precedence of
 `Bool`'s `&`, below comparison. So `flags & 4 == 0` reads as
-`flags & (4 == 0)`, refused with
+`flags & (4 == 0)`, rejected with
 
 ```text
 error: mismatched types
@@ -95,9 +95,9 @@ times before the first refusal, and twice more after. Every flag test in
 `flate.fn` is parenthesized, `(flags & 4) == 0`. C has this precedence and
 it is a known trap there; Rust binds `&` above `==`. Either the operator
 note gives the bit operators their own level above comparison, or a test
-`x & k == v` on numbers is refused with a message saying to parenthesize.
+`x & k == v` on numbers is rejected with a message saying to parenthesize.
 
-Fixed the second way: the refusal now adds "`&` binds looser than `==`:
+Fixed the second way: the error now adds "`&` binds looser than `==`:
 write `(header & 1) == 1`", and the same for `|`, `^` and a comparison on
 the left. The precedence is unchanged; the
 [operator note](forms/operators.md#why-do--and--sit-looser-than-comparisons)
@@ -105,15 +105,15 @@ weighs Rust's against it.
 
 ### A binding cannot leave, and says what to write
 
-`[cmf, flg, *] = input else return Err(Truncated)` is refused with "a
+`[cmf, flg, *] = input else return Err(Truncated)` is rejected with "a
 binding takes no `else`", and a help line giving the form that works,
 `input is [cmf, flg, *] else return …`. The message is the model for the
 precedence one above.
 
 ### Results and tuples answered per symbol cost nothing
 
-Decoding a symbol answers `Result((Nat, Nat), …)`, a tuple in a result,
-once for every symbol of the stream, and its caller takes it apart with
+Decoding a symbol returns `Result((Nat, Nat), …)`, a tuple in a result,
+once for every symbol of the stream, and its caller destructures it with
 `?`. Writing the decode out by hand in the loop, with no result and no
 tuple, changed 1.10 s to 1.09 s: the compiler builds neither. The clean
 form stays.
@@ -156,7 +156,7 @@ and searches away.
 
 The PNG decoder kept its positions and sample values as `Nat`, and
 `nat.to_word`, `nat.from_word` and `nat.mul` are 12% of decoding an
-interlaced image, where each pixel's place is worked out by
+interlaced image, where each pixel's place is evaluated by
 multiplication. Inflate's old workaround, `U64` positions, would serve here
 too; it is not taken, as no library takes it now.
 
@@ -184,7 +184,7 @@ show in the profile.
 ### The match search wants words too
 
 Deflate confirms inflate's finding from the other side. Its search walks
-a hash chain and compares bytes, every step working out a position, a
+a hash chain and compares bytes, every step evaluating a position, a
 distance or a length. Written over `Nat`, compressing 5 MB of source at
 level 6 took 610 ms, and the profile was the search and
 `nat.to_word`/`nat.from_word`. With the search's positions, lengths and
@@ -200,7 +200,7 @@ A match is found by comparing bytes from two places until they differ,
 up to 258 of them. zlib compares a word or two at a time; Faun has no way
 to read a word out of a list at an offset, nor a standard
 `common_prefix_len(list, a, b)`, so `deflate.fn`'s `matching` compares a
-byte a step, each through a `get` answering a `Result`. At level 9 the
+byte a step, each through a `get` returning a `Result`. At level 9 the
 search is 94% of the time. A `U64.of_le_bytes_at(list, i)`, or a prefix
 length on lists that the compiler turns into word compares, would serve
 the window here and the unfiltering of PNG rows.
@@ -221,13 +221,13 @@ natural constant is no longer tested at every use and the chain count's
 `chain == 0` is one comparison
 ([x86 code generation](x86-codegen-performance.md)). Most of what the
 annotation showed is still there. The materialized comparisons are a
-condition joined by `|` or `&` written into a join as nought or one and
+condition joined by `|` or `&` written into a join as zero or one and
 tested there; threading the edges that carry a number straight to the
 side the test takes, with the inlining below, brings level 9 to 24.6
 billion and 0.94 s, but the ratchet's suite has few such conditions and
 scores it neutral, so it waits on the branch `ratchet/codegen-threading`. The spills come with the calls on the
 chain count's cold path, `chain` being a `Nat`: every value is stored where
-the loop starts and read back before it goes round. The constants are
+the loop starts and read back before it iterates. The constants are
 pushes and pops because a move is two bytes longer, which the suite's
 sizes did not pay for.
 
@@ -243,7 +243,7 @@ sizes with zlib showed it, so the deflate test now holds every output to
 within 2% of zlib's size at the same level. The precedence was the usual
 one; the lesson is that a compressor's tests need a size oracle, not only
 a round trip. Since 2026-11-20 `^` beside `&` without parentheses is
-refused, so the line can no longer be written. The hash is now a product's
+rejected, so the line can no longer be written. The hash is now a product's
 top bits, which needs no mask.
 
 ### Expectations run on a budget, and a stream has a fixed cost
@@ -270,19 +270,19 @@ names the expectation being asked when the program stops.
 
 ### A wrapper has no equality until it asks
 
-`Level` wraps a `Nat`, and `Level.of_nat(12) == Level.best` was refused
+`Level` wraps a `Nat`, and `Level.of_nat(12) == Level.best` was rejected
 with "`Level` has no field or method `equals`". A record or a tuple has
 `equals` without declaring it; a declared type asks by writing the
 signature with no body, `equals : (Level, Level) -> Bool`, which the
-message could say, as the refusal of a binding with `else` says its fix.
+message could say, as the error of a binding with `else` says its fix.
 
-Fixed: the refusal now adds "declare `equals : (Level, Level) -> Bool`
+Fixed: the error now adds "declare `equals : (Level, Level) -> Bool`
 with no body in `Level`'s block to derive it", and the same for `cmp`,
 `to_str` and `hash_into`, with the bounds a type taking variables needs.
 
 ### A lambda is never kept
 
-Binding a lambda to share it, `bump = |counts, i| …`, is refused with
+Binding a lambda to share it, `bump = |counts, i| …`, is rejected with
 "a lambda stands only as a call's argument, as functions are passed and
 not kept", which says exactly what and why. The cost is small: the
 helpers deflate wanted inside one function, `bump`, `bases` and
@@ -290,17 +290,17 @@ helpers deflate wanted inside one function, `bump`, `bases` and
 
 ### A row of tags cannot name another
 
-`png.fn` answers its own failures and every one inflate can give, since
+`png.fn` returns its own failures and every one inflate can give, since
 the image data is inflated with `?`. Its `PngError` alias has to list
 inflate's six tags again by hand: a row cannot take in another alias,
 and both `[NotPng, *InflateError]` and the same in a signature are
-refused with
+rejected with
 
 ```text
 error: expected one of `]`, a type name, found `*`
 ```
 
-Leaving inflate's tags out is refused at the `?`, with a message that
+Leaving inflate's tags out is rejected at the `?`, with a message that
 says exactly which, "`A` and `B` are not among the tags of `[C]`, which
 admits no others", so the list is found quickly, but it is a copy that
 drifts when inflate gains a tag. A record already spreads, `{x: 1, *r}`;
@@ -349,7 +349,7 @@ rather than 2.31, against 1.35.
 
 Adam7 stores an image as seven smaller ones. The decoder reads each pass
 in turn and writes each pixel where it falls in the whole image, four
-`put`s into a list of `width * height * 4` noughts. Nothing else holds
+`put`s into a list of `width * height * 4` zeros. Nothing else holds
 that list, so every `put` writes where it lies; the scatter costs about
 what reading the pixels in order does. The first version, which read
 each pixel of the whole image from whichever pass held it, needed a pass
@@ -363,13 +363,13 @@ them or not. Matching once a row, with a walk for each filter that reads
 only what it uses, and converting 8-bit rows straight through rather than
 pixel by pixel, took a 2048 by 2048 RGBA image from 0.77 s to 0.31 s; an
 image of 8-bit red, green, blue and alpha is its own pixels once
-unfiltered, and is answered as it is. A clause's head can match a
+unfiltered, and is returned as it is. A clause's head can match a
 record's fields against literals, `straight_pixels(raw, _, _, {colour: 6,
 depth: 8, *})`, which keeps each fast path to one line.
 
 Paeth's predictor first worked in `Int`, as the specification writes it,
 `p = a + b - c`. Each of its three distances is written without going
-below nought, `|b - c|`, `|a - c|` and `|a + b - 2c|`, so it stays in
+below zero, `|b - c|`, `|a - c|` and `|a + b - 2c|`, so it stays in
 `Nat`.
 
 ### A string can name a chunk
@@ -466,7 +466,7 @@ trunk.
 
 ### An arm leaves with `return`, not `then return`
 
-Refusing a bad argument from inside a match, `_ then return
+Rejecting a bad argument from inside a match, `_ then return
 host.exit!(2)`, is refused with "a body leaves only by a leaving line, `if
 c return x` or `c else return x`, or by an arm, `P return x`", which
 names the form wanted, `_ return host.exit!(2)`, and was fixed at once.
@@ -485,12 +485,12 @@ from one pixel on, took level 0 from 1.02 s to 0.59 s, and the profile's
 `nat.from_word` and `nat.to_word`, 11% before, went away.
 
 `drop` shares the buffer, so each cursor costs nothing to make, and a
-pattern reads its head with no `Result` and no index to work out. The
-edges are noughts: before the first row there is a row of them, and the
+pattern reads its head with no `Result` and no index to evaluate. The
+edges are zeros: before the first row there is a row of them, and the
 bytes to the left of a row, and above and to the left, are that row led by
-a pixel of noughts, `List.repeat(0, per).concat(row)`, one copy of a row
+a pixel of zeros, `List.repeat(0, per).concat(row)`, one copy of a row
 for each row. The encoder first walked each row twice instead, its first
-pixel against noughts and the rest against itself, which was no faster.
+pixel against zeros and the rest against itself, which was no faster.
 The decoder's `unfilter_row` indexes into the output as
 it grows, which is why it cannot do the same: the bytes to its left are
 not written until it gets there.
@@ -506,7 +506,7 @@ order, so it is right, ties going to the lower filter as libpng's do; a
 ### Reading a header out of bytes has no search
 
 Finding where a PAM header ends, `ENDHDR\n`, has no `List` search for a
-run of elements, nor a `Str` one that answers where. The example reads
+run of elements, nor a `Str` one that returns where. The example reads
 the header a line at a time, `take_while(|byte| byte != '\n')` then
 `Str.from_ascii` and `split(" ")`, and matches each line's words against
 literals, `["WIDTH", n] then …`, which reads well; the Rust test does the
@@ -527,10 +527,10 @@ library.
 The library's `Image` is a nominal type over a record, exported without
 its constructor, so an image is made only by `Image.from_pixels`, which
 checks that its size, colour and pixels agree, or by `decode`. Encoding
-then has nothing to refuse. Its colour is `[Grey, GreyAlpha, Rgb, Rgba]`,
+then has nothing to reject. Its colour is `[Grey, GreyAlpha, Rgb, Rgba]`,
 and a file's colour type is the same four tags and `Indexed`; tags are
-structural, so the decoder answers a `Color` from a `ColorType` by
-matching the same names. The other way is refused: handing a `Color` to a
+structural, so the decoder returns a `Color` from a `ColorType` by
+matching the same names. The other way is rejected: handing a `Color` to a
 function over `ColorType` says "`Indexed` is not among the tags of
 `[Grey, GreyAlpha, Rgb, Rgba]`, which admits no others", though every
 value of the one is a value of the other. A closed row admits no other
@@ -589,7 +589,7 @@ output for inflate and PNG, on x86-64:
 | PNG decode      | 41            | 20      | 355   | 17.9              |
 
 "Worked around" is the libraries with every workaround for speed they
-used to carry, words for positions, tables bound once and handed down,
+used to carry, words for positions, tables bound once and passed down,
 numbers packed into words, Adler-32 unrolled eight bytes a step; "natural"
 is the libraries as they are, each written as one would write it. The
 gap is the compiler's to close, and
@@ -717,7 +717,7 @@ work the natural out as a word, `/ 8` a shift and `% 8` a mask.
 
 Partly fixed (2026-11-18). Range analysis now narrows a sum's operands by
 what a guard says of the sum, so `bit + 9 <= total` bounds `bit` itself;
-an arm answering one of a few tags says what it narrowed of each, so the
+an arm returning one of a few tags says what it narrowed of each, so the
 `True` of `a < n & b < m` says `a < n` held; and a walk handing itself one
 of its parameters unchanged hands it nothing new, so a bound settles at
 what its callers hand it. A position stepped under a guard on a known
@@ -739,7 +739,7 @@ instructions at the ratchet's size on x86-64 where it ran 57.7, against
 29.1 for its workaround, and `match` 23.1 against 23.0. `writer` is
 unchanged, its bits bounded by no relation between two values; `power`
 runs 52 million where it ran 79, still four times its workaround, `2.pow(k)`
-worked out every step.
+evaluated every step.
 
 ### A list of tags is a cell a tag
 
@@ -772,11 +772,11 @@ knows nothing, so `2.pow(count)` is a loop of general multiplications,
 `nat.mul` in the profile. Bounding it by hand, `count % 16`, took inflate
 back to 6.64 billion. The probe `power`, `x % 2.pow(k)` with `k` the same
 every step but known only at run time, takes 9.39 billion instructions
-against 1.02 with `2.pow(k)` worked out before the walk: it is neither a
+against 1.02 with `2.pow(k)` evaluated before the walk: it is neither a
 shift nor moved out of the walk. A constant table's elements are known,
 every count here at most 13, and the compiler would carry their bound to
 what reads them; `2.pow(n)` would be a shift wherever it fits a word, and
-an expression of a walk's unchanging arguments worked out once.
+an expression of a walk's unchanging arguments evaluated once.
 
 ### A range only folded is built
 
@@ -830,7 +830,7 @@ it.
 The [ratchet](../RATCHET.md) improves the compiler against a suite of
 programs, each with a C twin. Several are compression's: loops of words
 and table lookups with no allocation but a growing output, where this
-note's findings, a constant worked out at every use, a word's arithmetic
+note's findings, a constant evaluated at every use, a word's arithmetic
 left as calls and the search's spills, are each what a compiler change
 would move.
 
@@ -838,9 +838,9 @@ would move.
   as `checksum` does: table-driven CRC-32 a byte at a time, the table a
   top-level constant built in the program, against a C twin of 20 lines.
   It was proposed at `checksum`'s sizes, 4 MB, 1 MB and 1 KB, but while a
-  constant is worked out at every use a byte costs some two thousand
+  constant is evaluated at every use a byte costs some two thousand
   times what it would, 6 µs on x86-64, so it measures 8 KB, 2 KB and 16
-  bytes, each a fraction of a second. Once a constant is worked out once
+  bytes, each a fraction of a second. Once a constant is evaluated once
   the table costs as much as the bytes, and the sizes can grow.
 - **`inflate`**, taking a size as its argument: the program writes a
   deterministic text of that size, compresses it as one block under the

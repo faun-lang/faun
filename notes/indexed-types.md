@@ -53,7 +53,7 @@ Each row admits more and costs more:
 
 - **Tag indices** are already in Faun, as a phantom type parameter. A
   door's state can be part of its type, and walking through a door that
-  was never opened is refused:
+  was never opened is rejected:
 
   ```ruby
   Closed : [Closed]
@@ -94,7 +94,7 @@ Each row admits more and costs more:
   the length could answer the element rather than a `Result`, with no check
   when the program runs.
 - **Lengths that must agree.** `zip` of two lists of one length, or the
-  dimensions of matrices multiplied, refused where they are built rather
+  dimensions of matrices multiplied, rejected where they are built rather
   than quietly cut short: today `[1, 2, 3].zip([4])` is `[(1, 4)]`.
 - **Fixed-size data held flat.** n-body steps a list of exactly five bodies.
   The compiler already finds that length by shape and keeps it through
@@ -165,12 +165,12 @@ beside a function, discharged by a solver, with an escape hatch for what
 the host promises. That route earns its cost where the language would
 otherwise allow a memory error, so every proof buys safety. Faun removes
 those hazards by design instead: no pointers, no partial operations, a
-lookup that can miss answers a `Result`. What is left for a predicate to
+lookup that can miss returns a `Result`. What is left for a predicate to
 protect is ordinary correctness, which is where [dependent types](dependent-types.md) argues proofs cost more than they give.
 
 ### Isn't checked structure exactly what an LLM writing code wants?
 
-It is the strongest argument for them: a tool that refuses a wrong program
+It is the strongest argument for them: a tool that rejects a wrong program
 tells an agent what to fix. Faun already gives that feedback cheaply and
 with nothing written: exhaustive matching, closed tag rows, linear
 resources and types inferred everywhere. An index earns a place only if it

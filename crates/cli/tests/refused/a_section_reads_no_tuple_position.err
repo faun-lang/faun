@@ -1,4 +1,4 @@
-error: a section names a field or a method: a tuple is taken apart by a pattern, `|(first, _)| first`
+error: use a pattern to destructure a tuple: `|(first, _)| first`
  --> a_section_reads_no_tuple_position.fn:4:21
   |
 4 | expect [(1, 2)].map(.0) == [1]

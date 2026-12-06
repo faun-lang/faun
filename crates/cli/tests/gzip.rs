@@ -2,7 +2,7 @@
 //! `gzip`: what the library writes, at every level and with every header
 //! field, `gzip -d` reads back as the input; what `gzip` writes, one member
 //! or several, the library reads back, with the name and time `gzip` put in
-//! the header; and a file cut short or corrupted is refused, never a crash.
+//! the header; and a file cut short or corrupted is rejected, never a crash.
 
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 

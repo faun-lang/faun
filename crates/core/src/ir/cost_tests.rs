@@ -4,6 +4,7 @@
 //! end to end, by the fuel the cli tests' programs spend; one round trip's
 //! counts are recorded exactly: lower them when ownership or representation
 //! improves, and explain any rise.
+use barb::constructor;
 use num_bigint::BigUint;
 
 use super::evaluate::{self, Counts, RejectHost};
@@ -41,9 +42,9 @@ fn cost(source: &barb::Program) -> Cost {
     let config = natural::Config {
         word_bits: 64,
         heap_bytes: HEAP_BYTES,
-        grows: false,
+        growth: natural::HeapGrowth::Fixed,
         inline_small: true,
-        inline_counts: false,
+        reference_counts: natural::ReferenceCounts::Calls,
         join_routines: false,
         digit_runs: false,
         size_classes: false,
@@ -73,13 +74,19 @@ fn cost(source: &barb::Program) -> Cost {
 fn round_trip(n: u64) -> barb::Program {
     let mut source = barb::Program::default();
     let nat = source.declare_type("Nat");
-    source.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    source.define_type(
+        nat,
+        &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+    );
     let (zero, succ) = (source.ctor_at(nat, 0), source.ctor_at(nat, 1));
     let list = source.declare_type("List");
-    source.define_type(list, &[("Nil", &[]), ("Cons", &[nat, list])]);
+    source.define_type(
+        list,
+        &[constructor("Nil", &[]), constructor("Cons", &[nat, list])],
+    );
     let (nil, cons) = (source.ctor_at(list, 0), source.ctor_at(list, 1));
     let count = source.intern_number(nat, n).unwrap();
-    let nought = source.intern_number(nat, 0).unwrap();
+    let zero_value = source.intern_number(nat, 0).unwrap();
 
     let build = source.declare("build", &[nat, list], list);
     source.define(build, |b, args| {
@@ -126,7 +133,7 @@ fn round_trip(n: u64) -> barb::Program {
     let main = source.declare("main", &[], nat);
     source.define(main, |b, _| {
         b.call(run_it, &[]);
-        b.known(nought)
+        b.known(zero_value)
     });
     source.set_entry(main);
     barb::test_support::validate(&source).unwrap();
@@ -135,7 +142,7 @@ fn round_trip(n: u64) -> barb::Program {
 
 /// The exact counts at one size. Lower these when the compiler improves.
 #[test]
-fn a_list_round_trip_costs_what_is_recorded() {
+fn matches_list_round_trip_cost() {
     assert_eq!(
         cost(&round_trip(100)),
         Cost {
@@ -151,7 +158,7 @@ fn a_list_round_trip_costs_what_is_recorded() {
 /// an accumulator grows is consumed into each new step, while the list a
 /// walk only takes apart is borrowed, and so is a count.
 #[test]
-fn only_what_a_function_consumes_is_owned() {
+fn owns_only_consumed_parameters() {
     // Called from one place, `build` would be the loop that place goes
     // round; called from two, it is a function of its own.
     let mut source = round_trip(3);
@@ -167,15 +174,15 @@ fn only_what_a_function_consumes_is_owned() {
     };
     let (nat, list) = (*nat, *list);
     let nil = source.ctor_at(list, 0);
-    let nought = source.intern_number(nat, 0).unwrap();
+    let zero = source.intern_number(nat, 0).unwrap();
     let twice = source.declare("twice", &[], nat);
     source.define(twice, |b, _| {
         b.call(main, &[]);
-        let none = b.known(nought);
+        let none = b.known(zero);
         let empty = b.con(nil, &[]);
         let listed = b.call(build, &[none, empty]);
         b.call(build, &[none, listed]);
-        b.known(nought)
+        b.known(zero)
     });
     source.set_entry(twice);
     let machine = lower_built(&source, &Routines::builtin().with_word(64)).unwrap();
@@ -192,7 +199,7 @@ fn only_what_a_function_consumes_is_owned() {
         owned[id.index()].clone()
     };
     // A list is three parameters, its buffer, start and length; only a
-    // buffer carries a claim. `build` grows the list it is handed, so it
+    // buffer carries a claim. `build` grows the list it is passed, so it
     // owns it.
     assert_eq!(of("build"), [false, true, false, false]);
     // A reversal onto another list is answered by copying one buffer's
@@ -209,18 +216,18 @@ fn only_what_a_function_consumes_is_owned() {
     clippy::too_many_lines,
     reason = "one fixture builds the branch, legalizes it, and finds each arm"
 )]
-fn a_claim_read_last_by_a_branch_is_released_in_each_arm() {
+fn releases_last_use_in_each_branch() {
     let (mut p, main) = Program::new_with_params("main", &[("argc", Class::Word)]);
     p.define(main, |b, params| {
         let count = params[0];
-        let held = b.convert(Class::Natural, count);
+        let value = b.convert(Class::Natural, count);
         let one = b.constant(Class::Word, 1);
         let test = b.compare(Relation::Equal, count, one);
         b.if_(
             test,
             &[Class::Word],
             |b| {
-                let word = b.convert(Class::Word, held);
+                let word = b.convert(Class::Word, value);
                 b.yield_(&[word]);
             },
             |b| {
@@ -234,9 +241,9 @@ fn a_claim_read_last_by_a_branch_is_released_in_each_arm() {
     let config = natural::Config {
         word_bits: 64,
         heap_bytes: 256,
-        grows: false,
+        growth: natural::HeapGrowth::Fixed,
         inline_small: true,
-        inline_counts: false,
+        reference_counts: natural::ReferenceCounts::Calls,
         join_routines: false,
         digit_runs: false,
         size_classes: false,
@@ -265,7 +272,7 @@ fn a_claim_read_last_by_a_branch_is_released_in_each_arm() {
             _ => None,
         })
         .unwrap();
-    let branch = (then_region, else_region);
+    let branch = [then_region, else_region];
     let releases = |region| releases_in(&scalar, region, release, branch);
     assert_eq!(releases(body), 0, "{}", scalar.render());
     assert_eq!(releases(then_region), 1, "{}", scalar.render());
@@ -278,7 +285,7 @@ fn releases_in(
     scalar: &Program,
     region: RegionId,
     release: FunctionId,
-    skip: (RegionId, RegionId),
+    skip: [RegionId; 2],
 ) -> usize {
     scalar
         .walk(region)
@@ -288,7 +295,7 @@ fn releases_in(
                 then_region,
                 else_region,
                 ..
-            } if (then_region, else_region) != skip => {
+            } if [then_region, else_region] != skip => {
                 releases_in(scalar, then_region, release, skip)
                     + releases_in(scalar, else_region, release, skip)
             }
@@ -302,7 +309,7 @@ fn releases_in(
 /// count and a cell holding it, then forking the result: two sequences
 /// sharing its tail, each one element longer. It answers the sum of both
 /// forks' first counts (seven each), the count in the last element's cell
-/// (nought) and the count first in the unforked sequence (`n - 1`): `n + 13`.
+/// (zero) and the count first in the unforked sequence (`n - 1`): `n + 13`.
 #[expect(
     clippy::too_many_lines,
     reason = "one program built, forked, and read back from each fork"
@@ -326,7 +333,8 @@ fn pushes(n: u64) -> Program {
             );
             let word = b.shape(&[Class::Word]);
             let boxed = b.cell(0, word, &[len]);
-            let [grown, earlier] = b.buffer_push((buffer, start, len), pairs, &[len, boxed]);
+            let [grown, earlier] =
+                b.buffer_push(BufferSlice::new(buffer, start, len), pairs, &[len, boxed]);
             let one = b.constant(Class::Word, 1);
             let longer = b.binary(Binary::Add, len, one);
             b.continue_(&[grown, earlier, longer]);
@@ -335,15 +343,16 @@ fn pushes(n: u64) -> Program {
         let seven = b.constant(Class::Word, 7);
         let (none, word) = (b.shape(&[]), b.shape(&[Class::Word]));
         let mark = b.cell(1, none, &[]);
-        let [left, left_start] = b.buffer_push((buffer, start, len), pairs, &[seven, mark]);
+        let [left, left_start] =
+            b.buffer_push(BufferSlice::new(buffer, start, len), pairs, &[seven, mark]);
         let mark = b.cell(1, none, &[]);
-        let right = b.buffer_push((buffer, start, len), pairs, &[seven, mark]);
-        let a = b.buffer_field((Class::Word, pairs), (left, left_start), 0);
-        let c = b.buffer_field((Class::Word, pairs), right.into(), 0);
+        let right = b.buffer_push(BufferSlice::new(buffer, start, len), pairs, &[seven, mark]);
+        let a = b.buffer_field(Class::Word, pairs, BufferPosition::new(left, left_start), 0);
+        let c = b.buffer_field(Class::Word, pairs, right.into(), 0);
         let past = b.binary(Binary::Add, left_start, len);
-        let last = b.buffer_field((Class::Cell, pairs), (left, past), 1);
-        let last = b.cell_field((Class::Word, word), last, 0);
-        let first = b.buffer_field((Class::Word, pairs), (buffer, start), 0);
+        let last = b.buffer_field(Class::Cell, pairs, BufferPosition::new(left, past), 1);
+        let last = b.cell_field(Class::Word, word, last, 0);
+        let first = b.buffer_field(Class::Word, pairs, BufferPosition::new(buffer, start), 0);
         let sum = b.binary(Binary::Add, a, c);
         let sum = b.binary(Binary::Add, sum, last);
         let sum = b.binary(Binary::Add, sum, first);
@@ -354,12 +363,15 @@ fn pushes(n: u64) -> Program {
 
 /// Legalize and run a machine program's entry at 64 bits.
 fn run_machine(machine: &Program) -> (Vec<BigUint>, Cost) {
-    run_machine_counting(machine, false)
+    run_machine_counting(machine, natural::ReferenceCounts::Calls)
 }
 
 /// [`run_machine`], counting claims where they are taken and given up, or
 /// by calls.
-fn run_machine_counting(machine: &Program, inline_counts: bool) -> (Vec<BigUint>, Cost) {
+fn run_machine_counting(
+    machine: &Program,
+    reference_counts: natural::ReferenceCounts,
+) -> (Vec<BigUint>, Cost) {
     validate(machine).unwrap();
     let expected = evaluate::evaluate(
         machine,
@@ -378,9 +390,9 @@ fn run_machine_counting(machine: &Program, inline_counts: bool) -> (Vec<BigUint>
     let config = natural::Config {
         word_bits: 64,
         heap_bytes: HEAP_BYTES,
-        grows: false,
+        growth: natural::HeapGrowth::Fixed,
         inline_small: true,
-        inline_counts,
+        reference_counts,
         join_routines: false,
         digit_runs: false,
         size_classes: false,
@@ -406,22 +418,23 @@ fn run_machine_counting(machine: &Program, inline_counts: bool) -> (Vec<BigUint>
 /// one, and call out to give one up only where it may be the last; what
 /// is allocated and answered is the same, and all of it is freed.
 #[test]
-fn claims_counted_in_place_call_out_only_to_free() {
+fn calls_runtime_only_to_free_inline_claims() {
     let program = pushes(100);
-    let (answer, called) = run_machine(&program);
-    let (counted_answer, counted) = run_machine_counting(&program, true);
-    assert_eq!(counted_answer, answer);
+    let (result, called) = run_machine(&program);
+    let (evaluated_result, counted) =
+        run_machine_counting(&program, natural::ReferenceCounts::Inline);
+    assert_eq!(evaluated_result, result);
     assert!(called.retains > 0, "{called:?}");
     assert_eq!(counted.retains, 0, "{counted:?} {called:?}");
     assert!(counted.releases < called.releases, "{counted:?} {called:?}");
     assert_eq!(counted.allocations, called.allocations);
 }
 
-/// A machine program taking apart two cells of a pair of cells and a
+/// A machine program destructuring two cells of a pair of cells and a
 /// count: one held once, whose block is freed with its second field, and
 /// one held twice, whose fields are claimed. It answers three, four and
 /// three, read out of what each left: 10.
-fn taken_apart() -> Program {
+fn destructured() -> Program {
     let (mut p, main) = Program::new("main");
     let wrap = p.declare("wrap", &[Class::Cell], &[Class::Cell]);
     p.define(wrap, |b, args| {
@@ -440,15 +453,15 @@ fn taken_apart() -> Program {
             b.cell(0, pair, &[y, z, three])
         };
         let once = built(b, three);
-        let first = b.cell_field((Class::Cell, pair), once, 0);
-        let a = b.cell_field((Class::Word, word), first, 0);
+        let first = b.cell_field(Class::Cell, pair, once, 0);
+        let a = b.cell_field(Class::Word, word, first, 0);
         let twice = built(b, a);
         let wrapped = b.call_one(wrap, &[twice]);
-        let second = b.cell_field((Class::Cell, pair), twice, 1);
-        let c = b.cell_field((Class::Word, word), second, 0);
+        let second = b.cell_field(Class::Cell, pair, twice, 1);
+        let c = b.cell_field(Class::Word, word, second, 0);
         let boxed = b.shape(&[Class::Cell]);
-        let inner = b.cell_field((Class::Cell, boxed), wrapped, 0);
-        let d = b.cell_field((Class::Word, pair), inner, 2);
+        let inner = b.cell_field(Class::Cell, boxed, wrapped, 0);
+        let d = b.cell_field(Class::Word, pair, inner, 2);
         let sum = b.binary(Binary::Add, a, c);
         let sum = b.binary(Binary::Add, sum, d);
         b.ret(&[sum]);
@@ -458,14 +471,15 @@ fn taken_apart() -> Program {
 
 /// A cell given up right after its fields are read out and claimed is
 /// freed without counting them where nothing else holds it, and has them
-/// claimed where something does: either way the answer is the same and
+/// claimed where something does: either way the result is the same and
 /// everything is freed.
 #[test]
-fn a_cell_taken_apart_passes_its_claims_where_it_is_held_once() {
-    let program = taken_apart();
-    let (answer, called) = run_machine(&program);
-    let (counted_answer, counted) = run_machine_counting(&program, true);
-    assert_eq!(answer, [BigUint::from(10u8)]);
-    assert_eq!(counted_answer, answer);
+fn transfers_field_claims_from_unique_cell() {
+    let program = destructured();
+    let (result, called) = run_machine(&program);
+    let (evaluated_result, counted) =
+        run_machine_counting(&program, natural::ReferenceCounts::Inline);
+    assert_eq!(result, [BigUint::from(10u8)]);
+    assert_eq!(evaluated_result, result);
     assert_eq!(counted.allocations, called.allocations);
 }

@@ -14,6 +14,10 @@ pub struct Optimized {
 }
 
 impl Optimized {
+    pub(super) const fn new(program: Program, facts: Facts) -> Self {
+        Self { program, facts }
+    }
+
     /// The program, as lowering reads it.
     #[must_use]
     pub const fn program(&self) -> &Program {
@@ -44,7 +48,7 @@ impl Optimized {
 ///
 /// # Panics
 /// Where `program` is not a valid Barb program: what the frontend checks
-/// first, so a refusal here is the frontend's mistake.
+/// first, so an error here is the frontend's mistake.
 #[must_use]
 pub fn optimize(mut program: Program, target: &Target) -> Optimized {
     checked(&program);
@@ -62,19 +66,18 @@ pub(crate) fn unoptimized(program: Program, target: &Target) -> Optimized {
 }
 
 fn checked(program: &Program) {
-    if let Err(refusal) = super::validate(program) {
-        panic!("Barb refuses the program it was handed: {refusal}");
+    if let Err(error) = super::validate(program) {
+        panic!("Barb program failed validation: {error}");
     }
 }
 
 /// `program` as the target lowers it, and what is known of it there: where
 /// the target holds numbers narrowly, each counted walk split from a copy
-/// handed only small numbers, and each family of lists of numbers a type of
+/// passed only small numbers, and each family of lists of numbers a type of
 /// its own.
 fn lowered(program: Program, target: &Target) -> Optimized {
     let assumed = target.assumed();
-    let (program, facts) = program.for_target(&assumed, target.counted());
-    Optimized { program, facts }
+    program.for_target(&assumed, target.counted())
 }
 
 /// The schedule [`optimize`] runs on a validated program, reading no target.
@@ -93,7 +96,7 @@ fn lowered(program: Program, target: &Target) -> Optimized {
 /// 4. Descent over natural numbers.
 /// 5. Closed calls lifted to constants of their own.
 /// 6. Constants: each taking nothing and doing work is folded, left where
-///    it runs at most once, or worked out once in the entry and handed down.
+///    it runs at most once, or evaluated once in the entry and passed down.
 /// 7. Helper inlining with arithmetic identities.
 /// 8. Producer/consumer fusion.
 /// 9. First-element demand specialization.
@@ -102,13 +105,13 @@ fn lowered(program: Program, target: &Target) -> Optimized {
 ///     match taking it apart.
 /// 12. Simplification, including constant evaluation and identities.
 /// 13. Lists read only by position and length never built.
-/// 14. Constructions handed only to a definition that takes them apart
-///     handed as their fields.
+/// 14. Constructions passed only to a definition that takes them apart
+///     passed as their fields.
 /// 15. Specialization for known arguments, resimplifying changed
 ///     definitions.
 /// 16. Joining recursive rounds through helper inlining.
-/// 17. Parameters nothing reads handed the caller's own in place of what
-///     was worked out for them.
+/// 17. Parameters nothing reads passed the caller's own in place of what
+///     was evaluated for them.
 /// 18. Reachability sweep.
 /// 19. Effect-safe cleanup.
 ///
@@ -120,7 +123,7 @@ fn lowered(program: Program, target: &Target) -> Optimized {
 /// range handles. Declaration and constant IDs are preserved.
 pub(crate) fn schedule(program: &mut Program) {
     // What the entry never reaches, as the expectations beside an
-    // application, is not worked on: worked out before the program runs,
+    // application, is not worked on: evaluated before the program runs,
     // an expectation's example can cost more than everything else.
     super::sweep::sweep(program);
     super::canonical(program);

@@ -1,12 +1,13 @@
+use crate::constructor;
 use num_bigint::BigUint;
 use num_traits::ToPrimitive;
 
 use super::budget::Budget;
-use super::constant::Held;
+use super::constant::OwnedConstant;
 use super::{ConstantView, FoldLimits, Program, TooWide, TypeId, Value, decode};
 
 #[test]
-fn bounded_queries_agree_with_bigints_at_every_bit_boundary() {
+fn bounded_reads_match_bigints_at_bit_boundaries() {
     let (mut program, nat, _, _) = super::tests::types();
     for bit in 0usize..=256 {
         let power = BigUint::from(1u8) << bit;
@@ -27,7 +28,7 @@ fn check_view(program: &mut Program, owner: TypeId, value: &Value) {
     assert_eq!(view.owner(), owner);
     assert_eq!(view.constructor(), value.0);
     let mut budget = Budget::new(FoldLimits::default());
-    let (ctor, fields) = view.parts(&mut budget).unwrap();
+    let super::constant::DecodedConstructor { ctor, fields } = view.parts(&mut budget).unwrap();
     assert_eq!(ctor, value.0);
     assert_eq!(fields.len(), value.1.len());
     for ((field, expected), &ty) in fields.iter().zip(&value.1).zip(program.fields(ctor)) {
@@ -37,7 +38,7 @@ fn check_view(program: &mut Program, owner: TypeId, value: &Value) {
             (expected.clone(), field.encoded().len())
         );
     }
-    let rebuilt = Held::build(program.type_info(), ctor, &fields, &mut budget).unwrap();
+    let rebuilt = OwnedConstant::build(program.type_info(), ctor, &fields, &mut budget).unwrap();
     assert_eq!(rebuilt.owner(), owner);
     assert_eq!(rebuilt.encoded(), view.encoded());
     if let ConstantView::Constructor(ctor) = view.view() {
@@ -51,15 +52,24 @@ fn check_view(program: &mut Program, owner: TypeId, value: &Value) {
 }
 
 #[test]
-fn views_agree_with_the_tree_codec_for_products_sums_and_nested_spines() {
+fn views_match_tree_codec() {
     let (mut program, nat, _, _) = super::tests::types();
     let pair = program.declare_type("Pair");
-    program.define_type(pair, &[("Pair", &[nat, nat])]);
+    program.define_type(pair, &[constructor("Pair", &[nat, nat])]);
     let choice = program.declare_type("Choice");
-    program.define_type(choice, &[("Absent", &[]), ("Present", &[pair])]);
+    program.define_type(
+        choice,
+        &[constructor("Absent", &[]), constructor("Present", &[pair])],
+    );
     let list = program.declare_type("Chain");
     // Empty constructor last; recursive field between two payload fields.
-    program.define_type(list, &[("Link", &[nat, list, choice]), ("End", &[])]);
+    program.define_type(
+        list,
+        &[
+            constructor("Link", &[nat, list, choice]),
+            constructor("End", &[]),
+        ],
+    );
     let n = |n| super::tests::nat(&program, nat, n);
     let pair_value = Value(program.ctor_at(pair, 0), vec![n(128), n(3)]);
     let absent = Value(program.ctor_at(choice, 0), vec![]);

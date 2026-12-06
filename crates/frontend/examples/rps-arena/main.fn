@@ -126,11 +126,11 @@ expect play(
   5
 ) == {left: 0, right: 4, draws: 1}
 
-# The counter reads a wall of Rock after one round and answers Paper from
+# The counter reads a wall of Rock after one round and returns Paper from
 # then on.
 expect play(AlwaysRock.start, Freq.start, 5) == {left: 0, right: 4, draws: 1}
 
-# Against the cycle the tally keeps tying, so the counter keeps answering
+# Against the cycle the tally keeps tying, so the counter keeps returning
 # Rock's counter and meets each throw of the cycle in turn.
 expect play(Freq.start, Rotate.start, 6) == {left: 1, right: 2, draws: 3}
 

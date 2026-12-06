@@ -13,7 +13,7 @@ part1 : Str -> Int
 part1(input) -> parse(input).sum()
 
 # The first position, from one, at which the floor reaches -1. A walk that
-# never enters the basement answers 0, which no position is.
+# never enters the basement returns 0, which no position is.
 part2 : Str -> Nat
 part2(input) -> parse(input)
   .trail(0, Int.add)

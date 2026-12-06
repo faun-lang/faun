@@ -13,7 +13,7 @@ use num_bigint::BigUint;
 use crate::float::Float;
 
 use super::budget::Budget;
-use super::constant::{ConstantView, Held};
+use super::constant::{ConstantView, OwnedConstant};
 use super::evaluate::{CannotFold, Evaluation};
 use super::fingerprint::fingerprint;
 use super::program::single_field;
@@ -29,7 +29,7 @@ pub(super) fn wrapped(program: &Program, mut ty: TypeId) -> Option<(Vec<CtorId>,
         if matches!(type_shape(program, ty), TypeShape::Natural { .. }) {
             return Some((wrappers, ty));
         }
-        let (constructor, field) = single_field(program, ty)?;
+        let super::SingleField { constructor, field } = single_field(program, ty)?;
         wrappers.push(constructor);
         ty = field;
     }
@@ -81,26 +81,26 @@ fn candidate(program: &Program, id: FnId) -> bool {
 
 /// A recognized float call's answer, from its operands' patterns; nothing where an
 /// operand is no pattern of the format, which the body then answers.
-pub(super) fn answer(
+pub(super) fn evaluate(
     program: &Program,
     float: Float,
     result: TypeId,
-    fields: &[Held],
+    fields: &[OwnedConstant],
     budget: &mut Budget,
 ) -> Option<Evaluation> {
     let mut patterns = Vec::with_capacity(fields.len());
     for field in fields {
-        let mut held = field.clone();
+        let mut value = field.clone();
         let natural = loop {
-            match held.as_constant(program.type_info()).view() {
+            match value.as_constant(program.type_info()).view() {
                 ConstantView::Natural(natural) => break natural.try_u64().ok()?,
                 ConstantView::Constructor(_) => {
-                    let parts = held.as_constant(program.type_info()).parts(budget);
-                    let (_, mut inner) = match parts {
-                        Ok(parts) => parts,
+                    let parts = value.as_constant(program.type_info()).parts(budget);
+                    let mut inner = match parts {
+                        Ok(parts) => parts.fields,
                         Err(limit) => return Some(Err(limit.into())),
                     };
-                    held = inner.pop()?;
+                    value = inner.pop()?;
                 }
                 ConstantView::Spine(_) => return None,
             }
@@ -111,19 +111,19 @@ pub(super) fn answer(
         patterns.push(natural);
     }
     let (wrappers, natural) = wrapped(program, result)?;
-    let mut answer = Held::number(
+    let mut output = OwnedConstant::number(
         program.type_info(),
         natural,
         &BigUint::from(float.calculate(&patterns)),
     );
     for &constructor in wrappers.iter().rev() {
-        answer = match Held::build(program.type_info(), constructor, &[answer], budget) {
-            Ok(answer) => answer,
+        output = match OwnedConstant::build(program.type_info(), constructor, &[output], budget) {
+            Ok(output) => output,
             Err(super::constant::ConstructionError::Limit(limit)) => {
                 return Some(Err(CannotFold::from(limit)));
             }
-            Err(error) => panic!("ill-typed float answer: {error}"),
+            Err(error) => panic!("invalid float result type: {error}"),
         };
     }
-    Some(Ok(answer))
+    Some(Ok(output))
 }

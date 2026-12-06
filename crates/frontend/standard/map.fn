@@ -3,7 +3,7 @@
 # meeting `Hasher`; the hasher decides how to mix them, and no key can see
 # how. `Map` feeds the standard library's own, `Mixer` (mixer.fn), internal
 # to the library, and keeps its entries in insertion order, so what the mixer
-# makes of the writes is never observed: `to_list` answers the same whatever
+# makes of the writes is never observed: `to_list` returns the same whatever
 # the algorithm, and the algorithm can change without changing a program. A
 # library may write a hasher of its own and containers over it, reusing every
 # `hash_into` there is. `Set` (set.fn) is a map whose values say nothing;
@@ -27,7 +27,7 @@ Slot(k, v) : [Filled(k, v), Removed].(
 # and an index points into it by position, so every observation is in
 # insertion order and the hash decides only where a key is looked up. The
 # index is open addressed: each place holds a slot's position and one, or
-# nought where it is free, and a key is looked for from the place its hash
+# zero where it is free, and a key is looked for from the place its hash
 # names, a place at a time, until its slot or a free place. A removed
 # entry's place still names its slot, which holds no key, so a lookup goes
 # past it. The index doubles once three quarters of it name slots, and
@@ -197,7 +197,7 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
 )
 
 # The read `update` already made, spent: a hit writes the changed value back
-# and a miss answers the map it was given.
+# and a miss returns the map it was given.
 changed : (Map(k, v), k, v -> v, Result(v, [Missing])) -> Map(k, v) where Hashable(k)
 changed(map, key, change, Ok(value)) -> Map.insert(map, key, change(value))
 changed(map, _, _, _) -> map

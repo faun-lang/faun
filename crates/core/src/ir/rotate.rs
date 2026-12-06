@@ -37,8 +37,8 @@
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Builder, Exit, Op, Program, RegionId, Terminator, ValueId};
 
-/// The most instructions an answer written twice may hold.
-const ANSWER: usize = 4;
+/// The most instructions a result written twice may hold.
+const MAX_EXIT_OPS: usize = 4;
 /// The most instructions a header written twice may hold.
 const HEADER: usize = 8;
 
@@ -54,26 +54,55 @@ pub fn rotate(source: &Program) -> Program {
     )
 }
 
+#[derive(Clone, Copy)]
+struct ValueBounds {
+    low: u64,
+    high: u64,
+}
+
+impl ValueBounds {
+    const fn compare(self, relation: super::Relation, right: Self) -> Option<bool> {
+        match relation {
+            super::Relation::Less if self.high < right.low => Some(true),
+            super::Relation::Less if self.low >= right.high => Some(false),
+            super::Relation::Equal if self.high < right.low || right.high < self.low => Some(false),
+            super::Relation::Equal
+                if self.low == self.high && right.low == right.high && self.low == right.low =>
+            {
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// The least and the most each value can be: by its class, or, where it is
 /// a number known before the program runs, or one read at a class that
-/// holds all it can be, by that. A count started at nought is handed to
-/// its loop at the class the count goes round at, which says only how far
+/// holds all it can be, by that. A count started at zero is passed to
+/// its loop at the class the count iterates at, which says only how far
 /// it gets.
-fn known(source: &Program) -> Vec<Option<(u64, u64)>> {
+fn known(source: &Program) -> Vec<Option<ValueBounds>> {
     let mut known = vec![None; source.values_count()];
     for body in source.functions().iter().filter_map(super::Function::body) {
         for (op, results) in source.walk_within(body) {
             let &[result] = results else {
                 continue;
             };
-            let own = source
-                .class(result)
-                .facts()
-                .and_then(|facts| Some((facts.low, facts.high?)));
+            let own = source.class(result).facts().and_then(|facts| {
+                Some(ValueBounds {
+                    low: facts.low,
+                    high: facts.high?,
+                })
+            });
             known[result.index()] = match *op {
-                Op::Constant { value } => Some((value, value)),
+                Op::Constant { value } => Some(ValueBounds {
+                    low: value,
+                    high: value,
+                }),
                 Op::Convert { value } => match (known[value.index()], own) {
-                    (Some(inner), Some(outer)) if outer.0 <= inner.0 && inner.1 <= outer.1 => {
+                    (Some(inner), Some(outer))
+                        if outer.low <= inner.low && inner.high <= outer.high =>
+                    {
                         Some(inner)
                     }
                     _ => own,
@@ -85,34 +114,56 @@ fn known(source: &Program) -> Vec<Option<(u64, u64)>> {
     known
 }
 
-/// A loop's body read as a header, a question, an answer and a step.
+/// A loop's body read as a header, a question, a result and a step.
 #[derive(Clone)]
 struct Shape {
     params: Vec<ValueId>,
     header: Vec<(Op, Vec<ValueId>)>,
     condition: ValueId,
-    /// The arm answering, and the arm going round.
-    answer: RegionId,
-    step: RegionId,
-    answer_first: bool,
+    arms: LoopArms,
     /// Whether the step may leave the loop itself, by answering.
     leaves: bool,
     /// The header's constants the step reads, written again where it
-    /// begins: anything else of the header it reads would have to go round
+    /// begins: anything else of the header it reads would have to iterate
     /// with it, which a machine with few registers to carry a loop in may
     /// not have room for.
     constants: Vec<(Op, Vec<ValueId>)>,
+}
+
+#[derive(Clone, Copy)]
+enum ExitArm {
+    Then,
+    Else,
+}
+
+#[derive(Clone)]
+struct LoopArms {
+    exit: RegionId,
+    step: RegionId,
+    exit_arm: ExitArm,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EntryTest {
+    Proven,
+    Required,
+}
+
+struct ActiveLoop {
+    depth: usize,
+    branches: usize,
+    shape: Shape,
 }
 
 /// Each loop being written again, by how deep it is in loops and its step
 /// in branches, and how deep the walk is in each.
 #[derive(Default)]
 struct Rotate {
-    rotating: Vec<(usize, usize, Shape)>,
+    rotating: Vec<ActiveLoop>,
     depth: usize,
     branches: usize,
     /// What [`known`] found of the program being read.
-    known: Vec<Option<(u64, u64)>>,
+    known: Vec<Option<ValueBounds>>,
 }
 
 impl Pass for Rotate {
@@ -128,16 +179,22 @@ impl Pass for Rotate {
         };
         self.depth += 1;
         let found = shape(rebuild.source(), body).map(|shape| {
-            let certain =
-                self.asked(rebuild.source(), &shape, initial) == Some(!shape.answer_first);
-            (shape, certain)
+            let step_when = matches!(shape.arms.exit_arm, ExitArm::Else);
+            let test = if self.test_initial_condition(rebuild.source(), &shape, initial)
+                == Some(step_when)
+            {
+                EntryTest::Proven
+            } else {
+                EntryTest::Required
+            };
+            (shape, test)
         });
         match found {
             // A step that may leave is written again only where nothing
             // is written twice for it: where the loop is begun unasked.
-            Some((shape, certain)) if certain || !shape.leaves => {
+            Some((shape, test)) if test == EntryTest::Proven || !shape.leaves => {
                 let initial = rebuild.args(initial);
-                let fresh = self.rotated(rebuild, b, &shape, (&initial, certain), results);
+                let fresh = self.rotated(rebuild, b, &shape, &initial, test, results);
                 for (&was, now) in results.iter().zip(fresh) {
                     rebuild.stands_for(was, now);
                 }
@@ -149,7 +206,12 @@ impl Pass for Rotate {
     }
 
     fn exit(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, terminator: Terminator) -> bool {
-        let Some((depth, branches, shape)) = self.rotating.last() else {
+        let Some(ActiveLoop {
+            depth,
+            branches,
+            shape,
+        }) = self.rotating.last()
+        else {
             return false;
         };
         if *depth != self.depth {
@@ -177,10 +239,15 @@ impl Rotate {
     /// `initial`, where what is known of the numbers it compares says: the
     /// least and the most each can be, a parameter's being what starts it.
     ///
-    /// A count from nought to a length that is never nought is below it
+    /// A count from zero to a length that is never zero is below it
     /// the first time, whatever the length is; so the loop is a body and a
     /// question after it, as one written to run at least once is.
-    fn asked(&self, source: &Program, shape: &Shape, initial: super::Range) -> Option<bool> {
+    fn test_initial_condition(
+        &self,
+        source: &Program,
+        shape: &Shape,
+        initial: super::Range,
+    ) -> Option<bool> {
         let initial = source.values(initial);
         let (op, _) = shape
             .header
@@ -194,7 +261,7 @@ impl Rotate {
         else {
             return None;
         };
-        let bounds = |value: ValueId| -> Option<(u64, u64)> {
+        let bounds = |value: ValueId| -> Option<ValueBounds> {
             let value = match shape.params.iter().position(|&param| param == value) {
                 Some(at) => *initial.get(at)?,
                 None => value,
@@ -204,28 +271,27 @@ impl Rotate {
                 .iter()
                 .find(|(_, results)| results.contains(&value))
             {
-                Some((Op::Constant { value }, _)) => Some((*value, *value)),
+                Some((Op::Constant { value }, _)) => Some(ValueBounds {
+                    low: *value,
+                    high: *value,
+                }),
                 Some(_) => None,
                 None => self.known[value.index()].or_else(|| {
                     let facts = source.class(value).facts()?;
-                    Some((facts.low, facts.high?))
+                    Some(ValueBounds {
+                        low: facts.low,
+                        high: facts.high?,
+                    })
                 }),
             }
         };
-        let ((least, most), (low, high)) = (bounds(left)?, bounds(right)?);
-        match relation {
-            super::Relation::Less if most < low => Some(true),
-            super::Relation::Less if least >= high => Some(false),
-            super::Relation::Equal if most < low || high < least => Some(false),
-            super::Relation::Equal if least == most && low == high && least == low => Some(true),
-            _ => None,
-        }
+        bounds(left)?.compare(relation, bounds(right)?)
     }
 
-    /// Where the step goes round with `next`: the header and question
-    /// again, then the answer, leaving, or going round.
+    /// Where the step iterates with `next`: the header and question
+    /// again, then the result, leaving, or iterating.
     fn bottom(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, shape: &Shape, next: &[ValueId]) {
-        // What the header and the answer read is what goes round, here; the
+        // What the header and the result read is what iterates, here; the
         // rest of the step, written before or after, reads what came in.
         let saved: Vec<_> = shape
             .params
@@ -241,18 +307,18 @@ impl Rotate {
         }
         let condition = rebuild.value(shape.condition);
         let source = rebuild.source();
-        let answer = source.region(shape.answer);
+        let exit = source.region(shape.arms.exit);
         let done = |b: &mut Builder| {
-            for (op, results) in source.walk(shape.answer) {
+            for (op, results) in source.walk(shape.arms.exit) {
                 rebuild.copy(b, *op, results, &mut Self::default());
             }
-            let values = answer
+            let values = exit
                 .terminator
                 .map_or_else(Vec::new, |exit| rebuild.args(exit.values));
             b.break_(&values);
         };
         let round = |b: &mut Builder| b.continue_(next);
-        if shape.answer_first {
+        if matches!(shape.arms.exit_arm, ExitArm::Then) {
             b.if_(condition, &[], done, round);
         } else {
             b.if_(condition, &[], round, done);
@@ -263,23 +329,24 @@ impl Rotate {
     }
 
     /// The loop `shape` describes, started with `initial`: its header and
-    /// question once, then the answer, or the loop going round with its
+    /// question once, then the result, or the loop iterating with its
     /// question at the end. What it answers.
     fn rotated(
         &mut self,
         rebuild: &Rebuild<'_>,
         b: &mut Builder,
         shape: &Shape,
-        (initial, certain): (&[ValueId], bool),
+        initial: &[ValueId],
+        test: EntryTest,
         results: &[ValueId],
     ) -> Vec<ValueId> {
         let initial = at_classes(rebuild.source(), b, initial, &shape.params);
         // Started with what the question is certain to send round, the
         // loop is begun without asking: there is nothing to guard against,
         // and nothing to answer before the first time round.
-        if certain {
+        if test == EntryTest::Proven {
             let classes = rebuild.classes(results);
-            return self.going_round(rebuild, b, shape, (&initial, &classes));
+            return self.going_round(rebuild, b, shape, &initial, &classes);
         }
         for (&param, &now) in shape.params.iter().zip(&initial) {
             rebuild.stands_for(param, now);
@@ -289,7 +356,7 @@ impl Rotate {
         }
         let condition = rebuild.value(shape.condition);
         let classes = rebuild.classes(results);
-        // What the guard worked out, which an arm built after the loop reads.
+        // What the guard evaluated, which an arm built after the loop reads.
         let guard: Vec<_> = shape
             .params
             .iter()
@@ -297,34 +364,35 @@ impl Rotate {
             .map(|&old| (old, rebuild.standing(old)))
             .collect();
         let pass = std::cell::RefCell::new(self);
-        let answer = |b: &mut Builder| {
+        let exit = |b: &mut Builder| {
             let mut pass = pass.borrow_mut();
-            rebuild.region(b, shape.answer, &[], &mut **pass);
+            rebuild.region(b, shape.arms.exit, &[], &mut **pass);
         };
         let round = |b: &mut Builder| {
             let mut pass = pass.borrow_mut();
-            let answered = pass.going_round(rebuild, b, shape, (&initial, &classes));
+            let returned = pass.going_round(rebuild, b, shape, &initial, &classes);
             for &(old, standing) in &guard {
                 rebuild.restand(old, standing);
             }
-            b.yield_(&answered);
+            b.yield_(&returned);
         };
-        if shape.answer_first {
-            b.if_(condition, &classes, answer, round)
+        if matches!(shape.arms.exit_arm, ExitArm::Then) {
+            b.if_(condition, &classes, exit, round)
         } else {
-            b.if_(condition, &classes, round, answer)
+            b.if_(condition, &classes, round, exit)
         }
     }
 
-    /// The loop going round from `initial`, answering at `classes`: the
-    /// header's constants the step reads, then the step, whose going round
+    /// The loop iterating from `initial`, answering at `classes`: the
+    /// header's constants the step reads, then the step, whose iterating
     /// [`Self::bottom`] writes.
     fn going_round(
         &mut self,
         rebuild: &Rebuild<'_>,
         b: &mut Builder,
         shape: &Shape,
-        (initial, classes): (&[ValueId], &[super::Class]),
+        initial: &[ValueId],
+        classes: &[super::Class],
     ) -> Vec<ValueId> {
         b.loop_(initial, classes, |b, params| {
             for (&param, &value) in shape.params.iter().zip(params) {
@@ -333,15 +401,18 @@ impl Rotate {
             for (op, results) in &shape.constants {
                 rebuild.copy(b, *op, results, self);
             }
-            self.rotating
-                .push((self.depth, self.branches, shape.clone()));
-            rebuild.region(b, shape.step, &[], self);
+            self.rotating.push(ActiveLoop {
+                depth: self.depth,
+                branches: self.branches,
+                shape: shape.clone(),
+            });
+            rebuild.region(b, shape.arms.step, &[], self);
             self.rotating.pop();
         })
     }
 }
 
-/// `values`, each at the class of the parameter it starts: a loop goes round
+/// `values`, each at the class of the parameter it starts: a loop iterates
 /// at the classes it was written with, however much narrower what now
 /// starts it is.
 fn at_classes(
@@ -365,15 +436,15 @@ fn at_classes(
 }
 
 /// Whether `body` reads as a header of no regions, then a question whose
-/// one arm answers in a few instructions and whose other goes round, the
-/// loop leaving with what the answer gives: and if so, its parts.
+/// one arm answers in a few instructions and whose other iterates, the
+/// loop leaving with what the result gives: and if so, its parts.
 fn shape(source: &Program, body: RegionId) -> Option<Shape> {
     let region = source.region(body);
     let ops: Vec<(Op, Vec<ValueId>)> = source
         .walk(body)
         .map(|(op, results)| (*op, results.to_vec()))
         .collect();
-    let ((last, answered), header) = ops.split_last()?;
+    let ((last, returned), header) = ops.split_last()?;
     let Op::If {
         condition,
         then_region,
@@ -384,64 +455,67 @@ fn shape(source: &Program, body: RegionId) -> Option<Shape> {
     };
     let leaves = region.terminator?;
     if leaves.exit != Exit::Break
-        || source.values(leaves.values) != answered.as_slice()
+        || source.values(leaves.values) != returned.as_slice()
         || header.len() > HEADER
-        || header.iter().any(|(op, _)| holds_region(*op))
+        || header.iter().any(|(op, _)| contains_region(*op))
     {
         return None;
     }
-    let (answer, step, answer_first) = arms(source, then_region, else_region)?;
-    let constants = constants(source, header, step)?;
+    let arms = arms(source, then_region, else_region)?;
+    let constants = constants(source, header, arms.step)?;
+    let leaves = source
+        .region(arms.step)
+        .terminator
+        .is_some_and(|exit| exit.exit == Exit::Yield);
     Some(Shape {
         params: source.values(region.params).to_vec(),
         header: header.to_vec(),
         condition,
-        answer,
-        step,
-        answer_first,
-        leaves: source
-            .region(step)
-            .terminator
-            .is_some_and(|exit| exit.exit == Exit::Yield),
+        arms,
+        leaves,
         constants,
     })
 }
 
 /// Which of an `if`'s arms answers -- a few instructions holding no
-/// region, then a yield -- and which goes round, yielding only where a
-/// branch of its own may go round instead; and whether the answer is the
+/// region, then a yield -- and which iterates, yielding only where a
+/// branch of its own may iterate instead; and whether the result is the
 /// first.
-fn arms(
-    source: &Program,
-    then_region: RegionId,
-    else_region: RegionId,
-) -> Option<(RegionId, RegionId, bool)> {
-    let answers = |arm: RegionId| {
+fn arms(source: &Program, then_region: RegionId, else_region: RegionId) -> Option<LoopArms> {
+    let results = |arm: RegionId| {
         let region = source.region(arm);
         region
             .terminator
             .is_some_and(|exit| exit.exit == Exit::Yield)
-            && region.ops.len() <= ANSWER
-            && source.walk(arm).all(|(op, _)| !holds_region(*op))
+            && region.ops.len() <= MAX_EXIT_OPS
+            && source.walk(arm).all(|(op, _)| !contains_region(*op))
     };
     let goes_round = |arm: RegionId| {
         source
             .region(arm)
             .terminator
             .is_none_or(|exit| exit.exit != Exit::Yield)
-            || source.walk(arm).any(|(op, _)| holds_region(*op))
+            || source.walk(arm).any(|(op, _)| contains_region(*op))
     };
-    if answers(then_region) && goes_round(else_region) {
-        Some((then_region, else_region, true))
-    } else if answers(else_region) && goes_round(then_region) {
-        Some((else_region, then_region, false))
+    if results(then_region) && goes_round(else_region) {
+        Some(LoopArms {
+            exit: then_region,
+            step: else_region,
+            exit_arm: ExitArm::Then,
+        })
+    } else if results(else_region) && goes_round(then_region) {
+        Some(LoopArms {
+            exit: else_region,
+            step: then_region,
+            exit_arm: ExitArm::Else,
+        })
     } else {
         None
     }
 }
 
 /// The header's constants `step` reads, where it reads nothing else the
-/// header works out.
+/// header evaluates.
 fn constants(
     source: &Program,
     header: &[(Op, Vec<ValueId>)],
@@ -459,7 +533,7 @@ fn constants(
         if !matches!(op, Op::Constant { .. }) {
             return None;
         }
-        if !constants.iter().any(|(_, held)| held == results) {
+        if !constants.iter().any(|(_, known)| known == results) {
             constants.push((*op, results.clone()));
         }
     }
@@ -487,6 +561,6 @@ fn within_exits(source: &Program, region: RegionId) -> Vec<ValueId> {
     leaving
 }
 
-const fn holds_region(op: Op) -> bool {
+const fn contains_region(op: Op) -> bool {
     matches!(op, Op::If { .. } | Op::Loop { .. })
 }

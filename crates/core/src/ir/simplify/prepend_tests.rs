@@ -1,21 +1,28 @@
 //! Preserve sequence order and live snapshots when fusing short prepends.
 
 use super::{BigUint, Binary, Class, Op, Program, count, returns, settled};
+use crate::ir::{BufferPosition, BufferSlice};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ownership {
+    Unique,
+    Shared,
+}
 
 #[test]
-fn reversing_a_fresh_group_onto_a_sequence_writes_each_element_directly() {
+fn prepends_reversed_fresh_elements_directly() {
     // Each case builds [1, 2, ..., n], takes a view, reverses it onto [9],
     // then reads back the result as decimal digits. A shared group also
     // contributes its original head, so that snapshot has to stay live.
-    for (size, skip, len, shared, expected, fused) in [
-        (1, 0, 1, false, 19u64, true),
-        (4, 0, 4, false, 43_219, true),
-        (5, 0, 5, false, 543_219, false),
-        (3, 1, 2, false, 329, false),
-        (3, 0, 2, false, 219, false),
-        (2, 0, 2, true, 220, false),
+    for (size, skip, len, ownership, expected, fused) in [
+        (1, 0, 1, Ownership::Unique, 19u64, true),
+        (4, 0, 4, Ownership::Unique, 43_219, true),
+        (5, 0, 5, Ownership::Unique, 543_219, false),
+        (3, 1, 2, Ownership::Unique, 329, false),
+        (3, 0, 2, Ownership::Unique, 219, false),
+        (2, 0, 2, Ownership::Shared, 220, false),
     ] {
-        let p = reversed_group(size, skip, len, shared);
+        let p = reversed_group(size, skip, len, ownership);
         let held = settled(&p);
         assert_eq!(returns(&held), BigUint::from(expected));
         assert_eq!(
@@ -31,7 +38,7 @@ fn reversing_a_fresh_group_onto_a_sequence_writes_each_element_directly() {
     }
 }
 
-fn reversed_group(size: u64, skip: u64, len: u64, shared: bool) -> Program {
+fn reversed_group(size: u64, skip: u64, len: u64, ownership: Ownership) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let shape = b.shape(&[Class::Word]);
@@ -39,12 +46,12 @@ fn reversed_group(size: u64, skip: u64, len: u64, shared: bool) -> Program {
         let one = b.constant(Class::Word, 1);
         let empty = b.buffer_empty(shape);
         let nine = b.constant(Class::Word, 9);
-        let [dest, start] = b.buffer_push((empty, zero, zero), shape, &[nine]);
+        let [dest, start] = b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &[nine]);
         let (mut group, mut first) = (empty, zero);
         for digit in (1..=size).rev() {
             let used = b.constant(Class::Word, size - digit);
             let digit = b.constant(Class::Word, digit);
-            [group, first] = b.buffer_push((group, first, used), shape, &[digit]);
+            [group, first] = b.buffer_push(BufferSlice::new(group, first, used), shape, &[digit]);
         }
         let view = if skip == 0 {
             first
@@ -52,17 +59,21 @@ fn reversed_group(size: u64, skip: u64, len: u64, shared: bool) -> Program {
             b.binary(Binary::Add, first, one)
         };
         let length = b.constant(Class::Word, len);
-        let [out, mut at] = b.buffer_prepend((dest, start, one), (group, view, length), shape);
+        let [out, mut at] = b.buffer_prepend(
+            BufferSlice::new(dest, start, one),
+            BufferSlice::new(group, view, length),
+            shape,
+        );
         let ten = b.constant(Class::Word, 10);
         let mut answer = zero;
         for _ in 0..=len {
             answer = b.binary(Binary::Mul, answer, ten);
-            let digit = b.buffer_field((Class::Word, shape), (out, at), 0);
+            let digit = b.buffer_field(Class::Word, shape, BufferPosition::new(out, at), 0);
             answer = b.binary(Binary::Add, answer, digit);
             at = b.binary(Binary::Add, at, one);
         }
-        if shared {
-            let original = b.buffer_field((Class::Word, shape), (group, first), 0);
+        if ownership == Ownership::Shared {
+            let original = b.buffer_field(Class::Word, shape, BufferPosition::new(group, first), 0);
             answer = b.binary(Binary::Add, answer, original);
         }
         b.ret(&[answer]);

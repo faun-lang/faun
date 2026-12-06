@@ -108,7 +108,7 @@ mod tests {
     }
 
     #[test]
-    fn unsigned_integers_grow_a_byte_at_a_time() {
+    fn encodes_unsigned_integers_in_minimal_bytes() {
         assert_eq!(written(|b| b.uleb(0)), [0x00]);
         assert_eq!(written(|b| b.uleb(127)), [0x7F]);
         assert_eq!(written(|b| b.uleb(128)), [0x80, 0x01]);
@@ -116,7 +116,7 @@ mod tests {
     }
 
     #[test]
-    fn signed_integers_carry_their_sign() {
+    fn preserves_sign_in_integer_encoding() {
         assert_eq!(written(|b| b.sleb(0)), [0x00]);
         assert_eq!(written(|b| b.sleb(63)), [0x3F]);
         // 64 needs a second byte, because 0x40 would read back as -64.
@@ -126,7 +126,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_section_is_left_out_entirely() {
+    fn omits_empty_section() {
         assert_eq!(written(|b| b.section(11, |_| {})), []);
         assert_eq!(written(|b| b.section(11, |s| s.byte(9))), [11, 1, 9]);
     }

@@ -54,7 +54,7 @@ F32 : U32.(
   expect F32.copy_sign(1.5, F32.of_bits(0xffc00001)) == 1.5
   expect F32.copy_sign(1.5, F32.nan.neg()) == 1.5
 
-  # The NaN. Every invalid operation answers it, and every NaN pattern reads
+  # The NaN. Every invalid operation returns it, and every NaN pattern reads
   # as it.
   nan : F32
   nan = F32(0x7fc00000)
@@ -99,7 +99,7 @@ F32 : U32.(
 
   # The nearest value to `n`, correctly rounded; past the largest, infinity.
   # A conversion only: a plain numeral is never a float, so `3` in a float
-  # position is refused and `3.0` is how a float is written (numbers.md).
+  # position is rejected and `3.0` is how a float is written (numbers.md).
   #
   # Below `2^23`, `n` is exact: its bits under the pattern of `2^23` make
   # `2^23 + n`, and taking `2^23` away leaves `n`, both exactly, so the
@@ -135,7 +135,7 @@ F32 : U32.(
   expect F32.of_int(-3) == -3.0
 
   # `n` when it converts exactly, and otherwise `Inexact`: the reading that
-  # refuses to round, as the words' `from_nat` refuses to wrap.
+  # rejects to round, as the words' `from_nat` rejects to wrap.
   from_nat : Nat -> Result(F32, [Inexact])
   from_nat(n) -> exact_int32(of_nat(n), Int.of_nat(n))
   expect F32.from_nat(3) == Ok(3.0)
@@ -339,12 +339,10 @@ F32 : U32.(
 
 )
 
-# `2^23`, the least value whose units are its last place.
+# This is the smallest magnitude with unit spacing.
 two_to_23 : F32
 two_to_23 = F32(0x4b000000)
 
-# The binary32 wrapper's seams: a pattern from the core becomes a word, and
-# a word's pattern goes to the core.
 wrap32 : Nat -> F32
 wrap32(pattern) -> F32(U32.of_nat(pattern))
 
@@ -363,14 +361,11 @@ rounded32(Finite(sign, mantissa, field), rule, _) if field < 150 ->
   wrap32(rounded(binary32, sign, mantissa, field, rule))
 rounded32(_, _, x) -> x
 
-# `x` when it is exactly `i`; otherwise `Err(Inexact)`.
 exact_int32 : (F32, Int) -> Result(F32, [Inexact])
 exact_int32(x, i) if F32.integer_part(x) == Ok(i) -> Ok(x)
 exact_int32(_, _) -> Err(Inexact)
 
-# The pattern with the sign bit cleared, as a natural: the classification
-# of a value is a comparison of this against the exponent field's limits,
-# which no NaN's sign or payload can move.
+# The exponent thresholds work for all NaN payloads and signs.
 magnitude32 : F32 -> Nat
 magnitude32(F32(w)) -> U32.to_nat(w) % 0x80000000
 

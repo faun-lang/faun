@@ -4,4 +4,4 @@ error: `Node` has no values: building one needs another
 4 | Node : {file: File, next: Node}
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = help: give it a way of being built that holds none of it, as a list's empty one does
+  = help: add a constructor with no recursive fields, like the empty list

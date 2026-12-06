@@ -1,4 +1,4 @@
-//! What a target is entitled to assume.
+//! Invariants checked before a target consumes machine IR.
 
 use super::model::{
     Binary, Class, Definition, Exit, Function, Op, Origin, Range, RegionId, Returns, ShapeId,
@@ -7,14 +7,17 @@ use super::model::{
 use super::program::Program;
 use barb::index::{Id, Pool};
 
-/// Check pool references, lexical SSA scope, and operation/control-flow classes.
+/// Check pool references, lexical SSA scope, and operation/control-flow
+/// classes.
 ///
 /// Narrow values may flow to wider consumers according to [`Class::fits`].
-/// This is a structural check, not a proof of arithmetic bounds or memory safety.
+/// This is a structural check, not a proof of arithmetic bounds or memory
+/// safety.
 ///
 /// # Errors
 ///
-/// Names the first disagreement found, without indexing an unchecked pool reference.
+/// Names the first disagreement found, without indexing an unchecked pool
+/// reference.
 pub fn validate(program: &Program) -> Result<(), String> {
     pools(program)?;
     let Some(entry) = program.functions.get(program.entry()) else {
@@ -51,9 +54,8 @@ fn slice<T>(pool: &[T], range: Range) -> Result<&[T], String> {
         .ok_or_else(|| "invalid pool range".into())
 }
 
-/// Do this before using the convenient (indexing) public accessors. IDs are
-/// public, so even a builder client can hand us an address of a missing datum
-/// or a terminator whose operand range belongs to another program.
+/// Validate pool references before indexed access, which assumes every ID is
+/// valid.
 fn pools(p: &Program) -> Result<(), String> {
     let refs = References(p);
     refs.declarations()?;
@@ -72,10 +74,10 @@ fn pools(p: &Program) -> Result<(), String> {
     for &results in &p.results {
         refs.values(results)?;
     }
-    for held in &p.regions {
-        refs.values(held.params)?;
-        slice(&p.ops, held.ops)?;
-        if let Some(terminator) = held.terminator {
+    for region in &p.regions {
+        refs.values(region.params)?;
+        slice(&p.ops, region.ops)?;
+        if let Some(terminator) = region.terminator {
             refs.values(terminator.values)?;
         }
     }
@@ -94,8 +96,7 @@ fn reference<I: Id, T>(pool: &Pool<I, T>, id: I, what: &str) -> Result<(), Strin
 struct References<'a>(&'a Program);
 
 impl References<'_> {
-    /// A known object whose shape and leaves are its own: as many leaves as
-    /// its elements' shapes take, and every object named one that exists.
+    /// The object must supply exactly one leaf per shape entry.
     fn known(&self, id: super::KnownId) -> Result<(), String> {
         let p = self.0;
         reference(&p.known.pool, id, "known object")?;
@@ -277,13 +278,17 @@ impl References<'_> {
 struct Context<'a> {
     returns: Option<&'a [Class]>,
     yields: Option<&'a [Class]>,
-    // Carried parameters and results of the nearest enclosing loop.
-    loops: Option<(&'a [Class], &'a [Class])>,
+    // These classes belong to the nearest enclosing loop.
+    loops: Option<LoopSignature<'a>>,
 }
 
-/// Transfers to enclosing constructs. These are independent possibilities:
-/// one path may yield while another breaks. Returns and nonreturning calls
-/// escape all local receivers, so need no bit here. Continue never exits a loop.
+#[derive(Clone, Copy)]
+struct LoopSignature<'a> {
+    carried: &'a [Class],
+    results: &'a [Class],
+}
+
+/// Transfers to enclosing constructs can coexist on different paths.
 #[derive(Clone, Copy, Default)]
 struct Transfers {
     yields: bool,
@@ -314,8 +319,7 @@ impl Flow {
 
 struct Checker<'a> {
     program: &'a Program,
-    // Definition uniqueness is program-wide; visibility is lexical. Restore
-    // scope using an insertion log rather than copying it at every branch.
+    // Definitions must be unique across the program. Visibility is lexical.
     defined: Vec<bool>,
     visible: Vec<bool>,
     entered: Vec<ValueId>,
@@ -366,10 +370,10 @@ impl Checker<'_> {
         Ok(self.program.class(value))
     }
 
-    fn require(&self, value: ValueId, wanted: Class) -> Result<(), String> {
-        let held = self.read(value)?;
-        if !held.fits(wanted) {
-            return Err(format!("{held:?} read as {wanted:?}"));
+    fn require(&self, value: ValueId, expected: Class) -> Result<(), String> {
+        let actual = self.read(value)?;
+        if !actual.fits(expected) {
+            return Err(format!("{actual:?} read as {expected:?}"));
         }
         Ok(())
     }
@@ -378,25 +382,26 @@ impl Checker<'_> {
         values.iter().map(|&v| self.program.class(v)).collect()
     }
 
-    fn given(&self, values: &[ValueId], wanted: &[Class], what: &str) -> Result<(), String> {
-        if values.len() != wanted.len() {
+    fn check_arguments(
+        &self,
+        values: &[ValueId],
+        expected: &[Class],
+        what: &str,
+    ) -> Result<(), String> {
+        if values.len() != expected.len() {
             return Err(format!(
                 "{what}: expected {} values, found {}",
-                wanted.len(),
+                expected.len(),
                 values.len()
             ));
         }
-        for (&value, &class) in values.iter().zip(wanted) {
+        for (&value, &class) in values.iter().zip(expected) {
             self.require(value, class)
                 .map_err(|error| format!("{what}: {error}"))?;
         }
         Ok(())
     }
 
-    /// The one class an instruction writes, for those that write one.
-    ///
-    /// What it writes is not something it reads, so nothing here asks
-    /// whether the value is in scope: it is the value this brings into one.
     fn one(&self, results: &[ValueId]) -> Result<Class, String> {
         let [result] = results else {
             return Err("operation must have one result".into());
@@ -468,11 +473,11 @@ impl Checker<'_> {
         let expected = match terminator.exit {
             Exit::Return => context.returns,
             Exit::Yield => context.yields,
-            Exit::Continue => context.loops.map(|l| l.0),
-            Exit::Break => context.loops.map(|l| l.1),
+            Exit::Continue => context.loops.map(|signature| signature.carried),
+            Exit::Break => context.loops.map(|signature| signature.results),
         }
         .ok_or_else(|| format!("{:?} has no enclosing receiver", terminator.exit))?;
-        self.given(
+        self.check_arguments(
             self.program.values(terminator.values),
             expected,
             &format!("{:?}", terminator.exit),
@@ -490,9 +495,7 @@ impl Checker<'_> {
         context: &Context<'_>,
     ) -> Result<Flow, String> {
         match *op {
-            // Address constants are supported, including a literal null pointer.
-            // What one is held at is the class of the value it writes, so
-            // there is nothing here for the two of them to disagree about.
+            // Null is a valid address constant.
             Op::Constant { .. } => {
                 if matches!(self.one(results)?, Class::Cell | Class::Buffer) {
                     return Err("a managed value cannot be fabricated by a scalar constant".into());
@@ -616,9 +619,7 @@ impl Checker<'_> {
                 left,
                 right,
             } => self.monus(left, right, results)?,
-            // A shift's distance is a count, not a number of the value's
-            // kind, so it may be of any numeric class: `ir::expand_shifts`
-            // reads it at a width a target shifts by.
+            // The shift count need not have the value's class.
             Op::Binary {
                 op: Binary::ShiftUp | Binary::ShiftDown,
                 left,
@@ -644,11 +645,9 @@ impl Checker<'_> {
             Op::Load { width, address, .. } => {
                 self.width(width)?;
                 self.require(address, Class::Address)?;
-                // Even a byte load zero-extends into a Word in this IR, and
-                // may say it holds no more than a narrower class does: what
-                // was written there was one.
+                // Even a byte load zero-extends to the width of a word.
                 let class = self.program.class(results[0]);
-                if matches!(class, Class::Held(_)) && class.fits(Class::Word) {
+                if matches!(class, Class::Bounded(_)) && class.fits(Class::Word) {
                     self.results(results, &[class])?;
                 } else {
                     self.results(results, &[Class::Word])?;
@@ -706,7 +705,8 @@ impl Checker<'_> {
                     }
                     transfers.merge(self.region(branch, &inner)?);
                 }
-                // Yield reaches this If's continuation; Break escapes it.
+                // A yield reaches the branch continuation. A break leaves its
+                // enclosing loop.
                 Ok(Flow {
                     next: transfers.yields,
                     transfers: Transfers {
@@ -717,16 +717,18 @@ impl Checker<'_> {
             }
             Op::Loop { initial, body } => {
                 let carried = self.classes(p.values(p.region(body).params));
-                self.given(p.values(initial), &carried, "loop initial values")?;
-                let answers = self.classes(results);
+                self.check_arguments(p.values(initial), &carried, "loop initial values")?;
+                let result_classes = self.classes(results);
                 let inner = Context {
                     returns: context.returns,
                     yields: None,
-                    loops: Some((&carried, &answers)),
+                    loops: Some(LoopSignature {
+                        carried: &carried,
+                        results: &result_classes,
+                    }),
                 };
                 let transfers = self.region(body, &inner)?;
                 // Only a break from this loop reaches its continuation.
-                // Breaks from nested loops were consumed at those loops.
                 Ok(Flow {
                     next: transfers.breaks,
                     ..Flow::NEXT
@@ -746,11 +748,10 @@ impl Checker<'_> {
         }
         let callee = &p.functions[function];
         let what = format!("calls `{}`", p.name(callee.name));
-        self.given(p.values(args), p.signature(callee.params), &what)?;
+        self.check_arguments(p.values(args), p.signature(callee.params), &what)?;
         self.results(results, p.signature(callee.returns.classes()))
     }
 
-    /// A sequence length is a count a word holds.
     fn length(&self, len: ValueId) -> Result<(), String> {
         let class = self.read(len)?;
         if class.fits(Class::Word) {
@@ -779,29 +780,27 @@ impl Checker<'_> {
         let [result] = results else {
             return Err("a shift must have one result".into());
         };
-        let held = self.program.class(*result);
+        let result_class = self.program.class(*result);
         let numeric = |class| !matches!(class, Class::Address | Class::Cell | Class::Buffer);
-        if !numeric(held) || !numeric(self.read(by)?) {
+        if !numeric(result_class) || !numeric(self.read(by)?) {
             return Err("a shift is of a number, by a number".into());
         }
-        self.require(value, held)
+        self.require(value, result_class)
     }
 
     fn binary(&self, left: ValueId, right: ValueId, results: &[ValueId]) -> Result<(), String> {
         let [result] = results else {
             return Err("binary operation must have one result".into());
         };
-        let held = self.program.class(*result);
-        if matches!(held, Class::Address | Class::Cell | Class::Buffer) {
+        let result_class = self.program.class(*result);
+        if matches!(result_class, Class::Address | Class::Cell | Class::Buffer) {
             return Err("arithmetic result must be numeric".into());
         }
-        self.require(left, held)?;
-        self.require(right, held)
+        self.require(left, result_class)?;
+        self.require(right, result_class)
     }
 
-    /// Saturating subtraction reads its operands as a comparison does and
-    /// answers at any numeric class, since it answers no more than `left`.
-    /// Only a natural's monus answers a natural: nothing else makes one.
+    /// Monus operands can be wider than the result.
     fn monus(&self, left: ValueId, right: ValueId, results: &[ValueId]) -> Result<(), String> {
         let [result] = results else {
             return Err("binary operation must have one result".into());
@@ -811,29 +810,21 @@ impl Checker<'_> {
         if operands == Class::Address {
             return Err("a monus subtracts numbers, not addresses".into());
         }
-        let held = self.program.class(*result);
+        let result_class = self.program.class(*result);
         let natural = operands == Class::Natural;
-        match held {
+        match result_class {
             Class::Address | Class::Cell | Class::Buffer => {
                 Err("arithmetic result must be numeric".into())
             }
             Class::Natural if !natural => Err("a monus of machine values answers one".into()),
-            Class::Held(_) | Class::Word if natural => {
+            Class::Bounded(_) | Class::Word if natural => {
                 Err("a monus of naturals answers a natural".into())
             }
-            Class::Natural | Class::Held(_) | Class::Word => Ok(()),
+            Class::Natural | Class::Bounded(_) | Class::Word => Ok(()),
         }
     }
 
-    /// A shift moves a value the machine holds, by a distance it does not
-    /// have to work out.
-    ///
-    /// Nought places is not a shift, and nothing writes one: a product by one
-    /// is the value, and a rule saying so leaves the value rather than an
-    /// instruction that does nothing. An arbitrary-precision natural has no
-    /// bits to move -- its products go through the helpers -- and neither has
-    /// an address.
-    /// Patterns in and one out, each no wider than the format's.
+    /// The shift count has its own class.
     fn float(
         &self,
         float: barb::float::Float,
@@ -875,7 +866,7 @@ impl Checker<'_> {
         if !matches!(count.bits, 8 | 16 | 32 | 64) {
             return Err(format!("{count} counts at no word's width"));
         }
-        let most = Class::Held(barb::Bounds {
+        let most = Class::Bounded(barb::Bounds {
             low: 0,
             high: Some(u64::from(count.bits)),
         });
@@ -892,25 +883,22 @@ impl Checker<'_> {
         if by == 0 {
             return Err("shift must move at least one place".into());
         }
-        let held = self.program.class(*result);
-        if !matches!(held, Class::Held(_) | Class::Word) {
+        let result_class = self.program.class(*result);
+        if !matches!(result_class, Class::Bounded(_) | Class::Word) {
             return Err("shift must be over a value the machine holds".into());
         }
-        self.require(value, held)
+        self.require(value, result_class)
     }
 
-    /// Two values may be compared where they are the same sort of thing.
-    ///
-    /// Not where one admits the other: two numbers that can be nothing the
-    /// same are still two numbers, and asking whether they are equal is a
-    /// question with an answer. What cannot be asked is whether a number
-    /// equals an address, or a machine word an arbitrary-precision natural.
+    /// Comparison operands must have compatible kinds.
     fn comparison(&self, left: ValueId, right: ValueId) -> Result<(), String> {
         let (left, right) = (self.read(left)?, self.read(right)?);
         let alike = matches!(
             (left, right),
-            (Class::Held(_) | Class::Word, Class::Held(_) | Class::Word)
-                | (Class::Natural, Class::Natural)
+            (
+                Class::Bounded(_) | Class::Word,
+                Class::Bounded(_) | Class::Word
+            ) | (Class::Natural, Class::Natural)
                 | (Class::Address, Class::Address)
         );
         if !alike {
@@ -919,8 +907,7 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// Fields stored as `shape` says: one per leaf, each something the
-    /// leaf's class holds.
+    /// Each stored field must fit its shape entry.
     fn shaped(&self, fields: &[ValueId], shape: ShapeId) -> Result<(), String> {
         let leaves = self.program.shaped(shape);
         if fields.len() != leaves.len() {
@@ -931,23 +918,20 @@ impl Checker<'_> {
             ));
         }
         for (&field, &leaf) in fields.iter().zip(leaves) {
-            let held = self.read(field)?;
-            if !(held == leaf || held.fits(leaf)) {
-                return Err(format!("{held:?} stored as a leaf of {leaf:?}"));
+            let actual = self.read(field)?;
+            if !(actual == leaf || actual.fits(leaf)) {
+                return Err(format!("{actual:?} stored as a leaf of {leaf:?}"));
             }
         }
         Ok(())
     }
 
-    /// A sequence: a buffer, where in it the sequence starts, and how many
-    /// elements it has.
     fn sequence(&self, [buffer, start, len]: [ValueId; 3]) -> Result<(), String> {
         self.require(buffer, Class::Buffer)?;
         self.length(start)?;
         self.length(len)
     }
 
-    /// One leaf of `shape` read back.
     fn leaf(&self, results: &[ValueId], index: u32, shape: ShapeId) -> Result<(), String> {
         self.one(results)?;
         let leaves = self.program.shaped(shape);
@@ -960,8 +944,7 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// A width no wider than the word, where the program says how wide that
-    /// is.
+    /// A memory access cannot exceed the program's word width.
     fn width(&self, width: Width) -> Result<(), String> {
         match self.program.layout {
             Some(layout) if width.bytes(layout.word_bits) > layout.word_bits / 8 => Err(format!(
@@ -974,11 +957,10 @@ impl Checker<'_> {
 
     fn store(&self, width: Width, address: ValueId, value: ValueId) -> Result<(), String> {
         self.require(address, Class::Address)?;
-        let held = self.read(value)?;
-        // Byte stores deliberately truncate a word; word stores can
-        // also save a pointer. Neither stores a runtime Natural.
-        if !(held.fits(Class::Word) || width == Width::Word && held == Class::Address) {
-            return Err(format!("invalid stored class {held:?}"));
+        let actual = self.read(value)?;
+        // Byte stores deliberately truncate words.
+        if !(actual.fits(Class::Word) || width == Width::Word && actual == Class::Address) {
+            return Err(format!("invalid stored class {actual:?}"));
         }
         Ok(())
     }

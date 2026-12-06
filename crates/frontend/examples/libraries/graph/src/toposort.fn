@@ -2,14 +2,14 @@
 # `Topological`: a node is ready once every edge into it has been taken, and
 # taking a ready node takes the edges leaving it. A node is made ready once,
 # when its last edge in is taken. It asks a graph how many edges come into
-# each node, which only a directed graph answers.
+# each node, which only a directed graph returns.
 
 import edge {Edge, Walkable}
 
 export {toposort}
 
 # Every node, each before the targets of the edges leaving it, or `Cycle`
-# where edges go round and no such order exists. Of the nodes ready at
+# where edges iterate and no such order exists. Of the nodes ready at
 # once, the latest made ready goes first, and of those ready from the
 # start, the least.
 toposort : g -> Result(List(Nat), [Cycle]) where

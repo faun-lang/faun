@@ -469,15 +469,23 @@ impl Reader<'_> {
     }
 }
 
-fn repository_programs() -> Vec<(String, String)> {
-    fn gather(directory: &Path, found: &mut Vec<(String, String)>) {
+struct SourceFile {
+    path: String,
+    source: String,
+}
+
+fn repository_programs() -> Vec<SourceFile> {
+    fn gather(directory: &Path, found: &mut Vec<SourceFile>) {
         for entry in std::fs::read_dir(directory).expect("a directory") {
             let path = entry.expect("an entry").path();
             if path.is_dir() {
                 gather(&path, found);
             } else if path.extension().is_some_and(|extension| extension == "fn") {
                 let text = std::fs::read_to_string(&path).expect("a source");
-                found.push((path.display().to_string(), text));
+                found.push(SourceFile {
+                    path: path.display().to_string(),
+                    source: text,
+                });
             }
         }
     }
@@ -517,7 +525,7 @@ fn grammar_is_ll1_and_fully_used() {
 #[test]
 fn grammar_matches_parser_on_repository_programs() {
     let grammar = Grammar::read(GRAMMAR);
-    for (path, source) in repository_programs() {
+    for SourceFile { path, source } in repository_programs() {
         // A program in `tests/refused` may fail to parse; both must agree.
         let read = parse_with_both(&grammar, &path, &source);
         assert!(read || path.contains("tests/refused/"), "{path} is read");

@@ -10,7 +10,7 @@
 //! it is called, a word at a time, as the `digits` module adds and
 //! multiplies.
 
-use super::super::digits::{add_carry, mul_wide, sub_borrow};
+use super::super::digits::{CarriedDigit, WideProduct, add_carry, mul_wide, sub_borrow};
 use super::{A, W, add, address, eq, lt, number, size64};
 use crate::ir::{Builder, FunctionId, Offset, Program, Returns, ValueId, Width};
 
@@ -89,12 +89,12 @@ pub(super) struct Runs {
 }
 
 impl Runs {
-    pub(super) fn append(p: &mut Program, wanted: &[Run], provided: bool, word: usize) -> Self {
+    pub(super) fn append(p: &mut Program, required: &[Run], word: usize) -> Self {
         let mut runs = Self {
             word,
             ..Self::default()
         };
-        for &run in wanted.iter().filter(|_| provided) {
+        for &run in required {
             let slot = &mut runs.runs[run.index()];
             if slot.is_none() {
                 *slot = Some(p.external(run.name(), &run.params(), Returns::Values(&[W])));
@@ -132,16 +132,34 @@ fn written(b: &mut Builder<'_>, run: Run, args: [ValueId; 4], word: usize) -> Va
     b.loop_(&[zero, zero], &[W], |b, state| {
         let (i, carry) = (state[0], state[1]);
         let done = eq(b, i, n);
-        b.leave_if(done, |b| b.break_(&[carry]));
+        b.exit_if(done, |b| b.break_(&[carry]));
         let offset = b.binary(crate::ir::Binary::Mul, i, bytes);
         let from = address(b, a, offset);
         let x = b.load(Width::Word, from, Offset::Bytes(0));
         let to = address(b, out, offset);
-        let (digit, carry) = step(b, run, (x, other, carry), (to, offset));
+        let CarriedDigit { digit, carry } = step(
+            b,
+            run,
+            DigitStep {
+                input: x,
+                other,
+                carry,
+                output: to,
+                offset,
+            },
+        );
         b.store(Width::Word, to, Offset::Bytes(0), digit);
         let next = add(b, i, one);
         b.continue_(&[next, carry]);
     })[0]
+}
+
+struct DigitStep {
+    input: ValueId,
+    other: ValueId,
+    carry: ValueId,
+    output: ValueId,
+    offset: ValueId,
 }
 
 /// One digit of `run`: from `x`, the digit of `a`, and `other`, the start
@@ -153,9 +171,14 @@ fn written(b: &mut Builder<'_>, run: Run, args: [ValueId; 4], word: usize) -> Va
 fn step(
     b: &mut Builder<'_>,
     run: Run,
-    (x, other, carry): (ValueId, ValueId, ValueId),
-    (to, offset): (ValueId, ValueId),
-) -> (ValueId, ValueId) {
+    DigitStep {
+        input: x,
+        other,
+        carry,
+        output: to,
+        offset,
+    }: DigitStep,
+) -> CarriedDigit {
     let second = |b: &mut Builder<'_>| {
         let at = address(b, other, offset);
         b.load(Width::Word, at, Offset::Bytes(0))
@@ -171,22 +194,22 @@ fn step(
             sub_borrow(b, x, y, carry)
         }
         Run::Mul => {
-            let (low, high) = mul_wide(b, x, other);
+            let WideProduct { low, high } = mul_wide(b, x, other);
             let digit = add(b, low, carry);
             let carried = lt(b, digit, low);
-            (digit, add(b, high, carried))
+            CarriedDigit::new(digit, add(b, high, carried))
         }
         Run::MulAdd => {
-            let (low, high) = mul_wide(b, x, other);
+            let WideProduct { low, high } = mul_wide(b, x, other);
             let acc = there(b);
-            let (digit, carried) = add_carry(b, low, acc, carry);
-            (digit, add(b, high, carried))
+            let next = add_carry(b, low, acc, carry);
+            CarriedDigit::new(next.digit, add(b, high, next.carry))
         }
         Run::MulSub => {
-            let (low, high) = mul_wide(b, x, other);
+            let WideProduct { low, high } = mul_wide(b, x, other);
             let acc = there(b);
-            let (digit, borrowed) = sub_borrow(b, acc, low, carry);
-            (digit, add(b, high, borrowed))
+            let next = sub_borrow(b, acc, low, carry);
+            CarriedDigit::new(next.digit, add(b, high, next.carry))
         }
     }
 }

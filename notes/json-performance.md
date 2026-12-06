@@ -6,7 +6,7 @@ serde_json does the same in 27 ms and 15 ms, Node in 66 ms and 67 ms, and
 Python's `json` in 101 ms and 115 ms: Faun is 7.5× slower than serde_json at
 parsing, 2× slower than Python, and 34× slower than serde_json at decoding.
 It is exact where the others are not: integers keep every digit, and a
-member named twice or not read is refused.
+member named twice or not read is rejected.
 
 Measured 2026-11-06 on a Ryzen 9 9950X, CPU 5, seven-run medians, with
 every change below. Peak memory is the largest resident size.
@@ -30,10 +30,10 @@ Node's 26.1 ms, which pay more to start; serde_json takes 2.4 ms.
   count: integers up to 10^12, floats with two decimals, strings with
   escapes and non-ASCII text, booleans, `null`, a nested object and two
   arrays each.
-- `parse` reads a tree and walks all of it, answering how many values there
+- `parse` reads a tree and walks all of it, returning how many values there
   are, the sum of the integers and the bytes of the strings.
-- `decode` reads typed records, refusing unknown members, and writes them
-  back, answering counts and the bytes written, which is the input's length
+- `decode` reads typed records, rejecting unknown members, and writes them
+  back, returning counts and the bytes written, which is the input's length
   when the round trip is exact.
 - `reference/` has the same two in Python, JavaScript and Rust. The Rust
   `decode` uses serde's derive with `deny_unknown_fields`, and serde_json's
@@ -46,7 +46,7 @@ Node's 26.1 ms, which pay more to start; serde_json takes 2.4 ms.
 Two programs the library ran on its own tests failed on real input:
 
 - **Decoding an array overflowed the stack.** Each element's decode called
-  the rest before answering, so 20,000 records went 20,000 frames deep.
+  the rest before returning, so 20,000 records went 20,000 frames deep.
   Looking a field up recursed through the members the same way. Both are
   loops now.
 - **Writing any large tree took quadratic time.** `List.join` built its

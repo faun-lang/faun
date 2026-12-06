@@ -36,18 +36,18 @@ pub fn lower_to_machine_ir(
     routines: &platform::Routines,
 ) -> Result<ir::Program, String> {
     let prepared = ir::Prepared::new(program, routines);
-    let held = spread(prepared.made()?, routines);
-    ir::validate(&held)?;
-    let optimized = ir::optimize(&held);
+    let lowered = spread(prepared.build_with_arguments()?, routines);
+    ir::validate(&lowered)?;
+    let optimized = ir::optimize(&lowered);
     // A program that reads only how many arguments it has keeps no call
     // making them a list, and is lowered again without one, so that what
     // it holds is what it would have held counting them.
-    let made = optimized
+    let argument_builder_index = optimized
         .functions()
         .iter()
-        .position(|function| optimized.name(function.name) == ir::MAKE_ARGUMENTS);
-    if let Some(made) = made
-        && !optimized.calls(ir::FunctionId::at(made))
+        .position(|function| optimized.name(function.name) == ir::BUILD_ARGUMENTS);
+    if let Some(argument_builder_index) = argument_builder_index
+        && !optimized.calls(ir::FunctionId::at(argument_builder_index))
     {
         let counted = spread(prepared.counted()?, routines);
         ir::validate(&counted)?;
@@ -67,7 +67,7 @@ pub(crate) fn lower_built_to_machine_ir(
     lower_to_machine_ir(&ir::built(program, routines), routines)
 }
 
-/// `program` with each cell answered only to be taken apart answered as its
+/// `program` with each cell answered only to be destructured answered as its
 /// fields, for a target whose word is wide enough to hold them in registers:
 /// see [`ir::spread`].
 fn spread(program: ir::Program, routines: &platform::Routines) -> ir::Program {

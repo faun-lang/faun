@@ -1,11 +1,11 @@
-//! Compile ordered clauses and irrefutable bindings into explicit decisions.
+//! Compile ordered clauses and bindings into explicit decisions.
 //!
-//! This pass owns pattern normalization, guard fallthrough, numeral testing and
-//! destructuring. It consumes first-order HIR and produces a program with no
-//! source patterns; Barb emission only assigns backend IDs and emits decisions.
+//! First-order HIR enters here. Decisions separate pattern tests from Barb
+//! emission.
 
 #![allow(clippy::too_many_lines)]
 
+use crate::literal::Sign;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -16,7 +16,7 @@ use num_traits::ToPrimitive;
 use crate::blessed::PreludeIds;
 use crate::context::Context;
 use crate::declarations::Data;
-use crate::diagnostic::{Diagnostic, Refusal};
+use crate::diagnostic::{Diagnostic, PassError};
 use crate::first_order::{self as d, Expr, ExprKind};
 use crate::hir::LocalId;
 use crate::specialize::{
@@ -55,28 +55,21 @@ pub(crate) struct Binding {
     pub(crate) value: Bound,
 }
 
-/// What a binding binds.
 #[derive(Clone, Debug)]
 pub(crate) enum Bound {
     Value(Expr),
-    /// `if condition then yes else no`, the condition a `Bool` worked out
-    /// ahead of it and each branch a body of its own, worked out only where
-    /// it is chosen.
     If {
         condition: Expr,
         yes: Box<Body>,
         no: Box<Body>,
     },
-    /// `if subject is pattern then yes else no`: a decision on the subject,
-    /// which is its value nought, each branch a body in it, what the
-    /// pattern binds in scope in `yes`.
     Match {
         subject: Expr,
         decision: Box<Decision>,
     },
 }
 
-/// Every unpack has one possible constructor and fields in declaration order.
+/// Every unpack has one possible constructor and uses declaration order.
 #[derive(Clone, Debug)]
 pub(crate) enum Unpack {
     Ignore,
@@ -84,22 +77,22 @@ pub(crate) enum Unpack {
     Fields { owner: Type, fields: Vec<Self> },
 }
 
-/// Compile every function, including ones an entry does not reach.
+/// Compile functions even when the entry does not reach them.
 pub(crate) fn compile(program: d::Program, cx: &Context) -> Result<Program, Diagnostic> {
-    compiled(program, &cx.prelude, &cx.symbols).map_err(|refusal| cx.told(refusal))
+    compiled(program, &cx.prelude, &cx.symbols).map_err(|error| cx.to_diagnostic(error))
 }
 
 fn compiled(
     program: d::Program,
     prelude: &PreludeIds,
     symbols: &Symbols,
-) -> Result<Program, Refusal> {
+) -> Result<Program, PassError> {
     let joins = Joins::default();
     let compiler = Compiler {
         data: &program.data,
         prelude,
         symbols,
-        run_out: RunOut::Refused,
+        run_out: RunOut::NonExhaustive,
         joins: &joins,
         clauses: None,
     };
@@ -126,12 +119,12 @@ fn compiled(
                         .map(|clause| {
                             Ok(Row {
                                 patterns: clause.patterns,
-                                guard: clause.guard.map(asked).unwrap_or_default(),
+                                guard: clause.guard.map(guard_tests).unwrap_or_default(),
                                 body: compiler.tail_body(clause.body, &function.key)?,
                                 locals: HashMap::default(),
                             })
                         })
-                        .collect::<Result<Vec<_>, Refusal>>()?;
+                        .collect::<Result<Vec<_>, PassError>>()?;
                     let mut next = u32::try_from(subjects.len()).expect("a sane arity");
                     let planning = Compiler {
                         clauses: Some(Rc::new(Clauses::of(&function.key))),
@@ -145,7 +138,7 @@ fn compiled(
                 definition,
             })
         })
-        .collect::<Result<_, Refusal>>()?;
+        .collect::<Result<_, PassError>>()?;
     functions.extend(joins.functions.into_inner());
     Ok(Program {
         entry: program.entry,
@@ -157,6 +150,21 @@ fn compiled(
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Value(pub(crate) u32);
 
+struct PatternMatrix<'a> {
+    rows: &'a [Row],
+    subjects: &'a [Subject],
+}
+
+struct LiveLocal {
+    local: LocalId,
+    ty: Type,
+}
+
+struct JoinContinuation {
+    key: FunctionKey,
+    live: Vec<LiveLocal>,
+}
+
 #[derive(Clone, Debug)]
 struct Subject {
     value: Value,
@@ -166,7 +174,6 @@ struct Subject {
 #[derive(Clone, Debug)]
 struct Row {
     patterns: Vec<Pattern>,
-    /// What the row's guard asks, in turn; see [`asked`].
     guard: Vec<Expr>,
     body: Body,
     locals: HashMap<LocalId, Value>,
@@ -189,35 +196,30 @@ pub(crate) enum Decision {
         fields: Vec<Value>,
         decision: Box<Self>,
     },
-    /// `value` worked out by `subject` where the row's patterns have
-    /// matched, as a guard's test asks of it, and what is decided of it.
     Let {
         value: Value,
         subject: Body,
         locals: HashMap<LocalId, Value>,
         decision: Box<Self>,
     },
-    /// The condition is a body: a guard written as a block has its
-    /// bindings, taken out ahead of its test.
+    /// A block guard's bindings must execute before its test.
     Guard {
         condition: Body,
         locals: HashMap<LocalId, Value>,
         false_constructor: Symbol,
         true_constructor: Symbol,
         otherwise: Box<Self>,
-        answer: Box<Self>,
+        matched: Box<Self>,
     },
-    /// Whether a natural is a numeral: one test, where taking the numeral's
-    /// successors off one at a time would be as many matches as it counts.
+    /// Use one numeral test where peeling successors would require many
+    /// matches.
     Numeral {
         subject: Value,
         number: num_bigint::BigUint,
         equal: Box<Self>,
         otherwise: Box<Self>,
     },
-    /// A list split before its last `count` elements, or before all of them
-    /// where it holds fewer: `front` is `take(subject, c)` and `back` is
-    /// `drop(subject, c)`, where `c` is `len(drop(subject, count))`.
+    /// A list shorter than `count` is split before its first element.
     Split {
         subject: Value,
         count: usize,
@@ -228,14 +230,11 @@ pub(crate) enum Decision {
         back: Value,
         decision: Box<Self>,
     },
-    /// A way no value takes, below a split of `subject`, of type `ty`; see
-    /// [`RunOut::Unreachable`].
+    /// A failed test below a split may be impossible after the parent match.
     Unreachable { subject: Value, ty: Type },
 }
 
 impl Decision {
-    /// Whether this tests a natural for a numeral anywhere, the decisions
-    /// in the bodies it answers among them.
     pub(crate) fn tests_numerals(&self) -> bool {
         match self {
             Self::Unreachable { .. } => false,
@@ -251,17 +250,16 @@ impl Decision {
             Self::Guard {
                 condition,
                 otherwise,
-                answer,
+                matched,
                 ..
             } => {
-                condition.tests_numerals() || otherwise.tests_numerals() || answer.tests_numerals()
+                condition.tests_numerals() || otherwise.tests_numerals() || matched.tests_numerals()
             }
         }
     }
 }
 
 impl Body {
-    /// Whether a decision this body binds tests for a numeral.
     fn tests_numerals(&self) -> bool {
         self.bindings.iter().any(|binding| match &binding.value {
             Bound::Value(_) => false,
@@ -278,12 +276,10 @@ pub(crate) struct DecisionArm {
     pub(crate) decision: Box<Decision>,
 }
 
-/// The largest numeral a column of naturals is taken apart for rather than
-/// tested against. See [`Compiler::numeral_column`].
+/// Peeling small numerals allows range analysis to track constructor fields.
 const PEELED_NUMERALS: u8 = 8;
 
-/// The largest numeral a column also taking successors apart is taken apart
-/// for. See [`Compiler::numeral_column`].
+/// In a mixed column the successor pattern already requires peeling.
 const PEELED_SUCCESSORS: u8 = 64;
 
 #[derive(Clone)]
@@ -293,14 +289,9 @@ struct Compiler<'a> {
     symbols: &'a Symbols,
     run_out: RunOut,
     joins: &'a Joins,
-    /// Where the rows planned are a function's own clauses; see
-    /// [`Compiler::fallthrough`].
     clauses: Option<Rc<Clauses>>,
 }
 
-/// A function's clauses as they are planned: the function, and the type of
-/// each value planning has taken apart, which a join point it makes is
-/// handed.
 struct Clauses {
     function: FunctionKey,
     types: RefCell<HashMap<Value, Type>>,
@@ -315,34 +306,26 @@ impl Clauses {
     }
 }
 
-/// The join points made while compiling, and how many there are; and the
-/// locals hoisting and join points make, numbered across the whole program
-/// so that none a function is handed is made again in it.
+/// Use program-wide local numbers to prevent collisions with parameters passed
+/// to joins.
 #[derive(Default)]
 struct Joins {
     functions: RefCell<Vec<Function>>,
-    made: Cell<u32>,
+    next_join: Cell<u32>,
     hoisted: Cell<u32>,
     minted: Cell<u32>,
 }
 
-/// What a plan makes of a way no row is left for.
 #[derive(Clone)]
 enum RunOut {
-    /// Some value matches no clause, which is refused.
-    Refused,
-    /// No value goes this way. Below a split of this list, the list and its
-    /// end are both taken apart, and what one decides the other may test
-    /// again: a list matched as `Cons` has an end that is not `Nil`. The
-    /// clauses were found to cover every value before planning, so a way
-    /// they leave is one of those.
+    NonExhaustive,
+    /// A split can repeat a fact established before it, so a locally unmatched
+    /// branch can be unreachable despite complete coverage.
     Unreachable(Subject),
 }
 
 impl Compiler<'_> {
-    /// A body the function answers, made so that each branch that may
-    /// leave answers it too; see [`Self::joined`].
-    fn tail_body(&self, body: d::Body, key: &FunctionKey) -> Result<Body, Refusal> {
+    fn tail_body(&self, body: d::Body, key: &FunctionKey) -> Result<Body, PassError> {
         let body = d::Body {
             bindings: body
                 .bindings
@@ -359,7 +342,6 @@ impl Compiler<'_> {
         self.compiled(body)
     }
 
-    /// [`hoisted`], numbering what it makes across the program.
     fn hoisted(&self, body: d::Body) -> d::Body {
         let mut fresh = self.joins.hoisted.get();
         let body = hoisted(body, &mut fresh);
@@ -367,34 +349,28 @@ impl Compiler<'_> {
         body
     }
 
-    /// A local no clause has, for what a join point is handed.
     fn minted_local(&self) -> LocalId {
-        let made = self.joins.minted.get();
-        self.joins.minted.set(made + 1);
-        LocalId((1 << 31) + made)
+        let index = self.joins.minted.get();
+        self.joins.minted.set(index + 1);
+        LocalId((1 << 31) + index)
     }
 
-    /// A function key for what lowering makes of `key`'s body.
-    fn made_key(&self, key: &FunctionKey, parameters: Vec<Type>) -> FunctionKey {
-        let made = self.joins.made.get();
-        self.joins.made.set(made + 1);
+    fn create_join_key(&self, key: &FunctionKey, parameters: Vec<Type>) -> FunctionKey {
+        let index = self.joins.next_join.get();
+        self.joins.next_join.set(index + 1);
         FunctionKey {
             name: key.name,
             signature: Signature {
                 parameters,
                 result: key.signature.result,
             },
-            instance: Instance::Join(made),
+            instance: Instance::Join(index),
         }
     }
 
-    /// A hoisted body the function answers, each `if` or arms of it whose
-    /// branches may leave, by `?` or `return`, made to answer the function:
-    /// where lines follow it, those lines become a join point, a function
-    /// of the branch's value and what they read, which each branch going
-    /// on calls; a branch leaving answers the function itself. The same is
-    /// made of each branch, and of the join point, in turn.
-    fn joined(&self, mut body: d::Body, key: &FunctionKey) -> Result<d::Body, Refusal> {
+    /// Share the lines after a branch through a join function. Early returns
+    /// bypass the join.
+    fn joined(&self, mut body: d::Body, key: &FunctionKey) -> Result<d::Body, PassError> {
         let Some(at) = body
             .bindings
             .iter()
@@ -402,7 +378,7 @@ impl Compiler<'_> {
         else {
             return Ok(body);
         };
-        let answer = key.signature.result;
+        let result_type = key.signature.result;
         let rest = d::Body {
             bindings: body.bindings.split_off(at + 1),
             result: body.result,
@@ -412,26 +388,26 @@ impl Compiler<'_> {
             unreachable!("hoisting binds each `if` and arms to a local of its own")
         };
         let last = rest.bindings.is_empty()
-            && matches!(rest.result.kind, ExprKind::Local(answered) if answered == local);
+            && matches!(rest.result.kind, ExprKind::Local(result_local) if result_local == local);
         let join = if last {
             None
         } else {
             let live = live_in(&rest, local);
             let mut parameters = vec![construct.value.ty];
-            parameters.extend(live.iter().map(|(_, ty)| *ty));
-            let made = self.joins.made.get();
-            self.joins.made.set(made + 1);
+            parameters.extend(live.iter().map(|entry| entry.ty));
+            let index = self.joins.next_join.get();
+            self.joins.next_join.set(index + 1);
             let join = FunctionKey {
                 name: key.name,
                 signature: Signature {
                     parameters,
-                    result: answer,
+                    result: result_type,
                 },
-                instance: Instance::Join(made),
+                instance: Instance::Join(index),
             };
             let rest = self.joined(rest, key)?;
             let locals = std::iter::once(local)
-                .chain(live.iter().map(|(local, _)| *local))
+                .chain(live.iter().map(|entry| entry.local))
                 .enumerate()
                 .map(|(at, local)| (local, Value(u32::try_from(at).expect("a sane arity"))))
                 .collect();
@@ -440,10 +416,11 @@ impl Compiler<'_> {
                 key: join.clone(),
                 definition: Definition::Body(Box::new(Decision::Body { body, locals })),
             });
-            Some((join, live))
+            Some(JoinContinuation { key: join, live })
         };
         let (module, span) = (construct.value.module, construct.value.span);
-        let value = self.answering(construct.value, answer, join.as_ref(), key)?;
+        let value =
+            self.lower_returning_branches(construct.value, result_type, join.as_ref(), key)?;
         body.bindings.push(d::Binding {
             pattern: Pattern::Bind(local),
             value,
@@ -451,25 +428,22 @@ impl Compiler<'_> {
         body.result = Expr {
             module,
             span,
-            ty: answer,
+            ty: result_type,
             kind: ExprKind::Local(local),
         };
         Ok(body)
     }
 
-    /// An `if` or arms made to answer the function: each branch's body
-    /// [`Self::joined`], its answer handed to `join` where there is one, and
-    /// a `return` answering where it stands.
-    fn answering(
+    fn lower_returning_branches(
         &self,
         construct: Expr,
-        answer: Type,
-        join: Option<&(FunctionKey, Vec<(LocalId, Type)>)>,
+        result_type: Type,
+        join: Option<&JoinContinuation>,
         key: &FunctionKey,
-    ) -> Result<Expr, Refusal> {
-        let branch = |branch: Expr| -> Result<Expr, Refusal> {
+    ) -> Result<Expr, PassError> {
+        let branch = |branch: Expr| -> Result<Expr, PassError> {
             let ExprKind::Block(body) = branch.kind else {
-                unreachable!("hoisting makes each branch a block")
+                unreachable!("a hoisted branch must have a block body")
             };
             let mut body = *body;
             body.result = match body.result.kind {
@@ -480,18 +454,18 @@ impl Compiler<'_> {
                         ..body.result
                     };
                     match join {
-                        Some((join, live)) => {
+                        Some(JoinContinuation { key: join, live }) => {
                             let mut arguments = vec![result];
-                            arguments.extend(live.iter().map(|(local, ty)| Expr {
+                            arguments.extend(live.iter().map(|entry| Expr {
                                 module: branch.module,
                                 span: branch.span,
-                                ty: *ty,
-                                kind: ExprKind::Local(*local),
+                                ty: entry.ty,
+                                kind: ExprKind::Local(entry.local),
                             }));
                             Expr {
                                 module: branch.module,
                                 span: branch.span,
-                                ty: answer,
+                                ty: result_type,
                                 kind: ExprKind::DirectCall(join.clone(), arguments),
                             }
                         }
@@ -502,7 +476,7 @@ impl Compiler<'_> {
             Ok(Expr {
                 module: branch.module,
                 span: branch.span,
-                ty: answer,
+                ty: result_type,
                 kind: ExprKind::Block(Box::new(self.joined(body, key)?)),
             })
         };
@@ -519,19 +493,19 @@ impl Compiler<'_> {
                             body: branch(arm.body)?,
                         })
                     })
-                    .collect::<Result<_, Refusal>>()?,
+                    .collect::<Result<_, PassError>>()?,
             ),
             _ => unreachable!("only an `if` or arms has branches that leave"),
         };
         Ok(Expr {
             module: construct.module,
             span: construct.span,
-            ty: answer,
+            ty: result_type,
             kind,
         })
     }
 
-    fn body(&self, body: d::Body) -> Result<Body, Refusal> {
+    fn body(&self, body: d::Body) -> Result<Body, PassError> {
         let body = d::Body {
             bindings: body
                 .bindings
@@ -546,16 +520,13 @@ impl Compiler<'_> {
         self.compiled(hoisted(body, &mut 0))
     }
 
-    /// `if subject is pattern then yes else no`, as a decision on the
-    /// subject: each of the pattern's rows answers `yes`, and any other
-    /// value `no`.
     fn test(
         &self,
         subject: Expr,
-        alternatives: Vec<(Pattern, Option<Expr>)>,
+        alternatives: Vec<d::GuardedPattern>,
         yes: d::Body,
         no: d::Body,
-    ) -> Result<Bound, Refusal> {
+    ) -> Result<Bound, PassError> {
         let subjects = [Subject {
             value: Value(0),
             ty: subject.ty,
@@ -563,7 +534,7 @@ impl Compiler<'_> {
         let yes = self.compiled(yes)?;
         let mut rows: Vec<Row> = alternatives
             .into_iter()
-            .map(|(pattern, guard)| Row {
+            .map(|d::GuardedPattern { pattern, guard }| Row {
                 patterns: vec![pattern],
                 guard: guard.into_iter().collect(),
                 body: yes.clone(),
@@ -583,10 +554,8 @@ impl Compiler<'_> {
         })
     }
 
-    /// `subject is ( arms )`, as a decision on the subject: a row for each
-    /// alternative of each arm, in order, each answering its arm's body.
-    /// Checking found the arms cover every value.
-    fn arms(&self, subject: Expr, arms: Vec<d::Arm>) -> Result<Bound, Refusal> {
+    /// Arms are already known to cover the scrutinee.
+    fn arms(&self, subject: Expr, arms: Vec<d::Arm>) -> Result<Bound, PassError> {
         let subjects = [Subject {
             value: Value(0),
             ty: subject.ty,
@@ -594,13 +563,13 @@ impl Compiler<'_> {
         let mut rows = Vec::new();
         for arm in arms {
             let ExprKind::Block(body) = arm.body.kind else {
-                unreachable!("hoisting makes each arm a block")
+                unreachable!("a hoisted arm must have a block body")
             };
             let body = self.compiled(*body)?;
-            for (pattern, guard) in arm.rows {
+            for d::GuardedPattern { pattern, guard } in arm.rows {
                 rows.push(Row {
                     patterns: vec![pattern],
-                    guard: guard.map(asked).unwrap_or_default(),
+                    guard: guard.map(guard_tests).unwrap_or_default(),
                     body: body.clone(),
                     locals: HashMap::default(),
                 });
@@ -613,24 +582,19 @@ impl Compiler<'_> {
         })
     }
 
-    /// A body [`hoisted`] already, whose `if`s each stand alone on a line,
-    /// their branches hoisted too.
-    fn compiled(&self, body: d::Body) -> Result<Body, Refusal> {
+    fn compiled(&self, body: d::Body) -> Result<Body, PassError> {
         let bindings = body
             .bindings
             .into_iter()
             .map(|binding| {
-                let unpack =
-                    self.unpack(binding.pattern, binding.value.ty)
-                        .map_err(|mut error| {
-                            error.at = Some((binding.value.module, binding.value.span));
-                            error
-                        })?;
+                let unpack = self
+                    .unpack(binding.pattern, binding.value.ty)
+                    .map_err(|error| error.placed(binding.value.module, binding.value.span))?;
                 let value = match binding.value.kind {
                     ExprKind::If(condition, yes, no) => {
                         let (ExprKind::Block(yes), ExprKind::Block(no)) = (yes.kind, no.kind)
                         else {
-                            unreachable!("hoisting makes each branch a block")
+                            unreachable!("a hoisted branch must have a block body")
                         };
                         match condition.kind {
                             ExprKind::Is(subject, alternatives) => {
@@ -648,14 +612,14 @@ impl Compiler<'_> {
                 };
                 Ok(Binding { unpack, value })
             })
-            .collect::<Result<_, Refusal>>()?;
+            .collect::<Result<_, PassError>>()?;
         Ok(Body {
             bindings,
             result: body.result,
         })
     }
 
-    fn unpack(&self, pattern: Pattern, ty: Type) -> Result<Unpack, Refusal> {
+    fn unpack(&self, pattern: Pattern, ty: Type) -> Result<Unpack, PassError> {
         let fields = match (pattern, ty.kind()) {
             (Pattern::Wild, _) => return Ok(Unpack::Ignore),
             (Pattern::Bind(local), _) => return Ok(Unpack::Bind(local)),
@@ -679,7 +643,7 @@ impl Compiler<'_> {
                 let constructors = ty.constructors(self.data, self.symbols)?;
                 let [(only, fields)] = constructors.as_slice() else {
                     return Err(error(format!(
-                        "a binding takes apart only what always matches, and `{}` is one of several constructors",
+                        "this binding needs a pattern that always matches, but `{}` is one of several constructors",
                         self.symbols.spelling(constructor)
                     )));
                 };
@@ -704,7 +668,7 @@ impl Compiler<'_> {
         rows: &[Row],
         subjects: &[Subject],
         next: &mut u32,
-    ) -> Result<Decision, Refusal> {
+    ) -> Result<Decision, PassError> {
         if let Some(clauses) = &self.clauses {
             let mut types = clauses.types.borrow_mut();
             for subject in subjects {
@@ -720,8 +684,8 @@ impl Compiler<'_> {
             return self.plan(&peeled, subjects, next);
         }
         let Some(first) = rows.first() else {
-            // A function taking `[]`, such as its structural `to_str`, has
-            // no clauses because it can never be called.
+            // A function taking `[]` has no clauses because it cannot be
+            // called.
             let uninhabited = subjects.iter().find(
                 |subject| matches!(subject.ty.kind(), TypeKind::Variants(tags) if tags.is_empty()),
             );
@@ -732,7 +696,7 @@ impl Compiler<'_> {
                 });
             }
             return match &self.run_out {
-                RunOut::Refused => Err(error("function clauses are not exhaustive")),
+                RunOut::NonExhaustive => Err(error("function clauses are not exhaustive")),
                 RunOut::Unreachable(subject) => Ok(Decision::Unreachable {
                     subject: subject.value,
                     ty: subject.ty,
@@ -754,20 +718,24 @@ impl Compiler<'_> {
             }
             let condition = first.guard.remove(0);
             if let ExprKind::Is(subject, alternatives) = condition.kind {
-                return self.let_test(first, *subject, alternatives, (rows, subjects), next);
+                return self.let_test(
+                    first,
+                    *subject,
+                    alternatives,
+                    PatternMatrix { rows, subjects },
+                    next,
+                );
             }
             if matches!(condition.kind, ExprKind::Connective(Connective::Or, ..))
                 && binds(&condition)
             {
-                // Either side, as an `|` among a clause's patterns is: a row
-                // for each, the left's tried first.
                 let ExprKind::Connective(_, left, right) = condition.kind else {
                     unreachable!("matched above")
                 };
                 let mut either = Vec::with_capacity(rows.len() + 1);
                 for side in [*left, *right] {
                     let mut row = first.clone();
-                    row.guard = asked(side)
+                    row.guard = guard_tests(side)
                         .into_iter()
                         .chain(first.guard.iter().cloned())
                         .collect();
@@ -779,9 +747,9 @@ impl Compiler<'_> {
             let rest = self.rest(&rows[1..], subjects)?;
             let otherwise = self.plan(&rest, subjects, next)?;
             let locals = first.locals.clone();
-            let mut going_on = vec![first];
-            going_on.extend(rest);
-            let answer = self.plan(&going_on, subjects, next)?;
+            let mut matching_rows = vec![first];
+            matching_rows.extend(rest);
+            let matched = self.plan(&matching_rows, subjects, next)?;
             let booleans = Type::named(self.prelude.bool_, Vec::new())
                 .constructors(self.data, self.symbols)?;
             if booleans.len() != 2
@@ -807,7 +775,7 @@ impl Compiler<'_> {
                 false_constructor: self.prelude.bool_false,
                 true_constructor: self.prelude.bool_true,
                 otherwise: Box::new(otherwise),
-                answer: Box::new(answer),
+                matched: Box::new(matched),
             });
         }
         let column = rows
@@ -881,14 +849,12 @@ impl Compiler<'_> {
                     }
                 }
             }
-            // Where rows below take successors apart, what a test found is
-            // not known to them: a way taking `0` apart, past a test that
-            // it is not `0`, is one no value goes, as the clauses were found
-            // to cover every value.
-            let taken_apart = rows
+            // A constructor branch contradicting an earlier numeral test is
+            // unreachable.
+            let destructured = rows
                 .iter()
                 .any(|row| matches!(row.patterns[column], Pattern::Constructor(..)));
-            let below = if taken_apart {
+            let below = if destructured {
                 Self {
                     run_out: RunOut::Unreachable(subject.clone()),
                     ..self.clone()
@@ -956,19 +922,14 @@ impl Compiler<'_> {
         })
     }
 
-    /// The rows with `first`'s guard asking `subject is alternatives`
-    /// next: the subject worked out as a column of its own, which `first`
-    /// matches against each alternative, its rest asked after, and every
-    /// other row takes anything in. Where none matches, or what follows
-    /// fails, the rows below are tried, as a guard failing is.
     fn let_test(
         &self,
         first: Row,
         subject: Expr,
-        alternatives: Vec<(Pattern, Option<Expr>)>,
-        (rows, subjects): (&[Row], &[Subject]),
+        alternatives: Vec<d::GuardedPattern>,
+        PatternMatrix { rows, subjects }: PatternMatrix<'_>,
         next: &mut u32,
-    ) -> Result<Decision, Refusal> {
+    ) -> Result<Decision, PassError> {
         let value = Value(*next);
         *next = next.checked_add(1).expect("fewer than 2^32 plan values");
         let mut tested = subjects.to_vec();
@@ -977,7 +938,7 @@ impl Compiler<'_> {
             ty: subject.ty,
         });
         let mut below = Vec::with_capacity(alternatives.len() + rows.len());
-        for (pattern, guard) in alternatives {
+        for d::GuardedPattern { pattern, guard } in alternatives {
             let mut row = first.clone();
             row.patterns.push(pattern);
             row.guard = guard
@@ -1002,14 +963,9 @@ impl Compiler<'_> {
         })
     }
 
-    /// The rows tried where the row above them fails: themselves, or where
-    /// they are a function's clauses, one row taking anything that calls a
-    /// join point planned from them, handed each value matched and each
-    /// one they have bound. A row's guard, a test in it, or a list's end
-    /// failing has every row below it planned again on each way it fails,
-    /// and each of those again, which a join point plans once. Rows no
-    /// more than a catch-all are kept, as copying one copies nothing more.
-    fn rest(&self, rest: &[Row], subjects: &[Subject]) -> Result<Vec<Row>, Refusal> {
+    /// Reuse one join for subsequent clauses instead of copying them after each
+    /// failed guard or test.
+    fn rest(&self, rest: &[Row], subjects: &[Subject]) -> Result<Vec<Row>, PassError> {
         let Some(clauses) = &self.clauses else {
             return Ok(rest.to_vec());
         };
@@ -1017,14 +973,11 @@ impl Compiler<'_> {
         if rest.is_empty() || matches!(rest, [only] if plain(only)) {
             return Ok(rest.to_vec());
         }
-        let mut handed: Vec<(Value, Type)> = subjects
-            .iter()
-            .map(|subject| (subject.value, subject.ty))
-            .collect();
+        let mut inputs = subjects.to_vec();
         let mut bound: Vec<Value> = rest
             .iter()
             .flat_map(|row| row.locals.values().copied())
-            .filter(|value| !handed.iter().any(|(handed, _)| handed == value))
+            .filter(|value| !inputs.iter().any(|entry| entry.value == *value))
             .collect();
         bound.sort_unstable_by_key(|value| value.0);
         bound.dedup();
@@ -1035,13 +988,13 @@ impl Compiler<'_> {
                     .get(&value)
                     .copied()
                     .ok_or_else(|| error("a value a row bound has a type"))?;
-                handed.push((value, ty));
+                inputs.push(Subject { value, ty });
             }
         }
-        let renumbered: HashMap<Value, Value> = handed
+        let renumbered: HashMap<Value, Value> = inputs
             .iter()
             .enumerate()
-            .map(|(at, (value, _))| (*value, Value(u32::try_from(at).expect("a sane arity"))))
+            .map(|(at, entry)| (entry.value, Value(u32::try_from(at).expect("a sane arity"))))
             .collect();
         let join_subjects: Vec<Subject> = subjects
             .iter()
@@ -1061,28 +1014,28 @@ impl Compiler<'_> {
                 ..row.clone()
             })
             .collect();
-        let key = self.made_key(
+        let key = self.create_join_key(
             &clauses.function,
-            handed.iter().map(|(_, ty)| *ty).collect(),
+            inputs.iter().map(|entry| entry.ty).collect(),
         );
-        // The rows are tried only where the rows above failed, which this
-        // plan does not know: a way it leaves for no row is one the rows
-        // above took, as the clauses were found to cover every value.
+        // Earlier rows already cover the missing case if a fallthrough plan
+        // cannot see them.
         let run_out = join_subjects.first().map_or_else(
             || self.run_out.clone(),
             |subject| RunOut::Unreachable(subject.clone()),
         );
         let joined = Clauses::of(&clauses.function);
-        joined
-            .types
-            .borrow_mut()
-            .extend(handed.iter().map(|(value, ty)| (renumbered[value], *ty)));
+        joined.types.borrow_mut().extend(
+            inputs
+                .iter()
+                .map(|entry| (renumbered[&entry.value], entry.ty)),
+        );
         let planning = Self {
             clauses: Some(Rc::new(joined)),
             run_out,
             ..self.clone()
         };
-        let mut next = u32::try_from(handed.len()).expect("a sane arity");
+        let mut next = u32::try_from(inputs.len()).expect("a sane arity");
         let decision = planning.plan(&join_rows, &join_subjects, &mut next)?;
         self.joins.functions.borrow_mut().push(Function {
             key: key.clone(),
@@ -1090,15 +1043,15 @@ impl Compiler<'_> {
         });
         let (module, span) = (rest[0].body.result.module, rest[0].body.result.span);
         let mut locals = HashMap::default();
-        let arguments = handed
+        let arguments = inputs
             .iter()
-            .map(|(value, ty)| {
+            .map(|entry| {
                 let local = self.minted_local();
-                locals.insert(local, *value);
+                locals.insert(local, entry.value);
                 Expr {
                     module,
                     span,
-                    ty: *ty,
+                    ty: entry.ty,
                     kind: ExprKind::Local(local),
                 }
             })
@@ -1120,10 +1073,6 @@ impl Compiler<'_> {
         }])
     }
 
-    /// Split the list in `column` as `split` does, the front and back two
-    /// columns more. Each row ending its list in as many elements matches
-    /// them there, taking anything in the list itself; every other row is
-    /// left as it was, taking anything in the two.
     fn split(
         &self,
         rows: &[Row],
@@ -1131,7 +1080,7 @@ impl Compiler<'_> {
         column: usize,
         split: Split,
         next: &mut u32,
-    ) -> Result<Decision, Refusal> {
+    ) -> Result<Decision, PassError> {
         let subject = &subjects[column];
         let count = split.last.len();
         let mut fresh = || {
@@ -1140,9 +1089,7 @@ impl Compiler<'_> {
             value
         };
         let (front, back) = (fresh(), fresh());
-        // Where the first row is split here, every way its end does not
-        // match goes on to the rows below it: one join point, not a copy of
-        // them for each way.
+        // Share one fallback for every reason the first row's suffix may fail.
         let rows = match rows.split_first() {
             Some((first, below))
                 if ending(&first.patterns[column]).is_some_and(|own| own.last.len() == count) =>
@@ -1189,19 +1136,8 @@ impl Compiler<'_> {
         })
     }
 
-    /// The numeral a column of naturals is first tested for, where every
-    /// pattern in it is a numeral or takes anything, and some numeral is
-    /// past [`PEELED_NUMERALS`]: then each is one test.
-    ///
-    /// A small numeral is taken apart instead, a successor at a time. That
-    /// is as few matches as tests, and what it says is more: past `0` a
-    /// number is a successor, which a definition counting down takes apart.
-    /// A column also taking successors apart is taken apart,
-    /// numerals and all, since a test says nothing about what a successor
-    /// holds; up to [`PEELED_SUCCESSORS`]. Past that, taking a numeral
-    /// apart is a match for each successor in it, for each row, so its
-    /// numerals are tested first, and the rows taking successors apart are
-    /// tried on each way as rows taking anything are.
+    /// Peeling small numerals informs range analysis. Direct tests keep large
+    /// numerals from generating one branch per successor.
     fn numeral_column(&self, rows: &[Row], column: usize, ty: Type) -> Option<num_bigint::BigUint> {
         if ty != Type::named(self.prelude.nat, Vec::new()) {
             return None;
@@ -1213,7 +1149,7 @@ impl Compiler<'_> {
             match &row.patterns[column] {
                 Pattern::Number {
                     magnitude,
-                    negative: false,
+                    sign: Sign::Nonnegative,
                 } => {
                     first.get_or_insert_with(|| magnitude.clone());
                     largest = largest.max(magnitude.clone());
@@ -1226,19 +1162,16 @@ impl Compiler<'_> {
         first.filter(|_| largest > num_bigint::BigUint::from(peeled))
     }
 
-    fn normalize_pattern(&self, pattern: Pattern, expected: Type) -> Result<Pattern, Refusal> {
+    fn normalize_pattern(&self, pattern: Pattern, expected: Type) -> Result<Pattern, PassError> {
         match pattern {
-            Pattern::Number {
-                magnitude,
-                negative,
-            } => self.number_pattern(magnitude, negative, expected),
+            Pattern::Number { magnitude, sign } => self.number_pattern(magnitude, sign, expected),
             Pattern::Range => Err(error(
                 "a range pattern is a test, which only a clause's guard makes",
             )),
             Pattern::String => Err(error(
                 "a string pattern is a test, which only a clause's guard makes",
             )),
-            Pattern::Ending => Err(error("a list's end is taken apart only by a clause")),
+            Pattern::Ending => Err(error("this list suffix pattern requires a clause")),
             Pattern::List(elements, rest) => {
                 let mut tail = rest.map_or(
                     Pattern::Constructor(self.prelude.list_nil, Vec::new()),
@@ -1249,24 +1182,25 @@ impl Compiler<'_> {
                 }
                 Ok(tail)
             }
-            // A field the pattern does not name is taken whatever it is.
+            // An omitted field matches any value.
             Pattern::Record(mut fields) => {
                 let TypeKind::Record(expected) = expected.kind() else {
                     return Err(error("record pattern does not have a record type"));
                 };
-                if fields
-                    .iter()
-                    .any(|(found, _)| !expected.iter().any(|(wanted, _)| wanted == found))
-                {
+                if fields.iter().any(|(found, _)| {
+                    !expected
+                        .iter()
+                        .any(|(expected_name, _)| expected_name == found)
+                }) {
                     return Err(error("record pattern names a field its type lacks"));
                 }
                 Ok(Pattern::Product(
                     expected
                         .iter()
-                        .map(|(wanted, _)| {
+                        .map(|(expected_name, _)| {
                             fields
                                 .iter()
-                                .position(|(found, _)| found == wanted)
+                                .position(|(found, _)| found == expected_name)
                                 .map_or(Pattern::Wild, |at| fields.swap_remove(at).1)
                         })
                         .collect(),
@@ -1280,9 +1214,9 @@ impl Compiler<'_> {
     fn number_pattern(
         &self,
         magnitude: num_bigint::BigUint,
-        negative: bool,
+        sign: Sign,
         expected: Type,
-    ) -> Result<Pattern, Refusal> {
+    ) -> Result<Pattern, PassError> {
         let TypeKind::Named(name, arguments) = expected.kind() else {
             return Err(error("numeric pattern does not have a named type"));
         };
@@ -1290,7 +1224,7 @@ impl Compiler<'_> {
             return Err(error("numeric pattern type unexpectedly has arguments"));
         }
         if *name == self.prelude.nat {
-            if negative {
+            if sign.is_negative() {
                 return Err(error("a negative pattern cannot match Nat"));
             }
             return self.natural_pattern(&magnitude);
@@ -1300,15 +1234,15 @@ impl Compiler<'_> {
             if constructors.len() != 2 {
                 return Err(error("Int must have positive and negative constructors"));
             }
-            // The natural inside is a numeral too, tested where it is taken
-            // apart rather than counted down here.
-            if negative && magnitude != num_bigint::BigUint::ZERO {
+            // Defer the magnitude test to the constructor field so this step
+            // need not count down.
+            if sign.is_negative() && magnitude != num_bigint::BigUint::ZERO {
                 let predecessor = magnitude - 1u8;
                 return Ok(Pattern::Constructor(
                     constructors[1].name,
                     vec![Pattern::Number {
                         magnitude: predecessor,
-                        negative: false,
+                        sign: Sign::Nonnegative,
                     }],
                 ));
             }
@@ -1316,14 +1250,14 @@ impl Compiler<'_> {
                 constructors[0].name,
                 vec![Pattern::Number {
                     magnitude,
-                    negative: false,
+                    sign: Sign::Nonnegative,
                 }],
             ));
         }
         Err(error("a numeric pattern must infer as Nat or Int"))
     }
 
-    fn natural_pattern(&self, magnitude: &num_bigint::BigUint) -> Result<Pattern, Refusal> {
+    fn natural_pattern(&self, magnitude: &num_bigint::BigUint) -> Result<Pattern, PassError> {
         const MAX_PATTERN_MAGNITUDE: usize = 1_024;
         let count = magnitude
             .to_usize()
@@ -1344,770 +1278,9 @@ impl Compiler<'_> {
     }
 }
 
-/// `body` with every `value?` in it bound on its own, in the order it is
-/// evaluated, and read back where it was written: what follows a `?` runs
-/// only on its `Ok`. A block's bindings are taken out the same way, ahead of
-/// the expression it stands in, and its answer read where it was written;
-/// its locals are numbered apart from the clause's others, so none is
-/// captured. Evaluation is pure but for effects, which stand on their own,
-/// so taking either out ahead of the rest of its expression changes nothing
-/// a program can see.
-///
-/// An `if` is bound on its own too, its condition taken out ahead of it and
-/// each branch hoisted into a block of its own, since what a branch works
-/// out is worked out only where it is chosen. So is `&` or `|` on `Bool`
-/// whose right side has lines to take out: an `if` on its left, the right
-/// side a branch. `fresh` counts the locals made so far, across every
-/// branch.
-fn hoisted(body: d::Body, fresh: &mut u32) -> d::Body {
-    let mut bindings = Vec::with_capacity(body.bindings.len());
-    for binding in body.bindings {
-        let value = lifted(binding.value, &mut bindings, fresh);
-        bindings.push(d::Binding {
-            pattern: binding.pattern,
-            value,
-        });
-    }
-    let result = lifted(body.result, &mut bindings, fresh);
-    d::Body { bindings, result }
-}
+mod scrutinees;
+use scrutinees::{binds, branches_leave, exported, guard_tests, hoisted, live_in, tested};
 
-/// `body` with each `if` or arms in it that no branch leaves handing out,
-/// beside its value, what every branch binds last and the lines after it
-/// read: the names a branch assigned, which resolution bound again at the
-/// end of each branch. Its branches answer a tuple, which its binding takes
-/// apart. Inner ones are made first.
-fn exported(mut body: d::Body) -> d::Body {
-    let mut read = HashSet::default();
-    let reads = |expression: &Expr, read: &mut HashSet<LocalId>| {
-        expression.for_each_within(&mut |inner| {
-            if let ExprKind::Local(local) = inner.kind {
-                read.insert(local);
-            }
-        });
-    };
-    reads(&body.result, &mut read);
-    let mut after = vec![HashSet::default(); body.bindings.len()];
-    for (at, binding) in body.bindings.iter().enumerate().rev() {
-        after[at].clone_from(&read);
-        reads(&binding.value, &mut read);
-    }
-    body.bindings = body
-        .bindings
-        .into_iter()
-        .zip(after)
-        .map(|(binding, after)| handed_out(binding, &after))
-        .collect();
-    body
-}
-
-/// One binding of [`exported`], its value's branches made first.
-fn handed_out(binding: d::Binding, after: &HashSet<LocalId>) -> d::Binding {
-    let inner = |branch: Expr| match branch.kind {
-        ExprKind::Block(body) => Expr {
-            kind: ExprKind::Block(Box::new(exported(*body))),
-            ..branch
-        },
-        kind => Expr { kind, ..branch },
-    };
-    let value = binding.value;
-    let value = match value.kind {
-        ExprKind::If(condition, yes, no) => Expr {
-            kind: ExprKind::If(condition, Box::new(inner(*yes)), Box::new(inner(*no))),
-            ..value
-        },
-        ExprKind::Match(subject, arms) => Expr {
-            kind: ExprKind::Match(
-                subject,
-                arms.into_iter()
-                    .map(|arm| d::Arm {
-                        rows: arm.rows,
-                        body: inner(arm.body),
-                    })
-                    .collect(),
-            ),
-            ..value
-        },
-        kind => {
-            return d::Binding {
-                pattern: binding.pattern,
-                value: Expr { kind, ..value },
-            };
-        }
-    };
-    if branches_leave(&value) {
-        return d::Binding {
-            pattern: binding.pattern,
-            value,
-        };
-    }
-    let branches: Vec<&Expr> = match &value.kind {
-        ExprKind::If(_, yes, no) => vec![yes, no],
-        ExprKind::Match(_, arms) => arms.iter().map(|arm| &arm.body).collect(),
-        _ => unreachable!("matched above"),
-    };
-    let bound_last = |branch: &Expr| -> BTreeMap<LocalId, Type> {
-        let ExprKind::Block(body) = &branch.kind else {
-            return BTreeMap::new();
-        };
-        body.bindings
-            .iter()
-            .filter_map(|binding| match binding.pattern {
-                Pattern::Bind(local) => Some((local, binding.value.ty)),
-                _ => None,
-            })
-            .collect()
-    };
-    let mut handed: BTreeMap<LocalId, Type> = branches
-        .first()
-        .map(|branch| bound_last(branch))
-        .unwrap_or_default();
-    for branch in &branches[1..] {
-        let bound = bound_last(branch);
-        handed.retain(|local, _| bound.contains_key(local));
-    }
-    handed.retain(|local, _| after.contains(local));
-    if handed.is_empty() {
-        return d::Binding {
-            pattern: binding.pattern,
-            value,
-        };
-    }
-    let mut members = vec![value.ty];
-    members.extend(handed.values().copied());
-    let tuple = Type::tuple(members);
-    let answering = |branch: Expr| {
-        let ExprKind::Block(mut body) = branch.kind else {
-            unreachable!("hoisting makes each branch a block")
-        };
-        let mut members = vec![body.result];
-        members.extend(handed.iter().map(|(local, ty)| Expr {
-            module: branch.module,
-            span: branch.span,
-            ty: *ty,
-            kind: ExprKind::Local(*local),
-        }));
-        body.result = Expr {
-            module: branch.module,
-            span: branch.span,
-            ty: tuple,
-            kind: ExprKind::Tuple(members),
-        };
-        Expr {
-            ty: tuple,
-            kind: ExprKind::Block(body),
-            ..branch
-        }
-    };
-    let kind = match value.kind {
-        ExprKind::If(condition, yes, no) => ExprKind::If(
-            condition,
-            Box::new(answering(*yes)),
-            Box::new(answering(*no)),
-        ),
-        ExprKind::Match(subject, arms) => ExprKind::Match(
-            subject,
-            arms.into_iter()
-                .map(|arm| d::Arm {
-                    rows: arm.rows,
-                    body: answering(arm.body),
-                })
-                .collect(),
-        ),
-        _ => unreachable!("matched above"),
-    };
-    let mut parts = vec![binding.pattern];
-    parts.extend(handed.keys().map(|local| Pattern::Bind(*local)));
-    d::Binding {
-        pattern: Pattern::Product(parts),
-        value: Expr {
-            ty: tuple,
-            kind,
-            ..value
-        },
-    }
-}
-
-/// Whether `value` is an `if` or arms with a branch that may leave the
-/// function, by `?` or `return`, anywhere inside it.
-fn branches_leave(value: &Expr) -> bool {
-    match &value.kind {
-        ExprKind::If(_, yes, no) => leaves(yes) || leaves(no),
-        ExprKind::Match(_, arms) => arms.iter().any(|arm| leaves(&arm.body)),
-        _ => false,
-    }
-}
-
-/// Whether a `?` or a `return` is anywhere in `expression`.
-fn leaves(expression: &Expr) -> bool {
-    let mut found = false;
-    expression.for_each_within(&mut |inner| {
-        found |= matches!(inner.kind, ExprKind::Try(_) | ExprKind::Return(_));
-    });
-    found
-}
-
-/// What `rest` reads that it does not bind, but `answered`, each at its
-/// type, in order: a join point's parameters after the branch's value.
-fn live_in(rest: &d::Body, answered: LocalId) -> Vec<(LocalId, Type)> {
-    free_in(rest, &std::iter::once(answered).collect())
-}
-
-/// What `body` reads that neither it binds nor `own` holds, each at its
-/// type, in order.
-fn free_in(body: &d::Body, own: &HashSet<LocalId>) -> Vec<(LocalId, Type)> {
-    let mut read = BTreeMap::new();
-    let mut bound = own.clone();
-    for binding in &body.bindings {
-        binding.pattern.for_each_bound(&mut |local| {
-            bound.insert(local);
-        });
-    }
-    for expression in body.exprs() {
-        expression.for_each_within(&mut |inner| {
-            if let ExprKind::Local(local) = inner.kind {
-                read.entry(local).or_insert_with(|| inner.ty);
-            }
-            inner.for_each_bound(|local| {
-                bound.insert(local);
-            });
-        });
-    }
-    read.into_iter()
-        .filter(|(local, _)| !bound.contains(local))
-        .collect()
-}
-
-/// `expression` with every test the condition of an `if` of its own: an
-/// `if` asking a chain of `&` and `|` holding a test asks each part in
-/// turn, as [`branched`] does, so what a test binds is in scope for the
-/// rest of the chain and `then`; a test or such a chain standing as a
-/// value is an `if` answering `True` or `False`.
-fn tested(expression: Expr, prelude: &PreludeIds, symbols: &Symbols) -> Expr {
-    let Expr {
-        module,
-        span,
-        ty,
-        kind,
-    } = expression;
-    let each = |list: Vec<Expr>| {
-        list.into_iter()
-            .map(|e| tested(e, prelude, symbols))
-            .collect()
-    };
-    let one = |e: Box<Expr>| Box::new(tested(*e, prelude, symbols));
-    let kind = match kind {
-        ExprKind::If(condition, yes, no) => {
-            let yes = tested(*yes, prelude, symbols);
-            let no = tested(*no, prelude, symbols);
-            return branched(*condition, yes, no, prelude, symbols);
-        }
-        kind @ ExprKind::Is(..) => {
-            let condition = Expr {
-                module,
-                span,
-                ty,
-                kind,
-            };
-            let (yes, no) = (
-                boolean(&condition, true, prelude),
-                boolean(&condition, false, prelude),
-            );
-            return branched(condition, yes, no, prelude, symbols);
-        }
-        kind @ ExprKind::Connective(..) if binds_within(&kind) => {
-            let condition = Expr {
-                module,
-                span,
-                ty,
-                kind,
-            };
-            let (yes, no) = (
-                boolean(&condition, true, prelude),
-                boolean(&condition, false, prelude),
-            );
-            return branched(condition, yes, no, prelude, symbols);
-        }
-        kind @ (ExprKind::Local(_) | ExprKind::Natural(_) | ExprKind::Bytes(_)) => kind,
-        ExprKind::Construct(constructor, fields) => ExprKind::Construct(constructor, each(fields)),
-        ExprKind::Record(fields) => ExprKind::Record(
-            fields
-                .into_iter()
-                .map(|(name, field)| (name, tested(field, prelude, symbols)))
-                .collect(),
-        ),
-        ExprKind::Update(base, fields) => ExprKind::Update(
-            one(base),
-            fields
-                .into_iter()
-                .map(|(name, field)| (name, tested(field, prelude, symbols)))
-                .collect(),
-        ),
-        ExprKind::Tuple(members) => ExprKind::Tuple(each(members)),
-        ExprKind::Project(receiver, field) => ExprKind::Project(one(receiver), field),
-        ExprKind::DirectCall(key, arguments) => ExprKind::DirectCall(key, each(arguments)),
-        ExprKind::Connective(connective, left, right) => {
-            ExprKind::Connective(connective, one(left), one(right))
-        }
-        ExprKind::Widen(value) => ExprKind::Widen(one(value)),
-        ExprKind::Try(value) => ExprKind::Try(one(value)),
-        ExprKind::Return(value) => ExprKind::Return(one(value)),
-        // A guard is asked a part at a time where its arm is planned.
-        ExprKind::Match(value, arms) => ExprKind::Match(
-            one(value),
-            arms.into_iter()
-                .map(|arm| d::Arm {
-                    rows: arm.rows,
-                    body: tested(arm.body, prelude, symbols),
-                })
-                .collect(),
-        ),
-        ExprKind::Block(body) => ExprKind::Block(Box::new(d::Body {
-            bindings: body
-                .bindings
-                .into_iter()
-                .map(|binding| d::Binding {
-                    pattern: binding.pattern,
-                    value: tested(binding.value, prelude, symbols),
-                })
-                .collect(),
-            result: tested(body.result, prelude, symbols),
-        })),
-    };
-    Expr {
-        module,
-        span,
-        ty,
-        kind,
-    }
-}
-
-/// `if condition then yes else no`, `yes` and `no` already [`tested`]:
-/// where the condition is a chain of `&` and `|` holding a test, an `if`
-/// for each part, so what a test binds is in scope where it held. Past an
-/// `&` the right is asked; past an `|`, `yes` answers where the left held
-/// and the right is asked where it failed. A branch is copied to each
-/// place it is reached from, where it is no more than a value; one that
-/// branches itself is written once, after the condition is worked out
-/// (see [`outcome`]), as copying it would copy what it holds as often as
-/// the chains before it have parts.
-fn branched(condition: Expr, yes: Expr, no: Expr, prelude: &PreludeIds, symbols: &Symbols) -> Expr {
-    let (module, span, ty) = (yes.module, condition.span, yes.ty);
-    let header = |kind| Expr {
-        module,
-        span,
-        ty,
-        kind,
-    };
-    if !binds(&condition) {
-        let condition = tested(condition, prelude, symbols);
-        return header(ExprKind::If(
-            Box::new(condition),
-            Box::new(yes),
-            Box::new(no),
-        ));
-    }
-    let copied = match &condition.kind {
-        ExprKind::Connective(Connective::And, ..) => Some(&no),
-        ExprKind::Connective(Connective::Or, ..) => Some(&yes),
-        _ => None,
-    };
-    if copied.is_some_and(branches) {
-        return outcome(condition, yes, no, prelude, symbols);
-    }
-    match condition.kind {
-        ExprKind::Is(value, pattern) => {
-            let part = Expr {
-                kind: ExprKind::Is(Box::new(tested(*value, prelude, symbols)), pattern),
-                ..condition
-            };
-            header(ExprKind::If(Box::new(part), Box::new(yes), Box::new(no)))
-        }
-        ExprKind::Connective(Connective::And, left, right) => {
-            let answer = branched(*right, yes, no.clone(), prelude, symbols);
-            branched(*left, answer, no, prelude, symbols)
-        }
-        ExprKind::Connective(Connective::Or, left, right) => {
-            let otherwise = branched(*right, yes.clone(), no, prelude, symbols);
-            branched(*left, yes, otherwise, prelude, symbols)
-        }
-        _ => unreachable!("only a test, `&` and `|` bind"),
-    }
-}
-
-/// `if condition then yes else no`, where the condition is a chain of `&`
-/// and `|` holding a test: the condition worked out first, to one tag
-/// holding what its tests bound that `yes` reads, or another saying it
-/// failed, and that tag taken apart once, `yes` in one arm and `no` in the
-/// other. Only the tags are copied along the chain.
-fn outcome(condition: Expr, yes: Expr, no: Expr, prelude: &PreludeIds, symbols: &Symbols) -> Expr {
-    let (module, span) = (condition.module, condition.span);
-    let bound = bound_by(&condition);
-    let mut read: Vec<(LocalId, Type)> = Vec::new();
-    yes.for_each_within(&mut |expression| {
-        if let ExprKind::Local(local) = expression.kind
-            && bound.contains(&local)
-            && !read.iter().any(|(seen, _)| *seen == local)
-        {
-            read.push((local, expression.ty));
-        }
-    });
-    let (held, failed) = (prelude.bool_true, prelude.bool_false);
-    let ty = Type::row(
-        vec![
-            (held, read.iter().map(|(_, ty)| *ty).collect()),
-            (failed, Vec::new()),
-        ],
-        symbols,
-    );
-    let tag = |label, fields| Expr {
-        module,
-        span,
-        ty,
-        kind: ExprKind::Construct(label, fields),
-    };
-    let reads = read
-        .iter()
-        .map(|(local, ty)| Expr {
-            module,
-            span,
-            ty: *ty,
-            kind: ExprKind::Local(*local),
-        })
-        .collect();
-    let chosen = branched(
-        condition,
-        tag(held, reads),
-        tag(failed, Vec::new()),
-        prelude,
-        symbols,
-    );
-    let holding = read
-        .iter()
-        .map(|(local, _)| Pattern::Bind(*local))
-        .collect();
-    Expr {
-        module: yes.module,
-        span,
-        ty: yes.ty,
-        kind: ExprKind::Match(
-            Box::new(chosen),
-            vec![
-                d::Arm {
-                    rows: vec![(Pattern::Constructor(held, holding), None)],
-                    body: yes,
-                },
-                d::Arm {
-                    rows: vec![(Pattern::Constructor(failed, Vec::new()), None)],
-                    body: no,
-                },
-            ],
-        ),
-    }
-}
-
-/// Whether `expression` branches anywhere in it, so that copying it copies
-/// more than a value.
-fn branches(expression: &Expr) -> bool {
-    let mut found = false;
-    expression.for_each_within(&mut |part| {
-        found |= matches!(
-            part.kind,
-            ExprKind::If(..) | ExprKind::Match(..) | ExprKind::Block(..)
-        );
-    });
-    found
-}
-
-/// What a condition's tests bind on every way it holds: past an `&`, what
-/// each part binds; past an `|`, what both sides bind.
-fn bound_by(condition: &Expr) -> HashSet<LocalId> {
-    match &condition.kind {
-        ExprKind::Is(_, alternatives) => {
-            let each = alternatives.iter().map(|(pattern, guard)| {
-                let mut bound = HashSet::default();
-                pattern.for_each_bound(&mut |local| {
-                    bound.insert(local);
-                });
-                if let Some(guard) = guard {
-                    bound.extend(bound_by(guard));
-                }
-                bound
-            });
-            intersection(each)
-        }
-        ExprKind::Connective(Connective::And, left, right) => {
-            let mut bound = bound_by(left);
-            bound.extend(bound_by(right));
-            bound
-        }
-        ExprKind::Connective(Connective::Or, left, right) => {
-            intersection([bound_by(left), bound_by(right)].into_iter())
-        }
-        _ => HashSet::default(),
-    }
-}
-
-fn intersection(sets: impl Iterator<Item = HashSet<LocalId>>) -> HashSet<LocalId> {
-    sets.reduce(|all, next| all.intersection(&next).copied().collect())
-        .unwrap_or_default()
-}
-
-/// What a guard asks, in turn: the parts of a chain of `&` holding a test,
-/// each asked where those before it held; anything else, asked whole.
-fn asked(guard: Expr) -> Vec<Expr> {
-    let mut parts = Vec::new();
-    if binds(&guard) {
-        conjuncts(guard, &mut parts);
-    } else {
-        parts.push(guard);
-    }
-    parts
-}
-
-/// Whether `expression` is a test, or a chain of `&` and `|` holding one.
-fn binds(expression: &Expr) -> bool {
-    match &expression.kind {
-        ExprKind::Is(..) => true,
-        kind => binds_within(kind),
-    }
-}
-
-/// Whether `kind` is a chain of `&` and `|` holding a test.
-fn binds_within(kind: &ExprKind) -> bool {
-    match kind {
-        ExprKind::Connective(_, left, right) => binds(left) || binds(right),
-        _ => false,
-    }
-}
-
-/// The parts of a chain of `&`, in order.
-fn conjuncts(expression: Expr, parts: &mut Vec<Expr>) {
-    match expression.kind {
-        ExprKind::Connective(Connective::And, left, right) => {
-            conjuncts(*left, parts);
-            conjuncts(*right, parts);
-        }
-        kind => parts.push(Expr { kind, ..expression }),
-    }
-}
-
-/// `True` or `False`, written where `like` is.
-fn boolean(like: &Expr, value: bool, prelude: &PreludeIds) -> Expr {
-    let constructor = if value {
-        prelude.bool_true
-    } else {
-        prelude.bool_false
-    };
-    Expr {
-        module: like.module,
-        span: like.span,
-        ty: Type::named(prelude.bool_, Vec::new()),
-        kind: ExprKind::Construct(constructor, Vec::new()),
-    }
-}
-
-/// `expression` with each `?` in it replaced by a local bound before it, and
-/// each block by its answer, its bindings bound before it.
-fn lifted(expression: Expr, bindings: &mut Vec<d::Binding>, fresh: &mut u32) -> Expr {
-    if let ExprKind::Block(block) = expression.kind {
-        for binding in block.bindings {
-            let value = lifted(binding.value, bindings, fresh);
-            bindings.push(d::Binding {
-                pattern: binding.pattern,
-                value,
-            });
-        }
-        return lifted(block.result, bindings, fresh);
-    }
-    let mut lift = |inner: Expr| lifted(inner, bindings, fresh);
-    let kind = match expression.kind {
-        ExprKind::Block(_) => unreachable!("taken out above"),
-        ExprKind::Local(_) | ExprKind::Natural(_) | ExprKind::Bytes(_) => {
-            return expression;
-        }
-        ExprKind::Construct(constructor, fields) => {
-            ExprKind::Construct(constructor, fields.into_iter().map(&mut lift).collect())
-        }
-        ExprKind::Record(fields) => ExprKind::Record(
-            fields
-                .into_iter()
-                .map(|(name, field)| (name, lift(field)))
-                .collect(),
-        ),
-        ExprKind::Tuple(members) => ExprKind::Tuple(members.into_iter().map(&mut lift).collect()),
-        ExprKind::Update(base, fields) => {
-            let base = lift(*base);
-            ExprKind::Update(
-                Box::new(base),
-                fields
-                    .into_iter()
-                    .map(|(name, field)| (name, lift(field)))
-                    .collect(),
-            )
-        }
-        ExprKind::Project(receiver, field) => ExprKind::Project(Box::new(lift(*receiver)), field),
-        ExprKind::DirectCall(key, arguments) => {
-            ExprKind::DirectCall(key, arguments.into_iter().map(&mut lift).collect())
-        }
-        // The right is worked out only where the left has not decided, so
-        // what it would bind on lines of its own goes into a branch: an
-        // `if` on the left, answering the left where it decides.
-        ExprKind::Connective(connective, asked, rest) => {
-            let asked = lift(*asked);
-            let mut within = Vec::new();
-            let rest = lifted(*rest, &mut within, fresh);
-            if within.is_empty() {
-                ExprKind::Connective(connective, Box::new(asked), Box::new(rest))
-            } else {
-                let decided = LocalId(u32::MAX - *fresh);
-                *fresh += 1;
-                let read = Expr {
-                    kind: ExprKind::Local(decided),
-                    ..asked
-                };
-                bindings.push(d::Binding {
-                    pattern: Pattern::Bind(decided),
-                    value: asked,
-                });
-                let block = |bindings, result: Expr| Expr {
-                    module: result.module,
-                    span: result.span,
-                    ty: result.ty,
-                    kind: ExprKind::Block(Box::new(d::Body { bindings, result })),
-                };
-                let undecided = block(within, rest);
-                let settled = block(Vec::new(), read.clone());
-                let (yes, no) = match connective {
-                    Connective::And => (undecided, settled),
-                    Connective::Or => (settled, undecided),
-                };
-                let local = LocalId(u32::MAX - *fresh);
-                *fresh += 1;
-                bindings.push(d::Binding {
-                    pattern: Pattern::Bind(local),
-                    value: Expr {
-                        module: expression.module,
-                        span: expression.span,
-                        ty: expression.ty,
-                        kind: ExprKind::If(Box::new(read), Box::new(yes), Box::new(no)),
-                    },
-                });
-                ExprKind::Local(local)
-            }
-        }
-        ExprKind::Widen(value) => ExprKind::Widen(Box::new(lift(*value))),
-        // A branch's answer, which stays where it stands.
-        ExprKind::Return(value) => ExprKind::Return(Box::new(lift(*value))),
-        ExprKind::Is(..) => unreachable!("each test is an `if`'s condition by now"),
-        ExprKind::If(condition, yes, no) => {
-            // A test's value is worked out ahead; its pattern is asked by
-            // the decision the `if` becomes.
-            let condition = match *condition {
-                Expr {
-                    module,
-                    span,
-                    ty,
-                    kind: ExprKind::Is(value, pattern),
-                } => Expr {
-                    module,
-                    span,
-                    ty,
-                    kind: ExprKind::Is(Box::new(lift(*value)), pattern),
-                },
-                condition => lift(condition),
-            };
-            let branch = |branch: Expr, fresh: &mut u32| {
-                let body = d::Body {
-                    bindings: Vec::new(),
-                    result: branch,
-                };
-                Expr {
-                    module: expression.module,
-                    span: expression.span,
-                    ty: expression.ty,
-                    kind: ExprKind::Block(Box::new(hoisted(body, fresh))),
-                }
-            };
-            let yes = branch(*yes, fresh);
-            let no = branch(*no, fresh);
-            let local = LocalId(u32::MAX - *fresh);
-            *fresh += 1;
-            bindings.push(d::Binding {
-                pattern: Pattern::Bind(local),
-                value: Expr {
-                    module: expression.module,
-                    span: expression.span,
-                    ty: expression.ty,
-                    kind: ExprKind::If(Box::new(condition), Box::new(yes), Box::new(no)),
-                },
-            });
-            ExprKind::Local(local)
-        }
-        // As an `if`: the value worked out ahead, each arm's body a block
-        // of its own, worked out only where it is chosen.
-        ExprKind::Match(value, arms) => {
-            let value = lift(*value);
-            let arms = arms
-                .into_iter()
-                .map(|arm| {
-                    let body = d::Body {
-                        bindings: Vec::new(),
-                        result: arm.body,
-                    };
-                    d::Arm {
-                        rows: arm.rows,
-                        body: Expr {
-                            module: expression.module,
-                            span: expression.span,
-                            ty: expression.ty,
-                            kind: ExprKind::Block(Box::new(hoisted(body, fresh))),
-                        },
-                    }
-                })
-                .collect();
-            let local = LocalId(u32::MAX - *fresh);
-            *fresh += 1;
-            bindings.push(d::Binding {
-                pattern: Pattern::Bind(local),
-                value: Expr {
-                    module: expression.module,
-                    span: expression.span,
-                    ty: expression.ty,
-                    kind: ExprKind::Match(Box::new(value), arms),
-                },
-            });
-            ExprKind::Local(local)
-        }
-        ExprKind::Try(value) => {
-            let value = lift(*value);
-            // Past any local a clause can have: they are numbered from nought.
-            let local = LocalId(u32::MAX - *fresh);
-            *fresh += 1;
-            bindings.push(d::Binding {
-                pattern: Pattern::Bind(local),
-                value: Expr {
-                    module: expression.module,
-                    span: expression.span,
-                    ty: expression.ty,
-                    kind: ExprKind::Try(Box::new(value)),
-                },
-            });
-            ExprKind::Local(local)
-        }
-    };
-    Expr {
-        module: expression.module,
-        span: expression.span,
-        ty: expression.ty,
-        kind,
-    }
-}
-
-/// The list's end `pattern` takes apart, where it is one: alone, or as the
-/// rest of a list naming no element before it.
-/// `row` with each whole value its patterns name bound to its subject,
-/// and taken apart by what the name stood for.
 fn named_whole(row: &Row, subjects: &[Subject]) -> Row {
     let mut row = row.clone();
     for (pattern, subject) in row.patterns.iter_mut().zip(subjects) {
@@ -2131,129 +1304,9 @@ const fn irrefutable(pattern: &Pattern) -> bool {
     matches!(pattern, Pattern::Wild | Pattern::Bind(_))
 }
 
-fn error(message: impl Into<String>) -> Refusal {
-    Refusal::from(message.into())
+fn error(message: impl Into<String>) -> PassError {
+    PassError::from(message.into())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn checked() -> crate::Checked {
-        let entry =
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/lowering.fn");
-        crate::checked_for_test(&entry)
-    }
-
-    fn row(pattern: Pattern, checked: &crate::Checked) -> Row {
-        let prelude = &checked.cx.prelude;
-        Row {
-            patterns: vec![pattern],
-            guard: Vec::new(),
-            locals: HashMap::default(),
-            body: Body {
-                bindings: Vec::new(),
-                result: Expr {
-                    module: checked.program.functions[0].module,
-                    span: crate::ast::Span::default(),
-                    ty: Type::named(prelude.nat, Vec::new()),
-                    kind: ExprKind::Natural(0u32.into()),
-                },
-            },
-        }
-    }
-
-    #[test]
-    fn numeral_threshold_and_guard_fallthrough_survive_planning() {
-        let checked = checked();
-        let prelude = &checked.cx.prelude;
-        let compiler = Compiler {
-            data: &checked.program.data,
-            prelude,
-            symbols: &checked.cx.symbols,
-            run_out: RunOut::Refused,
-            joins: &Joins::default(),
-            clauses: None,
-        };
-        let subjects = [Subject {
-            value: Value(0),
-            ty: Type::named(prelude.nat, Vec::new()),
-        }];
-        for (number, tested) in [(8u32, false), (9, true)] {
-            let rows = [
-                row(
-                    Pattern::Number {
-                        magnitude: number.into(),
-                        negative: false,
-                    },
-                    &checked,
-                ),
-                row(Pattern::Wild, &checked),
-            ];
-            let plan = compiler.plan(&rows, &subjects, &mut 1).unwrap();
-            assert_eq!(plan.tests_numerals(), tested);
-            assert_eq!(matches!(plan, Decision::Match { .. }), !tested);
-        }
-        let mut guarded = row(Pattern::Wild, &checked);
-        guarded.guard = vec![Expr {
-            ty: Type::named(prelude.bool_, Vec::new()),
-            kind: ExprKind::Construct(prelude.bool_false, Vec::new()),
-            ..guarded.body.result.clone()
-        }];
-        let plan = compiler
-            .plan(&[guarded, row(Pattern::Wild, &checked)], &subjects, &mut 1)
-            .unwrap();
-        let Decision::Guard {
-            answer, otherwise, ..
-        } = plan
-        else {
-            panic!("a guard must retain both continuations")
-        };
-        assert!(matches!(*answer, Decision::Body { .. }));
-        assert!(matches!(*otherwise, Decision::Body { .. }));
-    }
-
-    #[test]
-    fn unpacks_are_ordered_and_refutable_bindings_keep_their_source() {
-        let mut checked = checked();
-        let a = checked.cx.symbols.intern("a");
-        let b = checked.cx.symbols.intern("b");
-        let prelude = &checked.cx.prelude;
-        let compiler = Compiler {
-            data: &checked.program.data,
-            prelude,
-            symbols: &checked.cx.symbols,
-            run_out: RunOut::Refused,
-            joins: &Joins::default(),
-            clauses: None,
-        };
-        let nat = Type::named(prelude.nat, Vec::new());
-        let record = Type::new(TypeKind::Record(vec![(a, nat), (b, nat)]));
-        let unpack = compiler
-            .unpack(
-                Pattern::Record(vec![(b, Pattern::Bind(LocalId(3)))]),
-                record,
-            )
-            .unwrap();
-        let Unpack::Fields { fields, .. } = unpack else {
-            panic!("a record becomes an unpack")
-        };
-        assert!(matches!(
-            fields.as_slice(),
-            [Unpack::Ignore, Unpack::Bind(LocalId(3))]
-        ));
-        let value = row(Pattern::Wild, &checked).body.result;
-        let constructor = compiler.data[&prelude.nat].constructors[0].name;
-        let failure = compiler
-            .body(d::Body {
-                bindings: vec![d::Binding {
-                    pattern: Pattern::Constructor(constructor, Vec::new()),
-                    value: value.clone(),
-                }],
-                result: value.clone(),
-            })
-            .unwrap_err();
-        assert_eq!(failure.at, Some((value.module, value.span)));
-        assert!(failure.message.contains("one of several constructors"));
-    }
-}
+mod tests;

@@ -29,6 +29,7 @@
 //! the definitions putting one element or one list after another are
 //! written here, as recognized sequence operations, where none is found.
 
+use super::program::FunctionBody;
 use rustc_hash::FxHashMap as HashMap;
 
 use super::copy::{self, Scope};
@@ -49,13 +50,13 @@ pub(crate) fn forward(program: &mut Program) {
     let mut bodies = Vec::new();
     for at in 0..count {
         let id = FnId::at(at);
-        if writer.recognised.answered(id) {
+        if writer.recognised.is_recognised(id) {
             continue;
         }
         let Some(walk) = walk(writer.program, id) else {
             continue;
         };
-        bodies.push((id, writer.rewrite(id, &walk)));
+        bodies.push(FunctionBody::new(id, writer.rewrite(id, &walk)));
     }
     writer.program.replace_bodies(bodies);
 }
@@ -63,14 +64,14 @@ pub(crate) fn forward(program: &mut Program) {
 /// Where the list a walk builds is in what it answers.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
-    /// It is the answer.
+    /// It is the result.
     Whole,
-    /// It is this field of the answer's one constructor.
+    /// It is this field of the result's one constructor.
     Field { ctor: CtorId, field: usize },
 }
 
 /// A walk this rewrites: the sequence it builds, its constructors, and
-/// where it is in the answer.
+/// where it is in the result.
 struct Walk {
     list: TypeId,
     empty: CtorId,
@@ -192,7 +193,7 @@ fn tail(program: &Program, id: FnId, body: Body, base: usize) -> Option<Tail> {
 
 /// The element a body whose last binding calls itself puts in front of
 /// what that call answers, as its tail, and where the list is: the call's
-/// answer the rest of a push, or a field of it taken apart and put back
+/// answer the rest of a push, or a field of it destructured and put back
 /// together as one.
 fn stepped(program: &Program, body: Body, base: usize) -> Option<(Atom, Place)> {
     let count = program.bindings(body.bindings).len();
@@ -221,7 +222,7 @@ fn stepped(program: &Program, body: Body, base: usize) -> Option<(Atom, Place)> 
     (element.0.index() < call).then_some((element, place))
 }
 
-/// Where an arm taking apart what a call answered, its fields from level
+/// Where an arm destructuring what a call answered, its fields from level
 /// `first`, puts it back together with one field pushed onto: the element
 /// pushed, and which field.
 fn rebuilt(program: &Program, arm: Arm, first: usize) -> Option<(Atom, usize)> {
@@ -323,19 +324,19 @@ impl Writer<'_> {
         let body = self.program.function(id).body().expect("a walk has a body");
         let locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
         let mut scope = Scope::at(arity + 1);
-        let answer = self.write(&rewriting, body, locals, &mut scope, arity);
-        let written = copy::close(self.program, scope, answer);
-        self.program.replace_bodies(vec![(forward, written)]);
+        let result = self.write(&rewriting, body, locals, &mut scope, arity);
+        let written = copy::close(self.program, scope, result);
+        self.program.replace_body(forward, written);
 
         let mut scope = Scope::at(arity);
-        let none = self.program.terms.hold_atoms(std::iter::empty());
+        let none = self.program.terms.store_atoms(std::iter::empty());
         let nothing = copy::push(self.program, &mut scope, Expr::Con(walk.empty, none));
         let args = (0..arity)
             .map(|at| Atom(Local::at(at)))
             .chain([nothing])
             .collect();
-        let answer = self.call(&mut scope, forward, args);
-        copy::close(self.program, scope, answer)
+        let result = self.call(&mut scope, forward, args);
+        copy::close(self.program, scope, result)
     }
 
     /// Write one way through `body`, whose first binding took `base`, into
@@ -348,7 +349,8 @@ impl Writer<'_> {
         scope: &mut Scope,
         base: usize,
     ) -> Atom {
-        let tail = tail(self.program, rewriting.id, body, base).expect("a walk's ways were read");
+        let tail = tail(self.program, rewriting.id, body, base)
+            .expect("the loop tail must match its analyzed shape");
         let bindings = self.program.bindings(body.bindings).to_vec();
         let kept = match tail {
             Tail::Step { .. } => &bindings[..bindings.len() - 1],
@@ -361,7 +363,7 @@ impl Writer<'_> {
         match tail {
             Tail::Branch => {
                 let level = base + bindings.len();
-                self.branch(rewriting, body.tail, (locals, level), scope)
+                self.branch(rewriting, body.tail, &locals, level, scope)
             }
             // `walk(..)` is `walk'(.., built)`.
             Tail::Pass => self.again(rewriting, body.tail, &locals, rewriting.built, scope),
@@ -374,8 +376,8 @@ impl Writer<'_> {
                 self.again(rewriting, call, &locals, built, scope)
             }
             Tail::Base => {
-                let answer = copy::expr(self.program, body.tail, &locals, scope, None);
-                self.finish(rewriting, answer, scope)
+                let result = copy::expr(self.program, body.tail, &locals, scope, None);
+                self.finish(rewriting, result, scope)
             }
         }
     }
@@ -386,7 +388,8 @@ impl Writer<'_> {
         &mut self,
         rewriting: &Rewriting<'_>,
         expr: super::ExprId,
-        (locals, level): (Vec<Atom>, usize),
+        locals: &[Atom],
+        level: usize,
         scope: &mut Scope,
     ) -> Atom {
         let Expr::Match(on, arms) = self.program.expr(expr) else {
@@ -395,16 +398,16 @@ impl Writer<'_> {
         let mut rebuilt = Vec::new();
         for arm in self.program.arms(arms).to_vec() {
             let fields = self.program.fields(arm.ctor).len();
-            let mut inner = locals.clone();
+            let mut inner = locals.to_vec();
             inner.extend((0..fields).map(|at| Atom(Local::at(scope.level + at))));
             let mut arm_scope = Scope::at(scope.level + fields);
-            let answer = self.write(rewriting, arm.body, inner, &mut arm_scope, level + fields);
+            let result = self.write(rewriting, arm.body, inner, &mut arm_scope, level + fields);
             rebuilt.push(Arm {
                 ctor: arm.ctor,
-                body: copy::close(self.program, arm_scope, answer),
+                body: copy::close(self.program, arm_scope, result),
             });
         }
-        let arms = self.program.terms.hold_arms(&rebuilt);
+        let arms = self.program.terms.store_arms(&rebuilt);
         copy::push(self.program, scope, Expr::Match(locals[on.0.index()], arms))
     }
 
@@ -419,7 +422,7 @@ impl Writer<'_> {
         scope: &mut Scope,
     ) -> Atom {
         let Expr::Call(_, args) = self.program.expr(call) else {
-            unreachable!("a walk goes on by calling itself");
+            unreachable!("a recursive step must be a self-call");
         };
         let args = self
             .program
@@ -433,11 +436,11 @@ impl Writer<'_> {
 
     /// What a clause calling nothing of itself answers, with what was built
     /// before its list.
-    fn finish(&mut self, rewriting: &Rewriting<'_>, answer: Atom, scope: &mut Scope) -> Atom {
+    fn finish(&mut self, rewriting: &Rewriting<'_>, result: Atom, scope: &mut Scope) -> Atom {
         let prepend = rewriting.helpers.prepend;
         let built = rewriting.built;
         match rewriting.walk.place {
-            Place::Whole => self.call(scope, prepend, vec![built, answer]),
+            Place::Whole => self.call(scope, prepend, vec![built, result]),
             Place::Field { ctor, field } => {
                 let fields = self.program.fields(ctor).len();
                 let taken: Vec<Atom> = (0..fields)
@@ -447,17 +450,17 @@ impl Writer<'_> {
                 let joined = self.call(&mut inner, prepend, vec![built, taken[field]]);
                 let mut rebuilt = taken;
                 rebuilt[field] = joined;
-                let rebuilt = self.program.terms.hold_atoms(rebuilt.into_iter());
+                let rebuilt = self.program.terms.store_atoms(rebuilt.into_iter());
                 let again = copy::push(self.program, &mut inner, Expr::Con(ctor, rebuilt));
                 let body = copy::close(self.program, inner, again);
-                let arms = self.program.terms.hold_arms(&[Arm { ctor, body }]);
-                copy::push(self.program, scope, Expr::Match(answer, arms))
+                let arms = self.program.terms.store_arms(&[Arm { ctor, body }]);
+                copy::push(self.program, scope, Expr::Match(result, arms))
             }
         }
     }
 
     fn call(&mut self, scope: &mut Scope, callee: FnId, args: Vec<Atom>) -> Atom {
-        let args = self.program.terms.hold_atoms(args.into_iter());
+        let args = self.program.terms.store_atoms(args.into_iter());
         copy::push(self.program, scope, Expr::Call(callee, args))
     }
 

@@ -1,7 +1,7 @@
-//! Emit pattern-compiled decisions as Barb declarations and bodies.
+//! [`lower_package_to_barb`] emits Barb from a pattern-compiled program.
 //!
-//! Source patterns and clause selection are gone before this pass. The emitter
-//! assigns Barb IDs, chooses constructor layouts and records diagnostic sites.
+//! Pattern compilation has already resolved source patterns and clause
+//! selection, so lowering can work directly from decisions.
 
 #![allow(clippy::too_many_lines)]
 
@@ -13,40 +13,30 @@ use barb::{Atom, Builder, CtorId, FnId, TypeId};
 use crate::Symbol;
 use crate::blessed::PreludeIds;
 use crate::context::Context;
-use crate::diagnostic::{Diagnostic, Refusal};
+use crate::diagnostic::{Diagnostic, PassError};
 use crate::first_order::{Expr, ExprKind};
 use crate::hir::LocalId;
 use crate::pattern_compile::{self as p, Decision, Unpack, Value};
 use crate::platform::Platform;
 use crate::specialize::{self, Connective, FunctionKey, Type, TypeKind};
 
-/// Specialize what `entry`, a monomorphic parameterless function, reaches
-/// and emit Barb, for a test to read one definition's lowering.
 #[cfg(test)]
 fn program(checked: &crate::Checked, entry: Symbol) -> Result<barb::Program, Diagnostic> {
     let cx = &checked.cx;
     let specialized = specialize::monomorphize_from_entry(&checked.program, cx, entry)
-        .map_err(|refusal| cx.told(refusal))?;
+        .map_err(|error| cx.to_diagnostic(error))?;
     crate::second_class::check(&specialized, cx)?;
     let program = crate::callbacks::lower(specialized, cx)?;
     let program = p::compile(program, cx)?;
     Lowerer::new(program, cx, None)
         .and_then(Lowerer::lower)
-        .map_err(|refusal| cx.told(refusal))
+        .map_err(|error| cx.to_diagnostic(error))
 }
 
-/// Emit a pattern-compiled package as Barb, starting at its `main! : Host -> []`
-/// when it is an application.
-///
-/// The Barb entry is `main!` as written. `Host` holds its fields itself, each
-/// named as the source spells it; machine lowering recognizes the startup
-/// values among them, names the entry's parameters for them and drops those
-/// nothing reads. `Host`'s bodyless methods are the target's routines, called
-/// with the `Host` they were handed, as the source says.
+/// The Barb entry preserves the source `main!` and its host parameter.
 ///
 /// # Errors
-///
-/// Reports Barb construction failures and a target without `exit!`.
+/// Reports Barb construction failures or a missing `exit!` routine.
 pub(crate) fn lower_package_to_barb(
     program: p::Program,
     cx: &Context,
@@ -54,25 +44,16 @@ pub(crate) fn lower_package_to_barb(
 ) -> Result<barb::Program, Diagnostic> {
     Lowerer::new(program, cx, Some(platform))
         .and_then(Lowerer::lower)
-        .map_err(|error| cx.told(error))
+        .map_err(|error| cx.to_diagnostic(error))
 }
 
-/// One definition and what it reaches as Barb, to be asked what it answers
-/// where it is compiled.
 pub(crate) struct Definition {
     pub(crate) program: barb::Program,
     pub(crate) function: FnId,
-    /// The constructor each of Barb's is, of those a type declares.
     pub(crate) constructors: HashMap<CtorId, Symbol>,
 }
 
-/// Emit `program`, which is what its entry reaches and nothing else, as
-/// Barb: the entry is one definition, taking whatever it takes.
-///
-/// # Errors
-///
-/// Reports Barb construction failures.
-pub(crate) fn lower_definition(program: p::Program, cx: &Context) -> Result<Definition, Refusal> {
+pub(crate) fn lower_definition(program: p::Program, cx: &Context) -> Result<Definition, PassError> {
     let mut lowerer = Lowerer::new(program, cx, None)?;
     let function = lowerer.emit()?;
     let constructors = lowerer
@@ -87,35 +68,42 @@ pub(crate) fn lower_definition(program: p::Program, cx: &Context) -> Result<Defi
     })
 }
 
-/// How a widening rebuilds each constructor, or a product's fields.
-type Widening = Vec<(Option<Symbol>, Vec<(Type, Type)>)>;
+struct Widening {
+    constructor: Option<Symbol>,
+    fields: Vec<FieldWidening>,
+}
+
+struct FieldWidening {
+    source: Type,
+    target: Type,
+}
+
+fn pair_fields(source: Vec<Type>, target: impl IntoIterator<Item = Type>) -> Vec<FieldWidening> {
+    source
+        .into_iter()
+        .zip(target)
+        .map(|(source, target)| FieldWidening { source, target })
+        .collect()
+}
 
 struct Lowerer<'a> {
     cx: &'a Context,
     prelude: &'a PreludeIds,
-    /// The target, present when lowering an application.
     platform: Option<&'a Platform>,
     program: p::Program,
     types: BTreeSet<Type>,
-    /// The declared types found and not yet taken apart for the types
-    /// their fields hold.
     unexpanded: Vec<Type>,
     type_ids: HashMap<Type, TypeId>,
     constructor_ids: HashMap<(Symbol, Type), CtorId>,
     record_constructor_ids: HashMap<Type, CtorId>,
     record_wrappers: HashMap<Type, Type>,
     function_ids: HashMap<FunctionKey, FnId>,
-    /// Each pair of types a value is widened between, which one function
-    /// rebuilding it answers for.
     widenings: BTreeSet<(Type, Type)>,
     widen_ids: HashMap<(Type, Type), FnId>,
-    /// Each list type a split takes apart where the plan has a way no value
-    /// takes: one function for each, which calls itself and answers the
-    /// uninhabited `[]`, so the tier below knows it never comes back.
+    /// Each unreachable list split has a helper with result type `[]`.
     unreachables: BTreeSet<Type>,
     unreachable_ids: HashMap<Type, FnId>,
-    /// The comparisons of naturals a numeral's test is written with,
-    /// written once where a numeral is matched.
+    /// Comparisons are absent unless the program matches a numeral.
     numerals: Option<Numerals>,
     output: barb::Program,
 }
@@ -125,7 +113,7 @@ impl<'a> Lowerer<'a> {
         program: p::Program,
         cx: &'a Context,
         platform: Option<&'a Platform>,
-    ) -> Result<Self, Refusal> {
+    ) -> Result<Self, PassError> {
         let mut lowerer = Self {
             cx,
             prelude: &cx.prelude,
@@ -149,13 +137,12 @@ impl<'a> Lowerer<'a> {
         Ok(lowerer)
     }
 
-    fn lower(mut self) -> Result<barb::Program, Refusal> {
+    fn lower(mut self) -> Result<barb::Program, PassError> {
         self.emit()?;
         Ok(self.output)
     }
 
-    /// Emit the whole program, answering which definition its entry is.
-    fn emit(&mut self) -> Result<FnId, Refusal> {
+    fn emit(&mut self) -> Result<FnId, PassError> {
         self.declare_types();
         self.define_types()?;
         self.declare_functions();
@@ -172,22 +159,20 @@ impl<'a> Lowerer<'a> {
             .entry
             .as_ref()
             .expect("only an application, which has an entry, is lowered to Barb");
-        // What is lowered is a Barb program by construction; Barb checks
-        // it again before optimizing, and a refusal there is a mistake here.
+        // Barb validation failures indicate a compiler bug.
         let entry = self.function_ids[entry];
         self.output.set_entry(entry);
         Ok(entry)
     }
 
-    /// Find every type the program holds, each of which Barb declares.
-    fn discover(&mut self) -> Result<(), Refusal> {
+    fn discover(&mut self) -> Result<(), PassError> {
         let functions = std::mem::take(&mut self.program.functions);
         let found = self.discover_in(&functions);
         self.program.functions = functions;
         found
     }
 
-    fn discover_in(&mut self, functions: &[p::Function]) -> Result<(), Refusal> {
+    fn discover_in(&mut self, functions: &[p::Function]) -> Result<(), PassError> {
         for function in functions {
             let parameters = &function.key.signature.parameters;
             let result = function.key.signature.result;
@@ -199,8 +184,7 @@ impl<'a> Lowerer<'a> {
                 self.collect_decision(decision, result)?;
             }
         }
-        // Each declared type found is taken apart once, for what its
-        // fields hold, which may be more declared types.
+        // A declared type can introduce more declared types through its fields.
         while let Some(ty) = self.unexpanded.pop() {
             let TypeKind::Named(name, _) = ty.kind() else {
                 continue;
@@ -222,47 +206,51 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 
-    fn collect_decision(&mut self, decision: &Decision, answer: Type) -> Result<(), Refusal> {
+    fn collect_decision(
+        &mut self,
+        decision: &Decision,
+        result_type: Type,
+    ) -> Result<(), PassError> {
         match decision {
-            Decision::Body { body, .. } => self.collect_body(body, answer)?,
+            Decision::Body { body, .. } => self.collect_body(body, result_type)?,
             Decision::Match { owner, arms, .. } => {
                 self.collect_type(*owner)?;
                 for arm in arms {
-                    self.collect_decision(&arm.decision, answer)?;
+                    self.collect_decision(&arm.decision, result_type)?;
                 }
             }
             Decision::Record {
                 owner, decision, ..
             } => {
                 self.collect_type(*owner)?;
-                self.collect_decision(decision, answer)?;
+                self.collect_decision(decision, result_type)?;
             }
             Decision::Let {
                 subject, decision, ..
             } => {
-                self.collect_body(subject, answer)?;
-                self.collect_decision(decision, answer)?;
+                self.collect_body(subject, result_type)?;
+                self.collect_decision(decision, result_type)?;
             }
             Decision::Guard {
                 condition,
                 otherwise,
-                answer: yes,
+                matched: yes,
                 ..
             } => {
-                self.collect_body(condition, answer)?;
-                self.collect_decision(otherwise, answer)?;
-                self.collect_decision(yes, answer)?;
+                self.collect_body(condition, result_type)?;
+                self.collect_decision(otherwise, result_type)?;
+                self.collect_decision(yes, result_type)?;
             }
             Decision::Numeral {
                 equal, otherwise, ..
             } => {
                 self.collect_type(Type::named(self.prelude.bool_, Vec::new()))?;
-                self.collect_decision(equal, answer)?;
-                self.collect_decision(otherwise, answer)?;
+                self.collect_decision(equal, result_type)?;
+                self.collect_decision(otherwise, result_type)?;
             }
             Decision::Split { decision, .. } => {
                 self.collect_type(Type::named(self.prelude.nat, Vec::new()))?;
-                self.collect_decision(decision, answer)?;
+                self.collect_decision(decision, result_type)?;
             }
             Decision::Unreachable { ty, .. } => {
                 self.collect_type(Type::empty())?;
@@ -272,25 +260,25 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 
-    fn collect_body(&mut self, body: &p::Body, answer: Type) -> Result<(), Refusal> {
+    fn collect_body(&mut self, body: &p::Body, result_type: Type) -> Result<(), PassError> {
         for binding in &body.bindings {
             match &binding.value {
-                p::Bound::Value(value) => self.collect_expr(value, answer)?,
+                p::Bound::Value(value) => self.collect_expr(value, result_type)?,
                 p::Bound::Match { subject, decision } => {
-                    self.collect_expr(subject, answer)?;
-                    self.collect_decision(decision, answer)?;
+                    self.collect_expr(subject, result_type)?;
+                    self.collect_decision(decision, result_type)?;
                 }
                 p::Bound::If { condition, yes, no } => {
-                    self.collect_expr(condition, answer)?;
-                    self.collect_body(yes, answer)?;
-                    self.collect_body(no, answer)?;
+                    self.collect_expr(condition, result_type)?;
+                    self.collect_body(yes, result_type)?;
+                    self.collect_body(no, result_type)?;
                 }
             }
         }
-        self.collect_expr(&body.result, answer)
+        self.collect_expr(&body.result, result_type)
     }
 
-    fn collect_expr(&mut self, expression: &Expr, answer: Type) -> Result<(), Refusal> {
+    fn collect_expr(&mut self, expression: &Expr, result_type: Type) -> Result<(), PassError> {
         self.collect_type(expression.ty)?;
         match &expression.kind {
             ExprKind::Function(_, never)
@@ -304,74 +292,72 @@ impl<'a> Lowerer<'a> {
             ExprKind::Local(_) | ExprKind::Natural(_) | ExprKind::Bytes(_) => {}
             ExprKind::Construct(_, fields) | ExprKind::DirectCall(_, fields) => {
                 for field in fields {
-                    self.collect_expr(field, answer)?;
+                    self.collect_expr(field, result_type)?;
                 }
             }
             ExprKind::Connective(_, left, right) => {
-                self.collect_expr(left, answer)?;
-                self.collect_expr(right, answer)?;
+                self.collect_expr(left, result_type)?;
+                self.collect_expr(right, result_type)?;
             }
             ExprKind::Record(fields) => {
                 for (_, field) in fields {
-                    self.collect_expr(field, answer)?;
+                    self.collect_expr(field, result_type)?;
                 }
             }
             ExprKind::Tuple(members) => {
                 for member in members {
-                    self.collect_expr(member, answer)?;
+                    self.collect_expr(member, result_type)?;
                 }
             }
             ExprKind::Update(base, fields) => {
-                self.collect_expr(base, answer)?;
+                self.collect_expr(base, result_type)?;
                 for (_, field) in fields {
-                    self.collect_expr(field, answer)?;
+                    self.collect_expr(field, result_type)?;
                 }
             }
-            ExprKind::Project(receiver, _) => self.collect_expr(receiver, answer)?,
-            ExprKind::Return(value) => self.collect_expr(value, answer)?,
-            // An `Err` answered early is widened into what is answered.
+            ExprKind::Project(receiver, _) => self.collect_expr(receiver, result_type)?,
+            ExprKind::Return(value) => self.collect_expr(value, result_type)?,
+            // An early `Err` may need widening to the function's result type.
             ExprKind::Try(value) => {
-                self.collect_expr(value, answer)?;
-                if let (TypeKind::Named(_, taken), TypeKind::Named(_, answered)) =
-                    (value.ty.kind(), answer.kind())
-                    && let ([_, from], [_, to]) = (taken.as_slice(), answered.as_slice())
+                self.collect_expr(value, result_type)?;
+                if let (TypeKind::Named(_, taken), TypeKind::Named(_, result_types)) =
+                    (value.ty.kind(), result_type.kind())
+                    && let ([_, from], [_, to]) = (taken.as_slice(), result_types.as_slice())
                 {
-                    self.collect_type(answer)?;
+                    self.collect_type(result_type)?;
                     self.collect_widening(*from, *to)?;
                 }
             }
             ExprKind::Widen(value) => {
-                self.collect_expr(value, answer)?;
+                self.collect_expr(value, result_type)?;
                 self.collect_widening(value.ty, expression.ty)?;
             }
         }
         Ok(())
     }
 
-    /// Note that values of `from` are widened to `to`, and so are whatever
-    /// of their fields differ between the two.
-    fn collect_widening(&mut self, from: Type, to: Type) -> Result<(), Refusal> {
+    fn collect_widening(&mut self, from: Type, to: Type) -> Result<(), PassError> {
         if from == to || !self.widenings.insert((from, to)) {
             return Ok(());
         }
         self.collect_type(from)?;
         self.collect_type(to)?;
-        for (source, target) in self
+        for FieldWidening { source, target } in self
             .widening_fields(from, to)?
             .into_iter()
-            .flat_map(|(_, pairs)| pairs)
+            .flat_map(|widening| widening.fields)
         {
             self.collect_widening(source, target)?;
         }
         Ok(())
     }
 
-    /// Each constructor of `from` with its fields' types there and in `to`,
-    /// which holds every one of them. A record is one constructor, named
-    /// by nothing.
-    fn widening_fields(&self, from: Type, to: Type) -> Result<Widening, Refusal> {
+    fn widening_fields(&self, from: Type, to: Type) -> Result<Vec<Widening>, PassError> {
         if let (Some(source), Some(target)) = (from.members(), to.members()) {
-            return Ok(vec![(None, source.into_iter().zip(target).collect())]);
+            return Ok(vec![Widening {
+                constructor: None,
+                fields: pair_fields(source, target),
+            }]);
         }
         let target = to.constructors(&self.program.data, &self.cx.symbols)?;
         from.constructors(&self.program.data, &self.cx.symbols)?
@@ -383,15 +369,15 @@ impl<'a> Lowerer<'a> {
                     .ok_or_else(|| {
                         error("a widened type lacks one of its source's constructors")
                     })?;
-                Ok((
-                    Some(constructor),
-                    fields.into_iter().zip(widened.iter().copied()).collect(),
-                ))
+                Ok(Widening {
+                    constructor: Some(constructor),
+                    fields: pair_fields(fields, widened.iter().copied()),
+                })
             })
             .collect()
     }
 
-    fn collect_type(&mut self, ty: Type) -> Result<(), Refusal> {
+    fn collect_type(&mut self, ty: Type) -> Result<(), PassError> {
         if !self.types.insert(ty) {
             return Ok(());
         }
@@ -444,7 +430,7 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    fn define_types(&mut self) -> Result<(), Refusal> {
+    fn define_types(&mut self) -> Result<(), PassError> {
         let types: Vec<_> = self.types.iter().copied().collect();
         for ty in types {
             let id = self.type_ids[&ty];
@@ -454,7 +440,7 @@ impl<'a> Lowerer<'a> {
                 }
                 TypeKind::Named(_, _) | TypeKind::Variants(_) => {
                     let constructors = ty.constructors(&self.program.data, &self.cx.symbols)?;
-                    let held: Vec<_> = constructors
+                    let variants: Vec<_> = constructors
                         .iter()
                         .map(|(name, fields)| {
                             (
@@ -466,9 +452,9 @@ impl<'a> Lowerer<'a> {
                             )
                         })
                         .collect();
-                    let borrowed: Vec<_> = held
+                    let borrowed: Vec<_> = variants
                         .iter()
-                        .map(|(name, fields)| (name.as_str(), fields.as_slice()))
+                        .map(|(name, fields)| barb::constructor(name.as_str(), fields))
                         .collect();
                     self.output.define_type(id, &borrowed);
                     for (tag, (name, _)) in constructors.iter().enumerate() {
@@ -480,7 +466,7 @@ impl<'a> Lowerer<'a> {
                 TypeKind::Record(fields) => {
                     let fields = self.named_fields(fields);
                     self.output
-                        .define_fields(id, &[("Record", fields.as_slice())]);
+                        .define_fields(id, &[barb::constructor("Record", fields.as_slice())]);
                     self.record_constructor_ids
                         .insert(ty, self.output.ctor_at(id, 0));
                 }
@@ -488,11 +474,13 @@ impl<'a> Lowerer<'a> {
                     let members: Vec<_> =
                         members.iter().map(|member| self.type_ids[member]).collect();
                     self.output
-                        .define_type(id, &[("Tuple", members.as_slice())]);
+                        .define_type(id, &[barb::constructor("Tuple", members.as_slice())]);
                     self.record_constructor_ids
                         .insert(ty, self.output.ctor_at(id, 0));
                 }
-                TypeKind::Function(..) => unreachable!("collection refuses a function type"),
+                TypeKind::Function(..) => {
+                    unreachable!("type collection must exclude function types")
+                }
             }
         }
         let nat = Type::named(self.prelude.nat, Vec::new());
@@ -504,7 +492,6 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 
-    /// A record's fields, each named as the program spells it.
     fn named_fields(&self, fields: &[(Symbol, Type)]) -> Vec<barb::Field<'a>> {
         fields
             .iter()
@@ -512,9 +499,7 @@ impl<'a> Lowerer<'a> {
             .collect()
     }
 
-    /// A nominal wrapper around a record holds the record's fields itself,
-    /// each named as the program spells it. `Host`'s are the startup values
-    /// its target produces, which the target recognizes by those names.
+    /// The target finds startup values by their field names on `Host`.
     fn define_record_wrapper(&mut self, ty: Type, id: TypeId) {
         let TypeKind::Named(name, _) = ty.kind() else {
             unreachable!("a record wrapper is a named type")
@@ -522,7 +507,7 @@ impl<'a> Lowerer<'a> {
         let TypeKind::Record(fields) = self.record_wrappers[&ty].kind() else {
             unreachable!("record wrappers map to record types")
         };
-        let held = self.named_fields(fields);
+        let fields = self.named_fields(fields);
         let wrapper = self.program.data[name]
             .wrapper
             .as_ref()
@@ -530,7 +515,7 @@ impl<'a> Lowerer<'a> {
             .constructor;
         let spelled = self.cx.symbols.spelling(wrapper).to_owned();
         self.output
-            .define_fields(id, &[(spelled.as_str(), held.as_slice())]);
+            .define_fields(id, &[barb::constructor(spelled.as_str(), &fields)]);
         self.constructor_ids
             .insert((wrapper, ty), self.output.ctor_at(id, 0));
     }
@@ -546,14 +531,14 @@ impl<'a> Lowerer<'a> {
                 .collect();
             let borrowed: Vec<_> = parameters
                 .iter()
-                .map(|(name, ty)| (name.as_str(), *ty))
+                .map(|(name, ty)| barb::parameter(name.as_str(), *ty))
                 .collect();
             let result = self.type_ids[&result];
             let name = function_name(&function.key, &self.cx.symbols);
             let id = self.output.declare_named(&name, &borrowed, result);
             if let p::Definition::External(provider) = function.definition {
                 let provider = self.cx.symbols.text(provider);
-                self.output.answered_by(id, provider);
+                self.output.set_external_symbol(id, provider);
             }
             self.function_ids.insert(function.key.clone(), id);
         }
@@ -573,10 +558,8 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// Each function a way no value takes calls: itself, so it never
-    /// answers, and as `[]`, so its call may answer an arm of any type. It
-    /// takes the list split above that way, which is not known where the
-    /// way is left in, so folding never runs it.
+    /// The self-call never returns, so its `[]` fits any result type.
+    /// The split list is unknown on this path, so constant folding skips it.
     fn define_unreachables(&mut self) {
         for id in self.unreachable_ids.values().copied() {
             self.output
@@ -584,9 +567,7 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// Each widening rebuilds a value in the wider type: the constructor it
-    /// was built with, each field widened in turn where its type differs.
-    fn define_widenings(&mut self) -> Result<(), Refusal> {
+    fn define_widenings(&mut self) -> Result<(), PassError> {
         let widenings: Vec<_> = self.widenings.iter().copied().collect();
         for (from, to) in widenings {
             let plan = self.widening_fields(from, to)?;
@@ -601,35 +582,35 @@ impl<'a> Lowerer<'a> {
                 unreachable_ids: &self.unreachable_ids,
                 prelude: self.prelude,
                 numerals: self.numerals,
-                answer: &to,
+                result_type: &to,
             };
             self.output.define(id, |builder, parameters| {
                 builder.match_(
                     parameters[0],
                     context.type_ids[&from],
                     |builder, built, fields| {
-                        let (constructor, pairs) = plan
+                        let widening = plan
                             .iter()
-                            .find(|(constructor, _)| {
-                                constructor.is_none_or(|constructor| {
+                            .find(|widening| {
+                                widening.constructor.is_none_or(|constructor| {
                                     context.constructor_ids[&(constructor, from)] == built
                                 })
                             })
                             .expect("the plan has every constructor of its source");
-                        let fields = match constructor {
+                        let fields = match widening.constructor {
                             Some(_) => context.arm_fields(builder, from, fields),
                             None => fields.to_vec(),
                         };
                         let widened: Vec<_> = fields
                             .iter()
-                            .zip(pairs)
-                            .map(|(field, (source, target))| {
+                            .zip(&widening.fields)
+                            .map(|(field, FieldWidening { source, target })| {
                                 context.widen(builder, *field, *source, *target)
                             })
                             .collect();
-                        match constructor {
+                        match widening.constructor {
                             Some(constructor) => {
-                                context.construct(builder, *constructor, to, &widened)
+                                context.construct(builder, constructor, to, &widened)
                             }
                             None => builder.con(context.record_constructor_ids[&to], &widened),
                         }
@@ -650,7 +631,7 @@ impl<'a> Lowerer<'a> {
                 self.numerals = Some(self.define_numerals());
             }
             let function_id = self.function_ids[&function.key];
-            let answer = &function.key.signature.result;
+            let result_type = &function.key.signature.result;
             let context = EmitContext {
                 type_ids: &self.type_ids,
                 constructor_ids: &self.constructor_ids,
@@ -661,7 +642,7 @@ impl<'a> Lowerer<'a> {
                 unreachable_ids: &self.unreachable_ids,
                 prelude: self.prelude,
                 numerals: self.numerals,
-                answer,
+                result_type,
             };
             self.output.define(function_id, |builder, parameters| {
                 let values = parameters
@@ -676,15 +657,13 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// Declare and write the comparisons a numeral's test is written with,
-    /// each in the shape Barb recognizes as that comparison.
+    /// These definitions use the comparison forms recognized by Barb.
     fn define_numerals(&mut self) -> Numerals {
         let nat_ty = Type::named(self.prelude.nat, Vec::new());
         let bool_ty = Type::named(self.prelude.bool_, Vec::new());
         let (nat, bool_) = (self.type_ids[&nat_ty], self.type_ids[&bool_ty]);
         let yes = self.constructor_ids[&(self.prelude.bool_true, bool_ty)];
         let no = self.constructor_ids[&(self.prelude.bool_false, bool_ty)];
-        // Nought is nought, and a successor is one if what they succeed is.
         let equals = self.output.declare("numeral.equals", &[nat, nat], bool_);
         self.output.define(equals, |b, args| {
             let other = args[1];
@@ -697,8 +676,6 @@ impl<'a> Lowerer<'a> {
                 })
             })
         });
-        // Nothing is below nought, nought is below a successor, and a
-        // successor is below one if what it succeeds is.
         let less = self.output.declare("numeral.less", &[nat, nat], bool_);
         self.output.define(less, |b, args| {
             let first = args[0];
@@ -710,7 +687,6 @@ impl<'a> Lowerer<'a> {
                 }),
             })
         });
-        // At least the second and below the third.
         let within = self
             .output
             .declare("numeral.within", &[nat, nat, nat], bool_);
@@ -732,7 +708,6 @@ impl<'a> Lowerer<'a> {
     }
 }
 
-/// The comparisons of naturals a numeral's test is written with.
 #[derive(Clone, Copy)]
 struct Numerals {
     equals: FnId,
@@ -750,13 +725,11 @@ struct EmitContext<'a> {
     unreachable_ids: &'a HashMap<Type, FnId>,
     prelude: &'a PreludeIds,
     numerals: Option<Numerals>,
-    /// What the function or lambda being emitted answers, which a `?` in
-    /// it answers an `Err` early as.
-    answer: &'a Type,
+    /// The function's result type is the destination for a propagated `Err`.
+    result_type: &'a Type,
 }
 
 impl EmitContext<'_> {
-    /// `value`, of type `from`, as a value of the wider `to`.
     fn widen(&self, builder: &mut Builder<'_>, value: Atom, from: Type, to: Type) -> Atom {
         if from == to {
             return value;
@@ -764,9 +737,6 @@ impl EmitContext<'_> {
         builder.call(self.widen_ids[&(from, to)], &[value])
     }
 
-    /// Build a value of `ty` with `constructor` from `fields`. A record
-    /// wrapper holds its record's fields itself, so its one field, the
-    /// record, is taken apart into them.
     fn construct(
         &self,
         builder: &mut Builder<'_>,
@@ -781,13 +751,13 @@ impl EmitContext<'_> {
         let [record_value] = fields else {
             unreachable!("a record wrapper is built from one record")
         };
-        builder.match_(*record_value, self.type_ids[record], |builder, _, held| {
-            builder.con(id, held)
-        })
+        builder.match_(
+            *record_value,
+            self.type_ids[record],
+            |builder, _, fields| builder.con(id, fields),
+        )
     }
 
-    /// What an arm of `owner` binds: its fields, except that a record
-    /// wrapper's arm binds the one record its fields make.
     fn arm_fields(&self, builder: &mut Builder<'_>, owner: Type, fields: &[Atom]) -> Vec<Atom> {
         self.record_wrappers.get(&owner).map_or_else(
             || fields.to_vec(),
@@ -796,682 +766,8 @@ impl EmitContext<'_> {
     }
 }
 
-fn emit_decision(
-    context: &EmitContext<'_>,
-    builder: &mut Builder<'_>,
-    decision: &Decision,
-    values: &HashMap<Value, Atom>,
-    outer: &HashMap<LocalId, Atom>,
-) -> Atom {
-    match decision {
-        Decision::Body { body, locals } => {
-            let mut within = outer.clone();
-            within.extend(locals.iter().map(|(local, value)| (*local, values[value])));
-            emit_body(context, builder, body, within)
-        }
-        Decision::Match {
-            subject,
-            owner,
-            arms,
-        } => {
-            let owner_id = context.type_ids[owner];
-            builder.match_(values[subject], owner_id, |builder, constructor, fields| {
-                let arm = arms
-                    .iter()
-                    .find(|arm| context.constructor_ids[&(arm.constructor, *owner)] == constructor)
-                    .expect("the plan has one arm per constructor");
-                let fields = context.arm_fields(builder, *owner, fields);
-                let mut nested = values.clone();
-                for (value, atom) in arm.fields.iter().zip(fields) {
-                    nested.insert(*value, atom);
-                }
-                emit_decision(context, builder, &arm.decision, &nested, outer)
-            })
-        }
-        Decision::Record {
-            subject,
-            owner,
-            fields,
-            decision,
-        } => builder.match_(
-            values[subject],
-            context.type_ids[owner],
-            |builder, _, atoms| {
-                let mut nested = values.clone();
-                for (value, atom) in fields.iter().zip(atoms) {
-                    nested.insert(*value, *atom);
-                }
-                emit_decision(context, builder, decision, &nested, outer)
-            },
-        ),
-        Decision::Let {
-            value,
-            subject,
-            locals,
-            decision,
-        } => {
-            let mut within = outer.clone();
-            within.extend(locals.iter().map(|(local, value)| (*local, values[value])));
-            let worked_out = emit_body(context, builder, subject, within);
-            let mut values = values.clone();
-            values.insert(*value, worked_out);
-            emit_decision(context, builder, decision, &values, outer)
-        }
-        Decision::Guard {
-            condition,
-            locals,
-            false_constructor,
-            true_constructor,
-            otherwise,
-            answer,
-        } => {
-            let mut within = outer.clone();
-            within.extend(locals.iter().map(|(local, value)| (*local, values[value])));
-            let condition = emit_body(context, builder, condition, within);
-            let bool_ty = Type::named(context.prelude.bool_, Vec::new());
-            let bool_id = context.type_ids[&bool_ty];
-            let false_id = context.constructor_ids[&(*false_constructor, bool_ty)];
-            let true_id = context.constructor_ids[&(*true_constructor, bool_ty)];
-            builder.match_(condition, bool_id, |builder, constructor, _| {
-                if constructor == false_id {
-                    emit_decision(context, builder, otherwise, values, outer)
-                } else {
-                    assert_eq!(constructor, true_id, "Bool has exactly two constructors");
-                    emit_decision(context, builder, answer, values, outer)
-                }
-            })
-        }
-        Decision::Numeral {
-            subject,
-            number,
-            equal,
-            otherwise,
-        } => {
-            if let Some((run, others, rest)) = dense_run(decision) {
-                return emit_dense(
-                    context,
-                    builder,
-                    *subject,
-                    (&run, &others, rest),
-                    values,
-                    outer,
-                );
-            }
-            let equals = context
-                .numerals
-                .expect("a numeral's test is written before it is read")
-                .equals;
-            let known = numeral(context, builder, number);
-            let test = builder.call(equals, &[values[subject], known]);
-            emit_if(context, builder, test, (equal, otherwise), values, outer)
-        }
-        Decision::Split {
-            subject,
-            count,
-            len,
-            take,
-            drop,
-            front,
-            back,
-            decision,
-        } => {
-            let nat_ty = Type::named(context.prelude.nat, Vec::new());
-            let count = builder
-                .natural(
-                    context.type_ids[&nat_ty],
-                    &num_bigint::BigUint::from(*count),
-                )
-                .expect("Nat has a natural's shape");
-            let count = builder.known(count);
-            let list = values[subject];
-            let (len, take, drop) = (
-                context.function_ids[len],
-                context.function_ids[take],
-                context.function_ids[drop],
-            );
-            let beyond = builder.call(drop, &[list, count]);
-            let kept = builder.call(len, &[beyond]);
-            let mut nested = values.clone();
-            nested.insert(*front, builder.call(take, &[list, kept]));
-            nested.insert(*back, builder.call(drop, &[list, kept]));
-            emit_decision(context, builder, decision, &nested, outer)
-        }
-        Decision::Unreachable { subject, ty } => {
-            builder.call(context.unreachable_ids[ty], &[values[subject]])
-        }
-    }
-}
-
-/// The fewest numerals in a row a search is written for, below which a test
-/// of each is as quick.
-const SEARCHED: usize = 4;
-
-/// Numeral tests of one value, each number with the arm it is taken for.
-type Numbered<'d> = Vec<(&'d num_bigint::BigUint, &'d Decision)>;
-
-/// The same, borrowed.
-type Asked<'d> = [(&'d num_bigint::BigUint, &'d Decision)];
-
-/// Where a run of numeral tests of one value asks for every number from
-/// one to another, at least [`SEARCHED`] of them: those numbers in order,
-/// to be searched rather than asked one at a time, the chain's other
-/// numbers, and what is left where none is. A number asked again is taken
-/// by its first arm, as a test of each in turn would.
-fn dense_run(decision: &Decision) -> Option<(Numbered<'_>, Numbered<'_>, &Decision)> {
-    let Decision::Numeral { subject, .. } = decision else {
-        return None;
-    };
-    let mut asked: Numbered<'_> = Vec::new();
-    let mut at = decision;
-    while let Decision::Numeral {
-        subject: tested,
-        number,
-        equal,
-        otherwise,
-    } = at
-    {
-        if tested != subject {
-            break;
-        }
-        if !asked.iter().any(|(seen, _)| *seen == number) {
-            asked.push((number, equal));
-        }
-        at = otherwise;
-    }
-    let mut sorted = asked.clone();
-    sorted.sort_by(|a, b| a.0.cmp(b.0));
-    // The longest stretch of numbers each one more than the last.
-    let (mut best, mut from) = (0..0, 0);
-    for end in 1..=sorted.len() {
-        if end == sorted.len() || *sorted[end].0 != sorted[end - 1].0 + 1u32 {
-            if end - from > best.len() {
-                best = from..end;
-            }
-            from = end;
-        }
-    }
-    if best.len() < SEARCHED {
-        return None;
-    }
-    let run = sorted[best].to_vec();
-    let (low, high) = (run[0].0, run[run.len() - 1].0);
-    let others = asked
-        .into_iter()
-        .filter(|(number, _)| *number < low || *number > high)
-        .collect();
-    Some((run, others, at))
-}
-
-/// A run from `dense_run`: one test that the value lies within the run,
-/// and then halving it, so that a run of sixteen asks five times where a
-/// test of each asked up to sixteen. Each half ends at one number, which
-/// needs no asking: nothing else is left for the value to be. Outside the
-/// run, the chain's other numbers are asked in turn.
-fn emit_dense(
-    context: &EmitContext<'_>,
-    builder: &mut Builder<'_>,
-    subject: Value,
-    (run, others, rest): (&Asked<'_>, &Asked<'_>, &Decision),
-    values: &HashMap<Value, Atom>,
-    outer: &HashMap<LocalId, Atom>,
-) -> Atom {
-    let numerals = context
-        .numerals
-        .expect("a numeral's test is written before it is read");
-    let first = numeral(context, builder, run[0].0);
-    let end = numeral(context, builder, &(run[run.len() - 1].0 + 1u32));
-    let within = builder.call(numerals.within, &[values[&subject], first, end]);
-    branch(context, builder, within, |builder, holds| {
-        if holds {
-            emit_search(
-                context,
-                builder,
-                (subject, numerals.less),
-                run,
-                values,
-                outer,
-            )
-        } else {
-            emit_each(
-                context,
-                builder,
-                (subject, numerals.equals),
-                (others, rest),
-                values,
-                outer,
-            )
-        }
-    })
-}
-
-/// Ask whether the value is each of `numbered` in turn, and where it is
-/// none of them, `rest`.
-fn emit_each(
-    context: &EmitContext<'_>,
-    builder: &mut Builder<'_>,
-    (subject, equals): (Value, FnId),
-    (numbered, rest): (&Asked<'_>, &Decision),
-    values: &HashMap<Value, Atom>,
-    outer: &HashMap<LocalId, Atom>,
-) -> Atom {
-    let Some(((number, equal), later)) = numbered.split_first() else {
-        return emit_decision(context, builder, rest, values, outer);
-    };
-    let known = numeral(context, builder, number);
-    let test = builder.call(equals, &[values[&subject], known]);
-    branch(context, builder, test, |builder, holds| {
-        if holds {
-            emit_decision(context, builder, equal, values, outer)
-        } else {
-            emit_each(
-                context,
-                builder,
-                (subject, equals),
-                (later, rest),
-                values,
-                outer,
-            )
-        }
-    })
-}
-
-/// Halve `run`, which the value is known to lie within, until one number
-/// is left.
-fn emit_search(
-    context: &EmitContext<'_>,
-    builder: &mut Builder<'_>,
-    (subject, less): (Value, FnId),
-    run: &Asked<'_>,
-    values: &HashMap<Value, Atom>,
-    outer: &HashMap<LocalId, Atom>,
-) -> Atom {
-    if let [(_, only)] = run {
-        return emit_decision(context, builder, only, values, outer);
-    }
-    let (low, high) = run.split_at(run.len() / 2);
-    let pivot = numeral(context, builder, high[0].0);
-    let below = builder.call(less, &[values[&subject], pivot]);
-    branch(context, builder, below, |builder, holds| {
-        let half = if holds { low } else { high };
-        emit_search(context, builder, (subject, less), half, values, outer)
-    })
-}
-
-/// `number` as a natural known before the program runs.
-fn numeral(
-    context: &EmitContext<'_>,
-    builder: &mut Builder<'_>,
-    number: &num_bigint::BigUint,
-) -> Atom {
-    let nat_ty = Type::named(context.prelude.nat, Vec::new());
-    let known = builder
-        .natural(context.type_ids[&nat_ty], number)
-        .expect("Nat has a natural's shape");
-    builder.known(known)
-}
-
-/// `yes` where `test` holds, and `no` where it does not.
-fn emit_if(
-    context: &EmitContext<'_>,
-    builder: &mut Builder<'_>,
-    test: Atom,
-    (yes, no): (&Decision, &Decision),
-    values: &HashMap<Value, Atom>,
-    outer: &HashMap<LocalId, Atom>,
-) -> Atom {
-    branch(context, builder, test, |builder, holds| {
-        emit_decision(
-            context,
-            builder,
-            if holds { yes } else { no },
-            values,
-            outer,
-        )
-    })
-}
-
-/// A match on the `Bool` `test`, each way written by `arm`, told whether
-/// the test holds there.
-fn branch(
-    context: &EmitContext<'_>,
-    builder: &mut Builder<'_>,
-    test: Atom,
-    mut arm: impl FnMut(&mut Builder<'_>, bool) -> Atom,
-) -> Atom {
-    let bool_ty = Type::named(context.prelude.bool_, Vec::new());
-    let true_id = context.constructor_ids[&(context.prelude.bool_true, bool_ty)];
-    builder.match_(
-        test,
-        context.type_ids[&bool_ty],
-        |builder, constructor, _| arm(builder, constructor == true_id),
-    )
-}
-
-fn emit_body(
-    context: &EmitContext<'_>,
-    builder: &mut Builder<'_>,
-    body: &p::Body,
-    locals: HashMap<LocalId, Atom>,
-) -> Atom {
-    emit_bindings(context, builder, &body.bindings, &body.result, locals)
-}
-
-/// Emit bindings in order, then the answer. A binding of `value?` takes the
-/// value apart: its `Ok` goes on to the rest of the body, and its `Err` is
-/// what this answers, at once.
-fn emit_bindings(
-    context: &EmitContext<'_>,
-    builder: &mut Builder<'_>,
-    bindings: &[p::Binding],
-    result: &Expr,
-    mut locals: HashMap<LocalId, Atom>,
-) -> Atom {
-    let Some((binding, rest)) = bindings.split_first() else {
-        return emit_expr(context, builder, result, &locals);
-    };
-    let bind = |locals: &mut HashMap<LocalId, Atom>, value| match binding.unpack {
-        Unpack::Ignore => {}
-        Unpack::Bind(local) => {
-            locals.insert(local, value);
-        }
-        Unpack::Fields { .. } => unreachable!("an unpack is emitted by `destructure`"),
-    };
-    let p::Bound::Value(Expr {
-        kind: ExprKind::Try(taken),
-        ..
-    }) = &binding.value
-    else {
-        let value = emit_bound(context, builder, &binding.value, &locals);
-        if !matches!(binding.unpack, Unpack::Ignore | Unpack::Bind(_)) {
-            return destructure(
-                context,
-                builder,
-                value,
-                &binding.unpack,
-                locals,
-                &|builder, locals| emit_bindings(context, builder, rest, result, locals),
-            );
-        }
-        bind(&mut locals, value);
-        return emit_bindings(context, builder, rest, result, locals);
-    };
-    let value = emit_expr(context, builder, taken, &locals);
-    let (TypeKind::Named(_, taken_types), TypeKind::Named(_, answered_types)) =
-        (taken.ty.kind(), context.answer.kind())
-    else {
-        unreachable!("`?` takes and answers results")
-    };
-    let ok = context.constructor_ids[&(context.prelude.result_ok, taken.ty)];
-    builder.match_(
-        value,
-        context.type_ids[&taken.ty],
-        |builder, built, fields| {
-            if built == ok {
-                let mut locals = locals.clone();
-                bind(&mut locals, fields[0]);
-                emit_bindings(context, builder, rest, result, locals)
-            } else {
-                let error = context.widen(builder, fields[0], taken_types[1], answered_types[1]);
-                context.construct(
-                    builder,
-                    context.prelude.result_err,
-                    *context.answer,
-                    &[error],
-                )
-            }
-        },
-    )
-}
-
-/// What a binding binds: its value, or for an `if`, a match on its
-/// condition whose arm for each answer works out that branch alone.
-fn emit_bound(
-    context: &EmitContext<'_>,
-    builder: &mut Builder<'_>,
-    bound: &p::Bound,
-    locals: &HashMap<LocalId, Atom>,
-) -> Atom {
-    match bound {
-        p::Bound::Value(value) => emit_expr(context, builder, value, locals),
-        // The subject is the decision's value nought; its bodies see what
-        // the body around it binds.
-        p::Bound::Match { subject, decision } => {
-            let tested = emit_expr(context, builder, subject, locals);
-            let values = std::iter::once((Value(0), tested)).collect();
-            emit_decision(context, builder, decision, &values, locals)
-        }
-        p::Bound::If { condition, yes, no } => {
-            let asked = emit_expr(context, builder, condition, locals);
-            let true_ = context.constructor_ids[&(context.prelude.bool_true, condition.ty)];
-            builder.match_(
-                asked,
-                context.type_ids[&condition.ty],
-                |builder, built, _| {
-                    let branch = if built == true_ { yes } else { no };
-                    emit_bindings(
-                        context,
-                        builder,
-                        &branch.bindings,
-                        &branch.result,
-                        locals.clone(),
-                    )
-                },
-            )
-        }
-    }
-}
-
-/// Execute an unpack already validated and ordered by pattern compilation.
-fn destructure(
-    context: &EmitContext<'_>,
-    builder: &mut Builder<'_>,
-    value: Atom,
-    unpack: &Unpack,
-    mut locals: HashMap<LocalId, Atom>,
-    then: &dyn Fn(&mut Builder<'_>, HashMap<LocalId, Atom>) -> Atom,
-) -> Atom {
-    match unpack {
-        Unpack::Ignore => then(builder, locals),
-        Unpack::Bind(local) => {
-            locals.insert(*local, value);
-            then(builder, locals)
-        }
-        Unpack::Fields { owner, fields } => {
-            builder.match_(value, context.type_ids[owner], |builder, _, held| {
-                let held = context.arm_fields(builder, *owner, held);
-                destructure_each(context, builder, &held, fields, locals.clone(), then)
-            })
-        }
-    }
-}
-
-fn destructure_each(
-    context: &EmitContext<'_>,
-    builder: &mut Builder<'_>,
-    held: &[Atom],
-    fields: &[Unpack],
-    locals: HashMap<LocalId, Atom>,
-    then: &dyn Fn(&mut Builder<'_>, HashMap<LocalId, Atom>) -> Atom,
-) -> Atom {
-    let (Some((&value, held)), Some((unpack, fields))) = (held.split_first(), fields.split_first())
-    else {
-        return then(builder, locals);
-    };
-    destructure(
-        context,
-        builder,
-        value,
-        unpack,
-        locals,
-        &|builder, locals| destructure_each(context, builder, held, fields, locals, then),
-    )
-}
-
-fn emit_expr(
-    context: &EmitContext<'_>,
-    builder: &mut Builder<'_>,
-    expression: &Expr,
-    locals: &HashMap<LocalId, Atom>,
-) -> Atom {
-    match &expression.kind {
-        ExprKind::Function(_, never)
-        | ExprKind::ConstructorFunction(_, never)
-        | ExprKind::Invoke(.., never)
-        | ExprKind::Lambda(.., never) => never.absurd(),
-        ExprKind::Block(_) => unreachable!("pattern compiling takes a block's bindings out"),
-        ExprKind::If(..) | ExprKind::Is(..) | ExprKind::Match(..) => {
-            unreachable!("pattern compiling binds each `if` on its own")
-        }
-        ExprKind::Local(local) => locals[local],
-        ExprKind::Natural(magnitude) => {
-            let nat = context.type_ids[&Type::named(context.prelude.nat, Vec::new())];
-            let constant = builder
-                .natural(nat, magnitude)
-                .expect("the Nat shape was validated before emission");
-            builder.known(constant)
-        }
-        ExprKind::Bytes(bytes) => {
-            let list = context.type_ids[&expression.ty];
-            let constant = builder
-                .bytes(list, bytes)
-                .expect("a byte list's shape was validated before emission");
-            builder.known(constant)
-        }
-        ExprKind::Construct(constructor, fields) => {
-            let fields = fields
-                .iter()
-                .map(|field| emit_expr(context, builder, field, locals))
-                .collect::<Vec<_>>();
-            context.construct(builder, *constructor, expression.ty, &fields)
-        }
-        // Worked out in the order written, then placed in the order the
-        // record's type keeps its fields.
-        ExprKind::Record(fields) => {
-            let made = fields
-                .iter()
-                .map(|(name, field)| (*name, emit_expr(context, builder, field, locals)))
-                .collect::<Vec<_>>();
-            let TypeKind::Record(layout) = expression.ty.kind() else {
-                unreachable!("a record expression builds a record")
-            };
-            let fields: Vec<_> = layout
-                .iter()
-                .map(|(name, _)| {
-                    made.iter()
-                        .find(|(found, _)| found == name)
-                        .map(|(_, field)| *field)
-                        .expect("a record expression gives each field of its type")
-                })
-                .collect();
-            builder.con(context.record_constructor_ids[&expression.ty], &fields)
-        }
-        ExprKind::Tuple(members) => {
-            let members: Vec<_> = members
-                .iter()
-                .map(|member| emit_expr(context, builder, member, locals))
-                .collect();
-            builder.con(context.record_constructor_ids[&expression.ty], &members)
-        }
-        // The replacements are worked out first, in the order written, then
-        // the record is taken apart and built again with them in their places.
-        ExprKind::Update(base, fields) => {
-            let record = emit_expr(context, builder, base, locals);
-            let replaced: Vec<_> = fields
-                .iter()
-                .map(|(name, field)| (*name, emit_expr(context, builder, field, locals)))
-                .collect();
-            let TypeKind::Record(layout) = expression.ty.kind() else {
-                unreachable!("an update builds a record")
-            };
-            let constructor = context.record_constructor_ids[&expression.ty];
-            builder.match_(
-                record,
-                context.type_ids[&expression.ty],
-                |builder, _, held| {
-                    let rebuilt: Vec<_> = layout
-                        .iter()
-                        .zip(held)
-                        .map(|((name, _), kept)| {
-                            replaced
-                                .iter()
-                                .find(|(found, _)| found == name)
-                                .map_or(*kept, |(_, value)| *value)
-                        })
-                        .collect();
-                    builder.con(constructor, &rebuilt)
-                },
-            )
-        }
-        ExprKind::Project(receiver, field) => {
-            let atom = emit_expr(context, builder, receiver, locals);
-            emit_projection(context, builder, atom, receiver.ty, *field)
-        }
-        // `left & right` answers the left where it is `False`, and `left |
-        // right` where it is `True`; only otherwise is the right worked out.
-        ExprKind::Connective(connective, left, right) => {
-            let decided = match connective {
-                Connective::And => context.prelude.bool_false,
-                Connective::Or => context.prelude.bool_true,
-            };
-            let decided = context.constructor_ids[&(decided, left.ty)];
-            let left_value = emit_expr(context, builder, left, locals);
-            builder.match_(
-                left_value,
-                context.type_ids[&left.ty],
-                |builder, built, _| {
-                    if built == decided {
-                        left_value
-                    } else {
-                        emit_expr(context, builder, right, locals)
-                    }
-                },
-            )
-        }
-        ExprKind::DirectCall(key, arguments) => {
-            let arguments = arguments
-                .iter()
-                .map(|argument| emit_expr(context, builder, argument, locals))
-                .collect::<Vec<_>>();
-            builder.call(context.function_ids[key], &arguments)
-        }
-        ExprKind::Widen(value) => {
-            let atom = emit_expr(context, builder, value, locals);
-            context.widen(builder, atom, value.ty, expression.ty)
-        }
-        ExprKind::Try(_) => unreachable!("every `?` is bound on its own before emission"),
-        // Pattern compiling put each `return` where the function answers.
-        ExprKind::Return(value) => emit_expr(context, builder, value, locals),
-    }
-}
-
-fn emit_projection(
-    context: &EmitContext<'_>,
-    builder: &mut Builder<'_>,
-    receiver: Atom,
-    receiver_ty: Type,
-    field: Symbol,
-) -> Atom {
-    if let TypeKind::Record(fields) = receiver_ty.kind() {
-        let index = fields
-            .iter()
-            .position(|(name, _)| *name == field)
-            .expect("checked projection names a record field");
-        return builder.match_(receiver, context.type_ids[&receiver_ty], |_, _, values| {
-            values[index]
-        });
-    }
-    // A record wrapper holds its record's fields itself.
-    let TypeKind::Record(fields) = context.record_wrappers[&receiver_ty].kind() else {
-        unreachable!("record wrappers map to record types")
-    };
-    let index = fields
-        .iter()
-        .position(|(name, _)| *name == field)
-        .expect("checked projection names a record field");
-    builder.match_(receiver, context.type_ids[&receiver_ty], |_, _, values| {
-        values[index]
-    })
-}
+mod emit;
+use emit::emit_decision;
 
 fn type_name(ty: Type, symbols: &crate::Symbols) -> String {
     match ty.kind() {
@@ -1548,8 +844,8 @@ fn function_name(key: &FunctionKey, symbols: &crate::Symbols) -> String {
     }
 }
 
-fn error(message: impl Into<String>) -> Refusal {
-    Refusal::from(message.into())
+fn error(message: impl Into<String>) -> PassError {
+    PassError::from(message.into())
 }
 
 #[cfg(test)]
@@ -1580,7 +876,7 @@ mod tests {
     }
 
     #[test]
-    fn lowers_literals_to_valid_barb() {
+    fn lowers_literals() {
         let checked = checked_example("literals.fn");
         for suffix in ["$$natural", "$$integer", "$$text"] {
             let entry = named(&checked, suffix);
@@ -1590,7 +886,7 @@ mod tests {
                 // Text is a wrapper around a sequence, which is all a
                 // backend needs to hold it as bytes.
                 let text = program.function(program.entry()).result;
-                let (_, bytes) = barb::single_field(&program, text).unwrap();
+                let bytes = barb::single_field(&program, text).unwrap().field;
                 assert!(matches!(
                     barb::type_shape(&program, bytes),
                     barb::TypeShape::Sequence { .. }
@@ -1600,7 +896,7 @@ mod tests {
     }
 
     #[test]
-    fn lowers_the_host_entry_as_written() {
+    fn preserves_host_entry() {
         let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/main.fn");
         let loaded =
             crate::modules::load_program(&entry, crate::standard_path(), &crate::test_host())
@@ -1617,7 +913,7 @@ mod tests {
         let rendered = program.render();
         // `Host` holds what its target hands the program; `main!` is the
         // entry as written, and a routine is asked with the `Host` it was
-        // handed, as the source says. What the machine tier makes of it is
+        // passed, as the source says. What the machine tier makes of it is
         // the driver's test.
         assert!(
             rendered.contains("\nHost = Host(args: List<Str>)\n"),
@@ -1631,18 +927,18 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_target_without_exit() {
+    fn requires_host_exit() {
         let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/main.fn");
         let platform = Platform::new("x86_64-linux", []);
-        let refused = crate::lower_to_barb(&entry, &platform).unwrap_err();
+        let error = crate::lower_to_barb(&entry, &platform).unwrap_err();
         assert!(
-            refused.to_string().contains("does not provide `exit!`"),
-            "{refused}"
+            error.to_string().contains("does not provide `exit!`"),
+            "{error}"
         );
     }
 
     #[test]
-    fn folds_standard_division_remainder_and_their_zero_cases() {
+    fn folds_division_and_remainder() {
         let checked = checked_example("arithmetic.fn");
         for (suffix, expected) in [("$$natural_arithmetic", 14), ("$$signed_arithmetic", 8)] {
             let entry = named(&checked, suffix);
@@ -1661,7 +957,7 @@ mod tests {
     }
 
     #[test]
-    fn specializes_polymorphic_data_and_lambdas_for_their_callbacks() {
+    fn specializes_callbacks() {
         let checked = checked_example("utilities.fn");
         for suffix in ["$$mapped", "$$combined", "$$signed_sum"] {
             let entry = named(&checked, suffix);

@@ -1,0 +1,689 @@
+use super::host_calls::ExternalRoutine;
+use super::{
+    Binary, BufferSlice, BuiltRoutine, CallSite, Callee, Carried, Class, Fact, Known, Locals,
+    LoweredValue, Lowering, PrependOrder, Relation, ReturnValue, ValueId, below, bits_counted, met,
+    sequence_run, width,
+};
+use crate::ir::Builder;
+
+impl Lowering<'_> {
+    /// Record the first thing this tier cannot lay out. Emission has no
+    /// error channel of its own -- a region is built by callbacks that
+    /// answer values -- so the failure is kept here and read back once the
+    /// body is built, which is where lowering can still reject the program.
+    pub(super) fn record_error(&self, why: String) {
+        let mut error = self.error.borrow_mut();
+        if error.is_none() {
+            *error = Some(why);
+        }
+    }
+
+    /// An instruction where the tier below has one, a platform routine where
+    /// something outside answers, and a call otherwise. An argument that
+    /// carries nothing is not passed.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one dispatch over every kind of callee"
+    )]
+    pub(super) fn call(
+        &self,
+        b: &mut Builder,
+        expr: barb::ExprId,
+        function: barb::FnId,
+        arguments: barb::Range,
+        locals: &Locals,
+        statics: &[Option<Fact>],
+    ) -> ReturnValue<LoweredValue> {
+        let (results, result_class) = match &self.callees[function.index()] {
+            Callee::Instruction(operation) => {
+                // An operand the enclosing branch bounds is read at the
+                // width it is proven to have. Left a natural, it would be
+                // read at the operation's width, which on a narrow word is
+                // several words and a division to take them apart.
+                let mut args = self.call_arguments(function, arguments, locals);
+                for (value, &bound) in args.iter_mut().zip(self.facts.argument_bounds(expr)) {
+                    if b.class(*value) == Class::Natural && width(bound) != Class::Natural {
+                        *value = b.convert(width(bound), *value);
+                    }
+                }
+                if matches!(operation, barb::Operation::Add | barb::Operation::Mul)
+                    && let Some(affine) = self.facts.affine(expr)
+                {
+                    return ReturnValue::Value(LoweredValue::One(
+                        self.affine(b, expr, affine, locals),
+                    ));
+                }
+                return ReturnValue::Value(LoweredValue::One(self.operation(
+                    b,
+                    *operation,
+                    self.width(expr),
+                    &args,
+                )));
+            }
+            Callee::Rotation(rotation) => {
+                let args = self.call_arguments(function, arguments, locals);
+                let bits = b.constant(Class::fixed(7), u64::from(rotation.bits));
+                let count = self.operation(
+                    b,
+                    barb::Operation::Mod,
+                    Class::fixed(u16::try_from(rotation.bits.ilog2()).expect("rotation width")),
+                    &[args[1], bits],
+                );
+                let two = b.constant(Class::fixed(2), 2);
+                let factor = self.operation(
+                    b,
+                    barb::Operation::Pow,
+                    Class::fixed(rotation.bits),
+                    &[two, count],
+                );
+                let wide = if rotation.bits <= 32 {
+                    Class::fixed(rotation.bits * 2)
+                } else {
+                    Class::Natural
+                };
+                let moved = self.operation(b, barb::Operation::Mul, wide, &[args[0], factor]);
+                let modulus = if rotation.bits < 64 {
+                    b.constant(Class::fixed(rotation.bits + 1), 1u64 << rotation.bits)
+                } else {
+                    b.natural(&(num_bigint::BigUint::from(1u8) << usize::from(rotation.bits)))
+                };
+                let low = self.operation(
+                    b,
+                    barb::Operation::Mod,
+                    Class::fixed(rotation.bits),
+                    &[moved, modulus],
+                );
+                let high = self.operation(
+                    b,
+                    barb::Operation::Div,
+                    Class::fixed(rotation.bits),
+                    &[moved, modulus],
+                );
+                let rotated = self.operation(
+                    b,
+                    barb::Operation::Add,
+                    Class::fixed(rotation.bits),
+                    &[low, high],
+                );
+                return ReturnValue::Value(LoweredValue::One(b.convert(self.width(expr), rotated)));
+            }
+            Callee::Float(float) => {
+                let args = self.call_arguments(function, arguments, locals);
+                return ReturnValue::Value(LoweredValue::One(b.float(*float, &args)));
+            }
+            &Callee::Count(count, plan) => {
+                let args = self.call_arguments(function, arguments, locals);
+                // What is counted is below the count's width, which facts
+                // proved before recognizing it, so reading it there takes
+                // nothing off.
+                let value = if b.class(args[0]).fits(Class::fixed(count.bits)) {
+                    args[0]
+                } else {
+                    b.convert(Class::fixed(count.bits), args[0])
+                };
+                let counted = bits_counted(b, count, value, plan);
+                return ReturnValue::Value(LoweredValue::One(b.convert(self.width(expr), counted)));
+            }
+            Callee::Sequence(barb::SequenceOperation::Length) => {
+                return ReturnValue::Value(LoweredValue::One(
+                    self.length(b, expr, arguments, locals, statics),
+                ));
+            }
+            Callee::Sequence(barb::SequenceOperation::Drop) => {
+                return ReturnValue::Value(self.dropped(b, arguments, locals));
+            }
+            Callee::Sequence(barb::SequenceOperation::Take) => {
+                return ReturnValue::Value(self.taken(b, arguments, locals));
+            }
+            Callee::Sequence(barb::SequenceOperation::Replace) => {
+                return ReturnValue::Value(self.replaced(
+                    b,
+                    CallSite {
+                        function,
+                        arguments,
+                    },
+                    locals,
+                ));
+            }
+            Callee::Sequence(barb::SequenceOperation::Append) => {
+                return ReturnValue::Value(self.appended(
+                    b,
+                    CallSite {
+                        function,
+                        arguments,
+                    },
+                    locals,
+                ));
+            }
+            Callee::Sequence(
+                operation @ (barb::SequenceOperation::ReverseOnto
+                | barb::SequenceOperation::Prepend),
+            ) => {
+                let order = if *operation == barb::SequenceOperation::ReverseOnto {
+                    PrependOrder::Reverse
+                } else {
+                    PrependOrder::Forward
+                };
+                return ReturnValue::Value(self.prepended(
+                    b,
+                    CallSite {
+                        function,
+                        arguments,
+                    },
+                    locals,
+                    order,
+                ));
+            }
+            Callee::External {
+                id,
+                routine,
+                host_args,
+            } => {
+                let call = CallSite {
+                    function,
+                    arguments,
+                };
+                let external = ExternalRoutine {
+                    routine,
+                    arguments: host_args,
+                };
+                let args = self.outside_arguments(b, call, locals, statics, external);
+                (b.call(*id, &args), routine.result_class())
+            }
+            Callee::Built {
+                routine,
+                built,
+                primitive,
+            } => {
+                let call = CallSite {
+                    function,
+                    arguments,
+                };
+                let built = BuiltRoutine {
+                    routine,
+                    implementation: built,
+                    primitive: *primitive,
+                };
+                let results = self.built(b, call, locals, statics, built);
+                (results, None)
+            }
+            Callee::Inline { params, returns } => {
+                let mut args = self.call_arguments(function, arguments, locals);
+                // A held loop continuing to the next round of a held loop
+                // holding it leaves for it.
+                if self.onward.borrow().contains(&expr) {
+                    for (arg, &required) in args.iter_mut().zip(params) {
+                        *arg = met(b, *arg, required);
+                    }
+                    b.break_(&args);
+                    return ReturnValue::Never;
+                }
+                if self.is_loop_back_edge(expr) {
+                    for (arg, &required) in args.iter_mut().zip(params) {
+                        *arg = met(b, *arg, required);
+                    }
+                    b.continue_(&args);
+                    return ReturnValue::Never;
+                }
+                // The loop iterates at the classes its parameters are,
+                // which is where it starts too, however narrow what starts
+                // it is.
+                for (arg, &required) in args.iter_mut().zip(params) {
+                    if b.class(*arg) != required {
+                        *arg = b.convert(required, *arg);
+                    }
+                }
+                if let Some(enclosing_loop) = self.enclosing_loop(function) {
+                    self.lower_nested_loop(b, function, &args, enclosing_loop);
+                    return ReturnValue::Never;
+                }
+                (self.inlined(b, function, &args, returns), None)
+            }
+            Callee::Function(callee) => {
+                let callee = *callee;
+                let mut args = self.call_arguments(function, arguments, locals);
+                for (at, arg) in args.iter_mut().enumerate() {
+                    let required = b.parameter_classes(callee)[at];
+                    *arg = met(b, *arg, required);
+                }
+                if self.is_loop_back_edge(expr) {
+                    b.continue_(&args);
+                    return ReturnValue::Never;
+                }
+                // A held loop continuing to the next round of the function
+                // holding it leaves for it.
+                if self.onward.borrow().contains(&expr) {
+                    b.break_(&args);
+                    return ReturnValue::Never;
+                }
+                (b.call(callee, &args), None)
+            }
+            &Callee::AsLength(checked) => {
+                let args = self.call_arguments(function, arguments, locals);
+                let number = args[0];
+                if let Some((most, fail)) = checked {
+                    let lowered = b.constant(Class::Word, most);
+                    let most = b.convert(Class::Natural, lowered);
+                    let wide = if b.class(number) == Class::Natural {
+                        number
+                    } else {
+                        b.convert(Class::Natural, number)
+                    };
+                    let past = b.compare(Relation::Less, most, wide);
+                    b.fail_if(past, fail);
+                }
+                let class = self.width(expr);
+                return ReturnValue::Value(LoweredValue::One(if b.class(number) == class {
+                    number
+                } else {
+                    b.convert(class, number)
+                }));
+            }
+            &(Callee::TooLong(fail) | Callee::NeverCalled(fail)) => {
+                b.call(fail, &[]);
+                return ReturnValue::Never;
+            }
+            Callee::Unreachable => unreachable!("a lowered call must have been demanded"),
+        };
+        self.lower_call_result(b, expr, function, &results, result_class)
+    }
+
+    /// One sequence's elements put before another's, in order or reversed:
+    /// the buffer holding them, where in it they start, and how many.
+    fn prepended(
+        &self,
+        b: &mut Builder,
+        CallSite {
+            function,
+            arguments,
+        }: CallSite,
+        locals: &Locals,
+        order: PrependOrder,
+    ) -> LoweredValue {
+        let &[from, onto] = self.barb.atoms(arguments) else {
+            unreachable!("a prepend is of two sequences");
+        };
+        let sequence = self.barb.params(function)[0];
+        let shape = self.sequence_shape(b, sequence);
+        let lowered = |atom: barb::Atom| {
+            let values = locals[atom.0.index()]
+                .as_ref()
+                .expect("a prepended sequence is carried")
+                .values();
+            BufferSlice::new(values[0], values[1], values[2])
+        };
+        let (from, onto) = (lowered(from), lowered(onto));
+        let [buffer, first] = if order == PrependOrder::Reverse {
+            b.buffer_prepend(onto, from, shape)
+        } else {
+            b.buffer_extend(from, onto, shape)
+        };
+        let len = b.binary_at(Class::Word, Binary::Add, onto.len, from.len);
+        LoweredValue::Flat {
+            leaves: sequence_run(),
+            values: [buffer, first, len].as_slice().into(),
+        }
+    }
+
+    /// A sequence without as many of its first elements as a count says:
+    /// the same buffer, from that many elements on.
+    fn dropped(&self, b: &mut Builder, arguments: barb::Range, locals: &Locals) -> LoweredValue {
+        let &[sequence, count] = self.barb.atoms(arguments) else {
+            unreachable!("a drop is of a sequence and a count");
+        };
+        let values = locals[sequence.0.index()]
+            .as_ref()
+            .expect("a dropped sequence is carried")
+            .values();
+        let (buffer, first, len) = (values[0], values[1], values[2]);
+        let count = Self::scalar(locals, count);
+        // A count a word holds: what is left is the length less the count,
+        // stopping at zero, and it starts that much further on. Where
+        // nothing is left where it starts says nothing, as nothing is read
+        // there, so it needs no holding to the length.
+        if !matches!(b.class(count), Class::Natural) {
+            let count = met(b, count, Class::Word);
+            let later = b.binary(Binary::Add, first, count);
+            let rest = b.binary_at(Class::Word, Binary::Monus, len, count);
+            return LoweredValue::Flat {
+                leaves: sequence_run(),
+                values: [buffer, later, rest].as_slice().into(),
+            };
+        }
+        let skipped = Self::skipped(b, count, len, None);
+        let later = b.binary(Binary::Add, first, skipped);
+        let rest = b.binary_at(Class::Word, Binary::Sub, len, skipped);
+        LoweredValue::Flat {
+            leaves: sequence_run(),
+            values: [buffer, later, rest].as_slice().into(),
+        }
+    }
+
+    /// A sequence's first elements: the same buffer from the same start,
+    /// holding fewer, so nothing is copied.
+    pub(super) fn taken(
+        &self,
+        b: &mut Builder,
+        arguments: barb::Range,
+        locals: &Locals,
+    ) -> LoweredValue {
+        let &[sequence, count] = self.barb.atoms(arguments) else {
+            unreachable!("a take is of a sequence and a count");
+        };
+        let values = locals[sequence.0.index()]
+            .as_ref()
+            .expect("a taken sequence is carried")
+            .values();
+        let (buffer, first, len) = (values[0], values[1], values[2]);
+        let kept = Self::skipped(b, Self::scalar(locals, count), len, None);
+        LoweredValue::Flat {
+            leaves: sequence_run(),
+            values: [buffer, first, kept].as_slice().into(),
+        }
+    }
+
+    /// A sequence followed by one more element: written after its last,
+    /// where nothing else holds its buffer and there is room.
+    fn appended(
+        &self,
+        b: &mut Builder,
+        CallSite {
+            function,
+            arguments,
+        }: CallSite,
+        locals: &Locals,
+    ) -> LoweredValue {
+        let &[sequence, value] = self.barb.atoms(arguments) else {
+            unreachable!("an append is of a sequence and an element");
+        };
+        let barb::TypeShape::Sequence {
+            push, recursive, ..
+        } = barb::type_shape(self.barb, self.barb.params(function)[0])
+        else {
+            unreachable!("an append is to a sequence");
+        };
+        let &[buffer, first, len] = locals[sequence.0.index()]
+            .as_ref()
+            .expect("an appended sequence is carried")
+            .values()
+        else {
+            unreachable!("sequence representation must be a buffer, start offset and length");
+        };
+        let element = usize::from(recursive == 0);
+        let fields = self.element_leaves(b, push, element, value, locals);
+        let shape = self.element_shape(b, push, element);
+        let [written, start] =
+            b.buffer_append(BufferSlice::new(buffer, first, len), shape, &fields);
+        let one = b.constant(Class::Word, 1);
+        let longer = b.binary_at(Class::Word, Binary::Add, len, one);
+        LoweredValue::Flat {
+            leaves: sequence_run(),
+            values: [written, start, longer].as_slice().into(),
+        }
+    }
+
+    /// A sequence with the element a count reaches replaced by a value: the
+    /// same buffer written where nothing else holds it, and the sequence
+    /// unchanged where the count reaches past its last.
+    fn replaced(&self, b: &mut Builder, call: CallSite, locals: &Locals) -> LoweredValue {
+        let &[sequence, count, value] = self.barb.atoms(call.arguments) else {
+            unreachable!("a replacement is of a sequence, a count and a value");
+        };
+        let barb::TypeShape::Sequence {
+            push, recursive, ..
+        } = barb::type_shape(self.barb, self.barb.params(call.function)[0])
+        else {
+            unreachable!("a replacement is of a sequence");
+        };
+        let &[buffer, first, len] = locals[sequence.0.index()]
+            .as_ref()
+            .expect("a replaced sequence is carried")
+            .values()
+        else {
+            unreachable!("sequence representation must be a buffer, start offset and length");
+        };
+        let element = usize::from(recursive == 0);
+        let fields = self.element_leaves(b, push, element, value, locals);
+        let shape = self.element_shape(b, push, element);
+        let index = Self::skipped(b, Self::scalar(locals, count), len, None);
+        let sequence = BufferSlice::new(buffer, first, len);
+        let written = if below(b, index, len) {
+            b.buffer_replace(sequence, index, shape, &fields).to_vec()
+        } else {
+            let within = b.compare(Relation::Less, index, len);
+            b.if_(
+                within,
+                &[Class::Buffer, Class::Word],
+                |b| {
+                    let written = b.buffer_replace(sequence, index, shape, &fields);
+                    b.yield_(&written);
+                },
+                |b| b.yield_(&[buffer, first]),
+            )
+        };
+        LoweredValue::Flat {
+            leaves: sequence_run(),
+            values: [written[0], written[1], len].as_slice().into(),
+        }
+    }
+
+    /// As many of `len` as `count` says, or all of them where it says more:
+    /// a word, since it is no more than `len` is. Where `len` is `known`
+    /// and `count` can be no more, it is `count`, and nothing is asked.
+    pub(super) fn skipped(
+        b: &mut Builder,
+        count: ValueId,
+        len: ValueId,
+        known: Option<u64>,
+    ) -> ValueId {
+        let most = b.class(count).facts().and_then(|facts| facts.high);
+        let known = known.or_else(|| b.class(len).facts().map(|facts| facts.low));
+        if let (Some(most), Some(known)) = (most, known)
+            && most <= known
+        {
+            return met(b, count, Class::Word);
+        }
+        let class = crate::ir::arithmetic::widest(b.class(count), Class::Word);
+        let (wide_count, wide_len) = (met(b, count, class), met(b, len, class));
+        let more = b.compare(Relation::Less, wide_len, wide_count);
+        let skipped = b.if_(
+            more,
+            &[class],
+            |b| b.yield_(&[wide_len]),
+            |b| b.yield_(&[wide_count]),
+        )[0];
+        met(b, skipped, Class::Word)
+    }
+
+    /// How many elements a sequence holds, which is its length leaf.
+    ///
+    /// Known bytes are as many as they are, less as many as were dropped from
+    /// the front of them, without asking the buffer they were built into.
+    pub(super) fn length(
+        &self,
+        b: &mut Builder,
+        expr: barb::ExprId,
+        arguments: barb::Range,
+        locals: &Locals,
+        statics: &[Option<Fact>],
+    ) -> ValueId {
+        let [sequence] = self.barb.atoms(arguments) else {
+            unreachable!("a length is of one sequence");
+        };
+        let len = if let Some(Known { value, skip }) =
+            statics[sequence.0.index()].as_ref().and_then(Fact::bytes)
+        {
+            let known = u64::try_from(self.bytes(value).len()).expect("a length fits 64 bits");
+            let total = b.constant(Class::Word, known);
+            skip.map_or(total, |count| {
+                let skipped = Self::skipped(b, Self::scalar(locals, count), total, Some(known));
+                b.binary(Binary::Sub, total, skipped)
+            })
+        } else {
+            locals[sequence.0.index()]
+                .as_ref()
+                .expect("a counted sequence is carried")
+                .values()[2]
+        };
+        // A length is held in a word, which is what the tier above was told
+        // a length can be; only a class with no greatest number needs it
+        // converted.
+        let class = self.width(expr);
+        if class == Class::Natural {
+            b.convert(class, len)
+        } else {
+            len
+        }
+    }
+
+    /// What a call answers: what its result type does, which is nothing
+    /// ever where that type has no values -- and at the width the name it
+    /// calls was declared at, which the caller may hold wider.
+    fn lower_call_result(
+        &self,
+        b: &mut Builder,
+        expr: barb::ExprId,
+        function: barb::FnId,
+        results: &[ValueId],
+        result_class: Option<Class>,
+    ) -> ReturnValue<LoweredValue> {
+        let result = self.barb.function(function).result;
+        self.return_kind(result).map(|()| {
+            let carried = self.carried(result, self.facts.expression_bounds(expr));
+            let Carried::One(class) = carried else {
+                return LoweredValue::of(carried, results);
+            };
+            let value = *results.first().expect("a result where a type carries one");
+            LoweredValue::One(if result_class == Some(Class::Word) {
+                value
+            } else if result_class.is_some_and(|result_class| !result_class.fits(class)) {
+                b.convert(class, value)
+            } else {
+                value
+            })
+        })
+    }
+
+    /// The machine values a call hands over: each carried argument's, end
+    /// to end.
+    fn call_arguments(
+        &self,
+        function: barb::FnId,
+        args: barb::Range,
+        locals: &Locals,
+    ) -> Vec<ValueId> {
+        let mut values = Vec::new();
+        for ((atom, _), _) in self
+            .barb
+            .atoms(args)
+            .iter()
+            .zip(self.barb.params(function))
+            .zip(&self.takes[function.index()])
+            .filter(|((_, ty), used)| **used && self.carries[ty.index()].carried())
+        {
+            let lowered = locals[atom.0.index()]
+                .as_ref()
+                .expect("a demanded call argument to carry a value");
+            values.extend_from_slice(lowered.values());
+        }
+        values
+    }
+
+    /// The one value a scalar local is held in.
+    pub(super) fn scalar(locals: &Locals, atom: barb::Atom) -> ValueId {
+        locals[atom.0.index()]
+            .as_ref()
+            .expect("a scalar local to carry a value")
+            .one()
+    }
+
+    /// Materialize a target-independent affine summary as machine arithmetic.
+    /// Earlier bindings may still have emitted their source operations; the
+    /// machine optimizer removes those when this expression bypasses them.
+    fn affine(
+        &self,
+        b: &mut Builder,
+        expr: barb::ExprId,
+        affine: &barb::Affine,
+        locals: &Locals,
+    ) -> ValueId {
+        let class = self.width(expr);
+        let mut result = None;
+        for &barb::AffineTerm { atom, coefficient } in &affine.terms {
+            let value = Self::scalar(locals, atom);
+            let term = match coefficient {
+                1 => value,
+                // Preserve the primitive operation already present in x+x.
+                // Machine simplification can make fixed-width doubling a
+                // shift, while runtime naturals retain their cheaper add.
+                2 => crate::ir::arithmetic::lower(b, barb::Operation::Add, class, value, value),
+                _ => {
+                    let coefficient = b.constant(width(barb::Bounds::at(coefficient)), coefficient);
+                    crate::ir::arithmetic::lower(b, barb::Operation::Mul, class, value, coefficient)
+                }
+            };
+            result = Some(result.map_or(term, |lowered| {
+                crate::ir::arithmetic::lower(b, barb::Operation::Add, class, lowered, term)
+            }));
+        }
+        if affine.constant != 0 || result.is_none() {
+            let constant = b.constant(width(barb::Bounds::at(affine.constant)), affine.constant);
+            result = Some(result.map_or(constant, |lowered| {
+                crate::ir::arithmetic::lower(b, barb::Operation::Add, class, lowered, constant)
+            }));
+        }
+        met(
+            b,
+            result.expect("an affine form has a term or constant"),
+            class,
+        )
+    }
+}
+
+impl Lowering<'_> {
+    pub(super) fn operation(
+        &self,
+        b: &mut Builder,
+        operation: barb::Operation,
+        class: Class,
+        args: &[ValueId],
+    ) -> ValueId {
+        match operation {
+            barb::Operation::Equals { yes, no } | barb::Operation::LessThan { yes, no } => {
+                let relation = if matches!(operation, barb::Operation::Equals { .. }) {
+                    Relation::Equal
+                } else {
+                    Relation::Less
+                };
+                let yes = u64::from(self.barb.tag(yes));
+                let no = u64::from(self.barb.tag(no));
+                let yes_class = width(barb::Bounds::at(yes));
+                let no_class = width(barb::Bounds::at(no));
+                // Both emitted arms must fit the join, even if range analysis
+                // proves only the zero tag reachable. Narrow after the join
+                // in that case, rather than truncating the other arm's tag.
+                let join = crate::ir::arithmetic::widest(
+                    class,
+                    crate::ir::arithmetic::widest(yes_class, no_class),
+                );
+                let test = crate::ir::arithmetic::compare(b, relation, args[0], args[1]);
+                let result = b.if_(
+                    test,
+                    &[join],
+                    |b| {
+                        let value = b.constant(yes_class, yes);
+                        let value = met(b, value, join);
+                        b.yield_(&[value]);
+                    },
+                    |b| {
+                        let value = b.constant(no_class, no);
+                        let value = met(b, value, join);
+                        b.yield_(&[value]);
+                    },
+                )[0];
+                met(b, result, class)
+            }
+            operation => crate::ir::arithmetic::lower(b, operation, class, args[0], args[1]),
+        }
+    }
+}

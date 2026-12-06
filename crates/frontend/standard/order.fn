@@ -1,4 +1,4 @@
-# The answer of a three-way comparison. A type is ordered by defining one
+# The result of a three-way comparison. A type is ordered by defining one
 # `cmp : (T, T) -> Order`, and `<`, `<=`, `>` and `>=` are fixed views of its
 # answer, so they cannot disagree about it: exactly one of `Lt`, `Eq`, `Gt`
 # holds for any pair.

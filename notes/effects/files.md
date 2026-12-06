@@ -34,7 +34,7 @@ Dir.read_only : Dir -> ReadDir                     # pure attenuation
 ## Names
 
 - A name is a `Str` of `/`-separated components relative to a directory
-  capability. `..`, a leading `/`, an empty component and NUL are refused
+  capability. `..`, a leading `/`, an empty component and NUL are rejected
   before the host is called, as `[Escapes, InvalidName]`. The check is Faun
   code, shared by every target.
 - Symlinks can't escape either. Linux uses `openat2` with `RESOLVE_BENEATH`.
@@ -42,7 +42,7 @@ Dir.read_only : Dir -> ReadDir                     # pure attenuation
   checks the final path. A target that can't confine symlinks, such as sim65,
   treats them as unsupported. It never weakens the rule.
 - **Names that Windows can't create** (`CON`, `aux.txt`, names with a trailing
-  dot or space, `:`) are refused as `InvalidName` on Windows only. The
+  dot or space, `:`) are rejected as `InvalidName` on Windows only. The
   portable contract says that which names are valid is a host property. A
   portable linter could warn about them everywhere.
 - Case sensitivity and Unicode normalization are host properties too, and are

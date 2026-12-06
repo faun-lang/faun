@@ -1,4 +1,4 @@
-# The same with `2.pow(k)` worked out once, before the walk.
+# The same with `2.pow(k)` evaluated once, before the walk.
 package {}
 
 import std.host {Host}

@@ -1,12 +1,12 @@
-# `if condition then yes else no`: an expression answering one of two
-# values, the condition a `Bool`. Only the branch it chooses is worked out,
+# `if condition then yes else no`: an expression returning one of two
+# values, the condition a `Bool`. Only the branch it chooses is evaluated,
 # and both answer one type. It takes everything after its `else`, so it
 # begins an expression: as an operand it is written in parentheses.
 
 sign : Int -> Str
 sign(n) -> if n < 0 then "negative" else if n == 0 then "zero" else "positive"
 
-# The branch not chosen is not worked out, so a recursion stops there.
+# The branch not chosen is not evaluated, so a recursion stops there.
 count : Nat -> Nat
 count(n) -> if n == 0 then 0 else 1 + count(n - 1)
 
@@ -36,7 +36,7 @@ expect (if True then 1 else 2) + 1 == 2
 expect parsed(True, "41") == Ok(42) & parsed(False, "x") == Ok(1)
 expect parsed(True, "x").is_err()
 
-# `value is pattern` asks whether a value has a shape, answering a `Bool`.
+# `value is pattern` asks whether a value has a shape, returning a `Bool`.
 # What the pattern binds is seen where the test is known to have held: the
 # rest of an `&` chain, and the `then` of an `if` asking it.
 present : List(Result(Nat, [Gone])) -> Nat
@@ -113,7 +113,7 @@ size(shape) -> if shape is Circle(n) | shape is Square(n) then n else 0
 expect size(Circle(3)) == 3 & size(Square(4)) == 4 & size(Dot) == 0
 
 # `value is ( arms )`: the first arm whose pattern matches, and whose guard
-# holds, answers. An arm is a line; its value may be a block.
+# holds, returns. An arm is a line; its value may be a block.
 Reading : [Celsius(Nat), Kelvin(Nat), Missing]
 
 described : Reading -> Str
@@ -148,7 +148,7 @@ expect warmest([Celsius(12), Kelvin(300), Kelvin(100)]) == Ok(27)
 expect warmest([Celsius(12), Missing]) == Err(Unreadable)
 
 # Arms on a line of their own go on with nothing: each that does not leave
-# answers `{}`.
+# returns `{}`.
 Outcome : [Done, Skipped, Failed]
 
 completed : List(Outcome) -> Result(Nat, [Failed])
@@ -190,7 +190,7 @@ explained(r) -> (
 
 expect explained(Err(Bad("x"))) == "bad: x" & explained(Ok(0)) == "nothing" & explained(Ok(2)) == "some"
 
-# What a `return` answers meets the signature as the body's last line does:
+# What a `return` returns meets the signature as the body's last line does:
 # a closed row is rebuilt in the signature's wider one.
 looked_up : Nat -> Result(Nat, [Missing])
 looked_up(0) -> Err(Missing)

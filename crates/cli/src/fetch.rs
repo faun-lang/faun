@@ -90,7 +90,7 @@ impl Fetcher {
                 continue;
             }
             if !status.is_success() {
-                return Err(failed(&format!("the server answers {status}")));
+                return Err(failed(&format!("the server returned {status}")));
             }
             let mut bytes = Vec::new();
             response
@@ -161,7 +161,7 @@ fn extract(bundle: &[u8], staging: &Path) -> Result<u64, String> {
             .components()
             .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
         {
-            return Err(format!("holds `{}`, outside the bundle", path.display()));
+            return Err(format!("contains `{}` outside its root", path.display()));
         }
         let target = staging.join(&path);
         match entry.header().entry_type() {
@@ -177,7 +177,7 @@ fn extract(bundle: &[u8], staging: &Path) -> Result<u64, String> {
             }
             _ => {
                 return Err(format!(
-                    "holds `{}`, which is neither a file nor a directory",
+                    "contains `{}`, which is neither a file nor a directory",
                     path.display()
                 ));
             }

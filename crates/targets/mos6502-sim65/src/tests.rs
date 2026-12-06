@@ -61,7 +61,7 @@ fn rotates_values_across_loop_edge() {
         let one = b.constant(word, 1);
         let left = b.loop_(&start, &[word; 4], |b, values| {
             let &[first, second, third, fourth, turns] = values else {
-                unreachable!("five values go round")
+                unreachable!("the loop must carry five values")
             };
             let done = b.compare(Relation::Equal, turns, zero);
             b.if_(
@@ -147,7 +147,7 @@ fn byte_arm_result_read_in_full() {
     .expect("a program");
     let prepared = TARGET
         .prepare(&program)
-        .expect("a program this machine holds");
+        .expect("this target must support the test program");
     assert_eq!(shared::execute(&prepared), (0, "223\n".to_owned()));
 }
 
@@ -181,10 +181,13 @@ fn byte_arm_result_in_pair_read_in_full() {
 fn rejects_values_wider_than_16_bits() {
     assert!(TARGET.accepts(&wide(4)).is_ok());
     let refused = TARGET.accepts(&wide(70_000)).unwrap_err();
-    assert!(refused.contains("holds 16 bits, and 70000"), "{refused}");
+    assert!(
+        refused.contains("the constant 70000 does not fit in 16 bits"),
+        "{refused}"
+    );
     let refused = TARGET.accepts(&narrow(32)).unwrap_err();
     assert!(
-        refused.contains("holds 16 bits, and a value here needs 32"),
+        refused.contains("requires a single 16-bit word here, but this value needs 32 bits"),
         "{refused}"
     );
 }
@@ -217,7 +220,6 @@ fn sets_stack_only_when_program_calls() {
     );
 }
 
-/// The fixture's status is the number of values that came back wrong.
 #[test]
 fn function_returns_every_result() {
     for params in [0, 1, 4] {
@@ -271,7 +273,7 @@ fn run_reporting(program: &Program) -> Run {
     std::fs::create_dir_all(&dir).expect("a directory to run in");
     let prepared = TARGET
         .prepare(program)
-        .expect("a program this machine holds");
+        .expect("this target must support the test program");
     let image = TARGET.emit(&prepared);
     let path = TARGET
         .write(&image, &dir.join("program"))
@@ -284,7 +286,7 @@ fn run_reporting(program: &Program) -> Run {
         .spawn()
         .expect("a machine to run it");
     let started = Instant::now();
-    while child.try_wait().expect("a machine to ask").is_none() {
+    while child.try_wait().expect("read simulator status").is_none() {
         if started.elapsed() > Duration::from_secs(10) {
             child.kill().expect("a machine to stop");
             panic!("the program hung");
@@ -460,16 +462,15 @@ fn chain_result(links: u64, kept: u64) -> u16 {
     u16::try_from(result).expect("a word")
 }
 
-/// The reset routine's call to `main` counts toward the depth.
 #[test]
 fn rejects_acyclic_calls_deeper_than_stack() {
     let refused = TARGET.prepare(&chain(140, 0, 0)).unwrap_err();
     assert_eq!(
         refused,
-        "mos6502-sim65 calls go 141 deep, from `main` down to `link139`, and the hardware stack holds 128 return addresses"
+        "mos6502-sim65 supports 128 hardware return addresses, but calls from `main` to `link139` require 141"
     );
     let refused = TARGET.prepare(&chain(128, 0, 0)).unwrap_err();
-    assert!(refused.contains("go 129 deep"), "{refused}");
+    assert!(refused.contains("require 129"), "{refused}");
 }
 
 #[test]

@@ -1,4 +1,4 @@
-error: a binding takes apart only what always matches, and `One` is one of several constructors
+error: this binding needs a pattern that always matches, but `One` is one of several constructors
  --> a_binding_takes_apart_only_a_constructor_that_always_matches.fn:7:12
   |
 7 |   One(n) = t

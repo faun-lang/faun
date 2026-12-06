@@ -1,59 +1,30 @@
-//! Closed work, lifted out to a constant.
+//! Lift closed computations into shared constants to avoid evaluating them on
+//! each call.
 //!
-//! A call whose arguments are all known where it is written, built from
-//! literals and from other such calls, takes nothing from the definition it
-//! is written in: `Regex.compile("err.*")` inside the definition a walk
-//! calls for each line answers the same every time, and is worked out again
-//! every time. Such a closed chain, where it does some work and something
-//! open reads it, is lifted here into a definition taking nothing, and the
-//! binding becomes a call of it. That definition is a constant, so the
-//! constants stage after this one settles it as it settles any other:
-//! folded where the budget allows, left where it runs once, and otherwise
-//! worked out once in the entry and handed down
-//! ([`once`](super::once)).
-//!
-//! Two chains copied alike are one constant, so the same pattern named in
-//! two places is compiled once.
-//!
-//! A chain may be closed only once a helper is handed what it is called
-//! with: `find("err.*", line)`, where `find(pattern, text)` compiles its
-//! pattern, holds nothing closed in `find` itself. So a call handing a
-//! helper some closed arguments goes to a copy of the helper with those
-//! worked out in its body, where its chains are closed and lifted, kept
-//! only where something it lifts reads them. A copy is made once for each
-//! helper and arguments copied alike, follows helpers of helpers a few
-//! deep, and is never made of a definition reaching itself, which the
-//! specializer copies for the values its callers hold; and there are at
-//! most so many tries in a program, so compiling stays quick.
-//!
-//! Only definitions that may run more than once are looked in: in one made
-//! at most once, a closed chain runs at most once already. A field a match
-//! takes apart is taken to be open, though the match may be on a closed
-//! value, and a match is never lifted itself; its scrutinee may be.
+//! Specialize a helper for closed arguments only if the copy exposes a
+//! computation worth lifting. The budgets limit compile time. The constants
+//! pass decides how to evaluate the resulting definitions.
 
+use super::program::FunctionBody;
 use std::collections::HashMap;
 
 use super::copy::{self, Scope};
 use super::{Atom, Body, Expr, ExprId, FnId, Local, Program, TypeId};
 
-/// How many copies of helpers, kept or not, a program may try.
 const TRIES: usize = 64;
 
-/// How many helpers deep a copy follows closed arguments.
 const DEPTH: usize = 3;
 
-/// Lift every closed chain that does work, in every definition the entry
-/// reaches that may run more than once, into a constant of its own.
 pub(super) fn lift(program: &mut Program) {
     let entry = program.entry();
-    let reached = super::sweep::reached(program, entry).0;
-    let once = super::once::made_once(program, entry, &reached);
+    let reached = super::sweep::reached(program, entry).functions;
+    let once = super::once::find_single_calls(program, entry, &reached);
     let recognised = program.recognised().clone();
     let mut lifter = Lifter {
         pure: super::calls::pure(program, &recognised),
         recursive: super::calls::recursive(program),
-        answered: (0..reached.len())
-            .map(|at| recognised.answered(FnId::at(at)))
+        recognized: (0..reached.len())
+            .map(|at| recognised.is_recognised(FnId::at(at)))
             .collect(),
         entry,
         lifted: HashMap::new(),
@@ -64,17 +35,17 @@ pub(super) fn lift(program: &mut Program) {
     let mut bodies = Vec::new();
     for at in 0..reached.len() {
         let id = FnId::at(at);
-        // A constant is settled whole by the stage after this one.
+        // The constants pass handles constant bodies as a whole.
         if id == entry
             || !reached[at]
             || once[at]
-            || lifter.answered[at]
+            || lifter.recognized[at]
             || program.params(id).is_empty()
         {
             continue;
         }
         if let Some(body) = lifter.function(program, id, None, 0) {
-            bodies.push((id, body));
+            bodies.push(FunctionBody::new(id, body));
         }
     }
     if !bodies.is_empty() {
@@ -82,29 +53,20 @@ pub(super) fn lift(program: &mut Program) {
     }
 }
 
-/// What lifting knows of the program, and what it has made so far.
 struct Lifter {
     pure: Vec<bool>,
     recursive: Vec<bool>,
-    answered: Vec<bool>,
+    recognized: Vec<bool>,
     entry: FnId,
-    /// Each constant made, by the shape of its body.
     lifted: HashMap<Vec<usize>, FnId>,
-    /// Each copy of a helper tried, by the helper and the shapes of the
-    /// closed arguments worked out in it, and the copy where it was kept.
     copies: HashMap<(FnId, Vec<Vec<usize>>), Option<FnId>>,
-    /// Whether a closed argument at each of these places of a helper would
-    /// have something lifted read it, asked without copying anything.
     would: HashMap<(FnId, Vec<usize>), bool>,
     tries: usize,
 }
 
 impl Lifter {
-    /// `id`'s body with each closed chain in it a call of its constant, and
-    /// each call handing a helper closed arguments a call of a copy where
-    /// that lifts something; nothing where neither is so. Where `fresh` is
-    /// given, nothing too unless something lifted or copied reads one of
-    /// those levels, the arguments a copy works out.
+    /// Keep a helper copy only when specialization actually exposes work to
+    /// lift.
     fn function(
         &mut self,
         program: &mut Program,
@@ -119,12 +81,12 @@ impl Lifter {
             expr,
         ) {
             (Some(Edit::Constant(constant)), _) => {
-                Expr::Call(*constant, program.terms.hold_atoms(std::iter::empty()))
+                Expr::Call(*constant, program.terms.store_atoms(std::iter::empty()))
             }
             (Some(Edit::Copy(copy, kept)), Expr::Call(_, args)) => {
                 let atoms = program.atoms(args).to_vec();
                 let kept = kept.iter().map(|&at| atoms[at]);
-                Expr::Call(*copy, program.terms.hold_atoms(kept))
+                Expr::Call(*copy, program.terms.store_atoms(kept))
             }
             (_, expr) => expr,
         };
@@ -134,8 +96,6 @@ impl Lifter {
         Some(copy::body(program, body, locals, params, Some(&mut edit)))
     }
 
-    /// The roots and closing calls of `id`'s body, its parameters at
-    /// `given` taken to be closed and the rest open.
     fn analyzed(
         &self,
         program: &Program,
@@ -162,9 +122,6 @@ impl Lifter {
         Some((analysis.roots, analysis.calls))
     }
 
-    /// What to write in place of each root and each call handing a helper
-    /// closed arguments; nothing where there is nothing, or where nothing
-    /// lifted or copied reads a level of `fresh`.
     fn edits(
         &mut self,
         program: &mut Program,
@@ -198,21 +155,17 @@ impl Lifter {
         (productive && !edits.is_empty()).then_some(edits)
     }
 
-    /// The constant `root` is, made where no chain copied alike has one.
     fn constant(&mut self, program: &mut Program, id: FnId, root: &Root) -> FnId {
         let (body, result) = chain(program, root);
         let key = shape(program, body);
         *self.lifted.entry(key).or_insert_with(|| {
             let name = format!("{}.closed", program.name(program.function(id).name));
             let constant = program.declare(&name, &[], result);
-            program.replace_bodies(vec![(constant, body)]);
+            program.replace_body(constant, body);
             constant
         })
     }
 
-    /// A copy of the helper `call` calls with its closed arguments worked
-    /// out in it, where that lifts something reading them, made once for
-    /// each helper and arguments alike.
     fn copy(&mut self, program: &mut Program, call: &Closing, depth: usize) -> Option<FnId> {
         let places: Vec<usize> = call.closed.iter().map(|argument| argument.place).collect();
         if !self.would_lift(program, call.callee, places, depth) {
@@ -244,9 +197,6 @@ impl Lifter {
         copy
     }
 
-    /// Whether closed arguments at `places` of `callee` would have
-    /// something lifted read them, in it or in a helper it hands them to:
-    /// its body read once with those parameters given, nothing copied.
     fn would_lift(
         &mut self,
         program: &Program,
@@ -257,7 +207,7 @@ impl Lifter {
         if depth >= DEPTH
             || callee == self.entry
             || self.recursive[callee.index()]
-            || self.answered[callee.index()]
+            || self.recognized[callee.index()]
         {
             return false;
         }
@@ -282,8 +232,6 @@ impl Lifter {
         would
     }
 
-    /// `callee` copied with each of `closed`'s parameters worked out first
-    /// in its body, where lifting in the copy reads them.
     fn specialized(
         &mut self,
         program: &mut Program,
@@ -312,25 +260,20 @@ impl Lifter {
             .function(callee)
             .body()
             .expect("a helper copied has a body");
-        let answer = copy::into(program, body, locals, &mut scope, None);
-        let whole = copy::close(program, scope, answer);
-        program.replace_bodies(vec![(copy, whole)]);
+        let result = copy::into(program, body, locals, &mut scope, None);
+        let whole = copy::close(program, scope, result);
+        program.replace_body(copy, whole);
         let lifted = self.function(program, copy, Some(&fresh), depth + 1)?;
-        program.replace_bodies(vec![(copy, lifted)]);
+        program.replace_body(copy, lifted);
         Some(copy)
     }
 }
 
-/// What an edit writes where an expression was.
 enum Edit {
-    /// A call of the constant a closed chain became.
     Constant(FnId),
-    /// A call of a helper's copy, handed the arguments at these places.
     Copy(FnId, Vec<usize>),
 }
 
-/// An open call handing its callee some closed arguments: the call, the
-/// arguments, and for each closed one its place and its chain.
 struct Closing {
     expr: ExprId,
     callee: FnId,
@@ -338,23 +281,18 @@ struct Closing {
     closed: Vec<Argument>,
 }
 
-/// A closed argument: its place, its chain, and whether it reads a given
-/// parameter.
 struct Argument {
     place: usize,
     chain: Vec<(usize, ExprId)>,
     given: bool,
 }
 
-/// What a local is: open, or closed, bound by the expression given, and
-/// whether working it out does any work.
 #[derive(Clone, Copy, Debug)]
 enum Level {
     Open,
-    /// A parameter taken to be closed, asking what lifting would do were
-    /// it handed a closed argument there.
+    /// Treat this parameter as closed when testing whether a copy would expose
+    /// a lift.
     Given,
-    /// `given` where it reads a given parameter, however far back.
     Closed {
         expr: ExprId,
         work: bool,
@@ -364,20 +302,14 @@ enum Level {
 
 struct Analysis<'a> {
     pure: &'a [bool],
-    /// Each local so far, by level, of the body being read.
     levels: Vec<Level>,
-    /// The closed locals that do work and something open reads.
     roots: Vec<Root>,
-    /// The open calls handing their callee closed arguments.
     calls: Vec<Closing>,
 }
 
-/// A closed local to lift: the expression binding it, and those binding
-/// what it reads, however far back, each with its level, in order.
 struct Root {
     expr: ExprId,
     chain: Vec<(usize, ExprId)>,
-    /// Whether it reads a given parameter.
     given: bool,
 }
 
@@ -389,8 +321,6 @@ impl Analysis<'_> {
         }
     }
 
-    /// Whether every one of `atoms` is closed, noting whether any does
-    /// work or reads a given parameter.
     fn all_closed(&self, atoms: &[Atom], work: &mut bool, given: &mut bool) -> bool {
         atoms.iter().all(|atom| match self.levels[atom.0.index()] {
             Level::Open => false,
@@ -410,7 +340,6 @@ impl Analysis<'_> {
         })
     }
 
-    /// Whether `level` is a given parameter or reads one.
     fn given(&self, level: usize) -> bool {
         match self.levels[level] {
             Level::Given => true,
@@ -419,12 +348,10 @@ impl Analysis<'_> {
         }
     }
 
-    /// The chain binding `level`, as the levels now stand.
     fn chain_of(&self, program: &Program, level: usize) -> Vec<(usize, ExprId)> {
         self.root(program, level).chain
     }
 
-    /// `level` as a root, with what it reads, as the levels now stand.
     fn root(&self, program: &Program, level: usize) -> Root {
         let mut needed = vec![false; level + 1];
         needed[level] = true;
@@ -446,31 +373,28 @@ impl Analysis<'_> {
         }
     }
 
-    /// Read `body`, its levels following those already held, and leave
-    /// them held: a body's own bindings are what a caller numbers next.
     fn body(&mut self, program: &Program, body: Body) {
         for &binding in program.bindings(body.bindings) {
             let level = self.binding(program, binding);
             self.levels.push(level);
         }
-        self.reads(program, body.tail, false);
+        self.reads(program, body.tail);
         if let Expr::Match(..) = program.expr(body.tail) {
             self.arms(program, body.tail);
         }
     }
 
-    /// What binding `id` makes, having noted the closed locals an open one
-    /// reads as roots.
     fn binding(&mut self, program: &Program, id: ExprId) -> Level {
         let level = self.closed(program, id);
-        self.reads(program, id, matches!(level, Level::Closed { .. }));
+        if !matches!(level, Level::Closed { .. }) {
+            self.reads(program, id);
+        }
         if let Expr::Match(..) = program.expr(id) {
             self.arms(program, id);
         }
         level
     }
 
-    /// Read each arm of the match `id`, its fields open.
     fn arms(&mut self, program: &Program, id: ExprId) {
         let Expr::Match(_, arms) = program.expr(id) else {
             return;
@@ -484,7 +408,6 @@ impl Analysis<'_> {
         }
     }
 
-    /// Whether `id`, read where the levels held are in scope, is closed.
     fn closed(&self, program: &Program, id: ExprId) -> Level {
         let mut work = false;
         let mut given = false;
@@ -493,8 +416,7 @@ impl Analysis<'_> {
             Expr::Static(_) => true,
             Expr::Con(_, fields) => all(program.atoms(fields), &mut work),
             Expr::Call(callee, args) => {
-                // A constant is settled where it is; a chain calling one
-                // goes with it.
+                // Calling a constant is already a one-time computation.
                 work = !program.params(callee).is_empty();
                 self.pure[callee.index()]
                     && !matches!(
@@ -516,8 +438,6 @@ impl Analysis<'_> {
         }
     }
 
-    /// Note the call `id` as closing where it hands `callee` any closed
-    /// arguments.
     fn closing(&mut self, program: &Program, id: ExprId, callee: FnId, args: super::Range) {
         let closed: Vec<_> = program
             .atoms(args)
@@ -548,12 +468,7 @@ impl Analysis<'_> {
         }
     }
 
-    /// Note as roots the closed locals that do work and `id` reads, unless
-    /// `id` is closed itself, when what it reads goes with it.
-    fn reads(&mut self, program: &Program, id: ExprId, closed: bool) {
-        if closed {
-            return;
-        }
+    fn reads(&mut self, program: &Program, id: ExprId) {
         if let Expr::Call(callee, args) = program.expr(id) {
             self.closing(program, id, callee, args);
         }
@@ -562,7 +477,7 @@ impl Analysis<'_> {
             if let Level::Closed {
                 work: true, expr, ..
             } = self.levels[level]
-                && structured(program, answers(program, expr))
+                && structured(program, result_type(program, expr))
                 && !self.roots.iter().any(|root| root.expr == expr)
             {
                 let root = self.root(program, level);
@@ -572,8 +487,7 @@ impl Analysis<'_> {
     }
 }
 
-/// The type a closed binding, a call or a construction, answers.
-fn answers(program: &Program, expr: ExprId) -> TypeId {
+fn result_type(program: &Program, expr: ExprId) -> TypeId {
     match program.expr(expr) {
         Expr::Call(callee, _) => program.function(callee).result,
         Expr::Con(ctor, _) => program.ctor(ctor).owner,
@@ -582,10 +496,7 @@ fn answers(program: &Program, expr: ExprId) -> TypeId {
     }
 }
 
-/// Whether a value of `ty` is a structure worth working out once: not a
-/// number, a flag or a word, which simplifying folds where it is written,
-/// and not a list, which fusion would rather walk where it is read than
-/// have built.
+/// Leave scalars to folding and lists to fusion.
 fn structured(program: &Program, ty: TypeId) -> bool {
     match super::type_shape(program, ty) {
         super::TypeShape::Wrapper { field, .. } => structured(program, field),
@@ -599,16 +510,13 @@ fn structured(program: &Program, ty: TypeId) -> bool {
     }
 }
 
-/// The body of the constant `root` is, every closed local it reads copied
-/// before it, and the type it answers.
 fn chain(program: &mut Program, root: &Root) -> (Body, TypeId) {
     (
         chain_body(program, &root.chain),
-        answers(program, root.expr),
+        result_type(program, root.expr),
     )
 }
 
-/// A chain of closed bindings as a body of its own, answering its last.
 fn chain_body(program: &mut Program, chain: &[(usize, ExprId)]) -> Body {
     let last = chain.last().map_or(0, |&(level, _)| level);
     let mut scope = Scope::at(0);
@@ -619,7 +527,7 @@ fn chain_body(program: &mut Program, chain: &[(usize, ExprId)]) -> Body {
     copy::close(program, scope, locals[last])
 }
 
-/// A body written out as numbers, alike where two bodies are copied alike.
+/// Use the same key for structurally identical bodies so they share a constant.
 fn shape(program: &Program, body: Body) -> Vec<usize> {
     let mut out = Vec::new();
     for id in super::walk::within(program, body) {

@@ -1,5 +1,5 @@
 # The arena knows nothing about any bot. `Player(b)` is the whole contract:
-# a player names itself, opens a match with a throw, and answers each of the
+# a player names itself, opens a match with a throw, and returns each of the
 # opponent's throws with a throw and its own next state. Ori calls `open` and
 # `answer` `init` and `get_move`.
 #
@@ -40,7 +40,7 @@ record(tally, Right) -> {right: tally.right + 1, *tally}
 record(tally, Draw) -> {draws: tally.draws + 1, *tally}
 
 # A seated player is its state and the throw it has just made. `seat` opens;
-# `reply` answers what the other side threw.
+# `reply` returns what the other side threw.
 seat(player) -> (
   (throw, state) = player.open()
   {state, last: throw}

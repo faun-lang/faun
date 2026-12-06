@@ -1,4 +1,4 @@
-error: this value is worked out and then thrown away
+error: this expression's result is discarded
  --> only_an_effect_stands_on_a_line_of_its_own.fn:5:3
   |
 5 |   [1, 2].len()

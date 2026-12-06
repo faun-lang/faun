@@ -1,11 +1,7 @@
-//! Structural arithmetic recognition, and the count of a sequence. Names are
-//! never consulted.
+//! Recognize arithmetic and sequence length from induction equations.
 //!
-//! Each check is an induction equation: evaluate the nonrecursive part of
-//! a definition on zero/successor cases, leaving recursive calls opaque,
-//! then compare with the equation for the operation. A near miss does not
-//! become an instruction. Let aliases and nonrecursive helpers disappear
-//! in this bounded normalization; an opaque/bodyless call makes it fail.
+//! Bounded normalization removes aliases and expands nonrecursive helpers. A
+//! bodyless call prevents recognition.
 
 use num_bigint::BigUint;
 use num_traits::{One, Zero};
@@ -24,8 +20,7 @@ enum Term {
     Constructor(CtorId, Vec<Self>),
     Recursive(Vec<Self>),
     Known(Operation, Vec<Self>),
-    /// A call of a definition recognised as a bitwise walk: see
-    /// [`accumulator`].
+    /// The recursive bitwise call remains opaque during normalization.
     Walk(Operation, Vec<Self>),
     Match(Box<Self>, Vec<(CtorId, Self)>),
 }
@@ -58,12 +53,8 @@ pub(super) fn natural(program: &Program, ty: TypeId) -> Option<(CtorId, CtorId)>
 
 pub(super) fn recognise(program: &Program) -> Vec<Option<Operation>> {
     let mut found = vec![None; program.functions().len()];
-    // Bitwise walks, which take four arguments and are no operation of
-    // their own: only a call of one handed a place of one and nothing
-    // built is.
     let mut walks = vec![None; found.len()];
-    // Dependencies (mul on add, div on mod and equality) can be declared in
-    // any order. Every successful round adds at least one fact.
+    // Arithmetic dependencies can be declared in either order.
     loop {
         let mut changed = false;
         for at in 0..found.len() {
@@ -130,8 +121,6 @@ fn recognise_one(program: &Program, id: FnId, facts: &[Option<Operation>]) -> Op
     None
 }
 
-/// A walk started from its identity: a place of one and nothing built for
-/// a bitwise one, and one built for a power.
 fn started(
     program: &Program,
     id: FnId,
@@ -152,7 +141,6 @@ fn started(
     (args[..2] == [a, b] && args[2..] == start).then_some(op)
 }
 
-/// How a walk of `arity` numbers, answering one, is normalized.
 fn walk<'a>(
     program: &'a Program,
     id: FnId,
@@ -172,26 +160,13 @@ fn walk<'a>(
     Normal::new(program, id, facts, *ty)
 }
 
-/// A bitwise walk: `f(a, b, place, built)` is `built + place * (a op b)`
-/// for `op` an and, an or or an exclusive or, taking a bit of each at a
-/// time from the bottom:
-///
-/// ```text
-/// f(0, b, place, built)     = built + place * (0 op b)
-/// f(a, 0, place, built)     = built + place * (a op 0)
-/// f(a, b, place, built)     = f(a / 2, b / 2, place * 2, built + place * bit)
-/// ```
-///
-/// where `bit` reads only `a % 2` and `b % 2`, and is their `op` for each
-/// of the four ways they can be. Halving `a` each step is what makes the
-/// last line an induction, so these equations are the operation: nothing
-/// here is sampled.
+/// The bitwise invariant is `built + place * (a op b)`.
 fn accumulator(program: &Program, id: FnId, facts: &[Option<Operation>]) -> Option<Operation> {
     let normal = walk(program, id, facts, 4)?;
     let [a, b, place, built] = [0, 1, 2, 3].map(Term::Variable);
-    let from_nought =
+    let zero_input =
         canonical(normal.run(vec![zero(), b.clone(), place.clone(), built.clone()])?);
-    let to_nought =
+    let zero_output =
         canonical(normal.run(vec![succ(a.clone()), zero(), place.clone(), built.clone()])?);
     let bit = halving(&normal)?;
     let two = Term::Number(BigUint::from(2u8));
@@ -208,7 +183,7 @@ fn accumulator(program: &Program, id: FnId, facts: &[Option<Operation>]) -> Opti
             } else {
                 (sum_with(product(&b)), sum_with(product(&succ(a.clone()))))
             };
-            let answers = BITS.map(|(x, y)| {
+            let results = BITS.map(|(x, y)| {
                 let set = op.calculate(&BigUint::from(x), &BigUint::from(y));
                 if set.is_some_and(|n| !n.is_zero()) {
                     place.clone()
@@ -216,16 +191,12 @@ fn accumulator(program: &Program, id: FnId, facts: &[Option<Operation>]) -> Opti
                     zero()
                 }
             });
-            from_nought == from && to_nought == to && table == answers
+            zero_input == from && zero_output == to && table == results
         })
 }
 
-/// The four ways two bits can be.
 const BITS: [(u8, u8); 4] = [(0, 0), (0, 1), (1, 0), (1, 1)];
 
-/// What a bitwise walk adds for a step of two numbers above nought, which
-/// must halve both, double the place, and add to what was built, with each
-/// remainder taken apart over sums and products so it reads bits.
 fn halving(normal: &Normal<'_>) -> Option<Term> {
     let [a, b, place, built] = [0, 1, 2, 3].map(Term::Variable);
     let two = Term::Number(BigUint::from(2u8));
@@ -256,18 +227,7 @@ fn halving(normal: &Normal<'_>) -> Option<Term> {
     }
 }
 
-/// A power by squaring: `f(base, exponent, built)` is
-/// `built * base ^ exponent`, a bit of the exponent at a time:
-///
-/// ```text
-/// f(base, 0, built) = built
-/// f(base, 1, built) = built * base
-/// f(base, e, built) = f(base * base, e / 2, e % 2 == 1 ? built * base : built)
-/// ```
-///
-/// where the last may also answer for one. As for [`accumulator`], halving
-/// the exponent makes these an induction on it, and the choice reads only
-/// `e % 2`, so it is checked for both of the two ways it can be.
+/// Exponentiation by squaring maintains `built * base^exponent`.
 fn exponentiation(program: &Program, id: FnId, facts: &[Option<Operation>]) -> Option<Operation> {
     let normal = walk(program, id, facts, 3)?;
     let [base, exponent, built] = [0, 1, 2].map(Term::Variable);
@@ -278,7 +238,6 @@ fn exponentiation(program: &Program, id: FnId, facts: &[Option<Operation>]) -> O
         return None;
     }
     let squared = times(&base);
-    // A step of the exponent `e`, with `e % 2` as each of its two ways.
     let stepped = |e: Term, odd: &[u8]| {
         let Some(Term::Recursive(step)) = normal.run(vec![base.clone(), e.clone(), built.clone()])
         else {
@@ -307,8 +266,8 @@ fn exponentiation(program: &Program, id: FnId, facts: &[Option<Operation>]) -> O
     stepped(succ(succ(exponent)), &[0, 1]).then_some(Operation::Pow)
 }
 
-/// A term with the operands of each commutative operation in one order,
-/// so two spellings of one sum compare equal.
+/// Sort commutative operands so the written operand order cannot prevent
+/// recognition.
 fn canonical(term: Term) -> Term {
     match term {
         Term::Known(op, args) => {
@@ -337,10 +296,6 @@ fn canonical(term: Term) -> Term {
     }
 }
 
-/// `term` with each remainder of a sum or product by a number known
-/// outright taken of the operands too, which is the same number:
-/// `(u + v) % m` is `(u % m + v % m) % m`. So a bit read off a sum reads
-/// the bits it is a sum of.
 fn distribute(term: Term) -> Term {
     let each = |args: Vec<Term>| args.into_iter().map(distribute).collect::<Vec<_>>();
     match term {
@@ -374,7 +329,6 @@ fn distribute(term: Term) -> Term {
     }
 }
 
-/// `term` with each of `by`'s terms, compared canonically, a number.
 fn replace(term: &Term, by: &[(&Term, u8)]) -> Term {
     let canon = canonical(term.clone());
     if let Some((_, n)) = by.iter().find(|(from, _)| **from == canon) {
@@ -397,9 +351,6 @@ fn replace(term: &Term, by: &[(&Term, u8)]) -> Term {
     }
 }
 
-/// Work out what numbers known outright say: each operation of two of
-/// them, a product by nought or one, a sum with nought, and the arm of a
-/// match a known tag selects.
 fn simplify(term: Term) -> Term {
     match term {
         Term::Known(op, args) => simplify_known(op, args.into_iter().map(simplify).collect()),
@@ -423,7 +374,6 @@ fn simplify(term: Term) -> Term {
     }
 }
 
-/// An operation on operands already simplified.
 fn simplify_known(op: Operation, args: Vec<Term>) -> Term {
     let number = |term: &Term| match term {
         Term::Number(n) => Some(n.clone()),
@@ -451,8 +401,6 @@ fn simplify_known(op: Operation, args: Vec<Term>) -> Term {
     Term::Known(op, args)
 }
 
-/// Which definitions answer a question about a sequence, given which are
-/// already recognised arithmetic.
 pub(super) fn recognise_sequences(
     program: &Program,
     facts: &[Option<Operation>],
@@ -463,9 +411,6 @@ pub(super) fn recognise_sequences(
     super::sequence::recognise(program, &counts)
 }
 
-/// A count of a sequence: nought for the empty one, and one more than the
-/// count of the rest for a step. The element is a variable the answer must
-/// not mention, so a definition reading it counts something else.
 fn length(program: &Program, id: FnId, facts: &[Option<Operation>]) -> bool {
     let [sequence] = program.params(id) else {
         return false;
@@ -498,8 +443,8 @@ fn length(program: &Program, id: FnId, facts: &[Option<Operation>]) -> bool {
             .is_some_and(|step| counts.contains(&step))
 }
 
-// The checks needing two constructor columns are separate: failing to
-// normalize a single-column equation is not evidence against these.
+// Failure to normalize a single-column equation does not rule out a two-column
+// equation.
 pub(super) fn recognise_columns(
     program: &Program,
     id: FnId,
@@ -588,7 +533,6 @@ struct Normal<'a> {
     program: &'a Program,
     id: FnId,
     facts: &'a [Option<Operation>],
-    /// Which definitions are bitwise walks, whose calls are left as terms.
     walks: &'a [Option<Operation>],
     nil: CtorId,
     cons: CtorId,
@@ -615,22 +559,15 @@ impl<'a> Normal<'a> {
         Self { walks, ..self }
     }
 
-    /// Normalize this definition's body at `args`, within a budget that
-    /// each expression visited and each part of a term copied spends: a
-    /// term is copied each time it is read, so `n + n` holds two of `n`,
-    /// and paying by size keeps a body that doubles what it is handed from
-    /// building more than the budget.
+    /// The budget bounds normalization of expanded helper calls.
     fn run(&self, mut args: Vec<Term>) -> Option<Term> {
         self.body(self.program.function(self.id).body()?, &mut args, &mut 1024)
     }
-    /// Normalize `body` with `locals` in scope, leaving `locals` as it
-    /// found them: an arm's fields and bindings are pushed for its body and
-    /// popped after, rather than every local copied for each arm.
     fn body(&self, body: Body, locals: &mut Vec<Term>, fuel: &mut u32) -> Option<Term> {
         let mark = locals.len();
-        let answer = self.bound(body, locals, fuel);
+        let result = self.bound(body, locals, fuel);
         locals.truncate(mark);
-        answer
+        result
     }
     fn bound(&self, body: Body, locals: &mut Vec<Term>, fuel: &mut u32) -> Option<Term> {
         for &binding in self.program.bindings(body.bindings) {
@@ -717,12 +654,11 @@ impl<'a> Normal<'a> {
                 .find(|arm| arm.ctor == ctor)?;
             let mark = locals.len();
             locals.extend(fields);
-            let answer = self.body(arm.body, locals, fuel);
+            let result = self.body(arm.body, locals, fuel);
             locals.truncate(mark);
-            return answer;
+            return result;
         }
-        // Only an enum can be normalized without knowing its value;
-        // fields of an unknown inductive value have no substitution.
+        // Only enums can be normalized without a known scrutinee.
         let mut choices = Vec::new();
         for arm in self.program.arms(arms) {
             if !self.program.fields(arm.ctor).is_empty() {
@@ -734,7 +670,6 @@ impl<'a> Normal<'a> {
     }
 }
 
-/// `term`, a unit of `fuel` spent for each of its parts.
 fn copied(term: &Term, fuel: &mut u32) -> Option<Term> {
     paid(term, fuel)?;
     Some(term.clone())
@@ -756,8 +691,6 @@ fn paid(term: &Term, fuel: &mut u32) -> Option<()> {
     }
 }
 
-/// A definition of natural monus over `number`, in the shape recognized as
-/// one.
 pub(super) fn write_monus(program: &mut Program, number: TypeId) -> FnId {
     let TypeShape::Natural { empty, push, .. } = type_shape(program, number) else {
         unreachable!("monus is over a natural");

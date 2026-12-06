@@ -14,18 +14,19 @@
 //! words and the bits between them. A quotient and a remainder, which are
 //! rare this wide, go through a natural and back.
 //!
-//! A routine handed or answering a number wider than a word is handed or
+//! A routine passed or answering a number wider than a word is passed or
 //! answers it as words, the least significant first, as anything else here
 //! holds one: a 64-bit clock reading on a 32-bit machine is two words,
 //! which its target fills, and a deadline to sleep until is two, which its
-//! target reads. The logical entry is handed what fits its word, so what a
+//! target reads. The logical entry is passed what fits its word, so what a
 //! target hands it is never split.
 
+use super::{BufferMove, BufferPosition, BufferSlice};
 use num_bigint::BigUint;
 
 use barb::index::append_range;
 
-use super::digits::{add_carry, mul_halves, sub_borrow};
+use super::digits::{CarriedDigit, WideProduct, add_carry, mul_halves, sub_borrow};
 use super::rewrite::{self, Declarations, Rebuild};
 use super::{
     Binary, Builder, Class, Direction, Exit, FunctionId, Op, Program, Range, Relation, ShapeId,
@@ -65,7 +66,7 @@ impl Widths {
     /// needs.
     fn words(self, class: Class) -> usize {
         match class {
-            Class::Held(_) => class
+            Class::Bounded(_) => class
                 .width()
                 .filter(|&bits| bits > self.word_bits)
                 .map_or(1, |bits| usize::from(bits.div_ceil(self.word_bits))),
@@ -85,14 +86,43 @@ impl Widths {
     }
 }
 
+struct CallSite {
+    function: FunctionId,
+    args: Range,
+}
+
+struct SplitShape {
+    shape: ShapeId,
+    starts: Vec<u32>,
+}
+
+struct DivisionWords {
+    result: usize,
+    operands: usize,
+}
+
+impl DivisionWords {
+    const fn new(result: usize, operands: usize) -> Self {
+        Self { result, operands }
+    }
+}
+
+struct ShortDivision {
+    quotient: Vec<ValueId>,
+    remainder: ValueId,
+}
+
 /// A sum, a difference or a monus of the words `x` and `y`, word to word,
-/// carrying or borrowing. A monus is nought where the right was the larger:
+/// carrying or borrowing. A monus is zero where the right was the larger:
 /// every word times one where nothing was left owing.
 fn carried(b: &mut Builder, op: Binary, x: &[ValueId], y: &[ValueId]) -> Vec<ValueId> {
     let mut carry = b.constant(W, 0);
     let mut out = Vec::with_capacity(x.len());
     for (&x, &y) in x.iter().zip(y) {
-        let (word, next) = if op == Binary::Add {
+        let CarriedDigit {
+            digit: word,
+            carry: next,
+        } = if op == Binary::Add {
             add_carry(b, x, y, carry)
         } else {
             sub_borrow(b, x, y, carry)
@@ -205,7 +235,7 @@ impl Split {
     }
 
     /// The old value `old` as `n` words: its own words, or the one value it
-    /// is, each padded with noughts or cut to `n`.
+    /// is, each padded with zeros or cut to `n`.
     fn words(
         &self,
         rebuild: &Rebuild<'_>,
@@ -299,7 +329,9 @@ impl Split {
         &self,
         rebuild: &Rebuild<'_>,
         b: &mut Builder,
-        (op, left, right): (Binary, ValueId, ValueId),
+        op: Binary,
+        left: ValueId,
+        right: ValueId,
         class: Class,
     ) -> Vec<ValueId> {
         let source = rebuild.source();
@@ -323,13 +355,13 @@ impl Split {
             }
             Binary::Div | Binary::Mod => {
                 let x = self.words(rebuild, b, left, all);
-                self.divided(rebuild, b, (op, &x, right), (own, all))
+                self.divided(rebuild, b, op, &x, right, DivisionWords::new(own, all))
             }
             Binary::MulHigh => unreachable!("a high product is of words, never split"),
             Binary::ShiftUp | Binary::ShiftDown => {
                 unreachable!("a shift wider than a word is expanded before splitting")
             }
-            // Each word of the answer is the same words' answer.
+            // Each word of the result is the same words' answer.
             Binary::And | Binary::Or | Binary::Xor => {
                 let x = self.words(rebuild, b, left, n);
                 let y = self.words(rebuild, b, right, n);
@@ -349,8 +381,13 @@ impl Split {
         &self,
         rebuild: &Rebuild<'_>,
         b: &mut Builder,
-        (op, x, right): (Binary, &[ValueId], ValueId),
-        (own, all): (usize, usize),
+        op: Binary,
+        x: &[ValueId],
+        right: ValueId,
+        DivisionWords {
+            result: own,
+            operands: all,
+        }: DivisionWords,
     ) -> Vec<ValueId> {
         let short = rebuild
             .source()
@@ -361,25 +398,28 @@ impl Split {
             let y = self.words(rebuild, b, right, all);
             let x = self.natural(b, x);
             let y = self.natural(b, &y);
-            let answer = b.binary(op, x, y);
-            return self.natural_words(b, answer, own);
+            let result = b.binary(op, x, y);
+            return self.natural_words(b, result, own);
         }
         let d = rebuild.value(right);
         let d = if b.class(d) == W { d } else { b.convert(W, d) };
-        let (quotient, left) = self.short(b, x, d);
+        let ShortDivision {
+            quotient,
+            remainder: left,
+        } = self.short(b, x, d);
         if op == Binary::Div {
             return quotient;
         }
-        // What is left fits a word, but by nought it is all of `x`, as a
-        // remainder by nought is.
+        // What is left fits a word, but by zero it is all of `x`, as a
+        // remainder by zero is.
         let zero = b.constant(W, 0);
-        let by_nought = b.compare(Relation::Equal, d, zero);
+        let by_zero = b.compare(Relation::Equal, d, zero);
         let one = b.constant(W, 1);
-        let by_some = b.binary(Binary::Sub, one, by_nought);
+        let by_some = b.binary(Binary::Sub, one, by_zero);
         x.iter()
             .enumerate()
             .map(|(at, &word)| {
-                let whole = b.binary(Binary::Mul, word, by_nought);
+                let whole = b.binary(Binary::Mul, word, by_zero);
                 if at == 0 {
                     let kept = b.binary(Binary::Mul, left, by_some);
                     b.binary(Binary::Add, kept, whole)
@@ -393,9 +433,9 @@ impl Split {
     /// The words of `x` divided by `d`, which fits half a word, and what is
     /// left: half a word at a time from the top, so each step divides what
     /// is left, below `d`, and the next half word, which together fit a
-    /// word. By nought each step answers nought, as a word's quotient does,
+    /// word. By zero each step answers zero, as a word's quotient does,
     /// and what is left is not the remainder, which the caller makes `x`.
-    fn short(&self, b: &mut Builder, x: &[ValueId], d: ValueId) -> (Vec<ValueId>, ValueId) {
+    fn short(&self, b: &mut Builder, x: &[ValueId], d: ValueId) -> ShortDivision {
         let bits = self.word_bits() / 2;
         let base = b.constant(W, 1 << bits);
         let mut left = b.constant(W, 0);
@@ -413,7 +453,10 @@ impl Split {
             let upper = b.shift(W, Direction::Up, halves[1], bits);
             quotient[at] = b.binary(Binary::Add, upper, halves[0]);
         }
-        (quotient, left)
+        ShortDivision {
+            quotient,
+            remainder: left,
+        }
     }
 
     /// The low `x.len()` words of `x * y`, the schoolbook way.
@@ -424,8 +467,11 @@ impl Split {
         for (i, &xi) in x.iter().enumerate() {
             let mut carry = zero;
             for (j, &yj) in y.iter().enumerate().take(n - i) {
-                let (low, high) = mul_halves(b, xi, yj, self.word_bits());
-                let (sum, carried) = add_carry(b, out[i + j], low, carry);
+                let WideProduct { low, high } = mul_halves(b, xi, yj, self.word_bits());
+                let CarriedDigit {
+                    digit: sum,
+                    carry: carried,
+                } = add_carry(b, out[i + j], low, carry);
                 out[i + j] = sum;
                 carry = b.binary(Binary::Add, high, carried);
             }
@@ -437,7 +483,9 @@ impl Split {
         &self,
         rebuild: &Rebuild<'_>,
         b: &mut Builder,
-        (relation, left, right): (Relation, ValueId, ValueId),
+        relation: Relation,
+        left: ValueId,
+        right: ValueId,
     ) -> ValueId {
         let source = rebuild.source();
         let n = self
@@ -446,30 +494,32 @@ impl Split {
             .max(self.widths.words(source.class(right)));
         let x = self.words(rebuild, b, left, n);
         let y = self.words(rebuild, b, right, n);
-        let mut answer = b.constant(W, u64::from(relation == Relation::Equal));
+        let mut result = b.constant(W, u64::from(relation == Relation::Equal));
         for (&x, &y) in x.iter().zip(&y) {
             let same = b.compare(Relation::Equal, x, y);
-            answer = match relation {
+            result = match relation {
                 Relation::FloatNotAbove(_) => unreachable!("float operands fit a native word"),
                 // Equal where every word is.
-                Relation::Equal => b.binary(Binary::Mul, answer, same),
+                Relation::Equal => b.binary(Binary::Mul, result, same),
                 // Less where this word is, or where it is the same and what
                 // is below it is: words taken from the least up.
                 Relation::Less => {
                     let less = b.compare(Relation::Less, x, y);
-                    let below = b.binary(Binary::Mul, same, answer);
+                    let below = b.binary(Binary::Mul, same, result);
                     b.binary(Binary::Add, less, below)
                 }
             };
         }
-        answer
+        result
     }
 
     fn shift(
         &self,
         rebuild: &Rebuild<'_>,
         b: &mut Builder,
-        (direction, value, by): (Direction, ValueId, u16),
+        direction: Direction,
+        value: ValueId,
+        by: u16,
         class: Class,
     ) -> Vec<ValueId> {
         let bits = self.word_bits();
@@ -544,12 +594,7 @@ impl Split {
 
     /// `shape` with each wide leaf as its words, and where each old leaf
     /// begins in it; nothing where no leaf is wide.
-    fn shape(
-        &self,
-        b: &mut Builder,
-        source: &Program,
-        shape: ShapeId,
-    ) -> Option<(ShapeId, Vec<u32>)> {
+    fn shape(&self, b: &mut Builder, source: &Program, shape: ShapeId) -> Option<SplitShape> {
         let classes = source.shaped(shape);
         if classes.iter().all(|&class| self.widths.words(class) == 1) {
             return None;
@@ -560,25 +605,29 @@ impl Split {
             starts.push(at);
             at += u32::try_from(self.widths.words(class)).expect("few words");
         }
-        Some((b.shape(&self.widths.expanded(classes)), starts))
+        Some(SplitShape {
+            shape: b.shape(&self.widths.expanded(classes)),
+            starts,
+        })
     }
 
     /// A field of an object or element of `shape` as `read` answers each
     /// leaf of its split shape: one value, or a wide one's words.
     fn field(
         &self,
-        (class, index): (Class, u32),
-        (shape, starts): (ShapeId, &[u32]),
-        read: &mut dyn FnMut((Class, ShapeId), u32) -> ValueId,
+        class: Class,
+        index: u32,
+        starts: &[u32],
+        mut read: impl FnMut(Class, u32) -> ValueId,
     ) -> Vec<ValueId> {
         let start = starts[usize::try_from(index).expect("an index fits")];
         match self.widths.words(class) {
-            1 => vec![read((class, shape), start)],
-            n => (start..).take(n).map(|at| read((W, shape), at)).collect(),
+            1 => vec![read(class, start)],
+            n => (start..).take(n).map(|at| read(W, at)).collect(),
         }
     }
 
-    /// The fields handed to an object or element of `shape`, each wide one
+    /// The fields passed to an object or element of `shape`, each wide one
     /// as its words.
     fn fields(
         &self,
@@ -628,7 +677,7 @@ impl Split {
         changed.then(|| {
             b.known_object(super::Known {
                 tag: known.tag,
-                shape: split.map_or(known.shape, |(shape, _)| shape),
+                shape: split.map_or(known.shape, |split| split.shape),
                 count: known.count,
                 leaves: super::KnownLeaves::new(leaves),
             })
@@ -647,16 +696,19 @@ impl Split {
         let split = |b: &mut Builder, shape| self.shape(b, source, shape);
         Some(match op {
             Op::Cell { tag, fields, shape } => {
-                let (split, _) = split(b, shape)?;
+                let split = split(b, shape)?.shape;
                 let fields = self.fields(rebuild, b, source.values(fields), shape);
                 vec![b.cell(tag, split, &fields)]
             }
             Op::CellField { cell, index, shape } => {
-                let (split, starts) = split(b, shape)?;
+                let SplitShape {
+                    shape: split,
+                    starts,
+                } = split(b, shape)?;
                 let cell = v(cell);
                 let class = source.shaped(shape)[usize::try_from(index).expect("fits")];
-                self.field((class, index), (split, &starts), &mut |held, at| {
-                    b.cell_field(held, cell, at)
+                self.field(class, index, &starts, |bounded, at| {
+                    b.cell_field(bounded, split, cell, at)
                 })
             }
             Op::BufferField {
@@ -665,44 +717,47 @@ impl Split {
                 index,
                 shape,
             } => {
-                let (split, starts) = split(b, shape)?;
-                let at_buffer = (v(buffer), v(start));
+                let SplitShape {
+                    shape: split,
+                    starts,
+                } = split(b, shape)?;
+                let at_buffer = BufferPosition::new(v(buffer), v(start));
                 let class = source.shaped(shape)[usize::try_from(index).expect("fits")];
-                self.field((class, index), (split, &starts), &mut |held, at| {
-                    b.buffer_field(held, at_buffer, at)
+                self.field(class, index, &starts, |bounded, at| {
+                    b.buffer_field(bounded, split, at_buffer, at)
                 })
             }
             Op::BufferPush { operands, shape } => {
-                let (split, _) = split(b, shape)?;
+                let split = split(b, shape)?.shape;
                 let operands = source.values(operands);
                 let (sequence, fields) = operands.split_at(3);
                 let fields = self.fields(rebuild, b, fields, shape);
                 b.buffer_push(
-                    (v(sequence[0]), v(sequence[1]), v(sequence[2])),
+                    BufferSlice::new(v(sequence[0]), v(sequence[1]), v(sequence[2])),
                     split,
                     &fields,
                 )
                 .to_vec()
             }
             Op::BufferAppend { operands, shape } => {
-                let (split, _) = split(b, shape)?;
+                let split = split(b, shape)?.shape;
                 let operands = source.values(operands);
                 let (sequence, fields) = operands.split_at(3);
                 let fields = self.fields(rebuild, b, fields, shape);
                 b.buffer_append(
-                    (v(sequence[0]), v(sequence[1]), v(sequence[2])),
+                    BufferSlice::new(v(sequence[0]), v(sequence[1]), v(sequence[2])),
                     split,
                     &fields,
                 )
                 .to_vec()
             }
             Op::BufferReplace { operands, shape } => {
-                let (split, _) = split(b, shape)?;
+                let split = split(b, shape)?.shape;
                 let operands = source.values(operands);
                 let (sequence, fields) = operands.split_at(4);
                 let fields = self.fields(rebuild, b, fields, shape);
                 b.buffer_replace(
-                    (v(sequence[0]), v(sequence[1]), v(sequence[2])),
+                    BufferSlice::new(v(sequence[0]), v(sequence[1]), v(sequence[2])),
                     v(sequence[3]),
                     split,
                     &fields,
@@ -710,13 +765,17 @@ impl Split {
                 .to_vec()
             }
             Op::BufferMove { operands, shape } => {
-                let (split, _) = split(b, shape)?;
+                let split = split(b, shape)?.shape;
                 let o = rebuild.args(operands);
-                b.buffer_move((o[0], o[1], o[2]), (o[3], o[4], o[5]), split)
-                    .to_vec()
+                b.buffer_move(
+                    BufferSlice::new(o[0], o[1], o[2]),
+                    BufferMove::new(o[3], o[4], o[5]),
+                    split,
+                )
+                .to_vec()
             }
             Op::BufferEmpty { shape } => {
-                let (split, _) = split(b, shape)?;
+                let split = split(b, shape)?.shape;
                 vec![b.buffer_empty(split)]
             }
             Op::Known(id) => {
@@ -729,18 +788,19 @@ impl Split {
                 vec![b.push_known(split, class)]
             }
             Op::BufferPrepend { operands, shape } | Op::BufferExtend { operands, shape } => {
-                let (split, _) = split(b, shape)?;
+                let split = split(b, shape)?.shape;
                 let o = rebuild.args(operands);
-                let (first, then) = ((o[0], o[1], o[2]), (o[3], o[4], o[5]));
-                let answered = if matches!(op, Op::BufferPrepend { .. }) {
+                let first = BufferSlice::new(o[0], o[1], o[2]);
+                let then = BufferSlice::new(o[3], o[4], o[5]);
+                let returned = if matches!(op, Op::BufferPrepend { .. }) {
                     b.buffer_prepend(first, then, split)
                 } else {
                     b.buffer_extend(first, then, split)
                 };
-                answered.to_vec()
+                returned.to_vec()
             }
             Op::BufferRoom { count, shape } => {
-                let (split, _) = split(b, shape)?;
+                let split = split(b, shape)?.shape;
                 vec![b.buffer_room(v(count), split)]
             }
             Op::BufferAt {
@@ -748,8 +808,8 @@ impl Split {
                 start,
                 shape,
             } => {
-                let (split, _) = split(b, shape)?;
-                vec![b.buffer_at((v(buffer), v(start)), split)]
+                let split = split(b, shape)?.shape;
+                vec![b.buffer_at(BufferPosition::new(v(buffer), v(start)), split)]
             }
             _ => return None,
         })
@@ -785,47 +845,47 @@ impl Split {
                 self.constant(b, value, n)
             }
             Op::Convert { value } if wide_result || self.wide(rebuild, value) => {
-                let class = result_class.expect("a conversion answers");
+                let class = result_class.expect("a conversion must have a result class");
                 self.convert(rebuild, b, value, class)
             }
             Op::Binary { op, left, right }
                 if wide_result || self.wide(rebuild, left) || self.wide(rebuild, right) =>
             {
-                let class = result_class.expect("arithmetic answers");
-                self.binary(rebuild, b, (op, left, right), class)
+                let class = result_class.expect("arithmetic must have a result class");
+                self.binary(rebuild, b, op, left, right, class)
             }
             Op::Compare {
                 relation,
                 left,
                 right,
             } if self.wide(rebuild, left) || self.wide(rebuild, right) => {
-                vec![self.compare(rebuild, b, (relation, left, right))]
+                vec![self.compare(rebuild, b, relation, left, right)]
             }
             Op::Shift {
                 direction,
                 value,
                 by,
             } if wide_result || self.wide(rebuild, value) => {
-                let class = result_class.expect("a shift answers");
-                self.shift(rebuild, b, (direction, value, by), class)
+                let class = result_class.expect("a shift must have a result class");
+                self.shift(rebuild, b, direction, value, by, class)
             }
             _ => return None,
         })
     }
 
     /// Whether a call is rebuilt in words: every call to a defined
-    /// function, and a call to a routine handed or answering something
+    /// function, and a call to a routine passed or answering something
     /// wider than a word. A call to a routine with nothing that wide is left
     /// as it stands.
     fn splits_call(
         &self,
         rebuild: &Rebuild<'_>,
-        (function, args): (FunctionId, Range),
-        wide_result: bool,
+        CallSite { function, args }: CallSite,
+        results: &[ValueId],
     ) -> bool {
         let source = rebuild.source();
         source.function(function).external().is_none()
-            || wide_result
+            || results.iter().any(|&result| self.wide(rebuild, result))
             || source.values(args).iter().any(|&v| self.wide(rebuild, v))
     }
 
@@ -833,30 +893,31 @@ impl Split {
         &mut self,
         rebuild: &Rebuild<'_>,
         b: &mut Builder,
-        (function, args): (FunctionId, Range),
+        CallSite { function, args }: CallSite,
         results: &[ValueId],
     ) {
         let source = rebuild.source();
         let declared = source.function(function);
         let params = source.signature(declared.params).to_vec();
         let args = self.crossing(rebuild, b, source.values(args), &params);
-        let answered = b.call(function, &args);
+        let returned = b.call(function, &args);
         let classes = declared.returns.classes();
         let classes = source.signature(classes).to_vec();
-        self.grouped(rebuild, results, &classes, &answered);
+        self.grouped(rebuild, results, &classes, &returned);
     }
 
     fn if_(
         &mut self,
         rebuild: &Rebuild<'_>,
         b: &mut Builder,
-        (condition, then_region, else_region): (ValueId, super::RegionId, super::RegionId),
+        condition: ValueId,
+        [then_region, else_region]: [super::RegionId; 2],
         results: &[ValueId],
     ) {
         let classes = rebuild.classes(results);
         self.yields.push(classes.clone());
         let expanded = self.widths.expanded(&classes);
-        let answered = {
+        let returned = {
             let pass = std::cell::RefCell::new(&mut *self);
             b.if_(
                 rebuild.value(condition),
@@ -866,14 +927,15 @@ impl Split {
             )
         };
         self.yields.pop();
-        self.grouped(rebuild, results, &classes, &answered);
+        self.grouped(rebuild, results, &classes, &returned);
     }
 
     fn loop_(
         &mut self,
         rebuild: &Rebuild<'_>,
         b: &mut Builder,
-        (initial, body): (Range, super::RegionId),
+        initial: Range,
+        body: super::RegionId,
         results: &[ValueId],
     ) {
         let source = rebuild.source();
@@ -884,7 +946,7 @@ impl Split {
             .iter()
             .zip(&state)
             .flat_map(|(&value, &class)| match self.widths.words(class) {
-                // A loop goes round at the classes it was written with.
+                // A loop iterates at the classes it was written with.
                 1 => {
                     let value = rebuild.value(value);
                     vec![if b.class(value) == class {
@@ -898,12 +960,12 @@ impl Split {
             .collect();
         let classes = rebuild.classes(results);
         self.loops.push((state.clone(), classes.clone()));
-        let answered = b.loop_(&initial, &self.widths.expanded(&classes), |b, params| {
+        let returned = b.loop_(&initial, &self.widths.expanded(&classes), |b, params| {
             let standing = self.opened(&olds, &state, params);
             rebuild.region(b, body, &standing, self);
         });
         self.loops.pop();
-        self.grouped(rebuild, results, &classes, &answered);
+        self.grouped(rebuild, results, &classes, &returned);
     }
 }
 
@@ -918,17 +980,17 @@ impl rewrite::Pass for Split {
                 then_region,
                 else_region,
             } => {
-                self.if_(rebuild, b, (condition, then_region, else_region), results);
+                self.if_(rebuild, b, condition, [then_region, else_region], results);
                 return true;
             }
             Op::Loop { initial, body } => {
-                self.loop_(rebuild, b, (initial, body), results);
+                self.loop_(rebuild, b, initial, body, results);
                 return true;
             }
             Op::Call { function, args }
-                if self.splits_call(rebuild, (function, args), wide_result) =>
+                if self.splits_call(rebuild, CallSite { function, args }, results) =>
             {
-                self.call(rebuild, b, (function, args), results);
+                self.call(rebuild, b, CallSite { function, args }, results);
                 return true;
             }
             Op::Load { .. } | Op::Store { .. } | Op::Float { .. } | Op::Count { .. } => {

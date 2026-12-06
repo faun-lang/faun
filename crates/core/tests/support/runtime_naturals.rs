@@ -94,7 +94,7 @@ fn execute(
 ///
 /// Tests run beside each other, and a process forked by one of them holds
 /// every file the others had open at that moment. The exec of a file so
-/// held is refused until that process is on its way, which is a race
+/// held is rejected until that process is on its way, which is a race
 /// between tests rather than anything a program did.
 fn output(command: &mut std::process::Command) -> std::process::Output {
     for _ in 0..64 {
@@ -102,7 +102,7 @@ fn output(command: &mut std::process::Command) -> std::process::Output {
             Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            held => return held.expect("target runner"),
+            result => return result.expect("target runner"),
         }
     }
     panic!("the target runner stayed busy")
@@ -132,7 +132,7 @@ fn check(target: &dyn Target, runner: Option<&str>) {
 }
 
 /// Ordinary repeated squaring builds 2^128, then divides it back out of a
-/// product with the argument count: the answer is 1 exactly when the count is.
+/// product with the argument count: the result is 1 exactly when the count is.
 const SQUARES: &str = "import std.host {Host}
 
                        square : Nat -> Nat
@@ -155,13 +155,13 @@ const SQUARES: &str = "import std.host {Host}
 
 fn source_check(target: &dyn Target, runner: Option<&str>) {
     let p = faun::lower(SQUARES, target).expect("bounded effect after runtime arithmetic");
-    for wanted in [Binary::Mul, Binary::Div] {
+    for expected_op in [Binary::Mul, Binary::Div] {
         assert!(
             p.functions().iter().filter_map(faun_core::ir::Function::body).any(|body| p.every(body).any(|op| {
                 matches!(*op, faun_core::ir::Op::Binary { op, left, .. }
-                if op == wanted && p.class(left) == Class::Natural)
+                if op == expected_op && p.class(left) == Class::Natural)
             })),
-            "runtime {wanted:?} must survive source optimization"
+            "runtime {expected_op:?} must survive source optimization"
         );
     }
     assert!(

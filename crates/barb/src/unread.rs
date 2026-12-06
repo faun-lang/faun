@@ -31,13 +31,14 @@
 //! parameter nothing reads is handed is pure work nothing needs, which a pass
 //! may leave out even where it would not have come back.
 
+use super::program::FunctionBody;
 use rustc_hash::FxHashMap as HashMap;
 
 use super::copy::{self, Scope};
 use super::{Atom, Body, Expr, ExprId, FnId, Local, Program};
 
 /// Hand each parameter nothing reads its caller's own in place of the value
-/// worked out for it.
+/// evaluated for it.
 pub(crate) fn unread(program: &mut Program) {
     let read = read(program);
     let mut bodies = Vec::new();
@@ -53,12 +54,12 @@ pub(crate) fn unread(program: &mut Program) {
         let locals = (0..params).map(|at| Atom(Local::at(at))).collect();
         let mut edit = |program: &mut Program, _: &mut Scope, _: ExprId, expr: Expr| match expr {
             Expr::Call(callee, args) => {
-                let handed = handed(program, &read, id, callee, program.atoms(args));
-                Expr::Call(callee, program.terms.hold_atoms(handed.into_iter()))
+                let rewritten = rewrite_arguments(program, &read, id, callee, program.atoms(args));
+                Expr::Call(callee, program.terms.store_atoms(rewritten.into_iter()))
             }
             other => other,
         };
-        bodies.push((
+        bodies.push(FunctionBody::new(
             id,
             copy::body(program, body, locals, params, Some(&mut edit)),
         ));
@@ -67,7 +68,7 @@ pub(crate) fn unread(program: &mut Program) {
 }
 
 /// What a call from `within` hands `callee` in place of `args`.
-fn handed(
+fn rewrite_arguments(
     program: &Program,
     read: &[Vec<bool>],
     within: FnId,
@@ -81,7 +82,7 @@ fn handed(
 }
 
 /// Whether `expr`, in `within`'s body, is a call handing a parameter nothing
-/// reads something other than what it would be handed in its place.
+/// reads something other than what it would be passed in its place.
 fn replaces(program: &Program, read: &[Vec<bool>], within: FnId, expr: ExprId) -> bool {
     let Expr::Call(callee, args) = program.expr(expr) else {
         return false;
@@ -117,19 +118,19 @@ fn replacement(
 
 /// Which parameters of each definition are read, by definition.
 fn read(program: &mut Program) -> Vec<Vec<bool>> {
-    let recognised = program.recognised().clone();
+    let known = program.recognised().clone();
     let program = &*program;
     let entry = program.entry();
     let mut reader = Reader {
         program,
-        pure: super::calls::pure(program, &recognised),
+        pure: super::calls::pure(program, &known),
         read: program
             .functions()
             .iter()
             .enumerate()
             .map(|(at, function)| {
                 let id = FnId::at(at);
-                let given = function.body().is_none() || recognised.answered(id) || id == entry;
+                let given = function.body().is_none() || known.is_recognised(id) || id == entry;
                 vec![given; program.params(id).len()]
             })
             .collect(),
@@ -145,7 +146,7 @@ fn read(program: &mut Program) -> Vec<Vec<bool>> {
                 continue;
             };
             let mut locals = vec![false; reader.read[at].len()];
-            reader.body(body, true, &mut locals);
+            reader.body(body, ResultUse::Required, &mut locals);
             for (read, found) in reader.read[at].iter_mut().zip(locals) {
                 if found && !*read {
                     *read = true;
@@ -169,38 +170,48 @@ struct Reader<'a> {
     inert: HashMap<ExprId, bool>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResultUse {
+    Required,
+    Discarded,
+}
+
 impl Reader<'_> {
     /// Mark the locals in scope, `locals`, that `body` reads, where its
-    /// answer is `needed`.
-    fn body(&mut self, body: Body, needed: bool, locals: &mut Vec<bool>) {
+    /// result use is known.
+    fn body(&mut self, body: Body, use_result: ResultUse, locals: &mut Vec<bool>) {
         let base = locals.len();
         let bindings = self.program.bindings(body.bindings);
         locals.resize(base + bindings.len(), false);
-        self.expr(body.tail, needed, locals);
+        self.expr(body.tail, use_result, locals);
         for &id in bindings.iter().rev() {
-            let needed = locals.pop().expect("one local per binding");
-            self.expr(id, needed, locals);
+            let use_result = if locals.pop().expect("one local per binding") {
+                ResultUse::Required
+            } else {
+                ResultUse::Discarded
+            };
+            self.expr(id, use_result, locals);
         }
     }
 
-    fn expr(&mut self, id: ExprId, needed: bool, locals: &mut Vec<bool>) {
+    fn expr(&mut self, id: ExprId, use_result: ResultUse, locals: &mut Vec<bool>) {
         let program = self.program;
         match program.expr(id) {
             Expr::Atom(atom) => {
-                if needed {
+                if use_result == ResultUse::Required {
                     locals[atom.0.index()] = true;
                 }
             }
             Expr::Static(_) => {}
             Expr::Con(_, fields) => {
-                if needed {
+                if use_result == ResultUse::Required {
                     for atom in program.atoms(fields) {
                         locals[atom.0.index()] = true;
                     }
                 }
             }
             Expr::Call(callee, args) => {
-                if needed || !self.pure[callee.index()] {
+                if use_result == ResultUse::Required || !self.pure[callee.index()] {
                     for (atom, &read) in program.atoms(args).iter().zip(&self.read[callee.index()])
                     {
                         if read {
@@ -210,13 +221,13 @@ impl Reader<'_> {
                 }
             }
             Expr::Match(on, arms) => {
-                if needed || !self.inert(id) {
+                if use_result == ResultUse::Required || !self.inert(id) {
                     locals[on.0.index()] = true;
                     for arm in program.arms(arms) {
                         let fields = program.fields(arm.ctor).len();
                         let scope = locals.len();
                         locals.resize(scope + fields, false);
-                        self.body(arm.body, needed, locals);
+                        self.body(arm.body, use_result, locals);
                         locals.truncate(scope);
                     }
                 }

@@ -2,7 +2,7 @@
 
 These notes explain what Faun programs mean, why the language is shaped the
 way it is, and how the compiler turns meaning into machine work. Each topic
-has one owning note, which states what is true today and answers the
+has one owning note, which states what is true today and returns the
 questions a newcomer would ask: why this, and why not the alternatives.
 
 The organizing idea is in the [README](../README.md): see how far a small
@@ -12,7 +12,7 @@ not needed.
 
 Every `` ```ruby `` example in these notes and the READMEs is run as a
 program by the `docs` test, so what a note shows is what holds today. An
-example that is not a whole program, an excerpt or refused or historical
+example that is not a whole program, an excerpt or rejected or historical
 syntax shown on purpose, marks its fence `` ```ruby ignore ``.
 
 ## Reading map
@@ -81,7 +81,7 @@ syntax shown on purpose, marks its fence `` ```ruby ignore ``.
   [effects brainstorm](effects/README.md) and its
   [roadmap](effects/roadmap.md): host APIs to come
 - [Lints](lints.md): what a linter should flag and the compiler leaves alone
-- [Diagnostics](diagnostics.md): how the compiler words what it refuses
+- [Diagnostics](diagnostics.md): how the compiler words what it rejects
 - [Grammar audit](grammar-audit.md): whether the grammar stays LL(1) and
   free of ambiguity
 - [N-body](nbody-performance.md),
@@ -104,7 +104,7 @@ syntax shown on purpose, marks its fence `` ```ruby ignore ``.
 
 ## Maintenance
 
-- **One owner.** Semantics, rationale, costs and answers to "why" go in the
+- **One owner.** Semantics, rationale, and costs go in the
   note that owns the topic. Another note may say it in a sentence and link
   there.
 - **True today.** A concept note describes the language as built on `main`.
@@ -115,11 +115,11 @@ syntax shown on purpose, marks its fence `` ```ruby ignore ``.
   `## Rationale`, the alternatives weighed as `### Why not …?` questions, and
   when it was decided, built or reversed as a dated line in a `## History`
   near the note's end. There are no separate proposals.
-- **Rationale answers questions.** Each concept note ends with a
+- **Rationale returns questions.** Each concept note ends with a
   `## Rationale` of `### Why …?` and `### Why not …?` questions. Each answer
   gives the reason, the cost accepted and, where there is one, the recourse.
 - **The source is authoritative for mechanics.** The
   [standard library README](../crates/frontend/standard/README.md), the
-  [grammar](../crates/frontend/src/grammar.ebnf) and the refused programs in
+  [grammar](../crates/frontend/src/grammar.ebnf) and the rejected programs in
   `crates/cli/tests/refused/` say exactly what is accepted. Where a note and
   the compiler disagree, the note is wrong.

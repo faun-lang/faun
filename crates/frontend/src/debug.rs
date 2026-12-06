@@ -15,14 +15,21 @@ use crate::modules::LoadedProgram;
 use crate::{ModuleId, Symbol};
 
 /// The host's definition `dbg` is, as `shown` asks, where the host has one.
-pub(crate) fn written_as(loaded: &LoadedProgram, shown: bool) -> Option<Symbol> {
-    let name = if shown { "dbg_shown" } else { "dbg_hidden" };
+pub(crate) fn written_as(
+    loaded: &LoadedProgram,
+    mode: crate::platform::DebugMode,
+) -> Option<Symbol> {
+    let name = if mode == crate::platform::DebugMode::Enabled {
+        "dbg_shown"
+    } else {
+        "dbg_hidden"
+    };
     let name = loaded.symbols.find(name)?;
     loaded.module(loaded.host).scope.values.get(&name).copied()
 }
 
 /// Hand each call of `dbg`, which resolved to `written`, where it is
-/// written, as text before what it is handed: `[path:line] value = `.
+/// written, as text before what it is passed: `[path:line] value = `.
 pub(crate) fn locate(program: &mut h::Program, written: Symbol, cx: &mut Context) {
     for module in &mut program.modules {
         let at = module.source;

@@ -1,5 +1,5 @@
 use super::budget::Budget;
-use super::constant::Held;
+use super::constant::OwnedConstant;
 use super::evaluate::{CannotFold, Evaluator};
 
 fn budget(work: u64) -> Budget {
@@ -12,13 +12,19 @@ fn budget(work: u64) -> Budget {
 use super::*;
 use num_bigint::BigUint;
 
-/// The fixture's arithmetic, with an entry answering nought so the
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FixtureNames {
+    Standard,
+    Renamed,
+}
+
+/// The fixture's arithmetic, with an entry answering zero so the
 /// program validates.
 fn library() -> Program {
     let mut library = fixture::Library::new();
-    let nought = library.number(0);
+    let zero = library.number(0);
     let main = library.program.declare("main", &[], library.nat);
-    library.program.define(main, |b, _| b.known(nought));
+    library.program.define(main, |b, _| b.known(zero));
     library.program.set_entry(main);
     library.program
 }
@@ -41,16 +47,32 @@ enum Miss {
     clippy::too_many_lines,
     reason = "one definition per operation, as the fixture writes them"
 )]
-fn variant(renamed: bool, miss: Miss) -> Program {
+fn variant(names: FixtureNames, miss: Miss) -> Program {
     let mut p = Program::default();
-    let nat = p.declare_type(if renamed { "Count" } else { "Nat" });
-    let bool_ = p.declare_type("Bool");
-    if renamed {
-        p.define_type(nat, &[("Succ", &[nat]), ("Zero", &[])]);
-        p.define_type(bool_, &[("True", &[]), ("False", &[])]);
+    let nat = p.declare_type(if names == FixtureNames::Renamed {
+        "Count"
     } else {
-        p.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
-        p.define_type(bool_, &[("False", &[]), ("True", &[])]);
+        "Nat"
+    });
+    let bool_ = p.declare_type("Bool");
+    if names == FixtureNames::Renamed {
+        p.define_type(
+            nat,
+            &[constructor("Succ", &[nat]), constructor("Zero", &[])],
+        );
+        p.define_type(
+            bool_,
+            &[constructor("True", &[]), constructor("False", &[])],
+        );
+    } else {
+        p.define_type(
+            nat,
+            &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+        );
+        p.define_type(
+            bool_,
+            &[constructor("False", &[]), constructor("True", &[])],
+        );
     }
     let (zero, succ) = (named_ctor(&p, nat, "Zero"), named_ctor(&p, nat, "Succ"));
     let (false_, true_) = (
@@ -59,7 +81,15 @@ fn variant(renamed: bool, miss: Miss) -> Program {
     );
     let two = [nat, nat];
 
-    let add = p.declare(if renamed { "plus" } else { "add" }, &two, nat);
+    let add = p.declare(
+        if names == FixtureNames::Renamed {
+            "plus"
+        } else {
+            "add"
+        },
+        &two,
+        nat,
+    );
     p.define(add, |b, args| {
         b.match_(args[1], nat, |b, ctor, fields| {
             if ctor == zero {
@@ -204,12 +234,12 @@ fn named(program: &Program, name: &str) -> FnId {
             .unwrap(),
     )
 }
-fn number(program: &Program, owner: TypeId, n: u64) -> Held {
-    Held::number(program.type_info(), owner, &BigUint::from(n))
+fn number(program: &Program, owner: TypeId, n: u64) -> OwnedConstant {
+    OwnedConstant::number(program.type_info(), owner, &BigUint::from(n))
 }
 
 #[test]
-fn library_equations_are_recognized_before_and_after_folding() {
+fn recognizes_equations_after_folding() {
     let mut program = library();
     validate(&program).unwrap();
     for _ in 0..2 {
@@ -241,8 +271,8 @@ fn library_equations_are_recognized_before_and_after_folding() {
 }
 
 #[test]
-fn recognition_is_structural_and_zero_divisor_near_misses_are_not_operations() {
-    let program = variant(true, Miss::Nothing);
+fn recognizes_arithmetic_by_structure() {
+    let program = variant(FixtureNames::Renamed, Miss::Nothing);
     assert_eq!(
         program.analyze().operation(named(&program, "plus")),
         Some(Operation::Add)
@@ -251,7 +281,7 @@ fn recognition_is_structural_and_zero_divisor_near_misses_are_not_operations() {
         program.analyze().operation(named(&program, "mod")),
         Some(Operation::Mod)
     );
-    let program = variant(false, Miss::Nothing);
+    let program = variant(FixtureNames::Standard, Miss::Nothing);
     assert_eq!(
         program.analyze().operation(named(&program, "div")),
         Some(Operation::Div)
@@ -263,7 +293,7 @@ fn recognition_is_structural_and_zero_divisor_near_misses_are_not_operations() {
         (Miss::Mul, "mul"),
         (Miss::Equals, "equals"),
     ] {
-        let program = variant(false, miss);
+        let program = variant(FixtureNames::Standard, miss);
         validate(&program).unwrap();
         assert_eq!(
             program.analyze().operation(named(&program, name)),
@@ -274,7 +304,7 @@ fn recognition_is_structural_and_zero_divisor_near_misses_are_not_operations() {
 }
 
 #[test]
-fn structural_evaluation_matches_arithmetic_for_small_inputs() {
+fn evaluates_small_arithmetic_structurally() {
     let program = library();
     let operations = arithmetic::recognise(&program);
     let unknown = vec![None; program.functions().len()];
@@ -316,7 +346,7 @@ fn structural_evaluation_matches_arithmetic_for_small_inputs() {
 }
 
 #[test]
-fn folded_values_are_not_limited_to_u64() {
+fn folds_beyond_word_width() {
     let mut program = library();
     let mul = named(&program, "mul");
     let ty = program.params(mul)[0];
@@ -340,7 +370,7 @@ fn folded_values_are_not_limited_to_u64() {
 }
 
 #[test]
-fn unrecognized_recursion_still_has_an_evaluation_budget() {
+fn limits_unrecognized_recursion() {
     let mut program = library();
     let nat = program.params(named(&program, "add"))[0];
     let zero = program.ctor_at(nat, 0);
@@ -372,7 +402,7 @@ fn unrecognized_recursion_still_has_an_evaluation_budget() {
 }
 
 #[test]
-fn range_propagation_observes_earlier_answers_in_the_same_round() {
+fn propagates_results_within_a_round() {
     let (mut program, nat, _, _) = tests::types();
     let seven = program.intern_number(nat, 7).unwrap();
     let first = program.declare("first", &[], nat);
@@ -391,7 +421,7 @@ fn range_propagation_observes_earlier_answers_in_the_same_round() {
     validate(&program).unwrap();
     let facts = program.analyze();
     for id in chain {
-        assert_eq!(facts.answers(id), Bounds::at(7));
+        assert_eq!(facts.result_bounds(id), Bounds::at(7));
     }
 }
 
@@ -400,7 +430,7 @@ fn range_propagation_observes_earlier_answers_in_the_same_round() {
     clippy::too_many_lines,
     reason = "every operation's bounds against every small answer, in one table"
 )]
-fn arithmetic_interval_bounds_contain_every_small_answer() {
+fn intervals_cover_small_arithmetic_results() {
     for a0 in 0..5 {
         for a1 in a0..6 {
             for b0 in 0..5 {
@@ -420,8 +450,8 @@ fn arithmetic_interval_bounds_contain_every_small_answer() {
                         (Operation::Div, a.quotient(b)),
                         (Operation::Mod, a.remainder(b)),
                         (Operation::And, a.masked(b)),
-                        (Operation::Or, a.merged(b, true)),
-                        (Operation::Xor, a.merged(b, false)),
+                        (Operation::Or, a.merged(b, BitwiseMerge::Or)),
+                        (Operation::Xor, a.merged(b, BitwiseMerge::Xor)),
                         (Operation::Pow, a.power(b)),
                     ] {
                         for x in a0..=a1 {
@@ -443,9 +473,14 @@ fn arithmetic_interval_bounds_contain_every_small_answer() {
     assert_eq!(Bounds::ANY.times(Bounds::at(0)), Bounds::at(0));
     assert_eq!(Bounds::ANY.remainder(Bounds::at(0)), Bounds::ANY);
     assert_eq!(Bounds::ANY.quotient(Bounds::at(0)), Bounds::at(0));
-    assert_eq!(Bounds::at(0).merged(Bounds::at(0), true), Bounds::at(0));
     assert_eq!(
-        Bounds::at(u64::MAX).merged(Bounds::at(1), true).high,
+        Bounds::at(0).merged(Bounds::at(0), BitwiseMerge::Or),
+        Bounds::at(0)
+    );
+    assert_eq!(
+        Bounds::at(u64::MAX)
+            .merged(Bounds::at(1), BitwiseMerge::Or)
+            .high,
         Some(u64::MAX)
     );
     assert_eq!(Bounds::at(2).power(Bounds::at(64)).high, None);
@@ -453,49 +488,49 @@ fn arithmetic_interval_bounds_contain_every_small_answer() {
     assert_eq!(Bounds::at(1).power(Bounds::ANY), Bounds::at(1));
 }
 
-/// A sum taken modulo a power of two is worked out modulo that power of two
+/// A sum taken modulo a power of two is evaluated modulo that power of two
 /// throughout, which is how a number counting without a last step says a
 /// machine word.
 #[test]
-fn a_sum_modulo_a_power_of_two_is_a_sum_of_remainders() {
+fn reduces_sums_modulo_powers_of_two() {
     // One side reduced, added to itself, and that reduced: both sides being
     // the same side, one remainder of it does for both.
-    let held = reduced(|b, t| {
+    let observed = reduced(|b, t| {
         let sum = b.call(t.add, &[t.n, t.n]);
         b.call(t.modulo, &[sum, t.two_fifty_six])
     });
-    assert_eq!(held.matches("mod(").count(), 2, "{held}");
-    assert!(held.contains("add(v"), "{held}");
+    assert_eq!(observed.matches("mod(").count(), 2, "{observed}");
+    assert!(observed.contains("add(v"), "{observed}");
 
     // A side known before the program runs, and under the modulus, is
     // already every bit of itself the modulus keeps. Only the count takes a
     // remainder of its own; the constant is added as it stands, and wrapping
     // it in one would have the tier below reading a number widened to the
     // modulus and narrowed straight back.
-    let held = reduced(|b, t| {
+    let observed = reduced(|b, t| {
         let sum = b.call(t.add, &[t.n, t.four]);
         b.call(t.modulo, &[sum, t.two_fifty_six])
     });
-    assert_eq!(held.matches("mod(").count(), 2, "{held}");
-    assert!(held.contains("add(v"), "{held}");
+    assert_eq!(observed.matches("mod(").count(), 2, "{observed}");
+    assert!(observed.contains("add(v"), "{observed}");
 
     // Under it is what buys that, not being known: one as big as the modulus
     // loses something to it, so it takes a remainder like anything else.
-    // Here that remainder is nought, which adds nothing, and the count's
+    // Here that remainder is zero, which adds nothing, and the count's
     // remainder taken again is the same remainder: what is left is that.
-    let held = reduced(|b, t| {
+    let observed = reduced(|b, t| {
         let sum = b.call(t.add, &[t.n, t.sixteen]);
         b.call(t.modulo, &[sum, t.sixteen])
     });
-    assert_eq!(held.matches("mod(").count(), 1, "{held}");
-    assert!(!held.contains("add("), "{held}");
+    assert_eq!(observed.matches("mod(").count(), 1, "{observed}");
+    assert!(!observed.contains("add("), "{observed}");
 }
 
-/// A sum of sums and products modulo a power of two is worked out modulo
+/// A sum of sums and products modulo a power of two is evaluated modulo
 /// it all the way down in one walk, so a second walk finds nothing left to
 /// push inside, where it once went one sum further down each time.
 #[test]
-fn a_remainder_goes_all_the_way_down_a_sum_at_once() {
+fn pushes_remainder_through_nested_sums() {
     let mut program = reduced_program(|b, t| {
         let twice = b.call(t.add, &[t.n, t.n]);
         let product = b.call(t.mul, &[twice, t.n]);
@@ -512,52 +547,51 @@ fn a_remainder_goes_all_the_way_down_a_sum_at_once() {
     assert_eq!(main.matches("mod(").count(), 4, "{main}");
 }
 
-/// A product too, for the same reason.
 #[test]
-fn a_product_modulo_a_power_of_two_is_a_product_of_remainders() {
-    let held = reduced(|b, t| {
+fn reduces_products_modulo_powers_of_two() {
+    let observed = reduced(|b, t| {
         let product = b.call(t.mul, &[t.n, t.n]);
         b.call(t.modulo, &[product, t.two_fifty_six])
     });
-    assert_eq!(held.matches("mod(").count(), 2, "{held}");
+    assert_eq!(observed.matches("mod(").count(), 2, "{observed}");
 }
 
 /// Not by anything else. Reducing each side first leaves three divisions
 /// where there was one, and divides nothing away.
 #[test]
-fn a_sum_modulo_anything_else_is_left_as_it_stands() {
-    let held = reduced(|b, t| {
+fn keeps_sums_under_other_moduli() {
+    let observed = reduced(|b, t| {
         let sum = b.call(t.add, &[t.n, t.n]);
         b.call(t.modulo, &[sum, t.ten])
     });
-    assert_eq!(held.matches("mod(").count(), 1, "{held}");
+    assert_eq!(observed.matches("mod(").count(), 1, "{observed}");
 }
 
-/// And not truncated subtraction, which stops at nought rather than
+/// And not truncated subtraction, which stops at zero rather than
 /// carrying through a remainder, nor the division or remainder themselves.
 #[test]
-fn only_what_carries_through_a_remainder_is_pushed_inside_one() {
+fn reduces_only_congruent_operations() {
     // Two different values, so that nothing collapses for being the same.
     let inner: [(&str, Pick); 3] = [
         ("sub", |t| t.sub),
         ("div", |t| t.div),
         ("mod", |t| t.modulo),
     ];
-    for (held, operation) in inner {
+    for (observed, operation) in inner {
         let rendered = reduced(|b, t| {
             let inside = b.call(operation(t), &[t.n, t.four]);
             b.call(t.modulo, &[inside, t.two_fifty_six])
         });
-        let wanted = usize::from(held == "mod") + 1;
+        let expected = usize::from(observed == "mod") + 1;
         assert_eq!(
             rendered.matches("mod(").count(),
-            wanted,
-            "{held}: {rendered}"
+            expected,
+            "{observed}: {rendered}"
         );
     }
 }
 
-/// What `main!` works out of the count it was handed, and the arithmetic
+/// What `main!` evaluates of the count it was passed, and the arithmetic
 /// it may use: the count `n`, the constants it names, and the operations.
 struct Terms {
     n: Atom,
@@ -576,9 +610,9 @@ struct Terms {
 type Pick = fn(&Terms) -> FnId;
 
 /// `main!` as the optimizer leaves it, for a program exiting with what
-/// `held` works out of the count it was handed.
-fn reduced(held: impl FnOnce(&mut Builder<'_>, &Terms) -> Atom) -> String {
-    let rendered = reduced_program(held).render();
+/// `observed` evaluates of the count it was passed.
+fn reduced(observed: impl FnOnce(&mut Builder<'_>, &Terms) -> Atom) -> String {
+    let rendered = reduced_program(observed).render();
     let (_, main) = rendered.split_once("main!(v0: Host)").expect("an entry");
     main.to_owned()
 }
@@ -586,9 +620,9 @@ fn reduced(held: impl FnOnce(&mut Builder<'_>, &Terms) -> Atom) -> String {
 /// The program [`reduced`] renders, as the optimizer leaves it.
 #[expect(
     clippy::too_many_lines,
-    reason = "the host, the constants and the operations `held` may use"
+    reason = "the host, the constants and the operations `observed` may use"
 )]
-fn reduced_program(held: impl FnOnce(&mut Builder<'_>, &Terms) -> Atom) -> Program {
+fn reduced_program(observed: impl FnOnce(&mut Builder<'_>, &Terms) -> Atom) -> Program {
     let mut library = fixture::Library::new();
     let two = library.number(2);
     let nat = library.nat;
@@ -596,7 +630,7 @@ fn reduced_program(held: impl FnOnce(&mut Builder<'_>, &Terms) -> Atom) -> Progr
     let (div, modulo) = (library.div, library.modulo);
     let p = &mut library.program;
     let host = p.declare_type("Host");
-    p.define_type(host, &[("Host", &[])]);
+    p.define_type(host, &[constructor("Host", &[])]);
     let never = p.declare_type("Never");
     p.define_type(never, &[]);
     let exit = p.declare("exit!", &[host, nat], never);
@@ -622,7 +656,7 @@ fn reduced_program(held: impl FnOnce(&mut Builder<'_>, &Terms) -> Atom) -> Progr
             div,
             modulo,
         };
-        let status = held(b, &terms);
+        let status = observed(b, &terms);
         b.call(exit, &[args[0], status])
     });
     p.set_entry(main);
@@ -635,14 +669,24 @@ fn reduced_program(held: impl FnOnce(&mut Builder<'_>, &Terms) -> Atom) -> Progr
 /// A field holds what was built into it: reading one back answers no more
 /// than the values some construction put there.
 #[test]
-fn a_field_holds_what_was_built_into_it() {
+fn bounds_fields_by_constructed_values() {
     let mut program = Program::default();
     let order = program.declare_type("Order");
-    program.define_type(order, &[("Lt", &[]), ("Eq", &[]), ("Gt", &[])]);
+    program.define_type(
+        order,
+        &[
+            constructor("Lt", &[]),
+            constructor("Eq", &[]),
+            constructor("Gt", &[]),
+        ],
+    );
     let nat = program.declare_type("Nat");
-    program.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    program.define_type(
+        nat,
+        &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+    );
     let pair = program.declare_type("Pair");
-    program.define_type(pair, &[("Pair", &[order, nat])]);
+    program.define_type(pair, &[constructor("Pair", &[order, nat])]);
     let outcome = program.declare("outcome", &[pair], order);
     program.define(outcome, |b, args| {
         b.match_(args[0], pair, |_, _, fields| fields[0])
@@ -656,54 +700,67 @@ fn a_field_holds_what_was_built_into_it() {
     let main = program.declare("main", &[], order);
     program.define(main, |b, _| {
         let fields = [b.con(gt, &[]), b.con(zero, &[])];
-        let held = b.con(pair_ctor, &fields);
-        b.call(count, &[held]);
-        b.call(outcome, &[held])
+        let observed = b.con(pair_ctor, &fields);
+        b.call(count, &[observed]);
+        b.call(outcome, &[observed])
     });
     program.set_entry(main);
     let facts = program.analyze();
-    assert_eq!(facts.answers(outcome), Bounds::at(2));
-    assert_eq!(facts.answers(count), Bounds::at(0));
-    assert_eq!(facts.field(&program, pair_ctor, 0), Bounds::at(2));
+    assert_eq!(facts.result_bounds(outcome), Bounds::at(2));
+    assert_eq!(facts.result_bounds(count), Bounds::at(0));
+    assert_eq!(facts.field_bounds(&program, pair_ctor, 0), Bounds::at(2));
 }
 
-/// A value handed in at the entry was built out of sight, so its fields
+/// A value passed in at the entry was built out of sight, so its fields
 /// could hold anything -- except that a field whose type is a run of bare
 /// tags is still one of them: the type says that much alone.
 #[test]
-fn a_field_built_out_of_sight_is_known_only_by_its_type() {
+fn bounds_external_fields_by_type() {
     let mut program = Program::default();
     let order = program.declare_type("Order");
-    program.define_type(order, &[("Lt", &[]), ("Eq", &[]), ("Gt", &[])]);
+    program.define_type(
+        order,
+        &[
+            constructor("Lt", &[]),
+            constructor("Eq", &[]),
+            constructor("Gt", &[]),
+        ],
+    );
     let nat = program.declare_type("Nat");
-    program.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    program.define_type(
+        nat,
+        &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+    );
     let pair = program.declare_type("Pair");
-    program.define_type(pair, &[("Pair", &[order, nat])]);
+    program.define_type(pair, &[constructor("Pair", &[order, nat])]);
     let pair_ctor = program.ctor_at(pair, 0);
-    let main = program.declare_named("main", &[("handed", pair)], order);
+    let main = program.declare_named("main", &[parameter("handed", pair)], order);
     program.define(main, |b, args| {
         b.match_(args[0], pair, |_, _, fields| fields[0])
     });
     program.set_entry(main);
     let facts = program.analyze();
     assert_eq!(
-        facts.answers(main),
+        facts.result_bounds(main),
         Bounds {
             low: 0,
             high: Some(2)
         }
     );
-    assert_eq!(facts.field(&program, pair_ctor, 1), Bounds::ANY);
+    assert_eq!(facts.field_bounds(&program, pair_ctor, 1), Bounds::ANY);
 }
 
 /// A recursion counting down from a large constant lowers what its argument
-/// can be by one each time round. Past widening that is given up as nought,
+/// can be by one each time round. Past widening that is given up as zero,
 /// so the walk settles instead of forgetting everything it knew.
 #[test]
-fn a_long_countdown_settles_with_nought_as_its_least() {
+fn keeps_zero_as_countdown_lower_bound() {
     let mut program = Program::default();
     let nat = program.declare_type("Nat");
-    program.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    program.define_type(
+        nat,
+        &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+    );
     let zero = program.ctor_at(nat, 0);
     let start = program.intern_number(nat, 300).unwrap();
     let down = program.declare("down", &[nat], nat);
@@ -724,13 +781,13 @@ fn a_long_countdown_settles_with_nought_as_its_least() {
     program.set_entry(main);
     let facts = program.analyze();
     assert_eq!(
-        facts.takes(down),
+        facts.parameter_bounds(down),
         [Bounds {
             low: 0,
             high: Some(300)
         }]
     );
-    assert_eq!(facts.answers(main), Bounds::at(0));
+    assert_eq!(facts.result_bounds(main), Bounds::at(0));
 }
 
 /// A call chain walked against the order its definitions are declared in
@@ -738,10 +795,13 @@ fn a_long_countdown_settles_with_nought_as_its_least() {
 /// longer than any fixed number of rounds still settles, rather than
 /// forgetting everything the walk knew.
 #[test]
-fn a_call_chain_longer_than_the_rounds_still_settles() {
+fn propagates_bounds_through_long_call_chains() {
     let mut program = Program::default();
     let nat = program.declare_type("Nat");
-    program.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    program.define_type(
+        nat,
+        &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+    );
     let (zero, succ) = (program.ctor_at(nat, 0), program.ctor_at(nat, 1));
     let main = program.declare("main", &[], nat);
     let chain: Vec<FnId> = (0..48)
@@ -752,19 +812,19 @@ fn a_call_chain_longer_than_the_rounds_still_settles() {
         program.define(pair[0], |b, _| b.call(pair[1], &[]));
     }
     program.define(chain[chain.len() - 1], |b, _| {
-        let nought = b.con(zero, &[]);
-        b.con(succ, &[nought])
+        let zero = b.con(zero, &[]);
+        b.con(succ, &[zero])
     });
     program.set_entry(main);
     let facts = program.analyze();
-    assert_eq!(facts.answers(main), Bounds::at(1));
+    assert_eq!(facts.result_bounds(main), Bounds::at(1));
 }
 
 /// A count with no last step is given no greatest bound, but its remainder
-/// by 256 is still below 256, and so is what that remainder is handed to:
+/// by 256 is still below 256, and so is what that remainder is passed to:
 /// widening the count must not widen them with it.
 #[test]
-fn a_remainder_of_a_widened_count_stays_below_its_divisor() {
+fn bounds_widened_remainder_by_divisor() {
     let mut library = fixture::Library::new();
     let (nat, zero, succ) = (library.nat, library.zero, library.succ);
     let divisor = library.number(256);
@@ -794,9 +854,9 @@ fn a_remainder_of_a_widened_count_stays_below_its_divisor() {
         low: 0,
         high: Some(255),
     };
-    assert_eq!(facts.answers(count), Bounds::ANY);
-    assert_eq!(facts.answers(library.modulo), below);
-    assert_eq!(facts.takes(sink), [below]);
+    assert_eq!(facts.result_bounds(count), Bounds::ANY);
+    assert_eq!(facts.result_bounds(library.modulo), below);
+    assert_eq!(facts.parameter_bounds(sink), [below]);
 }
 
 /// A field that grows round a loop, kept below a width by a remainder, and
@@ -808,27 +868,27 @@ fn a_remainder_of_a_widened_count_stays_below_its_divisor() {
     clippy::too_many_lines,
     reason = "two loops over one field, written as their equations"
 )]
-fn a_field_kept_below_a_width_is_widened_to_that_width() {
+fn widens_fields_to_the_modulus() {
     let mut library = fixture::Library::new();
-    let (nat, zero) = (library.nat, library.zero);
-    let (nought, one, modulus) = (library.number(0), library.number(1), library.number(4096));
+    let (nat, zero_ctor) = (library.nat, library.zero);
+    let (zero, one, modulus) = (library.number(0), library.number(1), library.number(4096));
     let program = &mut library.program;
     let boxed = program.declare_type("Box");
-    program.define_type(boxed, &[("Box", &[nat, nat])]);
+    program.define_type(boxed, &[constructor("Box", &[nat, nat])]);
     let make = program.ctor_at(boxed, 0);
     // spin(n, Box(v, w)) steps v modulo 4096, n times.
     let spin = program.declare("spin", &[nat, boxed], boxed);
     program.define(spin, |b, args| {
         b.match_(args[0], nat, |b, ctor, fields| {
-            if ctor == zero {
+            if ctor == zero_ctor {
                 return args[1];
             }
-            b.match_(args[1], boxed, |b, _, held| {
+            b.match_(args[1], boxed, |b, _, observed| {
                 let one = b.known(one);
                 let modulus = b.known(modulus);
-                let next = b.call(library.add, &[held[0], one]);
+                let next = b.call(library.add, &[observed[0], one]);
                 let next = b.call(library.modulo, &[next, modulus]);
-                let stepped = b.con(make, &[next, held[1]]);
+                let stepped = b.con(make, &[next, observed[1]]);
                 b.call(spin, &[fields[0], stepped])
             })
         })
@@ -837,29 +897,30 @@ fn a_field_kept_below_a_width_is_widened_to_that_width() {
     let copy = program.declare("copy", &[nat, boxed], boxed);
     program.define(copy, |b, args| {
         b.match_(args[0], nat, |b, ctor, fields| {
-            if ctor == zero {
+            if ctor == zero_ctor {
                 return args[1];
             }
-            b.match_(args[1], boxed, |b, _, held| {
-                let again = b.con(make, &[held[0], held[1]]);
+            b.match_(args[1], boxed, |b, _, observed| {
+                let again = b.con(make, &[observed[0], observed[1]]);
                 b.call(copy, &[fields[0], again])
             })
         })
     });
     let main = program.declare("main", &[nat], boxed);
     program.define(main, |b, args| {
-        let nought = b.known(nought);
-        let start = b.con(make, &[nought, nought]);
+        let zero = b.known(zero);
+        let start = b.con(make, &[zero, zero]);
         let stepped = b.call(spin, &[args[0], start]);
         b.call(copy, &[args[0], stepped])
     });
     program.set_entry(main);
     let facts = program.analyze();
-    let held = facts.field(program, make, 0);
+    let observed = facts.field_bounds(program, make, 0);
     assert!(
-        held.high
+        observed
+            .high
             .is_some_and(|high| (4095..=u64::from(u16::MAX)).contains(&high)),
-        "{held:?}"
+        "{observed:?}"
     );
 }
 
@@ -880,26 +941,45 @@ enum Step {
     FromOne,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SequenceOrder {
+    ElementFirst,
+    RestFirst,
+}
+
+fn counted_list(p: &mut Program, nat: TypeId, order: SequenceOrder) -> TypeId {
+    let list = p.declare_type("List");
+    let fields = if order == SequenceOrder::RestFirst {
+        [list, nat]
+    } else {
+        [nat, list]
+    };
+    p.define_type(
+        list,
+        &[constructor("Cons", &fields), constructor("Nil", &[])],
+    );
+    list
+}
+
 /// A list declared step first, its rest before its element when
-/// `rest_first`, and a count of it stepping as `step` says.
-fn counted(step: Step, rest_first: bool) -> (Program, FnId) {
+/// `order`, and a count of it stepping as `step` says.
+fn counted(step: Step, order: SequenceOrder) -> (Program, FnId) {
     let mut library = fixture::Library::new();
     let one = library.number(1);
     let (nat, zero, succ, add) = (library.nat, library.zero, library.succ, library.add);
     let p = &mut library.program;
-    let list = p.declare_type("List");
-    let fields = if rest_first { [list, nat] } else { [nat, list] };
-    p.define_type(list, &[("Cons", &fields), ("Nil", &[])]);
+    let list = counted_list(p, nat, order);
     let nil = p.ctor_at(list, 1);
-    let (element, rest) = if rest_first { (1, 0) } else { (0, 1) };
+    let rest = usize::from(order == SequenceOrder::ElementFirst);
+    let element = 1 - rest;
     let count = p.declare("count", &[list], nat);
     p.define(count, |b, args| {
         b.match_(args[0], list, |b, ctor, fields| {
             if ctor == nil {
-                let nought = b.con(zero, &[]);
+                let zero = b.con(zero, &[]);
                 return match step {
-                    Step::FromOne => b.con(succ, &[nought]),
-                    _ => nought,
+                    Step::FromOne => b.con(succ, &[zero]),
+                    _ => zero,
                 };
             }
             let counted = b.call(count, &[fields[rest]]);
@@ -921,17 +1001,18 @@ fn counted(step: Step, rest_first: bool) -> (Program, FnId) {
             }
         })
     });
-    library.program.set_entry(count);
+    p.set_entry(count);
     (library.program, count)
 }
 
 /// A count of a list is its length however the step adds its one, whichever
 /// constructor comes first and wherever the rest is; nothing reads a name.
 #[test]
-fn a_count_of_a_list_is_its_length() {
+fn recognizes_list_length() {
     for step in [Step::Succ, Step::OnePlus, Step::PlusOne] {
-        for rest_first in [false, true] {
-            let (program, count) = counted(step, rest_first);
+        for order in [SequenceOrder::ElementFirst, SequenceOrder::RestFirst] {
+            let rest_first = order == SequenceOrder::RestFirst;
+            let (program, count) = counted(step, order);
             assert_eq!(
                 program.analyze().sequence_operation(count),
                 Some(SequenceOperation::Length),
@@ -944,9 +1025,9 @@ fn a_count_of_a_list_is_its_length() {
 /// A walk that adds its elements, counts two per step or starts from one
 /// is not a length, however close it comes.
 #[test]
-fn a_near_miss_of_a_count_is_not_a_length() {
+fn rejects_near_miss_lengths() {
     for step in [Step::PlusElement, Step::Twice, Step::FromOne] {
-        let (program, count) = counted(step, false);
+        let (program, count) = counted(step, SequenceOrder::ElementFirst);
         assert_eq!(
             program.analyze().sequence_operation(count),
             None,
@@ -960,10 +1041,13 @@ fn a_near_miss_of_a_count_is_not_a_length() {
 fn counted_walk(step: u64) -> (Program, FnId) {
     let mut library = fixture::Library::new();
     let (nat, add, mul) = (library.nat, library.add, library.mul);
-    let (nought, stepped) = (library.number(0), library.number(step));
+    let (zero, stepped) = (library.number(0), library.number(step));
     let program = &mut library.program;
     let list = program.declare_type("List");
-    program.define_type(list, &[("Nil", &[]), ("Cons", &[nat, list])]);
+    program.define_type(
+        list,
+        &[constructor("Nil", &[]), constructor("Cons", &[nat, list])],
+    );
     let nil = program.ctor_at(list, 0);
     let walk = program.declare("walk", &[list, nat, nat], nat);
     program.define(walk, |b, args| {
@@ -982,8 +1066,8 @@ fn counted_walk(step: u64) -> (Program, FnId) {
     let main = program.declare("main", &[nat], nat);
     program.define(main, |b, args| {
         let known = b.known(known);
-        let nought = b.known(nought);
-        b.call(walk, &[known, args[0], nought])
+        let zero = b.known(zero);
+        b.call(walk, &[known, args[0], zero])
     });
     program.set_entry(main);
     validate(program).unwrap();
@@ -991,20 +1075,20 @@ fn counted_walk(step: u64) -> (Program, FnId) {
 }
 
 /// An index stepped by one beside a walk down a known list of five is
-/// never more than five, whatever widening makes of a count going round.
+/// never more than five, whatever widening makes of a count iterating.
 #[test]
-fn a_count_beside_a_walk_is_bounded_by_what_it_walks() {
+fn bounds_count_by_traversed_length() {
     let (program, walk) = counted_walk(1);
     let facts = program.analyze();
-    assert_eq!(facts.takes(walk)[2].high, Some(5));
+    assert_eq!(facts.parameter_bounds(walk)[2].high, Some(5));
     // Stepped by two, the sum is not kept, and nothing bounds it.
     let (program, walk) = counted_walk(2);
     let facts = program.analyze();
-    assert_ne!(facts.takes(walk)[2].high, Some(5));
+    assert_ne!(facts.parameter_bounds(walk)[2].high, Some(5));
 }
 
 #[test]
-fn call_operand_ranges_follow_the_branch_and_do_not_escape_it() {
+fn keeps_operand_bounds_on_their_branch() {
     let mut lib = fixture::Library::new();
     let hundred = lib.number(100);
     let p = &mut lib.program;
@@ -1030,7 +1114,7 @@ fn call_operand_ranges_follow_the_branch_and_do_not_escape_it() {
             let Expr::Call(callee, _) = p.expr(id) else {
                 return None;
             };
-            let args = facts.arguments(id);
+            let args = facts.argument_bounds(id);
             (!args.is_empty()).then(|| (callee, args[0]))
         })
         .collect();
@@ -1044,16 +1128,22 @@ fn call_operand_ranges_follow_the_branch_and_do_not_escape_it() {
 }
 
 /// Reversal onto a sequence whose step puts the pushed list in a box and
-/// takes it straight out again before going on: a match canonicalizing
+/// takes it straight out again before continuing: a match canonicalizing
 /// decides, so the step is the usual one.
 fn boxed_reversal() -> Program {
     let mut p = Program::default();
     let nat = p.declare_type("Nat");
     let list = p.declare_type("List");
     let boxed = p.declare_type("Box");
-    p.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
-    p.define_type(list, &[("Empty", &[]), ("Push", &[nat, list])]);
-    p.define_type(boxed, &[("Box", &[list])]);
+    p.define_type(
+        nat,
+        &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+    );
+    p.define_type(
+        list,
+        &[constructor("Empty", &[]), constructor("Push", &[nat, list])],
+    );
+    p.define_type(boxed, &[constructor("Box", &[list])]);
     let empty = named_ctor(&p, list, "Empty");
     let push = named_ctor(&p, list, "Push");
     let box_ = named_ctor(&p, boxed, "Box");
@@ -1064,8 +1154,8 @@ fn boxed_reversal() -> Program {
                 args[1]
             } else {
                 let pushed = b.con(push, &[fields[0], args[1]]);
-                let held = b.con(box_, &[pushed]);
-                b.match_(held, boxed, |b, _, inside| {
+                let observed = b.con(box_, &[pushed]);
+                b.match_(observed, boxed, |b, _, inside| {
                     b.call(reverse, &[fields[1], inside[0]])
                 })
             }
@@ -1076,7 +1166,7 @@ fn boxed_reversal() -> Program {
 }
 
 #[test]
-fn canonicalizing_first_recognizes_a_reversal_written_roundabout() {
+fn canonicalizes_before_recognizing_reversal() {
     let mut program = boxed_reversal();
     validate(&program).unwrap();
     let reverse = named(&program, "reverse_onto");
@@ -1092,12 +1182,12 @@ fn canonicalizing_first_recognizes_a_reversal_written_roundabout() {
 /// intervals alone do: the domains are chosen by type, and each test of
 /// one is a test of what the others lose.
 #[test]
-fn octagons_prove_at_least_what_zones_and_intervals_do() {
+fn octagons_preserve_weaker_domain_bounds() {
     use super::octagon::{Intervals, Octagon, Zone};
     use super::solve::{solve, tests::proves_at_least};
     let mut programs = vec![counted_walk(1).0, counted_walk(2).0, boxed_reversal()];
     for step in [Step::Succ, Step::OnePlus, Step::PlusElement, Step::FromOne] {
-        programs.push(counted(step, false).0);
+        programs.push(counted(step, SequenceOrder::ElementFirst).0);
     }
     for program in &programs {
         let numeric = numeric::extract(program, &program.recognition(), &Assumed::default());
@@ -1116,13 +1206,16 @@ fn octagons_prove_at_least_what_zones_and_intervals_do() {
     clippy::too_many_lines,
     reason = "a list grown without bound, a walk counting it, and the entry"
 )]
-fn a_count_walking_a_list_built_without_bound_is_bounded_by_the_longest_list() {
+fn bounds_dynamic_list_count_by_target() {
     let mut library = fixture::Library::new();
     let one = library.number(1);
     let (nat, zero, add) = (library.nat, library.zero, library.add);
     let p = &mut library.program;
     let list = p.declare_type("List");
-    p.define_type(list, &[("Cons", &[nat, list]), ("Nil", &[])]);
+    p.define_type(
+        list,
+        &[constructor("Cons", &[nat, list]), constructor("Nil", &[])],
+    );
     let (cons, nil) = (p.ctor_at(list, 0), p.ctor_at(list, 1));
     let grow = p.declare("grow", &[nat, list], list);
     p.define(grow, |b, args| {
@@ -1158,13 +1251,13 @@ fn a_count_walking_a_list_built_without_bound_is_bounded_by_the_longest_list() {
             low: 0,
             high: Some(1000),
         }),
-        // A word holds what is worked out of such a length.
-        handed_length: Some(Bounds {
+        // A word holds what is evaluated of such a length.
+        forwarded_length_bound: Some(Bounds {
             low: 0,
             high: Some(1000),
         }),
         ..Assumed::default()
     };
     let facts = library.program.assuming(&assumed);
-    assert_eq!(facts.takes(walk)[1].high, Some(1001));
+    assert_eq!(facts.parameter_bounds(walk)[1].high, Some(1001));
 }

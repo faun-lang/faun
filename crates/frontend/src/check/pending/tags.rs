@@ -1,0 +1,290 @@
+use super::{
+    Advised, Bound, BoundMember, BoundSite, Checker, HashSet, Marks, ModuleSite, Pass, PassError,
+    PendingTag, Reach, Reading, Symbol, TagResolution, Ty, View, counted, failure,
+    format_type_pair,
+};
+
+impl Checker<'_> {
+    /// Turn unresolved members on generic variables into bounds. Repeated uses
+    /// of a member on one variable share a type.
+    pub(in crate::check) fn inferred_bounds(
+        &mut self,
+        marks: Marks,
+    ) -> Result<Vec<Bound>, PassError> {
+        let mut bounds: Vec<Bound> = Vec::new();
+        for index in marks.methods..self.pending_methods.len() {
+            let pending = self.pending_methods[index].clone();
+            if pending.resolved {
+                continue;
+            }
+            let owner = self.infer.resolve(pending.receiver);
+            let mut parameters = pending.arguments.clone();
+            if pending.reach != Reach::Type {
+                parameters.insert(0, owner);
+            }
+            let ty = Ty::function(parameters, pending.result);
+            let member = pending.name;
+            match bounds.iter().position(|bound| {
+                bound.member == member
+                    && bound.reach == pending.reach
+                    && self.infer.resolve(bound.owner) == owner
+            }) {
+                Some(at) => {
+                    bounds[at].numeral = bounds[at].numeral.or(pending.numeral);
+                    let existing = bounds[at].ty;
+                    self.unify_at(pending.module, pending.span, &ty, &existing)?;
+                }
+                None => bounds.push(Bound {
+                    owner,
+                    member: pending.name,
+                    ty,
+                    reach: pending.reach,
+                    through: None,
+                    numeral: pending.numeral,
+                    origin: pending.origin.or(Some(ModuleSite {
+                        module: pending.module,
+                        span: pending.span,
+                    })),
+                }),
+            }
+            if let Some(site) = pending.site {
+                self.bound_sites.push(BoundSite {
+                    site,
+                    binding: BoundMember {
+                        owner,
+                        member: pending.name,
+                    },
+                });
+            }
+            self.pending_methods[index].resolved = true;
+        }
+        Ok(bounds)
+    }
+
+    /// Iterate methods, ambiguous constructors, and joins together because each
+    /// can constrain the others.
+    pub(in crate::check) fn settle(&mut self, marks: Marks) -> Result<(), PassError> {
+        self.settle_by(marks, Pass::Waiting, &HashSet::default())
+    }
+
+    pub(in crate::check) fn settle_by(
+        &mut self,
+        marks: Marks,
+        pass: Pass,
+        generic: &HashSet<u32>,
+    ) -> Result<(), PassError> {
+        loop {
+            self.settle_methods(marks.methods, pass, generic)?;
+            let tags = self.settle_tags(marks.tags)?;
+            let joins_changed =
+                self.resolve_join_inputs(marks, crate::check::joins::JoinResolution::Known)?;
+            if !tags && !joins_changed {
+                return Ok(());
+            }
+        }
+    }
+
+    /// An expected row selects the structural tag; other expected types select
+    /// a declared constructor.
+    pub(in crate::check) fn settle_tags(&mut self, start: usize) -> Result<bool, PassError> {
+        let mut progress = self.settle_bare(TagResolution::Wait)?;
+        for index in start..self.pending_tags.len() {
+            if self.pending_tags[index].resolved {
+                continue;
+            }
+            let pending = self.pending_tags[index].clone();
+            match self.infer.resolve(pending.result).view() {
+                View::Var(_) => continue,
+                View::Variants(tags, _) => {
+                    let fields = pending.fields.clone().unwrap_or_default();
+                    let fields = match tags
+                        .iter()
+                        .find(|(label, _)| *label == pending.dual.spelling)
+                    {
+                        Some((_, expected_type)) if expected_type.len() == fields.len() => {
+                            for (at, (field, expected_type)) in
+                                fields.iter().zip(expected_type.iter()).enumerate()
+                            {
+                                self.field_flows(&pending, at, field, expected_type)?;
+                            }
+                            expected_type.to_vec()
+                        }
+                        _ => fields,
+                    };
+                    let row = self.tag(pending.dual.spelling, fields);
+                    self.unify_at(pending.module, pending.span, &row, &pending.result)?;
+                    self.checked
+                        .readings
+                        .insert(pending.dual.site, Reading::Tag(pending.dual.spelling));
+                }
+                _ => self.settle_nominal(&pending)?,
+            }
+            self.pending_tags[index].resolved = true;
+            progress = true;
+        }
+        Ok(progress)
+    }
+
+    /// At function type, a bare tag takes fields from the parameters. Otherwise
+    /// it has no fields, including when defaulting.
+    pub(super) fn settle_bare(&mut self, resolution: TagResolution) -> Result<bool, PassError> {
+        let mut progress = false;
+        for index in 0..self.pending_bare.len() {
+            let pending = self.pending_bare[index].clone();
+            if pending.resolved {
+                continue;
+            }
+            let expected_type = match self.infer.resolve(pending.ty).view() {
+                View::Var(_) if resolution == TagResolution::Wait => continue,
+                View::Function(parameters, _) => {
+                    let row = self.tag(pending.label, parameters.to_vec());
+                    Ty::function(parameters.to_vec(), row)
+                }
+                _ => self.tag(pending.label, Vec::new()),
+            };
+            self.unify_at(pending.module, pending.span, &expected_type, &pending.ty)?;
+            self.pending_bare[index].resolved = true;
+            progress = true;
+        }
+        Ok(progress)
+    }
+
+    /// Choose the sole constructor candidate or the one matching the expected
+    /// type.
+    pub(in crate::check) fn settle_nominal(
+        &mut self,
+        pending: &PendingTag,
+    ) -> Result<(), PassError> {
+        let chosen = match pending.dual.candidates.as_slice() {
+            [only] => *only,
+            candidates => {
+                let head = match self.infer.resolve(pending.result).view() {
+                    View::Named(head, _) => Some(head),
+                    View::Function(_, result) => match result.view() {
+                        View::Named(head, _) => Some(head),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let Some(head) = head else {
+                    return Err(self.ambiguous(pending));
+                };
+                *candidates
+                    .iter()
+                    .find(|candidate| self.constructor_owner(**candidate) == Some(head))
+                    .ok_or_else(|| {
+                        failure(
+                            pending.module,
+                            pending.span,
+                            format!(
+                                "type `{}` has no constructor `{}`",
+                                self.symbols.spelling(head),
+                                self.symbols.text(pending.dual.spelling)
+                            ),
+                        )
+                    })?
+            }
+        };
+        if let Some(home) = pending.dual.home
+            && home != chosen
+        {
+            let owner = self
+                .constructor_owner(home)
+                .map_or("", |owner| self.symbols.spelling(owner));
+            let other = self
+                .constructor_owner(chosen)
+                .map_or("", |owner| self.symbols.spelling(owner));
+            let word = self.symbols.text(pending.dual.spelling);
+            let message = format!("the bare `{word}` reads as `{owner}.{word}` here");
+            return Err(failure(pending.module, pending.span, message)
+                .note(format!(
+                    "inside `{owner}`'s block, a bare constructor is `{owner}`'s own"
+                ))
+                .help(format!("write `{other}.{word}` for `{other}`'s")));
+        }
+        let scheme = self.constructors.get(&chosen).cloned().ok_or_else(|| {
+            failure(
+                pending.module,
+                pending.span,
+                "constructor has no declared type",
+            )
+        })?;
+        let ty = self.infer.instantiate(&scheme);
+        // Report the type the constructor builds when the expected type
+        // differs.
+        let builds = |checker: &mut Self, built: &Ty| {
+            let expected_type = checker.infer.resolve(pending.result);
+            checker.infer.unify(pending.result, built).map_err(|_| {
+                let (expected_type, built) =
+                    format_type_pair(expected_type, checker.infer.resolve(built), checker.symbols);
+                failure(pending.module, pending.span, "mismatched types")
+                    .expected_found(expected_type, built.clone())
+                    .note(format!(
+                        "`{}` builds `{built}`",
+                        checker.symbols.text(pending.dual.spelling)
+                    ))
+            })
+        };
+        match &pending.fields {
+            None => builds(self, &ty)?,
+            Some(fields) => {
+                let (parameters, result) = match ty.view() {
+                    View::Function(parameters, result) => (parameters, result),
+                    _ => (&[][..], ty),
+                };
+                if parameters.len() != fields.len() {
+                    return Err(failure(
+                        pending.module,
+                        pending.span,
+                        format!(
+                            "constructor `{}` takes {}, but is given {}",
+                            self.symbols.text(pending.dual.spelling),
+                            counted(parameters.len(), "field"),
+                            fields.len()
+                        ),
+                    ));
+                }
+                builds(self, &result)?;
+                for (at, (field, parameter)) in fields.iter().zip(parameters.iter()).enumerate() {
+                    self.field_flows(pending, at, field, parameter)?;
+                }
+            }
+        }
+        self.checked
+            .readings
+            .insert(pending.dual.site, Reading::Constructor(chosen));
+        Ok(())
+    }
+
+    pub(in crate::check) fn constructor_owner(&self, constructor: Symbol) -> Option<Symbol> {
+        let scheme = self.constructors.get(&constructor)?;
+        let result = match scheme.ty.view() {
+            View::Function(_, result) => result,
+            _ => scheme.ty,
+        };
+        match result.view() {
+            View::Named(owner, _) => Some(owner),
+            _ => None,
+        }
+    }
+
+    /// Report ambiguity only when several types claim the name and the expected
+    /// type cannot distinguish them.
+    pub(in crate::check) fn ambiguous(&self, pending: &PendingTag) -> PassError {
+        let word = self.symbols.text(pending.dual.spelling);
+        let readings: Vec<_> = pending
+            .dual
+            .candidates
+            .iter()
+            .filter_map(|candidate| self.constructor_owner(*candidate))
+            .map(|owner| format!("`{}.{word}`", self.symbols.spelling(owner)))
+            .collect();
+        let message = format!("constructor `{word}` is ambiguous here");
+        failure(pending.module, pending.span, message)
+            .note(format!(
+                "this reference is ambiguous between {}",
+                readings.join(" and ")
+            ))
+            .help("qualify it, or let a signature decide")
+    }
+}

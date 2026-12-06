@@ -1,6 +1,6 @@
 # DEFLATE (RFC 1951) decompression and compression, and the two containers
 # that wrap it: zlib's (RFC 1950), checked by Adler-32, and gzip's (RFC
-# 1952), checked by CRC-32. Corrupt or cut-short input answers `Err` naming
+# 1952), checked by CRC-32. Corrupt or cut-short input returns `Err` naming
 # why; nothing panics or reads past the end. Compression is `deflate.fn`'s.
 #
 # The reader is a bit position into the input, least significant bit
@@ -26,7 +26,7 @@ export {
   deflate, zlib_compress, gzip_compress, Level
 }
 
-# Every way a stream can be refused.
+# Every way a stream can be rejected.
 InflateError = [
   # The input ends before the stream does.
   Truncated,
@@ -210,7 +210,7 @@ stored(input, total, bit, out) -> (
 # A Huffman code read through a table indexed by its next bits, least
 # significant first, as many as `quick` keeps, at most `quick_bits`: each
 # entry its symbol times 16 plus its length, `long` where a code longer
-# than the table starts so, or nought where none does. A long code is read
+# than the table starts so, or zero where none does. A long code is read
 # a bit at a time, as puff reads every code, through how many codes each
 # length has and the symbols in the code's order.
 Huffman = {table: List(Nat), quick: Nat, counts: List(Nat), symbols: List(Nat)}
@@ -224,11 +224,11 @@ quick_bits = 10
 long : Nat
 long = 0xfff0
 
-# The canonical code whose symbols have `lengths`, a length of nought
-# leaving a symbol out. An over-subscribed code is refused, and so is an
-# incomplete one, as zlib refuses them, but where `lone` lets a lone code
+# The canonical code whose symbols have `lengths`, a length of zero
+# leaving a symbol out. An over-subscribed code is rejected, and so is an
+# incomplete one, as zlib rejects them, but where `lone` lets a lone code
 # one bit long, or none at all, stand; `BadCode` is what reading a gap
-# answers.
+# returns.
 huffman : (List(Nat), Bool) -> Result(Huffman, InflateError)
 huffman(lengths, lone) -> (
   counts = lengths.fold(List.repeat(0, 16), |counts, length| counts.update(length, |count| count + 1))
@@ -310,7 +310,7 @@ canonical(word, counts, symbols, length, code, first, index) -> (
 
 # The bits from `bit` on, the first the least significant: at least 17 of
 # them, enough for any code or extra bits DEFLATE reads at once. Bits past
-# the input read as nought; a caller checks it has them.
+# the input read as zero; a caller checks it has them.
 peek : (List(U8), Nat) -> Nat
 peek(input, bit) -> (
   at = bit / 8
@@ -347,7 +347,7 @@ dynamic_header(input, total, bit) -> (
 code_lengths_read : (List(U8), Nat, Huffman, Nat, Nat, List(Nat)) -> Result((List(Nat), Nat), InflateError)
 code_lengths_read(input, total, code, bit, count, lengths) -> (
   if lengths.len() == count return Ok((lengths, bit))
-  # A run past the last length is refused.
+  # A run past the last length is rejected.
   if lengths.len() > count return Err(BadCode)
   (symbol, at) = decode(input, total, code, bit)?
   if symbol < 16 return code_lengths_read(input, total, code, at, count, lengths.append(symbol))

@@ -32,7 +32,7 @@ fn division_program() -> (Program, FunctionId) {
         let one = b.constant(Class::Word, 1);
         let is_zero = b.compare(Relation::Equal, args[1], zero);
         b.if_(is_zero, &[], |b| b.ret(&[zero, args[0]]), |b| b.yield_(&[]));
-        let answer = b.loop_(&[zero, args[0]], &[Class::Word, Class::Word], |b, state| {
+        let result = b.loop_(&[zero, args[0]], &[Class::Word, Class::Word], |b, state| {
             let done = b.compare(Relation::Less, state[1], args[1]);
             b.if_(
                 done,
@@ -45,13 +45,13 @@ fn division_program() -> (Program, FunctionId) {
                 },
             );
         });
-        b.ret(&answer);
+        b.ret(&result);
     });
     (p, divmod)
 }
 
 #[test]
-fn loops_and_nested_exits_match_total_division_model_at_every_width() {
+fn interprets_nested_loops_at_each_width() {
     let (p, divmod) = division_program();
     for bits in [16, 32, 64] {
         for left in 0u64..20 {
@@ -73,7 +73,7 @@ fn loops_and_nested_exits_match_total_division_model_at_every_width() {
 }
 
 #[test]
-fn words_wrap_at_the_configured_width_not_the_host_width() {
+fn wraps_at_configured_word_width() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let zero = b.constant(Class::Word, 0);
@@ -136,7 +136,7 @@ fn natural_model(op: Binary, left: &BigUint, right: &BigUint) -> BigUint {
 }
 
 #[test]
-fn direct_natural_operations_preserve_full_magnitudes_and_total_zero_semantics() {
+fn interprets_biguint_and_zero_operands() {
     let large = (BigUint::from(1u8) << 200usize) + BigUint::from(17u8);
     let small = (BigUint::from(1u8) << 100usize) + BigUint::from(3u8);
     let cases = [
@@ -171,26 +171,26 @@ fn direct_natural_operations_preserve_full_magnitudes_and_total_zero_semantics()
 }
 
 #[test]
-fn a_monus_saturates_and_answers_at_its_own_class() {
+fn saturates_monus_at_result_width() {
     let (mut p, _) = Program::new("main");
     let check = p.declare(
         "check",
         &[Class::fixed(9), Class::fixed(9)],
         &[Class::fixed(5)],
     );
-    // What the answer can be is narrower than either operand, as a bound
+    // What the result can be is narrower than either operand, as a bound
     // proved above this tier can say.
     p.define(check, |b, args| {
-        let answer = b.binary_at(Class::fixed(5), Binary::Monus, args[0], args[1]);
-        b.ret(&[answer]);
+        let result = b.binary_at(Class::fixed(5), Binary::Monus, args[0], args[1]);
+        b.ret(&[result]);
     });
-    for (left, right, answer) in [(281, 255, 26u8), (255, 255, 0), (250, 255, 0), (0, 511, 0)] {
+    for (left, right, result) in [(281, 255, 26u8), (255, 255, 0), (250, 255, 0), (0, 511, 0)] {
         assert_eq!(
             run(&p, check, &[left, right], 16)
                 .unwrap()
                 .returned()
                 .unwrap(),
-            vec![BigUint::from(answer)],
+            vec![BigUint::from(result)],
             "{left} {right}"
         );
     }
@@ -201,7 +201,7 @@ fn a_monus_saturates_and_answers_at_its_own_class() {
 }
 
 #[test]
-fn shared_native_backend_arithmetic_fixtures_agree_with_interpreter() {
+fn matches_native_arithmetic_fixtures() {
     use crate::programs::{arithmetic, wraps_at_eight_bits};
     for bits in [16, 32, 64] {
         for op in [Binary::Mul, Binary::Div, Binary::Mod] {

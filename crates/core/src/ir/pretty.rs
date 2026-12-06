@@ -115,7 +115,7 @@ impl Program {
         let function = self.function(id);
         self.parameter_names(id)
             .zip(self.signature(function.params))
-            .map(|(name, held)| format!("{name}: {}", class(*held)))
+            .map(|(name, parameter_class)| format!("{name}: {}", class(*parameter_class)))
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -313,8 +313,8 @@ impl Program {
     }
 }
 
-fn class(held: Class) -> String {
-    match held {
+fn class(class: Class) -> String {
+    match class {
         Class::Cell => "cell".to_owned(),
         Class::Buffer => "buffer".to_owned(),
         Class::Natural => "natural".to_owned(),
@@ -323,7 +323,7 @@ fn class(held: Class) -> String {
         // What is known, not how wide it makes the value. A width rounds
         // the greatest up to the next power of two and says nothing of the
         // least, so it hides what this tier was told.
-        Class::Held(facts) => facts.high.map_or_else(
+        Class::Bounded(facts) => facts.high.map_or_else(
             || format!("{}..", facts.low),
             |high| format!("{}..{high}", facts.low),
         ),

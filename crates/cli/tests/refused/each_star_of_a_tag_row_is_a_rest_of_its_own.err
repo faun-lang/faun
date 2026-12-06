@@ -7,4 +7,4 @@ error: mismatched types
   |            ^ expected `[A, B]`, found `[A, B, *]`
   |
   = note: each `*` a signature writes is a rest of its own, which its caller chooses, so a row with one `*` is not a row with another
-  = help: to answer a row with the rest it was given, write the answer's type as `_`
+  = help: write `_` as the return type to let the compiler infer the row's rest

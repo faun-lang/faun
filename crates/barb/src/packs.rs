@@ -1,72 +1,78 @@
-//! Which values of a numeric definition range analysis relates.
+//! Group related numeric values into octagons.
 //!
-//! A relational domain over every value a body binds would cost a cube of
-//! the body's length to close, and most values are never compared with
-//! anything. So before a definition is solved, this reads which values its
-//! numeric program relates -- the two sides of a comparison, a sum and its
-//! operands, a step and what it steps, the rest a match takes apart and
-//! what it took it from, the counts a recursive call hands round -- and
-//! groups them. Each group, a pack, is one octagon; a value in none is an
-//! interval.
-//!
-//! Only a value that reaches a comparison or a recursive call through such
-//! relations is grouped at all: a sum nothing compares tells nothing a
-//! sum's interval does not.
+//! Closing one octagon over an entire body would take cubic time, so unrelated
+//! values use independent intervals.
 
 use super::facts::{Operation, SequenceOperation};
-use super::numeric::{Arm, Block, Built, Field, Function, Kind, Site, Statement, Term, Test, Var};
+use super::numeric::{
+    Arm, Block, Built, Call, CallRecognition, Field, FieldBinding, Function, Kind, Site, Statement,
+    Term, Test, Var,
+};
 
-/// The most values one pack relates. Past it, a value is left out of the
-/// pack it would join, and what it says of the pack's values is said of
-/// their intervals instead.
+/// Larger packs would make relational closure too expensive.
 const PACK: usize = 96;
 
-/// Where a value of a definition is in a pack, by place.
-pub(super) type Place = Option<(usize, usize)>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PackPosition {
+    pub pack: usize,
+    pub slot: usize,
+}
 
-/// Which pack each value of a definition is in, and where, by the site
-/// that makes it.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Layout {
-    places: Vec<Place>,
-    /// How many places each pack has.
+    places: Vec<Option<PackPosition>>,
     pub sizes: Vec<usize>,
 }
 
 impl Layout {
-    /// Where the value made at `site` is.
-    pub(super) fn place(&self, site: Site) -> Place {
+    pub(super) fn place(&self, site: Site) -> Option<PackPosition> {
         self.places.get(site).copied().flatten()
     }
 
-    /// Whether any pack relates two of the first `params` sites, the
-    /// parameters: what a call hands the definition relates them too.
     pub(super) fn relates_parameters(&self, params: usize) -> bool {
         let mut seen = vec![false; self.sizes.len()];
         self.places
             .iter()
             .take(params)
             .flatten()
-            .any(|&(pack, _)| std::mem::replace(&mut seen[pack], true))
+            .any(|&PackPosition { pack, .. }| std::mem::replace(&mut seen[pack], true))
     }
 }
 
-/// The packs of `function`, numbered `id`, whose round of calls is
-/// `round[id]`, given whether it goes round and each definition's counts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Recursion {
+    Recursive,
+    Acyclic,
+}
+
+pub(super) struct LayoutContext<'a> {
+    pub id: usize,
+    pub rounds: &'a [usize],
+    pub recursion: Recursion,
+}
+
+#[derive(Clone, Copy)]
+enum Value {
+    Constant,
+    Runtime(Site),
+}
+
+struct Dependency {
+    derived: Site,
+    source: Site,
+}
+
 pub(super) fn layout(
     function: &Function,
     body: &Block,
-    (id, round, recursive): (usize, &[usize], bool),
+    context: LayoutContext<'_>,
     functions: &[Function],
 ) -> Layout {
     let params = function.counts.len();
     let mut found = Relating {
-        id,
-        round,
-        recursive,
+        context,
         functions,
-        constant: vec![false; params],
-        scope: (0..params).collect(),
+        scope: (0..params).map(Value::Runtime).collect(),
         sites: params,
         edges: Vec::new(),
         groups: Vec::new(),
@@ -77,64 +83,57 @@ pub(super) fn layout(
 }
 
 struct Relating<'a> {
-    id: usize,
-    round: &'a [usize],
-    recursive: bool,
+    context: LayoutContext<'a>,
     functions: &'a [Function],
-    /// Whether each value in scope is known outright, which a constraint
-    /// takes as a number rather than as a value to relate.
-    constant: Vec<bool>,
-    /// The site of each value in scope.
-    scope: Vec<Site>,
-    /// How many sites there are.
+    /// Known constants need no relations.
+    scope: Vec<Value>,
     sites: usize,
-    /// Each value worked out from another: what it is worked out from says
-    /// something of it, and is worth relating if it is.
-    edges: Vec<(Site, Site)>,
-    /// Values related among themselves wherever they are read.
+    edges: Vec<Dependency>,
     groups: Vec<Vec<Site>>,
-    /// The values made in the order they come into scope, and where scopes
-    /// end: two values never in scope at once can share a place.
+    /// Events follow lexical order, and an exit drops all values since its
+    /// matching mark.
     events: Vec<Event>,
 }
 
-/// A value coming into scope, or every value since the last mark going.
 #[derive(Clone, Copy)]
 enum Event {
-    Made(Site),
+    Defined(Site),
     Mark,
     Release,
 }
 
 impl Relating<'_> {
-    fn bind(&mut self, site: Site, constant: bool) {
-        self.events.push(Event::Made(site));
-        self.scope.push(site);
-        self.constant.push(constant);
+    fn bind(&mut self, site: Site, value: Value) {
+        self.events.push(Event::Defined(site));
+        self.scope.push(value);
         self.sites = self.sites.max(site + 1);
     }
 
     fn block(&mut self, block: &Block) {
         self.events.push(Event::Mark);
-        let level = self.constant.len();
+        let level = self.scope.len();
         for Statement { site, term } in &block.statements {
-            let constant = self.term(term, Some(*site));
-            self.bind(*site, constant);
+            let value = self.term(term, Some(*site));
+            self.bind(*site, value.expect("a statement binds a value"));
         }
         self.term(&block.tail, None);
-        self.constant.truncate(level);
         self.scope.truncate(level);
         self.events.push(Event::Release);
     }
 
-    /// The site of the value at `var`, unless it is known outright.
     fn value(&self, var: Var) -> Option<Site> {
-        (!self.constant[var]).then(|| self.scope[var])
+        match self.scope[var] {
+            Value::Constant => None,
+            Value::Runtime(site) => Some(site),
+        }
     }
 
     fn edge(&mut self, derived: Site, from: Var) {
         if let Some(from) = self.value(from) {
-            self.edges.push((derived, from));
+            self.edges.push(Dependency {
+                derived,
+                source: from,
+            });
         }
     }
 
@@ -145,17 +144,18 @@ impl Relating<'_> {
         }
     }
 
-    /// Read one term, bound to `site` where it is a statement. Answers
-    /// whether it is a value known outright.
-    fn term(&mut self, term: &Term, site: Option<Site>) -> bool {
+    fn term(&mut self, term: &Term, site: Option<Site>) -> Option<Value> {
         match &term.kind {
             Kind::Copy(from) => {
                 if let Some(site) = site {
                     self.edge(site, *from);
                 }
-                self.constant[*from]
+                site.map(|site| match self.scope[*from] {
+                    Value::Constant => Value::Constant,
+                    Value::Runtime(_) => Value::Runtime(site),
+                })
             }
-            Kind::Const { .. } => true,
+            Kind::Const { .. } => site.map(|_| Value::Constant),
             Kind::Build { args, built, .. } => {
                 let from = match built {
                     Built::Wrap => Some(0),
@@ -165,40 +165,41 @@ impl Relating<'_> {
                 if let (Some(site), Some(from)) = (site, from) {
                     self.edge(site, args[from]);
                 }
-                false
+                site.map(Value::Runtime)
             }
-            Kind::Call {
+            Kind::Call(Call {
                 callee,
                 args,
-                operation,
-                sequence,
+                recognition,
                 ..
-            } => {
-                self.call(*callee, args, (*operation, *sequence), site);
-                false
+            }) => {
+                self.call(*callee, args, recognition, site);
+                site.map(Value::Runtime)
             }
             Kind::Match { on, arms, .. } => {
                 for arm in arms {
                     self.arm(*on, arm);
                 }
-                false
+                site.map(Value::Runtime)
             }
         }
     }
 
     fn arm(&mut self, on: Var, arm: &Arm) {
         self.events.push(Event::Mark);
-        let level = self.constant.len();
-        for &(site, field) in &arm.fields {
-            self.bind(site, false);
+        let level = self.scope.len();
+        for &FieldBinding { site, field } in &arm.fields {
+            self.bind(site, Value::Runtime(site));
             let stepped = matches!(field, Field::Rest)
                 || matches!((arm.test, field), (Test::Wrapper, Field::Whole));
             if stepped && let Some(from) = self.value(on) {
-                self.edges.push((site, from));
+                self.edges.push(Dependency {
+                    derived: site,
+                    source: from,
+                });
             }
         }
         self.block(&arm.body);
-        self.constant.truncate(level);
         self.scope.truncate(level);
         self.events.push(Event::Release);
     }
@@ -207,10 +208,11 @@ impl Relating<'_> {
         &mut self,
         callee: usize,
         args: &[Var],
-        recognized: (Option<Operation>, Option<SequenceOperation>),
+        recognized: &CallRecognition,
         site: Option<Site>,
     ) {
-        let (operation, sequence) = recognized;
+        let operation = recognized.arithmetic.map(|arithmetic| arithmetic.operation);
+        let sequence = recognized.sequence;
         if matches!(
             operation,
             Some(Operation::Equals { .. } | Operation::LessThan { .. })
@@ -248,12 +250,15 @@ impl Relating<'_> {
         self.goes_round(callee, args);
     }
 
-    /// A call going round hands its counts on to be compared, or stepped
-    /// and handed round again: what holds between them is what holds
-    /// between the parameters they become. A record or a tag is held
-    /// whatever it holds.
+    /// Recursive arguments need relations when they are stepped or compared as
+    /// a group.
     fn goes_round(&mut self, callee: usize, args: &[Var]) {
-        if self.recursive && self.round[callee] == self.round[self.id] {
+        let LayoutContext {
+            id,
+            rounds,
+            recursion,
+        } = self.context;
+        if recursion == Recursion::Recursive && rounds[callee] == rounds[id] {
             let counts = &self.functions[callee].counts;
             self.group(
                 args.iter()
@@ -264,10 +269,9 @@ impl Relating<'_> {
         }
     }
 
-    /// Group what is worth relating into packs.
     fn packs(self, params: usize, counts: &[bool]) -> Layout {
-        let made = self.sites;
-        let mut relevant = vec![false; made];
+        let define = self.sites;
+        let mut relevant = vec![false; define];
         for group in &self.groups {
             for &site in group {
                 relevant[site] = true;
@@ -275,9 +279,9 @@ impl Relating<'_> {
         }
         loop {
             let mut changed = false;
-            for &(derived, from) in &self.edges {
-                if relevant[derived] && !relevant[from] {
-                    relevant[from] = true;
+            for &Dependency { derived, source } in &self.edges {
+                if relevant[derived] && !relevant[source] {
+                    relevant[source] = true;
                     changed = true;
                 }
             }
@@ -285,36 +289,37 @@ impl Relating<'_> {
                 break;
             }
         }
-        let mut packing = Packing::new(made);
+        let mut packing = Packing::new(define);
         for group in &self.groups {
             for pair in group.windows(2) {
                 packing.union(pair[0], pair[1]);
             }
         }
-        // A definition's counts together, where a recursion keeps a
-        // relation between them that no one value carries: a count and the
-        // rest of what it walks.
+        // Group recursive counters so relations can persist between iterations.
         let related: Vec<Site> = (0..params)
             .filter(|&at| relevant[at] && counts[at])
             .collect();
         for pair in related.windows(2) {
             packing.union(pair[0], pair[1]);
         }
-        for &(derived, from) in &self.edges {
+        for &Dependency { derived, source } in &self.edges {
             if relevant[derived] {
-                packing.union(derived, from);
+                packing.union(derived, source);
             }
         }
-        let (pack_of, count) = packing.packs();
-        let (places, sizes) = placed(&pack_of, count, params, &self.events);
-        Layout { places, sizes }
+        placed(&packing.packs(), params, &self.events)
     }
 }
 
-/// Union and find over sites, each set no larger than [`PACK`].
+/// A set contains at most `PACK` values.
 struct Packing {
     parent: Vec<usize>,
     size: Vec<usize>,
+}
+
+struct NumberedPacks {
+    pack_of: Vec<Option<usize>>,
+    count: usize,
 }
 
 impl Packing {
@@ -347,9 +352,8 @@ impl Packing {
         self.size[keep] += self.size[join];
     }
 
-    /// Each site's pack, a site alone being in none, and how many packs
-    /// there are.
-    fn packs(mut self) -> (Vec<Option<usize>>, usize) {
+    /// A singleton needs no relational pack.
+    fn packs(mut self) -> NumberedPacks {
         let sites = self.parent.len();
         let mut pack_of = vec![None; sites];
         let mut numbered = vec![usize::MAX; sites];
@@ -365,26 +369,25 @@ impl Packing {
             }
             *pack = Some(numbered[root]);
         }
-        (pack_of, count)
+        NumberedPacks { pack_of, count }
     }
 }
 
-/// Each site's place in its pack, and each pack's size: the next place not
-/// taken by a value of the pack still in scope, so that values of two arms
-/// side by side share places, and a pack is as large as the most of its
-/// values ever in scope at once.
+/// Sites with disjoint scopes can reuse positions.
 fn placed(
-    pack_of: &[Option<usize>],
-    count: usize,
+    NumberedPacks { pack_of, count }: &NumberedPacks,
     params: usize,
     events: &[Event],
-) -> (Vec<Place>, Vec<usize>) {
-    let mut place = vec![None; pack_of.len()];
-    let mut live = vec![0; count];
-    let mut sizes = vec![0; count];
+) -> Layout {
+    let mut places = vec![None; pack_of.len()];
+    let mut live = vec![0; *count];
+    let mut sizes = vec![0; *count];
     let mut take = |site: usize, live: &mut Vec<usize>| {
         if let Some(pack) = pack_of[site] {
-            place[site] = Some((pack, live[pack]));
+            places[site] = Some(PackPosition {
+                pack,
+                slot: live[pack],
+            });
             live[pack] += 1;
             sizes[pack] = sizes[pack].max(live[pack]);
         }
@@ -395,10 +398,10 @@ fn placed(
     let mut marks: Vec<Vec<usize>> = Vec::new();
     for &event in events {
         match event {
-            Event::Made(site) => take(site, &mut live),
+            Event::Defined(site) => take(site, &mut live),
             Event::Mark => marks.push(live.clone()),
             Event::Release => live = marks.pop().expect("a mark for each release"),
         }
     }
-    (place, sizes)
+    Layout { places, sizes }
 }

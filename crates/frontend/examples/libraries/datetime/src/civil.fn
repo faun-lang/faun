@@ -2,10 +2,10 @@
 # calendar with no time zone, and `Zoned`, an exact moment read on a time
 # zone's clocks. They share a module because each reaches the others: a
 # date at a time is a `DateTime`, a `DateTime` in a zone is a `Zoned`, and
-# a `Zoned` answers its date.
+# a `Zoned` returns its date.
 #
 # Years run from -9999 to 9999, Jiff's range, so a date is always one ISO
-# 8601 can write. Whatever could leave that range answers a `Result`.
+# 8601 can write. Whatever could leave that range returns a `Result`.
 
 import days {
   is_leap,
@@ -253,8 +253,8 @@ Date : [Date(Int, Nat, Nat)].(
 
   # The date `text` writes, extended as `2024-06-19` or basic as
   # `20240619`. A time, an offset and a zone may follow, as in any
-  # RFC 3339 or RFC 9557 string, and are read past; `Z` is refused, as
-  # Jiff refuses it, since it says the text was a moment, not a date.
+  # RFC 3339 or RFC 9557 string, and are read past; `Z` is rejected, as
+  # Jiff rejects it, since it says the text was a moment, not a date.
   from_str : Str -> Result(Date, [Malformed, OutOfRange])
   from_str(text) -> (
     parts = read_iso(text.to_utf8())?
@@ -306,7 +306,7 @@ shifted(Date(y, m, d), months, days) -> (
   of_epoch_days(days_from_civil(new_year, new_month, kept) + days)
 )
 
-# `a` divided by `b`, rounded toward nought.
+# `a` divided by `b`, rounded toward zero.
 quotient : (Int, Int) -> Int
 quotient(a, b) if a.is_negative() -> (Int.of_nat(a.abs()) / b).neg()
 quotient(a, b) -> a / b
@@ -388,7 +388,7 @@ Time : [Time(Nat, Nat, Nat, Nat)].(
   subsec_nanosecond(Time(_, _, _, ns)) -> ns
 
   # The time `span` later, where that is still the same day: Jiff's
-  # `checked_add`. Days count as 24 hours; years and months are refused.
+  # `checked_add`. Days count as 24 hours; years and months are rejected.
   plus : (Time, Span) -> Result(Time, [OutOfRange])
   plus(time, span) -> (
     span.calendar_months() == 0 else return Err(OutOfRange)
@@ -632,7 +632,7 @@ DateTime : [DateTime(Date, Time)].(
   to_zoned(datetime, tz) -> zoned_from(datetime, tz, Compatible).map_err(|_| OutOfRange)
 
   # The moment this civil time is in `tz`, a gap or a fold settled as
-  # `disambiguation` says: `Reject` refuses either as `Ambiguous`.
+  # `disambiguation` says: `Reject` rejects either as `Ambiguous`.
   to_zoned_with : (DateTime, TimeZone, Disambiguation) -> Result(Zoned, [OutOfRange, Ambiguous])
   to_zoned_with(datetime, tz, disambiguation) -> zoned_from(datetime, tz, disambiguation)
 
@@ -644,7 +644,7 @@ DateTime : [DateTime(Date, Time)].(
   # The date and time `text` writes, `2024-06-19T15:22:45` and the forms
   # `Date.from_str` and `Time.from_str` read, a space allowed for the `T`.
   # A date alone is at midnight. An offset and a zone may follow and are
-  # read past, but `Z` is refused.
+  # read past, but `Z` is rejected.
   from_str : Str -> Result(DateTime, [Malformed, OutOfRange])
   from_str(text) -> (
     parts = read_iso(text.to_utf8())?
@@ -857,7 +857,7 @@ Zoned : [Zoned({timestamp: Timestamp, time_zone: TimeZone, datetime: DateTime, o
   # that name. Without an offset the civil time is settled as `Compatible`
   # settles it; with one it must be an offset the zone has at that civil
   # time, so a fold's later hour reads back as itself, and anything else
-  # is refused as an `OffsetConflict`, as Jiff refuses it. `Z` names the
+  # is rejected as an `OffsetConflict`, as Jiff rejects it. `Z` names the
   # moment exactly, whatever the zone.
   from_str_in : (Str, List(TimeZone)) -> Result(Zoned, [Malformed, OutOfRange, MissingTimeZone, UnknownZone(Str), OffsetConflict])
   from_str_in(text, zones) -> (
@@ -1006,7 +1006,7 @@ increment_size(unit, increment, top) -> (
   valid.select(Ok(unit_nanos(unit) * Int.of_nat(increment)), Err(InvalidIncrement))
 )
 
-# `n`, at least nought, rounded to the nearest multiple of `size`, half
+# `n`, at least zero, rounded to the nearest multiple of `size`, half
 # way rounding up.
 rounded : (Int, Int) -> Int
 rounded(n, size) -> (n + size / 2) / size * size
@@ -1105,7 +1105,7 @@ seconds_follow(bytes, True) -> (False, bytes)
 seconds_follow(bytes, False) -> (starts_with_digit(bytes), bytes)
 
 # Minutes after a colon, or after the hours in the basic form, where two
-# digits follow; nought where the time stops at its hours.
+# digits follow; zero where the time stops at its hours.
 clock_digits : (List(U8), Bool) -> Result((Nat, List(U8)), [Malformed])
 clock_digits(bytes, True) -> digits(bytes, 2)
 clock_digits(bytes, False) if starts_with_digit(bytes) -> digits(bytes, 2)
@@ -1175,7 +1175,7 @@ expect noon_before.plus(Span.zero.days(1)).map_ok(|later| later.until_in(Day, no
 expect noon_before.format("%a %b %-d %H:%M %Z %z") == Ok("Sat Mar 9 12:00 EST -0500")
 
 # A fold's later hour reads back as itself; an offset the zone never has
-# then is refused; `Z` names the moment.
+# then is rejected; `Z` names the moment.
 expect Zoned.from_str_in("2024-11-03T01:30:00-05:00[Test/Toronto]", [toronto]).map_ok(Zoned.to_str)
   == Ok("2024-11-03T01:30:00-05:00[Test/Toronto]")
 expect Zoned.from_str_in("2024-07-01T12:00:00-05:00[Test/Toronto]", [toronto]) == Err(OffsetConflict)

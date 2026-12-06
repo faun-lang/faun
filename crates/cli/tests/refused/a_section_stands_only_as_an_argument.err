@@ -1,7 +1,7 @@
-error: a section, `.cost`, begins a call's argument and stands nowhere else
+error: the section `.cost` must start a call argument
  --> a_section_stands_only_as_an_argument.fn:3:8
   |
 3 | cost = .cost
   |        ^^^^^
   |
-  = help: where the value stands alone or is used again, write a lambda: `|x| x.cost`
+  = help: write a lambda to name or reuse this value: `|x| x.cost`

@@ -1,6 +1,6 @@
 import std.host {Host, Files, Mode.*}
 
-# The way the file is still held on answers at the last line, not at the
+# The way the file is still held on returns at the last line, not at the
 # leaving line before it.
 opened! : Files -> Nat
 opened!(files) -> (

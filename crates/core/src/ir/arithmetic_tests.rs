@@ -1,8 +1,10 @@
 use super::*;
+use barb::constructor;
+use barb::parameter;
 use num_bigint::BigUint;
 
 #[test]
-fn unknown_or_overflowing_bounds_never_choose_a_machine_word() {
+fn uses_naturals_for_unknown_or_overflowing_bounds() {
     for magnitude in [BigUint::from(u64::MAX), BigUint::from(1u8) << 100usize] {
         let mut source = crate::programs::two_and_two_in_barb();
         let add = barb::FnId::at(0);
@@ -36,7 +38,7 @@ fn unknown_or_overflowing_bounds_never_choose_a_machine_word() {
 }
 
 #[test]
-fn an_unbounded_entry_result_is_not_silently_truncated() {
+fn rejects_unbounded_entry_result() {
     let mut source = crate::programs::two_and_two_in_barb();
     let nat = source.params(barb::FnId::at(0))[0];
     let value = source
@@ -48,7 +50,7 @@ fn an_unbounded_entry_result_is_not_silently_truncated() {
 }
 
 #[test]
-fn a_natural_constant_is_compact_and_does_not_alias_a_word() {
+fn keeps_natural_and_word_constants_distinct() {
     let (mut program, main) = Program::new("main");
     let magnitude = BigUint::from(1u8) << 200usize;
     program.define(main, |b, _| {
@@ -68,7 +70,7 @@ fn a_natural_constant_is_compact_and_does_not_alias_a_word() {
     clippy::too_many_lines,
     reason = "build, lower and inspect each operation's program"
 )]
-fn runtime_arithmetic_survives_barb_lowering_as_operations() {
+fn lowers_runtime_arithmetic_to_operations() {
     let routines = crate::platform::Routines::builtin();
     for (name, expected) in [
         ("sub", Binary::Monus),
@@ -88,14 +90,14 @@ fn runtime_arithmetic_survives_barb_lowering_as_operations() {
         let world = tests::host(&mut library.program, nat);
         let bounded = tests::bounded(&mut library, &world);
         let program = &mut library.program;
-        let main = program.declare_named("main!", &[("host", world.host)], world.never);
+        let main = program.declare_named("main!", &[parameter("host", world.host)], world.never);
         program.define(main, |b, args| {
             let count = b.call(world.input, &[args[0]]);
             let two = b.known(two);
             let small = b.call(less_than, &[count, two]);
             let n = b.call(bounded, &[args[0], small, count]);
-            let answer = b.call(operation, &[n, n]);
-            b.call(world.exit, &[args[0], answer])
+            let result = b.call(operation, &[n, n]);
+            b.call(world.exit, &[args[0], result])
         });
         program.set_entry(main);
         barb::test_support::validate(program).unwrap();
@@ -136,16 +138,16 @@ fn runtime_arithmetic_survives_barb_lowering_as_operations() {
     clippy::too_many_lines,
     reason = "the guard, its entry and the lowering check are one program"
 )]
-fn an_early_exit_refines_the_continuation() {
+fn refines_bounds_after_early_exit() {
     let routines = crate::platform::Routines::builtin();
     let mut library = barb::fixture::Library::new();
     let two = library.number(2);
-    let nought = library.number(0);
+    let zero_value = library.number(0);
     let (nat, bool_, true_) = (library.nat, library.bool_, library.true_);
     let (add, less_than) = (library.add, library.less_than);
     let p = &mut library.program;
     let host = p.declare_type("Host");
-    p.define_type(host, &[("Host", &[])]);
+    p.define_type(host, &[constructor("Host", &[])]);
     let never = p.declare_type("Never");
     p.define_type(never, &[]);
     let exit = p.declare("exit!", &[host, nat], never);
@@ -158,12 +160,12 @@ fn an_early_exit_refines_the_continuation() {
             if ctor == true_ {
                 args[2]
             } else {
-                let nought = b.known(nought);
-                b.call(exit, &[args[0], nought])
+                let zero_value = b.known(zero_value);
+                b.call(exit, &[args[0], zero_value])
             }
         })
     });
-    let main = p.declare_named("main!", &[("host", host)], never);
+    let main = p.declare_named("main!", &[parameter("host", host)], never);
     p.define(main, |b, args| {
         let count = b.call(input, &[args[0]]);
         let two = b.known(two);
@@ -183,7 +185,7 @@ fn an_early_exit_refines_the_continuation() {
         matches!(program.expr(*expr), barb::Expr::Call(called, _) if facts.operation(called) == Some(barb::Operation::Add))
     }).expect("runtime addition");
     assert_eq!(
-        facts.held(sum),
+        facts.expression_bounds(sum),
         barb::Bounds {
             low: 0,
             high: Some(2)

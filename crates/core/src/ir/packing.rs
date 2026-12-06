@@ -1,35 +1,5 @@
-//! Where each leaf of a shape lies in memory, as a target of one word width
-//! stores it.
-//!
-//! A leaf takes as many bytes as its class needs, rounded up to one, two,
-//! four or eight, and never more than a word: a number of eight bits is a
-//! byte, a pattern of sixty-four is eight, and a cell, a buffer, a natural
-//! or an address is a word. A number that can only be nought takes nothing,
-//! and reads back as nought. The leaves lie widest first, as Rust lays out a
-//! struct it may reorder, and leaves of one width in the order the shape
-//! names them: a record's fields by their names, as the frontend orders
-//! them, and a constructor's by their places. Every width is a power of two
-//! no wider than a word and lies where it divides, so nothing waits for an
-//! offset and there is no padding between leaves; the whole is as long as a
-//! multiple of its widest leaf, so an element of a sequence is its size apart
-//! from the next. `Packed::of` is the one way a shape is laid out: a cell's
-//! fields, a sequence's elements and a table laid out in the image all are,
-//! so what writes a shape and what reads it agree.
-//!
-//! What is laid out from outside is not a shape and is not laid out here:
-//! the header of a cell, a buffer or a natural, a descriptor below, the
-//! array of arguments the system hands the entry, and what a target hands
-//! its host, such as WASI's `iovec`. Each is a run of words, or bytes, in an
-//! order the runtime or the system fixes, read and written where it lies by
-//! the routines that know it.
-//!
-//! A leaf holding a claim -- a cell, a buffer or a natural -- is what the
-//! runtime gives up when the object holding it goes, and takes again when
-//! it is copied. Where a shape has any, a descriptor in the data says where
-//! they lie, read from the layout itself: a word counting them, then each
-//! one's offset and kind, a word each. An object points at its shape's
-//! descriptor, or holds nought where nothing in it holds a claim, so the
-//! runtime needs no per-shape code to walk what any object holds.
+//! Place shape leaves in memory for a target word width.
+//! Zero-width leaves need no storage. Managed leaves use whole words.
 
 use super::{Binary, Builder, Class, Direction, ValueId, Width};
 
@@ -38,7 +8,6 @@ pub(super) const NATURAL: u64 = 1;
 pub(super) const CELL: u64 = 2;
 pub(super) const BUFFER: u64 = 3;
 
-/// The kind a value of `class` is stored as, in a cell field or a buffer.
 pub(super) const fn kind(class: Class) -> u64 {
     match class {
         Class::Natural => NATURAL,
@@ -48,24 +17,17 @@ pub(super) const fn kind(class: Class) -> u64 {
     }
 }
 
-/// One leaf of a shape, where it lies and how it is read back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Leaf {
-    /// Bytes from the start of the object or element to what is read.
     pub offset: u64,
-    /// How much is read, or nothing where it takes no bytes.
     pub width: Option<Width>,
-    /// What it is to the runtime: a scalar, or which kind of claim.
     pub kind: u64,
-    /// How far up what is read it lies, where it shares its bytes.
     pub shift: u16,
-    /// How many bits it keeps, where another leaf lies above it in what is
-    /// read, which are all a read keeps.
+    /// A leaf needs a mask when another leaf shares its bytes above it.
     pub mask: Option<u16>,
 }
 
 impl Leaf {
-    /// A leaf that takes no bytes, which reads back as nought.
     const NOTHING: Self = Self {
         offset: 0,
         width: None,
@@ -74,8 +36,7 @@ impl Leaf {
         mask: None,
     };
 
-    /// The leaf, from `loaded`, what reading it answered: moved down, and
-    /// kept to its own bits where another lies above it.
+    /// Packed leaves may need both a shift and a mask.
     pub(super) fn unpacked(self, b: &mut Builder, loaded: ValueId) -> ValueId {
         let moved = if self.shift == 0 {
             loaded
@@ -89,27 +50,51 @@ impl Leaf {
     }
 }
 
-/// Bytes a store writes at once: one leaf, or several small numbers
-/// sharing them, each moved up where it lies among them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Member {
+    index: usize,
+    shift: u16,
+}
+
+impl Member {
+    const fn unshifted(index: usize) -> Self {
+        Self { index, shift: 0 }
+    }
+}
+
+struct Item {
+    bytes: u64,
+    members: Vec<Member>,
+}
+
+struct Group {
+    bits: u16,
+    members: Vec<Member>,
+}
+
+#[derive(Clone, Copy)]
+struct Storage {
+    offset: u64,
+    bytes: u64,
+    word_bits: u16,
+}
+
+/// A store may combine several small scalar leaves.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Unit {
-    /// Bytes from the start of the object or element.
     pub offset: u64,
     pub width: Width,
-    /// Each leaf it holds, by its index in the shape, and how far up it
-    /// lies.
-    pub leaves: Vec<(usize, u16)>,
+    /// Members refer to the shape's leaf indices.
+    leaves: Vec<Member>,
 }
 
 impl Unit {
-    /// What it writes, from `values`, one per leaf of the shape: its one
-    /// leaf, or each of its leaves moved up where it lies, joined.
     pub(super) fn value(&self, b: &mut Builder, values: &[ValueId]) -> ValueId {
-        if let [(index, _)] = self.leaves[..] {
+        if let [Member { index, .. }] = self.leaves[..] {
             return values[index];
         }
         let mut whole = None;
-        for &(index, shift) in &self.leaves {
+        for &Member { index, shift } in &self.leaves {
             let mut value = values[index];
             if b.class(value) != Class::Word {
                 value = b.convert(Class::Word, value);
@@ -119,26 +104,22 @@ impl Unit {
             }
             whole = Some(whole.map_or(value, |whole| b.binary(Binary::Or, whole, value)));
         }
-        whole.expect("a unit holds a leaf")
+        whole.expect("a packed unit must contain a leaf")
     }
 }
 
-/// A shape laid out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Packed {
     pub leaves: Vec<Leaf>,
-    /// What a store writes, leaves sharing bytes together; a leaf that
-    /// takes no bytes is in none.
+    /// A zero-width leaf needs no store.
     pub units: Vec<Unit>,
-    /// Bytes from one element to the next: a multiple of `align`.
+    /// The element stride must be a multiple of the alignment.
     pub size: u64,
     pub align: u64,
 }
 
 impl Packed {
-    /// `classes` laid out on a target whose word is `word_bits` wide: each
-    /// leaf in its own bytes, or, where that is shorter, the small numbers
-    /// packed by their bits.
+    /// Use bit packing only when it produces a smaller layout.
     pub(super) fn of(classes: &[Class], word_bits: u16) -> Self {
         let plain = Self::plain(classes, word_bits);
         let packed = Self::by_bits(classes, word_bits);
@@ -149,37 +130,36 @@ impl Packed {
         }
     }
 
-    /// Each leaf in bytes of its own, widest first, and in the order the
-    /// shape names them where they are as wide.
+    /// Equal-width leaves retain their shape order.
     pub(super) fn plain(classes: &[Class], word_bits: u16) -> Self {
         let mut items: Vec<_> = classes
             .iter()
             .enumerate()
-            .map(|(index, &class)| (bytes_of(class, word_bits), vec![(index, 0)]))
-            .filter(|&(bytes, _)| bytes > 0)
+            .map(|(index, &class)| Item {
+                bytes: bytes_of(class, word_bits),
+                members: vec![Member::unshifted(index)],
+            })
+            .filter(|item| item.bytes > 0)
             .collect();
         widest_first(&mut items);
         Self::laid(classes, items, word_bits)
     }
 
-    /// The numbers narrower than a word packed by their bits, widest first,
-    /// each into the first group of a word's bits with room for it; each
-    /// group, and each other leaf, in bytes of its own, widest first, so
-    /// nothing waits for an offset its width divides.
+    /// Packed scalars are ordered by decreasing width.
     fn by_bits(classes: &[Class], word_bits: u16) -> Self {
         let groups = groups(classes, word_bits);
         let mut grouped = vec![false; classes.len()];
-        for (_, members) in &groups {
-            for &(index, _) in members {
+        for Group { members, .. } in &groups {
+            for &Member { index, .. } in members {
                 grouped[index] = true;
             }
         }
         let word = u64::from(word_bits / 8);
-        let mut items: Vec<(u64, Vec<(usize, u16)>)> = groups
+        let mut items: Vec<Item> = groups
             .into_iter()
-            .map(|(used, members)| {
-                let bytes = u64::from(used.div_ceil(8)).next_power_of_two().min(word);
-                (bytes, members)
+            .map(|Group { bits, members }| {
+                let bytes = u64::from(bits.div_ceil(8)).next_power_of_two().min(word);
+                Item { bytes, members }
             })
             .collect();
         items.extend(
@@ -187,32 +167,32 @@ impl Packed {
                 .iter()
                 .enumerate()
                 .filter(|&(index, _)| !grouped[index])
-                .map(|(index, &class)| (bytes_of(class, word_bits), vec![(index, 0)]))
-                .filter(|&(bytes, _)| bytes > 0),
+                .map(|(index, &class)| Item {
+                    bytes: bytes_of(class, word_bits),
+                    members: vec![Member::unshifted(index)],
+                })
+                .filter(|item| item.bytes > 0),
         );
         widest_first(&mut items);
         Self::laid(classes, items, word_bits)
     }
 
-    /// `items` laid out one after another, in order, each at the next
-    /// offset its bytes divide: each item's bytes, and the leaves sharing
-    /// them with where each lies among them. Laid widest first, each is
-    /// where the last ended.
-    fn laid(classes: &[Class], items: Vec<(u64, Vec<(usize, u16)>)>, word_bits: u16) -> Self {
+    /// Each item starts at its required alignment.
+    fn laid(classes: &[Class], items: Vec<Item>, word_bits: u16) -> Self {
         let mut leaves = vec![Leaf::NOTHING; classes.len()];
         let mut units = Vec::with_capacity(items.len());
         let mut offset: u64 = 0;
         let mut align: u64 = 1;
-        for (bytes, members) in items {
+        for Item { bytes, members } in items {
             offset = offset.next_multiple_of(bytes);
             align = align.max(bytes);
-            for &(index, shift) in &members {
-                leaves[index] = read(
-                    (offset, bytes, word_bits),
-                    &members,
-                    (index, shift),
-                    classes,
-                );
+            let storage = Storage {
+                offset,
+                bytes,
+                word_bits,
+            };
+            for &member in &members {
+                leaves[member.index] = read(storage, &members, member, classes);
             }
             units.push(Unit {
                 offset,
@@ -228,7 +208,6 @@ impl Packed {
             align,
         }
     }
-    /// Each leaf holding a claim: its offset and kind.
     pub(super) fn managed(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
         self.leaves
             .iter()
@@ -236,8 +215,7 @@ impl Packed {
             .map(|leaf| (leaf.offset, leaf.kind))
     }
 
-    /// The descriptor saying where its claims lie, as a target's words in
-    /// little-endian order, or nothing where it holds none.
+    /// Only shapes with managed leaves need a descriptor.
     pub(super) fn descriptor(&self, word_bits: u16) -> Option<Vec<u8>> {
         let managed: Vec<_> = self.managed().collect();
         if managed.is_empty() {
@@ -254,13 +232,12 @@ impl Packed {
         Some(bytes)
     }
 
-    /// Each element of `values`, one value per leaf, laid out as the bytes
-    /// of one element, the value of a natural held in place already doubled.
+    /// Values follow the original leaf order.
     pub(super) fn lay(&self, values: &[u64], word_bits: u16) -> Vec<u8> {
         let mut laid = vec![0; usize::try_from(self.size).expect("a size fits the host")];
         for unit in &self.units {
             let mut whole: u64 = 0;
-            for &(index, shift) in &unit.leaves {
+            for &Member { index, shift } in &unit.leaves {
                 let value = values.get(index).copied().unwrap_or(0);
                 whole |= value << shift;
             }
@@ -272,21 +249,18 @@ impl Packed {
     }
 }
 
-/// `items`, each some bytes and the leaves sharing them, widest first, and
-/// where two are as wide, the one holding the leaf the shape names first.
-fn widest_first(items: &mut [(u64, Vec<(usize, u16)>)]) {
-    items.sort_by_key(|(bytes, members)| (std::cmp::Reverse(*bytes), members[0].0));
+/// Equal-size items retain their relative order.
+fn widest_first(items: &mut [Item]) {
+    items.sort_by_key(|item| (std::cmp::Reverse(item.bytes), item.members[0].index));
 }
 
-/// The numbers narrower than a word, widest first, each in the first group
-/// of a word's bits with room for it: each group's bits used, and its
-/// leaves with how far up each lies.
-fn groups(classes: &[Class], word_bits: u16) -> Vec<(u16, Vec<(usize, u16)>)> {
+/// Each scalar uses the first group with enough space.
+fn groups(classes: &[Class], word_bits: u16) -> Vec<Group> {
     let mut small: Vec<(usize, u16)> = classes
         .iter()
         .enumerate()
         .filter_map(|(index, &class)| match class {
-            Class::Held(_) => class
+            Class::Bounded(_) => class
                 .width()
                 .filter(|&bits| bits > 0 && bits < word_bits)
                 .map(|bits| (index, bits)),
@@ -294,27 +268,36 @@ fn groups(classes: &[Class], word_bits: u16) -> Vec<(u16, Vec<(usize, u16)>)> {
         })
         .collect();
     small.sort_by_key(|&(index, bits)| (std::cmp::Reverse(bits), index));
-    let mut groups: Vec<(u16, Vec<(usize, u16)>)> = Vec::new();
+    let mut groups: Vec<Group> = Vec::new();
     for (index, bits) in small {
-        match groups.iter_mut().find(|group| group.0 + bits <= word_bits) {
+        match groups
+            .iter_mut()
+            .find(|group| group.bits + bits <= word_bits)
+        {
             Some(group) => {
-                group.1.push((index, group.0));
-                group.0 += bits;
+                group.members.push(Member {
+                    index,
+                    shift: group.bits,
+                });
+                group.bits += bits;
             }
-            None => groups.push((bits, vec![(index, 0)])),
+            None => groups.push(Group {
+                bits,
+                members: vec![Member::unshifted(index)],
+            }),
         }
     }
     groups
 }
 
-/// How leaf `index`, `shift` bits up the group `members` lying in `bytes`
-/// at `offset`, is read: by itself where it begins a run of bytes no other
-/// leaf shares, and otherwise the group's bytes moved down and masked,
-/// unmasked where nothing lies above it.
 fn read(
-    (offset, bytes, word_bits): (u64, u64, u16),
-    members: &[(usize, u16)],
-    (index, shift): (usize, u16),
+    Storage {
+        offset,
+        bytes,
+        word_bits,
+    }: Storage,
+    members: &[Member],
+    Member { index, shift }: Member,
     classes: &[Class],
 ) -> Leaf {
     let bits_of = |at: usize| classes[at].width().unwrap_or(word_bits);
@@ -329,12 +312,14 @@ fn read(
             mask: None,
         };
     }
-    let others = || members.iter().filter(move |&&(other, _)| other != index);
+    let others = || members.iter().filter(move |member| member.index != index);
     if shift % 8 == 0 {
         let alone = u16::try_from(u64::from(bits.div_ceil(8)).next_power_of_two() * 8)
             .expect("a leaf's bits fit 16 bits");
         let fits = (shift / 8) % (alone / 8) == 0 && shift + alone <= total;
-        let shared = others().any(|&(other, at)| at < shift + alone && shift < at + bits_of(other));
+        let shared = others().any(|member| {
+            member.shift < shift + alone && shift < member.shift + bits_of(member.index)
+        });
         if fits && !shared {
             return Leaf {
                 offset: offset + u64::from(shift / 8),
@@ -345,7 +330,7 @@ fn read(
             };
         }
     }
-    let above = others().any(|&(_, at)| at > shift);
+    let above = others().any(|member| member.shift > shift);
     Leaf {
         offset,
         width: Some(width(bytes, word_bits)),
@@ -355,13 +340,11 @@ fn read(
     }
 }
 
-/// How many bytes a leaf of `class` takes on a target whose word is
-/// `word_bits` wide.
 fn bytes_of(class: Class, word_bits: u16) -> u64 {
     let word = u64::from(word_bits / 8);
     match class {
         Class::Cell | Class::Buffer | Class::Natural | Class::Word | Class::Address => word,
-        Class::Held(_) => match class.width() {
+        Class::Bounded(_) => match class.width() {
             Some(0) => 0,
             Some(bits) => u64::from(bits.div_ceil(8)).next_power_of_two().min(word),
             None => word,
@@ -369,7 +352,6 @@ fn bytes_of(class: Class, word_bits: u16) -> u64 {
     }
 }
 
-/// The width a leaf of `bytes` is moved at.
 const fn width(bytes: u64, word_bits: u16) -> Width {
     match bytes {
         1 => Width::Byte,
@@ -383,22 +365,17 @@ const fn width(bytes: u64, word_bits: u16) -> Width {
 mod tests {
     use super::*;
 
-    /// A byte, a word and a bit, each in bytes of its own, as Rust lays
-    /// out a struct it may reorder: the word first, then the two bytes
-    /// after it, so nothing waits for an offset and the whole is sixteen
-    /// bytes, where in the order named it would be twenty-four.
     #[test]
-    fn the_widest_leaf_lies_first() {
+    fn packs_widest_leaf_first() {
         let packed = Packed::plain(&[Class::fixed(8), Class::Word, Class::fixed(1)], 64);
         let offsets: Vec<_> = packed.leaves.iter().map(|leaf| leaf.offset).collect();
         assert_eq!(offsets, [8, 0, 9]);
         assert_eq!((packed.size, packed.align), (16, 8));
     }
 
-    /// Leaves of one width lie in the order the shape names them, so the
-    /// layout is the shape's alone.
+    /// Equal-width leaves keep their source order.
     #[test]
-    fn leaves_as_wide_lie_in_the_order_named() {
+    fn preserves_order_at_equal_width() {
         let packed = Packed::plain(
             &[
                 Class::fixed(8),
@@ -413,10 +390,9 @@ mod tests {
         assert_eq!(packed.size, 6);
     }
 
-    /// Whatever the shape, its leaves lie end to end with no bytes between
-    /// them, and only the end is rounded up, to its widest leaf.
+    /// The element stride must preserve the next element's alignment.
     #[test]
-    fn no_shape_is_padded_between_its_leaves() {
+    fn packs_leaves_without_internal_padding() {
         let classes = [
             Class::fixed(0),
             Class::fixed(1),
@@ -451,19 +427,16 @@ mod tests {
         }
     }
 
-    /// Bytes are bytes: a list of them is a run of them.
     #[test]
-    fn a_byte_is_one_apart_from_the_next() {
+    fn packs_contiguous_bytes() {
         let packed = Packed::of(&[Class::fixed(8)], 64);
         assert_eq!((packed.size, packed.align), (1, 1));
         assert_eq!(packed.leaves[0].width, Some(Width::Byte));
     }
 
-    /// Nothing wider than a word: sixty-four bits on a sixteen-bit machine
-    /// is a word, and a pattern of sixty-four is eight bytes where the word
-    /// holds it.
+    /// The target word bounds the widest scalar leaf.
     #[test]
-    fn no_leaf_is_wider_than_a_word() {
+    fn limits_leaf_to_word_width() {
         let wide = Packed::of(&[Class::fixed(20)], 16);
         assert_eq!((wide.size, wide.leaves[0].width), (2, Some(Width::Word)));
         let float = Packed::of(&[Class::fixed(64), Class::fixed(16)], 64);
@@ -471,20 +444,17 @@ mod tests {
         assert_eq!(float.leaves[1].width, Some(Width::Bits16));
     }
 
-    /// A number that can only be nought takes no room.
     #[test]
-    fn nought_takes_nothing() {
+    fn packs_zero_without_storage() {
         let packed = Packed::of(&[Class::fixed(0), Class::fixed(8)], 64);
         assert_eq!(packed.leaves[0].width, None);
         assert_eq!(packed.size, 1);
     }
 
-    /// Only a shape holding a claim has a descriptor, which counts them and
-    /// says where each is.
+    /// The descriptor records only managed leaf locations.
     #[test]
-    fn a_descriptor_says_where_the_claims_are() {
+    fn records_claim_locations_in_descriptor() {
         assert_eq!(Packed::of(&[Class::fixed(8)], 16).descriptor(16), None);
-        // The cell, a word, lies before the byte, and the descriptor says so.
         let packed = Packed::of(&[Class::fixed(8), Class::Cell], 16);
         assert_eq!(packed.descriptor(16), Some(vec![1, 0, 0, 0, 2, 0]));
         let packed = Packed::of(&[Class::Cell, Class::fixed(16), Class::Buffer], 64);
@@ -495,12 +465,8 @@ mod tests {
         assert_eq!(packed.descriptor(64), Some(expected));
     }
 
-    /// Two numbers of four bits each take a byte of their own laid out
-    /// whole, and share one packed by their bits. Where packing saves
-    /// nothing, as for a byte, a word and a bit, which lie in sixteen bytes
-    /// either way, the leaves keep bytes of their own.
     #[test]
-    fn small_numbers_share_bytes_where_that_is_shorter() {
+    fn packs_small_numbers_into_shared_bytes() {
         let nibbles = [Class::fixed(4), Class::fixed(4)];
         assert_eq!(Packed::plain(&nibbles, 64).size, 2);
         let packed = Packed::of(&nibbles, 64);
@@ -515,19 +481,17 @@ mod tests {
         assert_eq!(Packed::of(&mixed, 64), Packed::plain(&mixed, 64));
     }
 
-    /// A tag, a length below 259 and a distance up to 32768, as a block's
-    /// symbols hold them: six bytes each apart, four packed. The distance
-    /// is read by itself, the length moved down and kept to its nine bits,
-    /// and the tag, which lies above both, moved down.
+    /// The tag, length, and distance exercise distinct widths in one packed
+    /// value.
     #[test]
-    fn a_small_tag_and_its_fields_share_a_word() {
+    fn packs_small_tag_with_fields() {
         let symbol = [
             Class::fixed(1),
-            Class::Held(barb::Bounds {
+            Class::Bounded(barb::Bounds {
                 low: 0,
                 high: Some(258),
             }),
-            Class::Held(barb::Bounds {
+            Class::Bounded(barb::Bounds {
                 low: 1,
                 high: Some(32768),
             }),
@@ -553,16 +517,14 @@ mod tests {
             packed.lay(&[1, 258, 32768], 64),
             (32768u32 | 258 << 16 | 1 << 25).to_le_bytes()
         );
-        // On a machine of sixteen bits nothing is wider than its word: the
-        // tag and the length share one, and the distance has its own.
+        // The 16-bit layout must respect its smaller word.
         let narrow = Packed::of(&symbol, 16);
         assert_eq!((narrow.size, narrow.units.len()), (4, 2));
     }
 
-    /// Nothing that holds a claim shares its bytes, and nothing is packed
-    /// where packing saves nothing.
+    /// A managed leaf never shares bytes.
     #[test]
-    fn claims_and_shapes_packing_saves_nothing_stay_as_they_were() {
+    fn preserves_layout_when_packing_saves_nothing() {
         let classes = [Class::fixed(8), Class::fixed(8)];
         assert_eq!(Packed::of(&classes, 64), Packed::plain(&classes, 64));
         let claims = [Class::fixed(1), Class::Natural, Class::Natural];

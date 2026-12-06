@@ -640,7 +640,40 @@ main!(host) -> (
         .unwrap()
 }
 
-fn checked_difference_program(format: Format, expression: &str, direct: bool) -> Program {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DifferenceLowering {
+    DirectCompare,
+    Subtract,
+}
+
+struct DifferenceCase {
+    expression: String,
+    left: Option<u64>,
+    right: Option<u64>,
+    lowering: DifferenceLowering,
+}
+
+impl DifferenceCase {
+    const fn new(
+        expression: String,
+        left: Option<u64>,
+        right: Option<u64>,
+        lowering: DifferenceLowering,
+    ) -> Self {
+        Self {
+            expression,
+            left,
+            right,
+            lowering,
+        }
+    }
+}
+
+fn checked_difference_program(
+    format: Format,
+    expression: &str,
+    lowering: DifferenceLowering,
+) -> Program {
     let bits = format.bits();
     let p = difference_program(format, expression);
     let code = crate::selected::select_and_allocate(&p).unwrap();
@@ -648,7 +681,7 @@ fn checked_difference_program(format: Format, expression: &str, direct: bool) ->
         code.instructions()
             .iter()
             .any(|i| matches!(i, Inst::FloatCompare { bits: w, .. } if *w == bits)),
-        direct,
+        lowering == DifferenceLowering::DirectCompare,
         "{format:?} {expression}"
     );
     p
@@ -667,6 +700,18 @@ fn difference_sign(format: Format, left: u64, right: u64) -> i32 {
     i32::from(!nan && diff >> (format.bits() - 1) != 0)
 }
 
+fn difference_cases(bits: u16, four: u64, sign: u64) -> [DifferenceCase; 5] {
+    use DifferenceLowering::{DirectCompare, Subtract};
+    let neg_zero = format!("F{bits}.of_bits(U{bits}.of_nat({sign}))");
+    [
+        DifferenceCase::new("4.0 - x".to_owned(), Some(four), None, DirectCompare),
+        DifferenceCase::new("0.0 - x".to_owned(), Some(0), None, DirectCompare),
+        DifferenceCase::new(format!("x - {neg_zero}"), None, Some(sign), DirectCompare),
+        DifferenceCase::new(format!("{neg_zero} - x"), Some(sign), None, Subtract),
+        DifferenceCase::new("x - 0.0".to_owned(), None, Some(0), Subtract),
+    ]
+}
+
 /// A direct compare is right only where the difference cannot be negative zero.
 #[test]
 fn difference_sign_uses_direct_compare() {
@@ -678,15 +723,14 @@ fn difference_sign_uses_direct_compare() {
             4.0_f64.to_bits()
         };
         let sign = 1 << (bits - 1);
-        let neg_zero = format!("F{bits}.of_bits(U{bits}.of_nat({sign}))");
-        for (expression, left, right, direct) in [
-            ("4.0 - x".to_owned(), Some(four), None, true),
-            ("0.0 - x".to_owned(), Some(0), None, true),
-            (format!("x - {neg_zero}"), None, Some(sign), true),
-            (format!("{neg_zero} - x"), Some(sign), None, false),
-            ("x - 0.0".to_owned(), None, Some(0), false),
-        ] {
-            let p = checked_difference_program(format, &expression, direct);
+        for DifferenceCase {
+            expression,
+            left,
+            right,
+            lowering,
+        } in difference_cases(bits, four, sign)
+        {
+            let p = checked_difference_program(format, &expression, lowering);
             for x in scalar_patterns(format).iter().copied().chain([
                 four - 1,
                 four,

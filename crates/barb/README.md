@@ -222,7 +222,7 @@ around one. Nothing marks it.
 
 ## Facts
 
-`optimize` answers an `Optimized`: the program as it comes out, and its
+`optimize` returns an `Optimized`: the program as it comes out, and its
 `Facts`, a side table indexed by function, expression, and constructor
 field. The program itself stays plain Barb. Facts belong to one revision of
 a program, since rewriting it renumbers what they are indexed by, and an
@@ -235,7 +235,7 @@ as part of the `Target` it is optimized for: see below.
 
 ### Facts about functions
 
-| Query                   | Answers                                            |
+| Query                   | Returns                                            |
 | ----------------------- | -------------------------------------------------- |
 | `operation(f)`          | the arithmetic `f` computes, if recognized         |
 | `sequence_operation(f)` | the sequence operation `f` computes, if recognized |
@@ -244,35 +244,33 @@ as part of the `Target` it is optimized for: see below.
 | `tree_role(f)`          | whether `f` builds or reads a tree                 |
 | `pure(f)`               | whether `f` has no effects                         |
 | `bit_count(f)`          | the count of a word's bits `f` computes            |
-| `takes(f)`              | the range of each parameter, over every call       |
-| `answers(f)`            | the range of what `f` returns                      |
+| `parameter_bounds(f)`   | the range of each parameter, over every call       |
+| `result_bounds(f)`      | the range of what `f` returns                      |
 
 ### Facts about values
 
-| Query                 | Answers                                          |
-| --------------------- | ------------------------------------------------ |
-| `held(e)`             | range of the value `e` computes                  |
-| `arguments(e)`        | range of each operand of call `e`, in its branch |
-| `matched(e)`          | range of what match `e` takes apart              |
-| `affine(e)`           | `e` as a constant plus locals times constants    |
-| `float_comparison(e)` | `e` is the sign of a float difference            |
+| Query                  | Returns                                          |
+| ---------------------- | ------------------------------------------------ |
+| `expression_bounds(e)` | range of the value `e` computes                  |
+| `argument_bounds(e)`   | range of each operand of call `e`, in its branch |
+| `scrutinee_bounds(e)`  | range of the value matched by `e`                |
+| `affine(e)`            | `e` as a constant plus locals times constants    |
+| `float_comparison(e)`  | `e` is the sign of a float difference            |
 
 ### Facts about data
 
-| Query                    | Answers                                     |
-| ------------------------ | ------------------------------------------- |
-| `field(program, c, i)`   | range of field `i` of `c`, over every value |
-| `type_shape(program, t)` | the shape of type `t`, above                |
-| `unsettled()`            | a function whose ranges never settled       |
+| Query                         | Returns                                     |
+| ----------------------------- | ------------------------------------------- |
+| `field_bounds(program, c, i)` | range of field `i` of `c`, over every value |
+| `type_shape(program, t)`      | the shape of type `t`, above                |
 
 A range is a `Bounds`: a lowest value and, where one is known, a highest.
 For a sequence it is a range of lengths. Ranges are what let machine IR hold
 a number in a byte, a word, or a bignum, and know an index is in bounds
 before anything asks.
 
-An affine summary holds at most eight locals, each with a constant
-coefficient. Where `unsettled()` names a function, range analysis gave up
-and every bound is open.
+An affine summary includes at most eight locals, each with a constant
+coefficient.
 
 ## API
 
@@ -282,14 +280,14 @@ A frontend builds a `Program` and says nothing else about it:
    functions with `declare` and `define`. `Builder` constructs bodies in
    A-normal form.
 2. `set_entry` names the entry, which every program has, and
-   `answered_by` names the routine a bodyless declaration reaches.
+   `set_external_symbol` names the routine an external declaration calls.
 
 Then the tier lowering it for a target says what Barb is told of that
 target, and optimizes it:
 
 3. `optimize(program, &target)` checks the program's structure, runs the
    schedule below, makes what the target trades work for time on, and
-   answers an `Optimized`: `program()` and `facts()`, always of each other.
+   returns an `Optimized`: `program()` and `facts()`, always of each other.
    A program that fails the checks is the frontend's mistake, and
    optimizing it panics.
 4. `Optimized::render` shows the program with its facts; `faun emit barb`
@@ -297,25 +295,23 @@ target, and optimizes it:
 
 A `Target` says four things, and nothing else of the target is read:
 
-| Field      | Says                                                     |
-| ---------- | -------------------------------------------------------- |
-| `routines` | what each routine answers, by its name, as a `Holds`     |
-| `entry`    | what the entry is handed, one `Holds` for each parameter |
-| `longest`  | the most elements any list can hold                      |
-| `word`     | how many bits a machine word holds                       |
+| Field      | Says                                                           |
+| ---------- | -------------------------------------------------------------- |
+| `routines` | a `RoutineBounds` per routine, with its name and result bounds |
+| `entry`    | one `ExternalValueBounds` per entry parameter                  |
+| `longest`  | the most elements any list can hold                            |
+| `word`     | how many bits a machine word holds                             |
 
-A `Holds` is shaped like the value's type: `Natural(bounds)` for a number,
-`Fields` for a record or a wrapper, `Elements` for a sequence, and
-`Anything` where nothing is said. A wrapper may be seen through. What a
-routine like `fd_read!` answers, `(List(U8), Nat)` in the host's words, is
-`Fields([Elements(Natural(0..=255)), Natural(word)])`; what the entry is
-handed, a `Host` holding `args: List(Str)`, is
-`Fields([Elements(Elements(Natural(0..=255)))])`. These are said of the
-values that come in and of nothing else: a constructor's fields are worked
-out from every place the program builds one, and from the values that come
-in, so a type a program builds only as `10` holds only 10. A `Holds` that
-does not fit the declared type is a target and a host module that have
-drifted apart, and optimizing panics with the routine's name.
+An `ExternalValueBounds` follows the value's type. Use `Natural(bounds)`
+for numbers, `Fields` for records or wrappers, `Elements` for sequences,
+and `Anything` for unknown bounds. Bounds may apply through a wrapper.
+For example, `fd_read!` returns `(List(U8), Nat)`, which the target describes
+as `Fields([Elements(Natural(0..=255)), Natural(word)])`. The entry receives
+a `Host` with `args: List(Str)`, described as
+`Fields([Elements(Elements(Natural(0..=255)))])`. Range analysis combines
+these external bounds with bounds from every use of a constructor in the
+program. If the declared type and the external bounds disagree, optimization
+panics with the routine's name.
 
 `longest` bounds every length and index, of the lists a program builds as
 well as those that come in. `word` is what the schedule trades work for

@@ -116,7 +116,6 @@ fn streams_return_count_or_error() {
     }
 }
 
-/// The fake's writes come where its calls are, among the stream's writes.
 #[test]
 fn helper_takes_stream_or_fake() {
     let package = support::Package::new(
@@ -851,7 +850,6 @@ fn check_mandelbrot_rows(image: &Path) {
     }
 }
 
-/// Each size is the one the benchmarks game checks the program at.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn benchmarks_game_output_matches() {
@@ -1060,7 +1058,7 @@ fn open_returns_error_kind() {
 
 /// Linux returns 100000 bytes in more than one draw.
 ///
-/// The 6502 has no generator, so a program asking for one is refused there.
+/// The 6502 has no generator, so a program asking for one is rejected there.
 #[test]
 fn entropy_draws_exact_count() {
     let package = support::Package::new(
@@ -1139,7 +1137,7 @@ fn entropy_seeds_differ() {
     }
 }
 
-/// The 6502 has no clock, so a program reading one is refused there.
+/// The 6502 has no clock, so a program reading one is rejected there.
 #[test]
 fn monotonic_clock_never_decreases() {
     let package = support::Package::new(
@@ -1177,7 +1175,7 @@ fn monotonic_clock_never_decreases() {
     assert!(error.contains("`Monotonic` is not exported"), "{error}");
 }
 
-/// The 6502 has no clock, so a program reading one is refused there.
+/// The 6502 has no clock, so a program reading one is rejected there.
 #[test]
 fn wall_clock_returns_time() {
     let package = support::Package::new(
@@ -1328,7 +1326,6 @@ fn failed_read_returns_error() {
     }
 }
 
-/// A copy per append would not finish twenty thousand appends.
 #[test]
 fn appends_are_linear() {
     let package = support::Package::new(

@@ -10,7 +10,7 @@
 //!
 //! Each copy knows whether it holds a flexible variable, which a binding
 //! could make another type: one that holds none is resolved already, so
-//! resolving it is answering it. Each is made once, by [`Ty::make`], and
+//! resolving it is answering it. Each is made once, by [`Ty::intern`], and
 //! kept for the rest of the process, as a concrete type is
 //! ([`crate::specialize`]): a compilation's types are few beside its
 //! expressions, and compilations in one process share most of them.
@@ -32,7 +32,7 @@ pub struct Ty(Repr);
 enum Repr {
     Var(u32),
     Rigid(u32),
-    Made(&'static Node),
+    Interned(&'static Node),
 }
 
 struct Node {
@@ -87,7 +87,7 @@ pub struct TypeVariable {
 }
 
 /// Every type made, by what it is made of.
-static MADE: LazyLock<Mutex<HashMap<&'static Kind, &'static Node>>> =
+static INTERNED_TYPES: LazyLock<Mutex<HashMap<&'static Kind, &'static Node>>> =
     LazyLock::new(|| Mutex::new(HashMap::default()));
 
 impl Ty {
@@ -103,12 +103,12 @@ impl Ty {
 
     #[must_use]
     pub fn named(name: Symbol, arguments: Vec<Self>) -> Self {
-        Self::make(Kind::Named(name, arguments.into()))
+        Self::intern(Kind::Named(name, arguments.into()))
     }
 
     #[must_use]
     pub fn function(parameters: Vec<Self>, result: Self) -> Self {
-        Self::make(Kind::Function(parameters.into(), result))
+        Self::intern(Kind::Function(parameters.into(), result))
     }
 
     #[must_use]
@@ -117,7 +117,7 @@ impl Ty {
             .into_iter()
             .map(|(name, fields)| (name, fields.into_boxed_slice()))
             .collect();
-        Self::make(Kind::Variants(tags, tail))
+        Self::intern(Kind::Variants(tags, tail))
     }
 
     /// A record of `fields`, held in the order of their symbols, so that
@@ -128,35 +128,35 @@ impl Ty {
         if !fields.is_sorted_by_key(|(name, _)| *name) {
             fields.sort_by_key(|(name, _)| *name);
         }
-        Self::make(Kind::Record(fields, tail))
+        Self::intern(Kind::Record(fields, tail))
     }
 
     #[must_use]
     pub fn tuple(members: Vec<Self>) -> Self {
-        Self::make(Kind::Tuple(members.into()))
+        Self::intern(Kind::Tuple(members.into()))
     }
 
     /// The type made of `kind`: the one already made, or a new one.
-    fn make(kind: Kind) -> Self {
-        let mut made = MADE
+    fn intern(kind: Kind) -> Self {
+        let mut interned = INTERNED_TYPES
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(&node) = made.get(&kind) {
-            return Self(Repr::Made(node));
+        if let Some(&node) = interned.get(&kind) {
+            return Self(Repr::Interned(node));
         }
         let parts = kind.parts();
         let flexible = parts.iter().any(|part| part.flexible());
         let variables = parts.iter().any(|part| part.has_variables());
-        let number = u32::try_from(made.len()).expect("fewer than 4G types");
+        let number = u32::try_from(interned.len()).expect("fewer than 4G types");
         let node: &'static Node = Box::leak(Box::new(Node {
             number,
             flexible,
             variables,
             kind,
         }));
-        made.insert(&node.kind, node);
-        drop(made);
-        Self(Repr::Made(node))
+        interned.insert(&node.kind, node);
+        drop(interned);
+        Self(Repr::Interned(node))
     }
 
     /// What this type is.
@@ -165,7 +165,7 @@ impl Ty {
         match self.0 {
             Repr::Var(index) => View::Var(index),
             Repr::Rigid(index) => View::Rigid(index),
-            Repr::Made(node) => match &node.kind {
+            Repr::Interned(node) => match &node.kind {
                 Kind::Named(name, arguments) => View::Named(*name, arguments),
                 Kind::Function(parameters, result) => View::Function(parameters, *result),
                 Kind::Variants(tags, tail) => View::Variants(tags, *tail),
@@ -184,7 +184,7 @@ impl Ty {
                 rigid: false,
             }),
             Repr::Rigid(index) => Some(TypeVariable { index, rigid: true }),
-            Repr::Made(_) => None,
+            Repr::Interned(_) => None,
         }
     }
 
@@ -195,7 +195,7 @@ impl Ty {
         match self.0 {
             Repr::Var(_) => true,
             Repr::Rigid(_) => false,
-            Repr::Made(node) => node.flexible,
+            Repr::Interned(node) => node.flexible,
         }
     }
 
@@ -204,7 +204,7 @@ impl Ty {
     pub const fn has_variables(self) -> bool {
         match self.0 {
             Repr::Var(_) | Repr::Rigid(_) => true,
-            Repr::Made(node) => node.variables,
+            Repr::Interned(node) => node.variables,
         }
     }
 
@@ -213,7 +213,7 @@ impl Ty {
     pub fn parts(self) -> Vec<Self> {
         match self.0 {
             Repr::Var(_) | Repr::Rigid(_) => Vec::new(),
-            Repr::Made(node) => node.kind.parts(),
+            Repr::Interned(node) => node.kind.parts(),
         }
     }
 }
@@ -250,7 +250,7 @@ impl PartialEq for Ty {
     fn eq(&self, other: &Self) -> bool {
         match (self.0, other.0) {
             (Repr::Var(a), Repr::Var(b)) | (Repr::Rigid(a), Repr::Rigid(b)) => a == b,
-            (Repr::Made(a), Repr::Made(b)) => std::ptr::eq(a, b),
+            (Repr::Interned(a), Repr::Interned(b)) => std::ptr::eq(a, b),
             _ => false,
         }
     }
@@ -263,7 +263,7 @@ impl Hash for Ty {
         let (kind, number) = match self.0 {
             Repr::Var(index) => (0, index),
             Repr::Rigid(index) => (1, index),
-            Repr::Made(node) => (2, node.number),
+            Repr::Interned(node) => (2, node.number),
         };
         state.write_u64(kind << 32 | u64::from(number));
     }

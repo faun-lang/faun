@@ -1,0 +1,671 @@
+use super::super::CtorId;
+use super::super::numeric::{Function, Site, Statement};
+use super::super::octagon::{Intervals, Octagon, Zone};
+use super::{Solution, WIDEN, solve};
+use crate::Bounds;
+use crate::facts::Operation;
+use crate::numeric::{
+    ArithmeticRecognition, Arm, Block, Call, CallExit, CallRecognition, ComparisonTags, Evaluation,
+    Field, FieldBinding, Kind, MatchImplications, Numeric, Term, Test, Var,
+};
+
+/// Whether `tight` proves at least what `loose` does: every bound it
+/// gives within the other's, nothing reached counting as no bound.
+pub(in super::super) fn proves_at_least(tight: &Solution, loose: &Solution) -> bool {
+    let within = |tight: Bounds, loose: Bounds| {
+        let known = |stored: Bounds| {
+            if stored.is_nothing() {
+                Bounds::ANY
+            } else {
+                stored
+            }
+        };
+        known(tight).within(known(loose))
+    };
+    let each = |tight: &[Bounds], loose: &[Bounds]| {
+        tight
+            .iter()
+            .zip(loose)
+            .all(|(&tight, &loose)| within(tight, loose))
+    };
+    let some = |tight: &[Option<Bounds>], loose: &[Option<Bounds>]| {
+        tight.iter().zip(loose).all(|(tight, loose)| {
+            within(tight.unwrap_or(Bounds::ANY), loose.unwrap_or(Bounds::ANY))
+        })
+    };
+    each(&tight.terms, &loose.terms)
+        && each(&tight.matched, &loose.matched)
+        && tight
+            .arguments
+            .iter()
+            .zip(&loose.arguments)
+            .all(|(tight, loose)| each(tight, loose))
+        && tight
+            .parameter_bounds
+            .iter()
+            .zip(&loose.parameter_bounds)
+            .all(|pair| match pair {
+                (Some(tight), Some(loose)) => each(tight, loose),
+                (_, None) => true,
+                (None, Some(loose)) => loose.iter().all(|&stored| within(Bounds::ANY, stored)),
+            })
+        && some(&tight.result_bounds, &loose.result_bounds)
+        && some(&tight.slots, &loose.slots)
+}
+
+/// Terms numbered as they are written, so each is recorded apart.
+struct Terms(usize);
+
+impl Terms {
+    fn term(&mut self, kind: Kind) -> Term {
+        self.0 += 1;
+        Term {
+            expr: self.0 - 1,
+            kind,
+        }
+    }
+
+    fn call(&mut self, callee: usize, args: Vec<Var>, operation: Option<Operation>) -> Term {
+        self.term(Kind::Call(Call {
+            callee,
+            args,
+            recognition: CallRecognition {
+                arithmetic: operation.map(|operation| ArithmeticRecognition {
+                    operation,
+                    tags: ComparisonTags { yes: 1, no: 0 },
+                }),
+                sequence: None,
+            },
+            float: None,
+            exit: CallExit::Returns,
+        }))
+    }
+
+    fn constant(&mut self, value: u64) -> Term {
+        self.term(Kind::Const {
+            value: Bounds::at(value),
+            exact: Some(u128::from(value)),
+            stores: Vec::new(),
+            resets: Vec::new(),
+            record: None,
+        })
+    }
+}
+
+fn statements(terms: Vec<Term>, first: Site) -> Vec<Statement> {
+    terms
+        .into_iter()
+        .enumerate()
+        .map(|(at, term)| Statement {
+            site: first + at,
+            term,
+        })
+        .collect()
+}
+
+const ADD: usize = 1;
+const LESS: usize = 2;
+
+fn less() -> Operation {
+    Operation::LessThan {
+        yes: CtorId::at(1),
+        no: CtorId::at(0),
+    }
+}
+
+/// `walk(list, count)`: the count when the list is empty, and else the
+/// walk of the rest with one more counted, passed a list of at most
+/// `most` and a count of zero. With `ADD` and `LESS` recognized.
+#[expect(
+    clippy::too_many_lines,
+    reason = "a numeric program written out by hand"
+)]
+fn counting(most: u64) -> Numeric {
+    let mut terms = Terms(0);
+    // Values: 0 list, 1 count; the step arm binds 2 rest; then 3 one,
+    // 4 count + 1.
+    let one = terms.constant(1);
+    let stepped = terms.call(ADD, vec![1, 3], Some(Operation::Add));
+    let again = terms.call(0, vec![2, 4], None);
+    let empty = terms.term(Kind::Copy(1));
+    let walk = Block {
+        statements: Vec::new(),
+        tail: terms.term(Kind::Match {
+            on: 0,
+            arms: vec![
+                Arm {
+                    ctor: 0,
+                    test: Test::Empty,
+                    fields: Vec::new(),
+                    body: Block {
+                        statements: Vec::new(),
+                        tail: empty,
+                    },
+                },
+                Arm {
+                    ctor: 1,
+                    test: Test::Step(0),
+                    fields: vec![FieldBinding {
+                        site: 2,
+                        field: Field::Rest,
+                    }],
+                    body: Block {
+                        statements: statements(vec![one, stepped], 3),
+                        tail: again,
+                    },
+                },
+            ],
+            implications: MatchImplications::Ignore,
+        }),
+    };
+    let operation = |operation| Function {
+        counts: vec![true, true],
+        entry_inputs: None,
+        evaluation: Evaluation::Operation(operation, ComparisonTags { yes: 1, no: 0 }),
+    };
+    Numeric {
+        functions: vec![
+            Function {
+                counts: vec![true, true],
+                entry_inputs: Some(vec![
+                    Bounds {
+                        low: 0,
+                        high: Some(most),
+                    },
+                    Bounds::at(0),
+                ]),
+                evaluation: Evaluation::Body(walk),
+            },
+            operation(Operation::Add),
+            operation(less()),
+        ],
+        terms: terms.0,
+        ..Numeric::default()
+    }
+}
+
+/// A count beside the list it walks is never more than the list was
+/// long: `count + rest` holds round the recursion, an octagon's sum.
+/// Neither intervals nor differences alone keep it.
+#[test]
+fn bounds_count_by_traversed_length() {
+    let program = counting(1000);
+    let (octagons, zones, intervals) = (
+        solve::<Octagon>(&program),
+        solve::<Zone>(&program),
+        solve::<Intervals>(&program),
+    );
+    assert!(proves_at_least(&octagons, &zones) && proves_at_least(&octagons, &intervals));
+    let parameter_bounds = |solution: Solution| {
+        solution.parameter_bounds[0]
+            .clone()
+            .expect("parameter bounds must be available")[1]
+    };
+    assert_eq!(
+        parameter_bounds(solve::<Octagon>(&program)).high,
+        Some(1000)
+    );
+    assert_ne!(
+        parameter_bounds(solve::<Intervals>(&program)).high,
+        Some(1000)
+    );
+    assert_ne!(parameter_bounds(solve::<Zone>(&program)).high, Some(1000));
+}
+
+/// `walk(bit, total)`: while `bit + 9 < total`, the walk of `bit + 9`;
+/// passed a total of at most `most`. The guard on the sum bounds `bit`
+/// itself, with no walk back through the sum.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "a numeric program written out by hand"
+)]
+fn bounds_operands_from_sum_guards() {
+    let mut terms = Terms(0);
+    // Values: 0 bit, 1 total, 2 nine, 3 bit + 9, 4 sum < total.
+    let nine = terms.constant(9);
+    let sum = terms.call(ADD, vec![0, 2], Some(Operation::Add));
+    let below = terms.call(LESS, vec![3, 1], Some(less()));
+    let again = terms.call(0, vec![3, 1], None);
+    let stop = terms.term(Kind::Copy(0));
+    let body = Block {
+        statements: statements(vec![nine, sum, below], 2),
+        tail: terms.term(Kind::Match {
+            on: 4,
+            arms: vec![
+                Arm {
+                    ctor: 10,
+                    test: Test::Tag(0),
+                    fields: Vec::new(),
+                    body: Block {
+                        statements: Vec::new(),
+                        tail: stop,
+                    },
+                },
+                Arm {
+                    ctor: 11,
+                    test: Test::Tag(1),
+                    fields: Vec::new(),
+                    body: Block {
+                        statements: Vec::new(),
+                        tail: again,
+                    },
+                },
+            ],
+            implications: MatchImplications::Ignore,
+        }),
+    };
+    let operation = |operation| Function {
+        counts: vec![true, true],
+        entry_inputs: None,
+        evaluation: Evaluation::Operation(operation, ComparisonTags { yes: 1, no: 0 }),
+    };
+    let program = Numeric {
+        functions: vec![
+            Function {
+                counts: vec![true, true],
+                entry_inputs: Some(vec![
+                    Bounds::at(0),
+                    Bounds {
+                        low: 0,
+                        high: Some(4096),
+                    },
+                ]),
+                evaluation: Evaluation::Body(body),
+            },
+            operation(Operation::Add),
+            operation(less()),
+        ],
+        terms: terms.0,
+        ..Numeric::default()
+    };
+    let solution = solve::<Octagon>(&program);
+    let bit = solution.parameter_bounds[0]
+        .clone()
+        .expect("parameter bounds must be available")[0];
+    assert!(bit.high.is_some_and(|high| high <= 4096), "{bit:?}");
+    // What the call iterating is passed is below the total.
+    assert!(
+        solution.arguments[again_expr(&program)][0]
+            .high
+            .is_some_and(|high| high < 4096)
+    );
+}
+
+/// A count beside a walk passed a list of at most ten, whose empty end
+/// is reached from the first time round: what it answers grows with
+/// the count it is passed, and the count is widened first, bounded by
+/// the list through their sum, so the result is never widened past it.
+#[test]
+fn widens_result_with_growing_input() {
+    let solution = solve::<Octagon>(&counting(10));
+    assert_eq!(
+        solution.result_bounds[0].and_then(|computed| computed.high),
+        Some(10)
+    );
+}
+
+/// `main(n)`: `other(5)` and `count(n, 0)`, passed `n` of at most a
+/// thousand; `count(n, i)`: while `i < n`, `count(n, i + 1)`, and else
+/// `i`; `other(x)`: `x + 1`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "a numeric program written out by hand"
+)]
+fn climbing() -> Numeric {
+    const COUNT: usize = 1;
+    const ADD: usize = 2;
+    const LESS: usize = 3;
+    const OTHER: usize = 4;
+    let mut terms = Terms(0);
+    // main: 0 n, 1 zero, 2 five, 3 other(five).
+    let main = {
+        let zero = terms.constant(0);
+        let five = terms.constant(5);
+        let other = terms.call(OTHER, vec![2], None);
+        Block {
+            statements: statements(vec![zero, five, other], 1),
+            tail: terms.call(COUNT, vec![0, 1], None),
+        }
+    };
+    // count: 0 n, 1 i, 2 i < n; continuing, 3 one, 4 i + 1.
+    let count = {
+        let below = terms.call(LESS, vec![1, 0], Some(less()));
+        let stop = terms.term(Kind::Copy(1));
+        let one = terms.constant(1);
+        let next = terms.call(ADD, vec![1, 3], Some(Operation::Add));
+        let again = terms.call(COUNT, vec![0, 4], None);
+        Block {
+            statements: statements(vec![below], 2),
+            tail: terms.term(Kind::Match {
+                on: 2,
+                arms: vec![
+                    Arm {
+                        ctor: 10,
+                        test: Test::Tag(0),
+                        fields: Vec::new(),
+                        body: Block {
+                            statements: Vec::new(),
+                            tail: stop,
+                        },
+                    },
+                    Arm {
+                        ctor: 11,
+                        test: Test::Tag(1),
+                        fields: Vec::new(),
+                        body: Block {
+                            statements: statements(vec![one, next], 3),
+                            tail: again,
+                        },
+                    },
+                ],
+                implications: MatchImplications::Ignore,
+            }),
+        }
+    };
+    // other: 0 x, 1 one, 2 x + 1.
+    let other = {
+        let one = terms.constant(1);
+        let sum = terms.call(ADD, vec![0, 1], Some(Operation::Add));
+        Block {
+            statements: statements(vec![one, sum], 1),
+            tail: terms.term(Kind::Copy(2)),
+        }
+    };
+    let body = |counts: usize, entry_inputs, block| Function {
+        counts: vec![true; counts],
+        entry_inputs,
+        evaluation: Evaluation::Body(block),
+    };
+    let operation = |operation| Function {
+        counts: vec![true, true],
+        entry_inputs: None,
+        evaluation: Evaluation::Operation(operation, ComparisonTags { yes: 1, no: 0 }),
+    };
+    let functions = vec![
+        body(
+            1,
+            Some(vec![Bounds {
+                low: 0,
+                high: Some(1000),
+            }]),
+            main,
+        ),
+        body(2, None, count),
+        operation(Operation::Add),
+        operation(less()),
+        body(1, None, other),
+    ];
+    assert_eq!(functions.len(), OTHER + 1);
+    Numeric {
+        functions,
+        terms: terms.0,
+        ..Numeric::default()
+    }
+}
+
+/// A recursion climbing a thousand settles, widened and all, before
+/// what calls it is walked again, so its caller is walked a few times
+/// rather than once for each step of the climb; and a definition that
+/// only adds, as the climb does, is not walked again each time the sums
+/// the climb evaluates grow, since nothing reads what an operation's
+/// definition answers.
+#[test]
+fn settles_recursion_before_revisiting_callers() {
+    for solution in [
+        solve::<Octagon>(&climbing()),
+        solve::<Intervals>(&climbing()),
+    ] {
+        assert!(solution.walks[0] <= 3, "{:?}", solution.walks);
+        assert!(solution.walks[4] <= 2, "{:?}", solution.walks);
+        assert!(solution.walks[1] >= WIDEN, "{:?}", solution.walks);
+        let i = solution.parameter_bounds[1]
+            .clone()
+            .expect("parameter bounds must be available")[1];
+        assert_eq!((i.low, i.high), (0, Some(1000)));
+        assert_eq!(solution.result_bounds[4], Some(Bounds::at(6)));
+    }
+}
+
+/// `main()`: `walk_k(0)` for each `k` from one to `loops`; `walk_k(i)`:
+/// while `i < 3`, `walk_k(i + 1)`, and else `last(k)`; `last(x)`: `x`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "a numeric program written out by hand"
+)]
+fn many_walks(loops: u64) -> Numeric {
+    let first = 4;
+    let mut terms = Terms(0);
+    let mut main = Vec::new();
+    main.push(terms.constant(0));
+    let walks: Vec<Block> = (1..=loops)
+        .map(|k| {
+            let at = first + usize::try_from(k).expect("small") - 1;
+            main.push(terms.call(at, vec![0], None));
+            // walk_k: 0 i, 1 three, 2 one, 3 i + 1, 4 i < 3, 5 k.
+            let three = terms.constant(3);
+            let one = terms.constant(1);
+            let next = terms.call(1, vec![0, 2], Some(Operation::Add));
+            let below = terms.call(2, vec![0, 1], Some(less()));
+            let mine = terms.constant(k);
+            let last = terms.call(3, vec![5], None);
+            let again = terms.call(at, vec![3], None);
+            Block {
+                statements: statements(vec![three, one, next, below, mine], 1),
+                tail: terms.term(Kind::Match {
+                    on: 4,
+                    arms: vec![
+                        Arm {
+                            ctor: 10,
+                            test: Test::Tag(0),
+                            fields: Vec::new(),
+                            body: Block {
+                                statements: Vec::new(),
+                                tail: last,
+                            },
+                        },
+                        Arm {
+                            ctor: 11,
+                            test: Test::Tag(1),
+                            fields: Vec::new(),
+                            body: Block {
+                                statements: Vec::new(),
+                                tail: again,
+                            },
+                        },
+                    ],
+                    implications: MatchImplications::Ignore,
+                }),
+            }
+        })
+        .collect();
+    let tail = terms.term(Kind::Copy(0));
+    let operation = |operation| Function {
+        counts: vec![true, true],
+        entry_inputs: None,
+        evaluation: Evaluation::Operation(operation, ComparisonTags { yes: 1, no: 0 }),
+    };
+    let mut functions = vec![
+        Function {
+            counts: Vec::new(),
+            entry_inputs: Some(Vec::new()),
+            evaluation: Evaluation::Body(Block {
+                statements: statements(main, 0),
+                tail,
+            }),
+        },
+        operation(Operation::Add),
+        operation(less()),
+        Function {
+            counts: vec![true],
+            entry_inputs: None,
+            evaluation: Evaluation::Body(Block {
+                statements: Vec::new(),
+                tail: terms.term(Kind::Copy(0)),
+            }),
+        },
+    ];
+    functions.extend(walks.into_iter().map(|walk| Function {
+        counts: vec![true],
+        entry_inputs: None,
+        evaluation: Evaluation::Body(walk),
+    }));
+    Numeric {
+        functions,
+        terms: terms.0,
+        ..Numeric::default()
+    }
+}
+
+/// Each of a dozen recursions hands one definition a number of its
+/// own once it has gone round: what that definition is passed grows a
+/// dozen times, but in one sweep, and each recursion iterating hands
+/// it its number from outside, so it is not taken for a climb and
+/// widened.
+#[test]
+fn preserves_bounds_from_multiple_recursions() {
+    let solution = solve::<Octagon>(&many_walks(12));
+    let inputs = solution.parameter_bounds[3]
+        .clone()
+        .expect("parameter bounds must be available")[0];
+    assert_eq!((inputs.low, inputs.high), (1, Some(12)));
+    assert_eq!(
+        solution.result_bounds[3].and_then(|computed| computed.high),
+        Some(12)
+    );
+}
+
+/// The term the self-call of the guarded walk was recorded against.
+fn again_expr(program: &Numeric) -> usize {
+    let Evaluation::Body(body) = &program.functions[0].evaluation else {
+        unreachable!("a body")
+    };
+    let Kind::Match { arms, .. } = &body.tail.kind else {
+        unreachable!("a match")
+    };
+    arms[1].body.tail.expr
+}
+
+/// `main` calls a definition counting `count` down with `count` and
+/// `code`; its step arm evaluates `step` of the code and itself from
+/// values 3 on and calls itself as `step` says, the rest value 2, and
+/// its empty arm answers the code.
+/// The sum is definition 2.
+#[expect(
+    clippy::too_many_lines,
+    reason = "two definitions and the sum, written out"
+)]
+fn counted_down(count: u64, code: u64, step: impl Fn(&mut Terms) -> (Vec<Term>, Term)) -> Numeric {
+    let mut terms = Terms(0);
+    let main = Block {
+        statements: statements(vec![terms.constant(count), terms.constant(code)], 1),
+        tail: terms.call(1, vec![1, 2], None),
+    };
+    let empty = terms.term(Kind::Copy(1));
+    let (worked, tail) = step(&mut terms);
+    let body = Block {
+        statements: Vec::new(),
+        tail: terms.term(Kind::Match {
+            on: 0,
+            arms: vec![
+                Arm {
+                    ctor: 0,
+                    test: Test::Empty,
+                    fields: Vec::new(),
+                    body: Block {
+                        statements: Vec::new(),
+                        tail: empty,
+                    },
+                },
+                Arm {
+                    ctor: 1,
+                    test: Test::Step(0),
+                    fields: vec![FieldBinding {
+                        site: 2,
+                        field: Field::Rest,
+                    }],
+                    body: Block {
+                        statements: statements(worked, 3),
+                        tail,
+                    },
+                },
+            ],
+            implications: MatchImplications::Ignore,
+        }),
+    };
+    Numeric {
+        functions: vec![
+            Function {
+                counts: vec![true],
+                entry_inputs: Some(vec![Bounds::at(0)]),
+                evaluation: Evaluation::Body(main),
+            },
+            Function {
+                counts: vec![true, true],
+                entry_inputs: None,
+                evaluation: Evaluation::Body(body),
+            },
+            Function {
+                counts: vec![true, true],
+                entry_inputs: None,
+                evaluation: Evaluation::Operation(Operation::Add, ComparisonTags { yes: 1, no: 0 }),
+            },
+        ],
+        terms: terms.0,
+        ..Numeric::default()
+    }
+}
+
+/// Doubling a code and adding one, a count's worth of times from
+/// zero, answers one less than two to the count: each call handing a
+/// small count is walked apart, as deep as the count goes, where every
+/// call joined would widen the code without end.
+#[test]
+fn evaluates_small_countdown_exactly() {
+    let program = counted_down(3, 0, |terms| {
+        // 3 the code doubled, 4 one, 5 that and one.
+        let doubled = terms.call(2, vec![1, 1], Some(Operation::Add));
+        let one = terms.constant(1);
+        let more = terms.call(2, vec![3, 4], Some(Operation::Add));
+        let again = terms.call(1, vec![2, 5], None);
+        (vec![doubled, one, more], again)
+    });
+    let solution = solve::<Octagon>(&program);
+    // Each walk apart is passed one count, so knows the code outright.
+    assert_eq!(solution.result_bounds[0], Some(Bounds::at(7)));
+    // What the definition is passed is what each walk apart was.
+    let parameter_bounds = solution.parameter_bounds[1]
+        .clone()
+        .expect("parameter bounds must be available");
+    assert_eq!(parameter_bounds[0].high, Some(3));
+    assert_eq!(parameter_bounds[1].high, Some(7));
+}
+
+/// A definition calling itself twice on the rest of a count is walked
+/// apart once for each step of the count, not once for each way down:
+/// what each walk apart found is shared, not copied into every walk
+/// that reaches it.
+#[test]
+fn reuses_duplicate_countdown_analysis() {
+    let program = counted_down(40, 1, |terms| {
+        // 3 and 4 the rest's answer twice, 5 their sum.
+        let first = terms.call(1, vec![2, 1], None);
+        let second = terms.call(1, vec![2, 1], None);
+        let sum = terms.call(2, vec![3, 4], Some(Operation::Add));
+        let tail = terms.term(Kind::Copy(5));
+        (vec![first, second, sum], tail)
+    });
+    // Forty is more than is walked apart: the joined walk answers.
+    let solution = solve::<Octagon>(&program);
+    assert!(solution.result_bounds[0].is_some());
+    let program = counted_down(16, 1, |terms| {
+        let first = terms.call(1, vec![2, 1], None);
+        let second = terms.call(1, vec![2, 1], None);
+        let sum = terms.call(2, vec![3, 4], Some(Operation::Add));
+        let tail = terms.term(Kind::Copy(5));
+        (vec![first, second, sum], tail)
+    });
+    let solution = solve::<Octagon>(&program);
+    // One doubled sixteen times.
+    assert_eq!(solution.result_bounds[0], Some(Bounds::at(1 << 16)));
+}

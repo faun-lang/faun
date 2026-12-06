@@ -14,9 +14,9 @@ struct Observer {
 }
 
 fn read_word(bytes: &[u8]) -> u64 {
-    let mut held = [0; 8];
-    held[..bytes.len()].copy_from_slice(bytes);
-    u64::from_le_bytes(held)
+    let mut encoded = [0; 8];
+    encoded[..bytes.len()].copy_from_slice(bytes);
+    u64::from_le_bytes(encoded)
 }
 
 impl Host for Observer {
@@ -46,7 +46,7 @@ impl Host for Observer {
                 assert!((len + 3) * word <= size);
                 let digits =
                     memory.read(address + 3 * word, usize::try_from(len * word).unwrap())?;
-                // Each digit is a word, and the last is not nought.
+                // Each digit is a word, and the last is not zero.
                 assert!(
                     digits.is_empty() || digits[digits.len() - self.word..].iter().any(|&d| d != 0),
                     "normalized result"
@@ -63,40 +63,58 @@ fn observer(p: &mut Program) -> FunctionId {
     p.external("observe", &[ADDRESS], super::Returns::Values(&[]))
 }
 
-fn test_program() -> (Program, FunctionId) {
+struct TestProgram {
+    program: Program,
+    entry: FunctionId,
+}
+
+struct RuntimeFixture {
+    program: Program,
+    library: Library,
+    entry: FunctionId,
+}
+
+struct ObservedRun {
+    evaluation: Evaluation,
+    seen: Vec<BigUint>,
+}
+
+fn test_program() -> TestProgram {
     let (mut p, entry) = Program::new("test");
     p.define(entry, |b, _| {
         let zero = b.constant(WORD, 0);
         b.ret(&[zero]);
     });
-    (p, entry)
+    TestProgram { program: p, entry }
 }
 
-fn program(config: Config, needs: Needs) -> (Program, Library, FunctionId) {
-    let (mut p, entry) = test_program();
+fn program(config: Config, needs: Needs) -> RuntimeFixture {
+    let TestProgram {
+        program: mut p,
+        entry,
+    } = test_program();
     let lib = natural::append(&mut p, config, needs).unwrap();
-    (p, lib, entry)
+    RuntimeFixture {
+        program: p,
+        library: lib,
+        entry,
+    }
 }
 
 fn config(bits: u16) -> Config {
     Config {
         word_bits: bits,
         heap_bytes: 4096,
-        grows: false,
+        growth: natural::HeapGrowth::Fixed,
         inline_small: true,
-        inline_counts: true,
+        reference_counts: natural::ReferenceCounts::Inline,
         join_routines: false,
         digit_runs: false,
         size_classes: false,
     }
 }
 
-fn run(
-    p: &Program,
-    function: FunctionId,
-    args: &[BigUint],
-    bits: u16,
-) -> (Evaluation, Vec<BigUint>) {
+fn run(p: &Program, function: FunctionId, args: &[BigUint], bits: u16) -> ObservedRun {
     super::validate(p).unwrap();
     let mut host = Observer {
         word: usize::from(bits / 8),
@@ -114,7 +132,10 @@ fn run(
         &mut host,
     )
     .unwrap();
-    (evaluation, host.seen)
+    ObservedRun {
+        evaluation,
+        seen: host.seen,
+    }
 }
 
 fn free_heap(globals: &[u8], word: usize) {
@@ -149,11 +170,11 @@ fn observe_and_release(b: &mut Builder<'_>, lib: &Library, observer: FunctionId,
 }
 
 #[test]
-fn static_layout_configuration_and_pruning() {
+fn configures_static_layout_and_prunes_helpers() {
     for bits in [16, 32, 64] {
         let conf = config(bits);
         let word = usize::from(bits / 8);
-        let (mut p, _, _) = program(conf, Needs::default());
+        let RuntimeFixture { program: mut p, .. } = program(conf, Needs::default());
         assert!(p.globals().is_empty(), "no allocation family requested");
         assert_eq!(
             p.functions().len(),
@@ -179,7 +200,7 @@ fn static_layout_configuration_and_pruning() {
 }
 
 #[test]
-fn every_helper_subset_resolves_exactly_its_requested_handles() {
+fn resolves_requested_helper_handles() {
     for mask in 0u32..(1 << Helper::ALL.len()) {
         let mut needs = Needs::default();
         for (at, helper) in Helper::ALL.into_iter().enumerate() {
@@ -187,7 +208,11 @@ fn every_helper_subset_resolves_exactly_its_requested_handles() {
                 needs.insert(helper);
             }
         }
-        let (p, library, _) = program(config(32), needs);
+        let RuntimeFixture {
+            program: p,
+            library,
+            ..
+        } = program(config(32), needs);
         super::validate(&p).unwrap();
         for helper in Helper::ALL {
             assert_eq!(
@@ -200,9 +225,9 @@ fn every_helper_subset_resolves_exactly_its_requested_handles() {
 }
 
 #[test]
-fn unused_arithmetic_families_are_not_generated() {
+fn omits_unused_arithmetic_families() {
     for bits in [16, 32, 64] {
-        let (p, _, _) = program(config(bits), Needs::from([Helper::Add]));
+        let RuntimeFixture { program: p, .. } = program(config(bits), Needs::from([Helper::Add]));
         let names: Vec<_> = p.functions().iter().map(|f| p.name(f.name)).collect();
         assert!(names.contains(&"nat.add"));
         assert!(!names.contains(&"nat.mul"));
@@ -213,13 +238,13 @@ fn unused_arithmetic_families_are_not_generated() {
 }
 
 #[test]
-fn invalid_configurations_are_rejected() {
+fn rejects_invalid_runtime_configurations() {
     let bad = |word_bits, heap_bytes| Config {
         word_bits,
         heap_bytes,
-        grows: false,
+        growth: natural::HeapGrowth::Fixed,
         inline_small: true,
-        inline_counts: false,
+        reference_counts: natural::ReferenceCounts::Calls,
         join_routines: false,
         digit_runs: false,
         size_classes: false,
@@ -264,7 +289,7 @@ fn samples(bits: u16) -> Vec<(BigUint, BigUint)> {
         &half * &square + n(1),
     ));
     // A carry and a borrow across whole words of ones, and quotients whose
-    // remainders are nought or one either side of a digit.
+    // remainders are zero or one either side of a digit.
     let high = n(1) << 128usize;
     let middle = n(1) << 64usize;
     pairs.extend([
@@ -291,7 +316,7 @@ fn samples(bits: u16) -> Vec<(BigUint, BigUint)> {
     // product's rows are one number's digits, whichever it is.
     for (long, short) in [(5, 2), (4, 3), (3, 2), (6, 4), (7, 1)] {
         let mut wide =
-            |count: usize| (0..count).fold(n(0), |held, _| (held << 64usize) + n(next()));
+            |count: usize| (0..count).fold(n(0), |encoded, _| (encoded << 64usize) + n(next()));
         let (a, c) = (wide(long), wide(short));
         pairs.push((c.clone(), a.clone()));
         pairs.push((a, c));
@@ -300,7 +325,7 @@ fn samples(bits: u16) -> Vec<(BigUint, BigUint)> {
 }
 
 #[test]
-fn all_arithmetic_matches_biguint_at_every_word_width() {
+fn matches_biguint_arithmetic_at_each_width() {
     // Each width both with the digit runs written here and with them left
     // to a target, as the evaluator runs them.
     for (bits, digit_runs) in [16, 32, 64]
@@ -311,7 +336,11 @@ fn all_arithmetic_matches_biguint_at_every_word_width() {
             digit_runs,
             ..config(bits)
         };
-        let (mut p, lib, _) = program(conf, Needs::from(ARITHMETIC));
+        let RuntimeFixture {
+            program: mut p,
+            library: lib,
+            ..
+        } = program(conf, Needs::from(ARITHMETIC));
         let checks = arithmetic_checks(&mut p, &lib);
         let pairs: Vec<_> = samples(bits)
             .into_iter()
@@ -325,7 +354,7 @@ fn all_arithmetic_matches_biguint_at_every_word_width() {
             for (a, c, da, dc) in &pairs {
                 let expected = model(op, a, c);
                 let args = [data_address(&p, *da), data_address(&p, *dc)];
-                let (evaluation, seen) = run(&p, check, &args, bits);
+                let ObservedRun { evaluation, seen } = run(&p, check, &args, bits);
                 assert!(evaluation.returned().is_some(), "{bits} {op:?} {a} {c}");
                 assert_eq!(
                     seen,
@@ -341,9 +370,9 @@ fn all_arithmetic_matches_biguint_at_every_word_width() {
 /// A program dividing only by words carries no long division: none of the
 /// routines it calls are there.
 #[test]
-fn division_by_a_word_carries_no_long_division() {
+fn divides_by_word_without_long_division() {
     for bits in [16, 32, 64] {
-        let (p, _, _) = program(
+        let RuntimeFixture { program: p, .. } = program(
             config(bits),
             Needs::from([Helper::DivWord, Helper::ModWord]),
         );
@@ -362,12 +391,16 @@ fn division_by_a_word_carries_no_long_division() {
 }
 
 /// Dividing by a word answers what dividing by that number does, for every
-/// dividend: by nought, across the immediate boundary, and by the largest.
+/// dividend: by zero, across the immediate boundary, and by the largest.
 #[test]
-fn division_by_a_word_matches_biguint() {
+fn matches_biguint_division_by_word() {
     for bits in [16, 32, 64] {
         let conf = config(bits);
-        let (mut p, lib, _) = program(conf, Needs::from([Helper::DivWord, Helper::ModWord]));
+        let RuntimeFixture {
+            program: mut p,
+            library: lib,
+            ..
+        } = program(conf, Needs::from([Helper::DivWord, Helper::ModWord]));
         let checks = word_division_checks(&mut p, &lib);
         let max = (1u64 << (bits - 1) << 1).wrapping_sub(1);
         let half = 1u64 << (bits - 1);
@@ -382,7 +415,7 @@ fn division_by_a_word_matches_biguint() {
         for (op, check) in checks {
             for ((a, data), d) in dividends.iter().flat_map(|a| divisors.map(|d| (a, d))) {
                 let args = [data_address(&p, *data), BigUint::from(d)];
-                let (evaluation, seen) = run(&p, check, &args, bits);
+                let ObservedRun { evaluation, seen } = run(&p, check, &args, bits);
                 assert!(evaluation.returned().is_some(), "{bits} {op:?} {a} {d}");
                 let expected = model(op, a, &BigUint::from(d));
                 assert_eq!(seen, [expected, a.clone()], "{bits} {op:?} {a} {d}");
@@ -420,19 +453,23 @@ fn word_division_checks(p: &mut Program, lib: &Library) -> Vec<(Binary, Function
 /// and doubles: for one product of two 160-bit numbers, 48 bytes, a 16-bit
 /// heap of 64 takes what the product wants and a 32-bit one all 1024.
 #[test]
-fn a_narrow_heap_takes_about_what_it_holds() {
+fn allocates_small_heap_for_bigint_product() {
     for bits in [16, 32] {
         let conf = Config {
             word_bits: bits,
             heap_bytes: if bits == 16 { 64 } else { 1024 },
-            grows: true,
+            growth: natural::HeapGrowth::Dynamic,
             inline_small: true,
-            inline_counts: false,
+            reference_counts: natural::ReferenceCounts::Calls,
             join_routines: false,
             digit_runs: false,
             size_classes: false,
         };
-        let (mut p, lib, _) = program(conf, Needs::from(ARITHMETIC));
+        let RuntimeFixture {
+            program: mut p,
+            library: lib,
+            ..
+        } = program(conf, Needs::from(ARITHMETIC));
         let observer = observer(&mut p);
         let product = lib.get(Helper::Mul).unwrap();
         let check = p.declare("check", &[ADDRESS, ADDRESS], &[WORD]);
@@ -445,7 +482,7 @@ fn a_narrow_heap_takes_about_what_it_holds() {
         let huge = (BigUint::from(1u8) << 160usize) - BigUint::from(1u8);
         let da = natural::constant(&mut p, conf, &huge).unwrap();
         let args = [data_address(&p, da), data_address(&p, da)];
-        let (evaluation, seen) = run(&p, check, &args, bits);
+        let ObservedRun { evaluation, seen } = run(&p, check, &args, bits);
         assert_eq!(seen, [&huge * &huge], "{bits}");
         let taken = evaluation.globals.len() - p.globals().len();
         if bits == 16 {
@@ -518,16 +555,22 @@ fn model(op: Binary, a: &BigUint, c: &BigUint) -> BigUint {
 }
 
 #[test]
-fn comparison_and_explicit_low_word_conversion() {
+fn compares_bigints_and_extracts_low_words() {
     for bits in [16, 32, 64] {
         let conf = config(bits);
-        let (mut p, lib, _) = program(conf, Needs::from([Helper::Compare, Helper::ToWord]));
+        let RuntimeFixture {
+            program: mut p,
+            library: lib,
+            ..
+        } = program(conf, Needs::from([Helper::Compare, Helper::ToWord]));
         assert!(p.globals().is_empty());
         let mask = (BigUint::from(1u8) << usize::from(bits)) - BigUint::from(1u8);
         for (a, c) in samples(bits) {
             let da = natural::constant(&mut p, conf, &a).unwrap();
             let dc = natural::constant(&mut p, conf, &c).unwrap();
-            let (answer, _) = run(
+            let ObservedRun {
+                evaluation: result, ..
+            } = run(
                 &p,
                 lib.require(Helper::Compare),
                 &[data_address(&p, da), data_address(&p, dc)],
@@ -538,33 +581,37 @@ fn comparison_and_explicit_low_word_conversion() {
                 std::cmp::Ordering::Equal => 1,
                 std::cmp::Ordering::Greater => 2,
             };
-            assert_eq!(answer.returned().unwrap(), [BigUint::from(order)]);
-            let (answer, _) = run(
+            assert_eq!(result.returned().unwrap(), [BigUint::from(order)]);
+            let ObservedRun {
+                evaluation: result, ..
+            } = run(
                 &p,
                 lib.require(Helper::ToWord),
                 &[data_address(&p, da)],
                 bits,
             );
-            assert_eq!(answer.returned().unwrap(), [&a & &mask]);
+            assert_eq!(result.returned().unwrap(), [&a & &mask]);
         }
     }
 }
 
 #[test]
-fn exhaustion_halts_without_corrupting_the_heap() {
+fn halts_on_exhaustion_without_heap_corruption() {
     for bits in [16, 32, 64] {
         let word = usize::from(bits / 8);
         let conf = Config {
             word_bits: bits,
             heap_bytes: 4 * word,
-            grows: false,
+            growth: natural::HeapGrowth::Fixed,
             inline_small: true,
-            inline_counts: false,
+            reference_counts: natural::ReferenceCounts::Calls,
             join_routines: false,
             digit_runs: false,
             size_classes: false,
         };
-        let (mut p, lib, _) = program(conf, Needs::from([Helper::FromWord, Helper::Mul]));
+        let fixture = program(conf, Needs::from([Helper::FromWord, Helper::Mul]));
+        let mut p = fixture.program;
+        let lib = fixture.library;
         let observer = observer(&mut p);
         let check = p.declare("exhaust", &[WORD], &[WORD]);
         p.define(check, |b, args| {
@@ -575,7 +622,7 @@ fn exhaustion_halts_without_corrupting_the_heap() {
             let zero = b.constant(WORD, 0);
             b.ret(&[zero]);
         });
-        let (evaluation, seen) = run(&p, check, &[past_half(bits, 1)], bits);
+        let ObservedRun { evaluation, seen } = run(&p, check, &[past_half(bits, 1)], bits);
         assert_eq!(evaluation.halted().unwrap(), [BigUint::from(2u8)]);
         assert_eq!(
             seen,
@@ -594,22 +641,26 @@ fn exhaustion_halts_without_corrupting_the_heap() {
 }
 
 #[test]
-fn oversized_results_halt_before_allocation() {
+fn rejects_oversized_results_before_allocation() {
     for bits in [16, 32, 64] {
         let word = usize::from(bits / 8);
         let conf = Config {
             word_bits: bits,
             heap_bytes: 4 * word,
-            grows: false,
+            growth: natural::HeapGrowth::Fixed,
             inline_small: true,
-            inline_counts: false,
+            reference_counts: natural::ReferenceCounts::Calls,
             join_routines: false,
             digit_runs: false,
             size_classes: false,
         };
-        let (mut p, lib, _) = program(conf, Needs::from([Helper::Mul]));
+        let RuntimeFixture {
+            program: mut p,
+            library: lib,
+            ..
+        } = program(conf, Needs::from([Helper::Mul]));
         let huge = natural::constant(&mut p, conf, &(BigUint::from(1u8) << (word * 16))).unwrap();
-        let (evaluation, _) = run(
+        let ObservedRun { evaluation, .. } = run(
             &p,
             lib.require(Helper::Mul),
             &[data_address(&p, huge), data_address(&p, huge)],
@@ -621,10 +672,14 @@ fn oversized_results_halt_before_allocation() {
 }
 
 #[test]
-fn reference_count_exhaustion_does_not_create_an_immortal_object() {
+fn rejects_reference_count_overflow() {
     for bits in [16, 32, 64] {
         let conf = config(bits);
-        let (mut p, lib, _) = program(conf, Needs::from([Helper::FromWord]));
+        let RuntimeFixture {
+            program: mut p,
+            library: lib,
+            ..
+        } = program(conf, Needs::from([Helper::FromWord]));
         let check = p.declare("count_overflow", &[], &[WORD]);
         let max = u64::MAX >> (64 - bits);
         p.define(check, |b, _| {
@@ -637,7 +692,7 @@ fn reference_count_exhaustion_does_not_create_an_immortal_object() {
             b.call(lib.retain, &[object]);
             b.ret(&[one]);
         });
-        let (evaluation, _) = run(&p, check, &[], bits);
+        let ObservedRun { evaluation, .. } = run(&p, check, &[], bits);
         assert_eq!(evaluation.halted().unwrap(), [BigUint::from(2u8)]);
         let word = usize::from(bits / 8);
         assert_eq!(read_word(&evaluation.globals[word..2 * word]), max - 1);
@@ -669,9 +724,9 @@ fn object(b: &mut Builder<'_>, lib: &Library, value: u64) -> ValueId {
 
 /// Where the object a natural's handle names lies: one before it.
 fn address(b: &mut Builder<'_>, handle: ValueId) -> ValueId {
-    let held = b.convert(WORD, handle);
+    let encoded = b.convert(WORD, handle);
     let one = b.constant(WORD, 1);
-    let at = b.binary(Binary::Sub, held, one);
+    let at = b.binary(Binary::Sub, encoded, one);
     b.convert(ADDRESS, at)
 }
 
@@ -691,20 +746,23 @@ fn sentinel_pair(b: &mut Builder<'_>, first: DataId, last: DataId) -> ValueId {
 }
 
 #[test]
-fn preexisting_and_unaligned_pools_keep_their_sentinels() {
+fn preserves_preexisting_and_unaligned_pool_sentinels() {
     for bits in [16, 32, 64] {
         let word = usize::from(bits / 8);
         let conf = Config {
             word_bits: bits,
             heap_bytes: 128,
-            grows: false,
+            growth: natural::HeapGrowth::Fixed,
             inline_small: true,
-            inline_counts: false,
+            reference_counts: natural::ReferenceCounts::Calls,
             join_routines: false,
             digit_runs: false,
             size_classes: false,
         };
-        let (mut p, entry) = test_program();
+        let TestProgram {
+            program: mut p,
+            entry,
+        } = test_program();
         let sentinel = p.intern(&[0xa5]);
         p.global(&[0x5a]);
         let lib =
@@ -722,7 +780,7 @@ fn preexisting_and_unaligned_pools_keep_their_sentinels() {
             let pair = sentinel_pair(b, sentinel, tail);
             b.ret(&[pair]);
         });
-        let (evaluation, seen) = run(&p, entry, &[], bits);
+        let ObservedRun { evaluation, seen } = run(&p, entry, &[], bits);
         assert_eq!(evaluation.returned().unwrap(), [BigUint::from(0xa56bu32)]);
         assert_eq!(seen, vec![BigUint::from(513u32 * 513); 100]);
         assert_eq!(&evaluation.globals[..word], prefix);
@@ -736,16 +794,14 @@ fn isolated_needs(op: Option<Binary>) -> Needs {
 
 fn isolated_family(bits: u16, op: Option<Binary>) {
     let conf = Config {
-        word_bits: bits,
         heap_bytes: 128,
-        grows: false,
-        inline_small: true,
-        inline_counts: false,
-        join_routines: false,
-        digit_runs: false,
-        size_classes: false,
+        reference_counts: natural::ReferenceCounts::Calls,
+        ..config(bits)
     };
-    let (mut p, lib, entry) = program(conf, isolated_needs(op));
+    let fixture = program(conf, isolated_needs(op));
+    let mut p = fixture.program;
+    let lib = fixture.library;
+    let entry = fixture.entry;
     let optional = Helper::ALL.map(|helper| lib.get(helper));
     assert_eq!(optional.iter().filter(|id| id.is_some()).count(), 1);
     let function = optional.into_iter().flatten().next().unwrap();
@@ -766,7 +822,7 @@ fn isolated_family(bits: u16, op: Option<Binary>) {
         let zero = b.constant(WORD, 0);
         b.ret(&[zero]);
     });
-    let (evaluation, seen) = run(&p, entry, &[], bits);
+    let ObservedRun { evaluation, seen } = run(&p, entry, &[], bits);
     assert!(
         evaluation.returned().is_some(),
         "{bits} {op:?}: {:?}",
@@ -778,7 +834,7 @@ fn isolated_family(bits: u16, op: Option<Binary>) {
 }
 
 #[test]
-fn isolated_sub_div_mod_mul_and_promotion_include_all_dependencies() {
+fn includes_dependencies_for_isolated_helpers() {
     for bits in [16, 32, 64] {
         for op in [
             Some(Binary::Sub),
@@ -793,11 +849,15 @@ fn isolated_sub_div_mod_mul_and_promotion_include_all_dependencies() {
 }
 
 #[test]
-fn retain_and_release_reject_zero_counts_without_resurrecting_storage() {
+fn rejects_retain_and_release_of_dead_objects() {
     for bits in [16, 32, 64] {
         let conf = config(bits);
         for retaining in [false, true] {
-            let (mut p, lib, entry) = program(conf, Needs::from([Helper::FromWord]));
+            let RuntimeFixture {
+                program: mut p,
+                library: lib,
+                entry,
+            } = program(conf, Needs::from([Helper::FromWord]));
             p.define(entry, |b, _| {
                 let object = object(b, &lib, 1);
                 let object = address(b, object);
@@ -807,7 +867,7 @@ fn retain_and_release_reject_zero_counts_without_resurrecting_storage() {
                 b.call(function, &[object]);
                 b.ret(&[zero]);
             });
-            let (evaluation, seen) = run(&p, entry, &[], bits);
+            let ObservedRun { evaluation, seen } = run(&p, entry, &[], bits);
             assert_eq!(evaluation.halted().unwrap(), [BigUint::from(2u8)]);
             assert!(seen.is_empty());
             free_heap(&evaluation.globals, usize::from(bits / 8));
@@ -815,21 +875,23 @@ fn retain_and_release_reject_zero_counts_without_resurrecting_storage() {
     }
 }
 
-/// A block whose last claim goes is kept on its size's list and handed out
+/// A block whose last claim goes is kept on its size's list and passed out
 /// again for the next request of that size, and the lists are given back
 /// to the search before the heap grows: three small blocks freed and one
 /// large enough to want them fits the first arena rather than a second.
 #[test]
-fn listed_blocks_are_reused_and_joined_before_the_heap_grows() {
+fn reuses_and_coalesces_blocks_before_growth() {
     for bits in [32, 64] {
         let word = u64::from(bits / 8);
         let conf = Config {
             heap_bytes: 1024,
-            grows: true,
+            growth: natural::HeapGrowth::Dynamic,
             size_classes: true,
             ..config(bits)
         };
-        let (mut p, lib, _) = program(conf, Needs::from([Helper::Allocate]));
+        let fixture = program(conf, Needs::from([Helper::Allocate]));
+        let mut p = fixture.program;
+        let lib = fixture.library;
         let allocate = lib.require(Helper::Allocate);
         let check = p.declare("check", &[], &[WORD]);
         p.define(check, |b, _| {
@@ -849,12 +911,9 @@ fn listed_blocks_are_reused_and_joined_before_the_heap_grows() {
             b.call(lib.release, &[large]);
             b.ret(&[same]);
         });
-        let (evaluation, _) = run(&p, check, &[], bits);
-        assert_eq!(
-            evaluation.returned().unwrap(),
-            [BigUint::from(1u8)],
-            "{bits}"
-        );
+        let ObservedRun { evaluation, .. } = run(&p, check, &[], bits);
+        let expected = [BigUint::from(1u8)];
+        assert_eq!(evaluation.returned().unwrap(), expected, "{bits}");
         let taken = evaluation.globals.len() - p.globals().len();
         assert!(
             taken < 2048,
@@ -863,12 +922,23 @@ fn listed_blocks_are_reused_and_joined_before_the_heap_grows() {
     }
 }
 
+struct Region {
+    address: ValueId,
+    bytes: u64,
+}
+
 /// Whether the `length` bytes from `left` and those from `right` share
 /// none.
 fn apart(
     b: &mut Builder<'_>,
-    (left, left_bytes): (ValueId, u64),
-    (right, right_bytes): (ValueId, u64),
+    Region {
+        address: left,
+        bytes: left_bytes,
+    }: Region,
+    Region {
+        address: right,
+        bytes: right_bytes,
+    }: Region,
 ) -> ValueId {
     let (left, right) = (b.convert(WORD, left), b.convert(WORD, right));
     let ends = |b: &mut Builder<'_>, at: ValueId, bytes: u64| {
@@ -884,70 +954,80 @@ fn apart(
     b.binary(Binary::Or, before, after)
 }
 
-/// Ask for the blocks [`a_search_after_the_lists_are_given_back_begins_at_a_block`]
+/// Ask for the blocks [`resumes_free_list_search_after_coalescing`]
 /// asks for, `word` bytes a word, and answer whether the last two share no
 /// memory.
-fn joined_and_over(
-    b: &mut Builder<'_>,
-    (lib, allocate): (&Library, FunctionId),
-    word: u64,
-) -> ValueId {
+fn joined_and_over(b: &mut Builder<'_>, lib: &Library, allocate: FunctionId, word: u64) -> ValueId {
     // Two blocks too large for a list, three small enough, and the rest of
     // the arena's blocks, after its header of two words.
     let (big, small) = (53, 23);
     let rest = 4096 / word - 2 - 2 * big - 3 * small;
     // Too large for the two joined, and not for the second and the listed
     // three, which the search may join only once the lists are given back.
-    let (wanted, over) = (2 * big + 8, 2 * big - 6);
+    let (requested, over) = (2 * big + 8, 2 * big - 6);
     // A block of `words` words, header and all.
-    let ask = |b: &mut Builder<'_>, words: u64| {
+    let allocate_words = |b: &mut Builder<'_>, words: u64| {
         let bytes = b.constant(WORD, words * word - (4 * word - 1));
         b.call_one(allocate, &[bytes])
     };
-    let first = ask(b, big);
-    let second = ask(b, big);
-    let listed: Vec<_> = (0..3).map(|_| ask(b, small)).collect();
-    ask(b, rest);
+    let first = allocate_words(b, big);
+    let second = allocate_words(b, big);
+    let listed: Vec<_> = (0..3).map(|_| allocate_words(b, small)).collect();
+    allocate_words(b, rest);
     // The search now begins at the second.
     b.call(lib.release, &[first]);
-    let first = ask(b, big);
+    let first = allocate_words(b, big);
     for block in [first, second].into_iter().chain(listed) {
         b.call(lib.release, &[block]);
     }
-    let joined = ask(b, wanted);
+    let joined = allocate_words(b, requested);
     // What lies in it is not a header that says it is free.
     let one = b.constant(WORD, 1);
-    for at in 3..wanted {
+    for at in 3..requested {
         let at = i32::try_from(at).expect("a few words");
         b.store(super::Width::Word, joined, super::Offset::Words(at), one);
     }
-    let other = ask(b, over);
-    apart(b, (joined, wanted * word), (other, over * word))
+    let other = allocate_words(b, over);
+    apart(
+        b,
+        Region {
+            address: joined,
+            bytes: requested * word,
+        },
+        Region {
+            address: other,
+            bytes: over * word,
+        },
+    )
 }
 
-/// A search that finds no room goes round every arena, joining free blocks
+/// A search that finds no room iterates every arena, joining free blocks
 /// as it goes, and may join the block it began at into the one before it.
 /// Looking again once the size lists are given back, it begins at the
 /// first block, not inside that joined one: a block met there would be
-/// handed out while the joined one, which still counts it, is handed out
+/// passed out while the joined one, which still counts it, is passed out
 /// again over it.
 #[test]
-fn a_search_after_the_lists_are_given_back_begins_at_a_block() {
+fn resumes_free_list_search_after_coalescing() {
     for bits in [32, 64] {
         let conf = Config {
             heap_bytes: 4096,
-            grows: true,
+            growth: natural::HeapGrowth::Dynamic,
             size_classes: true,
             ..config(bits)
         };
-        let (mut p, lib, _) = program(conf, Needs::from([Helper::Allocate]));
+        let RuntimeFixture {
+            program: mut p,
+            library: lib,
+            ..
+        } = program(conf, Needs::from([Helper::Allocate]));
         let allocate = lib.require(Helper::Allocate);
         let check = p.declare("check", &[], &[WORD]);
         p.define(check, |b, _| {
-            let apart = joined_and_over(b, (&lib, allocate), u64::from(bits / 8));
+            let apart = joined_and_over(b, &lib, allocate, u64::from(bits / 8));
             b.ret(&[apart]);
         });
-        let (evaluation, _) = run(&p, check, &[], bits);
+        let ObservedRun { evaluation, .. } = run(&p, check, &[], bits);
         assert_eq!(
             evaluation.returned().unwrap(),
             [BigUint::from(1u8)],

@@ -1,4 +1,5 @@
 use crate::X86_64Linux;
+use faun_core::ir::BufferPosition;
 use faun_core::ir::{Class, Program, legalize, natural::Config};
 use faun_core::targets::Target;
 
@@ -130,7 +131,7 @@ fn buffer_room_covers_parameter_range() {
     use faun_core::ir::{Offset, Width};
     let (mut p, main) = Program::new("main");
     let byte = Class::fixed(8);
-    let narrow = Class::Held(barb::Bounds::at(128));
+    let narrow = Class::Bounded(barb::Bounds::at(128));
     let reserve = p.declare("reserve", &[narrow], &[Class::Buffer]);
     p.define(reserve, |b, args| {
         let shape = b.shape(&[byte]);
@@ -143,7 +144,7 @@ fn buffer_room_covers_parameter_range() {
         let buf = b.call_one(reserve, &[count]);
         let shape = b.shape(&[byte]);
         let last = b.constant(Class::Word, 254);
-        let at = b.buffer_at((buf, last), shape);
+        let at = b.buffer_at(BufferPosition::new(buf, last), shape);
         let mark = b.constant(Class::Word, 42);
         b.store(Width::Byte, at, Offset::Bytes(0), mark);
         let back = b.load(Width::Byte, at, Offset::Bytes(0));
@@ -188,9 +189,9 @@ fn config(word_bits: u16) -> Config {
     Config {
         word_bits,
         heap_bytes: 128,
-        grows: false,
+        growth: faun_core::ir::natural::HeapGrowth::Fixed,
         inline_small: true,
-        inline_counts: false,
+        reference_counts: faun_core::ir::natural::ReferenceCounts::Calls,
         join_routines: false,
         digit_runs: false,
         size_classes: false,

@@ -1,10 +1,10 @@
 //! A recognized count answers what Rust's integers answer at every width,
-//! nought included, and a target's set of counts holds what it was given.
+//! zero included, and a target's set of counts holds what it was given.
 
 use super::*;
 
 #[test]
-fn a_count_answers_as_rusts_integers_do_at_every_width() {
+fn bit_counts_match_rust_at_each_width() {
     let values = [
         0u64,
         1,
@@ -22,24 +22,24 @@ fn a_count_answers_as_rusts_integers_do_at_every_width() {
         for value in values.into_iter().chain([top, mask, mask - 1, top | 1]) {
             let value = value & mask;
             let unused = 64 - u32::from(bits);
-            let answer = |count| u32::try_from(BitCount { count, bits }.calculate(value)).unwrap();
+            let result = |count| u32::try_from(BitCount { count, bits }.calculate(value)).unwrap();
             assert_eq!(
-                answer(Count::Ones),
+                result(Count::Ones),
                 value.count_ones(),
                 "{bits}: {value:#x}"
             );
             assert_eq!(
-                answer(Count::TrailingZeros),
+                result(Count::TrailingZeros),
                 value.trailing_zeros().min(u32::from(bits)),
                 "{bits}: {value:#x}"
             );
             assert_eq!(
-                answer(Count::LeadingZeros),
+                result(Count::LeadingZeros),
                 value.leading_zeros() - unused,
                 "{bits}: {value:#x}"
             );
         }
-        // Nought has no ones and the width of either count of zeros.
+        // Zero has no ones and the width of either count of zeros.
         for count in [Count::TrailingZeros, Count::LeadingZeros] {
             assert_eq!(BitCount { count, bits }.calculate(0), u64::from(bits));
         }
@@ -47,7 +47,7 @@ fn a_count_answers_as_rusts_integers_do_at_every_width() {
 }
 
 #[test]
-fn a_set_of_counts_holds_what_it_was_given() {
+fn count_sets_track_membership() {
     let zeros = Counts::NONE
         .with(Count::TrailingZeros)
         .with(Count::LeadingZeros);

@@ -1,6 +1,6 @@
 # Mandelbrot, after the benchmarks-game program of the same name: the
 # Mandelbrot set on an `n` by `n` grid, as a PBM bitmap, a pixel set where
-# its point stays within two of nought for fifty steps.
+# its point stays within two of zero for fifty steps.
 #
 # This is the benchmark of floating-point arithmetic in a tight walk: each
 # pixel is up to fifty steps of a few multiplications and additions, then

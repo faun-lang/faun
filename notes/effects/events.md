@@ -11,7 +11,7 @@ of it and what is waited for, with the program's payload. The Linux host
 does what the step says over `epoll_create1`, `epoll_ctl` and `epoll_wait`,
 and the macOS host over `kqueue` and `kevent`. An operation's deadline is
 kept with it; once the soonest passes, every operation is looked at once
-and those past theirs handed back, so adding and finishing one costs
+and those past theirs passed back, so adding and finishing one costs
 nothing more. Timers, rarer and wanting to be on time, are kept in deadline
 order, and the nearer of the two is the kernel's timeout. Each descriptor is
 registered once, edge-triggered for reading and writing (`EPOLLET` on
@@ -26,7 +26,7 @@ than the program being stopped there and then: on Linux the two are held
 back from what they would do and read from a `signalfd` the poller
 registers, marked apart from any connection; on macOS they are ignored, and
 kqueue's `EVFILT_SIGNAL` still reports them. Like every source it is
-waited on once: once handed back, the two stop the program again, so a
+waited on once: once passed back, the two stop the program again, so a
 second Ctrl-C while it shuts down stops it there and then. `Signals` is a
 capability of its own, since to keep a program from stopping is authority
 over it. A listener or connection goes into custody through a
@@ -108,7 +108,7 @@ Why this is better:
   touch either until the event hands them back. Linearity already says so.
 - **Handlers get simpler.** A handler doesn't do a "ready, now read, handle
   `WouldBlock`" dance, because the data arrives in the event.
-- **Backpressure is still explicit.** `Send` answers how much went, and the
+- **Backpressure is still explicit.** `Send` returns how much went, and the
   handler re-queues the rest from its payload.
 
 The cost is that one resource can't have a read and a write outstanding at
@@ -141,7 +141,7 @@ Poller.close! : Poller -> Result({}, [NotEmpty])  # only when custody is empty
 - **Linearity is what makes exposing epoll safe.** A source's resource moves
   into the poller on `add!` and comes back in an event, so a program can't
   read a stream while the host has a receive outstanding on it. `close!`
-  refuses while custody holds anything, so no resource is dropped with the
+  rejects while custody holds anything, so no resource is dropped with the
   poller.
 
 Ori's reactor note named explicitly owned pollables as the missing piece for a
@@ -211,6 +211,6 @@ opt-in entry profile.
   target checks each tag against what it supports.
 - Cancellation. With one-shot custody, cancelling is just never re-arming,
   except for a long operation already in flight (a `Receive` on an idle
-  connection). A `Cancel` source that answers the resource back with a
+  connection). A `Cancel` source that returns the resource back with a
   `Cancelled` event covers it without adding a new concept.
 - Priority and fairness: unspecified but starvation-free, as in Ori.

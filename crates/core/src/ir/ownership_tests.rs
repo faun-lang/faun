@@ -39,7 +39,7 @@ impl Host for Observer {
     }
 }
 
-/// Run `p` handed the entry arguments `args`.
+/// Run `p` passed the entry arguments `args`.
 fn run(p: &Program, bits: u16, args: &[u64]) -> (Evaluation, Observer) {
     validate(p).expect("valid fixture");
     let mut host = Observer {
@@ -73,13 +73,13 @@ fn widened_loop(initial_bits: u16) -> Program {
         b.convert(Class::Natural, one); // Force representation rebuilding.
         let initial = b.constant(Class::fixed(initial_bits), 0);
         let limit = b.constant(Class::Word, 260);
-        let answer = b.loop_(&[initial], &[Class::Word], |b, state| {
+        let result = b.loop_(&[initial], &[Class::Word], |b, state| {
             parameter = Some(state[0]);
             let next = b.binary_at(Class::Word, Binary::Add, state[0], one);
             let done = b.compare(Relation::Equal, next, limit);
             b.if_(done, &[], |b| b.break_(&[next]), |b| b.continue_(&[next]));
         });
-        b.ret(&answer);
+        b.ret(&result);
     });
     // Builder derives parameter widths from initial values. A valid arena
     // transform can instead widen the carried slot while retaining that input.
@@ -101,7 +101,7 @@ fn loop_body(p: &Program) -> RegionId {
 }
 
 #[test]
-fn narrower_loop_initial_values_do_not_narrow_rebuilt_carried_parameters() {
+fn preserves_loop_parameter_classes_during_rebuild() {
     for initial_bits in [1, 8] {
         let original = widened_loop(initial_bits);
         validate(&original).expect("narrow initial values may feed a wider loop parameter");
@@ -109,9 +109,9 @@ fn narrower_loop_initial_values_do_not_narrow_rebuilt_carried_parameters() {
             let config = natural::Config {
                 word_bits: bits,
                 heap_bytes: 64,
-                grows: false,
+                growth: natural::HeapGrowth::Fixed,
                 inline_small: true,
-                inline_counts: false,
+                reference_counts: natural::ReferenceCounts::Calls,
                 join_routines: false,
                 digit_runs: false,
                 size_classes: false,
@@ -137,7 +137,7 @@ fn narrower_loop_initial_values_do_not_narrow_rebuilt_carried_parameters() {
 }
 
 #[test]
-fn packed_boundaries_carry_managed_values_without_leaking_a_claim() {
+fn balances_claims_across_packed_boundaries() {
     // Every function, `if` and loop in the fixture carrying two values or
     // more now carries a cell, and naturals ride in some of them.
     let budget = Budget::new(1, 1, 1);
@@ -147,16 +147,16 @@ fn packed_boundaries_carry_managed_values_without_leaking_a_claim() {
     let heap = 2 * fixture::HEAP_BYTES;
     assert!(fixture::ITERATIONS * 8 > u64::try_from(heap).unwrap());
     for bits in [16, 32, 64] {
-        for early in [false, true] {
-            let fitted = fit(&fixture::program(early), budget);
+        for exit in [fixture::NestedExit::Break, fixture::NestedExit::EarlyReturn] {
+            let fitted = fit(&fixture::program(exit), budget);
             validate(&fitted).expect("a fitted program is valid");
             assert!(fitted.ops.iter().any(|op| matches!(op, Op::Cell { .. })));
             let config = natural::Config {
                 word_bits: bits,
                 heap_bytes: 8192,
-                grows: false,
+                growth: natural::HeapGrowth::Fixed,
                 inline_small: true,
-                inline_counts: false,
+                reference_counts: natural::ReferenceCounts::Calls,
                 join_routines: false,
                 digit_runs: false,
                 size_classes: false,

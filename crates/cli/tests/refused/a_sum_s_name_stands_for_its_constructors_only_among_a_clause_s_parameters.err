@@ -1,4 +1,4 @@
-error: `Shape(…)` stands for each of `Shape`'s constructors only among a clause's parameters
+error: `Shape(…)` can match every constructor of `Shape` only in clause parameters
  --> a_sum_s_name_stands_for_its_constructors_only_among_a_clause_s_parameters.fn:7:3
   |
 7 |   Shape(n) = shape

@@ -1,24 +1,9 @@
-# Graphs built once and then searched, after Rust's petgraph. Nodes are the
-# naturals below a graph's node count, so whatever a caller knows about a
-# node lives in the caller's own list, indexed the same way, and every table
-# a search keeps is a list indexed by node.
-#
-# A directed graph and an undirected one are two types, `DiGraph` and
-# `UnGraph`, since each keeps what the other has no use for: a directed
-# graph its edges in, so it turns round without building anything, and an
-# undirected one each edge once. An algorithm asks a graph only the members
-# it uses, and that says which graphs it takes: the walks, Dijkstra, A* and
-# Bellman-Ford ask what `Walkable` asks, the edges leaving each node, which
-# both answer, and so does a grid that works its edges out rather than
-# storing them;
-# `toposort` asks how many edges come into a node and `strong_components`
-# for the graph turned round, which only a directed graph answers;
-# `components` asks for every edge once, which only an undirected one does.
-#
-# `edge` is what a search asks, `adjacency` how both graphs build their
-# lists, `walk` the walks, which are each one worklist, and `components`,
-# `dijkstra`, `astar`, `bellman` and `toposort` the rest. Each table a
-# search keeps is written with `List.put`.
+# The representation follows Rust's petgraph. Dense node IDs index
+# both caller data and algorithm state.
+# Directed graphs store incoming edges for reverse traversal. Undirected
+# graphs store each edge once. Algorithms use only the graph members
+# their constraints require, so traversal can also work over a grid
+# that computes its own edges.
 
 package {
   uses: {
@@ -107,14 +92,14 @@ expect toposort(DiGraph.from_edges(3, [(0, 1), (0, 1)])) == Ok([0, 1, 2])
 expect toposort(DiGraph.from_edges(3, [(0, 1), (1, 2), (2, 1)])) == Err(Cycle)
 # The Python cookbook's graph, its nodes 2, 3, 5, 7, 8, 9, 10 and 11 numbered
 # in that order: 3, 5, 7, 8, 11, 10, 9, 2. The cookbook takes the nodes ready
-# from the start last first, and answers 7, 5, 11, 2, 3, 8, 10, 9.
+# from the start last first, and returns 7, 5, 11, 2, 3, 8, 10, 9.
 expect toposort(DiGraph.from_edges(8, [(1, 4), (1, 6), (2, 7), (3, 7), (3, 4), (4, 5), (4, 6), (7, 0), (7, 5), (7, 6)])) == Ok([1, 2, 3, 4, 7, 6, 5, 0])
 
 # A* with no guess is Dijkstra's search, stopped at the goal.
 expect astar(diamond, 0, 3, |_| 0) == Ok({cost: 4, path: [0, 1, 2, 3]}) & astar(diamond, 3, 0, |_| 0) == Err(Unreachable)
 expect astar(diamond, 2, 2, |_| 0) == Ok({cost: 0, path: [2]}) & astar(diamond, 9, 0, |_| 0) == Err(Unreachable)
 
-# Bellman-Ford takes negative weights, and refuses a cycle below nought.
+# Bellman-Ford takes negative weights, and rejects a cycle below zero.
 expect (
   signed = DiGraph.from_weighted_edges(4, [(0, 1, 4), (0, 2, 5), (1, 3, -3), (2, 1, -2), (3, 2, 6)])
   bellman_ford(signed, 0) == Ok([Ok(0), Ok(3), Ok(5), Ok(0)])

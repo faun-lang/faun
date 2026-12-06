@@ -7,8 +7,8 @@ repeated here.
 
 ## Control flow
 
-- No exceptions, and no panics: every operation answers a value. Division by
-  zero answers zero, and a lookup that can miss answers a `Result`
+- No exceptions, and no panics: every operation returns a value. Division by
+  zero returns zero, and a lookup that can miss returns a `Result`
   ([numbers](values/numbers.md), [collections](values/collections.md)).
 - No hidden control flow. A function or host call happens only where it is
   written. There are no implicit constructors or destructors, no coercion
@@ -84,7 +84,7 @@ repeated here.
 
 ## Not yet decided
 
-These are open rather than refused:
+These are open rather than rejected:
 
 - a foreign-function interface
 - concurrency

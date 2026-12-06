@@ -1,4 +1,4 @@
-error: `Point`'s `cmp` cannot be derived: it holds `{x: Nat, y: Nat}`, and a record has no order
+error: `Point` contains the unordered record `{x: Nat, y: Nat}`, so the compiler cannot derive its `cmp`
  --> a_wrapper_derives_only_what_its_representation_has.fn:2:3
   |
 2 |   cmp : (Point, Point) -> Order

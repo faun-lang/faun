@@ -1,22 +1,9 @@
-# The host mos6502-nes supplies, mounted at `std.host`: a Nintendo
-# Entertainment System, with a cartridge that has no mapper. `Host` is the
-# authority a program is handed, and it has no fields: a console starts a
-# program with nothing.
-#
-# A console has no streams and no files. It has a picture, drawn sixty times
-# a second, and controllers. The picture may only be changed in the moment
-# after one is drawn and before the next begins, which is shorter than a
-# program can keep to, so nothing here writes the picture: a program says
-# where its sprites are and what its colours are, which is written in the
-# console's memory, and `wait_frame!` comes back once the cartridge has
-# shown it all at once. The loop a game runs is then one effect calling
-# itself last: read the controller, work out what follows, say where the
-# sprites are, wait for the frame.
-#
-# The cartridge's pictures are memory too, which a program fills from bytes
-# it holds before it shows anything; there is no second file of them.
-#
-# Nothing here is a resource: nothing is opened, so nothing is closed.
+# This module provides `std.host` for an NES cartridge without a mapper.
+# The console supplies controllers and video instead of streams or files.
+# A program updates sprites and colours in memory because the console
+# can write the picture only between frames. `wait_frame!` returns after
+# those updates appear together. The cartridge also stores picture data
+# in memory.
 
 import bounds {Printable}
 
@@ -134,7 +121,7 @@ Buttons : [Buttons(U8)].(
 # no program reads or writes an address of its own choosing.
 Bus : [Bus]
 
-# What the target answers for: a byte written where an address names, the
+# The target supports a byte written where an address names, the
 # byte read there, and the wait for a frame to be shown.
 poke! : (Bus, U16, U8) -> {}
 peek! : (Bus, U16) -> U8

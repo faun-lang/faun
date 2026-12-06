@@ -5,7 +5,7 @@
 # zero, and write a letter at most three times running, which is why 3,999
 # is the largest. A numeral is written in capitals, `XVI`, or small letters,
 # `xvi`, and read in either, so long as it is all one case and written the
-# one way `from_nat` would write it: `IIII` and `IC` are refused.
+# one way `from_nat` would write it: `IIII` and `IC` are rejected.
 
 export {RomanNumeral}
 

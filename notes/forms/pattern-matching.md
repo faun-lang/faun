@@ -15,7 +15,7 @@ why there are no loops is [iteration's](../iteration.md).
 - **A test,** `value is pattern`, a `Bool`, and **arms,** `value is ( … )`,
   which answer by the first arm that matches.
 - **A binding and a lambda's parameters.** These cannot fail, so their
-  pattern must match whatever it is handed: names, records, tuples, and the
+  pattern must match whatever it is passed: names, records, tuples, and the
   constructor of a type that has no other.
 
 ```ruby
@@ -46,12 +46,12 @@ The ranges are described in full in the standard README's Ranges section.
 
 ## Tests and arms
 
-`value is pattern` answers whether the value has the pattern's shape. What
+`value is pattern` returns whether the value has the pattern's shape. What
 it binds is seen only where the test is known to have held: along the rest
 of an `&` chain, in the `then` of an `if`, in a clause's body from its
 guard, and on the lines below an `else` line. Past `|`, a name both sides
 bind is seen; one only a side binds, or one under `!`, is not, and a use
-there is refused, naming what hid it.
+there is rejected, naming what hid it.
 
 ```ruby
 doubled(r) -> if r is Ok(v) & v < 100 then v * 2 else 0
@@ -61,17 +61,17 @@ Alternatives after `is` are parenthesized, `x is (A | B)`, since `|` is
 also the `Bool` or. Several values are tested at once as a tuple, `(a, b)
 is (Ok(x), Ok(y))`; a chain, `x is Ok(y) & f(y) is Ok(z)`, is for a test
 reading what an earlier one bound. A test is neither chained nor compared:
-`a is P is Q` and `x is 3 == y` are refused, saying to join with `&` or to
-parenthesize. `?` on the right of `&` or `|` is refused, since that side may
-not be worked out.
+`a is P is Q` and `x is 3 == y` are rejected, saying to join with `&` or to
+parenthesize. `?` on the right of `&` or `|` is rejected, since that side may
+not be evaluated.
 
 Arms answer by the first arm, a line apiece, whose pattern matches and
 whose guard holds. An arm's names are seen by its guard and its value, and
 the arms answer one type. An arm's value follows `then`, or a leave stands
 in its place, `P return value`, adding nothing to the arms' type. An arm
 may leave only where its `is` is a line's value, a binding's or a body's
-answer; inside an operand or an argument it is refused. Arms on a line of
-their own answer `{}`, so each arm that goes on must answer `{}`.
+answer; inside an operand or an argument it is rejected. Arms on a line of
+their own answer `{}`, so each arm that continues must answer `{}`.
 
 ```ruby
 area(shape) -> shape is (
@@ -81,14 +81,14 @@ area(shape) -> shape is (
 )
 ```
 
-Clauses suit a body that is the dispatch; arms suit a value worked out
+Clauses suit a body that is the dispatch; arms suit a value evaluated
 partway through one; the ternary suits a choice of two values. Which to
 write where is a [lint's](../lints.md) concern, not the compiler's.
 
 ## Blocks
 
 A body of more than one line is a block: its lines in parentheses,
-bindings and effect calls, then the answer. A body of one expression needs
+bindings and effect calls, then the result. A body of one expression needs
 none. A block stands wherever an expression does, with no rule of its own:
 a clause's or a lambda's body, an argument, a binding's value, a guard, an
 `expect`, a `return`'s value. After `(` and one expression, the next token
@@ -106,21 +106,21 @@ A block's bindings are seen by its later lines and its answer, and nowhere
 else, so a nested block's names leave with it. Its value is its last line,
 or `{}` where that line is a binding or a leaving line. A line that is
 neither a binding nor the last must be an [effect](effects.md) call; a value
-worked out and thrown away is refused. `?` and `return` answer from the
+evaluated and thrown away is rejected. `?` and `return` answer from the
 clause or lambda the block is in, not from the block: a block is not a
 function.
 
 ## Leaving lines
 
-A block's line `condition else return value` goes on where the condition
+A block's line `condition else return value` continues where the condition
 holds, its names seen below, and leaves the clause where it fails. A line
 `if condition return value` leaves where the condition holds. `return`
 stands nowhere else, so every way out of a body is a line saying one, an
 arm, or `?`. In an `if` line, what the condition binds is seen by the leave
 alone, `if r is Err(e) return Err(e)`, since below the line it failed. A
-line `r is Ok(v)` missing its `else` throws a `Bool` away and is refused.
+line `r is Ok(v)` missing its `else` throws a `Bool` away and is rejected.
 `return`'s value may be a block doing its effects first, and the condition
-may test what an effect answered (see [effects](effects.md)).
+may test what an effect returned (see [effects](effects.md)).
 
 ```ruby
 first_over(xs, k) -> (
@@ -133,14 +133,14 @@ first_over(xs, k) -> (
 ## Coverage
 
 A definition's clauses, and the arms of an `is`, must cover every value
-they take apart. A clause or arm with a guard covers nothing, since the
+they destructure. A clause or arm with a guard covers nothing, since the
 guard may fail; so does any pattern that is a test of equality or order:
 a range, a string, a numeral of anything but `Nat` or `Int`, and a name
 written twice. A list's end that tests its elements, `[*rest, Leave(n)]`,
 covers where every list pattern beside it reads the same from the end, as
 `[]`, `[a, b]` and `[*_, x]` do: those are judged as the list turned round.
 Beside a front that tests, `[Enter(n), *rest]`, it covers nothing. Missing
-cases are refused with examples of them: the first three, and how many more
+cases are rejected with examples of them: the first three, and how many more
 there are. One clause is marked where it is too narrow; several, at the
 function's name; an `is`, at what it tests:
 
@@ -176,7 +176,7 @@ merge([x, *xs], right is [y, *_]) if x <= y -> [x, *merge(xs, right)]
 ```
 
 `==name` compares a part, never a test's whole pattern, which is `x == y`.
-`[a, ==a]` is refused: `==` reads as reaching outside the pattern.
+`[a, ==a]` is rejected: `==` reads as reaching outside the pattern.
 
 ## Binding again
 
@@ -186,7 +186,7 @@ before it there, at any type, and the one before is seen again after the
 block. A branch's, an arm's and a lambda's bindings are their own, so none
 is seen after them, and no two ways meet holding a name. A test's or an
 arm's pattern binds a name in scope again the same way, where it matched. A
-binding that binds a name again, and that nothing reads, is refused: it is
+binding that binds a name again, and that nothing reads, is rejected: it is
 what an assignment lost at the end of a branch would be.
 
 ```ruby
@@ -236,7 +236,7 @@ by making the `Bool` operators words, `and` and `or`, would change every
 So a body can test a value it computed and go on with what it found,
 without a helper. Before tests, the heap and graph libraries carried
 helpers such as `visiting`, `drained`, `stepped`, `climb_past`, `sink_past`
-and `enter` that existed only to take apart one computed value, each with a
+and `enter` that existed only to destructure one computed value, each with a
 made-up name, a signature longer than its body, and its caller's context
 passed in by hand: `stepped` took `settled`, `node` and `route` only because
 it could not see them, and `sink_past` took six parameters. The heap's
@@ -271,9 +271,9 @@ Not every helper was of this kind: a guard on a definition's own
 parameters, or a step any language would name, stays clauses.
 
 A name is seen only where its test is known to have held, which `&`
-working out its right side only where the left held makes sound. The cost
+evaluating its right side only where the left held makes sound. The cost
 is flow-sensitive scope: where a name is seen depends on `&` and `else`
-lines, not only on blocks. A use where it is hidden is refused with the
+lines, not only on blocks. A use where it is hidden is rejected with the
 reason.
 
 ### Why leaving lines instead of nesting?
@@ -290,8 +290,8 @@ in a leaving line or an arm, so a search for it finds every exit but `?`.
 ### Why two leaving lines?
 
 They do two jobs. An `else` line takes a value apart or checks what should
-hold, its names going on below: `r is Ok(v) else return 0`. An `if` line
-bails out on a case, nothing going on from it: `if n is Bot return Bot`.
+hold, its names continuing below: `r is Ok(v) else return 0`. An `if` line
+bails out on a case, nothing continuing from it: `if n is Bot return Bot`.
 With one direction only, every leave an `else` line, a line bailing out
 had to be negated to fit, `!(n is Bot) else return Bot`, `n == 0 else
 return 0`. The cost is a second form a reader learns, each reading its
@@ -320,7 +320,7 @@ not an operator.
 `Ok(v) = x else return 0` puts the pattern first where every other test
 puts the value first. In Faun the order says whether a line can fail: `P =
 expr` cannot, `expr is P` can, and a binding whose pattern can fail is
-refused with advice to write the test.
+rejected with advice to write the test.
 
 ### Why don't guards count toward coverage?
 
@@ -336,17 +336,17 @@ the pattern rather than the guard: what a pattern says, the checker checks.
 
 ### Why is a missing case still an error, now that termination is not checked?
 
-Ori refused a missing case because a match that can get stuck is a partial
+Ori rejected a missing case because a match that can get stuck is a partial
 function, and Ori had none. Faun gave up proving that calls come back; it
 did not give up saying what every match does.
 
 - **There is nowhere for a missed value to go.** Faun has no exceptions,
   and a Barb match has an arm for every constructor with no
   default. Accepting a missing case would mean inventing a trap that every
-  target answers with some exit status: hidden control flow, which Faun
+  target returns with some exit status: hidden control flow, which Faun
   has none of.
 - **The check is cheap and certain.** Proving termination was slow and
-  fragile, and refused good programs; coverage is decidable, local to one
+  fragile, and rejected good programs; coverage is decidable, local to one
   group of clauses, and its diagnostic names the value missed.
 - **It is the alarm when a type grows.** A constructor added later breaks
   every match that does not handle it. A `_` opts out, and says so.
@@ -362,17 +362,17 @@ A pattern should read one way whatever is in scope, so a name in it always
 binds. Comparing needs its own mark, and `==` already means equal. The
 alternatives were a guard, which is what Ori asked for, and Elixir's pin,
 `^name`, a new sigil. `==` touches the name it compares, so `a ==b` is
-refused and a missing comma is never read as a comparison.
+rejected and a missing comma is never read as a comparison.
 
-A name in scope written in a pattern was at first refused, to guard against
+A name in scope written in a pattern was at first rejected, to guard against
 meaning a comparison. That made a pattern's names read by what was in
-scope, and cost steps: a worklist taken apart as `ready is [node, *rest]`
-needed `ready = rest` after it. With `==name` to say compare, the refusal
-went on 2026-10-11.
+scope, and cost steps: a worklist destructured as `ready is [node, *rest]`
+needed `ready = rest` after it. With `==name` to say compare, the error
+continued 2026-10-11.
 
 ### Why `is` for the whole and its parts?
 
-`right is [y, *_]` names the whole value and takes it apart, after Finch's
+`right is [y, *_]` names the whole value and destructures it, after Finch's
 penultimate conditional syntax: `is` means "which is" there as it does in a
 test. Rust's and Haskell's `@` is a token for it, and OCaml's and Roc's
 `as` a keyword; Faun needed neither.
@@ -381,7 +381,7 @@ test. Rust's and Haskell's `@` is a token for it, and OCaml's and Roc's
 
 A pattern cannot bind one name to two values, so the only meaning left is
 that the two are equal. Written so, the clause reads as its definition:
-`strip_prefix([byte, *rest], [byte, *prefix])`. Ori refused a name twice
+`strip_prefix([byte, *rest], [byte, *prefix])`. Ori rejected a name twice
 and asked for a guard; in Faun, guards asking two parameters' parts equal
 became repeated names. The cost is that such a clause covers only equal
 values, so another must cover the rest.
@@ -395,13 +395,13 @@ result, `(a, b)` swaps. A value written by `to_str`, `Invalid(3)` or `[1,
 
 The exceptions are the tests, which build nothing: ranges, `==name`, a
 name written twice, `name is pattern`, and a list's end, `[*init, last]`,
-which takes a list apart from the end but is refused where a list is
+which takes a list apart from the end but is rejected where a list is
 built, offering `init.append(last)`.
 
 ### Why does `=` bind again, as a shadow?
 
 A step is a name bound again: `degrees = degrees.put(target, degree)`, or
-`(seen, group) = walk(graph, [start], seen, [])`. Faun first refused binding
+`(seen, group) = walk(graph, [start], seen, [])`. Faun first rejected binding
 a name twice, which cost a fresh name for every step, `degrees2`. Binding
 from here on, Python's way, carried a branch's assignment past the branch
 and a loop's into its next round, which cost resolution a merge of every
@@ -410,7 +410,7 @@ name each way bound again; with loops gone
 else {}` needed it, which `x = if c then a else x` says in one line.
 Shadowing alone would let a branch's `count = count + 1` vanish after the
 branch without a word, which is why a binding again that nothing reads is
-refused.
+rejected.
 
 The cost is that a reader meeting a name must look above for every line
 binding it, and a typo, `totl = total + 1`, binds a new name. A name bound
@@ -421,7 +421,7 @@ Values have no identity, so `snapshot = order` stays what it was when
 ### Why one `=`, and no `:=` or sigil for a step?
 
 A separate operator for binding again, `x := x + 1`, would show every step
-on its line and refuse a typo rather than leave it to a lint; but it is a
+on its line and reject a typo rather than leave it to a lint; but it is a
 second binding operator for what one `=` says. The loops draft marked a
 name a loop changed with `$` at every use, `$order.append(node)`, a sigil
 on every mention. A name holding one type everywhere, as first built,
@@ -430,7 +430,7 @@ needed a fresh name for each step of a straight line converting a value,
 
 ### Why is `order.append(node)` alone on a line refused?
 
-Nothing changes in place: a method answers a new value and changes nothing
+Nothing changes in place: a method returns a new value and changes nothing
 it was given, so a step is `order = order.append(node)`. Writing the
 answer back to `order` would make whether a line changes a name hang on
 the line's shape and the method's type. A list nothing else holds is still
@@ -466,12 +466,12 @@ two lines, as at the top level, where it had been `a - b`.
 ### Why does a block ending in no value answer `{}`?
 
 So a block whose last line is a binding or a leaving line needs no `{}`
-line written after it, as Rust's block ending in a statement answers `()`.
-Arms that only do effects, and a block ending where a leaving line goes on,
+line written after it, as Rust's block ending in a statement returns `()`.
+Arms that only do effects, and a block ending where a leaving line continues,
 end plainly. The cost is that a body ending in a binding by mistake is a
-type mismatch where its answer is used, not a refusal at the line, and
+type mismatch where its answer is used, not an error at the line, and
 where nothing is declared it may go unnoticed until a caller uses it; the
-mismatch notes that such a block answers `{}`, and points at its last line.
+mismatch notes that such a block returns `{}`, and points at its last line.
 
 ## History
 
@@ -486,14 +486,14 @@ mismatch notes that such a block answers `{}`, and points at its last line.
   [the domain](pattern-matching-domain.md) on 2026-10-04.
 - **2026-10-04 to 10-07:** conditions were built a part at a time: `if c
   then a else b` and short-circuiting `&` and `|` (10-04); `is` as a test,
-  and a refusal of binding a name already in scope (10-05); `name is
+  and an error of binding a name already in scope (10-05); `name is
   pattern`, `==name`, and guards whose test binds for the clause's body
   (10-06); then arms, join points so `?` and leaves work from any branch,
   `if` leaving lines, and `=` binding a name from here on, past branches and
   across a loop's rounds (10-07). The leaving line was first built as
-  `expect condition else …`; the keyword went on 10-07.
+  `expect condition else …`; the keyword continued 10-07.
 - **2026-10-11:** a pattern binds a name in scope again where it matched,
-  as `=` did, ending the refusal of 10-05.
+  as `=` did, ending the error of 10-05.
 - **2026-10-12:** an effect's answer may be tested where an `if` or `is`
   stands; a name bound again on ways that meet is held to one type only
   where it is read after they meet.
@@ -502,10 +502,10 @@ mismatch notes that such a block answers `{}`, and points at its last line.
 - **2026-10-16:** an arm's value follows `then`, not `->`, and an arm may
   leave in its place. Parsing a value of several fields from keyed input
   asked for it: an arm for each key, and one leaving with the error.
-- **2026-10-18:** a block ending in a binding or a leaving line answers
-  `{}`, where it had been refused as having no answer.
+- **2026-10-18:** a block ending in a binding or a leaving line returns
+  `{}`, where it had been rejected as having no answer.
 - **2026-11-10:** with loops removed, binding from here on became
-  shadowing, and a binding again that nothing reads is refused; `continue`
+  shadowing, and a binding again that nothing reads is rejected; `continue`
   and `break`, which leaving lines and arms had taken beside `return`, went
   with loops ([iteration](../iteration.md)).
 
@@ -514,7 +514,7 @@ mismatch notes that such a block answers `{}`, and points at its last line.
 - [Pattern matching, the domain](pattern-matching-domain.md): the exploration,
   other languages' spellings, the designs weighed and the `when` draft
 - [Iteration](../iteration.md): walks, and why there are no loops
-- [Effects](effects.md): effects in tests, and how a test takes apart a
+- [Effects](effects.md): effects in tests, and how a test destructures a
   value holding a file
 - [Tags](../values/tags.md): rows, and how coverage closes them
 - [Types](../types.md): aliases with parameters, which blocks made possible
