@@ -1,24 +1,5 @@
-//! A deterministic, target-independent machine-IR reference interpreter.
-//!
-//! `Natural` uses arbitrary precision. `Fixed` arithmetic must fit its declared
-//! result (a violated proof is an error); `Word` arithmetic uses target-width
-//! unsigned machine arithmetic; division and remainder are total (`x/0=0`,
-//! `x%0=x`). Only explicit conversions truncate values. Builders normalize Fixed
-//! constants before storing them; encoded constants must fit, just as with
-//! `Target::accepts`. In particular, an oversized Word constant is an error,
-//! not an implicit conversion. `fixed(0)` holds only zero.
-//! Memory is byte-addressed, unaligned access is allowed, address
-//! zero is invalid, and Data is read-only. These addresses are interpreter-local.
-//!
-//! Every evaluation also counts what it did: how often each function was
-//! called and how many bytes were stored. Those counts are the cost oracle
-//! representation work is judged by -- an allocation count alone reads a loop
-//! that recopies its result every step as linear.
-//!
-//! Fuel charges one unit per instruction and region terminator, including calls
-//! and loop iterations. Explicit stacks avoid native-stack overflow. The natural
-//! size limit is a resource guard, not a language modulus. Host callbacks must
-//! themselves terminate; their internal work cannot be metered by this evaluator.
+//! A deterministic reference interpreter for machine IR.
+//! Execution validates only the paths it takes.
 
 use super::natural::Run;
 use super::{
@@ -72,9 +53,8 @@ impl std::error::Error for Error {}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// Values returned by the evaluated function, checked against its signature.
     Returned(Vec<BigUint>),
-    /// A host halt's payload, not a function result.
+    /// A host halt payload is independent of the function signature.
     Halted(Vec<BigUint>),
 }
 
@@ -86,20 +66,17 @@ pub struct Evaluation {
     pub counts: Counts,
 }
 
-/// What an evaluation did, counted as it went.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
     /// Calls made to each function, by function; the evaluated function's
     /// own entry included.
     pub calls: Vec<u64>,
-    /// Store instructions executed, and the bytes they wrote.
     pub stores: u64,
     pub stored_bytes: u64,
 }
 
 impl Counts {
-    /// Calls made to every function named `name`, which is how a generated
-    /// runtime helper such as `nat.allocate` is asked after.
+    /// Several generated functions can share a name.
     #[must_use]
     pub fn calls_to(&self, program: &Program, name: &str) -> u64 {
         program
@@ -156,19 +133,16 @@ impl Host for RejectHost {
     }
 }
 
-/// Data starts at 1; Globals starts one byte beyond the end of Data. Neither
-/// pool may be accessed through the gap, nor may an access cross a pool boundary.
+/// Data starts above zero, with at least a byte before globals.
 #[derive(Debug)]
 pub struct Memory<'a> {
     data: &'a [u8],
     globals: Vec<u8>,
     globals_base: u64,
-    /// The fuel left when the host was last called.
     fuel: u64,
 }
 impl Memory<'_> {
-    /// The fuel left as the host is called: what a host keeping count of
-    /// a program's progress reads.
+    /// Hosts that count work read the shared fuel budget.
     #[must_use]
     pub const fn fuel_remaining(&self) -> u64 {
         self.fuel
@@ -201,11 +175,7 @@ impl Memory<'_> {
         })
     }
 
-    /// Room for `bytes` more after the globals, eight-aligned and zeroed:
-    /// the address it starts at.
-    ///
-    /// # Errors
-    /// If the globals would outgrow what an address holds.
+    /// Allocations are zeroed and aligned to eight bytes.
     fn grow(&mut self, bytes: usize) -> Result<u64, Error> {
         let start = self.globals.len().next_multiple_of(8);
         let end = start.checked_add(bytes).ok_or(Error::InvalidMemory)?;
@@ -227,10 +197,7 @@ impl Memory<'_> {
     }
 }
 
-// A continuation stack is shared by all calls; each call owns a separate value
-// frame so recursion cannot overwrite the caller's SSA definitions. A frame
-// holds only its own function's values, numbered when it is first called:
-// sized to the whole program, every call would cost every value.
+// A shared continuation stack keeps interpreted calls off the Rust stack.
 enum Task {
     Region {
         id: RegionId,
@@ -249,8 +216,6 @@ enum Task {
     },
 }
 
-/// What an external call answers, in the interpreter's own numbers when
-/// the program goes on to read them.
 enum ExternalOutcome {
     Halt(Vec<BigUint>),
     Return(Vec<Number>),
@@ -262,11 +227,9 @@ struct CellValue {
     fields: Vec<Number>,
 }
 
-/// A buffer's elements, first to last, each as its leaves. A sequence
-/// holding `len` of them holds the last `len`.
+/// Sequence elements are in slice order, with one entry per leaf.
 type BufferValue = Vec<Vec<Number>>;
 
-/// Where a live call's values begin in [`Machine::slots`], and whose they are.
 #[derive(Clone, Copy)]
 struct Frame {
     function: FunctionId,
@@ -284,15 +247,11 @@ struct Machine<'a, H> {
     config: Config,
     host: &'a mut H,
     memory: Memory<'a>,
-    /// Every live call's values, end to end, the innermost last.
     slots: Vec<Option<Number>>,
     frames: Vec<Frame>,
-    /// Each value's function and place in that function's frame, once the
-    /// function has been called.
+    /// Frame slots are assigned to their defining function.
     places: Vec<Option<FrameSlot>>,
-    /// Each function's frame size, once it has been called.
     sizes: Vec<Option<u32>>,
-    /// The function each region belongs to, once numbered.
     regions: Vec<Option<FunctionId>>,
     cells: Vec<CellValue>,
     buffers: Vec<BufferValue>,
@@ -300,12 +259,10 @@ struct Machine<'a, H> {
     counts: Counts,
 }
 
-/// Evaluate any function, with fresh Globals for each invocation.
+/// Evaluate a function with fresh globals.
 ///
 /// # Errors
-/// Rejects malformed executed IR, invalid widths, memory accesses, violated
-/// fixed-width fits, unsupported host operations, and resource exhaustion.
-/// This is not a replacement for static validation of unexecuted paths.
+/// Reports invalid executed IR, host failures, or resource exhaustion.
 pub fn evaluate(
     program: &Program,
     function: FunctionId,
@@ -349,12 +306,10 @@ pub fn evaluate(
     machine.run()
 }
 
-/// Where the data begins: past nought, which no datum is, and on a word, as
-/// a target places it, so that an object in it has an even address.
+/// No data address is zero, and each is word-aligned.
 pub const DATA_BASE: u64 = 8;
 
-/// Where the globals begin: past the data and a byte more, so that nothing
-/// reaches from one into the other, and on a word.
+/// Leave padding between data and globals and align the globals to eight bytes.
 ///
 /// # Errors
 /// If the data do not fit an address.
@@ -366,7 +321,7 @@ pub fn globals_base(program: &Program) -> Result<u64, Error> {
         .ok_or(Error::InvalidMemory)
 }
 
-/// A fresh copy of the program's memory, placed where it fits the word.
+/// Program memory must fit the target's address width.
 fn memory(program: &Program, config: Config) -> Result<Memory<'_>, Error> {
     let globals_base = globals_base(program)?;
     let end = globals_base
@@ -387,8 +342,7 @@ const fn invalid(what: &'static str) -> Error {
     Error::InvalidProgram(what)
 }
 
-/// Give each of `ids` the next place in `function`'s frame, which has
-/// `size` so far; a value already placed there keeps its place.
+/// Slots belong to one function's frame.
 fn place(
     places: &mut [Option<FrameSlot>],
     function: FunctionId,
@@ -459,7 +413,6 @@ impl<H: Host> Machine<'_, H> {
         Ok(value)
     }
 
-    /// Where `id` lives in the innermost frame.
     fn slot(&self, id: ValueId) -> Option<usize> {
         let frame = self.frames.last()?;
         match *self.places.get(id.index())? {
@@ -478,7 +431,6 @@ impl<H: Host> Machine<'_, H> {
             .ok_or_else(|| invalid("undefined value"))
     }
 
-    /// Number the values `function`'s body defines, once: its frame size.
     fn size(&mut self, function: FunctionId, body: RegionId) -> Result<usize, Error> {
         if let Some(size) = self.sizes[function.index()] {
             return usize::try_from(size).map_err(|_| invalid("frame size"));
@@ -608,8 +560,7 @@ impl<H: Host> Machine<'_, H> {
         }
     }
 
-    /// Bind what an external call answered to `results`, or, where nothing
-    /// called it, finish with it.
+    /// A host halt bypasses normal result binding.
     fn apply_external_outcome(
         &mut self,
         outcome: ExternalOutcome,
@@ -760,8 +711,7 @@ impl<H: Host> Machine<'_, H> {
         left: Number,
         right: &Number,
     ) -> Result<Number, Error> {
-        // A monus answers at a class its operands need not fit; they were
-        // checked where they were made.
+        // A monus can have wider operands than its result.
         if op != Binary::Monus {
             self.fit(class, &left)?;
             self.fit(class, right)?;
@@ -791,15 +741,14 @@ impl<H: Host> Machine<'_, H> {
             Binary::Sub | Binary::Monus if left >= *right => left.sub(right),
             Binary::Sub if class == Class::Natural => Number::ZERO,
             Binary::Monus => Number::ZERO,
-            // Both fit the word, so the difference wraps within one; and
-            // the same at a class that wraps, which a word holds.
+            // For word operands, the difference wraps at the target width.
             Binary::Sub if class == Class::Word || class.wraps() => {
                 wrapping_sub(class, &left, right)?
             }
             Binary::Sub => return Err(Error::DoesNotFit(class)),
         };
-        // A shift by a worked-out distance is a fit requirement even where
-        // the class wraps: see `Class::wraps`.
+        // A shift must fit its result class even when the distance is evaluated
+        // dynamically.
         if class == Class::Word || (class.wraps() && op != Binary::ShiftUp) {
             self.convert(class, value)
         } else {
@@ -808,8 +757,7 @@ impl<H: Host> Machine<'_, H> {
         }
     }
 
-    /// A value with its bits moved, which is a product or quotient by a
-    /// power of two and answers to the same fit rule as one.
+    /// A left shift can exceed the result class.
     fn shifted(
         &self,
         direction: Direction,
@@ -831,10 +779,8 @@ impl<H: Host> Machine<'_, H> {
     }
 
     fn multiply(&self, class: Class, left: &Number, right: &Number) -> Result<Number, Error> {
-        // A nonzero product needs m+n-1 or m+n bits. Reject obviously oversized
-        // products before allocating them, without rejecting any fitting value.
-        // The ambiguous boundary allocates at most cap+1 result bits; binary's
-        // exact fit check then decides it. Zero products need no allocation.
+        // The product bit-length lower bound avoids computing obvious
+        // overflows.
         if left.is_zero() || right.is_zero() {
             return Ok(Number::ZERO);
         }
@@ -850,8 +796,6 @@ impl<H: Host> Machine<'_, H> {
         Ok(left.mul(right))
     }
 
-    /// An object known before the program runs, built as the cells and
-    /// buffers this tier holds, everything it names built first.
     fn known(&mut self, id: super::KnownId) -> Number {
         let known = self.program.known(id).clone();
         let leaves: Vec<Number> = known
@@ -888,8 +832,7 @@ impl<H: Host> Machine<'_, H> {
         Ok(value)
     }
 
-    // A non-local host halt is returned directly rather than disguised as a
-    // function return, which would incorrectly execute caller continuations.
+    // A host halt propagates outside the interpreted call.
     fn step(&mut self, op: Op, results: Range) -> Result<Option<Outcome>, Error> {
         match op {
             Op::If {
@@ -921,7 +864,6 @@ impl<H: Host> Machine<'_, H> {
         Ok(None)
     }
 
-    /// Which of two a comparison says, as the nought or one it answers.
     fn compared(&self, relation: Relation, left: ValueId, right: ValueId) -> Result<Number, Error> {
         let (left, right) = (self.value(left)?, self.value(right)?);
         Ok(Number::from(u8::from(match relation {
@@ -947,7 +889,7 @@ impl<H: Host> Machine<'_, H> {
         reason = "one arm per instruction; the length is the patterns"
     )]
     /// Run an instruction that neither branches nor calls, binding what it
-    /// answers to `results`.
+    /// returns to `results`.
     fn scalar(&mut self, op: Op, results: Range) -> Result<(), Error> {
         let value = match op {
             Op::Constant { value } => self.constant(self.result_class(results)?, value)?,
@@ -968,8 +910,6 @@ impl<H: Host> Machine<'_, H> {
             Op::Keep { .. } | Op::Claim { .. } | Op::Release { .. } => {
                 return self.bind(results, &[]);
             }
-            // A sequence built here is a buffer of its own, starting at its
-            // first element.
             Op::BufferPush { operands, .. } => {
                 let operands = self.ids(operands)?.to_vec();
                 let (sequence, fields) = operands.split_at(3);
@@ -1036,7 +976,6 @@ impl<H: Host> Machine<'_, H> {
                 if to > from || from + count > elements.len() {
                     return Err(invalid("a move past its sequence, or away from its front"));
                 }
-                // Front to back, as the machine moves them.
                 for at in 0..count {
                     let moved = elements[from + at].clone();
                     elements[to + at] = moved;
@@ -1137,7 +1076,6 @@ impl<H: Host> Machine<'_, H> {
         self.bind(results, std::slice::from_ref(&value))
     }
 
-    /// The `len` elements of a buffer from `start`: what a sequence holds.
     fn elements(
         &self,
         (buffer, start, len): (ValueId, ValueId, ValueId),
@@ -1157,7 +1095,6 @@ impl<H: Host> Machine<'_, H> {
             .ok_or_else(|| invalid("buffer length"))
     }
 
-    /// Element `start` of a buffer.
     fn element(&self, buffer: ValueId, start: ValueId) -> Result<&[Number], Error> {
         let elements = self.buffer(buffer)?;
         let start = self
@@ -1275,8 +1212,7 @@ impl<H: Host> Machine<'_, H> {
             .get(symbol.range())
             .and_then(|n| std::str::from_utf8(n).ok())
             .ok_or_else(|| invalid("platform name"))?;
-        // Fresh memory is the interpreter's own to hand out: after the
-        // globals, where nothing else is, and aligned for any word.
+        // The interpreter owns memory beyond the globals.
         let result = if name == "grow" {
             let [bytes] = args else {
                 return Err(invalid("grow takes one size"));
@@ -1302,9 +1238,7 @@ impl<H: Host> Machine<'_, H> {
 }
 
 impl<H: Host> Machine<'_, H> {
-    /// A loop over runs of digits a target may run itself, as it runs:
-    /// each digit read, worked out with what carried into it, and written
-    /// before the next is read, so runs that overlap read what is there.
+    /// Overlapping runs observe each digit write before reading the next digit.
     fn digit_run(&mut self, run: Run, args: &[Number]) -> Result<u64, Error> {
         let [out, a, third, fourth] = args else {
             return Err(invalid("a digit run takes four values"));
@@ -1381,7 +1315,6 @@ fn digit_step(run: Run, bits: u16, (x, y, by): (u128, u128, u128), carry: u128) 
     }
 }
 
-/// `left - right` modulo the word both fit.
 fn wrapping_sub(class: Class, left: &Number, right: &Number) -> Result<Number, Error> {
     match (left.small(), right.small()) {
         (Some(left), Some(right)) => Ok(Number::from(left.wrapping_sub(right))),

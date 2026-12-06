@@ -72,7 +72,7 @@ impl Float {
     ///
     /// # Panics
     ///
-    /// If it is handed other than [`Operation::arity`] patterns.
+    /// If it is passed other than [`Operation::arity`] patterns.
     #[must_use]
     pub fn calculate(self, patterns: &[u64]) -> u64 {
         assert_eq!(patterns.len(), self.operation.arity(), "a float's operands");

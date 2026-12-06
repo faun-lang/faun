@@ -1,6 +1,4 @@
-//! What a program's declarations tell inference before any clause is
-//! read: each declared type's constructors and fields, each signature as a
-//! scheme with its bounds, and each method written without one.
+//! Collect declared types, signatures, and methods before checking clauses.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -18,8 +16,6 @@ use crate::hir as h;
 use crate::{ModuleId, Symbol, Symbols};
 
 impl<'a> Checker<'a> {
-    /// A checker of `program`, after the definitions `environment` holds,
-    /// whose types are `earlier`.
     pub(super) fn new(
         environment: Environment,
         super::InferenceProgram { program, earlier }: super::InferenceProgram<'a>,
@@ -101,7 +97,6 @@ impl<'a> Checker<'a> {
         Ok(checker)
     }
 
-    /// What checking leaves for the definitions checked after.
     pub(super) fn into_environment(self) -> Environment {
         Environment {
             infer: self.infer,
@@ -137,9 +132,8 @@ impl<'a> Checker<'a> {
                     .note("data may not store functions; a function is passed into a call"));
             }
         }
-        // A declared type holds what its declaration says, so no rest a
-        // caller chooses: whose would it be? A record with `*` as the whole
-        // of a wrapper is refused below, where its fields are known.
+        // A declared type must fix its fields and tags. Wrapped records are
+        // checked separately.
         let open_row = data
             .constructors
             .iter()
@@ -227,8 +221,7 @@ impl<'a> Checker<'a> {
         signature: &h::SignatureDecl,
         owner: Option<Symbol>,
     ) -> Result<(), PassError> {
-        // A function is passed into a call, so it is a parameter's type,
-        // never an answer's or data's.
+        // Functions can only appear in parameter positions.
         if !first_order(&signature.result) || !signature.parameters.iter().all(passable) {
             let message = format!(
                 "`{}` uses a function type outside its parameters",
@@ -296,7 +289,6 @@ impl<'a> Checker<'a> {
         Ok(())
     }
 
-    /// The function type `signature` writes, over `variables`.
     pub(super) fn signed_type(
         &mut self,
         signature: &h::SignatureDecl,
@@ -311,8 +303,6 @@ impl<'a> Checker<'a> {
         Ty::function(parameters, result)
     }
 
-    /// The methods a type's block defines without a signature, by the
-    /// spelling a dot calls them by.
     pub(super) fn unsigned_methods(
         &self,
         program: &n::Program,
@@ -341,9 +331,8 @@ impl<'a> Checker<'a> {
         methods
     }
 
-    /// `name`, where it is a method written without a signature, callable
-    /// with a dot at `scheme`: its type while its own component is being
-    /// worked out, and what that settled on after.
+    /// Register the provisional method type during inference and its final
+    /// scheme afterward.
     pub(super) fn register_unsigned(
         &mut self,
         methods: &HashMap<Symbol, Vec<UnsignedMethod>>,
@@ -368,12 +357,8 @@ impl<'a> Checker<'a> {
         });
     }
 
-    /// A signature's `where` bounds, over its own type variables. A
-    /// variable a bound alone mentions is quantified too: which type it is,
-    /// the bound's implementation says at each specialization. A bound may
-    /// be on such a variable, one a bound on a variable already determined
-    /// mentions, since that bound's implementation determines it in turn;
-    /// on any other, it could never be met, and is refused.
+    /// Quantify variables mentioned only in bounds. An implementation
+    /// determines them during specialization.
     fn written_bounds(
         &mut self,
         module: ModuleId,
@@ -402,8 +387,8 @@ impl<'a> Checker<'a> {
                     continue;
                 };
                 let ty = self.surface_type(ty, variables);
-                // A member taking the type first is a method of its values;
-                // anything else is reached through the type.
+                // A member whose first parameter has the owner type is
+                // available through a value receiver.
                 let reach = if matches!(ty.view(), View::Function(parameters, _)
                     if parameters.first().is_some_and(|first| *first == owner))
                 {
@@ -444,17 +429,9 @@ impl<'a> Checker<'a> {
         Ok(bounds.into_iter().flatten().collect())
     }
 
-    /// Give every nonempty tag row in result position a tail, which the
-    /// scheme then quantifies.
-    ///
-    /// A signature's `Result(a, [Empty])` says what this definition fails
-    /// with, and its body is checked against exactly that: skolemized, the
-    /// tail is rigid, so a body answering another tag is refused. It says
-    /// nothing about callers, whose business it is whether `Empty` travels
-    /// in one row with their own failures: instantiated, the tail is a
-    /// variable they may widen. A row in a parameter is what a definition
-    /// handles, and stays closed. The empty row is the type with no values
-    /// rather than a failure row, and stays closed too.
+    /// Open nonempty result rows so callers can combine them with their own
+    /// tags. A signature's rigid tail still restricts its body to the written
+    /// tags. Parameter rows describe what the function handles and stay closed.
     fn open_result_rows(&mut self, ty: Ty, variance: Variance) -> Ty {
         let all = |this: &mut Self, types: &[Ty], variance| -> Vec<Ty> {
             types
@@ -505,8 +482,7 @@ impl<'a> Checker<'a> {
             h::Type::Variable(name) => {
                 *variables.entry(*name).or_insert_with(|| self.infer.fresh())
             }
-            // Whatever the clauses make it: a variable no scheme quantifies
-            // until they have.
+            // Infer and generalize the hole after checking the clauses.
             h::Type::Hole => self.infer.fresh(),
             h::Type::Function(parameters, result) => Ty::function(
                 parameters
@@ -515,9 +491,7 @@ impl<'a> Checker<'a> {
                     .collect(),
                 self.surface_type(result, variables),
             ),
-            // A written row is closed, exactly these tags, unless it writes
-            // `*`: a tail of its own, which the scheme quantifies, as a
-            // record's is.
+            // Quantify an explicit open tail independently.
             h::Type::Variants(constructors, open) => Ty::variants(
                 constructors
                     .iter()
@@ -534,8 +508,6 @@ impl<'a> Checker<'a> {
                     .collect(),
                 open.then(|| self.infer.fresh()),
             ),
-            // `*` stands for whatever other fields a caller's record has:
-            // a tail of its own, which the scheme quantifies.
             h::Type::Record(fields, open) => Ty::record(
                 fields
                     .iter()
@@ -558,8 +530,8 @@ impl<'a> Checker<'a> {
         };
         let nat = Ty::named(self.prelude.nat, Vec::new());
         let int = Ty::named(self.prelude.int, Vec::new());
-        // An integer numeral is what `from_nat` answers `Ok` with, refusing
-        // with whatever it refuses with, and is negated through `neg`.
+        // An integer numeral takes the success type of `from_nat`; a negative
+        // numeral also requires `neg`.
         let narrows = |ty: Ty| match ty.view() {
             View::Function([parameter_ty], return_ty) => {
                 *parameter_ty == nat
@@ -585,12 +557,10 @@ impl<'a> Checker<'a> {
     }
 }
 
-/// Whether `ty` is a row with `*`, or holds one.
 fn has_open_row(ty: &h::Type) -> bool {
     matches!(ty, h::Type::Variants(_, true) | h::Type::Record(_, true)) || rest_inside(ty)
 }
 
-/// Whether a type inside `ty` is a row with `*`, or holds one.
 fn rest_inside(ty: &h::Type) -> bool {
     ty.children().into_iter().any(has_open_row)
 }

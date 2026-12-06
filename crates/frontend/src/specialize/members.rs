@@ -124,7 +124,7 @@ impl Specializer<'_> {
     /// shape and the implementation's signature are met from both sides, so
     /// a position either one knows fixes the other's. Runs until nothing
     /// more is determined; a bound still open then names a variable nothing
-    /// determines, which is refused rather than guessed.
+    /// determines, which is rejected rather than guessed.
     pub(super) fn discharge(
         &self,
         bounds: &[InferredBound],

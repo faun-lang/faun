@@ -5,7 +5,7 @@ use super::{
 };
 
 /// Lists of every kind of element, built from a number the program is
-/// handed so nothing is worked out before it runs, then joined, reversed,
+/// passed so nothing is evaluated before it runs, then joined, reversed,
 /// mapped and compared: bools, bytes, pairs of a small number and a wider
 /// one, strings, lists of lists, and records holding strings. Each element
 /// is laid out as it is, so each kind is its own layout. Two at a time, so
@@ -60,7 +60,6 @@ fn preserves_values_across_list_layouts() {
     }
 }
 
-/// Memory two and four bytes wide, as well as a byte and a word.
 #[test]
 fn stores_subword_values_without_clobbering_neighbors() {
     let program = programs::stores_narrower_than_a_word(TARGET.word());
@@ -204,7 +203,7 @@ fn reads_wall_clock_epoch_seconds() {
     );
 }
 
-/// The strings a program is handed are byte strings whatever else it holds:
+/// The strings a program is passed are byte strings whatever else it holds:
 /// a list of numbers built beside them is not taken for their type.
 #[test]
 fn keeps_argument_strings_distinct_from_number_lists() {
@@ -287,7 +286,7 @@ fn builds_recursive_lists_in_constant_stack() {
         .prepare(&program)
         .expect("this target must support the test program");
     // Every element doubled, the odd half, and the odd ones summed, kept
-    // below the statuses WASI refuses.
+    // below the statuses WASI rejects.
     let half = length / 2;
     let odd_sum = half.pow(2);
     let status = (length + half + odd_sum) % 100;
@@ -298,9 +297,9 @@ fn builds_recursive_lists_in_constant_stack() {
 }
 
 /// A walk inside another, for more steps of the outer than a stack of
-/// frames goes: where the inner one ends, the outer goes on by calling
+/// frames goes: where the inner one ends, the outer continues by calling
 /// itself in tail position, and an inner one finding its answer ends both.
-/// Each goes round in constant stack; three deep too, passing over
+/// Each iterates in constant stack; three deep too, passing over
 /// elements at every depth or at none.
 #[test]
 #[expect(
@@ -402,7 +401,7 @@ fn runs_nested_walks_in_constant_stack() {
 }
 
 /// Counted walks, a count taken down and a position below a bound kept,
-/// each working out a product of what it counts up, handed counts on
+/// each evaluating a product of what it counts up, passed counts on
 /// either side of where a 32-bit target's copy of them takes over: half a
 /// word, 65,535. Every count answers what the walk answers, the copy's or
 /// the walk's own.
@@ -448,7 +447,7 @@ fn preserves_sums_across_loop_specialization_threshold() {
 
 /// Lists of `List.range(n).map(f)` read by position: past their end, which
 /// finds nothing as it does in a list built, two positions a step, one
-/// position once without going round, and the same list also handed to
+/// position once without iterating, and the same list also passed to
 /// something else, or read at a position not counted up, which keeps it
 /// built. Every one answers what the list built answers.
 #[test]
@@ -457,7 +456,7 @@ fn preserves_sums_across_loop_specialization_threshold() {
     reason = "five readers, each beside what the list built answers"
 )]
 fn indexes_mapped_ranges_and_checks_bounds() {
-    // Each reader, how it is handed its list, and what the list built
+    // Each reader, how it is passed its list, and what the list built
     // answers for `n` elements. The 6502 holds two of them at a time.
     type Reference = fn(u64) -> u64;
     fn get(xs: &[u64], i: u64, or: u64) -> u64 {

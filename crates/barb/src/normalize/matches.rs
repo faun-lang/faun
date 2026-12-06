@@ -132,7 +132,7 @@ enum Matched {
 }
 
 impl Rewrite<'_> {
-    /// Where a body ends by taking apart, and only taking apart, a match
+    /// Where a body ends by destructuring, and only destructuring, a match
     /// that is its last binding, each of whose arms ends by building a
     /// constructor, no two of them one taken by the same arm: the first
     /// match's scrutinee and arms, and the second's arms. `level` is the
@@ -178,7 +178,7 @@ impl Rewrite<'_> {
         })
     }
 
-    /// The first match, each arm going on into the second's arm for the
+    /// The first match, each arm continuing into the second's arm for the
     /// constructor it built.
     pub(super) fn merged(
         &mut self,
@@ -289,7 +289,7 @@ impl Rewrite<'_> {
 
     /// The same, where the other match works something out in an arm
     /// before it answers with tags, as taking a number apart to compare it
-    /// does: that match again, each arm working out what it did and
+    /// does: that match again, each arm evaluating what it did and
     /// answering with the tags this one turns its answer into. The first
     /// match is left for cleanup, nothing reading it any more.
     fn composed_within<'l>(

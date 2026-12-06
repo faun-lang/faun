@@ -2,9 +2,9 @@
 //!
 //! Lowering writes a branch for each value an arm answers, so a lookup that
 //! can miss -- a read past an end answering a default -- asks its condition
-//! twice, or more, in a row: once for the element, once for the answer
+//! twice, or more, in a row: once for the element, once for the result
 //! built from it. Each branch is a test and a jump, and a condition read by
-//! more than one is worked out into a register a target then tests, rather
+//! more than one is evaluated into a register a target then tests, rather
 //! than branched on where it is asked.
 //!
 //! Branches on one condition, one straight after another, each arm of

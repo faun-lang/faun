@@ -6,7 +6,7 @@
 //! Every operation returns an [`Atom`], and the `Let` that binds it is
 //! written for you: A-normal form is the shape of the IR, not a burden on
 //! whoever constructs it. A caller never names a local, and sees an
-//! [`ExprId`] only through [`Builder::call_site`], to map a refusal naming
+//! [`ExprId`] only through [`Builder::call_site`], to map an error naming
 //! that call back to the source it came from.
 
 use num_bigint::BigUint;

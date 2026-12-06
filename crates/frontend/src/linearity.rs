@@ -1,40 +1,18 @@
-//! Resources: what a program must use up exactly once.
+//! Check that each resource is consumed exactly once.
 //!
-//! A resource is a value naming something outside the program that the
-//! program is answerable for, such as an open file. A routine the target
-//! declares as using up what it is handed first makes the type of that
-//! argument a resource; nothing else does, and no syntax says so. A type
-//! whose fields hold a resource carries one: a list of files, a result
-//! holding one.
+//! A target routine marks the type of its consumed argument as a resource, such
+//! as an open file. Types containing resources carry them too. Record fields
+//! are tracked separately. Calls and returns transfer ownership, and `?`
+//! performs no implicit cleanup.
 //!
-//! What holds a resource must use it up exactly once on every way the
-//! function goes on: hand it to something that uses it up, or answer it.
-//! A name holding a record holds each field that holds a resource on its
-//! own, so reading one field takes or lends that field alone, and a field
-//! holding none is read freely.
-//! Dropping one, using one after it is used up, or leaving by `?` while one
-//! is held is refused. There is no destructor and no cleanup on `?`: a
-//! hidden close would be an effect nobody wrote.
+//! Infer parameter contracts over the first-order call graph. Every returning
+//! path must agree on whether it lends or takes each parameter. A path ending
+//! at a call returning `[]` must consume its own resources but does not
+//! constrain the joining paths.
 //!
-//! What a function does with each resource it is handed is found from its
-//! body rather than written: a parameter only looked at, on every way the
-//! function goes on, is lent, and the caller still holds it; one used up or
-//! answered on every way is taken. Ways that disagree are refused. Every
-//! call names its callee, so each call site knows which it is. Functions
-//! calling each other are worked out together, from knowing nothing of
-//! each, until nothing more is learned.
-//!
-//! A test is two ways on, where it holds and where it fails. Where a
-//! pattern names a part holding a resource, the value is taken apart there,
-//! as a binding takes it; where it fails, the value is as it was, holding
-//! none where the test shows it cannot. A branch of type `[]`
-//! where the rest of its `if` or `is` answers never answers: it is a way the
-//! function ends, as a `return` is, so it uses up what it holds there and has
-//! no say in what the branches that answer agree on.
-//!
-//! This reads the first-order program, where every function value has
-//! become the definition it was handed to and every type is known, so a
-//! resource is never hidden behind a type variable or a callback.
+//! A successful pattern can move resources into bindings. A failed match
+//! restores the scrutinee and can rule out resources held only by the tested
+//! case.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cell::RefCell;
@@ -49,11 +27,11 @@ use crate::{Symbol, Symbols};
 
 mod shapes;
 
-/// Refuse a program that drops a resource, uses one twice, or leaves one
-/// behind.
+/// Check resource use across the program.
 ///
 /// # Errors
-/// The first such use, where it was written.
+/// Returns the first dropped, duplicated, or unconsumed resource at its source
+/// site.
 pub(crate) fn check(
     program: &d::Program,
     declared: &crate::typed::Program,
@@ -75,11 +53,8 @@ pub(crate) fn check(
     Ok(())
 }
 
-/// What every function does with each parameter it is handed, learned
-/// round by round until a round learns nothing. What is learned is never
-/// unlearned: each round joins what it finds with what was known, so a
-/// contract only moves up from knowing nothing, and there are only so many
-/// steps up. What is still unknown then is never taken, so it is lent.
+/// Join each round's information with the previous contracts. The finite
+/// lattice guarantees a fixed point.
 fn settle(facts: &Facts<'_>) -> Vec<Vec<Contract>> {
     let mut contracts = facts.given();
     loop {
@@ -113,9 +88,7 @@ fn settle(facts: &Facts<'_>) -> Vec<Vec<Contract>> {
         .collect()
 }
 
-/// Every type a routine uses up, as the program declares it, whether or not
-/// anything reaches the declaration: a resource is one wherever a program
-/// holds it, closed or not.
+/// Include resource declarations even when no call reaches them.
 fn resources(
     declared: &crate::typed::Program,
     symbols: &Symbols,
@@ -144,17 +117,16 @@ fn resources(
         .collect()
 }
 
-/// What a function does with one parameter's resources.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Contract {
-    /// Nothing is known yet: every way it goes on so far hands it to
-    /// something not yet known either, or holds none of it.
+    /// Every observed path delegates ownership to an unresolved callee or
+    /// carries no resource.
     Unknown,
-    /// Only looked at: the caller still holds it.
+    /// The caller retains ownership.
     Lent,
-    /// Used up or answered: the caller holds it no longer.
+    /// The function consumes or returns the resource.
     Taken,
-    /// Lent on one way the function goes on and taken on another.
+    /// Returning paths disagree on ownership.
     Disagrees,
 }
 
@@ -168,20 +140,15 @@ impl Contract {
     }
 }
 
-/// What the whole program says: which types are resources, where each
-/// function is, and how to read the source back for a diagnostic.
 struct Facts<'a> {
     program: &'a d::Program,
     cx: &'a Context,
     resources: HashSet<Symbol>,
-    /// Which function each key is.
     functions: HashMap<&'a FunctionKey, usize>,
-    /// Each constructor's owner and fields, as its declaration says.
     constructors: HashMap<Symbol, (Symbol, Vec<crate::hir::Type>)>,
-    /// Which parameter of each routine a target answers for is used up.
+    /// The consumed parameter of each target routine.
     uses_up: Vec<Option<usize>>,
     carries: RefCell<HashMap<Type, bool>>,
-    /// A list's constructors, which a list pattern is written over.
     list_nil: Symbol,
     list_cons: Symbol,
 }
@@ -232,8 +199,6 @@ impl<'a> Facts<'a> {
         }
     }
 
-    /// What is known before any body is read: what each routine a target
-    /// answers for does with what it is handed.
     fn given(&self) -> Vec<Vec<Contract>> {
         self.program
             .functions
@@ -254,8 +219,6 @@ impl<'a> Facts<'a> {
             .collect()
     }
 
-    /// What each function does with each parameter, read from its body,
-    /// given what each does as far as `known` says.
     fn contracts(&self, known: &[Vec<Contract>]) -> Vec<Vec<Contract>> {
         (0..self.program.functions.len())
             .map(|at| {
@@ -275,9 +238,6 @@ impl<'a> Facts<'a> {
             .collect()
     }
 
-    /// Walk every clause of function `at`, every way it goes on: what it
-    /// does with each parameter, and, where `found` is asked for, every
-    /// use refused.
     fn walk(
         &self,
         at: usize,
@@ -314,11 +274,8 @@ impl<'a> Facts<'a> {
         contracts
     }
 
-    /// Where a parameter is taken on one way and kept on another, or
-    /// partly taken on one way: the first place it is taken, and the first
-    /// way it is kept.
     fn disagreement(&self, function: usize, parameter: usize, paths: &[Path]) -> ResourceError {
-        // A way that takes some of it and keeps the rest is the one to name.
+        // Prefer a path that consumes only part of the parameter.
         let partly = paths.iter().find(|path| path.partly.contains(&parameter));
         let paths = partly.map_or(paths, std::slice::from_ref);
         let taken = paths.iter().find_map(|path| {
@@ -364,11 +321,8 @@ impl<'a> Facts<'a> {
         matches!(ty.kind(), TypeKind::Named(name, _) if self.resources.contains(name))
     }
 
-    /// Whether a value of `ty` holds a resource anywhere in it: whether any
-    /// type its values are built of is one. Asked as a search over those
-    /// types, so a type reaching itself is answered by what else it reaches,
-    /// whichever is asked first. A search finding none has seen everything
-    /// each type it passed reaches, so each of those holds none either.
+    /// Search transitively through fields. A cycle alone proves nothing, and a
+    /// failed search can cache every visited type as resource-free.
     fn carries(&self, ty: Type) -> bool {
         if let Some(&known) = self.carries.borrow().get(&ty) {
             return known;
@@ -410,7 +364,6 @@ impl<'a> Facts<'a> {
         found
     }
 
-    /// Every field of every constructor of a named type, at its arguments.
     fn fields_of_every(&self, ty: Type) -> Vec<Type> {
         let TypeKind::Named(name, _) = ty.kind() else {
             return Vec::new();
@@ -426,9 +379,7 @@ impl<'a> Facts<'a> {
             .collect()
     }
 
-    /// What each pattern within `pattern` is matched against, of a value of
-    /// `ty`: a constructor's fields, a tuple's members, or a list's
-    /// elements and the rest of it.
+    /// Pair each subpattern with the corresponding field or list part type.
     fn parts<'p>(&self, pattern: &'p Pattern, ty: Type) -> Vec<(&'p Pattern, Type)> {
         match (pattern, ty.kind()) {
             (Pattern::Constructor(constructor, patterns), _) => patterns
@@ -461,8 +412,6 @@ impl<'a> Facts<'a> {
         }
     }
 
-    /// The fields of a record, or of a type wrapping one, which a value of
-    /// `ty` has fields of.
     fn record_fields(&self, ty: Type) -> Option<Vec<(Symbol, Type)>> {
         match ty.kind() {
             TypeKind::Record(fields) => Some(fields.clone()),
@@ -480,8 +429,6 @@ impl<'a> Facts<'a> {
         }
     }
 
-    /// Whether a field of a value of `ty` other than `field` holds a
-    /// resource.
     fn others_carry(&self, ty: Type, field: Symbol) -> bool {
         self.record_fields(ty).is_some_and(|fields| {
             fields
@@ -490,7 +437,6 @@ impl<'a> Facts<'a> {
         })
     }
 
-    /// Every constructor of `ty`, where it is taken apart by constructors.
     fn constructors_of(&self, ty: Type) -> Option<Vec<Symbol>> {
         match ty.kind() {
             TypeKind::Variants(tags) => Some(tags.iter().map(|(tag, _)| *tag).collect()),
@@ -508,7 +454,6 @@ impl<'a> Facts<'a> {
         }
     }
 
-    /// The fields of `constructor`, of type `ty`, at that type's arguments.
     fn fields(&self, constructor: Symbol, ty: Type) -> Option<Vec<Type>> {
         match ty.kind() {
             TypeKind::Variants(tags) => tags
@@ -533,17 +478,14 @@ impl<'a> Facts<'a> {
         }
     }
 
-    /// A function's name, as its program spells it.
     fn name(&self, function: usize) -> &str {
         self.spelled(self.program.functions[function].key.name)
     }
 
-    /// A name as its program spells it, without its module's identity.
     fn spelled(&self, name: Symbol) -> &str {
         self.cx.symbols.spelling(name)
     }
 
-    /// A resource type named as a program spells it, or `otherwise`.
     fn called(&self, resource: Option<Symbol>, otherwise: &str) -> String {
         resource.map_or_else(
             || otherwise.to_owned(),
@@ -551,7 +493,6 @@ impl<'a> Facts<'a> {
         )
     }
 
-    /// The first resource type a value of `ty` holds.
     fn resource_in(&self, ty: Type) -> Option<Symbol> {
         let mut waiting = vec![ty];
         let mut seen = HashSet::default();
@@ -590,45 +531,34 @@ impl<'a> Facts<'a> {
     }
 }
 
-/// Where a held resource came from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Origin {
-    /// Some of what the function's parameter at this place was handed.
     Parameter(usize),
-    /// Made here: answered by the call, or built by the constructor, written
-    /// at this place.
+    /// A call or constructor created the resource at this site.
     Created(Place, Created),
 }
 
-/// What made a resource, for saying which one is meant.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Created {
-    /// The resource's type, the first one the value holds.
     resource: Option<Symbol>,
     by: Creation,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Creation {
-    /// Built by a constructor.
     Built,
-    /// Answered by this function.
     Call(Symbol),
 }
 
-/// How one way a function goes on ends.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Leaving {
-    /// With what the function answers.
     Return,
-    /// By `?`, with the error.
     PropagateError,
-    /// Where a branch never answers, as a call answering `[]` does.
+    /// Execution stopped at a branch that cannot return, such as a call
+    /// returning `[]`.
     Ending,
 }
 
-/// Something held that holds a resource: a local, or a part of a value
-/// nothing names.
 struct ResourceSlot {
     origins: Vec<Origin>,
     state: State,
@@ -637,27 +567,20 @@ struct ResourceSlot {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
     Available,
-    /// Used up, or answered, here.
     Gone(Place),
-    /// Handed to a function nothing is known of yet.
     Unknown,
-    /// Holding none: a test showed it is a value that holds no resource, or
-    /// it is not there on this way, as what a test bound where it failed.
-    /// A record whose fields are held each on its own holds none itself.
+    /// A failed test, absent binding, or separately tracked fields leave this
+    /// slot empty.
     Empty,
 }
 
-/// Where a condition holds and where it fails: the state of everything
-/// held once it is worked out, each way.
 struct Outcome {
     on_true: Vec<State>,
     fails: Vec<State>,
-    /// What its tests took apart where they held.
     apart: Apart,
 }
 
 impl Outcome {
-    /// A condition holding no test, alike either way.
     fn alike(states: Vec<State>) -> Self {
         Self {
             on_true: states.clone(),
@@ -667,19 +590,14 @@ impl Outcome {
     }
 }
 
-/// What tests took apart, where they held.
 #[derive(Default)]
 struct Apart {
-    /// Each value taken apart, as it was before.
     took: Vec<(usize, State)>,
-    /// What holds its parts.
     parts: Vec<usize>,
-    /// The names bound to them, and what each is.
     bound: Vec<(LocalId, usize)>,
 }
 
 impl Apart {
-    /// Both tests' parts.
     fn and(mut self, other: Self) -> Self {
         self.took.extend(other.took);
         self.parts.extend(other.parts);
@@ -687,8 +605,7 @@ impl Apart {
         self
     }
 
-    /// `states`, as though the tests had not held: what they took apart
-    /// whole again, and their parts held by none.
+    /// Restore the scrutinees and release their parts after a failed condition.
     fn undone(&self, mut states: Vec<State>) -> Vec<State> {
         for (whole, state) in &self.took {
             states[*whole] = *state;
@@ -700,14 +617,11 @@ impl Apart {
     }
 }
 
-/// One way a function goes on, to its answer or out by `?`: which
-/// parameters' resources it took, where, and which it kept.
 struct Path {
     end: PathEnd,
     taken: Vec<Consumption>,
     kept: Vec<usize>,
-    /// Parameters a record of which is held in part: a field used up and
-    /// another still held.
+    /// One field was consumed and another retained.
     partly: Vec<usize>,
 }
 
@@ -783,18 +697,14 @@ impl Path {
     }
 }
 
-/// A use refused: where, what is wrong, and where else to look.
 struct ResourceError {
     at: Option<Place>,
     message: String,
-    /// What is at `at`.
     label: String,
-    /// Another place explaining it, and what is there.
     also: Option<SiteLabel>,
     help: Option<String>,
 }
 
-/// One clause, walked in the order it is written.
 struct Walk<'f, 'a> {
     facts: &'f Facts<'a>,
     known: &'f [Vec<Contract>],
@@ -803,17 +713,14 @@ struct Walk<'f, 'a> {
     locals: HashMap<LocalId, usize>,
     paths: Vec<Path>,
     errors: Vec<ResourceError>,
-    /// Whether a guard is being read, which may look and nothing more.
+    /// Guards may lend a resource but cannot take it.
     context: WalkContext,
-    /// Where the clause walked answers, for what its head is refused.
+    /// Use the result site to diagnose ownership from a clause head.
     return_site: Option<Place>,
-    /// Whether the branch walked last left by `return`, so that nothing
-    /// after it is held as it left things.
+    /// An early return ends the branch's ownership state.
     flow: BranchFlow,
-    /// Where a test took apart what it tested, which it holds no longer.
     destructured: HashSet<Place>,
-    /// A named record's fields holding a resource, each held on its own,
-    /// so that reading one leaves the others.
+    /// Track record fields independently so reading one leaves the others.
     fields: HashMap<usize, Vec<(Symbol, usize)>>,
 }
 
@@ -821,7 +728,6 @@ mod bindings;
 mod branches;
 mod consumption;
 
-/// A parameter's position as a word: `first` for nought.
 fn ordinal(index: usize) -> String {
     const WORDS: [&str; 10] = [
         "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth",
@@ -832,9 +738,6 @@ fn ordinal(index: usize) -> String {
         .map_or_else(|| format!("{}th", index + 1), |word| (*word).to_owned())
 }
 
-/// What a function taking its parameter's resource on some ways and not
-/// others is told, or one taking some of what it holds and keeping the
-/// rest, and how to mend it.
 fn disagreeing(name: &str, resource: &str, parameter: usize, kind: Disagreement) -> Advice {
     let ordinal = ordinal(parameter);
     match kind {
@@ -853,14 +756,12 @@ fn disagreeing(name: &str, resource: &str, parameter: usize, kind: Disagreement)
     }
 }
 
-/// What is at the place `created` was made.
 fn creation_label(created: Created, resource: &str) -> String {
     match created.by {
         Creation::Built | Creation::Call(_) => format!("this {resource} is created here"),
     }
 }
 
-/// Whether `expr` is a name, or a field read off one.
 fn is_local(expr: &d::Expr) -> bool {
     match &expr.kind {
         ExprKind::Local(_) => true,
@@ -876,8 +777,7 @@ const fn place(expr: &d::Expr) -> Place {
     }
 }
 
-/// Where `expr` answers, as a reader finds it: the last line of a block,
-/// and past a leaving line, the lines after it.
+/// Use the final expression's span for a block result.
 fn result_expr(expr: &d::Expr) -> &d::Expr {
     match &expr.kind {
         ExprKind::Block(body) => result_expr(&body.result),
@@ -887,7 +787,6 @@ fn result_expr(expr: &d::Expr) -> &d::Expr {
     }
 }
 
-/// Whether `expr` never answers where it stands.
 fn leaves(expr: &d::Expr) -> bool {
     match &expr.kind {
         ExprKind::Return(_) => true,

@@ -14,11 +14,11 @@
 //! words and the bits between them. A quotient and a remainder, which are
 //! rare this wide, go through a natural and back.
 //!
-//! A routine handed or answering a number wider than a word is handed or
+//! A routine passed or answering a number wider than a word is passed or
 //! answers it as words, the least significant first, as anything else here
 //! holds one: a 64-bit clock reading on a 32-bit machine is two words,
 //! which its target fills, and a deadline to sleep until is two, which its
-//! target reads. The logical entry is handed what fits its word, so what a
+//! target reads. The logical entry is passed what fits its word, so what a
 //! target hands it is never split.
 
 use super::{BufferMove, BufferPosition, BufferSlice};
@@ -87,7 +87,7 @@ impl Widths {
 }
 
 /// A sum, a difference or a monus of the words `x` and `y`, word to word,
-/// carrying or borrowing. A monus is nought where the right was the larger:
+/// carrying or borrowing. A monus is zero where the right was the larger:
 /// every word times one where nothing was left owing.
 fn carried(b: &mut Builder, op: Binary, x: &[ValueId], y: &[ValueId]) -> Vec<ValueId> {
     let mut carry = b.constant(W, 0);
@@ -206,7 +206,7 @@ impl Split {
     }
 
     /// The old value `old` as `n` words: its own words, or the one value it
-    /// is, each padded with noughts or cut to `n`.
+    /// is, each padded with zeros or cut to `n`.
     fn words(
         &self,
         rebuild: &Rebuild<'_>,
@@ -330,7 +330,7 @@ impl Split {
             Binary::ShiftUp | Binary::ShiftDown => {
                 unreachable!("a shift wider than a word is expanded before splitting")
             }
-            // Each word of the answer is the same words' answer.
+            // Each word of the result is the same words' answer.
             Binary::And | Binary::Or | Binary::Xor => {
                 let x = self.words(rebuild, b, left, n);
                 let y = self.words(rebuild, b, right, n);
@@ -371,8 +371,8 @@ impl Split {
         if op == Binary::Div {
             return quotient;
         }
-        // What is left fits a word, but by nought it is all of `x`, as a
-        // remainder by nought is.
+        // What is left fits a word, but by zero it is all of `x`, as a
+        // remainder by zero is.
         let zero = b.constant(W, 0);
         let by_zero = b.compare(Relation::Equal, d, zero);
         let one = b.constant(W, 1);
@@ -394,7 +394,7 @@ impl Split {
     /// The words of `x` divided by `d`, which fits half a word, and what is
     /// left: half a word at a time from the top, so each step divides what
     /// is left, below `d`, and the next half word, which together fit a
-    /// word. By nought each step answers nought, as a word's quotient does,
+    /// word. By zero each step answers zero, as a word's quotient does,
     /// and what is left is not the remainder, which the caller makes `x`.
     fn short(&self, b: &mut Builder, x: &[ValueId], d: ValueId) -> (Vec<ValueId>, ValueId) {
         let bits = self.word_bits() / 2;
@@ -580,7 +580,7 @@ impl Split {
         }
     }
 
-    /// The fields handed to an object or element of `shape`, each wide one
+    /// The fields passed to an object or element of `shape`, each wide one
     /// as its words.
     fn fields(
         &self,
@@ -821,7 +821,7 @@ impl Split {
     }
 
     /// Whether a call is rebuilt in words: every call to a defined
-    /// function, and a call to a routine handed or answering something
+    /// function, and a call to a routine passed or answering something
     /// wider than a word. A call to a routine with nothing that wide is left
     /// as it stands.
     fn splits_call(
@@ -891,7 +891,7 @@ impl Split {
             .iter()
             .zip(&state)
             .flat_map(|(&value, &class)| match self.widths.words(class) {
-                // A loop goes round at the classes it was written with.
+                // A loop iterates at the classes it was written with.
                 1 => {
                     let value = rebuild.value(value);
                     vec![if b.class(value) == class {

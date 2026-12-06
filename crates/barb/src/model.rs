@@ -11,7 +11,7 @@ use crate::index::index;
 // here, so a program is a self-contained value and two of them cannot
 // disagree about what a symbol means.
 //
-// Each ID is handed out by the program that holds what it names, and read
+// Each ID is passed out by the program that holds what it names, and read
 // back by position only to key a side table: what a program has is walked
 // through it, as `Program::function_ids` walks its functions, and no tier
 // below makes an ID from a position. The tests of those tiers do, to name

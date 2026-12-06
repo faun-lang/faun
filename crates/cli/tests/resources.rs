@@ -14,7 +14,6 @@ fn example(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// A file that is not there is `NotFound`.
 #[test]
 fn copy_copies_file() {
     let text = b"hello file\n".to_vec();
@@ -45,7 +44,6 @@ fn listed_files_close_once() {
     assert_eq!(left.keys().collect::<Vec<_>>(), ["a.tmp", "b.tmp"]);
 }
 
-/// A name that does not open is passed over.
 #[test]
 fn recursion_closes_files() {
     let ExitedAmongFiles {

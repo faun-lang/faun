@@ -149,7 +149,7 @@ fn fold(program: &mut Program, candidates: Vec<FnId>) -> Vec<FnId> {
     left
 }
 
-/// Which of `constants` may be worked out more than once: named at more
+/// Which of `constants` may be evaluated more than once: named at more
 /// than one call, or at one in a definition that may itself be made more
 /// than once.
 fn repeated(program: &Program, entry: FnId, reached: &[bool], constants: &[FnId]) -> Vec<FnId> {
@@ -204,9 +204,9 @@ pub(super) fn find_single_calls(program: &Program, entry: FnId, reached: &[bool]
     once
 }
 
-/// For each definition, which of `hoisted` (by place) it must be handed:
-/// those it calls, and those what it calls must be handed, but for a
-/// constant handed down, which the definition reads rather than calls.
+/// For each definition, which of `hoisted` (by place) it must be passed:
+/// those it calls, and those what it calls must be passed, but for a
+/// constant passed down, which the definition reads rather than calls.
 /// Definitions the entry does not reach count too: every call of one given
 /// parameters must pass them, wherever it is, until the sweep.
 fn needs(program: &Program, hoisted: &[FnId]) -> Vec<BTreeSet<usize>> {
@@ -289,7 +289,7 @@ fn pass_hoisted_results(
 }
 
 impl Hoist<'_> {
-    /// `id`'s body, rewritten: in the entry, working out first each
+    /// `id`'s body, rewritten: in the entry, evaluating first each
     /// constant it needs; elsewhere, reading each from its parameters.
     fn body(&self, program: &mut Program, id: FnId, entry: bool) -> super::Body {
         let body = program
@@ -325,7 +325,7 @@ impl Hoist<'_> {
     }
 
     /// What `expr` becomes where each constant is `values`: a constant read
-    /// rather than called, and a definition needing some handed them.
+    /// rather than called, and a definition needing some passed them.
     fn call(&self, program: &mut Program, values: &[Option<Atom>], expr: Expr) -> Expr {
         let Expr::Call(callee, args) = expr else {
             return expr;

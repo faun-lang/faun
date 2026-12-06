@@ -1,5 +1,5 @@
-//! The order unsigned definitions are inferred in: the strongly connected
-//! components of what calls what, each after those it calls (Kosaraju's).
+//! Use Kosaraju's algorithm to infer mutually recursive groups after their
+//! dependencies.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -46,8 +46,8 @@ pub(super) fn components(
         for clause in &definitions[name].clauses {
             clause_globals(clause, symbols, &mut dependencies);
         }
-        // A member spelled as an unsigned method may be it, which is
-        // settled before whatever calls it.
+        // Infer an unsigned method before definitions that might call it by
+        // this spelling.
         let spelled: Vec<Symbol> = dependencies
             .iter()
             .filter_map(|dependency| methods.get(dependency))
@@ -86,7 +86,6 @@ pub(super) fn components(
     result
 }
 
-/// The member an operator is spelled as, called on its left operand.
 pub(super) const fn binary_member(operator: crate::ast::BinaryOp) -> &'static str {
     match operator {
         crate::ast::BinaryOp::Or => "or",
@@ -129,13 +128,12 @@ fn expr_globals(expression: &h::Expr, symbols: &Symbols, output: &mut HashSet<Sy
         h::ExprKind::Global(global) => {
             output.insert(*global);
         }
-        // An operator is its member's spelling, as a dot call is.
         h::ExprKind::Unary(operator, _) => output.extend(symbols.find(unary_member(*operator))),
         h::ExprKind::Binary(operator, ..) => {
             output.extend(symbols.find(binary_member(*operator)));
         }
-        // A member's spelling too, which names every method spelled so
-        // that a definition without a signature may be.
+        // A member reference can depend on any unsigned method with that
+        // spelling.
         h::ExprKind::Method(_, member, _, _) | h::ExprKind::Member(_, member) => {
             output.insert(*member);
         }

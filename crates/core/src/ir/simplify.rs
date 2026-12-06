@@ -1,49 +1,4 @@
-//! Recognising what lowering had no way to avoid writing.
-//!
-//! Lowering answers one question per place. A comparison is asked what value
-//! it is, and answers with the tag of a constructor; a match is asked which
-//! constructor it has, and asks for the tag. Neither knows it is standing
-//! next to the other, so between them a condition becomes a number and the
-//! number becomes a condition again. Reading both at once is what this is
-//! for, and it is the tier below's last chance before three targets each
-//! find the same thing out separately.
-//!
-//! The same for a constant. A constant is written as narrow as its value
-//! needs, since that is what the tier above proved about it, and then read
-//! at whatever width the thing reading it holds. Writing it at that width to
-//! begin with says the same and asks a target for nothing.
-//!
-//! And the same for a run of them. Barb combines calls it recognizes as
-//! arithmetic, but lowering can still introduce constructor steps and callers
-//! can build machine IR directly. Here four steps of one become a step of
-//! four regardless of where they came from.
-//!
-//! And the same for a condition asked twice. Lowering a match on what a
-//! branch answered asks the branch's own condition again, and in each arm of
-//! the second asking, what the first answered is what its arm on the same
-//! side did: a number, or something worked out before either. Read that way,
-//! the first branch answers nothing anybody reads.
-//!
-//! And the same for a difference that stops at nought, asked whether it is
-//! nought: that is asking whether one number is no more than another, which
-//! is one comparison rather than a subtraction and a test.
-//!
-//! And the same for a word's arithmetic worked out as a natural. A sum or a
-//! product of two sixty-four-bit words taken modulo 2^64, which is what a
-//! `U64`'s is, has nowhere narrower than a natural to be worked out before
-//! the remainder, as a `U32`'s is worked out at sixty-four bits. But the
-//! low bits of a sum or a product are the sum or product of the low bits,
-//! so read at sixty-four bits it is worked out there, at a class that
-//! wraps, and the natural and its remainder go.
-//!
-//! And the same for arithmetic on numbers known before the program runs,
-//! which legalization writes a great deal of: an offset is a count of words
-//! times a word's bytes, plus a header, plus which leaf. Two known numbers
-//! are one, and adding nought or multiplying by one is what was there. At a
-//! machine word's width that is worked out modulo the word, which only a
-//! program whose layout is bound says how wide it is; a class that is a fit
-//! requirement is worked out exactly, and left alone where the answer would
-//! not fit it.
+//! Simplifications for shapes introduced by lowering.
 
 mod float_sign;
 mod guarded;
@@ -65,24 +20,11 @@ use super::{
     ShapeId, ValueId, model::wrap, rewrite,
 };
 
-/// The fewest bits a machine word has on any target this compiles for.
-///
-/// A shift by fewer places than that is one every target takes as written. A
-/// machine asked to move a value further than it is wide does not answer
-/// nought: it takes the distance modulo its own width and answers something
-/// else entirely, so a distance this tier cannot vouch for is left as the
-/// product or quotient it was.
 const WORD_FLOOR: u16 = 16;
 
-/// How deep [`Simplify::low`] looks under a conversion: deeper than any
-/// expression a program writes on one line, and shallow enough that a long
-/// chain of sums does not recurse without end.
+/// The depth limit exceeds machine arithmetic under a modulo.
 const LOW_DEPTH: u8 = 32;
 
-/// Rebuild `source` with those shapes read as what they mean.
-///
-/// What stops being read is left where it stands; [`super::prune`] is what
-/// takes it away.
 #[must_use]
 pub(super) fn simplify(source: &Program) -> Program {
     let mut pass = Simplify {
@@ -100,29 +42,15 @@ pub(super) fn simplify(source: &Program) -> Program {
 struct Simplify {
     wrote: Wrote,
     pushes: HashMap<ValueId, Pushed>,
-    /// What each old value is a fixed step past, once anything has been
-    /// found to be a step past anything. Written as the walk goes, since
-    /// what a step is past is whatever the walk has already written.
     steps: Vec<Option<Step>>,
-    /// What each old value comes to where it was worked out here from
-    /// numbers known before the program runs.
     folded: Vec<Option<u64>>,
-    /// How wide a machine word is, where the program says.
     word_bits: Option<u16>,
-    /// How many instructions and exits read each old value.
     uses: Vec<usize>,
-    /// What each comparison comes to, and which differences stopping at
-    /// nought never stop, where a branch above them says: see [`guarded`].
+    /// An enclosing branch can prove a subtraction never saturates. See
+    /// [`guarded`].
     implied: guarded::Guarded,
 }
 
-/// A value reached by adding a known number to another value, all at one
-/// width. The width is part of it: a step taken wider than the one before
-/// asserts something the narrower one did not.
-///
-/// The width and not the class. Two steps of a run are held at what each
-/// can be, which differs along the run even where the room they need does
-/// not, and what a step asserts is the room.
 #[derive(Clone, Copy)]
 struct Step {
     from: ValueId,
@@ -154,8 +82,6 @@ impl rewrite::Pass for Simplify {
         } = op
             && self.implied.never_stops[results[0].index()]
         {
-            // Worked out as wide as what it reads, then held as the
-            // difference was: the two are the same number.
             let class = rebuild.source().class(results[0]);
             let (left, right) = (rebuild.value(left), rebuild.value(right));
             let bounded = if b.class(left).fits(class) && b.class(right).fits(class) {
@@ -189,8 +115,8 @@ impl rewrite::Pass for Simplify {
                 } else {
                     return false;
                 };
-                // Doubling has the same exact result before rounding, including
-                // the sign of zero. The scalar add needs only one input register.
+                // Doubling preserves signed zero and needs only one input
+                // register.
                 let add = Float {
                     operation: Operation::Add,
                     ..float
@@ -224,9 +150,8 @@ impl rewrite::Pass for Simplify {
                 if !b.class(bounded).fits(rebuild.source().class(results[0])) {
                     return false;
                 }
-                // The field is already evaluated, even if constructing the
-                // temporary cell was its only other use. Pruning the cell
-                // must not prune an effect that produced one of its fields.
+                // Removing the temporary cell must preserve effects from
+                // evaluating its fields.
                 rebuild.stands_for(results[0], bounded);
                 true
             }
@@ -281,9 +206,6 @@ impl rewrite::Pass for Simplify {
                 left,
                 right,
             } => {
-                // A value added to itself is that value moved up one place,
-                // whatever it is. Anything else may be a step, and a run of
-                // steps folds into one where a shift would end it.
                 (left == right && shifting(rebuild, b, Direction::Up, left, 1, results[0]))
                     || self.folded_past(rebuild, b, (left, right), results[0])
                     || self.folded_past(rebuild, b, (right, left), results[0])
@@ -396,17 +318,7 @@ impl rewrite::Pass for Simplify {
     }
 }
 
-/// A product or quotient by a power of two, and a value added to itself,
-/// written as the shift each of them is.
-///
-/// Every target has an instruction for this and none has one for the
-/// product, so leaving it a product is asking three backends for a loop
-/// where one instruction does. The answer is the same and so is the
-/// class: a shift neither widens nor narrows, and what it may come to is
-/// the fit requirement the product already carried.
-///
-/// Only over a value the machine holds. An arbitrary-precision natural
-/// has no width to move within, and its products go to the helpers.
+/// One shift avoids a multiply, divide, or repeated input.
 fn shifting(
     rebuild: &rewrite::Rebuild<'_>,
     b: &mut Builder,
@@ -431,11 +343,6 @@ fn shifting(
 }
 
 impl Simplify {
-    /// A step past a step is one step.
-    ///
-    /// Every one of them is still written, since something may read a value
-    /// part way along the run. What nothing reads goes when the leftovers
-    /// do.
     fn stepping(
         &mut self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -449,19 +356,16 @@ impl Simplify {
             return false;
         };
         self.steps[result.index()] = Some(step);
-        // The number it steps by can be nothing else, and saying so is what
-        // keeps a constant from taking the range of whatever it stands
-        // beside. Anything reading it has room, the run having been checked
-        // to fit the width the step is taken at.
+        // A constant step must have its own range and fit the width used by the
+        // run.
         let by = b.constant(Class::Bounded(Bounds::at(step.by)), step.by);
         let from = rebuild.value(step.from);
         rebuild.stands_for(result, b.binary_at(class, Binary::Add, from, by));
         true
     }
 
-    /// A branch asking which constructor a comparison answered is the
-    /// comparison, with its arms in whichever order the tags say; and one
-    /// on a condition an earlier branch took reads what that one answered.
+    /// Removing the constructor check lets the branch use the comparison
+    /// directly.
     fn branching(
         &mut self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -470,10 +374,6 @@ impl Simplify {
         arms: [RegionId; 2],
         results: &[ValueId],
     ) -> bool {
-        // Whether nothing is left of a difference read only here is
-        // whether the one taken away is not below the other: the branch
-        // asks that, the arms the other way round, and the comparison is
-        // all its condition is.
         if let Some((value, bound)) = self.left_nothing(rebuild.source(), condition) {
             let below = b.compare(Relation::Less, rebuild.value(bound), rebuild.value(value));
             let fresh = rebuild.if_(b, below, results, arms[1], arms[0], self);
@@ -504,10 +404,8 @@ impl Simplify {
         true
     }
 
-    /// A branch on a condition an earlier branch took: in each arm, what the
-    /// earlier one answered is what its arm on the same side answered,
-    /// where that is a number or something worked out before it, so the
-    /// earlier one need not be asked.
+    /// A later branch can reuse the earlier arm's value when it is a constant
+    /// or was defined before that branch.
     fn threading(
         &mut self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -552,9 +450,6 @@ impl Simplify {
         true
     }
 
-    /// Where an addition of a known number leaves off, counting the run it
-    /// continues. Nothing is answered for an addition of something worked
-    /// out, or for one whose run would not fit the width it is taken at.
     fn stepped(&self, left: ValueId, right: ValueId, class: Class) -> Option<Step> {
         if !matches!(class, Class::Word | Class::Bounded(_)) {
             return None;
@@ -567,28 +462,24 @@ impl Simplify {
                 by: bounded.by.checked_add(by)?,
                 width,
             },
-            // The first step of a run, which is written as it stands and is
-            // only worth knowing because of what may come after it.
             _ => Step {
                 from: left,
                 by,
                 width,
             },
         };
-        // A run wider than the width it is taken at is not the same run.
+        // Combining steps is valid only within the width where the run was
+        // evaluated.
         (wrap(class, bounded.by) == bounded.by).then_some(bounded)
     }
 }
 
-/// What an earlier branch's arm answered, as a later one on the same
-/// condition can name it: a number, or a value worked out before it.
 #[derive(Clone, Copy)]
 enum BranchValue {
     Number(u64, Class),
     Before(ValueId),
 }
 
-/// A branch's arms, then and else, and its results.
 #[derive(Clone)]
 struct Branch<T> {
     regions: [RegionId; 2],
@@ -641,7 +532,6 @@ impl Wrote {
         Self(bounded, branches)
     }
 
-    /// Every branch answering something on `condition`.
     fn branches_for(&self, condition: ValueId) -> Vec<Branch<&[ValueId]>> {
         self.1[condition.index()]
             .iter()
@@ -652,8 +542,7 @@ impl Wrote {
             .collect()
     }
 
-    /// For each arm of a branch on `condition`, which results of an earlier
-    /// branch on it stand for what there.
+    /// An arm can reuse an earlier branch's results under the same condition.
     fn sides(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -662,7 +551,6 @@ impl Wrote {
         let source = rebuild.source();
         let mut sides: [Vec<(ValueId, BranchValue)>; 2] = [Vec::new(), Vec::new()];
         for Branch { regions, results } in self.branches_for(condition) {
-            // One not yet written is not before this one.
             if results.iter().all(|&was| rebuild.standing(was).is_none()) {
                 continue;
             }
@@ -670,9 +558,8 @@ impl Wrote {
             for (side, bounded) in sides.iter_mut().enumerate() {
                 let yielded = source.outgoing(regions[side]);
                 for (&was, &value) in results.iter().zip(yielded) {
-                    // What stands for the result must be something the
-                    // result could be: an arm the tier above found is never
-                    // taken may answer anything.
+                    // An unreachable arm can return a value that could never
+                    // reach the join.
                     let class = source.class(was);
                     if !source.class(value).fits(class) {
                         continue;
@@ -689,8 +576,6 @@ impl Wrote {
         sides
     }
 
-    /// The number a value is, where a constant wrote it. A natural is held
-    /// in the data pool rather than as a number here, and says nothing.
     fn number(&self, value: ValueId) -> Option<u64> {
         let (op, class, _) = self.0[value.index()]?;
         match op {
@@ -701,10 +586,8 @@ impl Wrote {
         }
     }
 
-    /// Whether a condition only asks which arm an earlier branch took, by
-    /// asking whether one of its results is a number one arm answers and
-    /// the other cannot: if so, that branch's own condition and whether the
-    /// answer runs the arms the other way round.
+    /// When each arm returns a distinct constant, its result identifies the
+    /// arm.
     fn asks(&self, source: &Program, condition: ValueId) -> Option<BranchTest> {
         let Op::Compare {
             relation: Relation::Equal,
@@ -729,7 +612,6 @@ impl Wrote {
         };
         let taken = self.branch_returns(source, then_region, at, expected)?;
         let otherwise = self.branch_returns(source, else_region, at, expected)?;
-        // Nothing is decided where both arms answer alike.
         match (taken, otherwise) {
             (true, false) => Some(BranchTest {
                 condition: test,
@@ -766,7 +648,6 @@ impl Wrote {
     }
 }
 
-/// Every value written within a branch's arms.
 fn within(source: &Program, regions: [RegionId; 2]) -> Vec<ValueId> {
     regions
         .iter()
@@ -780,7 +661,6 @@ fn within(source: &Program, regions: [RegionId; 2]) -> Vec<ValueId> {
         .collect()
 }
 
-/// Every instruction under a region, each with what it writes.
 fn every(source: &Program, region: RegionId) -> Vec<(Op, Vec<ValueId>)> {
     let mut bounded = Vec::new();
     let mut stack = vec![region];
@@ -801,7 +681,6 @@ fn every(source: &Program, region: RegionId) -> Vec<(Op, Vec<ValueId>)> {
     bounded
 }
 
-/// The high word of `x * y` on a word of `bits`.
 fn high_word(x: u64, y: u64, bits: u16) -> Option<u64> {
     u64::try_from((u128::from(x) * u128::from(y)) >> bits).ok()
 }

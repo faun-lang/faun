@@ -67,7 +67,7 @@ pub(crate) fn lower_built_to_machine_ir(
     lower_to_machine_ir(&ir::built(program, routines), routines)
 }
 
-/// `program` with each cell answered only to be taken apart answered as its
+/// `program` with each cell answered only to be destructured answered as its
 /// fields, for a target whose word is wide enough to hold them in registers:
 /// see [`ir::spread`].
 fn spread(program: ir::Program, routines: &platform::Routines) -> ir::Program {

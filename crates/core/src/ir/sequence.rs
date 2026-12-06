@@ -1,47 +1,13 @@
 //! Runtime support for sequence buffers.
-//!
-//! A sequence is a buffer, where in it the sequence starts, and how many
-//! elements it has: the `len` elements from element `start`, in order. The
-//! tail of a sequence is the same buffer from one element on, and any run of
-//! one is the same buffer from somewhere else, so taking one apart copies
-//! nothing. A buffer shares the natural runtime's allocation header, then:
-//!
-//! - word 2: its capacity, in elements;
-//! - words 3 and 4: the first element it holds claims for, and one past the
-//!   last, used only for elements with managed fields;
-//! - word 5: its stride, the bytes from one element to the next;
-//! - word 6: the address of its elements' descriptor, or nought where no
-//!   leaf of an element holds a claim;
-//! - the elements, `capacity` of them, each laid out as
-//!   [`super::packing`] says, one stride apart.
-//!
-//! So a sequence of bytes is a run of bytes, in order, and one of any other
-//! element is the run of them Rust would lay out, which a copy moves as
-//! bytes. A buffer known before the program runs -- an empty one of each
-//! element layout, and each known string -- is laid out in the image with
-//! the all-ones count of a static object, so nothing writes it or frees it,
-//! and nothing is built to make one.
-//!
-//! An element of a sequence, in a buffer nothing else holds, is the
-//! sequence's to write over, giving up what it held; in a shared buffer the
-//! sequence is copied first, as a push copies it.
-//!
-//! An element before a sequence's first, in a buffer nothing else holds, is
-//! the sequence's to write: a push writes it in place, giving up whatever
-//! claims a longer sequence left there. Otherwise, or where there is no room
-//! in front, the sequence is copied to the end of a new buffer with as much
-//! room again in front, and at least [`MINIMUM_CAPACITY`], so a run of
-//! pushes copies each element a bounded number of times. Putting a
-//! sequence's elements before another's makes room for all of them at once,
-//! the same way, then copies them. A copy takes another claim to what each
-//! element it copies holds, and a release gives them up, each walking the
-//! descriptor, so a buffer of scalars walks nothing.
-//!
-//! Every routine answers one value and takes four at most, so that a machine
-//! with a small frame holds each. Where a sequence starts after one grows is
-//! worked out by its caller: before where it started, where the buffer is
-//! the one it was handed, and otherwise as far from the new buffer's end as
-//! the sequence is long, since a grown sequence ends its buffer.
+//! A slice shares its buffer and can change its start and length without
+//! copying.
+//! The buffer shares the natural allocator header. Word 2 is capacity,
+//! words 3 and 4 bound owned elements, word 5 is stride, and word 6 is the
+//! descriptor address or zero. Elements follow in [`super::packing`] layout.
+//! Only an unshared buffer permits writes in place.
+//! Growth at the front copies the sequence to the end of the new buffer.
+//! At least [`MINIMUM_CAPACITY`] elements keep copying bounded over repeated
+//! pushes.
 
 mod runtime;
 use runtime::copy_run;
@@ -78,45 +44,29 @@ const LOW: i32 = 3;
 const HIGH: i32 = 4;
 const STRIDE: i32 = 5;
 const DESCRIPTOR: i32 = 6;
-/// The word the elements begin at.
 pub(super) const ELEMENTS: u64 = 7;
 
-/// The fewest elements a buffer grows to, so that one begun empty is not
-/// copied at two elements, then four, then eight: as many as
-/// [`MINIMUM_BYTES`] holds, from one to this many.
+/// A minimum capacity avoids repeated copies of very short sequences.
 const MINIMUM_CAPACITY: u64 = 8;
 
-/// The room a buffer grows to at least, in bytes of elements: eight of
-/// three words or narrower, and fewer of a wider element, so a list of a
-/// few wide elements, as a request's headers are, is not a block larger
-/// than any the heap keeps a list of free ones for.
+/// The byte limit keeps short sequences of wide elements in the small-block
+/// lists.
 const MINIMUM_BYTES: u64 = 192;
 
-/// The fewest elements of `size` bytes a buffer grows to.
 fn minimum_capacity(size: u64) -> u64 {
     (MINIMUM_BYTES / size.max(1)).clamp(1, MINIMUM_CAPACITY)
 }
 
-/// The most leaves holding claims an element replaced in place may have
-/// for what they held to be given up where it is written, rather than by
-/// a call walking its descriptor.
+/// Above this limit, a call walks the descriptor to release the old element.
 const INLINE_GIVING: usize = 2;
 
-/// What distinguishes one element layout from another to the runtime: its
-/// stride and where its claims lie.
 type Key = (u64, Vec<(u64, u64)>);
 
-/// How a program grows or writes sequences of one layout, each asking for
-/// a routine of its own, made only where the program does it that way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Growth {
-    /// One element before a sequence.
     Push,
-    /// Another's elements, last first, before a sequence.
     Prepend,
-    /// Another's elements after a sequence.
     Extend,
-    /// One element of a sequence written over.
     Replace,
     /// Two sequences joined by a routine growing whichever is cheaper, the
     /// second at its front where the first has no room after it. Asked for
@@ -124,8 +74,6 @@ pub(super) enum Growth {
     Join,
 }
 
-/// The generated routines: one release, one per way a layout is grown, and
-/// the copies growing by another sequence's elements calls.
 pub(super) struct Library {
     pub release: FunctionId,
     routines: BTreeMap<(Growth, Key), FunctionId>,
@@ -133,16 +81,11 @@ pub(super) struct Library {
     /// `seq.move(source, dest, bytes)`, front to back.
     moving: FunctionId,
     word_bits: u16,
-    /// Giving up what an element holds, where its leaves are known.
     claims: Claims,
-    /// Whether an element written over in place gives up what it held
-    /// where it is written: a build favouring size calls for it instead.
     giving_inline: bool,
-    /// What the routines call on, for a buffer filled where it is asked for.
     runtime: Runtime,
 }
 
-/// Copying a run of elements, in order and last first.
 #[derive(Clone, Copy)]
 struct Copies {
     copy: FunctionId,
@@ -150,7 +93,6 @@ struct Copies {
     reverse: FunctionId,
 }
 
-/// How two sequences neither of which is empty are joined.
 #[derive(Clone, Copy)]
 pub(super) enum JoinBuffer {
     Separate,
@@ -165,9 +107,7 @@ enum ClaimRelease {
 
 #[derive(Clone, Copy)]
 enum Joining {
-    /// The second written after the first.
     After,
-    /// The second grown at its front where that is cheaper.
     Either,
     /// The second, a run of the first's buffer, written after the first
     /// where it lies.
@@ -213,9 +153,6 @@ impl Library {
             let front = started(b, (buffer, room), (start, len), one);
             return [room, front];
         }
-        // Where the buffer is written in place, the sequence starts one
-        // before; where the routine is called, this could not be, so it
-        // grew, and the sequence ends the new buffer.
         let refs = b.load(Width::Word, buffer, Offset::Words(1));
         let alone = b.compare(Relation::Equal, refs, one);
         let both = b.both(alone, |b| {
@@ -367,7 +304,7 @@ impl Library {
     /// before the sequence of `len` from `start` of `buffer`, the claims to
     /// both of which this takes: the buffer and where the joined sequence
     /// starts. Put before nothing, a `from` nothing else holds is turned
-    /// round where it lies, so a walk building its answer backwards and
+    /// round where it lies, so a walk building its result backwards and
     /// turning it round at the end builds one buffer, not two.
     ///
     /// # Panics
@@ -408,9 +345,7 @@ impl Library {
         [joined[0], joined[1]]
     }
 
-    /// [`Library::prepend`] where it is not turned round where it lies:
-    /// the `count` from `from_start` of `from` copied, last first, into
-    /// room before the other.
+    /// Reverse copying avoids building a second sequence just to prepend it.
     pub(super) fn prepend_copied(
         &self,
         b: &mut Builder<'_>,
@@ -446,13 +381,6 @@ impl Library {
         [room, front]
     }
 
-    /// The width each element of `element` is read and written as where a
-    /// run of them is copied here rather than by a routine: an element
-    /// holding no claim, a number one, two, four or a word's bytes wide, on
-    /// a target of at least 32 bits, in a build favouring speed. A short
-    /// run costs less copied than the call and the questions the routine
-    /// asks before it copies, which reads the stride from the buffer and
-    /// asks it again of each element.
     pub(super) fn copied_width(&self, element: &Packed) -> Option<Width> {
         if !self.giving_inline || self.word_bits < 64 || element.managed().next().is_some() {
             return None;
@@ -462,7 +390,8 @@ impl Library {
 
     /// A prepend of runs of one buffer, whose one claim for the two this
     /// takes, that is not turned where it lies, for an element
-    /// [`Library::copied_width`] gives a width: a fresh buffer with room before, as
+    /// [`Library::copied_width`] gives a width: a fresh buffer with room
+    /// before, as
     /// growing one makes, holding the front last first and the rest after
     /// it, each copied here, and the claim given up. Nothing need be
     /// claimed again first, as [`Library::prepend_copied`] needs, since
@@ -506,9 +435,6 @@ impl Library {
         [fresh, front]
     }
 
-    /// Whether the `count` from `from_start` of `buffer` are the very
-    /// elements in front of the `len` from `start`, in a buffer nothing
-    /// else holds: a prepend of a list's own front, its one claim taken.
     pub(super) fn own_front(
         b: &mut Builder<'_>,
         (buffer, start): (ValueId, ValueId),
@@ -549,9 +475,8 @@ impl Library {
             b.call(copies.reverse, &[first, count, buffer]);
             return;
         };
-        // Nothing to turn leaves the last before the first, so the loop
-        // leaves at once, and asking first would be one more join for
-        // what the loop holds to be put back together at.
+        // An empty sequence leaves the last index below the first, avoiding an
+        // extra join.
         let one = number(b, 1);
         let past = b.binary(Binary::Add, from_start, count);
         let at = b.binary(Binary::Sub, past, one);
@@ -693,10 +618,8 @@ impl Library {
             let room = b.call_one(after, &[buffer, start, len, one]);
             [room, kept_start(b, (buffer, room), start)]
         } else {
-            // Where no leaf holds a claim, a buffer nothing else holds with
-            // room after is written here rather than called for, as
-            // [`Library::room`] does before; where the routine is called,
-            // the sequence was copied to the start of a new buffer.
+            // The inline path requires scalar elements and an unshared buffer
+            // with spare space.
             let refs = b.load(Width::Word, buffer, Offset::Words(1));
             let alone = b.compare(Relation::Equal, refs, one);
             let both = b.both(alone, |b| {
@@ -845,10 +768,9 @@ impl Library {
         let then_alone = b.compare(Relation::Equal, refs, one);
         let cramped = b.compare(Relation::Less, then.start, first.len);
         let roomy = b.binary(Binary::Sub, one, cramped);
-        // Strictly longer: two of a length, as a stream's chunks read onto
-        // what came before are, grow the first at its end, so a sequence
-        // built at its end never switches ends and leaves blocks of every
-        // size behind it.
+        // Equal lengths extend the first sequence so streamed chunks grow one
+        // end
+        // without leaving blocks of each size behind.
         let longer = b.compare(Relation::Less, first.len, then.len);
         let either = b.binary(Binary::Add, roomy, longer);
         let grows = b.compare(Relation::Less, zero, either);
@@ -898,11 +820,6 @@ impl Library {
         [room, front]
     }
 
-    /// Where element `index` of `buffer` begins, its stride known.
-    /// The sequence `(buffer, start, len)`, whose elements hold no claims,
-    /// with the `count` elements from `from` written over those from `to`,
-    /// no later: front to back, each read before anything is written over
-    /// it. The buffer, made one nothing else holds, and where it starts.
     pub(super) fn move_within(
         &self,
         b: &mut Builder<'_>,
@@ -943,8 +860,6 @@ impl Library {
     }
 }
 
-/// Whether `then`, held in the same buffer as `first`, is a run of it: from
-/// no earlier than `first` starts to no later than it ends.
 fn run_of(
     b: &mut Builder<'_>,
     (first_start, first_len): (ValueId, ValueId),
@@ -1059,8 +974,6 @@ pub(super) fn append(
     library
 }
 
-/// One routine for each way each layout is grown, and the layouts a join
-/// routine is still to be made for.
 fn define_growths(
     program: &mut Program,
     runtime: Runtime,
@@ -1069,8 +982,6 @@ fn define_growths(
     let mut routines = BTreeMap::new();
     let mut joins: Vec<Packed> = Vec::new();
     for (growth, element, descriptor) in needed {
-        // A join routine calls the layout's routines growing at either end,
-        // and is made once they and the copies are.
         let growths: &[Growth] = if growth == Growth::Join {
             if !joins.iter().any(|joined| key(joined) == key(&element)) {
                 joins.push(element.clone());
@@ -1103,8 +1014,7 @@ fn copies_needed(
     runtime: Runtime,
     routines: &BTreeMap<(Growth, Key), FunctionId>,
 ) -> Option<Copies> {
-    // A sequence is copied last first only where one is put before
-    // another: the widths of those elements are the ones it moves.
+    // Only prepending needs a reverse copy.
     let reversed: Vec<u64> = routines
         .keys()
         .filter(|(growth, _)| *growth == Growth::Prepend)
@@ -1116,10 +1026,7 @@ fn copies_needed(
         .then(|| define_copies(program, runtime, &reversed))
 }
 
-/// `seq.join.n(first, start, len, then, start, len)` for each of `joins`'
-/// layouts: [`Library::extend`] with the second sequence growing at its
-/// front where that is cheaper, answering the buffer and where the joined
-/// sequence starts.
+/// The join can prepend to the second buffer when it is cheaper to reuse it.
 fn define_joins(program: &mut Program, library: &mut Library, joins: &[Packed]) {
     for (n, element) in joins.iter().enumerate() {
         let id = program.declare(&format!("seq.join.{n}"), &[A, W, W, A, W, W], &[A, W]);
@@ -1133,7 +1040,6 @@ fn define_joins(program: &mut Program, library: &mut Library, joins: &[Packed]) 
     }
 }
 
-/// The routine growing sequences of one layout one way, the `n`th made.
 fn define_growth(
     program: &mut Program,
     growth: Growth,

@@ -11,7 +11,7 @@ fn built(p: &Program) -> usize {
         .count()
 }
 
-/// A loop counting up from nought that leaves with a pair of the count and
+/// A loop counting up from zero that leaves with a pair of the count and
 /// its double where it reaches three, and with a bare cell of another tag
 /// past ten; what follows adds the pair's two where the tag is the pair's.
 fn left_with_a_pair() -> Program {

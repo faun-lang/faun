@@ -3583,7 +3583,7 @@ impl Lowering<'_> {
         else {
             return None;
         };
-        // A branch with results is refused, because what follows reads them.
+        // A branch with results is rejected, because what follows reads them.
         if !results.is_empty() {
             return None;
         }

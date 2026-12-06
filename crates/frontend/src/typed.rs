@@ -1,8 +1,7 @@
-//! Checked HIR: types and elaboration decisions belong to their occurrences.
+//! Represent checked HIR with elaboration decisions on each occurrence.
 //!
-//! Calls through generic bounds and generic numerals remain explicit until
-//! specialization. No source syntax or site-indexed inference tables are needed
-//! to interpret an expression. Patterns cannot contain an ambiguous constructor.
+//! Generic bounds and numerals remain explicit until specialization. Checking
+//! resolves every ambiguous constructor.
 
 use crate::literal::{Notation, Sign};
 use rustc_hash::FxHashMap as HashMap;
@@ -21,13 +20,11 @@ pub struct Program {
     pub data: HashMap<Symbol, crate::declarations::Data>,
     #[serde(serialize_with = "crate::sorted::map")]
     pub members: HashMap<(Symbol, Symbol), Symbol>,
-    /// Each numeral written at a type whose `from_nat` says whether it
-    /// takes the number: asked once every definition is checked, of all a
-    /// package writes, whether or not anything reaches the numeral.
+    /// Validate every narrowed numeral after checking its conversion, even if
+    /// no call can reach the numeral.
     pub narrowed: Vec<Written>,
 }
 
-/// A numeral at the type named, and where it is written.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Written {
     pub module: ModuleId,
@@ -57,18 +54,16 @@ pub struct Clause {
     pub signature: Signature,
     pub bounds: Vec<InferredBound>,
     pub patterns: Vec<Pattern>,
-    /// Where each parameter's pattern is written; empty for a clause the
-    /// compiler writes.
+    /// Generated clauses have no parameter pattern spans.
     pub pattern_spans: Vec<Span>,
     pub guard: Option<Expr>,
     pub body: Body,
     pub locals: u32,
-    /// Its parameters named with `!`, which it calls as effects.
+    /// Parameters declared with `!` can be called as effects.
     pub effects: Vec<crate::hir::EffectParameter>,
 }
 
 impl Clause {
-    /// Its guard, then its body's expressions.
     pub(crate) fn exprs(&self) -> impl Iterator<Item = &Expr> {
         self.guard.iter().chain(self.body.exprs())
     }
@@ -82,12 +77,11 @@ pub struct Signature {
 
 pub type Pattern = h::Pattern<Decided>;
 
-/// What a typed pattern holds of a word a declaration claims: nothing,
-/// since checking decides each.
+/// Checking eliminates ambiguous constructors from typed patterns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Decided {}
 
-/// One arm; see [`crate::hir::Arm`].
+/// See [`crate::hir::Arm`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Arm {
     pub pattern: Pattern,
@@ -102,7 +96,6 @@ pub struct Body {
 }
 
 impl Body {
-    /// Each line's value, then the answer.
     pub(crate) fn exprs(&self) -> impl Iterator<Item = &Expr> {
         let values = self.bindings.iter().map(|binding| &binding.value);
         values.chain([&self.result])
@@ -124,9 +117,7 @@ pub struct Expr {
 }
 
 impl Expr {
-    /// Visit each expression directly inside this one, in the order it is
-    /// worked out. A walk matches the forms it has something to say of and
-    /// leaves the rest to this.
+    /// Visits direct children in evaluation order.
     #[expect(
         clippy::too_many_lines,
         reason = "one arm per expression form, so a new form must say what is inside it"
@@ -182,7 +173,6 @@ impl Expr {
         }
     }
 
-    /// Visit this expression, then every one inside it.
     pub(crate) fn for_each_within<'a>(&'a self, visit: &mut impl FnMut(&'a Self)) {
         visit(self);
         self.for_each_child(|child| child.for_each_within(visit));
@@ -192,9 +182,8 @@ impl Expr {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Target {
     Direct(Symbol),
-    /// Through a `where` bound, met at each specialization by `owner`'s
-    /// member. A `bare` one, named with no call, is `owner`'s field where it
-    /// has one.
+    /// Specialization selects the member that implements the bound. Bare access
+    /// can resolve to a field.
     Bound {
         owner: Ty,
         member: Symbol,
@@ -207,7 +196,6 @@ pub struct Numeral {
     pub magnitude: num_bigint::BigUint,
     pub sign: Sign,
     pub scale: Option<u32>,
-    /// Whether it was written as a character literal.
     pub notation: Notation,
 }
 
@@ -224,28 +212,25 @@ pub enum ExprKind {
     Tuple(Vec<Expr>),
     Lambda(Vec<Pattern>, Box<Expr>),
     Call(Box<Expr>, Vec<Expr>),
-    /// Arguments include the receiver, when there is one.
+    /// Includes the receiver as the first argument when present.
     Method(Target, Vec<Expr>),
-    /// `left & right` or `left | right`: a call of the target, which at
-    /// `Bool` is the connective, the right worked out only where the left
-    /// has not decided. Which it is is known once the target is, where the
-    /// call is specialized.
+    /// Specialization selects short circuiting when the target is a `Bool`
+    /// method.
     Connective(Target, Box<Expr>, Box<Expr>),
-    /// `${value}`: the value itself where it is a `Str`, and its `to_str`
-    /// through the target otherwise. Which it is is known where the splice
-    /// is specialized, as a connective's is.
+    /// Specialization uses a `Str` splice directly and calls `to_str` on other
+    /// values.
     Spliced(Target, Box<Expr>),
     Project(Box<Expr>, Symbol),
     Widen(Box<Expr>),
     Try(Box<Expr>),
-    /// `return value`; see [`crate::hir::ExprKind::Return`].
+    /// See [`crate::hir::ExprKind::Return`].
     Return(Box<Expr>),
-    /// `if condition then yes else no`; see [`crate::hir::ExprKind::If`].
+    /// See [`crate::hir::ExprKind::If`].
     If(Box<Expr>, Box<Expr>, Box<Expr>),
-    /// `value is pattern`; see [`crate::hir::ExprKind::Is`].
+    /// See [`crate::hir::ExprKind::Is`].
     Is(Box<Expr>, Pattern),
-    /// `value is ( arms )`; see [`crate::hir::ExprKind::Match`].
+    /// See [`crate::hir::ExprKind::Match`].
     Match(Box<Expr>, Vec<Arm>),
-    /// Bindings, then the answer; see [`crate::hir::ExprKind::Block`].
+    /// See [`crate::hir::ExprKind::Block`].
     Block(Box<Body>),
 }

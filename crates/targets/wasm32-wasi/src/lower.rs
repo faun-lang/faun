@@ -1585,7 +1585,6 @@ mod tests {
         assert_eq!(code.bodies[0].code, [0x41, 0x03, 0x10, 0x00]);
     }
 
-    /// The body contains nothing but the `end` that every body ends with.
     #[test]
     fn zero_exit_ends_entry_without_call() {
         let (mut program, main) = Program::new("main");

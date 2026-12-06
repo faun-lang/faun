@@ -1,4 +1,4 @@
-//! Consume inference facts into typed HIR before releasing the resolved syntax.
+//! Attach inference decisions to typed HIR before releasing resolved syntax.
 
 use super::{Facts, Reading, Ty};
 use crate::ast::{BinaryOp, Span};
@@ -168,8 +168,8 @@ impl Elaborator<'_> {
         }
     }
 
-    /// What the member at `site` calls; `bare` where it is named with no
-    /// call, `x.name`.
+    /// Distinguish bare member access from a call so specialization can choose
+    /// a field.
     fn target(&self, site: h::SiteId, bare: bool) -> t::Target {
         if let Some(super::BoundMember { owner, member }) = self.facts.bound_sites.get(&site) {
             t::Target::Bound {
@@ -210,7 +210,8 @@ impl Elaborator<'_> {
             .get(site)
             .expect("checking records each expression's type");
         let kind = if let Some(unshown) = self.facts.unshown.get(&site) {
-            // A failed expectation's side with no `to_str`: its type's name.
+            // A failed expectation without `to_str` displays the type name
+            // after a null byte.
             let named = [&[0u8][..], unshown.as_bytes()].concat();
             t::ExprKind::Literal(blessed::string(&named, self.prelude))
         } else if let Some(literal) = self.facts.literals.get(site) {
@@ -230,7 +231,6 @@ impl Elaborator<'_> {
                         self.facts.readings[&dual.site];
                     t::ExprKind::Constructor(name)
                 }
-                // `a.zero`: a bound's member that takes no parameters.
                 h::ExprKind::Associated(..) => {
                     t::ExprKind::Method(self.target(site, false), Vec::new())
                 }

@@ -414,8 +414,8 @@ fn emit_body(
     emit_bindings(context, builder, &body.bindings, &body.result, locals)
 }
 
-/// Emit bindings in order, then the answer. A binding of `value?` takes the
-/// value apart: its `Ok` goes on to the rest of the body, and its `Err` is
+/// Emit bindings in order, then the result. A binding of `value?` takes the
+/// value apart: its `Ok` continues to the rest of the body, and its `Err` is
 /// what this answers, at once.
 fn emit_bindings(
     context: &EmitContext<'_>,
@@ -482,7 +482,7 @@ fn emit_bindings(
 }
 
 /// What a binding binds: its value, or for an `if`, a match on its
-/// condition whose arm for each answer works out that branch alone.
+/// condition whose arm for each answer evaluates that branch alone.
 fn emit_bound(
     context: &EmitContext<'_>,
     builder: &mut Builder<'_>,
@@ -491,7 +491,7 @@ fn emit_bound(
 ) -> Atom {
     match bound {
         p::Bound::Value(value) => emit_expr(context, builder, value, locals),
-        // The subject is the decision's value nought; its bodies see what
+        // The subject is the decision's value zero; its bodies see what
         // the body around it binds.
         p::Bound::Match { subject, decision } => {
             let tested = emit_expr(context, builder, subject, locals);
@@ -603,7 +603,7 @@ fn emit_expr(
                 .collect::<Vec<_>>();
             context.construct(builder, *constructor, expression.ty, &fields)
         }
-        // Worked out in the order written, then placed in the order the
+        // Evaluated in the order written, then placed in the order the
         // record's type keeps its fields.
         ExprKind::Record(fields) => {
             let compiled_fields = fields
@@ -632,8 +632,8 @@ fn emit_expr(
                 .collect();
             builder.con(context.record_constructor_ids[&expression.ty], &members)
         }
-        // The replacements are worked out first, in the order written, then
-        // the record is taken apart and built again with them in their places.
+        // The replacements are evaluated first, in the order written, then
+        // the record is destructured and built again with them in their places.
         ExprKind::Update(base, fields) => {
             let record = emit_expr(context, builder, base, locals);
             let replaced: Vec<_> = fields
@@ -667,7 +667,7 @@ fn emit_expr(
             emit_projection(context, builder, atom, receiver.ty, *field)
         }
         // `left & right` answers the left where it is `False`, and `left |
-        // right` where it is `True`; only otherwise is the right worked out.
+        // right` where it is `True`; only otherwise is the right evaluated.
         ExprKind::Connective(connective, left, right) => {
             let decided = match connective {
                 Connective::And => context.prelude.bool_false,

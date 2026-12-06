@@ -282,7 +282,7 @@ fn counted_by_rust(value: u64, bits: u16) -> (String, Vec<u8>) {
     (expected, input)
 }
 
-/// Nought, one, the top bit, all ones and patterns between, each read at
+/// Zero, one, the top bit, all ones and patterns between, each read at
 /// every width with its top bit kept at the top.
 const BIT_PATTERNS: [u64; 11] = [
     0,
@@ -298,7 +298,7 @@ const BIT_PATTERNS: [u64; 11] = [
     0x00f0_0f00_0ff0_7e3c,
 ];
 
-/// The words' counts of their bits answer as Rust's do at nought, one, the
+/// The words' counts of their bits answer as Rust's do at zero, one, the
 /// top bit, all ones and values between, at every width, both where a
 /// target answers them with its own instructions and where each walks the
 /// definition's body; and only the former writes a count of its own.

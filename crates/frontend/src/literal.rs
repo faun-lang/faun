@@ -1,10 +1,9 @@
-//! Literal decoding, from [`faun_syntax`].
+//! Represent literals decoded by [`faun_syntax`].
 
 use serde::{Deserialize, Serialize};
 
 pub use faun_syntax::literal::*;
 
-/// Whether a numeral has a minus sign.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Sign {
     Nonnegative,
@@ -28,7 +27,7 @@ impl From<bool> for Sign {
     }
 }
 
-/// How the source spells an integer magnitude.
+/// Retain source notation for diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Notation {
     Numeric,
@@ -45,7 +44,6 @@ impl From<bool> for Notation {
     }
 }
 
-/// An integer literal's magnitude, sign and spelling.
 pub(crate) struct IntegerLiteral {
     pub(crate) magnitude: num_bigint::BigUint,
     pub(crate) sign: Sign,

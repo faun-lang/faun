@@ -3,18 +3,18 @@
 //! Lowering a guard asks `at < len` to choose an arm, and an operation in
 //! that arm, written once for every caller, asks again whether `at` is
 //! within `len` before it reads or writes there. In the arm the guard
-//! chose, the answer is known: a value is what it is wherever it is read,
+//! chose, the result is known: a value is what it is wherever it is read,
 //! so what a branch found of two values holds everywhere under it, a loop
-//! going round under it included.
+//! iterating under it included.
 //!
 //! So each comparison is answered where a branch it sits under compared
 //! the same two values: `a < b` holding says `a < b`, and that `b < a` and
 //! `a == b` do not; `a < b` failing says it fails; `a == b` holding says
 //! both orders fail; and `a == b` failing says it fails. A branch whose
 //! condition is answered so is the arm it takes, and what that arm only
-//! hands on, worked out before the branch, is what the branch returns.
+//! forwards, evaluated before the branch, is what the branch returns.
 //!
-//! The same for a difference that stops at nought: where a branch above
+//! The same for a difference that stops at zero: where a branch above
 //! it found what is taken off no more than what it is taken from -- `a <
 //! b` failing, or `b < a` holding, or `a < c` failing for a number `c` at
 //! least what is taken off -- it never stops, and is a plain difference.
@@ -35,13 +35,13 @@ struct Found {
 pub(super) struct Guarded {
     /// Each comparison's answer, by the value it writes.
     pub branch_returns: Vec<Option<u64>>,
-    /// Whether each difference stopping at nought never stops, by the value
+    /// Whether each difference stopping at zero never stops, by the value
     /// it writes.
     pub never_stops: Vec<bool>,
 }
 
 /// What the branches above each comparison and each difference stopping at
-/// nought answered of it.
+/// zero answered of it.
 pub(super) fn implied(program: &Program) -> Guarded {
     let mut walk = Walk {
         program,
@@ -70,7 +70,7 @@ struct Walk<'a> {
     /// The number each value is, where it is written as one.
     constants: Vec<Option<u64>>,
     /// What each value is known to be the same as: a branch's answer where
-    /// the arm it takes only hands on what was there before it.
+    /// the arm it takes only forwards what was there before it.
     same: Vec<ValueId>,
     comparisons: Vec<Option<Comparison>>,
     /// What the branches enclosing the walk found.
@@ -142,7 +142,7 @@ impl Walk<'_> {
             self.found.truncate(depth);
         }
         // A branch answered already is the arm it takes, and where that arm
-        // writes nothing and hands on what was there, so is what it branch_returns.
+        // writes nothing and forwards what was there, so is what it branch_returns.
         let Some(answer) = self.branch_returns[condition.index()] else {
             return;
         };

@@ -220,7 +220,6 @@ fn sets_stack_only_when_program_calls() {
     );
 }
 
-/// The fixture's status is the number of values that came back wrong.
 #[test]
 fn function_returns_every_result() {
     for params in [0, 1, 4] {
@@ -463,7 +462,6 @@ fn chain_result(links: u64, kept: u64) -> u16 {
     u16::try_from(result).expect("a word")
 }
 
-/// The reset routine's call to `main` counts toward the depth.
 #[test]
 fn rejects_acyclic_calls_deeper_than_stack() {
     let refused = TARGET.prepare(&chain(140, 0, 0)).unwrap_err();

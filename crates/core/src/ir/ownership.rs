@@ -248,7 +248,7 @@ pub(super) fn taken_by(
 }
 
 /// Which parameters of a loop of body `body` it borrows rather than owns:
-/// each a managed value every way round hands on as it came, in its own
+/// each a managed value every way round forwards as it came, in its own
 /// place, and nothing in the loop takes, hands elsewhere or leaves with.
 /// The value it started from lives past the loop, so no claim of the
 /// loop's own is needed to keep it: none is taken on the way in, none
@@ -278,7 +278,7 @@ fn borrowed_loop(
 }
 
 /// What `region` takes or leaves with, but for the loop's own parameters
-/// handed on in their own places, which `passed` records; `own` says
+/// forwarded in their own places, which `passed` records; `own` says
 /// whether a `continue` here is the loop's, rather than one within it's.
 fn loop_reads(
     source: &Program,
@@ -327,7 +327,7 @@ fn loop_reads(
     }
 }
 
-/// What a region's exit leaves with: a parameter of the loop handed on in
+/// What a region's exit leaves with: a parameter of the loop forwarded in
 /// its own place by the loop's `continue`, which `passed` keeps, or else
 /// something the loop gives away.
 fn leaving_reads(
@@ -357,7 +357,7 @@ pub(super) fn taken(owned: &[Vec<bool>], function: FunctionId) -> &[bool] {
     &owned[function.index()]
 }
 
-/// Which parameters each loop borrows, by its body, worked out once for
+/// Which parameters each loop borrows, by its body, evaluated once for
 /// the whole program: a loop's after every loop within it, which reading
 /// it asks of.
 pub(super) struct Borrows(Vec<Option<Vec<bool>>>);

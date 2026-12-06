@@ -7,8 +7,8 @@ use super::{
 /// The routine answering for a name nothing defines, checked against what
 /// that name means.
 ///
-/// What a routine reads is what it is handed, and a value of a type that
-/// carries nothing is not handed over at all. So a status that carries
+/// What a routine reads is what it is passed, and a value of a type that
+/// carries nothing is not passed over at all. So a status that carries
 /// nothing is no status, and saying so here beats three targets reading
 /// past the end of their arguments.
 pub(super) fn provided(
@@ -121,10 +121,10 @@ const BYTE: barb::Bounds = barb::Bounds {
     high: Some(255),
 };
 
-/// What the entry is handed, by parameter. A startup value is named, as a
-/// parameter of the entry or a field of a type the entry is handed, through
+/// What the entry is passed, by parameter. A startup value is named, as a
+/// parameter of the entry or a field of a type the entry is passed, through
 /// wrappers and products, and holds what the target's startup table says;
-/// the arguments are strings of bytes the target handed over, so their
+/// the arguments are strings of bytes the target passed over, so their
 /// bytes are bytes.
 fn entry_parameter_bounds(
     program: &barb::Program,
@@ -293,11 +293,11 @@ pub(super) fn byte_element(
         .unwrap_or(Class::fixed(8))
 }
 
-/// The class each byte of the strings the entry is handed as `args` is held
+/// The class each byte of the strings the entry is passed as `args` is held
 /// at. They are the element of the sequence a field of that name holds,
 /// read through wrappers and records as the entry's parameters are named: a
 /// program may hold other sequences of numbers, so the strings are found by
-/// where they are handed, not by their shape. A byte, where it holds none.
+/// where they are passed, not by their shape. A byte, where it holds none.
 pub(super) fn argument_bytes(
     program: &barb::Program,
     facts: &barb::Facts,

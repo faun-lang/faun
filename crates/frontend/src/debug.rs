@@ -29,7 +29,7 @@ pub(crate) fn written_as(
 }
 
 /// Hand each call of `dbg`, which resolved to `written`, where it is
-/// written, as text before what it is handed: `[path:line] value = `.
+/// written, as text before what it is passed: `[path:line] value = `.
 pub(crate) fn locate(program: &mut h::Program, written: Symbol, cx: &mut Context) {
     for module in &mut program.modules {
         let at = module.source;

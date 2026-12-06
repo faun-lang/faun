@@ -6,16 +6,16 @@
 //! filled from known bytes. Read inside a loop it is built again every
 //! round, and let go every round, though every round builds the same one.
 //!
-//! What is worked out from constants alone is the same wherever it is
-//! worked out, and doing it reads and writes nothing anything else sees: a
+//! What is evaluated from constants alone is the same wherever it is
+//! evaluated, and doing it reads and writes nothing anything else sees: a
 //! buffer or cell built from it is a fresh value, and so is a loop over
 //! such values. So a construction of that kind inside a loop -- in its
 //! body, an arm, or a loop within it -- is written before the loop, with
-//! everything it is worked out from, and the loop reads the one built
+//! everything it is evaluated from, and the loop reads the one built
 //! there. Who holds a claim on it, and for how long, is legalization's to
 //! work out from where it is read, as for any value read across a loop.
 //!
-//! Only constructions are moved: a number worked out from constants is
+//! Only constructions are moved: a number evaluated from constants is
 //! cheaper to work out again than to hold in a register across a loop.
 
 use super::model::{Exit, Terminator};
@@ -41,7 +41,7 @@ pub(super) fn hoist(source: &Program) -> Program {
     )
 }
 
-/// Which values are worked out from constants alone.
+/// Which values are evaluated from constants alone.
 struct Constants {
     values: Vec<bool>,
     any_construction: bool,
@@ -61,7 +61,7 @@ impl Constants {
         found
     }
 
-    /// Mark what `region`, and every region within it, works out from
+    /// Mark what `region`, and every region within it, evaluates from
     /// constants alone.
     fn region(&mut self, source: &Program, region: RegionId) {
         for (op, results) in source.walk(region) {
@@ -98,7 +98,7 @@ impl Constants {
 }
 
 /// Whether an instruction neither reads nor writes anything outside the
-/// values it is handed, and cannot fail: what may be worked out anywhere
+/// values it is passed, and cannot fail: what may be evaluated anywhere
 /// its operands are. Room in a buffer is not: it is made for something
 /// outside to write into, so each is its own, wherever it is asked for.
 const fn pure(op: &Op) -> bool {
@@ -151,7 +151,7 @@ fn constructs(source: &Program, op: &Op, results: &[ValueId]) -> bool {
             .any(|&value| matches!(source.class(value), Class::Buffer | Class::Cell))
 }
 
-/// Whether `region` reads nothing but constants and what it works out
+/// Whether `region` reads nothing but constants and what it evaluates
 /// itself, does nothing but pure work, and leaves only to the instruction
 /// holding it.
 fn closed(source: &Program, region: RegionId, constant: &[bool]) -> bool {
@@ -206,8 +206,8 @@ struct Hoist {
     /// The values written before a loop, which the loop reads there.
     moved: Vec<bool>,
     /// For each loop being rebuilt, innermost last, the values written
-    /// before it that it carries round, handed on as they came wherever it
-    /// goes round again.
+    /// before it that it carries round, forwarded as they came wherever it
+    /// iterates again.
     carried: Vec<Vec<ValueId>>,
 }
 
@@ -260,7 +260,7 @@ impl Pass for Hoist {
 
 impl Hoist {
     /// Write before a loop of body `body` every construction in it from
-    /// constants alone, with what each is worked out from.
+    /// constants alone, with what each is evaluated from.
     fn write_before(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, body: RegionId) {
         let source = rebuild.source();
         let mut needed = vec![false; source.values_count()];
@@ -268,7 +268,7 @@ impl Hoist {
         self.roots(source, body, &mut needed, &mut order);
         for (op, results) in order {
             if results.iter().all(|value| needed[value.index()]) {
-                // Written as it stands: it is closed, and goes round with
+                // Written as it stands: it is closed, and iterates with
                 // nothing of the loop it leaves.
                 rebuild.copy(b, op, &results, &mut AsItStands);
                 for &value in &results {
@@ -292,10 +292,10 @@ impl Hoist {
             .collect()
     }
 
-    /// Every instruction in `region` and the regions within it worked out
+    /// Every instruction in `region` and the regions within it evaluated
     /// from constants alone, in the order they are written, not looking
     /// inside one that holds regions of its own; and, in `needed`, the
-    /// constructions among them and what each is worked out from.
+    /// constructions among them and what each is evaluated from.
     fn roots(
         &self,
         source: &Program,
@@ -333,8 +333,8 @@ impl Hoist {
         }
     }
 
-    /// Mark as wanted everything `op` is worked out from, and what that is
-    /// worked out from in turn.
+    /// Mark as wanted everything `op` is evaluated from, and what that is
+    /// evaluated from in turn.
     fn want(&self, source: &Program, op: &Op, needed: &mut [bool]) {
         let reads: Vec<ValueId> = match *op {
             Op::If {

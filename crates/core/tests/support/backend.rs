@@ -32,7 +32,7 @@ pub(super) const EXIT_ZERO: &str = "import std.host {Host}
                                    main!(host) -> host.exit!(0)";
 
 /// Programs built at the tier a target reads, for what a backend does with
-/// IR it was handed.
+/// IR it was passed.
 fn corpus() -> [(&'static str, Program); 12] {
     [
         ("two and two", programs::two_and_two()),
@@ -103,7 +103,7 @@ pub(super) const LADDER: [(&str, &str); 9] = [
             "  kept = if count < 32 then count else host.exit!(0)\n  a = kept + 3\n  b = a.xor(kept)\n  host.exit!(U8.wrap(a + b))"
         ),
     ),
-    // The first loop: a count going down to nought and a total going up
+    // The first loop: a count going down to zero and a total going up
     // by it. By hand it is the total in the accumulator, the count where
     // it is stepped, and three instructions a turn.
     (
@@ -155,15 +155,15 @@ const EXAMPLES: [&str; 10] = [
 /// else, so a write to a closed pipe answers `BrokenPipe` as it does on
 /// every other target: 21 bytes on every such program, and 4 more to put
 /// the stack back where it reads its arguments. A program whose calls can
-/// go round handles the fault at the end of its stack, saying `stack
+/// iterate handles the fault at the end of its stack, saying `stack
 /// overflow` and exiting with status 3 rather than ending with `SIGSEGV`
 /// and nothing said: 129 bytes on every such program, 25 of them telling
 /// that fault from any other.
 ///
 /// On the 6502, a program that grows its heap pays 38 bytes for `grow`
-/// refusing to pass the frames, and for the frame pointer being set for it
+/// rejecting to pass the frames, and for the frame pointer being set for it
 /// to be measured against, which is what lets the heap have all the memory
-/// the frames leave. A program whose calls can go round says `stack
+/// the frames leave. A program whose calls can iterate says `stack
 /// overflow` on standard error and exits with status 3 where its calls run
 /// out of stack, rather than wrapping the hardware stack and hanging: 39
 /// bytes on every such program for the routine, the arguments it hands
@@ -319,7 +319,7 @@ type Directory = std::collections::BTreeMap<String, Vec<u8>>;
 
 /// Emit `program` and run it where `files` lie, in a directory of their
 /// own: the status it exits with, and the files as it left them. A WASI
-/// runner is handed that directory as the one the program runs in.
+/// runner is passed that directory as the one the program runs in.
 fn execute_among(program: &Program, files: &Directory) -> (i32, Directory) {
     let dir = scratch("faun-files");
     let work = dir.join("work");
@@ -375,7 +375,7 @@ fn scratch(prefix: &str) -> PathBuf {
     dir
 }
 
-/// The program a target is handed once the machine passes have read it.
+/// The program a target is passed once the machine passes have read it.
 ///
 /// Most of the corpus is measured and run as written, which is the question
 /// "what does a backend do with this"; a shape only the passes produce has

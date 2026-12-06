@@ -1,9 +1,7 @@
-//! The unifier that binds a type's variables.
+//! Bind type variables and widen result rows.
 //!
-//! [`Infer`] holds what each variable is bound to; unification binds them,
-//! and subsumption lets a closed tag row stand where a wider one is
-//! wanted. Rows unify as Rémy's: shared entries unify, and an open side's
-//! tail takes what only the other holds.
+//! Row unification follows Rémy: shared entries unify and flexible tails absorb
+//! the other row's extra entries.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -12,11 +10,9 @@ use std::cell::RefCell;
 use super::ty::{TagList, Ty, View};
 use crate::{Symbol, Symbols};
 
-/// A tag of a row, with its fields; or a record's field, as a one-type
-/// tag, where a row unification treats both alike.
+/// Represent a record field as a row entry with one type.
 pub(super) type Tag = (Symbol, &'static [Ty]);
 
-/// The tags of a row, each with its fields.
 pub(super) type Tags = Vec<Tag>;
 
 struct Row<E> {
@@ -57,9 +53,6 @@ impl Variance {
     }
 }
 
-/// Which kind of row a row unification builds: a tag row, whose entries
-/// are tags and their fields, or a record, whose entries are fields each
-/// held as a one-type entry.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Former {
     Tags,
@@ -87,7 +80,6 @@ impl Former {
     }
 }
 
-/// A record's fields as row entries.
 pub(super) fn entries(fields: &'static [(Symbol, Ty)]) -> Tags {
     fields
         .iter()
@@ -95,21 +87,18 @@ pub(super) fn entries(fields: &'static [(Symbol, Ty)]) -> Tags {
         .collect()
 }
 
-/// A tag row's tags as row entries.
 pub(super) fn tags(tags: TagList) -> Tags {
     tags.iter()
         .map(|(name, fields)| (*name, &**fields))
         .collect()
 }
 
-/// Why two types do not unify.
 #[derive(Clone, Debug)]
 pub(super) enum Mismatch {
     Reason(&'static str),
-    /// One tag written with two numbers of fields.
+    /// The same tag appears with two arities.
     Fields(usize, usize),
-    /// Tags a row holds that `row` -- closed, or a caller's to widen --
-    /// cannot take.
+    /// The other row lacks these tags and has no tail that can absorb them.
     NotAmong {
         tags: Vec<Symbol>,
         row: Ty,
@@ -158,8 +147,8 @@ impl Mismatch {
         }
     }
 
-    /// Whether this is a tag missing from a row whose `*` a signature
-    /// wrote: its other tags are a caller's, which the body cannot name.
+    /// A signature's explicit tail belongs to the caller, so the body cannot
+    /// name its tags.
     pub(super) fn written_rest(&self) -> bool {
         let Self::NotAmong { row, .. } = self else {
             return false;
@@ -175,26 +164,19 @@ pub(super) struct Scheme {
     pub(super) ty: Ty,
 }
 
-/// What inference holds. A snapshot, taken once every type it holds
-/// elsewhere is resolved, needs none of its bindings: only how many
-/// variables there are and how many rigid ones, so the checking after it
-/// numbers its own as it would have.
+/// A resolved snapshot needs only the next variable IDs to resume inference.
 #[derive(Debug, Default)]
 pub(super) struct Infer {
-    /// What each variable is bound to. Resolving one stores back what it
-    /// resolved to, so a chain of variables is walked once: interior, as
-    /// resolving only reads what inference holds.
+    /// Cache resolved links so a chain is walked once.
     links: RefCell<Vec<Option<Ty>>>,
     next_rigid: u32,
-    /// The variables bound since the outermost open probe began, which it
-    /// unbinds when it ends.
+    /// Roll back bindings made during the outermost probe.
     trail: Vec<u32>,
     mode: BindingMode,
 }
 
 impl Infer {
-    /// What `trial` answers, with every variable it made or bound undone:
-    /// a probe costs what it does, not what inference holds.
+    /// Run a trial and undo its changes without cloning the unifier.
     pub(super) fn probe<T>(&mut self, trial: impl FnOnce(&mut Self) -> T) -> T {
         let variables = self.links.get_mut().len();
         let (bound, outer) = (self.trail.len(), self.mode);
@@ -222,9 +204,6 @@ impl Infer {
         Ty::var(id)
     }
 
-    /// `ty` with every bound variable in it replaced by what it is bound
-    /// to, rows flattened. A type holding no variable a binding could
-    /// replace is resolved already, as most a program writes are.
     pub(super) fn resolve(&self, ty: impl Into<Ty>) -> Ty {
         let ty = ty.into();
         if !ty.flexible() {
@@ -236,8 +215,7 @@ impl Infer {
                     return ty;
                 };
                 let resolved = self.resolve(link);
-                // A probe's bindings are undone, so what it resolves is
-                // not kept.
+                // Do not cache a link resolved through temporary bindings.
                 if self.mode == BindingMode::Commit && resolved != link {
                     self.links.borrow_mut()[index(id)] = Some(resolved);
                 }
@@ -259,8 +237,8 @@ impl Infer {
                 }
                 Ty::function(resolved, resolved_result)
             }
-            // A row is resolved flat: a tail bound to a row gives up its
-            // tags, so what comes back ends in an unbound tail or none.
+            // Flatten a linked tail into the row so only an unbound tail can
+            // remain.
             View::Variants(tags, tail) => {
                 let mut tags: Vec<_> = tags
                     .iter()
@@ -344,7 +322,6 @@ impl Infer {
         Ok(())
     }
 
-    /// Bind `id` to `ty`, unless `ty` holds it.
     fn bind_checked(&mut self, id: u32, ty: Ty) -> Result<(), Mismatch> {
         if contains(ty, id) {
             Err(Mismatch::Reason("a type would contain itself"))
@@ -354,13 +331,10 @@ impl Infer {
         }
     }
 
-    /// Unify what a body answers with what its signature says it answers,
-    /// except that a closed tag row may stand where the signature's row is
-    /// one a caller may widen, if it holds none of the caller's tags. That
-    /// takes a widening where the value is answered, which this says.
+    /// Check a result and report any widening its value needs.
     ///
-    /// Unification alone would refuse `f : [A] -> [A]` written `f(x) -> x`:
-    /// the parameter is closed, and the result's rest is the caller's.
+    /// For `f : [A] -> [A]`, `f(x) -> x` widens the closed parameter into the
+    /// caller's result row.
     pub(super) fn subsume(
         &mut self,
         actual: impl Into<Ty>,
@@ -380,9 +354,7 @@ impl Infer {
                         widened |= self.subsume(*field, *other)?;
                     }
                 }
-                // The shared fields are settled, so the left takes the
-                // right's types for them; what remains is which fields each
-                // record has.
+                // Take the expected types for fields already unified.
                 let settled: Tags = a
                     .iter()
                     .map(|(name, ty)| {
@@ -412,7 +384,6 @@ impl Infer {
         Ok(widened)
     }
 
-    /// [`Self::subsume`] of one tag row by another, `expected` the second.
     fn subsume_rows(
         &mut self,
         Row {
@@ -434,8 +405,8 @@ impl Infer {
                 widened |= self.subsume_all(fields, other)?;
             }
         }
-        // The shared tags' fields are settled; what remains is which tags
-        // each row holds.
+        // Take the expected types for shared tags before comparing row
+        // membership.
         let settled =
             |tags: &'static [(Symbol, Box<[Ty]>)], other: &[(Symbol, Box<[Ty]>)]| -> Tags {
                 tags.iter()
@@ -461,10 +432,8 @@ impl Infer {
             {
                 Ok(true)
             }
-            // A closed row answered where the row is still being worked
-            // out joins it, as Ori's rows join: the open row takes the tags
-            // only this one holds, and this value is rebuilt in it where it
-            // is answered.
+            // A flexible join absorbs extra tags and the closed value is
+            // rebuilt in the resulting row.
             Err(_) if a_tail.is_none() && matches!(tail, Some(View::Var(_))) => {
                 let open = self.fresh();
                 self.unify_rows(
@@ -474,8 +443,6 @@ impl Infer {
                 )?;
                 Ok(true)
             }
-            // A closed row holding tags the signature's lacks is refused
-            // for those tags, which is the whole of it.
             Err(_) if a_tail.is_none() && matches!(tail, Some(View::Rigid(_))) => {
                 Err(Mismatch::NotAmong {
                     tags: a
@@ -490,10 +457,8 @@ impl Infer {
         }
     }
 
-    /// Row unification, for tag rows and record rows alike: entries both
-    /// rows hold unify, and each open side's tail takes the tags only the
-    /// other holds. A closed row takes nothing, and neither does a rigid
-    /// tail, which stands for tags only a caller knows.
+    /// Flexible tails absorb entries from the opposite row. Closed rows and
+    /// rigid tails cannot absorb them.
     fn unify_rows(
         &mut self,
         former: Former,
@@ -583,7 +548,6 @@ impl Infer {
         self.instantiated(scheme).ty
     }
 
-    /// A scheme instantiated, with the variable each of its own became.
     pub(super) fn instantiated(&mut self, scheme: &Scheme) -> Instantiation {
         let replacements: HashMap<_, _> = scheme
             .variables
@@ -596,10 +560,8 @@ impl Infer {
         }
     }
 
-    /// `scheme` with each of its variables rigid, as the body it types
-    /// sees them. The rest of a tag row the definition gives, its result's
-    /// or a callback's parameter's, is the one a written row there always
-    /// has, so it is marked [`IMPLIED`] and a message leaves it out.
+    /// Mark the rigid tail in an output position as implicit so diagnostics can
+    /// omit it.
     pub(super) fn skolemize(&mut self, scheme: &Scheme) -> Instantiation {
         let mut implied = Vec::new();
         given_rests(scheme.ty, Variance::Covariant, &mut implied);
@@ -632,14 +594,11 @@ fn index(id: u32) -> usize {
     usize::try_from(id).expect("u32 fits usize")
 }
 
-/// The bit a rigid variable carries where it is the rest of a tag row a
-/// definition gives, which a signature need not write.
+/// Marks a rigid tail that the signature leaves implicit.
 const IMPLIED: u32 = 1 << 31;
 
-/// The variables that are the tails of tag rows in `ty` that flow out of
-/// the definition it types, `given` saying whether `ty` itself does: a
-/// function's result does as the function does, its parameters the other
-/// way.
+/// Collect tag tails flowing out of a definition. Function parameters reverse
+/// variance.
 fn given_rests(ty: Ty, variance: Variance, rests: &mut Vec<u32>) {
     if let View::Function(parameters, result) = ty.view() {
         for parameter in parameters {
@@ -673,8 +632,6 @@ pub(super) fn substitute(ty: impl Into<Ty>, replacements: &HashMap<u32, Ty>) -> 
     })
 }
 
-/// `ty` with each variable, flexible or rigid, that `leaf` answers for
-/// replaced by what it answers.
 pub(super) fn replaced(ty: impl Into<Ty>, leaf: &impl Fn(Ty) -> Option<Ty>) -> Ty {
     let ty = ty.into();
     if !ty.has_variables() {
@@ -750,9 +707,7 @@ pub(super) fn free_scheme(scheme: &Scheme) -> HashSet<u32> {
         .collect()
 }
 
-/// Whether `small` is `large` with parts left out, as specialization asks
-/// of its keys: each part of `small` found in `large`, in its place. Each
-/// pair of parts is compared once.
+/// Test homeomorphic embedding, caching each pair of subtrees.
 pub(super) fn ty_embeds(small: impl Into<Ty>, large: impl Into<Ty>) -> bool {
     TyEmbedding::default().embeds(small.into(), large.into())
 }
@@ -815,18 +770,15 @@ impl TyEmbedding {
     }
 }
 
-/// Why rows whose rests are two rigid tails do not unify, each the rest a
-/// caller chooses for a `*` of its own.
+/// Explain why independently quantified rigid tails cannot unify.
 pub(super) const OTHER_REST: &str = "each `*` a signature writes is a rest of its own, which its caller chooses, so a row with one `*` is not a row with another";
 
 pub(super) fn show(ty: impl Into<Ty>, symbols: &Symbols) -> String {
     render(ty.into(), symbols, None)
 }
 
-/// `expected` and `found` shown so that they read apart. Where they would
-/// show alike, they differ only in a rest a caller chooses, which [`show`]
-/// leaves out: then each such rest shows as `*`, numbered where there are
-/// several, so that which differs is seen.
+/// When two types display alike, number their rigid tails to show the
+/// difference.
 pub(super) fn format_type_pair(
     expected: impl Into<Ty>,
     found: impl Into<Ty>,
@@ -846,8 +798,6 @@ pub(super) fn format_type_pair(
     )
 }
 
-/// Whether the first row in `ty` with a rest a caller chooses is a tag
-/// row, rather than a record.
 pub(super) fn rests_tags(ty: impl Into<Ty>) -> bool {
     fn first(ty: Ty) -> Option<bool> {
         match ty.view() {
@@ -859,7 +809,6 @@ pub(super) fn rests_tags(ty: impl Into<Ty>) -> bool {
     first(ty.into()).unwrap_or(false)
 }
 
-/// The rigid tails of the rows in `ty`, each once, in the order met.
 fn rigid_rests(ty: Ty, rests: &mut Vec<u32>) {
     let tail = match ty.view() {
         View::Variants(_, tail) | View::Record(_, tail) => tail,
@@ -875,10 +824,7 @@ fn rigid_rests(ty: Ty, rests: &mut Vec<u32>) {
     }
 }
 
-/// `ty` as a signature writes it. A row's rigid tail shows as `*`, unless
-/// it is the rest of a row its definition gives, which a signature need
-/// not write; where `rests` lists them, the tails it lists show, numbered
-/// by their places there where it lists several.
+/// Print numbered tails when requested and omit implicit tails by default.
 fn render(ty: Ty, symbols: &Symbols, rests: Option<&[u32]>) -> String {
     let show = |ty: Ty, symbols: &Symbols| render(ty, symbols, rests);
     let rest = |tail: Option<Ty>| match (tail.map(Ty::view), rests) {
@@ -895,8 +841,7 @@ fn render(ty: Ty, symbols: &Symbols, rests: Option<&[u32]>) -> String {
         _ => None,
     };
     match ty.view() {
-        // A type not yet known is shown as a signature writes one to be
-        // inferred: its number is the checker's, and says nothing.
+        // A flexible variable has no source-level identity.
         View::Var(_) => "_".to_owned(),
         View::Rigid(variable) => format!("'a{variable}"),
         View::Named(name, []) => symbols.spelling(name).to_owned(),
@@ -909,8 +854,8 @@ fn render(ty: Ty, symbols: &Symbols, rests: Option<&[u32]>) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
-        // One parameter needs no parentheses, unless it is a tuple or a
-        // function, whose own would be read as the list's.
+        // Keep parentheses around a lone tuple or function parameter to avoid
+        // changing how it parses.
         View::Function(parameters, result) => match parameters {
             [one] if !matches!(one.view(), View::Tuple(_) | View::Function(..)) => {
                 format!("{} -> {}", show(*one, symbols), show(result, symbols))
@@ -925,9 +870,6 @@ fn render(ty: Ty, symbols: &Symbols, rests: Option<&[u32]>) -> String {
                 show(result, symbols)
             ),
         },
-        // An open row shows its rest as `*`: the tags a caller may add.
-        // A row's tags and a record's fields show in the order of their
-        // names, whatever order checking holds them in.
         View::Variants(tags, tail) => {
             let mut tags: Vec<_> = tags.iter().map(|(name, fields)| (*name, fields)).collect();
             symbols.sort_named(&mut tags);
@@ -942,9 +884,7 @@ fn render(ty: Ty, symbols: &Symbols, rests: Option<&[u32]>) -> String {
                     }
                 })
                 .collect();
-            // A rigid rest is a caller's. Where the definition gives the
-            // row, its body may answer only the tags shown, which is how a
-            // signature writes it, so its rest shows only to tell it apart.
+            // Reveal an implicit tail only when disambiguating two types.
             shown.extend(rest(tail));
             format!("[{}]", shown.join(", "))
         }

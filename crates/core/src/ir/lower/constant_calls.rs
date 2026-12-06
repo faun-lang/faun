@@ -2,7 +2,7 @@
 //! numbers. Lowering writes such a body where the tier above proved every
 //! arm but one unreachable, as a list's tail compared with nothing once
 //! the caller has proven it empty; leaving the call costs its frame and the
-//! arguments worked out for it, and the function, inlined, does nothing.
+//! arguments evaluated for it, and the function, inlined, does nothing.
 
 use std::collections::BTreeMap;
 

@@ -8,7 +8,7 @@
 //! A replacement asks whether anything else holds its buffer, unless
 //! [`super::uniqueness`] knows nothing does: then it writes where the
 //! element lies. A loop rewriting a buffer every time round makes the one it
-//! is handed nothing else's once, on entry, so that each replacement in it
+//! is passed nothing else's once, on entry, so that each replacement in it
 //! is one of those.
 
 mod rewrite;
@@ -266,7 +266,7 @@ fn empty(packed: &Packed, word_bits: u16) -> Vec<u8> {
 
 /// A cell with no fields laid out before the program runs: immortal, so
 /// nothing frees it or counts claims to it, and one stands for every value
-/// made with its constructor. Its descriptor is nought, as it holds nothing.
+/// made with its constructor. Its descriptor is zero, as it holds nothing.
 fn bare(tag: u32, word_bits: u16) -> Vec<u8> {
     let word = usize::from(word_bits / 8);
     let immortal = u64::MAX >> (64 - word_bits);
@@ -432,7 +432,7 @@ impl Shapes {
         &self.packed[shape.index()]
     }
 
-    /// Where `shape`'s descriptor lies, as a word, or nought where it has
+    /// Where `shape`'s descriptor lies, as a word, or zero where it has
     /// none.
     fn descriptor(&self, b: &mut Builder, shape: ShapeId) -> ValueId {
         match self.descriptors[shape.index()] {
@@ -527,7 +527,7 @@ fn inspect(
                 Op::Binary { op, left, right } if source.class(left) == Class::Natural => {
                     needs.insert(helper_for(op, right, divisors));
                     // A shift's distance may be a machine value, read as a
-                    // natural to be handed in.
+                    // natural to be passed in.
                     if matches!(op, Binary::ShiftUp | Binary::ShiftDown)
                         && source.class(right) != Class::Natural
                         && !always_small(source.class(right), config.word_bits)

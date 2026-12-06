@@ -1,48 +1,8 @@
-//! Walks building a list of what they walk, element for element, written
-//! over what they walk.
+//! Reuse a list buffer for element-for-element transformations.
 //!
-//! A walk built front to back, as [`super::forward`] writes `map`, appends
-//! one element to what it has built for each element it takes off what it
-//! walks. Where every element it appends is of the type of those it walks,
-//! what it builds is what it walks with each element replaced, so it may
-//! as well replace them where they are:
-//!
-//! ```text
-//! w(xs, .., built) = match xs            w'(whole, .., n) = match n
-//!   empty => base(built)                   zero => base(whole)
-//!   push(x, rest) =>                       step(m) =>
-//!     .. e ..                                k = length(whole) - n
-//!     w(rest, .., append(built, e))          match drop(whole, k)
-//!                                              empty => base(whole)
-//!                                              push(x, _) =>
-//!                                                .. e ..
-//!                                                w'(replace(whole, k, e), .., m)
-//! ```
-//!
-//! and a call handing `w` nothing built calls `w'(xs, .., length(xs))`.
-//! A buffer nothing else holds is then written where it lies, and a shared
-//! one is copied once, by the first replacement: a walk that built a new
-//! buffer of the same length builds none. The element is read before it is
-//! replaced, and the view `drop` answers is the same buffer from further on,
-//! read no more by then. Only how many are left is counted, and the one to
-//! replace worked out from the length, which replacing keeps: range
-//! analysis then bounds it by a length, where counting it up beside the
-//! count down would ask it to relate the two.
-//!
-//! In-place walks compose. A step going on with what another such walk
-//! made of its rest -- `kick` pairs its head with the bodies after it
-//! through `map_accum`, and goes on with what that answered -- runs the
-//! other on the whole with one fewer left, which starts it at the element
-//! after this one and answers the whole with those replaced; this element
-//! is then written into that. Walks are found to a fixed point, each after
-//! any it goes on through, so chains compose too.
-//!
-//! Only a walk reading what it built nowhere but in appending one element
-//! to it and going round with that, and reading the rest of what it walks
-//! nowhere but in going round on it, is rewritten: the first is what makes
-//! what it built the whole at the end, and the second what leaves the
-//! buffer nothing else's to write. Fusion comes first, since a list fusion
-//! never builds is better than one written in place.
+//! With a unique buffer, replacement needs no allocation. With a shared buffer,
+//! only the first replacement copies it. Run fusion first because it can avoid
+//! the list entirely.
 
 use crate::parameter;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -54,16 +14,14 @@ use super::{
     TypeShape,
 };
 
-/// Rewrite every such walk, and send each call handing it nothing built to
-/// its rewriting.
 pub(crate) fn in_place(program: &mut Program) {
     let recognised = program.recognised().clone();
     let walks = found(program, &recognised);
     let mut operations = HashMap::default();
     let mut placings = HashMap::default();
     let mut entries = HashMap::default();
-    // A walk going on with what another made of its rest was found after
-    // it, so the other is written first.
+    // Dependencies precede their callers so each caller can reuse the rewritten
+    // form.
     for (id, walk) in &walks {
         let Some(&ops) = operations
             .entry(walk.list)
@@ -96,14 +54,11 @@ pub(crate) fn in_place(program: &mut Program) {
     redirect(program, &entries);
 }
 
-/// Every walk this rewrites, each after any walk it goes on with what that
-/// made of its rest.
 fn found(program: &Program, recognised: &Recognised) -> Vec<(FnId, Walk)> {
     let mut walks: Vec<(FnId, Walk)> = Vec::new();
     let mut known: HashMap<FnId, Known> = HashMap::default();
-    // Each round takes only walks no round took, so it goes round at most
-    // once for each definition: a walk whose base case does not answer
-    // what it built is found once, and never becomes known.
+    // Each iteration adds only newly eligible walks, so discovery terminates
+    // after at most one iteration per definition.
     let mut taken: HashSet<FnId> = HashSet::default();
     loop {
         let more: Vec<_> = (0..program.functions().len())
@@ -129,15 +84,12 @@ fn found(program: &Program, recognised: &Recognised) -> Vec<(FnId, Walk)> {
     }
 }
 
-/// Where a walk's answer holds what it built: its whole answer, or one
-/// field of the one constructor it answers with.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum AccumulatorResult {
     Whole,
     Field(CtorId, usize),
 }
 
-/// A walk already found, as another going on with what it made reads it.
 #[derive(Clone, Copy)]
 pub(super) struct Known {
     walked: usize,
@@ -145,10 +97,6 @@ pub(super) struct Known {
     accumulator_result: AccumulatorResult,
 }
 
-/// A walk this rewrites: the parameter it walks and the one it builds in,
-/// of one sequence type, the expressions appending to what it built and
-/// going round, and where it goes on with what another walk made of its
-/// rest, that walk's call.
 struct Walk {
     list: TypeId,
     walked: usize,
@@ -179,14 +127,12 @@ impl Walk {
         let (empty, push) = (shape.empty, shape.push);
         let [nil, cons] = super::walk::split_arms(program, matched.arms, empty, push)?;
         let arity = params.len();
-        // What it walks is read nowhere else, so neither arm reads it.
         if read(program, nil.body, walked) + read(program, cons.body, walked) != 0 {
             return None;
         }
         (0..arity)
             .filter(|&acc| acc != walked && params[acc] == list)
             .find_map(|acc| {
-                // The walk binds the push's fields after its parameters.
                 let rest = arity + shape.recursive;
                 let walk = WalkStep {
                     id,
@@ -226,8 +172,6 @@ fn scan_step(
     steps.builds(program, body)
 }
 
-/// Where the base case `body` answers what was built at `acc`, reading it
-/// nowhere else: as its answer, or as one field of what it builds.
 pub(super) fn find_accumulator_result(
     program: &Program,
     body: Body,
@@ -247,37 +191,26 @@ pub(super) fn find_accumulator_result(
     }
 }
 
-/// How many times `body` reads local `level`, bound before any of it.
 pub(super) fn read(program: &Program, body: Body, level: usize) -> usize {
     super::walk::reads(program, super::walk::within(program, body), level)
 }
 
-/// What a local of a step is, as far as rewriting it goes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum TrackedValue {
-    /// The nth append to what the step built.
     Append(usize),
-    /// The empty sequence.
     Empty,
-    /// What the nth call of a walk found already, on the rest with nothing
-    /// built, answered.
     Inner(usize),
-    /// A field of that answer, taken apart by a match of one arm.
     Field(usize, CtorId, usize),
 }
 
-/// What a step goes on walking: the rest, or what the nth call of another
-/// walk made of it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Going {
     Rest,
     Inner(usize),
 }
 
-/// A step read with the scope of its locals: the appends to what it built,
-/// the calls of walks found already on its rest, how often each local of
-/// either is read where it is in scope, and its calls going round, with
-/// the append each builds in and what each goes on walking.
+/// A rewrite requires one append per element and no independent read of the
+/// remaining input or the output accumulator.
 pub(super) struct Steps<'r> {
     id: FnId,
     walked: usize,
@@ -290,13 +223,9 @@ pub(super) struct Steps<'r> {
     inners: Vec<InnerCall>,
     reads: HashMap<TrackedValue, usize>,
     rounds: Vec<RecursiveCall>,
-    /// An append or a call of another walk that nothing binds.
     unsupported_tail: bool,
 }
 impl<'r> Steps<'r> {
-    /// A step of walk `id`, which walks its parameter `walked` and builds
-    /// in `acc`, binding the rest at `rest`, over a list whose empty one is
-    /// `empty`, before anything of it is read.
     pub(super) fn new(
         WalkStep {
             id,
@@ -326,12 +255,8 @@ impl<'r> Steps<'r> {
 }
 
 impl Steps<'_> {
-    /// Whether the step reads what it built only in appending one element
-    /// to it, each read once, as what a call going round builds in; and
-    /// goes round either always on the rest, reading it nowhere else, or
-    /// once, on what one call of another walk made of the rest, reading
-    /// that and the rest nowhere else: the appends, the calls going round,
-    /// and that other call.
+    /// The append count preserves the input length, and the unused rest lets
+    /// the rewrite reuse the input buffer.
     pub(super) fn builds(self, program: &Program, body: Body) -> Option<StepEdits> {
         let reads = |tracked: TrackedValue| self.reads.get(&tracked).copied().unwrap_or(0);
         let consumed = (0..self.appends.len()).all(|at| {
@@ -373,8 +298,6 @@ impl Steps<'_> {
         })
     }
 
-    /// Read `body`, where `scope` says what each local in scope is, where
-    /// it is anything.
     pub(super) fn body(
         &mut self,
         program: &Program,
@@ -398,8 +321,6 @@ impl Steps<'_> {
         scope.truncate(depth);
     }
 
-    /// Read one expression at the next level `scope` binds, answering what
-    /// it is, where it is anything. A tail binds nothing.
     fn expr(
         &mut self,
         program: &Program,
@@ -427,8 +348,7 @@ impl Steps<'_> {
                 if self.recognised.sequences[callee.index()] == Some(SequenceOperation::Append)
                     && program.atoms(args)[0].0.index() == self.acc =>
             {
-                // An append answering the step outright is read by no
-                // call going round.
+                // An unbound append cannot participate in the recursive step.
                 self.unsupported_tail |= tail;
                 self.appends.push(expr);
                 Some(TrackedValue::Append(self.appends.len() - 1))
@@ -450,8 +370,6 @@ impl Steps<'_> {
         }
     }
 
-    /// Whether a call of `callee` with `args` is one of a walk found
-    /// already, on the rest, with nothing built.
     fn inner_call(
         &self,
         program: &Program,
@@ -467,9 +385,6 @@ impl Steps<'_> {
         })
     }
 
-    /// Read a match's arms, on a local that is `on`: where that is what a
-    /// walk found already answered, and the match has one arm, its fields
-    /// are that answer's.
     fn arms(
         &mut self,
         program: &Program,
@@ -497,8 +412,6 @@ impl Steps<'_> {
         scope.truncate(level);
     }
 
-    /// What the call going round `expr` goes on walking, where it is the
-    /// rest or what a call of another walk made of it.
     fn going(
         &self,
         program: &Program,
@@ -525,8 +438,6 @@ impl Steps<'_> {
     }
 }
 
-/// The recognized operations a rewritten walk over one sequence type
-/// calls, all counting in one natural type: found, or written.
 #[derive(Clone, Copy)]
 pub(super) struct Operations {
     pub count: TypeId,
@@ -548,7 +459,6 @@ impl Operations {
             push, recursive, ..
         } = super::sequence::sequence(program, list)?;
         let element = program.fields(push)[1 - recursive];
-        // The count a length of it already answers in, or any natural.
         let found = recognised.sequence_over(program, SequenceOperation::Length, &[list]);
         let count = match found {
             Some(length) => program.function(length).result,
@@ -586,13 +496,8 @@ impl Operations {
     }
 }
 
-/// `w'`: the walk `id` replacing what it walks where it lies.
-///
-/// Its parameters are the walk's, with the whole of what it walks for the
-/// list and how many are left to replace for what it built. The one to
-/// replace next is as far from the end as that: worked out from the
-/// length, which replacing keeps, rather than counted, so that range
-/// analysis bounds it by a length with nothing to relate.
+/// Derive the index from the length and the remaining count so range analysis
+/// can bound it without tracking a relation between two counters.
 fn placed(
     program: &mut Program,
     id: FnId,
@@ -605,8 +510,6 @@ fn placed(
         params[walk.acc] = parameter("left".to_owned(), ops.count);
     });
     let param = |at: usize| Atom(Local::at(at));
-    // Each local of the walk's own, where the rewriting has it: what it
-    // built is the whole, by the time either reads it.
     let mut locals: Vec<_> = (0..arity).map(param).collect();
     locals[walk.acc] = param(walk.walked);
     let rewriting = Rewriting {
@@ -635,19 +538,14 @@ fn placed(
     placed
 }
 
-/// The walk being written again as `placed`, and where `placed` has each
-/// local of the walk's own.
 struct Rewriting<'w> {
     walk: &'w Walk,
     ops: Operations,
     placed: FnId,
     locals: Vec<Atom>,
-    /// The call of another walk the step goes on with what it made of the
-    /// rest, and that walk's rewriting.
     inner: Option<RewrittenCall>,
 }
 
-/// A walk's rewriting, and where it walks and builds.
 #[derive(Clone, Copy)]
 struct Placement {
     walked: usize,
@@ -695,7 +593,6 @@ struct RewrittenOperands {
 }
 
 impl Rewriting<'_> {
-    /// The walk's base case, whose first binding takes `level`.
     fn base(&self, program: &mut Program, level: usize) -> Body {
         copy::body(
             program,
@@ -706,9 +603,6 @@ impl Rewriting<'_> {
         )
     }
 
-    /// Where some are left: the element as far from the end as that,
-    /// taken off the whole, and the walk's step on it. The step binds one
-    /// fewer left at `arity`.
     fn step(&self, program: &mut Program, arity: usize) -> Body {
         let param = |at: usize| Atom(Local::at(at));
         let (whole, left, fewer) = (param(self.walk.walked), param(self.walk.acc), param(arity));
@@ -753,13 +647,8 @@ impl Rewriting<'_> {
     }
 }
 
-/// An expression of the walk's step, copied into `w'`. An append to what
-/// it built is the element alone, which going round writes; a call of
-/// another walk on the rest, with nothing built, is its rewriting on the
-/// whole, with one fewer left, which starts it at the element after this
-/// one; and going round replaces the element in what it goes on with --
-/// the whole, or what the other walk made of it -- and goes round as `w'`
-/// with one fewer left.
+/// Read the element before replacing it so the temporary view can be released
+/// before the write.
 fn rewritten(
     program: &mut Program,
     scope: &mut Scope,
@@ -808,8 +697,6 @@ fn rewritten(
     )
 }
 
-/// `w` called with nothing built: `w'` on the whole, all of it left. Its
-/// parameters are `w`'s, so a call is sent to it as it stands.
 fn entry(program: &mut Program, id: FnId, walk: &Walk, ops: Operations, placed: FnId) -> FnId {
     let entry = program.declare_variant(id, "enter", |_| {});
     program.define(entry, |b, args| {
@@ -821,8 +708,6 @@ fn entry(program: &mut Program, id: FnId, walk: &Walk, ops: Operations, placed: 
     entry
 }
 
-/// Send each call of a rewritten walk handing it nothing built to its
-/// entry, in place.
 fn redirect(program: &mut Program, entries: &HashMap<FnId, (usize, FnId)>) {
     if entries.is_empty() {
         return;
@@ -844,9 +729,6 @@ fn redirect(program: &mut Program, entries: &HashMap<FnId, (usize, FnId)>) {
     }
 }
 
-/// Every call in `body` of a rewritten walk whose operand for what it
-/// built was written as the empty sequence, and the entry to send it to.
-/// `written` says what wrote each local so far, where a binding did.
 fn find_empty_calls(
     program: &Program,
     entries: &HashMap<FnId, (usize, FnId)>,

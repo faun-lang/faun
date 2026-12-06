@@ -230,7 +230,7 @@ impl Specializer<'_> {
     }
 
     /// The literal building what `from_nat` answers `Ok` with for the
-    /// number `written` at `expected`, refused where it answers `Err`.
+    /// number `written` at `expected`, rejected where it answers `Err`.
     pub(super) fn narrowed(
         &self,
         module: ModuleId,

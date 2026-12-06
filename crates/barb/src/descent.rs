@@ -58,13 +58,13 @@ pub(crate) fn descend(program: &mut Program) {
 }
 
 /// Where a definition of the shape takes its two numbers down, and the
-/// arms answering once one of them is nought.
+/// arms answering once one of them is zero.
 struct Descent {
     number: TypeId,
     /// The parameters taken down, the first the one matched first.
     first: usize,
     second: usize,
-    /// What answers where the first is nought, and where only the second is.
+    /// What answers where the first is zero, and where only the second is.
     first_empty: Body,
     second_empty: Body,
     /// The constructors, in the order a match on the type takes them.

@@ -1,16 +1,11 @@
 use super::{Checker, Coverage, CoverageRow, Reading, Symbol, Ty, View, h, show};
 
 impl Checker<'_> {
-    /// Close every open tag row the patterns take apart without a catch-all.
+    /// Close a tag row when its patterns enumerate all accepted tags.
     ///
-    /// A tag pattern only says the scrutinee holds that tag, so an unsigned
-    /// `f(A) -> 1` and `f(B) -> 2` infer a row holding at least `A` and
-    /// `B`. Left open, a caller could hand `f` a `C` no clause matches. Where
-    /// every row matching here names a tag, and none takes whatever else
-    /// comes, the row is exactly the tags there are clauses for. A guarded
-    /// catch-all takes nothing, since its guard may fail. A rigid tail is a
-    /// caller's to fill, so it cannot be closed: that match needs a
-    /// catch-all.
+    /// Without closure, clauses for only `A` and `B` would still let callers
+    /// pass a `C`. A guard may fail, so its pattern cannot cover remaining
+    /// tags. A rigid tail belongs to the caller and requires a catch-all.
     pub(super) fn close_rows(
         &mut self,
         ty: &Ty,
@@ -119,7 +114,7 @@ impl Checker<'_> {
             }
             View::Record(fields, _) => {
                 for (name, field) in fields {
-                    // A record pattern not naming the field takes any.
+                    // An omitted record field matches any value.
                     let column = rows
                         .iter()
                         .filter_map(|CoverageRow { pattern, coverage }| match pattern {
@@ -158,8 +153,7 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// [`Self::close_rows`] for each field of the rows one constructor or
-    /// tag took apart.
+    /// Apply [`Self::close_rows`] to each constructor or tag field.
     pub(super) fn close_fields(
         &mut self,
         fields: &[Ty],
@@ -180,8 +174,8 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// A pattern as what it matches: a list as the constructors it stands
-    /// for, and a claimed word as the reading it took.
+    /// Expand list constructors and use the checker decision for ambiguous
+    /// names.
     pub(super) fn desugared(&self, pattern: h::Pattern) -> h::Pattern {
         if let h::Pattern::As(_, pattern) = pattern {
             return self.desugared(*pattern);

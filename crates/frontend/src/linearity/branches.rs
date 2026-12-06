@@ -5,7 +5,7 @@ use super::{
 };
 
 impl Walk<'_, '_> {
-    /// A condition worked out: what is held where it holds, which a test
+    /// A condition evaluated: what is held where it holds, which a test
     /// in it holding takes apart into the names it binds, and where it
     /// fails. Along `&` and `|` each side is a condition, the right worked
     /// out only where the left has not decided.
@@ -23,7 +23,7 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// `left & right`: the right worked out where the left holds.
+    /// `left & right`: the right evaluated where the left holds.
     pub(super) fn both(&mut self, condition: &d::Expr, left: &d::Expr, right: &d::Expr) -> Outcome {
         let left = self.condition(left);
         self.set(&left.on_true);
@@ -40,7 +40,7 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// `left | right`: the right worked out where the left fails.
+    /// `left | right`: the right evaluated where the left fails.
     pub(super) fn either(
         &mut self,
         condition: &d::Expr,
@@ -73,7 +73,7 @@ impl Walk<'_, '_> {
     }
 
     /// A test, `value is pattern`, its rows each a choice of the pattern's
-    /// alternatives. Where it holds, the value is taken apart if the
+    /// alternatives. Where it holds, the value is destructured if the
     /// pattern names a part holding a resource; where it fails, it is as
     /// it was. Either way, a value the test shows to hold no resource holds
     /// none.
@@ -106,7 +106,7 @@ impl Walk<'_, '_> {
     }
 
     /// What a test or arms look at, held: the held thing a local names, or
-    /// what the value works out, held by nothing named.
+    /// what the value evaluates, held by nothing named.
     pub(super) fn subject(&mut self, value: &d::Expr) -> Option<usize> {
         if !self.facts.carries(value.ty) {
             self.lend(value);
@@ -209,7 +209,7 @@ impl Walk<'_, '_> {
         states
     }
 
-    /// Two ways a condition goes on, met: what one used up the other must
+    /// Two ways a condition continues, met: what one consumed the other must
     /// have too.
     pub(super) fn met(
         &mut self,
@@ -222,9 +222,9 @@ impl Walk<'_, '_> {
         self.states()
     }
 
-    /// An `if`: its condition worked out, its `then` walked from where it
+    /// An `if`: its condition evaluated, its `then` walked from where it
     /// holds and its `else` from where it fails, and what either answers is
-    /// what the `if` is worth. What one branch uses up the other must too,
+    /// what the `if` is worth. What one branch consumes the other must too,
     /// since after the `if` it is gone or held, not both.
     pub(super) fn branches(
         &mut self,
@@ -281,7 +281,7 @@ impl Walk<'_, '_> {
 
     /// The branches walked, each what it left and whether it left the way
     /// it was on, met with the one walked last, whose states are the
-    /// current ones: those that went on must agree, and one that left has
+    /// current ones: those that continued must agree, and one that left has
     /// no say.
     pub(super) fn joined(&mut self, expr: &d::Expr, others: Vec<BranchState>, last: BranchFlow) {
         let mut flow = last;
@@ -300,7 +300,7 @@ impl Walk<'_, '_> {
 
     /// An `is` with arms: each arm walked from what was held before it, as
     /// an `if`'s branches are, its pattern taking the value apart as a
-    /// test's does and its guard worked out; every arm must use up what
+    /// test's does and its guard evaluated; every arm must consume what
     /// the others do.
     pub(super) fn arms(&mut self, expr: &d::Expr, value: &d::Expr, arms: &[d::Arm]) -> Vec<Origin> {
         let whole = self.subject(value);
@@ -318,7 +318,7 @@ impl Walk<'_, '_> {
             }
             // Each row asks the arm's guard after its own literals', and the
             // rows bind the same names, so what the first's guard takes
-            // apart every row's does: it is worked out as a condition, and
+            // apart every row's does: it is evaluated as a condition, and
             // the others looked at.
             for guard in arm.rows.iter().skip(1).filter_map(|row| row.guard.as_ref()) {
                 self.lend(guard);
@@ -356,7 +356,7 @@ impl Walk<'_, '_> {
     }
 
     /// What one branch left, `taken`, agreed with what the one walked last
-    /// left, refusing what one used up and the other did not.
+    /// left, rejecting what one consumed and the other did not.
     pub(super) fn agreed(&mut self, expr: &d::Expr, taken: Vec<State>) {
         for (at, yes) in taken.into_iter().enumerate() {
             self.slots[at].state = match (yes, self.slots[at].state) {
@@ -373,7 +373,7 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// A resource held at `slot` used up at `gone`, in one branch of the
+    /// A resource held at `slot` consumed at `gone`, in one branch of the
     /// `if` at `expr` and not the other, or one arm and not another.
     pub(super) fn one_branch(&self, expr: &d::Expr, slot: usize, gone: Place) -> ResourceError {
         let resource = self.facts.called(self.resource_of(slot), "resource");

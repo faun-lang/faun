@@ -4,13 +4,10 @@ use super::{
     ValueId, W, Width, byte_offset, minimum_capacity, number,
 };
 
-/// What every routine here calls on.
 #[derive(Clone, Copy)]
 pub(super) struct Runtime {
     pub(super) claims: Claims,
-    /// Releases a buffer.
     pub(super) release: FunctionId,
-    /// Gives up the block an object lies in.
     pub(super) block: FunctionId,
     pub(super) allocate: FunctionId,
     pub(super) small: Option<FunctionId>,
@@ -52,8 +49,7 @@ impl Runtime {
         b.store(Width::Word, object, Offset::Words(HIGH), high);
     }
 
-    /// Reserve the destination before copying. Scalar layouts can use a fixed
-    /// slot. Larger requests and outstanding owners fall back to the heap.
+    /// Scalar layouts can use a fixed slot before asking the arena to grow.
     pub(super) fn destination(
         self,
         b: &mut Builder,
@@ -101,9 +97,8 @@ impl Runtime {
         placed: Placed,
     ) -> ValueId {
         let (fresh, capacity, stride, descriptor) = self.destination(b, total, layout);
-        // Where the elements end is where they start and how many there
-        // are: said outright for each placing, the end of the buffer or
-        // the count, rather than added back up from the start.
+        // Use the buffer end or element count directly to avoid recomputing the
+        // end.
         let (first, at, high) = match placed {
             Placed::AtEnd => {
                 let first = b.binary(Binary::Sub, capacity, total);
@@ -184,7 +179,6 @@ pub(super) fn copy_run(
     });
 }
 
-/// The greater of two words.
 fn greater(b: &mut Builder<'_>, left: ValueId, right: ValueId) -> ValueId {
     let less = b.compare(Relation::Less, left, right);
     b.if_(less, &[W], |b| b.yield_(&[right]), |b| b.yield_(&[left]))[0]
@@ -233,13 +227,11 @@ pub(super) fn in_place(
     )[0]
 }
 
-/// The lesser of two words.
 fn lesser(b: &mut Builder<'_>, left: ValueId, right: ValueId) -> ValueId {
     let less = b.compare(Relation::Less, left, right);
     b.if_(less, &[W], |b| b.yield_(&[left]), |b| b.yield_(&[right]))[0]
 }
 
-/// Where element `index` of `object` begins, its elements `stride` apart.
 pub(super) fn element_at(
     b: &mut Builder<'_>,
     object: ValueId,
@@ -256,7 +248,8 @@ const SMALL_BYTES: u64 = 256;
 const SCALAR_BUFFERS: u64 = 3;
 
 /// A bounded alternative to arena growth for short scalar sequences.
-/// Slots share the regular buffer header and are outside the heap arena ring. A claim of
+/// Slots share the regular buffer header and are outside the heap arena ring. A
+/// claim of
 /// zero makes a slot available. Every other count has its normal ownership
 /// meaning, including in-place writes when only one sequence holds the slot.
 pub(super) fn scalar_workspace(p: &mut Program, heap: FunctionId) -> FunctionId {
@@ -312,9 +305,7 @@ pub(in crate::ir) fn acquire_input(
     let first = b.address_of(storage);
     let offset = number(b, (ELEMENTS * 8 + limit).next_multiple_of(8));
     let second = byte_offset(b, first, offset);
-    // A slot is laid out as `allocate` lays out a fresh buffer, whatever
-    // the last sequence it held left in it: holding nothing, so nothing
-    // reads a run of it as already written, and describing nothing.
+    // A reused slot must start with no owned elements or descriptor.
     let object = |b: &mut Builder, at: ValueId| {
         let one = number(b, 1);
         let none = number(b, 0);
@@ -351,11 +342,6 @@ pub(in crate::ir) fn acquire_input(
     )[0]
 }
 
-/// The bytes each element of a buffer one `stride` apart is allocated: its
-/// stride, and a byte for an element that takes none, so that a sequence
-/// is never longer than the memory holding it is bytes, which is what
-/// bounds a length by a target's address space
-/// ([`crate::platform::Routines::length`]).
 fn allocated_stride(b: &mut Builder<'_>, stride: ValueId) -> ValueId {
     let zero = number(b, 0);
     let none = b.compare(Relation::Equal, stride, zero);
@@ -443,10 +429,7 @@ pub(super) fn define_release(program: &mut Program, runtime: Runtime) {
     });
 }
 
-/// `seq.reserve.n(object, start, len)`: room for one element of `element`
-/// before the sequence of `len` from `start` of a buffer whose claim this
-/// takes, answering a buffer nothing else holds whose element before where
-/// the sequence then starts holds no claim.
+/// The returned buffer must be unshared with space before the sequence.
 pub(super) fn define_reserve(
     program: &mut Program,
     id: FunctionId,
@@ -466,9 +449,8 @@ pub(super) fn define_reserve(
             both,
             &[A],
             |b| {
-                // Nothing else can see this buffer, so the element in front
-                // of the sequence is ours: free it of whatever a longer
-                // sequence left there, and count it as held from now on.
+                // The unshared buffer can still own a claim left by a longer
+                // sequence.
                 if descriptor.is_some() {
                     let slot = b.binary(Binary::Sub, start, one);
                     runtime.claim_slots(b, object, (slot, start));
@@ -476,8 +458,7 @@ pub(super) fn define_reserve(
                 b.yield_(&[object]);
             },
             |b| {
-                // Shared, or with no room in front: copy the sequence to the
-                // end of a buffer with as much room again in front.
+                // Copy when the buffer is shared or lacks space at the front.
                 let layout = (element, descriptor);
                 let total = b.binary(Binary::Add, len, one);
                 let fresh = runtime.grown(
@@ -494,8 +475,6 @@ pub(super) fn define_reserve(
     });
 }
 
-/// A layout's stride and descriptor, known before the program runs, as the
-/// words a buffer's header holds them in.
 fn static_layout(
     b: &mut Builder<'_>,
     element: &Packed,
@@ -512,7 +491,6 @@ fn static_layout(
     (stride, described)
 }
 
-/// Define the copies growing by another sequence's elements calls.
 pub(super) fn define_copies(program: &mut Program, runtime: Runtime, reversed: &[u64]) -> Copies {
     let copy = program.declare("seq.copy", &[A, A, W, A], &[]);
     define_copy(program, copy, runtime);
@@ -618,14 +596,7 @@ pub(super) fn define_after(
     });
 }
 
-/// `seq.own.n(object, start, len, index)`: a buffer nothing else holds
-/// holding the sequence of `len` from `start` of `object`, whose claim this
-/// takes, with what its element `index` holds given up, free to write.
-///
-/// One nothing else holds is the answer. Otherwise its elements are copied
-/// to the end of one with as much room again in front, and at least
-/// [`MINIMUM_CAPACITY`], as a push would, each claimed again, and the
-/// copy's element `index` gives up what it was just claimed for.
+/// Copy before replacing an element if another sequence shares the buffer.
 pub(super) fn define_own(
     program: &mut Program,
     id: FunctionId,
@@ -725,8 +696,7 @@ fn moved(
     (read, write): (ValueId, ValueId),
     (stride, strides): (ValueId, &[u64]),
 ) {
-    // Only the widths elements copied so have, and only where a word has
-    // room for the test: a 16-bit machine's call is smaller than its tests.
+    // On a 16-bit target, the call is smaller than the width tests it replaces.
     let widths: Vec<(u64, Width)> = [
         (1, Width::Byte),
         (2, Width::Bits16),
@@ -804,8 +774,6 @@ fn define_reverse(program: &mut Program, id: FunctionId, word_bits: u16) {
     });
 }
 
-/// Exchange the bytes from `from` to `to` of the elements at `low` and
-/// `high`, `step` bytes of `width` at a time.
 fn exchange(
     b: &mut Builder<'_>,
     (low, high): (ValueId, ValueId),
@@ -891,8 +859,6 @@ fn each_claim(
     );
 }
 
-/// One where the descriptor at `descriptor` lists one claim alone, a
-/// natural.
 fn one_natural(b: &mut Builder<'_>, descriptor: ValueId) -> ValueId {
     let count = b.load(Width::Word, descriptor, Offset::Words(0));
     let kind = b.load(Width::Word, descriptor, Offset::Words(2));
@@ -904,8 +870,6 @@ fn one_natural(b: &mut Builder<'_>, descriptor: ValueId) -> ValueId {
     })
 }
 
-/// Do `each` with where each element from `from` up to `to` lies, as
-/// `element` says.
 fn each_element(
     b: &mut Builder<'_>,
     (from, to): (ValueId, ValueId),
@@ -924,12 +888,7 @@ fn each_element(
     });
 }
 
-/// `seq.give(object, descriptor, from, to)` gives up the claims elements
-/// `from` up to `to` of `object` hold, and `seq.claim(dest, count, stride,
-/// descriptor)` takes another claim to what each of the `count` elements
-/// from `dest`, `stride` apart, holds, as the descriptor, never nought,
-/// lists them: one routine each, which every release and copy of elements
-/// holding claims calls.
+/// The release routine requires a nonzero descriptor.
 pub(super) fn define_claims(program: &mut Program, runtime: Runtime) {
     let word_bits = runtime.word_bits();
     program.define(runtime.giving, |b, args| {

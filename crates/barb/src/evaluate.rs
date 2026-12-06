@@ -104,7 +104,7 @@ impl Evaluator<'_> {
         fields: &[OwnedConstant],
         budget: &mut Budget,
     ) -> Option<Evaluation> {
-        // A number handed on as a list's length is that number.
+        // A number forwarded as a list's length is that number.
         if super::split::as_length(self.program, called) {
             return Some(Ok(fields[0].clone()));
         }
@@ -216,10 +216,10 @@ impl Evaluator<'_> {
     /// `parent_local_count` locals belong to what is evaluating it.
     ///
     /// A tail taking a match's arm, or calling a definition answered by
-    /// walking its body, goes on into that body here, in a loop rather than
+    /// walking its body, continues into that body here, in a loop rather than
     /// a level deeper: a loop as long as its input costs work, which the
     /// budget bounds, but not depth, which bounds what is nested. A call
-    /// goes on in `env` where nothing before it is kept, and in a new one
+    /// continues in `env` where nothing before it is kept, and in a new one
     /// otherwise.
     fn run(
         &self,

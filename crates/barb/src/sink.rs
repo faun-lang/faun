@@ -32,7 +32,7 @@ use super::{Arm, Atom, Body, Expr, ExprId, FnId, Local, Program};
 const MOST: usize = 16;
 
 /// Put each run of bindings a match's answer waits behind in each arm of
-/// what takes it apart, in every definition.
+/// what destructures it, in every definition.
 pub(crate) fn sink(program: &mut Program) {
     let recognised = program.recognised().clone();
     let mut bodies = Vec::new();
@@ -75,7 +75,7 @@ fn anywhere(program: &Program, recognised: &Recognised, body: Body, base: usize)
         || nested(body.tail, base + bindings.len())
 }
 
-/// Where `body`, whose first binding takes `base`, ends by taking apart a
+/// Where `body`, whose first binding takes `base`, ends by destructuring a
 /// match it bound, each of whose arms builds a constructor, behind a few
 /// bindings that work out only numbers and constructors and do not read
 /// it: the match's place among the bindings.
@@ -113,7 +113,7 @@ fn sinkable(program: &Program, recognised: &Recognised, body: Body, base: usize)
     (!read).then_some(at)
 }
 
-/// Whether `expr` works out nothing but numbers and constructors, adding
+/// Whether `expr` evaluates nothing but numbers and constructors, adding
 /// how many expressions it holds to `size`.
 fn pure(program: &Program, recognised: &Recognised, expr: ExprId, size: &mut usize) -> bool {
     *size += 1;

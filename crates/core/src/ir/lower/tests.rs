@@ -125,7 +125,7 @@ fn flattens_products_inside_tagged_unions() {
         let main = source.declare("main", &[], nat);
         source.define(main, |b, _| {
             b.call(run, &[]);
-            // `value` is handed both, so which one it is is asked.
+            // `value` is passed both, so which one it is is asked.
             let none = b.con(none, &[]);
             b.call(value, &[none]);
             b.known(zero)
@@ -757,7 +757,7 @@ fn boxes_wide_and_recursive_products() {
 }
 
 /// A product built into a known value counts as built: its fields are as
-/// wide as the constant's, not only as the ones the program works out.
+/// wide as the constant's, not only as the ones the program evaluates.
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -834,7 +834,7 @@ fn includes_constant_products_in_field_bounds() {
 }
 
 /// A field carried round a recursion grows each time round, so what it can
-/// hold is only known once the walk stops going round: reading it back is
+/// hold is only known once the walk stops iterating: reading it back is
 /// never narrower than the last value put there.
 #[test]
 #[expect(
@@ -886,7 +886,7 @@ fn keeps_recursively_growing_product_field_wide() {
 
     let facts = barb::test_support::analyze(&source);
     // The walk settles, and the total's field widened to anything on the
-    // way; the count beside it stays nought.
+    // way; the count beside it stays zero.
     assert_eq!(facts.result_bounds(main), barb::Bounds::at(0));
     assert_eq!(facts.field_bounds(&source, s, 1).width(), None);
     assert_eq!(facts.field_bounds(&source, s, 0), barb::Bounds::at(0));
@@ -920,7 +920,6 @@ fn wrapped_bytes(
         .unwrap()
 }
 
-/// `write!` is handed the bytes inside: the wrapper is read through.
 #[test]
 fn passes_wrapped_string_as_bytes() {
     let mut source = barb::Program::default();
@@ -949,7 +948,7 @@ fn passes_wrapped_string_as_bytes() {
     barb::test_support::validate(&source).unwrap();
 
     // The string is lowered as a value too, which nothing reads once the
-    // call is handed its bytes, so only those are left.
+    // call is passed its bytes, so only those are left.
     let machine = crate::ir::optimize(&lower_built(&source, &Routines::builtin()).unwrap());
     assert_eq!(machine.data(), b"hi\n");
 }

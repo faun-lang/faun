@@ -3,7 +3,7 @@
 //!
 //! A definition taking one number, or one number wrapped, and answering a
 //! natural is read into terms: what calls it makes are followed into their
-//! bodies, a call whose every input is known is worked out, and a wrapper is
+//! bodies, a call whose every input is known is evaluated, and a wrapper is
 //! looked through. The terms are then read as arithmetic modulo two to the
 //! power of a width, and recognized where they are the count Hacker's
 //! Delight gives, without a loop:
@@ -12,12 +12,12 @@
 //!   summed by one multiplication, `(bytes * 0x0101..) >> (width - 8)`, or
 //!   for a byte the nibbles summed;
 //! - **trailing zeros:** the count of ones of `!w & (w - 1)`, the bits below
-//!   the lowest set one, all of them for nought;
+//!   the lowest set one, all of them for zero;
 //! - **leading zeros:** the width less the count of ones of the word with
 //!   its highest set bit copied into every place below it, by or-ing it
 //!   with itself moved down by each power of two below the width.
 //!
-//! Each holds at nought: nought has no ones, and the width for either count
+//! Each holds at zero: zero has no ones, and the width for either count
 //! of zeros. Nothing is recognized by its name, and anything spelled
 //! another way -- a loop clearing the lowest set bit until none is left, a
 //! table of bytes -- is not recognized, and runs its body as written.
@@ -38,10 +38,10 @@ pub enum Count {
     /// How many bits are set.
     Ones,
     /// How many bits are clear below the lowest set one: the width for
-    /// nought.
+    /// zero.
     TrailingZeros,
     /// How many bits are clear above the highest set one: the width for
-    /// nought.
+    /// zero.
     LeadingZeros,
 }
 
@@ -59,7 +59,7 @@ impl Count {
 
 /// A count of the bits of a number below two to the power of `bits`.
 ///
-/// The width is one of 8, 16, 32 and 64, and the answer a natural of at
+/// The width is one of 8, 16, 32 and 64, and the result a natural of at
 /// most `bits`. The input must fit in `bits`; Facts checks that range
 /// before exposing it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -254,7 +254,7 @@ impl Reader<'_> {
         self.body(arm.body, inner)
     }
 
-    /// A call worked out where everything it is handed is known, an
+    /// A call evaluated where everything it is passed is known, an
     /// operation where it is one, and otherwise its body, followed.
     fn call(&mut self, callee: FnId, args: Vec<Rc<Term>>) -> Option<Rc<Term>> {
         if let Some(known) = known_all(&args) {

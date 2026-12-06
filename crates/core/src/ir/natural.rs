@@ -1,58 +1,14 @@
-//! Shared machine-IR natural arithmetic on digits a word wide.
+//! Shared machine IR for natural arithmetic.
 //!
-//! A natural is held in a word. One below half a word is an immediate: the
-//! word is twice the number, so its lowest bit is clear, it is no object,
-//! and it holds no claim. Anything larger is an object, named by its
-//! address and one: every block and constant starts on a word, so its
-//! address is even and the handle naming it odd, and an object may lie
-//! anywhere memory is. Numbers are the common case and objects the rare
-//! one, so the tag falls where arithmetic needs no correction -- a sum of
-//! immediates is the immediate of the sum, and so is a remainder -- and the
-//! one taken off a handle is taken where a digit routine starts, which reads
-//! the object's digits a word at a time from there. Every natural is held
-//! the one way its size says, so an immediate is always the smaller of an
-//! immediate and an object, and immediates are ordered as the words holding
-//! them are. Most numbers a program counts with are
-//! small, so most arithmetic allocates nothing: each routine answers two
-//! immediates itself where the answer is one, and legalization writes that
-//! case where it calls one. Otherwise an immediate operand is boxed for as
-//! long as the digit routine reading it takes, and a result small enough is
-//! answered as an immediate.
-//!
-//! Inputs are borrowed; every natural result owns a claim, which for an
-//! immediate is nothing. The caller must release it. Objects have three
-//! target-word headers: total block bytes, reference count, and normalized
-//! digit count. Each digit is a word, and the least significant comes
-//! first, so a number takes as few loop steps as a word holds it in.
-//!
-//! Nothing here asks a target for more than a word's arithmetic, which
-//! wraps: digits are added, taken and multiplied as the `digits` module says.
-//!
-//! Division is Knuth's algorithm D, a digit of the quotient at a time, each
-//! estimated from the top digits and corrected, the top digits read as both
-//! operands scaled so the divisor's top bit is set would hold them, though
-//! neither is: the remainder is what is left. By a single digit it is short division,
-//! which scales the dividend as it reads it and allocates only the quotient.
-//! Static objects have an all-ones count. Mortal objects live in a private,
-//! reusable, coalescing heap, none of which is in the image: where it grows,
-//! the target's `grow` gives it its first arena on the first allocation and
-//! a new one at least as large as the heap so far (on a 16-bit target, a
-//! quarter as large) each time it is full, or,
-//! where that is more than the target has, as much as is wanted; where it
-//! does not, it is a fixed arena in the globals. Where there is no more,
-//! exhaustion exits with status two. A block comes back with its digits unwritten: every
-//! routine writes each digit before it reads it, the product's first row
-//! too.
-//!
-//! Retain requires a live borrowed object; release requires an owned claim.
-//! Both reject a zero reference count with exit(2), helping expose invalid
-//! lifetime schedules. This does not validate arbitrary pointers or stale
-//! pointers whose storage has already been reused. They count objects --
-//! cells and buffers share them -- so a natural, which may be an immediate,
-//! is retained and released through `Library::retain_value` and
-//! `Library::release_value`, which look first.
+//! The low bit distinguishes a doubled immediate from a tagged object.
+//! The tag lets immediate sums and remainders avoid correction.
+//! Results are owned. Inputs are borrowed.
+//! An object header stores block size, refcount, and normalized digit count.
+//! Digits are target words in order of increasing significance.
+//! Static objects have an all-ones reference count.
+//! Division uses Knuth's algorithm D.
+//! Retain requires a live object. Release requires ownership.
 
-// The generated arithmetic follows the usual a/b, i/j, carry notation.
 #![allow(clippy::many_single_char_names)]
 
 mod runs;
@@ -90,14 +46,12 @@ use super::{
 use runs::Runs;
 pub use runs::{DIGIT_RUNS, Run};
 
-/// How the runtime allocates heap space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeapGrowth {
     Fixed,
     Dynamic,
 }
 
-/// How reference count changes are emitted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReferenceCounts {
     Calls,
@@ -111,46 +65,23 @@ pub enum ReferenceCounts {
 )]
 pub struct Config {
     pub word_bits: u16,
-    /// The first arena a heap that grows asks the target for, or all of a
-    /// heap that does not, which is then in the globals. A 16-bit heap that
-    /// grows counts itself this large from the start and asks for a quarter
-    /// of it, or of what it has, each time it is full.
+    /// A growing 16-bit heap starts from this budget and grows by a quarter.
     pub heap_bytes: usize,
-    /// Whether the heap asks the target for more when it is full, rather
-    /// than exiting. A target whose `grow` has nothing to bound it says no.
+    /// Targets without a bound on their growth request leave this disabled.
     pub growth: HeapGrowth,
-    /// Whether the case of two immediates is written where a sum, a monus
-    /// or an order is asked, rather than left to the call it saves: faster
-    /// wherever a count goes round a loop, and larger at every site.
+    /// Inlining speeds up loop counters at the cost of code size.
     pub inline_small: bool,
-    /// Whether a claim taken or given up is counted where it is asked,
-    /// leaving to the call only a count that fails, an immortal's, and the
-    /// last claim, which frees: faster wherever a value is shared or let
-    /// go, and larger at every site.
+    /// Inlining speeds up ownership changes at the cost of code size.
     pub reference_counts: ReferenceCounts,
-    /// Whether each layout two sequences are joined in has a routine the
-    /// joins call, which also grows the second at its front where the first
-    /// has no room after it: a sequence built by joining pieces before it,
-    /// `[x].concat(built)`, is then copied a bounded number of times rather
-    /// than at every piece. A program joining nothing is unchanged, and one
-    /// that joins is larger by the routine. Its calls take six values and
-    /// answer two, so a target whose calls carry fewer says no.
+    /// Growing the second sequence at its front gives repeated prepends bounded
+    /// copying.
+    /// The join routine requires six arguments and two results.
     pub join_routines: bool,
-    /// Whether the target runs the loops over a natural's digits -- a sum
-    /// or a difference of two runs, and a run times a digit, written or
-    /// added or taken from another -- as routines of its own, keeping each
-    /// carry where its machine keeps one, rather than having them written
-    /// here a word at a time. See [`DIGIT_RUNS`].
+    /// Target routines can keep carry in machine flags between digits.
+    /// See [`DIGIT_RUNS`].
     pub digit_runs: bool,
-    /// Whether a heap that grows keeps a list of free blocks for each small
-    /// size: a block whose last claim goes is put on its size's, and an
-    /// allocation of that size takes it back at once rather than searching
-    /// the heap, which walks every live block between where the search
-    /// starts and the first free one large enough. Before the heap would
-    /// grow, the lists are given back to the search, which joins them as
-    /// it joins any free blocks, so they never make it grow. Faster where
-    /// a program frees and allocates as it goes, and larger by the lists'
-    /// routines.
+    /// Size lists avoid scanning live blocks and return free blocks before heap
+    /// growth.
     pub size_classes: bool,
 }
 
@@ -163,10 +94,7 @@ pub(super) enum Helper {
     Mul,
     Div,
     Mod,
-    /// A quotient by a divisor known to fit a word, which only short
-    /// division ever answers.
     DivWord,
-    /// The same, for a remainder.
     ModWord,
     Compare,
     FromWord,
@@ -174,9 +102,7 @@ pub(super) enum Helper {
     And,
     Or,
     Xor,
-    /// A natural moved up a worked-out number of places.
     ShiftUp,
-    /// A natural moved down a worked-out number of places.
     ShiftDown,
 }
 
@@ -211,7 +137,6 @@ impl Helper {
     pub(super) const fn arithmetic(op: Binary) -> Self {
         match op {
             Binary::Add => Self::Add,
-            // A natural's subtraction is already truncated.
             Binary::Sub | Binary::Monus => Self::Sub,
             Binary::Mul => Self::Mul,
             Binary::Div => Self::Div,
@@ -249,24 +174,19 @@ impl<const N: usize> From<[Helper; N]> for Needs {
     }
 }
 
-/// Which natural operations [`Library::inline`] writes the immediate case of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Inline {
     Add,
     Monus,
 }
 
-/// Claims counted where they are taken and given up, as
-/// [`Config::reference_counts`] says: the count is moved here where it stays
-/// between one and the most, which is where it neither fails, nor is an
-/// immortal's, nor frees what it counts, and any other is left to a call.
+/// Inline counting leaves invalid, immortal, and last references to the
+/// fallback.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Counting {
-    /// The count an immortal object holds, which no claim changes.
     immortal: u64,
 }
 
-/// Whether a claim is taken or given up.
 #[derive(Clone, Copy)]
 enum Claim {
     Take,
@@ -274,15 +194,12 @@ enum Claim {
 }
 
 impl Counting {
-    /// Take another claim to the object at `at`, from one to two short of
-    /// an immortal's count here, and otherwise by `retain`.
+    /// The inline count accepts one through two below the immortal count.
     pub(super) fn take(self, b: &mut Builder<'_>, at: ValueId, retain: FunctionId) {
         self.count(b, at, Claim::Take, retain);
     }
 
-    /// Give up a claim to the object at `at`, from two to one short of an
-    /// immortal's count here, and otherwise by `last`, which gives up what
-    /// the last claim held.
+    /// The inline count accepts two through one below the immortal count.
     pub(super) fn give(self, b: &mut Builder<'_>, at: ValueId, last: FunctionId) {
         self.count(b, at, Claim::Give, last);
     }
@@ -293,8 +210,7 @@ impl Counting {
         });
     }
 
-    /// Count a claim in the word at `count` from `base`, and where that
-    /// count fails, is an immortal's or frees, do `otherwise`.
+    /// The fallback handles invalid, immortal, and last references.
     fn count_through(
         self,
         b: &mut Builder<'_>,
@@ -308,9 +224,7 @@ impl Counting {
             Claim::Take => (1, 2),
             Claim::Give => (2, 1),
         };
-        // One unsigned comparison asks for both ends at once: a count
-        // below the least wraps round past the most. The next count is
-        // worked out from what it compares, which is all that is held.
+        // An unsigned comparison covers both bounds because low counts wrap.
         let least = number(b, least);
         let above = sub(b, refs, least);
         let span = number(b, self.immortal - 2);
@@ -332,46 +246,32 @@ impl Counting {
     }
 }
 
-/// Exported handles for requested operations; dependencies stay internal.
-///
-/// `retain` and `release` count claims on an object: a cell's, a buffer's or
-/// a natural's. A natural value may instead be an immediate, which holds no
-/// claim, so a natural is retained and released through
-/// [`Library::retain_value`] and [`Library::release_value`], which look first.
+/// Use [`Library::retain_value`] and [`Library::release_value`] for tagged
+/// naturals.
 #[derive(Clone, Debug)]
 pub(super) struct Library {
     pub retain: FunctionId,
     pub release: FunctionId,
-    /// Retain a natural where it is an object: one call wherever a natural
-    /// is kept, rather than the look written out at each.
+    /// Sharing one call reduces code size at sites that retain naturals.
     keep: FunctionId,
-    /// Release a natural where it is an object.
     drop: FunctionId,
-    /// Whether [`Self::inline`] writes the case of two immediates out.
     inline_small: bool,
-    /// How claims are counted where they are taken and given up, where
-    /// they are.
     pub counting: Option<Counting>,
-    /// Where immediates begin, as [`half`] says.
     pub half: u64,
     helpers: [Option<FunctionId>; Helper::ALL.len()],
 }
 
 impl Library {
-    /// The value a natural known before the program runs is held as, where
-    /// it is small enough to be an immediate.
     pub(super) fn small(&self, b: &mut Builder<'_>, n: u64) -> Option<ValueId> {
         (n < self.half).then(|| small(b, n))
     }
 
-    /// The immediate holding `n`, a word known to be below half a word.
+    /// Requires `n` to be below half a word.
     pub(super) fn small_word(b: &mut Builder<'_>, n: ValueId) -> ValueId {
         small_word(b, n)
     }
 
-    /// The word `n` as a natural: an immediate here where it is below half
-    /// a word, as nearly every word made a natural is, and otherwise what
-    /// `from_word` makes of it; favouring size, all of it `from_word`'s.
+    /// Most converted words fit without allocation.
     pub(super) fn promoted(
         &self,
         b: &mut Builder<'_>,
@@ -397,19 +297,15 @@ impl Library {
         )[0]
     }
 
-    /// The handle naming a natural constant laid out as an object.
     pub(super) fn constant_handle(b: &mut Builder<'_>, data: DataId) -> ValueId {
         let at = b.address_of(data);
         handle(b, at)
     }
 
-    /// Take another claim to a natural, where it is an object.
     pub(super) fn retain_value(&self, b: &mut Builder<'_>, value: ValueId) -> ValueId {
         match self.counting {
-            // Taken by the call: written out at every site where a natural is
-            // kept, the count was the larger part of a program holding many,
-            // for the object a natural seldom is. A claim given up is still
-            // counted here, which a loop after it runs no worse for.
+            // Inlining retain checks accounted for most code in programs
+            // retaining many naturals.
             Some(_) => where_named(b, value, |b| {
                 let at = object(b, value);
                 b.call(self.retain, &[at]);
@@ -421,10 +317,8 @@ impl Library {
         value
     }
 
-    /// Give up a claim to a natural, where it is an object: by a call, its
-    /// tag alone looked at here. Counting it here too was more code at
-    /// every claim given up than the call it saves is worth, a natural
-    /// that is an object being rare.
+    /// Boxed naturals are rare, so inlining release counts costs more than it
+    /// saves.
     pub(super) fn release_value(&self, b: &mut Builder<'_>, value: ValueId) {
         match self.counting {
             Some(_) => {
@@ -439,7 +333,6 @@ impl Library {
         }
     }
 
-    /// Take another claim to the object at `at`.
     pub(super) fn retain_object(&self, b: &mut Builder<'_>, at: ValueId) -> ValueId {
         let Some(counting) = self.counting else {
             return b.call_one(self.retain, &[at]);
@@ -448,9 +341,8 @@ impl Library {
         at
     }
 
-    /// Give up a claim to the object at `at`, which `last` gives up where
-    /// it may be the last: `release` for a natural's, or what gives up
-    /// those its fields or elements hold too.
+    /// The last reference must also release ownership of any fields or
+    /// elements.
     pub(super) fn release_object(&self, b: &mut Builder<'_>, at: ValueId, last: FunctionId) {
         match self.counting {
             Some(counting) => counting.give(b, at, last),
@@ -460,12 +352,7 @@ impl Library {
         }
     }
 
-    /// `a op c` for two naturals, with the case of two immediates whose
-    /// answer is one written here and anything else left to the helper:
-    /// a sum below half a word, or a monus.
-    ///
-    /// The helper answers the same where both are immediates; this is only
-    /// the call it saves, which for a count in a loop is most of its work.
+    /// Inlining saves a call, which is most of the work for a loop counter.
     pub(super) fn inline(
         &self,
         b: &mut Builder<'_>,
@@ -487,16 +374,10 @@ impl Library {
             b.yield_(&[out]);
         };
         b.if_(objects, &[result], called, |b| {
-            // Immediates are ordered as the words holding them are, and
-            // differ by what those words differ by.
             let x = b.convert(W, a);
             let y = b.convert(W, c);
             match op {
                 Inline::Add => {
-                    // Each holds twice its number, so their sum holds
-                    // twice the sum, unless the sum reaches half a
-                    // word, which is exactly where adding goes past the
-                    // word's top.
                     let sum = add(b, x, y);
                     let outside = lt(b, sum, x);
                     let out = b.if_(outside, &[A], called, |b| {
@@ -506,7 +387,6 @@ impl Library {
                     b.yield_(&[out]);
                 }
                 Inline::Monus => {
-                    // Twice the difference, or nought: what holds it.
                     let rest = b.binary(Binary::Monus, x, y);
                     let encoded = b.convert(A, rest);
                     b.yield_(&[encoded]);
@@ -515,14 +395,8 @@ impl Library {
         })[0]
     }
 
-    /// `a * c` for two naturals, one of which, `other`, is multiplied by a
-    /// number `factor` known before the program runs: where `other` is an
-    /// immediate no more than a word's top over `factor`, its word times
-    /// `factor` holds the product, and anything else is left to the helper.
-    ///
-    /// An immediate holds twice its number, so that word times `factor`
-    /// holds twice the product; and it fits a word exactly where the word is
-    /// no more than the top over `factor`, which is one comparison.
+    /// A doubled immediate fits after multiplication exactly when it is at most
+    /// the maximum word divided by the factor.
     pub(super) fn scaled(
         &self,
         b: &mut Builder<'_>,
@@ -534,8 +408,6 @@ impl Library {
             return b.call_one(helper, &[a, c]);
         }
         let top = (self.half - 1) * 2 + 1;
-        // An object's word is read as a number too, and whatever it says,
-        // the helper is asked: one test and one call for both.
         let x = b.convert(W, other);
         let most = b.constant(W, top / factor);
         let over = lt(b, most, x);
@@ -558,15 +430,8 @@ impl Library {
         )[0]
     }
 
-    /// Whether `a` is equal to or less than `c`, as `relation` asks, for two
-    /// naturals: nought or one. Two immediates are ordered as the words
-    /// holding them are, so where both are, the question is one comparison
-    /// of those words; anything else asks the helper for the order and
-    /// compares that with the one wanted.
-    ///
-    /// Asking the immediates the question itself, rather than working out
-    /// their order as a number and asking that, leaves a target nothing to
-    /// branch on but the comparison.
+    /// Comparing immediates directly leaves a single comparison for a target
+    /// branch.
     pub(super) fn compare(
         &self,
         b: &mut Builder<'_>,
@@ -600,18 +465,9 @@ impl Library {
         )[0]
     }
 
-    /// A natural's quotient or remainder by a word, as `helper` answers it,
-    /// with the case of an immediate dividend written here: the number it
-    /// holds divided as a word, whose quotient and remainder are never more
-    /// than it, and so immediates too. A word nought divides as the helper
-    /// divides, a quotient nought and a remainder the dividend.
-    ///
-    /// A remainder is below its divisor whatever it divides, so where
-    /// `remainder` names a class narrower than half a word that every
-    /// divisor fits, the helper's answer is unwrapped too and both ways
-    /// meet at that class, made an immediate after: what then asks whether
-    /// it is an object, to release it or to read its number, is answered
-    /// where it is asked.
+    /// Division by zero gives a zero quotient and the original dividend as
+    /// remainder.
+    /// A remainder below half a word can rejoin as an immediate.
     pub(super) fn by_word(
         &self,
         b: &mut Builder<'_>,
@@ -659,8 +515,6 @@ impl Library {
         )[0]
     }
 
-    /// The word a natural is, modulo the word's size, as `helper` answers
-    /// it, with an immediate's number unwrapped here.
     pub(super) fn narrowed(&self, b: &mut Builder<'_>, helper: FunctionId, a: ValueId) -> ValueId {
         if !self.inline_small {
             return b.call_one(helper, &[a]);
@@ -742,7 +596,6 @@ pub(super) fn constant(
     while digits.last() == Some(&0) {
         digits.pop();
     }
-    // Little-endian bytes are little-endian words, the last padded out.
     let count = digits.len().div_ceil(word);
     digits.resize(count * word, 0);
     let size = count
@@ -830,27 +683,21 @@ fn write_digit(b: &mut Builder<'_>, a: ValueId, i: ValueId, v: ValueId, word: us
     b.store(Width::Word, at, Offset::Bytes(0), v);
 }
 
-/// The bits of a target's word, from its bytes.
 fn word_bits(word: usize) -> u16 {
     u16::try_from(word * 8).expect("a word's bits fit u16")
 }
 
-/// A routine of this library, reached only where a natural is too large
-/// for a word: so taken rarely.
 fn declare(p: &mut Program, name: &str, params: &[Class], result: &[Class]) -> FunctionId {
     let f = p.declare(name, params, result);
     p.mark_cold(f);
     f
 }
 
-/// Append only the requested arithmetic families and their dependencies.
-///
-/// Helper calls have at most four arguments and one result; loops carry at
-/// most two values, so the library also fits the narrowest target's ABI.
+/// Append the requested arithmetic routines within the narrowest target's ABI.
 ///
 /// # Errors
-/// If the heap configuration is invalid. The generated library declares
-/// nonreturning `exit(word)`; the target must supply that contract.
+/// If the heap configuration is invalid. The target must provide nonreturning
+/// `exit(word)`.
 #[expect(
     clippy::too_many_lines,
     reason = "the library is generated in the order its routines depend on one another"
@@ -862,8 +709,6 @@ pub(super) fn append(
 ) -> Result<Library, String> {
     let (word, max) = config.checked()?;
     let half = half(config.word_bits);
-    // What a request for no bytes is answered with. No natural is held as
-    // it: nought is an immediate like every other small number.
     let empty = constant(program, config, &BigUint::default())?;
     let classes = (config.growth == HeapGrowth::Dynamic && config.size_classes)
         .then(|| SizeClasses::append(program, word, max));
@@ -903,8 +748,9 @@ pub(super) fn append(
         if needs.contains(Helper::Allocate) {
             library.insert(Helper::Allocate, alloc);
         }
-        // What the allocator would take, in digits: the heap less a header,
-        // or, where the heap grows, a quarter of the address space.
+        // This limit is the heap less its header, or a quarter of the address
+        // space
+        // when the heap grows.
         let most = if config.growth == HeapGrowth::Dynamic {
             max / 4
         } else {
@@ -921,9 +767,7 @@ pub(super) fn append(
             Vec::new()
         };
         let runs = Runs::append(program, &required, word);
-        // Only a routine answering a new object writes an immediate into
-        // one; a program asking for none keeps its globals as they were,
-        // and so does one favouring room over speed, which boxes.
+        // Only routines producing new objects use global operand scratch space.
         let fresh = [
             Helper::Add,
             Helper::Sub,
@@ -953,10 +797,7 @@ pub(super) fn append(
     Ok(library)
 }
 
-/// Room for an object of one digit in the globals, its header saying how
-/// large it is as a free block's does. Nothing counts claims to it or
-/// frees it: only its length and digit are written, each time an
-/// immediate is written into it.
+/// Scratch objects have no reference count or release operation.
 fn scratch_object(p: &mut Program, word: usize) -> DataId {
     let padding = (word - p.globals().len() % word) % word;
     if padding != 0 {
@@ -967,15 +808,8 @@ fn scratch_object(p: &mut Program, word: usize) -> DataId {
     p.global(&bytes)
 }
 
-/// The digit runs the arithmetic `needs` asks for calls: a sum adds runs,
-/// a difference takes one from another, a product multiplies a run by each
-/// digit of the other, and a division scales both by a digit, takes each
-/// quotient digit's multiple, and adds back one it took too many.
-///
-/// A product's first row is written by a run of its own only where the
-/// target provides one: written here, it would be a second loop much like
-/// the one adding the rows after it, so the product clears its first row
-/// and adds into it instead.
+/// Without a target run for the first product row, a second loop would
+/// duplicate the loop that adds the later rows.
 fn required_runs(needs: Needs) -> Vec<Run> {
     let mut runs = Vec::new();
     for (helper, dependencies) in [
@@ -989,7 +823,6 @@ fn required_runs(needs: Needs) -> Vec<Run> {
             runs.extend_from_slice(dependencies);
         }
     }
-    // Where it is provided, it copies a long division's dividend too.
     let products = [Helper::Mul, Helper::Div, Helper::Mod];
     if products.into_iter().any(|h| needs.contains(h)) {
         runs.push(Run::Mul);
@@ -997,26 +830,22 @@ fn required_runs(needs: Needs) -> Vec<Run> {
     runs
 }
 
-/// Where immediates end: half a word. A number below it is held as twice
-/// itself; any other is an object.
 pub(super) const fn half(word_bits: u16) -> u64 {
     1 << (word_bits - 1)
 }
 
-/// The immediate holding `n`, which must be below `half`.
+/// Requires `n` to be below `half`.
 fn small(b: &mut Builder<'_>, n: u64) -> ValueId {
     let encoded = number(b, 2 * n);
     b.convert(A, encoded)
 }
 
-/// The immediate holding a word known to be below `half`.
+/// Requires the input to be below `half`.
 fn small_word(b: &mut Builder<'_>, n: ValueId) -> ValueId {
     let doubled = b.shift(W, Direction::Up, n, 1);
     b.convert(A, doubled)
 }
 
-/// One where `value` is an immediate, nought where it names an object:
-/// where its lowest bit is clear, which only a handle's is not.
 fn is_small(b: &mut Builder<'_>, value: ValueId) -> ValueId {
     let encoded = b.convert(W, value);
     let bit = b.convert(Class::fixed(1), encoded);
@@ -1024,15 +853,11 @@ fn is_small(b: &mut Builder<'_>, value: ValueId) -> ValueId {
     eq(b, bit, zero)
 }
 
-/// One where `value` names an object, nought where it is an immediate: its
-/// lowest bit, which a branch reads as it stands.
 fn is_object(b: &mut Builder<'_>, value: ValueId) -> ValueId {
     let encoded = b.convert(W, value);
     b.convert(Class::fixed(1), encoded)
 }
 
-/// Nought where both `a` and `c` are immediates, and not where either names
-/// an object: what a branch to their fast case asks.
 fn either_object(b: &mut Builder<'_>, a: ValueId, c: ValueId) -> ValueId {
     let named_a = is_object(b, a);
     let named_c = is_object(b, c);
@@ -1040,7 +865,6 @@ fn either_object(b: &mut Builder<'_>, a: ValueId, c: ValueId) -> ValueId {
     add(b, named_a, named_c)
 }
 
-/// The object a handle names: its address, which is one less.
 fn object(b: &mut Builder<'_>, handle: ValueId) -> ValueId {
     let encoded = b.convert(W, handle);
     let one = number(b, 1);
@@ -1048,14 +872,11 @@ fn object(b: &mut Builder<'_>, handle: ValueId) -> ValueId {
     b.convert(A, at)
 }
 
-/// Do `then` where a natural names an object, reaching it, if at all,
-/// through the handle.
 fn where_named(b: &mut Builder<'_>, value: ValueId, then: impl FnOnce(&mut Builder<'_>)) {
     let named = is_object(b, value);
     b.when(named, then);
 }
 
-/// The handle naming the object at `address`: one more.
 fn handle(b: &mut Builder<'_>, address: ValueId) -> ValueId {
     let encoded = b.convert(W, address);
     let one = number(b, 1);
@@ -1063,8 +884,7 @@ fn handle(b: &mut Builder<'_>, address: ValueId) -> ValueId {
     b.convert(A, named)
 }
 
-/// Below a power of two, an immediate handle has both its tag and every
-/// bit above the doubled payload clear. Every boxed handle fails the tag test.
+/// Every boxed handle fails the tag test.
 pub(super) fn below_power_of_two(
     b: &mut Builder<'_>,
     value: ValueId,
@@ -1079,14 +899,12 @@ pub(super) fn below_power_of_two(
     eq(b, excess, zero)
 }
 
-/// The number an immediate holds.
 pub(super) fn unwrapped(b: &mut Builder<'_>, value: ValueId) -> ValueId {
     let encoded = b.convert(W, value);
     b.shift(W, Direction::Down, encoded, 1)
 }
 
-/// A routine calling `count` with a natural where it is an object, and
-/// doing nothing where it is an immediate, which holds no claim.
+/// Immediate naturals hold no ownership.
 fn unless_small(program: &mut Program, name: &str, count: FunctionId) -> FunctionId {
     let f = declare(program, name, &[A], &[]);
     program.define(f, |b, args| {
@@ -1121,24 +939,18 @@ fn claims(
 #[derive(Clone, Copy)]
 struct Storage {
     word: usize,
-    /// The most digits one object is asked for: past this, a request fails
-    /// before its size is worked out.
+    /// The digit limit must be checked before calculating the allocation size.
     most: u64,
     half: u64,
-    /// Allocates an object for digits, in the lower half of the address
-    /// space where an object has to be.
+    /// Objects must lie in the lower half of the address space.
     alloc: FunctionId,
     finish: FunctionId,
     fail: FunctionId,
-    /// An object holding the number an immediate holds, for a routine that
-    /// reads digits.
     boxed: FunctionId,
     release: FunctionId,
-    /// The loops over runs of digits the routines asked for call.
     runs: Runs,
-    /// An immortal object of one digit for each operand of a routine
-    /// answering a new object, which an immediate operand is written into
-    /// rather than boxed: see [`Storage::through_scratch`].
+    /// Each operand of a routine producing a new object has its own immortal
+    /// scratch object.
     scratch: Option<[DataId; 2]>,
 }
 
@@ -1251,8 +1063,8 @@ impl Storage {
     }
 }
 
-/// What dividing `a` by nought answers: nought, or `a` itself, which is
-/// owned where it is answered, as the `a` handed in is not.
+/// A remainder returned for division by zero is owned even though the input is
+/// borrowed.
 fn divide_by_zero_result(
     b: &mut Builder<'_>,
     (a, small_a): (ValueId, ValueId),
@@ -1271,8 +1083,7 @@ fn divide_by_zero_result(
     }
 }
 
-/// Run `then` with the numbers `a` and `c` hold where both are immediates.
-/// It ends its arm itself: answering the routine, or yielding to go on.
+/// The callback must terminate its arm.
 fn both_small(
     b: &mut Builder<'_>,
     a: ValueId,
@@ -1287,9 +1098,7 @@ fn both_small(
     });
 }
 
-/// The order of two naturals, as the routine reading digits answers it:
-/// nought for less, one for equal, two for greater. Immediates are ordered
-/// as the words holding them are, and an object is more than any of them.
+/// The comparison result is zero for less, one for equal, and two for greater.
 fn comparing(p: &mut Program, objects: FunctionId) -> FunctionId {
     let f = declare(p, "nat.compare", &[A, A], &[W]);
     p.define(f, |b, args| {
@@ -1305,9 +1114,6 @@ fn comparing(p: &mut Program, objects: FunctionId) -> FunctionId {
                     let y = b.convert(W, c);
                     let less = lt(b, x, y);
                     let same = eq(b, x, y);
-                    // Less is nought, equal one and greater two:
-                    // one, less one where less, plus one where not
-                    // equal either.
                     let one = number(b, 1);
                     let apart = b.binary(Binary::Sub, one, same);
                     let up = add(b, one, apart);
@@ -1332,7 +1138,6 @@ fn comparing(p: &mut Program, objects: FunctionId) -> FunctionId {
     f
 }
 
-/// A natural's low word: an immediate's number, or an object's low digits.
 fn lowering(p: &mut Program, objects: FunctionId) -> FunctionId {
     let f = declare(p, "nat.to_word", &[A], &[W]);
     p.define(f, |b, args| {
@@ -1349,8 +1154,6 @@ fn lowering(p: &mut Program, objects: FunctionId) -> FunctionId {
     f
 }
 
-/// A number a word holds, as a natural: an immediate where it is small,
-/// and an object where it is not.
 fn promotion(p: &mut Program, storage: Storage) -> FunctionId {
     let Storage { half, boxed, .. } = storage;
     let f = declare(p, "nat.from_word", &[W], &[A]);

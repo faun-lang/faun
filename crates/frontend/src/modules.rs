@@ -1229,7 +1229,7 @@ fn expose_import(
     Ok(())
 }
 
-/// Refuse a rename that changes whether a name is capitalised: a
+/// Reject a rename that changes whether a name is capitalised: a
 /// capitalised word is a type's or a constructor's and a lowercase one a
 /// value's, so a renamed name keeps the case it was exported with.
 fn renamed_alike(exposure: &super::ast::Exposure, file: &Source) -> Result<(), Diagnostic> {

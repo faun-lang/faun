@@ -267,7 +267,7 @@ fn classes(classes: &[Class], limit: usize) -> Vec<Class> {
 ///
 /// What packs a run knows the classes of what it hands over, and what
 /// unpacks it the classes it takes, and the two differ where a narrower
-/// value is handed to something taking a wider one. A cell is laid out by
+/// value is passed to something taking a wider one. A cell is laid out by
 /// the classes it holds, so both lay it out by what neither can disagree on.
 const fn crossing(class: Class) -> Class {
     match class {
@@ -290,7 +290,7 @@ fn pack(b: &mut Builder, values: &[ValueId], limit: usize) -> Vec<ValueId> {
     packed
 }
 
-/// The run `pack` was handed, read back from what crossed. `classes` are
+/// The run `pack` was passed, read back from what crossed. `classes` are
 /// the classes of the run before packing.
 fn unpack(b: &mut Builder, crossed: &[ValueId], classes: &[Class], limit: usize) -> Vec<ValueId> {
     if classes.len() <= limit {

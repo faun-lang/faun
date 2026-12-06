@@ -1,41 +1,13 @@
-//! The entry `faun test` builds: one that asks every expectation in the
-//! entry's package and says which do not hold, and what each comparison
-//! that does not hold saw.
+//! Generate the entry point for `faun test`.
 //!
-//! Resolution has already made each `expect` a definition answering a
-//! `Bool`. The test entry is the build's entry in place of the package's
-//! `main!`, which is still checked as any definition is, and is what this
-//! would be, were its names writable:
+//! Run expectations in module load order. A record contains a one-based test
+//! number and a status, `-` for failure or `+` for success, and ends at byte
+//! `0x1e`. A failed comparison includes both operands, each introduced by byte
+//! `0x1f`. An operand without `to_str` uses a null byte and its type name. See
+//! [`crate::hir::Sites::show`] and [`crate::Tests::parse_output`].
 //!
-//! ```text
-//! expect main!(host) ->
-//!   host.print!("${expect_1().select("" "1-␞")}${expect_2()}")
-//!   host.exit!(0)
-//! ```
-//!
-//! So what it prints is a record for each expectation that does not hold,
-//! each ended by a record separator, `␞` (`0x1e`): its number, counted from
-//! one across the package in the order its modules were loaded, and `-`.
-//! Printing nothing is every one holding. An expectation whose last line
-//! is a comparison, `expect a == b` or any of `!=`, `<`, `<=`, `>` and
-//! `>=`, answers its record itself, with both sides after it, each after a
-//! unit separator, `␟` (`0x1f`):
-//!
-//! ```text
-//! expect_2() -> (a, b) is ((left, right) -> if left == right then "" else "2-␟${left}␟${right}␞")
-//! ```
-//!
-//! A side is written by its `to_str`, and where its type has none, by a
-//! nought byte and that type's name, rather than the build being refused:
-//! see [`crate::hir::Sites::show`]. [`crate::Tests::parse_output`] reads the
-//! records back.
-//!
-//! [`Reporting::Each`] prints a record for every expectation, a held one's
-//! number and `+`, each as soon as it is asked: whoever runs it can tell
-//! which expectation was being asked when the program stopped, and what
-//! each before it cost. Every expectation is asked whichever others fail,
-//! and what the compiler settles while compiling is settled before the
-//! program runs.
+//! The default reports failures together. [`Reporting::Each`] streams every
+//! result so a runner can identify where execution stopped.
 
 use crate::Expectation;
 use crate::Symbol;
@@ -45,22 +17,21 @@ use crate::hir as h;
 use crate::host::Main;
 use crate::modules::LoadedProgram;
 
-/// Which expectations the test entry prints a record of.
+/// Select which expectation results to print.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reporting {
-    /// Only those that do not hold, all at once when every one is asked.
+    /// Print failures together after running every expectation.
     Failures,
-    /// Every one, each as soon as it is asked.
+    /// Print each result as soon as it is available.
     Each,
 }
 
-/// Ends each record the test entry prints.
+/// Terminates an expectation record.
 pub(crate) const RECORD: u8 = 0x1e;
-/// Comes before each side of a comparison that does not hold.
+/// Introduces each displayed comparison operand.
 pub(crate) const UNIT: u8 = 0x1f;
 
-/// The entry a test build enters by: a definition of the entry module that
-/// no source can name, since its name holds a space.
+/// A space in the generated entry name prevents source references.
 pub(crate) fn main(loaded: &mut LoadedProgram) -> Main {
     let entry = loaded.module(loaded.entry);
     let name = format!("{}$$expect main!", loaded.symbols.text(entry.namespace));
@@ -92,8 +63,6 @@ enum RecordSource {
     Comparison,
 }
 
-/// `program` with `main` the test entry, and each expectation it asks, in
-/// the order it numbers them.
 pub(crate) fn enter(
     mut program: h::Program,
     cx: &mut Context,
@@ -137,8 +106,6 @@ pub(crate) fn enter(
     }
 }
 
-/// Every expectation in the package, in the order the test entry numbers
-/// them, and where each was written and what it is an example of.
 fn collect_expectations(program: &h::Program, cx: &Context) -> Vec<IndexedExpectation> {
     let mut expectations = Vec::new();
     for module in &program.modules {
@@ -171,14 +138,12 @@ fn collect_expectations(program: &h::Program, cx: &Context) -> Vec<IndexedExpect
     expectations
 }
 
-/// What one expectation's record says.
 struct Record {
     number: usize,
     reporting: Reporting,
 }
 
 impl Record {
-    /// What it prints where it holds.
     fn passed(&self) -> Vec<u8> {
         match self.reporting {
             Reporting::Failures => Vec::new(),
@@ -186,7 +151,6 @@ impl Record {
         }
     }
 
-    /// Its number and `mark`, ended.
     fn ended(&self, mark: &str) -> Vec<u8> {
         let mut text = format!("{}{mark}", self.number).into_bytes();
         text.push(RECORD);
@@ -194,8 +158,6 @@ impl Record {
     }
 }
 
-/// Make `expectation`, where its last line is a comparison, answer its own
-/// record, both sides shown where it does not hold; whether it does.
 fn shows_sides(
     program: &mut h::Program,
     cx: &mut Context,
@@ -232,7 +194,6 @@ fn shows_sides(
     shown
 }
 
-/// Whether `operator` compares.
 const fn compares(operator: BinaryOp) -> bool {
     matches!(
         operator,
@@ -245,10 +206,8 @@ const fn compares(operator: BinaryOp) -> bool {
     )
 }
 
-/// Make `clause`, an expectation, answer `record` where its last line is a
-/// comparison: `a == b` becomes
-/// `(a, b) is ((x, y) -> if x == y then held else failed)`, its two
-/// locals the clause's next. Whether it was one.
+/// Bind both operands before comparing so diagnostics can display each value
+/// without reevaluating it.
 fn record_comparison(clause: &mut h::Clause, cx: &mut Context, record: &Record) -> bool {
     let to_str = cx.symbols.intern("to_str");
     let locals = clause.locals;
@@ -283,8 +242,6 @@ fn record_comparison(clause: &mut h::Clause, cx: &mut Context, record: &Record) 
     true
 }
 
-/// The one arm of a comparison's record: its sides bound, compared by
-/// `operator` as written at `span`, and the record its answer says.
 fn arm(
     sites: &mut h::Sites,
     span: Span,
@@ -315,8 +272,6 @@ fn arm(
     }
 }
 
-/// Where a comparison's two sides were written, the locals they are bound
-/// to, and the member that writes each.
 struct Sides {
     left: Operand,
     right: Operand,
@@ -328,7 +283,6 @@ struct Operand {
     local: h::LocalId,
 }
 
-/// The last line of `result`, inside any block it is.
 fn last_line(mut result: &mut h::Expr) -> &mut h::Expr {
     while matches!(result.kind, h::ExprKind::Block(_)) {
         let h::ExprKind::Block(body) = &mut result.kind else {
@@ -339,7 +293,6 @@ fn last_line(mut result: &mut h::Expr) -> &mut h::Expr {
     result
 }
 
-/// A string of `bytes`.
 fn text(bytes: Vec<u8>) -> h::ExprKind {
     if bytes.is_empty() {
         return h::ExprKind::String(Vec::new());
@@ -347,8 +300,7 @@ fn text(bytes: Vec<u8>) -> h::ExprKind {
     h::ExprKind::String(vec![h::StringPart::Text(bytes)])
 }
 
-/// The record of a comparison that does not hold: its number, `-`, and
-/// each side by its `to_str`.
+/// A failed comparison appends both operands to its record.
 fn failed(sites: &mut h::Sites, span: Span, both: &Sides, record: &Record) -> h::Expr {
     let mut side = |local, place| {
         let value = sites.expr(place, h::ExprKind::Local(local));
@@ -372,7 +324,8 @@ fn failed(sites: &mut h::Sites, span: Span, both: &Sides, record: &Record) -> h:
     sites.expr(span, h::ExprKind::String(parts))
 }
 
-/// The host, the entry's one parameter, finishing with status nought.
+/// The runner reads the results from records even when the program exits
+/// successfully.
 fn exiting(sites: &mut h::Sites, span: Span, exit: Symbol) -> h::Expr {
     let status = sites.expr(span, h::ExprKind::Number(0u8.into()));
     let receiver = sites.expr(span, h::ExprKind::Local(h::LocalId(0)));
@@ -382,7 +335,6 @@ fn exiting(sites: &mut h::Sites, span: Span, exit: Symbol) -> h::Expr {
     )
 }
 
-/// The test entry's one clause, printing each of `records`.
 fn entry(
     cx: &mut Context,
     main: &Main,
@@ -429,17 +381,11 @@ fn entry(
     }
 }
 
-/// How many records one string of the test entry joins. A string's pieces
-/// are joined one after another, each join holding the ones before it, so
-/// a string of a record for each of a package's hundreds of expectations
-/// would nest as deep as it has records, and every pass that walks it
-/// would recurse as deep.
+/// Bound the nesting of string joins for packages with many expectations.
 const GROUP: usize = 64;
 
-/// `parts` as one string's, in groups of [`GROUP`], each group a string of
-/// its own spliced into the next, so the joins nest no deeper than a
-/// group's records and the groups' count. Joining is associative, so the
-/// text is the same.
+/// Join batches of [`GROUP`] records to reduce recursion depth without changing
+/// output.
 fn grouped(sites: &mut h::Sites, span: Span, mut parts: Vec<h::StringPart>) -> Vec<h::StringPart> {
     while parts.len() > GROUP {
         let mut groups = Vec::with_capacity(parts.len().div_ceil(GROUP));
@@ -455,8 +401,8 @@ fn grouped(sites: &mut h::Sites, span: Span, mut parts: Vec<h::StringPart>) -> V
     parts
 }
 
-/// What `expectation` prints: its own answer where it `shows` its sides,
-/// and otherwise its `Bool` read as `record` says.
+/// A comparison can return its own record. Interpret other expectations as
+/// booleans.
 fn build_record_expression(
     sites: &mut h::Sites,
     span: Span,
@@ -480,8 +426,6 @@ fn build_record_expression(
     )
 }
 
-/// A line of the test entry printing `line`, handed the host as its first
-/// local.
 fn printing(
     sites: &mut h::Sites,
     span: Span,

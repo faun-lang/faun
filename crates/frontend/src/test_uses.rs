@@ -4,14 +4,14 @@
 //! A package's test code is its expectations and what only they reach; the
 //! rest is real code, what its root exports and its `main!` reach, and any
 //! definition that nothing in the package reaches. A name a package imports
-//! only from a `test_uses` package is refused in real code, told where real
+//! only from a `test_uses` package is rejected in real code, told where real
 //! code first reaches the definition that names it, so a test helper can
 //! never quietly become a dependency of every package depending on this one.
 //!
 //! The edges are what a definition names: a global, a constructor, a type,
 //! and, since a method is found by its type, every method of the package
 //! spelled as a member it asks for. Over-approximating them only widens
-//! both test and real code; a name is refused only where it is written.
+//! both test and real code; a name is rejected only where it is written.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::collections::VecDeque;
@@ -105,7 +105,7 @@ const fn may_be(name: Symbol, at: Span) -> Named {
     }
 }
 
-/// Refuse real code of `program`'s package that names what only a
+/// Reject real code of `program`'s package that names what only a
 /// `test_uses` package gives it.
 ///
 /// # Errors
@@ -227,7 +227,7 @@ impl Package {
     }
 }
 
-/// The refusal of `name`, which real code reaches by `parents`, for naming
+/// The error of `name`, which real code reaches by `parents`, for naming
 /// `used`, a test dependency's, in `module`.
 fn test_dependency_error(
     cx: &Context,

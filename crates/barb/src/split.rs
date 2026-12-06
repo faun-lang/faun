@@ -1,40 +1,7 @@
-//! A counted walk handed numbers the target holds in half a word, split
-//! from the same walk handed any.
+//! Specialize counted loops for narrow operands on the target.
 //!
-//! A walk taking a count down to nought while it counts another number up,
-//! or counting a number up while it is below one it keeps, goes round as
-//! often as its count says:
-//!
-//! ```text
-//! w(i, n, total) = match n             w(i, n, total) = match i < n
-//!   zero => total                        false => total
-//!   succ(m) => w(i + 1, m, ...)          true => w(i + 1, n, ...)
-//! ```
-//!
-//! What it counts up is no more than where it started and its count
-//! together, which range analysis works out, so where both are small the
-//! numbers worked out of them are small too. A walk over a list, as
-//! `List.range(n).map(f)` was before fusing made it one walk, had the
-//! list's length bound its count, since no list is longer than a target
-//! can hold. Fused, the list is gone, and with it the bound: what the walk
-//! counts up, and everything worked out of it, is a natural of any size.
-//! On the 6502 a product of two of them past half a word is a natural on
-//! the heap, made and freed every step.
-//!
-//! So every call of such a walk from outside it asks whether each number
-//! it hands that the walk counts with is at most `most`, and calls a copy
-//! of the walk where every one is: the copy is handed nothing larger, so
-//! its numbers are as narrow as analysis can then make them. Where one is
-//! not, the walk itself runs, and takes any count. A call handing a known
-//! number asks nothing of it, and one handing a known number past `most`
-//! calls the walk as it did. Where analysis finds a question answers yes
-//! however the program runs, lowering takes only that arm, so a walk whose
-//! numbers were already that narrow is the copy alone.
-//!
-//! Only an innermost walk is split, one calling no other walk: it is where
-//! the steps are. And this trades work for time, a comparison a call for
-//! narrower numbers every step, against a bound that is the target's, so
-//! the tier lowering a program for a target asks for it.
+//! A guard at the call can avoid allocating large naturals on each iteration.
+//! Only innermost loops are split, where that tradeoff saves work on each step.
 
 use super::copy::{self, Scope};
 use super::facts::Recognised;
@@ -44,9 +11,6 @@ use super::{
     SequenceOperation, TypeId, TypeShape, type_shape, walk,
 };
 
-/// What a target asks of its counted walks: the most one is handed for a
-/// copy of it to run with narrow numbers, and whether a walk holding a list
-/// is copied too, rather than only a walk of numbers alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Counted {
     pub most: u64,
@@ -72,11 +36,6 @@ struct GuardedWalk {
     fallback: Fallback,
 }
 
-/// `program` with each counted walk split, where it has one.
-///
-/// Every call of a counted walk from outside it asks whether the numbers
-/// it counts with are at most `most`, and calls a copy of the walk where
-/// they are; nothing comes back where there is no such walk.
 #[must_use]
 pub(crate) fn counted(program: &Program, options: Counted) -> Option<Program> {
     let recognised = program.recognition();
@@ -92,8 +51,8 @@ pub(crate) fn counted(program: &Program, options: Counted) -> Option<Program> {
     let walks: Vec<Walk> = found
         .into_iter()
         .filter_map(|found| {
-            // A walk building a list a step at a time is handed no more
-            // steps than a list holds elements, and a word holds that many.
+            // A list builder cannot complete more steps than a list can contain
+            // elements.
             let most = match found.fallback {
                 Fallback::Original => options.most,
                 Fallback::OutOfMemory => options.longest?,
@@ -115,8 +74,6 @@ pub(crate) fn counted(program: &Program, options: Counted) -> Option<Program> {
     Some(split)
 }
 
-/// The copy of walk `id` and the definition asking for it, declared, where
-/// every number at `positions` can be asked whether it is below `below`.
 fn declared(
     split: &mut Program,
     recognised: &Recognised,
@@ -152,9 +109,7 @@ fn declared(
     })
 }
 
-/// Every body calling a walk from outside it, each call sent to the copy,
-/// to the definition asking for it, or left. The bodies are all read
-/// before any is replaced.
+/// Read all bodies before replacing any to preserve the original call sites.
 fn redirect_calls(
     split: &mut Program,
     recognised: &Recognised,
@@ -198,7 +153,6 @@ fn redirect_calls(
     bodies
 }
 
-/// The copy of a walk: its body, going round on itself.
 fn copied(split: &mut Program, walk: &Walk) -> FunctionBody {
     let arity = split.params(walk.id).len();
     let locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
@@ -213,8 +167,6 @@ fn copied(split: &mut Program, walk: &Walk) -> FunctionBody {
     )
 }
 
-/// The definition asking of what it is handed, and calling the copy or
-/// the walk.
 fn dispatch(split: &mut Program, walk: &Walk) -> FunctionBody {
     let arity = split.params(walk.id).len();
     let params: Vec<Atom> = (0..arity).map(|at| Atom(Local::at(at))).collect();
@@ -225,43 +177,26 @@ fn dispatch(split: &mut Program, walk: &Walk) -> FunctionBody {
     FunctionBody::new(walk.dispatch, copy::close(split, scope, result))
 }
 
-/// A walk split, its copy, and what a call of it asks.
 struct Walk {
     id: FnId,
     copy: FnId,
-    /// What a call asking of what it hands calls: a definition asking, so
-    /// that the copy is handed its own parameters, which it reads as narrow
-    /// as they are rather than working out again what made them.
+    /// A separate guard function lets the specialized loop receive its narrow
+    /// inputs as parameters.
     dispatch: FnId,
     tests: Vec<Test>,
-    /// The most each number the copy is handed may be.
     most: u64,
-    /// What a call handed a count too large for the copy calls instead of
-    /// the walk, where the walk builds a list a step at a time as it counts:
-    /// one that long could not be held, so the program cannot go on.
+    /// A list builder with a count beyond the maximum list length cannot
+    /// complete.
     fails: Option<FnId>,
 }
 
-/// What a walk building a list a step at a time calls where it is handed
-/// more steps than a list can hold elements.
-///
-/// The program has run out of room, as it would have building the list,
-/// only sooner. Nothing defines it: lowering answers it as running out of
-/// room, and analysis as answering nothing.
+/// Lowering reports allocation failure, and analysis gives the call no result.
 pub const TOO_LONG: &str = "faun.too_long";
 
-/// What a list's length is handed through where the list is built no more.
-///
-/// Fusing a walk over `List.range(n)` into what reads it leaves no list of
-/// `n`, but the program could only have gone on where a list that long
-/// could be held, so the number is no more than the longest one.
-///
-/// Nothing defines it: analysis answers it as no more than the longest list
-/// a target holds, and lowering as the number, where it is no more than
-/// that, and as running out of room, as [`TOO_LONG`] does, where it is.
+/// Fusion removes the list, but the original length must still fit on the
+/// target. Lowering reports allocation failure when it does not.
 pub const AS_LENGTH: &str = "faun.as_length";
 
-/// Whether `id` is [`AS_LENGTH`].
 pub(crate) fn as_length(program: &Program, id: FnId) -> bool {
     match &program.function(id).definition {
         super::Definition::External { symbol } => program.name(*symbol) == AS_LENGTH,
@@ -269,8 +204,6 @@ pub(crate) fn as_length(program: &Program, id: FnId) -> bool {
     }
 }
 
-/// Whether `id` is [`TOO_LONG`], which never answers: nothing it answers
-/// is ever held.
 pub(crate) fn never_returns(program: &Program, id: FnId) -> bool {
     match &program.function(id).definition {
         super::Definition::External { symbol } => program.name(*symbol) == TOO_LONG,
@@ -278,7 +211,6 @@ pub(crate) fn never_returns(program: &Program, id: FnId) -> bool {
     }
 }
 
-/// One number a call hands a walk, asked whether it is below `bound`.
 struct Test {
     at: usize,
     less: (FnId, CtorId, CtorId),
@@ -291,9 +223,6 @@ enum DispatchCheck {
     Unknown,
 }
 
-/// Whether a call must ask, handing what `known` says of each argument,
-/// where it may call the copy at all: not where every number is known and
-/// at most `most`, and no call where one is known and past it.
 fn dispatch_check(
     program: &Program,
     walk: &Walk,
@@ -321,9 +250,6 @@ fn dispatch_check(
     }
 }
 
-/// A call of `walk` with `args` that calls its copy where every test asked
-/// holds, and the walk, or where it builds a list as it counts, the program
-/// running out of room, where one does not.
 fn build_dispatch(
     program: &mut Program,
     scope: &mut Scope,
@@ -341,7 +267,6 @@ fn build_dispatch(
         .terms
         .store_atoms([args[test.at], bound].into_iter());
     let below = copy::push(program, scope, Expr::Call(less, compared));
-    // The arms bind nothing, and begin where the match is bound.
     let mut inner = Scope::at(scope.level);
     let result = build_dispatch(program, &mut inner, walk, rest, args);
     let result = copy::push(program, &mut inner, result);
@@ -369,7 +294,6 @@ fn build_dispatch(
     Expr::Match(below, arms)
 }
 
-/// Whether `body`, of `id`, calls any walk but itself.
 fn calls_a_walk(program: &Program, body: Body, id: FnId, walks: &[Walk]) -> bool {
     walk::within(program, body).any(|expr| {
         matches!(program.expr(expr), Expr::Call(callee, _)
@@ -377,8 +301,6 @@ fn calls_a_walk(program: &Program, body: Body, id: FnId, walks: &[Walk]) -> bool
     })
 }
 
-/// Each call in `body`, with each of its arguments that is a known value:
-/// what a body of `arity` parameters binds it to.
 fn known_arguments(
     program: &Program,
     body: Body,
@@ -404,9 +326,6 @@ fn known_arguments(
     found
 }
 
-/// Visit every binding and tail in `body`, however deep, with what bound
-/// each level in scope there: the expression, or nothing for a parameter or
-/// a field.
 pub(super) fn scoped(
     program: &Program,
     body: Body,
@@ -429,8 +348,6 @@ pub(super) fn scoped(
     bound.truncate(depth);
 }
 
-/// The definition recognized as less-than over two numbers of `ty`, and
-/// its two answers.
 fn less_than(
     program: &Program,
     recognised: &Recognised,
@@ -444,29 +361,20 @@ fn less_than(
     })
 }
 
-/// How a walk hands a number on to itself.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
-    /// As it came.
     Kept,
-    /// One less, as the field of the step its top match took apart.
     Down,
-    /// A constant more.
     Up,
 }
 
-/// What a walk hands itself in one place.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum RecursiveArgument {
-    /// The local at this level.
     Local(usize),
-    /// The parameter at this level, plus a known number.
     Step(usize),
     Other,
 }
 
-/// Which numbers a call of `id` must hand at most the bound for its copy
-/// to count narrowly, where `id` is an innermost counted walk.
 fn guarded(
     program: &Program,
     recognised: &Recognised,
@@ -485,12 +393,8 @@ fn guarded(
     if calls.is_empty() {
         return None;
     }
-    // A walk reading a sequence it keeps counts positions in it, which
-    // the sequence's length bounds where it is read, and the copy would
-    // copy all it does with it.
-    // And where `lists` is false, a walk holding a list at all is left: its
-    // count is bounded by that list's length, and narrower than that is
-    // worth less than its copy.
+    // A loop that retains a sequence can count its positions, which already
+    // have a length bound.
     let keeps_a_sequence = (0..params.len()).any(|at| {
         let original = RecursiveArgument::Local(at);
         matches!(type_shape(program, params[at]), TypeShape::Sequence { .. })
@@ -530,7 +434,6 @@ fn guarded_positions(
         .filter(|&at| matches!(roles[at], Some(Role::Up | Role::Down)))
         .collect();
     if down.is_none() {
-        // Without a count, a number counted up is compared with one kept.
         let kept = compared(program, recognised, body, roles.len(), roles);
         if kept.is_empty() {
             return None;
@@ -542,9 +445,6 @@ fn guarded_positions(
     Some(guarded)
 }
 
-/// Whether a walk taking its count `down` to nought, as each of `calls`
-/// hands it on, counts its steps alone and grows a list a step at a time:
-/// see [`only_counts`] and [`grows_a_list`].
 fn counts_a_growing_list(
     program: &Program,
     recognised: &Recognised,
@@ -557,15 +457,6 @@ fn counts_a_growing_list(
         && grows_a_list(program, recognised, id, body)
 }
 
-/// Whether every call `id`'s body makes of itself hands on one of its lists
-/// with one element more, pushed in front or appended: a list that grows a
-/// step at a time, so that the walk can take no more steps than a list can
-/// hold elements. A count taken down to nought with nothing counted up is
-/// worth narrowing only there, as in `repeat`: a step then does little but
-/// ask the count and take one from it, so asking a natural rather than a
-/// word is most of the step. And only where the count does nothing else,
-/// which [`only_counts`] asks: one read as a position in a list is bounded
-/// by the list's length already.
 fn grows_a_list(program: &Program, recognised: &Recognised, id: FnId, body: Body) -> bool {
     let params = program.params(id);
     let arity = params.len();
@@ -584,8 +475,6 @@ fn grows_a_list(program: &Program, recognised: &Recognised, id: FnId, body: Body
     !grown.is_empty() && (0..arity).any(|at| grown.iter().all(|call| call[at]))
 }
 
-/// Whether `atom` is the parameter at `at`, a sequence, with one element
-/// pushed in front of it or appended to it.
 fn pushes_onto(
     program: &Program,
     recognised: &Recognised,
@@ -616,10 +505,6 @@ fn pushes_onto(
     }
 }
 
-/// Whether the count at `on`, which `body`'s top match takes down, is read
-/// by nothing but that match and, one less, by each of `calls` calls of
-/// itself: a count of steps alone, worked out of nothing and into nothing.
-/// What the match takes off is at level `arity`, past the parameters.
 fn only_counts(program: &Program, body: Body, (on, arity): (usize, usize), calls: usize) -> bool {
     let Some(walk::TopMatch { arms, .. }) = walk::top_match(program, body) else {
         return false;
@@ -634,9 +519,6 @@ fn only_counts(program: &Program, body: Body, (on, arity): (usize, usize), calls
     reads(on) == 0 && reads(arity) == calls
 }
 
-/// Whether `body`, of `id`, calls another walk: only an innermost walk
-/// goes round often enough for its own numbers to tell, and one calling
-/// another spends its steps in that one.
 fn walks_within(program: &Program, recognised: &Recognised, id: FnId, body: Body) -> bool {
     walk::within(program, body).any(|expr| {
         matches!(program.expr(expr), Expr::Call(callee, _) if callee != id
@@ -645,7 +527,6 @@ fn walks_within(program: &Program, recognised: &Recognised, id: FnId, body: Body
     })
 }
 
-/// Each call `id`'s body makes of itself, each argument as it hands it on.
 pub(super) fn self_calls(
     program: &Program,
     recognised: &Recognised,
@@ -669,8 +550,6 @@ pub(super) fn self_calls(
     calls
 }
 
-/// The count `id`'s top match takes down, where it has one: a number each
-/// call of itself hands one less, and none where it is nought.
 fn counted_down(
     program: &Program,
     id: FnId,
@@ -690,7 +569,6 @@ fn counted_down(
     (!again && stepped).then_some(on)
 }
 
-/// How `id` hands each of its numbers on to itself.
 fn roles(
     program: &Program,
     id: FnId,
@@ -721,7 +599,6 @@ fn roles(
         .collect()
 }
 
-/// What `atom` is, as a walk hands it on.
 fn argument_source(
     program: &Program,
     recognised: &Recognised,
@@ -742,8 +619,6 @@ fn argument_source(
         matches!(bound.get(atom.0.index()), Some(Some(expr))
             if matches!(program.expr(*expr), Expr::Static(_)))
     };
-    // A level nothing bound is a parameter or a field; only a parameter's
-    // level is ever compared with what a parameter is handed.
     let param =
         |atom: Atom| matches!(bound.get(atom.0.index()), Some(None)).then_some(atom.0.index());
     match *program.atoms(args) {
@@ -753,7 +628,6 @@ fn argument_source(
     }
 }
 
-/// The numbers a walk keeps that it compares with one it counts up.
 fn compared(
     program: &Program,
     recognised: &Recognised,
@@ -795,9 +669,6 @@ mod tests {
     use super::counted;
     use crate::constructor;
 
-    /// `w(i, n, total)`, taking `n` down while it counts `i` up, adding
-    /// `i * 7919` each step; and three callers handing it a count from
-    /// outside, a small known one and one past the bound.
     fn program(most: u64) -> (Program, FnId, [FnId; 3]) {
         let mut lib = Library::new();
         let (one, scale) = (lib.number(1), lib.number(7919));
@@ -835,7 +706,6 @@ mod tests {
         (lib.program, w, callers)
     }
 
-    /// The names of what `from` calls.
     fn called(program: &Program, from: FnId) -> Vec<String> {
         let body = program.function(from).body().expect("a body");
         walk::within(program, body)
@@ -869,16 +739,12 @@ mod tests {
             .map(FnId::at)
             .find(|&id| split.name(split.function(id).name) == "w.counted")
             .expect("the copy");
-        // The copy is handed counts and starts at most `most`, so what it
-        // counts up is bounded; the walk is still handed any.
         let facts = split.analyze();
         let counted_up = facts.parameter_bounds(copy)[0]
             .high
             .expect("a bound on the copy's count up");
         assert!(counted_up <= 2 * most, "{counted_up}");
         assert_eq!(facts.parameter_bounds(w)[0].high, None);
-        // A walk of numbers alone is split where a walk holding a list is
-        // not.
         assert!(
             counted(
                 &program,
@@ -897,8 +763,6 @@ mod tests {
         let mut lib = Library::new();
         let nat = lib.nat;
         let p = &mut lib.program;
-        // Taking a count down with nothing counted up, building no list,
-        // gains little.
         let down = p.declare("down", &[nat, nat], nat);
         p.define(down, |b, args| {
             b.match_(args[0], nat, |b, ctor, fields| {
@@ -925,9 +789,6 @@ mod tests {
         );
     }
 
-    /// A walk taking a count down to nought, building a list and reading the
-    /// count for nothing else, is split, as `repeat` is; one that also reads
-    /// its count as what it builds is not.
     #[test]
     #[expect(
         clippy::too_many_lines,

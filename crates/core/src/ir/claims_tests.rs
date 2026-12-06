@@ -73,7 +73,7 @@ fn skips_claim_for_word_sized_natural() {
     assert_eq!(returned(&elided, elided.entry()), returned(&p, p.entry()));
 }
 
-/// A loop reading a buffer it hands on as it came, round after round,
+/// A loop reading a buffer it forwards as it came, round after round,
 /// borrows it: the loop takes no claim to it, carries none round and gives
 /// none up, and the function handing it in borrows it from its caller.
 #[test]

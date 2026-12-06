@@ -402,7 +402,7 @@ fn preserves_eager_effects() {
         );
     }
     // The evaluator must decline the whole helper, even though its answer is
-    // known: a refusal is not permission to skip an eager binding.
+    // known: an error is not permission to skip an eager binding.
     let ops = arithmetic::recognise(&original);
     assert_eq!(
         Evaluator {
@@ -565,9 +565,9 @@ fn refolds_callees_before_callers() {
 }
 
 /// A match of one arm floated in the arm of another floats what follows
-/// that one too, so what the inner arm worked out is in scope for the rest
+/// that one too, so what the inner arm evaluated is in scope for the rest
 /// of the outer body: taking the same value apart again takes the same
-/// arm, and the same sum over what it holds is the sum already worked out.
+/// arm, and the same sum over what it holds is the sum already evaluated.
 #[test]
 fn reuses_results_across_nested_matches() {
     let library = super::fixture::Library::new();
@@ -861,7 +861,7 @@ fn zero_fold_budget_preserves_program() {
 
 /// `count(n)` builds `n` again a step at a time, its call of itself
 /// nested inside the step it builds, where `tail` is false; where it is
-/// true, it calls itself last and answers nought.
+/// true, it calls itself last and answers zero.
 fn counting(tail: bool) -> (Program, FnId, TypeId) {
     let (mut program, ty, _, _) = super::tests::types();
     let succ = program.ctor_at(ty, 1);
@@ -936,7 +936,7 @@ fn rejects_deep_evaluation_without_spending_all_fuel() {
     assert!(budget.remaining > 0);
 }
 
-/// A definition taking two numbers down together until one is nought is
+/// A definition taking two numbers down together until one is zero is
 /// what its base cases answer for the two differences, and calls itself no
 /// more; a caller may then take it in whole.
 #[test]
@@ -1050,8 +1050,8 @@ fn simplifies_known_and_identical_match_arms() {
     }
 }
 
-/// `count(i, n, acc)`, walking `n` down to nought and adding each step to
-/// `acc` while it counts `i` up, and an entry calling it with `i` nought.
+/// `count(i, n, acc)`, walking `n` down to zero and adding each step to
+/// `acc` while it counts `i` up, and an entry calling it with `i` zero.
 /// Where `observed`, each step also hands `i` to an external routine.
 fn counted(observed: bool) -> (Program, FnId) {
     let mut p = library();
@@ -1110,7 +1110,7 @@ fn forwards_unchanged_recursive_arguments() {
         "{}",
         p.render()
     );
-    // Only the total is added to: the count is never worked out.
+    // Only the total is added to: the count is never evaluated.
     assert_eq!(calls_to(&p, count, named(&p, "add")), 1, "{}", p.render());
     let nat = original.params(count)[0];
     for n in 0..5 {
@@ -1141,7 +1141,7 @@ fn evaluates_arguments_used_by_effects() {
 }
 
 /// `less(n)`: `n - 1`, or `n - 2` where `two`, in the arm taking `n` apart
-/// into a step, and `n - 1` in the arm finding it nought.
+/// into a step, and `n - 1` in the arm finding it zero.
 fn one_less(two: bool) -> (Program, FnId) {
     let mut p = library();
     let sub = named(&p, "sub");
@@ -1171,8 +1171,8 @@ fn cancels_successor_and_predecessor() {
         let mut p = original.clone();
         super::normalize::identities(&mut p);
         validate(&p).unwrap();
-        // One less than a step is what it took, and than nought is nought:
-        // only two less than a step is still worked out.
+        // One less than a step is what it took, and than zero is zero:
+        // only two less than a step is still evaluated.
         assert_eq!(
             calls_to(&p, less, named(&p, "sub")),
             usize::from(two),

@@ -16,10 +16,7 @@ pub(super) enum BuildAt {
 }
 
 impl Lowering<'_> {
-    /// What is known of `binding` before the program runs, and whether it
-    /// is built only where something first reads it: a value known outright
-    /// held as more than one number is, and so is one formed of known parts,
-    /// laid out whole there, what it is formed of never built.
+    /// Keep enough information to defer constructing known values until use.
     pub(super) fn settled(
         &self,
         b: &mut Builder,
@@ -40,17 +37,10 @@ impl Lowering<'_> {
         BindingValue { fact, build }
     }
 
-    /// Whether `expr` is a value known outright held as a cell or a buffer:
-    /// one worth building only where it is read. A number costs nothing to
-    /// hold where it is bound.
     fn aggregate_static(&self, expr: barb::ExprId) -> bool {
         matches!(self.barb.expr(expr), barb::Expr::Static(_)) && self.aggregate(expr)
     }
 
-    /// Whether `ty` holds bytes: a sequence, under any wrappers, held as a
-    /// buffer, whose element is carried in at most eight bits. What it is
-    /// called, and whether its bytes spell text, does not matter: a row
-    /// stores its length apart from its bytes.
     pub(super) fn is_byte_sequence(&self, ty: barb::TypeId) -> bool {
         if self.carries[ty.index()] != Storage::Seq {
             return false;
@@ -70,8 +60,7 @@ impl Lowering<'_> {
         )
     }
 
-    /// What a body answers, where it answers a value formed of known parts,
-    /// laid out whole.
+    /// A body is known only when every required value is known.
     pub(super) fn formed_tail(
         &self,
         b: &mut Builder,
@@ -85,9 +74,7 @@ impl Lowering<'_> {
         self.lower_formed_value(b, tail, &formed)
     }
 
-    /// Whether `expr` builds a value held as a cell or a buffer, or as more
-    /// than one value: one worth laying out whole where it is formed of
-    /// known parts.
+    /// Cells, buffers, and multiple leaves are worth deferring.
     fn formed_aggregate(&self, expr: barb::ExprId) -> bool {
         matches!(
             self.barb.expr(expr),
@@ -95,8 +82,6 @@ impl Lowering<'_> {
         ) && self.aggregate(expr)
     }
 
-    /// Whether `expr` is held as a cell or a buffer, or as more than one
-    /// value, rather than as one number.
     pub(super) fn aggregate(&self, expr: barb::ExprId) -> bool {
         let Some(id) = self.owner(expr) else {
             return false;
@@ -108,8 +93,6 @@ impl Lowering<'_> {
             )
     }
 
-    /// The type of a value known outright, or of one a constructor or a
-    /// constant's call writes.
     pub(super) fn owner(&self, expr: barb::ExprId) -> Option<barb::TypeId> {
         match self.barb.expr(expr) {
             barb::Expr::Static(value) => Some(self.barb.constant(value).owner()),
@@ -119,9 +102,7 @@ impl Lowering<'_> {
         }
     }
 
-    /// What `expr` is formed of, where it is formed of known parts alone: a
-    /// value the tier above worked out, a constant's, or a constructor of
-    /// such values, wherever it is written.
+    /// Every operand must be known to form a value.
     pub(super) fn formed(
         &self,
         b: &mut Builder,
@@ -141,8 +122,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// What a constant answers, where it answers a value formed of known
-    /// parts: worked out once for each, however many call it.
     fn formed_call(&self, b: &mut Builder, function: barb::FnId) -> Option<Rc<Formed>> {
         if let Some(formed) = self.formed_calls.borrow().get(&function) {
             return formed.clone();
@@ -166,9 +145,7 @@ impl Lowering<'_> {
         formed
     }
 
-    /// What the function `id`'s `body` answers, handed `params`. A
-    /// constant formed of known parts answers it laid out, as what calls it
-    /// would read it.
+    /// The parameters must already be available as known values.
     pub(super) fn lower_function_result(
         &self,
         b: &mut Builder,
@@ -184,8 +161,6 @@ impl Lowering<'_> {
         self.body(b, body, &mut locals, &mut statics)
     }
 
-    /// What the constant `id` answers held as its type is, where it is
-    /// formed of known parts and held as more than one number.
     fn formed_constant(
         &self,
         b: &mut Builder,
@@ -208,7 +183,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// A constructor of values formed of known parts, as such a value.
     fn formed_con(
         &self,
         b: &mut Builder,
@@ -257,8 +231,7 @@ impl Lowering<'_> {
         }
     }
 
-    /// A sequence's constructor of values formed of known parts: an empty
-    /// one laid out, or one element before a formed rest.
+    /// A known sequence can be empty or extend an already known tail.
     fn formed_sequence(
         &self,
         b: &mut Builder,
@@ -303,7 +276,6 @@ impl Lowering<'_> {
         Some(Rc::new(Formed::Pushed { element, rest, len }))
     }
 
-    /// How long a formed sequence is.
     fn formed_len(&self, formed: &Formed) -> Option<u64> {
         match formed {
             Formed::Constant(value) => {
@@ -321,8 +293,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// The leaves a formed value is carried in, as `carried` says, each
-    /// object it holds laid out.
     fn formed_leaves(
         &self,
         b: &mut Builder,
@@ -346,8 +316,7 @@ impl Lowering<'_> {
         }
     }
 
-    /// A formed sequence of elements pushed onto a known rest, laid out as
-    /// one buffer: the elements, then the rest's.
+    /// A known sequence can be laid out without runtime construction.
     fn formed_pushed(
         &self,
         b: &mut Builder,
@@ -381,8 +350,6 @@ impl Lowering<'_> {
         ])
     }
 
-    /// A formed value, held as its type is: each object it holds laid out
-    /// in the image, and each number written as it is.
     fn lower_formed_value(
         &self,
         b: &mut Builder,
@@ -413,9 +380,7 @@ impl Lowering<'_> {
         })
     }
 
-    /// Build each value known outright, of those `deferred`, that `expr`
-    /// reads, inside the arms of a match too, or that `inputs` name, where
-    /// it is bound, and no longer defer it.
+    /// Build only the deferred locals that the expression uses.
     pub(super) fn build_read(
         &self,
         b: &mut Builder,
@@ -449,7 +414,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// Add to `out` each local `expr` reads, inside the arms of a match too.
     pub(super) fn reads(&self, expr: barb::ExprId, out: &mut Vec<usize>) {
         let mut read = |barb::Atom(local): barb::Atom| {
             if !out.contains(&local.index()) {
@@ -497,16 +461,14 @@ impl Lowering<'_> {
 
     fn propagate_static(&self, expr: barb::ExprId, statics: &[Option<Fact>]) -> Option<Fact> {
         match self.barb.expr(expr) {
-            // Only a run of bytes is worth following: it is the one thing
-            // something outside reads where it lies rather than as a value.
+            // Only byte sequences benefit from following the static suffix.
             barb::Expr::Static(value)
                 if byte_shaped(self.barb, self.barb.constant(value).owner()) =>
             {
                 Some(Fact::Bytes(Known { value, skip: None }))
             }
             barb::Expr::Atom(atom) => statics[atom.0.index()].clone(),
-            // Known bytes less some of their first are still where they lie,
-            // that much further on.
+            // A suffix of static bytes remains within the original allocation.
             barb::Expr::Call(function, args)
                 if matches!(
                     self.callees[function.index()],
@@ -572,9 +534,8 @@ impl Lowering<'_> {
         match self.barb.expr(expr) {
             barb::Expr::Atom(atom) => {
                 let lowered = locals[atom.0.index()].clone();
-                // A natural held where its type's values are, a field of
-                // one built anywhere, read where it is known to be less:
-                // read as what it is known to be.
+                // A natural field can occupy a machine word when the value
+                // fits.
                 if let Some(LoweredValue::One(value)) = &lowered
                     && b.class(*value) == Class::Natural
                 {
@@ -585,9 +546,7 @@ impl Lowering<'_> {
                 }
                 lowered.into()
             }
-            // A value the tier above worked out, as the word it lowers to:
-            // which constructor for a tag, and what it counts to for a
-            // number. One that carries nothing is nothing to carry.
+            // Use the same word value as ordinary lowering.
             barb::Expr::Static(value) => {
                 let value = self.barb.constant(value);
                 let id = value.owner();
@@ -599,10 +558,7 @@ impl Lowering<'_> {
             }
             barb::Expr::Con(ctor, args) => self.construct(b, expr, ctor, args, locals).into(),
             barb::Expr::Call(function, args) => self.call(b, expr, function, args, locals, statics),
-            // A value of a type with one inhabitant says nothing by being
-            // itself, so it is not held and there is nothing to test: the
-            // one arm runs. Asking for a value here would refuse a match
-            // that is already decided.
+            // The single inhabitant needs no machine value.
             barb::Expr::Match(scrutinee, arms) => self.branch(
                 b,
                 locals[scrutinee.0.index()].as_ref(),
@@ -614,7 +570,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// A known value, held as its type is.
     pub(super) fn lower_static_value(
         &self,
         b: &mut Builder,
@@ -652,8 +607,7 @@ impl Lowering<'_> {
                 Ok(lowered) => b.constant(class, lowered),
                 Err(barb::TooWide) => b.natural(&number.to_biguint()),
             },
-            // A sequence is held as two values and never reaches here; a
-            // spine with wider steps is a cell nothing builds from bytes.
+            // A scalar leaf cannot contain a sequence.
             barb::ConstantView::Spine(_) => {
                 self.record_error(format!(
                     "`{}` is a known spine of wide steps, which this tier cannot lay out yet",
@@ -664,8 +618,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// The fields of one known constructor, each as the values it is held
-    /// in, end to end.
     fn static_fields(
         &self,
         b: &mut Builder,
@@ -682,7 +634,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// A known product's leaves, or a known sequence's buffer and length.
     fn static_leaves(&self, b: &mut Builder, value: barb::Constant<'_>, out: &mut Vec<ValueId>) {
         if self.carries[value.owner().index()] == Storage::Seq {
             out.extend(self.static_sequence(b, value));
@@ -703,9 +654,7 @@ impl Lowering<'_> {
         self.static_fields(b, ctor, out);
     }
 
-    /// Build one known object, its fields at the classes the cell says:
-    /// laid out in the image where every part of it can be, and otherwise
-    /// built as the program runs.
+    /// An image object must fit the cell's field classes.
     fn static_cell(&self, b: &mut Builder, ctor: barb::ConstructorView<'_>) -> ValueId {
         if let Some(id) = self.known_cell(b, ctor) {
             return known_object(b, id, Class::Cell);
@@ -716,8 +665,7 @@ impl Lowering<'_> {
         b.cell(self.barb.tag(ctor.constructor()), shape, &fields)
     }
 
-    /// A known object of `ctor`, every field laid out in the image, where
-    /// every part of it can be.
+    /// Static layout requires every field to fit its target layout.
     fn known_cell(
         &self,
         b: &mut Builder,
@@ -734,7 +682,6 @@ impl Lowering<'_> {
         }))
     }
 
-    /// A known value as a leaf of a known object of `class` holds it.
     fn known_value(
         &self,
         b: &mut Builder,
@@ -757,7 +704,6 @@ impl Lowering<'_> {
         })
     }
 
-    /// The leaves of one known constructor's fields, end to end.
     fn known_fields(
         &self,
         b: &mut Builder,
@@ -775,8 +721,6 @@ impl Lowering<'_> {
         Some(())
     }
 
-    /// A known product's leaves, or a known sequence's buffer, start and
-    /// length, as a known object holds them.
     fn known_leaves(
         &self,
         b: &mut Builder,
@@ -801,8 +745,6 @@ impl Lowering<'_> {
         self.known_fields(b, ctor, out)
     }
 
-    /// A tagged union's leaves, as a known object holds them: its tag, each
-    /// of `fields` in its slot, and nought or an empty buffer in the rest.
     fn known_tagged(
         &self,
         b: &mut Builder,
@@ -837,8 +779,6 @@ impl Lowering<'_> {
         out
     }
 
-    /// A known sequence as a known buffer, from its first element, and its
-    /// length.
     fn known_sequence(&self, b: &mut Builder, value: barb::Constant<'_>) -> Option<[KnownLeaf; 3]> {
         let owner = peeled(self.barb, value.owner()).expect("a sequence is not cyclic");
         let barb::TypeShape::Sequence {
@@ -868,9 +808,6 @@ impl Lowering<'_> {
         ])
     }
 
-    /// Every leaf of every element of a known sequence pushed by `push`,
-    /// its rest field `recursive`, element after element, and how many
-    /// elements there are.
     fn known_elements(
         &self,
         b: &mut Builder,
@@ -909,8 +846,7 @@ impl Lowering<'_> {
         Some((leaves, count))
     }
 
-    /// Build a known sequence by pushing its elements, from its end back:
-    /// the buffer is nothing else's, so each push writes in place.
+    /// Push elements from the end because the sequence grows at the front.
     fn static_sequence(&self, b: &mut Builder, value: barb::Constant<'_>) -> [ValueId; 3] {
         let owner = peeled(self.barb, value.owner()).expect("a sequence is not cyclic");
         let barb::TypeShape::Sequence {
@@ -920,7 +856,6 @@ impl Lowering<'_> {
             unreachable!("a sequence constant has a sequence type");
         };
         let value = barb::single_field_constant(self.barb, value);
-        // An empty sequence lays nothing out, whatever it would hold.
         let bytes = match value.view() {
             barb::ConstantView::Spine(spine) if spine.length() == 0u8.into() => Some(Vec::new()),
             barb::ConstantView::Spine(spine) => spine.to_bytes(),
@@ -937,14 +872,10 @@ impl Lowering<'_> {
             let none = b.constant(Class::Word, 0);
             return [b.buffer_empty(shape), none, none];
         }
-        // Laid out before the program runs, however long: nothing is built,
-        // and its size is its bytes.
         let known = self.lower_known_sequence(b, value);
         known.expect("a nonempty constant byte sequence must have a static layout")
     }
 
-    /// A known sequence laid out in the image whole, where every part of it
-    /// can be: its buffer, from its first element, and its length.
     fn lower_known_sequence(
         &self,
         b: &mut Builder,
@@ -960,8 +891,7 @@ impl Lowering<'_> {
         Some([buffer, start, b.constant(Class::Word, len)])
     }
 
-    /// Known elements of any kind pushed one at a time, from the last, each
-    /// as the values its fields are held in.
+    /// This path handles known elements that still need runtime construction.
     fn static_elements(
         &self,
         b: &mut Builder,
@@ -975,10 +905,7 @@ impl Lowering<'_> {
         if let Some(sequence) = self.lower_known_sequence(b, value) {
             return sequence;
         }
-        // Each element built just before it is pushed, from the last, so
-        // what it is built from is held no longer than its push: built all
-        // first, a list of six hundred records held seven thousand values
-        // across every push.
+        // Build each element just before its push to limit liveness.
         let mut buffer = b.buffer_empty(shape);
         let mut first = b.constant(Class::Word, 0);
         for (len, fields) in elements.iter().rev().enumerate() {
@@ -992,7 +919,6 @@ impl Lowering<'_> {
         [buffer, first, b.constant(Class::Word, len)]
     }
 
-    /// One known element's fields, each as the values it is held in.
     fn static_element(
         &self,
         b: &mut Builder,

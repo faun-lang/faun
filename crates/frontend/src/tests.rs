@@ -371,7 +371,7 @@ fn reports_multiple_parse_errors() {
     assert!(messages[2].1.contains("found `)`"), "{messages:?}");
 }
 
-/// Each source is refused with the message and help given: a row's `*`
+/// Each source is rejected with the message and help given: a row's `*`
 /// misplaced is told with the row written as it should be.
 fn assert_errors(cases: &[(&str, &str, &str)]) {
     for &(source, message, help) in cases {
@@ -440,7 +440,6 @@ fn rejects_signature_parameter_names() {
     ]);
 }
 
-/// A record type's `*` is told as a tag row's is, of its fields.
 #[test]
 fn validates_record_type_rest() {
     let any = "for these fields or any others, write";
@@ -672,7 +671,7 @@ fn requires_effect_for_discard() {
 }
 
 /// An `if` takes everything after its `else`, so as an operand it is
-/// refused, saying to put it in parentheses, and in parentheses it is read.
+/// rejected, saying to put it in parentheses, and in parentheses it is read.
 #[test]
 fn requires_parenthesized_if_operand() {
     let error = parse("offset(late) -> 1 + if late then 10 else 0").unwrap_err();
@@ -680,7 +679,7 @@ fn requires_parenthesized_if_operand() {
     assert!(parse("offset(late) -> 1 + (if late then 10 else 0)").is_ok());
 }
 
-/// A test answers a `Bool`, so testing it again or comparing it is refused,
+/// A test answers a `Bool`, so testing it again or comparing it is rejected,
 /// each saying what to write instead.
 #[test]
 fn rejects_chained_pattern_tests() {
@@ -695,7 +694,7 @@ fn rejects_chained_pattern_tests() {
 }
 
 /// `^` has no order with `&` or `|`: beside either unparenthesized it is
-/// refused at the second operator, offering both groupings, which are
+/// rejected at the second operator, offering both groupings, which are
 /// read.
 #[test]
 fn requires_grouped_xor() {
@@ -724,9 +723,9 @@ fn requires_grouped_xor() {
     }
 }
 
-/// A refusal of `^` beside `&` or `|` shows the operands as written, the
+/// An error of `^` beside `&` or `|` shows the operands as written, the
 /// nearest operator on the left being the one it stands beside, and falls
-/// on a line beginning with the second, which goes on with the line before.
+/// on a line beginning with the second, which continues with the line before.
 #[test]
 fn suggests_xor_groupings() {
     let error = parse("f(x, y) -> x == 1 ^ y < 2 ^ !x & y").unwrap_err();
@@ -840,7 +839,7 @@ fn combines_comparisons_with_connectives() {
 }
 
 /// A shift has no order with arithmetic, `&`, `|`, `^` or the other shift:
-/// beside any of them unparenthesized it is refused at the second
+/// beside any of them unparenthesized it is rejected at the second
 /// operator, either way round, offering both groupings, which are read.
 #[test]
 fn requires_grouped_shift() {
@@ -872,7 +871,7 @@ fn requires_grouped_shift() {
     }
 }
 
-/// A shift does not chain: `x << a << b` is refused at the second, which
+/// A shift does not chain: `x << a << b` is rejected at the second, which
 /// offers the grouping a chain would read.
 #[test]
 fn rejects_chained_shifts() {
@@ -894,7 +893,7 @@ fn rejects_chained_shifts() {
     }
 }
 
-/// A refusal of a shift shows the operands as written, the operator it
+/// An error of a shift shows the operands as written, the operator it
 /// stands beside being the nearest, across a call, a prefix or a line
 /// beginning with it; one a comparison takes in is ordered by it, on
 /// either side.
@@ -1011,7 +1010,7 @@ fn accepts_blocks_without_tail_value() {
 
 /// A parenthesis holds lines; a tuple's member and an arm's pattern are
 /// values, so a binding, a leaving line or a loop before a `,` or `->` is
-/// refused, saying where it stands.
+/// rejected, saying where it stands.
 #[test]
 fn rejects_statements_in_value_positions() {
     for source in [
@@ -1061,7 +1060,7 @@ fn rejects_equality_at_arm_start() {
 }
 
 /// A body leaves only by a leaving line, whose `else` is followed by a
-/// leave: `return` stands nowhere else, and an `else` going on is refused.
+/// leave: `return` stands nowhere else, and an `else` continuing is rejected.
 #[test]
 fn rejects_misplaced_returns() {
     let error = parse("f(n) -> return n").unwrap_err();

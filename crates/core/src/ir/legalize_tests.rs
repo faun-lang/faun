@@ -179,7 +179,7 @@ fn decoded(p: &Program, evaluation: &Evaluation, bits: u16) -> BigUint {
     };
     let w = usize::from(bits / 8);
     let len = word(&bytes[start + 2 * w..start + 3 * w]);
-    // Each digit is a word, and the last is not nought.
+    // Each digit is a word, and the last is not zero.
     let digits = &bytes[start + 3 * w..start + 3 * w + len * w];
     assert!(
         digits.is_empty() || digits[digits.len() - w..].iter().any(|&byte| byte != 0),
@@ -260,7 +260,7 @@ fn matches_arithmetic_across_immediate_boundary() {
                         actual.returned().unwrap()[0].clone()
                     };
                     assert_eq!(result, expected, "{bits} {op:?} {x} {y}");
-                    // An answer below half a word is an immediate, and one
+                    // A result below half a word is an immediate, and one
                     // at or past it the one object still claimed.
                     let object = op.is_ok() && result >= BigUint::from(half);
                     assert_eq!(

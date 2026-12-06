@@ -6,7 +6,7 @@
 //! A word is sixteen bits and the registers are eight, so every word
 //! operation is two byte operations with a carry. Frames live on a software
 //! stack, and the hardware stack holds only return addresses, so recursion
-//! is bounded at 128 deep. A program without recursion is refused if its
+//! is bounded at 128 deep. A program without recursion is rejected if its
 //! calls or frames would not fit, and a recursive one checks its stack.
 
 #[cfg(test)]

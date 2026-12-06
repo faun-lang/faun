@@ -913,7 +913,7 @@ mod tests {
         let rendered = program.render();
         // `Host` holds what its target hands the program; `main!` is the
         // entry as written, and a routine is asked with the `Host` it was
-        // handed, as the source says. What the machine tier makes of it is
+        // passed, as the source says. What the machine tier makes of it is
         // the driver's test.
         assert!(
             rendered.contains("\nHost = Host(args: List<Str>)\n"),

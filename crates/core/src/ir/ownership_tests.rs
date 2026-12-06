@@ -39,7 +39,7 @@ impl Host for Observer {
     }
 }
 
-/// Run `p` handed the entry arguments `args`.
+/// Run `p` passed the entry arguments `args`.
 fn run(p: &Program, bits: u16, args: &[u64]) -> (Evaluation, Observer) {
     validate(p).expect("valid fixture");
     let mut host = Observer {

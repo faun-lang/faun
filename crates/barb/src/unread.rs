@@ -38,7 +38,7 @@ use super::copy::{self, Scope};
 use super::{Atom, Body, Expr, ExprId, FnId, Local, Program};
 
 /// Hand each parameter nothing reads its caller's own in place of the value
-/// worked out for it.
+/// evaluated for it.
 pub(crate) fn unread(program: &mut Program) {
     let read = read(program);
     let mut bodies = Vec::new();
@@ -82,7 +82,7 @@ fn rewrite_arguments(
 }
 
 /// Whether `expr`, in `within`'s body, is a call handing a parameter nothing
-/// reads something other than what it would be handed in its place.
+/// reads something other than what it would be passed in its place.
 fn replaces(program: &Program, read: &[Vec<bool>], within: FnId, expr: ExprId) -> bool {
     let Expr::Call(callee, args) = program.expr(expr) else {
         return false;

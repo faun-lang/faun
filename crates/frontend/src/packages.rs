@@ -1,20 +1,13 @@
-//! URL dependencies: what a URL names, and which package each URL a build's
-//! headers write is read from.
+//! Resolve URL dependencies to package bundles.
 //!
-//! A URL names a bundle by the BLAKE3 hash of its bytes, in base58, as its
-//! last segment before `.tar.zst`, and may hold one version,
-//! `MAJOR.MINOR.PATCH`, anywhere before it. URLs that differ only in their
-//! version and hash are versions of one package. Within a build, versions of
-//! one package with one major, or below `1.0.0` one minor, are compatible,
-//! and every header naming one is read as naming the highest version
-//! mentioned: a fixed point over the chosen versions' own dependencies, not
-//! a search. The package being built uses its own dependencies as written,
-//! and a higher version wanted deeper is refused, with the chain that wants
-//! it.
+//! A bundle URL ends in a base58 BLAKE3 hash with a `.tar.zst` suffix and may
+//! contain one version. Removing both parts gives the package identity.
+//! Versions are compatible within a major version or, before `1.0.0`, a minor
+//! version. Choose the highest mentioned compatible version until the
+//! dependency graph stabilizes. The root package keeps its written versions and
+//! rejects higher requirements.
 //!
-//! Fetching is not this crate's: [`resolve`] asks a [`Fetch`] for the
-//! directory a bundle is unpacked in, and the loader reads a URL dependency
-//! from there.
+//! [`resolve`] gets unpacked bundles through [`Fetch`].
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::{Deserialize, Serialize};
@@ -28,13 +21,13 @@ use crate::diagnostic::{Diagnostic, Location};
 use crate::modules::{HeaderDependency, decoded, header_fields, module_base};
 use crate::{Sources, parse_in};
 
-/// The base58 alphabet Bitcoin uses, which has no `0`, `O`, `I` or `l`.
+/// The Bitcoin alphabet excludes easily confused characters.
 const ALPHABET: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 
-/// `bytes` in base58, each leading zero byte a leading `1`.
+/// Encode bytes in base58, writing each leading zero byte as `1`.
 ///
 /// # Panics
-/// Never: a remainder of 58 fits a byte.
+/// A base58 remainder always fits in a byte.
 #[must_use]
 pub fn base58(bytes: &[u8]) -> String {
     let mut digits: Vec<u8> = Vec::new();
@@ -61,7 +54,6 @@ pub fn base58(bytes: &[u8]) -> String {
     .collect()
 }
 
-/// The bytes `text` spells in base58, where it is base58.
 fn from_base58(text: &str) -> Option<Vec<u8>> {
     let mut bytes: Vec<u8> = Vec::new();
     for character in text.bytes() {
@@ -82,7 +74,6 @@ fn from_base58(text: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// `MAJOR.MINOR.PATCH`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Version {
     pub major: u64,
@@ -91,8 +82,7 @@ pub struct Version {
 }
 
 impl Version {
-    /// What a compatible version shares: its major, or below `1.0.0` its
-    /// minor too.
+    /// Versions before `1.0.0` are only compatible within a minor version.
     const fn compatibility(self) -> Compatibility {
         if self.major == 0 {
             Compatibility {
@@ -114,39 +104,32 @@ impl fmt::Display for Version {
     }
 }
 
-/// A dependency written as a URL to a bundle.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PackageUrl {
-    /// As the header wrote it.
     pub written: String,
-    /// The BLAKE3 hash of the bundle's bytes.
     pub hash: [u8; 32],
     pub version: Option<Version>,
-    /// What every version of the package shares: the URL with its version
-    /// and its hash's segment left out.
+    /// The package identity excludes the version and hash segments.
     package: String,
 }
 
 impl PackageUrl {
-    /// The hash in base58, as the URL writes it.
     #[must_use]
     pub fn hash_text(&self) -> String {
         base58(&self.hash)
     }
 
-    /// Whether `written` is a URL rather than a path: anything with a
-    /// scheme, `https://`.
+    /// Recognizes a URL by the presence of a scheme separator.
     #[must_use]
     pub fn is_url(written: &str) -> bool {
         crate::modules::url_scheme(written).is_some()
     }
 
-    /// Read a URL dependency.
+    /// Parse a bundle URL.
     ///
     /// # Errors
-    /// Says why `written` names no bundle: a scheme other than `https`, or
-    /// `http` to another computer than this one, no hash, a query, or more
-    /// than one version.
+    /// Rejects unsupported schemes, invalid hashes, queries or fragments, and
+    /// multiple versions.
     pub fn parse(written: &str) -> Result<Self, String> {
         let rest = after_scheme(written)?;
         if rest.contains(['?', '#']) {
@@ -188,8 +171,7 @@ impl PackageUrl {
         })
     }
 
-    /// Which versions this one is chosen among: none, for a URL with no
-    /// version, which is its own package.
+    /// An unversioned URL has no group of compatible alternatives.
     fn group(&self) -> Option<Group> {
         let version = self.version?;
         Some(Group {
@@ -199,8 +181,7 @@ impl PackageUrl {
     }
 }
 
-/// What follows the scheme of `written`, where it is one a dependency may
-/// be fetched by: `https`, or plain `http` to this computer, for testing.
+/// Allow plain `http` only for local test bundles.
 fn after_scheme(written: &str) -> Result<&str, String> {
     if let Some(rest) = written.strip_prefix("https://") {
         return Ok(rest);
@@ -218,8 +199,6 @@ fn after_scheme(written: &str) -> Result<&str, String> {
     ))
 }
 
-/// Every `MAJOR.MINOR.PATCH` in `text`, where it starts and ends, each not
-/// part of a longer run of digits and dots.
 struct VersionMatch {
     range: Range<usize>,
     version: Version,
@@ -257,58 +236,46 @@ fn versions(text: &str) -> Vec<VersionMatch> {
     found
 }
 
-/// What gets the bundle a URL names, unpacked: the directory holding its
-/// root module, `main.fn`.
+/// Fetch a bundle and locate its root module, `main.fn`.
 pub trait Fetch {
     /// # Errors
-    /// Says why the bundle cannot be had.
+    /// Reports failures fetching or unpacking the bundle.
     fn fetch(&mut self, url: &PackageUrl) -> Result<PathBuf, Diagnostic>;
 }
 
-/// Which package every URL a build's headers write is read from.
 #[derive(Clone, Debug, Default)]
 pub struct Packages {
-    /// Each URL as written, and the root module it is read from: its chosen
-    /// version's.
+    /// Map each written URL to the chosen version's root module.
     urls: HashMap<String, PathBuf>,
-    /// The dependency graph as a tree, for `faun uses`.
+    /// The dependency tree displayed by `faun uses`.
     pub tree: Vec<Use>,
 }
 
 impl Packages {
-    /// The root module a URL dependency, as written, is read from.
     #[must_use]
     pub fn root(&self, written: &str) -> Option<&Path> {
         self.urls.get(written).map(PathBuf::as_path)
     }
 }
 
-/// Where a package may use a dependency.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum DependencyScope {
     Build,
     Tests,
 }
 
-/// One dependency in the tree of what a package uses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Use {
-    /// How many packages lie between it and the package being built.
     pub depth: usize,
-    /// The name its depending package imports it as.
     pub name: String,
-    /// The URL or path its header wrote.
     pub written: String,
-    /// The version chosen in its place, where another was.
+    /// The replacement version when resolution picked a different one.
     pub chosen: Option<Version>,
-    /// Whether it was shown before, so its own dependencies are not again.
+    /// Already displayed, so its dependencies can be omitted.
     pub shown: bool,
-    /// Whether its header names it in `test_uses`.
     pub scope: DependencyScope,
 }
 
-/// Which versions a versioned URL is chosen among: what every version of
-/// its package shares, and what its compatible versions share.
 #[derive(Debug, PartialOrd, Ord, PartialEq, Eq)]
 struct Group {
     package: String,
@@ -321,22 +288,17 @@ struct Compatibility {
     minor: u64,
 }
 
-/// How many times choosing may go round before it is refused as not
-/// settling.
+/// Bound resolution when its choices fail to stabilize.
 const ROUNDS: usize = 64;
 
-/// Choose a version for every versioned URL the package at `entry` reaches,
-/// fetching each package choosing reads, and say which package every URL
-/// is read from.
+/// Resolve the versions reachable from the root package.
 ///
-/// A dependency's own `test_uses` are fetched as written: they are no part
-/// of what the build chooses.
+/// Dependencies' own `test_uses` are fetched as written and do not influence
+/// selection.
 ///
 /// # Errors
-/// Reports a header that cannot be read, a URL that names no bundle, a
-/// bundle that cannot be fetched, a higher version wanted than the package
-/// being built writes, two bundles for one version, and choosing that does
-/// not settle.
+/// Reports invalid headers or URLs, fetch failures, version conflicts,
+/// duplicate bundles, or nonconvergence.
 pub fn resolve(entry: &Path, fetch: &mut dyn Fetch) -> Result<Packages, Diagnostic> {
     let mut chosen: BTreeMap<Group, PackageUrl> = BTreeMap::new();
     for _ in 0..ROUNDS {
@@ -371,8 +333,8 @@ pub fn resolve(entry: &Path, fetch: &mut dyn Fetch) -> Result<Packages, Diagnost
     ))
 }
 
-/// The version each group's `mentions` choose: the highest, or the one the
-/// package being built writes, which may not be lower.
+/// Keep the root's requested version unless another mention requires a higher
+/// one.
 fn choose(
     mentions: BTreeMap<Group, Vec<Mention>>,
 ) -> Result<BTreeMap<Group, PackageUrl>, Diagnostic> {
@@ -400,7 +362,7 @@ fn choose(
     Ok(chosen)
 }
 
-/// The highest version `mentioned`, refusing two bundles for it.
+/// Reject different bundles that claim the same highest version.
 fn highest(mentioned: &[Mention]) -> Result<&Mention, Diagnostic> {
     let highest = mentioned
         .iter()
@@ -419,8 +381,6 @@ fn highest(mentioned: &[Mention]) -> Result<&Mention, Diagnostic> {
     Ok(highest)
 }
 
-/// A versioned URL a header writes, and the chain of packages that reaches
-/// it.
 struct Mention {
     url: PackageUrl,
     chain: Vec<String>,
@@ -449,7 +409,6 @@ impl VersionSelection {
     }
 }
 
-/// One round of choosing: every package the chosen versions reach.
 struct Walk<'a> {
     fetch: &'a mut dyn Fetch,
     chosen: &'a BTreeMap<Group, PackageUrl>,
@@ -460,7 +419,6 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    /// Walk the dependencies of the package whose root module is `root`.
     fn package(
         &mut self,
         root: &Path,
@@ -486,7 +444,7 @@ impl Walk<'_> {
                         None => diagnostic.at_location(at),
                     })?
             } else {
-                // A path that finds no module is the loader's to report.
+                // The loader reports paths that do not lead to a module.
                 let Ok(module) = module_base(directory, &directory.join(&written)) else {
                     continue;
                 };
@@ -527,9 +485,6 @@ impl From<PathBuf> for SelectedModule {
 }
 
 impl Walk<'_> {
-    /// Fetch the version chosen for the URL dependency `written`, which
-    /// `chain` reaches, noting it among what chooses where it does: the root
-    /// module it is read from, and the version chosen in its place.
     fn url(
         &mut self,
         written: &str,
@@ -564,12 +519,10 @@ impl Walk<'_> {
     }
 }
 
-/// How a chain names the package being built.
 fn root_name(entry: &Path) -> String {
     format!("`{}`", entry.display())
 }
 
-/// A dependency declared by a package header.
 #[derive(Debug)]
 pub struct DependencySpec {
     pub name: String,
@@ -578,26 +531,21 @@ pub struct DependencySpec {
     pub location: Location,
 }
 
-/// The dependencies the header of the root module at `root` names: each
-/// one's name, how it is written, whether it is in `test_uses`, and where
-/// the header names it.
+/// Read dependencies from a root module's header.
 ///
-/// A module with a syntax error names none: the loader reports it.
+/// A syntax error leaves an empty dependency list for the loader to diagnose.
 ///
 /// # Errors
-/// Reports a root module that cannot be read, or whose header's fields are
-/// wrong.
+/// Reports an unreadable module or invalid header fields.
 ///
 /// # Panics
-/// Never: the source it reads is the one it adds.
+/// The source collection always contains the module just inserted.
 pub fn dependencies(root: &Path) -> Result<Vec<DependencySpec>, Diagnostic> {
     let text = std::fs::read_to_string(root)
         .map_err(|error| Diagnostic::new(format!("cannot read `{}`: {error}", root.display())))?;
     let mut sources = Sources::default();
     let source = sources.add(root.to_path_buf(), text.clone());
     let file = sources.get(source).expect("the source just added");
-    // A module that cannot be read is the loader's to report, with all it
-    // has to say.
     let Ok(module) = parse_in(&text, source) else {
         return Ok(Vec::new());
     };
@@ -665,8 +613,6 @@ mod tests {
         url(&format!("http://localhost:8000/{hash}.tar.zst")).unwrap();
     }
 
-    /// Packages written to a directory of their own, each URL's bundle one
-    /// of them, found by its hash.
     struct World {
         directory: PathBuf,
         bundles: HashMap<[u8; 32], PathBuf>,
@@ -686,7 +632,6 @@ mod tests {
             }
         }
 
-        /// A package at `path` whose header is `header`.
         fn package(&self, path: &str, header: &str) -> PathBuf {
             let root = self.directory.join(path).join("main.fn");
             std::fs::create_dir_all(root.parent().unwrap()).unwrap();
@@ -694,8 +639,8 @@ mod tests {
             root
         }
 
-        /// The URL of version `version` of `name`, a bundle whose header is
-        /// `header`; `seed` tells two bundles of one version apart.
+        /// A seed lets a test create distinct bundles claiming the same
+        /// version.
         fn bundle(&mut self, name: &str, version: &str, seed: u8, header: &str) -> String {
             let hash = [seed; 32];
             let root = self.package(&format!("{name}-{version}-{seed}"), header);

@@ -107,8 +107,6 @@ fn rebuilds_structurally_with_zero_inline_limits() {
     }
 }
 
-/// A match that asks which constructor it has and answers with the one it
-/// has is the value it asked about.
 #[test]
 fn eliminates_identity_matches() {
     let (mut program, nat, _, _) = super::tests::types();
@@ -129,9 +127,6 @@ fn eliminates_identity_matches() {
     assert_eq!(program.expr(body.tail), Expr::Atom(Atom(Local::at(0))));
 }
 
-/// One that puts back a different constructor, or the right one out of
-/// other fields, is not. Both are what the rule would get wrong if it read
-/// only the shape and not the fields.
 #[test]
 fn keeps_matches_that_change_values() {
     let mut program = Program::default();
@@ -143,7 +138,6 @@ fn keeps_matches_that_change_values() {
     let pair = program.declare_type("Pair");
     program.define_type(pair, &[constructor("Both", &[bool_, bool_])]);
 
-    // `not`: each arm answers the other constructor.
     let (no, yes) = (program.ctor_at(bool_, 0), program.ctor_at(bool_, 1));
     let not = program.declare("not", &[bool_], bool_);
     program.define(not, |b, args| {
@@ -151,7 +145,6 @@ fn keeps_matches_that_change_values() {
             b.con(if ctor == no { yes } else { no }, &[])
         })
     });
-    // `swap`: the right constructor, out of its fields the other way round.
     let swap = program.declare("swap", &[pair], pair);
     program.define(swap, |b, args| {
         b.match_(args[0], pair, |b, ctor, fields| {
@@ -172,8 +165,6 @@ fn keeps_matches_that_change_values() {
     }
 }
 
-/// And one whose arms work before answering stays, since the work is what
-/// the match is for.
 #[test]
 fn keeps_matches_with_effects() {
     let (mut program, nat, _, _) = super::tests::types();
@@ -194,10 +185,6 @@ fn keeps_matches_with_effects() {
     assert!(matches!(program.expr(body.tail), Expr::Match(..)));
 }
 
-/// A match with no arms never answers, and the value it took apart does, so
-/// reading one as the other would be wrong. It is also not something a
-/// program may say: this is why the rule asks, and why nothing it runs on
-/// can answer yes.
 #[test]
 fn rejects_matches_on_uninhabited_types() {
     let mut program = Program::default();
@@ -228,10 +215,6 @@ fn declare_order(program: &mut Program) -> crate::TypeId {
     order
 }
 
-/// `a < b` written through an order, as the standard library writes it:
-/// a truth, turned into an order, turned back into a truth, then asked.
-/// Composed, the question asked is the comparison's own truth, which is
-/// what range analysis reads a branch on.
 #[test]
 fn collapses_boolean_tag_round_trip() {
     let library = super::fixture::Library::new();
@@ -266,7 +249,6 @@ fn collapses_boolean_tag_round_trip() {
     structural(&mut program);
     validate(&program).unwrap();
     let body = program.function(main).body().unwrap();
-    // The comparison is the third binding, at level 2, and the answer asks it.
     assert!(
         matches!(program.expr(body.tail), Expr::Match(Atom(on), _) if on.index() == 2),
         "{}",
@@ -274,11 +256,6 @@ fn collapses_boolean_tag_round_trip() {
     );
 }
 
-/// Whether a byte is at most `k`, as a range pattern asks it: the byte
-/// taken apart, then compared by an order of below, equal and above, then
-/// that order asked whether it is not above. Below or equal is not above,
-/// so one comparison is asked, the other way round, and nothing asks
-/// whether the two are equal.
 #[test]
 #[expect(
     clippy::too_many_lines,

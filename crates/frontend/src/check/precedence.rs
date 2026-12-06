@@ -1,8 +1,8 @@
-//! What a refusal at a bitwise operator's operand says of precedence.
+//! What an error at a bitwise operator's operand says of precedence.
 //!
 //! `&`, `|` and `^` bind looser than the comparisons, so a mask test
 //! written as C writes it unparenthesized, `flags & 4 == 0`, is
-//! `flags & (4 == 0)`: a `Nat` and a `Bool` handed to one `and`. The
+//! `flags & (4 == 0)`: a `Nat` and a `Bool` passed to one `and`. The
 //! refusal is a type's, at the operand, and says nothing of why; where it
 //! falls on the operand of a bitwise operator one of whose sides is a
 //! comparison written without parentheses, this adds the reading the author
@@ -34,7 +34,7 @@ pub(super) fn add_hint(mut error: PassError, program: &n::Program, cx: &Context)
         }
     }
     if let Some(help) = found {
-        // What a refusal of its own would advise, such as converting a
+        // What an error of its own would advise, such as converting a
         // numeral, does not apply to an operand the author did not mean.
         error.advice.help.clear();
         error = error.help(help);

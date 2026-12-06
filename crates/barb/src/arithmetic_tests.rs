@@ -12,7 +12,7 @@ fn budget(work: u64) -> Budget {
 use super::*;
 use num_bigint::BigUint;
 
-/// The fixture's arithmetic, with an entry answering nought so the
+/// The fixture's arithmetic, with an entry answering zero so the
 /// program validates.
 fn library() -> Program {
     let mut library = fixture::Library::new();
@@ -470,7 +470,7 @@ fn intervals_cover_small_arithmetic_results() {
     assert_eq!(Bounds::at(1).power(Bounds::ANY), Bounds::at(1));
 }
 
-/// A sum taken modulo a power of two is worked out modulo that power of two
+/// A sum taken modulo a power of two is evaluated modulo that power of two
 /// throughout, which is how a number counting without a last step says a
 /// machine word.
 #[test]
@@ -498,7 +498,7 @@ fn reduces_sums_modulo_powers_of_two() {
 
     // Under it is what buys that, not being known: one as big as the modulus
     // loses something to it, so it takes a remainder like anything else.
-    // Here that remainder is nought, which adds nothing, and the count's
+    // Here that remainder is zero, which adds nothing, and the count's
     // remainder taken again is the same remainder: what is left is that.
     let observed = reduced(|b, t| {
         let sum = b.call(t.add, &[t.n, t.sixteen]);
@@ -508,7 +508,7 @@ fn reduces_sums_modulo_powers_of_two() {
     assert!(!observed.contains("add("), "{observed}");
 }
 
-/// A sum of sums and products modulo a power of two is worked out modulo
+/// A sum of sums and products modulo a power of two is evaluated modulo
 /// it all the way down in one walk, so a second walk finds nothing left to
 /// push inside, where it once went one sum further down each time.
 #[test]
@@ -529,7 +529,6 @@ fn pushes_remainder_through_nested_sums() {
     assert_eq!(main.matches("mod(").count(), 4, "{main}");
 }
 
-/// A product too, for the same reason.
 #[test]
 fn reduces_products_modulo_powers_of_two() {
     let observed = reduced(|b, t| {
@@ -550,7 +549,7 @@ fn keeps_sums_under_other_moduli() {
     assert_eq!(observed.matches("mod(").count(), 1, "{observed}");
 }
 
-/// And not truncated subtraction, which stops at nought rather than
+/// And not truncated subtraction, which stops at zero rather than
 /// carrying through a remainder, nor the division or remainder themselves.
 #[test]
 fn reduces_only_congruent_operations() {
@@ -574,7 +573,7 @@ fn reduces_only_congruent_operations() {
     }
 }
 
-/// What `main!` works out of the count it was handed, and the arithmetic
+/// What `main!` evaluates of the count it was passed, and the arithmetic
 /// it may use: the count `n`, the constants it names, and the operations.
 struct Terms {
     n: Atom,
@@ -593,7 +592,7 @@ struct Terms {
 type Pick = fn(&Terms) -> FnId;
 
 /// `main!` as the optimizer leaves it, for a program exiting with what
-/// `observed` works out of the count it was handed.
+/// `observed` evaluates of the count it was passed.
 fn reduced(observed: impl FnOnce(&mut Builder<'_>, &Terms) -> Atom) -> String {
     let rendered = reduced_program(observed).render();
     let (_, main) = rendered.split_once("main!(v0: Host)").expect("an entry");
@@ -694,7 +693,7 @@ fn bounds_fields_by_constructed_values() {
     assert_eq!(facts.field_bounds(&program, pair_ctor, 0), Bounds::at(2));
 }
 
-/// A value handed in at the entry was built out of sight, so its fields
+/// A value passed in at the entry was built out of sight, so its fields
 /// could hold anything -- except that a field whose type is a run of bare
 /// tags is still one of them: the type says that much alone.
 #[test]
@@ -734,7 +733,7 @@ fn bounds_external_fields_by_type() {
 }
 
 /// A recursion counting down from a large constant lowers what its argument
-/// can be by one each time round. Past widening that is given up as nought,
+/// can be by one each time round. Past widening that is given up as zero,
 /// so the walk settles instead of forgetting everything it knew.
 #[test]
 fn keeps_zero_as_countdown_lower_bound() {
@@ -804,7 +803,7 @@ fn propagates_bounds_through_long_call_chains() {
 }
 
 /// A count with no last step is given no greatest bound, but its remainder
-/// by 256 is still below 256, and so is what that remainder is handed to:
+/// by 256 is still below 256, and so is what that remainder is passed to:
 /// widening the count must not widen them with it.
 #[test]
 fn bounds_widened_remainder_by_divisor() {
@@ -1058,7 +1057,7 @@ fn counted_walk(step: u64) -> (Program, FnId) {
 }
 
 /// An index stepped by one beside a walk down a known list of five is
-/// never more than five, whatever widening makes of a count going round.
+/// never more than five, whatever widening makes of a count iterating.
 #[test]
 fn bounds_count_by_traversed_length() {
     let (program, walk) = counted_walk(1);
@@ -1111,7 +1110,7 @@ fn keeps_operand_bounds_on_their_branch() {
 }
 
 /// Reversal onto a sequence whose step puts the pushed list in a box and
-/// takes it straight out again before going on: a match canonicalizing
+/// takes it straight out again before continuing: a match canonicalizing
 /// decides, so the step is the usual one.
 fn boxed_reversal() -> Program {
     let mut p = Program::default();
@@ -1234,7 +1233,7 @@ fn bounds_dynamic_list_count_by_target() {
             low: 0,
             high: Some(1000),
         }),
-        // A word holds what is worked out of such a length.
+        // A word holds what is evaluated of such a length.
         forwarded_length_bound: Some(Bounds {
             low: 0,
             high: Some(1000),

@@ -844,7 +844,7 @@ struct CallInputs<D> {
     unknown: Vec<bool>,
 }
 
-/// What the walk has worked out so far.
+/// What the walk has evaluated so far.
 #[derive(PartialEq, Eq)]
 struct Propagation<D> {
     entries: Vec<Entry>,
@@ -860,7 +860,7 @@ struct Propagation<D> {
 }
 
 /// How each entry, answer and field has grown so far, and where the walk
-/// is: which sweep, and which round it is going round, if any.
+/// is: which sweep, and which round it is iterating, if any.
 #[derive(Clone, PartialEq, Eq)]
 struct Growth {
     entries: Vec<Grown>,
@@ -883,7 +883,7 @@ enum GrowthKey {
 
 /// A round being gone round: its rank, which time a round was gone round
 /// this is, how many times round it has gone, and whether what its
-/// definitions are handed grew the time before or this time.
+/// definitions are passed grew the time before or this time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Round {
     rank: usize,
@@ -916,7 +916,7 @@ impl Grown {
 }
 
 impl Growth {
-    /// Start going round the round at `rank`.
+    /// Start iterating the round at `rank`.
     const fn enter(&mut self, rank: usize) {
         self.round = Some(Round {
             rank,
@@ -929,7 +929,7 @@ impl Growth {
         self.rounds += 1;
     }
 
-    /// Go round the round once more.
+    /// Iterate the round once more.
     const fn again(&mut self) {
         if let Some(round) = &mut self.round {
             round.times += 1;
@@ -946,7 +946,7 @@ impl Growth {
         }
     }
 
-    /// Whether `stored` is something the round going round reads.
+    /// Whether `stored` is something the round iterating reads.
     fn within<D>(&self, plan: &Plan<D>, stored: GrowthKey) -> bool {
         let Some(round) = self.round else {
             return false;
@@ -960,7 +960,7 @@ impl Growth {
     }
 
     /// Whether `stored` has grown often enough to be widened: in [`WIDEN`]
-    /// sweeps, or as many times round the round going round.
+    /// sweeps, or as many times round the round iterating.
     fn wide(&self, stored: GrowthKey) -> bool {
         let grown = match stored {
             GrowthKey::Entry(at) => self.entries[at],
@@ -975,8 +975,8 @@ impl Growth {
 
     /// Count that `stored` grew: once a sweep, and, where the round going
     /// round reads it, once each time round. What a round answers or
-    /// builds grows as what it is handed does, and is counted only once
-    /// that has stopped growing, since widening what it is handed bounds
+    /// builds grows as what it is passed does, and is counted only once
+    /// that has stopped growing, since widening what it is passed bounds
     /// it.
     fn grew<D>(&mut self, plan: &Plan<D>, stored: GrowthKey) {
         let within = self.within(plan, stored);
@@ -1166,7 +1166,7 @@ fn narrowed<D: Domain>(
 }
 
 /// One definition's walk while narrowing, recording into `next`: as the
-/// last was, where it was handed and read what this one would.
+/// last was, where it was passed and read what this one would.
 fn walk_narrowing<D: Domain>(
     numeric: &Numeric,
     plan: &Plan<D>,
@@ -1208,9 +1208,9 @@ fn walk_narrowing<D: Domain>(
     Some(WalkResult { computed, found })
 }
 
-/// What holds where a definition's walk starts, given what it is handed,
+/// What holds where a definition's walk starts, given what it is passed,
 /// closed, and whether it can all hold at once. Nothing, while some
-/// parameter has been handed nothing.
+/// parameter has been passed nothing.
 #[expect(
     clippy::too_many_lines,
     reason = "each pack built from what a definition is handed, and closed"
@@ -1357,7 +1357,7 @@ enum RecordedBounds {
     Scrutinee { expr: usize, bounds: Bounds },
 }
 
-/// What one walk hands on.
+/// What one walk forwards.
 #[derive(Clone)]
 struct Found<D> {
     /// What the definition's answer was built as, where every way it is
@@ -1366,7 +1366,7 @@ struct Found<D> {
     calls: Vec<PendingCall<D>>,
     built: Vec<SlotBounds>,
     resets: Vec<SlotBounds>,
-    /// Each definition walked apart: what it was handed and answered.
+    /// Each definition walked apart: what it was passed and answered.
     apart: Vec<SpecializedCall>,
     /// What each term recorded held, and each value matched where it says
     /// so, in order.

@@ -7,7 +7,7 @@ use num_bigint::BigUint;
 use super::evaluate::{self, RejectHost};
 use super::{Binary, Builder, Class, Direction, FunctionId, Program, Relation, ValueId, split};
 
-/// A program whose entry answers nought, and a function `test` taking and
+/// A program whose entry answers zero, and a function `test` taking and
 /// answering `params` and `results`, whose body `body` writes.
 fn program(
     params: &[Class],
@@ -179,7 +179,7 @@ fn preserves_arithmetic_after_word_splitting() {
 }
 
 /// A quotient and a remainder, by divisors fitting half a word, which is
-/// short division, and by wider ones, which go through a natural; by nought
+/// short division, and by wider ones, which go through a natural; by zero
 /// as a word's quotient is.
 #[test]
 fn preserves_division_after_word_splitting() {
@@ -250,7 +250,7 @@ fn preserves_conversions_after_word_splitting() {
     }
 }
 
-/// Wide state goes round a loop, through an `if` and a call, and into a
+/// Wide state iterates a loop, through an `if` and a call, and into a
 /// cell and a buffer and back out, as it does whole.
 #[test]
 fn passes_split_values_through_regions_calls_and_fields() {
@@ -263,7 +263,7 @@ fn passes_split_values_through_regions_calls_and_fields() {
     same(&p, test, (&[wide, Class::Word], &[wide, wide]), &cases);
 }
 
-/// A function taking a `wide` number and a count, going round a loop with
+/// A function taking a `wide` number and a count, iterating a loop with
 /// it, through an `if` and a call, into a cell and a buffer and out.
 fn crossing(wide: Class) -> (Program, FunctionId) {
     let (mut p, main) = Program::new("main");
@@ -355,7 +355,7 @@ impl evaluate::Host for ReturnHost {
 
 /// A routine answering a number wider than the word answers it as words,
 /// the least significant first, and its declaration says so; what it is
-/// handed is not split. A program adding one to what it answered answers
+/// passed is not split. A program adding one to what it answered answers
 /// the same whole and split.
 #[test]
 fn returns_wide_external_result_as_words() {
@@ -449,7 +449,7 @@ fn run_with(
     .to_vec()
 }
 
-/// What a routine was handed, word by word, and answering nought.
+/// What a routine was passed, word by word, and answering zero.
 #[derive(Default)]
 struct ArgumentHost(Vec<BigUint>);
 
@@ -466,8 +466,8 @@ impl evaluate::Host for ArgumentHost {
     }
 }
 
-/// A routine handed a number wider than the word is handed it as words,
-/// the least significant first, after what it is handed before it, and its
+/// A routine passed a number wider than the word is passed it as words,
+/// the least significant first, after what it is passed before it, and its
 /// declaration says so.
 #[test]
 fn passes_wide_external_argument_as_words() {

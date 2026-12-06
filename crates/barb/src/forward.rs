@@ -64,14 +64,14 @@ pub(crate) fn forward(program: &mut Program) {
 /// Where the list a walk builds is in what it answers.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
-    /// It is the answer.
+    /// It is the result.
     Whole,
-    /// It is this field of the answer's one constructor.
+    /// It is this field of the result's one constructor.
     Field { ctor: CtorId, field: usize },
 }
 
 /// A walk this rewrites: the sequence it builds, its constructors, and
-/// where it is in the answer.
+/// where it is in the result.
 struct Walk {
     list: TypeId,
     empty: CtorId,
@@ -193,7 +193,7 @@ fn tail(program: &Program, id: FnId, body: Body, base: usize) -> Option<Tail> {
 
 /// The element a body whose last binding calls itself puts in front of
 /// what that call answers, as its tail, and where the list is: the call's
-/// answer the rest of a push, or a field of it taken apart and put back
+/// answer the rest of a push, or a field of it destructured and put back
 /// together as one.
 fn stepped(program: &Program, body: Body, base: usize) -> Option<(Atom, Place)> {
     let count = program.bindings(body.bindings).len();
@@ -222,7 +222,7 @@ fn stepped(program: &Program, body: Body, base: usize) -> Option<(Atom, Place)> 
     (element.0.index() < call).then_some((element, place))
 }
 
-/// Where an arm taking apart what a call answered, its fields from level
+/// Where an arm destructuring what a call answered, its fields from level
 /// `first`, puts it back together with one field pushed onto: the element
 /// pushed, and which field.
 fn rebuilt(program: &Program, arm: Arm, first: usize) -> Option<(Atom, usize)> {

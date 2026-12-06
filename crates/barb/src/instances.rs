@@ -1,42 +1,10 @@
-//! A type of its own for each list of numbers that never meets another.
+//! Separate numeric list families so one wide list does not force all lists of
+//! its type to use wide elements.
 //!
-//! What a target holds a list's elements in is worked out of what every
-//! value built into its type's elements can be, which is all a reader of
-//! one can know: so one list of large numbers anywhere in a program had
-//! every list of numbers held as naturals, however small the numbers of
-//! the others. A list is a value of its type, though, and only meets
-//! another where one is built onto, handed or answered as, or stored and
-//! read back as, the other.
-//!
-//! So each list is followed from where it is made to everywhere it goes:
-//! the lists that meet are one family, and each family is given a type of
-//! its own, built as the one it had is. A definition one family is handed
-//! to is copied for it, so that two lists walked by one definition still
-//! do not meet; what a definition does with what it is handed is worked
-//! out once, as which of its lists are one family and which are those of
-//! a field, and what it is called with says which families those are.
-//!
-//! A pair, a record or a choice holding lists is followed as the lists it
-//! holds, each one its own: two pairs of lists are two pairs of families,
-//! and a pair is given a type of its own wherever a list in it is. A list
-//! in a field of a type that holds itself, as a list of lists does, is
-//! one family wherever that field is read; and one handed out of the
-//! program, or into it, is of the type it had.
-//!
-//! A pair or a record holding numbers is held as wide as any value of its
-//! type holds them, too, for the same reason: deflate's best match was two
-//! naturals because some other pair of naturals was. So such a value is
-//! followed as a list is, its own numbers one more family beside those of
-//! the lists it holds: each pair built is its own until it meets another,
-//! and a pair taken apart and built again is a new one, met only where the
-//! two are handed, answered or stored as one.
-//!
-//! A family a type of its own would hold no narrower than another is not
-//! worth a copy of everything it is walked by: each family's numbers are
-//! worked out as their own once, and families held alike are one again.
-//! Those held as what the program is handed or hands out are of the type
-//! they had; where nothing out there holds a value of a type, so are those
-//! held as its first family is.
+//! Track the numeric fields of records the same way. Recursive fields share a
+//! family, and values crossing the program boundary keep their original type.
+//! Merge families whose elements have the same representation to avoid
+//! redundant copies.
 
 use super::program::FunctionBody;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -44,57 +12,38 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use super::model::{Arm, Body, ConstId, CtorId, Expr, ExprId, FnId, TypeId};
 use super::{Assumed, Bounds, Program, TypeShape, type_shape};
 
-/// Most definitions a split may make, beyond the program's own, before it
-/// is given up: past that, copying costs more than the lists save.
+/// Skip specialization beyond this many additional definitions.
 const COPIES: usize = 4096;
 
-/// Most lists a value of one type is followed as: a type holding more is
-/// followed as one holding itself is.
+/// Treat types with more leaves as opaque.
 const LEAVES: usize = 32;
 
-/// A list's place in the flow of lists: a node of the union of families.
 type Node = usize;
 
-/// The lists a value holds, in order: see [`Layouts`].
 type Leaves = Vec<Node>;
 
-/// Where a family is known outside any one definition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Global {
-    /// Handed out of the program or into it: the type it had.
     Pinned(TypeId),
-    /// The `leaf`th list held in a field of a type that holds itself.
     Field(CtorId, usize, usize),
-    /// The `leaf`th list among a definition's parameters and answer, of a
-    /// definition too large to copy for each family it is handed.
     Shared(FnId, usize),
 }
 
-/// What a list in one copy of a definition is a list of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Class {
-    /// The type the program gave it.
     Original(TypeId),
-    /// The family of a field, by its node.
     Global(Node),
-    /// A family made within the program, by its node.
     Fresh(Node),
-    /// Families whose elements are held alike.
     Merged(TypeId, u16),
 }
 
-/// What a site in a body says of lists.
 #[derive(Clone, Debug)]
 enum Site {
-    /// A value made, or taken apart, holding these lists.
     Value(Leaves),
-    /// A call, by the lists of each argument and then of its answer, end
-    /// to end.
+    /// Call leaves are ordered by argument, followed by result.
     Call(Leaves),
 }
 
-/// Lists among a definition's parameters and answer, by place end to end,
-/// that are one family, and the fields that family is held in.
 #[derive(Clone, Debug)]
 struct Group {
     positions: Vec<usize>,
@@ -102,22 +51,15 @@ struct Group {
     node: Node,
 }
 
-/// Which lists each type's values hold.
 struct Layouts {
-    /// The type of each list a value of each type holds, in order: a list
-    /// of numbers holds itself, a type holding itself or too many holds
-    /// none, and any other holds those its constructors' fields hold, end
-    /// to end, after itself where it holds numbers of its own.
+    /// Constructor leaves follow tag order. A type's direct numeric fields, if
+    /// any, occupy the first leaf.
     leaves: Vec<Vec<TypeId>>,
-    /// Whether a type holds itself, or too many lists: its fields' lists
-    /// are each one family wherever they are read.
+    /// Recursive types and types with too many leaves are opaque.
     opaque: Vec<bool>,
-    /// Whether a type is a list of numbers.
     lists: Vec<bool>,
-    /// Whether a type holds numbers in fields of its own: its first leaf
-    /// is then itself, the family its numbers are.
+    /// The first leaf represents the type's direct numeric fields, if any.
     numbers: Vec<bool>,
-    /// Where each field's lists start among its type's.
     offsets: Vec<Vec<usize>>,
 }
 
@@ -216,17 +158,14 @@ impl Layouts {
         &self.leaves[ty.index()]
     }
 
-    /// Whether a value of `ty` is followed as the lists it holds.
     fn followed(&self, ty: TypeId) -> bool {
         !self.leaves[ty.index()].is_empty()
     }
 
-    /// Whether `ty` is a list of numbers itself.
     fn list(&self, ty: TypeId) -> bool {
         self.lists[ty.index()]
     }
 
-    /// The lists of field `at` of `ctor`, among those of `of`.
     fn field<'a>(&self, program: &Program, ctor: CtorId, at: usize, of: &'a [Node]) -> &'a [Node] {
         let start = self.offsets[ctor.index()][at];
         let ty = program.fields(ctor)[at];
@@ -234,14 +173,12 @@ impl Layouts {
     }
 }
 
-/// Each constructor of `ty`, in tag order.
 fn ctors_of(program: &Program, ty: TypeId) -> Vec<CtorId> {
     (0..program.ctors(ty).len())
         .map(|tag| program.ctor_at(ty, u32::try_from(tag).expect("a tag fits")))
         .collect()
 }
 
-/// Which types lie on a cycle of the types their fields are.
 fn cyclic(graph: &[Vec<usize>]) -> Vec<bool> {
     let calls: Vec<Vec<FnId>> = graph
         .iter()
@@ -266,12 +203,11 @@ struct Interface {
 #[derive(Default)]
 struct Flow {
     parent: Vec<Node>,
-    /// The type of the list at each node.
     types: Vec<TypeId>,
     globals: Vec<(Global, Node)>,
     global_nodes: HashMap<Global, Node>,
-    /// Each definition's parameters' and answer's lists, end to end, and
-    /// where each parameter's start.
+    /// The interface stores argument leaves in order, followed by result
+    /// leaves.
     interfaces: Vec<Interface>,
     summaries: Vec<Vec<Group>>,
     sites: Vec<HashMap<ExprId, Site>>,
@@ -337,7 +273,6 @@ impl Flow {
         node
     }
 
-    /// The lists of field `at` of `ctor`, a field of a type holding itself.
     fn field(&mut self, layouts: &Layouts, program: &Program, ctor: CtorId, at: usize) -> Leaves {
         let ty = program.fields(ctor)[at];
         layouts
@@ -348,8 +283,6 @@ impl Flow {
             .collect()
     }
 
-    /// Every list handed to or answered by something out there is of the
-    /// type it had.
     fn pin(&mut self, leaves: &[Node]) {
         for &node in leaves {
             let ty = self.types[node];
@@ -359,16 +292,9 @@ impl Flow {
     }
 }
 
-/// `program` with each family of lists of numbers given a type of its own,
-/// where any family is held more narrowly so, and the constructors of each
-/// new type beside those of the one it was built as.
 pub(super) fn split(program: &Program, assumed: &Assumed) -> Option<Program> {
-    // Pairs and records are followed only where lists already are: how
-    // wide each family's numbers are is then worked out once for both,
-    // and where no two lists of a type are apart, working it out costs a
-    // small program more than its pairs have been seen to save. Where
-    // following them too would copy more than is worth it, lists alone
-    // are still followed.
+    // Track numeric fields only when list analysis already pays for computing
+    // widths. If this exceeds the copy budget, specialize lists alone.
     let lists = found(program, Families::Sequences)?;
     if !several(&lists.flow, &lists.walks) {
         return None;
@@ -385,9 +311,6 @@ pub(super) fn split(program: &Program, assumed: &Assumed) -> Option<Program> {
     Some(program)
 }
 
-/// The lists, and the values holding numbers of their own, of `program`
-/// followed to their families, and every copy of a definition those make:
-/// nothing where there are too many copies.
 struct Analysis {
     layouts: Layouts,
     flow: Flow,
@@ -409,9 +332,6 @@ fn found(program: &Program, families: Families) -> Option<Analysis> {
     })
 }
 
-/// Each family as one of those held alike: the type it had where its
-/// numbers are held as that type's are, and otherwise one for all those
-/// held as it is. Nothing, where every family is held as its type's.
 fn canonical_classes(
     program: &Program,
     assumed: &Assumed,
@@ -424,8 +344,7 @@ fn canonical_classes(
         classes,
         ..
     } = emit(program, found, &identity);
-    // Only how wide each family's numbers are is wanted of it, which
-    // intervals answer sooner than relations do.
+    // Width analysis only needs intervals, which are cheaper than relations.
     let recognised = first.recognition().into_owned();
     let fields = super::ranges::fields(&first, &recognised, assumed);
     let buckets = by_class(&first, &fields, &classes).map(|(class, numbers)| {
@@ -437,8 +356,6 @@ fn canonical_classes(
     merged(buckets)
 }
 
-/// What each class's numbers can be, as `fields` says, joined over every
-/// type it was given, in the order the classes were first given one.
 fn by_class(
     program: &Program,
     fields: &[Bounds],
@@ -460,10 +377,6 @@ fn by_class(
     stored.into_iter()
 }
 
-/// Each class as the one its numbers are held as: the type it had for
-/// those held as the type's own values are, or as the first of a type
-/// whose own values are none of them, and otherwise one for all of that
-/// type held alike. Nothing, where no type's are held two ways.
 fn merged(
     buckets: impl Iterator<Item = (Class, TypeId, Vec<u16>)>,
 ) -> Option<HashMap<Class, Class>> {
@@ -493,8 +406,6 @@ fn merged(
     apart.then_some(stored)
 }
 
-/// Whether any type's lists are of more than one family: otherwise there
-/// is nothing to hold apart, and nothing to work out of what is.
 fn several(flow: &Flow, walks: &Walks) -> bool {
     let mut seen: HashMap<TypeId, Class> = HashMap::default();
     let mut differs =
@@ -514,9 +425,6 @@ fn several(flow: &Flow, walks: &Walks) -> bool {
         .any(|&(_, node)| differs(node, walks.class(flow, 0, node)))
 }
 
-/// What the numbers a value of `ty` holds of its own can be, as `fields`
-/// says: a list's elements, or each field of a number in each of its
-/// constructors.
 fn numbers_of(program: &Program, fields: &[Bounds], ty: TypeId) -> Vec<Bounds> {
     let at = |ctor: CtorId, at: usize| {
         fields
@@ -541,7 +449,6 @@ fn numbers_of(program: &Program, fields: &[Bounds], ty: TypeId) -> Vec<Bounds> {
     numbers
 }
 
-/// The type a class's lists had in the program.
 fn flow_type(flow: &Flow, class: Class) -> TypeId {
     match class {
         Class::Original(ty) | Class::Merged(ty, _) => ty,
@@ -549,8 +456,6 @@ fn flow_type(flow: &Flow, class: Class) -> TypeId {
     }
 }
 
-/// How a family's elements are held, as wide as a target would hold them.
-/// A number wider than a word is held as a natural is.
 fn bucket(bounds: Bounds, word: Option<u16>) -> u16 {
     bounds
         .width()
@@ -558,8 +463,6 @@ fn bucket(bounds: Bounds, word: Option<u16>) -> u16 {
         .map_or(u16::MAX, |width| width.max(8).next_power_of_two())
 }
 
-/// Which types are lists of numbers: lists whose elements' holding is
-/// worked out of what they are.
 fn candidates(program: &Program) -> Vec<bool> {
     (0..program.types().len())
         .map(|at| {
@@ -573,10 +476,7 @@ fn candidates(program: &Program) -> Vec<bool> {
         .collect()
 }
 
-/// Which types are pairs or records holding a number in a field of their
-/// own: what one such field can be is worked out of every value of its
-/// constructor, as a list's elements are. A choice, or a type wrapping one
-/// value, is not followed, which costs more than it has been seen to save.
+/// Following choices and single-field wrappers has cost more than it saves.
 fn has_numeric_fields(program: &Program) -> Vec<bool> {
     (0..program.types().len())
         .map(|at| {
@@ -591,7 +491,6 @@ fn has_numeric_fields(program: &Program) -> Vec<bool> {
         .collect()
 }
 
-/// Every definition's families, its callees' before its own.
 fn solve(program: &Program, layouts: &Layouts) -> Flow {
     let count = program.functions().len();
     let mut flow = Flow {
@@ -617,13 +516,11 @@ fn solve(program: &Program, layouts: &Layouts) -> Flow {
             flow.summaries[id.index()] = summary;
         }
     }
-    // What the entry is handed and answers is the program's own.
     let entry = flow.interfaces[program.entry().index()].leaves.clone();
     flow.pin(&entry);
     flow
 }
 
-/// The families `id`'s body makes and meets.
 fn followed(program: &Program, layouts: &Layouts, (within, flow): (&[bool], &mut Flow), id: FnId) {
     let Some(body) = program.function(id).body() else {
         return;
@@ -647,9 +544,6 @@ fn followed(program: &Program, layouts: &Layouts, (within, flow): (&[bool], &mut
     flow.sites[id.index()] = sites;
 }
 
-/// The lists `id` is handed and answers, each of the type it had where
-/// something out there answers it, and each one family wherever it is
-/// called where it is not `copied` for each family.
 fn interface(program: &Program, layouts: &Layouts, flow: &mut Flow, (id, copied): (FnId, bool)) {
     let mut leaves = Vec::new();
     let mut starts = Vec::new();
@@ -671,14 +565,10 @@ fn interface(program: &Program, layouts: &Layouts, flow: &mut Flow, (id, copied)
     flow.interfaces[id.index()] = Interface { leaves, starts };
 }
 
-/// Most terms a definition may hold and still be copied for each family
-/// it is handed, rather than handed all of them as one.
 const COPIED: usize = 24;
 
-/// Which definitions are copied for each family they are handed: those a
-/// rule answers, whose copies are not walked, and the small. A larger one
-/// is walked once whatever it is handed, and working out a copy for each
-/// family costs what it saves.
+/// Analyze a large definition once to avoid spending more on its copies than
+/// specialization saves.
 fn copied_per_family(program: &Program) -> Vec<bool> {
     let recognised = program.recognition();
     program
@@ -696,8 +586,6 @@ fn copied_per_family(program: &Program) -> Vec<bool> {
         .collect()
 }
 
-/// Which of `id`'s lists are one family, and the fields each family is
-/// held in.
 fn summarize(flow: &mut Flow, id: FnId) -> Vec<Group> {
     let mut groups: Vec<Group> = Vec::new();
     let mut by_root: HashMap<Node, usize> = HashMap::default();
@@ -730,7 +618,6 @@ fn summarize(flow: &mut Flow, id: FnId) -> Vec<Group> {
 struct Walker<'a> {
     program: &'a Program,
     layouts: &'a Layouts,
-    /// Which definitions are in the round being walked.
     within: &'a [bool],
     flow: &'a mut Flow,
     sites: HashMap<ExprId, Site>,
@@ -745,8 +632,6 @@ impl Walker<'_> {
         self.expr(body.tail, &locals)
     }
 
-    /// `leaves`, as many as a value of `ty` holds: fresh where a value
-    /// that never comes holds none.
     fn fit(&mut self, leaves: &[Node], ty: TypeId) -> Leaves {
         if leaves.len() == self.layouts.leaves(ty).len() {
             leaves.to_vec()
@@ -772,7 +657,6 @@ impl Walker<'_> {
         }
     }
 
-    /// The lists a match answers, taking apart what `on` holds.
     fn matched(&mut self, id: ExprId, on: super::Atom, arms: &[Arm], locals: &[Leaves]) -> Leaves {
         let scrutinee = locals[on.0.index()].clone();
         let scrutinee = match arms.first() {
@@ -790,9 +674,8 @@ impl Walker<'_> {
             }
             let leaves = self.body(arm.body, inner);
             match &returned {
-                // An arm that never comes back, as one calling what never
-                // returns, answers no lists, whatever the others answer:
-                // theirs are the match's.
+                // A diverging arm contributes no list families to the match
+                // result.
                 Some(first) if first.len() < leaves.len() => returned = Some(leaves),
                 Some(first) => {
                     let first = first.clone();
@@ -804,8 +687,6 @@ impl Walker<'_> {
         returned.unwrap_or_default()
     }
 
-    /// The lists an arm binds as field `at` of `ctor`, taking apart a
-    /// value holding `scrutinee`.
     fn bound(&mut self, ctor: CtorId, at: usize, scrutinee: &[Node]) -> Leaves {
         let (program, layouts) = (self.program, self.layouts);
         let owner = program.ctor(ctor).owner;
@@ -885,8 +766,8 @@ impl Walker<'_> {
         let returned = self.flow.fresh_leaves(self.layouts, function.result);
         nodes.extend(returned.iter().copied());
         if super::split::never_returns(self.program, callee) {
-            // What never comes back answers no list: what it is said to
-            // answer is whatever its caller wants.
+            // A diverging call needs no result families, so it can use the
+            // caller's expected families.
         } else if function.body().is_none() {
             self.flow.pin(&nodes);
         } else if self.within[callee.index()] {
@@ -911,19 +792,13 @@ impl Walker<'_> {
     }
 }
 
-/// One copy of a definition: its families, as one walk through its round
-/// found them.
 struct Walked {
     id: FnId,
     context: Vec<Class>,
-    /// The walk through a round it was found in.
     round: usize,
-    /// The copy each call in its body calls, by the call.
     calls: HashMap<ExprId, usize>,
 }
 
-/// One walk through a round of definitions, entered at one of them with
-/// its families known: each family the round makes within is that walk's.
 struct RoundWalk {
     inputs: HashMap<Node, Class>,
 }
@@ -952,8 +827,6 @@ impl Walks {
     }
 }
 
-/// Every copy of every definition, by the families each is handed, or
-/// nothing where there are more than `most`.
 fn walk(program: &Program, flow: &Flow, most: usize) -> Option<Walks> {
     let mut copier = Copier {
         program,
@@ -967,8 +840,8 @@ fn walk(program: &Program, flow: &Flow, most: usize) -> Option<Walks> {
         copies: HashMap::default(),
         entered: HashMap::default(),
     };
-    // The entry is walked first; then each definition it does not reach,
-    // handed what it was, so that what calls it still can.
+    // Retain definitions unreachable from the entry so they can still be
+    // called.
     let mut walked = vec![false; program.functions().len()];
     let mut roots = std::iter::once(program.entry()).chain(
         program
@@ -994,7 +867,6 @@ fn walk(program: &Program, flow: &Flow, most: usize) -> Option<Walks> {
     Some(copier.walks)
 }
 
-/// Each definition's round of the call graph.
 fn round_of(program: &Program) -> Vec<usize> {
     let mut round_of = vec![0; program.functions().len()];
     for (at, round) in super::calls::rounds(&super::calls::graph(program))
@@ -1008,8 +880,6 @@ fn round_of(program: &Program) -> Vec<usize> {
     round_of
 }
 
-/// Each family known outside any one definition: of the type it had where
-/// handed out or in, and otherwise its own.
 fn global_classes(flow: &Flow) -> HashMap<Node, Class> {
     let mut global: HashMap<Node, Class> = HashMap::default();
     for &(key, node) in &flow.globals {
@@ -1026,22 +896,16 @@ fn global_classes(flow: &Flow) -> HashMap<Node, Class> {
     global
 }
 
-/// Finds each copy of each definition.
 struct Copier<'a> {
     program: &'a Program,
     flow: &'a Flow,
-    /// Each definition's round of the call graph.
     round_of: Vec<usize>,
     walks: Walks,
-    /// Each copy, by its definition and the families it is handed.
     copies: HashMap<(FnId, Vec<Class>), usize>,
-    /// Each walk through a round, by the round, where it is entered and
-    /// the families it is handed there.
     entered: HashMap<(usize, FnId, Vec<Class>), usize>,
 }
 
 impl Copier<'_> {
-    /// The copy of `id` handed `context`, found in walk `round`.
     fn enter(&mut self, id: FnId, context: Vec<Class>, round: usize) -> usize {
         let walks = &mut self.walks;
         *self.copies.entry((id, context.clone())).or_insert_with(|| {
@@ -1055,7 +919,6 @@ impl Copier<'_> {
         })
     }
 
-    /// `id`, nothing calling it, handed lists of the types it had.
     fn root(&mut self, id: FnId) {
         let flow = self.flow;
         let inputs = flow.summaries[id.index()]
@@ -1075,7 +938,6 @@ impl Copier<'_> {
         self.enter(id, context, round);
     }
 
-    /// The copy each call in copy `at` calls.
     fn calls(&mut self, at: usize) -> HashMap<ExprId, usize> {
         let (program, flow) = (self.program, self.flow);
         let (id, round) = (self.walks.walked[at].id, self.walks.walked[at].round);
@@ -1105,7 +967,6 @@ impl Copier<'_> {
         calls
     }
 
-    /// The walk through `callee`'s round entered at it, handed `context`.
     fn entering(&mut self, callee: FnId, context: &[Class]) -> usize {
         let key = (self.round_of[callee.index()], callee, context.to_vec());
         if let Some(&at) = self.entered.get(&key) {
@@ -1123,7 +984,6 @@ impl Copier<'_> {
     }
 }
 
-/// The types each class's lists are given, and each value holding them.
 #[derive(Clone, Copy)]
 struct FieldLayout<'a> {
     layouts: &'a Layouts,
@@ -1138,16 +998,12 @@ struct FieldTypes {
 struct Typed<'c> {
     canon: &'c dyn Fn(Class) -> Class,
     lists: HashMap<Class, TypeId>,
-    /// Each type given a value of a type holding numbers of its own or
-    /// lists, by that type, its own numbers' class and its fields' types.
     specialized_types: HashMap<(TypeId, Option<Class>, Vec<TypeId>), TypeId>,
-    /// Each class of numbers held of their own, and each type it is given.
     order: Vec<(Class, TypeId)>,
     seen: HashSet<(Class, TypeId)>,
 }
 
 impl Typed<'_> {
-    /// The type of a list of `class`.
     fn list(&mut self, program: &mut Program, flow: &Flow, class: Class) -> TypeId {
         let class = (self.canon)(class);
         if let Some(&ty) = self.lists.get(&class) {
@@ -1167,7 +1023,6 @@ impl Typed<'_> {
         ty
     }
 
-    /// The type of a value of `ty` holding lists of `classes`.
     fn of(
         &mut self,
         program: &mut Program,
@@ -1206,8 +1061,7 @@ impl Typed<'_> {
         stored
     }
 
-    /// The types of the fields of a value of `ty` holding `classes`, and
-    /// the types they had, each constructor's end to end.
+    /// Fields follow constructor order.
     fn fields(
         &mut self,
         program: &mut Program,
@@ -1232,15 +1086,11 @@ impl Typed<'_> {
     }
 }
 
-/// What one emission wrote: the program, the constructors of its new types
-/// beside those they were copied from, and each list class's type.
 struct Emitted {
     program: Program,
     classes: Vec<(Class, TypeId)>,
 }
 
-/// The program with each copy written, each list's type as `canon` says
-/// its class is held.
 fn emit(program: &Program, found: &Analysis, canon: &dyn Fn(Class) -> Class) -> Emitted {
     let mut out = program.clone();
     let mut typed = Typed {
@@ -1283,9 +1133,8 @@ fn emit(program: &Program, found: &Analysis, canon: &dyn Fn(Class) -> Class) -> 
     }
 }
 
-/// Each copy declared, once for each context it is handed as `canon`
-/// says, by the first walk that found it: the definition each walk is
-/// written as, and each written one beside the walk writing it.
+/// For each canonical context, the first walk determines the emitted
+/// definition.
 fn declared(
     program: &Program,
     analysis: &Analysis,
@@ -1324,7 +1173,6 @@ fn declared(
     (ids, first)
 }
 
-/// The types copy `walked` is handed and, last, answers.
 fn signature(
     program: &Program,
     Analysis {
@@ -1358,8 +1206,6 @@ fn signature(
         .collect()
 }
 
-/// Each field of a type holding itself, of the type of what it holds
-/// wherever it is read.
 fn retype_fields(
     program: &Program,
     Analysis {
@@ -1395,9 +1241,6 @@ fn retype_fields(
     }
 }
 
-/// Writes one copy's body, each value holding lists made or taken apart in
-/// it of the type its lists' families say, and each call to the copy it
-/// calls.
 struct Writer<'a, 'c> {
     program: &'a Program,
     layouts: &'a Layouts,
@@ -1409,7 +1252,6 @@ struct Writer<'a, 'c> {
 }
 
 impl Writer<'_, '_> {
-    /// The type of a value of `ty` holding `leaves`.
     fn ty(&mut self, out: &mut Program, ty: TypeId, leaves: &[Node]) -> TypeId {
         let classes: Vec<Class> = leaves
             .iter()
@@ -1426,7 +1268,6 @@ impl Writer<'_, '_> {
         )
     }
 
-    /// `ctor`, of the type a value holding `leaves` is given.
     fn ctor(&mut self, out: &mut Program, ctor: CtorId, leaves: &[Node]) -> CtorId {
         let owner = self.program.ctor(ctor).owner;
         let ty = self.ty(out, owner, leaves);

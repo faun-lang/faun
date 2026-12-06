@@ -53,10 +53,10 @@ impl Lowering<'_> {
         })
     }
 
-    /// A function calling itself in tail position, which goes round again
+    /// A function calling itself in tail position, which iterates again
     /// instead: the body is a loop over the parameters, and it leaves by
     /// returning. However deep the recursion, the stack is one frame deep.
-    /// So too where a loop it holds calls it: that call goes round again,
+    /// So too where a loop it holds calls it: that call iterates again,
     /// from inside the held loop.
     pub(super) fn looped(
         &self,
@@ -113,7 +113,7 @@ impl Lowering<'_> {
     }
 
     /// The function being lowered as a loop, where `id` is a loop it holds
-    /// that goes on to its next round: what that round takes, and how the
+    /// that continues to its next round: what that round takes, and how the
     /// function answers.
     pub(super) fn enclosing_loop(&self, id: barb::FnId) -> Option<EnclosingLoop> {
         let round = self.round.borrow();
@@ -128,7 +128,7 @@ impl Lowering<'_> {
     /// A loop held where the function lowered as a loop answers, which goes
     /// on to the function's next round by calling it: written as a loop
     /// there, left with the next round's arguments, after which the function
-    /// goes round. What else it answers, the function answers, from inside
+    /// iterates. What else it answers, the function answers, from inside
     /// it. Calling the function from inside would leave a frame on the
     /// stack for every round of the function.
     pub(super) fn lower_nested_loop(
@@ -169,8 +169,8 @@ impl Lowering<'_> {
     }
 
     /// Whether `expr` is a call of the function being lowered as a loop, to
-    /// itself in tail position, which goes round again.
-    /// A loop called from one place, as a loop there: going round where it
+    /// itself in tail position, which iterates again.
+    /// A loop called from one place, as a loop there: iterating where it
     /// calls itself, and leaving it with what it answers.
     pub(super) fn inlined(
         &self,
@@ -181,7 +181,7 @@ impl Lowering<'_> {
     ) -> Vec<ValueId> {
         let body = self.barb.function(id).body().expect("a loop has a body");
         let tails = self.tail_calls(id, body);
-        // The place calling it may be going round a loop of its own, which
+        // The place calling it may be iterating a loop of its own, which
         // it goes back to once this one is left.
         let outer = self.looping.replace(tails);
         let left = self.source_loop(b, id, body, args, returns, |b, result| match result {

@@ -153,7 +153,7 @@ pub(super) fn allocation(
 }
 
 /// Words at the start of every arena: the next arena, and where its blocks
-/// end. A next of nought is the first arena, the one in the globals.
+/// end. A next of zero is the first arena, the one in the globals.
 const ARENA_WORDS: usize = 2;
 
 /// What a 16-bit heap grows by when it is full, as a part of what it has:
@@ -197,10 +197,10 @@ fn growing(
     let mut bytes = vec![0; start];
     header(&mut bytes, 1, size64(start), word);
     let heap = p.global(&bytes);
-    // Where the search starts, as an arena (nought for the first) and an
+    // Where the search starts, as an arena (zero for the first) and an
     // offset in it; how many arenas there are; how large the heap is
     // counted as, which is what the first arena asked for is; and how many
-    // arenas a search has begun, kept here rather than going round with it
+    // arenas a search has begun, kept here rather than iterating with it
     // so that a search carries two values, as the narrowest target does.
     let mut state = vec![0; 5 * word];
     header(&mut state, 1, size64(start), word);
@@ -233,7 +233,7 @@ fn growing(
         }
         let first = b.address_of(heap);
         let kept = b.address_of(kept_at);
-        // An arena named by a word, where nought is the first.
+        // An arena named by a word, where zero is the first.
         let arena_at = |b: &mut Builder<'_>, named: ValueId| {
             let nil = number(b, 0);
             let is_first = eq(b, named, nil);
@@ -360,7 +360,7 @@ fn growing(
         let smaller = lt(b, least, step);
         let chunk = b.if_(smaller, &[W], |b| b.yield_(&[step]), |b| b.yield_(&[least]))[0];
         // A target that has no more answers an address the chunk would run
-        // past the end of the address space from. Refused as much as the
+        // past the end of the address space from. Rejected as much as the
         // heap so far, it is asked for as much as is wanted.
         let growth_failed = |b: &mut Builder<'_>, page: ValueId, chunk: ValueId| {
             let top = number(b, max);
@@ -451,7 +451,7 @@ const SIZE_CLASSES: u64 = 32;
 /// the first block of each. A block on a list says where the next is in
 /// its third word, which a live block holds its length in, and holds a
 /// count of one short of an immortal's, so the heap's search, which takes
-/// only blocks counting nought, passes over it.
+/// only blocks counting zero, passes over it.
 #[derive(Clone, Copy)]
 pub(super) struct SizeClasses {
     heads: DataId,

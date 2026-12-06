@@ -69,7 +69,6 @@ impl Checker<'_> {
                     },
                 );
             }
-            // A definition's clauses answer one join, its result.
             for name in &component {
                 let function = definitions[name];
                 let View::Function(_, result) = self.infer.resolve(monotypes[name]).view() else {
@@ -119,8 +118,8 @@ impl Checker<'_> {
                     ));
                 }
             }
-            // Resolved, so that instantiating a scheme renames every
-            // variable a bound mentions, not only the ones not yet linked.
+            // Resolve bound types so instantiation freshens all their
+            // variables.
             let bounds: Vec<Bound> = self
                 .inferred_bounds(marks)?
                 .into_iter()
@@ -130,8 +129,6 @@ impl Checker<'_> {
                     ..bound
                 })
                 .collect();
-            // This component's clauses were checked last, so they are
-            // found at the end, however many came before.
             for name in &component {
                 for clause in &definitions[name].clauses {
                     if let Some(site) = self
@@ -148,7 +145,7 @@ impl Checker<'_> {
             for name in component {
                 let ty = self.infer.resolve(monotypes[&name]);
                 let mut scheme = self.generalize(&ty, &fixed);
-                // A variable only a bound mentions is quantified too.
+                // Quantify variables that occur only in bounds too.
                 let mentioned = bounds
                     .iter()
                     .flat_map(|bound| free_variables(self.infer.resolve(bound.ty)));
@@ -177,8 +174,8 @@ impl Checker<'_> {
                     ty,
                     replacements: rigid,
                 } = self.infer.skolemize(&scheme);
-                // The body meets its bounds as written, at its own rigid
-                // variables, and names them by the signature's names.
+                // Check the body with the signature's rigid variables and
+                // written bounds.
                 self.current = self
                     .bounds
                     .get(name)

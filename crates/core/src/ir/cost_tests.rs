@@ -199,7 +199,7 @@ fn owns_only_consumed_parameters() {
         owned[id.index()].clone()
     };
     // A list is three parameters, its buffer, start and length; only a
-    // buffer carries a claim. `build` grows the list it is handed, so it
+    // buffer carries a claim. `build` grows the list it is passed, so it
     // owns it.
     assert_eq!(of("build"), [false, true, false, false]);
     // A reversal onto another list is answered by copying one buffer's
@@ -309,7 +309,7 @@ fn releases_in(
 /// count and a cell holding it, then forking the result: two sequences
 /// sharing its tail, each one element longer. It answers the sum of both
 /// forks' first counts (seven each), the count in the last element's cell
-/// (nought) and the count first in the unforked sequence (`n - 1`): `n + 13`.
+/// (zero) and the count first in the unforked sequence (`n - 1`): `n + 13`.
 #[expect(
     clippy::too_many_lines,
     reason = "one program built, forked, and read back from each fork"
@@ -430,7 +430,7 @@ fn calls_runtime_only_to_free_inline_claims() {
     assert_eq!(counted.allocations, called.allocations);
 }
 
-/// A machine program taking apart two cells of a pair of cells and a
+/// A machine program destructuring two cells of a pair of cells and a
 /// count: one held once, whose block is freed with its second field, and
 /// one held twice, whose fields are claimed. It answers three, four and
 /// three, read out of what each left: 10.
@@ -471,7 +471,7 @@ fn destructured() -> Program {
 
 /// A cell given up right after its fields are read out and claimed is
 /// freed without counting them where nothing else holds it, and has them
-/// claimed where something does: either way the answer is the same and
+/// claimed where something does: either way the result is the same and
 /// everything is freed.
 #[test]
 fn transfers_field_claims_from_unique_cell() {

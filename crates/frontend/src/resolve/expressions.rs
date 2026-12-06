@@ -6,13 +6,13 @@ use super::{
 impl ClauseResolver<'_> {
     pub(super) fn expr(&mut self, expression: s::ExprId) -> Result<h::Expr, PassError> {
         let tree = self.tree;
-        // A value in parentheses is the value, written where they are.
+        // Keep the outer span for a parenthesized value.
         if let s::ExprKind::Paren(inner) = tree[expression].kind {
             let mut grouped = self.expr(inner)?;
             grouped.span = tree[expression].span;
             return Ok(grouped);
         }
-        // Alone, a test binds for nothing after it.
+        // A standalone test's bindings do not escape it.
         if let s::ExprKind::Is(..) = tree[expression].kind {
             let before = self.locals.clone();
             let tested = self.condition(expression);
@@ -23,7 +23,7 @@ impl ClauseResolver<'_> {
         self.written(&tree[expression])
     }
 
-    /// [`Self::expr`], of the expression itself.
+    /// See [`Self::expr`].
     #[expect(
         clippy::too_many_lines,
         reason = "one arm for each expression, saying what it reads and binds"
@@ -74,7 +74,8 @@ impl ClauseResolver<'_> {
                             let Some(width) = width else {
                                 return Ok(h::StringPart::Splice(text));
                             };
-                            // `${value:>7}` is `value.to_str().pad_start(7)`.
+                            // Lower right-aligned splices such as `${value:>7}`
+                            // through `pad_start`.
                             let pad = self.symbols.intern(match width.align {
                                 s::Align::Left => "pad_end",
                                 s::Align::Right => "pad_start",
@@ -131,8 +132,8 @@ impl ClauseResolver<'_> {
                         .collect();
                     h::ExprKind::Update(Box::new(base), self.record_fields(&fields)?)
                 } else {
-                    // `{a.b: v, *base}` is `{a: {b: v, *base.a}, *base}`,
-                    // the base worked out once and read at each depth.
+                    // Lower `{a.b: v, *base}` to `{a: {b: v, *base.a}, *base}`
+                    // with one evaluation of the base.
                     let local = self.fresh_local();
                     let read = self.sites.expr(base.span, h::ExprKind::Local(local));
                     let paths: Vec<_> = tree[fields]
@@ -149,8 +150,6 @@ impl ClauseResolver<'_> {
                     }))
                 }
             }
-            // A lambda's parameters are its own names, shadowing any around
-            // it of the same spelling.
             s::ExprKind::Lambda(patterns, body) => self.lambda(
                 |resolver| {
                     tree[patterns]
@@ -160,8 +159,8 @@ impl ClauseResolver<'_> {
                 },
                 body,
             )?,
-            // A section is a lambda of one parameter, named by its dot,
-            // which the chain's first receiver reads.
+            // A section's dot supplies the lambda parameter used as its first
+            // receiver.
             s::ExprKind::Section(body) => {
                 let start = usize::try_from(expression.span.start).expect("u32 fits usize");
                 let dot = s::Name(s::Span::new(start, start + 1));
@@ -170,8 +169,8 @@ impl ClauseResolver<'_> {
                     body,
                 )?
             }
-            // A block's names leave with it, as a lambda's do, and so do
-            // those it bound again.
+            // Restore the outer scope after resolving the block, including any
+            // rebindings.
             s::ExprKind::Block(lines) => {
                 let saved = self.locals.clone();
                 self.nested += 1;
@@ -195,7 +194,6 @@ impl ClauseResolver<'_> {
                 if let Some(found) = self.static_member(head, member) {
                     self.value_or(expression.span, found?)
                 } else if let Some(variable) = self.type_variable(head) {
-                    // `a.zero`: a value a `where` bound on `a` names.
                     h::ExprKind::Associated(variable, self.symbols.intern(member.text(self.source)))
                 } else {
                     h::ExprKind::Member(
@@ -225,7 +223,6 @@ impl ClauseResolver<'_> {
                         arguments,
                     )
                 } else if let Some(variable) = self.type_variable(head) {
-                    // `a.of_nat(n)`: a member a `where` bound on `a` names.
                     let arguments = self.parts(tree[arguments].iter().copied())?;
                     h::ExprKind::Call(
                         Box::new(h::Expr {
@@ -239,7 +236,7 @@ impl ClauseResolver<'_> {
                         arguments,
                     )
                 } else {
-                    // The receiver is read first, as it is written.
+                    // Resolve the receiver first to preserve evaluation order.
                     let mut parts =
                         self.parts(std::iter::once(head).chain(tree[arguments].iter().copied()))?;
                     let arguments = parts.split_off(1);
@@ -258,8 +255,7 @@ impl ClauseResolver<'_> {
                 h::ExprKind::Unary(operator, Box::new(self.expr(value)?))
             }
             s::ExprKind::Try(value) => h::ExprKind::Try(Box::new(self.expr(value)?)),
-            // What the condition binds is seen by `yes` alone, and what a
-            // branch binds by that branch alone.
+            // Only the true branch sees the condition's bindings.
             s::ExprKind::If { condition, yes, no } => {
                 let before = self.locals.clone();
                 let condition = self.condition(condition);
@@ -288,7 +284,6 @@ impl ClauseResolver<'_> {
             s::ExprKind::Is(..) => {
                 unreachable!("pattern tests must be resolved through condition handling")
             }
-            // What the left binds is seen by the right, and no further.
             s::ExprKind::Binary {
                 op: s::BinaryOp::And,
                 left,
@@ -321,8 +316,6 @@ impl ClauseResolver<'_> {
                 right,
             } => {
                 let left = self.expr(left)?;
-                // The right of `|` is worked out only where the left has not
-                // decided.
                 let conditional = matches!(operator, s::BinaryOp::Or);
                 self.conditional += u32::from(conditional);
                 let right = self.expr(right);
@@ -337,8 +330,8 @@ impl ClauseResolver<'_> {
         })
     }
 
-    /// What a call's head names. A sum's own name applied is the
-    /// constructor its clause's head took apart, in this copy of it.
+    /// When a sum expands to separate clauses, its name in a call selects the
+    /// constructor matched by this copy.
     pub(super) fn applied(&mut self, id: s::ExprId) -> Result<h::Expr, PassError> {
         let head = s::Expr {
             kind: self.tree[self.tree.bare(id)].kind,
@@ -392,8 +385,7 @@ impl ClauseResolver<'_> {
         if let Some(candidates) = self.scope.constructors.get(&spelling) {
             return Ok(h::ExprKind::Dual(self.dual(spelling, candidates)));
         }
-        // A capitalised word nothing visible declares is a structural tag: it
-        // exists by being written, and belongs to no module.
+        // An undeclared capitalized name denotes a structural tag in no module.
         if capitalised(name.text(self.source)) {
             return Ok(h::ExprKind::Tag(spelling));
         }
@@ -423,8 +415,7 @@ impl ClauseResolver<'_> {
         ))
     }
 
-    /// A use of `found`: where it is a value, its definition called, and
-    /// otherwise `found` itself.
+    /// Referencing a value calls its nullary definition.
     pub(super) fn value_or(&mut self, span: s::Span, found: h::ExprKind) -> h::ExprKind {
         match found {
             h::ExprKind::Global(global) if self.values.contains(&global) => {
@@ -435,14 +426,12 @@ impl ClauseResolver<'_> {
         }
     }
 
-    /// Whether `resolved` is a value's use, as [`Self::value_or`] makes it.
     pub(super) fn is_value_reference(&self, resolved: &h::ExprKind) -> bool {
         matches!(resolved, h::ExprKind::Call(definition, arguments)
             if arguments.is_empty()
                 && matches!(definition.kind, h::ExprKind::Global(global) if self.values.contains(&global)))
     }
 
-    /// A value, at `span`, written as a function called.
     pub(super) fn called_value(&self, span: s::Span) -> PassError {
         let shown = span.text(self.source);
         error(
@@ -452,8 +441,8 @@ impl ClauseResolver<'_> {
         )
     }
 
-    /// The type variable a head spells, where it is a lowercase word naming
-    /// no local and no value: only a `where` bound can mean it.
+    /// An otherwise unbound lowercase name can be the type variable in a
+    /// `where` bound.
     pub(super) fn type_variable(&mut self, head: s::ExprId) -> Option<Symbol> {
         let s::ExprKind::Name(name) = self.tree[self.tree.bare(head)].kind else {
             return None;
@@ -471,10 +460,8 @@ impl ClauseResolver<'_> {
         (!named).then_some(spelling)
     }
 
-    /// A record expression's fields, each named once.
-    /// `base` with each path's field replaced: the paths sharing a first
-    /// field replace it with `base`'s field updated by the rest of them.
-    /// A field replaced whole is replaced by no path through it as well.
+    /// Coalesce updates that share a path prefix. A whole-field replacement
+    /// cannot also update one of its nested fields.
     pub(super) fn path_update(
         &mut self,
         base: h::Expr,
@@ -539,8 +526,8 @@ impl ClauseResolver<'_> {
         Ok(h::ExprKind::Update(Box::new(base), fields))
     }
 
-    /// `base`, a local or a field of one read again, at sites of its own:
-    /// each read is an expression of its own, typed where it stands.
+    /// Give each repeated access a fresh site so type checking can distinguish
+    /// its uses.
     pub(super) fn read_again(&mut self, base: &h::Expr) -> h::Expr {
         let kind = match &base.kind {
             h::ExprKind::Local(local) => h::ExprKind::Local(*local),
@@ -568,8 +555,7 @@ impl ClauseResolver<'_> {
         Ok(resolved)
     }
 
-    /// A word some declaration claims, numbered so checking can say which
-    /// reading its position chose.
+    /// Give the ambiguous name a site for recording the checker decision.
     pub(super) fn dual(&mut self, spelling: Symbol, candidates: &[Symbol]) -> h::Dual {
         let site = self.sites.fresh();
         h::Dual {
@@ -582,8 +568,6 @@ impl ClauseResolver<'_> {
         }
     }
 
-    /// What `Type.member` names, where the head is a visible type: one of
-    /// its methods, or one of the constructors it exports.
     pub(super) fn static_member(
         &mut self,
         head: s::ExprId,
@@ -618,9 +602,8 @@ impl ClauseResolver<'_> {
         )
     }
 
-    /// The constructor `Type.Ctor` names: that type's, outright, never a
-    /// structural tag. A constructor the type does not export here is
-    /// private, and naming it qualified is no way round that.
+    /// A qualified name always selects a declared constructor and still obeys
+    /// its visibility.
     pub(super) fn qualified(
         &mut self,
         owner: s::Name,

@@ -48,7 +48,7 @@ const SYM_VALUE: i32 = 8;
 /// The name leaves out the zero byte that ends it.
 const VDSO_CLOCK_GETTIME: &[u8; 20] = b"__vdso_clock_gettime";
 const AT_FDCWD: u64 = (-100i64).cast_unsigned();
-/// The kernel refuses a path that escapes the directory by `..`, from the
+/// The kernel rejects a path that escapes the directory by `..`, from the
 /// root, or through a link.
 const RESOLVE_BENEATH: i8 = 0x08;
 const OPEN_HOW_BYTES: u64 = 24;

@@ -22,9 +22,8 @@ impl Checker<'_> {
         Ok(ty)
     }
 
-    /// Note `expression` as a [`FunctionInputs`] where it is handed a name or a
-    /// lambda, whose types are among those its children noted since
-    /// `children`.
+    /// Record types of function values passed to an expression, including its
+    /// children.
     pub(super) fn record_function_inputs(
         &mut self,
         module: ModuleId,
@@ -95,7 +94,7 @@ impl Checker<'_> {
                         "global has no declared type",
                     ));
                 };
-                // A use owes the bounds the definition has.
+                // Instantiating a definition brings its bounds into scope.
                 let super::unify::Instantiation { ty, replacements } =
                     self.infer.instantiated(&scheme);
                 self.oblige(module, expression.span, *global, &replacements)?;
@@ -136,10 +135,8 @@ impl Checker<'_> {
                 Ok(self.infer.instantiate(&scheme))
             }
             h::ExprKind::Try(value) => self.try_(module, expression.span, value, locals),
-            // What a `return` answers is its clause's or lambda's answer,
-            // met as the body's last value meets it, so a closed row it
-            // answers is rebuilt in the signature's row; the `return`
-            // itself is worth whatever its place asks.
+            // Check an early return at the enclosing result join. Its
+            // expression type is free because execution never continues there.
             h::ExprKind::Return(value) => {
                 let branch_ty = self.expr(module, value, locals)?;
                 let Some(Some(join)) = self.return_joins.last().copied() else {
@@ -158,8 +155,6 @@ impl Checker<'_> {
                 )?;
                 Ok(self.infer.fresh())
             }
-            // A test answers a `Bool`; its pattern types what it binds,
-            // each at one type, as a binding's names are.
             h::ExprKind::Is(value, pattern) => {
                 if let h::ExprKind::Unary(crate::ast::UnaryOp::Not, _) = value.kind {
                     self.prefix_helps.insert(
@@ -171,8 +166,6 @@ impl Checker<'_> {
                 self.tested_pattern(module, pattern, &tested, locals, value.span)?;
                 Ok(self.bool_type())
             }
-            // Every arm's pattern is the value's, its guard a `Bool`, and its
-            // body answers the one type the `is` does, unless it never answers.
             h::ExprKind::Match(value, arms) => {
                 let tested = self.expr(module, value, locals)?;
                 let join_ty = self.infer.fresh();
@@ -194,8 +187,8 @@ impl Checker<'_> {
                     )?;
                 }
                 self.close_join(join)?;
-                // Arms close the row they take apart as clauses do; a test
-                // alone does not, since what it does not match goes on.
+                // Exhaustive arms can close the scrutinee's row. A standalone
+                // test leaves unmatched values in scope.
                 let rows = arms
                     .iter()
                     .map(|arm| CoverageRow::for_guard(arm.pattern.clone(), arm.guard.as_ref()))
@@ -208,8 +201,6 @@ impl Checker<'_> {
                 });
                 Ok(join_ty)
             }
-            // Its branches answer one type, the one the `if` answers, unless
-            // one never answers.
             h::ExprKind::If(condition, yes, no) => {
                 let condition_ty = self.expr(module, condition, locals)?;
                 let bool_ = self.bool_type();
@@ -223,9 +214,8 @@ impl Checker<'_> {
                 self.close_join(join)?;
                 Ok(join_ty)
             }
-            // A tag alone is a value of a row holding it with no fields, or
-            // where a function is wanted, the function building it from its
-            // fields: `map_err(Wrap)`.
+            // A bare tag can be a nullary value or a constructor function, as
+            // in `map_err(Wrap)`.
             h::ExprKind::Tag(label) => {
                 let ty = self.infer.fresh();
                 self.pending_bare.push(PendingBare {
@@ -237,8 +227,8 @@ impl Checker<'_> {
                 });
                 Ok(ty)
             }
-            // A claimed word alone: a constructor as a function or a value,
-            // or a tag with no fields, as its position decides.
+            // The expected type distinguishes a constructor from a nullary
+            // structural tag.
             h::ExprKind::Dual(dual) => {
                 Ok(self.defer_tag(module, expression.span, dual, None, Vec::new()))
             }
@@ -279,7 +269,6 @@ impl Checker<'_> {
                 });
                 Ok(ty)
             }
-            // Each splice is its value's `to_str`, and the pieces are joined.
             h::ExprKind::String(parts) => {
                 for part in parts {
                     if let h::StringPart::Splice(splice) = part {
@@ -334,8 +323,7 @@ impl Checker<'_> {
                 }
                 Ok(Ty::tuple(inferred))
             }
-            // An update replaces values; it adds no field and retypes none, so
-            // the record must have each field named, at the value's type.
+            // An update must preserve the record's field names and field types.
             h::ExprKind::Update(base, fields) => {
                 let updated = self.expr(module, base, locals)?;
                 let mut named = Vec::with_capacity(fields.len());
@@ -348,7 +336,7 @@ impl Checker<'_> {
                 Ok(updated)
             }
             h::ExprKind::Lambda(patterns, body) => {
-                // A lambda has one clause and no guard to make a test with.
+                // A lambda has no alternate clause to handle a failed test.
                 if let Some(test) = patterns.iter().find_map(test_in) {
                     let message = format!("a lambda's parameter cannot test a {test}");
                     return Err(failure(module, expression.span, message)
@@ -420,8 +408,8 @@ impl Checker<'_> {
                 for argument in arguments {
                     argument_types.push(self.expr(module, argument, locals)?);
                 }
-                // A known function is held to its arguments one at a time,
-                // so what does not fit is told where it is written.
+                // Report a mismatched argument at its own span when the
+                // callee's type is known.
                 if let View::Function(parameters, result) = self.infer.resolve(head_type).view() {
                     if parameters.len() != arguments.len() {
                         let call = WrittenCall {
@@ -505,8 +493,7 @@ impl Checker<'_> {
                 });
                 Ok(ty)
             }
-            // A prefix takes its operand's postfixes with it: `-x.abs()` is
-            // `-(x.abs())`, as in most languages, which a reader may not expect.
+            // Postfixes bind first: `-x.abs()` means `-(x.abs())`.
             h::ExprKind::Unary(operator, value) => {
                 let name = unary_member(*operator);
                 let method = self.method_symbol(module, expression.span, name)?;
@@ -567,7 +554,7 @@ impl Checker<'_> {
                         | crate::ast::BinaryOp::Greater
                         | crate::ast::BinaryOp::GreaterEqual
                 ) {
-                    // Each ordering operator is a fixed view of one `cmp`.
+                    // Every ordering operator lowers to a single `cmp`.
                     let order = Ty::named(self.prelude.order, Vec::new());
                     self.unify_at(module, expression.span, &result, &order)?;
                     Ok(self.bool_type())

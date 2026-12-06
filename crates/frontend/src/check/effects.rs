@@ -2,9 +2,9 @@
 //! call one, and a call of one stands on a line of its own, so the order
 //! effects happen in is the order their lines are written in.
 //!
-//! An effect may be handed an effectful callback, a parameter named with a
+//! An effect may be passed an effectful callback, a parameter named with a
 //! `!`, and calls it as it calls any effect. Only an effect hands one on: a
-//! named effect, or a callback it was itself handed, passed straight into a
+//! named effect, or a callback it was itself passed, passed straight into a
 //! call. Whether the parameter it is passed for is a callback is checked once
 //! every call names its callee, in `second_class`.
 
@@ -14,7 +14,7 @@ use crate::diagnostic::{Advised, PassError};
 use crate::hir as h;
 use crate::{ModuleId, Symbol, Symbols};
 
-/// Refuse the first effect called where it may not be.
+/// Reject the first effect called where it may not be.
 ///
 /// The host's `dbg_shown`, what `dbg` is in a build with `--debug`, is
 /// pure and writes, as nothing else may: see [`crate::debug`].
@@ -36,7 +36,7 @@ pub(super) fn check(
 }
 
 /// A parameter one clause names as a callback, with a `!`, every clause
-/// does, or leaves unnamed: what a function is handed there is an effect or
+/// does, or leaves unnamed: what a function is passed there is an effect or
 /// is not, whichever clause takes it.
 fn agreed(function: &n::Function, symbols: &Symbols) -> Result<(), PassError> {
     let effectful: Vec<usize> = function
@@ -73,7 +73,7 @@ enum Standing {
     /// Inside an expression: an argument, an operand, a guard.
     Inside,
     /// On a line of a block that is itself inside an expression, which
-    /// runs where, and whether, that expression works out the block.
+    /// runs where, and whether, that expression evaluates the block.
     InBlockInside,
 }
 
@@ -94,7 +94,7 @@ fn in_clause(module: ModuleId, clause: &h::Clause, symbols: &Symbols) -> Result<
 }
 
 /// What every expression of a clause is checked against: its module, the
-/// callbacks its clause is handed, and the program's names.
+/// callbacks its clause is passed, and the program's names.
 #[derive(Clone, Copy)]
 struct Scope<'a> {
     module: ModuleId,
@@ -112,8 +112,8 @@ impl Scope<'_> {
     }
 }
 
-/// An argument handed straight into a call: an effect named there, or a
-/// callback the clause was handed, is handed on as a callback, which only an
+/// An argument passed straight into a call: an effect named there, or a
+/// callback the clause was passed, is forwarded as a callback, which only an
 /// effect may do; anything else is an expression inside the call.
 fn argument(
     scope: Scope<'_>,
@@ -178,13 +178,13 @@ fn expr(
             ),
         )),
         // What `?` propagates, or `return` answers, stands where it does;
-        // what `is` tests is worked out first, once, so it stands there too.
+        // what `is` tests is evaluated first, once, so it stands there too.
         h::ExprKind::Try(value) | h::ExprKind::Return(value) | h::ExprKind::Is(value, _) => {
             within(value, standing)
         }
         // A block's lines stand on their own where the block does, and its
         // answer where the block does. A block inside an expression is
-        // worked out where, and only if, the expression works it out: on
+        // evaluated where, and only if, the expression works it out: on
         // the right of `&` or `|` on `Bool` perhaps not at all, so an
         // effect on one of its lines could be skipped.
         h::ExprKind::Block(body) => {
@@ -200,7 +200,7 @@ fn expr(
         h::ExprKind::Call(head, arguments) => {
             match head.kind {
                 h::ExprKind::Global(name) if effect(name) => called(name)?,
-                // A callback the clause was handed, called as the effect it is.
+                // A callback the clause was passed, called as the effect it is.
                 h::ExprKind::Local(local) if let Some(name) = scope.callback(local) => {
                     called(name)?;
                 }
@@ -232,7 +232,7 @@ fn expr(
                 within(&arm.body, standing)
             })
         }
-        // A condition is worked out first, once, and a branch is taken
+        // A condition is evaluated first, once, and a branch is taken
         // after it: each stands where the `if` does.
         h::ExprKind::If(..) => expression.try_for_each_child(|inner| within(inner, standing)),
         _ => expression.try_for_each_child(|inner| within(inner, Standing::Inside)),
@@ -287,7 +287,7 @@ fn call(
         }
     }
     // An effect inside an expression would happen in an order the line's
-    // reader must work out; standing alone, it happens where its line is.
+    // reader must evaluate; standing alone, it happens where its line is.
     let error = || {
         failure(
             module,

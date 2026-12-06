@@ -95,7 +95,7 @@ pub(super) fn rebuild<P: Pass>(source: &Program, pass: &mut P) -> Program {
 /// Read `source` into a program declared as `declared` says.
 ///
 /// Each function keeps its ID and definition kind; a body is opened with
-/// parameters minted from its new signature and handed to [`Pass::enter`].
+/// parameters minted from its new signature and passed to [`Pass::enter`].
 pub(super) fn rebuild_declared<P: Pass>(
     source: &Program,
     declared: Declarations,
@@ -260,7 +260,7 @@ impl<'a> Rebuild<'a> {
                 pass,
             ),
             Op::Loop { initial, body } => {
-                // A loop goes round at the classes it was written with,
+                // A loop iterates at the classes it was written with,
                 // however much narrower what now starts it is.
                 let params = self.source.values(self.source.region(body).params);
                 let initial: Vec<_> = self
@@ -291,7 +291,7 @@ impl<'a> Rebuild<'a> {
     /// whatever the new program has instead of what the old one read.
     ///
     /// # Panics
-    /// If handed one that does hold a region, which [`Self::copy`] takes
+    /// If passed one that does hold a region, which [`Self::copy`] takes
     /// first because a region is walked rather than named.
     #[expect(
         clippy::too_many_lines,

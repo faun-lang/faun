@@ -7,8 +7,8 @@ use super::{
 use crate::check::miscounted_callback;
 
 impl Checker<'_> {
-    /// Resolve pending methods. On the final pass one still ambiguous is an
-    /// error, except on a receiver in `generic`, which becomes a bound.
+    /// The final pass rejects ambiguity except on a generic receiver, which
+    /// gets a bound.
     pub(in crate::check) fn settle_methods(
         &mut self,
         start: usize,
@@ -53,28 +53,21 @@ impl Checker<'_> {
                     Some(false) => {}
                 }
                 let owned = self.owned_methods(&pending);
-                // A bare word with nothing handed it, on a receiver nothing
-                // has said anything of yet, is a field of whatever it turns
-                // out to be, as Ori reads `.name` without parentheses: it
-                // waits for the receiver, and is no guess at a method.
+                // Defer a bare access with an unknown receiver because it may
+                // denote a field.
                 let may_be_field = pending.reach == Reach::Bare
                     && pending.arguments.is_empty()
                     && matches!(self.infer.resolve(pending.receiver).view(), View::Var(_));
-                // A receiver not yet known is taken for a type in scope
-                // whose method fits only once its definition is done, as
-                // what follows may make it a type not in scope with such a
-                // method of its own, as `host.stdout` is; and a generic one
-                // never is, owing the method as a bound.
+                // Wait for receiver inference before selecting among in-scope
+                // methods. A generic receiver needs a bound.
                 let unknown = matches!(self.infer.resolve(pending.receiver).view(), View::Var(_));
                 let generic_receiver = matches!(
                     self.infer.resolve(pending.receiver).view(),
                     View::Var(variable) if generic.contains(&variable)
                 );
                 let waits = unknown && (pass == Pass::Waiting || generic_receiver);
-                // The one method the receiver has is applied whether or not
-                // it fits, which says why where it does not; on a receiver
-                // not yet known, only once nothing else will say it, as the
-                // call that answers it may have no such method itself.
+                // Checking a known receiver's sole method gives an argument
+                // error at the call.
                 let candidates: Vec<_> = if may_be_field || waits {
                     Vec::new()
                 } else if let [only] = owned.as_slice()
@@ -89,10 +82,8 @@ impl Checker<'_> {
                         .collect()
                 };
                 match candidates.as_slice() {
-                    // A field of a receiver nothing else says anything of is
-                    // a field of whatever record it turns out to be, unless
-                    // the receiver is generic: then it is a bound, met by
-                    // any record or declared type having the field.
+                    // A generic receiver's field access becomes a bound that a
+                    // record or declared type can satisfy.
                     [] if pending.reach == Reach::Bare
                         && pending.arguments.is_empty()
                         && matches!(self.infer.resolve(pending.receiver).view(), View::Var(_)) =>
@@ -106,8 +97,6 @@ impl Checker<'_> {
                             next.push(index);
                         }
                     }
-                    // A receiver not yet known may be one that has it, or a
-                    // generic one owing it as a bound.
                     [] if match self.infer.resolve(pending.receiver).view() {
                         View::Var(variable) => !final_pass || generic.contains(&variable),
                         _ => false,
@@ -115,19 +104,18 @@ impl Checker<'_> {
                     {
                         next.push(index);
                     }
-                    // Said on the final pass, when what the call answers is
-                    // known too, so the bound the refusal suggests is whole.
+                    // Wait for the result type before suggesting a complete
+                    // bound.
                     [] if !final_pass => next.push(index),
-                    // A declared type's field that does not fit is still
-                    // the field read, so what it answers is told against
-                    // what is wanted rather than the field said missing.
+                    // Report a type mismatch for an existing field rather than
+                    // reporting a missing member.
                     [] if let Some(field) = self.declared_field(&pending) => {
                         self.apply_field(&pending, &field)?;
                         self.pending_methods[index].resolved = true;
                         progress = true;
                     }
-                    // A failed expectation's side whose type has no
-                    // `to_str` is left unshown, its type named instead.
+                    // Report the side's type when an expectation cannot display
+                    // its value.
                     [] if let Some(root) = pending.shown => {
                         self.unshow(root, &pending);
                         self.pending_methods[index].resolved = true;
@@ -141,7 +129,6 @@ impl Checker<'_> {
                                 let message = format!("no field or method `{name}` is in scope");
                                 failure(pending.module, pending.span, message)
                             }
-                            // A signature's variable has only what its bounds give.
                             View::Rigid(_) => self.unbounded(&pending),
                             _ if let Some(error) = self.unordered(&pending, &receiver) => error,
                             _ => self.lacking(&pending, &receiver),
@@ -162,8 +149,6 @@ impl Checker<'_> {
                     _ => next.push(index),
                 }
             }
-            // What resolving these owes, and the calls a structural member
-            // makes of its components, are asked in the next round.
             next.extend(pushed..self.pending_methods.len());
             if next.is_empty() {
                 return Ok(());
@@ -196,10 +181,8 @@ impl Checker<'_> {
         }
     }
 
-    /// The refusal of a numeral `pending` owes its type's `from_nat` for,
-    /// where the type has one and still takes no numeral: only the
-    /// prelude's integers do, whatever a type defines. Told where the type
-    /// is handed, with the numeral it would have been.
+    /// Only prelude integers support this numeral syntax, even if another type
+    /// defines `from_nat`.
     pub(in crate::check) fn no_numeral(&self, pending: &PendingMethod) -> Option<PassError> {
         if pending.numeral != Some(NumeralOperation::Natural) {
             return None;
@@ -234,10 +217,8 @@ impl Checker<'_> {
         })
     }
 
-    /// The refusal of `receiver`, a type known, lacking the member
-    /// `pending` asks for. Where a numeral's default chose the type, it is
-    /// told where the member is asked for, beside the numeral, rather than
-    /// at the use that took the default, far from both.
+    /// For a defaulted numeral, point at the member request near the numeral
+    /// rather than a later use.
     pub(in crate::check) fn lacking(&self, pending: &PendingMethod, receiver: &Ty) -> PassError {
         let name = self.symbols.text(pending.name);
         let shown = show(receiver, self.symbols);
@@ -285,9 +266,6 @@ impl Checker<'_> {
         error
     }
 
-    /// Leave the failed expectation's side `root` shows unshown, as
-    /// `pending`, which it is or owes, cannot be met: the receiver's type
-    /// is named in its place.
     pub(in crate::check) fn unshow(&mut self, root: usize, pending: &PendingMethod) {
         let site = self.pending_methods[root]
             .site
@@ -296,10 +274,6 @@ impl Checker<'_> {
         self.checked.unshown.entry(site).or_insert(receiver);
     }
 
-    /// How a declared type asks for `member`, where it is one the compiler
-    /// derives from what the type holds: its signature, written with no
-    /// body in the type's block, a `where` bound asking the same of each
-    /// variable the type takes.
     pub(in crate::check) fn derivable(&self, member: Symbol, receiver: &Ty) -> Option<String> {
         let View::Named(owner, _) = receiver.view() else {
             return None;
@@ -317,8 +291,8 @@ impl Checker<'_> {
             format!("{name}({})", variables.join(", "))
         };
         let is = |derived: Option<Symbol>| derived == Some(member);
-        // A record has no order, so `cmp` is not derived from one: the
-        // type writes its own.
+        // Records lack an intrinsic order, so a declared type supplies its own
+        // `cmp`.
         if is(self.prelude.cmp) && self.find_constructor_record(data).is_some() {
             return Some(format!(
                 "`{name}` contains a record, which has no ordering: {}",
@@ -357,10 +331,6 @@ impl Checker<'_> {
         ))
     }
 
-    /// A record asked for its `cmp`, which no record has, since nothing in
-    /// `{name, age}` says which field comes first. Asked by a `cmp` a
-    /// type derives, it is that type that cannot have one derived, and
-    /// writes its own; asked elsewhere, the order is by a key.
     pub(in crate::check) fn unordered(
         &self,
         pending: &PendingMethod,
@@ -373,8 +343,7 @@ impl Checker<'_> {
             return None;
         }
         let record = show(receiver, self.symbols);
-        // A derived member's clauses are written at its signature, where
-        // nothing else is.
+        // A derived member's clauses share its signature span.
         let at = ModuleSite {
             module: pending.module,
             span: pending.span,
@@ -403,15 +372,13 @@ impl Checker<'_> {
         Some(failure(pending.module, pending.span, message).help(help))
     }
 
-    /// The names of a record's `fields`, in their order.
     pub(in crate::check) fn named(&self, fields: &[(Symbol, Ty)]) -> Vec<Symbol> {
         let mut names: Vec<_> = fields.iter().map(|(name, _)| *name).collect();
         names.sort_by(|a, b| self.symbols.order(*a, *b));
         names
     }
 
-    /// A key that orders records of `fields`: the first field, or a tuple
-    /// of the first two, in the order of their names; none for `{}`.
+    /// Use name order to make the suggested ordering key deterministic.
     pub(in crate::check) fn key(&self, fields: &[(Symbol, Ty)]) -> Option<String> {
         let names: Vec<_> = self
             .named(fields)
@@ -426,7 +393,6 @@ impl Checker<'_> {
         }
     }
 
-    /// A record `data` holds as one of a constructor's fields.
     fn find_constructor_record(&self, data: &n::Data) -> Option<ConstructorRecord> {
         let wrapper = data
             .wrapper
@@ -454,8 +420,6 @@ impl Checker<'_> {
             })
     }
 
-    /// How a type holding a record has a `cmp`: it writes one, ordering
-    /// by the fields its domain orders by, as a wrapper's example shows.
     pub(in crate::check) fn write_cmp(&self, data: &n::Data) -> String {
         let name = self.symbols.spelling(data.name);
         let example = self.find_constructor_record(data).and_then(|record| {
@@ -473,10 +437,8 @@ impl Checker<'_> {
         )
     }
 
-    /// Whether every member still waiting on `receiver`, a type nothing
-    /// decides, only reads a value of it: `equals` or `to_str`. Such a type
-    /// defaults to `[]`, which has both. Nothing builds its values, so no
-    /// call of them runs and the choice cannot change what the program does.
+    /// A type only consumed by comparison or display can default to `[]`: no
+    /// invocation can receive a value of it.
     pub(in crate::check) fn is_only_consumed(&self, receiver: Ty, waiting: &[usize]) -> bool {
         let receiver = self.infer.resolve(receiver);
         if !matches!(receiver.view(), View::Var(_)) {
@@ -490,9 +452,6 @@ impl Checker<'_> {
             .all(|pending| pending.numeral.is_none() && consumers.contains(&Some(pending.name)))
     }
 
-    /// A member asked of a value whose type nothing decides, where more
-    /// than one type has it. Where another member's bound asks it, the
-    /// value whose member was called is quoted, with the part left open.
     pub(in crate::check) fn undecided(&self, pending: &PendingMethod) -> PassError {
         let member = self.symbols.text(pending.name);
         let message = format!("cannot infer a type needed to resolve `{member}`");
@@ -512,9 +471,6 @@ impl Checker<'_> {
             .help("let a signature decide it")
     }
 
-    /// Why a signed body's own variable has no `pending`: its signature
-    /// gives it none. Where a definition used here asks it, that says so,
-    /// and the alias it asks through is what to write.
     pub(in crate::check) fn unbounded(&self, pending: &PendingMethod) -> PassError {
         let member = self.symbols.text(pending.name);
         let receiver = self.infer.resolve(pending.receiver);
@@ -527,8 +483,8 @@ impl Checker<'_> {
             || format!("a type variable has no field or method `{member}`"),
             |variable| format!("the type variable `{variable}` has no field or method `{member}`"),
         );
-        // A numeral asks its member of the type without writing it, so the
-        // refusal says the numeral is why, and the bound whole.
+        // A numeral implicitly requires a member, so the diagnostic names both
+        // the numeral and its complete bound.
         if let (Some(operation), None) = (pending.numeral, pending.required_by) {
             let named = variable.unwrap_or("a");
             let (what, needs, bound) = match operation {
@@ -580,8 +536,6 @@ impl Checker<'_> {
         }
     }
 
-    /// The bound that would give `variable` what `pending` calls on it, as
-    /// a signature writes it, where every type in it is known.
     pub(in crate::check) fn written_bound(
         &self,
         pending: &PendingMethod,
@@ -619,8 +573,6 @@ impl Checker<'_> {
             return Vec::new();
         }
         let receiver = self.infer.resolve(pending.receiver);
-        // A closed record without the field has none, and is refused as
-        // having no such member.
         if let View::Record(fields, tail) = receiver.view() {
             let has = tail.is_some() || fields.iter().any(|(name, _)| *name == pending.name);
             return if has {
@@ -632,10 +584,8 @@ impl Checker<'_> {
         let Some(fields) = self.fields.get(&pending.name) else {
             return Vec::new();
         };
-        // A receiver not yet known waits to be known, and is at the last
-        // a record having the field: which declared types have a field of
-        // that name says nothing of it, and one declared anywhere would
-        // otherwise change what an unrelated projection means.
+        // A field on an unrelated declared type must not change how an unknown
+        // receiver is inferred.
         let View::Named(owner, _) = receiver.view() else {
             return Vec::new();
         };
@@ -651,8 +601,6 @@ impl Checker<'_> {
             .collect()
     }
 
-    /// The field `pending` reads off a declared type having one of that
-    /// name, whether or not it fits.
     pub(in crate::check) fn declared_field(&self, pending: &PendingMethod) -> Option<Scheme> {
         if pending.reach != Reach::Bare || !pending.arguments.is_empty() {
             return None;
@@ -665,10 +613,8 @@ impl Checker<'_> {
         Some(field.scheme.clone())
     }
 
-    /// Whether spreading `generic` could say anything of these: only a
-    /// receiver not yet known, and not yet held generic, asks it. Each
-    /// spread walks every pending method, and a pass may go round once
-    /// for each it resolves.
+    /// Skip spreading when no pending receiver can gain information, because
+    /// each spread scans the whole worklist.
     pub(in crate::check) fn may_spread(
         &self,
         unresolved: &[usize],
@@ -683,15 +629,9 @@ impl Checker<'_> {
             })
     }
 
-    /// Add to `generic` what a member of a receiver holding a generic
-    /// variable reads and answers: a field read off a generic record, or
-    /// what a generic value's member takes and answers, is as generic as
-    /// the value, and a bound on it will say so. Until nothing more joins.
     pub(in crate::check) fn spread_generic(&self, start: usize, generic: &mut HashSet<u32>) {
         loop {
             let before = generic.len();
-            // A generic variable since bound to a record holds what the
-            // record does.
             let bound: Vec<u32> = generic
                 .iter()
                 .flat_map(|&variable| free_variables(self.infer.resolve(Ty::var(variable))))
@@ -712,10 +652,7 @@ impl Checker<'_> {
         }
     }
 
-    /// Reading field `name` of a record: `{name: t, *} -> t`, which reads it
-    /// from a record that has it and asks it of one that is open. Its two
-    /// variables are the scheme's own, never linked, since a scheme is
-    /// instantiated before it is used.
+    /// The scheme must be instantiated before linking either variable.
     pub(in crate::check) fn projection(name: Symbol) -> Scheme {
         let (field, rest) = (u32::MAX, u32::MAX - 1);
         Scheme {
@@ -730,15 +667,8 @@ impl Checker<'_> {
         }
     }
 
-    /// `equals` and `to_str` on a closed record, a tuple or a tag row, `cmp`
-    /// on a tuple, and `hash_into` on a record or a tuple, which such values have with no
-    /// declaration: each asks the same of every component, position by
-    /// position for a tuple and field by field of each tag for a row. A
-    /// record and a row have no `cmp`, having no order of their fields or
-    /// tags, and an open record has neither, its other fields being a
-    /// caller's, as a row a caller may add tags to has neither `equals` nor
-    /// `to_str`. Answers whether `pending` was one, or nothing while a record
-    /// or row may yet be closed.
+    /// Structural members depend on each component's implementation. An open
+    /// record or tag row cannot supply all components.
     pub(in crate::check) fn structural(
         &mut self,
         pending: &PendingMethod,
@@ -754,12 +684,10 @@ impl Checker<'_> {
                 .collect(),
             _ => return Ok(Some(false)),
         };
-        // Which of the members a structural type has is asked, by the
-        // symbols the prelude resolved; the spelling is only for messages.
+        // Prelude symbols decide which operations exist independently of their
+        // diagnostic names.
         let is = |member: Option<Symbol>| member == Some(pending.name);
         let spelled = self.symbols.text(pending.name);
-        // `hash_into` feeds each component to a hasher and answers it fed:
-        // what it answers is whatever hasher it was handed.
         let hashing = is(self.prelude.hash_into)
             && matches!(receiver.view(), View::Tuple(_) | View::Record(..))
             && pending.arguments.len() == 1;
@@ -786,8 +714,7 @@ impl Checker<'_> {
                 ),
             ));
         }
-        // A row's rest nothing else fills closes to nothing, but may be
-        // filled yet until checking is done.
+        // Close row tails only after inference has finished filling them.
         if let View::Variants(_, Some(tail)) = receiver.view() {
             match tail.view() {
                 View::Var(_) if pass != Pass::Final => return Ok(None),
@@ -804,8 +731,6 @@ impl Checker<'_> {
                 }
             }
         }
-        // `to_str` takes the value alone, `hash_into` a hasher, and the
-        // others a second like it.
         let unary = is(self.prelude.to_str);
         match pending.arguments.as_slice() {
             [] if unary => {}
@@ -847,16 +772,14 @@ impl Checker<'_> {
         Ok(Some(true))
     }
 
-    /// The visible methods named at `pending` that its receiver could have.
     pub(in crate::check) fn owned_methods(&self, pending: &PendingMethod) -> Vec<MethodImpl> {
         let implementations = self
             .methods
             .get(&pending.name)
             .map_or(&[][..], Vec::as_slice);
         let receiver = self.infer.resolve(pending.receiver);
-        // A rigid receiver is a signed body's own variable: what it has is
-        // what its bounds say. One not yet known may be such a variable too,
-        // so a bound is as much a candidate for it as a declared method.
+        // A bound is a candidate for an unknown receiver because it may resolve
+        // to a rigid variable.
         let bounded = self
             .current
             .iter()
@@ -881,9 +804,8 @@ impl Checker<'_> {
         if let View::Rigid(_) = receiver.view() {
             return bounded.collect();
         }
-        // A value's own type's methods are its, wherever the value went and
-        // whether or not its type was imported; one not yet known may have
-        // only those in scope, which are what inference chooses among.
+        // A known type can use its own methods even when the type is outside
+        // the current import scope.
         let visible = &self.visible_methods[&pending.module];
         implementations
             .iter()
@@ -897,7 +819,6 @@ impl Checker<'_> {
             .collect()
     }
 
-    /// Whether `implementation` takes the arguments given at `pending`.
     pub(in crate::check) fn fits(
         &mut self,
         pending: &PendingMethod,
@@ -915,17 +836,15 @@ impl Checker<'_> {
     ) -> Result<(), PassError> {
         apply_signature(&mut self.infer, pending, scheme, self.symbols)
             .map_err(|misfit| self.misfit(pending, misfit, None))?;
-        // A bound a use owes, met by a field, names nothing where it stands.
+        // A bound satisfied by a field needs no method at the original access.
         if let Some(site) = pending.site {
             self.checked.projections.insert(site, pending.name);
         }
         Ok(())
     }
 
-    /// Why `pending` does not fit the member it reaches, `target` where that
-    /// is a definition. An argument that does not fit is pointed at where it
-    /// is written, as Rust does, with the method whose arguments are
-    /// incorrect, or for an operator, the operand whose type it wanted.
+    /// Point at an ill-typed argument or operator operand, where the caller can
+    /// edit it.
     pub(in crate::check) fn misfit(
         &self,
         pending: &PendingMethod,
@@ -990,9 +909,6 @@ impl Checker<'_> {
         }
     }
 
-    /// A method call handed more or fewer arguments than its method takes,
-    /// `taken`: pointed at as rustc does, at the method's name, with the
-    /// argument list that misses some or each argument too many.
     pub(in crate::check) fn miscounted_method(
         &self,
         pending: &PendingMethod,
@@ -1058,9 +974,8 @@ impl Checker<'_> {
             self.symbols,
         )
         .map_err(|misfit| self.misfit(pending, misfit, Some(implementation.target)))?;
-        // An obligation names nothing where it stands; a call through a
-        // bound names its implementation only once it is specialized; a call
-        // of an implementation owes that implementation's own bounds.
+        // Calls through bounds choose their implementation only during
+        // specialization.
         if implementation.bound {
             if let Some(site) = pending.site {
                 self.bound_sites.push(BoundSite {

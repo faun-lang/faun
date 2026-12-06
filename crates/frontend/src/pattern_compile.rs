@@ -1,8 +1,7 @@
-//! Compile ordered clauses and irrefutable bindings into explicit decisions.
+//! Compile ordered clauses and bindings into explicit decisions.
 //!
-//! This pass owns pattern normalization, guard fallthrough, numeral testing and
-//! destructuring. It consumes first-order HIR and produces a program with no
-//! source patterns; Barb emission only assigns backend IDs and emits decisions.
+//! First-order HIR enters here. Decisions separate pattern tests from Barb
+//! emission.
 
 #![allow(clippy::too_many_lines)]
 
@@ -56,28 +55,21 @@ pub(crate) struct Binding {
     pub(crate) value: Bound,
 }
 
-/// What a binding binds.
 #[derive(Clone, Debug)]
 pub(crate) enum Bound {
     Value(Expr),
-    /// `if condition then yes else no`, the condition a `Bool` worked out
-    /// ahead of it and each branch a body of its own, worked out only where
-    /// it is chosen.
     If {
         condition: Expr,
         yes: Box<Body>,
         no: Box<Body>,
     },
-    /// `if subject is pattern then yes else no`: a decision on the subject,
-    /// which is its value nought, each branch a body in it, what the
-    /// pattern binds in scope in `yes`.
     Match {
         subject: Expr,
         decision: Box<Decision>,
     },
 }
 
-/// Every unpack has one possible constructor and fields in declaration order.
+/// Every unpack has one possible constructor and uses declaration order.
 #[derive(Clone, Debug)]
 pub(crate) enum Unpack {
     Ignore,
@@ -85,7 +77,7 @@ pub(crate) enum Unpack {
     Fields { owner: Type, fields: Vec<Self> },
 }
 
-/// Compile every function, including ones an entry does not reach.
+/// Compile functions even when the entry does not reach them.
 pub(crate) fn compile(program: d::Program, cx: &Context) -> Result<Program, Diagnostic> {
     compiled(program, &cx.prelude, &cx.symbols).map_err(|error| cx.to_diagnostic(error))
 }
@@ -177,7 +169,6 @@ struct Subject {
 #[derive(Clone, Debug)]
 struct Row {
     patterns: Vec<Pattern>,
-    /// What the row's guard asks, in turn; see [`guard_tests`].
     guard: Vec<Expr>,
     body: Body,
     locals: HashMap<LocalId, Value>,
@@ -200,16 +191,13 @@ pub(crate) enum Decision {
         fields: Vec<Value>,
         decision: Box<Self>,
     },
-    /// `value` worked out by `subject` where the row's patterns have
-    /// matched, as a guard's test asks of it, and what is decided of it.
     Let {
         value: Value,
         subject: Body,
         locals: HashMap<LocalId, Value>,
         decision: Box<Self>,
     },
-    /// The condition is a body: a guard written as a block has its
-    /// bindings, taken out ahead of its test.
+    /// A block guard's bindings must execute before its test.
     Guard {
         condition: Body,
         locals: HashMap<LocalId, Value>,
@@ -218,17 +206,15 @@ pub(crate) enum Decision {
         otherwise: Box<Self>,
         matched: Box<Self>,
     },
-    /// Whether a natural is a numeral: one test, where taking the numeral's
-    /// successors off one at a time would be as many matches as it counts.
+    /// Use one numeral test where peeling successors would require many
+    /// matches.
     Numeral {
         subject: Value,
         number: num_bigint::BigUint,
         equal: Box<Self>,
         otherwise: Box<Self>,
     },
-    /// A list split before its last `count` elements, or before all of them
-    /// where it holds fewer: `front` is `take(subject, c)` and `back` is
-    /// `drop(subject, c)`, where `c` is `len(drop(subject, count))`.
+    /// A list shorter than `count` is split before its first element.
     Split {
         subject: Value,
         count: usize,
@@ -239,14 +225,11 @@ pub(crate) enum Decision {
         back: Value,
         decision: Box<Self>,
     },
-    /// A way no value takes, below a split of `subject`, of type `ty`; see
-    /// [`RunOut::Unreachable`].
+    /// A failed test below a split may be impossible after the parent match.
     Unreachable { subject: Value, ty: Type },
 }
 
 impl Decision {
-    /// Whether this tests a natural for a numeral anywhere, the decisions
-    /// in the bodies it answers among them.
     pub(crate) fn tests_numerals(&self) -> bool {
         match self {
             Self::Unreachable { .. } => false,
@@ -272,7 +255,6 @@ impl Decision {
 }
 
 impl Body {
-    /// Whether a decision this body binds tests for a numeral.
     fn tests_numerals(&self) -> bool {
         self.bindings.iter().any(|binding| match &binding.value {
             Bound::Value(_) => false,
@@ -289,12 +271,10 @@ pub(crate) struct DecisionArm {
     pub(crate) decision: Box<Decision>,
 }
 
-/// The largest numeral a column of naturals is taken apart for rather than
-/// tested against. See [`Compiler::numeral_column`].
+/// Peeling small numerals allows range analysis to track constructor fields.
 const PEELED_NUMERALS: u8 = 8;
 
-/// The largest numeral a column also taking successors apart is taken apart
-/// for. See [`Compiler::numeral_column`].
+/// In a mixed column the successor pattern already requires peeling.
 const PEELED_SUCCESSORS: u8 = 64;
 
 #[derive(Clone)]
@@ -304,14 +284,9 @@ struct Compiler<'a> {
     symbols: &'a Symbols,
     run_out: RunOut,
     joins: &'a Joins,
-    /// Where the rows planned are a function's own clauses; see
-    /// [`Compiler::fallthrough`].
     clauses: Option<Rc<Clauses>>,
 }
 
-/// A function's clauses as they are planned: the function, and the type of
-/// each value planning has taken apart, which a join point it makes is
-/// handed.
 struct Clauses {
     function: FunctionKey,
     types: RefCell<HashMap<Value, Type>>,
@@ -326,9 +301,8 @@ impl Clauses {
     }
 }
 
-/// The join points made while compiling, and how many there are; and the
-/// locals hoisting and join points make, numbered across the whole program
-/// so that none a function is handed is made again in it.
+/// Use program-wide local numbers to prevent collisions with parameters passed
+/// to joins.
 #[derive(Default)]
 struct Joins {
     functions: RefCell<Vec<Function>>,
@@ -337,22 +311,15 @@ struct Joins {
     minted: Cell<u32>,
 }
 
-/// What a plan makes of a way no row is left for.
 #[derive(Clone)]
 enum RunOut {
-    /// Some value matches no clause, which is refused.
     NonExhaustive,
-    /// No value goes this way. Below a split of this list, the list and its
-    /// end are both taken apart, and what one decides the other may test
-    /// again: a list matched as `Cons` has an end that is not `Nil`. The
-    /// clauses were found to cover every value before planning, so a way
-    /// they leave is one of those.
+    /// A split can repeat a fact established before it, so a locally unmatched
+    /// branch can be unreachable despite complete coverage.
     Unreachable(Subject),
 }
 
 impl Compiler<'_> {
-    /// A body the function answers, made so that each branch that may
-    /// leave answers it too; see [`Self::joined`].
     fn tail_body(&self, body: d::Body, key: &FunctionKey) -> Result<Body, PassError> {
         let body = d::Body {
             bindings: body
@@ -370,7 +337,6 @@ impl Compiler<'_> {
         self.compiled(body)
     }
 
-    /// [`hoisted`], numbering what it makes across the program.
     fn hoisted(&self, body: d::Body) -> d::Body {
         let mut fresh = self.joins.hoisted.get();
         let body = hoisted(body, &mut fresh);
@@ -378,14 +344,12 @@ impl Compiler<'_> {
         body
     }
 
-    /// A local no clause has, for what a join point is handed.
     fn minted_local(&self) -> LocalId {
         let index = self.joins.minted.get();
         self.joins.minted.set(index + 1);
         LocalId((1 << 31) + index)
     }
 
-    /// A function key for what lowering makes of `key`'s body.
     fn create_join_key(&self, key: &FunctionKey, parameters: Vec<Type>) -> FunctionKey {
         let index = self.joins.next_join.get();
         self.joins.next_join.set(index + 1);
@@ -399,12 +363,8 @@ impl Compiler<'_> {
         }
     }
 
-    /// A hoisted body the function answers, each `if` or arms of it whose
-    /// branches may leave, by `?` or `return`, made to answer the function:
-    /// where lines follow it, those lines become a join point, a function
-    /// of the branch's value and what they read, which each branch going
-    /// on calls; a branch leaving answers the function itself. The same is
-    /// made of each branch, and of the join point, in turn.
+    /// Share the lines after a branch through a join function. Early returns
+    /// bypass the join.
     fn joined(&self, mut body: d::Body, key: &FunctionKey) -> Result<d::Body, PassError> {
         let Some(at) = body
             .bindings
@@ -469,9 +429,6 @@ impl Compiler<'_> {
         Ok(body)
     }
 
-    /// An `if` or arms made to answer the function: each branch's body
-    /// [`Self::joined`], its answer handed to `join` where there is one, and
-    /// a `return` answering where it stands.
     fn lower_returning_branches(
         &self,
         construct: Expr,
@@ -558,9 +515,6 @@ impl Compiler<'_> {
         self.compiled(hoisted(body, &mut 0))
     }
 
-    /// `if subject is pattern then yes else no`, as a decision on the
-    /// subject: each of the pattern's rows answers `yes`, and any other
-    /// value `no`.
     fn test(
         &self,
         subject: Expr,
@@ -595,9 +549,7 @@ impl Compiler<'_> {
         })
     }
 
-    /// `subject is ( arms )`, as a decision on the subject: a row for each
-    /// alternative of each arm, in order, each answering its arm's body.
-    /// Checking found the arms cover every value.
+    /// Arms are already known to cover the scrutinee.
     fn arms(&self, subject: Expr, arms: Vec<d::Arm>) -> Result<Bound, PassError> {
         let subjects = [Subject {
             value: Value(0),
@@ -625,8 +577,6 @@ impl Compiler<'_> {
         })
     }
 
-    /// A body [`hoisted`] already, whose `if`s each stand alone on a line,
-    /// their branches hoisted too.
     fn compiled(&self, body: d::Body) -> Result<Body, PassError> {
         let bindings = body
             .bindings
@@ -729,8 +679,8 @@ impl Compiler<'_> {
             return self.plan(&peeled, subjects, next);
         }
         let Some(first) = rows.first() else {
-            // A function taking `[]`, such as its structural `to_str`, has
-            // no clauses because it can never be called.
+            // A function taking `[]` has no clauses because it cannot be
+            // called.
             let uninhabited = subjects.iter().find(
                 |subject| matches!(subject.ty.kind(), TypeKind::Variants(tags) if tags.is_empty()),
             );
@@ -774,8 +724,6 @@ impl Compiler<'_> {
             if matches!(condition.kind, ExprKind::Connective(Connective::Or, ..))
                 && binds(&condition)
             {
-                // Either side, as an `|` among a clause's patterns is: a row
-                // for each, the left's tried first.
                 let ExprKind::Connective(_, left, right) = condition.kind else {
                     unreachable!("matched above")
                 };
@@ -896,10 +844,8 @@ impl Compiler<'_> {
                     }
                 }
             }
-            // Where rows below take successors apart, what a test found is
-            // not known to them: a way taking `0` apart, past a test that
-            // it is not `0`, is one no value goes, as the clauses were found
-            // to cover every value.
+            // A constructor branch contradicting an earlier numeral test is
+            // unreachable.
             let destructured = rows
                 .iter()
                 .any(|row| matches!(row.patterns[column], Pattern::Constructor(..)));
@@ -971,11 +917,6 @@ impl Compiler<'_> {
         })
     }
 
-    /// The rows with `first`'s guard asking `subject is alternatives`
-    /// next: the subject worked out as a column of its own, which `first`
-    /// matches against each alternative, its rest asked after, and every
-    /// other row takes anything in. Where none matches, or what follows
-    /// fails, the rows below are tried, as a guard failing is.
     fn let_test(
         &self,
         first: Row,
@@ -1017,13 +958,8 @@ impl Compiler<'_> {
         })
     }
 
-    /// The rows tried where the row above them fails: themselves, or where
-    /// they are a function's clauses, one row taking anything that calls a
-    /// join point planned from them, handed each value matched and each
-    /// one they have bound. A row's guard, a test in it, or a list's end
-    /// failing has every row below it planned again on each way it fails,
-    /// and each of those again, which a join point plans once. Rows no
-    /// more than a catch-all are kept, as copying one copies nothing more.
+    /// Reuse one join for subsequent clauses instead of copying them after each
+    /// failed guard or test.
     fn rest(&self, rest: &[Row], subjects: &[Subject]) -> Result<Vec<Row>, PassError> {
         let Some(clauses) = &self.clauses else {
             return Ok(rest.to_vec());
@@ -1080,9 +1016,8 @@ impl Compiler<'_> {
             &clauses.function,
             inputs.iter().map(|(_, ty)| *ty).collect(),
         );
-        // The rows are tried only where the rows above failed, which this
-        // plan does not know: a way it leaves for no row is one the rows
-        // above took, as the clauses were found to cover every value.
+        // Earlier rows already cover the missing case if a fallthrough plan
+        // cannot see them.
         let run_out = join_subjects.first().map_or_else(
             || self.run_out.clone(),
             |subject| RunOut::Unreachable(subject.clone()),
@@ -1135,10 +1070,6 @@ impl Compiler<'_> {
         }])
     }
 
-    /// Split the list in `column` as `split` does, the front and back two
-    /// columns more. Each row ending its list in as many elements matches
-    /// them there, taking anything in the list itself; every other row is
-    /// left as it was, taking anything in the two.
     fn split(
         &self,
         rows: &[Row],
@@ -1155,9 +1086,7 @@ impl Compiler<'_> {
             value
         };
         let (front, back) = (fresh(), fresh());
-        // Where the first row is split here, every way its end does not
-        // match goes on to the rows below it: one join point, not a copy of
-        // them for each way.
+        // Share one fallback for every reason the first row's suffix may fail.
         let rows = match rows.split_first() {
             Some((first, below))
                 if ending(&first.patterns[column]).is_some_and(|own| own.last.len() == count) =>
@@ -1204,19 +1133,8 @@ impl Compiler<'_> {
         })
     }
 
-    /// The numeral a column of naturals is first tested for, where every
-    /// pattern in it is a numeral or takes anything, and some numeral is
-    /// past [`PEELED_NUMERALS`]: then each is one test.
-    ///
-    /// A small numeral is taken apart instead, a successor at a time. That
-    /// is as few matches as tests, and what it says is more: past `0` a
-    /// number is a successor, which a definition counting down takes apart.
-    /// A column also taking successors apart is taken apart,
-    /// numerals and all, since a test says nothing about what a successor
-    /// holds; up to [`PEELED_SUCCESSORS`]. Past that, taking a numeral
-    /// apart is a match for each successor in it, for each row, so its
-    /// numerals are tested first, and the rows taking successors apart are
-    /// tried on each way as rows taking anything are.
+    /// Peeling small numerals informs range analysis. Direct tests keep large
+    /// numerals from generating one branch per successor.
     fn numeral_column(&self, rows: &[Row], column: usize, ty: Type) -> Option<num_bigint::BigUint> {
         if ty != Type::named(self.prelude.nat, Vec::new()) {
             return None;
@@ -1261,7 +1179,7 @@ impl Compiler<'_> {
                 }
                 Ok(tail)
             }
-            // A field the pattern does not name is taken whatever it is.
+            // An omitted field matches any value.
             Pattern::Record(mut fields) => {
                 let TypeKind::Record(expected) = expected.kind() else {
                     return Err(error("record pattern does not have a record type"));
@@ -1313,8 +1231,8 @@ impl Compiler<'_> {
             if constructors.len() != 2 {
                 return Err(error("Int must have positive and negative constructors"));
             }
-            // The natural inside is a numeral too, tested where it is taken
-            // apart rather than counted down here.
+            // Defer the magnitude test to the constructor field so this step
+            // need not count down.
             if sign.is_negative() && magnitude != num_bigint::BigUint::ZERO {
                 let predecessor = magnitude - 1u8;
                 return Ok(Pattern::Constructor(
@@ -1360,10 +1278,6 @@ impl Compiler<'_> {
 mod scrutinees;
 use scrutinees::{binds, branches_leave, exported, guard_tests, hoisted, live_in, tested};
 
-/// The list's end `pattern` takes apart, where it is one: alone, or as the
-/// rest of a list naming no element before it.
-/// `row` with each whole value its patterns name bound to its subject,
-/// and taken apart by what the name stood for.
 fn named_whole(row: &Row, subjects: &[Subject]) -> Row {
     let mut row = row.clone();
     for (pattern, subject) in row.patterns.iter_mut().zip(subjects) {

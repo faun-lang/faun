@@ -8,7 +8,7 @@
 //! above can ask for it.
 //!
 //! Nothing here names a machine. What each becomes is a question for
-//! whichever target is handed one, and every target is handed all of them.
+//! whichever target is passed one, and every target is passed all of them.
 
 #[path = "programs/abi.rs"]
 pub mod abi;
@@ -90,9 +90,9 @@ pub fn two_and_two_in_barb() -> barb::Program {
 
 /// A function answering a number from one arm and leaving from the other.
 ///
-/// Barb can say this and Faun cannot: `pick!(n)` exits with 1 at nought and
+/// Barb can say this and Faun cannot: `pick!(n)` exits with 1 at zero and
 /// answers `n - 1` otherwise, and `main!` exits with one more than what it
-/// answered. Picking nought leaves from inside `pick!`.
+/// answered. Picking zero leaves from inside `pick!`.
 ///
 /// # Panics
 /// If the fixture's declarations do not describe the shapes it builds.
@@ -148,7 +148,7 @@ pub fn match_with_exit(select_exit: bool) -> barb::Program {
 /// Which arm is long decides which branch cannot reach: the one jumping
 /// over it to the join, or the one testing the condition.
 ///
-/// The long arm is the arm that runs, so the answer is `steps` either way
+/// The long arm is the arm that runs, so the result is `steps` either way
 /// and a branch landing anywhere else answers something else.
 #[must_use]
 pub fn a_branch_over_a_long_arm(steps: u64, first: bool) -> Program {
@@ -167,7 +167,7 @@ pub fn a_branch_over_a_long_arm(steps: u64, first: bool) -> Program {
 
     let (mut program, main) = Program::new("main");
     program.define(main, |b, _| {
-        // Worked out rather than written, so no target folds the branch away
+        // Evaluated rather than written, so no target folds the branch away
         // and lays the arms out as one run.
         let zero = b.constant(Word, 0);
         let flag = b.constant(Word, u64::from(!first));
@@ -209,7 +209,7 @@ pub fn branches_on_a_flag_it_read() -> Program {
     program
 }
 
-/// "hi\n" again, with the length worked out as well as the bytes.
+/// "hi\n" again, with the length evaluated as well as the bytes.
 ///
 /// Neither of the routine's arguments is then a constant a target can lay
 /// down.
@@ -274,10 +274,10 @@ pub fn carries_a_total_into_an_arm(times: u64) -> Program {
     program
 }
 
-/// The countdown again, with the step worked out in the body.
+/// The countdown again, with the step evaluated in the body.
 ///
 /// Rather than in
-/// the arm that goes round. Nothing in the body reads it -- the `if` sits
+/// the arm that iterates. Nothing in the body reads it -- the `if` sits
 /// between the step and the `continue` carrying it -- so whether the step
 /// may be left until last is a question about what the arms read.
 #[must_use]
@@ -314,7 +314,7 @@ pub fn counts_down_before_it_branches(times: u64) -> Program {
     program
 }
 
-/// An entry that returns nought rather than leaving through the exit
+/// An entry that returns zero rather than leaving through the exit
 /// routine.
 ///
 /// Not the smallest program: `exit!(Zero)` is, and is what the ladder
@@ -344,7 +344,7 @@ pub fn two_and_two() -> Program {
 }
 
 /// `main` calls `double(21)` and exits with it. The point is the call, so
-/// the answer is the exit status rather than anything printed.
+/// the result is the exit status rather than anything printed.
 #[must_use]
 pub fn calls_a_function() -> Program {
     let (mut program, main) = Program::new("main");
@@ -401,7 +401,7 @@ pub fn recurses() -> Program {
 
 /// Several values still wanted after a call, and a callee greedy enough to
 /// take every pair it can. Anything the caller fails to hand back shows up
-/// in the answer.
+/// in the result.
 ///
 /// `clobber(x)` is `x + 2` through three intermediates; `outer(10, 3)` is
 /// `13 + 7 + 12 + 10 + 3`.

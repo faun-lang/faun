@@ -3,7 +3,7 @@
 //! number split into words are added, taken and multiplied with.
 //!
 //! A carry out of a sum is the sum coming out less than what was added, and
-//! a digit's product with another is worked out from the halves of each,
+//! a digit's product with another is evaluated from the halves of each,
 //! each product of halves fitting a word. A target free to do better -- an
 //! add with carry, a multiply answering both words -- sees the pattern
 //! where it lowers these.
@@ -13,7 +13,7 @@ use super::{Binary, Builder, Class, Direction, Relation, ValueId};
 const W: Class = Class::Word;
 
 /// `x + y + carry` for words: the word of the sum, and what it carries,
-/// which is nought, one or two. Each add wraps, and came out less than what
+/// which is zero, one or two. Each add wraps, and came out less than what
 /// it added exactly where it carried. Where `carry` is at most one, at most
 /// one of the two adds carries.
 pub(super) fn add_carry(
@@ -49,7 +49,7 @@ pub(super) fn sub_borrow(
 /// two answers in the same instruction. A target without one has it written
 /// as the products of halves: see [`high_of_halves`].
 pub(super) fn mul_wide(b: &mut Builder<'_>, x: ValueId, y: ValueId) -> (ValueId, ValueId) {
-    // The high word first: written as halves, it works out the low word on
+    // The high word first: written as halves, it evaluates the low word on
     // the way, which the product after it then is.
     let high = b.binary(Binary::MulHigh, x, y);
     let low = b.binary(Binary::Mul, x, y);

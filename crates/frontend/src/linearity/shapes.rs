@@ -165,7 +165,7 @@ impl Facts<'_> {
 
     /// How a value of `ty` is built, where `rows` tell its ways apart: a
     /// tuple's or a record's one way, by its fields, or each constructor
-    /// by its own. `None` where nothing in the rows takes it apart.
+    /// by its own. `None` where nothing in the rows destructures it.
     fn forms(&self, ty: Type, rows: &[Vec<Shape>]) -> Option<Vec<(Option<Symbol>, Vec<Type>)>> {
         match ty.kind() {
             TypeKind::Tuple(members) => Some(vec![(None, members.clone())]),
@@ -188,7 +188,7 @@ impl Facts<'_> {
         }
     }
 
-    /// The first column passed over, as nothing in it is taken apart: the
+    /// The first column passed over, as nothing in it is destructured: the
     /// rows taking anything there go on, and a value holding a resource is
     /// there for the taking where one is needed.
     fn escapes_whole(&self, rows: Vec<Vec<Shape>>, columns: &[Type], need: Option<usize>) -> bool {

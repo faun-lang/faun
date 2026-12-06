@@ -11,7 +11,7 @@ fn result_classes(p: &Program) -> Vec<Class> {
 }
 
 /// An `if` answering one of two bytes as a natural, read back as a byte,
-/// and the same answer handed on as a natural beside it.
+/// and the same answer forwarded as a natural beside it.
 fn joined() -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {

@@ -1,24 +1,9 @@
-//! How every tier keeps a program: dense indices into flat arrays, and
-//! runs within them.
+//! Store compiler entities in flat pools addressed by four-byte typed indices.
 //!
-//! A tier holds its program as one array per kind of thing, and points into
-//! them with a four-byte index rather than a pointer. Nothing is boxed,
-//! nothing is reference counted, a program is a handful of `Vec`s, and
-//! copying an index copies four bytes.
-//!
-//! Individually addressed entities use a typed, append-only `Pool`: insertion
-//! returns the entity's ID and indexing requires that kind of ID. A `BitSet`
-//! holds a set of one kind of ID. Variable-length runs still use ordinary
-//! vectors and `Range`; temporary vectors and coupled instruction/result
-//! arrays retain their own construction rules.
-//!
-//! Targets declare their own IDs with [`index!`], so every tier below the IR
-//! indexes the same way.
+//! Separate index types prevent cross-pool access. Contiguous ranges avoid
+//! allocating each argument list separately.
 
-/// Declare dense index types: `index!(pub(crate) BlockId, InstId)`. Each
-/// type, its `u32` field, and its `at` and `index` take the given visibility.
-/// `index!(pub FnId; at pub(crate))` gives the field and `at` their own, for
-/// IDs only their program hands out.
+/// The optional `at` visibility restricts who can create an ID.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __index {
@@ -74,18 +59,13 @@ macro_rules! __index {
 
 pub use crate::__index as index;
 
-/// Dense indices used by the compiler's entity pools. Conversion must round
-/// trip and reject unrepresentable positions rather than truncate them.
+/// Index conversion must round trip and reject unrepresentable positions.
 pub trait Id: Copy {
     fn at(index: usize) -> Self;
     fn index(self) -> usize;
 }
 
-/// Append-only slots addressed by one kind of ID.
-///
-/// Replacing an entry preserves its slot; middle insertion, removal and reordering are deliberately absent.
-/// IDs distinguish entity kinds, not programs or generations: rebuilding a
-/// pool still requires remapping references into it.
+/// Appending never changes existing IDs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pool<I, T> {
     entries: Vec<T>,
@@ -101,7 +81,6 @@ impl<I, T> Default for Pool<I, T> {
     }
 }
 
-/// Each entry at the slot its position says, in order.
 impl<I: Id, T> FromIterator<T> for Pool<I, T> {
     fn from_iter<V: IntoIterator<Item = T>>(values: V) -> Self {
         let mut pool = Self::default();
@@ -113,8 +92,8 @@ impl<I: Id, T> FromIterator<T> for Pool<I, T> {
 }
 
 impl<I: Id, T> Pool<I, T> {
-    /// Check representability before changing storage, then return the slot
-    /// actually inserted. This does not make surrounding construction atomic.
+    /// Validate the index before adding an entry so failure leaves storage
+    /// intact.
     pub fn push(&mut self, value: T) -> I {
         let id = I::at(self.entries.len());
         self.entries.push(value);
@@ -149,7 +128,6 @@ impl<I: Id, T> Pool<I, T> {
         self.entries.iter_mut()
     }
 
-    /// The ID of the first entry matching a predicate.
     pub fn position(&self, predicate: impl FnMut(&T) -> bool) -> Option<I> {
         self.entries.iter().position(predicate).map(I::at)
     }
@@ -162,8 +140,8 @@ impl<I: Id, T> Pool<I, T> {
             .map(|(at, value)| (I::at(at), value))
     }
 
-    /// A snapshot of existing IDs. Owns only a length, so the caller can
-    /// replace entries while walking it; later appends are not visited.
+    /// The iterator owns only the length, so the caller may append while
+    /// iterating.
     pub fn ids(&self) -> impl DoubleEndedIterator<Item = I> + ExactSizeIterator + use<I, T> {
         (0..self.entries.len()).map(I::at)
     }
@@ -206,9 +184,7 @@ impl<'a, I, T> IntoIterator for &'a mut Pool<I, T> {
     }
 }
 
-/// A dense set of one kind of ID, one bit each.
-///
-/// The set holds IDs below a bound fixed at construction, and never grows.
+/// Membership uses one bit per index.
 pub struct BitSet<I> {
     words: Vec<u64>,
     id: std::marker::PhantomData<fn() -> I>,
@@ -242,7 +218,6 @@ impl<I: Id + std::fmt::Debug> std::fmt::Debug for BitSet<I> {
 }
 
 impl<I: Id> BitSet<I> {
-    /// The empty set of IDs below `bound`.
     #[must_use]
     pub fn new(bound: usize) -> Self {
         Self {
@@ -330,23 +305,16 @@ impl<I: Id> BitSet<I> {
     }
 }
 
-/// A set of IDs below a bound that costs what it holds, not what the bound
-/// allows.
-///
-/// Insertion, removal, clearing and iteration each take time in its
-/// members alone: for a set kept small while the IDs it may hold are many,
-/// as what is live at one point of a large function. Its members come in
-/// no order.
+/// Iteration scales with the number of members, independently of the size of
+/// the index space.
 #[derive(Clone, Debug)]
 pub struct SparseSet<I> {
-    /// The members.
     dense: Vec<I>,
-    /// Where each ID is in `dense`, where it is there; stale otherwise.
+    /// An absent member can have a stale index in `sparse`.
     sparse: Vec<u32>,
 }
 
 impl<I: Id> SparseSet<I> {
-    /// The empty set of IDs below `bound`.
     #[must_use]
     pub fn new(bound: usize) -> Self {
         Self {
@@ -399,7 +367,6 @@ impl<I: Id> SparseSet<I> {
             .is_some_and(|stored| stored.index() == id.index())
     }
 
-    /// Hold nothing.
     pub fn clear(&mut self) {
         self.dense.clear();
     }
@@ -415,28 +382,24 @@ impl<I: Id> SparseSet<I> {
         }
     }
 
-    /// The members, in no order.
+    /// Members have no specified order.
     #[must_use]
     pub fn members(&self) -> &[I] {
         &self.dense
     }
 }
 
-/// Append a slice and return its run, checking the encoded start and length
-/// before extending storage.
-///
 /// Empty runs retain the current end position.
 ///
 /// # Panics
-/// If the start or length exceeds the range of a `u32`, or cloning an element panics.
+/// Panics if the start or length exceeds `u32`, or cloning an element panics.
 pub fn append_range<T: Clone>(pool: &mut Vec<T>, values: &[T]) -> Range {
     let range = Range::of(pool.len(), values.len());
     pool.extend_from_slice(values);
     range
 }
 
-/// A run in one of those arrays: the arguments a call holds, a region's
-/// parameters, the characters of a name.
+/// A range addresses contiguous entries in a pool.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Range {
     start: u32,
@@ -444,7 +407,6 @@ pub struct Range {
 }
 
 impl Range {
-    /// A run of nothing, for a place that holds none yet.
     pub const EMPTY: Self = Self { start: 0, len: 0 };
 
     /// # Panics
@@ -471,8 +433,6 @@ impl Range {
         self.len == 0
     }
 
-    /// Where it starts, for reading one thing out of a run rather than the
-    /// whole of it.
     #[must_use]
     pub const fn start(self) -> u32 {
         self.start

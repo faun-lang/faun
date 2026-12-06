@@ -114,8 +114,8 @@ fn less() -> Operation {
 }
 
 /// `walk(list, count)`: the count when the list is empty, and else the
-/// walk of the rest with one more counted, handed a list of at most
-/// `most` and a count of nought. With `ADD` and `LESS` recognized.
+/// walk of the rest with one more counted, passed a list of at most
+/// `most` and a count of zero. With `ADD` and `LESS` recognized.
 #[expect(
     clippy::too_many_lines,
     reason = "a numeric program written out by hand"
@@ -213,7 +213,7 @@ fn bounds_count_by_traversed_length() {
 }
 
 /// `walk(bit, total)`: while `bit + 9 < total`, the walk of `bit + 9`;
-/// handed a total of at most `most`. The guard on the sum bounds `bit`
+/// passed a total of at most `most`. The guard on the sum bounds `bit`
 /// itself, with no walk back through the sum.
 #[test]
 #[expect(
@@ -284,7 +284,7 @@ fn bounds_operands_from_sum_guards() {
         .clone()
         .expect("parameter bounds must be available")[0];
     assert!(bit.high.is_some_and(|high| high <= 4096), "{bit:?}");
-    // What the call going round is handed is below the total.
+    // What the call iterating is passed is below the total.
     assert!(
         solution.arguments[again_expr(&program)][0]
             .high
@@ -292,10 +292,10 @@ fn bounds_operands_from_sum_guards() {
     );
 }
 
-/// A count beside a walk handed a list of at most ten, whose empty end
+/// A count beside a walk passed a list of at most ten, whose empty end
 /// is reached from the first time round: what it answers grows with
-/// the count it is handed, and the count is widened first, bounded by
-/// the list through their sum, so the answer is never widened past it.
+/// the count it is passed, and the count is widened first, bounded by
+/// the list through their sum, so the result is never widened past it.
 #[test]
 fn widens_result_with_growing_input() {
     let solution = solve::<Octagon>(&counting(10));
@@ -305,7 +305,7 @@ fn widens_result_with_growing_input() {
     );
 }
 
-/// `main(n)`: `other(5)` and `count(n, 0)`, handed `n` of at most a
+/// `main(n)`: `other(5)` and `count(n, 0)`, passed `n` of at most a
 /// thousand; `count(n, i)`: while `i < n`, `count(n, i + 1)`, and else
 /// `i`; `other(x)`: `x + 1`.
 #[expect(
@@ -318,7 +318,7 @@ fn climbing() -> Numeric {
     const LESS: usize = 3;
     const OTHER: usize = 4;
     let mut terms = Terms(0);
-    // main: 0 n, 1 nought, 2 five, 3 other(five).
+    // main: 0 n, 1 zero, 2 five, 3 other(five).
     let main = {
         let zero = terms.constant(0);
         let five = terms.constant(5);
@@ -328,7 +328,7 @@ fn climbing() -> Numeric {
             tail: terms.call(COUNT, vec![0, 1], None),
         }
     };
-    // count: 0 n, 1 i, 2 i < n; going on, 3 one, 4 i + 1.
+    // count: 0 n, 1 i, 2 i < n; continuing, 3 one, 4 i + 1.
     let count = {
         let below = terms.call(LESS, vec![1, 0], Some(less()));
         let stop = terms.term(Kind::Copy(1));
@@ -408,7 +408,7 @@ fn climbing() -> Numeric {
 /// what calls it is walked again, so its caller is walked a few times
 /// rather than once for each step of the climb; and a definition that
 /// only adds, as the climb does, is not walked again each time the sums
-/// the climb works out grow, since nothing reads what an operation's
+/// the climb evaluates grow, since nothing reads what an operation's
 /// definition answers.
 #[test]
 fn settles_recursion_before_revisiting_callers() {
@@ -518,8 +518,8 @@ fn many_walks(loops: u64) -> Numeric {
 }
 
 /// Each of a dozen recursions hands one definition a number of its
-/// own once it has gone round: what that definition is handed grows a
-/// dozen times, but in one sweep, and each recursion going round hands
+/// own once it has gone round: what that definition is passed grows a
+/// dozen times, but in one sweep, and each recursion iterating hands
 /// it its number from outside, so it is not taken for a climb and
 /// widened.
 #[test]
@@ -547,7 +547,7 @@ fn again_expr(program: &Numeric) -> usize {
 }
 
 /// `main` calls a definition counting `count` down with `count` and
-/// `code`; its step arm works out `step` of the code and itself from
+/// `code`; its step arm evaluates `step` of the code and itself from
 /// values 3 on and calls itself as `step` says, the rest value 2, and
 /// its empty arm answers the code.
 /// The sum is definition 2.
@@ -620,7 +620,7 @@ fn counted_down(
 }
 
 /// Doubling a code and adding one, a count's worth of times from
-/// nought, answers one less than two to the count: each call handing a
+/// zero, answers one less than two to the count: each call handing a
 /// small count is walked apart, as deep as the count goes, where every
 /// call joined would widen the code without end.
 #[test]
@@ -634,9 +634,9 @@ fn evaluates_small_countdown_exactly() {
         (vec![doubled, one, more], again)
     });
     let solution = solve::<Octagon>(&program);
-    // Each walk apart is handed one count, so knows the code outright.
+    // Each walk apart is passed one count, so knows the code outright.
     assert_eq!(solution.result_bounds[0], Some(Bounds::at(7)));
-    // What the definition is handed is what each walk apart was.
+    // What the definition is passed is what each walk apart was.
     let parameter_bounds = solution.parameter_bounds[1]
         .clone()
         .expect("parameter bounds must be available");

@@ -339,7 +339,7 @@ pub fn shifts_by_powers_of_two() -> Program {
 
 /// A byte doubled, and then the number it was doubled from read again.
 ///
-/// Doubling a byte can be one shift, which leaves an answer where the number
+/// Doubling a byte can be one shift, which leaves a result where the number
 /// that went in was. A target keeping track of what it has to hand has to say
 /// so, or the next read of that same number is left out as already there and
 /// the shifted answer stands in for it. Every operand here is known before

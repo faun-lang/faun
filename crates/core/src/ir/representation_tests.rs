@@ -184,12 +184,10 @@ impl Standard {
         program
     }
 
-    /// `exit!(host, status)`.
     fn exit(&self, b: &mut barb::Builder<'_>, host: barb::Atom, status: barb::Atom) -> barb::Atom {
         b.call(self.world.exit, &[host, status])
     }
 
-    /// `exit!(host, Zero)`.
     fn exit_zero(&self, b: &mut barb::Builder<'_>, host: barb::Atom) -> barb::Atom {
         let zero = b.con(self.library.zero, &[]);
         self.exit(b, host, zero)
@@ -225,7 +223,7 @@ fn skips_unused_library_representations() {
     }
 }
 
-/// A byte's value and a signed magnitude, each worked out through the
+/// A byte's value and a signed magnitude, each evaluated through the
 /// library: all eight flags set is 255, and the magnitude of minus one is 1.
 fn statuses(b: &mut barb::Builder<'_>, s: &Standard) -> [barb::Atom; 2] {
     let ones = b.call(s.u8_ones, &[]);
@@ -338,7 +336,7 @@ fn sizes_tagged_union_slots_for_constructed_values() {
         .find(|function| machine.name(function.name) == "first")
         .unwrap();
     // The tag, then a slot for each number a machine holds: the byte read,
-    // and the nought beside it.
+    // and the zero beside it.
     assert_eq!(
         machine.signature(first.params),
         [
@@ -354,7 +352,7 @@ fn sizes_tagged_union_slots_for_constructed_values() {
 }
 
 /// A byte converted from a count and back, or a count made signed and its
-/// magnitude taken; each answers nought.
+/// magnitude taken; each answers zero.
 fn runtime_product(byte: bool) -> barb::Program {
     Standard::new().main(|b, host, s| {
         let n = b.call(s.world.input, &[host]);
@@ -408,8 +406,8 @@ fn preserves_unused_bindings_when_lowering_products_and_sums() {
     }
 }
 
-/// `select!(host, x)` leaves with nought where `x` is built by `good` and
-/// works out a byte's value where it is anything else, and `main!` calls it
+/// `select!(host, x)` leaves with zero where `x` is built by `good` and
+/// evaluates a byte's value where it is anything else, and `main!` calls it
 /// with a value built by `argument`.
 fn selected(owner_is_nat: bool, good: usize, argument: usize) -> barb::Program {
     let mut standard = Standard::new();
@@ -452,7 +450,7 @@ fn selected(owner_is_nat: bool, good: usize, argument: usize) -> barb::Program {
 
 #[test]
 fn skips_storage_and_functions_in_impossible_arms() {
-    // Nought is `Zero`, one is `Succ(Zero)`, and the Bool case takes `True`.
+    // Zero is `Zero`, one is `Succ(Zero)`, and the Bool case takes `True`.
     for (owner_is_nat, good, argument) in [(true, 0, 0), (true, 1, 1), (false, 1, 1)] {
         let source = selected(owner_is_nat, good, argument);
         // No folding or inlining: the lowering's own reachability must agree
@@ -641,7 +639,7 @@ fn matches_product_wrapper_transparently() {
 
 /// A cell's fields are held at the class the cell says, which is the class a
 /// projection reads them back at. Storing a value at whatever width it was
-/// worked out as would let a projection read a count as an address.
+/// evaluated as would let a projection read a count as an address.
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -704,7 +702,7 @@ fn preserves_cell_field_class_in_projection() {
         }
     }
     // The byte read is held as wide as a read can answer, and the second
-    // field only ever holds nought: each field is as wide as what is built
+    // field only ever holds zero: each field is as wide as what is built
     // there.
     assert_eq!(
         built,

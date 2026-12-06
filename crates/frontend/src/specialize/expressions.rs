@@ -6,8 +6,8 @@ use super::{
 };
 
 impl Specializer<'_> {
-    /// A written clause at this specialization: one clause for each row its
-    /// `|` patterns stand for, each with the one guard and body.
+    /// Expand pattern alternatives into separate clauses sharing the same guard
+    /// and body.
     pub(super) fn clause(
         &mut self,
         module: ModuleId,
@@ -40,7 +40,7 @@ impl Specializer<'_> {
         Ok(clauses)
     }
 
-    /// One row of a clause's patterns, its literals tested before `guard`.
+    /// Test literals before the written guard.
     pub(super) fn row(
         &mut self,
         module: ModuleId,
@@ -78,12 +78,8 @@ impl Specializer<'_> {
         })
     }
 
-    /// An expression at this specialization, widened where checking said a
-    /// signature answers it as a wider type and the two differ here.
-    /// A clause pattern at its type, each literal a test rather than a
-    /// shape taken out as a fresh name and tested with its type's `equals`:
-    /// a numeral of a word, and a string. The tests are what the clause's
-    /// guard asks first.
+    /// Extract word numerals and string literals into equality tests on fresh
+    /// locals. Run those tests before the clause guard.
     pub(super) fn tested(
         &mut self,
         ModuleSite { module, span }: ModuleSite,
@@ -91,8 +87,7 @@ impl Specializer<'_> {
         ty: Type,
         PatternTests { next, tests }: PatternTests<'_>,
     ) -> Result<Pattern, PassError> {
-        // A range binds nothing it shows: a fresh name, and each end it has
-        // asked of that name, through the type's `cmp`.
+        // Use the type's `cmp` to test each written endpoint.
         if let t::Pattern::Range(start, end) = pattern {
             let local = h::LocalId(*next);
             *next = next.checked_add(1).expect("fewer than 2^32 locals");
@@ -339,8 +334,6 @@ impl Specializer<'_> {
         })
     }
 
-    /// A clause's literal tests and its written guard as one guard, the
-    /// tests first.
     pub(super) fn joined(
         &self,
         module: ModuleId,
@@ -456,14 +449,14 @@ impl Specializer<'_> {
                 match head.kind {
                     ExprKind::Function(key, _) => ExprKind::DirectCall(key, arguments),
                     ExprKind::ConstructorFunction(name, _) => ExprKind::Construct(name, arguments),
-                    // Nullary constructors may be written with `()`.
+                    // Allow an empty call on a nullary constructor.
                     ExprKind::Construct(name, fields) if fields.is_empty() => {
                         ExprKind::Construct(name, arguments)
                     }
                     _ => ExprKind::Invoke(Box::new(head), arguments, Callable),
                 }
             }
-            // A bare read through a bound is the owner's field where it has one.
+            // Bare access through a bound can resolve to a record field.
             t::ExprKind::Method(
                 t::Target::Bound {
                     owner,
@@ -489,9 +482,8 @@ impl Specializer<'_> {
                     .collect::<Result<Vec<_>, _>>()?;
                 self.method_call(module, span, ty, name, arguments)?
             }
-            // Only once the operator's method is known, here, is it known
-            // to be `Bool`'s: a generic `a & b` is the connective where `a`
-            // is `Bool`, and a call of its method elsewhere.
+            // Only `Bool` gets short circuiting. Other specializations use an
+            // ordinary call.
             t::ExprKind::Connective(target, left, right) => {
                 let name = self.target_name(target, substitution)?;
                 let left = self.expr(module, left, substitution)?;
@@ -510,8 +502,7 @@ impl Specializer<'_> {
                     None => self.method_call(module, span, ty, name, vec![left, right])?,
                 }
             }
-            // Only once the value's type is known, here, is it known to be a
-            // `Str`, whose splice is the text itself rather than its literal.
+            // A `Str` splice uses the text directly.
             t::ExprKind::Spliced(target, value) => {
                 let value = self.expr(module, value, substitution)?;
                 if value.ty == Type::named(self.prelude.str_, Vec::new()) {
@@ -530,8 +521,8 @@ impl Specializer<'_> {
                 }
                 ExprKind::Widen(Box::new(value))
             }
-            // A row for each choice of alternatives, its literals tested
-            // as a clause's are, before nothing.
+            // Each alternative runs its literal tests even without a written
+            // guard.
             t::ExprKind::Is(value, pattern) => {
                 let value = self.expr(module, value, substitution)?;
                 let mut next = self.test_locals;

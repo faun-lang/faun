@@ -17,12 +17,7 @@ struct ByteRun {
 }
 
 impl Lowering<'_> {
-    /// The machine values a call to something outside hands over.
-    ///
-    /// A byte string is handed over where it lies: its bytes go in machine
-    /// data and the routine reads the address and the length. Nothing about
-    /// this is one routine's rule -- it is what the contract said the
-    /// routine reads, so a second one taking a string needs nothing here.
+    /// The provider contract passes byte strings by address and length.
     pub(super) fn outside_arguments(
         &self,
         b: &mut Builder,
@@ -49,11 +44,8 @@ impl Lowering<'_> {
             match host_arg {
                 HostArgument::Value(_) => args.push(Self::scalar(locals, *atom)),
                 HostArgument::Bytes => {
-                    // Something outside reads bytes where they lie, which
-                    // is somewhere only a value known before the program
-                    // runs is. One worked out while it runs would have to
-                    // be copied somewhere contiguous first, and nothing
-                    // below here does that yet.
+                    // Passing a runtime value would first require copying it to
+                    // contiguous storage.
                     let whole = statics[atom.0.index()]
                         .as_ref()
                         .and_then(Fact::bytes)
@@ -77,7 +69,6 @@ impl Lowering<'_> {
         args
     }
 
-    /// A routine built here, called: what it answers.
     pub(super) fn built(
         &self,
         b: &mut Builder,
@@ -99,15 +90,14 @@ impl Lowering<'_> {
                         Parameter::StaticBytes | Parameter::Bytes | Parameter::Address => {
                             let bytes = self.byte_element(ty);
                             let run = self.run(b, atom, locals, statics, bytes);
-                            // Where they start, and how many where it is asked.
                             args.extend([run.address, run.len].into_iter().take(takes.width()));
                             buffers.extend(run.buffer);
                         }
                     }
                 }
                 let result = b.call_one(built.primitive, &args);
-                // The primitive read the bytes where they lie, so what holds
-                // them goes only after it answers.
+                // The buffer must stay live until the primitive finishes
+                // reading.
                 for buffer in buffers {
                     b.keep(buffer);
                 }
@@ -128,8 +118,7 @@ impl Lowering<'_> {
         }
     }
 
-    /// The arguments a routine is called with past its authority, those
-    /// carrying something, in order.
+    /// The authority and erased arguments take no machine slots.
     fn call_parameter_atoms(
         &self,
         CallSite {
@@ -148,7 +137,6 @@ impl Lowering<'_> {
             .collect()
     }
 
-    /// The class a byte string of type `ty` holds each byte at.
     pub(super) fn byte_element(&self, ty: barb::TypeId) -> Class {
         byte_element(self.barb, self.facts, &self.carries, ty)
     }
@@ -200,8 +188,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// The class the byte string a read answers holds each byte at: the
-    /// first of the pair it answers.
     fn filled_element(&self, ty: barb::TypeId) -> Class {
         let barb::TypeShape::Product { constructor } = barb::type_shape(self.barb, ty) else {
             unreachable!("a read routine must return a pair");
@@ -209,9 +195,7 @@ impl Lowering<'_> {
         self.byte_element(self.barb.fields(constructor)[0])
     }
 
-    /// Room for `count` bytes, which the primitive fills, handed `leading`
-    /// first: as many of them as it says it filled, and what it answered,
-    /// which is more than `count` only where it refused.
+    /// The reported byte count exceeds the supplied capacity only on refusal.
     fn filled(
         b: &mut Builder,
         primitive: FunctionId,
@@ -240,8 +224,7 @@ impl Lowering<'_> {
         [room, start, got, result]
     }
 
-    /// The first `total` bytes where `data` lies, as a sequence of elements
-    /// of `class`: pushed from the last, since a sequence grows at its front.
+    /// Push from the end because sequences grow at their front.
     pub(super) fn pushed_bytes(
         b: &mut Builder,
         start: ValueId,
@@ -271,12 +254,11 @@ impl Lowering<'_> {
         [built[0], built[1], built[2]]
     }
 
-    /// The bytes a compile-time byte string holds, read off its encoding.
+    /// Read a compile-time byte string's encoding.
     ///
     /// # Panics
-    /// If the constant is not the byte string its declaration said it is.
+    /// If the constant is not the byte string its declaration specified.
     pub(super) fn bytes(&self, literal: barb::ConstId) -> Vec<u8> {
-        // A nominal string wraps its bytes; the bytes are what is handed over.
         let value = barb::single_field_constant(self.barb, self.barb.constant(literal));
         let barb::ConstantView::Spine(string) = value.view() else {
             unreachable!("a byte string is spine encoded");

@@ -5,7 +5,7 @@ use super::{
 use crate::ir::Builder;
 
 impl Lowering<'_> {
-    /// Matching a number asks whether it is nought; the other arm counts the
+    /// Matching a number asks whether it is zero; the other arm counts the
     /// scrutinee back down to what it wraps.
     #[expect(
         clippy::too_many_lines,
@@ -72,7 +72,7 @@ impl Lowering<'_> {
         // held in one value: a product is held flat, and it has one arm.
         let scrutinee = scrutinee.one();
         // A number is the one thing left that is held as a scalar and still
-        // has two arms: which constructor it is, is whether it is nought.
+        // has two arms: which constructor it is, is whether it is zero.
         // This asks the classifier representation selection asks, not the
         // one the constant codec asks, which answers about encodings.
         if let barb::TypeShape::Natural { empty: nil, .. } = barb::type_shape(self.barb, owner) {
@@ -492,7 +492,7 @@ impl Lowering<'_> {
         result
     }
 
-    /// Whether a call of `function` at `expr`, not going round, does not
+    /// Whether a call of `function` at `expr`, not iterating, does not
     /// come back where it is written: a held loop, its call of the function
     /// holding it, and a call never made.
     fn stays(&self, function: barb::FnId, expr: barb::ExprId) -> bool {
@@ -520,7 +520,7 @@ impl Lowering<'_> {
                 self.return_kind(ty)
                     .map(|()| self.carried(ty, self.facts.expression_bounds(expr)))
             }
-            // A call of itself in tail position goes round again rather
+            // A call of itself in tail position iterates again rather
             // than answering here.
             barb::Expr::Call(..) if self.is_loop_back_edge(expr) => ReturnValue::Never,
             // So does a held loop, and its call of the function holding it;

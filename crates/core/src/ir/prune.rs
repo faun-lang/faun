@@ -1,33 +1,8 @@
-//! Dropping what a program works out and never reads.
+//! Delete unused computations and results from the lowered IR.
 //!
-//! Lowering writes for one tier at a time, and a rewrite that redirects a
-//! reader leaves what it read behind. Neither is worth complicating, so this
-//! is where the leftovers go.
-//!
-//! What may go is what can be worked out again for nothing: a constant, a
-//! width change, a comparison, an arithmetic step. A call may do something
-//! while answering, so it is never dropped. A store does nothing else, so it
-//! stays unless where it writes is a global nothing reads: one whose address
-//! is only ever written through, never read through, handed on or kept.
-//! A container holding a call or a store that stays, stays for what it
-//! holds rather than for what it answers. So does an `if` an arm of which
-//! leaves some other way than by answering: a loop's `break` or `continue`,
-//! or a return; an `if` an arm of which never comes back; a loop that
-//! returns; and a loop that never breaks, since what follows it is reached
-//! only because it does not come back.
-//!
-//! A loop that does none of that goes when nothing reads what it answers.
-//! It may be one that would never have come back, for a pure computation
-//! whose answer nothing needs may be left out: whether it would have
-//! stopped is not observable.
-//!
-//! A result of a function no call reads is not answered at all: the
-//! function's signature loses it, and what worked it out is then read by
-//! nothing. The entry answers what its target reads, and an external what
-//! its provider writes, so neither changes.
-//!
-//! What no instruction left names any more is dropped from the data and
-//! globals too, so an image carries only what the program reaches.
+//! Calls and observable stores remain even when their results are unused. Entry
+//! and external signatures follow their interface contracts. A pure loop may be
+//! elided when its result is unused and divergence is unobservable.
 
 use barb::index::append_range;
 
@@ -37,7 +12,6 @@ use super::{
     rewrite,
 };
 
-/// Rebuild `source` without the instructions nothing reads.
 #[must_use]
 pub(super) fn prune(source: &Program) -> Program {
     let read = Read::of(source);
@@ -53,15 +27,10 @@ pub(super) fn prune(source: &Program) -> Program {
     pruned
 }
 
-/// The widest alignment a datum is kept at: wider than any word.
 const ALIGNED: u32 = 16;
 
-/// Lay the data and globals out again with only what an instruction names.
-///
-/// Every datum keeps its ID, so nothing naming one changes; one nothing
-/// names is left holding nothing. A kept one keeps the alignment it was
-/// laid out at, up to [`ALIGNED`], since what laid it out may have counted
-/// on that.
+/// Preserve data IDs and existing alignment up to `ALIGNED` so surviving
+/// references stay valid.
 fn pack(program: &mut Program) {
     let mut named = vec![false; program.spans.len()];
     for function in program.functions() {
@@ -102,11 +71,8 @@ fn pack(program: &mut Program) {
     program.globals = globals;
 }
 
-/// The declarations with every result nothing reads taken out.
-///
-/// The signature pool is written afresh, as `fit` writes it: a class only
-/// an old signature held would otherwise still be found there by anything
-/// asking what the program holds.
+/// Rebuild the signature pool so unused classes do not survive through old
+/// signatures.
 fn declarations(source: &Program, returned: &[Vec<bool>]) -> Declarations {
     let mut declared = Declarations::of(source);
     declared.signature.clear();
@@ -131,10 +97,8 @@ fn declarations(source: &Program, returned: &[Vec<bool>]) -> Declarations {
 
 struct Prune {
     read: Read,
-    /// The function whose body is being rebuilt.
     function: FunctionId,
-    /// Which results each `if` and loop being rebuilt keeps, innermost
-    /// last: what a `yield` and a `break` in it still hand over.
+    /// Result masks are in nesting order, with the innermost last.
     yields: Vec<Vec<bool>>,
     breaks: Vec<Vec<bool>>,
 }
@@ -147,8 +111,6 @@ impl rewrite::Pass for Prune {
         op: Op,
         results: &[ValueId],
     ) -> bool {
-        // Writing nothing and saying nothing about the old results is how
-        // an instruction goes away: nothing left reads them.
         if !self.read.is_needed(rebuild.source(), &op, results) {
             return true;
         }
@@ -203,7 +165,6 @@ impl rewrite::Pass for Prune {
 }
 
 impl Prune {
-    /// An `if` or a loop, answering only the results something reads.
     fn container(
         &mut self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -251,7 +212,6 @@ impl Prune {
         }
     }
 
-    /// A call, answering only the results its function still answers.
     fn call(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -275,30 +235,23 @@ impl Prune {
     }
 }
 
-/// What a region's `yield` and `break` hand their values to: the results of
-/// the `if` and the loop around it.
 #[derive(Clone, Copy, Default)]
 struct RegionResults<'a> {
     yields: &'a [ValueId],
     breaks: &'a [ValueId],
 }
 
-/// What a program reads, worked out by reading it backwards.
 struct Read {
     values: Vec<bool>,
     regions: Vec<bool>,
     unread: Unread,
-    /// For each function, which of its results it answers: every one of the
-    /// entry's and an external's, and of the rest, those some call reads.
+    /// Entry and external results remain live regardless of internal uses.
     returned: Vec<Vec<bool>>,
 }
 
 impl Read {
-    /// Read the program until what it reads settles: a load that goes can
-    /// be the only reader of a global, whose stores then go too, and a
-    /// result no call reads is not returned, so what worked it out may go.
-    /// Either may have been the only reason something else stayed. Each
-    /// round reads no more than the last, so this stops.
+    /// Deleting a read or result can make more instructions dead. The set of
+    /// reads only shrinks, so iteration terminates.
     fn of(source: &Program) -> Self {
         let every = source
             .functions()
@@ -331,8 +284,6 @@ impl Read {
         live
     }
 
-    /// Which results each function answers, given what this reading read:
-    /// those a call kept reads, and all of the entry's and an external's.
     fn called(&self, source: &Program) -> Vec<Vec<bool>> {
         let mut returned: Vec<Vec<bool>> = source
             .functions()
@@ -349,7 +300,6 @@ impl Read {
         returned
     }
 
-    /// Mark each result a kept call in `region` reads.
     fn calls(&self, source: &Program, region: RegionId, returned: &mut [Vec<bool>]) {
         for (op, results) in source.walk(region) {
             if !self.is_needed(source, op, results) {
@@ -376,7 +326,6 @@ impl Read {
         }
     }
 
-    /// Whether an instruction is one the rebuild writes again.
     fn is_needed(&self, source: &Program, op: &Op, results: &[ValueId]) -> bool {
         match *op {
             Op::Call { function, .. } if source.function(function).inert => {
@@ -390,9 +339,8 @@ impl Read {
         }
     }
 
-    /// Read one region backwards, which is the order a reader is known in:
-    /// nothing names a value written after it, so by the time an
-    /// instruction is reached, everything that could want it has spoken.
+    /// Every use follows its definition, so a backward scan sees all uses of a
+    /// definition first.
     fn region(
         &mut self,
         source: &Program,
@@ -439,7 +387,6 @@ impl Read {
         }
     }
 
-    /// Read what a region leaves with where what it becomes is read.
     fn leaves(
         &mut self,
         source: &Program,
@@ -466,9 +413,8 @@ impl Read {
             .collect()
     }
 
-    /// Whether this instruction stays. A container stays for what it holds
-    /// as much as for what it answers: an arm that writes somewhere runs
-    /// whether or not anybody wanted the answer.
+    /// An effectful branch can require a container even when its result is
+    /// unused.
     fn needed(&self, source: &Program, op: &Op, results: &[ValueId]) -> bool {
         let returned = || results.iter().any(|value| self.values[value.index()]);
         match *op {
@@ -498,8 +444,6 @@ impl Read {
         }
     }
 
-    /// Whether anything in a region, or in a region within it, does something
-    /// besides work out a value.
     fn acts(&self, source: &Program, region: RegionId) -> bool {
         source.every(region).any(|op| match *op {
             Op::Store { address, .. } => !self.unread.written_through(address),
@@ -515,15 +459,9 @@ impl Read {
     }
 }
 
-/// The globals nothing reads, and the addresses that name one.
-///
-/// A global is read when its address goes anywhere but the address of a
-/// store: a load reads it, a call may, and an address kept or worked on may
-/// be read through later. Only an address written as `address d` directly
-/// is followed, so anything cleverer keeps its global. Given what an earlier
-/// reading kept, only what it kept is asked.
+/// Treat a global as read whenever its address escapes a direct store, since it
+/// could be dereferenced later.
 struct Unread {
-    /// The global each value is the address of, where it is one.
     address_of: Vec<Option<DataId>>,
     read: Vec<bool>,
 }
@@ -551,8 +489,6 @@ impl Unread {
         unread
     }
 
-    /// Mark every global an address in `region` reaches other than as where
-    /// a store writes.
     fn uses(&mut self, source: &Program, region: RegionId, kept: Option<&Read>) {
         self.reads(source.outgoing(region));
         for (op, results) in source.walk(region) {
@@ -587,14 +523,11 @@ impl Unread {
         }
     }
 
-    /// Whether a store to `address` writes a global nothing reads.
     fn written_through(&self, address: ValueId) -> bool {
         self.address_of[address.index()].is_some_and(|data| !self.read[data.index()])
     }
 }
 
-/// Whether control can leave a region other than by its answer: by a
-/// `break` or `continue` of a loop around it, or by returning.
 fn leaves(source: &Program, region: RegionId) -> bool {
     let live = source.region(region);
     if live
@@ -615,14 +548,10 @@ fn leaves(source: &Program, region: RegionId) -> bool {
     })
 }
 
-/// Whether a region never comes back: it ends without a terminator, as one
-/// holding a call that never returns or a loop that never breaks does.
 fn stops_here(source: &Program, region: RegionId) -> bool {
     source.region(region).terminator.is_none()
 }
 
-/// Whether a loop's body, or an arm within it, breaks out of the loop. A
-/// loop within holds its own breaks.
 fn breaks(source: &Program, region: RegionId) -> bool {
     let live = source.region(region);
     if live
@@ -641,7 +570,6 @@ fn breaks(source: &Program, region: RegionId) -> bool {
     })
 }
 
-/// Whether a region, or one within it, returns from its function.
 fn returns(source: &Program, region: RegionId) -> bool {
     let live = source.region(region);
     if live

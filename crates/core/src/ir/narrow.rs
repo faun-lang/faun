@@ -7,7 +7,7 @@
 //! few hundred thousand, as a pair of naturals, because pairs of naturals
 //! elsewhere hold anything. So where an arm answers a pair of numbers it
 //! has bounded, each is made a natural to leave the arm, and read back as
-//! a word where the pair is taken apart, a test of whether it names an
+//! a word where the pair is destructured, a test of whether it names an
 //! object on the way and a call to read one out where it does. In a loop
 //! that is a call the allocator has to keep every register clear for.
 //!
@@ -120,8 +120,8 @@ impl Found {
                 .map(|values| self.number(source, values[at]))
                 .collect();
             let joined = branch_bounds.and_then(|all| all.into_iter().reduce(Bounds::or));
-            // A class as wide as a word wraps where it is worked out, which
-            // a natural never does; nothing here is worked out, but nothing
+            // A class as wide as a word wraps where it is evaluated, which
+            // a natural never does; nothing here is evaluated, but nothing
             // here needs one that wide either.
             if let Some(joined) = joined
                 && joined.width().is_some_and(|bits| bits < 64)
@@ -192,7 +192,7 @@ impl Found {
     }
 }
 
-/// What `region` hands on where it leaves by `exit`.
+/// What `region` forwards where it leaves by `exit`.
 fn leaving(source: &Program, region: RegionId, exit: Exit) -> Option<Vec<ValueId>> {
     let leaves = source.region(region).terminator?;
     (leaves.exit == exit).then(|| source.values(leaves.values).to_vec())
@@ -335,7 +335,7 @@ impl Narrow {
     ) {
         let source = rebuild.source();
         let (narrowed, classes) = self.classes(source, results);
-        // A loop goes round at the classes it was written with.
+        // A loop iterates at the classes it was written with.
         let params = source.values(source.region(body).params);
         let initial: Vec<ValueId> = rebuild
             .args(initial)

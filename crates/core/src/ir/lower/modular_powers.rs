@@ -1,6 +1,6 @@
 //! Spot a recognized power consumed only by a remainder in the same body.
 //! The power is total and pure. All operand bindings stay where the program
-//! puts them, even where the modulus is worked out after the power was.
+//! puts them, even where the modulus is evaluated after the power was.
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{Callee, Lowering};
