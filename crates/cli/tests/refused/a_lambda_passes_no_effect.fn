@@ -1,0 +1,4 @@
+run! : (Str, Str -> {}) -> {}
+run!(text, visit!) -> visit!(text)
+go! : List(Str) -> List({})
+go!(xs) -> xs.map(|x| x.map(run!))

@@ -1,7 +1,7 @@
-error: effect `read_to_end!` must be called on its own line
+error: effect `read_to_end!` needs its own line
  --> an_effect_inside_a_guard_stands_on_a_line_of_its_own.fn:4:16
   |
 4 | main!(host) if host.stdin.read_to_end!().is_ok() -> host.exit!(0)
-  |                ^^^^^^^^^^^^^^^^^^^^^^^^^ inside an expression
+  |                ^^^^^^^^^^^^^^^^^^^^^^^^^ this call is inside an expression
   |
   = help: bind the result on its own line and use that name here
