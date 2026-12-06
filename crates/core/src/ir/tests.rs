@@ -216,7 +216,7 @@ fn two_names_may_give_the_same_routine() {
 
     let holds = |program: &mut barb::Program, name, type_| {
         let id = program.declare(name, &[type_], type_);
-        program.answered_by(id, "hold");
+        program.set_external_symbol(id, "hold");
         id
     };
     let held_nat = holds(&mut program, "held_nat", nat);
@@ -285,7 +285,7 @@ fn a_value_too_wide_for_a_routine_is_refused() {
         program.define_type(unit, &[("Only", &[])]);
 
         let narrow = program.declare("narrow", &[nat], unit);
-        program.answered_by(narrow, "narrow");
+        program.set_external_symbol(narrow, "narrow");
 
         let number = program.intern_number(nat, value).unwrap();
         let main = program.declare("main", &[], nat);

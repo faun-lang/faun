@@ -699,7 +699,7 @@ fn declare<'a>(
                 // where the program never goes, so nothing bounds what it
                 // would be handed, and nothing need: a call to it is never
                 // made, and stands as one that does not come back.
-                if !facts.called(id) {
+                if !facts.is_called(id) {
                     let fail = *never.get_or_insert_with(|| never_called(machine));
                     callees.push(Callee::NeverCalled(fail));
                     continue;
@@ -992,7 +992,7 @@ fn unbounded_callers(
         let Some(body) = function.body() else {
             continue;
         };
-        let locals = facts.takes(id).to_vec();
+        let locals = facts.parameter_bounds(id).to_vec();
         if hands_unbounded(program, facts, callee, body, locals) {
             callers.push(format!("`{}`", program.name(function.name)));
         }
@@ -1024,7 +1024,7 @@ fn hands_unbounded(
                     let mut inner = locals.clone();
                     inner.extend(
                         (0..program.ctor(arm.ctor).fields.len())
-                            .map(|field| facts.field(program, arm.ctor, field)),
+                            .map(|field| facts.field_bounds(program, arm.ctor, field)),
                     );
                     if hands_unbounded(program, facts, callee, arm.body, inner) {
                         return true;
@@ -1033,7 +1033,7 @@ fn hands_unbounded(
             }
             _ => {}
         }
-        locals.push(facts.held(expr));
+        locals.push(facts.expression_bounds(expr));
     }
     false
 }
@@ -1380,7 +1380,7 @@ impl<'a> Demand<'a> {
             .program
             .parameter_names(id)
             .zip(self.program.params(id))
-            .zip(self.facts.takes(id))
+            .zip(self.facts.parameter_bounds(id))
             .zip(&self.takes[id.index()])
             .filter(|(((_, ty), _), used)| **used && self.carries[ty.index()].carried())
         {
@@ -1446,7 +1446,7 @@ impl<'a> Demand<'a> {
             .program
             .params(id)
             .iter()
-            .zip(self.facts.takes(id))
+            .zip(self.facts.parameter_bounds(id))
             .skip(asked)
             .filter(|(ty, _)| self.carries[ty.index()] != Storage::Erased)
             .collect())
@@ -1519,7 +1519,7 @@ impl<'a> Demand<'a> {
             .program
             .params(id)
             .iter()
-            .zip(self.facts.takes(id))
+            .zip(self.facts.parameter_bounds(id))
             .zip(&self.takes[id.index()])
             .filter(|((ty, _), used)| **used && self.carries[ty.index()].carried())
         {
@@ -1530,7 +1530,7 @@ impl<'a> Demand<'a> {
         }
         let result = self.program.function(id).result;
         let returns = self.carries[result.index()]
-            .held(self.facts.answers(id))
+            .held(self.facts.result_bounds(id))
             .map_or_else(Vec::new, |carried| classes(&self.leaves, &carried).to_vec());
         (params, returns)
     }
@@ -1724,7 +1724,7 @@ impl<'a> Demand<'a> {
                 barb::Expr::Match(scrutinee, arms) => {
                     mark_parameter(scrutinee, found);
                     let mut returns = false;
-                    for arm in reachable(self.program, arms, self.facts.matched(expr)) {
+                    for arm in reachable(self.program, arms, self.facts.scrutinee_bounds(expr)) {
                         returns |= self.demanded_parameters(arm.body, takes, found);
                     }
                     if !returns {
@@ -1762,7 +1762,7 @@ impl<'a> Demand<'a> {
             }
             barb::Expr::Match(_, arms) => {
                 let mut returns = false;
-                for arm in reachable(self.program, arms, self.facts.matched(expr)) {
+                for arm in reachable(self.program, arms, self.facts.scrutinee_bounds(expr)) {
                     for &ty in self.program.fields(arm.ctor) {
                         self.type_(ty)?;
                     }
@@ -1917,7 +1917,7 @@ fn field_carried(
     at: usize,
 ) -> Option<Carried> {
     let ty = program.fields(ctor)[at];
-    let held = facts.field(program, ctor, at);
+    let held = facts.field_bounds(program, ctor, at);
     match carries[ty.index()] {
         Storage::Cell => Some(Carried::One(Class::Cell)),
         Storage::Scalar if held.width().is_none() && tagged(program, ty) => {
@@ -1999,13 +1999,13 @@ pub fn barb_target(program: &barb::Program, routines: &Routines) -> barb::Target
 /// error that far short of the top of a word, `-errno`, so it is bounded by
 /// the word, never by how long a list can be, which would cut the error's
 /// high bits off and leave it a count.
-fn answered(routine: &Routine, routines: &Routines) -> Option<barb::Holds> {
+fn answered(routine: &Routine, routines: &Routines) -> Option<barb::ExternalValueBounds> {
     match routine.returns {
-        Returns::Filled => Some(barb::Holds::Fields(vec![
-            barb::Holds::Elements(Box::new(barb::Holds::Natural(BYTE))),
-            barb::Holds::Natural(routines.word_bounds()),
+        Returns::Filled => Some(barb::ExternalValueBounds::Fields(vec![
+            barb::ExternalValueBounds::Elements(Box::new(barb::ExternalValueBounds::Natural(BYTE))),
+            barb::ExternalValueBounds::Natural(routines.word_bounds()),
         ])),
-        _ => routine.bounds().map(barb::Holds::Natural),
+        _ => routine.bounds().map(barb::ExternalValueBounds::Natural),
     }
 }
 
@@ -2020,7 +2020,11 @@ const BYTE: barb::Bounds = barb::Bounds {
 /// wrappers and products, and holds what the target's startup table says;
 /// the arguments are strings of bytes the target handed over, so their
 /// bytes are bytes.
-fn handed(program: &barb::Program, routines: &Routines, entry: barb::FnId) -> Vec<barb::Holds> {
+fn handed(
+    program: &barb::Program,
+    routines: &Routines,
+    entry: barb::FnId,
+) -> Vec<barb::ExternalValueBounds> {
     let mut seen = vec![false; program.types().len()];
     program
         .parameter_names(entry)
@@ -2036,28 +2040,30 @@ fn holding(
     name: Option<&str>,
     ty: barb::TypeId,
     seen: &mut Vec<bool>,
-) -> barb::Holds {
+) -> barb::ExternalValueBounds {
     if let Some(name) = name {
         if let Some(bounds) = startup(program, routines, name, ty) {
-            return barb::Holds::Natural(bounds);
+            return barb::ExternalValueBounds::Natural(bounds);
         }
         if name == "args"
             && let barb::TypeShape::Sequence { element, .. } = barb::type_shape(program, ty)
             && byte_places(program, element).is_some()
         {
-            let bytes = barb::Holds::Elements(Box::new(barb::Holds::Natural(BYTE)));
-            return barb::Holds::Elements(Box::new(bytes));
+            let bytes = barb::ExternalValueBounds::Elements(Box::new(
+                barb::ExternalValueBounds::Natural(BYTE),
+            ));
+            return barb::ExternalValueBounds::Elements(Box::new(bytes));
         }
     }
     let (barb::TypeShape::Wrapper { constructor, .. } | barb::TypeShape::Product { constructor }) =
         barb::type_shape(program, ty)
     else {
-        return barb::Holds::Anything;
+        return barb::ExternalValueBounds::Anything;
     };
     // A record reaching itself through records alone holds nothing more
     // the second time round.
     if std::mem::replace(&mut seen[ty.index()], true) {
-        return barb::Holds::Anything;
+        return barb::ExternalValueBounds::Anything;
     }
     let fields = program
         .fields(constructor)
@@ -2070,7 +2076,7 @@ fn holding(
         })
         .collect();
     seen[ty.index()] = false;
-    barb::Holds::Fields(fields)
+    barb::ExternalValueBounds::Fields(fields)
 }
 
 /// What the startup value named `name` holds, where the target produces one
@@ -2606,7 +2612,7 @@ impl Lowering<'_> {
     }
 
     fn width(&self, id: barb::ExprId) -> Class {
-        width(self.facts.held(id))
+        width(self.facts.expression_bounds(id))
     }
 
     fn function(&self, machine: &mut Program, id: barb::FnId) -> Result<(), String> {
@@ -2627,7 +2633,7 @@ impl Lowering<'_> {
             let result = self.barb.function(id).result;
             ReturnTo::Function(
                 self.carries[result.index()]
-                    .held(self.facts.answers(id))
+                    .held(self.facts.result_bounds(id))
                     .map_or_else(Vec::new, |carried| self.classes(&carried).to_vec()),
             )
         };
@@ -2754,7 +2760,7 @@ impl Lowering<'_> {
             if !self.holds_bytes(element) {
                 break;
             }
-            let bounds = self.facts.held(binding);
+            let bounds = self.facts.expression_bounds(binding);
             let held = self.static_held(b, self.carried(ty, bounds), value);
             prefix.push(counted(b, held, bounds));
         }
@@ -2928,7 +2934,7 @@ impl Lowering<'_> {
         self.barb
             .params(id)
             .iter()
-            .zip(self.facts.takes(id))
+            .zip(self.facts.parameter_bounds(id))
             .zip(&self.takes[id.index()])
             .map(|((ty, bounds), used)| {
                 (*used && self.carries[ty.index()].carried()).then(|| {
@@ -2978,7 +2984,8 @@ impl Lowering<'_> {
             }
             match self.body_expr(b, binding, modular.at(at), locals, statics) {
                 Answer::Value(value) => {
-                    locals.push(Some(counted(b, value, self.facts.held(binding))));
+                    let bounds = self.facts.expression_bounds(binding);
+                    locals.push(Some(counted(b, value, bounds)));
                 }
                 Answer::Nothing => locals.push(None),
                 // A body leaves where its bindings do: nothing after this
@@ -3082,7 +3089,7 @@ impl Lowering<'_> {
         };
         self.carries[id.index()].carried()
             && !matches!(
-                self.carried(id, self.facts.held(expr)),
+                self.carried(id, self.facts.expression_bounds(expr)),
                 Carried::One(Class::Held(_) | Class::Natural | Class::Word)
             )
     }
@@ -3216,7 +3223,7 @@ impl Lowering<'_> {
         if let Storage::Tagged(run) = self.carries[owner.index()] {
             return leaves(self.known_tagged(b, ctor, run, fields));
         }
-        match self.carried(owner, self.facts.held(expr)) {
+        match self.carried(owner, self.facts.expression_bounds(expr)) {
             Carried::Flat(_) => leaves(fields),
             Carried::One(Class::Cell) => {
                 let shape = self.cell_shape(b, ctor);
@@ -3368,7 +3375,7 @@ impl Lowering<'_> {
         formed: &Formed,
     ) -> Option<Held> {
         let owner = self.owner(expr).expect("a formed value has a type");
-        let carried = self.carried(owner, self.facts.held(expr));
+        let carried = self.carried(owner, self.facts.expression_bounds(expr));
         let leaves = self.formed_leaves(b, formed, carried)?;
         let classes = self.classes(&carried).to_vec();
         let values: Vec<ValueId> = leaves
@@ -3422,7 +3429,7 @@ impl Lowering<'_> {
                 None => self.expr(b, binding, locals, statics),
             };
             if let Answer::Value(value) = value {
-                locals[local] = Some(counted(b, value, self.facts.held(binding)));
+                locals[local] = Some(counted(b, value, self.facts.expression_bounds(binding)));
             }
         }
     }
@@ -3572,7 +3579,7 @@ impl Lowering<'_> {
                 if !self.carries[id.index()].carried() {
                     return Answer::Nothing;
                 }
-                let carried = self.carried(id, self.facts.held(expr));
+                let carried = self.carried(id, self.facts.expression_bounds(expr));
                 Answer::Value(self.static_held(b, carried, value))
             }
             barb::Expr::Con(ctor, args) => self.construct(b, expr, ctor, args, locals).into(),
@@ -3587,7 +3594,7 @@ impl Lowering<'_> {
                 arms,
                 locals,
                 statics,
-                self.facts.matched(expr),
+                self.facts.scrutinee_bounds(expr),
             ),
         }
     }
@@ -4041,7 +4048,7 @@ impl Lowering<'_> {
                 // read at the operation's width, which on a narrow word is
                 // several words and a division to take them apart.
                 let mut args = self.call_arguments(function, arguments, locals);
-                for (value, &bound) in args.iter_mut().zip(self.facts.arguments(expr)) {
+                for (value, &bound) in args.iter_mut().zip(self.facts.argument_bounds(expr)) {
                     if b.class(*value) == Class::Natural && width(bound) != Class::Natural {
                         *value = b.convert(width(bound), *value);
                     }
@@ -4496,7 +4503,7 @@ impl Lowering<'_> {
     ) -> Answer<Held> {
         let result = self.barb.function(function).result;
         self.answer(result).map(|()| {
-            let carried = self.carried(result, self.facts.held(expr));
+            let carried = self.carried(result, self.facts.expression_bounds(expr));
             let Carried::One(class) = carried else {
                 return Held::of(carried, results);
             };
@@ -4919,7 +4926,7 @@ impl Lowering<'_> {
             self.field_values(b, ctor, args, locals, &mut fields);
             return Some(self.tagged(b, ctor, run, &fields));
         }
-        let class = match self.carried(owner, self.facts.held(expr)) {
+        let class = match self.carried(owner, self.facts.expression_bounds(expr)) {
             Carried::Flat(leaves) => {
                 let mut values = Vec::new();
                 self.field_values(b, ctor, args, locals, &mut values);
@@ -5642,12 +5649,12 @@ impl Lowering<'_> {
             barb::Expr::Static(value) => {
                 let ty = self.barb.constant(value).owner();
                 self.answer(ty)
-                    .map(|()| self.carried(ty, self.facts.held(expr)))
+                    .map(|()| self.carried(ty, self.facts.expression_bounds(expr)))
             }
             barb::Expr::Con(ctor, _) => {
                 let ty = self.barb.ctor(ctor).owner;
                 self.answer(ty)
-                    .map(|()| self.carried(ty, self.facts.held(expr)))
+                    .map(|()| self.carried(ty, self.facts.expression_bounds(expr)))
             }
             // A call of itself in tail position goes round again rather
             // than answering here.
@@ -5658,12 +5665,12 @@ impl Lowering<'_> {
             barb::Expr::Call(function, _) => {
                 let ty = self.barb.function(function).result;
                 self.answer(ty)
-                    .map(|()| self.carried(ty, self.facts.held(expr)))
+                    .map(|()| self.carried(ty, self.facts.expression_bounds(expr)))
             }
             barb::Expr::Match(_, arms) => {
                 let base = carried.len();
                 let mut answer = Answer::Never;
-                for arm in reachable(self.barb, arms, self.facts.matched(expr)) {
+                for arm in reachable(self.barb, arms, self.facts.scrutinee_bounds(expr)) {
                     carried.extend(self.fields_carried(arm.ctor));
                     answer = widest(answer, self.body_answer(arm.body, carried));
                     carried.truncate(base);

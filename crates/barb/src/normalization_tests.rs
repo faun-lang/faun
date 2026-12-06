@@ -159,8 +159,8 @@ fn a_match_that_puts_back_something_else_stays() {
 
     structural(&mut program);
     validate(&program).unwrap();
-    for held in [not, swap] {
-        let body = program.function(held).body().unwrap();
+    for function in [not, swap] {
+        let body = program.function(function).body().unwrap();
         assert!(
             matches!(program.expr(body.tail), Expr::Match(..)),
             "the match stays"
@@ -174,19 +174,19 @@ fn a_match_that_puts_back_something_else_stays() {
 fn a_match_whose_arms_do_something_stays() {
     let (mut program, nat, _, _) = super::tests::types();
     let effect = program.declare("effect", &[], nat);
-    let held = program.declare("held", &[nat], nat);
-    program.define(held, |b, args| {
+    let function = program.declare("held", &[nat], nat);
+    program.define(function, |b, args| {
         b.match_(args[0], nat, |b, ctor, fields| {
             b.call(effect, &[]);
             b.con(ctor, fields)
         })
     });
-    program.set_entry(held);
+    program.set_entry(function);
     validate(&program).unwrap();
 
     structural(&mut program);
     validate(&program).unwrap();
-    let body = program.function(held).body().unwrap();
+    let body = program.function(function).body().unwrap();
     assert!(matches!(program.expr(body.tail), Expr::Match(..)));
 }
 
@@ -199,15 +199,15 @@ fn a_match_on_a_type_with_no_constructors_is_not_a_program() {
     let mut program = Program::default();
     let never = program.declare_type("Never");
     program.define_type(never, &[]);
-    let held = program.declare("held", &[never], never);
-    program.define(held, |b, args| {
+    let function = program.declare("held", &[never], never);
+    program.define(function, |b, args| {
         b.match_(args[0], never, |_, _, _| unreachable!("no arm to build"))
     });
-    program.set_entry(held);
-    let refused = validate(&program).unwrap_err();
+    program.set_entry(function);
+    let error = validate(&program).unwrap_err();
     assert!(
-        refused.message.contains("matches on nothing at all"),
-        "{refused}"
+        error.message.contains("matches on nothing at all"),
+        "{error}"
     );
 }
 

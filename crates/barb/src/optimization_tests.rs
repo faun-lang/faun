@@ -1,5 +1,5 @@
 use super::budget::{Budget, LimitExceeded};
-use super::constant::Held;
+use super::constant::OwnedConstant;
 use super::evaluate::{CannotFold, Evaluator};
 use super::normalize::fold_with_limits;
 use super::{
@@ -151,13 +151,13 @@ fn schedule_ablations_preserve_small_arithmetic_and_recognition() {
             optimized.set_entry(id);
             stages(&mut optimized);
             validate(&optimized).unwrap();
-            let kept = arithmetic::recognise(&optimized);
+            let preserved = arithmetic::recognise(&optimized);
             for (at, function) in optimized.functions().iter().enumerate() {
                 let name = optimized.name(function.name);
                 if let Some(before) = (0..original.functions().len())
                     .find(|&before| original.name(original.function(FnId::at(before)).name) == name)
                 {
-                    assert_eq!(kept[at], recognized[before], "{name}, {schedule}");
+                    assert_eq!(preserved[at], recognized[before], "{name}, {schedule}");
                 }
             }
             for n in 0..6 {
@@ -723,11 +723,11 @@ fn inline_program() -> Program {
     for at in 0..2 {
         let id = original.declare(&format!("caller_{at}"), &[], ty);
         original.define(id, |b, _| {
-            let mut answer = b.known(zero);
+            let mut result = b.known(zero);
             for _ in 0..20 {
-                answer = b.call(helper, &[]);
+                result = b.call(helper, &[]);
             }
-            answer
+            result
         });
     }
     original
@@ -1034,7 +1034,7 @@ fn top_level(program: &Program, test: FnId) -> Vec<Expr> {
 /// where `a` is nought; with `both`, the other arm reads it as well.
 fn built_ahead(both: bool) -> (Program, FnId, TypeId) {
     let (mut program, ty, _, _) = super::tests::types();
-    let nought = program.ctor_at(ty, 0);
+    let zero_ctor = program.ctor_at(ty, 0);
     let succ = program.ctor_at(ty, 1);
     let zero = program.intern_number(ty, 0).unwrap();
     let test = program.declare("sunk", &[ty, ty], ty);
@@ -1042,7 +1042,7 @@ fn built_ahead(both: bool) -> (Program, FnId, TypeId) {
         let once = b.con(succ, &[args[1]]);
         let twice = b.con(succ, &[once]);
         b.match_(args[0], ty, |b, built, _| {
-            if built == nought {
+            if built == zero_ctor {
                 twice
             } else if both {
                 b.con(succ, &[twice])
@@ -1090,20 +1090,20 @@ fn cleanup_sinks_inert_work_into_the_one_arm_that_reads_it() {
 #[test]
 fn cleanup_sinks_a_match_with_its_fields() {
     let (mut original, ty, _, _) = super::tests::types();
-    let nought = original.ctor_at(ty, 0);
+    let zero_ctor = original.ctor_at(ty, 0);
     let succ = original.ctor_at(ty, 1);
     let zero = original.intern_number(ty, 0).unwrap();
     let test = original.declare("before", &[ty, ty], ty);
     original.define(test, |b, args| {
         let before = b.match_(args[1], ty, |b, built, fields| {
-            if built == nought {
+            if built == zero_ctor {
                 b.known(zero)
             } else {
                 fields[0]
             }
         });
         b.match_(args[0], ty, |b, built, _| {
-            if built == nought {
+            if built == zero_ctor {
                 b.known(zero)
             } else {
                 b.con(succ, &[before])
@@ -1135,7 +1135,7 @@ fn cleanup_sinks_a_match_with_its_fields() {
 #[test]
 fn cleanup_sinks_a_pure_call_and_keeps_one_reaching_an_effect() {
     let (mut original, ty, _, _) = super::tests::types();
-    let nought = original.ctor_at(ty, 0);
+    let zero_ctor = original.ctor_at(ty, 0);
     let succ = original.ctor_at(ty, 1);
     let effect = original.declare("effect", &[], ty);
     let pure = original.declare("pure", &[ty], ty);
@@ -1147,7 +1147,7 @@ fn cleanup_sinks_a_pure_call_and_keeps_one_reaching_an_effect() {
         let pured = b.call(pure, &[args[0]]);
         let effected = b.call(wrapped, &[]);
         b.match_(args[0], ty, |b, built, _| {
-            if built == nought {
+            if built == zero_ctor {
                 b.con(succ, &[pured])
             } else {
                 b.con(succ, &[effected])
@@ -1193,14 +1193,14 @@ fn cleanup_keeps_work_two_arms_read_ahead_of_them() {
 #[test]
 fn cleanup_keeps_a_call_one_arm_reads_where_it_was() {
     let (mut program, ty, _, _) = super::tests::types();
-    let nought = program.ctor_at(ty, 0);
+    let zero_ctor = program.ctor_at(ty, 0);
     let first = program.declare("first", &[], ty);
     let zero = program.intern_number(ty, 0).unwrap();
     let test = program.declare("called", &[ty], ty);
     program.define(test, |b, args| {
         let called = b.call(first, &[]);
         b.match_(args[0], ty, |b, built, _| {
-            if built == nought {
+            if built == zero_ctor {
                 called
             } else {
                 b.known(zero)
@@ -1263,13 +1263,13 @@ fn counting(tail: bool) -> (Program, FnId, TypeId) {
 #[test]
 fn a_loop_longer_than_the_depth_limit_still_evaluates() {
     let (program, count, ty) = counting(true);
-    let value = Held::number(program.type_info(), ty, &num_bigint::BigUint::from(1000u32));
+    let value = OwnedConstant::number(program.type_info(), ty, &num_bigint::BigUint::from(1000u32));
     let ops = arithmetic::recognise(&program);
     let mut budget = Budget::new(FoldLimits {
         max_depth: 16,
         ..FoldLimits::default()
     });
-    let answer = Evaluator {
+    let result = Evaluator {
         program: &program,
         operations: &ops,
     }
@@ -1279,14 +1279,15 @@ fn a_loop_longer_than_the_depth_limit_still_evaluates() {
         &mut budget,
     )
     .unwrap();
-    let nought = Held::number(program.type_info(), ty, &num_bigint::BigUint::default());
-    assert_eq!(answer.encoded(), nought.encoded());
+    let zero_value =
+        OwnedConstant::number(program.type_info(), ty, &num_bigint::BigUint::default());
+    assert_eq!(result.encoded(), zero_value.encoded());
 }
 
 #[test]
 fn deep_evaluation_declines_without_exhausting_aggregate_fuel() {
     let (program, count, ty) = counting(false);
-    let value = Held::number(
+    let value = OwnedConstant::number(
         program.type_info(),
         ty,
         &num_bigint::BigUint::from(1_000_000u32),
@@ -1565,7 +1566,7 @@ fn below(p: &mut Program, w: &Walks, appended: bool) -> FnId {
 )]
 fn a_filtered_list_walked_once_is_never_built() {
     let (mut p, w) = walks();
-    let kept = kept(&mut p, &w);
+    let filtered = filter_at_least(&mut p, &w);
     let small = below(&mut p, &w, false);
     let appended = below(&mut p, &w, true);
     let three = p.intern_number(w.nat, 3).unwrap();
@@ -1588,8 +1589,8 @@ fn a_filtered_list_walked_once_is_never_built() {
         });
         id
     };
-    let summed = chain(&mut p, "summed", kept, false);
-    let found = chain(&mut p, "found", kept, true);
+    let summed = chain(&mut p, "summed", filtered, false);
+    let found = chain(&mut p, "found", filtered, true);
     let backward = chain(&mut p, "backward", small, true);
     let reversed = chain(&mut p, "reversed", appended, true);
     super::fixture::enter(&mut p, &[summed, found, backward, reversed]);
@@ -1899,8 +1900,8 @@ fn a_decided_match_is_its_arm() {
     let (nat, zero, succ) = (library.nat, library.zero, library.succ);
     let (bool_, add) = (library.bool_, library.add);
     let mut p = library.program;
-    let decided = p.declare("decided", &[nat, bool_], nat);
-    p.define(decided, |b, args| {
+    let matched = p.declare("decided", &[nat, bool_], nat);
+    p.define(matched, |b, args| {
         let one = b.con(zero, &[]);
         let one = b.con(succ, &[one]);
         // Known to be a step: its arm, with the field that built it.
@@ -1914,12 +1915,12 @@ fn a_decided_match_is_its_arm() {
         // Either way the same.
         b.match_(args[1], bool_, |b, _, _| b.call(add, &[known, known]))
     });
-    super::fixture::enter(&mut p, &[decided]);
+    super::fixture::enter(&mut p, &[matched]);
     validate(&p).unwrap();
     let original = p.clone();
     super::structural(&mut p);
     validate(&p).unwrap();
-    let body = p.function(decided).body().unwrap();
+    let body = p.function(matched).body().unwrap();
     let mut exprs: Vec<_> = p.bindings(body.bindings).to_vec();
     exprs.push(body.tail);
     assert!(
@@ -1933,8 +1934,8 @@ fn a_decided_match_is_its_arm() {
         for flag in [0, 1] {
             let flag = Value(p.ctor_at(bool_, flag), vec![]);
             let args = vec![super::tests::nat(&p, nat, n), flag];
-            let expected = run(&original, decided, args.clone(), &mut vec![]);
-            assert_eq!(run(&p, decided, args, &mut vec![]), expected);
+            let expected = run(&original, matched, args.clone(), &mut vec![]);
+            assert_eq!(run(&p, matched, args, &mut vec![]), expected);
         }
     }
 }
@@ -2074,7 +2075,7 @@ fn a_list_reversed_then_put_first_is_reversed_onto_the_other() {
 /// `tree(n, k)`: the leaves of a tree of depth `n`, numbered from `k`, the
 /// left half's before the right's: `2^n` of them, built by joining what the
 /// two halves answer. With `effect`, each leaf is handed to it first.
-fn leaves(p: &mut Program, w: &Walks, effect: Option<FnId>) -> FnId {
+fn declare_leaf_list(p: &mut Program, w: &Walks, effect: Option<FnId>) -> FnId {
     let join = super::sequence::write_prepend(p, w.list, w.reverse);
     let tree = p.declare("tree", &[w.nat, w.nat], w.list);
     p.define(tree, |b, args| {
@@ -2118,7 +2119,7 @@ fn first_leaf(p: &mut Program, w: &Walks, tree: FnId) -> FnId {
 #[test]
 fn a_list_read_for_its_first_element_is_built_no_further() {
     let (mut p, w) = walks();
-    let tree = leaves(&mut p, &w, None);
+    let tree = declare_leaf_list(&mut p, &w, None);
     let first = first_leaf(&mut p, &w, tree);
     super::fixture::enter(&mut p, &[first]);
     validate(&p).unwrap();
@@ -2143,7 +2144,7 @@ fn a_list_read_for_its_first_element_is_built_no_further() {
 #[test]
 fn a_list_whose_rest_is_read_is_built_whole() {
     let (mut p, w) = walks();
-    let tree = leaves(&mut p, &w, None);
+    let tree = declare_leaf_list(&mut p, &w, None);
     let summed = p.declare("summed", &[w.nat], w.nat);
     p.define(summed, |b, args| {
         let zero = b.con(w.zero, &[]);
@@ -2163,7 +2164,7 @@ fn a_list_whose_rest_is_read_is_built_whole() {
 fn a_list_reaching_a_bodyless_call_is_built_whole() {
     let (mut p, w) = walks();
     let effect = p.declare("effect!", &[w.nat], w.nat);
-    let tree = leaves(&mut p, &w, Some(effect));
+    let tree = declare_leaf_list(&mut p, &w, Some(effect));
     let first = first_leaf(&mut p, &w, tree);
     super::fixture::enter(&mut p, &[first]);
     super::head::heads(&mut p);
@@ -2200,7 +2201,7 @@ fn fold_walk(
             if ctor == w.nil {
                 args[2]
             } else {
-                let handed = Step {
+                let arguments = Step {
                     element: fields[0],
                     bound: args[1],
                     built: args[2],
@@ -2208,7 +2209,7 @@ fn fold_walk(
                     walk,
                     append,
                 };
-                step(b, handed)
+                step(b, arguments)
             }
         })
     });
@@ -2216,7 +2217,7 @@ fn fold_walk(
 }
 
 /// `kept`: the elements no less than the bound, a filter.
-fn kept(p: &mut Program, w: &Walks) -> FnId {
+fn filter_at_least(p: &mut Program, w: &Walks) -> FnId {
     let (less_than, bool_, true_) = (w.less_than, w.bool_, w.true_);
     fold_walk(p, w, "kept", move |b, s| {
         let small = b.call(less_than, &[s.element, s.bound]);
@@ -2283,7 +2284,7 @@ fn first_walked(p: &mut Program, w: &Walks, tree: FnId, walk: FnId) -> FnId {
 /// `deep.0`.
 fn walked_no_further(walk: fn(&mut Program, &Walks) -> FnId, name: &str, deep: (u64, u64)) {
     let (mut p, w) = walks();
-    let tree = leaves(&mut p, &w, None);
+    let tree = declare_leaf_list(&mut p, &w, None);
     let walk = walk(&mut p, &w);
     let first = first_walked(&mut p, &w, tree, walk);
     super::fixture::enter(&mut p, &[first]);
@@ -2323,7 +2324,7 @@ fn walked_no_further(walk: fn(&mut Program, &Walks) -> FnId, name: &str, deep: (
 /// first kept nothing.
 #[test]
 fn a_filter_read_for_its_first_element_walks_no_further() {
-    walked_no_further(kept, "tree+kept", (5, 5));
+    walked_no_further(filter_at_least, "tree+kept", (5, 5));
 }
 
 /// So is a map.
@@ -2338,7 +2339,7 @@ fn a_map_read_for_its_first_element_walks_no_further() {
 #[test]
 fn a_walk_stopping_early_is_not_pushed_into_a_join() {
     let (mut p, w) = walks();
-    let tree = leaves(&mut p, &w, None);
+    let tree = declare_leaf_list(&mut p, &w, None);
     let walk = upto(&mut p, &w);
     let first = first_walked(&mut p, &w, tree, walk);
     super::fixture::enter(&mut p, &[first]);
@@ -2376,7 +2377,7 @@ fn any_from(p: &mut Program, w: &Walks) -> FnId {
 #[test]
 fn a_search_over_a_joined_list_stops_at_what_it_accepts() {
     let (mut p, w) = walks();
-    let tree = leaves(&mut p, &w, None);
+    let tree = declare_leaf_list(&mut p, &w, None);
     let any = any_from(&mut p, &w);
     let some = p.declare("some_from", &[w.nat, w.nat], w.bool_);
     p.define(some, |b, args| {
@@ -2466,8 +2467,8 @@ fn counted(observed: bool) -> (Program, FnId) {
             if observed {
                 b.call(observe, &[args[0]]);
             }
-            let nought = b.con(zero, &[]);
-            let one = b.con(succ, &[nought]);
+            let zero_value = b.con(zero, &[]);
+            let one = b.con(succ, &[zero_value]);
             let next = b.call(add, &[args[0], one]);
             let total = b.call(add, &[args[2], fields[0]]);
             b.call(count, &[next, fields[0], total])
@@ -2475,15 +2476,15 @@ fn counted(observed: bool) -> (Program, FnId) {
     });
     let entry = p.declare("entry", &[nat], nat);
     p.define(entry, |b, args| {
-        let nought = b.con(zero, &[]);
-        b.call(count, &[nought, args[0], nought])
+        let zero_value = b.con(zero, &[]);
+        b.call(count, &[zero_value, args[0], zero_value])
     });
     p.set_entry(entry);
     (p, count)
 }
 
 /// The arguments `id` hands itself in `program`.
-fn handed_itself(program: &Program, id: FnId) -> Vec<Vec<super::Atom>> {
+fn recursive_arguments(program: &Program, id: FnId) -> Vec<Vec<super::Atom>> {
     let body = program.function(id).body().unwrap();
     super::walk::within(program, body)
         .filter_map(|expr| match program.expr(expr) {
@@ -2500,10 +2501,10 @@ fn a_parameter_only_handed_round_is_handed_on_as_it_came() {
     super::unread::unread(&mut p);
     super::cleanup::cleanup(&mut p);
     validate(&p).unwrap();
-    let handed = handed_itself(&p, count);
-    assert_eq!(handed.len(), 1, "{}", p.render());
+    let arguments = recursive_arguments(&p, count);
+    assert_eq!(arguments.len(), 1, "{}", p.render());
     assert_eq!(
-        handed[0][0],
+        arguments[0][0],
         super::Atom(super::Local::at(0)),
         "{}",
         p.render()

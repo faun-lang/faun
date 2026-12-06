@@ -5,7 +5,9 @@ use std::borrow::Cow;
 
 use super::budget::Budget;
 use super::builder::Builder;
-use super::constant::{self, Constant, ConstantPool, ConstructionError, Held, Shape, Value};
+use super::constant::{
+    self, Constant, ConstantPool, ConstructionError, OwnedConstant, Shape, Value,
+};
 use super::facts::{Facts, Recognised};
 use super::model::{
     Arm, Atom, Body, ConstId, Ctor, CtorId, Expr, ExprId, Field, FieldDetail, FnId, Function,
@@ -172,7 +174,7 @@ impl Program {
     /// sequence, by function: worked out the first time anything asks, and
     /// kept while bodies are only rewritten.
     pub(super) fn recognised(&mut self) -> &Recognised {
-        if !self.recognition_kept() {
+        if !self.has_cached_recognition() {
             self.recognised.0 = self.recognise();
         }
         &self.recognised.0
@@ -181,7 +183,7 @@ impl Program {
     /// The same, for a reader: what was kept where it still holds, and
     /// otherwise worked out afresh and not kept.
     pub(super) fn recognition(&self) -> Cow<'_, Recognised> {
-        if self.recognition_kept() {
+        if self.has_cached_recognition() {
             Cow::Borrowed(&self.recognised.0)
         } else {
             Cow::Owned(self.recognise())
@@ -190,7 +192,7 @@ impl Program {
 
     /// Whether what was recognised was recognised of these functions: no
     /// function has been added or taken away since, and nothing redefined.
-    const fn recognition_kept(&self) -> bool {
+    const fn has_cached_recognition(&self) -> bool {
         self.recognised.0.operations.len() == self.functions.len()
     }
 
@@ -470,7 +472,7 @@ impl Program {
     /// A definition declared beside `id`, named after it with `suffix`,
     /// taking its parameters, names and all, as `edit` leaves them and
     /// answering what it answers.
-    pub(super) fn declare_beside(
+    pub(super) fn declare_variant(
         &mut self,
         id: FnId,
         suffix: &str,
@@ -564,7 +566,7 @@ impl Program {
     ///
     /// # Panics
     /// If the function already has a body.
-    pub fn answered_by(&mut self, id: FnId, name: &str) {
+    pub fn set_external_symbol(&mut self, id: FnId, name: &str) {
         self.redefined();
         let name = self.symbol(name);
         let super::Definition::External { symbol, .. } = &mut self.functions[id].definition else {
@@ -622,8 +624,8 @@ impl Program {
         pool.byte_spine(types, owner, bytes)
     }
 
-    pub(super) fn intern_held(&mut self, value: &Held) -> ConstId {
-        self.constants.intern_held(value)
+    pub(super) fn intern_owned(&mut self, value: &OwnedConstant) -> ConstId {
+        self.constants.intern_owned(value)
     }
 
     /// A type of its own built as `of` is, constructor for constructor,

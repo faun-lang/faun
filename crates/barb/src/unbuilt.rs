@@ -48,22 +48,22 @@ const LARGEST: usize = 256;
 pub(crate) fn constructions(program: &mut Program) {
     let count = program.functions().len();
     let recognised = program.recognised();
-    let answered = (0..count)
-        .map(|at| recognised.answered(FnId::at(at)))
+    let recognized_functions = (0..count)
+        .map(|at| recognised.is_recognised(FnId::at(at)))
         .collect();
     let entry = program.entry();
     let reached = super::sweep::reached(program, entry).0;
-    let once = super::once::made_once(program, entry, &reached);
+    let once = super::once::find_single_calls(program, entry, &reached);
     let mut unbuilt = Unbuilt {
-        answered,
+        recognized_functions,
         copies: HashMap::default(),
-        made: HashMap::default(),
+        origins: HashMap::default(),
         program,
     };
     let count = unbuilt.program.functions().len();
     for (at, &reached) in reached.iter().enumerate().take(count) {
         let id = FnId::at(at);
-        if reached && !once[at] && !unbuilt.answered(id) {
+        if reached && !once[at] && !unbuilt.is_recognised(id) {
             unbuilt.rewrite(id);
         }
     }
@@ -72,7 +72,7 @@ pub(crate) fn constructions(program: &mut Program) {
     while read < unbuilt.program.functions().len() {
         let id = FnId::at(read);
         read += 1;
-        if unbuilt.made.contains_key(&id) {
+        if unbuilt.origins.contains_key(&id) {
             unbuilt.rewrite(id);
         }
     }
@@ -104,7 +104,7 @@ type Key = Vec<Option<Shape>>;
 /// reads, or a known value of a constructor with no fields: which was
 /// built.
 #[derive(Clone)]
-struct Made {
+struct Construction {
     ctor: CtorId,
     fields: Vec<Atom>,
     built: bool,
@@ -124,17 +124,17 @@ struct Site {
 struct Unbuilt<'a> {
     program: &'a mut Program,
     /// Whether each definition is answered as a recognized operation.
-    answered: Vec<bool>,
+    recognized_functions: Vec<bool>,
     /// The copy made for each definition and key, `None` where one was made
     /// and decided nothing.
     copies: HashMap<(FnId, Key), Option<FnId>>,
     /// Every copy kept, with what it was copied from and for.
-    made: HashMap<FnId, (FnId, Key)>,
+    origins: HashMap<FnId, (FnId, Key)>,
 }
 
 impl Unbuilt<'_> {
-    fn answered(&self, id: FnId) -> bool {
-        self.answered.get(id.index()) == Some(&true)
+    fn is_recognised(&self, id: FnId) -> bool {
+        self.recognized_functions.get(id.index()) == Some(&true)
     }
 
     /// Send each call in `id`'s body that hands a construction its callee
@@ -147,10 +147,10 @@ impl Unbuilt<'_> {
         let mut known = vec![None; self.program.params(id).len()];
         // A copy hands on the rest of what it took apart, whose end may be
         // a known value: there that is followed too.
-        let copied = self.made.contains_key(&id);
+        let copied = self.origins.contains_key(&id);
         self.sites(body, copied, &mut known, &mut sites);
         for site in sites {
-            if site.callee == id && !self.made.contains_key(&id) {
+            if site.callee == id && !self.origins.contains_key(&id) {
                 continue;
             }
             let Some(key) = self.key(&site) else {
@@ -158,7 +158,7 @@ impl Unbuilt<'_> {
             };
             // A copy's call handing back what it was made for goes round on
             // the copy itself.
-            let copy = match self.made.get(&id) {
+            let copy = match self.origins.get(&id) {
                 Some((origin, made_for)) if *origin == site.callee && *made_for == key => Some(id),
                 _ => self.copy(site.callee, &key),
             };
@@ -172,7 +172,7 @@ impl Unbuilt<'_> {
                     None => args.push(site.args[at]),
                 }
             }
-            let args = self.program.terms.hold_atoms(args.into_iter());
+            let args = self.program.terms.store_atoms(args.into_iter());
             self.program.write(site.expr, Expr::Call(copy, args));
         }
     }
@@ -184,15 +184,15 @@ impl Unbuilt<'_> {
         &self,
         body: Body,
         copied: bool,
-        known: &mut Vec<Option<Made>>,
+        known: &mut Vec<Option<Construction>>,
         sites: &mut Vec<Site>,
     ) {
         let depth = known.len();
         let bindings = self.program.bindings(body.bindings);
         let reads = self.live_reads(body, depth);
         for (at, &expr) in bindings.iter().chain([&body.tail]).enumerate() {
-            let held = match self.program.expr(expr) {
-                Expr::Con(ctor, fields) if reads.get(at) == Some(&1) => Some(Made {
+            let construction = match self.program.expr(expr) {
+                Expr::Con(ctor, fields) if reads.get(at) == Some(&1) => Some(Construction {
                     ctor,
                     fields: self.program.atoms(fields).to_vec(),
                     built: true,
@@ -214,7 +214,7 @@ impl Unbuilt<'_> {
                 }
                 Expr::Con(..) | Expr::Atom(_) => None,
             };
-            known.push(held);
+            known.push(construction);
         }
         known.truncate(depth);
     }
@@ -222,14 +222,14 @@ impl Unbuilt<'_> {
     /// The constructor a known value is, where it has no fields: such as
     /// the empty list ending a literal, which is that constructor however
     /// often it is read. A number is left to [`super::specialize`].
-    fn fieldless(&self, value: super::ConstId, copied: bool) -> Option<Made> {
+    fn fieldless(&self, value: super::ConstId, copied: bool) -> Option<Construction> {
         let ctor = self.program.constant(value).constructor();
         let owner = self.program.ctor(ctor).owner;
         let natural = matches!(
             super::type_shape(self.program, owner),
             super::TypeShape::Natural { .. }
         );
-        (self.program.fields(ctor).is_empty() && !natural).then(|| Made {
+        (self.program.fields(ctor).is_empty() && !natural).then(|| Construction {
             ctor,
             fields: Vec::new(),
             built: copied,
@@ -275,14 +275,14 @@ impl Unbuilt<'_> {
     fn key(&self, site: &Site) -> Option<Key> {
         let callee = site.callee;
         let body = self.program.function(callee).body()?;
-        if self.answered(callee) {
+        if self.is_recognised(callee) {
             return None;
         }
         let key: Key = site
             .shapes
             .iter()
             .enumerate()
-            .map(|(param, shape)| shape.clone().filter(|_| self.taken_apart(body, param)))
+            .map(|(param, shape)| shape.clone().filter(|_| self.destructures(body, param)))
             .collect();
         // Taking a construction apart may take a copy for each constructor
         // in it, as a literal list takes one for each element.
@@ -294,7 +294,7 @@ impl Unbuilt<'_> {
     /// Whether a body takes its parameter `param` apart with a match of two
     /// or more arms. No arm binds a parameter's level, so any match on it
     /// is on the parameter.
-    fn taken_apart(&self, body: Body, param: usize) -> bool {
+    fn destructures(&self, body: Body, param: usize) -> bool {
         super::walk::within(self.program, body).any(|expr| {
             matches!(self.program.expr(expr),
                 Expr::Match(on, arms) if on.0.index() == param && arms.len() > 1)
@@ -308,15 +308,17 @@ impl Unbuilt<'_> {
         if let Some(&known) = self.copies.get(&(id, key.clone())) {
             return known;
         }
-        let made = self
+        let copy_count = self
             .copies
             .keys()
             .filter(|(origin, _)| *origin == id)
             .count();
-        let copy = (made < COPIES).then(|| self.copied(id, key)).flatten();
+        let copy = (copy_count < COPIES)
+            .then(|| self.copied(id, key))
+            .flatten();
         self.copies.insert((id, key.clone()), copy);
         if let Some(copy) = copy {
-            self.made.insert(copy, (id, key.clone()));
+            self.origins.insert(copy, (id, key.clone()));
         }
         copy
     }
@@ -352,8 +354,8 @@ impl Unbuilt<'_> {
             };
             locals.push(local);
         }
-        let answer = copy::into(self.program, body, locals, &mut scope, None);
-        let written = copy::close(self.program, scope, answer);
+        let result = copy::into(self.program, body, locals, &mut scope, None);
+        let written = copy::close(self.program, scope, result);
         self.program.replace_bodies(vec![(copy, written)]);
         super::normalize::resimplify(self.program, &[copy]);
         let simplified = self
@@ -367,21 +369,26 @@ impl Unbuilt<'_> {
 
 /// A call of `callee` with `args`, where it hands a construction `known`
 /// says nothing else reads.
-fn site(known: &[Option<Made>], expr: ExprId, callee: FnId, args: Vec<Atom>) -> Option<Site> {
+fn site(
+    known: &[Option<Construction>],
+    expr: ExprId,
+    callee: FnId,
+    args: Vec<Atom>,
+) -> Option<Site> {
     let (mut shapes, mut leaves) = (Vec::new(), Vec::new());
     for &atom in &args {
         let mut nodes = NODES;
-        let mut made_of = Vec::new();
+        let mut fields = Vec::new();
         // Only what is built is followed; a known value only inside it.
         let shape = match &known[atom.0.index()] {
-            Some(made) if made.built => taken(known, atom, &mut nodes, &mut made_of),
+            Some(construction) if construction.built => taken(known, atom, &mut nodes, &mut fields),
             _ => {
-                made_of.push(atom);
+                fields.push(atom);
                 None
             }
         };
         shapes.push(shape);
-        leaves.push(made_of);
+        leaves.push(fields);
     }
     shapes.iter().any(Option::is_some).then_some(Site {
         expr,
@@ -396,12 +403,13 @@ fn site(known: &[Option<Made>], expr: ExprId, callee: FnId, args: Vec<Atom>) -> 
 /// read only where it is handed on, taken apart while `nodes` lasts; the
 /// atoms at its leaves, or `atom` itself, pushed onto `leaves`.
 fn taken(
-    known: &[Option<Made>],
+    known: &[Option<Construction>],
     atom: Atom,
     nodes: &mut usize,
     leaves: &mut Vec<Atom>,
 ) -> Option<Shape> {
-    let Some(Made { ctor, fields, .. }) = known[atom.0.index()].as_ref().filter(|_| *nodes > 0)
+    let Some(Construction { ctor, fields, .. }) =
+        known[atom.0.index()].as_ref().filter(|_| *nodes > 0)
     else {
         leaves.push(atom);
         return None;
@@ -441,6 +449,6 @@ fn built(program: &mut Program, shape: &Shape, next: &mut usize, scope: &mut Sco
             }
         })
         .collect();
-    let fields = program.terms.hold_atoms(fields.into_iter());
+    let fields = program.terms.store_atoms(fields.into_iter());
     copy::push(program, scope, Expr::Con(shape.ctor, fields))
 }

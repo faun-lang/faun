@@ -64,7 +64,7 @@ pub(super) fn rewrite<C, E, S, T>(
         });
         match fired {
             None => return Err(site),
-            Some(Step::Done(answer)) => return Ok(answer),
+            Some(Step::Done(result)) => return Ok(result),
             Some(Step::Again(next)) => site = next,
         }
     }

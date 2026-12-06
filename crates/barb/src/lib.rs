@@ -45,7 +45,8 @@
 //! - **What a name with no body answers.** Such a name is something outside
 //!   answers for, and nothing about it can be read, nor about what the entry
 //!   is handed: the tier lowering the program says what those values hold,
-//!   as a [`Target`]'s [`Holds`], and nothing else of them is assumed.
+//!   as a [`Target`]'s [`ExternalValueBounds`], and nothing else of them
+//!   is assumed.
 //! - **What effects those names perform.** Calls reaching a bodyless name
 //!   are observable even if their answers are unused. Their order, path and
 //!   multiplicity are preserved without a world-state argument.
@@ -116,6 +117,7 @@ mod copy;
 mod counting;
 mod descent;
 mod evaluate;
+mod external_bounds;
 mod facts;
 mod fingerprint;
 #[cfg(any(test, feature = "test-support"))]
@@ -127,7 +129,6 @@ mod forward;
 mod fronts;
 mod fuse;
 mod head;
-mod holds;
 pub mod index;
 mod indexed;
 mod inline;
@@ -178,9 +179,9 @@ pub(crate) use ranges::Assumed;
 // `TypeShape`, so nothing outside this tier needs this one.
 pub(crate) use constant::Shape;
 pub use counting::{BitCount, Count, Counts};
+pub use external_bounds::ExternalValueBounds;
 pub use facts::{Facts, Operation, SequenceOperation};
 pub use float_compare::FloatComparison;
-pub use holds::Holds;
 pub use rotation::Rotation;
 pub(crate) use split::Counted;
 pub use split::{AS_LENGTH, TOO_LONG};
@@ -205,7 +206,7 @@ pub(crate) use program::shape;
 pub use program::{Program, type_shape};
 pub use program::{single_field, single_field_constant};
 pub use types::TypeShape;
-pub use validate::Refusal;
+pub use validate::ValidationError;
 pub(crate) use validate::validate;
 
 /// Individual optimizer steps, for the tests of the tiers below to build
@@ -213,13 +214,13 @@ pub(crate) use validate::validate;
 /// code takes.
 #[cfg(feature = "test-support")]
 pub mod test_support {
-    use super::{FnId, InlineLimits, Optimized, Program, Refusal, Target, normalize};
+    use super::{FnId, InlineLimits, Optimized, Program, Target, ValidationError, normalize};
 
     /// Check `program` as [`optimize`](super::optimize) does first.
     ///
     /// # Errors
     /// Where it is not a valid Barb program.
-    pub fn validate(program: &Program) -> Result<(), Refusal> {
+    pub fn validate(program: &Program) -> Result<(), ValidationError> {
         super::validate(program)
     }
 

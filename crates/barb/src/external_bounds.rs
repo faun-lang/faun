@@ -4,7 +4,7 @@
 //! from the code that builds it. A value nothing in the program builds --
 //! what a declaration with no body answers, and what the entry is handed --
 //! has no code to read, so what it can be is the target's to say, and it
-//! says it here: a [`Holds`] shaped like the value's type, a bound wherever
+//! says it here: a [`ExternalValueBounds`] shaped like the value's type, a bound wherever
 //! the type holds a number.
 //!
 //! What it says is said only of the values that come in. A constructor's
@@ -14,17 +14,18 @@
 
 use super::model::{CtorId, TypeId};
 use super::program::Program;
+use super::ranges::slot;
 use super::{Bounds, TypeShape, type_shape};
 
 /// What a value of some type holds, where it comes from outside the program.
 ///
-/// It follows the value's type: a number is a [`Holds::Natural`], a record
+/// It follows the value's type: a number is a [`ExternalValueBounds::Natural`], a record
 /// or a wrapper says what each of its fields holds, and a sequence what
 /// each of its elements does. A wrapper may also be seen through, so that
 /// what is said of what it wraps is said of it. Where nothing is said, the
 /// value could be anything.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum Holds {
+pub enum ExternalValueBounds {
     /// Nothing is said: every number it holds could be anything.
     #[default]
     Anything,
@@ -58,30 +59,37 @@ impl<'a> Seeds<'a> {
     }
 
     /// What a value of `ty` that `holds` describes is as a number, having
-    /// said of every field it reaches what it holds there. `whose` names
+    /// said of every field it reaches what it holds there. `source` names
     /// what handed it, for saying so where `holds` does not fit `ty`.
     ///
     /// # Panics
     /// Where `holds` is not shaped like `ty`: what a target says of a value
     /// and what the program declares it to be have drifted apart.
-    pub(super) fn value(&mut self, ty: TypeId, holds: &Holds, whose: &str) -> Bounds {
+    pub(super) fn value(
+        &mut self,
+        ty: TypeId,
+        description: &ExternalValueBounds,
+        source: &str,
+    ) -> Bounds {
+        use ExternalValueBounds::{Anything, Elements, Fields, Natural};
+
         let program = self.program;
         let shape = type_shape(program, ty);
-        match (holds, shape) {
-            (Holds::Anything, _) => {
+        match (description, shape) {
+            (Anything, _) => {
                 self.anything(ty);
                 Bounds::ANY
             }
             // A wrapper is its field, and is seen through by anything but
             // what says what its one field holds.
-            (Holds::Natural(_) | Holds::Elements(_), TypeShape::Wrapper { constructor, field }) => {
-                let held = self.value(field, holds, whose);
-                self.seed(super::ranges::slot(program, constructor, 0), held);
-                held
+            (Natural(_) | Elements(_), TypeShape::Wrapper { constructor, field }) => {
+                let bounds = self.value(field, description, source);
+                self.seed(slot(program, constructor, 0), bounds);
+                bounds
             }
-            (Holds::Natural(bounds), TypeShape::Natural { .. } | TypeShape::Enumeration) => *bounds,
+            (Natural(bounds), TypeShape::Natural { .. } | TypeShape::Enumeration) => *bounds,
             (
-                Holds::Elements(element),
+                Elements(element),
                 TypeShape::Sequence {
                     element: of,
                     push,
@@ -89,21 +97,21 @@ impl<'a> Seeds<'a> {
                     ..
                 },
             ) => {
-                let held = self.value(of, element, whose);
-                self.seed(super::ranges::slot(program, push, 1 - recursive), held);
+                let bounds = self.value(of, element, source);
+                self.seed(slot(program, push, 1 - recursive), bounds);
                 // The rest is read as a step of the length, not as what was
                 // built there.
-                self.seed(super::ranges::slot(program, push, recursive), Bounds::ANY);
+                self.seed(slot(program, push, recursive), Bounds::ANY);
                 Bounds::ANY
             }
             (
-                Holds::Fields(fields),
+                Fields(fields),
                 TypeShape::Wrapper { constructor, .. } | TypeShape::Product { constructor },
             ) if fields.len() == program.fields(constructor).len() => {
-                self.fields(constructor, fields, whose)
+                self.fields(constructor, fields, source)
             }
-            (holds, shape) => panic!(
-                "what is said of `{whose}`, {holds:?}, does not fit its type `{}`, {shape:?}",
+            (description, shape) => panic!(
+                "what is said of `{source}`, {description:?}, does not fit its type `{}`, {shape:?}",
                 program.name(program.type_(ty).name)
             ),
         }
@@ -112,14 +120,19 @@ impl<'a> Seeds<'a> {
     /// What a value built by `constructor`, a record's or a wrapper's, is as
     /// a number, having said what each of its fields holds: a wrapper is its
     /// field, and a record is nothing a number says.
-    fn fields(&mut self, constructor: CtorId, fields: &[Holds], whose: &str) -> Bounds {
+    fn fields(
+        &mut self,
+        constructor: CtorId,
+        fields: &[ExternalValueBounds],
+        source: &str,
+    ) -> Bounds {
         let types = self.program.fields(constructor).to_vec();
         let mut value = Bounds::ANY;
-        for (at, (&field, holds)) in types.iter().zip(fields).enumerate() {
-            let held = self.value(field, holds, whose);
-            self.seed(super::ranges::slot(self.program, constructor, at), held);
+        for (at, (&field, description)) in types.iter().zip(fields).enumerate() {
+            let value_bounds = self.value(field, description, source);
+            self.seed(slot(self.program, constructor, at), value_bounds);
             if types.len() == 1 {
-                value = held;
+                value = value_bounds;
             }
         }
         value
@@ -143,8 +156,8 @@ impl<'a> Seeds<'a> {
     }
 
     fn seed(&mut self, slot: usize, bounds: Bounds) {
-        let held = &mut self.slots[slot];
-        *held = Some(held.map_or(bounds, |held| held.or(bounds)));
+        let entry = &mut self.slots[slot];
+        *entry = Some(entry.map_or(bounds, |entry| entry.or(bounds)));
     }
 
     /// Each field something was said of, and what.
@@ -152,7 +165,7 @@ impl<'a> Seeds<'a> {
         self.slots
             .into_iter()
             .enumerate()
-            .filter_map(|(slot, held)| Some((slot, held?)))
+            .filter_map(|(slot, bounds)| Some((slot, bounds?)))
             .collect()
     }
 }

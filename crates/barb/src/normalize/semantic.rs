@@ -29,14 +29,14 @@ impl Rewrite<'_> {
             elements.push(fields[1 - recursive]);
             rest = fields[recursive];
         }
-        let mut answer = args[1];
+        let mut result = args[1];
         for element in elements {
             let mut fields = [element; 2];
-            fields[recursive] = answer;
-            let fields = self.held(&fields);
-            answer = self.push(Expr::Con(push, fields), scope);
+            fields[recursive] = result;
+            let fields = self.store_operands(&fields);
+            result = self.push(Expr::Con(push, fields), scope);
         }
-        Some(answer)
+        Some(result)
     }
 
     fn float_bits(&self, atom: Atom) -> Option<u64> {

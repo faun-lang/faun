@@ -34,8 +34,8 @@ impl Affine {
     fn plus(mut self, other: Self) -> Option<Self> {
         self.constant = self.constant.checked_add(other.constant)?;
         for (atom, coefficient) in other.terms {
-            if let Some((_, held)) = self.terms.iter_mut().find(|(held, _)| *held == atom) {
-                *held = held.checked_add(coefficient)?;
+            if let Some((_, stored)) = self.terms.iter_mut().find(|(stored, _)| *stored == atom) {
+                *stored = stored.checked_add(coefficient)?;
             } else {
                 if self.terms.len() == TERM_LIMIT {
                     return None;
@@ -49,10 +49,10 @@ impl Affine {
 
     fn scaled(mut self, coefficient: u64) -> Option<Self> {
         self.constant = self.constant.checked_mul(coefficient)?;
-        for (_, held) in &mut self.terms {
-            *held = held.checked_mul(coefficient)?;
+        for (_, stored) in &mut self.terms {
+            *stored = stored.checked_mul(coefficient)?;
         }
-        self.terms.retain(|(_, held)| *held != 0);
+        self.terms.retain(|(_, stored)| *stored != 0);
         Some(self)
     }
 
@@ -86,7 +86,7 @@ pub(super) fn analyze(program: &Program, operations: &[Option<Operation>]) -> Ve
         .into_iter()
         .map(|found| match found {
             Finding::Unseen => None,
-            Finding::Seen(held) => held,
+            Finding::Seen(stored) => stored,
         })
         .collect()
 }
@@ -106,15 +106,15 @@ struct Analysis<'a> {
 impl Analysis<'_> {
     fn body(&mut self, body: super::Body, mut scope: Vec<Affine>) -> Option<Affine> {
         for &binding in self.program.bindings(body.bindings) {
-            let held = self.expr(binding, &scope);
+            let stored = self.expr(binding, &scope);
             let local = Atom(Local::at(scope.len()));
-            scope.push(held.unwrap_or_else(|| Affine::atom(local)));
+            scope.push(stored.unwrap_or_else(|| Affine::atom(local)));
         }
         self.expr(body.tail, &scope)
     }
 
     fn expr(&mut self, id: ExprId, scope: &[Affine]) -> Option<Affine> {
-        let held = match self.program.expr(id) {
+        let stored = match self.program.expr(id) {
             Expr::Atom(atom) => Some(scope[atom.0.index()].clone()),
             Expr::Static(value) => match self.program.constant(value).view() {
                 ConstantView::Natural(number) => number.try_u64().ok().map(Affine::constant),
@@ -136,8 +136,8 @@ impl Analysis<'_> {
             // are the canonical semantic boundary this analysis needs.
             Expr::Con(..) => None,
         };
-        self.record(id, held.clone());
-        held
+        self.record(id, stored.clone());
+        stored
     }
 
     fn call(&self, called: FnId, args: super::Range, scope: &[Affine]) -> Option<Affine> {
@@ -167,11 +167,11 @@ impl Analysis<'_> {
         }
     }
 
-    fn record(&mut self, id: ExprId, held: Option<Affine>) {
+    fn record(&mut self, id: ExprId, stored: Option<Affine>) {
         let slot = &mut self.found[id.index()];
         match slot {
-            Finding::Unseen => *slot = Finding::Seen(held),
-            Finding::Seen(found) if *found == held => {}
+            Finding::Unseen => *slot = Finding::Seen(stored),
+            Finding::Seen(found) if *found == stored => {}
             Finding::Seen(_) => *slot = Finding::Seen(None),
         }
     }

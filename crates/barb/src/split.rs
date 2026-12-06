@@ -92,14 +92,14 @@ pub(crate) fn counted(
             declared(&mut split, &recognised, (id, &positions, fails), most)
         })
         .collect();
-    let bodies = asking(&mut split, &recognised, &walks);
+    let bodies = redirect_calls(&mut split, &recognised, &walks);
     if bodies.is_empty() {
         return None;
     }
     split.replace_bodies(bodies);
     let copies = walks
         .iter()
-        .flat_map(|walk| [copied(&mut split, walk), asker(&mut split, walk)])
+        .flat_map(|walk| [copied(&mut split, walk), dispatch(&mut split, walk)])
         .collect();
     split.replace_bodies(copies);
     debug_assert!(super::validate(&split).is_ok(), "a split program validates");
@@ -128,12 +128,12 @@ fn declared(
     let params = split.params(id).to_vec();
     let result = split.function(id).result;
     let copy = split.declare(&name, &params, result);
-    let asker = split.declare(&format!("{name}.asked"), &params, result);
+    let dispatch = split.declare(&format!("{name}.asked"), &params, result);
     let fails = fails.then(|| split.declare(TOO_LONG, &[], result));
     Some(Walk {
         id,
         copy,
-        asker,
+        dispatch,
         tests,
         most,
         fails,
@@ -143,14 +143,18 @@ fn declared(
 /// Every body calling a walk from outside it, each call sent to the copy,
 /// to the definition asking for it, or left. The bodies are all read
 /// before any is replaced.
-fn asking(split: &mut Program, recognised: &Recognised, walks: &[Walk]) -> Vec<(FnId, Body)> {
+fn redirect_calls(
+    split: &mut Program,
+    recognised: &Recognised,
+    walks: &[Walk],
+) -> Vec<(FnId, Body)> {
     let mut bodies = Vec::new();
     for at in 0..split.functions().len() {
         let id = FnId::at(at);
         let Some(body) = split.function(id).body() else {
             continue;
         };
-        if recognised.answered(id) || !calls_a_walk(split, body, id, walks) {
+        if recognised.is_recognised(id) || !calls_a_walk(split, body, id, walks) {
             continue;
         }
         let arity = split.params(id).len();
@@ -163,14 +167,14 @@ fn asking(split: &mut Program, recognised: &Recognised, walks: &[Walk]) -> Vec<(
             let Some(walk) = walks.iter().find(|walk| walk.id == callee && callee != id) else {
                 return expr;
             };
-            let handed = known
+            let known_args = known
                 .iter()
                 .find(|(call, _)| *call == from)
                 .map(|(_, known)| known.as_slice());
-            match asked(program, walk, handed, walk.most) {
-                Some(true) => Expr::Call(walk.asker, args),
+            match needs_dispatch(program, walk, known_args, walk.most) {
+                Some(true) => Expr::Call(walk.dispatch, args),
                 Some(false) => Expr::Call(walk.copy, args),
-                None if walk.fails.is_some() => Expr::Call(walk.asker, args),
+                None if walk.fails.is_some() => Expr::Call(walk.dispatch, args),
                 None => expr,
             }
         };
@@ -196,14 +200,14 @@ fn copied(split: &mut Program, walk: &Walk) -> (FnId, Body) {
 
 /// The definition asking of what it is handed, and calling the copy or
 /// the walk.
-fn asker(split: &mut Program, walk: &Walk) -> (FnId, Body) {
+fn dispatch(split: &mut Program, walk: &Walk) -> (FnId, Body) {
     let arity = split.params(walk.id).len();
     let params: Vec<Atom> = (0..arity).map(|at| Atom(Local::at(at))).collect();
     let tests: Vec<&Test> = walk.tests.iter().collect();
     let mut scope = Scope::at(arity);
-    let answer = ask(split, &mut scope, walk, &tests, &params);
-    let answer = copy::push(split, &mut scope, answer);
-    (walk.asker, copy::close(split, scope, answer))
+    let result = build_dispatch(split, &mut scope, walk, &tests, &params);
+    let result = copy::push(split, &mut scope, result);
+    (walk.dispatch, copy::close(split, scope, result))
 }
 
 /// A walk split, its copy, and what a call of it asks.
@@ -213,7 +217,7 @@ struct Walk {
     /// What a call asking of what it hands calls: a definition asking, so
     /// that the copy is handed its own parameters, which it reads as narrow
     /// as they are rather than working out again what made them.
-    asker: FnId,
+    dispatch: FnId,
     tests: Vec<Test>,
     /// The most each number the copy is handed may be.
     most: u64,
@@ -269,13 +273,13 @@ struct Test {
 /// Whether a call must ask, handing what `known` says of each argument,
 /// where it may call the copy at all: not where every number is known and
 /// at most `most`, and no call where one is known and past it.
-fn asked(
+fn needs_dispatch(
     program: &Program,
     walk: &Walk,
     known: Option<&[Option<ConstId>]>,
     most: u64,
 ) -> Option<bool> {
-    let mut asked = false;
+    let mut needs_check = false;
     for test in &walk.tests {
         match known.and_then(|known| known[test.at]) {
             Some(value) => {
@@ -286,43 +290,45 @@ fn asked(
                     return None;
                 }
             }
-            None => asked = true,
+            None => needs_check = true,
         }
     }
-    Some(asked)
+    Some(needs_check)
 }
 
 /// A call of `walk` with `args` that calls its copy where every test asked
 /// holds, and the walk, or where it builds a list as it counts, the program
 /// running out of room, where one does not.
-fn ask(
+fn build_dispatch(
     program: &mut Program,
     scope: &mut Scope,
     walk: &Walk,
-    asked: &[&Test],
+    tests: &[&Test],
     args: &[Atom],
 ) -> Expr {
-    let held = program.terms.hold_atoms(args.iter().copied());
-    let Some((test, rest)) = asked.split_first() else {
-        return Expr::Call(walk.copy, held);
+    let operands = program.terms.store_atoms(args.iter().copied());
+    let Some((test, rest)) = tests.split_first() else {
+        return Expr::Call(walk.copy, operands);
     };
     let bound = copy::push(program, scope, Expr::Static(test.bound));
     let (less, yes, no) = test.less;
-    let compared = program.terms.hold_atoms([args[test.at], bound].into_iter());
+    let compared = program
+        .terms
+        .store_atoms([args[test.at], bound].into_iter());
     let below = copy::push(program, scope, Expr::Call(less, compared));
     // The arms bind nothing, and begin where the match is bound.
     let mut inner = Scope::at(scope.level);
-    let answer = ask(program, &mut inner, walk, rest, args);
-    let answer = copy::push(program, &mut inner, answer);
-    let yes_body = copy::close(program, inner, answer);
+    let result = build_dispatch(program, &mut inner, walk, rest, args);
+    let result = copy::push(program, &mut inner, result);
+    let yes_body = copy::close(program, inner, result);
     let tail = match walk.fails {
         Some(fail) => {
-            let none = program.terms.hold_atoms(std::iter::empty());
+            let none = program.terms.store_atoms(std::iter::empty());
             program.terms.push(Expr::Call(fail, none))
         }
-        None => program.terms.push(Expr::Call(walk.id, held)),
+        None => program.terms.push(Expr::Call(walk.id, operands)),
     };
-    let no_body = program.terms.hold_body(&[], tail);
+    let no_body = program.terms.store_body(&[], tail);
     let mut arms = [
         Arm {
             ctor: yes,
@@ -334,7 +340,7 @@ fn ask(
         },
     ];
     arms.sort_by_key(|arm| program.tag(arm.ctor));
-    let arms = program.terms.hold_arms(&arms);
+    let arms = program.terms.store_arms(&arms);
     Expr::Match(below, arms)
 }
 
@@ -426,7 +432,7 @@ enum Role {
 
 /// What a walk hands itself in one place.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Handed {
+pub(super) enum RecursiveArgument {
     /// The local at this level.
     Local(usize),
     /// The parameter at this level, plus a known number.
@@ -442,7 +448,7 @@ fn guarded(
     id: FnId,
     lists: bool,
 ) -> Option<(Vec<usize>, bool)> {
-    if recognised.answered(id) {
+    if recognised.is_recognised(id) {
         return None;
     }
     let body = program.function(id).body()?;
@@ -450,7 +456,6 @@ fn guarded(
         return None;
     }
     let params = program.params(id);
-    let arity = params.len();
     let calls = self_calls(program, recognised, id, body);
     if calls.is_empty() {
         return None;
@@ -461,9 +466,10 @@ fn guarded(
     // And where `lists` is false, a walk holding a list at all is left: its
     // count is bounded by that list's length, and narrower than that is
     // worth less than its copy.
-    let keeps_a_sequence = (0..arity).any(|at| {
+    let keeps_a_sequence = (0..params.len()).any(|at| {
+        let original = RecursiveArgument::Local(at);
         matches!(type_shape(program, params[at]), TypeShape::Sequence { .. })
-            && (!lists || calls.iter().all(|call| call[at] == Handed::Local(at)))
+            && (!lists || calls.iter().all(|call| call[at] == original))
     });
     if keeps_a_sequence {
         return None;
@@ -475,12 +481,12 @@ fn guarded(
     if !(counts_up || fails) {
         return None;
     }
-    let mut guarded: Vec<usize> = (0..arity)
+    let mut guarded: Vec<usize> = (0..params.len())
         .filter(|&at| matches!(roles[at], Some(Role::Up | Role::Down)))
         .collect();
     if down.is_none() {
         // Without a count, a number counted up is compared with one kept.
-        let kept = compared(program, recognised, body, arity, &roles);
+        let kept = compared(program, recognised, body, params.len(), &roles);
         if kept.is_empty() {
             return None;
         }
@@ -499,7 +505,7 @@ fn counts_a_growing_list(
     recognised: &Recognised,
     (id, body): (FnId, Body),
     down: Option<usize>,
-    calls: &[Vec<Handed>],
+    calls: &[Vec<RecursiveArgument>],
 ) -> bool {
     let arity = program.params(id).len();
     down.is_some_and(|on| only_counts(program, body, (on, arity), calls.len()))
@@ -589,7 +595,7 @@ fn only_counts(program: &Program, body: Body, (on, arity): (usize, usize), calls
 fn walks_within(program: &Program, recognised: &Recognised, id: FnId, body: Body) -> bool {
     walk::within(program, body).any(|expr| {
         matches!(program.expr(expr), Expr::Call(callee, _) if callee != id
-            && !recognised.answered(callee)
+            && !recognised.is_recognised(callee)
             && program.function(callee).body().is_some_and(|inner| walk::calls(program, inner, callee)))
     })
 }
@@ -600,19 +606,19 @@ pub(super) fn self_calls(
     recognised: &Recognised,
     id: FnId,
     body: Body,
-) -> Vec<Vec<Handed>> {
+) -> Vec<Vec<RecursiveArgument>> {
     let mut calls = Vec::new();
     let arity = program.params(id).len();
     scoped(program, body, &mut vec![None; arity], &mut |expr, bound| {
         if let Expr::Call(callee, args) = program.expr(expr)
             && callee == id
         {
-            let handed = program
+            let arguments = program
                 .atoms(args)
                 .iter()
-                .map(|&atom| handed(program, recognised, bound, atom))
+                .map(|&atom| argument_source(program, recognised, bound, atom))
                 .collect();
-            calls.push(handed);
+            calls.push(arguments);
         }
     });
     calls
@@ -620,7 +626,12 @@ pub(super) fn self_calls(
 
 /// The count `id`'s top match takes down, where it has one: a number each
 /// call of itself hands one less, and none where it is nought.
-fn counted_down(program: &Program, id: FnId, body: Body, calls: &[Vec<Handed>]) -> Option<usize> {
+fn counted_down(
+    program: &Program,
+    id: FnId,
+    body: Body,
+    calls: &[Vec<RecursiveArgument>],
+) -> Option<usize> {
     let params = program.params(id);
     let (on, arms) = walk::top_match(program, body)?;
     let TypeShape::Natural { empty, push, .. } = type_shape(program, params[on]) else {
@@ -630,7 +641,7 @@ fn counted_down(program: &Program, id: FnId, body: Body, calls: &[Vec<Handed>]) 
     let again = walk::calls(program, zero.body, id);
     let stepped = calls
         .iter()
-        .all(|call| call[on] == Handed::Local(params.len()));
+        .all(|call| call[on] == RecursiveArgument::Local(params.len()));
     (!again && stepped).then_some(on)
 }
 
@@ -639,7 +650,7 @@ fn roles(
     program: &Program,
     id: FnId,
     down: Option<usize>,
-    calls: &[Vec<Handed>],
+    calls: &[Vec<RecursiveArgument>],
 ) -> Vec<Option<Role>> {
     let params = program.params(id);
     (0..params.len())
@@ -648,9 +659,15 @@ fn roles(
                 None
             } else if down == Some(at) {
                 Some(Role::Down)
-            } else if calls.iter().all(|call| call[at] == Handed::Local(at)) {
+            } else if calls
+                .iter()
+                .all(|call| call[at] == RecursiveArgument::Local(at))
+            {
                 Some(Role::Kept)
-            } else if calls.iter().all(|call| call[at] == Handed::Step(at)) {
+            } else if calls
+                .iter()
+                .all(|call| call[at] == RecursiveArgument::Step(at))
+            {
                 Some(Role::Up)
             } else {
                 None
@@ -660,21 +677,21 @@ fn roles(
 }
 
 /// What `atom` is, as a walk hands it on.
-fn handed(
+fn argument_source(
     program: &Program,
     recognised: &Recognised,
     bound: &[Option<ExprId>],
     atom: Atom,
-) -> Handed {
+) -> RecursiveArgument {
     let level = atom.0.index();
     let Some(Some(expr)) = bound.get(level) else {
-        return Handed::Local(level);
+        return RecursiveArgument::Local(level);
     };
     let Expr::Call(callee, args) = program.expr(*expr) else {
-        return Handed::Other;
+        return RecursiveArgument::Other;
     };
     if recognised.operations[callee.index()] != Some(Operation::Add) {
-        return Handed::Other;
+        return RecursiveArgument::Other;
     }
     let constant = |atom: Atom| {
         matches!(bound.get(atom.0.index()), Some(Some(expr))
@@ -685,9 +702,9 @@ fn handed(
     let param =
         |atom: Atom| matches!(bound.get(atom.0.index()), Some(None)).then_some(atom.0.index());
     match *program.atoms(args) {
-        [a, b] if constant(b) => param(a).map_or(Handed::Other, Handed::Step),
-        [a, b] if constant(a) => param(b).map_or(Handed::Other, Handed::Step),
-        _ => Handed::Other,
+        [a, b] if constant(b) => param(a).map_or(RecursiveArgument::Other, RecursiveArgument::Step),
+        [a, b] if constant(a) => param(b).map_or(RecursiveArgument::Other, RecursiveArgument::Step),
+        _ => RecursiveArgument::Other,
     }
 }
 
@@ -738,7 +755,7 @@ mod tests {
     fn program(most: u64) -> (Program, FnId, [FnId; 3]) {
         let mut lib = Library::new();
         let (one, scale) = (lib.number(1), lib.number(7919));
-        let (nought, small, large) = (lib.number(0), lib.number(5), lib.number(most + 1));
+        let (zero, small, large) = (lib.number(0), lib.number(5), lib.number(most + 1));
         let nat = lib.nat;
         let p = &mut lib.program;
         let w = p.declare("w", &[nat, nat, nat], nat);
@@ -760,7 +777,7 @@ mod tests {
         for (at, count) in [None, Some(small), Some(large)].into_iter().enumerate() {
             let caller = p.declare(&format!("caller{at}"), &[nat], nat);
             p.define(caller, |b, args| {
-                let start = b.known(nought);
+                let start = b.known(zero);
                 let n = count.map_or(args[0], |count| b.known(count));
                 b.call(w, &[start, n, start])
             });
@@ -801,11 +818,11 @@ mod tests {
         // The copy is handed counts and starts at most `most`, so what it
         // counts up is bounded; the walk is still handed any.
         let facts = split.analyze();
-        let counted_up = facts.takes(copy)[0]
+        let counted_up = facts.parameter_bounds(copy)[0]
             .high
             .expect("a bound on the copy's count up");
         assert!(counted_up <= 2 * most, "{counted_up}");
-        assert_eq!(facts.takes(w)[0].high, None);
+        assert_eq!(facts.parameter_bounds(w)[0].high, None);
         // A walk of numbers alone is split where a walk holding a list is
         // not.
         assert!(counted(&program, most, false, None).is_some());

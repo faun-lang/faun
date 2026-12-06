@@ -26,7 +26,7 @@ use num_traits::ToPrimitive;
 use std::rc::Rc;
 
 use super::budget::{Budget, FoldLimits};
-use super::constant::Held;
+use super::constant::OwnedConstant;
 use super::evaluate::Evaluator;
 use super::{
     Atom, Body, ConstantView, Expr, ExprId, FnId, Operation, Program, TypeShape, type_shape,
@@ -74,13 +74,13 @@ impl BitCount {
     pub fn calculate(self, value: u64) -> u64 {
         let unused = 64 - u32::from(self.bits);
         let value = value & (u64::MAX >> unused);
-        let answer = match self.count {
+        let result = match self.count {
             Count::Ones => value.count_ones(),
             Count::TrailingZeros if value == 0 => u32::from(self.bits),
             Count::TrailingZeros => value.trailing_zeros(),
             Count::LeadingZeros => value.leading_zeros() - unused,
         };
-        u64::from(answer)
+        u64::from(result)
     }
 }
 
@@ -132,7 +132,7 @@ impl Counts {
 /// A definition's answer, read as terms of its one parameter.
 enum Term {
     Parameter,
-    Known(Held),
+    Known(OwnedConstant),
     Call(Operation, Rc<Self>, Rc<Self>),
 }
 
@@ -205,11 +205,11 @@ impl Reader<'_> {
     /// wrapper holds, which it adds nothing to.
     fn construct(&self, ctor: super::CtorId, fields: &[Rc<Term>]) -> Option<Rc<Term>> {
         if let Some(known) = known_all(fields) {
-            let held = self
+            let constant = self
                 .evaluator()
                 .construct(ctor, &known, &mut Self::budget())
                 .ok()?;
-            return Some(Rc::new(Term::Known(held)));
+            return Some(Rc::new(Term::Known(constant)));
         }
         matches!(
             type_shape(self.program, self.program.ctor(ctor).owner),
@@ -228,13 +228,17 @@ impl Reader<'_> {
     ) -> Option<Rc<Term>> {
         let arms = self.program.arms(arms);
         let mut inner = scope.to_vec();
-        if let Term::Known(held) = &*on {
-            let (ctor, fields) = held
+        if let Term::Known(constant) = &*on {
+            let (ctor, fields) = constant
                 .as_constant(self.program.type_info())
                 .parts(&mut Self::budget())
                 .ok()?;
             let arm = arms.iter().find(|arm| arm.ctor == ctor)?;
-            inner.extend(fields.into_iter().map(|held| Rc::new(Term::Known(held))));
+            inner.extend(
+                fields
+                    .into_iter()
+                    .map(|constant| Rc::new(Term::Known(constant))),
+            );
             return self.body(arm.body, inner);
         }
         let [arm] = arms else {
@@ -254,11 +258,11 @@ impl Reader<'_> {
     /// operation where it is one, and otherwise its body, followed.
     fn call(&mut self, callee: FnId, args: Vec<Rc<Term>>) -> Option<Rc<Term>> {
         if let Some(known) = known_all(&args) {
-            let held = self
+            let constant = self
                 .evaluator()
                 .call(callee, known, &mut Self::budget())
                 .ok()?;
-            return Some(Rc::new(Term::Known(held)));
+            return Some(Rc::new(Term::Known(constant)));
         }
         if let Some(operation) = self.operations[callee.index()] {
             let [a, b] = <[_; 2]>::try_from(args).ok()?;
@@ -266,18 +270,18 @@ impl Reader<'_> {
         }
         let body = self.program.function(callee).body()?;
         self.depth = self.depth.checked_sub(1)?;
-        let answer = self.body(body, args);
+        let result = self.body(body, args);
         self.depth += 1;
-        answer
+        result
     }
 }
 
 /// What each term is, where every one is known.
-fn known_all(terms: &[Rc<Term>]) -> Option<Vec<Held>> {
+fn known_all(terms: &[Rc<Term>]) -> Option<Vec<OwnedConstant>> {
     terms
         .iter()
         .map(|term| match &**term {
-            Term::Known(held) => Some(held.clone()),
+            Term::Known(constant) => Some(constant.clone()),
             _ => None,
         })
         .collect()
@@ -312,11 +316,13 @@ struct Words<'a> {
 
 impl Words<'_> {
     fn number(&self, term: &Term) -> Option<BigUint> {
-        let Term::Known(held) = term else {
+        let Term::Known(constant) = term else {
             return None;
         };
-        let value =
-            super::single_field_constant(self.program, held.as_constant(self.program.type_info()));
+        let value = super::single_field_constant(
+            self.program,
+            constant.as_constant(self.program.type_info()),
+        );
         let ConstantView::Natural(number) = value.view() else {
             return None;
         };
@@ -632,9 +638,9 @@ pub(super) fn recognize(
                 remaining: READ,
                 depth: DEPTH,
             };
-            let answer = reader.body(function.body()?, vec![Rc::new(Term::Parameter)])?;
+            let result = reader.body(function.body()?, vec![Rc::new(Term::Parameter)])?;
             [8, 16, 32, 64].into_iter().find_map(|bits| {
-                count(program, &answer, bits).map(|count| BitCount { count, bits })
+                count(program, &result, bits).map(|count| BitCount { count, bits })
             })
         })
         .collect()

@@ -775,7 +775,7 @@ fn a_constant_holding_a_product_widens_its_fields() {
 
     let facts = barb::test_support::analyze(&source);
     assert_eq!(
-        facts.field(&source, pair_ctor, 0),
+        facts.field_bounds(&source, pair_ctor, 0),
         barb::Bounds {
             low: 0,
             high: Some(200)
@@ -843,9 +843,9 @@ fn a_product_field_grown_by_recursion_is_held_whole() {
     let facts = barb::test_support::analyze(&source);
     // The walk settles, and the total's field widened to anything on the
     // way; the count beside it stays nought.
-    assert_eq!(facts.answers(main), barb::Bounds::at(0));
-    assert_eq!(facts.field(&source, s, 1).width(), None);
-    assert_eq!(facts.field(&source, s, 0), barb::Bounds::at(0));
+    assert_eq!(facts.result_bounds(main), barb::Bounds::at(0));
+    assert_eq!(facts.field_bounds(&source, s, 1).width(), None);
+    assert_eq!(facts.field_bounds(&source, s, 0), barb::Bounds::at(0));
     let machine = lower_built(&source, &Routines::builtin().with_word(64)).unwrap();
     assert_eq!(run(&machine, named(&machine, "run")), [BigUint::from(40u8)]);
 }

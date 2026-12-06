@@ -555,14 +555,14 @@ impl Octagon {
         // only the rows its constraints reach: the rows it left as it found
         // them are the same in both, compared far faster than joined.
         let side = self.side.max(1);
-        for (held, other) in self
+        for (stored, other) in self
             .entries
             .chunks_mut(side)
             .zip(other.entries.chunks(side))
         {
-            if held != other {
-                for (held, other) in held.iter_mut().zip(other) {
-                    *held = (*held).max(*other);
+            if stored != other {
+                for (stored, other) in stored.iter_mut().zip(other) {
+                    *stored = (*stored).max(*other);
                 }
             }
         }
@@ -1010,9 +1010,9 @@ mod tests {
         );
         // What comes in is closed; only what widening makes of it is not.
         assert!(entry.close());
-        let mut held = entry.clone();
+        let mut stored = entry.clone();
         for _ in 0..8 {
-            let mut walked = held.clone();
+            let mut walked = stored.clone();
             assert!(walked.close());
             // The round's step: the rest is at least one, and each moves.
             assert!(walked.add(Constraint::least(rest, 1)));
@@ -1025,13 +1025,13 @@ mod tests {
             assert!(stepped.close());
             let mut next = entry.clone();
             next.join(&stepped);
-            let previous = held.clone();
-            held.widen(&next);
-            if held == previous {
+            let previous = stored.clone();
+            stored.widen(&next);
+            if stored == previous {
                 break;
             }
         }
-        let mut closed = held.clone();
+        let mut closed = stored.clone();
         assert!(closed.close());
         assert_eq!(
             closed.bounds(count),
@@ -1046,8 +1046,8 @@ mod tests {
     /// widest to none; a least that falls goes to nought.
     #[test]
     fn widening_goes_to_machine_widths() {
-        let mut held = Octagon::top(1);
-        held.bound(0, Bounds::at(300));
+        let mut stored = Octagon::top(1);
+        stored.bound(0, Bounds::at(300));
         let mut found = Octagon::top(1);
         found.bound(
             0,
@@ -1056,9 +1056,9 @@ mod tests {
                 high: Some(301),
             },
         );
-        held.widen(&found);
+        stored.widen(&found);
         assert_eq!(
-            held.bounds(0),
+            stored.bounds(0),
             Bounds {
                 low: 0,
                 high: Some(u64::from(u16::MAX))
@@ -1066,12 +1066,12 @@ mod tests {
         );
         let mut beyond = Octagon::top(1);
         beyond.bound(0, Bounds::at(u64::MAX));
-        held.widen(&beyond);
-        assert_eq!(held.bounds(0).high, Some(u64::MAX));
+        stored.widen(&beyond);
+        assert_eq!(stored.bounds(0).high, Some(u64::MAX));
         let mut endless = Octagon::top(1);
         endless.bound(0, Bounds::ANY);
-        held.widen(&endless);
-        assert_eq!(held.bounds(0), Bounds::ANY);
+        stored.widen(&endless);
+        assert_eq!(stored.bounds(0), Bounds::ANY);
     }
 
     /// Introducing a forgotten variable's bounds closes as adding them does.

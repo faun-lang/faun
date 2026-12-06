@@ -183,7 +183,7 @@ fn an_early_exit_refines_the_continuation() {
         matches!(program.expr(*expr), barb::Expr::Call(called, _) if facts.operation(called) == Some(barb::Operation::Add))
     }).expect("runtime addition");
     assert_eq!(
-        facts.held(sum),
+        facts.expression_bounds(sum),
         barb::Bounds {
             low: 0,
             high: Some(2)

@@ -189,9 +189,9 @@ fn walk<'a>(
 fn accumulator(program: &Program, id: FnId, facts: &[Option<Operation>]) -> Option<Operation> {
     let normal = walk(program, id, facts, 4)?;
     let [a, b, place, built] = [0, 1, 2, 3].map(Term::Variable);
-    let from_nought =
+    let zero_input =
         canonical(normal.run(vec![zero(), b.clone(), place.clone(), built.clone()])?);
-    let to_nought =
+    let zero_output =
         canonical(normal.run(vec![succ(a.clone()), zero(), place.clone(), built.clone()])?);
     let bit = halving(&normal)?;
     let two = Term::Number(BigUint::from(2u8));
@@ -208,7 +208,7 @@ fn accumulator(program: &Program, id: FnId, facts: &[Option<Operation>]) -> Opti
             } else {
                 (sum_with(product(&b)), sum_with(product(&succ(a.clone()))))
             };
-            let answers = BITS.map(|(x, y)| {
+            let results = BITS.map(|(x, y)| {
                 let set = op.calculate(&BigUint::from(x), &BigUint::from(y));
                 if set.is_some_and(|n| !n.is_zero()) {
                     place.clone()
@@ -216,7 +216,7 @@ fn accumulator(program: &Program, id: FnId, facts: &[Option<Operation>]) -> Opti
                     zero()
                 }
             });
-            from_nought == from && to_nought == to && table == answers
+            zero_input == from && zero_output == to && table == results
         })
 }
 
@@ -628,9 +628,9 @@ impl<'a> Normal<'a> {
     /// popped after, rather than every local copied for each arm.
     fn body(&self, body: Body, locals: &mut Vec<Term>, fuel: &mut u32) -> Option<Term> {
         let mark = locals.len();
-        let answer = self.bound(body, locals, fuel);
+        let result = self.bound(body, locals, fuel);
         locals.truncate(mark);
-        answer
+        result
     }
     fn bound(&self, body: Body, locals: &mut Vec<Term>, fuel: &mut u32) -> Option<Term> {
         for &binding in self.program.bindings(body.bindings) {
@@ -717,9 +717,9 @@ impl<'a> Normal<'a> {
                 .find(|arm| arm.ctor == ctor)?;
             let mark = locals.len();
             locals.extend(fields);
-            let answer = self.body(arm.body, locals, fuel);
+            let result = self.body(arm.body, locals, fuel);
             locals.truncate(mark);
-            return answer;
+            return result;
         }
         // Only an enum can be normalized without knowing its value;
         // fields of an unknown inductive value have no substitution.

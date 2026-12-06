@@ -259,7 +259,7 @@ impl Bounds {
             && match (self.high, other.high) {
                 (_, None) => true,
                 (None, Some(_)) => false,
-                (Some(held), Some(other)) => held <= other,
+                (Some(bounds), Some(other)) => bounds <= other,
             }
     }
 }

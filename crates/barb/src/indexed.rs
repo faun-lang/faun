@@ -31,7 +31,7 @@ use rustc_hash::FxHashMap as HashMap;
 
 use super::copy::{self, Scope};
 use super::facts::Recognised;
-use super::split::{Handed, scoped, self_calls};
+use super::split::{RecursiveArgument, scoped, self_calls};
 use super::{
     Arm, Atom, Body, ConstantView, CtorId, Expr, ExprId, FnId, Local, Operation, Program,
     SequenceOperation, TypeShape, type_shape, walk,
@@ -58,17 +58,17 @@ pub(crate) fn positions(program: &mut Program) {
         program,
     };
     let count = indexed.program.functions().len();
-    let mut made: Vec<FnId> = (0..count)
+    let mut affected: Vec<FnId> = (0..count)
         .map(FnId::at)
         .filter(|&id| indexed.rewrite(id))
         .collect();
     // Each element is worked out where it is read.
     let copies: Vec<FnId> = indexed.copies.values().copied().collect();
     super::normalize::reinline(indexed.program, &copies);
-    made.extend(copies);
-    made.sort_unstable();
-    made.dedup();
-    super::normalize::resimplify(indexed.program, &made);
+    affected.extend(copies);
+    affected.sort_unstable();
+    affected.dedup();
+    super::normalize::resimplify(indexed.program, &affected);
 }
 
 /// A walk building a list a position at a time, as [`Indexed::producer`]
@@ -108,7 +108,7 @@ type ListReads = (Reader, Vec<(usize, Atom)>, bool);
 struct Read {
     copy: FnId,
     /// What the walk was handed, its count and the rest.
-    made: Vec<Atom>,
+    producer_inputs: Vec<Atom>,
     count: Atom,
     kept: Vec<Atom>,
     element: Element,
@@ -139,8 +139,11 @@ impl Read {
                     .iter()
                     .position(|&atom| atom == UNREAD)
                     .expect("the list");
-                let handed = handed_for(&args, at, &self.made);
-                Expr::Call(self.copy, program.terms.hold_atoms(handed.into_iter()))
+                let updated_args = replace_argument(&args, at, &self.producer_inputs);
+                Expr::Call(
+                    self.copy,
+                    program.terms.store_atoms(updated_args.into_iter()),
+                )
             }
             Expr::Call(callee, args)
                 if Some(callee) == reads.length && program.atoms(args) == [UNREAD] =>
@@ -152,7 +155,9 @@ impl Read {
             {
                 let position = program.atoms(args)[1];
                 dropped.insert(scope.level, position);
-                let compared = program.terms.hold_atoms([position, self.count].into_iter());
+                let compared = program
+                    .terms
+                    .store_atoms([position, self.count].into_iter());
                 Expr::Call(self.less.0, compared)
             }
             Expr::Match(on, arms) if dropped.contains_key(&on.0.index()) => {
@@ -193,9 +198,9 @@ impl Read {
         let (nil, cons) = (body(empty), body(push));
         let mut at_position = self.kept.clone();
         at_position.push(position);
-        let worked = program.terms.hold_atoms(at_position.into_iter());
+        let worked = program.terms.store_atoms(at_position.into_iter());
         let head = program.terms.push(Expr::Call(self.element.id, worked));
-        let none = program.terms.hold_atoms(std::iter::empty());
+        let none = program.terms.store_atoms(std::iter::empty());
         let rest = program.terms.push(Expr::Con(empty, none));
         let mut bindings = if recursive == 1 {
             vec![head, rest]
@@ -203,7 +208,7 @@ impl Read {
             vec![rest, head]
         };
         bindings.extend_from_slice(program.bindings(cons.bindings));
-        let found = program.terms.hold_body(&bindings, cons.tail);
+        let found = program.terms.store_body(&bindings, cons.tail);
         let mut arms = [
             Arm {
                 ctor: yes,
@@ -215,17 +220,17 @@ impl Read {
             },
         ];
         arms.sort_by_key(|arm| program.tag(arm.ctor));
-        Expr::Match(on, program.terms.hold_arms(&arms))
+        Expr::Match(on, program.terms.store_arms(&arms))
     }
 }
 
 /// `args` with what is at `at` replaced by `made`.
-fn handed_for<T: Copy>(args: &[T], at: usize, made: &[T]) -> Vec<T> {
-    let mut handed = Vec::with_capacity(args.len() + made.len());
-    handed.extend_from_slice(&args[..at]);
-    handed.extend_from_slice(made);
-    handed.extend_from_slice(&args[at + 1..]);
-    handed
+fn replace_argument<T: Copy>(args: &[T], at: usize, replacement: &[T]) -> Vec<T> {
+    let mut updated_args = Vec::with_capacity(args.len() + replacement.len());
+    updated_args.extend_from_slice(&args[..at]);
+    updated_args.extend_from_slice(replacement);
+    updated_args.extend_from_slice(&args[at + 1..]);
+    updated_args
 }
 
 /// The step of the walk `producer`, counting `nat` down: its arm for a
@@ -248,7 +253,7 @@ struct Site {
     args: super::Range,
     producer: FnId,
     /// What the walk was handed, but the list it started from.
-    made: Vec<Atom>,
+    producer_inputs: Vec<Atom>,
 }
 
 struct Indexed<'a> {
@@ -266,7 +271,7 @@ impl Indexed<'_> {
     /// Send each site in `id`'s body to its reader's copy, answering
     /// whether there was one.
     fn rewrite(&mut self, id: FnId) -> bool {
-        if self.recognised.answered(id) {
+        if self.recognised.is_recognised(id) {
             return false;
         }
         let Some(body) = self.program.function(id).body() else {
@@ -280,9 +285,10 @@ impl Indexed<'_> {
                 continue;
             };
             let args = self.program.atoms(site.args).to_vec();
-            let handed = handed_for(&args, site.list, &site.made);
-            let handed = self.program.terms.hold_atoms(handed.into_iter());
-            self.program.write(site.call, Expr::Call(copy, handed));
+            let updated_args = replace_argument(&args, site.list, &site.producer_inputs);
+            let updated_args = self.program.terms.store_atoms(updated_args.into_iter());
+            self.program
+                .write(site.call, Expr::Call(copy, updated_args));
             rewrote = true;
         }
         rewrote
@@ -317,13 +323,13 @@ impl Indexed<'_> {
         reason = "each condition of the site is one early return, read in order"
     )]
     fn site(&mut self, body: Body, base: usize, level: usize, expr: ExprId) -> Option<Site> {
-        let Expr::Call(producer, made) = self.program.expr(expr) else {
+        let Expr::Call(producer, producer_inputs) = self.program.expr(expr) else {
             return None;
         };
         let shape = self.producer(producer)?;
-        let made = self.program.atoms(made).to_vec();
+        let producer_inputs = self.program.atoms(producer_inputs).to_vec();
         // Built from nothing: the list it starts from is the empty one.
-        if !self.empty(producer, shape.acc, body, base, made[shape.acc]) {
+        if !self.empty(producer, shape.acc, body, base, producer_inputs[shape.acc]) {
             return None;
         }
         // Read once after it is made, by a call handing it on once.
@@ -350,7 +356,7 @@ impl Indexed<'_> {
             .iter()
             .position(|atom| atom.0.index() == level)?;
         self.reader(reader, list)?;
-        let made = made
+        let producer_inputs = producer_inputs
             .iter()
             .enumerate()
             .filter(|&(at, _)| at != shape.acc)
@@ -362,7 +368,7 @@ impl Indexed<'_> {
             list,
             args,
             producer,
-            made,
+            producer_inputs,
         })
     }
 
@@ -404,7 +410,8 @@ impl Indexed<'_> {
     }
 
     fn find_producer(&self, id: FnId) -> Option<Producer> {
-        if self.recognised.answered(id) || !self.pure.get(id.index()).copied().unwrap_or(false) {
+        if self.recognised.is_recognised(id) || !self.pure.get(id.index()).copied().unwrap_or(false)
+        {
             return None;
         }
         let program = &*self.program;
@@ -519,7 +526,7 @@ impl Indexed<'_> {
         reason = "each condition of the reader is one early return, read in order"
     )]
     fn find_reader(&self, id: FnId, list: usize) -> Option<Reader> {
-        if self.recognised.answered(id) {
+        if self.recognised.is_recognised(id) {
             return None;
         }
         let program = &*self.program;
@@ -536,18 +543,18 @@ impl Indexed<'_> {
         };
         let (reader, drops, goes_on) = self.list_reads(id, body, list)?;
         // Every call of itself hands the list on where it took it.
-        let handed_on = walk::within(program, body).all(|expr| match program.expr(expr) {
+        let forwards_list = walk::within(program, body).all(|expr| match program.expr(expr) {
             Expr::Call(callee, args) if callee == id => {
                 program.atoms(args)[list] == Atom(Local::at(list))
             }
             _ => true,
         });
-        if !handed_on || drops.len() > 1 {
+        if !forwards_list || drops.len() > 1 {
             return None;
         }
         // What dropping leaves is taken apart at once, its rest unread.
         if let Some(&(level, _)) = drops.first()
-            && !self.taken_apart(body, arity, level, (empty, push, recursive))
+            && !self.destructures(body, arity, level, (empty, push, recursive))
         {
             return None;
         }
@@ -558,7 +565,10 @@ impl Indexed<'_> {
                 return None;
             }
             let calls = self_calls(program, &self.recognised, id, body);
-            if !calls.iter().all(|call| call[at] == Handed::Step(at)) {
+            if !calls
+                .iter()
+                .all(|call| call[at] == RecursiveArgument::Step(at))
+            {
                 return None;
             }
         }
@@ -621,7 +631,7 @@ impl Indexed<'_> {
     /// Whether the binding at `level` of `id`'s body, which drops a
     /// position, is read only by one match taking it apart, whose rest it
     /// leaves unread.
-    fn taken_apart(
+    fn destructures(
         &self,
         body: Body,
         arity: usize,
@@ -689,15 +699,15 @@ impl Indexed<'_> {
         let mut scope = Scope::at(kept.len() + 1);
         let mut locals = vec![UNREAD; params.len() + 1];
         for (place, &at) in kept.iter().enumerate() {
-            let held = Atom(Local::at(place));
+            let element = Atom(Local::at(place));
             locals[at] = if shape.up[at] {
                 let add = add
                     .filter(|&add| program.params(add) == [params[at], nat])
                     .expect("a step is a recognized sum");
-                let operands = program.terms.hold_atoms([held, position].into_iter());
+                let operands = program.terms.store_atoms([element, position].into_iter());
                 copy::push(program, &mut scope, Expr::Call(add, operands))
             } else {
-                held
+                element
             };
         }
         // What the step appends, and going on, become that element.
@@ -715,12 +725,12 @@ impl Indexed<'_> {
                 expr
             }
         };
-        let answer = copy::into(program, step, locals, &mut scope, Some(&mut edit));
-        let body = copy::close(program, scope, answer);
+        let result = copy::into(program, step, locals, &mut scope, Some(&mut edit));
+        let body = copy::close(program, scope, result);
         program.replace_bodies(vec![(id, body)]);
-        let made = Element { id };
-        self.elements.insert(producer, made);
-        made
+        let element = Element { id };
+        self.elements.insert(producer, element);
+        element
     }
 
     /// The definition recognized as a sum, where there is one.
@@ -757,7 +767,7 @@ impl Indexed<'_> {
             .collect();
         let originals = program.params(site.reader).to_vec();
         let item = originals[site.list];
-        let types = handed_for(&originals, site.list, &made_types);
+        let types = replace_argument(&originals, site.list, &made_types);
         let name = format!(
             "{}.{}",
             program.name(program.function(site.reader).name),
@@ -768,7 +778,7 @@ impl Indexed<'_> {
         // The reader's parameters, its list standing for nothing it may
         // read, and what the walk was handed in its place.
         let all: Vec<Atom> = (0..types.len()).map(|at| Atom(Local::at(at))).collect();
-        let made = all[site.list..site.list + made_types.len()].to_vec();
+        let producer_inputs = all[site.list..site.list + made_types.len()].to_vec();
         let mut locals = all[..site.list].to_vec();
         locals.push(UNREAD);
         locals.extend_from_slice(&all[site.list + made_types.len()..]);
@@ -777,14 +787,14 @@ impl Indexed<'_> {
         let count_at = shape.count - usize::from(shape.acc < shape.count);
         let read = Read {
             copy: id,
-            count: made[count_at],
-            kept: made
+            count: producer_inputs[count_at],
+            kept: producer_inputs
                 .iter()
                 .enumerate()
                 .filter(|&(at, _)| at != count_at)
                 .map(|(_, &atom)| atom)
                 .collect(),
-            made,
+            producer_inputs,
             element,
             less,
             item,

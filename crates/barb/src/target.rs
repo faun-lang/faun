@@ -8,7 +8,7 @@
 //! an instruction there or a body walked is the machine tier's to choose.
 
 use super::split::Counted;
-use super::{Assumed, Bounds, Holds};
+use super::{Assumed, Bounds, ExternalValueBounds};
 
 /// What a target says of a program's values from outside it, and of its
 /// machine, as Barb reads them.
@@ -23,10 +23,10 @@ pub struct Target {
     pub longest: u64,
     /// What each routine a declaration with no body reaches answers, by the
     /// routine's name. A routine not named here could answer anything.
-    pub routines: Vec<(String, Holds)>,
+    pub routines: Vec<(String, ExternalValueBounds)>,
     /// What the target hands the entry, one for each of its parameters: a
     /// Faun program's entry takes one, the host.
-    pub entry: Vec<Holds>,
+    pub entry: Vec<ExternalValueBounds>,
 }
 
 impl Target {
@@ -39,7 +39,7 @@ impl Target {
                 low: 0,
                 high: Some(self.longest),
             }),
-            handed_length: self.handed_length().map(|most| Bounds {
+            forwarded_length_bound: self.forwarded_length_bound().map(|most| Bounds {
                 low: 0,
                 high: Some(most),
             }),
@@ -50,7 +50,7 @@ impl Target {
     /// The most a number handed on as a list's length can be, where what is
     /// worked out of one still fits a word with room to spare: sixteen bits
     /// above the longest list's length.
-    pub(crate) fn handed_length(&self) -> Option<u64> {
+    pub(crate) fn forwarded_length_bound(&self) -> Option<u64> {
         let bits = u16::try_from(u64::BITS - self.longest.leading_zeros()).ok()?;
         (bits + 16 <= self.word).then_some(self.longest)
     }

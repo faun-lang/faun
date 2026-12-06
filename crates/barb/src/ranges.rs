@@ -33,7 +33,7 @@
 //! without a last step, an argument from outside -- it says so and the
 //! tiers below hold what they must.
 
-use super::Holds;
+use super::ExternalValueBounds;
 use super::model::{CtorId, FnId, TypeId};
 use super::octagon::Octagon;
 use super::program::Program;
@@ -49,12 +49,12 @@ pub(super) struct Ranges {
     pub matched: Vec<Bounds>,
     pub arguments: Vec<Vec<Bounds>>,
     /// What each definition is handed, by definition.
-    pub takes: Vec<Vec<Bounds>>,
+    pub parameter_bounds: Vec<Vec<Bounds>>,
     /// Whether anything calls each definition, by definition: one nothing
     /// calls is handed nothing, and what it reads is said to be anything.
     pub called: Vec<bool>,
     /// And what each answers.
-    pub answers: Vec<Bounds>,
+    pub result_bounds: Vec<Bounds>,
     /// What each constructor field holds, by its place in the field pool.
     pub fields: Vec<Bounds>,
 }
@@ -85,17 +85,20 @@ pub(super) fn fields(
 /// reached is a term nothing knows, and so is a parameter nothing was ever
 /// handed.
 fn mapped(program: &Program, solution: Solution) -> Ranges {
-    let called = solution.takes.iter().map(Option::is_some).collect();
-    let takes = solution
-        .takes
+    let known = |bounds: Vec<Bounds>| {
+        bounds
+            .into_iter()
+            .map(|bounds| anything(Some(bounds)))
+            .collect()
+    };
+    let parameters = solution.parameter_bounds;
+    let called = parameters.iter().map(Option::is_some).collect();
+    let parameter_bounds = parameters
         .into_iter()
         .enumerate()
-        .map(|(at, takes)| {
+        .map(|(at, bounds)| {
             let params = program.params(FnId::at(at)).len();
-            takes.map_or_else(
-                || vec![Bounds::ANY; params],
-                |takes| takes.into_iter().map(|held| anything(Some(held))).collect(),
-            )
+            bounds.map_or_else(|| vec![Bounds::ANY; params], known)
         })
         .collect();
     let mut fields: Vec<_> = solution.slots.into_iter().map(anything).collect();
@@ -109,14 +112,13 @@ fn mapped(program: &Program, solution: Solution) -> Ranges {
             fields[slot(program, cons, recursive)] = Bounds::ANY;
         }
     }
-    let known = |held: Vec<Bounds>| held.into_iter().map(|held| anything(Some(held))).collect();
     Ranges {
         terms: known(solution.terms),
         matched: known(solution.matched),
         arguments: solution.arguments.into_iter().map(known).collect(),
-        takes,
+        parameter_bounds,
         called,
-        answers: solution.answers.into_iter().map(anything).collect(),
+        result_bounds: solution.result_bounds.into_iter().map(anything).collect(),
         fields,
     }
 }
@@ -125,9 +127,9 @@ fn mapped(program: &Program, solution: Solution) -> Ranges {
 /// name's ignorance does not spread to every name that calls it; what comes
 /// out is read by a tier that has to hold something, and nothing known
 /// there means anything at all.
-const fn anything(held: Option<Bounds>) -> Bounds {
-    match held {
-        Some(held) if !held.is_nothing() => held,
+const fn anything(bounds: Option<Bounds>) -> Bounds {
+    match bounds {
+        Some(bounds) if !bounds.is_nothing() => bounds,
         _ => Bounds::ANY,
     }
 }
@@ -142,9 +144,9 @@ const fn anything(held: Option<Bounds>) -> Bounds {
 pub(crate) struct Assumed {
     /// What each routine a declaration with no body reaches answers, by the
     /// routine's name.
-    pub routines: Vec<(String, Holds)>,
+    pub routines: Vec<(String, ExternalValueBounds)>,
     /// What the entry is handed, by parameter.
-    pub entry: Vec<Holds>,
+    pub entry: Vec<ExternalValueBounds>,
     /// What any sequence's length can be, where anything says.
     pub length: Option<Bounds>,
     /// What a number handed on as a list's length can be, where a target
@@ -152,7 +154,7 @@ pub(crate) struct Assumed {
     /// what is worked out of a length still fits a word with room to spare;
     /// where a length is nearly a word, a product of one is wider than a
     /// word, and worked out a word at a time rather than as a natural.
-    pub handed_length: Option<Bounds>,
+    pub forwarded_length_bound: Option<Bounds>,
     /// How many bits a target's word holds, where a target says: a list's
     /// number wider than a word is held as a natural would be, so a list
     /// of such numbers is held as one of naturals is.
@@ -162,22 +164,26 @@ pub(crate) struct Assumed {
 impl Assumed {
     /// What a call of `id`, a declaration with no body, answers: what is
     /// said of the routine it reaches, and anything where nothing is.
-    pub(super) fn answered<'a>(&'a self, program: &'a Program, id: FnId) -> (&'a Holds, &'a str) {
+    pub(super) fn external_result<'a>(
+        &'a self,
+        program: &'a Program,
+        id: FnId,
+    ) -> (&'a ExternalValueBounds, &'a str) {
         let name = program
             .function(id)
             .provider()
             .map_or("", |symbol| program.name(symbol));
-        let holds = self
+        let bounds = self
             .routines
             .iter()
             .find(|(routine, _)| routine == name)
-            .map_or(&Holds::Anything, |(_, holds)| holds);
-        (holds, name)
+            .map_or(&ExternalValueBounds::Anything, |(_, bounds)| bounds);
+        (bounds, name)
     }
 
     /// What the entry's parameter `at` is handed.
-    pub(super) fn handed(&self, at: usize) -> &Holds {
-        self.entry.get(at).unwrap_or(&Holds::Anything)
+    pub(super) fn entry_parameter(&self, at: usize) -> &ExternalValueBounds {
+        self.entry.get(at).unwrap_or(&ExternalValueBounds::Anything)
     }
 }
 

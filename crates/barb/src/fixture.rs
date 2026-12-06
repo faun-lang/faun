@@ -200,10 +200,10 @@ impl Library {
 }
 
 /// A comparison written as its four clauses: both nought, nought against
-/// more, more against nought, and a step down on both sides. `answers` are
+/// more, more against nought, and a step down on both sides. `constructors` are
 /// the tags for the first three.
-fn compare(p: &mut Program, id: FnId, (nat, zero): (TypeId, CtorId), answers: [CtorId; 3]) {
-    let [both, below, above] = answers;
+fn compare(p: &mut Program, id: FnId, (nat, zero): (TypeId, CtorId), constructors: [CtorId; 3]) {
+    let [both, below, above] = constructors;
     p.define(id, |b, args| {
         b.match_(args[0], nat, |b, ctor, left| {
             let left_zero = ctor == zero;
@@ -230,28 +230,28 @@ pub fn enter(program: &mut Program, roots: &[FnId]) -> FnId {
         .iter()
         .map(|&id| program.function(id).result)
         .collect();
-    let answers = program.declare_type("Entered");
-    program.define_type(answers, &[("Entered", &results)]);
-    let answer = program.ctor_at(answers, 0);
+    let result_type = program.declare_type("Entered");
+    program.define_type(result_type, &[("Entered", &results)]);
+    let result_ctor = program.ctor_at(result_type, 0);
     let params: Vec<TypeId> = roots
         .iter()
         .flat_map(|&id| program.params(id).to_vec())
         .collect();
     let counts: Vec<usize> = roots.iter().map(|&id| program.params(id).len()).collect();
-    let entry = program.declare("enter", &params, answers);
+    let entry = program.declare("enter", &params, result_type);
     let roots = roots.to_vec();
     program.define(entry, |b, args| {
-        let mut taken = 0;
-        let answered: Vec<_> = roots
+        let mut offset = 0;
+        let call_results: Vec<_> = roots
             .iter()
             .zip(&counts)
             .map(|(&root, &count)| {
-                let called = b.call(root, &args[taken..taken + count]);
-                taken += count;
+                let called = b.call(root, &args[offset..offset + count]);
+                offset += count;
                 called
             })
             .collect();
-        b.con(answer, &answered)
+        b.con(result_ctor, &call_results)
     });
     program.set_entry(entry);
     entry

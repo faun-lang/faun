@@ -8,11 +8,11 @@
 //! is opaque to it, so this narrows their operands by intervals alone,
 //! wherever an answer is narrowed (`notes/machine/ranges.md`).
 //!
-//! Each rule answers, given the answer `r = a op b` lies within `held` and
+//! Each rule answers, given the answer `r = a op b` lies within `result_bounds` and
 //! its operands within `a` and `b`, intervals each operand must lie within
 //! for that to be so. A rule may give back what it was given; it must
 //! never give less than every operand value for which the answer is in
-//! `held`, since a bound too narrow compiles a word that can overflow.
+//! `result_bounds`, since a bound too narrow compiles a word that can overflow.
 
 use super::facts::Operation;
 use crate::Bounds;
@@ -98,7 +98,7 @@ const fn log_ceiling(base: u128, n: u128) -> u128 {
     exponent
 }
 
-/// Intervals `a` and `b` lie within where `a op b` lies within `held`, or
+/// Intervals `a` and `b` lie within where `a op b` lies within `result_bounds`, or
 /// nothing where no rule says anything.
 #[expect(
     clippy::too_many_lines,
@@ -106,13 +106,13 @@ const fn log_ceiling(base: u128, n: u128) -> u128 {
 )]
 pub(super) fn operands(
     op: Operation,
-    held: Bounds,
+    result_bounds: Bounds,
     (a, b): (Bounds, Bounds),
 ) -> Option<(Bounds, Bounds)> {
-    if held.is_nothing() || a.is_nothing() || b.is_nothing() {
+    if result_bounds.is_nothing() || a.is_nothing() || b.is_nothing() {
         return None;
     }
-    let (rl, rh) = (low(held), high(held));
+    let (rl, rh) = (low(result_bounds), high(result_bounds));
     match op {
         // `r = a + b`: `a = r - b`.
         Operation::Add => Some((
@@ -319,12 +319,12 @@ mod tests {
         let mut powers = std::collections::BTreeMap::new();
         for _ in 0..1200 {
             let op = operations[random.next(operations.len())];
-            let (a, b, held) = (
+            let (a, b, result_bounds) = (
                 interval(&mut random, &values),
                 interval(&mut random, &values),
                 interval(&mut random, &values),
             );
-            let Some((narrow_a, narrow_b)) = operands(op, held, (a, b)) else {
+            let Some((narrow_a, narrow_b)) = operands(op, result_bounds, (a, b)) else {
                 continue;
             };
             for x in values.iter().filter(|x| contains(a, x)) {
@@ -332,7 +332,7 @@ mod tests {
                     // A power past what `calculate` works out is past any
                     // bound too.
                     let calculated;
-                    let answer = if op == Operation::Pow {
+                    let result = if op == Operation::Pow {
                         powers
                             .entry((x, y))
                             .or_insert_with(|| op.calculate(x, y))
@@ -341,16 +341,16 @@ mod tests {
                         calculated = op.calculate(x, y);
                         calculated.as_ref()
                     };
-                    let Some(answer) = answer else {
+                    let Some(result) = result else {
                         continue;
                     };
-                    if !contains(held, answer) {
+                    if !contains(result_bounds, result) {
                         continue;
                     }
                     checked += 1;
                     assert!(
                         contains(narrow_a, x) && contains(narrow_b, y),
-                        "{op:?} {x} {y} = {answer} in {held:?}: {a:?} {b:?} narrowed to {narrow_a:?} {narrow_b:?}"
+                        "{op:?} {x} {y} = {result} in {result_bounds:?}: {a:?} {b:?} narrowed to {narrow_a:?} {narrow_b:?}"
                     );
                 }
             }
@@ -361,33 +361,33 @@ mod tests {
     #[test]
     fn a_power_bounds_its_exponent() {
         let two = Bounds::at(2);
-        let held = Bounds {
+        let result_bounds = Bounds {
             low: 0,
             high: Some(1 << 20),
         };
-        let (_, exponent) = operands(Operation::Pow, held, (two, Bounds::ANY)).unwrap();
+        let (_, exponent) = operands(Operation::Pow, result_bounds, (two, Bounds::ANY)).unwrap();
         assert_eq!(exponent.high, Some(20));
         // A base of nought or one says nothing of its exponent.
         let small = Bounds {
             low: 0,
             high: Some(1),
         };
-        let (_, exponent) = operands(Operation::Pow, held, (small, Bounds::ANY)).unwrap();
+        let (_, exponent) = operands(Operation::Pow, result_bounds, (small, Bounds::ANY)).unwrap();
         assert_eq!(exponent, Bounds::ANY);
     }
 
     #[test]
     fn a_product_bounds_a_factor_by_the_other() {
-        let held = Bounds {
+        let result_bounds = Bounds {
             low: 0,
             high: Some(99),
         };
-        let (x, _) = operands(Operation::Mul, held, (Bounds::ANY, Bounds::at(8))).unwrap();
+        let (x, _) = operands(Operation::Mul, result_bounds, (Bounds::ANY, Bounds::at(8))).unwrap();
         assert_eq!(x.high, Some(12));
         // A factor that may be nought bounds nothing.
         let (x, _) = operands(
             Operation::Mul,
-            held,
+            result_bounds,
             (
                 Bounds::ANY,
                 Bounds {
@@ -402,11 +402,11 @@ mod tests {
 
     #[test]
     fn a_quotient_bounds_its_dividend() {
-        let held = Bounds {
+        let result_bounds = Bounds {
             low: 0,
             high: Some(9),
         };
-        let (x, _) = operands(Operation::Div, held, (Bounds::ANY, Bounds::at(8))).unwrap();
+        let (x, _) = operands(Operation::Div, result_bounds, (Bounds::ANY, Bounds::at(8))).unwrap();
         assert_eq!(x.high, Some(79));
     }
 

@@ -70,15 +70,20 @@ impl Program {
     }
 
     /// Which definitions `entry` reaches, going into answered definitions'
-    /// bodies only where `answered` says to.
-    fn reached(&self, entry: FnId, facts: Option<&Facts>, answered: bool) -> Vec<bool> {
+    /// bodies only where `include_intrinsic_bodies` says to.
+    fn reached(
+        &self,
+        entry: FnId,
+        facts: Option<&Facts>,
+        include_intrinsic_bodies: bool,
+    ) -> Vec<bool> {
         let mut reached = vec![false; self.functions().len()];
         let mut waiting = vec![entry];
         while let Some(id) = waiting.pop() {
             if std::mem::replace(&mut reached[id.index()], true) {
                 continue;
             }
-            if !answered && self.answered_as(id, facts).is_some() {
+            if !include_intrinsic_bodies && self.operation_name(id, facts).is_some() {
                 continue;
             }
             let Some(body) = self.function(id).body() else {
@@ -139,8 +144,8 @@ impl Program {
             params.join(", "),
             self.name(self.type_(function.result).name)
         );
-        if let Some(answered) = self.answered_as(id, facts) {
-            let _ = writeln!(out, " <{answered}>");
+        if let Some(operation) = self.operation_name(id, facts) {
+            let _ = writeln!(out, " <{operation}>");
             return;
         }
         match function.body() {
@@ -157,7 +162,7 @@ impl Program {
     /// the IEEE 754 operation it is recognized as, or, where `facts`
     /// are given, the operation it was recognized as. Its body is the
     /// operation's equations and says nothing new, so it is not rendered.
-    fn answered_as(&self, id: FnId, facts: Option<&Facts>) -> Option<String> {
+    fn operation_name(&self, id: FnId, facts: Option<&Facts>) -> Option<String> {
         if let Some(float) = self.function(id).float {
             return Some(float.to_string());
         }

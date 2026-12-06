@@ -139,7 +139,7 @@ fn large_arithmetic_does_not_expand_constructor_spines() {
         })
     });
 
-    let held = |magnitude| {
+    let value = |magnitude| {
         let mut program = program.clone();
         let number = program.intern_number(nat, magnitude).unwrap();
         let main = program.declare("main", &[], nat);
@@ -154,11 +154,11 @@ fn large_arithmetic_does_not_expand_constructor_spines() {
 
     // Small enough to work out: what is left is the answer, and nothing to
     // work it out with.
-    let small = held(3);
+    let small = value(3);
     assert!(small.contains("\n  6\n"), "{small}");
     assert!(!small.contains("add(v0, v0)"), "{small}");
 
-    let large = held(4_000_000);
+    let large = value(4_000_000);
     assert!(large.contains("\n  8000000\n"), "{large}");
     assert!(!large.contains("add(v0, v0)"), "{large}");
 }
@@ -196,11 +196,11 @@ fn a_round_is_every_name_that_goes_round_together() {
     p.set_entry(main);
 
     let order = calls::callees_first(p);
-    let at = |id: FnId| order.iter().position(|&held| held == id).unwrap();
+    let at = |id: FnId| order.iter().position(|&value| value == id).unwrap();
     assert!(round.iter().all(|&id| at(id) < at(main)), "{order:?}");
 
     let breakers = calls::breakers(p);
-    let kept = round.iter().filter(|id| breakers[id.index()]).count();
-    assert_eq!(kept, 1, "{breakers:?}");
+    let breaker_count = round.iter().filter(|id| breakers[id.index()]).count();
+    assert_eq!(breaker_count, 1, "{breakers:?}");
     assert!(!breakers[main.index()]);
 }

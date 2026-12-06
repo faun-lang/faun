@@ -29,7 +29,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
 use super::facts::{Operation, SequenceOperation};
-use super::numeric::{Answer, Arm, Block, Built, Field, Kind, Numeric, Term, Test, Var};
+use super::numeric::{Arm, Block, Built, Evaluation, Field, Kind, Numeric, Term, Test, Var};
 use super::octagon::{Bound, Constraint, Domain, INFINITE, node};
 use super::packs::{Layout, Place};
 use crate::Bounds;
@@ -43,15 +43,15 @@ const NARROWINGS: usize = 8;
 
 /// The most a parameter a definition counts down may be for a call of it
 /// to walk it apart, once for each step of the count: see
-/// [`FunctionWalk::apart`].
+/// [`FunctionWalk::try_specialize_call`].
 const COUNTED: u64 = 16;
 
 /// The most walks apart one walk of a definition may take.
-const APART: usize = 64;
+const SPECIALIZATION_BUDGET: usize = 64;
 
 /// How many times round narrowing goes again walking apart, once it has
-/// settled without: see [`FunctionWalk::apart`].
-const APART_NARROWINGS: usize = 3;
+/// settled without: see [`FunctionWalk::try_specialize_call`].
+const SPECIALIZATION_PASSES: usize = 3;
 
 /// An entry of what a definition is handed that no call has said yet:
 /// joining anything to it is that thing.
@@ -71,8 +71,8 @@ pub(super) struct Solution {
     pub arguments: Vec<Vec<Bounds>>,
     /// What each definition is handed, as its walk starts: `None` where
     /// nothing handed it all of them, or what it is handed cannot all hold.
-    pub takes: Vec<Option<Vec<Bounds>>>,
-    pub answers: Vec<Option<Bounds>>,
+    pub parameter_bounds: Vec<Option<Vec<Bounds>>>,
+    pub result_bounds: Vec<Option<Bounds>>,
     pub slots: Vec<Option<Bounds>>,
     /// How many times each definition was walked while the walk climbed.
     #[cfg(test)]
@@ -88,7 +88,7 @@ pub(super) struct Solution {
 )]
 pub(super) fn solve<D: Domain>(numeric: &Numeric) -> Solution {
     let plan = Plan::<D>::new(numeric, D::RELATES);
-    let mut held = Propagation::<D>::start(numeric);
+    let mut stored = Propagation::<D>::start(numeric);
     let count = numeric.functions.len();
 
     // A sweep walks what is waiting in order, going on past each to the
@@ -101,7 +101,7 @@ pub(super) fn solve<D: Domain>(numeric: &Numeric) -> Solution {
     loop {
         let next = waiting.range(after..).next().copied();
         let Some(next) = next.or_else(|| {
-            held.grown.sweep += 1;
+            stored.grown.sweep += 1;
             waiting.first().copied()
         }) else {
             break;
@@ -110,18 +110,18 @@ pub(super) fn solve<D: Domain>(numeric: &Numeric) -> Solution {
         let round = next.0;
         if !plan.goes_round[round] {
             after = (round, next.1 + 1);
-            let grown = once(numeric, &plan, &mut held, next.1);
+            let grown = once(numeric, &plan, &mut stored, next.1);
             waiting.extend(grown.into_iter().map(|at| (plan.rank[at], at)));
             continue;
         }
-        held.grown.enter(round);
+        stored.grown.enter(round);
         let mut at = next.1;
         loop {
-            let grown = once(numeric, &plan, &mut held, at);
+            let grown = once(numeric, &plan, &mut stored, at);
             waiting.extend(grown.into_iter().map(|at| (plan.rank[at], at)));
             let mut next = waiting.range((round, at + 1)..(round + 1, 0)).next();
             if next.is_none() {
-                held.grown.again();
+                stored.grown.again();
                 next = waiting.range((round, 0)..(round + 1, 0)).next();
             }
             let Some(&next) = next else {
@@ -130,32 +130,32 @@ pub(super) fn solve<D: Domain>(numeric: &Numeric) -> Solution {
             waiting.remove(&next);
             at = next.1;
         }
-        held.grown.round = None;
+        stored.grown.round = None;
         after = (round + 1, 0);
     }
 
     // Widening gives up more than recursion needs it to: a remainder of a
     // count that grew is still below its divisor, and what is handed that
     // remainder is too. Going round again from a bound that holds, without
-    // widening, only takes away what nothing reaches.
-    held.settled = true;
+    // widening, only parameter_bounds away what nothing reaches.
+    stored.settled = true;
     for _ in 0..NARROWINGS {
-        let next = narrowed(numeric, &plan, &held);
-        if next == held {
+        let next = narrowed(numeric, &plan, &stored);
+        if next == stored {
             break;
         }
-        held = next;
+        stored = next;
     }
     // Then a few times round walking definitions apart, each going down
     // from a bound that holds; not from the start, since what each call
     // answering less says can take many times round to settle.
-    held.apart = true;
-    for _ in 0..APART_NARROWINGS {
-        let next = narrowed(numeric, &plan, &held);
-        if next == held {
+    stored.apart = true;
+    for _ in 0..SPECIALIZATION_PASSES {
+        let next = narrowed(numeric, &plan, &stored);
+        if next == stored {
             break;
         }
-        held = next;
+        stored = next;
     }
 
     let mut arguments = vec![Vec::new(); numeric.terms];
@@ -168,7 +168,7 @@ pub(super) fn solve<D: Domain>(numeric: &Numeric) -> Solution {
         if let Some((_, found)) = walk(
             numeric,
             &plan,
-            &held,
+            &stored,
             at,
             (&mut terms, &mut matched),
             Some(&mut arguments),
@@ -176,7 +176,7 @@ pub(super) fn solve<D: Domain>(numeric: &Numeric) -> Solution {
             apart.extend(flattened(&found).apart);
         }
     }
-    let mut takes: Vec<Option<Vec<Bounds>>> = held
+    let mut parameter_bounds: Vec<Option<Vec<Bounds>>> = stored
         .entries
         .iter()
         .enumerate()
@@ -186,23 +186,23 @@ pub(super) fn solve<D: Domain>(numeric: &Numeric) -> Solution {
                 .map(|(state, _)| state.values)
         })
         .collect();
-    let mut answers = held.results;
+    let mut result_bounds = stored.results;
     // A definition walked apart for some calls is handed and answers what
     // each of those walks was and did, besides what its entry says.
-    for (at, taken, answer) in apart {
-        takes[at] = Some(match takes[at].take() {
-            Some(held) => held.iter().zip(&taken).map(|(a, b)| a.or(*b)).collect(),
+    for (at, taken, computed) in apart {
+        parameter_bounds[at] = Some(match parameter_bounds[at].take() {
+            Some(stored) => stored.iter().zip(&taken).map(|(a, b)| a.or(*b)).collect(),
             None => taken,
         });
-        answers[at] = Some(answers[at].map_or(answer, |held| held.or(answer)));
+        result_bounds[at] = Some(result_bounds[at].map_or(computed, |stored| stored.or(computed)));
     }
     Solution {
-        terms: held.terms,
-        matched: held.matched,
+        terms: stored.terms,
+        matched: stored.matched,
         arguments,
-        takes,
-        answers,
-        slots: held.fields,
+        parameter_bounds,
+        result_bounds,
+        slots: stored.fields,
         #[cfg(test)]
         walks: plan.walks.into_inner(),
     }
@@ -244,7 +244,7 @@ struct Plan<D> {
     /// The parameters each definition counts down: matched as a step, the
     /// rest handed to itself in their place. A definition going round
     /// alone and counting one down is walked apart by each call handing a
-    /// count small enough: see [`FunctionWalk::apart`].
+    /// count small enough: see [`FunctionWalk::try_specialize_call`].
     counts_down: Vec<Vec<usize>>,
     /// What a walk of each definition reads, through every walk apart
     /// within it.
@@ -253,7 +253,7 @@ struct Plan<D> {
     /// what it read is as it was.
     walked: RefCell<Vec<Option<Walked<D>>>>,
     /// Which calls have been walked apart, by term.
-    parted_sites: RefCell<Vec<bool>>,
+    specialized_sites: RefCell<Vec<bool>>,
     /// Each walk apart taken, by definition, kept for as long as what it
     /// read is as it was: see [`Kept`].
     kept: RefCell<Vec<Vec<Rc<Kept<D>>>>>,
@@ -277,9 +277,9 @@ impl<D: Domain> Plan<D> {
         let mut calls = vec![Vec::new(); count];
         let mut callers = vec![Vec::new(); count];
         let mut readers = vec![Vec::new(); numeric.slots];
-        let mut answers_read = vec![Vec::new(); count];
+        let mut result_dependencies = vec![Vec::new(); count];
         for (at, function) in numeric.functions.iter().enumerate() {
-            if let Answer::Body(body) = &function.answer {
+            if let Evaluation::Body(body) = &function.evaluation {
                 visit(body, &mut |term| match &term.kind {
                     Kind::Call {
                         callee,
@@ -293,7 +293,7 @@ impl<D: Domain> Plan<D> {
                         // its callee answers.
                         if operation.is_none() && sequence.is_none() {
                             callers[*callee].push(at);
-                            answers_read[at].push(*callee);
+                            result_dependencies[at].push(*callee);
                         }
                     }
                     Kind::Match { arms, .. } => {
@@ -319,7 +319,7 @@ impl<D: Domain> Plan<D> {
                 recursive[id.index()] = members.len() > 1 || calls[id.index()].contains(id);
                 if members.len() == 1
                     && calls[id.index()].contains(id)
-                    && let Answer::Body(body) = &numeric.functions[id.index()].answer
+                    && let Evaluation::Body(body) = &numeric.functions[id.index()].evaluation
                 {
                     counts_down[id.index()] =
                         counted(body, id.index(), numeric.functions[id.index()].counts.len());
@@ -360,14 +360,14 @@ impl<D: Domain> Plan<D> {
             each.dedup();
         }
         let reads = (0..count)
-            .map(|at| Reads::of(numeric, at, (&answers_read, &readers, &counts_down)))
+            .map(|at| Reads::of(numeric, at, (&result_dependencies, &readers, &counts_down)))
             .collect();
         let layouts = numeric
             .functions
             .iter()
             .enumerate()
-            .map(|(at, function)| match &function.answer {
-                Answer::Body(body) if relates => super::packs::layout(
+            .map(|(at, function)| match &function.evaluation {
+                Evaluation::Body(body) if relates => super::packs::layout(
                     function,
                     body,
                     (at, &rank, recursive[at]),
@@ -393,7 +393,7 @@ impl<D: Domain> Plan<D> {
             counts_down,
             reads,
             walked: RefCell::new(vec![None; count]),
-            parted_sites: RefCell::new(vec![false; numeric.terms]),
+            specialized_sites: RefCell::new(vec![false; numeric.terms]),
             kept: RefCell::new(vec![Vec::new(); count]),
             thresholds: Thresholds::new(numeric),
             started: RefCell::new(vec![None; count]),
@@ -489,7 +489,7 @@ struct Kept<D> {
     callee: usize,
     entry: Entry,
     read: Read,
-    answer: Bounds,
+    computed: Bounds,
     taken: Vec<Bounds>,
     found: Found<D>,
 }
@@ -500,26 +500,30 @@ struct Kept<D> {
 /// within it.
 #[derive(Clone, Default)]
 struct Reads {
-    answers: Vec<usize>,
+    result_bounds: Vec<usize>,
     slots: Vec<usize>,
     entries: Vec<usize>,
 }
 
 impl Reads {
-    fn of(numeric: &Numeric, at: usize, (answers_read, readers, counts_down): Graph<'_>) -> Self {
-        if !matches!(numeric.functions[at].answer, Answer::Body(_)) {
+    fn of(
+        numeric: &Numeric,
+        at: usize,
+        (result_dependencies, readers, counts_down): Graph<'_>,
+    ) -> Self {
+        if !matches!(numeric.functions[at].evaluation, Evaluation::Body(_)) {
             return Self::default();
         }
         // Its own answer too, read by a call of itself.
-        let mut answers = vec![at];
+        let mut result_bounds = vec![at];
         let mut walked = vec![at];
         let mut next = vec![at];
         while let Some(from) = next.pop() {
-            for &id in &answers_read[from] {
-                if answers.contains(&id) {
+            for &id in &result_dependencies[from] {
+                if result_bounds.contains(&id) {
                     continue;
                 }
-                answers.push(id);
+                result_bounds.push(id);
                 if !counts_down[id].is_empty() {
                     walked.push(id);
                     next.push(id);
@@ -535,7 +539,7 @@ impl Reads {
             .filter(|&id| !counts_down[id].is_empty())
             .collect();
         Self {
-            answers,
+            result_bounds,
             slots,
             entries,
         }
@@ -545,7 +549,7 @@ impl Reads {
 /// What everything a walk reads besides what it is handed holds.
 #[derive(PartialEq, Eq)]
 struct Read {
-    answers: Vec<(Option<Bounds>, Shape)>,
+    result_bounds: Vec<(Option<Bounds>, Shape)>,
     fields: Vec<Option<Bounds>>,
     entries: Vec<Entry>,
 }
@@ -553,13 +557,13 @@ struct Read {
 impl<D: Domain> Plan<D> {
     /// What the answers and fields a walk apart of `at` reads hold, of
     /// `results`, `answered` and `fields`.
-    fn read(&self, at: usize, (results, answered, fields, entries): Known<'_>) -> Read {
+    fn read(&self, at: usize, (results, result_shape, fields, entries): Known<'_>) -> Read {
         let reads = &self.reads[at];
         Read {
-            answers: reads
-                .answers
+            result_bounds: reads
+                .result_bounds
                 .iter()
-                .map(|&id| (results[id], answered[id].clone()))
+                .map(|&id| (results[id], result_shape[id].clone()))
                 .collect(),
             fields: reads.slots.iter().map(|&slot| fields[slot]).collect(),
             entries: reads
@@ -580,15 +584,15 @@ impl<D: Domain> Plan<D> {
     }
 
     /// The last walk of `at` while narrowing, where it was handed what
-    /// `held` says `at` is handed and read what is read now.
-    fn last_walk(&self, at: usize, held: &Propagation<D>, read: &Read) -> Option<Rc<Kept<D>>> {
+    /// `stored` says `at` is handed and read what is read now.
+    fn last_walk(&self, at: usize, stored: &Propagation<D>, read: &Read) -> Option<Rc<Kept<D>>> {
         self.walked.borrow()[at]
             .clone()
             .filter(|(apart, last)| {
                 // Whether calls are walked apart only matters to one that
                 // may walk something apart.
-                (*apart == held.apart || self.reads[at].entries.is_empty())
-                    && last.entry == held.entries[at]
+                (*apart == stored.apart || self.reads[at].entries.is_empty())
+                    && last.entry == stored.entries[at]
                     && last.read == *read
             })
             .map(|(_, last)| last)
@@ -609,7 +613,7 @@ impl<D: Domain> Plan<D> {
 /// walk apart once however many ways it is reached.
 fn flattened<D: Clone>(found: &Found<D>) -> Found<D> {
     let mut flat = Found {
-        answered: found.answered.clone(),
+        result_shape: found.result_shape.clone(),
         calls: found.calls.clone(),
         built: found.built.clone(),
         resets: found.resets.clone(),
@@ -630,7 +634,7 @@ fn flattened<D: Clone>(found: &Found<D>) -> Found<D> {
         flat.apart.extend(found.apart.iter().cloned());
         flat.written.extend_from_slice(&found.written);
         flat.apart
-            .push((kept.callee, kept.taken.clone(), kept.answer));
+            .push((kept.callee, kept.taken.clone(), kept.computed));
         next.extend(found.parts.iter().cloned());
     }
     flat
@@ -638,13 +642,13 @@ fn flattened<D: Clone>(found: &Found<D>) -> Found<D> {
 
 /// Record again what a walk recorded.
 fn replay(written: &[(usize, Bounds, bool)], terms: &mut [Bounds], matched: &mut [Bounds]) {
-    for &(expr, held, is_matched) in written {
+    for &(expr, stored, is_matched) in written {
         let into = if is_matched {
             &mut matched[expr]
         } else {
             &mut terms[expr]
         };
-        *into = into.or(held);
+        *into = into.or(stored);
     }
 }
 
@@ -797,35 +801,39 @@ impl Entry {
 
     /// Take in what one call hands, widened where `widen` says. Answers
     /// whether anything grew.
-    fn hand<D: Domain>(&mut self, handed: &Handed<D>, widen: Option<&Thresholds>) -> bool {
-        self.hand_stopping(handed, widen, &[])
+    fn merge_inputs<D: Domain>(
+        &mut self,
+        inputs: &CallInputs<D>,
+        widen: Option<&Thresholds>,
+    ) -> bool {
+        self.merge_inputs_with_limits(inputs, widen, &[])
     }
 
-    /// [`Self::hand`], each parameter's bound stopping, where it is
+    /// [`Self::merge_inputs`], each parameter's bound stopping, where it is
     /// widened, at the least of `stops` for it that it has not passed.
-    fn hand_stopping<D: Domain>(
+    fn merge_inputs_with_limits<D: Domain>(
         &mut self,
-        handed: &Handed<D>,
+        inputs: &CallInputs<D>,
         widen: Option<&Thresholds>,
         stops: &[Vec<Bound>],
     ) -> bool {
         let mut grew = false;
-        for (at, (held, &found)) in self.values.iter_mut().zip(&handed.values).enumerate() {
+        for (at, (stored, &found)) in self.values.iter_mut().zip(&inputs.values).enumerate() {
             let stops = stops.get(at).map_or(&[][..], Vec::as_slice);
-            grew |= settle_stopping(held, found, widen, stops);
+            grew |= settle_stopping(stored, found, widen, stops);
         }
-        for ((held, found), value) in self
+        for ((stored, found), value) in self
             .records
             .iter_mut()
-            .zip(&handed.records)
-            .zip(&handed.values)
+            .zip(&inputs.records)
+            .zip(&inputs.values)
         {
             // An argument that is nothing is not handed at all.
             if !value.is_nothing() || found.is_some() {
-                grew |= held.take(found.as_ref(), widen);
+                grew |= stored.take(found.as_ref(), widen);
             }
         }
-        let Some(relations) = &handed.relations else {
+        let Some(relations) = &inputs.relations else {
             return grew;
         };
         if self.side == 0 {
@@ -834,16 +842,16 @@ impl Entry {
         for from in 0..self.side {
             for to in 0..self.side {
                 let (x, y) = (from / 2, to / 2);
-                if x == y || handed.unknown[x] || handed.unknown[y] {
+                if x == y || inputs.unknown[x] || inputs.unknown[y] {
                     continue;
                 }
                 let found = relations.get(from, to);
-                let held = &mut self.relations[from * self.side + to];
-                if *held == UNSAID {
+                let stored = &mut self.relations[from * self.side + to];
+                if *stored == UNSAID {
                     grew |= found != UNSAID;
-                    *held = found;
-                } else if found > *held {
-                    *held = widen.map_or(found, |thresholds| thresholds.relation(found));
+                    *stored = found;
+                } else if found > *stored {
+                    *stored = widen.map_or(found, |thresholds| thresholds.relation(found));
                     grew = true;
                 }
             }
@@ -854,7 +862,7 @@ impl Entry {
 
 /// What one call hands the definition it calls.
 #[derive(Clone, Debug)]
-struct Handed<D> {
+struct CallInputs<D> {
     values: Vec<Bounds>,
     /// What each argument was built as, where every way it was made is
     /// seen.
@@ -871,7 +879,7 @@ struct Propagation<D> {
     entries: Vec<Entry>,
     results: Vec<Option<Bounds>>,
     /// What each definition's answer was built as.
-    answered: Vec<Shape>,
+    result_shape: Vec<Shape>,
     terms: Vec<Bounds>,
     matched: Vec<Bounds>,
     fields: Vec<Option<Bounds>>,
@@ -879,7 +887,7 @@ struct Propagation<D> {
     /// Whether the walk has settled, so that a way nothing reaches is one
     /// nothing will: see [`FunctionWalk::sequence`].
     settled: bool,
-    /// Whether calls walk what they call apart: see [`FunctionWalk::apart`].
+    /// Whether calls walk what they call apart: see [`FunctionWalk::try_specialize_call`].
     apart: bool,
     marker: std::marker::PhantomData<D>,
 }
@@ -900,9 +908,9 @@ struct Growth {
 
 /// What can grow, and be widened.
 #[derive(Clone, Copy)]
-enum Held {
+enum GrowthKey {
     Entry(usize),
-    Answer(usize),
+    Result(usize),
     Field(usize),
 }
 
@@ -914,7 +922,7 @@ struct Round {
     rank: usize,
     at: usize,
     times: usize,
-    handed: (bool, bool),
+    inputs: (bool, bool),
 }
 
 /// How one value has grown: in how many sweeps and the last, and, within
@@ -947,7 +955,7 @@ impl Growth {
             at: self.rounds,
             times: 0,
             // It is gone round because something it reads grew.
-            handed: (true, false),
+            inputs: (true, false),
         });
         self.rounds += 1;
     }
@@ -956,38 +964,38 @@ impl Growth {
     const fn again(&mut self) {
         if let Some(round) = &mut self.round {
             round.times += 1;
-            round.handed = (round.handed.1, false);
+            round.inputs = (round.inputs.1, false);
         }
     }
 
-    fn grown(&mut self, held: Held) -> &mut Grown {
-        match held {
-            Held::Entry(at) => &mut self.entries[at],
-            Held::Answer(at) => &mut self.results[at],
-            Held::Field(slot) => &mut self.fields[slot],
+    fn grown(&mut self, stored: GrowthKey) -> &mut Grown {
+        match stored {
+            GrowthKey::Entry(at) => &mut self.entries[at],
+            GrowthKey::Result(at) => &mut self.results[at],
+            GrowthKey::Field(slot) => &mut self.fields[slot],
         }
     }
 
-    /// Whether `held` is something the round going round reads.
-    fn within<D>(&self, plan: &Plan<D>, held: Held) -> bool {
+    /// Whether `stored` is something the round going round reads.
+    fn within<D>(&self, plan: &Plan<D>, stored: GrowthKey) -> bool {
         let Some(round) = self.round else {
             return false;
         };
-        match held {
-            Held::Entry(at) | Held::Answer(at) => plan.rank[at] == round.rank,
-            Held::Field(slot) => plan.readers[slot]
+        match stored {
+            GrowthKey::Entry(at) | GrowthKey::Result(at) => plan.rank[at] == round.rank,
+            GrowthKey::Field(slot) => plan.readers[slot]
                 .iter()
                 .any(|&reader| plan.rank[reader] == round.rank),
         }
     }
 
-    /// Whether `held` has grown often enough to be widened: in [`WIDEN`]
+    /// Whether `stored` has grown often enough to be widened: in [`WIDEN`]
     /// sweeps, or as many times round the round going round.
-    fn wide(&self, held: Held) -> bool {
-        let grown = match held {
-            Held::Entry(at) => self.entries[at],
-            Held::Answer(at) => self.results[at],
-            Held::Field(slot) => self.fields[slot],
+    fn wide(&self, stored: GrowthKey) -> bool {
+        let grown = match stored {
+            GrowthKey::Entry(at) => self.entries[at],
+            GrowthKey::Result(at) => self.results[at],
+            GrowthKey::Field(slot) => self.fields[slot],
         };
         grown.sweeps >= WIDEN
             || self
@@ -995,23 +1003,23 @@ impl Growth {
                 .is_some_and(|round| round.at == grown.round && grown.times >= WIDEN)
     }
 
-    /// Count that `held` grew: once a sweep, and, where the round going
+    /// Count that `stored` grew: once a sweep, and, where the round going
     /// round reads it, once each time round. What a round answers or
     /// builds grows as what it is handed does, and is counted only once
     /// that has stopped growing, since widening what it is handed bounds
     /// it.
-    fn grew<D>(&mut self, plan: &Plan<D>, held: Held) {
-        let within = self.within(plan, held);
+    fn grew<D>(&mut self, plan: &Plan<D>, stored: GrowthKey) {
+        let within = self.within(plan, stored);
         let mut counted = self.round.filter(|_| within);
         if within && let Some(round) = &mut self.round {
-            if matches!(held, Held::Entry(_)) {
-                round.handed.1 = true;
-            } else if round.handed.0 || round.handed.1 {
+            if matches!(stored, GrowthKey::Entry(_)) {
+                round.inputs.1 = true;
+            } else if round.inputs.0 || round.inputs.1 {
                 counted = None;
             }
         }
         let sweep = self.sweep;
-        count(self.grown(held), sweep, counted);
+        count(self.grown(stored), sweep, counted);
     }
 }
 
@@ -1042,13 +1050,13 @@ impl<D: Domain> Propagation<D> {
             .functions
             .iter()
             .map(|function| {
-                let mut held = Entry::new(function.counts.len());
-                if let Some(handed) = &function.handed {
-                    for (at, &bounds) in handed.iter().enumerate() {
-                        held.values[at] = Some(bounds);
+                let mut stored = Entry::new(function.counts.len());
+                if let Some(inputs) = &function.entry_inputs {
+                    for (at, &bounds) in inputs.iter().enumerate() {
+                        stored.values[at] = Some(bounds);
                     }
                 }
-                held
+                stored
             })
             .collect();
         let mut fields = vec![None; numeric.slots];
@@ -1058,7 +1066,7 @@ impl<D: Domain> Propagation<D> {
         Self {
             entries,
             results: vec![None; count],
-            answered: vec![Shape::Unseen; count],
+            result_shape: vec![Shape::Unseen; count],
             terms: vec![Bounds::NOTHING; numeric.terms],
             matched: vec![Bounds::NOTHING; numeric.terms],
             fields,
@@ -1082,9 +1090,10 @@ impl<D: Domain> Propagation<D> {
     fn learn(&mut self, plan: &Plan<D>, found: Found<D>, widen: bool) -> Vec<usize> {
         let mut again = Vec::new();
         for (slot, bounds) in found.built {
-            let wide = (widen && self.grown.wide(Held::Field(slot))).then_some(&plan.thresholds);
+            let wide =
+                (widen && self.grown.wide(GrowthKey::Field(slot))).then_some(&plan.thresholds);
             if settle(&mut self.fields[slot], bounds, wide) {
-                self.grown.grew(plan, Held::Field(slot));
+                self.grown.grew(plan, GrowthKey::Field(slot));
                 again.extend_from_slice(&plan.readers[slot]);
             }
         }
@@ -1094,11 +1103,12 @@ impl<D: Domain> Propagation<D> {
                 again.extend_from_slice(&plan.readers[slot]);
             }
         }
-        for (called, handed) in found.calls {
-            let wide = (widen && self.grown.wide(Held::Entry(called))).then_some(&plan.thresholds);
+        for (called, inputs) in found.calls {
+            let wide =
+                (widen && self.grown.wide(GrowthKey::Entry(called))).then_some(&plan.thresholds);
             let stops = plan.thresholds.tested(called);
-            if self.entries[called].hand_stopping(&handed, wide, stops) {
-                self.grown.grew(plan, Held::Entry(called));
+            if self.entries[called].merge_inputs_with_limits(&inputs, wide, stops) {
+                self.grown.grew(plan, GrowthKey::Entry(called));
                 again.push(called);
             }
         }
@@ -1110,59 +1120,64 @@ impl<D: Domain> Propagation<D> {
 fn once<D: Domain>(
     numeric: &Numeric,
     plan: &Plan<D>,
-    held: &mut Propagation<D>,
+    stored: &mut Propagation<D>,
     at: usize,
 ) -> Vec<usize> {
     let (mut terms, mut matched) = (
-        std::mem::take(&mut held.terms),
-        std::mem::take(&mut held.matched),
+        std::mem::take(&mut stored.terms),
+        std::mem::take(&mut stored.matched),
     );
     #[cfg(test)]
     {
         plan.walks.borrow_mut()[at] += 1;
     }
-    let walked = walk(numeric, plan, held, at, (&mut terms, &mut matched), None)
-        .map(|(answer, found)| (answer, flattened(&found)));
+    let walked = walk(numeric, plan, stored, at, (&mut terms, &mut matched), None)
+        .map(|(computed, found)| (computed, flattened(&found)));
     if let Some((_, found)) = &walked {
         replay(&found.written, &mut terms, &mut matched);
     }
-    held.terms = terms;
-    held.matched = matched;
-    let Some((answer, mut found)) = walked else {
+    stored.terms = terms;
+    stored.matched = matched;
+    let Some((computed, mut found)) = walked else {
         return Vec::new();
     };
-    let answered = found.answered.take();
-    let mut again = held.learn(plan, found, true);
-    let wide = held
+    let result_shape = found.result_shape.take();
+    let mut again = stored.learn(plan, found, true);
+    let wide = stored
         .grown
-        .wide(Held::Answer(at))
+        .wide(GrowthKey::Result(at))
         .then_some(&plan.thresholds);
-    let shaped = !answer.is_nothing() && held.answered[at].take(answered.as_ref(), wide);
-    if settle(&mut held.results[at], answer, wide) | shaped {
-        held.grown.grew(plan, Held::Answer(at));
+    let shaped =
+        !computed.is_nothing() && stored.result_shape[at].take(result_shape.as_ref(), wide);
+    if settle(&mut stored.results[at], computed, wide) | shaped {
+        stored.grown.grew(plan, GrowthKey::Result(at));
         again.extend_from_slice(&plan.callers[at]);
     }
     again
 }
 
-/// Every definition once more, reading only what `held` knows and building
+/// Every definition once more, reading only what `stored` knows and building
 /// what that says afresh.
-fn narrowed<D: Domain>(numeric: &Numeric, plan: &Plan<D>, held: &Propagation<D>) -> Propagation<D> {
+fn narrowed<D: Domain>(
+    numeric: &Numeric,
+    plan: &Plan<D>,
+    stored: &Propagation<D>,
+) -> Propagation<D> {
     let mut next = Propagation::start(numeric);
     next.settled = true;
-    next.apart = held.apart;
+    next.apart = stored.apart;
     for at in 0..numeric.functions.len() {
-        let Some((answer, found)) = walk_narrowing(numeric, plan, held, at, &mut next) else {
+        let Some((computed, found)) = walk_narrowing(numeric, plan, stored, at, &mut next) else {
             continue;
         };
-        next.results[at] = Some(answer);
-        if !answer.is_nothing() {
-            next.answered[at].take(found.answered.as_ref(), None);
+        next.results[at] = Some(computed);
+        if !computed.is_nothing() {
+            next.result_shape[at].take(found.result_shape.as_ref(), None);
         }
         next.learn(plan, found, false);
     }
     // Narrowing widens nothing, so how often anything grew is as it was.
-    next.grown = held.grown.clone();
+    next.grown = stored.grown.clone();
     next
 }
 
@@ -1171,22 +1186,27 @@ fn narrowed<D: Domain>(numeric: &Numeric, plan: &Plan<D>, held: &Propagation<D>)
 fn walk_narrowing<D: Domain>(
     numeric: &Numeric,
     plan: &Plan<D>,
-    held: &Propagation<D>,
+    stored: &Propagation<D>,
     at: usize,
     next: &mut Propagation<D>,
 ) -> Option<(Bounds, Found<D>)> {
     let read = plan.read(
         at,
-        (&held.results, &held.answered, &held.fields, &held.entries),
+        (
+            &stored.results,
+            &stored.result_shape,
+            &stored.fields,
+            &stored.entries,
+        ),
     );
-    if let Some(last) = plan.last_walk(at, held, &read) {
+    if let Some(last) = plan.last_walk(at, stored, &read) {
         replay(&last.found.written, &mut next.terms, &mut next.matched);
-        return Some((last.answer, last.found.clone()));
+        return Some((last.computed, last.found.clone()));
     }
-    let (answer, found) = walk(
+    let (computed, found) = walk(
         numeric,
         plan,
-        held,
+        stored,
         at,
         (&mut next.terms, &mut next.matched),
         None,
@@ -1196,14 +1216,14 @@ fn walk_narrowing<D: Domain>(
     replay(&found.written, &mut next.terms, &mut next.matched);
     let kept = Kept {
         callee: at,
-        entry: held.entries[at].clone(),
+        entry: stored.entries[at].clone(),
         read,
-        answer,
+        computed,
         taken: Vec::new(),
         found: found.clone(),
     };
-    plan.walked.borrow_mut()[at] = Some((held.apart, Rc::new(kept)));
-    Some((answer, found))
+    plan.walked.borrow_mut()[at] = Some((stored.apart, Rc::new(kept)));
+    Some((computed, found))
 }
 
 /// What holds where a definition's walk starts, given what it is handed,
@@ -1277,7 +1297,7 @@ fn started<D: Domain>(layout: &Layout, entry: &Entry) -> Option<(State<D>, bool)
 /// The four ways two values' nodes pair.
 const SIGNS: [(bool, bool); 4] = [(false, false), (false, true), (true, false), (true, true)];
 
-/// What one definition answers and hands on, given what `held` knows.
+/// What one definition answers and hands on, given what `stored` knows.
 /// Nothing, while nothing has handed it anything.
 #[expect(
     clippy::too_many_lines,
@@ -1286,13 +1306,13 @@ const SIGNS: [(bool, bool); 4] = [(false, false), (false, true), (true, false), 
 fn walk<D: Domain>(
     numeric: &Numeric,
     plan: &Plan<D>,
-    held: &Propagation<D>,
+    stored: &Propagation<D>,
     at: usize,
     (terms, matched): (&mut [Bounds], &mut [Bounds]),
     arguments: Option<&mut [Vec<Bounds>]>,
 ) -> Option<(Bounds, Found<D>)> {
     let layout = &plan.layouts[at];
-    let entry = &held.entries[at];
+    let entry = &stored.entries[at];
     let cached = plan.started.borrow()[at]
         .as_ref()
         .filter(|(from, _, _)| from == entry)
@@ -1308,17 +1328,17 @@ fn walk<D: Domain>(
     if !holds {
         return Some((Bounds::NOTHING, Found::default()));
     }
-    let body = match &numeric.functions[at].answer {
-        Answer::Known(bounds) => return Some((*bounds, Found::default())),
-        Answer::Capped(cap) => return Some((state.values[0].and(*cap), Found::default())),
-        Answer::Operation(op, tags) => {
-            let answer = operation(*op, *tags, state.values[0], state.values[1]);
-            return Some((answer, Found::default()));
+    let body = match &numeric.functions[at].evaluation {
+        Evaluation::Known(bounds) => return Some((*bounds, Found::default())),
+        Evaluation::Capped(cap) => return Some((state.values[0].and(*cap), Found::default())),
+        Evaluation::Operation(op, tags) => {
+            let computed = operation(*op, *tags, state.values[0], state.values[1]);
+            return Some((computed, Found::default()));
         }
-        Answer::Body(body) => body,
+        Evaluation::Body(body) => body,
     };
     let count = state.values.len();
-    let budget = Cell::new(APART);
+    let budget = Cell::new(SPECIALIZATION_BUDGET);
     let walk = FunctionWalk {
         id: at,
         length: numeric.length,
@@ -1326,24 +1346,24 @@ fn walk<D: Domain>(
         plan,
         layouts: &plan.layouts,
         counts_down: &plan.counts_down,
-        entries: &held.entries,
+        entries: &stored.entries,
         site: 0,
         context: None,
         budget: &budget,
-        results: &held.results,
-        fields: &held.fields,
+        results: &stored.results,
+        fields: &stored.fields,
         found: Found::default(),
         implied: vec![None; count],
         records: entry.records.iter().map(Shape::record).collect(),
-        answered_record: None,
-        taken_apart: Vec::new(),
-        answers: &held.answered,
+        result_record: None,
+        destructured: Vec::new(),
+        result_bounds: &stored.result_shape,
         defined: vec![None; count],
-        answered_implied: None,
+        result_implications: None,
         exact: vec![None; count],
         state,
-        settled: held.settled,
-        parted: held.apart,
+        settled: stored.settled,
+        specialize_calls: stored.apart,
         terms,
         matched,
         arguments,
@@ -1351,27 +1371,27 @@ fn walk<D: Domain>(
     Some(walk.finish(body))
 }
 
-/// Widen `held` by `found`, answering whether that changed it. Where
+/// Widen `stored` by `found`, answering whether that changed it. Where
 /// `widen` says, a bound that grows is widened in the direction it grew.
-fn settle(held: &mut Option<Bounds>, found: Bounds, widen: Option<&Thresholds>) -> bool {
-    settle_stopping(held, found, widen, &[])
+fn settle(stored: &mut Option<Bounds>, found: Bounds, widen: Option<&Thresholds>) -> bool {
+    settle_stopping(stored, found, widen, &[])
 }
 
 /// [`settle`], a bound that is widened stopping at the least of `stops` it
 /// has not passed, where that is before the next threshold.
 fn settle_stopping(
-    held: &mut Option<Bounds>,
+    stored: &mut Option<Bounds>,
     found: Bounds,
     widen: Option<&Thresholds>,
     stops: &[Bound],
 ) -> bool {
     // Nothing yet, held or found, is no bound to have moved: the first
     // thing found is what is held, however late it is found.
-    let before = match *held {
+    let before = match *stored {
         Some(before) if !before.is_nothing() => before,
         _ => {
-            let changed = *held != Some(found);
-            *held = Some(found);
+            let changed = *stored != Some(found);
+            *stored = Some(found);
             return changed;
         }
     };
@@ -1379,7 +1399,7 @@ fn settle_stopping(
         return false;
     }
     let after = before.or(found);
-    *held = Some(widen.map_or(after, |thresholds| Bounds {
+    *stored = Some(widen.map_or(after, |thresholds| Bounds {
         low: if after.low < before.low {
             0
         } else {
@@ -1393,7 +1413,7 @@ fn settle_stopping(
                 .and_then(|high| widened(thresholds, Bound::from(high), stops))
         },
     }));
-    *held != Some(before)
+    *stored != Some(before)
 }
 
 /// Where a greatest that grew to `high` is widened to: the next threshold,
@@ -1431,17 +1451,17 @@ impl<D: Domain> State<D> {
     fn sync(&mut self, pack: usize) -> bool {
         for at in 0..self.members[pack].len() {
             let level = self.members[pack][at];
-            let Some(&held) = self.values.get(level) else {
+            let Some(&stored) = self.values.get(level) else {
                 continue;
             };
-            if self.places[level] != Some((pack, at)) || held.is_nothing() {
+            if self.places[level] != Some((pack, at)) || stored.is_nothing() {
                 continue;
             }
-            let narrowed = held.and(self.packs[pack].bounds(at));
+            let narrowed = stored.and(self.packs[pack].bounds(at));
             if narrowed.is_nothing() {
                 return false;
             }
-            if narrowed != held {
+            if narrowed != stored {
                 self.values[level] = narrowed;
                 self.narrowed.push(level);
             }
@@ -1451,12 +1471,12 @@ impl<D: Domain> State<D> {
 
     /// What either of two states holds, of the values both have.
     fn join(&mut self, other: &Self) {
-        for (held, other) in self.values.iter_mut().zip(&other.values) {
-            *held = held.or(*other);
+        for (stored, other) in self.values.iter_mut().zip(&other.values) {
+            *stored = stored.or(*other);
         }
-        for (held, other) in self.packs.iter_mut().zip(&other.packs) {
-            if !Rc::ptr_eq(held, other) {
-                Rc::make_mut(held).join(other);
+        for (stored, other) in self.packs.iter_mut().zip(&other.packs) {
+            if !Rc::ptr_eq(stored, other) {
+                Rc::make_mut(stored).join(other);
             }
         }
     }
@@ -1506,8 +1526,8 @@ fn join_said(first: &[Said], second: &[Said]) -> Vec<Said> {
                 _ => None,
             }),
             Said::Within(level, bounds) => second.iter().find_map(|other| match *other {
-                Said::Within(other, held) if other == level => {
-                    Some(Said::Within(level, bounds.or(held)))
+                Said::Within(other, stored) if other == level => {
+                    Some(Said::Within(level, bounds.or(stored)))
                 }
                 _ => None,
             }),
@@ -1543,7 +1563,7 @@ impl Shape {
             (Self::Unknown, _) => return false,
             (_, None) => Self::Unknown,
             (Self::Unseen, Some(found)) => Self::Seen(Rc::clone(found)),
-            (Self::Seen(held), Some(found)) => Self::Seen(Rc::new(held.widened(found, widen))),
+            (Self::Seen(stored), Some(found)) => Self::Seen(Rc::new(stored.widened(found, widen))),
         };
         let grew = next != *self;
         *self = next;
@@ -1568,7 +1588,7 @@ impl Record {
     fn fields(&self, ctor: usize) -> Option<&[Bounds]> {
         self.0
             .iter()
-            .find(|&&(made, _)| made == ctor)
+            .find(|&&(constructor, _)| constructor == ctor)
             .map(|(_, fields)| fields.as_slice())
     }
 
@@ -1577,11 +1597,14 @@ impl Record {
     fn widened(&self, other: &Self, widen: Option<&Thresholds>) -> Self {
         let mut joined = self.0.clone();
         for (ctor, fields) in &other.0 {
-            if let Some((_, held)) = joined.iter_mut().find(|(made, _)| made == ctor) {
-                for (held, &field) in held.iter_mut().zip(fields) {
-                    let mut kept = Some(*held);
+            if let Some((_, stored)) = joined
+                .iter_mut()
+                .find(|(constructor, _)| constructor == ctor)
+            {
+                for (stored, &field) in stored.iter_mut().zip(fields) {
+                    let mut kept = Some(*stored);
                     settle(&mut kept, field, widen);
-                    *held = kept.unwrap_or(*held);
+                    *stored = kept.unwrap_or(*stored);
                 }
             } else {
                 joined.push((*ctor, fields.clone()));
@@ -1596,9 +1619,12 @@ impl Record {
     fn join(&self, other: &Self) -> Self {
         let mut joined = self.0.clone();
         for (ctor, fields) in &other.0 {
-            if let Some((_, held)) = joined.iter_mut().find(|(made, _)| made == ctor) {
-                for (held, &field) in held.iter_mut().zip(fields) {
-                    *held = held.or(field);
+            if let Some((_, stored)) = joined
+                .iter_mut()
+                .find(|(constructor, _)| constructor == ctor)
+            {
+                for (stored, &field) in stored.iter_mut().zip(fields) {
+                    *stored = stored.or(field);
                 }
             } else {
                 joined.push((*ctor, fields.clone()));
@@ -1628,7 +1654,7 @@ impl Joined {
     /// One more arm, answering what was built as `record`, where it says.
     fn take(&mut self, record: Option<Rc<Record>>) {
         match (record, &mut self.record) {
-            (Some(built), Some(held)) => *held = Rc::new(held.join(&built)),
+            (Some(built), Some(stored)) => *stored = Rc::new(stored.join(&built)),
             (Some(built), None) if self.seen => self.record = Some(built),
             _ => {
                 self.seen = false;
@@ -1639,8 +1665,8 @@ impl Joined {
 
     /// What the match answers was built as, given what it answers: nothing
     /// built where no arm is reached.
-    fn answered(self, answer: Option<Bounds>) -> Option<Rc<Record>> {
-        if answer.is_none_or(Bounds::is_nothing) {
+    fn result_shape(self, computed: Option<Bounds>) -> Option<Rc<Record>> {
+        if computed.is_none_or(Bounds::is_nothing) {
             Some(Rc::new(Record(Vec::new())))
         } else {
             self.record
@@ -1653,8 +1679,8 @@ impl Joined {
 struct Found<D> {
     /// What the definition's answer was built as, where every way it is
     /// made is seen.
-    answered: Option<Rc<Record>>,
-    calls: Vec<(usize, Handed<D>)>,
+    result_shape: Option<Rc<Record>>,
+    calls: Vec<(usize, CallInputs<D>)>,
     built: Vec<(usize, Bounds)>,
     resets: Vec<(usize, Bounds)>,
     /// Each definition walked apart: what it was handed and answered.
@@ -1669,7 +1695,7 @@ struct Found<D> {
 impl<D> Default for Found<D> {
     fn default() -> Self {
         Self {
-            answered: None,
+            result_shape: None,
             calls: Vec::new(),
             built: Vec::new(),
             resets: Vec::new(),
@@ -1693,7 +1719,7 @@ struct FunctionWalk<'a, D> {
     /// The term of the call being walked.
     site: usize,
     /// What this walk was handed, where it walks its definition apart for
-    /// one call: see [`FunctionWalk::apart`].
+    /// one call: see [`FunctionWalk::try_specialize_call`].
     context: Option<Vec<Bounds>>,
     /// How many more walks apart this walk, and every walk apart within
     /// it, may take.
@@ -1704,24 +1730,24 @@ struct FunctionWalk<'a, D> {
     state: State<D>,
     settled: bool,
     /// Whether calls walk what they call apart.
-    parted: bool,
+    specialize_calls: bool,
     /// What each value being one tag says of the values before it.
     implied: Vec<Option<Rc<Implications>>>,
     /// What each value in scope was built as, where every way it was made
     /// is seen: see [`Record`].
     records: Vec<Option<Rc<Record>>>,
     /// The record of what the term last worked out, where it has one.
-    answered_record: Option<Rc<Record>>,
+    result_record: Option<Rc<Record>>,
     /// Each value an arm in scope took apart: its constructor and the
     /// values its fields were bound to.
-    taken_apart: Vec<(Var, usize, Vec<Var>)>,
+    destructured: Vec<(Var, usize, Vec<Var>)>,
     /// What each definition's answer was built as.
-    answers: &'a [Shape],
+    result_bounds: &'a [Shape],
     /// How each value was worked out, where from operands a narrowed
     /// answer says something of: see [`super::backward`].
     defined: Vec<Option<Defined>>,
     /// What the term last worked out says, where it says anything.
-    answered_implied: Option<Rc<Implications>>,
+    result_implications: Option<Rc<Implications>>,
     /// The natural each value is outright, where past what a bound says.
     exact: Vec<Option<u128>>,
     terms: &'a mut [Bounds],
@@ -1731,9 +1757,9 @@ struct FunctionWalk<'a, D> {
 
 impl<D: Domain> FunctionWalk<'_, D> {
     fn finish(mut self, body: &Block) -> (Bounds, Found<D>) {
-        let answer = self.block(body);
-        self.found.answered = self.answered_record.take();
-        (answer, self.found)
+        let computed = self.block(body);
+        self.found.result_shape = self.result_record.take();
+        (computed, self.found)
     }
 
     fn layout(&self) -> &Layout {
@@ -1743,13 +1769,13 @@ impl<D: Domain> FunctionWalk<'_, D> {
     fn block(&mut self, block: &Block) -> Bounds {
         for statement in &block.statements {
             let term = &statement.term;
-            let held = self.term(term);
+            let stored = self.term(term);
             if matches!(term.kind, Kind::Call { never: true, .. }) {
-                self.record(term.expr, held);
+                self.record(term.expr, stored);
                 return Bounds::NOTHING;
             }
-            let implied = self.answered_implied.take();
-            let record = self.answered_record.take();
+            let implied = self.result_implications.take();
+            let record = self.result_record.take();
             let exact = match term.kind {
                 Kind::Const { exact, .. } => exact,
                 Kind::Copy(from) => self.exact[from],
@@ -1757,32 +1783,32 @@ impl<D: Domain> FunctionWalk<'_, D> {
             };
             let level = self.state.values.len();
             let place = self.layout().place(statement.site);
-            self.push(held, place);
+            self.push(stored, place);
             self.implied.push(implied);
             self.records.push(record);
             self.defined.push(defined_by(term));
             self.exact.push(exact);
             self.relate(level, term);
-            let held = self.state.values[level];
-            self.record(term.expr, held);
+            let stored = self.state.values[level];
+            self.record(term.expr, stored);
         }
-        let held = self.term(&block.tail);
-        self.record(block.tail.expr, held);
-        held
+        let stored = self.term(&block.tail);
+        self.record(block.tail.expr, stored);
+        stored
     }
 
-    /// Bind the next value to `held`, related to nothing yet.
-    fn push(&mut self, held: Bounds, place: Place) {
+    /// Bind the next value to `stored`, related to nothing yet.
+    fn push(&mut self, stored: Bounds, place: Place) {
         let level = self.state.values.len();
-        self.state.values.push(held);
+        self.state.values.push(stored);
         self.state.places.push(place);
         self.state.fresh.push(true);
         if let Some((pack, at)) = place {
             self.state.members[pack][at] = level;
             let domain = self.state.pack(pack);
             domain.forget(at);
-            if !held.is_nothing() {
-                domain.introduce(at, held);
+            if !stored.is_nothing() {
+                domain.introduce(at, stored);
             }
         }
     }
@@ -1790,12 +1816,12 @@ impl<D: Domain> FunctionWalk<'_, D> {
     /// Narrow `level` to `bounds`, answering whether it can still be
     /// anything at all.
     fn narrow(&mut self, level: usize, bounds: Bounds) -> bool {
-        let held = self.state.values[level];
-        let narrowed = held.and(bounds);
+        let stored = self.state.values[level];
+        let narrowed = stored.and(bounds);
         if narrowed.is_nothing() {
             return false;
         }
-        if narrowed == held {
+        if narrowed == stored {
             return true;
         }
         self.state.values[level] = narrowed;
@@ -1882,8 +1908,8 @@ impl<D: Domain> FunctionWalk<'_, D> {
         if self.state.values[level].is_nothing() {
             return;
         }
-        let low = |held: Bounds| Some(Bound::from(held.low));
-        let high = |held: Bounds| held.high.map(Bound::from);
+        let low = |stored: Bounds| Some(Bound::from(stored.low));
+        let high = |stored: Bounds| stored.high.map(Bound::from);
         match &term.kind {
             Kind::Copy(from) => self.between(level, *from, Some(0), Some(0)),
             Kind::Build { args, built, .. } => match built {
@@ -1899,16 +1925,16 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 sequence,
                 ..
             } => {
-                let held = |at: usize| self.state.values[args[at]];
+                let stored = |at: usize| self.state.values[args[at]];
                 match (operation, sequence) {
                     (Some(Operation::Add), _)
                     | (None, Some(SequenceOperation::Prepend | SequenceOperation::ReverseOnto)) => {
-                        let (a, b) = (held(0), held(1));
+                        let (a, b) = (stored(0), stored(1));
                         self.between(level, args[0], low(b), high(b));
                         self.between(level, args[1], low(a), high(a));
                     }
                     (Some(Operation::Monus), _) | (None, Some(SequenceOperation::Drop)) => {
-                        let b = held(1);
+                        let b = stored(1);
                         self.between(level, args[0], high(b).map(|high| -high), Some(0));
                     }
                     (None, Some(SequenceOperation::Length | SequenceOperation::Replace)) => {
@@ -2012,9 +2038,9 @@ impl<D: Domain> FunctionWalk<'_, D> {
     }
 
     /// Hold what a term answers against its Barb term.
-    fn record(&mut self, expr: usize, held: Bounds) {
-        self.found.written.push((expr, held, false));
-        self.terms[expr] = self.terms[expr].or(held);
+    fn record(&mut self, expr: usize, stored: Bounds) {
+        self.found.written.push((expr, stored, false));
+        self.terms[expr] = self.terms[expr].or(stored);
     }
 
     /// What a term answers, with what each argument it hands holds where it
@@ -2030,12 +2056,12 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 *bound = bound.or(self.state.values[arg]);
             }
         }
-        self.answered_implied = None;
-        self.answered_record = None;
+        self.result_implications = None;
+        self.result_record = None;
         match &term.kind {
             Kind::Copy(from) => {
-                self.answered_implied.clone_from(&self.implied[*from]);
-                self.answered_record = self.record_of(*from);
+                self.result_implications.clone_from(&self.implied[*from]);
+                self.result_record = self.record_of(*from);
                 self.state.values[*from]
             }
             Kind::Const {
@@ -2047,7 +2073,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             } => {
                 self.found.built.extend_from_slice(stores);
                 self.found.resets.extend_from_slice(resets);
-                self.answered_record = record
+                self.result_record = record
                     .as_ref()
                     .map(|(ctor, fields)| Rc::new(Record::of(*ctor, fields.clone())));
                 *value
@@ -2062,7 +2088,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     self.found.built.push((slots + at, self.state.values[arg]));
                 }
                 let fields = args.iter().map(|&arg| self.state.values[arg]).collect();
-                self.answered_record = Some(Rc::new(Record::of(*ctor, fields)));
+                self.result_record = Some(Rc::new(Record::of(*ctor, fields)));
                 match *built {
                     Built::Wrap => args
                         .first()
@@ -2097,12 +2123,16 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     *never,
                 )
             }
-            Kind::Match { on, arms, told } => {
+            Kind::Match {
+                on,
+                arms,
+                tracks_implications,
+            } => {
                 self.found
                     .written
                     .push((term.expr, self.state.values[*on], true));
                 self.matched[term.expr] = self.matched[term.expr].or(self.state.values[*on]);
-                self.branch(*on, arms, *told)
+                self.branch(*on, arms, *tracks_implications)
             }
         }
     }
@@ -2123,32 +2153,35 @@ impl<D: Domain> FunctionWalk<'_, D> {
         float: Option<&(Bounds, Vec<usize>)>,
         never: bool,
     ) -> Bounds {
-        let held: Vec<Bounds> = args.iter().map(|&at| self.state.values[at]).collect();
-        let mut answer = match (operation_of, sequence_of) {
-            (Some(op), _) => operation(op, tags, held[0], held[1]),
-            (None, Some(op)) => self.sequence(op, &held),
+        let stored: Vec<Bounds> = args.iter().map(|&at| self.state.values[at]).collect();
+        let mut computed = match (operation_of, sequence_of) {
+            (Some(op), _) => operation(op, tags, stored[0], stored[1]),
+            (None, Some(op)) => self.sequence(op, &stored),
             // A number handed on as a list's length is no more than it was,
             // nor than the cap.
-            (None, None) if let Answer::Capped(cap) = &self.numeric.functions[callee].answer => {
-                held[0].and(*cap)
+            (None, None)
+                if let Evaluation::Capped(cap) = &self.numeric.functions[callee].evaluation =>
+            {
+                stored[0].and(*cap)
             }
             (None, None)
                 if float.is_none()
-                    && let Some((answer, record)) = self.apart(callee, args, &held) =>
+                    && let Some((computed, record)) =
+                        self.try_specialize_call(callee, args, &stored) =>
             {
-                self.answered_record = record;
-                return if never { Bounds::NOTHING } else { answer };
+                self.result_record = record;
+                return if never { Bounds::NOTHING } else { computed };
             }
             // A call walked apart before and not now: what the definition's
             // entry was handed does not take it in, so what it answered
             // says nothing of it.
-            (None, None) if !self.covered(callee, args, &held) => {
-                self.answered_record = None;
+            (None, None) if !self.covered(callee, args, &stored) => {
+                self.result_record = None;
                 Bounds::ANY
             }
             (None, None) => {
                 // An answer not yet seen is nothing yet, as its bound is.
-                self.answered_record = match &self.answers[callee] {
+                self.result_record = match &self.result_bounds[callee] {
                     Shape::Unseen => Some(Rc::new(Record(Vec::new()))),
                     shape => shape.record(),
                 };
@@ -2162,7 +2195,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             && let Ok(greatest) = u64::try_from(divisor.saturating_sub(1))
             && divisor > 0
         {
-            answer = answer.and(Bounds {
+            computed = computed.and(Bounds {
                 low: 0,
                 high: Some(greatest),
             });
@@ -2173,16 +2206,16 @@ impl<D: Domain> FunctionWalk<'_, D> {
             for &slot in slots {
                 self.found.built.push((slot, *pattern));
             }
-            answer = answer.or(*pattern);
+            computed = computed.or(*pattern);
         }
         if let Some(compare @ (Operation::Equals { .. } | Operation::LessThan { .. })) =
             operation_of
         {
-            self.answered_implied = Some(Rc::new(compared(compare, tags, args)));
+            self.result_implications = Some(Rc::new(compared(compare, tags, args)));
         }
-        let handed = self.handed(callee, args, held);
-        self.found.calls.push((callee, handed));
-        if never { Bounds::NOTHING } else { answer }
+        let inputs = self.build_call_inputs(callee, args, stored);
+        self.found.calls.push((callee, inputs));
+        if never { Bounds::NOTHING } else { computed }
     }
 
     /// What a call hands `called`: its arguments' bounds, and what holds
@@ -2193,8 +2226,13 @@ impl<D: Domain> FunctionWalk<'_, D> {
     /// down when they do; one handing on no less hands only how high it
     /// goes, so a low bound comes up to what its callers hand at once
     /// rather than one step for each time round.
-    fn handed(&self, called: usize, atoms: &[usize], mut values: Vec<Bounds>) -> Handed<D> {
-        let unknown: Vec<bool> = values.iter().map(|held| held.is_nothing()).collect();
+    fn build_call_inputs(
+        &self,
+        called: usize,
+        atoms: &[usize],
+        mut values: Vec<Bounds>,
+    ) -> CallInputs<D> {
+        let unknown: Vec<bool> = values.iter().map(|stored| stored.is_nothing()).collect();
         let relates = D::RELATES && self.layouts[called].relates_parameters(atoms.len());
         let relations = relates.then(|| self.related(atoms, &values));
         // A walk apart was handed what the definition's entry may not have
@@ -2217,7 +2255,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             }
         }
         let records = atoms.iter().map(|&atom| self.record_of(atom)).collect();
-        Handed {
+        CallInputs {
             values,
             records,
             relations,
@@ -2233,16 +2271,16 @@ impl<D: Domain> FunctionWalk<'_, D> {
     /// definition answers for every call joined is widened as it goes
     /// round; this is not, the count only ever going down. `None` where
     /// the call is to be handed to the definition's entry as any other.
-    fn apart(
+    fn try_specialize_call(
         &mut self,
         callee: usize,
         args: &[Var],
-        held: &[Bounds],
+        stored: &[Bounds],
     ) -> Option<(Bounds, Option<Rc<Record>>)> {
         // Only once the walk has settled: going down from a bound that
-        // holds, a call answering less than every call joined only takes
+        // holds, a call answering less than every call joined only parameter_bounds
         // away what nothing reaches.
-        if !self.parted {
+        if !self.specialize_calls {
             return None;
         }
         // A call of one whose answer every call joined says is no wider
@@ -2253,20 +2291,23 @@ impl<D: Domain> FunctionWalk<'_, D> {
         }
         // A call the definition's entry does not take in is walked apart
         // however many walks apart there have been.
-        let forced = !self.covered(callee, args, held);
+        let forced = !self.covered(callee, args, stored);
         if !forced
             && callee != self.id
-            && self.results[callee]
-                .is_some_and(|answer| answer.high.is_some_and(|high| u32::try_from(high).is_ok()))
+            && self.results[callee].is_some_and(|computed| {
+                computed
+                    .high
+                    .is_some_and(|high| u32::try_from(high).is_ok())
+            })
         {
             return None;
         }
-        let small = |at: usize| held[at].high.is_some_and(|high| high <= COUNTED);
+        let small = |at: usize| stored[at].high.is_some_and(|high| high <= COUNTED);
         let goes = if callee == self.id {
             let context = self.context.as_ref()?;
             counted.iter().any(|&at| {
                 small(at)
-                    && held[at]
+                    && stored[at]
                         .high
                         .zip(context[at].high)
                         .is_some_and(|(x, y)| x < y)
@@ -2277,46 +2318,46 @@ impl<D: Domain> FunctionWalk<'_, D> {
         if !goes || (self.budget.get() == 0 && !forced) {
             return None;
         }
-        self.plan.parted_sites.borrow_mut()[self.site] = true;
+        self.plan.specialized_sites.borrow_mut()[self.site] = true;
         // An argument nothing is known of yet is nothing yet, as an
         // answer not yet seen is.
-        if held.iter().any(|value| value.is_nothing()) {
+        if stored.iter().any(|value| value.is_nothing()) {
             return Some((Bounds::NOTHING, Some(Rc::new(Record(Vec::new())))));
         }
-        self.walked_apart(callee, args, held)
+        self.evaluate_call_context(callee, args, stored)
     }
 
-    /// What a call of `callee` walked apart answers, as [`Self::apart`]
+    /// What a call of `callee` walked apart answers, as [`Self::try_specialize_call`]
     /// says.
     #[expect(
         clippy::too_many_lines,
         reason = "a kept walk, or a fresh one built field by field and kept"
     )]
-    fn walked_apart(
+    fn evaluate_call_context(
         &mut self,
         callee: usize,
         args: &[Var],
-        held: &[Bounds],
+        stored: &[Bounds],
     ) -> Option<(Bounds, Option<Rc<Record>>)> {
-        let handed = self.handed_as_is(callee, args, held.to_vec());
+        let inputs = self.unmodified_inputs(callee, args, stored.to_vec());
         let mut entry = Entry::new(args.len());
-        entry.hand(&handed, None);
+        entry.merge_inputs(&inputs, None);
         let read = self.plan.read(
             callee,
-            (self.results, self.answers, self.fields, self.entries),
+            (self.results, self.result_bounds, self.fields, self.entries),
         );
         // The last walk gathers what each call hands, which only walking
         // gathers.
         if self.arguments.is_none()
             && let Some(kept) = self.plan.kept(callee, &entry, &read)
         {
-            return Some(self.found_apart(&kept));
+            return Some(self.record_specialization(&kept));
         }
         // Only a walk taken counts against the budget: one kept is cheap.
         self.budget.set(self.budget.get().saturating_sub(1));
         let layout = &self.layouts[callee];
         let (state, holds) = started::<D>(layout, &entry)?;
-        let Answer::Body(body) = &self.numeric.functions[callee].answer else {
+        let Evaluation::Body(body) = &self.numeric.functions[callee].evaluation else {
             return None;
         };
         if !holds {
@@ -2339,31 +2380,31 @@ impl<D: Domain> FunctionWalk<'_, D> {
             found: Found::default(),
             implied: vec![None; count],
             records: entry.records.iter().map(Shape::record).collect(),
-            answered_record: None,
-            taken_apart: Vec::new(),
-            answers: self.answers,
+            result_record: None,
+            destructured: Vec::new(),
+            result_bounds: self.result_bounds,
             defined: vec![None; count],
-            answered_implied: None,
+            result_implications: None,
             exact: vec![None; count],
             settled: self.settled,
-            parted: self.parted,
+            specialize_calls: self.specialize_calls,
             terms: &mut *self.terms,
             matched: &mut *self.matched,
             arguments: self.arguments.as_deref_mut(),
             state,
         };
         let taken = walk.state.values.clone();
-        let (answer, found) = walk.finish(body);
+        let (computed, found) = walk.finish(body);
         let kept = Rc::new(Kept {
             callee,
             entry,
             read,
-            answer,
+            computed,
             taken,
             found,
         });
         self.plan.keep(callee, Rc::clone(&kept));
-        Some(self.found_apart(&kept))
+        Some(self.record_specialization(&kept))
     }
 
     /// Take in what a walk apart found, answering what it did.
@@ -2372,36 +2413,41 @@ impl<D: Domain> FunctionWalk<'_, D> {
     /// again and again, as through a definition calling itself twice,
     /// would otherwise be copied in once for every way it is reached. See
     /// [`flattened`].
-    fn found_apart(&mut self, kept: &Rc<Kept<D>>) -> (Bounds, Option<Rc<Record>>) {
+    fn record_specialization(&mut self, kept: &Rc<Kept<D>>) -> (Bounds, Option<Rc<Record>>) {
         self.found.parts.push(Rc::clone(kept));
-        (kept.answer, kept.found.answered.clone())
+        (kept.computed, kept.found.result_shape.clone())
     }
 
     /// Whether what `callee`'s entry was handed takes in what this call
     /// hands it, so that what it answered holds of this call: always,
     /// until calls are walked apart, since until then every call hands
     /// its entry what it hands.
-    fn covered(&self, callee: usize, args: &[Var], held: &[Bounds]) -> bool {
+    fn covered(&self, callee: usize, args: &[Var], stored: &[Bounds]) -> bool {
         // A call never walked apart has handed the entry what it hands
         // each time round.
-        if !self.parted
+        if !self.specialize_calls
             || self.counts_down[callee].is_empty()
-            || !self.plan.parted_sites.borrow()[self.site]
+            || !self.plan.specialized_sites.borrow()[self.site]
         {
             return true;
         }
-        let handed = self.handed(callee, args, held.to_vec());
+        let inputs = self.build_call_inputs(callee, args, stored.to_vec());
         let mut entry = self.entries[callee].clone();
-        !entry.hand(&handed, None)
+        !entry.merge_inputs(&inputs, None)
     }
 
     /// What a call hands `called`, each argument as it is.
-    fn handed_as_is(&self, called: usize, atoms: &[usize], values: Vec<Bounds>) -> Handed<D> {
-        let unknown: Vec<bool> = values.iter().map(|held| held.is_nothing()).collect();
+    fn unmodified_inputs(
+        &self,
+        called: usize,
+        atoms: &[usize],
+        values: Vec<Bounds>,
+    ) -> CallInputs<D> {
+        let unknown: Vec<bool> = values.iter().map(|stored| stored.is_nothing()).collect();
         let relates = D::RELATES && self.layouts[called].relates_parameters(atoms.len());
         let relations = relates.then(|| self.related(atoms, &values));
         let records = atoms.iter().map(|&atom| self.record_of(atom)).collect();
-        Handed {
+        CallInputs {
             values,
             records,
             relations,
@@ -2423,11 +2469,11 @@ impl<D: Domain> FunctionWalk<'_, D> {
     /// places: what their pack says where one holds both, and what their
     /// bounds say in any case.
     fn related(&self, atoms: &[usize], values: &[Bounds]) -> D {
-        let most = |held: Bounds, negated: bool| -> Bound {
+        let most = |stored: Bounds, negated: bool| -> Bound {
             if negated {
-                -Bound::from(held.low)
+                -Bound::from(stored.low)
             } else {
-                held.high.map_or(INFINITE, Bound::from)
+                stored.high.map_or(INFINITE, Bound::from)
             }
         };
         let mut domain = D::top(atoms.len());
@@ -2450,8 +2496,8 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     } else {
                         u + v
                     };
-                    if let Some((held, x, y)) = packed {
-                        bound = bound.min(held.get(node(x, from), node(y, to)));
+                    if let Some((stored, x, y)) = packed {
+                        bound = bound.min(stored.get(node(x, from), node(y, to)));
                     }
                     domain.assume(Constraint {
                         from: node(at, from),
@@ -2465,13 +2511,15 @@ impl<D: Domain> FunctionWalk<'_, D> {
     }
 
     /// How many elements a sequence operation answers, from its operands.
-    fn sequence(&self, op: SequenceOperation, held: &[Bounds]) -> Bounds {
+    fn sequence(&self, op: SequenceOperation, stored: &[Bounds]) -> Bounds {
         let counted = match op {
-            SequenceOperation::Length | SequenceOperation::Replace => held[0],
-            SequenceOperation::Append => held[0].up(),
-            SequenceOperation::ReverseOnto | SequenceOperation::Prepend => held[0].plus(held[1]),
-            SequenceOperation::Drop => held[0].monus(held[1]),
-            SequenceOperation::Take => fewer(held[0], held[1]),
+            SequenceOperation::Length | SequenceOperation::Replace => stored[0],
+            SequenceOperation::Append => stored[0].up(),
+            SequenceOperation::ReverseOnto | SequenceOperation::Prepend => {
+                stored[0].plus(stored[1])
+            }
+            SequenceOperation::Drop => stored[0].monus(stored[1]),
+            SequenceOperation::Take => fewer(stored[0], stored[1]),
         };
         let length = self.length.unwrap_or(Bounds::ANY);
         // On a way nothing reaches, what any length can be: a definition
@@ -2488,15 +2536,15 @@ impl<D: Domain> FunctionWalk<'_, D> {
     /// Each arm in turn, with what the constructor it matched says of the
     /// value it took apart. What the match holds is what any arm holds, and
     /// what holds after it is what held at the end of any arm that answers.
-    fn branch(&mut self, on: Var, arms: &[Arm], told: bool) -> Bounds {
-        let mut answer = None;
+    fn branch(&mut self, on: Var, arms: &[Arm], tracks_implications: bool) -> Bounds {
+        let mut computed = None;
         let mut built = Joined::default();
         let outer = self.state.clone();
         let level = outer.values.len();
         let mut surviving: Option<State<D>> = None;
         let mut implications: Implications = Vec::new();
         for arm in arms {
-            // An arm only adds values to these, and takes back what it
+            // An arm only adds values to these, and parameter_bounds back what it
             // borrows, so what it added is all there is to take away.
             self.state.clone_from(&outer);
             self.truncate(level);
@@ -2504,19 +2552,19 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 continue;
             }
             let found = self.block(&arm.body);
-            let answered = self.answered_implied.take();
-            let record = self.answered_record.take();
-            answer = Some(answer.map_or(found, |held: Bounds| held.or(found)));
+            let result_shape = self.result_implications.take();
+            let record = self.result_record.take();
+            computed = Some(computed.map_or(found, |stored: Bounds| stored.or(found)));
             if found.is_nothing() {
                 continue;
             }
             built.take(record);
-            if told {
-                self.gather(&mut implications, found, answered, &outer, level);
+            if tracks_implications {
+                self.gather(&mut implications, found, result_shape, &outer, level);
                 // What the arm answers, as the value the match binds at
                 // `level`, beside what it said of the values before.
                 if let Some((_, said)) = implications.last_mut() {
-                    said.extend(self.answered_as(&arm.body.tail, level));
+                    said.extend(self.collect_implications(&arm.body.tail, level));
                 }
             }
             self.state.values.truncate(level);
@@ -2530,10 +2578,10 @@ impl<D: Domain> FunctionWalk<'_, D> {
         }
         self.state = surviving.unwrap_or(outer);
         self.truncate(level);
-        self.answered_implied = (!implications.is_empty()).then(|| Rc::new(implications));
-        self.answered_record = built.answered(answer);
+        self.result_implications = (!implications.is_empty()).then(|| Rc::new(implications));
+        self.result_record = built.result_shape(computed);
         // Where no arm is reached, nothing is.
-        answer.unwrap_or(Bounds::NOTHING)
+        computed.unwrap_or(Bounds::NOTHING)
     }
 
     /// Forget what is said of each value from `level` on.
@@ -2542,7 +2590,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         self.records.truncate(level);
         self.defined.truncate(level);
         self.exact.truncate(level);
-        self.taken_apart
+        self.destructured
             .retain(|(_, _, fields)| fields.iter().all(|&field| field < level));
     }
 
@@ -2550,15 +2598,15 @@ impl<D: Domain> FunctionWalk<'_, D> {
     /// constructor with what each field holds now, which narrowing since
     /// may have learned more of than the record it came with says.
     fn record_of(&self, value: Var) -> Option<Rc<Record>> {
-        let Some((_, ctor, fields)) = self.taken_apart.iter().rev().find(|(on, ..)| *on == value)
+        let Some((_, ctor, fields)) = self.destructured.iter().rev().find(|(on, ..)| *on == value)
         else {
             return self.records[value].clone();
         };
-        let held = fields
+        let stored = fields
             .iter()
             .map(|&field| self.state.values[field])
             .collect();
-        Some(Rc::new(Record::of(*ctor, held)))
+        Some(Rc::new(Record::of(*ctor, stored)))
     }
 
     /// Add what the arm just walked, answering `found`, says of the values
@@ -2567,12 +2615,12 @@ impl<D: Domain> FunctionWalk<'_, D> {
         &self,
         implications: &mut Implications,
         found: Bounds,
-        answered: Option<Rc<Implications>>,
+        result_shape: Option<Rc<Implications>>,
         outer: &State<D>,
         level: usize,
     ) {
         let said = self.said_since(outer, level);
-        let Some(answered) = answered else {
+        let Some(result_shape) = result_shape else {
             implications.push((found, said));
             return;
         };
@@ -2584,7 +2632,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             Said::Within(at, _) => at < level,
             Said::Differ(a, b) => a < level && b < level,
         };
-        for (tags, inner) in answered.iter() {
+        for (tags, inner) in result_shape.iter() {
             let tags = tags.and(found);
             if tags.is_nothing() {
                 continue;
@@ -2598,7 +2646,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
     /// How what `tail` answers stands to the values before `level`, as the
     /// value at `level`: the value it copies, or that and a number known
     /// outright.
-    fn answered_as(&self, tail: &Term, level: usize) -> Vec<Said> {
+    fn collect_implications(&self, tail: &Term, level: usize) -> Vec<Said> {
         let equal = |of: Var, more: Bound| {
             vec![
                 Said::Holds(Constraint::difference(level, of, more)),
@@ -2644,12 +2692,12 @@ impl<D: Domain> FunctionWalk<'_, D> {
             narrowed.sort_unstable_by(|a, b| b.cmp(a));
             narrowed.dedup();
             for at in narrowed {
-                let held = self.state.values[at];
+                let stored = self.state.values[at];
                 let holds = match self.defined[at] {
-                    Some(Defined::Copy(from)) => self.narrow(from, held),
+                    Some(Defined::Copy(from)) => self.narrow(from, stored),
                     Some(Defined::Operation(op, a, b)) => {
                         let operands = (self.state.values[a], self.state.values[b]);
-                        super::backward::operands(op, held, operands).is_none_or(
+                        super::backward::operands(op, stored, operands).is_none_or(
                             |(first, second)| self.narrow(a, first) && self.narrow(b, second),
                         )
                     }
@@ -2668,12 +2716,12 @@ impl<D: Domain> FunctionWalk<'_, D> {
         reason = "one arm for each test a constructor makes"
     )]
     fn entered(&mut self, on: Var, arm: &Arm) -> bool {
-        let held = self.state.values[on];
+        let stored = self.state.values[on];
         let reached = match arm.test {
             Test::Wrapper => true,
-            Test::Empty => held.low == 0,
-            Test::Step(_) => held.high != Some(0),
-            Test::Tag(tag) => held.low <= tag && held.high.is_none_or(|high| tag <= high),
+            Test::Empty => stored.low == 0,
+            Test::Step(_) => stored.high != Some(0),
+            Test::Tag(tag) => stored.low <= tag && stored.high.is_none_or(|high| tag <= high),
         };
         if !reached {
             return false;
@@ -2681,7 +2729,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         let level = self.state.values.len();
         match arm.test {
             Test::Wrapper => {
-                self.bind_fields(on, arm, held, Bounds::NOTHING);
+                self.bind_fields(on, arm, stored, Bounds::NOTHING);
                 // A wrapper is its field.
                 self.between(level, on, Some(0), Some(0));
             }
@@ -2765,9 +2813,9 @@ impl<D: Domain> FunctionWalk<'_, D> {
         }
         let saved = self.state.clone();
         let mut chosen: Option<Vec<Said>> = None;
-        for (answered, said) in arms.iter() {
+        for (result_shape, said) in arms.iter() {
             self.state.clone_from(&saved);
-            if self.narrow(value, *answered) && self.apply(said) {
+            if self.narrow(value, *result_shape) && self.apply(said) {
                 chosen =
                     Some(chosen.map_or_else(|| said.clone(), |chosen| join_said(&chosen, said)));
             }
@@ -2784,7 +2832,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         let first = self.state.values.len();
         let built = record.as_ref().and_then(|record| record.fields(arm.ctor));
         for (at, &(site, field)) in arm.fields.iter().enumerate() {
-            let held = match field {
+            let stored = match field {
                 Field::Slot { tags, .. }
                     if let Some(built) = built.and_then(|built| built.get(at)) =>
                 {
@@ -2809,7 +2857,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 }
             };
             let place = self.layout().place(site);
-            self.push(held, place);
+            self.push(stored, place);
         }
         // A record's fields, taken apart here, say what it is while the arm
         // is in scope.
@@ -2819,7 +2867,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             .all(|(_, field)| matches!(field, Field::Slot { .. }));
         if slots && !arm.fields.is_empty() {
             let fields = (first..first + arm.fields.len()).collect();
-            self.taken_apart.push((on, arm.ctor, fields));
+            self.destructured.push((on, arm.ctor, fields));
         }
     }
 }
@@ -2848,8 +2896,8 @@ fn compared(operation: Operation, (yes, no): (u64, u64), atoms: &[usize]) -> Imp
 /// What `constraint` says of the bounds of its two values, by those bounds
 /// alone.
 fn by_bounds(constraint: Constraint, first: Bounds, second: Bounds) -> (Bounds, Bounds) {
-    let span = |held: Bounds, negated: bool| -> (Option<Bound>, Option<Bound>) {
-        let (low, high) = (Bound::from(held.low), held.high.map(Bound::from));
+    let span = |stored: Bounds, negated: bool| -> (Option<Bound>, Option<Bound>) {
+        let (low, high) = (Bound::from(stored.low), stored.high.map(Bound::from));
         if negated {
             (high.map(|high| -high), Some(-low))
         } else {
@@ -2945,26 +2993,26 @@ fn operation(op: Operation, (yes, no): (u64, u64), a: Bounds, b: Bounds) -> Boun
         }
     };
     let (yes, no) = (Bounds::at(yes), Bounds::at(no));
-    decided.map_or_else(|| yes.or(no), |held| if held { yes } else { no })
+    decided.map_or_else(|| yes.or(no), |stored| if stored { yes } else { no })
 }
 
-fn exclude(held: Bounds, other: Bounds) -> Bounds {
+fn exclude(stored: Bounds, other: Bounds) -> Bounds {
     if other.high != Some(other.low) {
-        return held;
+        return stored;
     }
-    if held.low == other.low {
-        return held.and(Bounds {
-            low: held.low.saturating_add(1),
+    if stored.low == other.low {
+        return stored.and(Bounds {
+            low: stored.low.saturating_add(1),
             high: None,
         });
     }
-    if held.high == Some(other.low) {
-        return held.and(Bounds {
+    if stored.high == Some(other.low) {
+        return stored.and(Bounds {
             low: 0,
             high: other.low.checked_sub(1),
         });
     }
-    held
+    stored
 }
 
 #[cfg(test)]
@@ -2978,7 +3026,13 @@ pub(super) mod tests {
     /// gives within the other's, nothing reached counting as no bound.
     pub(in super::super) fn proves_at_least(tight: &Solution, loose: &Solution) -> bool {
         let within = |tight: Bounds, loose: Bounds| {
-            let known = |held: Bounds| if held.is_nothing() { Bounds::ANY } else { held };
+            let known = |stored: Bounds| {
+                if stored.is_nothing() {
+                    Bounds::ANY
+                } else {
+                    stored
+                }
+            };
             known(tight).within(known(loose))
         };
         let each = |tight: &[Bounds], loose: &[Bounds]| {
@@ -2999,12 +3053,16 @@ pub(super) mod tests {
                 .iter()
                 .zip(&loose.arguments)
                 .all(|(tight, loose)| each(tight, loose))
-            && tight.takes.iter().zip(&loose.takes).all(|pair| match pair {
-                (Some(tight), Some(loose)) => each(tight, loose),
-                (_, None) => true,
-                (None, Some(loose)) => loose.iter().all(|&held| within(Bounds::ANY, held)),
-            })
-            && some(&tight.answers, &loose.answers)
+            && tight
+                .parameter_bounds
+                .iter()
+                .zip(&loose.parameter_bounds)
+                .all(|pair| match pair {
+                    (Some(tight), Some(loose)) => each(tight, loose),
+                    (_, None) => true,
+                    (None, Some(loose)) => loose.iter().all(|&stored| within(Bounds::ANY, stored)),
+                })
+            && some(&tight.result_bounds, &loose.result_bounds)
             && some(&tight.slots, &loose.slots)
     }
 
@@ -3103,26 +3161,26 @@ pub(super) mod tests {
                         },
                     },
                 ],
-                told: false,
+                tracks_implications: false,
             }),
         };
         let operation = |operation| Function {
             counts: vec![true, true],
-            handed: None,
-            answer: Answer::Operation(operation, (1, 0)),
+            entry_inputs: None,
+            evaluation: Evaluation::Operation(operation, (1, 0)),
         };
         Numeric {
             functions: vec![
                 Function {
                     counts: vec![true, true],
-                    handed: Some(vec![
+                    entry_inputs: Some(vec![
                         Bounds {
                             low: 0,
                             high: Some(most),
                         },
                         Bounds::at(0),
                     ]),
-                    answer: Answer::Body(walk),
+                    evaluation: Evaluation::Body(walk),
                 },
                 operation(Operation::Add),
                 operation(less()),
@@ -3144,10 +3202,17 @@ pub(super) mod tests {
             solve::<Intervals>(&program),
         );
         assert!(proves_at_least(&octagons, &zones) && proves_at_least(&octagons, &intervals));
-        let takes = |solution: Solution| solution.takes[0].clone().expect("handed")[1];
-        assert_eq!(takes(solve::<Octagon>(&program)).high, Some(1000));
-        assert_ne!(takes(solve::<Intervals>(&program)).high, Some(1000));
-        assert_ne!(takes(solve::<Zone>(&program)).high, Some(1000));
+        let parameter_bounds =
+            |solution: Solution| solution.parameter_bounds[0].clone().expect("handed")[1];
+        assert_eq!(
+            parameter_bounds(solve::<Octagon>(&program)).high,
+            Some(1000)
+        );
+        assert_ne!(
+            parameter_bounds(solve::<Intervals>(&program)).high,
+            Some(1000)
+        );
+        assert_ne!(parameter_bounds(solve::<Zone>(&program)).high, Some(1000));
     }
 
     /// `walk(bit, total)`: while `bit + 9 < total`, the walk of `bit + 9`;
@@ -3190,26 +3255,26 @@ pub(super) mod tests {
                         },
                     },
                 ],
-                told: false,
+                tracks_implications: false,
             }),
         };
         let operation = |operation| Function {
             counts: vec![true, true],
-            handed: None,
-            answer: Answer::Operation(operation, (1, 0)),
+            entry_inputs: None,
+            evaluation: Evaluation::Operation(operation, (1, 0)),
         };
         let program = Numeric {
             functions: vec![
                 Function {
                     counts: vec![true, true],
-                    handed: Some(vec![
+                    entry_inputs: Some(vec![
                         Bounds::at(0),
                         Bounds {
                             low: 0,
                             high: Some(4096),
                         },
                     ]),
-                    answer: Answer::Body(body),
+                    evaluation: Evaluation::Body(body),
                 },
                 operation(Operation::Add),
                 operation(less()),
@@ -3218,7 +3283,7 @@ pub(super) mod tests {
             ..Numeric::default()
         };
         let solution = solve::<Octagon>(&program);
-        let bit = solution.takes[0].clone().expect("handed")[0];
+        let bit = solution.parameter_bounds[0].clone().expect("handed")[0];
         assert!(bit.high.is_some_and(|high| high <= 4096), "{bit:?}");
         // What the call going round is handed is below the total.
         assert!(
@@ -3235,7 +3300,10 @@ pub(super) mod tests {
     #[test]
     fn an_answer_growing_with_what_is_handed_waits_for_it_to_be_widened() {
         let solution = solve::<Octagon>(&counting(10));
-        assert_eq!(solution.answers[0].and_then(|answer| answer.high), Some(10));
+        assert_eq!(
+            solution.result_bounds[0].and_then(|computed| computed.high),
+            Some(10)
+        );
     }
 
     /// `main(n)`: `other(5)` and `count(n, 0)`, handed `n` of at most a
@@ -3292,7 +3360,7 @@ pub(super) mod tests {
                             },
                         },
                     ],
-                    told: false,
+                    tracks_implications: false,
                 }),
             }
         };
@@ -3305,15 +3373,15 @@ pub(super) mod tests {
                 tail: terms.term(Kind::Copy(2)),
             }
         };
-        let body = |counts: usize, handed, block| Function {
+        let body = |counts: usize, entry_inputs, block| Function {
             counts: vec![true; counts],
-            handed,
-            answer: Answer::Body(block),
+            entry_inputs,
+            evaluation: Evaluation::Body(block),
         };
         let operation = |operation| Function {
             counts: vec![true, true],
-            handed: None,
-            answer: Answer::Operation(operation, (1, 0)),
+            entry_inputs: None,
+            evaluation: Evaluation::Operation(operation, (1, 0)),
         };
         let functions = vec![
             body(
@@ -3352,9 +3420,9 @@ pub(super) mod tests {
             assert!(solution.walks[0] <= 3, "{:?}", solution.walks);
             assert!(solution.walks[4] <= 2, "{:?}", solution.walks);
             assert!(solution.walks[1] >= WIDEN, "{:?}", solution.walks);
-            let i = solution.takes[1].clone().expect("handed")[1];
+            let i = solution.parameter_bounds[1].clone().expect("handed")[1];
             assert_eq!((i.low, i.high), (0, Some(1000)));
-            assert_eq!(solution.answers[4], Some(Bounds::at(6)));
+            assert_eq!(solution.result_bounds[4], Some(Bounds::at(6)));
         }
     }
 
@@ -3405,7 +3473,7 @@ pub(super) mod tests {
                                 },
                             },
                         ],
-                        told: false,
+                        tracks_implications: false,
                     }),
                 }
             })
@@ -3413,14 +3481,14 @@ pub(super) mod tests {
         let tail = terms.term(Kind::Copy(0));
         let operation = |operation| Function {
             counts: vec![true, true],
-            handed: None,
-            answer: Answer::Operation(operation, (1, 0)),
+            entry_inputs: None,
+            evaluation: Evaluation::Operation(operation, (1, 0)),
         };
         let mut functions = vec![
             Function {
                 counts: Vec::new(),
-                handed: Some(Vec::new()),
-                answer: Answer::Body(Block {
+                entry_inputs: Some(Vec::new()),
+                evaluation: Evaluation::Body(Block {
                     statements: statements(main, 0),
                     tail,
                 }),
@@ -3429,8 +3497,8 @@ pub(super) mod tests {
             operation(less()),
             Function {
                 counts: vec![true],
-                handed: None,
-                answer: Answer::Body(Block {
+                entry_inputs: None,
+                evaluation: Evaluation::Body(Block {
                     statements: Vec::new(),
                     tail: terms.term(Kind::Copy(0)),
                 }),
@@ -3438,8 +3506,8 @@ pub(super) mod tests {
         ];
         functions.extend(walks.into_iter().map(|walk| Function {
             counts: vec![true],
-            handed: None,
-            answer: Answer::Body(walk),
+            entry_inputs: None,
+            evaluation: Evaluation::Body(walk),
         }));
         Numeric {
             functions,
@@ -3456,14 +3524,17 @@ pub(super) mod tests {
     #[test]
     fn many_recursions_handing_one_definition_more_are_no_climb() {
         let solution = solve::<Octagon>(&many_walks(12));
-        let handed = solution.takes[3].clone().expect("handed")[0];
-        assert_eq!((handed.low, handed.high), (1, Some(12)));
-        assert_eq!(solution.answers[3].and_then(|answer| answer.high), Some(12));
+        let inputs = solution.parameter_bounds[3].clone().expect("handed")[0];
+        assert_eq!((inputs.low, inputs.high), (1, Some(12)));
+        assert_eq!(
+            solution.result_bounds[3].and_then(|computed| computed.high),
+            Some(12)
+        );
     }
 
     /// The term the self-call of the guarded walk was recorded against.
     fn again_expr(program: &Numeric) -> usize {
-        let Answer::Body(body) = &program.functions[0].answer else {
+        let Evaluation::Body(body) = &program.functions[0].evaluation else {
             unreachable!("a body")
         };
         let Kind::Match { arms, .. } = &body.tail.kind else {
@@ -3516,25 +3587,25 @@ pub(super) mod tests {
                         },
                     },
                 ],
-                told: false,
+                tracks_implications: false,
             }),
         };
         Numeric {
             functions: vec![
                 Function {
                     counts: vec![true],
-                    handed: Some(vec![Bounds::at(0)]),
-                    answer: Answer::Body(main),
+                    entry_inputs: Some(vec![Bounds::at(0)]),
+                    evaluation: Evaluation::Body(main),
                 },
                 Function {
                     counts: vec![true, true],
-                    handed: None,
-                    answer: Answer::Body(body),
+                    entry_inputs: None,
+                    evaluation: Evaluation::Body(body),
                 },
                 Function {
                     counts: vec![true, true],
-                    handed: None,
-                    answer: Answer::Operation(Operation::Add, (1, 0)),
+                    entry_inputs: None,
+                    evaluation: Evaluation::Operation(Operation::Add, (1, 0)),
                 },
             ],
             terms: terms.0,
@@ -3558,11 +3629,11 @@ pub(super) mod tests {
         });
         let solution = solve::<Octagon>(&program);
         // Each walk apart is handed one count, so knows the code outright.
-        assert_eq!(solution.answers[0], Some(Bounds::at(7)));
+        assert_eq!(solution.result_bounds[0], Some(Bounds::at(7)));
         // What the definition is handed is what each walk apart was.
-        let takes = solution.takes[1].clone().expect("handed");
-        assert_eq!(takes[0].high, Some(3));
-        assert_eq!(takes[1].high, Some(7));
+        let parameter_bounds = solution.parameter_bounds[1].clone().expect("handed");
+        assert_eq!(parameter_bounds[0].high, Some(3));
+        assert_eq!(parameter_bounds[1].high, Some(7));
     }
 
     /// A definition calling itself twice on the rest of a count is walked
@@ -3581,7 +3652,7 @@ pub(super) mod tests {
         });
         // Forty is more than is walked apart: the joined walk answers.
         let solution = solve::<Octagon>(&program);
-        assert!(solution.answers[0].is_some());
+        assert!(solution.result_bounds[0].is_some());
         let program = counted_down((16, 1), |terms| {
             let first = terms.call(1, vec![2, 1], None);
             let second = terms.call(1, vec![2, 1], None);
@@ -3591,6 +3662,6 @@ pub(super) mod tests {
         });
         let solution = solve::<Octagon>(&program);
         // One doubled sixteen times.
-        assert_eq!(solution.answers[0], Some(Bounds::at(1 << 16)));
+        assert_eq!(solution.result_bounds[0], Some(Bounds::at(1 << 16)));
     }
 }

@@ -74,13 +74,13 @@ pub(super) struct Function {
     /// or a length, worth relating to the others.
     pub counts: Vec<bool>,
     /// What its entry is handed from outside, where it is the entry.
-    pub handed: Option<Vec<Bounds>>,
-    pub answer: Answer,
+    pub entry_inputs: Option<Vec<Bounds>>,
+    pub evaluation: Evaluation,
 }
 
 /// How a definition answers.
 #[derive(Debug)]
-pub(super) enum Answer {
+pub(super) enum Evaluation {
     /// By walking its body.
     Body(Block),
     /// By what is assumed of it: a declaration, or a length.
@@ -166,7 +166,11 @@ pub(super) enum Kind {
     /// A match on a value, an arm a constructor. `told` says what each tag
     /// the match answers says is worth gathering, since it is matched on
     /// its tag later.
-    Match { on: Var, arms: Vec<Arm>, told: bool },
+    Match {
+        on: Var,
+        arms: Vec<Arm>,
+        tracks_implications: bool,
+    },
 }
 
 /// What a constructor builds.
@@ -243,41 +247,48 @@ pub(super) fn extract(
     let mut tested = Vec::new();
     // What comes in from outside was built where no walk sees it, so what
     // it holds is what the target says.
-    let mut seeds = super::holds::Seeds::new(program);
+    let mut seeds = super::external_bounds::Seeds::new(program);
     let functions = (0..program.functions().len())
         .map(|at| {
             let id = FnId::at(at);
             let params = program.params(id);
             let counts = params.iter().map(|&ty| counts(program, ty)).collect();
-            let handed = (entry == id).then(|| {
+            let entry_inputs = (entry == id).then(|| {
                 params
                     .iter()
                     .enumerate()
-                    .map(|(at, &ty)| seeds.value(ty, assumed.handed(at), "the entry"))
+                    .map(|(at, &ty)| seeds.value(ty, assumed.entry_parameter(at), "the entry"))
                     .collect()
             });
-            let answer = match program.function(id).body() {
+            let evaluation = match program.function(id).body() {
                 // Running out of room answers nothing: the program stops.
-                None if super::split::never_returns(program, id) => Answer::Known(Bounds::NOTHING),
+                None if super::split::never_returns(program, id) => {
+                    Evaluation::Known(Bounds::NOTHING)
+                }
                 None if super::split::as_length(program, id) => {
-                    Answer::Capped(assumed.handed_length.unwrap_or(Bounds::ANY))
+                    Evaluation::Capped(assumed.forwarded_length_bound.unwrap_or(Bounds::ANY))
                 }
                 None => {
                     let result = program.function(id).result;
-                    let (holds, name) = assumed.answered(program, id);
-                    Answer::Known(seeds.value(result, holds, name))
+                    let (external_bounds, name) = assumed.external_result(program, id);
+                    Evaluation::Known(seeds.value(result, external_bounds, name))
                 }
                 Some(_) if let Some(operation) = recognised.operations[at] => {
-                    Answer::Operation(operation, tags(program, operation))
+                    Evaluation::Operation(operation, tags(program, operation))
                 }
                 Some(_) if recognised.sequences[at] == Some(SequenceOperation::Length) => {
-                    Answer::Known(assumed.length.unwrap_or(Bounds::ANY))
+                    Evaluation::Known(assumed.length.unwrap_or(Bounds::ANY))
                 }
                 Some(body) => {
                     let mut reading = Reading {
                         program,
                         recognised,
-                        told: told(program, body, params.len(), &recognised.operations),
+                        tracks_implications: collect_tag_uses(
+                            program,
+                            body,
+                            params.len(),
+                            &recognised.operations,
+                        ),
                         sites: params.len(),
                         known: vec![None; params.len()],
                         elements: vec![None; params.len()],
@@ -286,13 +297,13 @@ pub(super) fn extract(
                         params: params.len(),
                         tested: &mut tested,
                     };
-                    Answer::Body(reading.block(body))
+                    Evaluation::Body(reading.block(body))
                 }
             };
             Function {
                 counts,
-                handed,
-                answer,
+                entry_inputs,
+                evaluation,
             }
         })
         .collect();
@@ -307,7 +318,7 @@ pub(super) fn extract(
         divisors,
         tested,
         length: assumed.length,
-        pushed: assumed.handed_length.and(assumed.length),
+        pushed: assumed.forwarded_length_bound.and(assumed.length),
         terms: program.exprs_count(),
     }
 }
@@ -325,7 +336,7 @@ fn tags(program: &Program, operation: Operation) -> (u64, u64) {
 /// What every field reachable from `roots` holds, by slot: anything, since
 /// values of those types were built where nothing here walks.
 pub(super) fn unknown(program: &Program, roots: &[TypeId]) -> Vec<(usize, Bounds)> {
-    let mut seeds = super::holds::Seeds::new(program);
+    let mut seeds = super::external_bounds::Seeds::new(program);
     for &root in roots {
         seeds.anything(root);
     }
@@ -359,7 +370,7 @@ const ELEMENTS_READ: u64 = 4096;
 struct Reading<'a> {
     program: &'a Program,
     recognised: &'a Recognised,
-    told: HashSet<ExprId>,
+    tracks_implications: HashSet<ExprId>,
     /// How many sites are numbered so far.
     sites: Site,
     /// The natural each value in scope is outright, where it is one.
@@ -430,7 +441,7 @@ impl Reading<'_> {
                         self.arm(arm.ctor, arm.body, elements.as_deref())
                     })
                     .collect(),
-                told: self.told.contains(&id),
+                tracks_implications: self.tracks_implications.contains(&id),
             },
         };
         Term {
@@ -668,15 +679,15 @@ impl Elements {
         for each in spine.elements() {
             for (at, field) in each.into_iter().enumerate() {
                 let at = if at >= recursive { at + 1 } else { at };
-                if let Some(held) = &mut fields[at] {
-                    *held = held.or(constant_bounds(program, field));
+                if let Some(stored) = &mut fields[at] {
+                    *stored = stored.or(constant_bounds(program, field));
                 }
             }
         }
         // A field said to be anything says nothing a slot does not.
-        for held in &mut fields {
-            if held.is_some_and(|bounds| bounds.high.is_none()) {
-                *held = None;
+        for stored in &mut fields {
+            if stored.is_some_and(|bounds| bounds.high.is_none()) {
+                *stored = None;
             }
         }
         Some(Self { cons, fields })
@@ -785,45 +796,45 @@ pub(super) fn constant_bounds(program: &Program, value: super::Constant<'_>) -> 
 /// binding or as the last term of an arm of one that is; and one whose
 /// answer a comparison so matched compares, where what each arm says can
 /// tell which arms the comparison leaves.
-fn told(
+fn collect_tag_uses(
     program: &Program,
     body: Body,
     params: usize,
     operations: &[Option<Operation>],
 ) -> HashSet<ExprId> {
-    let mut found = Told {
+    let mut found = TagUses {
         program,
         operations,
         scope: vec![None; params],
         aliases: HashMap::default(),
         compared: HashMap::default(),
-        wanted: Vec::new(),
+        pending: Vec::new(),
     };
     found.body(body);
-    let mut told = HashSet::default();
-    while let Some(expr) = found.wanted.pop() {
-        if !told.insert(expr) {
+    let mut tracks_implications = HashSet::default();
+    while let Some(expr) = found.pending.pop() {
+        if !tracks_implications.insert(expr) {
             continue;
         }
         match program.expr(expr) {
-            Expr::Atom(_) => found.wanted.extend(found.aliases.get(&expr)),
+            Expr::Atom(_) => found.pending.extend(found.aliases.get(&expr)),
             Expr::Call(..) => {
                 found
-                    .wanted
+                    .pending
                     .extend(found.compared.get(&expr).into_iter().flatten());
             }
             Expr::Match(_, arms) => {
                 found
-                    .wanted
+                    .pending
                     .extend(program.arms(arms).iter().map(|arm| arm.body.tail));
             }
             _ => {}
         }
     }
-    told
+    tracks_implications
 }
 
-struct Told<'a> {
+struct TagUses<'a> {
     program: &'a Program,
     operations: &'a [Option<Operation>],
     /// The binding each level in scope is, where it is one.
@@ -832,10 +843,10 @@ struct Told<'a> {
     aliases: HashMap<ExprId, ExprId>,
     /// The bindings each comparison compares, where they are bindings.
     compared: HashMap<ExprId, Vec<ExprId>>,
-    wanted: Vec<ExprId>,
+    pending: Vec<ExprId>,
 }
 
-impl Told<'_> {
+impl TagUses<'_> {
     /// Note what a comparison compares, where it is one.
     fn call(&mut self, id: ExprId, callee: FnId, args: super::model::Range) {
         if matches!(
@@ -878,7 +889,7 @@ impl Told<'_> {
                         && matches!(shape(self.program, owner), Shape::Tagged)
                         && let Some(binding) = self.scope[scrutinee.0.index()]
                     {
-                        self.wanted.push(binding);
+                        self.pending.push(binding);
                     }
                 }
                 for arm in arms {

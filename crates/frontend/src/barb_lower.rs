@@ -557,7 +557,7 @@ impl<'a> Lowerer<'a> {
             let id = self.output.declare_named(&name, &borrowed, result);
             if let p::Definition::External(provider) = function.definition {
                 let provider = self.cx.symbols.text(provider);
-                self.output.answered_by(id, provider);
+                self.output.set_external_symbol(id, provider);
             }
             self.function_ids.insert(function.key.clone(), id);
         }
