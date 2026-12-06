@@ -12,6 +12,7 @@ use super::{
     Specializer, Type, TypeKind, error,
 };
 use crate::Symbol;
+use crate::check::Ty;
 use crate::diagnostic::{ModuleSite, PassError};
 use crate::hir as h;
 
@@ -88,6 +89,21 @@ impl Specializer<'_> {
                 [self.prelude.equals, self.prelude.to_str].contains(&name)
             }
             _ => false,
+        }
+    }
+
+    /// Only `hash_into` has a type its owner does not give, its hasher's.
+    pub(super) fn structural_type(&self, member: Symbol, owner: Ty, hasher: Ty) -> Ty {
+        let named = |name| Ty::named(name, Vec::new());
+        let member = Some(member);
+        if member == self.prelude.to_str {
+            Ty::function(vec![owner], named(self.prelude.str_))
+        } else if member == self.prelude.hash_into {
+            Ty::function(vec![owner, hasher], hasher)
+        } else if member == self.prelude.cmp {
+            Ty::function(vec![owner, owner], named(self.prelude.order))
+        } else {
+            Ty::function(vec![owner, owner], named(self.prelude.bool_))
         }
     }
 
