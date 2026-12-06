@@ -24,7 +24,7 @@ expect name_of({name: "Ada", age: 36}) == "Ada"
 
 `double` serves every type with a `mul`, and `name_of` every value with a
 `name`. A use whose type lacks the member is rejected there: `double(True)`
-says "`Bool` has no field or method `mul`".
+says "`Bool` has no method `mul`" and that `double` needs it.
 
 Records and tag unions are row-polymorphic: a row is a set of fields or
 tags that may be open (a caller's value can hold more) or closed. Rows are
