@@ -31,20 +31,29 @@ Bot : [
   Freq(Freq)
 ].(
   name : Bot -> Str
-  name(Bot(bot)) -> bot.name()
+  name(AlwaysRock(bot)) -> bot.name()
+  name(BeatLast(bot)) -> bot.name()
+  name(Rotate(bot)) -> bot.name()
+  name(RandomBot(bot)) -> bot.name()
+  name(Freq(bot)) -> bot.name()
 
   open : Bot -> (Throw, Bot)
-  open(Bot(bot)) -> (
-    (throw, next) = bot.open()
-    (throw, Bot(next))
-  )
+  open(AlwaysRock(bot)) -> rewrap(bot.open(), AlwaysRock)
+  open(BeatLast(bot)) -> rewrap(bot.open(), BeatLast)
+  open(Rotate(bot)) -> rewrap(bot.open(), Rotate)
+  open(RandomBot(bot)) -> rewrap(bot.open(), RandomBot)
+  open(Freq(bot)) -> rewrap(bot.open(), Freq)
 
   answer : (Bot, Throw) -> (Throw, Bot)
-  answer(Bot(bot), last) -> (
-    (throw, next) = bot.answer(last)
-    (throw, Bot(next))
-  )
+  answer(AlwaysRock(bot), last) -> rewrap(bot.answer(last), AlwaysRock)
+  answer(BeatLast(bot), last) -> rewrap(bot.answer(last), BeatLast)
+  answer(Rotate(bot), last) -> rewrap(bot.answer(last), Rotate)
+  answer(RandomBot(bot), last) -> rewrap(bot.answer(last), RandomBot)
+  answer(Freq(bot), last) -> rewrap(bot.answer(last), Freq)
 )
+
+rewrap : ((Throw, a), (a -> Bot)) -> (Throw, Bot)
+rewrap((throw, next), wrap) -> (throw, wrap(next))
 
 # Every bot is built through its `start`, even the two whose constructor is
 # already a value, so the lineup reads the same for all of them.

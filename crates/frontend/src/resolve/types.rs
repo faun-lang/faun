@@ -1,6 +1,6 @@
 use super::{
     Interface, ModuleId, ModuleScope, ModuleSyntax, NameKind, PassError, ResolutionIds,
-    ResolveError, Symbol, Symbols, error, h, method_name, repeated, resolve_clauses, s, similar,
+    ResolveError, Symbol, Symbols, error, h, method_name, repeated, resolve_clause, s, similar,
     twice,
 };
 
@@ -88,7 +88,7 @@ pub(super) fn resolve_data(
             }
             s::MethodItem::Clause(clause) => {
                 let name = method_name(module, clause.name, source, binding, symbols)?;
-                let clauses = resolve_clauses(
+                let clause = resolve_clause(
                     module,
                     clause,
                     name,
@@ -101,7 +101,7 @@ pub(super) fn resolve_data(
                     Some(binding),
                     ResolutionIds { symbols, sites },
                 )?;
-                methods.extend(clauses.into_iter().map(h::MethodItem::Clause));
+                methods.push(h::MethodItem::Clause(clause));
             }
             // Resolve examples after the type together with module examples.
             s::MethodItem::Expect(_) => {}

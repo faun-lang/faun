@@ -1,8 +1,0 @@
-error: this clause destructures `Shape(…)` twice
- --> a_clause_takes_a_sum_apart_by_its_name_once.fn:6:15
-  |
-6 | add(Shape(a), Shape(b)) -> a + b
-  |               ^^^^^^^^
-  |
-  = note: `Shape(…)` in the body rebuilds the one constructor the clause matched
-  = help: match the constructors instead

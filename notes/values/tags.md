@@ -122,10 +122,7 @@ Email : Str
 constructor belongs to its type, so `Match` and `Parse` may both declare
 `Failed` and stay apart. A nominal type never unifies with a structural row
 of the same shape. Methods, and the derived `equals`, `cmp`, `to_str` and
-`hash_into`, live in the type's block ([methods](../forms/methods.md)). A
-sum's own name may stand for all its constructors in a clause's parameters,
-which is how a sum forwards a method to whichever value it holds; that is
-the methods note's too.
+`hash_into`, live in the type's block ([methods](../forms/methods.md)).
 
 ## Resolution by position
 
@@ -389,8 +386,8 @@ bot's own.
 - [Records](records.md): the other row, read by field, whose `*` a tag
   row's follows
 - [Types](../types.md): inference, rows in general, and `where` bounds
-- [Methods](../forms/methods.md): type blocks, derived members, and a sum's
-  name standing for its constructors
+- [Methods](../forms/methods.md): type blocks, derived members, and
+  forwarding from a sum
 - [Pattern matching](../forms/pattern-matching.md): coverage, which is what
   closes a row
 - [Modules](../forms/modules.md): export lists and imports
