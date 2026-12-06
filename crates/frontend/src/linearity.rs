@@ -18,14 +18,17 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cell::RefCell;
 
 use crate::context::Context;
-use crate::diagnostic::{Diagnostic, ModuleSite as Place, SiteLabel};
+use crate::diagnostic::{Diagnostic, ModuleSite as Place, PassError};
 use crate::first_order::{self as d, ExprKind};
 use crate::hir::LocalId;
 use crate::platform::Platform;
 use crate::specialize::{Connective, FunctionKey, Pattern, Type, TypeKind, surface_type};
 use crate::{Symbol, Symbols};
 
+mod errors;
 mod shapes;
+
+use errors::{Disagreement, GoneBy, JoinKind, ResourceError};
 
 /// Check resource use across the program.
 ///
@@ -47,7 +50,7 @@ pub(crate) fn check(
         let mut found = Vec::new();
         facts.walk(at, &settled, Some(&mut found));
         if let Some(first) = found.into_iter().next() {
-            return Err(facts.diagnostic(first));
+            return Err(cx.to_diagnostic(first));
         }
     }
     Ok(())
@@ -242,7 +245,7 @@ impl<'a> Facts<'a> {
         &self,
         at: usize,
         known: &[Vec<Contract>],
-        mut found: Option<&mut Vec<ResourceError>>,
+        mut found: Option<&mut Vec<PassError>>,
     ) -> Vec<Contract> {
         let function = &self.program.functions[at];
         let d::Definition::Body(clauses) = &function.definition else {
@@ -274,7 +277,7 @@ impl<'a> Facts<'a> {
         contracts
     }
 
-    fn disagreement(&self, function: usize, parameter: usize, paths: &[Path]) -> ResourceError {
+    fn disagreement(&self, function: usize, parameter: usize, paths: &[Path]) -> PassError {
         // Prefer a path that consumes only part of the parameter.
         let partly = paths.iter().find(|path| path.partly.contains(&parameter));
         let paths = partly.map_or(paths, std::slice::from_ref);
@@ -287,34 +290,26 @@ impl<'a> Facts<'a> {
         let kept = paths
             .iter()
             .find_map(|path| path.kept.contains(&parameter).then_some(path.end));
-        let name = self.name(function);
         let resource = self.program.functions[function]
             .key
             .signature
             .parameters
             .get(parameter)
             .and_then(|ty| self.resource_in(*ty));
-        let resource = self.called(resource, "resource");
-        let label = if taken.is_some() {
-            "consumed here"
-        } else {
-            "not consumed here"
-        };
         let kind = if partly.is_some() {
             Disagreement::PartialParameter
         } else {
             Disagreement::BetweenPaths
         };
-        let Advice { message, help } = disagreeing(name, &resource, parameter, kind);
-        ResourceError {
-            at: taken.unwrap_or_else(|| kept.unwrap_or(paths[0].end).site),
-            message,
-            label: label.to_owned(),
-            also: kept
-                .filter(|_| taken.is_some())
-                .map(|end| end.unconsumed(name)),
-            help: Some(help.to_owned()),
-        }
+        let error = ResourceError::UnevenParameter {
+            function: self.name(function).to_owned(),
+            parameter,
+            resource: self.called(resource),
+            kind,
+            consumed: taken.is_some(),
+            kept: kept.filter(|_| taken.is_some()),
+        };
+        error.at(taken.unwrap_or_else(|| kept.unwrap_or(paths[0].end).site))
     }
 
     fn is_resource(&self, ty: Type) -> bool {
@@ -497,9 +492,9 @@ impl<'a> Facts<'a> {
         self.cx.symbols.spelling(name)
     }
 
-    fn called(&self, resource: Option<Symbol>, otherwise: &str) -> String {
+    fn called(&self, resource: Option<Symbol>) -> String {
         resource.map_or_else(
-            || otherwise.to_owned(),
+            || "resource".to_owned(),
             |resource| format!("`{}`", self.spelled(resource)),
         )
     }
@@ -523,20 +518,6 @@ impl<'a> Facts<'a> {
             }
         }
         None
-    }
-
-    fn diagnostic(&self, error: ResourceError) -> Diagnostic {
-        let Place { module, span } = error.at;
-        let mut diagnostic = self.cx.diagnostic(module, span, error.message);
-        diagnostic = diagnostic.label(error.label);
-        if let Some(SiteLabel { site, text }) = error.also {
-            let location = self.cx.location(site.module, site.span);
-            diagnostic = diagnostic.secondary_at(location, text);
-        }
-        if let Some(help) = error.help {
-            diagnostic = diagnostic.help(help);
-        }
-        diagnostic
     }
 }
 
@@ -655,20 +636,6 @@ struct PathEnd {
     kind: Leaving,
 }
 
-impl PathEnd {
-    fn unconsumed(self, name: &str) -> SiteLabel {
-        let text = match self.kind {
-            Leaving::PropagateError => "not consumed before this `?` returns early".into(),
-            Leaving::Return => format!("not consumed before `{name}` returns"),
-            Leaving::Ending => "not consumed before this call, which never returns".into(),
-        };
-        SiteLabel {
-            site: self.site,
-            text,
-        }
-    }
-}
-
 struct Consumption {
     parameter: usize,
     site: Place,
@@ -677,17 +644,6 @@ struct Consumption {
 struct DroppedResource {
     site: Place,
     resource: Created,
-}
-
-#[derive(Clone, Copy)]
-enum Disagreement {
-    PartialParameter,
-    BetweenPaths,
-}
-
-struct Advice {
-    message: String,
-    help: &'static str,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -721,14 +677,6 @@ impl Path {
     }
 }
 
-struct ResourceError {
-    at: Place,
-    message: String,
-    label: String,
-    also: Option<SiteLabel>,
-    help: Option<String>,
-}
-
 struct Walk<'f, 'a> {
     facts: &'f Facts<'a>,
     known: &'f [Vec<Contract>],
@@ -736,7 +684,7 @@ struct Walk<'f, 'a> {
     slots: Vec<ResourceSlot>,
     locals: HashMap<LocalId, usize>,
     paths: Vec<Path>,
-    errors: Vec<ResourceError>,
+    errors: Vec<PassError>,
     /// Guards may lend a resource but cannot take it.
     context: WalkContext,
     /// Use the result site to diagnose ownership from a clause head.
@@ -751,40 +699,6 @@ struct Walk<'f, 'a> {
 mod bindings;
 mod branches;
 mod consumption;
-
-fn ordinal(index: usize) -> String {
-    const WORDS: [&str; 10] = [
-        "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth",
-        "tenth",
-    ];
-    WORDS
-        .get(index)
-        .map_or_else(|| format!("{}th", index + 1), |word| (*word).to_owned())
-}
-
-fn disagreeing(name: &str, resource: &str, parameter: usize, kind: Disagreement) -> Advice {
-    let ordinal = ordinal(parameter);
-    match kind {
-        Disagreement::PartialParameter => Advice {
-            message: format!(
-                "`{name}` consumes one {resource} in its {ordinal} parameter and not another"
-            ),
-            help: "consume all of them, or none and leave them to the caller",
-        },
-        Disagreement::BetweenPaths => Advice {
-            message: format!(
-                "`{name}` consumes the {resource} in its {ordinal} parameter on some paths and not others"
-            ),
-            help: "consume it on every path, or on none and leave it to the caller",
-        },
-    }
-}
-
-fn creation_label(created: Created, resource: &str) -> String {
-    match created.by {
-        Creation::Built | Creation::Call(_) => format!("this {resource} is created here"),
-    }
-}
 
 fn is_local(expr: &d::Expr) -> bool {
     match &expr.kind {
