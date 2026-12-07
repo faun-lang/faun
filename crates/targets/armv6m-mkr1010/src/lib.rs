@@ -27,6 +27,7 @@ const PROVIDED: &[&str] = &[
     "poke8!",
     "poke16!",
     "poke32!",
+    "wait_interrupt!",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,7 +63,7 @@ impl Target for Armv6mMkr1010 {
             .only(self.provides())
             .with_word(self.word())
             .with_address(self.address());
-        for routine in faun_thumb::register_routines() {
+        for routine in faun_thumb::device_routines() {
             routines.push(routine);
         }
         routines

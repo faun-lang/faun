@@ -248,6 +248,10 @@ pub enum Inst {
     },
     /// Finishes every store before the next instruction.
     SyncBarrier,
+    /// Keeps a pending interrupt from running its handler.
+    MaskInterrupts,
+    /// Stops the processor until an interrupt is pending, masked or not.
+    WaitForInterrupt,
     Pool {
         literals: Vec<Literal>,
         entered: PoolEntry,
@@ -751,6 +755,8 @@ fn half_word(inst: &Inst) -> u16 {
         Inst::PopReturn { regs } => 0xBD00 | u16::from(regs.0),
         Inst::Pop { regs } => 0xBC00 | u16::from(regs.0),
         Inst::Return => 0x4770,
+        Inst::MaskInterrupts => 0xB672,
+        Inst::WaitForInterrupt => 0xBF30,
         ref memory => memory_half_word(memory),
     }
 }

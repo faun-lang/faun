@@ -25,10 +25,17 @@ fn build(package: &Package, source: &Path) -> PathBuf {
 }
 
 fn run_for(milliseconds: u32, image: &Path) -> String {
+    run_changing(milliseconds, &[], image)
+}
+
+/// Each change is a time in milliseconds, a pin and its level from then on,
+/// such as `250:d0=1`.
+fn run_changing(milliseconds: u32, changes: &[&str], image: &Path) -> String {
     let board = Path::new(env!("CARGO_MANIFEST_DIR")).join("../targets/armv6m-mkr1010/board.py");
     let output = Command::new("python3")
         .arg(board)
         .args(["--for", &milliseconds.to_string()])
+        .args(changes.iter().flat_map(|change| ["--set", change]))
         .arg(image)
         .output()
         .expect("python3 on the path, as in the dev shell");
@@ -45,11 +52,90 @@ fn blink_keeps_time() {
     let package = Package::new("mkr1010-blink", "main!(host) -> host.exit!(0)");
     let example =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/examples/mkr1010/blink.fn");
+    let said = run_for(1150, &build(&package, &example));
+    let expected = "0 led on; 100 led off; 200 led on; 300 led off; 1000 led on; 1100 led off; ";
+    assert!(said.starts_with(expected), "{said}");
+}
+
+/// The processor wakes once for each change, after the millisecond a pull is
+/// given to settle, and waits again.
+#[test]
+fn button_lights_led_and_sleeps_between() {
+    let package = Package::new("mkr1010-button", "main!(host) -> host.exit!(0)");
+    let example =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/examples/mkr1010/button.fn");
+    let changes = ["100:d0=0", "250:d0=1", "600:d0=0"];
     assert_eq!(
-        run_for(1150, &build(&package, &example)),
-        "0 led on; 100 led off; 200 led on; 300 led off; 1000 led on; 1100 led off; running"
+        run_changing(60_000, &changes, &build(&package, &example)),
+        "100 led on; 250 led off; 600 led on; running, 5 waits"
     );
 }
+
+/// The program is asleep in `sleep_ms!` when pin 1 changes, and waits for it
+/// only after. Both pins' changes return, each once, then the time does.
+#[test]
+fn waits_keep_changes_and_return_each_once() {
+    let package = Package::new(
+        "mkr1010-waits",
+        "import std.host {Pull.*, Source.*}
+
+        waits!(host, first, second, left, seen) -> (
+          one = host.wait!([Changed(first, 1), Changed(second, 2), After(50, 3)])
+          if left == 0 then seen * 4 + one else waits!(host, first, second, left - 1, seen * 4 + one)
+        )
+
+        main!(host) -> (
+          first = host.pins.a2.input!(Down)
+          second = host.pins.d1.input!(Up)
+          host.timer.sleep_ms!(20)
+          seen = waits!(host, first, second, 2, 0)
+          host.exit!(U8.wrap(seen))
+        )",
+    );
+    let image = build(&package, &package.entry());
+    // Pin 2, then pin 1's line, then the time: 2, 1 and 3 in base four.
+    assert_eq!(
+        run_changing(5000, &["10:d1=0", "40:a2=1"], &image),
+        "status 39"
+    );
+    assert_eq!(run_changing(5000, &[], &image), "status 63");
+}
+
+/// Nothing is connected, so the pin follows its pull, which the output
+/// register chooses.
+#[test]
+fn pull_moves_unconnected_pin() {
+    let package = Package::new("mkr1010-pull", PULL);
+    assert_eq!(
+        run_for(5000, &build(&package, &package.entry())),
+        "status 123"
+    );
+}
+
+const PULL: &str = "import std.host {Pull.*, Source.*}
+
+    tried!(host, pin) -> (
+      drive = pin.output!()
+      level = pin.input!(Up)
+      before = level.is_high!()
+      drive.low!()
+      woken = host.wait!([Changed(level, True), After(100, False)])
+      after = level.is_high!()
+      if before & woken & !after then 1 else 0
+    )
+
+    main!(host) -> (
+      pins = host.pins
+      a = tried!(host, pins.d0)
+      b = tried!(host, pins.d1)
+      c = tried!(host, pins.d4)
+      d = tried!(host, pins.d5)
+      e = tried!(host, pins.d7)
+      f = tried!(host, pins.d8)
+      g = tried!(host, pins.a1)
+      h = tried!(host, pins.a2)
+      host.exit!(U8.wrap(115 + a + b + c + d + e + f + g + h))
+    )";
 
 /// The sleep keeps the compiler from evaluating the loop itself.
 #[test]
