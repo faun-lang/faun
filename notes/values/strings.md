@@ -1,13 +1,13 @@
 # Strings
 
-This note owns `Str`, Faun's text: what a string holds, how it is written,
-spliced and compared, and the line it draws between text and bytes.
-Character literals are numerals and belong to [numbers](numbers.md); this
-note covers only how they meet text.
+This note owns `Str`, Faun's text: what a string contains, how it is
+written, spliced and compared, and where text and bytes are separated.
+Character literals are numerals and belong to [numbers](numbers.md). This
+note covers only how they relate to text.
 
 ## What a string is
 
-`Str` is valid UTF-8, held as bytes behind a private wrapper:
+`Str` is valid UTF-8, stored as bytes behind a private wrapper:
 
 ```ruby ignore
 Str : List(U8).(
@@ -19,21 +19,15 @@ Str : List(U8).(
 ```
 
 (Excerpt from `str.fn`.) No other module can name the wrapper, so every
-`Str` came from a literal or through a method that kept it valid. String
-syntax is the one thing outside `str.fn` that builds one directly. Bytes
-become text through `Str.from_utf8`, which returns `Err(InvalidUtf8)` for
-ill-formed input, or `Str.from_ascii`; text becomes bytes through
-`to_utf8`. Machine lowering holds a `Str` as its list is held, a buffer and
-a length.
+`Str` came from a literal or from a method that kept it valid. Bytes become
+text through `Str.from_utf8`, which returns `Err(InvalidUtf8)` for
+ill-formed input, or `Str.from_ascii`. Text becomes bytes through
+`to_utf8`.
 
-The library reads text with `is_empty`, `split`, `lines`, `trim`,
-`starts_with`, `ends_with`, `drop_prefix` and `drop_suffix`, and writes it
-with `concat`, `pieces.join(separator)`, `repeat`, `pad_start`, `pad_end`
-and `Str.hex(bytes)`. Matching and cutting go byte by byte. That is sound
-for text, since no byte that continues a character equals one that begins
-a character, so a match never starts inside one. There is no positional
-indexing or slicing on `Str`. `len` counts bytes; `pad_start` and `pad_end`
-count Unicode scalars.
+Matching and splitting compare bytes. That is sound for text: no byte that
+continues a character equals one that begins a character, so a match never
+starts inside one. `Str` has no positional indexing or slicing. `len`
+counts bytes, and `pad_start` and `pad_end` count Unicode scalars.
 
 ```ruby
 expect "é".len() == 2 & "🦌".len() == 4
@@ -44,22 +38,22 @@ expect "a,b,,c".split(",").join("-") == "a-b--c"
 ```
 
 `cmp` is byte order: the first differing byte decides, and a string comes
-before every string extending it. On UTF-8 that is Unicode scalar order. It
-is not a collation, so `"Zebra" < "apple"` and `"10" < "9"`. `equals` is
-its view, and `hash_into` feeds the bytes, so a `Str` keys a `Map`.
+before every string that extends it. On UTF-8 that is Unicode scalar order.
+It is not a collation, so `"Zebra" < "apple"` and `"10" < "9"`. `hash_into`
+writes the bytes, so a `Str` is a `Map` key.
 
 ## Literals and splices
 
-A literal is written in double quotes and may span lines, its line breaks
-part of the text. It escapes `\n`, `\r`, `\t`, `\0`, `\\`, `\"`, `\'` and
-`\$` as themselves, and `\u{...}` writes any scalar by its one to six
+A literal is written in double quotes and may span lines, and its line
+breaks are part of the text. The escapes are `\n`, `\r`, `\t`, `\0`, `\\`,
+`\"`, `\'`, `\$`, and `\u{...}`, which writes any scalar by its one to six
 hexadecimal digits, as Rust does.
 
-`${value}` splices a value's text into the string: a `Str` as it is, and
-anything else by its `to_str`. The pieces are joined with `concat`. A width
-pads the spliced text with spaces: `${value:<12}` is that text's
-`pad_end(12)`, and `${value:>7}` its `pad_start(7)`. The width is a numeral,
-and text already that wide is left whole.
+`${value}` splices a value's text into the string: a `Str` unchanged, and
+any other value by its `to_str`. A width pads the spliced text with spaces:
+`${value:<12}` is that text's `pad_end(12)`, and `${value:>7}` its
+`pad_start(7)`. The width is a numeral, and text already that wide is
+unchanged.
 
 ```ruby
 Celsius : Int.(
@@ -78,21 +72,17 @@ expect "${["a", "b, c"]}" == "[\"a\", \"b, c\"]"
 
 `Bool`, the numbers, `Str` and `List` have `to_str`. A closed record, a
 tuple and a closed tag row have one without declaring it, and a declared
-type asks for the structural one by writing its signature alone. A value
-whose type has none cannot be spliced: `` `Secret` has no field or method
-`to_str` ``.
+type derives the structural one by writing its signature alone. A value
+whose type has none cannot be spliced.
 
 A `Str`'s `to_str` writes it as a literal would: in double quotes, with
-`"`, `\`, a `$` opening `${`, and control characters escaped, so a string
-among a list's elements, a tuple's members or a tag's fields reads as one,
-and `["a", "b, c"]` is not taken for three. Whether a splice's value is a
-`Str` is known once its type is, so a generic definition splicing a value
-it was passed shows a `Str` as its text too, and asking `x.to_str()`
-instead gives the literal.
+`"`, `\`, a `$` that opens `${`, and control characters escaped. So a
+string among a list's elements, a tuple's members or a tag's fields reads
+as one string. A generic definition that splices a value it was passed
+also shows a `Str` as its text, and `x.to_str()` gives the literal.
 
-A string in a pattern is a test of equality, asked before the clause's
-guard. It never covers anything, so clauses over strings end in a
-catch-all:
+A string in a pattern is an equality test. It never covers a type, so
+clauses over strings end in a catch-all:
 
 ```ruby
 verb : Str -> Nat
@@ -104,15 +94,15 @@ verb(_) -> 0
 ## Text and bytes
 
 Where data may not be text, it stays `List(U8)`. The host's streams read
-and write bytes; `read_to_str!` is the one read that validates, returning
-`InvalidUtf8` among its errors. The `run_stdin!` runner hands a program its
-input as `List(U8)`, so a program hashing or decoding it pays for no check,
-and one that wants text asks `Str.from_utf8` itself.
+and write bytes. `read_to_str!` is the one read that validates, with
+`InvalidUtf8` among its errors. The `run_stdin!` runner passes a program
+its input as `List(U8)`, so a program that hashes or decodes it pays for no
+check, and one that needs text calls `Str.from_utf8`.
 
-A character literal is a numeral, its scalar value, and may name it by
-number, `'\u{e9}'`. At a `U8` it must be ASCII, below 128, so `'a'` matches
-the byte `"a"` holds. Any other character is more than one byte in UTF-8,
-so it is rejected there, with its bytes shown and the two ways out offered:
+A character literal is a numeral, its scalar value, and may be written by
+number, `'\u{e9}'`. At a `U8` it must be ASCII, below 128, so `'a'` equals
+the byte in `"a"`. Any other character is more than one byte in UTF-8, so
+it is rejected there:
 
 ```
 error: `'é'` is not one byte in UTF-8, so it cannot be a `U8`
@@ -120,146 +110,120 @@ error: `'é'` is not one byte in UTF-8, so it cannot be a `U8`
   = help: write `0xe9` for the byte 233, or `"é".to_utf8()` for its encoding
 ```
 
-At `Nat`, `Int` and the wider words it stays its scalar value: `'é'` at a
-`U32` is 233.
+At `Nat`, `Int` and the wider words it is its scalar value: `'é'` at a `U32`
+is 233.
 
 ## Rationale
 
 ### Why is `Str` bytes behind a wrapper?
 
-UTF-8 is what files, terminals and networks carry. Holding text as UTF-8
-means reading and writing it costs no conversion, and ASCII, most of what
-programs compare against, is one byte a character. Keeping the bytes
-behind a private wrapper makes validity an invariant held at one module:
-`from_utf8` checks once, and every method after it may assume. And since
-`Str` is a `List(U8)` underneath, it needs no primitive of its own. It gets
-the list's buffer representation and the list's operations inside
-`str.fn`.
+Files, terminals and networks carry UTF-8. Storing text as UTF-8 means
+reading and writing it costs no conversion, and ASCII, most of what
+programs compare against, is one byte for each character. The private
+wrapper makes validity an invariant of one module: `from_utf8` checks once,
+and every later method may assume it. Since `Str` is a `List(U8)`
+underneath, it needs no primitive of its own.
 
-The cost is that `len` is bytes, not characters, and there is no constant
-time "nth character". Grapheme clusters, which is what a reader calls a
-character, are not modelled at all. Python's strings index by code point
-and Swift's by grapheme cluster; both pay for it in representation or in
+The cost is that `len` is bytes, not characters, and there is no
+constant-time "nth character". Grapheme clusters, which a reader calls
+characters, are not modelled. Python's strings index by code point and
+Swift's by grapheme cluster, and both pay for it in representation or in
 time.
 
 ### Why is there no positional slice?
 
-Text can be counted in bytes, Unicode scalars, or grapheme clusters. A
-position by itself doesn't say which. Prefer splitting at a separator or
-removing a known prefix or suffix. If a format specifies byte offsets, use
-`to_utf8` and work on the byte list; check a piece with `Str.from_utf8`
-before using it as text. Check the byte bounds separately where they
-matter: a piece that is valid UTF-8 can still be too short for the format.
+Text can be counted in bytes, Unicode scalars or grapheme clusters, and a
+position does not say which. `Str.slice` existed for two weeks. Its indices
+counted bytes but its name did not say so, and a failed cut that fell back
+to empty text let the word-squares example report a match on short input.
+The recourse is to split at a separator or remove a known prefix or
+suffix. Where a format specifies byte offsets, use `to_utf8`, work on the
+byte list, and check a piece with `Str.from_utf8` before using it as text.
 
 ### Why are splices `to_str`?
 
-Because `to_str` is already how every value says itself, so a splice adds
-no second protocol. Faun has no traits. A splice is a method call, resolved
-by the value's type as any call is, and generic code that splices asks for
+`to_str` is already how every value is written, so a splice adds no second
+protocol. Faun has no traits. A splice is a method call, resolved by the
+value's type as any call is, and generic code that splices requires
 `to_str` through an ordinary `where` bound. Records, tuples and tag rows
 have it structurally, so `"${result}"` works for an `Ok(48)` or an
 `Err(Malformed)` with nothing declared.
 
 The cost is one text per type. There is no second form for debugging, like
 Rust's `{:?}`, and no format language beyond a padding width. Number
-formatting is a method call inside the splice:
-`${x.to_fixed(2)}`. Layout belongs to text, so the width pads whatever text
-it is given.
+formatting is a method call inside the splice, `${x.to_fixed(2)}`.
 
 ### Why does a `Str`'s `to_str` quote it, when its splice does not?
 
-Because a value inside another is written by its own `to_str`, and a
-string written bare there cannot be told from the text around it:
-`["a", "b, c"]` and `["a", "b", "c"]` both came out `[a, b, c]`, and
-`Ok("")` came out `Ok()`. With one text per type, the one a string has to
-give is the one that reads back as that string, as Rust's `Debug` and
-Python's `repr` give. A splice is where text is being built, and there a
-string is wanted as itself, so a splice of a `Str` is the string. Nothing
-else changes: a number, a tag or a record is written the same either way.
+A value inside another is written by its own `to_str`, and a bare string
+there cannot be distinguished from the text around it: `["a", "b, c"]` and
+`["a", "b", "c"]` both printed `[a, b, c]`, and `Ok("")` printed `Ok()`.
+With one text per type, a string's text is the one that reads back as that
+string, as Rust's `Debug` and Python's `repr` give. A splice builds text,
+and there a string is itself.
 
 The cost is that `${x}` and `x.to_str()` differ for a `Str`, and only for a
-`Str`, which a definition writing its own `to_str` has to choose between: a
-splice for a part shown as text, `"${degrees}°C"`, and `to_str` for one
-shown as a value. Where the type is generic, the splice is decided when
-the definition is specialized, as `&` on `Bool` is. A `Str`'s `to_str`
-also walks its bytes and builds a new string, where it once returned the
-string it had.
+`Str`. A definition that writes its own `to_str` chooses: a splice for a
+part shown as text, `"${degrees}°C"`, and `to_str` for one shown as a
+value. A `Str`'s `to_str` also walks its bytes and builds a new string.
 
 ### Why not a second member for a value shown inside another?
 
 Rust has `Debug` beside `Display`. In Faun every type with `to_str` would
-need the second member too, a declared type's own `to_str` a matching one,
-and generic containers a bound on it: a second protocol for one type's
-sake. Quoting only in the `to_str` the compiler makes for records, tuples
-and tags would not do either: `List` and `Result` are written in Faun and
-cannot ask whether an element is a `Str`, so a list of strings would stay
-ambiguous.
+need the second member too, and generic containers a bound on it: a second
+protocol for the sake of one type. Quoting only in the `to_str` the
+compiler derives for records, tuples and tags is not enough either. `List`
+and `Result` are written in Faun and cannot test whether an element is a
+`Str`, so a list of strings would stay ambiguous.
 
 ### Why is a splice of a `Str` decided at specialization?
 
-Because only then is its type always known. Decided where it is checked, a
-generic definition splicing a value it was passed would quote a `Str`, and
-the runners, which splice what a program returns, would print a program
-returning a `Str` in quotes. The splice is checked as a `to_str` call, so
-a generic one still asks `to_str` through its `where` bound.
+Only then is its type always known. If it were decided at checking, a
+generic definition that splices a value it was passed would quote a `Str`,
+and the runners, which splice what a program returns, would print a
+returned `Str` in quotes.
 
 ### Why `${…}` rather than `{…}`?
 
-So that braces are just braces. JSON, CSS and code in a string need no
+Braces then need no escape. JSON, CSS and code in a string need no
 doubling, as they would under Python's or Rust's `{name}`:
 `"body { color: ${color}; }"` reads like its output. `${` almost never
 occurs in text, and `\$` escapes it where it does.
 
 ### Why must a character at a `U8` be ASCII?
 
-Because a `U8` in Faun is a byte of UTF-8 text, and a byte from 128 to 255
-is never a whole character there. `'é'` at a `U8` used to be 233, which is
-`é` only in Latin-1: `byte == 'é'` compiled and could never match a byte of
-a Faun string, since `"é"` holds `0xc3` then `0xa9`. Rejecting it turns that
-silent mismatch into an error naming the bytes. The cost is that a program
-that does mean the byte 233 writes `0xe9`, which says what it means. At the
-wider types a character is its scalar value, which is what a code point is.
-No program in the corpus wrote a non-ASCII character literal at any type.
+A `U8` in Faun is a byte of UTF-8 text, and a byte from 128 to 255 is never
+a whole character there. `'é'` at a `U8` used to be 233, which is `é` only
+in Latin-1: `byte == 'é'` compiled and could never match a byte of a Faun
+string, since `"é"` is `0xc3` then `0xa9`. The cost is that a program that
+means the byte 233 writes `0xe9`. No program in the corpus wrote a
+non-ASCII character literal at any type.
 
-Making `'é'` at a `U8` its UTF-8 bytes was the other way to keep it, but a
-character would then be a list where a byte is wanted, which no position
-can hold.
+Making `'é'` at a `U8` its UTF-8 bytes was the alternative, but a character
+would then be a list where a byte is expected.
 
 ### Why is `cmp` byte order rather than a collation?
 
 A program needs one neutral order to sort strings, key a `SortedMap` and
 print deterministic output. Every collation is an opinion about a locale,
-case and normalization. Byte order is cheap, documented, agrees with
-Unicode scalar order, and claims to be nothing more. A program that wants a
-reader's order sorts with `sort_on` over a key it chooses. Ori first
-shipped no string order at all for this reason. Every program that sorted
-names then had to work around the gap, so it gained this one.
+case and normalization. Byte order is cheap, agrees with Unicode scalar
+order, and claims nothing more. A program that needs a reader's order sorts
+with `sort_on` over a key it chooses. Ori first had no string order for
+this reason, and every program that sorted names had to work around it.
 
 ## History
 
-- **2026-11-04:** a character at a `U8` must be ASCII. `'é'` there had been
-  233 and `'€'` out of range; both are rejected now, naming their bytes. The
-  lexer began reading `'\u{…}'`, which the standard library's README and
-  the tree-sitter grammar already described. Found while writing this note,
-  which had to set `'é'` at a `U8` as 233 beside `"é".to_utf8()` as
-  `[0xc3, 0xa9]`.
-- **2026-11-05:** a `Str`'s `to_str` quotes it, so a string inside a value
-  reads as one: `["a", "b, c"]` had printed `[a, b, c]`, and a runner's
-  `Ok("")` had printed `Ok()`. clap's help, which showed a default by its
-  `to_str`, splices it instead, so `[default: <stdout>]` stays unquoted.
-- **2026-11-11:** `Str.slice` took the place of the bytes round trip for
-  cutting text by position, checked at both ends, after a word-squares
-  program needed `word[3:6]` three times over.
-- **2026-11-26:** removed `Str.slice`. The indices counted bytes but the
-  name didn't say so, and falling back to empty text after a failed cut
-  let the word-squares example report a match on short input.
+- **2026-11-04:** a character at a `U8` must be ASCII.
+- **2026-11-05:** a `Str`'s `to_str` quotes it.
+- **2026-11-11:** `Str.slice` was added.
+- **2026-11-26:** `Str.slice` was removed.
 
 ## Related
 
 - [Numbers](numbers.md): character literals as numerals, and the `U8`
-  bytes a string holds
+  bytes of a string
 - [Collections](collections.md): `List`, which `Str` wraps, and hashing
-- [Methods](../forms/methods.md): structural `to_str` and asking for it by
+- [Methods](../forms/methods.md): structural `to_str` and deriving it by
   signature
 - [Pattern matching](../forms/pattern-matching.md): string patterns as
   equality tests, and coverage
