@@ -67,6 +67,7 @@ mod tree;
 mod types;
 mod unbuilt;
 mod unread;
+mod unswitch;
 mod validate;
 mod walk;
 

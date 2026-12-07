@@ -622,3 +622,49 @@ fn wildcard_arms_keep_their_cases() {
         "[300, 300, 100, 300, 300, 300, 200, 300, 300] [1, 4, 100, 10, 13, 16, 200, 22, 22]"
     );
 }
+
+const TURNS: &str = r#"
+Turn : [North, East, South, West, Up, Down]
+
+turned : (Nat, Turn) -> Result(Nat, [Edge])
+turned(n, North) if n < 56 & n % 3 < 2 -> Ok(n + 8)
+turned(n, East) if n % 8 < 7 & n < 60 -> Ok(n + 1)
+turned(n, South) if n >= 8 & n % 5 > 0 -> Ok(n - 8)
+turned(n, West) if n % 8 > 0 & n > 2 -> Ok(n - 1)
+turned(n, Up) if n < 90 & n % 7 > 0 -> Ok(n * 2 + 1)
+turned(n, Down) if n % 5 > 0 & n > 1 -> Ok(n / 2)
+turned(_, _) -> Err(Edge)
+
+along : (Nat, Turn, List(Nat)) -> List(Nat)
+along(n, turn, seen) -> turned(n, turn) is (
+  Ok(next) then along(next, turn, seen.append(next))
+  Err(Edge) then seen
+)
+
+main!(host) -> (
+  from = host.args.len()
+  host.println!("${[North, East, South, West, Up, Down].map(|turn| along(from * 19, turn, []))}")
+  host.exit!(0)
+)
+"#;
+
+/// A walk passed a choice it never changes asks it once, and goes each way
+/// as it did.
+#[test]
+fn asks_choice_before_walk() {
+    let package = Package::new("turns", TURNS);
+    let optimized = optimize_package(&package);
+    let program = optimized.program();
+    let walks: Vec<_> = program
+        .function_ids()
+        .map(|id| program.name(program.function(id).name).to_owned())
+        .filter(|name| name.starts_with("along."))
+        .collect();
+    assert_eq!(walks.len(), 6, "{walks:?}");
+    let ran = support::faun(&["run"], &package.entry(), &[], b"");
+    assert_eq!(ran.status, Some(0), "{}", ran.stderr);
+    assert_eq!(
+        ran.stdout.trim(),
+        "[[27, 35], [20, 21, 22, 23], [11, 3], [18, 17, 16], [39, 79, 159], [9, 4, 2, 1]]"
+    );
+}

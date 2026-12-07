@@ -2,7 +2,7 @@
 
 use crate::Operation::{Equals, LessThan};
 use crate::rules::{self, Rule, Step::Done};
-use crate::{Arm, Atom, Body, CtorId, Expr, ExprId, Local, Range};
+use crate::{Arm, Atom, Body, ConstantView, CtorId, Expr, ExprId, Local, Range};
 
 use super::{BinaryCall, MatchStep, Matching, Rewrite, Scope, rebuilt};
 
@@ -45,6 +45,10 @@ fn match_rules<'a, 'l>() -> [MatchRule<'a, 'l>; 4] {
 
 /// The most answers a question of tags is composed through.
 const TAG_TREE_LEAVES: usize = 16;
+
+/// The largest known value, in bytes, taken apart where a match is joined
+/// to the one after it.
+const MOST_OPENED: usize = 1024;
 
 /// Questions about tags, answered with tags.
 enum Tags {
@@ -134,7 +138,7 @@ enum Matched {
 impl Rewrite<'_> {
     /// Where a body ends by destructuring, and only destructuring, a match
     /// that is its last binding, each of whose arms ends by building a
-    /// constructor, no two of them one taken by the same arm: the first
+    /// constructor or with a known one, no two of them one taken by the same arm: the first
     /// match's scrutinee and arms, and the second's arms. `level` is the
     /// level of the body's first binding.
     pub(super) fn cased(&self, body: Body, level: usize) -> Option<CascadedMatch> {
@@ -152,9 +156,7 @@ impl Rewrite<'_> {
         }
         let mut taken = vec![false; self.program.arms(second).len()];
         for arm in self.program.arms(first) {
-            let Expr::Con(ctor, _) = self.program.expr(arm.body.tail) else {
-                return None;
-            };
+            let ctor = self.ends_with(arm.body)?;
             let at = self
                 .program
                 .arms(second)
@@ -176,6 +178,21 @@ impl Rewrite<'_> {
             first,
             second,
         })
+    }
+
+    /// The constructor a body ends by building, or ends with as a known
+    /// value small enough to take apart.
+    fn ends_with(&self, body: Body) -> Option<CtorId> {
+        match self.program.expr(body.tail) {
+            Expr::Con(ctor, _) => Some(ctor),
+            Expr::Static(value) => {
+                let known = self.program.constant(value);
+                let opens = matches!(known.view(), ConstantView::Constructor(_))
+                    && known.encoded().len() <= MOST_OPENED;
+                opens.then(|| known.constructor())
+            }
+            _ => None,
+        }
     }
 
     /// The first match, each arm continuing into the second's arm for the
@@ -202,10 +219,13 @@ impl Rewrite<'_> {
                     let value = rewrite.expr(binding, &inner, arm_scope);
                     inner.push(value);
                 }
-                let Expr::Con(ctor, built) = rewrite.program.expr(arm.body.tail) else {
-                    unreachable!("every arm was seen to build a constructor");
+                let (ctor, built) = match rewrite.program.expr(arm.body.tail) {
+                    Expr::Con(ctor, built) => (ctor, rewrite.args(built, &inner)),
+                    Expr::Static(value) => rewrite
+                        .opened(value, arm_scope)
+                        .expect("a known constructor has known fields"),
+                    _ => unreachable!("every arm was seen to build a constructor"),
                 };
-                let built = rewrite.args(built, &inner);
                 let next = second
                     .iter()
                     .find(|arm| arm.ctor == ctor)

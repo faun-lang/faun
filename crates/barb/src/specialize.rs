@@ -324,7 +324,7 @@ fn bind_constants(program: &mut Program, body: Body, key: &Key) -> Body {
 }
 
 /// Send the calls of `from` in `body`, which nothing else shares, to `to`.
-fn renamed(program: &mut Program, body: Body, from: FnId, to: FnId) {
+pub(super) fn renamed(program: &mut Program, body: Body, from: FnId, to: FnId) {
     let calls: Vec<_> = super::walk::within(program, body)
         .filter_map(|expr| match program.expr(expr) {
             Expr::Call(callee, args) if callee == from => Some((expr, args)),

@@ -200,29 +200,32 @@ Fold what is known:
     position leaves, goes to a copy taking what the walk was passed: the
     length is the count, and position `i` holds `f` evaluated at `i` where
     `i` is below it, and nothing where it is not, as the list built does.
-11. **Specialization.** A construction nothing but one call reads, passed
+11. **Choices made once.** A walk passed a case it never changes, calling
+    something that only matches on it, is written for each case with that
+    case's arm in it, and asks which it is before it starts.
+12. **Specialization.** A construction nothing but one call reads, passed
     to a definition that destructures it, goes to a copy of the definition
     taking its fields, where simplifying the copy decides a match: so
     `key == [grey]` compares without building `[grey]`. Then copy a loop
     for each known value its callers pass, where that decides a match,
     hold a value every caller hands alike however far down a chain of
     definitions it is passed, and simplify again.
-12. **Joining rounds.** Inline again where specializing left two
+13. **Joining rounds.** Inline again where specializing left two
     definitions calling each other, so the loop calls itself.
 
 Tidy up:
 
-13. **Unread parameters.** A parameter nothing reads is passed the
+14. **Unread parameters.** A parameter nothing reads is passed the
     caller's own in place of what was evaluated for it.
-14. **Sweep.** Drop definitions the entry doesn't reach.
-15. **Cleanup.** Drop unused pure work, move work into the one arm that
+15. **Sweep.** Drop definitions the entry doesn't reach.
+16. **Cleanup.** Drop unused pure work, move work into the one arm that
     reads it, work a pure read of a list out before an earlier write of it,
     and empty an element read out before it is written back changed, so
     each write can be in place, and compact the term arena.
 
 For the target:
 
-16. **Counted walks.** Where the target gives a word, a counted walk passed
+17. **Counted walks.** Where the target gives a word, a counted walk passed
     numbers no wider than half a word is split from a copy passed only
     those, so the copy's numbers are narrow; on a word of 32 bits or more a
     walk holding a list is split too, and a front a counted walk builds is

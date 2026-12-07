@@ -108,13 +108,14 @@ fn lowered(program: Program, target: &Target) -> Optimized {
 /// 14. Lists read only by position and length never built.
 /// 15. Constructions passed only to a definition that takes them apart
 ///     passed as their fields.
-/// 16. Specialization for known arguments, resimplifying changed
+/// 16. Walks passed a choice they never change written for each case of it.
+/// 17. Specialization for known arguments, resimplifying changed
 ///     definitions.
-/// 17. Joining recursive rounds through helper inlining.
-/// 18. Parameters nothing reads passed the caller's own in place of what
+/// 18. Joining recursive rounds through helper inlining.
+/// 19. Parameters nothing reads passed the caller's own in place of what
 ///     was evaluated for them.
-/// 19. Reachability sweep.
-/// 20. Effect-safe cleanup.
+/// 20. Reachability sweep.
+/// 21. Effect-safe cleanup.
 ///
 /// Recognized induction equations are left intact. Cleanup removes aliases
 /// and unused pure bindings while preserving observable calls. Inlining and
@@ -143,6 +144,7 @@ pub(crate) fn schedule(program: &mut Program) {
     super::normalize::simplify(program);
     super::indexed::positions(program);
     super::unbuilt::constructions(program);
+    super::unswitch::unswitch(program);
     super::specialize::specialize(program);
     super::normalize::join_rounds(program);
     super::unread::unread(program);
