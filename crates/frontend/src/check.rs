@@ -43,10 +43,7 @@ pub struct InferredBound {
     pub owner: Ty,
     pub member: Symbol,
     pub ty: Ty,
-    /// An associated member is named through its type.
-    pub associated: bool,
-    /// A bare member uses a matching field before a parameterless method.
-    pub bare: bool,
+    pub reach: Reach,
     pub numeral: Option<NumeralOperation>,
 }
 
@@ -337,7 +334,6 @@ impl From<MethodSource> for bool {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(try_from = "BoundSnapshot", into = "BoundSnapshot")]
 struct Bound {
     owner: Ty,
     member: Symbol,
@@ -347,57 +343,6 @@ struct Bound {
     numeral: Option<NumeralOperation>,
     /// The source site lets later uses point back to the inferred bound.
     origin: Option<ModuleSite>,
-}
-
-// Existing snapshots encode the receiver as two booleans.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename = "Bound")]
-struct BoundSnapshot {
-    owner: Ty,
-    member: Symbol,
-    ty: Ty,
-    associated: bool,
-    bare: bool,
-    through: Option<Symbol>,
-    numeral: Option<NumeralOperation>,
-    origin: Option<ModuleSite>,
-}
-
-impl TryFrom<BoundSnapshot> for Bound {
-    type Error = &'static str;
-
-    fn try_from(snapshot: BoundSnapshot) -> Result<Self, Self::Error> {
-        let reach = match (snapshot.associated, snapshot.bare) {
-            (false, false) => Reach::Called,
-            (false, true) => Reach::Bare,
-            (true, false) => Reach::Type,
-            (true, true) => return Err("a bound cannot use both a type and a bare receiver"),
-        };
-        Ok(Self {
-            owner: snapshot.owner,
-            member: snapshot.member,
-            ty: snapshot.ty,
-            reach,
-            through: snapshot.through,
-            numeral: snapshot.numeral,
-            origin: snapshot.origin,
-        })
-    }
-}
-
-impl From<Bound> for BoundSnapshot {
-    fn from(bound: Bound) -> Self {
-        Self {
-            owner: bound.owner,
-            member: bound.member,
-            ty: bound.ty,
-            associated: bound.reach == Reach::Type,
-            bare: bound.reach == Reach::Bare,
-            through: bound.through,
-            numeral: bound.numeral,
-            origin: bound.origin,
-        }
-    }
 }
 
 /// The numeral syntax determines the operation, independent of names.
@@ -632,10 +577,13 @@ enum CallMismatch {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Reach {
+/// How a bound's member is reached from its owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Reach {
     Called,
+    /// A matching field is used before a parameterless method.
     Bare,
+    /// An associated member, named through its type.
     Type,
 }
 

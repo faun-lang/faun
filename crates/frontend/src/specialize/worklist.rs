@@ -6,6 +6,7 @@ use super::{
     located, match_parameters, t,
 };
 use crate::ast::Span;
+use crate::check::Reach;
 
 impl<'a> Specializer<'a> {
     pub(super) fn new(program: &'a t::Program, cx: &'a Context) -> Self {
@@ -327,7 +328,9 @@ impl<'a> Specializer<'a> {
                     }
                     _ => {}
                 },
-                t::ExprKind::Numeral(_) if bound.associated && inner.ty == bound.owner => {
+                t::ExprKind::Numeral(_)
+                    if bound.reach == Reach::Type && inner.ty == bound.owner =>
+                {
                     direct.get_or_insert(inner.span);
                 }
                 t::ExprKind::Function(name) if inherits(name) => {
