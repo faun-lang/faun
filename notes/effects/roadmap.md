@@ -23,7 +23,7 @@ the order to add the rest in.
   [README](README.md#clocks-and-entropy) has the decisions.
 - **TCP serving, a `Watcher` and `Signals`** on Linux and macOS, with the
   poller and an HTTP server as libraries over them. See
-  [network.md](README.md#networking) and [events.md](events.md).
+  [network.md](README.md#networking) and [events.md](README.md#events).
 - **Routines declared by each target's package.** The compiler reads how to
   call a routine from its signature. See
   [adding a target](../machine/adding-a-target.md).
@@ -104,7 +104,7 @@ covers it.
 
 The poller is a library and a batch `main!` uses it. The entry profile
 (`init!`, `handle!`, `finish!`) waits until the memory design for state that
-survives activations is settled (see [events.md](events.md)).
+survives activations is settled (see [events.md](README.md#events)).
 
 ### Later
 

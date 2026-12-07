@@ -134,7 +134,7 @@ and may be copied and passed freely.
   Faun-native host module, with no pointers in the language.
 - **Concurrency.** [Concurrency](../concurrency.md) proposes pure work on
   other cores, then workers that share nothing. Waiting for many things at
-  once is the [poller](../effects/events.md)'s.
+  once is the [poller](../effects/README.md#events)'s.
 
 ## Rationale
 

@@ -11,7 +11,6 @@ host.
 
 These areas have a note each:
 
-- [events.md](events.md): the poller, and why its events are completions
 - [processes.md](processes.md): spawning, pipes, waiting
 - [audio.md](audio.md): audio output and input
 - [graphics.md](graphics.md): windows, input, pixels, GPUs and
@@ -55,7 +54,7 @@ The goals below follow from holding all four at once.
   copied at the boundary, and the host allocates nothing.
 - **Every host call returns.** A call may block, but no call takes over the
   program's control flow. A program that runs for a long time is a loop of
-  its own over a [poller](events.md).
+  its own over a [poller](#events).
 - **Resources are linear, and no cleanup is implicit.** Files, sockets,
   children, windows and audio streams are closed by an explicit `!` call on
   every path. The compiler never chooses between close and flush, or between
@@ -526,6 +525,112 @@ binary. Go's pure resolver does the same.
   WebRTC, so a browser target would omit connecting, listening and UDP and
   offer HTTP and WebSocket contracts.
 
+## Events
+
+The [`poller`](../../crates/frontend/examples/libraries/poller/README.md)
+is built, as an ordinary library. The host, on x86-64 Linux and Apple
+Silicon macOS, has only a watcher, which is given sockets to watch and reports
+which are ready, over `epoll` or `kqueue`. A program's loop is one function
+that calls itself last, which runs in constant stack. Faun has no async, no
+threads and no effectful callbacks.
+
+### Why are sources operations, and events completions?
+
+A source is an operation the poller performs, and its event is the
+operation's completion, carrying the resource and a value the program
+chose. The alternative registers readiness, as `epoll` does, and the
+program then reads.
+
+- **Both kinds of OS primitive implement completions natively.** A
+  readiness backend waits until the stream is ready and then makes the
+  syscall. A completion backend (io_uring, IOCP) submits the operation and
+  waits for it to finish. Readiness can emulate completion for the price of
+  one syscall. Completion can emulate readiness only with tricks.
+- **WASI 0.3 and the browser fit directly.** Each waiting operation becomes
+  a pending future, a stream read or a promise.
+- **Faun avoids the buffer-ownership problem of Rust's io_uring.** An
+  operation in flight owns its buffer, and in Rust dropping the future
+  while the kernel still writes into the buffer is the known cancellation
+  hazard. In Faun the buffer and the resource are both in the poller, and a
+  program cannot touch either until the event returns them.
+- **The program's step gets simpler.** The data arrives in the event, so
+  no step reads after a readiness report and handles a read that would
+  wait.
+- **Backpressure stays explicit.** A send returns how much went, and the
+  program queues the rest again.
+
+The cost is that one resource cannot have a read and a write outstanding at
+the same time, since the poller stores each resource once.
+
+### Why does the poller own what it waits on?
+
+A source's resource moves into the poller when it is added and comes back
+in an event, so a program cannot read a stream while a receive is
+outstanding on it. Linearity is what makes exposing `epoll` safe. The value
+carried with a source is a continuation written as data: what an async
+compiler would hide in a generated state machine, Faun keeps as a named
+value.
+
+### Why is the poller a library over a watcher?
+
+A target keeps only what creates, stores or closes a handle
+([host effects](../host-effects.md#a-targets-package)). Which operations
+wait, their deadlines and the choice of what to do next are values and a
+pure step, so they are Faun code that any program could write differently.
+The host's part is the readiness report alone.
+
+### Why is each socket watched once, for both directions?
+
+The watcher reports a change once, as it happens (`EPOLLET` on Linux,
+`EV_CLEAR` on both of kqueue's filters on macOS). The poller performs an
+operation at once where its socket was last reported ready. It waits only
+after the operation would wait, or after a read or a write moved less than
+was requested. A request to a server then costs one read and one write, and
+no call to change what the kernel waits for.
+
+### Why are operation deadlines not kept in order?
+
+An operation's deadline is stored with the operation. Once the soonest
+deadline passes, the poller looks at every operation once and returns those
+past theirs. Adding and finishing an operation then costs nothing more,
+and most operations finish before their deadline. Timers are rarer and
+should fire on time, so they are kept in deadline order.
+
+### Why is a timer one-shot?
+
+Every source is waited on once. A periodic timer arms itself again in the
+program's step, which keeps drift visible: it schedules relative to the
+intended time, not to when the step ran.
+
+### Why is `Signals` a capability of its own?
+
+A program that waits on it learns once that Ctrl-C or whatever runs the
+program requests it to stop, where otherwise the program is stopped at
+once. Keeping a program from stopping is authority over it, so a library
+needs `Signals` to do it. Like every source it is waited on once: after it
+fires, a second Ctrl-C during shutdown stops the program at once.
+
+### How does a program avoid writing a state machine by hand?
+
+The cost of the poller is inverted control flow. "Connect, send, read the
+reply, parse it" is a state machine written by hand, since there are no
+async functions and no stored closures. Three layers keep most programs
+away from that:
+
+1. **Blocking calls for batch work.** Most tools never multiplex, and the
+   blocking API is the default.
+2. **Protocol libraries as pure step functions,** the style of Python's
+   `h11` or Rust's `quinn-proto`. A protocol is a function from a
+   connection's state and an event to a new state and actions, with no
+   effects, so it is testable without a network.
+3. **Runners.** A library supplies the event handling and takes the app's
+   pure function, which second-class functions allow. A server author
+   writes a function from a request to a response and never sees an event.
+
+A program may still call a blocking operation between events. It stalls
+every other source for as long as it takes, as Node's `fs.readFileSync`
+does.
+
 ## Open questions
 
 - How does a host module declare that one contract is split from another,
@@ -554,3 +659,17 @@ binary. Go's pure resolver does the same.
   only the poller's operations take one.
 - **Networking.** The peer's address from an accept, which is the first
   routine that wants two results, and parsing IPv6 text.
+- **Events.** Whether a full-duplex connection splits into separately
+  owned read and write halves, or one source completes with whichever of a
+  send and a receive finishes first. The lean is split halves, which match
+  half-close.
+- **Events.** Whether each contract contributes its own source and event
+  tags, so that a program's row is the union of what it uses, or one host
+  type grows with each contract.
+- **Events.** Cancelling an operation already in flight, such as a receive
+  on an idle connection. A source that returns the resource with a
+  cancelled event would cover it without a new concept.
+- **Events.** Whether an entry profile, in which the host owns the loop
+  and calls the program once per event, is needed at all. A browser cannot
+  block, so its target would need one. Its state would have to survive
+  between calls, which needs a memory design.
