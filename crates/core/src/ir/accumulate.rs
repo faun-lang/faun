@@ -23,7 +23,6 @@
 
 use std::cell::Cell;
 
-use super::hoist::is_pure;
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Binary, Builder, Class, Exit, Function, FunctionId, Op, Program, RegionId};
 use super::{Terminator, ValueId};
@@ -506,5 +505,56 @@ impl Pass for Within<'_, '_> {
 
     fn exit(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, terminator: Terminator) -> bool {
         terminator.exit == Exit::Return && self.0.exit(rebuild, b, terminator)
+    }
+}
+
+/// Whether an instruction neither reads nor writes anything outside the
+/// values it is passed, and cannot fail: what may be evaluated anywhere
+/// its operands are. Room in a buffer is not: it is made for something
+/// outside to write into, so each is its own, wherever it is asked for.
+const fn pure(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Constant { .. }
+            | Op::NaturalConstant(_)
+            | Op::AddressOf(_)
+            | Op::Cell { .. }
+            | Op::CellTag { .. }
+            | Op::CellField { .. }
+            | Op::BufferEmpty { .. }
+            | Op::Known(_)
+            | Op::BufferPush { .. }
+            | Op::BufferAppend { .. }
+            | Op::BufferReplace { .. }
+            | Op::BufferMove { .. }
+            | Op::BufferPrepend { .. }
+            | Op::BufferExtend { .. }
+            | Op::BufferField { .. }
+            | Op::Binary { .. }
+            | Op::Compare { .. }
+            | Op::Shift { .. }
+            | Op::Convert { .. }
+            | Op::Float { .. }
+            | Op::Count { .. }
+    )
+}
+
+/// Whether an instruction, with everything in the regions it holds, is such
+/// work, and leaves only to what follows it.
+fn is_pure(source: &Program, op: &Op) -> bool {
+    let answers = |region: RegionId| {
+        source
+            .region(region)
+            .terminator
+            .is_some_and(|leaving| leaving.exit == Exit::Yield)
+            && source.ops(region).iter().all(|op| is_pure(source, op))
+    };
+    match *op {
+        Op::If {
+            then_region,
+            else_region,
+            ..
+        } => answers(then_region) && answers(else_region),
+        _ => pure(op),
     }
 }

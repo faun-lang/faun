@@ -10,5 +10,8 @@ faun-barb.workspace = true
 faun-core.workspace = true
 faun-regalloc.workspace = true
 
+[dev-dependencies]
+faun-core = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true

@@ -9,6 +9,7 @@
 
 pub mod ir;
 pub mod platform;
+#[cfg(any(test, feature = "test-support"))]
 pub mod programs;
 pub mod targets;
 
