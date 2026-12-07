@@ -1,3 +1,5 @@
+use crate::ir::natural::WordAccess;
+
 use super::{
     A, Binary, BufferMove, BufferSlice, Builder, CAPACITY, Claims, Copies, DESCRIPTOR, DataId,
     ELEMENTS, FunctionId, HIGH, LOW, NATURAL, Offset, Packed, Placed, Program, Relation, STRIDE,
@@ -451,8 +453,10 @@ pub(in crate::ir) fn allocate(
 }
 
 /// `seq.move(source, dest, bytes)`: copy a run of bytes, a word at a time
-/// while a word is left and a byte at a time after.
-pub(super) fn define_move(program: &mut Program, word_bits: u16) -> FunctionId {
+/// while a word is left and a byte at a time after. A sequence of bytes can
+/// start anywhere, so a processor that loads only aligned words copies one
+/// by bytes.
+pub(super) fn define_move(program: &mut Program, word_bits: u16, access: WordAccess) -> FunctionId {
     let word = u64::from(word_bits / 8);
     let id = program.declare("seq.move", &[A, A, W], &[]);
     program.define(id, |b, args| {
@@ -461,6 +465,13 @@ pub(super) fn define_move(program: &mut Program, word_bits: u16) -> FunctionId {
         let whole = number(b, word);
         let tail = b.binary(Binary::Mod, bytes, whole);
         let words = b.binary(Binary::Sub, bytes, tail);
+        let words = match access {
+            WordAccess::Anywhere => words,
+            WordAccess::Aligned => {
+                let aligned = are_aligned(b, [source, dest], word);
+                b.if_(aligned, &[W], |b| b.yield_(&[words]), |b| b.yield_(&[zero]))[0]
+            }
+        };
         let copy = |b: &mut Builder<'_>, Span { from, to }: Span, width, step| {
             b.loop_(&[from], &[], |b, state| {
                 let at = state[0];
@@ -480,6 +491,15 @@ pub(super) fn define_move(program: &mut Program, word_bits: u16) -> FunctionId {
         b.ret(&[]);
     });
     id
+}
+
+fn are_aligned(b: &mut Builder<'_>, addresses: [ValueId; 2], word: u64) -> ValueId {
+    let [first, second] = addresses.map(|address| b.convert(W, address));
+    let either = b.binary(Binary::Or, first, second);
+    let mask = number(b, word - 1);
+    let past = b.binary(Binary::And, either, mask);
+    let zero = number(b, 0);
+    b.compare(Relation::Equal, past, zero)
 }
 
 /// Release a buffer: where this is the last claim, every element it holds

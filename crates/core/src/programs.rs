@@ -220,12 +220,11 @@ pub fn branches_on_a_flag_it_read() -> Program {
 #[must_use]
 pub fn writes_computed_length() -> Program {
     let (mut program, main) = Program::new("main");
-    let grow = crate::platform::Routines::builtin().declare(&mut program, "grow");
+    let page = program.global(&[0; 8]);
     let write = crate::platform::Routines::builtin().declare(&mut program, "write!");
 
     program.define(main, |b, _| {
-        let size = b.constant(Word, 4096);
-        let page = b.call_one(grow, &[size]);
+        let page = b.address_of(page);
         for (index, byte) in [b'h', b'i', b'\n'].into_iter().enumerate() {
             let value = b.constant(Word, u64::from(byte));
             let offset = Offset::Bytes(i32::try_from(index).expect("a short greeting"));
@@ -456,10 +455,9 @@ pub fn values_survive_a_call() -> Program {
 #[must_use]
 pub fn stores_narrower_than_a_word(word_bits: u16) -> Program {
     let (mut program, main) = Program::new("main");
-    let grow = crate::platform::Routines::builtin().declare(&mut program, "grow");
+    let page = program.global(&[0; 16]);
     program.define(main, |b, _| {
-        let size = b.constant(Word, 4096);
-        let page = b.call_one(grow, &[size]);
+        let page = b.address_of(page);
         let check_store = |b: &mut Builder, width, at, value, fill| {
             let before = b.constant(Word, fill);
             b.store(Width::Byte, page, Offset::Bytes(at - 1), before);
