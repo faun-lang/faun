@@ -510,10 +510,15 @@ impl Lowering<'_> {
     ) -> ValueId {
         let left = Self::scalar(locals, comparison.left);
         let right = Self::scalar(locals, comparison.right);
-        let condition = if self.floats {
-            b.float_not_above(comparison.format, right, left)
-        } else {
-            b.float_not_above_in_bits(comparison.format, right, left)
+        let wide = u64::from(comparison.format.bits()) > self.word_bytes * 8;
+        let condition = match self.wide_not_above {
+            Some(routine) if wide => {
+                let pattern = Class::fixed(comparison.format.bits());
+                let patterns = [b.convert(pattern, right), b.convert(pattern, left)];
+                b.call(routine, &patterns)[0]
+            }
+            _ if self.floats && !wide => b.float_not_above(comparison.format, right, left),
+            _ => b.float_not_above_in_bits(comparison.format, right, left),
         };
         let yes = u64::from(self.barb.tag(comparison.yes));
         let no = u64::from(self.barb.tag(comparison.no));

@@ -11,10 +11,12 @@
 
 use super::{Body, CALL, Code, DROP, END, I32, I32_CONST, Segment};
 use crate::WORD_BITS;
+use barb::float::{Float, Format, Operation};
 use faun_core::ir::{
     Binary, Class, DataId, Direction, Exit, FunctionId, Offset, Op, Origin, Program, Range,
     RegionId, Relation, Terminator, ValueId, Width,
 };
+use faun_core::platform::WideFloat;
 use faun_core::targets::bytes::{Bytes, len32};
 
 /// The first directory the runner passes, which is where the program runs.
@@ -73,6 +75,18 @@ const I32_XOR: u8 = 0x73;
 const I32_SHL: u8 = 0x74;
 const I32_SHR_U: u8 = 0x76;
 const I64_EXTEND_I32_U: u8 = 0xAD;
+const I32_EQZ: u8 = 0x45;
+const I64_CONST: u8 = 0x42;
+const I64_OR: u8 = 0x84;
+const I64_SHL: u8 = 0x86;
+const I64_SHR_U: u8 = 0x88;
+const I32_WRAP_I64: u8 = 0xA7;
+const F32_GT: u8 = 0x5E;
+const F64_GT: u8 = 0x64;
+const I32_REINTERPRET_F32: u8 = 0xBC;
+const I64_REINTERPRET_F64: u8 = 0xBD;
+const F32_REINTERPRET_I32: u8 = 0xBE;
+const F64_REINTERPRET_I64: u8 = 0xBF;
 const MEMORY_GROW: u8 = 0x40;
 
 const ALIGN: u32 = 4;
@@ -89,6 +103,21 @@ const I32_LT_U: u8 = 0x49;
 const I32_GE_U: u8 = 0x4F;
 const SELECT: u8 = 0x1B;
 const EMPTY: u8 = 0x40;
+
+const fn float_opcode(float: Float) -> u8 {
+    let binary32 = match float.operation {
+        Operation::Sqrt => 0x91,
+        Operation::Add => 0x92,
+        Operation::Sub => 0x93,
+        Operation::Mul => 0x94,
+        Operation::Div => 0x95,
+    };
+    match float.format {
+        Format::Binary32 => binary32,
+        // Each binary64 opcode is fourteen past its binary32 one.
+        Format::Binary64 => binary32 + 14,
+    }
+}
 
 fn bits(class: Class) -> u16 {
     class.bits(WORD_BITS)
@@ -115,6 +144,7 @@ pub(crate) enum Performed {
     Grow,
     ArgumentCount,
     ArgumentArray,
+    Float(WideFloat),
 }
 
 impl Performed {
@@ -131,7 +161,7 @@ impl Performed {
             "grow" => Self::Grow,
             "argument_count" => Self::ArgumentCount,
             "argument_array" => Self::ArgumentArray,
-            _ => return None,
+            _ => return WideFloat::named(routine).map(Self::Float),
         })
     }
 }
@@ -170,6 +200,8 @@ pub(crate) fn lower(program: &Program) -> Code {
         program,
         entry: program.entry(),
         role: FunctionRole::Entry,
+        words: 0,
+        uses_wide_scratch: false,
         iovecs: vec![None; plan.iovec_count],
         sleep_scratch,
         arguments,
@@ -364,6 +396,8 @@ fn regions_within(program: &Program, region: RegionId) -> Vec<RegionId> {
 struct Frame {
     /// An index among emitted bodies, which external functions do not occupy.
     index: u32,
+    /// How many `i32` locals the body was planned, its parameters among them.
+    words: u32,
 }
 
 struct Plan {
@@ -389,7 +423,10 @@ impl Plan {
             let frame = function.body().map(|body| {
                 plan.locals = 0;
                 plan.plan_region(program, body);
-                let frame = Frame { index };
+                let frame = Frame {
+                    index,
+                    words: plan.locals,
+                };
                 index += 1;
                 frame
             });
@@ -419,7 +456,7 @@ impl Plan {
                 self.require("args_sizes_get");
                 self.require("args_get");
             }
-            Some(Performed::Exit | Performed::Grow) | None => {}
+            Some(Performed::Exit | Performed::Grow | Performed::Float(_)) | None => {}
         }
     }
 
@@ -529,6 +566,10 @@ struct Lowering<'a> {
     data_start: u32,
     entry: FunctionId,
     role: FunctionRole,
+    /// The `i32` locals planned for the body being written. An `i64` scratch
+    /// local follows them where a binary64 pattern is taken apart.
+    words: u32,
+    uses_wide_scratch: bool,
     plan: Plan,
     body: Bytes,
     /// Absent where a call's contents were not known.
@@ -620,6 +661,8 @@ impl Lowering<'_> {
                 continue;
             };
             self.role = FunctionRole::at(id, self.entry);
+            self.words = self.plan.functions[id].expect("a body has a frame").words;
+            self.uses_wide_scratch = false;
             self.body = Bytes::default();
             if self.role == FunctionRole::Entry
                 && let Some(cell) = self.arguments
@@ -646,6 +689,7 @@ impl Lowering<'_> {
             bodies.push(Body {
                 params,
                 locals: named.max(params) - params,
+                wide_locals: u32::from(self.uses_wide_scratch),
                 returns,
                 code,
             });
@@ -712,7 +756,16 @@ impl Lowering<'_> {
         let program = self.program;
         match op {
             Op::NaturalConstant(_) => unreachable!("target acceptance rejects arbitrary precision"),
-            Op::Float { .. } => unreachable!("this target says it computes no floats"),
+            Op::Float { float, operands } => {
+                assert_eq!(float.format, Format::Binary32, "a wider float is a routine");
+                for &operand in program.values(*operands) {
+                    self.push(operand);
+                    self.body.byte(F32_REINTERPRET_I32);
+                }
+                self.body.byte(float_opcode(*float));
+                self.body.byte(I32_REINTERPRET_F32);
+                self.set(results[0]);
+            }
             Op::Cell { .. }
             | Op::CellTag { .. }
             | Op::CellField { .. }
@@ -786,8 +839,16 @@ impl Lowering<'_> {
                 let opcode = match relation {
                     Relation::Equal => I32_EQ,
                     Relation::Less => I32_LT_U,
-                    Relation::FloatNotAbove(_) => {
-                        unreachable!("accepted only where the target compares floats")
+                    Relation::FloatNotAbove(format) => {
+                        assert_eq!(*format, Format::Binary32, "a wider float is a routine");
+                        for operand in [*left, *right] {
+                            self.push(operand);
+                            self.body.byte(F32_REINTERPRET_I32);
+                        }
+                        self.body.byte(F32_GT);
+                        self.body.byte(I32_EQZ);
+                        self.set(results[0]);
+                        return;
                     }
                 };
                 self.binary(opcode, *left, *right, results[0]);
@@ -1137,7 +1198,48 @@ impl Lowering<'_> {
                 self.grow_memory();
                 self.set(results[0]);
             }
+            Performed::Float(float) => self.wide_float(float, args, results),
         }
+    }
+
+    /// Each binary64 pattern is two words, the low one first.
+    fn wide_float(&mut self, float: WideFloat, args: &[ValueId], results: &[ValueId]) {
+        for pattern in args.chunks_exact(2) {
+            self.push(pattern[0]);
+            self.body.byte(I64_EXTEND_I32_U);
+            self.push(pattern[1]);
+            self.body.byte(I64_EXTEND_I32_U);
+            self.body.byte(I64_CONST);
+            self.body.sleb(32);
+            self.body.byte(I64_SHL);
+            self.body.byte(I64_OR);
+            self.body.byte(F64_REINTERPRET_I64);
+        }
+        let WideFloat::Operation(operation) = float else {
+            // Not above is true of an unordered pair, as greater is not.
+            self.body.byte(F64_GT);
+            self.body.byte(I32_EQZ);
+            self.set(results[0]);
+            return;
+        };
+        let scratch = self.words;
+        self.uses_wide_scratch = true;
+        self.body.byte(float_opcode(Float {
+            operation,
+            format: Format::Binary64,
+        }));
+        self.body.byte(I64_REINTERPRET_F64);
+        self.body.byte(LOCAL_TEE);
+        self.body.uleb(scratch);
+        self.body.byte(I32_WRAP_I64);
+        self.set(results[0]);
+        self.body.byte(LOCAL_GET);
+        self.body.uleb(scratch);
+        self.body.byte(I64_CONST);
+        self.body.sleb(32);
+        self.body.byte(I64_SHR_U);
+        self.body.byte(I32_WRAP_I64);
+        self.set(results[1]);
     }
 
     /// The result is how many bytes moved, or `-errno`, as a kernel would
@@ -1385,6 +1487,12 @@ impl Lowering<'_> {
                     || self.sets.get(at).copied().unwrap_or(0) > 0
             })
             .map_or(0, |at| len32(at + 1));
+        // The scratch local is numbered after every planned one.
+        let named = if self.uses_wide_scratch {
+            self.words
+        } else {
+            named
+        };
         self.reads.clear();
         self.sets.clear();
         self.last_set = None;

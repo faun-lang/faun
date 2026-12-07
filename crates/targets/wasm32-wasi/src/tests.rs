@@ -79,3 +79,99 @@ fn counts_bits_one_word_at_a_time() {
         }
     }
 }
+
+/// A program leaving with how many checks of `float` hold of three, seven
+/// and a NaN, none known before it runs. Each pattern is this host's.
+fn float_checks(float: &str, patterns: [u64; 5]) -> String {
+    let [sum, difference, product, quotient, root] = patterns;
+    format!(
+        "import std.host {{Host}}
+
+         count : Bool -> Nat
+         count(True) -> 1
+         count(False) -> 0
+
+         checks : ({float}, {float}, {float}) -> Nat
+         checks(a, b, nan) ->
+           count(a.add(b).to_bits().to_nat() == {sum})
+           + count(a.sub(b).to_bits().to_nat() == {difference})
+           + count(a.mul(b).to_bits().to_nat() == {product})
+           + count(a.div(b).to_bits().to_nat() == {quotient})
+           + count(a.sqrt().to_bits().to_nat() == {root})
+           + count(a < b) + count(!(b < a)) + count(a <= a)
+           + count(a < nan) + count(!(nan < a))
+           + count(a.partial_cmp(b) == Ok(Lt))
+           + count(a.partial_cmp(nan) == Err(Unordered))
+           + steps(a, 5) + steps(a.sub(a), 9) + steps(nan, 2)
+
+         steps : ({float}, Nat) -> Nat
+         steps(x, left) -> (
+           if (4.0 - x * x).sign_bit() return left
+           if left == 0 return 7
+           steps(x + 0.5, left - 1)
+         )
+
+         from : Nat -> Nat
+         from(n) -> (
+           zero = {float}.of_nat(n).sub({float}.of_nat(n))
+           checks({float}.of_nat(n + 2), {float}.of_nat(n + 6), zero.div(zero))
+         )
+
+         main! : Host => []
+         main!(host) -> host.exit!(U8.of_nat(from(host.argument_count)))"
+    )
+}
+
+const FLOAT_CHECKS: i32 = 12 + 5 + 4 + 7;
+
+fn prepared_ops(prepared: &faun_core::ir::Program) -> impl Iterator<Item = &faun_core::ir::Op> {
+    prepared
+        .functions()
+        .iter()
+        .filter_map(faun_core::ir::Function::body)
+        .flat_map(|body| prepared.every(body))
+}
+
+#[test]
+fn computes_binary32_in_a_word() {
+    use faun_core::ir::{Op, Relation};
+    let (a, b) = (3.0f32, 7.0f32);
+    let patterns = [a + b, a - b, a * b, a / b, a.sqrt()].map(|x| u64::from(x.to_bits()));
+    let lowered = faun::lower(&float_checks("F32", patterns), &TARGET).unwrap();
+    let prepared = TARGET.prepare(&lowered).unwrap();
+    assert_eq!(status(&prepared), FLOAT_CHECKS);
+    assert!(prepared_ops(&prepared).any(|op| matches!(op, Op::Float { .. })));
+    let is_float_order = |op: &Op| {
+        let Op::Compare { relation, .. } = op else {
+            return false;
+        };
+        matches!(relation, Relation::FloatNotAbove(_))
+    };
+    assert!(prepared_ops(&prepared).any(is_float_order));
+}
+
+/// A binary64 pattern is two words, so each operation is a routine the
+/// target writes where it is called.
+#[test]
+fn computes_binary64_by_routines() {
+    use faun_core::ir::Op;
+    let (a, b) = (3.0f64, 7.0f64);
+    let patterns = [a + b, a - b, a * b, a / b, a.sqrt()].map(f64::to_bits);
+    let lowered = faun::lower(&float_checks("F64", patterns), &TARGET).unwrap();
+    let prepared = TARGET.prepare(&lowered).unwrap();
+    assert_eq!(status(&prepared), FLOAT_CHECKS);
+    for routine in faun_core::platform::WideFloat::ALL {
+        let calls_routine = |op: &Op| {
+            let Op::Call { function, .. } = *op else {
+                return false;
+            };
+            let symbol = prepared.function(function).external();
+            symbol.map(|symbol| prepared.name(symbol)) == Some(routine.name())
+        };
+        assert!(
+            prepared_ops(&prepared).any(calls_routine),
+            "{}",
+            routine.name()
+        );
+    }
+}

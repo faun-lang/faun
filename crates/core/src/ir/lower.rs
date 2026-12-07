@@ -44,7 +44,7 @@ use super::model::{Binary, Class, FunctionId, Relation, ShapeId, ValueId};
 use super::program::Program;
 use super::validate::validate;
 use crate::platform::{
-    Parameter, Returns, Routine, Routines, describe_classes, describe_parameters,
+    Parameter, Returns, Routine, Routines, WideFloat, describe_classes, describe_parameters,
 };
 
 #[path = "lower/alike.rs"]
@@ -80,6 +80,10 @@ pub fn lower(optimized: &barb::Optimized, routines: &Routines) -> Result<Program
 
     let lowering = Lowering {
         floats: routines.floats(),
+        wide_not_above: routines
+            .wide_float(WideFloat::NotAbove)
+            .filter(|_| facts.compares_floats(barb::float::Format::Binary64))
+            .map(|routine| declare_inert(routine, &mut machine)),
         word_bytes: u64::from(routines.word() / 8),
         barb: program,
         facts,
@@ -100,6 +104,13 @@ pub fn lower(optimized: &barb::Optimized, routines: &Routines) -> Result<Program
     }
     validate(&machine)?;
     Ok(constant_calls::replace_constant_calls(&machine))
+}
+
+/// A routine that only computes, so a call nothing reads can go.
+fn declare_inert(routine: &Routine, machine: &mut Program) -> FunctionId {
+    let id = routine.declare(machine);
+    machine.mark_inert(id);
+    id
 }
 
 /// Tests can lower a shape the optimization schedule would rewrite.
@@ -187,6 +198,8 @@ enum Callee {
     Unreachable,
     Instruction(barb::Operation),
     Float(barb::float::Float),
+    /// The target's routine for a float whose patterns are wider than a word.
+    WideFloat(FunctionId),
     Rotation(barb::Rotation),
     Count(barb::BitCount, CountPlan),
     Tags(barb::TagConversion),
@@ -270,7 +283,13 @@ fn declare(
             continue;
         }
         if let Some(float) = float_here(facts, routines, id) {
-            callees.push(Callee::Float(float));
+            let callee = routines
+                .wide_float(WideFloat::Operation(float.operation))
+                .filter(|_| float.format.bits() > routines.word())
+                .map_or(Callee::Float(float), |routine| {
+                    Callee::WideFloat(declare_inert(routine, machine))
+                });
+            callees.push(callee);
             continue;
         }
         if let Some(count) = facts.bit_count(id) {
@@ -799,6 +818,8 @@ struct Lowering<'a> {
     /// Whether the machine compares IEEE values itself, so that a float
     /// comparison is one comparison rather than one on bit patterns.
     floats: bool,
+    /// What compares binary64 patterns where a word is narrower than one.
+    wide_not_above: Option<FunctionId>,
     word_bytes: u64,
     barb: &'a barb::Program,
     facts: &'a barb::Facts,
