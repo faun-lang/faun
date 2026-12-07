@@ -5,9 +5,9 @@ that asks it to, and why it is the one place pure code writes anything.
 
 ## `dbg`
 
-`dbg(value)` returns `value`. In a build asked for with `--debug`, it also
-writes `value` on standard error, behind where the `dbg` is written and
-what it was passed:
+`dbg(value)` returns `value`. In a build with `--debug`, it also writes
+`value` to standard error, after its source position and the expression it
+was passed:
 
 ```ruby
 square : Nat -> Nat
@@ -19,151 +19,91 @@ main!(host) -> (
 )
 ```
 
-`faun run --debug square.fn` writes, on standard error:
+`faun run --debug square.fn` writes to standard error:
 
 ```text
 [square.fn:2] n = 3
 [square.fn:5] square(3) = 9
 ```
 
-and `9` on standard output, as `faun run square.fn` does alone.
+and `9` to standard output.
 
-What `dbg` is passed must have a `to_str`, as anything a string splices
-does. That is checked with `--debug` or without, so a program that builds
-one way builds the other:
-
-```text
-error: `Shape` has no method `to_str`
-  --> shapes.fn:10:42
-   |
-10 | main!(host) -> host.exit!(U8.of_nat(area(dbg(Dot))))
-   |                                          ^^^
-   |
-   = note: `dbg` needs `to_str`
-   = help: derive it in the block of `Shape`: `to_str : Shape -> Str`
-```
-
-`dbg` is not an effect, so it stands anywhere a value does: inside an
-argument, an operand, a guard, a lambda, a constant or an `expect`. Nothing
-that calls it becomes an effect.
-
-It may also stand on a line of its own, as an effect may and no other
-value: `dbg(input)` alone on a line is there for what it writes, so it is
-not rejected as a value thrown away, though without `--debug` it does
-nothing.
-
-To see one field, hand `dbg` the field: `dbg(state.cost)` returns the cost,
-not `state`, so it goes where the cost is read.
+- **The argument must have a `to_str`.** That is checked with `--debug` or
+  without, so a program that builds one way builds the other.
+- **`dbg` is not an effect,** so it may stand anywhere a value may: inside
+  an argument, an operand, a guard, a lambda, a constant or an `expect`.
+  Nothing that calls it becomes an effect.
+- **It may stand on a line of its own,** as an effect may and no other
+  value may.
+- **`dbg` is a name in the prelude, not a keyword.** A local binding may
+  shadow it, and a module that defines its own `dbg` is rejected.
 
 ## `--debug`
 
-`faun run`, `faun test` and `faun build` take `--debug`, and it is all the
-flag changes. Without it, each `dbg(value)` is `value` once its type is
-checked, and the program is built as though it were written so. There is
-no debug build and release build: the compiler optimizes the same way
-either way, and `--symbols` names functions for a profiler apart from it.
-
-`faun test --debug` writes what the expectations' `dbg`s write on standard
-error, before saying which held.
+`faun run`, `faun test` and `faun build` take `--debug`, and `dbg` is all
+that the flag changes. Without it, each `dbg(value)` is `value` after
+type-checking. There is no debug build and release build: the compiler
+optimizes the same way with or without the flag.
 
 ## Best effort
 
 What `dbg` writes is a help, and promises nothing. A program's meaning is
 what it returns and what its effects do ([computation](../computation.md)),
-and `dbg` is neither. A `dbg` writes, at most, each time what it is passed
-is evaluated, and the compiler is free to work it out less often than the
-source reads, or not at all:
+and `dbg` is neither. A `dbg` writes at most once each time its argument is
+evaluated, and the compiler may evaluate it less often than the source
+reads, or not at all:
 
-- A `dbg` whose answer nothing needs may be left out with the work around
+- A `dbg` whose result nothing needs may be omitted with the work around
   it, as any unneeded pure work may.
-- A `dbg` in a constant writes when the constant is evaluated. Today, a
-  constant holding a `dbg` is evaluated where it is read, so it writes once
-  for each place, though that may change.
-- Two `dbg`s of one value written alike, or one in a call lifted out of a
-  walk, may write once between them.
-- Where the order two pure parts are evaluated in is the compiler's to
-  choose, the order their `dbg`s write in is too.
+- A `dbg` in a constant writes when the constant is evaluated.
+- Two `dbg`s of the same expression, or one in a call lifted out of a walk,
+  may write once.
+- Where the compiler chooses the order in which two pure parts are
+  evaluated, it chooses the order in which their `dbg`s write.
 
-Today a `dbg` writes more reliably than this: one is evaluated where its
-line is, in the order lines are, as an effect's call is. That is how it is
-built, not a promise. A program that leans on it, reading what it writes to
-decide anything, has a bug.
-
-## How it is built
-
-`dbg` is no keyword but a name every module sees, as it sees what the
-standard package exports. A local may bind the name again, and hides it
-where it does; a module defining its own `dbg` is rejected. Resolution binds
-it to one of two definitions the target's host module has, as `--debug`
-asks:
-
-```ruby ignore
-dbg_shown : (Str, a) -> a where Printable(a)
-dbg_shown(at, value) -> (
-  errors.write!("${at}${value}\n".to_utf8())
-  value
-)
-
-dbg_hidden : (Str, a) -> a where Printable(a)
-dbg_hidden(_, value) -> value
-```
-
-and hands each call where it is written as its first argument. Both ask
-for `Printable`, which is what makes the type check alike either way.
-`dbg_hidden` is inlined away, and what it was passed is all that is left.
-`dbg_shown` calls the bodyless `Stream.write!`, which keeps it in the order and
-number it is called, as Barb keeps every call reaching a bodyless name. It
-is the one definition without a `!` that the effect check lets call an
-effect. Every target writes standard error the same way, so `dbg` works on
-x86-64 Linux, under wasmtime and on the 6502.
-
-## Open questions
-
-- Whether `dbg` should be a keyword, so that a module defining its own
-  `dbg` is told that the name is taken, where it is written, rather than,
-  with no place, that its scope binds `dbg` twice.
+A program that reads what `dbg` writes to decide anything has a bug.
 
 ## Rationale
 
 ### Why a `dbg` pure code may call?
 
-Printing is how most debugging is done, and the place it is wanted is
-usually deep in pure code: inside a walk, an argument or a constant. Every
-alternative asks the program to change shape to look at it: hand the host
-down, name each definition on the way with `!`, and lift each look out of
-its argument onto a line of its own. That is a rewrite of the code being
-looked at, done to look at it, and undone after. `dbg` is the one hole in
-purity, kept small: it returns what it was passed, so nothing that reads
-its answer can tell it is there.
+Printing is how most debugging is done, and it is usually wanted deep in
+pure code: inside a walk, an argument or a constant. Every alternative
+requires the program to change shape: pass the host down, name each
+definition on the path with `!`, and lift each print out of its argument
+onto a line of its own. That is a rewrite of the code being examined, done
+to examine it, and undone after. `dbg` is the one hole in purity, kept
+small: it returns what it was passed, so nothing that reads its result can
+detect it.
 
 ### Why not an effect, written or inferred?
 
 An effect is rejected inside an argument, on the right of `&` or `|`, in a
 lambda and in a constant, which are the places `dbg` is most wanted. An
-effect inferred behind the scenes, colouring every definition that reaches
-a `dbg`, would make those refusals fire in code nobody touched, and would
-stop the compiler treating the constants it reaches as constants. It would
-also make `!` mean less: a definition without one could then write.
+inferred effect, colouring every definition that reaches a `dbg`, would
+raise those errors in code nobody touched, and would stop the compiler
+treating the constants it reaches as constants. It would also make `!` mean
+less: a definition without one could then write.
 
 ### Why a flag, and not a debug build?
 
-A debug build buys other languages a fast compile, checks that panic, and
-code a debugger can step through. Faun has none of those to buy: a compile
-takes tens of milliseconds, there are
-no panics ([anti-features](../anti-features.md)), and there is no debugger.
-`dbg` is all a debug build would hold, so a flag for it is all there is.
+In other languages a debug build buys a fast compile, checks that panic,
+and code a debugger can step through. Faun has none of those to buy: a
+compile takes tens of milliseconds, there are no panics
+([anti-features](../anti-features.md)), and there is no debugger. `dbg` is
+all that a debug build would contain, so a flag for it is all there is.
 
 ### Why best effort, and not every `dbg` written as it reads?
 
 A promise that each `dbg` writes once each time it is reached would make
-`dbg` an effect to every pass: no constant holding one could be evaluated
-while compiling, no call holding one lifted, no unneeded one left out. That
-is a cost on the optimizer for something that should leave no mark on a
-program's meaning. Haskell's `Debug.Trace` makes the same choice, and its
-lesson is to say so plainly, since a print that does not appear costs a
-programmer time only when it was expected to.
+`dbg` an effect to every pass: no constant containing one could be
+evaluated at compile time, no call containing one lifted, no unneeded one
+omitted. That is a cost on the optimizer for something that should not
+change a program's meaning. Haskell's `Debug.Trace` makes the same choice.
+Its lesson is to say so plainly, since a missing print costs a programmer
+time only when it was expected.
 
-### Why stripped without `--debug`, and not refused in a build?
+### Why stripped without `--debug`, and not rejected in a build?
 
 A `dbg` left in a program costs nothing without `--debug`, so a build
 without it need not reject one. Each one left in gets a
