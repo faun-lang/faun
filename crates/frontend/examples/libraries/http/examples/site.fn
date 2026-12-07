@@ -40,7 +40,7 @@ started!(host, Ok(port)) -> (
   status
 )
 started!(host, Err(_)) -> (
-  host.stderr.write_all!("a port is a number below 65536\n".to_utf8())
+  _ = host.stderr.write_all!("a port is a number below 65536\n".to_utf8())
   2
 )
 
@@ -71,7 +71,7 @@ served!(files, name) -> (
 contents! : Result(File, OpenError) -> Result(List(U8), [Unread])
 contents!(Ok(file)) -> (
   read = file.read_to_end!()
-  file.close!()
+  _ = file.close!()
   read.map_err(|_| Unread)
 )
 contents!(Err(_)) -> Err(Unread)

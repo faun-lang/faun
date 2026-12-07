@@ -31,16 +31,18 @@ Built:
   starting with `_` is exempt, and so are parameters and the names in a test
   or an arm, which say what a shape contains.
 
+- **An ignored `Result`,** a line that is an effect's call alone, such as
+  `file.close!()`, where the error would go unseen. `?` passes the error on,
+  and `_ = file.close!()` discards it. Exempt are `print!`, `println!` and
+  `print_lines!`, which every small program calls, and `dbg`. See
+  [effects](forms/effects.md#why-not-refuse-an-effects-answer-dropped-on-a-line-of-its-own).
+
 Not built:
 
 - **An unused import.**
 - **A private function nothing calls.**
 - **`x = x`,** a binding to itself.
 - **A test that always holds,** `n is _`, or `n is m` binding `m`.
-- **An ignored `Result`:** a `write!(…)` on a line of its own, neither bound
-  nor passed on with `?`. Printing returns a `Result` too, so this needs a
-  rule that leaves hello world alone. See
-  [effects](forms/effects.md#why-not-refuse-an-effects-answer-dropped-on-a-line-of-its-own).
 - **A `dbg` left in,** which writes nothing without `--debug` but was likely
   meant to go. See [debugging](forms/debugging.md).
 - **An expectation that holds whatever the code does,** `expect f(x) ==

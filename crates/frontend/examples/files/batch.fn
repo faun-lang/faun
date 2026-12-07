@@ -49,7 +49,7 @@ echoed! : (Host, List(Str)) -> {}
 echoed!(_, []) -> {}
 echoed!(host, [name, *names]) -> (
   text = read_back!(host.files, name)
-  host.stdout.write_all!(text)
+  _ = host.stdout.write_all!(text)
   echoed!(host, names)
 )
 
@@ -58,7 +58,7 @@ read_back! : (Files, Str) -> List(U8)
 read_back!(files, name) -> files.open!(name, Read) is (
   Ok(file) then (
     read = file.read_to_end!()
-    file.close!()
+    _ = file.close!()
     if read is Ok(bytes) then bytes else []
   )
   Err(_) then []

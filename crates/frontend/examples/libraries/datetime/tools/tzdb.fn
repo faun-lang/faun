@@ -44,7 +44,7 @@ written!(host, ((Ok(index), Ok(data)), (Ok(version), Ok(links))), Ok(root)) -> (
   wrote!(host, outcome)
 )
 written!(host, _, _) -> (
-  host.stderr.write_all!("run from the library's root, with tools/input as tools/tzdb.fn says\n".to_utf8())
+  _ = host.stderr.write_all!("run from the library's root, with tools/input as tools/tzdb.fn says\n".to_utf8())
   1
 )
 
@@ -71,7 +71,7 @@ wrote!(host, Ok((module, root))) -> (
   U8.of_nat(status)
 )
 wrote!(host, Err(why)) -> (
-  host.stderr.write_all!("${why}\n".to_utf8())
+  _ = host.stderr.write_all!("${why}\n".to_utf8())
   1
 )
 
@@ -164,7 +164,7 @@ read!(files, name) -> (
 whole! : (Result(File, _), Str) -> Result(List(U8), [Unread(Str)])
 whole!(Ok(file), name) -> (
   read = file.read_to_end!()
-  file.close!()
+  _ = file.close!()
   read.map_err(|_| Unread(name))
 )
 whole!(Err(_), name) -> Err(Unread(name))
@@ -178,7 +178,7 @@ overwritten!(files, name, text) -> (
 filled! : (Result(File, _), Str) -> Result({}, [Unwritten])
 filled!(Ok(file), text) -> (
   went = file.write_all!(text.to_utf8())
-  file.close!()
+  _ = file.close!()
   went.map_ok(|_| {}).map_err(|_| Unwritten)
 )
 filled!(Err(_), _) -> Err(Unwritten)

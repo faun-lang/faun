@@ -4,6 +4,8 @@
 //! Entry validation and lowering use these identities to distinguish
 //! host authority from other definitions with the same spelling.
 
+use rustc_hash::FxHashMap as HashMap;
+
 use crate::ast::{ImportDecl, Imported, Item, Span};
 use crate::check::Ty;
 use crate::context::Context;
@@ -18,6 +20,9 @@ use crate::{ModuleId, Symbol};
 pub struct HostIds {
     pub host: Symbol,
     pub exit: Symbol,
+    /// What a program may call without looking at the `Result`: printing,
+    /// which every small program does, and `dbg`, which returns its argument.
+    pub ignorable: Vec<Symbol>,
 }
 
 impl HostIds {
@@ -59,6 +64,7 @@ impl HostIds {
         Ok(Self {
             host: binding.canonical,
             exit,
+            ignorable: find_ignorable(program, &binding.methods),
         })
     }
 
@@ -233,6 +239,19 @@ fn has_method_clause(
                 if clause.name.text(source) == name)
         }))
     }))
+}
+
+/// A host that cannot print or write a `dbg` lacks those definitions.
+fn find_ignorable(program: &LoadedProgram, methods: &HashMap<Symbol, Symbol>) -> Vec<Symbol> {
+    let values = &program.module(program.host).scope.values;
+    let find = |name| program.symbols.find(name);
+    let printing = ["print!", "println!", "print_lines!"].into_iter();
+    let dbg = ["dbg_shown", "dbg_hidden"].into_iter();
+    printing
+        .filter_map(|name| methods.get(&find(name)?))
+        .chain(dbg.filter_map(|name| values.get(&find(name)?)))
+        .copied()
+        .collect()
 }
 
 fn symbol(program: &LoadedProgram, name: &str) -> Result<Symbol, Diagnostic> {

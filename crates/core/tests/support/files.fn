@@ -63,7 +63,7 @@ refused!(again, above, long) -> (
 # Close a file opened where none should have been.
 shut! : Result(File, IoError) -> Nat
 shut!(Ok(file)) -> (
-  file.close!()
+  _ = file.close!()
   1
 )
 shut!(Err(_)) -> 0
