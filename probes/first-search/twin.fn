@@ -1,0 +1,20 @@
+# The first of every way to choose, for each of `n` seeds: the search
+# written to take the first branch and never build the rest.
+package {}
+
+import std.host {Host}
+
+first_choice : (List(Nat), List(Nat)) -> List(Nat)
+first_choice([], chosen) -> chosen
+first_choice([item, *rest], chosen) -> first_choice(rest, [item, *chosen])
+
+first_sum : (List(Nat), Nat) -> Nat
+first_sum(items, seed) -> first_choice(items, [seed]).fold(0, |total, x| total + x)
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  items = List.range(10)
+  host.println!("${List.range(n).fold(0, |total, seed| (total + first_sum(items, seed)) % 65521)}")
+  host.exit!(0)
+)
