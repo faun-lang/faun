@@ -4,7 +4,7 @@
 # Ori's oracle harness. `faun test` asks them, and so does
 # `cargo test --release -p faun --test expectations -- --ignored`.
 
-import helpers {f, f64, is_unordered, is_eq}
+import helpers {f64}
 
 # --- binary64 ---
 

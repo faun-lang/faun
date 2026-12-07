@@ -4,7 +4,6 @@
 # members that must come back in order.
 
 import map {Map}
-import mixer {Mixer}
 import bounds {Printable, Hashable}
 
 export {Set}

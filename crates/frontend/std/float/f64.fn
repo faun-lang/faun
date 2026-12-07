@@ -6,7 +6,7 @@
 
 import int {Pos, NegSucc}
 import float.format {
-  add_unpacked, binary32, binary64, bits, div_unpacked, even, exponent, fixed,
+  add_unpacked, binary64, div_unpacked, exponent, fixed,
   fma_unpacked, from_decimal, integer, is_eq, mul_unpacked, observe, parse_sign,
   precision, rank, round_pack, rounded, Rounding.*, sqrt_unpacked, text, unpack,
   Unpacked.*,
@@ -369,9 +369,6 @@ exact_int64(_, _) -> Err(Inexact)
 magnitude64 : F64 -> Nat
 magnitude64(F64(w)) -> U64.to_nat(w) % 0x8000000000000000
 
-f64 : U64 -> F64
-f64(bits) -> F64(bits)
-
 # Every rank fits in a `U64`, so comparisons need only word arithmetic.
 place64 : U64 -> U64
 place64(bits) -> (
@@ -388,9 +385,3 @@ expect (
   patterns = [0x8000000000000000, 0, 0xbff0000000000000, 0x3ff0000000000000, 0x7ff0000000000000, 0xfff0000000000000, 0x7ff8000000000000, 0xfff8000000000001, 1, 0x800fffffffffffff]
   patterns.map(|p| place64(U64.of_nat(p)).to_nat()) == patterns.map(|p| rank(binary64, p))
 )
-
-is_unordered : Result(Order, [Unordered]) -> Bool
-is_unordered(Err(Unordered)) -> True
-is_unordered(_) -> False
-
-
