@@ -124,13 +124,12 @@ taken(waiting, spent, []) -> waiting.remove(spent)
 taken(waiting, spent, others) -> waiting.insert(spent, others)
 
 search : (Queue, Rules) -> Result(Nat, [Unwinnable])
-search(queue, rules)
-  if queue.waiting.first() is Ok((spent, [fight, *others])) then (
-    rest = {waiting: taken(queue.waiting, spent, others), *queue}
-    if fight.boss == 0 then Ok(spent)
-    else search(rounds(fight, rules).fold(rest, enqueue), rules)
-  )
-  else Err(Unwinnable)
+search(queue, rules) -> (
+  queue.waiting.first() is Ok((spent, [fight, *others])) else return Err(Unwinnable)
+  rest = {waiting: taken(queue.waiting, spent, others), *queue}
+  if fight.boss == 0 then Ok(spent)
+  else search(rounds(fight, rules).fold(rest, enqueue), rules)
+)
 
 cheapest : (Fight, Rules) -> Result(Nat, [Unwinnable])
 cheapest(start, rules) -> search(enqueue({waiting: SortedMap.empty, seen: Set.empty}, start), rules)

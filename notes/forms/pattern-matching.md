@@ -43,7 +43,9 @@ clause's guards or an arm's guards.
 - **What a condition binds** is in scope in its own result only.
 
 Layout is a formatter's job. Until there is one, a single condition stays on
-its line where it fits, and two or more have a line each.
+its line where it fits, and two or more have a line each. Where one result is
+short and the other is a long block, keep the block flat: put the short case
+first, as a clause of its own or an early return.
 
 ## Tests and arms
 
