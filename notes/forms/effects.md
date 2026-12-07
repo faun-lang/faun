@@ -263,14 +263,12 @@ every program that prints, where it would catch little.
 Making printing answer `{}`, the host ending the program on a failed write
 as Python does on a broken pipe, would keep every print as written, but
 printing would be the one effect whose failure no program can see, and a
-program writing a report it must not lose could not tell it was lost. A
-[warning](../lints.md) in place of an error would still have to leave
-printing alone, for the same reasons.
+program writing a report it must not lose could not tell it was lost.
 
-The cost is that a dropped `Err` stays silent. Every effect ends in `!`, so
-the recourse is grep, review, or a warning, not yet built, for `!` lines whose answer is a
-`Result` ([lints](../lints.md)); a line `call!()?` passes its failure on
-instead.
+A dropped `Result` gets a [warning](../lints.md) instead, except from
+printing, for the reasons above.
+
+The cost is that a failed print stays silent where nothing looks at it.
 
 ## History
 
@@ -290,6 +288,8 @@ instead.
   expression worked the block out: inside an argument out of line order,
   and on the right of `&` or `|` on `Bool` not at all where the left
   decided.
+- **2026-12-06:** with warnings built, a dropped `Result` came to get one,
+  except from printing.
 
 ## Related
 

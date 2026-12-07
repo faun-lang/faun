@@ -23,7 +23,7 @@ main!(host) -> (
 
 dealt! : (Host, Result(Pcg32, EntropyError)) -> U8
 dealt!(host, Err(EntropyUnavailable)) -> (
-  host.stderr.write_all!("no entropy to seed from\n".to_utf8())
+  _ = host.stderr.write_all!("no entropy to seed from\n".to_utf8())
   1
 )
 dealt!(host, Ok(generator)) -> (

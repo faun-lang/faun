@@ -116,7 +116,7 @@ finish!(host, Ok(table)) -> (
   0
 )
 finish!(host, Err(message)) -> (
-  host.stderr.write_all!("${message}\n".to_utf8())
+  _ = host.stderr.write_all!("${message}\n".to_utf8())
   2
 )
 

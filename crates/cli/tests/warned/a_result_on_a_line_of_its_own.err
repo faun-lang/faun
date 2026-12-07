@@ -1,0 +1,24 @@
+warning: this `Result` is ignored
+ --> a_result_on_a_line_of_its_own.fn:9:3
+  |
+9 |   host.stdout.write_all!(bytes)
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: pass its error on with `?`, or discard it: `_ = …`
+
+warning: this `Result` is ignored
+  --> a_result_on_a_line_of_its_own.fn:13:5
+   |
+13 |     host.stderr.write_all!(bytes)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: pass its error on with `?`, or discard it: `_ = …`
+
+warning: this `Result` is ignored
+  --> a_result_on_a_line_of_its_own.fn:21:3
+   |
+21 |   report!(host, [])
+   |   ^^^^^^^^^^^^^^^^^
+   |
+   = help: pass its error on with `?`, or discard it: `_ = …`
+
