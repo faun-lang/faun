@@ -1,0 +1,15 @@
+[package]
+name = "faun-x86-64"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "x86-64 code generation for Faun targets"
+
+[dependencies]
+faun-barb.workspace = true
+faun-core.workspace = true
+faun-regalloc.workspace = true
+rustc-hash = "2.1.3"
+
+[lints]
+workspace = true

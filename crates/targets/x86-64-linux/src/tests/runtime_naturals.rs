@@ -74,12 +74,12 @@ main!(host) -> (
 
 #[test]
 fn rotates_use_native_widths_and_wrap_count() {
-    use crate::machine::Inst;
+    use faun_x86_64::Inst;
     let target = crate::X86_64Linux;
     let prepared = target
         .prepare(&faun::lower(ROTATE_PROGRAM, &target).unwrap())
         .unwrap();
-    let code = crate::selected::select_and_allocate(&prepared).unwrap();
+    let code = crate::tests::allocate(&prepared).unwrap();
     for (width, count) in [(8, None), (16, None), (32, None), (64, Some(7))] {
         assert!(
             code.instructions().iter().any(
@@ -109,7 +109,7 @@ fn rotates_use_native_widths_and_wrap_count() {
 /// takes a multiplication, as rustc does, and writes no `popcnt`.
 #[test]
 fn bit_counts_use_scans_not_popcnt() {
-    use crate::machine::{Inst, ScanDirection};
+    use faun_x86_64::{Inst, ScanDirection};
     let target = crate::X86_64Linux;
     for (method, scan) in [
         ("trailing_zeros", Some(ScanDirection::Forward)),
@@ -125,7 +125,7 @@ fn bit_counts_use_scans_not_popcnt() {
         let prepared = target
             .prepare(&faun::lower(&source, &target).unwrap())
             .unwrap();
-        let code = crate::selected::select_and_allocate(&prepared).unwrap();
+        let code = crate::tests::allocate(&prepared).unwrap();
         let code = code.instructions();
         let scans = code
             .iter()
@@ -150,8 +150,8 @@ fn bit_counts_use_scans_not_popcnt() {
 
 #[test]
 fn sign_bit_comparison_tests_full_width() {
-    use crate::machine::{Condition, Inst};
     use faun_core::ir::Relation;
+    use faun_x86_64::{Condition, Inst};
     for bits in [32, 64] {
         let word = Class::fixed(bits);
         let sign_bit = 1_u64 << (bits - 1);
@@ -173,7 +173,7 @@ fn sign_bit_comparison_tests_full_width() {
             b.ret(&[result]);
         });
         let prepared = super::TARGET.prepare(&p).unwrap();
-        let code = crate::selected::select_and_allocate(&prepared).unwrap();
+        let code = crate::tests::allocate(&prepared).unwrap();
         assert!(
             code.instructions().iter().any(|inst| matches!(
                 inst,

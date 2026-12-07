@@ -9,6 +9,7 @@ members = [
   "crates/syntax",
   "crates/targets/*",
   "crates/thumb",
+  "crates/x86-64",
 ]
 default-members = ["crates/cli"]
 resolver = "3"
@@ -30,6 +31,7 @@ faun-regalloc = { path = "crates/regalloc", version = "0.1.0" }
 faun-syntax = { path = "crates/syntax", version = "0.1.0" }
 faun-thumb = { path = "crates/thumb", version = "0.1.0" }
 faun-wasm32-wasi = { path = "crates/targets/wasm32-wasi", version = "0.1.0" }
+faun-x86-64 = { path = "crates/x86-64", version = "0.1.0" }
 faun-x86-64-linux = { path = "crates/targets/x86-64-linux", version = "0.1.0" }
 
 [workspace.lints.rust]

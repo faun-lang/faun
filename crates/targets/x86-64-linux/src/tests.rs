@@ -1,5 +1,6 @@
 //! Target-specific limits; conformance cases and size baselines are shared.
-use faun_core::targets::Target;
+use faun_core::targets::{Favour, Target};
+use faun_x86_64::{Allocated, FramePointers, Options};
 
 use crate::X86_64Linux;
 use shared::{narrow, wide};
@@ -25,14 +26,30 @@ mod shared;
 const TARGET: X86_64Linux = X86_64Linux;
 const RUNNER: Option<&str> = None;
 
+fn allocate(program: &faun_core::ir::Program) -> Result<Allocated, String> {
+    allocate_with(program, Favour::Speed, FramePointers::Omitted)
+}
+
+fn allocate_with(
+    program: &faun_core::ir::Program,
+    favour: Favour,
+    frame_pointers: FramePointers,
+) -> Result<Allocated, String> {
+    let options = Options {
+        favour,
+        frame_pointers,
+    };
+    faun_x86_64::allocate(program, options, &mut crate::system::Linux { vdso: None })
+}
+
 #[test]
 fn ladder_code_size_ratchets() {
     let mut code = Vec::new();
     for (name, text) in shared::LADDER {
         let machine = shared::read(text).unwrap();
         let prepared = TARGET.prepare(&machine).unwrap();
-        let allocated = crate::selected::select_and_allocate(&prepared).unwrap();
-        code.push((name, crate::encode::encode(&allocated).bytes));
+        let allocated = allocate(&prepared).unwrap();
+        code.push((name, faun_x86_64::encode(&allocated).bytes));
     }
 
     let sizes: Vec<_> = code
@@ -114,7 +131,7 @@ fn division_case(
 
 #[test]
 fn unsigned_division_handles_widths_and_zero() {
-    use crate::machine::{Inst, RegisterWidth};
+    use faun_x86_64::{Inst, RegisterWidth};
 
     for (dividend_bits, divisor_bits, numerator, denominator) in [
         (32, 32, u64::from(u32::MAX), 7_u64),
@@ -138,7 +155,7 @@ fn unsigned_division_handles_widths_and_zero() {
                 } else {
                     RegisterWidth::Word
                 };
-                let code = crate::selected::select_and_allocate(&prepared).unwrap();
+                let code = allocate(&prepared).unwrap();
                 assert!(code.instructions().contains(&Inst::Divide(expected)));
             }
             assert_eq!(shared::status(&prepared), 1);
@@ -264,16 +281,11 @@ fn run_comparisons(left: Operand, right: Operand) -> i32 {
 /// returns without saving one; favouring size, the frame opens at the start.
 #[test]
 fn early_return_saves_no_registers() {
-    use crate::machine::Inst;
     use faun_core::targets::Favour;
+    use faun_x86_64::Inst;
     let program = TARGET.prepare(&faun_core::programs::recurses()).unwrap();
     let first = |favour| {
-        let allocated = crate::selected::select_and_allocate_favouring(
-            &program,
-            favour,
-            crate::selected::FramePointers::Omitted,
-        )
-        .unwrap();
+        let allocated = allocate_with(&program, favour, FramePointers::Omitted).unwrap();
         let (_, start) = allocated
             .functions()
             .find(|&(function, _)| function != program.entry())
@@ -288,16 +300,11 @@ fn early_return_saves_no_registers() {
 /// ends the chain.
 #[test]
 fn kept_frame_pointers_chain_frames() {
-    use crate::machine::{Inst, Reg, RegisterWidth};
     use faun_core::targets::Favour;
+    use faun_x86_64::{Inst, Reg, RegisterWidth};
     let program = TARGET.prepare(&faun_core::programs::recurses()).unwrap();
     for favour in [Favour::Speed, Favour::Size] {
-        let allocated = crate::selected::select_and_allocate_favouring(
-            &program,
-            favour,
-            crate::selected::FramePointers::Kept,
-        )
-        .unwrap();
+        let allocated = allocate_with(&program, favour, FramePointers::Kept).unwrap();
         let code = allocated.instructions();
         for (function, start) in allocated.functions() {
             if function == program.entry() {
@@ -382,9 +389,9 @@ fn sum_beside_operand_is_one_instruction() {
 }
 
 fn sum_is_one_instruction(operand: faun_core::ir::Class, sum: faun_core::ir::Class) {
-    use crate::machine::{Alu, Inst};
+    use faun_x86_64::{Alu, Inst};
     let program = TARGET.prepare(&sum_then_its_operand(operand, sum)).unwrap();
-    let allocated = crate::selected::select_and_allocate(&program).unwrap();
+    let allocated = allocate(&program).unwrap();
     let code = allocated.instructions();
     let (_, start) = allocated
         .functions()
@@ -435,9 +442,9 @@ fn sum_then_its_operand(
 /// The expected store is `mov [base+index+8], value`.
 #[test]
 fn store_folds_index_into_address() {
-    use crate::machine::{Inst, MemoryWidth};
+    use faun_x86_64::{Inst, MemoryWidth};
     let program = TARGET.prepare(&stored_at_an_index()).unwrap();
-    let allocated = crate::selected::select_and_allocate(&program).unwrap();
+    let allocated = allocate(&program).unwrap();
     let code = allocated.instructions();
     assert!(
         code.iter().any(|inst| matches!(
@@ -502,8 +509,8 @@ fn stored_at_an_index() -> faun_core::ir::Program {
 
 #[test]
 fn kept_condition_is_not_retested() {
-    use crate::machine::{Alu, Inst};
     use faun_core::ir::{Binary, Class, Program, Relation};
+    use faun_x86_64::{Alu, Inst};
     let (mut source, main) = Program::new("main");
     let chosen = source.declare("chosen", &[Class::Word, Class::Word], &[Class::Word]);
     source.define(chosen, |b, params| {
@@ -524,7 +531,7 @@ fn kept_condition_is_not_retested() {
         b.ret(&result);
     });
     let program = TARGET.prepare(&source).unwrap();
-    let allocated = crate::selected::select_and_allocate(&program).unwrap();
+    let allocated = allocate(&program).unwrap();
     let code = allocated.instructions();
     assert!(
         code.iter().any(|inst| matches!(inst, Inst::SetIf { .. })),
@@ -541,8 +548,8 @@ fn kept_condition_is_not_retested() {
 
 #[test]
 fn low_bit_branch_skips_test() {
-    use crate::machine::{Alu, Inst};
     use faun_core::ir::{Binary, Class, Program};
+    use faun_x86_64::{Alu, Inst};
     let (mut source, main) = Program::new("main");
     let odd = source.declare("odd", &[Class::Word, Class::Word], &[Class::Word]);
     source.define(odd, |b, params| {
@@ -565,7 +572,7 @@ fn low_bit_branch_skips_test() {
         b.ret(&result);
     });
     let program = TARGET.prepare(&source).unwrap();
-    let allocated = crate::selected::select_and_allocate(&program).unwrap();
+    let allocated = allocate(&program).unwrap();
     let code = allocated.instructions();
     assert!(
         code.iter()
@@ -581,9 +588,9 @@ fn low_bit_branch_skips_test() {
     );
 }
 
-fn first_function_body(program: &faun_core::ir::Program) -> Vec<crate::machine::Inst> {
-    use crate::machine::Inst;
-    let allocated = crate::selected::select_and_allocate(program).unwrap();
+fn first_function_body(program: &faun_core::ir::Program) -> Vec<faun_x86_64::Inst> {
+    use faun_x86_64::Inst;
+    let allocated = allocate(program).unwrap();
     let code = allocated.instructions();
     let (_, start) = allocated
         .functions()
@@ -600,7 +607,7 @@ fn first_function_body(program: &faun_core::ir::Program) -> Vec<crate::machine::
 /// The expected address is `[base+index*8+8]`, with no shift and no sum.
 #[test]
 fn shifted_index_uses_address_scale() {
-    use crate::machine::Inst;
+    use faun_x86_64::Inst;
     let program = TARGET.prepare(&swapped_at_a_scaled_index()).unwrap();
     let body = first_function_body(&program);
     assert!(

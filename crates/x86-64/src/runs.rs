@@ -9,16 +9,14 @@
 //! declares. Each steps from the ends of its runs by an index in `r8` that
 //! counts up to zero, so the index says when to stop.
 
-use super::machine::{
-    AllocatedBuilder, Alu, Condition, IndexedAddress, MemoryWidth, Reg, RegisterWidth,
-};
+use super::machine::{Alu, Assembler, Condition, IndexedAddress, MemoryWidth, Reg, RegisterWidth};
 use faun_core::ir::natural::Run;
 
 const WORD: MemoryWidth = MemoryWidth::Word;
 
 const SCALE: u8 = 3;
 
-pub(crate) fn emit(asm: &mut AllocatedBuilder, run: Run) {
+pub(crate) fn emit(asm: &mut Assembler, run: Run) {
     match run {
         Run::Add => pairs(asm, Sign::Add),
         Run::Sub => pairs(asm, Sign::Subtract),
@@ -40,7 +38,7 @@ const fn at_index(base: Reg) -> IndexedAddress {
     }
 }
 
-fn point_past_ends(asm: &mut AllocatedBuilder, count: Reg, bases: &[Reg]) {
+fn point_past_ends(asm: &mut Assembler, count: Reg, bases: &[Reg]) {
     asm.mov_reg(Reg::R9, count, RegisterWidth::Word);
     asm.shift(super::machine::ShiftDirection::Left, Reg::R9, SCALE, 64);
     for &base in bases {
@@ -50,7 +48,7 @@ fn point_past_ends(asm: &mut AllocatedBuilder, count: Reg, bases: &[Reg]) {
     asm.alu(Alu::Subtract, Reg::R8, count, 64);
 }
 
-fn pair(asm: &mut AllocatedBuilder, op: Alu, at: i32) {
+fn pair(asm: &mut Assembler, op: Alu, at: i32) {
     let disp = at * 8;
     asm.load_indexed(WORD, Reg::R9, at_index(Reg::Rsi), disp);
     asm.load_indexed(WORD, Reg::R10, at_index(Reg::Rdx), disp);
@@ -60,7 +58,7 @@ fn pair(asm: &mut AllocatedBuilder, op: Alu, at: i32) {
 
 /// The index steps by `inc`, which leaves the carry alone, because the carry
 /// stays in the flags across iterations.
-fn pairs(asm: &mut AllocatedBuilder, sign: Sign) {
+fn pairs(asm: &mut Assembler, sign: Sign) {
     let (first, carried) = match sign {
         Sign::Add => (Alu::Add, Alu::AddCarry),
         Sign::Subtract => (Alu::Subtract, Alu::SubtractBorrow),
@@ -91,7 +89,7 @@ fn pairs(asm: &mut AllocatedBuilder, sign: Sign) {
 /// `x` is in `rcx`, where `mul` wants it.
 ///
 /// No carry passes between digits in the flags; the carry is in `r10`.
-fn products(asm: &mut AllocatedBuilder, run: Run) {
+fn products(asm: &mut Assembler, run: Run) {
     let (done, next) = (asm.label(), asm.label());
     asm.xor_self(Reg::R10);
     asm.alu(Alu::Test, Reg::Rdx, Reg::Rdx, 64);
@@ -113,7 +111,7 @@ fn products(asm: &mut AllocatedBuilder, run: Run) {
 }
 
 /// The carry in and the carry out are both in `r10`.
-fn product(asm: &mut AllocatedBuilder, run: Run, at: i32) {
+fn product(asm: &mut Assembler, run: Run, at: i32) {
     let disp = at * 8;
     asm.load_indexed(WORD, Reg::Rax, at_index(Reg::Rsi), disp);
     asm.multiply_wide();

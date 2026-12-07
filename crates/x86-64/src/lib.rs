@@ -1,0 +1,112 @@
+//! x86-64 code for a program, for any target whose processor runs it.
+//!
+//! Enter at [`generate`]. It knows nothing of an operating system: a target
+//! passes a [`System`], which writes how a program starts, ends and asks for
+//! anything, and then chooses where the code and the data go in an image.
+//!
+//! `selected` turns machine-IR regions into a verified SSA CFG and allocates
+//! registers, planning transfers through `parallel_copy`. Copies and spills
+//! preserve low-word bit patterns across the integer and XMM banks. `encode`
+//! alone lays the result out as bytes. Data addresses remain [`Reloc`]s until
+//! the target fills them in.
+
+mod emitter;
+mod encode;
+mod jumps;
+mod machine;
+mod parallel_copy;
+mod runs;
+mod selected;
+mod system;
+#[cfg(test)]
+mod tests;
+
+use faun_core::ir::{DataId, FunctionId, Program};
+use faun_core::targets::Favour;
+
+pub use emitter::Emitter;
+pub use encode::encode;
+pub use machine::{
+    Address, Allocated, Alu, Assembler, Condition, IndexedAddress, Inst, MemoryWidth, Reg,
+    RegisterWidth, ScanDirection, ShiftDirection,
+};
+pub use selected::FramePointers;
+pub use system::{Operation, ProgramUses, System};
+
+/// The width of every class except a fixed one.
+pub const WORD_BITS: u16 = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Extensions {
+    /// Where unset, a count of ones uses Hacker's Delight's count, as rustc
+    /// does for `count_ones` at the baseline.
+    ///
+    /// `lzcnt` and `tzcnt` would make the counts of zeros a jump shorter.
+    pub(crate) popcnt: bool,
+}
+
+/// Images use the baseline alone, so they run on every x86-64 processor, as
+/// rustc's do by default.
+pub(crate) const EXTENSIONS: Extensions = Extensions { popcnt: false };
+
+/// One per System V integer argument register.
+const ARG_COUNT: usize = 6;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    pub favour: Favour,
+    pub frame_pointers: FramePointers,
+}
+
+/// `program` must be one the target accepts.
+///
+/// # Errors
+/// Reports code that cannot be selected or placed, which is a compiler bug.
+pub fn generate(
+    program: &Program,
+    options: Options,
+    system: &mut dyn System,
+) -> Result<Code, String> {
+    Ok(encode(&allocate(program, options, system)?))
+}
+
+/// The instructions of [`generate`], before they are bytes.
+///
+/// # Errors
+/// As [`generate`].
+pub fn allocate(
+    program: &Program,
+    options: Options,
+    system: &mut dyn System,
+) -> Result<Allocated, String> {
+    selected::allocate(program, options, system)
+}
+
+/// A count of ones needs `popcnt`, which is past the baseline, but the
+/// counts of zeros use `bsf` and `bsr`, with a jump for zero.
+#[must_use]
+pub const fn counts() -> barb::Counts {
+    let zeros = barb::Counts::NONE
+        .with(barb::Count::TrailingZeros)
+        .with(barb::Count::LeadingZeros);
+    if EXTENSIONS.popcnt {
+        zeros.with(barb::Count::Ones)
+    } else {
+        zeros
+    }
+}
+
+#[derive(Debug)]
+pub struct Code {
+    pub bytes: Vec<u8>,
+    pub relocs: Vec<Reloc>,
+    /// Each function and where it starts, in order.
+    pub functions: Vec<(FunctionId, usize)>,
+}
+
+/// Four bytes to fill with the distance from their end to some data.
+#[derive(Clone, Copy, Debug)]
+pub struct Reloc {
+    pub offset: usize,
+    pub data: DataId,
+}

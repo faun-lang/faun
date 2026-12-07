@@ -9,7 +9,7 @@ use faun_core::targets::code::Code;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub(crate) enum Reg {
+pub enum Reg {
     Rax = 0,
     Rcx = 1,
     Rdx = 2,
@@ -95,21 +95,22 @@ impl Reg {
         }
     }
 
-    pub(crate) fn is_xmm(self) -> bool {
+    #[must_use]
+    pub fn is_xmm(self) -> bool {
         u8::from(self) >= 16
     }
 
-    pub(super) fn low(self) -> u8 {
+    pub(crate) fn low(self) -> u8 {
         u8::from(self) & 7
     }
 
-    pub(super) fn is_extended(self) -> bool {
+    pub(crate) fn is_extended(self) -> bool {
         u8::from(self) & 8 != 0
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Alu {
+pub enum Alu {
     Add,
     Subtract,
     /// This is `adc`, which adds the carry flag and sets it again.
@@ -124,7 +125,7 @@ pub(crate) enum Alu {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Condition {
+pub enum Condition {
     Equal,
     NotEqual,
     Below,
@@ -151,7 +152,7 @@ impl Condition {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MemoryWidth {
+pub enum MemoryWidth {
     Byte,
     Bits16,
     Bits32,
@@ -159,27 +160,27 @@ pub(crate) enum MemoryWidth {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RegisterWidth {
+pub enum RegisterWidth {
     Low32,
     Word,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ShiftDirection {
+pub enum ShiftDirection {
     Left,
     Right,
 }
 
 /// `bsf` finds the lowest set bit, and `bsr` finds the highest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ScanDirection {
+pub enum ScanDirection {
     Forward,
     Reverse,
 }
 
 /// The address is `base + index * 2^scale`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct IndexedAddress {
+pub struct IndexedAddress {
     pub(crate) base: Reg,
     pub(crate) index: Reg,
     pub(crate) scale: u8,
@@ -187,7 +188,7 @@ pub(crate) struct IndexedAddress {
 
 /// The address is `base`, plus `index * 2^scale` when there is an index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Address {
+pub struct Address {
     pub(crate) base: Reg,
     pub(crate) index: Option<Reg>,
     pub(crate) scale: u8,
@@ -223,7 +224,7 @@ impl faun_regalloc::Register for Reg {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Inst {
+pub enum Inst {
     XorSelf {
         dst: Reg,
     },
@@ -326,7 +327,7 @@ pub(crate) enum Inst {
         width: RegisterWidth,
     },
     /// `popcnt` is past the baseline, so it is emitted only where
-    /// [`crate::EXTENSIONS`] allows it.
+    /// `EXTENSIONS` allows it.
     PopCount {
         dst: Reg,
         src: Reg,
@@ -559,7 +560,7 @@ impl Inst {
 }
 
 #[derive(Debug)]
-pub(crate) struct Allocated {
+pub struct Allocated {
     /// Every label is bound, which the builder checks when it finishes.
     code: Code<Inst>,
     /// The functions are in layout order.
@@ -568,17 +569,18 @@ pub(crate) struct Allocated {
 
 impl Allocated {
     /// Returns each function and its first instruction, in layout order.
-    pub(super) fn functions(&self) -> impl Iterator<Item = (FunctionId, usize)> + '_ {
+    pub fn functions(&self) -> impl Iterator<Item = (FunctionId, usize)> + '_ {
         self.functions
             .iter()
             .map(|&(function, label)| (function, self.label_position(label)))
     }
 
-    pub(super) fn instructions(&self) -> &[Inst] {
+    #[must_use]
+    pub fn instructions(&self) -> &[Inst] {
         self.code.insts()
     }
 
-    pub(super) fn label_position(&self, label: Label) -> usize {
+    pub(crate) fn label_position(&self, label: Label) -> usize {
         self.code
             .position(label)
             .expect("finishing checked every label is bound")
@@ -642,20 +644,20 @@ impl Allocated {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct AllocatedBuilder {
+pub struct Assembler {
     code: Code<Inst>,
     functions: Vec<(FunctionId, Label)>,
 }
 
-impl AllocatedBuilder {
-    pub(crate) fn label(&mut self) -> Label {
+impl Assembler {
+    pub fn label(&mut self) -> Label {
         self.code.label()
     }
 
     /// # Panics
     ///
     /// If the label is already bound, or was made by another builder.
-    pub(crate) fn bind(&mut self, label: Label) {
+    pub fn bind(&mut self, label: Label) {
         self.code.bind(label);
     }
 
@@ -663,7 +665,9 @@ impl AllocatedBuilder {
         self.functions.push((function, label));
     }
 
-    pub(crate) fn finish(self) -> Result<Allocated, String> {
+    /// # Errors
+    /// Reports an unbound label or an instruction x86-64 does not have.
+    pub fn finish(self) -> Result<Allocated, String> {
         if let Some((label, _)) = self.code.labels().find(|(_, position)| position.is_none()) {
             return Err(format!("x86 label l{} is not bound", label.index()));
         }
@@ -681,43 +685,43 @@ impl AllocatedBuilder {
         self.code.push(inst);
     }
 
-    pub(crate) fn xor_self(&mut self, dst: Reg) {
+    pub fn xor_self(&mut self, dst: Reg) {
         self.push(Inst::XorSelf { dst });
     }
 
-    pub(crate) fn mov_reg(&mut self, dst: Reg, src: Reg, width: RegisterWidth) {
+    pub fn mov_reg(&mut self, dst: Reg, src: Reg, width: RegisterWidth) {
         self.push(Inst::Move { dst, src, width });
     }
 
-    pub(crate) fn exchange(&mut self, left: Reg, right: Reg) {
+    pub fn exchange(&mut self, left: Reg, right: Reg) {
         self.push(Inst::Exchange { left, right });
     }
 
-    pub(crate) fn push_imm8(&mut self, value: i8) {
+    pub fn push_imm8(&mut self, value: i8) {
         self.push(Inst::PushImmediate(value));
     }
 
-    pub(crate) fn push_reg(&mut self, src: Reg) {
+    pub fn push_reg(&mut self, src: Reg) {
         self.push(Inst::PushRegister { src });
     }
 
-    pub(crate) fn pop(&mut self, dst: Reg) {
+    pub fn pop(&mut self, dst: Reg) {
         self.push(Inst::Pop { dst });
     }
 
-    pub(crate) fn mov_imm32(&mut self, dst: Reg, value: u32) {
+    pub fn mov_imm32(&mut self, dst: Reg, value: u32) {
         self.push(Inst::MoveImmediate32 { dst, value });
     }
 
-    pub(crate) fn mov_sext_imm32(&mut self, dst: Reg, value: i32) {
+    pub fn mov_sext_imm32(&mut self, dst: Reg, value: i32) {
         self.push(Inst::MoveSignExtendedImmediate32 { dst, value });
     }
 
-    pub(crate) fn mov_imm64(&mut self, dst: Reg, value: u64) {
+    pub fn mov_imm64(&mut self, dst: Reg, value: u64) {
         self.push(Inst::MoveImmediate64 { dst, value });
     }
 
-    pub(crate) fn load_indexed(
+    pub fn load_indexed(
         &mut self,
         width: MemoryWidth,
         dst: Reg,
@@ -735,7 +739,7 @@ impl AllocatedBuilder {
         });
     }
 
-    pub(crate) fn load(&mut self, width: MemoryWidth, dst: Reg, base: Reg, displacement: i32) {
+    pub fn load(&mut self, width: MemoryWidth, dst: Reg, base: Reg, displacement: i32) {
         self.push(Inst::Load {
             width,
             dst,
@@ -744,7 +748,7 @@ impl AllocatedBuilder {
         });
     }
 
-    pub(crate) fn store_indexed(
+    pub fn store_indexed(
         &mut self,
         width: MemoryWidth,
         src: Reg,
@@ -765,7 +769,7 @@ impl AllocatedBuilder {
     /// Writes directly the instruction that [`Self::fold_store_immediate`]
     /// leaves.
     #[cfg(test)]
-    pub(crate) fn store_immediate(
+    pub fn store_immediate(
         &mut self,
         width: MemoryWidth,
         address: Address,
@@ -783,7 +787,7 @@ impl AllocatedBuilder {
         });
     }
 
-    pub(crate) fn store(&mut self, width: MemoryWidth, src: Reg, base: Reg, displacement: i32) {
+    pub fn store(&mut self, width: MemoryWidth, src: Reg, base: Reg, displacement: i32) {
         self.push(Inst::Store {
             width,
             src,
@@ -792,7 +796,9 @@ impl AllocatedBuilder {
         });
     }
 
-    pub(crate) fn narrow(&mut self, dst: Reg, bits: u16) {
+    /// # Panics
+    /// Never: a load it replaces was just matched.
+    pub fn narrow(&mut self, dst: Reg, bits: u16) {
         let len = self.code.insts().len();
         if matches!(bits, 8 | 16)
             && !self.code.labelled_from(len)
@@ -812,7 +818,7 @@ impl AllocatedBuilder {
         self.push(Inst::Narrow { dst, bits });
     }
 
-    pub(crate) fn shift(&mut self, direction: ShiftDirection, dst: Reg, by: u8, bits: u16) {
+    pub fn shift(&mut self, direction: ShiftDirection, dst: Reg, by: u8, bits: u16) {
         self.push(Inst::Shift {
             direction,
             dst,
@@ -821,21 +827,15 @@ impl AllocatedBuilder {
         });
     }
 
-    pub(crate) fn rotate_left(&mut self, dst: Reg, bits: u16, by: Option<u8>) {
+    pub fn rotate_left(&mut self, dst: Reg, bits: u16, by: Option<u8>) {
         self.push(Inst::RotateLeft { dst, bits, by });
     }
 
-    pub(crate) fn shift_by_count(&mut self, direction: ShiftDirection, dst: Reg) {
+    pub fn shift_by_count(&mut self, direction: ShiftDirection, dst: Reg) {
         self.push(Inst::ShiftByCount { direction, dst });
     }
 
-    pub(crate) fn bit_scan(
-        &mut self,
-        direction: ScanDirection,
-        dst: Reg,
-        src: Reg,
-        width: RegisterWidth,
-    ) {
+    pub fn bit_scan(&mut self, direction: ScanDirection, dst: Reg, src: Reg, width: RegisterWidth) {
         self.push(Inst::BitScan {
             direction,
             dst,
@@ -844,11 +844,11 @@ impl AllocatedBuilder {
         });
     }
 
-    pub(crate) fn pop_count(&mut self, dst: Reg, src: Reg, width: RegisterWidth) {
+    pub fn pop_count(&mut self, dst: Reg, src: Reg, width: RegisterWidth) {
         self.push(Inst::PopCount { dst, src, width });
     }
 
-    pub(crate) fn multiply(&mut self, dst: Reg, src: Reg) {
+    pub fn multiply(&mut self, dst: Reg, src: Reg) {
         self.push(Inst::Multiply { dst, src });
     }
 
@@ -876,29 +876,23 @@ impl AllocatedBuilder {
         true
     }
 
-    pub(crate) fn divide(&mut self, width: RegisterWidth) {
+    pub fn divide(&mut self, width: RegisterWidth) {
         self.push(Inst::Divide(width));
     }
 
-    pub(crate) fn increment(&mut self, dst: Reg) {
+    pub fn increment(&mut self, dst: Reg) {
         self.push(Inst::Increment { dst });
     }
 
-    pub(crate) fn multiply_wide(&mut self) {
+    pub fn multiply_wide(&mut self) {
         self.push(Inst::MultiplyWide);
     }
 
-    pub(crate) fn float_compare(&mut self, left: Reg, right: Reg, bits: u16) {
+    pub fn float_compare(&mut self, left: Reg, right: Reg, bits: u16) {
         self.push(Inst::FloatCompare { left, right, bits });
     }
 
-    pub(crate) fn float(
-        &mut self,
-        float: barb::float::Float,
-        dst: Reg,
-        left: Reg,
-        right: Option<Reg>,
-    ) {
+    pub fn float(&mut self, float: barb::float::Float, dst: Reg, left: Reg, right: Option<Reg>) {
         self.push(Inst::Float {
             float,
             dst,
@@ -907,11 +901,11 @@ impl AllocatedBuilder {
         });
     }
 
-    pub(crate) fn syscall(&mut self) {
+    pub fn syscall(&mut self) {
         self.push(Inst::Syscall);
     }
 
-    pub(crate) fn halt(&mut self) {
+    pub fn halt(&mut self) {
         self.push(Inst::Halt);
     }
 
@@ -954,31 +948,31 @@ impl AllocatedBuilder {
         }
     }
 
-    pub(crate) fn load_stack(&mut self, dst: Reg, displacement: u32) {
+    pub fn load_stack(&mut self, dst: Reg, displacement: u32) {
         self.push(Inst::LoadStack { dst, displacement });
     }
 
-    pub(crate) fn load_slot(&mut self, dst: Reg, slot: FrameSlot) {
+    pub fn load_slot(&mut self, dst: Reg, slot: FrameSlot) {
         self.push(Inst::LoadFrame { dst, slot });
     }
 
-    pub(crate) fn store_slot(&mut self, src: Reg, slot: FrameSlot) {
+    pub fn store_slot(&mut self, src: Reg, slot: FrameSlot) {
         self.push(Inst::StoreFrame { src, slot });
     }
 
-    pub(crate) fn open_frame(&mut self, slots: u32) {
+    pub fn open_frame(&mut self, slots: u32) {
         self.push(Inst::OpenFrame { slots });
     }
 
-    pub(crate) fn close_frame(&mut self, slots: u32) {
+    pub fn close_frame(&mut self, slots: u32) {
         self.push(Inst::CloseFrame { slots });
     }
 
-    pub(crate) fn alu(&mut self, op: Alu, dst: Reg, src: Reg, bits: u16) {
+    pub fn alu(&mut self, op: Alu, dst: Reg, src: Reg, bits: u16) {
         self.push(Inst::Alu { op, dst, src, bits });
     }
 
-    pub(crate) fn alu_immediate(&mut self, op: Alu, dst: Reg, immediate: i32, bits: u16) {
+    pub fn alu_immediate(&mut self, op: Alu, dst: Reg, immediate: i32, bits: u16) {
         self.push(Inst::AluImmediate {
             op,
             dst,
@@ -1028,7 +1022,7 @@ impl AllocatedBuilder {
     }
 
     /// The flags are unchanged.
-    pub(crate) fn add3(&mut self, dst: Reg, base: Reg, index: Option<Reg>, plus: i32) {
+    pub fn add3(&mut self, dst: Reg, base: Reg, index: Option<Reg>, plus: i32) {
         if base == Reg::Rsp && index.is_some_and(|index| index != Reg::Rsp) {
             // `rsp` cannot be an index, so it must be the base.
             self.push(Inst::Add3 {
@@ -1225,19 +1219,19 @@ impl AllocatedBuilder {
         true
     }
 
-    pub(crate) fn set_if(&mut self, condition: Condition, dst: Reg) {
+    pub fn set_if(&mut self, condition: Condition, dst: Reg) {
         self.push(Inst::SetIf { condition, dst });
     }
 
-    pub(crate) fn load_data_address(&mut self, dst: Reg, data: DataId) {
+    pub fn load_data_address(&mut self, dst: Reg, data: DataId) {
         self.push(Inst::LoadDataAddress { dst, data });
     }
 
-    pub(crate) fn call_register(&mut self, target: Reg) {
+    pub fn call_register(&mut self, target: Reg) {
         self.push(Inst::CallRegister { target });
     }
 
-    pub(crate) fn call(&mut self, target: Label) {
+    pub fn call(&mut self, target: Label) {
         self.push(Inst::Call { target });
     }
 
@@ -1257,11 +1251,11 @@ impl AllocatedBuilder {
         self.code.remove(at);
     }
 
-    pub(crate) fn ret(&mut self) {
+    pub fn ret(&mut self) {
         self.push(Inst::Return);
     }
 
-    pub(crate) fn jump(&mut self, target: Label) {
+    pub fn jump(&mut self, target: Label) {
         self.push(Inst::Jump {
             condition: None,
             target,
@@ -1355,7 +1349,7 @@ impl AllocatedBuilder {
         }
     }
 
-    pub(crate) fn jump_if(&mut self, condition: Condition, target: Label) {
+    pub fn jump_if(&mut self, condition: Condition, target: Label) {
         self.push(Inst::Jump {
             condition: Some(condition),
             target,
@@ -1420,7 +1414,7 @@ mod tests {
 
     #[test]
     fn rejects_unbound_label() {
-        let mut builder = AllocatedBuilder::default();
+        let mut builder = Assembler::default();
         let target = builder.label();
         builder.jump(target);
         let error = builder.finish().unwrap_err();
@@ -1429,7 +1423,7 @@ mod tests {
 
     #[test]
     fn frame_slots_stay_symbolic() {
-        let mut builder = AllocatedBuilder::default();
+        let mut builder = Assembler::default();
         let slot = FrameSlot::at(3);
         builder.load_slot(Reg::Rax, slot);
         let program = builder.finish().unwrap();
@@ -1444,7 +1438,7 @@ mod tests {
 
     #[test]
     fn omits_redundant_exit_narrow() {
-        let mut builder = AllocatedBuilder::default();
+        let mut builder = Assembler::default();
         builder.narrow(Reg::Rax, 8);
         builder.mov_reg(Reg::Rdi, Reg::Rax, RegisterWidth::Word);
         builder.omit_redundant_exit_narrow();
@@ -1463,7 +1457,7 @@ mod tests {
     /// means the same value.
     #[test]
     fn folds_constant_when_immediate_matches() {
-        let mut builder = AllocatedBuilder::default();
+        let mut builder = Assembler::default();
         builder.mov_sext_imm32(Reg::Rcx, -4095);
         assert!(builder.fold_alu_immediate(Alu::Compare, Reg::Rax, Reg::Rcx, 64));
         builder.mov_imm32(Reg::Rcx, u32::MAX);
@@ -1489,7 +1483,7 @@ mod tests {
 
     #[test]
     fn sign_bit_fold_keeps_needed_loads() {
-        let mut builder = AllocatedBuilder::default();
+        let mut builder = Assembler::default();
         builder.mov_imm32(Reg::Rcx, 1 << 31);
         assert!(!builder.fold_below_sign_bit(Reg::Rax, Reg::Rcx, 64));
         let compare = builder.label();
@@ -1503,7 +1497,7 @@ mod tests {
 
     #[test]
     fn zero_below_register_becomes_test() {
-        let mut builder = AllocatedBuilder::default();
+        let mut builder = Assembler::default();
         builder.xor_self(Reg::Rax);
         assert!(builder.fold_zero_below(Reg::Rax, Reg::R15, 64));
         builder.xor_self(Reg::Rax);
@@ -1535,7 +1529,7 @@ mod tests {
             src: reg,
             bits,
         };
-        let mut builder = AllocatedBuilder::default();
+        let mut builder = Assembler::default();
         builder.alu_immediate(Alu::And, Reg::Rax, 1, 32);
         builder.store_slot(Reg::Rcx, FrameSlot::at(0));
         builder.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
@@ -1556,7 +1550,7 @@ mod tests {
 
     #[test]
     fn folds_constant_past_unrelated_spill() {
-        let mut builder = AllocatedBuilder::default();
+        let mut builder = Assembler::default();
         builder.push_imm8(1);
         builder.pop(Reg::R10);
         builder.store_slot(Reg::R14, FrameSlot::at(2));
@@ -1584,7 +1578,7 @@ mod tests {
 
     #[test]
     fn tail_rewrite_stops_at_label() {
-        let mut builder = AllocatedBuilder::default();
+        let mut builder = Assembler::default();
         builder.push_imm8(5);
         builder.pop(Reg::Rcx);
         assert!(builder.fold_alu_immediate(Alu::Add, Reg::Rax, Reg::Rcx, 64));
@@ -1614,7 +1608,7 @@ mod tests {
 
     #[test]
     fn rejects_unencodable_frame_slot() {
-        let mut builder = AllocatedBuilder::default();
+        let mut builder = Assembler::default();
         builder.load_slot(Reg::Rax, FrameSlot::at(u32::MAX));
         let error = builder.finish().unwrap_err();
         assert!(error.contains("past the 4 GiB frame limit"), "{error}");
