@@ -1,11 +1,12 @@
 # This module provides `std.host` for an Arduino MKR WiFi 1010. The board
 # has no operating system, so there are no streams, files or arguments: a
 # program gets the board's light, its pins and a timer, and can sleep until
-# one of them has something to say.
+# one of them has something to say. `host.bus` is for the chip's other
+# devices, which a package can support with it.
 
 import bounds {Printable}
 
-export {Host, Led, Timer, Pins, Pin, Pull.*, Input, Output, Source.*}
+export {Host, Led, Timer, Pins, Pin, Pull.*, Input, Output, Source.*, Bus}
 
 Host : {}.(
   # Stop with `status` and restart the board in its loader, ready for the
@@ -21,6 +22,11 @@ Host : {}.(
 
   pins : Host -> Pins
   pins(_) -> Pins
+
+  # The registers of the chip's devices, for what the rest of the host leaves
+  # out.
+  bus : Host -> Bus
+  bus(_) -> Bus
 
   # Sleep until one of `sources` is ready, and return what it was given. Of
   # several that are ready, the first in the list returns. A change that
@@ -142,21 +148,46 @@ Output : [Output({port: U32, number: U32})].(
   low!(Output(pin)) -> poke32!(Bus, pin.port + output_clear, bit(pin.number))
 )
 
-# What the chip's registers are reached with. Only this module makes one, so
-# no program reads or writes an address of its own choosing.
-Bus : [Bus]
+# The registers of the chip's devices. Each is read or written once, at the
+# width asked for, and its address must be a multiple of that width.
+#
+# Devices are at 0x40000000 and above, and that bit of an address is set
+# whatever is asked for. So the program's own memory, which is below, is out
+# of reach, except to a device told to write there.
+Bus : [Bus].(
+  read8! : (Bus, U32) -> U8
+  read8!(bus, at) -> peek8!(bus, at.or(devices))
 
-# Each reads or writes a register once, at its own width.
+  read16! : (Bus, U32) -> U16
+  read16!(bus, at) -> peek16!(bus, at.or(devices))
+
+  read32! : (Bus, U32) -> U32
+  read32!(bus, at) -> peek32!(bus, at.or(devices))
+
+  write8! : (Bus, U32, U8) -> {}
+  write8!(bus, at, value) -> poke8!(bus, at.or(devices), value)
+
+  write16! : (Bus, U32, U16) -> {}
+  write16!(bus, at, value) -> poke16!(bus, at.or(devices), value)
+
+  write32! : (Bus, U32, U32) -> {}
+  write32!(bus, at, value) -> poke32!(bus, at.or(devices), value)
+
+  # Sleep until an interrupt is pending, and return at once if one is. None
+  # runs a handler: what asked is read from the device that did.
+  wait_interrupt! : Bus -> {}
+)
+
+devices : U32
+devices = 0x40000000
+
+# These take any address, so only this module calls them.
 peek8! : (Bus, U32) -> U8
 peek16! : (Bus, U32) -> U16
 peek32! : (Bus, U32) -> U32
 poke8! : (Bus, U32, U8) -> {}
 poke16! : (Bus, U32, U16) -> {}
 poke32! : (Bus, U32, U32) -> {}
-
-# Return once an interrupt is pending. None runs a handler: what asked is
-# read from the device that did.
-wait_interrupt! : Bus -> {}
 
 bit : U32 -> U32
 bit(n) -> U32.wrap(1).shift_left(n.to_nat())
@@ -172,7 +203,7 @@ start_ticks!(bus, control) -> (
 # that passed: none or one. Reading the counted flag clears it.
 ticked! : Bus -> U32
 ticked!(bus) -> (
-  wait_interrupt!(bus)
+  bus.wait_interrupt!()
   control = peek32!(bus, tick_control)
   poke32!(bus, interrupt_state, tick_pending_clear)
   if control.and(tick_counted) == 0 then 0 else 1

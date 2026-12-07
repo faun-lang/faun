@@ -204,7 +204,9 @@ play!(ppu, pad, game) -> (
 - **The target implements three routines**, `poke!`, `peek!` and
   `frame_shown!`, behind a token only the host module makes. Everything a
   program calls is Faun written over those, which is where the weak
-  primitive and the strong guarantee divide here.
+  primitive and the strong guarantee divide here. `host.bus` offers the
+  registers themselves, but not the program's memory, for what the host
+  module leaves out.
 - **The rules stay pure.** Brick breaker's `step` names nothing of the
   console, and `faun test` checks it on any machine.
 

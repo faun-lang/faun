@@ -4,7 +4,7 @@ mod support;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use support::{Package, Ran, faun};
+use support::Package;
 
 const TARGET: &str = "armv6m-mkr1010";
 
@@ -281,16 +281,20 @@ fn keeps_only_the_stack_calls_need() {
     assert_eq!(stack_bytes("churn") / 1024, 7);
 }
 
+/// An address in the program's own memory is taken as a device's, here those
+/// of the light's pin.
 #[test]
-fn programs_cannot_reach_registers() {
+fn bus_reaches_only_devices() {
     let package = Package::new(
         "mkr1010-bus",
-        "import std.host {Bus}
-
-        main!(host) -> host.exit!(0)",
+        "main!(host) -> (
+          host.bus.write32!(0x01004408, 0x100000)
+          host.bus.write32!(0x01004418, 0x100000)
+          host.exit!(7)
+        )",
     );
-    let Ran { status, stderr, .. } =
-        faun(&["check", "--target", TARGET], &package.entry(), &[], b"");
-    assert_ne!(status, Some(0));
-    assert!(stderr.contains("Bus"), "{stderr}");
+    assert_eq!(
+        run_for(1000, &build(&package, &package.entry())),
+        "0 led on; status 7"
+    );
 }

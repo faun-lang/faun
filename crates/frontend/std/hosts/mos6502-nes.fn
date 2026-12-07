@@ -7,7 +7,7 @@
 
 import bounds {Printable}
 
-export {Host, Ppu, Pad, Buttons}
+export {Host, Ppu, Pad, Buttons, Bus}
 
 Host : {}.(
   # Stop with `status`, which a console has nowhere to hand: the picture
@@ -23,6 +23,11 @@ Host : {}.(
   # The first controller.
   pad : Host -> Pad
   pad(_) -> Pad
+
+  # The console's registers, for what the rest of the host leaves out, such
+  # as sound.
+  bus : Host -> Bus
+  bus(_) -> Bus
 )
 
 # The picture: the sprites, their pictures and the colours.
@@ -117,12 +122,26 @@ Buttons : [Buttons(U8)].(
   right(Buttons(held)) -> held.and(1) != 0
 )
 
-# What the console's memory is asked with. Only this module makes one, so
-# no program reads or writes an address of its own choosing.
-Bus : [Bus]
+# The console's registers, which are at 0x2000 and above. The program's own
+# memory is below, so there a read is 0 and a write does nothing.
+Bus : [Bus].(
+  read! : (Bus, U16) -> U8
+  read!(_, at) if at < registers -> 0
+  read!(bus, at) -> peek!(bus, at)
+
+  # A write to an address not known until the program runs reads it first,
+  # which some registers notice.
+  write! : (Bus, U16, U8) -> {}
+  write!(_, at, _) if at < registers -> {}
+  write!(bus, at, value) -> poke!(bus, at, value)
+)
+
+registers : U16
+registers = 0x2000
 
 # The target supports a byte written where an address names, the
-# byte read there, and the wait for a frame to be shown.
+# byte read there, and the wait for a frame to be shown. The first two take
+# any address, so only this module calls them.
 poke! : (Bus, U16, U8) -> {}
 peek! : (Bus, U16) -> U8
 frame_shown! : Bus -> {}

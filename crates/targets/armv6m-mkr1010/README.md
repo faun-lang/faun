@@ -11,6 +11,18 @@ code in `hosts/armv6m-mkr1010.fn`, over routines that read or write one
 register at 8, 16 or 32 bits, and one that sleeps until an interrupt is
 pending. Only that module can call them.
 
+## Other devices
+
+`host.bus` is for what the host module leaves out. It reads and writes the
+registers of the chip's devices, so support for one, such as a serial port, can
+be an ordinary package that `main!` passes the bus.
+
+The bus reaches only addresses from `0x40000000`, where the devices are, so a
+wrong address cannot overwrite the program's memory. A device can still be told
+to: the DMA controller writes memory and the flash controller erases it. Pass
+the bus only to code trusted that far. Nothing keeps it from the registers the
+pins and the timer use, either.
+
 ## Pins and waiting
 
 ```faun
