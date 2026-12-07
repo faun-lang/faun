@@ -60,6 +60,7 @@ mod specialize;
 mod split;
 mod swap;
 mod sweep;
+mod tags;
 mod target;
 mod terms;
 mod tree;
@@ -90,6 +91,7 @@ pub use float_compare::FloatComparison;
 pub use rotation::Rotation;
 pub(crate) use split::Counted;
 pub use split::{AS_LENGTH, TOO_LONG};
+pub use tags::TagConversion;
 pub use target::{RoutineBounds, Target};
 pub use tree::TreeRole;
 
