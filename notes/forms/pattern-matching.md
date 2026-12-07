@@ -1,13 +1,9 @@
 # Pattern matching
 
-This note owns taking values apart: the patterns themselves, where they
-stand, the conditions that choose a result, the `is` test and its arms, the
-leaving lines that go with them, what the compiler checks a group of clauses
-or arms to cover, and how a name in a pattern binds, with the blocks those
-lines and names live in. The long
-exploration that led here, with the designs weighed and the superseded
-`when` draft, is [pattern matching, the domain](pattern-matching-domain.md);
-why there are no loops is [iteration's](../iteration.md).
+This note owns destructuring: patterns and where they stand, the conditions
+that choose a result, the `is` test and its arms, the lines that return
+early, what a group of clauses or arms must cover, how a name in a pattern
+binds, and blocks. Why there are no loops is in [iteration](../iteration.md).
 
 ## Where a pattern stands
 
@@ -15,7 +11,7 @@ why there are no loops is [iteration's](../iteration.md).
   [conditions](#conditions). Where the patterns fail, or no condition holds,
   the next clause is tried.
 - **A test,** `value is pattern`, a `Bool`, and **arms,** `value is ( … )`,
-  which answer by the first arm that matches.
+  whose value is that of the first arm that matches.
 - **A binding and a lambda's parameters.** These cannot fail, so their
   pattern must match whatever it is passed: names, records, tuples, and the
   constructor of a type that has no other.
@@ -48,10 +44,10 @@ The ranges are described in full in the standard README's Ranges section.
 
 ## Conditions
 
-A choice between results is written one way: `if`, a condition, and its
-result, as many as there are, then `else` and what is left. Conditions are
-tried in order, and the first that holds decides. The same lines are a
-value, a clause's guards or an arm's:
+A choice between results is written one way: any number of `if condition
+then result`, then `else` and the last result. Conditions are tried in
+order, and the first that is true decides. The same lines are a value, a
+clause's guards or an arm's guards:
 
 ```ruby
 value(n) -> (
@@ -75,34 +71,33 @@ arm(r) -> r is (
 )
 ```
 
-- **A value needs its `else`.** A clause or an arm may leave it out, and
-  where no condition holds the next case is tried.
-- **A result follows `then`,** or `return`, which leaves the function. An
-  `if` may return early where it is a line's whole value, as an arm may, and
-  not inside a larger expression. A clause's result is the function's
-  already, so a clause has no `return`.
+- **A value needs its `else`.** A clause or an arm may omit it, and where no
+  condition is true the next clause or arm is tried.
+- **A result follows `then`,** or `return`, which returns from the function.
+  An `if` may return early where it is a line's whole value, as an arm may,
+  and not inside a larger expression. A clause's result is already the
+  function's result, so a clause has no `return`.
 - **An `if` needs parentheses** as a condition, or straight after `then` or
-  `return`: `then (if a then b else c)`. There is no `else if`: the `else`
-  is left out.
+  `return`: `then (if a then b else c)`. There is no `else if`: the next
+  condition is a plain `if`.
 - **An arm's first condition is on its pattern's line.** The rest may be
   below it. Elsewhere line breaks and indentation mean nothing.
-- **What a condition binds** is seen by its own result, and by no other.
+- **What a condition binds** is in scope in its own result only.
 
-Layout is for a formatter. Until there is one: one condition stays on a
-line where it fits, and two or more have a line each. Where clauses next to
-each other have the same head, the head is written once, unless a short case
-comes before a long block, which is easier to read as a clause of its own.
-A clause that chooses between two short values is `f(n) -> if c then a else
-b`.
+Layout is a formatter's job. Until there is one: a single condition stays on
+its line where it fits, and two or more have a line each. Adjacent clauses
+with the same head write the head once, unless a short case comes before a
+long block, which reads better as a clause of its own. A clause that chooses
+between two short values is `f(n) -> if c then a else b`.
 
 ## Tests and arms
 
-`value is pattern` returns whether the value has the pattern's shape. What
-it binds is seen only where the test is known to have held: along the rest
-of an `&` chain, in the `then` of an `if`, in a clause's body from its
-guard, and on the lines below an `else` line. Past `|`, a name both sides
-bind is seen; one only a side binds, or one under `!`, is not, and a use
-there is rejected, naming what hid it.
+`value is pattern` returns whether the value matches the pattern. The names
+it binds are in scope only where the test is known to have passed: along the
+rest of an `&` chain, in the `then` of an `if`, in a clause's body after its
+guard, and on the lines below an `else` line. After `|`, a name that both
+sides bind is in scope. A name that one side binds, or one under `!`, is
+not, and the error for a use there names what hid it.
 
 ```ruby
 doubled(r) -> if r is Ok(v) & v < 100 then v * 2 else 0
@@ -110,19 +105,18 @@ doubled(r) -> if r is Ok(v) & v < 100 then v * 2 else 0
 
 Alternatives after `is` are parenthesized, `x is (A | B)`, since `|` is
 also the `Bool` or. Several values are tested at once as a tuple, `(a, b)
-is (Ok(x), Ok(y))`; a chain, `x is Ok(y) & f(y) is Ok(z)`, is for a test
-reading what an earlier one bound. A test is neither chained nor compared:
-`a is P is Q` and `x is 3 == y` are rejected, saying to join with `&` or to
-parenthesize. `?` on the right of `&` or `|` is rejected, since that side may
-not be evaluated.
+is (Ok(x), Ok(y))`. A chain, `x is Ok(y) & f(y) is Ok(z)`, is for a test
+that reads what an earlier one bound. A test is neither chained nor
+compared: `a is P is Q` and `x is 3 == y` are rejected. `?` on the right of
+`&` or `|` is rejected, since that side may not be evaluated.
 
-Arms answer by the first arm whose pattern matches and, if it has
-[conditions](#conditions), one of which holds. An arm's names are seen by its
-conditions and its results, and the arms answer one type. An arm's value follows `then`, or a leave stands
-in its place, `P return value`, adding nothing to the arms' type. An arm
-may leave only where its `is` is a line's value, a binding's or a body's
-answer; inside an operand or an argument it is rejected. Arms on a line of
-their own answer `{}`, so each arm that continues must answer `{}`.
+Arms choose the first arm whose pattern matches and, if it has
+[conditions](#conditions), has one that is true. An arm's names are in scope
+in its conditions and results, and every arm has the same type. An arm's
+value follows `then`. An arm may return early instead, `P return value`,
+which adds nothing to the arms' type. That is allowed only where the `is` is
+a line's value, a binding's value or a body's result, and is rejected inside
+an operand or an argument. Arms on a line of their own have type `{}`.
 
 ```ruby
 area(shape) -> shape is (
@@ -132,19 +126,16 @@ area(shape) -> shape is (
 )
 ```
 
-Clauses suit a body that is the dispatch; arms suit a value evaluated
-partway through one; the ternary suits a choice of two values. Which to
-write where is a [lint's](../lints.md) concern, not the compiler's.
+Clauses suit a body that is only a dispatch, arms suit a value computed
+partway through a body, and `if … then … else` suits a choice of two values.
+Which to write where is for a [lint](../lints.md), not the compiler.
 
 ## Blocks
 
-A body of more than one line is a block: its lines in parentheses,
-bindings and effect calls, then the result. A body of one expression needs
-none. A block stands wherever an expression does, with no rule of its own:
-a clause's or a lambda's body, an argument, a binding's value, a guard, an
-`expect`, a `return`'s value. After `(` and one expression, the next token
-says which it is: `=` a binding, `,` a tuple, `)` a grouping, a line end the
-next line of a block.
+A body of more than one line is a block: lines in parentheses, bindings and
+effect calls first, then the result. A body of one expression needs none. A
+block may stand wherever an expression may: a clause's or a lambda's body,
+an argument, a binding's value, a guard, an `expect`, a `return`'s value.
 
 ```ruby ignore
 edges.fold(state, |inner, edge| (
@@ -153,26 +144,27 @@ edges.fold(state, |inner, edge| (
 ))
 ```
 
-A block's bindings are seen by its later lines and its answer, and nowhere
-else, so a nested block's names leave with it. Its value is its last line,
-or `{}` where that line is a binding or a leaving line. A line that is
-neither a binding nor the last must be an [effect](effects.md) call; a value
-evaluated and thrown away is rejected. `?` and `return` answer from the
-clause or lambda the block is in, not from the block: a block is not a
-function.
+A block's bindings are in scope in its later lines and nowhere else. Its
+value is its last line, or `{}` where that line is a binding or a leaving
+line. A line that is neither a binding nor the last must be an
+[effect](effects.md) call: a value that is computed and discarded is
+rejected. `?` and `return` return from the clause or lambda that contains
+the block, not from the block, since a block is not a function.
 
 ## Leaving lines
 
 A block's line `condition else return value` continues where the condition
-holds, its names seen below, and leaves the clause where it fails. A line
-`if condition return value` leaves where the condition holds. Besides these
-lines, `return` stands only as the result of an `if` or an arm that is a
-line's whole value, so every way out of a body is a `return` or a `?` that
-no larger expression hides. In an `if` line, what the condition binds is seen by the leave
-alone, `if r is Err(e) return Err(e)`, since below the line it failed. A
-line `r is Ok(v)` missing its `else` throws a `Bool` away and is rejected.
-`return`'s value may be a block doing its effects first, and the condition
-may test what an effect returned (see [effects](effects.md)).
+is true, with its names in scope below, and returns from the clause where it
+is false. A line `if condition return value` returns where the condition is
+true. Besides these lines, `return` is only the result of an `if` or an arm
+that is a line's whole value. So every exit from a body is a `return` or a
+`?` that no larger expression hides.
+
+In an `if` line, the names the condition binds are in scope in the returned
+value only, `if r is Err(e) return Err(e)`, since below the line the test
+failed. A line `r is Ok(v)` without its `else` discards a `Bool` and is
+rejected. The returned value may be a block that runs effects first, and the
+condition may test what an effect returned ([effects](effects.md)).
 
 ```ruby
 first_over(xs, k) -> (
@@ -186,16 +178,11 @@ first_over(xs, k) -> (
 
 A definition's clauses, and the arms of an `is`, must cover every value
 they destructure. A clause or arm with a guard covers nothing, since the
-guard may fail; so does any pattern that is a test of equality or order:
-a range, a string, a numeral of anything but `Nat` or `Int`, and
-`==name`. A list's end that tests its elements, `[*rest, Leave(n)]`,
-covers where every list pattern beside it reads the same from the end, as
-`[]`, `[a, b]` and `[*_, x]` do: those are judged as the list turned round.
-Beside a front that tests, `[Enter(n), *rest]`, it covers nothing. Missing
-cases are rejected with examples of them: the first three, and how many more
-there are. One clause is marked where it is too narrow; several, at the
-function's name; an `is`, at what it tests. A clause or arm that earlier
-ones leave nothing to match is rejected too. A missing case is shown so:
+guard may fail. Neither does a pattern that tests equality or order: a
+range, a string, a numeral of any type but `Nat` or `Int`, and `==name`. A
+missing case is an error that shows examples of it, and so is a clause or
+arm that can never be chosen because earlier ones match every value it
+does:
 
 ```text
 error: `parse_cmd` does not handle every list
@@ -207,21 +194,20 @@ error: `parse_cmd` does not handle every list
   = help: add clauses for them, or a catch-all: `parse_cmd(_) -> …`
 ```
 
-A numeral on `Nat` stands for its constructors, so `0` and an imported
-`Succ(n)` cover a `Nat`; numerals alone never do. A missing number is shown
-as a numeral, or by its constructor if that is imported. Otherwise only a
-catch-all matches it. Clauses, or an `is`'s arms, that take a tag row apart
-with no catch-all close it, so a caller cannot hand them a tag nothing
-matches. An `if … is … then … else` closes nothing, since its `else` takes
-everything the test does not match.
+A numeral on `Nat` is one of its constructors, so `0` and an imported
+`Succ(n)` cover a `Nat`, and numerals alone never do. Clauses or arms that
+destructure a tag row with no catch-all close the row, so a caller cannot
+pass a tag that nothing matches ([tags](../values/tags.md)). An `if … is …
+then … else` closes nothing, since its `else` takes everything the test does
+not match.
 
 ## Comparing in a pattern
 
 A name in a pattern always binds, and a pattern binds each name once. To
-compare, write `==name`. The name is one bound already, outside the
-pattern or earlier in it, the nearest where both have it. The comparison
-is the type's `equals`, after the rest of the pattern has matched and
-before the guard.
+compare, write `==name`. The name is one already bound, outside the pattern
+or earlier in it, and the nearest where both exist. The comparison calls the
+type's `equals`, after the rest of the pattern has matched and before the
+guard.
 
 ```ruby ignore
 found(r, node) -> r is Ok(==node)
@@ -236,14 +222,13 @@ merge([x, *xs], right is [y, *_]) if x <= y then [x, *merge(xs, right)]
 
 ## Binding again
 
-`=` binds a name on the lines below, to the end of the block it stands in,
-whether or not it was bound before: a name bound again shadows the one
-before it there, at any type, and the one before is seen again after the
-block. A branch's, an arm's and a lambda's bindings are their own, so none
-is seen after them, and no two ways meet holding a name. A test's or an
-arm's pattern binds a name in scope again the same way, where it matched. A
-binding that nothing reads gets a [warning](../lints.md): one that binds a
-name again is what an assignment lost at the end of a branch would be.
+`=` binds a name for the lines below, to the end of its block, whether or
+not the name was bound before. A name bound again shadows the earlier
+binding there, at any type, and the earlier binding is in scope again after
+the block. The bindings of a branch, an arm and a lambda are their own, so
+none is in scope after it. The pattern of a test or an arm binds a name
+already in scope the same way, where it matched. A binding that nothing
+reads gets a [warning](../lints.md).
 
 ```ruby
 tally(xs, strict) -> (
@@ -259,6 +244,16 @@ capped(limit, r) -> (
   limit
 )
 ```
+
+## Open questions
+
+- **Relational patterns,** C#'s `Ok(< 0)`. Ranges such as `_..-1` cover the
+  integers, so these would be for floats.
+- **A bare `expect` in a body,** an assumption checked in development that
+  binds nothing. Until it is designed, `expect` in a body is rejected.
+- **A local function,** a lambda bound to a name that can call itself, would
+  end the passing of context to a helper by hand. Clauses would remain the
+  top-level form. It is not built.
 
 ## Rationale
 
@@ -276,19 +271,12 @@ pattern. `->` begins a function's body.
 ### Why may conditions share a head?
 
 Clause heads are where most of the commas and brackets are
-([syntax](syntax.md#what-do-commas-cost)), and a head written again says
-nothing new. Of 460 guarded clauses in the standard library and the
-examples, about 300 were followed by one with the same head. Written once,
-it is plain that only the condition changes:
+([syntax](syntax.md#what-do-commas-cost)), and a repeated head says nothing
+new. Of 460 guarded clauses in the standard library and the examples, about
+300 were followed by one with the same head. Written once, it is plain that
+only the condition changes:
 
 ```ruby ignore
-# Before
-written(nanos) if nanos >= 1000000000 -> in_unit(nanos, 1000000000, 9, "s")
-written(nanos) if nanos >= 1000000 -> in_unit(nanos, 1000000, 6, "ms")
-written(nanos) if nanos >= 1000 -> in_unit(nanos, 1000, 3, "µs")
-written(nanos) -> nanos.to_str().concat("ns")
-
-# After
 written(nanos)
   if nanos >= 1000000000 then in_unit(nanos, 1000000000, 9, "s")
   if nanos >= 1000000 then in_unit(nanos, 1000000, 6, "ms")
@@ -299,15 +287,15 @@ written(nanos)
 Haskell's guards are the model. Arms repeat a pattern far less, 4 times in
 438 arms, and share one so that clauses and arms are alike.
 
-The cost is a second way to write two clauses, which a layout rule settles,
-and a case that moves on to the next without saying so where `else` is left
-out. A missing case is still an error.
+The cost is a second way to write two clauses, which a layout rule settles.
+Also, where `else` is omitted, a case moves on to the next clause without
+saying so. A missing case is still an error.
 
 ### Why no `else if`?
 
 A value's `if` always has an `else`, so a second `if` before it can only be
-the next condition, and the `else` between them says nothing. Without it the
-conditions line up. They also read as the early returns above them do:
+the next condition, and an `else` between them says nothing. Without it the
+conditions line up, and they read as the early returns above them do:
 
 ```ruby
 size(n) -> (
@@ -318,17 +306,15 @@ size(n) -> (
 )
 ```
 
-Keeping `else if`, for guards too, was tried first, as was a ladder of `if`s
-for guards beside `else if` for values. The first was wordy, and the second
-was two ways to write one thing. `elif` would be a keyword for what no word
-says.
+Keeping `else if`, for guards too, was tried first and was wordy. A ladder
+of `if`s for guards beside `else if` for values was two ways to write one
+thing. `elif` would be a keyword for what needs no word.
 
-The cost falls on a choice squeezed into one line, `if a then x if b then y
-else z`, which is harder to read than with `else if`; conditions have a line
-each. A reader of Python may take the `if`s for separate tests. And `if …
-then` can never come to mean "do this only where the condition holds", since
-two in a row are one choice. It is an expression that gives a value, so Faun
-has no use for that.
+The cost falls on a choice written on one line, `if a then x if b then y
+else z`, which is harder to read than with `else if`. A reader of Python may
+take the `if`s for separate tests. And `if … then` can never come to mean
+"do this only where the condition is true", since two in a row are one
+choice. An `if` is an expression with a value, so Faun has no use for that.
 
 ### Why does a nested `if` need parentheses?
 
@@ -343,22 +329,23 @@ f(a, b, c)
 ```
 
 This looks like two guards and an `else`. It would be one guard, whose
-result is a choice of three. The same holds after `return`, and a condition
-that is an `if` is hard to read whatever it means.
+result is a choice of three. The same is true after `return`, and a
+condition that is an `if` is hard to read whatever it means.
 
 ### Why `if` and not `|` before a guard?
 
 Haskell's `|` reads well, as "such that" does in mathematics. In Faun `|` is
 already the `Bool` or, a pattern's alternatives and a lambda's bars. A guard
-on the line below a body would be read as an or with it, and in an arm
-`Ok(n) | ready` would be a guard or an alternative. OCaml and F# also use
-`|` for the next pattern, not the next condition. `if` needs no explaining.
+on the line below a body would read as an or with it, and in an arm `Ok(n) |
+ready` would be a guard or an alternative. `&` reads as a test's `is P & c`
+does, but a guard containing `|` would need parentheses. `if` needs no
+explaining.
 
 ### Why `->` before a body, and not `=`?
 
 `=` would make one symbol define values, types and functions, and leave
 arrows to types. It was tried on the whole standard library and the examples
-(2026-12-07) and turned down for how it reads:
+(2026-12-07) and rejected for how it reads:
 
 - **A line's two halves blend together.** Both are often full of brackets
   and commas, and `->` is the one thing on the line that looks like nothing
@@ -376,44 +363,74 @@ The cost is that `->` means two things. After a `:` it is a pure function's
 type, where an effect's is `=>`, and after a head it begins the body, for an
 effect too: `main! : Host => []`, then `main!(host) -> …`.
 
+### Why `is`, with the value first?
+
+`x is P` reads as a question and is a `Bool`, so it composes with `&`, and
+its names continue to whatever is known to follow its success. This is
+Cheng and Parreaux's
+[ultimate conditional syntax](https://lptk.github.io/files/ucs-paper.pdf)
+and Finch's
+[penultimate conditional syntax](https://dotat.at/@/2025-05-13-if-is.html):
+pattern matching as a generalization of `if`. Two designs drawn up
+independently from a brief with no syntax in it also arrived at `is` with
+names that continue.
+
+Rust's `if let P = x` keeps a binding's order, pattern first, but `=` inside
+a condition reads as a test of equality. A method, `x.matches(Ok(_))`,
+binds nothing.
+
+Not taken from the two papers:
+
+- **Splits,** which continue a condition from a shared prefix, `if x == 0
+  then … > 0 then …`. They depend on an offside rule, and arms do their
+  work.
+- **`let` inside a condition,** against rightward drift. Leaving lines
+  prevent the drift.
+- **View patterns,** Haskell's `(len -> 0)`. A guard does it.
+
 ### Why `is` and no `match` or `when`?
 
 One operator asks one question, whether a value has a shape, at every
-arity. `r is Ok(v)` is the test; `r is ( … )` with arms is the many-way
-match. A test grows into arms without changing keyword, and the language
-spends no keyword on a second spelling of "matches". The form still says
-whether coverage is checked: the parentheses and `then` arms are, a bare
-test in a condition is not.
+arity. `r is Ok(v)` is the test, and `r is ( … )` with arms is the many-way
+match, after Finch. A test grows into arms without changing keyword, and
+the language spends no keyword on a second spelling of "matches". The form
+still says whether coverage is checked: arms are, a bare test in a
+condition is not.
 
-The draft before it proposed `when value ( clauses )`, after Kotlin, its
-arms written as a definition's clauses. It cost a keyword, and `match`,
-the familiar one, is a name parsers and templates want; `when x(` read as a
-call of `x`, so the space before `(` would have mattered; and an unclosed
-`when` ran on through every clause after it, which have the same tokens as
-arms. `is` with arms did the same work with none of those, and so
-superseded it before it was built. The draft and the other spellings
-weighed are in [the domain](pattern-matching-domain.md#the-when-draft).
+The alternatives each cost more:
 
-Ori kept `when` beside `if … is` so that the keyword told a reader the
-checker would break this code when the type grew. Faun keeps that signal in
-the shape of the form instead. The cost is the parentheses around
-alternatives, `x is (A | B)`, since `|` is also the `Bool` or; freeing `|`
-by making the `Bool` operators words, `and` and `or`, would change every
-`Bool` expression to save them.
+- **`when value ( clauses )`,** after Kotlin, was drafted first. It cost a
+  keyword. `when x(` read as a call of `x`, so the space before `(` would
+  have mattered. An unclosed `when` ran on through every clause after it,
+  since a clause has the same tokens as an arm.
+- **`match`** is familiar, and is a name that parsers, regular expressions
+  and templates want.
+- **A postfix block,** `x.( P -> e … )`, needs no keyword and is cryptic.
+- **Lambdas of several clauses,** `x.match(|P| e, |Q| f)`, need no new
+  construct and are heavy, a lambda for each arm.
+- **Only helpers,** a definition for each branch on a computed value. See
+  [the next question](#why-do-tests-bind-names-along-).
+
+Arms are separated by line ends, as a block's lines are. With no separator,
+a pattern that begins with `-` would read as a subtraction from the arm
+before it.
+
+The costs are two. Arms on a parameter, `f(x) -> x is (…)`, do what clauses
+do, which is left to style. And alternatives need parentheses, `x is (A |
+B)`, since `|` is also the `Bool` or. Freeing `|` by making the `Bool`
+operators words, `and` and `or`, would change every `Bool` expression to
+save them.
 
 ### Why do tests bind names along `&`?
 
-So a body can test a value it computed and go on with what it found,
-without a helper. Before tests, the heap and graph libraries carried
-helpers such as `visiting`, `drained`, `stepped`, `climb_past`, `sink_past`
-and `enter` that existed only to destructure one computed value, each with a
-made-up name, a signature longer than its body, and its caller's context
-passed in by hand: `stepped` took `settled`, `node` and `route` only because
-it could not see them, and `sink_past` took six parameters. The heap's
-sift-down, one loop with one comparison in a textbook, was read across
-`sink`, `cheaper`, `either` and `sink_past`. Ori's own code showed the same
-pressure: an arm whose body at once matched another computed value
-appeared 72 times, mostly two-way steps in parsers.
+So a body can test a value it computed and continue with what it found,
+without a helper. Before tests, the heap and graph libraries had eight
+helpers that existed only to destructure one computed value. Each had an
+invented name, a signature longer than its body, and its caller's context
+passed in by hand. The heap's sift-down, one loop with one comparison in a
+textbook, was spread across four definitions. Ori's code showed the same
+pressure: an arm whose body immediately matched another computed value
+appeared 72 times.
 
 Dijkstra's walk back along a path shows the difference:
 
@@ -438,73 +455,70 @@ back(settled, node, route) -> (
 )
 ```
 
-Not every helper was of this kind: a guard on a definition's own
-parameters, or a step any language would name, stays clauses.
+A guard on a definition's own parameters, or a step any language would
+name, is still clauses.
 
-A name is seen only where its test is known to have held, which `&`
-evaluating its right side only where the left held makes sound. The cost
-is flow-sensitive scope: where a name is seen depends on `&` and `else`
-lines, not only on blocks. A use where it is hidden is rejected with the
-reason.
+A name is in scope only where its test is known to have passed. That is
+sound because `&` evaluates its right side only where the left was true. The
+cost is flow-sensitive scope: where a name is in scope depends on `&` and
+`else` lines, not only on blocks. The error for a use where it is hidden
+gives the reason.
 
 ### Why leaving lines instead of nesting?
 
-An early exit closes a case: once `popped is Ok(…) else return state` has
-run, nothing below thinks about an empty heap, where a nested branch holds
-the case open to the end of its `else`. Dijkstra's `back` became three flat
-lines.
+An early return closes a case. Once `popped is Ok(…) else return state` has
+run, nothing below considers an empty heap, where a nested branch keeps the
+case open to the end of its `else`.
 
-The cost is that the leave is at the line's end: a line begins like any
-expression and says it leaves only at `else return`. `return` is written at
-every exit, so a search for it finds each one but `?`.
+The cost is that the `return` is at the line's end: a line begins like any
+expression and says that it may return only at `else return`. `return` is
+written at every exit, so a search for it finds each one but `?`.
 
 ### Why two leaving lines?
 
-They do two jobs. An `else` line takes a value apart or checks what should
-hold, its names continuing below: `r is Ok(v) else return 0`. An `if` line
-bails out on a case, nothing continuing from it: `if n is Bot return Bot`.
-With one direction only, every leave an `else` line, a line bailing out
-had to be negated to fit, `!(n is Bot) else return Bot`, `n == 0 else
-return 0`. The cost is a second form a reader learns, each reading its
-own way round.
+They do two jobs. An `else` line destructures a value or checks what should
+be true, and its names continue below: `r is Ok(v) else return 0`. An `if`
+line returns on a case, and nothing continues from it: `if n is Bot return
+Bot`. With `else` lines only, a line that returns on a case had to be
+negated to fit, `!(n is Bot) else return Bot`. The cost is a second form
+for a reader to learn.
 
-Neither line begins with a keyword of its own. Both fresh designs drawn up
-for [the domain](pattern-matching-domain.md#decided) chose `guard`, and the
-line was first built as `expect condition else …`; but `return` already
-marks the leave and `else` the direction, and `expect` in a body would have
-meant both an assumption and a leave, told apart at the line's end. `if c
-else return x` was turned down for the same reason: a keyword where the
-`else` already says it.
+Neither line begins with a keyword of its own. `guard condition else …`
+and `if condition else return x` would put every exit at the left margin,
+for a keyword that says what `return` and `else` already say. The line was
+first built as `expect condition else …`, and in a body `expect` would have
+meant both an assumption and an early return.
 
 ### Why no `return` expression?
 
 So every exit is easy to see. `return` is the result of a condition or an
-arm that is a line's whole value, and nothing else. A `return` anywhere in an
-expression,
-or `??` with an exit as Zig's `orelse` is, `v = x ?? return 0`, would let a
-leave hide inside an operand; `??` would also serve only a `Result`, a
-second way to write what an `else` line writes. Syntax is spent on what a
-method cannot do, leaving a clause or bringing names into scope; choosing a
-value is a method's job, so a default for a failed `Result` is `ok_or`,
-not an operator.
+arm that is a line's whole value, and nothing else. A `return` anywhere in
+an expression, or `??` with an exit as Zig's `orelse` is, `v = x ?? return
+0`, would let an exit hide inside an operand. `??` would also serve only a
+`Result`, as a second way to write what an `else` line writes.
+
+Syntax is spent on what a method cannot do: returning from a clause, or
+bringing names into scope. Choosing a value is a method's job, so a default
+for a failed `Result` is `ok_or`, not an operator.
 
 ### Why not `let … else`, as Rust has?
 
-`Ok(v) = x else return 0` puts the pattern first where every other test
-puts the value first. In Faun the order says whether a line can fail: `P =
-expr` cannot, `expr is P` can, and a binding whose pattern can fail is
-rejected with advice to write the test.
+`Ok(v) = x else return 0` puts the pattern first where every test puts the
+value first, and a second line is needed for a condition on what it bound.
+In Faun the order says whether a line can fail: `P = expr` cannot, `expr is
+P` can. A binding whose pattern can fail is rejected, and the error says to
+write the test.
 
 ### Why is a clause that cannot run an error?
 
-A clause or arm after others that match all it does is never chosen:
-`f(0) -> 2` after `f(_) -> 1`, or a catch-all after every case. Rust, OCaml
-and Haskell warn of it. Faun has no warnings, and the program says two
-things of one value, of which only the first is true, so it is rejected.
+A clause or arm after others that match every value it does is never
+chosen: `f(0) -> 2` after `f(_) -> 1`, or a catch-all after every case.
+Rust, OCaml and Haskell warn. In Faun the program says two things about one
+value, of which only the first is true, so it is rejected.
 
-The cost is that a catch-all cannot stand ready for a constructor added
-later. The missing case is then an error, which says where to handle it.
-A range is judged as if it matched anything, so one that earlier ranges
+The cost is that a catch-all cannot be written in advance for a constructor
+added later. The missing case is then an error, which says where to handle
+it. A range is treated as matching anything, so a range that earlier ranges
 tile is accepted.
 
 ### Why don't guards count toward coverage?
@@ -512,55 +526,53 @@ tile is accepted.
 A guard is any `Bool`, and no checker can say which values an arbitrary
 predicate admits. Leaving guards out keeps coverage decidable, quick
 (Maranget's usefulness algorithm), and able to name a missing value. The
-same holds for every pattern that is really a test: a range is two
-comparisons, a string or a word's numeral is `equals`.
+same is true of every pattern that is really a test: a range is two
+comparisons, and a string or a word's numeral is `equals`.
 
 The cost is an `else` even where the conditions plainly tile the values, as
-`n < 10` and `n >= 10` do. The recourse is to say the shape in
-the pattern rather than the guard: what a pattern says, the checker checks.
+`n < 10` and `n >= 10` do. The recourse is to say the shape in the pattern
+and not the guard: what a pattern says, the checker checks.
 
 ### Why is a missing case still an error, now that termination is not checked?
 
 Ori rejected a missing case because a match that can get stuck is a partial
-function, and Ori had none. Faun gave up proving that calls come back; it
-did not give up saying what every match does.
+function, and Ori had none. Faun stopped proving that calls return. It did
+not stop saying what every match does.
 
 - **There is nowhere for a missed value to go.** Faun has no exceptions,
-  and a Barb match has an arm for every constructor with no
-  default. Accepting a missing case would mean inventing a trap that every
-  target returns with some exit status: hidden control flow, which Faun
-  has none of.
+  and a Barb match has an arm for every constructor with no default.
+  Accepting a missing case would mean inventing a trap: hidden control
+  flow, which Faun has none of.
 - **The check is cheap and certain.** Proving termination was slow and
-  fragile, and rejected good programs; coverage is decidable, local to one
-  group of clauses, and its diagnostic names the value missed.
+  fragile, and rejected good programs. Coverage is decidable, local to one
+  group of clauses, and its error names the value missed.
 - **It is the alarm when a type grows.** A constructor added later breaks
   every match that does not handle it. A `_` opts out, and says so.
-- **Rows depend on it.** Clauses or arms with no catch-all close a tag row, so
-  callers may not pass them a tag nothing matches.
+- **Rows depend on it.** Clauses or arms with no catch-all close a tag row,
+  so callers may not pass them a tag nothing matches.
 
 The cost is writing a case that cannot happen. The recourse is a type that
-cannot hold it.
+cannot contain it.
 
 ### Why `==name`?
 
 A pattern should read one way whatever is in scope, so a name in it always
 binds. Comparing needs its own mark, and `==` already means equal. The
-alternatives were a guard, which is what Ori asked for, and Elixir's pin,
-`^name`, a new sigil. `==` touches the name it compares, so `a ==b` is
+alternatives were a guard, which is long and easy to forget, and Elixir's
+pin, `^name`, a new sigil. `==` touches the name it compares, so `a ==b` is
 rejected and a missing comma is never read as a comparison.
 
-A name in scope written in a pattern was at first rejected, to guard against
-meaning a comparison. That made a pattern's names read by what was in
-scope, and cost steps: a worklist destructured as `ready is [node, *rest]`
-needed `ready = rest` after it. With `==name` to say compare, the error
-continued 2026-10-11.
+A pattern that named something already in scope was at first rejected, to
+guard against meaning a comparison. That made a pattern's meaning depend on
+what was in scope, and cost steps: a worklist destructured as `ready is
+[node, *rest]` needed `ready = rest` after it.
 
 ### Why `is` for the whole and its parts?
 
-`right is [y, *_]` names the whole value and destructures it, after Finch's
-penultimate conditional syntax: `is` means "which is" there as it does in a
-test. Rust's and Haskell's `@` is a token for it, and OCaml's and Roc's
-`as` a keyword; Faun needed neither.
+`right is [y, *_]` names the whole value and destructures it, after Finch:
+`is` means "which is" there as it does in a test. Rust's and Haskell's `@`
+is a new token, and OCaml's and Roc's `as` a keyword. `=` inside a pattern
+would end a binding's left side early.
 
 ### Why can't a name written twice ask for equality?
 
@@ -570,151 +582,120 @@ parameters it compared, twice in a lambda's it was rejected, and in a test
 the name of a parameter bound again. Among many parameters a comparison
 was easy to miss, as in `add_aligned(fmt, s, xa, s, xb, e)`.
 
-Now a name binds and `==name` compares, wherever they are. The cost is two
+A name binds and `==name` compares, wherever they are. The cost is two
 characters, `[==byte, *prefix]`, in the thirteen patterns that used it.
 
 ### Why are patterns spelled as the expressions that build them?
 
 One spelling to learn, and a pattern is a picture of the value it matches:
-`[x, *rest]` builds a list and takes one apart, `Ok(v)` builds and tests a
-result, `(a, b)` swaps. A value written by `to_str`, `Invalid(3)` or `[1,
-2, 3]`, is also the pattern that matches it.
+`[x, *rest]` builds a list and destructures one, `Ok(v)` builds and tests a
+result. A value written by `to_str`, `Invalid(3)` or `[1, 2, 3]`, is also
+the pattern that matches it.
 
-The exceptions are the tests, which build nothing: ranges, `==name`,
-`name is pattern`, and a list's end, `[*init, last]`,
-which takes a list apart from the end but is rejected where a list is
-built, offering `init.append(last)`.
+The exceptions are the tests, which build nothing: ranges, `==name`, `name
+is pattern`, and a list's end, `[*init, last]`. That one is rejected where
+a list is built, with help to write `init.append(last)`.
 
 ### Why does `=` bind again, as a shadow?
 
-A step is a name bound again: `degrees = degrees.put(target, degree)`, or
-`(seen, group) = walk(graph, [start], seen, [])`. Faun first rejected binding
-a name twice, which cost a fresh name for every step, `degrees2`. Binding
-from here on, Python's way, carried a branch's assignment past the branch
-and a loop's into its next round, which cost resolution a merge of every
-name each way bound again; with loops gone
-([iteration](../iteration.md)), only `if c then (x = a)
-else {}` needed it, which `x = if c then a else x` says in one line.
-Shadowing alone would let a branch's `count = count + 1` vanish after the
-branch without a word, which is why a binding that nothing reads gets a
-warning.
+A step is a name bound again: `degrees = degrees.put(target, degree)`. The
+designs tried, in order:
 
-The cost is that a reader meeting a name must look above for every line
-binding it, and a typo, `totl = total + 1`, binds a new name, which the same
-[warning](../lints.md) catches.
-Values have no identity, so `snapshot = order` stays what it was when
-`order` is bound again.
+- **No rebinding** cost a fresh name for every step, `degrees2`.
+- **Binding from here on,** Python's model, carried a branch's assignment
+  past the branch and a loop's into its next round. Resolution had to merge
+  every name that any branch bound again. With loops gone
+  ([iteration](../iteration.md)), only `if c then (x = a) else {}` needed
+  it, which `x = if c then a else x` says in one line.
+- **Shadowing** alone lets a branch's `count = count + 1` vanish after the
+  branch silently. A binding that nothing reads gets a warning, which
+  catches that case.
+
+The cost is that a reader who meets a name must look above for every line
+that binds it. A typo, `totl = total + 1`, binds a new name, which the same
+[warning](../lints.md) catches. Values have no identity, so `snapshot =
+order` stays what it was when `order` is bound again.
 
 ### Why one `=`, and no `:=` or sigil for a step?
 
 A separate operator for binding again, `x := x + 1`, would show every step
-on its line and reject a typo rather than leave it to a lint; but it is a
-second binding operator for what one `=` says. The loops draft marked a
-name a loop changed with `$` at every use, `$order.append(node)`, a sigil
-on every mention. A name holding one type everywhere, as first built,
-needed a fresh name for each step of a straight line converting a value,
-`Str` to `Nat`; a shadow takes any type.
+on its line and make a typo an error. It is a second binding operator for
+what one `=` says. The loops draft marked a name that a loop changed with
+`$` at every use, `$order.append(node)`, a sigil on every mention. A name
+kept to one type everywhere needed a fresh name for each step that converts
+a value, `Str` to `Nat`. A shadow takes any type.
 
-### Why is `order.append(node)` alone on a line refused?
+### Why is `order.append(node)` alone on a line rejected?
 
 Nothing changes in place: a method returns a new value and changes nothing
-it was given, so a step is `order = order.append(node)`. Writing the
-answer back to `order` would make whether a line changes a name hang on
-the line's shape and the method's type. A list nothing else holds is still
-written where it lies, so the step costs what a mutation would
+it was passed, so a step is `order = order.append(node)`. If the line wrote
+the result back to `order`, whether a line changes a name would depend on
+the line's shape and the method's type. A list that nothing else references
+is still updated in place, so the step costs what a mutation would
 ([memory](../machine/memory.md)).
 
 ### Why parentheses for a block?
 
 A clause is `pattern -> expression`, and a block makes a body of several
-lines one expression. Before blocks, a body was the lines after its
-clause's `->`, and a pass after parsing decided which lines were whose. A
-body may hold an effect call on a line of its own anywhere, so after a
-body ending in one, `Edge(e) = {target: Nat, weight: e}` could be a binding
-in the body or an alias, and only indentation, which the grammar ignores,
-told which. With blocks the top level holds no bindings, every item is
-whole when the parser reads it, the grammar stays LL(1), and lambdas get
-bodies, which ended helpers such as the graph library's `relax`,
-`discover` and `gather` written partly to hold an intermediate value. A
-block is a node an editor can select and fold.
+lines one expression. Before blocks, a body was the lines after its clause's
+`->`, and a pass after parsing decided which lines belonged to which clause.
+After a body ending in an effect call, `Edge(e) = {target: Nat, weight: e}`
+could be a binding in the body or an alias, and only indentation, which the
+grammar ignores, said which.
 
-Braces, as Ori's blocks are, would clash with records: `{x}` puns a field.
+With blocks every item is complete when the parser reads it, the grammar
+stays LL(1), and lambdas have bodies of several lines, which ended helpers
+written only to name an intermediate value. A block is a node that an
+editor can select and fold.
+
+Braces, as in Ori, would clash with records: `{x}` puns a field.
 Parentheses already group, and after the first expression the next token
-says whether they hold a grouping, a tuple or a block. Layout, a line at
+says whether they are a grouping, a tuple or a block. Layout, a line at
 column 0 as an item, is ruled out by the [syntax](syntax.md) goals.
 
-The cost is a `)`, in practice a line, on every body of several lines:
-536 of about 3,165 clauses changed when blocks came in. A missing `)` can
-run far, so an unclosed block is told at its `(` where a line in it runs
-into a clause's `->` or a signature's `:`, neither of which a block holds.
-One meaning changed: inside parentheses, `(a` then `-b` on the next line is
-two lines, as at the top level, where it had been `a - b`.
+The cost is a `)`, in practice a line, on every body of several lines: 536
+of about 3,165 clauses when blocks were built. A missing `)` can run far,
+so an unclosed block is reported at its `(` where a line in it reaches a
+clause's `->` or a signature's `:`. One meaning changed: inside
+parentheses, `(a` then `-b` on the next line is two lines, where it had
+been `a - b`.
 
-### Why does a block ending in no value answer `{}`?
+### Why does a block ending in no value return `{}`?
 
 So a block whose last line is a binding or a leaving line needs no `{}`
-line written after it, as Rust's block ending in a statement returns `()`.
-Arms that only do effects, and a block ending where a leaving line continues,
-end plainly. The cost is that a body ending in a binding by mistake is a
-type mismatch where its answer is used, not an error at the line, and
-where nothing is declared it may go unnoticed until a caller uses it; the
-mismatch notes that such a block returns `{}`, and points at its last line.
+line after it, as Rust's block ending in a statement returns `()`. The cost
+is that a body ending in a binding by mistake is a type mismatch where its
+result is used, not an error at the line. The mismatch notes that such a
+block returns `{}`, and points at its last line.
 
 ## History
 
-- **2026-09-29:** blocks were proposed, approved and built the same day,
-  after the graph library's `Edge(e) = {target: Nat, weight: e}` would not
-  parse. Every body of several lines and every `where` list of several
-  lines was migrated by script, and the pass grouping lines into items
-  went.
-- **2026-10-01:** a draft proposed `when value ( clauses )` for branching
-  on a computed value. Discussing its further steps led to the conditions
-  proposal on 2026-10-03, and to the exploration in
-  [the domain](pattern-matching-domain.md) on 2026-10-04.
-- **2026-10-04 to 10-07:** conditions were built a part at a time: `if c
-  then a else b` and short-circuiting `&` and `|` (10-04); `is` as a test,
-  and an error of binding a name already in scope (10-05); `name is
-  pattern`, `==name`, and guards whose test binds for the clause's body
-  (10-06); then arms, join points so `?` and leaves work from any branch,
-  `if` leaving lines, and `=` binding a name from here on, past branches and
-  across a loop's rounds (10-07). The leaving line was first built as
-  `expect condition else …`; the keyword continued 10-07.
-- **2026-10-11:** a pattern binds a name in scope again where it matched,
-  as `=` did, ending the error of 10-05.
-- **2026-10-12:** an effect's answer may be tested where an `if` or `is`
-  stands; a name bound again on ways that meet is held to one type only
-  where it is read after they meet.
-- **2026-10-14:** conditions were approved, superseding the `when` draft,
-  and a test or arms of a value holding a resource were built.
-- **2026-10-16:** an arm's value follows `then`, not `->`, and an arm may
-  leave in its place. Parsing a value of several fields from keyed input
-  asked for it: an arm for each key, and one leaving with the error.
-- **2026-10-18:** a block ending in a binding or a leaving line returns
-  `{}`, where it had been rejected as having no answer.
-- **2026-11-10:** with loops removed, binding from here on became
-  shadowing, and a binding again that nothing reads is rejected; `continue`
-  and `break`, which leaving lines and arms had taken beside `return`, went
-  with loops ([iteration](../iteration.md)).
-- **2026-12-06:** a name written twice in a pattern came to be rejected, and
-  `==name` came to reach a name bound earlier in its own pattern.
-- **2026-12-06:** a clause or arm that cannot run came to be rejected. It
-  had been left to a linter.
-- **2026-12-06:** a binding again that nothing reads came to be a warning,
-  where it had been rejected, and so did a first binding nothing reads.
-- **2026-12-07:** conditions came to be written one way. A guard's result
-  follows `then`, not `->`; several conditions share a clause's head or an
-  arm's pattern; `else if` became `if`; an `if` may return early where it is a
-  line's whole value; and an `if` needs parentheses as a condition or a
-  result. A script migrated every program, and each compiled to the same
-  code as before.
+- **2026-09-29:** blocks were built, replacing bodies grouped by a pass
+  after parsing.
+- **2026-10-07:** the leaving line built as `expect condition else …` lost
+  its keyword. `=` came to bind a name from there on, where binding a name
+  twice had been rejected since 10-05.
+- **2026-10-11:** a pattern came to bind a name already in scope, which had
+  been rejected since 10-05.
+- **2026-10-14:** `is` with arms superseded the `when` draft of 10-01, which
+  was never built.
+- **2026-10-16:** an arm's value came to follow `then`, not `->`, and an arm
+  may return early.
+- **2026-10-18:** a block ending in a binding or a leaving line came to
+  return `{}`, where it had been rejected.
+- **2026-11-10:** with loops removed, binding from there on became
+  shadowing.
+- **2026-12-06:** a name written twice in a pattern came to be rejected,
+  where it had compared. A clause or arm that cannot run came to be
+  rejected, where it had been left to a linter. A binding that nothing
+  reads came to be a warning, where binding again unread had been an error.
+- **2026-12-07:** conditions came to be written one way: `then` after a
+  guard, shared heads, no `else if`, and parentheses around a nested `if`.
 
 ## Related
 
-- [Pattern matching, the domain](pattern-matching-domain.md): the exploration,
-  other languages' spellings, the designs weighed and the `when` draft
 - [Iteration](../iteration.md): walks, and why there are no loops
 - [Effects](effects.md): effects in tests, and how a test destructures a
-  value holding a file
+  value containing a file
 - [Tags](../values/tags.md): rows, and how coverage closes them
-- [Types](../types.md): aliases with parameters, which blocks made possible
 - [Lints](../lints.md): the choices between forms left to a linter

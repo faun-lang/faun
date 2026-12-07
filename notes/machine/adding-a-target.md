@@ -1,8 +1,8 @@
 # Adding a target
 
 A target is a Rust crate that writes images, and a Faun package that says what a
-program can do there. They meet at a short list of routines, each declared once, in
-Faun.
+program can do there. They meet at a short list of routines. Each routine is declared
+once, in Faun.
 
 ## The Faun package
 
@@ -43,7 +43,7 @@ Host : [Host].(
 )
 ```
 
-With those, this runs. A test builds it from this page:
+With those two modules, this program runs. A test builds it from this page:
 
 ```ruby ignore
 main!(host) -> (
@@ -52,9 +52,10 @@ main!(host) -> (
 )
 ```
 
-From there, take what the target can support from one that has it.
-`targets/shared` has the types and loops for streams and files, and
-[A target's package](../host-effects.md#a-targets-package) says what belongs where.
+From there, copy what the target can support from a target that has it.
+`targets/shared` has the types for streams and files and the functions that read or
+write a whole stream. [A target's package](../host-effects.md#a-targets-package) says
+what belongs where.
 
 ## A routine's signature
 
@@ -76,28 +77,29 @@ many bytes it filled, or a number above the room for an error. So `read!`, which
 as a kernel's `read` is.
 
 - **A name ending in `!` is an effect.** Every call of one is made, in order. A call
-  of any other may be dropped where nothing reads its answer.
-- **`close!` uses up what it is passed.** That makes the type of its parameter a
-  resource, which a program must use up exactly once.
-- **Nothing checks the signature against the target.** A routine with a parameter too
-  few passes the target whatever is in that register, so read both together.
+  of any other routine may be dropped where nothing reads its result.
+- **`close!` consumes what it is passed.** That makes the type of its parameter a
+  resource, which a program must consume exactly once.
+- **Nothing checks the signature against the target.** A routine declared with one
+  parameter too few passes the target whatever is in that register, so read both
+  together.
 
-Three routines are made by the compiler from others: `stop` from `write!` and
-`exit!`, `argument` from `argument_array`, and `command_unit` from `command_line`.
+The compiler generates three routines from others: `stop` from `write!` and `exit!`,
+`argument` from `argument_array`, and `command_unit` from `command_line`.
 
 ## The Rust crate
 
 Implement `faun_core::targets::Target`, and add the target to the list in
 `crates/cli/src/main.rs`. Most of it is the processor. What is the system's is:
 
-- **`provides`**: whether the target performs a routine, by name. Answer it from the
-  table that the code generator looks a routine up in, so there is one list.
-- **Performing each.** On Linux, a routine that only passes words to the kernel is one
-  line, its name and its number.
-- **What every program needs**: `exit!`, and memory, as `grow`, or as `heap_start`
-  and `heap_bytes` where the target owns all of it.
+- **`provides`**: whether the target implements a routine, by name. Read it from the
+  table in which the code generator looks a routine up, so there is one list.
+- **Each routine's code.** On Linux, a routine that only passes words to the kernel is
+  one line: its name and its number.
+- **What every program needs**: `exit!`, and memory. Memory is `grow`, or `heap_start`
+  and `heap_bytes` where the target owns all of it ([memory](memory.md)).
 
-A target on a processor there is already starts from that processor's crate, as
+A target for a processor that already has a crate starts from that crate, as
 `x86_64-windows` does from `faun-x86-64`.
 
 ## Tests
@@ -106,5 +108,5 @@ A target on a processor there is already starts from that processor's crate, as
   includes it, with a command to run an image.
 - `crates/cli/tests/host_surface.rs` finds each target's package. Add the target to
   each tier whose methods it has.
-- `targets_declare_routines_in_system` checks that every definition without a body is
-  in a `system.fn`.
+- `targets_declare_routines_in_system`, in the frontend, checks that every definition
+  without a body is in a `system.fn`.

@@ -79,58 +79,50 @@ what deserves one.
   that agree: expected `{age: Nat, …}`, found `{age: Str, …}`. Small types
   are shown whole.
 - **Suggest a spelling only when it is close and in scope.** A wrong guess
-  costs more than none. `spelling::closest` decides.
+  costs more than none.
 - **Report one mistake once.** Leave out what follows from it.
 - **Stop when the reader can act.** A second note needs a reason.
 
 ## Words
 
-| Write                 | Not                          |
-| --------------------- | ---------------------------- |
-| returns               | answers                      |
-| passes                | hands, hands on              |
-| on every path         | on every way it goes on      |
-| returns early         | leaves                       |
-| evaluates, infers     | works out, decides           |
-| consumes              | uses up                      |
-| destructures, matches | takes apart                  |
-| needs                 | asks, requires, wants        |
-| contains              | holds                        |
-| takes                 | expects, accepts (arguments) |
-| creates, builds       | makes                        |
-| catch-all             | one that catches the rest    |
-| group                 | bracket                      |
+The standard words of [STYLE.md](../STYLE.md#names) apply. A message also
+writes:
+
+| Write         | Not                          |
+| ------------- | ---------------------------- |
+| on every path | on every way it goes on      |
+| returns early | leaves                       |
+| infers        | decides                      |
+| needs         | requires, wants              |
+| takes         | expects, accepts (arguments) |
+| catch-all     | one that catches the rest    |
+| group         | bracket                      |
 
 Faun's own terms keep their names: clause, tag, row, effect, section,
 guard, arm, numeral. A declared type has constructors, and a row has tags.
 
 ## Bugs in the compiler
 
-A pass that runs after checking may find a rule of the compiler's own
-broken. The program is not at fault, so every such error is "this code
-triggers a compiler bug", with the broken rule as its note.
+A pass that runs after checking may find that a rule of the compiler's own
+is broken. The program is not at fault, so every such error is "this code
+triggers a compiler bug", with the broken rule as its note. It marks the
+expression or the definition that the pass was reading.
 
-`defect("a called definition is missing")` creates one. It has no place,
-and only an error with a place can leave a pass, so `or_defect_at` gives
-it the expression or the definition the pass was reading.
-
-## Where the words live
+## Where the words are
 
 A stage reports an enum of facts, and one file beside it turns them into
-sentences. `resolve/errors.rs` is the pattern to copy. Convert another
-stage when its messages are next reworded. Every stage's warnings are in
-`warnings.rs`: a stage adds one and goes on.
+sentences, so a stage's wording is read and edited in one place.
+`crates/frontend/src/resolve/errors.rs` is the pattern to copy. Convert
+another stage when its messages are next reworded.
 
-Each rejected program in `crates/cli/tests/refused` has an `.err` file
-with its whole output. Those whose syntax is wrong are in
-`refused_syntax`, and those accepted with warnings in `warned`. Run `just bless` to rewrite them, then read the diff
-aloud. A test checks the rules a machine can: person, capitals, full stops
-and the words no message needs.
+Each rejected program in `crates/cli/tests/refused` has an `.err` file with
+its whole output. Those whose syntax is wrong are in `refused_syntax`, and
+those accepted with warnings are in `warned`. Run `just bless` to rewrite
+them, then read the diff aloud. A test checks the rules that a machine can:
+person, capitals, full stops and the words no message needs.
 
-The parser's one-off errors are worded where they are found. Those for a
-token it did not expect are in `unexpected.rs`, and `foreign.rs` recognises
-the syntax of other languages. It suggests a fix only where the tokens leave
-no doubt what was meant.
+The parser suggests a fix for another language's syntax only where the
+tokens leave no doubt what was meant.
 
 ## Open questions
 

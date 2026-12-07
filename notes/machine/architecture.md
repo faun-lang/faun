@@ -1,17 +1,8 @@
 # Architecture
 
 This note owns the shape of the compiler: the tiers a program passes
-through, what each tier decides and leaves to the next, and the three
-targets at the bottom. A Faun program is checked and made first-order in
-the frontend, optimized as Barb, given a representation in machine IR, and
-written out by a target for x86-64 Linux, wasm32 WASI, or the 6502 under
-cc65's sim65 simulator. A fourth, for Apple Silicon macOS, takes only a
-baseline so far: exiting, the argument count and writes of static data. The 6502's code generator
-writes for a second machine too, a Nintendo Entertainment System, whose
-cartridge is the same instructions around a different memory and host. A
-fifth writes Thumb for a microcontroller board, an
-[Arduino MKR WiFi 1010](../../crates/targets/armv6m-mkr1010/README.md). How values are counted and reused in memory is in
-[memory](memory.md).
+through, and what each tier decides and leaves to the next. How values are
+counted and reused in memory is in [memory](memory.md).
 
 ## The tiers
 
@@ -22,18 +13,13 @@ source      → frontend   names, types, coverage, specialization, resources
             → target     registers, calling convention, encoding, image
 ```
 
-**The frontend** (`crates/frontend`) is a line of stages, each taking the
-program as one tree: loading, resolution, type checking, specialization,
-callback lowering and pattern compilation, then Barb lowering for an
-application. It finds every error a programmer can cause, desugars all
-syntax into calls, constructors and matches, and hands Barb a typed,
-monomorphized, first-order program. A library stops before Barb. Its
-[README](../../crates/frontend/README.md) is its contract, including what
-syntax is blessed to.
+**The frontend** (`crates/frontend`) finds every error a programmer can
+cause, desugars all syntax into calls, constructors and matches, and
+passes Barb a typed, monomorphized, first-order program. A library stops
+before Barb.
 
-**Barb** (`crates/barb`, its own crate) is a first-order language in A-normal
-form (ANF), where every argument is a local and anything else is bound
-first:
+**Barb** (`crates/barb`) is a first-order language in A-normal form (ANF),
+where every argument is a local and anything else is bound first:
 
 ```text
 body ::= (x = expr)* expr
@@ -42,72 +28,29 @@ arm  ::= Ctor(x*) -> body
 ```
 
 A type is a name with constructors. `if` is a match on `Bool`, records and
-tuples are one-constructor types, numbers are recursion over constructors.
-A definition with no body is one the target computes, an effect among
-them. Barb's [README](../../crates/barb/README.md) is its contract;
-[barb](barb.md) is the short form.
+tuples are one-constructor types, and numbers are recursion over
+constructors. A definition with no body is one the target computes, an
+effect among them. [Barb](barb.md) has the reasons for its shape.
 
-**Machine IR** (`crates/core/src/ir`) decides how each value is held: as
+**Machine IR** (`crates/core/src/ir`) decides how each value is stored: as
 a word, a number known to fit some width, an arbitrary-precision natural, a
 counted cell, or a sequence buffer. It places reference counts, lays out
 data, and keeps control structured: regions take parameters, and a loop
-stays the tail call it was written as. A short fixed schedule of passes
-follows lowering.
+stays the tail call it was written as.
 
-**A target** (`crates/targets/x86-64-linux`, `crates/targets/wasm32-wasi`,
-`crates/targets/mos6502-sim65`) first fits the program to its word and its call
-budget, then legalizes it: every count, allocation and buffer becomes
-loads, stores and calls to routines generated in machine IR. Then it emits.
-x86-64 allocates registers in a crate of its own, `crates/x86-64`, and its two
-targets write the image: Linux's is a static ELF that makes system calls
-itself, and [Windows's](../../crates/targets/x86-64-windows/README.md) a PE
-that calls the functions of Windows; wasm32 writes a module importing WASI; the 6502 target holds a
-16-bit word as two bytes and writes a sim65 image, or as `mos6502-nes` a
-cartridge: its [notes](../../crates/targets/mos6502-sim65/NOTES.md) say how
-the two machines differ.
+**A target** (`crates/targets`) fits the program to its word and its call
+budget, legalizes it so that every count, allocation and buffer becomes
+loads, stores and calls to routines written in machine IR, and emits an
+image. The targets are x86-64 Linux and Windows, wasm32 WASI, the 6502
+under sim65 and as an NES cartridge, AArch64 macOS, and an Armv6-M board.
 
-The crates follow the tiers, each depending only on those above it, and
-one crate joins them:
-
-```text
-faun-barb      Barb (read as `barb`), with the indices, IEEE float
-               operations and number bounds every tier below reads
-faun-frontend  source to Barb, on faun-barb alone
-faun-core      machine IR, platform, shared codegen, on faun-barb
-faun-regalloc  register allocation, for targets with a register file
-faun-x86-64    x86-64 code, for targets whose processor runs it
-faun-thumb     Armv6-M Thumb code, for boards whose processor runs it
-faun-<target>  one target each, on faun-core and what it shares of these
-faun-driver    the line: source, Barb, optimized Barb, machine IR,
-               image, on faun-frontend, faun-barb and faun-core
-faun           the command: chooses the target, on all
-```
-
-Barb being a crate of its own keeps its interface what it is `pub`: the
-frontend builds a program with it, the machine tier reads one back with
-its facts, and nothing else of it crosses. A change below Barb rebuilds
-nothing of it, nor of the frontend. Barb's own test fixtures reach the
-tiers below through its `test-support` feature, which only their
-dev-dependencies turn on.
-
-The frontend reads a target as a `faun_frontend::Platform`: the name that
-says which target's package a program is checked against, and which
-routines consume their first argument. The routines themselves (`faun_core::platform`) are written in machine IR's
-classes and declared into machine programs, so they stay with the machine
-tier, and `faun_driver::platform` reads a frontend's `Platform` off a
-target. The driver depends on no target: the command names the targets
-and every target compiles by the one line the driver runs. A target's
-tests run the whole line with the driver as a dev-dependency.
+The crates follow the tiers. Each depends only on the tiers above it, the
+driver that runs the line depends on no target, and the command chooses
+the target. Barb is a crate of its own so that its interface is only what
+is `pub`, and a change below Barb rebuilds neither it nor the frontend.
 
 `faun emit barb FILE`, `faun emit machine FILE` and `faun emit target FILE`
-print each stage. A definition counting a list appears in Barb as
-
-```text
-count(v0: List<Str>) -> Nat = <length>
-```
-
-Barb recognized it as a list's length, so machine IR reads the length the list
-holds and walks nothing.
+print each stage.
 
 ## Rationale
 
@@ -167,11 +110,10 @@ counting, arbitrary-precision arithmetic and sequence buffers are routines
 written in machine IR, so every target has the same ones.
 
 The cost is everything LLVM would give for free: vectorization, a mature
-register allocator, debug information, and more targets. Scalar C still
-runs spectral norm 1.54 times as fast. macOS and Windows offer no
-stable system call interface, so a target for either will need their
-system libraries; how is part of the open FFI question in
-[effects](../forms/effects.md).
+register allocator, debug information, and more targets. Windows offers
+no stable system call interface, so its target calls the system's
+libraries. How a program reaches any other library is the open FFI
+question in [effects](../forms/effects.md).
 
 ### Why does each target own everything below machine IR?
 
@@ -270,16 +212,6 @@ taken from a name, and the frontend says nothing. The definitions stay and
 run wherever nothing faster does, on a target without float instructions
 such as the 6502, and `examples/floats/` is run both with the instructions
 and walking every body to check them.
-
-## Open questions
-
-The x86-64 code generator (`crates/x86-64`) began as an
-experimental second backend with its own copy of the machine tier, beside
-a stock emitter and a stock lowering; the [experiment contract](../../crates/frontend/examples/benchmarks-game/LAB.md) describes
-how the two were compared. The experiment's lowering became the only one
-and its emitter the only x86-64 one, so every target now reads the same
-machine IR. Its [README](../../crates/targets/x86-64-linux/README.md)
-keeps what was measured along the way.
 
 ## Related
 

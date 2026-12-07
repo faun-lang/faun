@@ -1,9 +1,8 @@
 # Anti-features
 
-Everything Faun leaves out. The [README](../README.md) gives the short list;
-this is the whole one, grouped by what each absence protects. Each bullet
-links the note that owns the trade-off and the way around it. No rationale is
-repeated here.
+Everything Faun leaves out. The [README](../README.md) gives the short list.
+This is the whole one, grouped by what each absence protects. Each bullet
+links the note that owns the reason and the recourse.
 
 ## Control flow
 
@@ -15,7 +14,7 @@ repeated here.
   hooks, and no cleanup callbacks ([effects](forms/effects.md)).
 - No partial pattern matches. Clauses and arms must cover every value
   ([pattern matching](forms/pattern-matching.md)).
-- No promise that a pure call comes back. Termination is not checked, and
+- No promise that a pure call returns. Termination is not checked, and
   unneeded pure work may be left out ([computation](computation.md)).
 - No loops, and so no `goto`, `break` or `continue`. A walk is a function
   calling itself, a fold or a library function, and a body leaves only by
@@ -32,9 +31,9 @@ repeated here.
   ([memory](machine/memory.md)).
 - No tracing garbage collector, no reference cycles, and no manual memory
   management ([memory](machine/memory.md)).
-- No ambient authority. An effect needs the `Host`, or a capability it hands
-  out ([effects](forms/effects.md)).
-  The one exception is `dbg`, which pure code may call, and which writes on
+- No ambient authority. An effect needs the `Host`, or a capability the
+  `Host` provides ([effects](forms/effects.md), [host effects](host-effects.md)).
+  The one exception is `dbg`, which pure code may call. It writes to
   standard error only under `--debug`, on a best effort
   ([debugging](forms/debugging.md)).
 
@@ -42,7 +41,7 @@ repeated here.
 
 - No inheritance, no subtyping, and no implicit conversions
   ([types](types.md)).
-- No traits, typeclasses or runtime dictionaries. A `where` bound asks for a
+- No traits, typeclasses or runtime dictionaries. A `where` bound requires a
   member by name and shape ([types](types.md)).
 - No higher-kinded types, no higher-rank types, and no polymorphic recursion
   ([types](types.md)).
@@ -66,7 +65,7 @@ repeated here.
 
 - No macros, no runtime reflection, and no general compile-time
   metaprogramming. Derived members (`equals`, `cmp`, `to_str`, `hash_into`)
-  are asked for by a signature with no body ([methods](forms/methods.md)).
+  are requested by a signature with no body ([methods](forms/methods.md)).
 
 ## Modules
 
@@ -86,6 +85,6 @@ repeated here.
 
 These are open rather than rejected:
 
-- a foreign-function interface
+- a foreign-function interface ([effects](forms/effects.md))
 - concurrency ([concurrency](concurrency.md))
 - indexed types ([indexed types](indexed-types.md))

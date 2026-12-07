@@ -19,32 +19,33 @@ comments that turn one off. Each has a spelling that says "I meant this" in
 the code itself, such as `_`.
 
 Warnings are shown only when there are no errors, and only for the
-package's own modules, as a reader cannot fix a dependency. `check`,
-`build`, `run` and `test` take `--deny-warnings`, which fails after showing
-them, for a build that checks finished code.
+package's own modules, because a reader cannot fix a dependency. The first
+twenty are shown. `check`, `build`, `run` and `test` take `--deny-warnings`,
+which fails after showing them, for a build that checks finished code.
 
 Built:
 
 - **An unused binding,** a name a line binds with `=` and nothing reads. It
   catches a typo that binds a new name, `totl = total + 1`, and a name bound
   again in a branch, whose value is lost when the branch ends. A name
-  starting with `_` is exempt, and so are parameters and the names in a test
+  starting with `_` is exempt. So are parameters and the names in a test
   or an arm, which say what a shape contains.
 - **An ignored `Result`,** a line that is an effect's call alone, such as
   `file.close!()`, where the error would go unseen. `?` passes the error on,
   and `_ = file.close!()` discards it. Exempt are `print!`, `println!` and
   `print_lines!`, which every small program calls, and `dbg`. In a generic
-  definition, such as one without a signature, the callers may be what says
+  definition, such as one without a signature, only a caller may decide
   that a line is a `Result`. One that nothing calls then gets no warning. See
   [effects](forms/effects.md#why-not-refuse-an-effects-answer-dropped-on-a-line-of-its-own).
 - **An unused import,** a name that the module neither uses nor exports. An
-  import that only inference needs, to say whose method an unknown value
+  import that only inference needs, to decide whose method an unknown value
   has, is used. So is `import checks` for a module of the same package,
-  since that is how its expectations come to run.
+  because the import is what runs its expectations.
 - **An unused definition,** a function or constant that no export, `main!`,
   method or expectation reaches. Functions that only call each other are
-  unused. A leading `_` keeps one, with all it uses. A package with neither
-  exports nor `main!` gets none of these, as it is still being written.
+  unused. A leading `_` keeps one, with everything it uses. A package with
+  neither exports nor `main!` gets none of these, because it is still being
+  written.
 - **`x = x`,** a line that binds a name to itself.
 - **A `dbg` left in,** in a build without `--debug`, where it writes nothing.
   With `--debug` it is doing its job. See [debugging](forms/debugging.md).
@@ -92,14 +93,15 @@ Not built:
 - **`b == True` and `b == False`,** written `b` and `!b`.
 - **A power reduced by hand,** square-and-multiply taking a remainder at
   each step, written `base.pow(exponent) % modulus`, which the compiler
-  reduces as it goes. See [numbers](values/numbers.md).
+  reduces at each step. See [numbers](values/numbers.md).
 - **A record copied into a tuple and back only to be ordered,** written
   as an order by a key, `sort_on(|r| (r.spent, r.boss))`, or a sorted map
   keyed by the one field that orders it.
 
 ## Lints: style
 
-- **Recursion nesting,** walks inside walks past a depth a style chooses.
+- **Recursion nesting,** walks inside walks past a depth that a style
+  chooses.
   The compiler rejects no depth.
 - **A number standing for no limit,** `2.pow(64)` or `999999`, written as
   a tag that says so, `[Forever, After(Nat)]`.

@@ -23,7 +23,7 @@ syntax shown on purpose, marks its fence `` ```ruby ignore ``.
   be left out; termination is not checked
 - [Iteration](iteration.md): walks as recursion and folds, why there are no
   loops, and how both ways measured
-- [Totality](totality.md): what requiring every call to come back makes
+- [Totality](totality.md): what requiring every call to return makes
   simple and hard, the designs in between, and why Faun dropped it
 - [Types](types.md): inference, rows, `where` bounds, aliases and
   monomorphization
@@ -50,7 +50,8 @@ syntax shown on purpose, marks its fence `` ```ruby ignore ``.
 
 ### `forms/`: how programs are written
 
-- [Syntax](forms/syntax.md): goals of the grammar, and commas
+- [Syntax](forms/syntax.md): goals of the grammar, commas, and what is
+  left to a check after parsing
 - [Pattern matching](forms/pattern-matching.md): clauses, `is`, arms,
   leaving lines and coverage
 - [Methods](forms/methods.md): type blocks, derived members and visibility
@@ -72,30 +73,28 @@ syntax shown on purpose, marks its fence `` ```ruby ignore ``.
   IR and the targets
 - [Adding a target](machine/adding-a-target.md): the smallest Faun package that
   runs a program, and what its signatures mean
-- [Barb](machine/barb.md): the first-order core's shape
+- [Barb](machine/barb.md): why the first-order core has its shape
 - [Memory](machine/memory.md): reference counting and in-place reuse
 - [Ranges](machine/ranges.md): what a number can be, as intervals and
   octagons over the values a program relates
 
 ### Decisions and explorations
 
-- [Pattern matching, the domain](forms/pattern-matching-domain.md): the exploration
-  behind `is`, arms, leaving lines and loops
-- [Host effects](host-effects.md), the
-  [effects brainstorm](effects/README.md) and its
-  [roadmap](effects/roadmap.md): host APIs to come
+- [Host effects](host-effects.md): how a target supplies the host, and
+  its package
+- The [effects brainstorm](effects/README.md) and its
+  [roadmap](effects/roadmap.md): the host API's design, what is built and
+  which effects come next
 - [Lints](lints.md): what is an error, a warning, or left to a linter
 - [Diagnostics](diagnostics.md): how the compiler words what it rejects
-- [Grammar audit](grammar-audit.md): whether the grammar stays LL(1) and
-  free of ambiguity
 - [AArch64 macOS code generation](../crates/targets/aarch64-macos/README.md):
   a performance investigation. What the finished ones taught is in the
   [ratchet findings](../ratchet/FINDINGS.md)
 - [Specializing by ownership](ownership-specialization.md): the design
-  for making a definition into versions by how its callers hold its
-  arguments and its answer, as by type, and how to measure it first
-- [Compression](compression.md): what checksums, DEFLATE and PNG found,
-  and the compiler bugs their natural spelling exposes
+  for compiling a definition once for each way its callers hold its
+  arguments and its result, as by type, and how to measure it first
+- [Compression](compression.md): what checksums, DEFLATE and PNG taught,
+  and what their natural spelling still costs
 - [Faun and AI](ai-future.md)
 
 ## Maintenance
@@ -116,6 +115,6 @@ syntax shown on purpose, marks its fence `` ```ruby ignore ``.
   gives the reason, the cost accepted and, where there is one, the recourse.
 - **The source is authoritative for mechanics.** The
   [standard library README](../crates/frontend/std/README.md), the
-  [grammar](../crates/frontend/src/grammar.ebnf) and the rejected programs in
+  [grammar](../crates/syntax/src/grammar.ebnf) and the rejected programs in
   `crates/cli/tests/refused/` say exactly what is accepted. Where a note and
   the compiler disagree, the note is wrong.
