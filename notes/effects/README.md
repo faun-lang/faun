@@ -11,7 +11,6 @@ host.
 
 These areas have a note each:
 
-- [processes.md](processes.md): spawning, pipes, waiting
 - [audio.md](audio.md): audio output and input
 - [graphics.md](graphics.md): windows, input, pixels, GPUs and
   target-specific graphics
@@ -631,6 +630,61 @@ A program may still call a blocking operation between events. It stalls
 every other source for as long as it takes, as Node's `fs.readFileSync`
 does.
 
+## Processes
+
+Nothing is built. WASI, a browser and sim65 have no processes, so their
+targets omit the contract.
+
+- **A child is spawned from a complete, explicit description.** Nothing is
+  inherited unless the description says so: no environment, no working
+  directory, no open descriptors.
+- **A child is a linear resource, and so is a pipe.** Reaping is an
+  explicit wait, never a finalizer. Pipes are separate resources, so they
+  can be closed independently.
+- **No `fork`.** It cannot be implemented on Windows, WASI or the browser,
+  and it duplicates Faun's heap and linear resources. Every platform has a
+  spawn in the style of `posix_spawn`.
+- **The program to run is a value derived from a capability, not a
+  string.** A lookup on `PATH` depends on the ambient environment, so it is
+  an explicit operation. Either way, the authority to run programs is
+  visible.
+- **A child inherits a stream only through the parent's capability for
+  it,** so a library that cannot write to standard output cannot give a
+  child permission to either.
+- **The Windows target joins the arguments into one command line** by the
+  Microsoft C runtime's rules, which is correct for nearly every program.
+- **An exit by signal is in the result's row on every target,** so a
+  program that matches exhaustively is portable. A Windows target never
+  produces it.
+- **Replacing the program returns only on failure,** so its success type
+  is the empty `[]`. No linear resource may be live at the call, as at
+  `exit!`. It is a Unix-only contract.
+
+### Why does the host run a child and collect its output?
+
+Reading a child's standard output and standard error with blocking reads,
+one after the other, deadlocks as soon as the child fills the other pipe.
+Only the host can wait on two descriptors at once without a poller. So one
+call writes the child's input, drains both outputs and reaps the child.
+Nothing linear escapes it, so it is the friendliest form for scripts.
+
+### Why would a Linux child be a pidfd?
+
+A pidfd is a descriptor like any other. Waiting and killing are descriptor
+calls, and a watcher can wait on a child's exit as it waits on a socket.
+There is no `SIGCHLD` handler and no global reaping.
+
+The spawn is a `clone3` with vfork semantics and then `execve`, which avoids
+copying the address space, and with no libc there is no `atfork` state. The
+child side of the clone only rearranges descriptors, and the target has to
+emit that code directly. It also restores the default for `SIGPIPE`, which
+a Faun program that writes ignores and a child would inherit
+([broken pipes](#why-are-broken-pipes-values)).
+
+Processes give coarse parallelism with no new language semantics: each
+child has its own heap and `Host`, and talks through pipes.
+[Concurrency](../concurrency.md) owns the finer forms.
+
 ## Open questions
 
 - How does a host module declare that one contract is split from another,
@@ -673,3 +727,6 @@ does.
   and calls the program once per event, is needed at all. A browser cannot
   block, so its target would need one. Its state would have to survive
   between calls, which needs a memory design.
+- **Processes.** How a spawn's result types the pipes it created. A record
+  of optional pipes is awkward to match. A description whose type follows
+  each choice would make an unpiped stream's field `{}`.

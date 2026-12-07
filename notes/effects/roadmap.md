@@ -96,7 +96,7 @@ covers it.
   and `execve`, and the target has to emit it directly.
 - **Shape:** `Child` is a pidfd, which makes `wait!` and `kill!` ordinary
   descriptor calls and lets a watcher wait on a child (see
-  [processes.md](processes.md)).
+  [processes.md](README.md#processes)).
 - The `run!` form, which collects stdout and stderr, comes first. It needs
   `poll` inside the host routine, which is a small, contained use of it.
 
