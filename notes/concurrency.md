@@ -43,6 +43,17 @@ a worker is one more source to wait for, beside a socket and a timer.
 
 `resize!` is named where `start!` is called, so no function value is stored.
 
+- **The inbox is bounded.** `send!` never waits. Where the inbox is full it
+  answers `Full` and gives the message back. A program that wants to wait for
+  room adds that to its poller, beside everything else it waits for, so two
+  workers sending to each other do not stop each other.
+- **Messages are taken in order.** Two from one sender arrive in the order they
+  were sent. Nothing is said of two senders.
+- **A reply is a message.** There is no call that sends and waits for the
+  answer.
+- **A worker that ends is an event** to the worker that started it, with why:
+  it finished, ran out of memory or ran out of stack.
+
 | Target   | A worker is                  | What it needs                  |
 | -------- | ---------------------------- | ------------------------------ |
 | Linux    | a thread                     | `clone` and `futex`, no libc   |
@@ -117,7 +128,13 @@ less with no change to a program:
   [borrowed](machine/memory.md#where-counts-are-placed) parameter touches no
   count, which is what makes reading from two threads safe, and the lender's
   own claim keeps it from being written in place meanwhile.
-- **Copy only what is kept,** where the other side keeps a part.
+- **Share it,** where both sides keep it. Koka and Lean mark a value, and all
+  it holds, as shared when it goes to another thread, and count only marked
+  values with the slower operations two threads need. Koka's mark is a
+  negative count, so one comparison finds it along with the other rare cases.
+  Faun's inline count already leaves its rare cases, such as a value in the
+  image, to a routine, and a mark could be one more. The mark costs a walk of
+  the value, once.
 
 So a small edit can make a program copy what it used to share. That is the
 bargain Faun already makes for writing a list in place, and the answer is the
@@ -144,14 +161,13 @@ Copying is the first kind. An interrupt step that allocates is the second.
 - **More than one entry.** Barb has
   [exactly one](../crates/barb/README.md#input-program-requirements), and a
   worker or a step is another.
-- **A full inbox.** `send!` could wait, or answer that it is full. Two workers
-  that each wait for the other would never go on.
-- **How a worker ends,** and what its owner hears when it runs out of memory or
-  stack. A worker is a resource, so something must finish it.
+- **How a worker is stopped,** by the worker that started it. It is a
+  resource, so something must finish it.
+- **How large an inbox is,** and who says so.
 - **What a worker may do.** It starts with the capabilities it is sent. Whether
   two workers may both write to `stdout` is not settled.
-- **Freeing a value lent to a worker that runs on its own.** The sender has to
-  hear that it is done with. Until then such a value is copied.
+- **Sharing on a processor without atomic counting,** such as the Cortex-M0+
+  of a two-core Pico. It would copy, or take one of the chip's locks.
 - **Several levels of interrupt,** where one step may interrupt another.
 
 ## What to build first
@@ -176,9 +192,27 @@ is one owner.
 ### Why not let threads share every value, since none changes?
 
 Because the runtime changes them. A value's count is written whenever someone
-keeps it, and a buffer held once is written in place. Counting so that two
-threads may do it at once is slower on every count, in every program, for the
-sake of the few that share.
+keeps it, and a buffer held once is written in place. Counting every value so
+that two threads may do it at once is slow: Lean's programs took 1.89 times as
+long by geometric mean, and Koka's 5% to 59% longer. So only a value that has
+crossed would be counted that way.
+
+### Why a bounded inbox?
+
+An unbounded one is the default in Erlang and Pekko, and a receiver that falls
+behind then fills the machine's memory. Fred Hebert, writing of years of
+Erlang in production, says there are only two answers: block on input, or drop
+data. A queue that grows puts off the choice. `Full` gives the choice to the
+program. The cost is that every sender has a case for it.
+
+### Why no call that waits for a reply?
+
+Two workers that call each other would wait for ever. Swift's actors avoid that
+by taking other messages while they wait, and an actor's state can then change
+in the middle of a function. Gleam's call takes a time limit, and the caller
+crashes when it passes. Here the reply is handled where every message is. The
+cost is that a question and what follows from its answer are two pieces of
+code, as they are with the poller.
 
 ### Why not `async`?
 
@@ -191,3 +225,43 @@ They work with nothing new in the language, and
 [processes](effects/processes.md#parallelism) keeps them as the coarse form.
 A board has none, starting one costs more than a thread, and nothing can be
 lent to one.
+
+## What others do
+
+| Language   | What crosses                    | A full inbox         |
+| ---------- | ------------------------------- | -------------------- |
+| Erlang     | a copy, but for large binaries  | grows                |
+| Gleam      | as Erlang, with a typed inbox   | grows                |
+| Pony       | the object itself               | senders are paused   |
+| Dart       | a copy, or a final answer whole | not said             |
+| Swift      | a value nothing else reaches    | does not apply       |
+| Lean, Koka | the value, marked as shared     | does not apply       |
+| RTIC       | a copy, in a fixed queue        | waits, or is refused |
+
+- **Erlang** shares two things without copying: large binaries, and constants.
+  Both exceptions are for large data that is only read.
+- **Gleam** is the nearest in shape: an actor is a function of a state and a
+  message, and one type lists every message it takes.
+- **Pony** shares without copying and proves it by six kinds of reference that a
+  programmer writes. Most of them say who may change a value, which Faun's
+  values need nobody to say.
+- **Swift** proves that a value can be handed over by following what reaches
+  what, with no annotation in the common case.
+- **RTIC** is the nearest to `react!`. A handler owns its own state, every
+  handler runs on one stack, and priorities fixed when the program is built
+  make sharing between levels free of deadlock. It does not bound how long a
+  handler runs.
+
+Sources:
+[Erlang processes](https://www.erlang.org/doc/system/eff_guide_processes.html),
+[handling overload](https://ferd.ca/handling-overload.html) and
+[queues](https://ferd.ca/queues-don-t-fix-overload.html) by Fred Hebert,
+[Gleam actors](https://gleam-otp.hexdocs.pm/gleam/otp/actor.html),
+[Pony's backpressure](https://tutorial.ponylang.io/runtime-basics/backpressure),
+[Pekko mailboxes](https://pekko.apache.org/docs/pekko/current/typed/mailboxes.html),
+[Dart isolates](https://dart.dev/language/isolates),
+Swift's [actors](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0306-actors.md)
+and [regions](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0414-region-based-isolation.md),
+[Counting Immutable Beans](https://arxiv.org/abs/1908.05647) for Lean,
+[Perceus](https://www.microsoft.com/en-us/research/publication/perceus-garbage-free-reference-counting-with-reuse/)
+for Koka, and [RTIC](https://rtic.rs/2/book/en/).
