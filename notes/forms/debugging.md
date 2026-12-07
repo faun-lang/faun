@@ -149,7 +149,7 @@ also make `!` mean less: a definition without one could then write.
 
 A debug build buys other languages a fast compile, checks that panic, and
 code a debugger can step through. Faun has none of those to buy: a compile
-takes tens of milliseconds ([compile time](../compile-time.md)), there are
+takes tens of milliseconds, there are
 no panics ([anti-features](../anti-features.md)), and there is no debugger.
 `dbg` is all a debug build would hold, so a flag for it is all there is.
 

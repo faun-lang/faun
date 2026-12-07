@@ -191,4 +191,3 @@ cost could be small, and the benefit is concrete: lookups without a
 - [Totality](totality.md): termination, which no longer argues for them
 - [Collections](values/collections.md): `get`, `zip` and the lists
   indices would describe
-- [N-body](nbody-performance.md): a fixed-length list found by analysis

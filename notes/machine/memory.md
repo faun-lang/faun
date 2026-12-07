@@ -219,8 +219,7 @@ lets an immutable list be written in place. A tracing collector knows
 nothing about a value between collections, so a language built on one
 copies or adds mutation to the language. In n-body, writing lists in place,
 with the fusions it allowed and knowing statically which buffers are
-unshared, took a step from 866 cycles to 309; see
-[n-body](../nbody-performance.md).
+unshared, took a step from 866 cycles to 309.
 
 Counting also needs no collector: no pauses, no finding roots in every
 frame, and memory given back right after its last use. The same few
@@ -386,6 +385,3 @@ updated, which a loop that binds a name again does.
   values held in buffers
 - [Pattern matching](../forms/pattern-matching.md): binding a name again,
   which lets the old value die
-- [N-body](../nbody-performance.md): measurements of writing in place
-- [Machine IR, archived](../archive/machine-ir.md): cells and buffers in
-  detail, partly out of date

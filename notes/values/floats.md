@@ -126,7 +126,7 @@ pattern of `2^52 + n` less `2^52`, both exact. What is left in software,
 `fma`, `of_decimal`, the other conversions and the text, costs thousands of
 instructions an operation. A decimal numeral is folded at compile time, but
 slowly, and n-body still calls `of_decimal` at startup for a few long
-literals ([n-body](../nbody-performance.md)).
+literals.
 
 ## Rationale
 
@@ -203,8 +203,7 @@ buggy frontend can't make Barb treat anything else as a float operation.
 
 The cost is speed wherever recognition does not reach. In spectral-norm,
 `F64.of_nat` rounding in software was four-fifths of a 6.31 s run; made a
-recognized subtraction, the run took 1.04 s
-([spectral-norm](../spectralnorm-performance.md)). With every operation in
+recognized subtraction, the run took 1.04 s. With every operation in
 its loop recognized, n-body's x86-64 code uses `addsd`, `mulsd`, `divsd` and
 `sqrtsd`. A million steps take 0.05 s against scalar C's 0.03 s, and most
 of what remains of the gap is its lists.
@@ -227,5 +226,3 @@ not recognized.
   `equals`
 - [Architecture](../machine/architecture.md): how a recognized call reaches a
   target's instruction
-- [N-body](../nbody-performance.md) and
-  [spectral-norm](../spectralnorm-performance.md): float speed, measured

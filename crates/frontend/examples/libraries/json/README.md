@@ -125,8 +125,7 @@ expect User.from_json(ada.to_json()).result() == Ok(ada)
 
 [`bench/`](bench) times parsing, and decoding with writing back, against
 serde_json, Node and Python on the same input; `python3 bench/run.py --cpu 3`
-runs it. The results and what they found are in the
-[JSON performance note](../../../../../notes/json-performance.md).
+runs it.
 
 ## Why it is shaped this way
 
