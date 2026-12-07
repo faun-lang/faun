@@ -213,6 +213,43 @@ The cost is that the standard library and every dependency are compiled
 again with each program, from source. There are no binary libraries and
 no separate compilation.
 
+### Why is the standard library checked when the compiler is built?
+
+Lexing, parsing, resolving and checking the library was 172 million of
+the 176 million instructions an empty program took to compile, the same
+work in every compile. The frontend now checks the library alone, and a
+program against what that left. The command's build script
+(`crates/cli/build.rs`) writes the checked library as a snapshot built
+into the compiler, and a compile decodes it: 18 million instructions in
+place of 155. An empty program compiles in a fifth of the instructions
+and the suite's median program in 30% fewer.
+
+- **Why not check library bodies only as a program reaches them?** It
+  would leave lexing, parsing and resolving in every compile, and make
+  the checker's order depend on the program.
+- **Why serde and postcard?** It is the least code, and decoding builds
+  the ordinary types, so nothing after it changes. rkyv reads in place,
+  but every stage reads the ordinary types, so they would become generic
+  over archived forms, and safe access validates the whole archive on
+  each load. A hand-written encoding could decode one definition at a
+  time, and is the most code to keep in step with the types.
+- **Why can the snapshot not be stale?** It is built from the library
+  text built into the same compiler, and none is read from disk. Where
+  `FAUN_STD` names a directory, the library is checked from that text
+  and no snapshot is read.
+- **Why no snapshot of the host?** It is 420 lines, mostly signatures,
+  and differs per target, so it is checked in each compile.
+- **Why are a record's fields laid out by their names' spelling?**
+  Checking the library first changed the order names were interned in,
+  which was the order of layout, and moved seven programs' images. A
+  layout now depends on the record's own names alone.
+
+The costs are a compiler 3% larger, and a clean build about 15% longer,
+since the frontend and serde are built a second time for the build
+script. Decoding is half of what an empty program's compile still
+takes. A table of separately encoded definitions, decoded as
+specialization reaches them, is what would save most next.
+
 ### Why recognize by shape and never by name?
 
 `Nat` is two constructors and a file of functions, `List` the same, and the
