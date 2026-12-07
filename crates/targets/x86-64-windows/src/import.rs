@@ -14,6 +14,7 @@ pub(crate) enum Import {
     ProcessPrng,
     QueryPerformanceCounter,
     QueryPerformanceFrequency,
+    ReadConsoleW,
     ReadFile,
     SetConsoleOutputCP,
     SetThreadStackGuarantee,
@@ -24,7 +25,7 @@ pub(crate) enum Import {
 }
 
 impl Import {
-    pub(crate) const ALL: [Self; 20] = [
+    pub(crate) const ALL: [Self; 21] = [
         Self::AddVectoredExceptionHandler,
         Self::CloseHandle,
         Self::CreateFileW,
@@ -38,6 +39,7 @@ impl Import {
         Self::ProcessPrng,
         Self::QueryPerformanceCounter,
         Self::QueryPerformanceFrequency,
+        Self::ReadConsoleW,
         Self::ReadFile,
         Self::SetConsoleOutputCP,
         Self::SetThreadStackGuarantee,

@@ -21,6 +21,7 @@ use crate::import::Import;
 const FIFTH_ARGUMENT: i32 = 32;
 const HANDLE: i32 = 96;
 const COUNT: i32 = HANDLE;
+const UNITS: i32 = 104;
 const FREQUENCY: i32 = 104;
 const DEADLINE: i32 = 112;
 const KEPT_RDI: i32 = 120;
@@ -98,8 +99,9 @@ const STACK_OVERFLOW_MESSAGE: &[u8; 16] = b"stack overflow\n\0";
 const STACK_OVERFLOW_STATUS: u64 = 3;
 const CURRENT_PROCESS: i32 = -1;
 
-/// What [`System::number`] gives `command_line!`.
+/// What [`System::number`] gives each routine only Windows has.
 const COMMAND_LINE: u64 = 0;
+const READ_CONSOLE: u64 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Routine {
@@ -112,6 +114,7 @@ enum Routine {
     Sleep,
     Grow,
     CommandLine,
+    ReadConsole,
     Exit,
 }
 
@@ -294,6 +297,7 @@ impl Windows {
                 out.asm.bind(got);
             }
             Routine::CommandLine => self.copy_command_line(out),
+            Routine::ReadConsole => self.read_console(out),
             Routine::Exit => self.end_process(out),
         }
     }
@@ -346,6 +350,32 @@ impl Windows {
             out.asm.bind(ended);
             out.asm.xor_self(Reg::Rax);
         }
+        out.asm.bind(done);
+    }
+
+    /// Reads up to `rdx` bytes of UTF-16 typed into the console `rdi` into
+    /// `rsi`. Windows counts in units. This is an error for anything else.
+    fn read_console(&mut self, out: &mut Emitter) {
+        out.asm.load(MemoryWidth::Word, Reg::R8, Reg::Rsp, KEPT_RDX);
+        out.asm.shift(ShiftDirection::Right, Reg::R8, 1, 64);
+        out.asm.store(MemoryWidth::Word, Reg::R8, Reg::Rsp, UNITS);
+        self.load_handle(out);
+        out.mov_reg(Reg::Rdx, Reg::Rsi, RegisterWidth::Word);
+        out.asm.load(MemoryWidth::Word, Reg::R8, Reg::Rsp, UNITS);
+        out.asm.add3(Reg::R9, Reg::Rsp, None, COUNT);
+        out.asm.xor_self(Reg::Rax);
+        out.asm.store(MemoryWidth::Word, Reg::Rax, Reg::Rsp, COUNT);
+        store_argument(out, 5, Reg::Rax);
+        self.call_import(Import::ReadConsoleW, out);
+        let failed = out.asm.label();
+        let done = out.asm.label();
+        out.asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 32);
+        out.asm.jump_if(Condition::Equal, failed);
+        out.asm.load(MemoryWidth::Word, Reg::Rax, Reg::Rsp, COUNT);
+        out.asm.shift(ShiftDirection::Left, Reg::Rax, 1, 64);
+        out.asm.jump(done);
+        out.asm.bind(failed);
+        self.load_error(out);
         out.asm.bind(done);
     }
 
@@ -560,7 +590,11 @@ impl Windows {
 
 impl System for Windows {
     fn number(&self, routine: &str) -> Option<u64> {
-        (routine == "command_line!").then_some(COMMAND_LINE)
+        match routine {
+            "command_line!" => Some(COMMAND_LINE),
+            "read_console!" => Some(READ_CONSOLE),
+            _ => None,
+        }
     }
 
     fn start(&mut self, uses: ProgramUses, out: &mut Emitter) -> u32 {
@@ -605,6 +639,7 @@ impl System for Windows {
             Operation::Grow => self.call(Routine::Grow, out),
             Operation::ReadByte => self.read_byte(out),
             Operation::Numbered(COMMAND_LINE) => self.call(Routine::CommandLine, out),
+            Operation::Numbered(READ_CONSOLE) => self.call(Routine::ReadConsole, out),
             Operation::EpollWait | Operation::Numbered(_) => {
                 unreachable!("Windows provides no {operation:?}")
             }

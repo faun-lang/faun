@@ -6,8 +6,7 @@
 
 import nat {Succ}
 import hosts.common {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
-import hosts.windows_arguments {arguments}
-import hosts.windows_path {located}
+import hosts.windows {arguments, located, utf8_lossy}
 import bounds {Printable}
 
 export {Host, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, WallClock, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
@@ -101,7 +100,7 @@ Stdin : [Stdin].(
   # Up to `count` bytes, fewer where fewer are ready, or `End` where none
   # are left. Asked for none, it returns none and asks the target nothing.
   read! : (Stdin, Nat) -> Result(Chunk, ReadError)
-  read!(_, count) -> read_from!(Fd(0), count)
+  read!(_, count) -> read_input!(count)
 
   # Every byte to the end.
   read_to_end! : Stdin -> Result(List(U8), ReadError)
@@ -264,6 +263,7 @@ command_line : Nat -> (List(U8), Nat)
 # length.
 fd_put! : (Fd, List(U8)) -> Nat
 fd_read! : (Fd, Nat) -> (List(U8), Nat)
+console_read! : (Fd, Nat) -> (List(U8), Nat)
 fd_open! : (Files, List(U8), Nat, Nat) -> Nat
 fd_close! : File -> Nat
 random_fill! : (Entropy, Nat) -> (List(U8), Nat)
@@ -311,6 +311,23 @@ opening!(files, path, mode) -> (
   handle = outcome(answer).map_err(open_error)?
   Ok(File(Fd(U32.of_nat(handle))))
 )
+
+# Up to `count` bytes of standard input. What is typed into a console is
+# UTF-16, which makes at most three bytes of each unit. Only fewer than four
+# bytes are read as the console's own code page has them, as a character may
+# take four. Anything but a console is read as it is.
+read_input! : Nat -> Result(Chunk, ReadError)
+read_input!(count) if count < 4 -> read_from!(Fd(0), count)
+read_input!(count) -> (
+  (units, answer) = console_read!(Fd(0), (65536 - (65536 - count)) / 3 * 2)
+  typed!(count, units, outcome(answer))
+)
+
+# What was typed. Control-Z at the start of a line ends it.
+typed! : (Nat, List(U8), Result(Nat, Nat)) -> Result(Chunk, ReadError)
+typed!(count, _, Err(_)) -> read_from!(Fd(0), count)
+typed!(_, [26, 0, *_], _) -> Ok(End)
+typed!(_, units, _) -> filled(utf8_lossy(units), Ok(0))
 
 # Up to `count` bytes from what `fd` names, and no more than 65536.
 read_from! : (Fd, Nat) -> Result(Chunk, ReadError)
