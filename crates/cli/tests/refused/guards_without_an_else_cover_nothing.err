@@ -1,0 +1,8 @@
+error: `size` does not handle every number
+ --> guards_without_an_else_cover_nothing.fn:2:1
+  |
+2 | size(n)
+  | ^^^^ no clause matches the other values
+  |
+  = note: a guard can fail, so a clause with one does not cover its values
+  = help: write the result for when every condition is false: `else …`

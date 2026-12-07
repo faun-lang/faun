@@ -18,7 +18,7 @@ const CRC: &str = r"
 
     entry : (U32, Nat) -> U32
     entry(register, 0) -> register
-    entry(register, Succ(bits)) if (register & 1) == 1 ->
+    entry(register, Succ(bits)) if (register & 1) == 1 then
       entry(0xedb88320 ^ register.shift_right(1), bits)
     entry(register, Succ(bits)) -> entry(register.shift_right(1), bits)
 

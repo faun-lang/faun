@@ -331,8 +331,9 @@ pawn_moves(Position({board, turn, en_passant, *}), from) -> (
 # A pawn's move from `from` to `to`, as each role it may become where `to`
 # is on the last rank.
 promoting : (Square, Square) -> List(Move)
-promoting(from, to) if to.rank() == 0 | to.rank() == 7 -> promotions.map(|role| Move.of_promotion(from, to, role))
-promoting(from, to) -> [plain(from, to)]
+promoting(from, to)
+  if to.rank() == 0 | to.rank() == 7 then promotions.map(|role| Move.of_promotion(from, to, role))
+  else [plain(from, to)]
 
 # The castles the side to move may make: where it has the right, the
 # squares between king and rook are empty, and the king is not in check
@@ -376,7 +377,7 @@ played(position is Position(fields), move) -> (
       castle = castle_squares(turn, side)
       moved.remove(castle.rook_from).put(castle.rook_to, Piece(turn, Rook))
     )
-    Err(NoCastle) then if passing then moved.remove(Square.at(from.rank() * 8 + to.file())) else moved
+    Err(NoCastle) if passing then moved.remove(Square.at(from.rank() * 8 + to.file())) else moved
   )
   kept = if role == King then fields.castling.without(turn, KingSide).without(turn, QueenSide) else fields.castling
   castling = untouched(untouched(kept, from), to)

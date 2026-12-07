@@ -253,8 +253,8 @@ Readiness(c) : [Ready(U32, c), Waiting]
 
 first_ready : (List(Source(c)), U32, U32) -> Readiness(c)
 first_ready([], _, _) -> Waiting
-first_ready([Changed(Input(pin), value), *_], changed, _) if changed.and(bit(pin.line)) != 0 -> Ready(bit(pin.line), value)
-first_ready([After(ms, value), *_], _, elapsed) if elapsed >= ms -> Ready(0, value)
+first_ready([Changed(Input(pin), value), *_], changed, _) if changed.and(bit(pin.line)) != 0 then Ready(bit(pin.line), value)
+first_ready([After(ms, value), *_], _, elapsed) if elapsed >= ms then Ready(0, value)
 first_ready([_, *rest], changed, elapsed) -> first_ready(rest, changed, elapsed)
 
 # Only a wait for a time wakes the processor to count it.

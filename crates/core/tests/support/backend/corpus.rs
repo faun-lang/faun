@@ -360,8 +360,8 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
          add(_) -> 3
 
          aligned : Nat -> Nat
-         aligned(m) if 0 > m -> 1
-         aligned(m) if m > 0 -> m + 2
+         aligned(m) if 0 > m then 1
+         aligned(m) if m > 0 then m + 2
          aligned(_) -> 0
 
          main! : Host => []
@@ -449,11 +449,11 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
          merge : (List(Nat), List(Nat)) -> List(Nat)
          merge([], right) -> right
          merge(left, []) -> left
-         merge([x, *xs], right is [y, *_]) if x <= y -> [x, *merge(xs, right)]
+         merge([x, *xs], right is [y, *_]) if x <= y then [x, *merge(xs, right)]
          merge(left is [_, *_], [y, *ys]) -> [y, *merge(left, ys)]
 
          lookup : (List(Nat), Nat) -> Nat
-         lookup(xs, i) if xs.get(i) is Ok(found) -> found
+         lookup(xs, i) if xs.get(i) is Ok(found) then found
          lookup(_, _) -> 0
 
          either : (Result(Nat, [Gone]), Result(Nat, [Gone])) -> Nat

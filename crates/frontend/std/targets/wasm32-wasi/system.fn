@@ -49,8 +49,7 @@ argument : (Nat, Nat) -> U8
 
 # No error is more than 4095, so an answer that near the top of a word is one.
 outcome : Nat -> Result(Nat, Nat)
-outcome(answer) if answer < 4294963201 -> Ok(answer)
-outcome(answer) -> Err(4294967295 - (answer - 1))
+outcome(answer) -> if answer < 4294963201 then Ok(answer) else Err(4294967295 - (answer - 1))
 
 # What an answer opened, where the system answered one by opening something.
 opened : Nat -> Result(Handle, Nat)
@@ -67,8 +66,7 @@ longest_read = 65536
 # A name as WASI reads it, to its length. The runner may read a zero byte as
 # ending it, so none may be in it.
 path : Str -> Result(List(U8), OpenError)
-path(name) if name.to_utf8().contains(0) -> Err(Other(28))
-path(name) -> Ok(name.to_utf8())
+path(name) -> if name.to_utf8().contains(0) then Err(Other(28)) else Ok(name.to_utf8())
 
 # Whether an error says only to ask again: a signal came first, or the name was
 # moving.

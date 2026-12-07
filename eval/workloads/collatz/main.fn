@@ -8,9 +8,10 @@ import std.host {Host}
 # proved, nor on how many steps it takes. A chain from below 100,000 stays
 # below 2^32, so both are 64-bit words, as the C twin's are.
 steps : (U64, U64) -> U64
-steps(n, count) if n == 1 -> count
-steps(n, count) if n % 2 == 0 -> steps(n / 2, count + 1)
-steps(n, count) -> steps(3 * n + 1, count + 1)
+steps(n, count)
+  if n == 1 then count
+  if n % 2 == 0 then steps(n / 2, count + 1)
+  else steps(3 * n + 1, count + 1)
 
 # The start with the most steps and how many it takes; the first of equals.
 longest : Nat -> (Nat, Nat)

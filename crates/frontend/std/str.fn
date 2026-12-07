@@ -71,8 +71,9 @@ Str : List(U8).(
   # `Ok` of the bytes as a string where every one is ASCII, which is always
   # valid UTF-8.
   from_ascii : List(U8) -> Result(Str, [NotAscii])
-  from_ascii(bytes) if bytes.all(|byte| byte.to_nat() < 128) -> Ok(Str(bytes))
-  from_ascii(_) -> Err(NotAscii)
+  from_ascii(bytes)
+    if bytes.all(|byte| byte.to_nat() < 128) then Ok(Str(bytes))
+    else Err(NotAscii)
   expect Str.from_ascii(['o', 'k']) == Ok("ok")
   expect Str.from_ascii([0xc3, 0xa9]) == Err(NotAscii)
 
@@ -85,8 +86,7 @@ Str : List(U8).(
 
   # `Ok` of the bytes as a string where they are well-formed UTF-8.
   from_utf8 : List(U8) -> Result(Str, [InvalidUtf8])
-  from_utf8(bytes) if utf8(bytes, 0, 128, 191) -> Ok(Str(bytes))
-  from_utf8(_) -> Err(InvalidUtf8)
+  from_utf8(bytes) -> if utf8(bytes, 0, 128, 191) then Ok(Str(bytes)) else Err(InvalidUtf8)
   expect Str.from_utf8([0xc3, 0xa9]) == Ok("é")
   expect Str.from_utf8([0xff]) == Err(InvalidUtf8)
 
@@ -191,7 +191,7 @@ utf8([0xee..0xef, *rest], 0, _, _) -> utf8(rest, 2, 128, 191)
 utf8([0xf0, *rest], 0, _, _) -> utf8(rest, 3, 144, 191)
 utf8([0xf1..0xf3, *rest], 0, _, _) -> utf8(rest, 3, 128, 191)
 utf8([0xf4, *rest], 0, _, _) -> utf8(rest, 3, 128, 143)
-utf8([byte, *rest], Succ(owed), low, high) if between(byte, low, high) -> utf8(rest, owed, 128, 191)
+utf8([byte, *rest], Succ(owed), low, high) if between(byte, low, high) then utf8(rest, owed, 128, 191)
 utf8(_, _, _, _) -> False
 
 strip_prefix : (List(U8), List(U8)) -> Result(List(U8), [Mismatch])
@@ -202,7 +202,7 @@ strip_prefix(_, _) -> Err(Mismatch)
 # Both accumulators are reversed. A separator match always consumes
 # at least its first byte.
 split_into : (List(U8), (U8, List(U8)), List(U8), List(Str)) -> List(Str)
-split_into([byte, *rest], (first, more), piece, pieces) if byte == first -> (
+split_into([byte, *rest], (first, more), piece, pieces) if byte == first then (
   if strip_prefix(rest, more) is Ok(after)
     then split_into(after, (first, more), [], [Str(piece.reverse()), *pieces])
     else split_into(rest, (first, more), [byte, *piece], pieces)
@@ -227,8 +227,9 @@ literal_byte('\n', _) -> ['\\', 'n']
 literal_byte('\r', _) -> ['\\', 'r']
 literal_byte('\t', _) -> ['\\', 't']
 literal_byte(0, _) -> ['\\', '0']
-literal_byte(byte, _) if byte < 32 | byte == 127 -> ['\\', 'u', '{', hex_digit(byte / 16), hex_digit(byte % 16), '}']
-literal_byte(byte, _) -> [byte]
+literal_byte(byte, _)
+  if byte < 32 | byte == 127 then ['\\', 'u', '{', hex_digit(byte / 16), hex_digit(byte % 16), '}']
+  else [byte]
 
 hex_digit : U8 -> U8
 hex_digit(digit) -> "0123456789abcdef".to_utf8().get(digit.to_nat()).ok_or(0)

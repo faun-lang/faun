@@ -425,7 +425,7 @@ count ran out, written first:
 
 ```ruby ignore
 adler_bytes(low, high, 0, bytes) -> adler_bytes(low % 65521, high % 65521, adler_run, bytes)
-adler_bytes(low, high, left, [a, b, c, d, e, f, g, h, *rest]) if left >= 8 -> (
+adler_bytes(low, high, left, [a, b, c, d, e, f, g, h, *rest]) if left >= 8 then (
   s1 = low + U64.of_u8(a)
   …
 ```

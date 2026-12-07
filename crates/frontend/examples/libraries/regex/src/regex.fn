@@ -330,7 +330,7 @@ text_search(regex) -> regex.string_search.ok_or(regex.byte_search)
 
 # `state` changed by each match of `regex` in `bytes`, leftmost first.
 folded : (Search, List(U8), s, (s, Match) -> s) -> s
-folded(regex, bytes, state, f) if complete(regex.forward) & complete(regex.reverse) & !regex.starts_anchored -> (
+folded(regex, bytes, state, f) if complete(regex.forward) & complete(regex.reverse) & !regex.starts_anchored then (
   starts = starts_in(regex.reverse.table, bytes, bytes.len(), U32.wrap(start(regex.reverse)), [])
   matches_in(regex.forward.table, U32.wrap(start(regex.forward)), bytes, starts, starts.len(), 0, none(bytes), state, f)
 )
@@ -528,8 +528,9 @@ nullable(Not(node)) -> !nullable(node)
 derive : (Node, U8) -> Node
 derive(Bottom | Epsilon, _) -> Bottom
 derive(Class(set), byte) -> if holds(set, byte) then Epsilon else Bottom
-derive(Concat(a, b), byte) if nullable(a) -> or([concat(derive(a, byte), b), derive(b, byte)])
-derive(Concat(a, b), byte) -> concat(derive(a, byte), b)
+derive(Concat(a, b), byte)
+  if nullable(a) then or([concat(derive(a, byte), b), derive(b, byte)])
+  else concat(derive(a, byte), b)
 derive(Or(nodes), byte) -> or(nodes.map(|node| derive(node, byte)))
 derive(And(nodes), byte) -> and(nodes.map(|node| derive(node, byte)))
 derive(Not(node), byte) -> complement(derive(node, byte))
@@ -611,7 +612,7 @@ and(nodes) -> (
 
 # A sorted list with each run of equal members one.
 deduped : List(Node) -> List(Node)
-deduped([a, b, *rest]) if a == b -> deduped([b, *rest])
+deduped([a, b, *rest]) if a == b then deduped([b, *rest])
 deduped([a, *rest]) -> [a, *deduped(rest)]
 deduped([]) -> []
 
@@ -719,7 +720,7 @@ sequence(bytes, at, built) -> (
 
 # An atom and its repetitions, complemented where `~` comes first.
 complemented : (List(U8), Nat) -> Parsed
-complemented(bytes, at) if bytes.get(at) == Ok('~') -> (
+complemented(bytes, at) if bytes.get(at) == Ok('~') then (
   (inner, after) = complemented(bytes, at + 1)?
   Ok((complement(inner), after))
 )
@@ -793,10 +794,11 @@ group(bytes, from, opened) -> (
 
 # How many bytes the UTF-8 scalar `lead` begins holds.
 width_of : U8 -> Nat
-width_of(lead) if lead < 0xc0 -> 1
-width_of(lead) if lead < 0xe0 -> 2
-width_of(lead) if lead < 0xf0 -> 3
-width_of(_) -> 4
+width_of(lead)
+  if lead < 0xc0 then 1
+  if lead < 0xe0 then 2
+  if lead < 0xf0 then 3
+  else 4
 
 # The bytes in order.
 literal : List(U8) -> Node
@@ -845,10 +847,11 @@ held : (Bytes, Nat) -> Result((Spec, Nat), {at: Nat, problem: Problem})
 held(set, at) -> Ok(({ascii: set, others: False, listed: []}, at + 1))
 
 hex : U8 -> Result(Nat, [NotHex])
-hex(digit) if digit.is_digit() -> Ok((digit - '0').to_nat())
-hex(digit) if digit >= 'a' & digit <= 'f' -> Ok((digit - 'a').to_nat() + 10)
-hex(digit) if digit >= 'A' & digit <= 'F' -> Ok((digit - 'A').to_nat() + 10)
-hex(_) -> Err(NotHex)
+hex(digit)
+  if digit.is_digit() then Ok((digit - '0').to_nat())
+  if digit >= 'a' & digit <= 'f' then Ok((digit - 'a').to_nat() + 10)
+  if digit >= 'A' & digit <= 'F' then Ok((digit - 'A').to_nat() + 10)
+  else Err(NotHex)
 
 # A class as written: the ASCII bytes it holds; whether it holds the
 # other scalars, all but those `listed`, or only those `listed`.

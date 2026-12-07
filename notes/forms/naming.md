@@ -58,7 +58,7 @@ type opts into, and offering one makes the type usable in more places:
 ```ruby
 Level : Nat.(
   from_nat : Nat -> Result(Level, [TooHigh])
-  from_nat(n) if n <= 9 -> Ok(Level(n))
+  from_nat(n) if n <= 9 then Ok(Level(n))
   from_nat(_) -> Err(TooHigh)
 
   rung : Level -> Nat

@@ -31,15 +31,17 @@ register(_) -> Err(MalformedInstruction)
 # Offsets carry an explicit sign: "+2" or "-7". A bare number is rejected,
 # as is a sign with nothing after it.
 offset : Str -> Result(Int, [MalformedInstruction])
-offset(text) if text.starts_with("+") & text.len() > 1 ->
-  Nat.from_str(text.drop_prefix("+")).map_ok(Int.of_nat).err_as(MalformedInstruction)
-offset(text) if text.starts_with("-") -> Int.from_str(text).err_as(MalformedInstruction)
-offset(_) -> Err(MalformedInstruction)
+offset(text)
+  if text.starts_with("+") & text.len() > 1 then
+    Nat.from_str(text.drop_prefix("+")).map_ok(Int.of_nat).err_as(MalformedInstruction)
+  if text.starts_with("-") then Int.from_str(text).err_as(MalformedInstruction)
+  else Err(MalformedInstruction)
 
 # The conditional jumps name their register with a comma after it.
 tested : Str -> Result(Register, [MalformedInstruction])
-tested(text) if text.ends_with(",") -> register(text.drop_suffix(","))
-tested(_) -> Err(MalformedInstruction)
+tested(text)
+  if text.ends_with(",") then register(text.drop_suffix(","))
+  else Err(MalformedInstruction)
 
 instruction : List(Str) -> Result(Instruction, [MalformedInstruction])
 instruction(["hlf", name]) -> Ok(Half(register(name)?))
@@ -78,11 +80,12 @@ execute(JumpIfOne(name, by), machine) ->
 # A jump before the first instruction has a negative address, which is no
 # natural; it halts the machine as running off the end does.
 run : (List(Instruction), Int, Machine) -> Machine
-run(program, at, machine) if Nat.from_int(at) is Ok(index) & program.get(index) is Ok(next) -> (
-  (after, by) = execute(next, machine)
-  run(program, at + by, after)
-)
-run(_, _, machine) -> machine
+run(program, at, machine)
+  if Nat.from_int(at) is Ok(index) & program.get(index) is Ok(next) then (
+    (after, by) = execute(next, machine)
+    run(program, at + by, after)
+  )
+  else machine
 
 boot : (List(Instruction), Nat) -> Machine
 boot(program, a) -> run(program, 0, {a, b: 0})

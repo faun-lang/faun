@@ -10,10 +10,11 @@ Rule : [Rule(List(U8), List(U8))]
 
 # Keep the puzzle's ASCII letters and digits, without interpreting elements.
 molecule : Str -> Result(List(U8), [EmptyMolecule, MalformedMolecule])
-molecule(text) if text.is_empty() -> Err(EmptyMolecule)
-molecule(text) if !text.to_utf8().all(|byte| byte.is_ascii_letter() | byte.is_digit()) ->
-  Err(MalformedMolecule)
-molecule(text) -> Ok(text.to_utf8())
+molecule(text)
+  if text.is_empty() then Err(EmptyMolecule)
+  if !text.to_utf8().all(|byte| byte.is_ascii_letter() | byte.is_digit()) then
+    Err(MalformedMolecule)
+  else Ok(text.to_utf8())
 
 parse_rule : Str -> Result(Rule, _)
 parse_rule(line) -> rule_parts(line.split(" => "))
@@ -44,7 +45,7 @@ replace_each(rule, before, after is [byte, *rest], found) -> (
 )
 
 replace_here : (Rule, List(U8), List(U8), List(List(U8))) -> List(List(U8))
-replace_here(Rule(from, to), before, after, found) if after.take(from.len()) == from ->
+replace_here(Rule(from, to), before, after, found) if after.take(from.len()) == from then
   [before.reverse().concat(to).concat(after.drop(from.len())), *found]
 replace_here(_, _, _, found) -> found
 
@@ -70,7 +71,7 @@ merge_work : (Work, Work) -> Work
 merge_work(Empty, right) -> right
 merge_work(left, Empty) -> left
 merge_work(Queued(f, steps, text, left, right), Queued(g, other_steps, other, other_left, other_right))
-  if (f, text.len()) <= (g, other.len()) ->
+  if (f, text.len()) <= (g, other.len()) then
   Queued(f, steps, text, merge_work(right, Queued(g, other_steps, other, other_left, other_right)), left)
 merge_work(left, Queued(f, steps, text, before, after)) ->
   Queued(f, steps, text, merge_work(left, after), before)
@@ -103,20 +104,22 @@ remaining(text, limits) -> (
 )
 
 offer : (List(U8), Nat, Bounds, Search) -> Search
-offer(text, steps, _, state) if state.seen.get(text).ok_or(steps + 1) <= steps -> state
-offer(text, _, limits, state) if limits.bytes == 0 & text.len() > 1 -> state
-offer(text, _, limits, state) if limits.weight == 0 & weight(text) > 1 -> state
-# If no forward RHS contains e, the initial electron disappears on the first
-# step and can never occur inside a later molecule.
-offer(text, _, limits, state) if limits.electron_only & text != ['e'] & text.contains('e') -> state
-offer(text, steps, limits, state) ->
-  {work: merge_work(Queued(steps + remaining(text, limits), steps, text, Empty, Empty), state.work),
-   seen: state.seen.insert(text, steps)}
+offer(text, steps, limits, state)
+  if state.seen.get(text).ok_or(steps + 1) <= steps then state
+  if limits.bytes == 0 & text.len() > 1 then state
+  if limits.weight == 0 & weight(text) > 1 then state
+  # If no forward RHS contains e, the initial electron disappears on the first
+  # step and can never occur inside a later molecule.
+  if limits.electron_only & text != ['e'] & text.contains('e') then state
+  else
+    {work: merge_work(Queued(steps + remaining(text, limits), steps, text, Empty, Empty), state.work),
+     seen: state.seen.insert(text, steps)}
 
 expand : (List(Rule), Bounds, List(U8), Nat, Search) -> Search
-expand(_, _, text, steps, state) if state.seen.get(text).ok_or(steps) < steps -> state
-expand(reverse_rules, limits, text, steps, state) ->
-  products(reverse_rules, text).to_list().fold(state, |next, made| offer(made, steps + 1, limits, next))
+expand(reverse_rules, limits, text, steps, state)
+  if state.seen.get(text).ok_or(steps) < steps then state
+  else
+    products(reverse_rules, text).to_list().fold(state, |next, made| offer(made, steps + 1, limits, next))
 
 search : (List(Rule), Bounds, Work, Map(List(U8), Nat), Nat) -> Result(Nat, [Unfabricable, SearchLimit])
 search(_, _, Empty, _, _) -> Err(Unfabricable)

@@ -22,8 +22,9 @@ put!(values, key, value) -> (
 
 # `values` with room for `count`.
 with_room : (Held(a), Nat) -> Held(a)
-with_room(values, count) if count <= values.len() -> values
-with_room(values, count) -> values.concat(List.range(count - values.len()).map(|_| Err(Missing)))
+with_room(values, count)
+  if count <= values.len() then values
+  else values.concat(List.range(count - values.len()).map(|_| Err(Missing)))
 expect with_room([Ok("a")], 3) == [Ok("a"), Err(Missing), Err(Missing)]
 expect with_room([Ok("a"), Ok("b")], 1) == [Ok("a"), Ok("b")]
 

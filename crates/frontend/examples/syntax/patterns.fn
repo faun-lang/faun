@@ -134,7 +134,7 @@ expect three_byte([0xe0, 0xa0, 0x80]) & !three_byte([0xe0, 0x9f, 0x80]) & three_
 # A range in a constructor, beside a guard, and in each of an or-pattern's
 # alternatives, which are a row each.
 reading : [Level(Nat), Off] -> Nat
-reading(Level(0..9)) if True -> 0
+reading(Level(0..9)) if True then 0
 reading(Level(n)) -> n
 reading(Off) -> 99
 
@@ -169,7 +169,7 @@ expect [(1, 2), (3, 4)].map(|(a, b)| a * b) == [2, 12]
 merge : (List(Nat), List(Nat)) -> List(Nat)
 merge([], right) -> right
 merge(left, []) -> left
-merge([x, *xs], right is [y, *_]) if x <= y -> [x, *merge(xs, right)]
+merge([x, *xs], right is [y, *_]) if x <= y then [x, *merge(xs, right)]
 merge(left is [_, *_], [y, *ys]) -> [y, *merge(left, ys)]
 
 expect merge([1, 4, 6], [2, 3, 7]) == [1, 2, 3, 4, 6, 7]

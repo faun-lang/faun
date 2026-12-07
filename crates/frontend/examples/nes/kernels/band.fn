@@ -1,11 +1,9 @@
 # Count the bytes inside a band and the ones at either edge, many times over.
 inside : U8 -> U8
-inside(x) if x >= 64 & x < 192 -> 1
-inside(_) -> 0
+inside(x) -> if x >= 64 & x < 192 then 1 else 0
 
 edge : U8 -> U8
-edge(x) if x < 16 | x >= 240 -> 1
-edge(_) -> 0
+edge(x) -> if x < 16 | x >= 240 then 1 else 0
 
 scan : (Nat, U8, U8) -> U8
 scan(256, _, hits) -> hits

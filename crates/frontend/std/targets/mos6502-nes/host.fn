@@ -139,14 +139,12 @@ Buttons : [Buttons(U8)].(
 # memory is below, so there a read is 0 and a write does nothing.
 Bus : [Bus].(
   read! : (Bus, U16) => U8
-  read!(_, at) if at < registers -> 0
-  read!(_, at) -> peek!(at)
+  read!(_, at) -> if at < registers then 0 else peek!(at)
 
   # A write to an address not known until the program runs reads it first,
   # which some registers notice.
   write! : (Bus, U16, U8) => {}
-  write!(_, at, _) if at < registers -> {}
-  write!(_, at, value) -> poke!(at, value)
+  write!(_, at, value) -> if at < registers then {} else poke!(at, value)
 )
 
 registers : U16

@@ -151,7 +151,7 @@ step costs a jump and millions of steps run in constant stack:
 ```ruby
 summed : (List(Nat), Nat) -> Nat
 summed([], total) -> total
-summed([x, *xs], total) if x > 100 -> summed(xs, total)
+summed([x, *xs], total) if x > 100 then summed(xs, total)
 summed([x, *xs], total) -> summed(xs, total + x)
 ```
 

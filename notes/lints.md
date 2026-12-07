@@ -72,8 +72,9 @@ Not built:
 - **A conversion where a numeral would do,** `Int.of_nat(3)` where the
   type is known, written `3`.
 - **Redundant parentheses,** and a doubled prefix, `!!c` or `--x`.
-- **A ternary as a condition,** `if if a then b else c then …`, which
-  reads but should be parenthesized.
+- **Neighbouring clauses with the same head,** written as one whose
+  conditions share it. See
+  [conditions](forms/pattern-matching.md#conditions).
 - **Clauses alike but for the constructor they match,** written as one
   clause of an or-pattern: `outcome(Won(fight)) -> [fight]` and
   `outcome(Going(fight)) -> [fight]` are `outcome(Won(fight) |

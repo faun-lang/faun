@@ -106,8 +106,7 @@ energy([body, *rest]) -> (
 # How many steps to take, held in 32 bits as a C program would hold it in
 # a fixed word: the game's workload is 50,000,000. A count past that word
 # is rejected rather than wrapped.
-step_count(n) if n < 4294967296 -> Ok(U32.of_nat(n))
-step_count(_) -> Err(OutOfBounds)
+step_count(n) -> if n < 4294967296 then Ok(U32.of_nat(n)) else Err(OutOfBounds)
 
 app(input) -> (
   n = step_count(Nat.from_str(input.args.get(1)?)?)?

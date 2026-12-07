@@ -1,12 +1,12 @@
 # Look for a byte among 256, from the first, for many bytes.
 fill : (List(U8), Nat) -> List(U8)
-fill(bytes, at) if at >= bytes.len() -> bytes
-fill(bytes, at) -> fill(bytes.put(at, U8.wrap(at) * 7), at + 1)
+fill(bytes, at) -> if at >= bytes.len() then bytes else fill(bytes.put(at, U8.wrap(at) * 7), at + 1)
 
 find : (List(U8), Nat, U8) -> Nat
-find(bytes, at, _) if at >= bytes.len() -> at
-find(bytes, at, wanted) if bytes.get(at).ok_or(0) == wanted -> at
-find(bytes, at, wanted) -> find(bytes, at + 1, wanted)
+find(bytes, at, wanted)
+  if at >= bytes.len() then at
+  if bytes.get(at).ok_or(0) == wanted then at
+  else find(bytes, at + 1, wanted)
 
 seek : (List(U8), U8, U8) -> U8
 seek(_, 0, sum) -> sum

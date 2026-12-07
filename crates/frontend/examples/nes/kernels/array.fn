@@ -1,11 +1,13 @@
 # Fill 256 bytes and add them up, many times over.
 fill : (List(U8), Nat, U8) -> List(U8)
-fill(bytes, at, _) if at >= bytes.len() -> bytes
-fill(bytes, at, seed) -> fill(bytes.put(at, U8.wrap(at) * 7 + seed), at + 1, seed)
+fill(bytes, at, seed)
+  if at >= bytes.len() then bytes
+  else fill(bytes.put(at, U8.wrap(at) * 7 + seed), at + 1, seed)
 
 total : (List(U8), Nat, U16) -> U16
-total(bytes, at, sum) if at >= bytes.len() -> sum
-total(bytes, at, sum) -> total(bytes, at + 1, sum + U16.wrap(bytes.get(at).ok_or(0)))
+total(bytes, at, sum)
+  if at >= bytes.len() then sum
+  else total(bytes, at + 1, sum + U16.wrap(bytes.get(at).ok_or(0)))
 
 rounds : (List(U8), U8, U16) -> U16
 rounds(_, 0, sum) -> sum

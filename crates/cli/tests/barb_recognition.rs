@@ -206,7 +206,7 @@ fn near_misses_run_their_bodies() {
     }
     source.push_str(
         "clearing : (U32, Nat) -> Nat
-        clearing(x, n) if x == 0 -> n
+        clearing(x, n) if x == 0 then n
         clearing(x, n) -> clearing(x & (x - 1), n + 1)
 
         ",

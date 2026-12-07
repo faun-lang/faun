@@ -78,7 +78,7 @@ opening!(path, mode, tries) -> (
 
 opening_again! : (List(U8), Mode, Nat, Result(Handle, Nat)) => Result(File, OpenError)
 opening_again!(_, _, _, Ok(handle)) -> Ok(File(handle))
-opening_again!(path, mode, Succ(tries), Err(code)) if is_passing(code) -> opening!(path, mode, tries)
+opening_again!(path, mode, Succ(tries), Err(code)) if is_passing(code) then opening!(path, mode, tries)
 opening_again!(_, _, _, Err(code)) -> Err(open_error(code))
 
 # An open file: what `Files.open!` returns, and the program's to close.

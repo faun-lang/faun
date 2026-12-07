@@ -45,7 +45,7 @@ main!(host) -> (
 
 ## Host
 
-`main!` is passed the program's one `Host`, and is `Host -> []` whether or
+`main!` is passed the program's one `Host`, and is `Host => []` whether or
 not it says so. The target's package says that in Faun, with a `start!` that
 passes `main!` a `Host`. `Host`'s constructor is private to that package, whose
 root is mounted at `std.host`, so no program can make one. Every effect is

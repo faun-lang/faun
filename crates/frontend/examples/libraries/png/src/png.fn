@@ -301,7 +301,7 @@ chunks(file, at, parts) -> (
     "tRNS" then chunks(file, next, {transparency: body, *parts})
     "IHDR" then Err(BadHeader)
     # A capital first letter marks a chunk no decoder may skip.
-    _ then if file.get(at + 4).ok_or(0).is_ascii_upper() then Err(UnknownCriticalChunk(chunk.kind))
+    _ if file.get(at + 4).ok_or(0).is_ascii_upper() then Err(UnknownCriticalChunk(chunk.kind))
       else chunks(file, next, parts)
   )
 )
@@ -317,8 +317,8 @@ format_of(info, palette, transparency) -> (
   if palette.len() % 3 != 0 | entries > 256 return Err(BadPalette)
   if info.color_type == Indexed & entries == 0 return Err(BadPalette)
   key = info.color_type is (
-    Grey then if transparency.len() >= 2 then [big_endian2(transparency, 0)] else []
-    Rgb then if transparency.len() >= 6 then [big_endian2(transparency, 0), big_endian2(transparency, 2), big_endian2(transparency, 4)] else []
+    Grey if transparency.len() >= 2 then [big_endian2(transparency, 0)] else []
+    Rgb if transparency.len() >= 6 then [big_endian2(transparency, 0), big_endian2(transparency, 2), big_endian2(transparency, 4)] else []
     _ then []
   )
   if info.color_type == Indexed & transparency.len() > entries return Err(BadTransparency)
@@ -331,9 +331,9 @@ format_of(info, palette, transparency) -> (
   ] else [0, 0, 0, 255])
   # tRNS gives an image without alpha an alpha channel.
   color = info.color_type is (
-    Grey then if key == [] then Grey else GreyAlpha
-    Rgb then if key == [] then Rgb else Rgba
-    Indexed then if transparency == [] then Rgb else Rgba
+    Grey if key == [] then Grey else GreyAlpha
+    Rgb if key == [] then Rgb else Rgba
+    Indexed if transparency == [] then Rgb else Rgba
     GreyAlpha then GreyAlpha
     Rgba then Rgba
   )
@@ -447,7 +447,9 @@ paeth(a, b, c) -> (
   pa = distance(y, z)
   pb = distance(x, z)
   pc = distance(x + y, z * 2)
-  if pa <= pb & pa <= pc then a else if pb <= pc then b else c
+  if pa <= pb & pa <= pc then a
+  if pb <= pc then b
+  else c
 )
 expect paeth(10, 20, 15) == 15 & paeth(10, 20, 5) == 20 & paeth(10, 20, 30) == 10
 

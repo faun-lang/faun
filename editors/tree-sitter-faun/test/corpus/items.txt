@@ -228,7 +228,7 @@ Maybe(a) : [None, Some(a)].(
 A guarded clause and its body
 ========================================
 
-f(x) if x > 0 -> (
+f(x) if x > 0 then (
   log!(x)
   [y, *rest] = x
   {a, b: c, *} = y
@@ -246,51 +246,51 @@ f(x) if x > 0 -> (
     (guard
       (binary_expression
         (identifier)
-        (number)))
-    (block
-      (call_expression
-        (effect_identifier)
-        (arguments
-          (identifier)))
-      (binding
-        (list
-          (identifier)
-          (rest
+        (number))
+      (block
+        (call_expression
+          (effect_identifier)
+          (arguments
             (identifier)))
-        (identifier))
-      (binding
-        (record
-          (field
-            (identifier))
-          (field
+        (binding
+          (list
             (identifier)
-            (identifier))
-          (rest))
-        (identifier))
-      (binary_expression
+            (rest
+              (identifier)))
+          (identifier))
+        (binding
+          (record
+            (field
+              (identifier))
+            (field
+              (identifier)
+              (identifier))
+            (rest))
+          (identifier))
         (binary_expression
           (binary_expression
-            (unary_expression
-              (identifier))
-            (number))
-          (call_expression
-            (field_expression
+            (binary_expression
+              (unary_expression
+                (identifier))
+              (number))
+            (call_expression
               (field_expression
-                (try_expression
+                (field_expression
+                  (try_expression
+                    (identifier))
                   (identifier))
                 (identifier))
-              (identifier))
-            (arguments
-              (lambda
-                (lambda_parameters
-                  (identifier)
-                  (call_expression
-                    (type_identifier)
-                    (arguments
-                      (identifier))))
-                (identifier)))))
-        (unary_expression
-          (identifier))))))
+              (arguments
+                (lambda
+                  (lambda_parameters
+                    (identifier)
+                    (call_expression
+                      (type_identifier)
+                      (arguments
+                        (identifier))))
+                  (identifier)))))
+          (unary_expression
+            (identifier)))))))
 
 ========================================
 Sections
@@ -338,10 +338,10 @@ f(gear) -> gear.filter(.broken.not()).map(.cost, .items.all(.ok()))
 Patterns
 ========================================
 
-f([x, *r], {a, *}) if x.p(|y| y) ^ !a ->
+f([x, *r], {a, *}) if x.p(|y| y) ^ !a then
   r
 f(_, _) if
-  (a, b) == c -> 0
+  (a, b) == c then 0
 
 ---
 
@@ -370,8 +370,8 @@ f(_, _) if
                 (identifier))
               (identifier))))
         (unary_expression
-          (identifier))))
-    (identifier))
+          (identifier)))
+      (identifier)))
   (clause
     (call_expression
       (identifier)
@@ -383,8 +383,8 @@ f(_, _) if
         (tuple
           (identifier)
           (identifier))
-        (identifier)))
-    (number)))
+        (identifier))
+      (number))))
 
 ========================================
 Ranges
@@ -559,7 +559,7 @@ Blocks stand wherever an expression does
 f(x) if (
   y = x
   y > 0
-) -> [x].map(|z| (
+) then [x].map(|z| (
   w = (
     v = z
     v
@@ -586,28 +586,28 @@ expect (
           (identifier))
         (binary_expression
           (identifier)
-          (number))))
-    (call_expression
-      (field_expression
-        (list
-          (identifier))
-        (identifier))
-      (arguments
-        (lambda
-          (lambda_parameters
+          (number)))
+      (call_expression
+        (field_expression
+          (list
             (identifier))
-          (block
-            (binding
-              (identifier)
-              (block
-                (binding
-                  (identifier)
-                  (identifier))
-                (identifier)))
-            (tuple
-              (identifier)
+          (identifier))
+        (arguments
+          (lambda
+            (lambda_parameters
+              (identifier))
+            (block
+              (binding
+                (identifier)
+                (block
+                  (binding
+                    (identifier)
+                    (identifier))
+                  (identifier)))
               (tuple
-                (identifier))))))))
+                (identifier)
+                (tuple
+                  (identifier)))))))))
   (expect
     (block
       (call_expression

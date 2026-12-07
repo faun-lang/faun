@@ -1,0 +1,7 @@
+error: type `Nat` has no constructor `Big`
+ --> a_mistake_in_a_shared_head_is_reported_once.fn:2:6
+  |
+1 | size : Nat -> Str
+  |        --- expected because of this parameter type
+2 | size(Big(n))
+  |      ^^^^^^

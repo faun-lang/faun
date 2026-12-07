@@ -107,15 +107,17 @@ identifier(name) -> (
 )
 
 spelled_byte : (U8, U8) -> Str
-spelled_byte(byte, _) if byte >= 65 & byte <= 90 -> Str.from_ascii([byte + 32]).ok_or("")
-spelled_byte(byte, _) if (byte >= 97 & byte <= 122) | (byte >= 48 & byte <= 57) -> Str.from_ascii([byte]).ok_or("")
+spelled_byte(byte, _)
+  if byte >= 65 & byte <= 90 then Str.from_ascii([byte + 32]).ok_or("")
+  if (byte >= 97 & byte <= 122) | (byte >= 48 & byte <= 57) then Str.from_ascii([byte]).ok_or("")
 spelled_byte(43, _) -> "_plus_"
-spelled_byte(45, next) if next >= 48 & next <= 57 -> "_minus_"
+spelled_byte(45, next) if next >= 48 & next <= 57 then "_minus_"
 spelled_byte(_, _) -> "_"
 
 collapsed : Str -> Str
-collapsed(text) if text.split("__").len() > 1 -> collapsed(text.split("__").join("_"))
-collapsed(text) -> text
+collapsed(text)
+  if text.split("__").len() > 1 then collapsed(text.split("__").join("_"))
+  else text
 
 expect identifier("America/Port-au-Prince") == "america_port_au_prince"
 expect identifier("Etc/GMT+5") == "etc_gmt_plus_5"

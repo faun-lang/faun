@@ -98,7 +98,7 @@ State = (U32, U32, U32, U32, U32, U32, U32, U32)
 # Every whole block of `bytes` mixed into `state`, and the bytes left
 # over, fewer than a block. Each block is a view of `bytes`, not a copy.
 blocks : (State, List(U8)) -> (State, List(U8))
-blocks(state, bytes) if bytes.len() >= 64 -> blocks(compress(state, bytes.take(64)), bytes.drop(64))
+blocks(state, bytes) if bytes.len() >= 64 then blocks(compress(state, bytes.take(64)), bytes.drop(64))
 blocks(state, rest) -> (state, rest)
 
 # The message's last bytes padded to whole blocks: a one bit, as few
@@ -140,10 +140,11 @@ round((a, b, c, d, e, f, g, h), (k, w)) -> (
 # The block's 16 words, each four bytes most significant first, grown to
 # 64, each word after the 16th mixed from four before it.
 schedule : List(U32) -> List(U32)
-schedule(words) if words.len() >= 64 -> words
-schedule(words) ->
-  schedule(words.append(
-    small_sigma1(back(words, 2)) + back(words, 7) + small_sigma0(back(words, 15)) + back(words, 16)))
+schedule(words)
+  if words.len() >= 64 then words
+  else
+    schedule(words.append(
+      small_sigma1(back(words, 2)) + back(words, 7) + small_sigma0(back(words, 15)) + back(words, 16)))
 
 # The word `n` from the end of `words`.
 back : (List(U32), Nat) -> U32

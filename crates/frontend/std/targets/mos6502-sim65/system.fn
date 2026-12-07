@@ -46,8 +46,7 @@ argument : (Nat, Nat) -> U8
 
 # No error is more than 4095, so an answer that near the top of a word is one.
 outcome : Nat -> Result(Nat, Nat)
-outcome(answer) if answer < 61441 -> Ok(answer)
-outcome(answer) -> Err(65535 - (answer - 1))
+outcome(answer) -> if answer < 61441 then Ok(answer) else Err(65535 - (answer - 1))
 
 # What an answer opened, where the system answered one by opening something.
 opened : Nat -> Result(Handle, Nat)
@@ -73,10 +72,11 @@ path : Str -> Result(List(U8), OpenError)
 path(name) -> checked(name.to_utf8())
 
 checked : List(U8) -> Result(List(U8), OpenError)
-checked(name) if name.contains(0) -> Err(Other(22))
-checked(name) if name.len() > 1023 -> Err(Other(36))
-checked(name) if escapes(name) -> Err(Escapes)
-checked(name) -> Ok(name.append(0))
+checked(name)
+  if name.contains(0) then Err(Other(22))
+  if name.len() > 1023 then Err(Other(36))
+  if escapes(name) then Err(Escapes)
+  else Ok(name.append(0))
 
 # Whether a name reaches above where the program runs: from the root, or by
 # a `..` among the parts its slashes make. sim65 opens what it is passed, so

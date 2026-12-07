@@ -5,9 +5,9 @@ error: mismatched types
     |                       ------- ^^^^^^^^^ expected one type, found another
     |                       |
     |                       this method needs another type
-   ::: std/list.fn:265:3
+   ::: std/list.fn:266:3
     |
-265 |   try_map : (List(a), a -> Result(b, e)) -> Result(List(b), e)
+266 |   try_map : (List(a), a -> Result(b, e)) -> Result(List(b), e)
     |   ------------------------------------------------------------ method defined here
     |
     = note: expected `U8 -> …`

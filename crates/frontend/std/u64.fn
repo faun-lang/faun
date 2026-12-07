@@ -74,14 +74,14 @@ U64 : Nat.(
   # The bits moved up by `amount`, those past the top lost: zero where
   # `amount` is the width or more.
   shift_left : (U64, Nat) -> U64
-  shift_left(U64(a), amount) if amount < 64 -> of_nat(a * 2.pow(amount))
+  shift_left(U64(a), amount) if amount < 64 then of_nat(a * 2.pow(amount))
   shift_left(_, _) -> U64(0)
   expect U64.of_nat(0x8000000000000001).shift_left(1) == 2
   expect U64.of_nat(1).shift_left(64) == 0
 
   # The bits moved down by `amount`, those below the bottom lost.
   shift_right : (U64, Nat) -> U64
-  shift_right(U64(a), amount) if amount < 64 -> U64(a / 2.pow(amount))
+  shift_right(U64(a), amount) if amount < 64 then U64(a / 2.pow(amount))
   shift_right(_, _) -> U64(0)
   expect U64.of_nat(0x8000000000000001).shift_right(63) == 1
 
@@ -176,8 +176,7 @@ U64 : Nat.(
   # bits a `U64` takes is read from the test, and one past the largest is
   # a number no machine word holds to compare with.
   from_nat : Nat -> Result(U64, [TooBig])
-  from_nat(n) if n <= 0xffffffffffffffff -> Ok(U64(n))
-  from_nat(_) -> Err(TooBig)
+  from_nat(n) -> if n <= 0xffffffffffffffff then Ok(U64(n)) else Err(TooBig)
   expect U64.from_nat(18446744073709551615) == Ok(0xffffffffffffffff)
   expect U64.from_nat(18446744073709551616) == Err(TooBig)
 

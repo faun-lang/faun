@@ -54,9 +54,9 @@ tick(fight) -> {
 # A spell whose effect is still running cannot be cast again; one whose
 # effect ends this very tick can, since the tick comes first.
 castable : (Fight, Spell) -> Bool
-castable(fight, Shield) if fight.shield > 0 -> False
-castable(fight, Poison) if fight.poison > 0 -> False
-castable(fight, Recharge) if fight.recharge > 0 -> False
+castable(fight, Shield) if fight.shield > 0 then False
+castable(fight, Poison) if fight.poison > 0 then False
+castable(fight, Recharge) if fight.recharge > 0 then False
 castable(fight, spell) -> cost(spell) <= fight.mana
 
 cast : (Fight, Spell) -> Fight
@@ -89,8 +89,7 @@ after_cast(fight, spell, rules) -> (
 )
 
 survived : Fight -> Round
-survived(fight) if fight.hit_points == 0 -> Lost
-survived(fight) -> Going(fight)
+survived(fight) -> if fight.hit_points == 0 then Lost else Going(fight)
 
 # Every way one round can go from `fight`, wins and fights still going.
 rounds : (Fight, Rules) -> List(Fight)
@@ -98,7 +97,7 @@ rounds(fight, rules) -> (
   drained = {hit_points: fight.hit_points - rules.drain, *fight}
   ticked = tick(drained)
   if drained.hit_points == 0 then []
-  else if ticked.boss == 0 then [ticked]
+  if ticked.boss == 0 then [ticked]
   else spells.filter(|spell| castable(ticked, spell)).flat_map(|spell| outcome(after_cast(ticked, spell, rules)))
 )
 
@@ -111,11 +110,12 @@ outcome(Won(fight) | Going(fight)) -> [fight]
 Queue = {waiting: SortedMap(Nat, List(Fight)), seen: Set(Fight)}
 
 enqueue : (Queue, Fight) -> Queue
-enqueue(queue, fight) if queue.seen.contains(fight) -> queue
-enqueue(queue, fight) -> {
-  waiting: queue.waiting.update_or(fight.spent, [], |held| [fight, *held]),
-  seen: queue.seen.insert(fight),
-}
+enqueue(queue, fight)
+  if queue.seen.contains(fight) then queue
+  else {
+    waiting: queue.waiting.update_or(fight.spent, [], |held| [fight, *held]),
+    seen: queue.seen.insert(fight),
+  }
 
 # What waits once one fight at `spent` is taken out: its others, or no
 # entry where it was the last.
@@ -124,12 +124,13 @@ taken(waiting, spent, []) -> waiting.remove(spent)
 taken(waiting, spent, others) -> waiting.insert(spent, others)
 
 search : (Queue, Rules) -> Result(Nat, [Unwinnable])
-search(queue, rules) if queue.waiting.first() is Ok((spent, [fight, *others])) -> (
-  rest = {waiting: taken(queue.waiting, spent, others), *queue}
-  if fight.boss == 0 then Ok(spent)
-  else search(rounds(fight, rules).fold(rest, enqueue), rules)
-)
-search(_, _) -> Err(Unwinnable)
+search(queue, rules)
+  if queue.waiting.first() is Ok((spent, [fight, *others])) then (
+    rest = {waiting: taken(queue.waiting, spent, others), *queue}
+    if fight.boss == 0 then Ok(spent)
+    else search(rounds(fight, rules).fold(rest, enqueue), rules)
+  )
+  else Err(Unwinnable)
 
 cheapest : (Fight, Rules) -> Result(Nat, [Unwinnable])
 cheapest(start, rules) -> search(enqueue({waiting: SortedMap.empty, seen: Set.empty}, start), rules)
@@ -148,9 +149,10 @@ play(fight, [spell, *rest], rules) -> (
 )
 
 stat : (Str, Str) -> Result(Nat, [MalformedBoss])
-stat(line, label) if line.starts_with(label.concat(": ")) ->
-  Nat.from_str(line.drop_prefix(label.concat(": "))).err_as(MalformedBoss)
-stat(_, _) -> Err(MalformedBoss)
+stat(line, label)
+  if line.starts_with(label.concat(": ")) then
+    Nat.from_str(line.drop_prefix(label.concat(": "))).err_as(MalformedBoss)
+  else Err(MalformedBoss)
 
 boss : Str -> Result({hit_points: Nat, damage: Nat}, [MalformedBoss])
 boss(input) -> stats(input.trim().lines())

@@ -72,8 +72,7 @@ proptest_minimize(value, prop, shrink, left) -> (
 # The first candidate the property rejects, if any.
 proptest_refute : (List(a), a -> Bool) -> Result(a, [Exhausted])
 proptest_refute([], prop) -> Err(Exhausted)
-proptest_refute([c, *rest], prop) if prop(c) -> proptest_refute(rest, prop)
-proptest_refute([c, *rest], prop) -> Ok(c)
+proptest_refute([c, *rest], prop) -> if prop(c) then proptest_refute(rest, prop) else Ok(c)
 
 # Draw a `Nat` in `0 ..= bound`.
 gen_nat : (Pcg32, Nat) -> (Nat, Pcg32)

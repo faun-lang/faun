@@ -50,7 +50,7 @@ written!(host, _, _) -> (
 
 # The module and the root module, or why there are none.
 generated : (Str, Str, (Str, List(U8)), (List(Str), Str)) -> Result((Str, Str), Str)
-generated(release, version, _, _) if release != version -> Err("Jiff's bundle is release ${release}, the IANA files ${version}")
+generated(release, version, _, _) if release != version then Err("Jiff's bundle is release ${release}, the IANA files ${version}")
 generated(release, _, (index, data), (links, root)) -> (
   entries = entries(index)
   aliased = links.map(|line| line.split("\t").filter(|part| !part.is_empty()).last().ok_or(""))

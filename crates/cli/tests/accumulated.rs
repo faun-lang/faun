@@ -33,8 +33,8 @@ masked([x, *rest]) -> masked(rest) & (x | 0xf0)
 
 mixed : List(U64) -> U64
 mixed([]) -> 0
-mixed([x, *rest]) if x % 3 == 0 -> mixed(rest)
-mixed([x, *rest]) if x == 1000 -> 12345
+mixed([x, *rest]) if x % 3 == 0 then mixed(rest)
+mixed([x, *rest]) if x == 1000 then 12345
 mixed([x, *rest]) -> mixed(rest) ^ (x * 40503)
 
 # Not one operation, so it must stay a recursion.
@@ -43,7 +43,7 @@ polynomial([]) -> 1
 polynomial([x, *rest]) -> polynomial(rest) * 31 + x
 
 split : Nat -> Nat
-split(n) if n < 2 -> n
+split(n) if n < 2 then n
 split(n) -> split(n - 1) + split(n - 2)
 
 main!(host) -> (

@@ -125,8 +125,9 @@ Int : [Pos(Nat), NegSucc(Nat)].(
 )
 
 signed : (Str, Str) -> Result(Int, [Malformed])
-signed(bare, text) if bare.len() == text.len() -> Nat.from_str(text).map_ok(Int.of_nat)
-signed(bare, _) -> Nat.from_str(bare).map_ok(|n| Int.of_nat(n).neg())
+signed(bare, text)
+  if bare.len() == text.len() then Nat.from_str(text).map_ok(Int.of_nat)
+  else Nat.from_str(bare).map_ok(|n| Int.of_nat(n).neg())
 
 difference : (Nat, Nat) -> Int
 difference(a, 0) -> Pos(a)

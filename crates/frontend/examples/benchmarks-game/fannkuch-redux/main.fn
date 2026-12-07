@@ -28,7 +28,7 @@ turned(perm, r) -> perm.take(r + 1) is (
 # The next permutation in the game's order: the prefix `r + 1` long turned,
 # and where its turns have run out the next longer one; none past the last.
 following : (List(Nat), List(Nat), Nat) -> Result((List(Nat), List(Nat), Nat), [Done])
-following(perm, _, r) if r == perm.len() -> Err(Done)
+following(perm, _, r) if r == perm.len() then Err(Done)
 following(perm, count, r) -> (
   perm = turned(perm, r)
   left = count.get(r).ok_or(1) - 1

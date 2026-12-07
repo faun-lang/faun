@@ -19,7 +19,7 @@ held : File -> List(File)
 held(file) -> [file]
 
 asked! : File => Nat
-asked!(file) if held(file).is_empty() -> 0
+asked!(file) if held(file).is_empty() then 0
 asked!(file) -> (
   closed = file.close!()
   1

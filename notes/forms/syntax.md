@@ -24,7 +24,7 @@ Area = {left: Nat, top: Nat, right: Nat, bottom: Nat}
 merge : (List(Nat), List(Nat)) -> List(Nat)
 merge([], ys) -> ys
 merge(xs, []) -> xs
-merge([x, *xt], [y, *yt]) if x <= y -> [x, *merge(xt, [y, *yt])]
+merge([x, *xt], [y, *yt]) if x <= y then [x, *merge(xt, [y, *yt])]
 merge([x, *xt], [y, *yt]) -> [y, *merge([x, *xt], yt)]
 ```
 

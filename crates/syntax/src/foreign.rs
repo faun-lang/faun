@@ -135,7 +135,7 @@ impl Unexpected<'_> {
             "and" if self.begins_operand(1) => ("operator", "write `&`: `a & b`"),
             "or" if self.begins_operand(1) => ("operator", "write `|`: `a | b`"),
             "elif" | "elsif" | "elseif" if self.expects("`else`") => {
-                ("keyword", "write two words: `else if … then …`")
+                ("keyword", "write `if`: conditions are tried in order")
             }
             _ => return None,
         };

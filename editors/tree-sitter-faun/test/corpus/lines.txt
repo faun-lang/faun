@@ -117,7 +117,7 @@ A where and an if carry a line on
 f : a -> a
   where Show(a)
 f(x)
-  if x > 0 -> x
+  if x > 0 then x
 
 ---
 
@@ -140,8 +140,8 @@ f(x)
     (guard
       (binary_expression
         (identifier)
-        (number)))
-    (identifier)))
+        (number))
+      (identifier))))
 
 ========================================
 A where list's constraints are parted by commas, a line apiece
@@ -327,10 +327,11 @@ f(r) -> (
                 (type_identifier)
                 (arguments
                   (identifier)))
-              (binary_expression
-                (identifier)
-                (number))
-              (identifier))
+              (guard
+                (binary_expression
+                  (identifier)
+                  (number))
+                (identifier)))
             (arm
               (call_expression
                 (type_identifier)
@@ -370,4 +371,105 @@ g(xs) -> (
       (if_line
         (identifier)
         (return_expression
+          (number))))))
+
+========================================
+Conditions are written alike for a value, a clause and an arm
+========================================
+
+f(x)
+  if a then 1
+  if b then 2
+  else 3
+g(x) -> (
+  y =
+    if a then 1
+    if b return 2
+    else 3
+  if a return 4
+  if a then 1
+  if b then 2
+  else return 3
+)
+h(x) -> x is (
+  A if a then 1
+    if b then 2
+  B if a then 1
+    else 2
+  C then 3
+)
+
+---
+
+(source_file
+  (clause
+    (call_expression
+      (identifier)
+      (arguments
+        (identifier)))
+    (guard
+      (identifier)
+      (number))
+    (guard
+      (identifier)
+      (number))
+    (otherwise
+      (number)))
+  (clause
+    (call_expression
+      (identifier)
+      (arguments
+        (identifier)))
+    (block
+      (binding
+        (identifier)
+        (if_expression
+          (guard
+            (identifier)
+            (number))
+          (guard
+            (identifier)
+            (return_expression
+              (number)))
+          (otherwise
+            (number))))
+      (if_line
+        (identifier)
+        (return_expression
+          (number)))
+      (if_expression
+        (guard
+          (identifier)
+          (number))
+        (guard
+          (identifier)
+          (number))
+        (otherwise
+          (return_expression
+            (number))))))
+  (clause
+    (call_expression
+      (identifier)
+      (arguments
+        (identifier)))
+    (is_expression
+      (identifier)
+      (arms
+        (arm
+          (type_identifier)
+          (guard
+            (identifier)
+            (number))
+          (guard
+            (identifier)
+            (number)))
+        (arm
+          (type_identifier)
+          (guard
+            (identifier)
+            (number))
+          (otherwise
+            (number)))
+        (arm
+          (type_identifier)
           (number))))))

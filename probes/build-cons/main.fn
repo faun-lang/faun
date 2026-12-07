@@ -5,8 +5,7 @@ package {}
 import std.host {Host}
 
 built : (Nat, Nat) -> List(Nat)
-built(i, n) if i >= n -> []
-built(i, n) -> [i * i % 1000, *built(i + 1, n)]
+built(i, n) -> if i >= n then [] else [i * i % 1000, *built(i + 1, n)]
 
 main! : Host => []
 main!(host) -> (

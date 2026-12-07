@@ -196,9 +196,9 @@ TimeZone : [
     fits_before = info(tz, local - before.seconds()).offset == before
     fits_after = info(tz, local - after.seconds()).offset == after
     if before == after then Unambiguous(before)
-    else if fits_before & fits_after then Fold(before, after)
-    else if fits_before then Unambiguous(before)
-    else if fits_after then Unambiguous(after)
+    if fits_before & fits_after then Fold(before, after)
+    if fits_before then Unambiguous(before)
+    if fits_after then Unambiguous(after)
     else Gap(before, after)
   )
 
@@ -232,7 +232,7 @@ zone_type_at({initial, transitions, rule}, at) -> (
 
 # The transitions at or before `at`, latest first, and those after it.
 split_at_moment : (List(Transition), Int, List(Transition)) -> (List(Transition), List(Transition))
-split_at_moment([next, *rest], at, passed) if next.at <= at -> split_at_moment(rest, at, [next, *passed])
+split_at_moment([next, *rest], at, passed) if next.at <= at then split_at_moment(rest, at, [next, *passed])
 split_at_moment(later, _, passed) -> (passed, later)
 
 # The first moment after `at` the zone's clocks change.
@@ -264,14 +264,15 @@ rule_change_after(tz, at) -> (
 # than `now`, within `weeks` of them.
 earliest_change : (PosixTz, LocalType, Int, Int, Nat) -> Result(Int, [None])
 earliest_change(_, _, _, _, 0) -> Err(None)
-earliest_change(tz, now, from, probe, weeks) if local_type_at(tz, probe) == now ->
-  earliest_change(tz, now, probe, probe + 7 * seconds_per_day, weeks - 1)
-earliest_change(_, _, _, probe, _) -> Ok(probe)
+earliest_change(tz, now, from, probe, weeks)
+  if local_type_at(tz, probe) == now then
+    earliest_change(tz, now, probe, probe + 7 * seconds_per_day, weeks - 1)
+  else Ok(probe)
 
 # The first second in `(low, high]` whose clocks read otherwise than
 # `now`, where `low` reads `now` and `high` does not.
 first_change : (PosixTz, LocalType, Int, Int) -> Int
-first_change(_, _, low, high) if high - low <= 1 -> high
+first_change(_, _, low, high) if high - low <= 1 then high
 first_change(tz, now, low, high) -> (
   middle = low + (high - low) / 2
   if local_type_at(tz, middle) == now then first_change(tz, now, middle, high) else first_change(tz, now, low, middle)
@@ -304,7 +305,7 @@ parse_tzif(bytes) -> (
 
 # The version byte, the counts, and the bytes after the 44-byte header.
 header : List(U8) -> Result((U8, Counts, List(U8)), [Malformed])
-header(['T', 'Z', 'i', 'f', version, *rest]) if version == 0 | version >= '2' -> (
+header(['T', 'Z', 'i', 'f', version, *rest]) if version == 0 | version >= '2' then (
   after_unused = rest.drop(15)
   counts = after_unused.take(24).blocks(4).complete.map(|word| big_endian(word))
   counts is [isut, isstd, leap, time, kinds, chars] else return Err(Malformed)
@@ -406,8 +407,7 @@ big_endian_hex : List(U8) -> Nat
 big_endian_hex(digits) -> digits.fold(0, |value, digit| value * 16 + hex_value(digit))
 
 hex_value : U8 -> Nat
-hex_value(digit) if digit.is_digit() -> (digit - '0').to_nat()
-hex_value(digit) -> (digit - 'a').to_nat() + 10
+hex_value(digit) -> if digit.is_digit() then (digit - '0').to_nat() else (digit - 'a').to_nat() + 10
 
 toronto : TimeZone
 toronto = TimeZone.of_tzif("Test/Toronto", toronto_bytes).ok_or(Utc)

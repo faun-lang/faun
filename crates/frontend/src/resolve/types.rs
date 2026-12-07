@@ -39,7 +39,7 @@ pub(super) fn resolve_data(
     let mut methods = Vec::with_capacity(data.methods.len());
     for method in &tree[data.methods] {
         let method = resolve_method(module, method, binding, syntax, names, ids.reborrow());
-        methods.extend(errors.collect(method).flatten());
+        methods.extend(errors.collect(method).unwrap_or_default());
     }
     let Some(Representation {
         constructors,
@@ -112,22 +112,22 @@ fn resolve_method(
     syntax: ModuleSyntax<'_>,
     names: ModuleScope<'_>,
     ids: ResolutionIds<'_>,
-) -> Result<Option<h::MethodItem>, PassErrors> {
+) -> Result<Vec<h::MethodItem>, PassErrors> {
     let source = syntax.source;
     match method {
         s::MethodItem::Signature(signature) => {
             let name = method_name(module, signature.name, source, binding, ids.symbols)?;
             let signature =
                 resolve_signature(module, signature, name, syntax, names.scope, ids.symbols)?;
-            Ok(Some(h::MethodItem::Signature(signature)))
+            Ok(vec![h::MethodItem::Signature(signature)])
         }
         s::MethodItem::Clause(clause) => {
             let name = method_name(module, clause.name, source, binding, ids.symbols)?;
-            let clause = resolve_clause(module, clause, name, syntax, names, Some(binding), ids)?;
-            Ok(Some(h::MethodItem::Clause(clause)))
+            let clauses = resolve_clause(module, clause, name, syntax, names, Some(binding), ids)?;
+            Ok(clauses.into_iter().map(h::MethodItem::Clause).collect())
         }
         // Resolve examples after the type together with module examples.
-        s::MethodItem::Expect(_) => Ok(None),
+        s::MethodItem::Expect(_) => Ok(Vec::new()),
         s::MethodItem::Error(_) => unreachable!("a module that did not parse is not loaded"),
     }
 }

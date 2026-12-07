@@ -1,0 +1,5 @@
+size : Nat -> Str
+size(Big(n))
+  if n > 10 then "big"
+  if n > 3 then "medium"
+  else "small"

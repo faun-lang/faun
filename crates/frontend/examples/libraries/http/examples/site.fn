@@ -81,11 +81,12 @@ found(name, Ok(body)) -> bytes(200, content_type(name), body)
 found(_, Err(_)) -> not_found
 
 content_type : Str -> Str
-content_type(name) if name.ends_with(".html") -> "text/html; charset=utf-8"
-content_type(name) if name.ends_with(".css") -> "text/css; charset=utf-8"
-content_type(name) if name.ends_with(".js") -> "text/javascript; charset=utf-8"
-content_type(name) if name.ends_with(".json") -> "application/json"
-content_type(_) -> "application/octet-stream"
+content_type(name)
+  if name.ends_with(".html") then "text/html; charset=utf-8"
+  if name.ends_with(".css") then "text/css; charset=utf-8"
+  if name.ends_with(".js") then "text/javascript; charset=utf-8"
+  if name.ends_with(".json") then "application/json"
+  else "application/octet-stream"
 
 # A greeting for `name`, "Hello" unless the query gives another.
 greeted : (Request, Str) -> Response
