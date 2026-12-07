@@ -405,7 +405,6 @@ dependencies = [
  "faun-driver",
  "faun-frontend",
  "faun-x86-64",
- "num-bigint",
 ]
 
 [[package]]

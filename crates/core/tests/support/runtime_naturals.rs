@@ -147,7 +147,7 @@ const SQUARES: &str = "import std.host {Host}
                          e = square(d)
                          f = square(e)
                          huge = square(f)
-                         count = host.args.len()
+                         count = host.passed.count()
                          product = huge * count
                          quotient = product / huge
                          host.exit!(U8.of_nat(quotient.equals(1).to_nat()))

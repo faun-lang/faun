@@ -33,6 +33,6 @@ finish!(host, False, _) -> host.exit!(0)
 
 main! : Host -> []
 main!(host) -> (
-  count = host.args.len()
+  count = host.passed.count()
   finish!(host, below(count, 2), count)
 )

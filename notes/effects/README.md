@@ -113,7 +113,7 @@ The capability tree, as selectors on `Host`. Each line is an optional contract.
 
 ```text
 Host
-  args, raw_args            startup values (fields; unread ones are never produced)
+  args                      the arguments as text, checked where first read
   exit!                     Success/Failure; exit_code! is a separate contract
   stdin, stdout, stderr     byte streams
   terminal                  size, raw mode, is_terminal

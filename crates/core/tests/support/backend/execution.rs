@@ -172,7 +172,7 @@ pub(super) const PRODUCTS: &str = "import std.host {Host}
 
                         main! : Host -> []
                         main!(host) -> (
-                          count = host.args.len()
+                          count = host.passed.count()
                           flag = is_one(count)
                           start = T(swap(P(False, flag)), True)
                           kept = unwrap(Just(start))
@@ -199,7 +199,7 @@ const NUMBER_PAIR: &str = "import std.host {Host}
 
                            main! : Host -> []
                            main!(host) -> (
-                             count = host.args.len()
+                             count = host.passed.count()
                              p = swap(P(small(count), 2))
                              host.exit!(U8.of_nat(both(p)))
                            )";
@@ -363,7 +363,7 @@ const LIST: &str = "import std.host {Host}
 
                     main! : Host -> []
                     main!(host) -> (
-                      c = host.args.len()
+                      c = host.passed.count()
                       n = small(c)
                       counted = count(4 + n, [])
                       host.exit!(U8.of_nat(head(turn(counted, []))))
@@ -397,7 +397,7 @@ const LENGTH: &str = "import std.host {Host}
                       count(Succ(k), acc) -> count(k, [k, *acc])
 
                       main! : Host -> []
-                      main!(host) -> host.exit!(U8.of_nat(count(4 + small(host.args.len()), []).len()))";
+                      main!(host) -> host.exit!(U8.of_nat(count(4 + small(host.passed.count()), []).len()))";
 
 #[test]
 fn reads_list_length_without_traversal() {
@@ -477,7 +477,7 @@ fn omits_unused_startup_parameters() {
     let reads = read(
         "import std.host {Host}
          main! : Host -> []
-         main!(host) -> host.exit!(U8.of_nat(host.args.len()))",
+         main!(host) -> host.exit!(U8.of_nat(host.passed.count()))",
     )
     .expect("a program reading argc");
     assert_eq!(

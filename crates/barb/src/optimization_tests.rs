@@ -378,8 +378,8 @@ fn effect_program() -> Program {
     let mut original = library();
     let mul = named(&original, "mul");
     let ty = original.params(mul)[0];
-    let first = original.declare("first_effect", &[], ty);
-    let second = original.declare("second_effect", &[], ty);
+    let first = original.declare("first_effect!", &[], ty);
+    let second = original.declare("second_effect!", &[], ty);
     let zero = original.intern_number(ty, 0).unwrap();
     let helper = original.declare("effect_then_zero", &[], ty);
     original.define(helper, |b, _| {
@@ -414,7 +414,7 @@ fn preserves_eager_effects() {
         );
         assert_eq!(
             names(&optimized, &trace),
-            ["first_effect", "second_effect"],
+            ["first_effect!", "second_effect!"],
             "{schedule}"
         );
     }
@@ -466,7 +466,7 @@ fn preserves_effect_paths() {
 #[test]
 fn preserves_effects_in_selected_arm() {
     let (mut program, ty, _, _) = super::tests::types();
-    let effect = program.declare("effect", &[], ty);
+    let effect = program.declare("effect!", &[], ty);
     let zero = program.intern_number(ty, 0).unwrap();
     let test = program.declare("test", &[], ty);
     program.define(test, |b, _| {
@@ -515,9 +515,9 @@ fn refolds_only_selected_functions() {
     let mut program = library();
     let mul = named(&program, "mul");
     let ty = program.params(mul)[0];
-    let effect = program.declare("effect", &[], ty);
-    let first = program.declare("first", &[], ty);
-    let second = program.declare("second", &[], ty);
+    let effect = program.declare("effect!", &[], ty);
+    let first = program.declare("first!", &[], ty);
+    let second = program.declare("second!", &[], ty);
     let three = program.intern_number(ty, 3).unwrap();
     for id in [first, second] {
         program.define(id, |b, _| {
@@ -740,7 +740,7 @@ fn calls_to(program: &Program, id: FnId, called: FnId) -> usize {
 
 fn inline_program() -> Program {
     let (mut original, ty, _, _) = super::tests::types();
-    let effect = original.declare("effect", &[], ty);
+    let effect = original.declare("effect!", &[], ty);
     let zero = original.intern_number(ty, 0).unwrap();
     let helper = original.declare("helper", &[], ty);
     original.define(helper, |b, _| {
@@ -764,7 +764,7 @@ fn inline_program() -> Program {
 fn charges_each_inline_budget() {
     let original = inline_program();
     let helper = named(&original, "helper");
-    let effect = named(&original, "effect");
+    let effect = named(&original, "effect!");
     let ty = original.function(helper).result;
     let callers = [named(&original, "caller_0"), named(&original, "caller_1")];
     // The helper costs four entries: two expressions, a binding, and a
@@ -1080,7 +1080,7 @@ fn counted(observation: Observation) -> (Program, FnId) {
     let add = named(&p, "add");
     let nat = p.params(add)[0];
     let (zero, succ) = (p.ctor_at(nat, 0), p.ctor_at(nat, 1));
-    let observe = p.declare("observe", &[nat], nat);
+    let observe = p.declare("observe!", &[nat], nat);
     let count = p.declare("count", &[nat, nat, nat], nat);
     p.define(count, |b, args| {
         b.match_(args[1], nat, |b, ctor, fields| {
@@ -1104,6 +1104,25 @@ fn counted(observation: Observation) -> (Program, FnId) {
     });
     p.set_entry(entry);
     (p, count)
+}
+
+/// A routine is an effect only where its name ends in `!`.
+#[test]
+fn drops_unread_call_of_pure_routine() {
+    for (name, calls) in [("ask", 0), ("ask!", 1)] {
+        let mut p = library();
+        let nat = p.params(named(&p, "add"))[0];
+        let ask = p.declare(name, &[nat], nat);
+        let entry = p.declare("entry", &[nat], nat);
+        p.define(entry, |b, args| {
+            b.call(ask, &[args[0]]);
+            args[0]
+        });
+        p.set_entry(entry);
+        super::cleanup::cleanup(&mut p);
+        validate(&p).unwrap();
+        assert_eq!(calls_to(&p, entry, ask), calls, "{}", p.render());
+    }
 }
 
 /// The arguments `id` hands itself in `program`.

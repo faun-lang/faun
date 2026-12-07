@@ -151,7 +151,7 @@ fn startup_value_bounds(
         if let Some(bounds) = startup(program, routines, name, ty) {
             return barb::ExternalValueBounds::Natural(bounds);
         }
-        if name == "args"
+        if name == "passed"
             && let barb::TypeShape::Sequence { element, .. } = barb::type_shape(program, ty)
             && byte_places(program, element).is_some()
         {
@@ -161,10 +161,11 @@ fn startup_value_bounds(
             return barb::ExternalValueBounds::Elements(Box::new(bytes));
         }
     }
-    let (barb::TypeShape::Wrapper { constructor, .. } | barb::TypeShape::Product { constructor }) =
-        barb::type_shape(program, ty)
-    else {
-        return barb::ExternalValueBounds::Anything;
+    // A wrapper whose field has no name is what the field around it is.
+    let (constructor, around) = match barb::type_shape(program, ty) {
+        barb::TypeShape::Wrapper { constructor, .. } => (constructor, name),
+        barb::TypeShape::Product { constructor } => (constructor, None),
+        _ => return barb::ExternalValueBounds::Anything,
     };
     // A record reaching itself through records alone holds nothing more
     // the second time round.
@@ -177,7 +178,7 @@ fn startup_value_bounds(
         .into_iter()
         .enumerate()
         .map(|(at, field)| {
-            let name = program.field_name(constructor, at);
+            let name = program.field_name(constructor, at).or(around);
             startup_value_bounds(program, routines, name, field, seen)
         })
         .collect();
@@ -311,7 +312,7 @@ pub(super) fn argument_bytes(
     ) -> Option<barb::TypeId> {
         let (ty, name) = unwrapped(program, ty, name);
         match barb::type_shape(program, ty) {
-            barb::TypeShape::Sequence { element, .. } if name == "args" => Some(element),
+            barb::TypeShape::Sequence { element, .. } if name == "passed" => Some(element),
             barb::TypeShape::Product { constructor } => (0..program.fields(constructor).len())
                 .find_map(|at| {
                     let field = program.field_name(constructor, at)?;

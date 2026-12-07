@@ -59,7 +59,7 @@ fn counts_bits_one_word_at_a_time() {
                 "import std.host {{Host}}
 
                  main! : Host -> []
-                 main!(host) -> host.exit!(U8.of_nat({word}.of_nat(host.args.len()).{method}()))"
+                 main!(host) -> host.exit!(U8.of_nat({word}.of_nat(host.passed.count()).{method}()))"
             );
             let prepared = TARGET
                 .prepare(&faun::lower(&source, &TARGET).unwrap())

@@ -13,7 +13,7 @@ use crate::parallel_copy::{self, Copy as ParallelCopy, CopySource, Move as CopyM
 use crate::selected::{
     BlockId, FramePointers, Immediate, InstId, Opcode, Selected, Terminator, VReg,
 };
-use crate::{Operation, Options, ProgramUses, Start, System};
+use crate::{Operation, Options, ProgramUses, System};
 use barb::index::Range;
 use faun_core::ir::{Direction, Offset, Width};
 use faun_core::targets::Favour;
@@ -240,11 +240,8 @@ impl<'a> Lowering<'a> {
             Favour::Speed => self.open_blocks(entry),
             Favour::Size => vec![true; self.selected.blocks.len()],
         };
-        let start = Start {
-            uses: self.program_uses(),
-            functions: &self.function_labels,
-        };
-        self.start_stack_bytes = self.system.start(&start, &mut self.out);
+        let uses = self.program_uses();
+        self.start_stack_bytes = self.system.start(uses, &mut self.out);
         let mut starts = vec![None; self.selected.blocks.len()];
         for function in self.selected.functions.iter().rev() {
             starts[function.entry.index()] = Some(*function);

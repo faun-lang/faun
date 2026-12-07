@@ -4,7 +4,7 @@
 
 import bounds {Printable}
 
-export {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, Pending.*, Polling, Step.*, Watch.*, polling, watching, watch_handle, asked, readable, writable, registered, enrolled, pend, unpend, spent, fresh, reported, timed, busy_fds, poller_step, poller_due, nanos, sockaddr, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
+export {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, Pending.*, Polling, Step.*, Watch.*, polling, watching, watch_handle, asked, readable, writable, registered, enrolled, pend, unpend, spent, fresh, reported, timed, busy_fds, poller_step, poller_due, nanos, sockaddr, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!, argument_texts, not_text}
 
 # What a stream or a file moves.
 Bytes = List(U8)
@@ -619,3 +619,20 @@ expect step_said(poller_step(watching(polling, 9, "stop"))) == "timed"
 expect step_said(poller_step(asked(watching(untimely, 9, "stop")))) == "signal 9 stop"
 expect step_said(poller_step(asked(polling))) == "idle"
 expect registered(fresh(untimely, 5), 5) == False
+
+# Each argument as text, or the first that is not UTF-8.
+argument_texts : List(List(U8)) -> Result(List(Str), List(U8))
+argument_texts(arguments) -> texts_into(arguments, [])
+expect argument_texts(["p".to_utf8(), "é".to_utf8()]) == Ok(["p", "é"])
+expect argument_texts([[112], [97], [255], [254]]) == Err([255])
+
+texts_into : (List(List(U8)), List(Str)) -> Result(List(Str), List(U8))
+texts_into([], texts) -> Ok(texts)
+texts_into([argument, *rest], texts) -> Str.from_utf8(argument) is (
+  Ok(text) then texts_into(rest, texts.append(text))
+  Err(_) then Err(argument)
+)
+
+# What a program says as it ends for an argument.
+not_text : List(U8) -> List(U8)
+not_text(argument) -> "error: this argument is not valid UTF-8: ".to_utf8().concat(argument).append(10)

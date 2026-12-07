@@ -14,7 +14,7 @@ down(Succ(k)) -> k
 
 main! : Host -> []
 main!(host) -> (
-  n = host.args.len()
+  n = host.passed.count()
   held = False.not().and(False.or(is_zero(down(n))))
   host.exit!(U8.of_nat(held.select(4, 0)))
 )
