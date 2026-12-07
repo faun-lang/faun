@@ -44,7 +44,7 @@ have a reason:
   unused definition, because it is still being written.
 
 Not built: a warning of a file name some host cannot create
-([files](effects/files.md)).
+([files](effects/README.md#files)).
 
 ## Lints
 
