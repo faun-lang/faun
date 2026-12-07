@@ -343,7 +343,7 @@ impl ClauseResolver<'_> {
             self.read.insert(local);
             return Ok(h::ExprKind::Local(local));
         }
-        if let Some(&global) = self.scope.values.get(&spelling) {
+        if let Some(global) = self.scope.use_value(spelling) {
             return Ok(self.value_or(name.0, h::ExprKind::Global(global)));
         }
         if let Some(methods) = self.methods
@@ -351,7 +351,7 @@ impl ClauseResolver<'_> {
         {
             return Ok(self.value_or(name.0, h::ExprKind::Global(method)));
         }
-        if let Some(candidates) = self.scope.constructors.get(&spelling) {
+        if let Some(candidates) = self.scope.use_constructors(spelling) {
             return Ok(h::ExprKind::Dual(self.dual(spelling, candidates)));
         }
         // An undeclared capitalized name denotes a structural tag in no module.
@@ -374,7 +374,7 @@ impl ClauseResolver<'_> {
             ));
         }
         let shown = name.text(self.source).to_owned();
-        let problem = if self.scope.modules.contains_key(&spelling) {
+        let problem = if self.scope.names.modules.contains_key(&spelling) {
             ResolveError::ModuleAsValue { module: shown }
         } else if let Some(import) = self.import_by_name(spelling, None) {
             ResolveError::UnimportedName {
@@ -413,7 +413,7 @@ impl ClauseResolver<'_> {
                 .map(|part| part.text(self.source))
                 .collect();
             let bound = self.symbols.find(path.last()?)?;
-            let module = self.scope.modules.get(&bound)?;
+            let module = self.scope.names.modules.get(&bound)?;
             let exported = &self.modules[module.index()].public.values;
             (from.is_none_or(|from| from == bound) && exported.contains_key(&name))
                 .then(|| format!("import {} {{{}}}", path.join("."), self.symbols.text(name)))
@@ -433,7 +433,8 @@ impl ClauseResolver<'_> {
         };
         let text = name.text(self.source);
         let spelling = self.symbols.intern(text);
-        if self.locals.contains_key(&spelling) || !self.scope.modules.contains_key(&spelling) {
+        if self.locals.contains_key(&spelling) || !self.scope.names.modules.contains_key(&spelling)
+        {
             return Ok(());
         }
         let member = self.symbols.intern(member.text(self.source));
@@ -490,7 +491,7 @@ impl ClauseResolver<'_> {
             return Some(name);
         };
         let named = self.locals.contains_key(&spelling)
-            || self.scope.values.contains_key(&spelling)
+            || self.scope.names.values.contains_key(&spelling)
             || self
                 .methods
                 .is_some_and(|binding| binding.methods.contains_key(&spelling));
@@ -499,7 +500,7 @@ impl ClauseResolver<'_> {
 
     fn associated(&mut self, variable: s::Name, member: s::Name) -> h::ExprKind {
         let text = variable.text(self.source);
-        let candidates = self.values_in_scope().chain(self.scope.types.keys());
+        let candidates = self.values_in_scope().chain(self.scope.names.types.keys());
         let similar = similar(text, candidates, self.symbols);
         h::ExprKind::Associated(Box::new(h::AssociatedMember {
             variable: self.symbols.intern(text),
@@ -513,7 +514,7 @@ impl ClauseResolver<'_> {
         let methods = self.methods.into_iter().flat_map(|own| own.methods.keys());
         self.locals
             .keys()
-            .chain(self.scope.values.keys())
+            .chain(self.scope.names.values.keys())
             .chain(methods)
     }
 
@@ -635,7 +636,7 @@ impl ClauseResolver<'_> {
             return None;
         };
         let owner_spelling = self.symbols.intern(owner.text(self.source));
-        let binding = self.scope.types.get(&owner_spelling)?;
+        let binding = self.scope.use_type(owner_spelling)?;
         if capitalised(member.text(self.source)) {
             return Some(self.qualified(owner, member).map(h::ExprKind::Constructor));
         }
@@ -674,7 +675,7 @@ impl ClauseResolver<'_> {
     ) -> Result<Symbol, PassError> {
         let owner_spelling = self.symbols.intern(owner.text(self.source));
         let member_spelling = self.symbols.intern(member.text(self.source));
-        let binding = self.scope.types.get(&owner_spelling).ok_or_else(|| {
+        let binding = self.scope.use_type(owner_spelling).ok_or_else(|| {
             error(
                 self.module,
                 owner.0,
@@ -683,7 +684,7 @@ impl ClauseResolver<'_> {
                     name: owner.text(self.source).to_owned(),
                     similar: similar(
                         owner.text(self.source),
-                        self.scope.types.keys(),
+                        self.scope.names.types.keys(),
                         self.symbols,
                     ),
                 },

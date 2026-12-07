@@ -118,7 +118,7 @@ impl ClauseResolver<'_> {
                 }
                 // An undeclared name is structural. A claim by a declaration
                 // makes the choice type-dependent.
-                Ok(match self.scope.constructors.get(&spelling) {
+                Ok(match self.scope.use_constructors(spelling) {
                     Some(candidates) => h::Pattern::Dual(self.dual(spelling, candidates), fields),
                     None if capitalised(name.text(self.source)) => {
                         h::Pattern::Tag(spelling, fields)
@@ -132,7 +132,7 @@ impl ClauseResolver<'_> {
                                 name: name.text(self.source).to_owned(),
                                 similar: similar(
                                     name.text(self.source),
-                                    self.scope.constructors.keys(),
+                                    self.scope.names.constructors.keys(),
                                     self.symbols,
                                 ),
                             },

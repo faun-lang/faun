@@ -1,0 +1,40 @@
+warning: this import of `combinatorics` is unused
+ --> an_import_nothing_uses/main.fn:1:12
+  |
+1 | import std.combinatorics
+  |            ^^^^^^^^^^^^^
+  |
+  = help: remove it
+
+warning: this import of `Color` is unused
+ --> an_import_nothing_uses/main.fn:3:16
+  |
+3 | import shapes {Color.*, Shape, Size.*, area, perimeter, side: edge}
+  |                ^^^^^
+  |
+  = help: remove it
+
+warning: this import of `Shape` is unused
+ --> an_import_nothing_uses/main.fn:3:25
+  |
+3 | import shapes {Color.*, Shape, Size.*, area, perimeter, side: edge}
+  |                         ^^^^^
+  |
+  = help: remove it
+
+warning: this import of `perimeter` is unused
+ --> an_import_nothing_uses/main.fn:3:46
+  |
+3 | import shapes {Color.*, Shape, Size.*, area, perimeter, side: edge}
+  |                                              ^^^^^^^^^
+  |
+  = help: remove it
+
+warning: this import of `edge` is unused
+ --> an_import_nothing_uses/main.fn:3:63
+  |
+3 | import shapes {Color.*, Shape, Size.*, area, perimeter, side: edge}
+  |                                                               ^^^^
+  |
+  = help: remove it
+

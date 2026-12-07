@@ -6,9 +6,10 @@
 //! a warning.
 
 use faun_syntax::ERRORS_SHOWN;
+use rustc_hash::FxHashSet as HashSet;
 
 use crate::diagnostic::{Advised, Diagnostic, ModuleSite, Unplaced};
-use crate::{ModuleId, Source};
+use crate::{ModuleId, Source, Symbol};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Warning {
@@ -16,6 +17,19 @@ pub(crate) enum Warning {
     UnusedBinding { name: String, kind: UnusedBinding },
     /// A line is a `Result` alone.
     IgnoredResult,
+    /// A line is `x = x`.
+    SelfBinding { name: String },
+    UnusedImport {
+        name: String,
+        /// The type imported. Inference may need its methods in scope where no
+        /// code names it.
+        provides: Option<Symbol>,
+    },
+    /// Neither an export, `main!`, a method nor an expectation reaches a
+    /// definition.
+    UnusedDefinition { name: String },
+    /// A `dbg` is in a build without `--debug`.
+    SilentDbg,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +52,18 @@ impl From<Warning> for Unplaced {
         match warning {
             Warning::IgnoredResult => Self::from("this `Result` is ignored")
                 .help("pass its error on with `?`, or discard it: `_ = …`"),
+            Warning::SelfBinding { name } => {
+                Self::from(format!("this line binds `{name}` to itself")).help("remove the line")
+            }
+            Warning::UnusedImport { name, .. } => {
+                Self::from(format!("this import of `{name}` is unused")).help("remove it")
+            }
+            Warning::UnusedDefinition { name } => {
+                Self::from(format!("this definition of `{name}` is unused"))
+                    .help(format!("remove it, or name it `_{name}`"))
+            }
+            Warning::SilentDbg => Self::from("this `dbg` writes nothing without `--debug`")
+                .help("remove it, or pass `--debug`"),
             Warning::UnusedBinding { name, kind } => {
                 let warning = Self::from(format!("this binding of `{name}` is unused"));
                 match kind {
@@ -62,6 +88,14 @@ impl From<Warning> for Unplaced {
     }
 }
 
+/// A type whose method inference chose for an unknown receiver, because
+/// `module` has the type in scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct VisibleOwner {
+    pub(crate) module: ModuleId,
+    pub(crate) owner: Symbol,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Warnings(Vec<PlacedWarning>);
 
@@ -74,6 +108,21 @@ struct PlacedWarning {
 impl Warnings {
     pub(crate) fn add(&mut self, at: ModuleSite, warning: Warning) {
         self.0.push(PlacedWarning { at, warning });
+    }
+
+    /// Drops the warnings of imports that inference turned out to need.
+    pub(crate) fn keep_imports(&mut self, needed: &HashSet<VisibleOwner>) {
+        self.0
+            .retain(|PlacedWarning { at, warning }| match warning {
+                Warning::UnusedImport {
+                    provides: Some(owner),
+                    ..
+                } => !needed.contains(&VisibleOwner {
+                    module: at.module,
+                    owner: *owner,
+                }),
+                _ => true,
+            });
     }
 
     /// The warnings of the package's own modules, in source order. A reader

@@ -93,6 +93,7 @@ impl Library {
         let resolved = earlier.resolution.resolve(ResolutionInput {
             modules,
             from: 0,
+            package: &[],
             prelude: prelude_module,
             dbg: None,
             sources,

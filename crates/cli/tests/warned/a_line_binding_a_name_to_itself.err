@@ -1,0 +1,16 @@
+warning: this line binds `total` to itself
+ --> a_line_binding_a_name_to_itself.fn:4:3
+  |
+4 |   total = total
+  |   ^^^^^^^^^^^^^
+  |
+  = help: remove the line
+
+warning: this line binds `n` to itself
+ --> a_line_binding_a_name_to_itself.fn:5:3
+  |
+5 |   n = n
+  |   ^^^^^
+  |
+  = help: remove the line
+
