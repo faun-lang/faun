@@ -1,5 +1,5 @@
 use crate::constructor;
-use crate::{FnId, Program, TypeId, Value, validate};
+use crate::{Atom, Builder, FnId, Program, TypeId, Value, validate};
 
 use super::{callees, run};
 
@@ -569,6 +569,70 @@ fn recognizes_replacements() {
     assert_eq!(of(bumped), None);
 }
 
+/// Declare a walk swapping an element of a list, putting back in its place
+/// `left` of the value passed.
+fn swap(p: &mut Program, w: &Walks, left: impl Fn(&mut Builder, Atom) -> Atom) -> FnId {
+    let pair = p.declare_type("Pair");
+    p.define_type(pair, &[constructor("Pair", &[w.nat, w.list])]);
+    let both = p.ctor_at(pair, 0);
+    let swap = p.declare("swap", &[w.list, w.nat, w.nat], pair);
+    p.define(swap, |b, args| {
+        b.match_(args[0], w.list, |b, ctor, fields| {
+            if ctor == w.nil {
+                let nil = b.con(w.nil, &[]);
+                return b.con(both, &[args[2], nil]);
+            }
+            let (head, tail) = (fields[0], fields[1]);
+            b.match_(args[1], w.nat, |b, ctor, fewer| {
+                if ctor == w.zero {
+                    let value = left(b, args[2]);
+                    let list = b.con(w.cons, &[value, tail]);
+                    return b.con(both, &[head, list]);
+                }
+                let later = b.call(swap, &[tail, fewer[0], args[2]]);
+                b.match_(later, pair, |b, _, fields| {
+                    let list = b.con(w.cons, &[head, fields[1]]);
+                    b.con(both, &[fields[0], list])
+                })
+            })
+        })
+    });
+    swap
+}
+
+#[test]
+fn swaps_element_without_walk() {
+    let (mut p, w) = walks();
+    let swap = swap(&mut p, &w, |_, value| value);
+    crate::fixture::enter(&mut p, &[swap]);
+    let original = p.clone();
+    crate::swap::swaps(&mut p);
+    validate(&p).unwrap();
+    assert!(!callees(&p, swap).contains(&swap));
+    for (values, index) in [
+        (&[][..], 0),
+        (&[4], 0),
+        (&[4], 1),
+        (&[4, 5, 6], 1),
+        (&[4, 5, 6], 2),
+    ] {
+        let number = |value| crate::tests::nat(&original, w.nat, value);
+        let list = w.list_of(&original, values);
+        let args = vec![list, number(index), number(9)];
+        let expected = run(&original, swap, args.clone(), &mut vec![]);
+        assert_eq!(run(&p, swap, args, &mut vec![]), expected);
+    }
+}
+
+#[test]
+fn keeps_walk_changing_swapped_value() {
+    let (mut p, w) = walks();
+    let swap = swap(&mut p, &w, |b, value| b.con(w.succ, &[value]));
+    crate::fixture::enter(&mut p, &[swap]);
+    crate::swap::swaps(&mut p);
+    assert!(callees(&p, swap).contains(&swap));
+}
+
 /// A list reversed onto nothing and read once, by a reversal onto another,
 /// is never built: the two are one prepend in order.
 #[test]
@@ -743,10 +807,10 @@ fn materializes_list_passed_to_external_call() {
 /// far, the rest, the fold itself, and the append it builds with.
 #[derive(Clone, Copy)]
 struct Step {
-    element: crate::Atom,
-    bound: crate::Atom,
-    built: crate::Atom,
-    rest: crate::Atom,
+    element: Atom,
+    bound: Atom,
+    built: Atom,
+    rest: Atom,
     walk: FnId,
     append: FnId,
 }
@@ -758,7 +822,7 @@ fn fold_walk(
     p: &mut Program,
     w: &Walks,
     name: &str,
-    step: impl Fn(&mut crate::Builder<'_>, Step) -> crate::Atom + Copy,
+    step: impl Fn(&mut Builder<'_>, Step) -> Atom + Copy,
 ) -> FnId {
     let prepend = crate::sequence::write_prepend(p, w.list, w.reverse);
     let append = crate::sequence::write_append(p, w.list, w.nat, prepend);

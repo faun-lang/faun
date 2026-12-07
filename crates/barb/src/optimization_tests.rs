@@ -48,6 +48,7 @@ fn schedules() -> Vec<(&'static str, Stages)> {
     vec![
         ("nothing", |_| {}),
         ("structural", super::structural),
+        ("swaps", super::swap::swaps),
         ("descent", super::descent::descend),
         ("inlining", |p| {
             normalize_with_limits(p, InlineLimits::default());
