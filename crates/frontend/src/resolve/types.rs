@@ -9,11 +9,11 @@ pub(super) fn resolve_data(
     data: &s::DataDecl,
     syntax: ModuleSyntax<'_>,
     names: ModuleScope<'_>,
-    symbols: &mut Symbols,
-    sites: &mut h::Sites,
+    mut ids: ResolutionIds<'_>,
 ) -> Result<h::DataDecl, PassErrors> {
     let ModuleSyntax { source, tree } = syntax;
-    let local = symbols
+    let local = ids
+        .symbols
         .find(data.name.text(source))
         .expect("declaration collection interns type names");
     let binding = names.scope.types.get(&local).ok_or_else(|| {
@@ -29,16 +29,15 @@ pub(super) fn resolve_data(
     })?;
     let parameters = tree[data.params]
         .iter()
-        .map(|parameter| symbols.intern(parameter.text(source)))
+        .map(|parameter| ids.symbols.intern(parameter.text(source)))
         .collect();
     let mut errors = PassErrors::default();
     let representation =
-        resolve_representation(module, data, binding, syntax, names.scope, symbols);
+        resolve_representation(module, data, binding, syntax, names.scope, ids.symbols);
     let representation = errors.collect(representation);
     let mut methods = Vec::with_capacity(data.methods.len());
     for method in &tree[data.methods] {
-        let ids = ResolutionIds { symbols, sites };
-        let method = resolve_method(module, method, binding, syntax, names, ids);
+        let method = resolve_method(module, method, binding, syntax, names, ids.reborrow());
         methods.extend(errors.collect(method).flatten());
     }
     let Some(Representation {

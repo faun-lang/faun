@@ -14,6 +14,7 @@ use super::modules::{Interface, LoadedModule, ModuleId, TypeBinding, name_clash}
 use super::pass_errors::PassErrors;
 use super::spelling::closest;
 use super::unimported::{QualifiedWord, UnimportedConstructor, UnimportedMember};
+use super::warnings::{UnusedBinding, Warning, Warnings};
 use super::{Sources, Symbol, Symbols};
 
 /// Incremental resolution reuses globals and aliases from earlier modules.
@@ -37,6 +38,7 @@ pub(crate) struct ResolutionInput<'a> {
     pub(crate) sources: &'a Sources,
     pub(crate) symbols: &'a mut Symbols,
     pub(crate) sites: &'a mut h::Sites,
+    pub(crate) warnings: &'a mut Warnings,
 }
 
 #[derive(Clone, Copy)]
@@ -56,6 +58,17 @@ struct ModuleScope<'a> {
 struct ResolutionIds<'a> {
     symbols: &'a mut Symbols,
     sites: &'a mut h::Sites,
+    warnings: &'a mut Warnings,
+}
+
+impl ResolutionIds<'_> {
+    const fn reborrow(&mut self) -> ResolutionIds<'_> {
+        ResolutionIds {
+            symbols: self.symbols,
+            sites: self.sites,
+            warnings: self.warnings,
+        }
+    }
 }
 
 struct NewAliases<'a> {
@@ -91,6 +104,7 @@ impl Resolution {
             sources,
             symbols,
             sites,
+            warnings,
         }: ResolutionInput<'_>,
     ) -> Result<Vec<h::Module>, Diagnostic> {
         let to_diagnostic = |errors: PassErrors| {
@@ -135,7 +149,11 @@ impl Resolution {
                     values: &self.values,
                     modules,
                 },
-                ResolutionIds { symbols, sites },
+                ResolutionIds {
+                    symbols,
+                    sites,
+                    warnings,
+                },
                 NewAliases {
                     aliases: &mut aliases,
                     constraint_aliases: &mut constraint_aliases,
@@ -317,8 +335,7 @@ impl ModuleResolver<'_> {
                     data,
                     self.syntax,
                     self.names,
-                    self.ids.symbols,
-                    self.ids.sites,
+                    self.ids.reborrow(),
                 )?;
                 self.items.push(h::Item::Data(data));
             }
@@ -369,10 +386,7 @@ impl ModuleResolver<'_> {
             self.syntax,
             self.names,
             None,
-            ResolutionIds {
-                symbols: self.ids.symbols,
-                sites: self.ids.sites,
-            },
+            self.ids.reborrow(),
         )?;
         self.items.push(h::Item::Clause(clause));
         Ok(())
@@ -1048,7 +1062,11 @@ fn resolve_clause(
         modules,
     }: ModuleScope<'_>,
     methods: Option<&TypeBinding>,
-    ResolutionIds { symbols, sites }: ResolutionIds<'_>,
+    ResolutionIds {
+        symbols,
+        sites,
+        warnings,
+    }: ResolutionIds<'_>,
 ) -> Result<h::Clause, PassErrors> {
     let mut resolver = ClauseResolver {
         module,
@@ -1060,6 +1078,7 @@ fn resolve_clause(
         methods,
         symbols,
         sites,
+        warnings,
         locals: HashMap::default(),
         next_local: 0,
         alternative: None,
@@ -1073,7 +1092,7 @@ fn resolve_clause(
         conditional: 0,
         binding_context: BindingContext::Outside,
         nested: 0,
-        rebound: Vec::new(),
+        bound: Vec::new(),
         read: HashSet::default(),
         unknown: HashSet::default(),
         errors: PassErrors::default(),
@@ -1100,7 +1119,7 @@ impl ClauseResolver<'_> {
         let body = self.clause_body(clause.body)?;
         // An unknown name may be a misspelled read of a local.
         std::mem::take(&mut self.errors).finish()?;
-        self.all_read()?;
+        self.warn_of_unused();
         let effects = tree[clause.patterns]
             .iter()
             .enumerate()
@@ -1176,11 +1195,11 @@ struct Compared {
     span: s::Span,
 }
 
-struct Rebinding {
+struct WrittenBinding {
     local: h::LocalId,
     span: s::Span,
     name: Symbol,
-    scope: RebindingScope,
+    kind: UnusedBinding,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1201,12 +1220,6 @@ enum BindingContext {
     Binding,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RebindingScope {
-    Clause,
-    Nested,
-}
-
 struct Alternatives {
     left: h::Expr,
     right: h::Expr,
@@ -1222,6 +1235,7 @@ struct ClauseResolver<'a> {
     methods: Option<&'a TypeBinding>,
     symbols: &'a mut Symbols,
     sites: &'a mut h::Sites,
+    warnings: &'a mut Warnings,
     locals: HashMap<Symbol, h::LocalId>,
     next_local: u32,
     /// Later pattern alternatives reuse the first alternative's local IDs.
@@ -1243,7 +1257,8 @@ struct ClauseResolver<'a> {
     conditional: u32,
     binding_context: BindingContext,
     nested: u32,
-    rebound: Vec<Rebinding>,
+    /// The names that lines bind, with `=`.
+    bound: Vec<WrittenBinding>,
     read: HashSet<h::LocalId>,
     /// Each unknown name is reported at its first use in the clause.
     unknown: HashSet<Symbol>,

@@ -18,6 +18,7 @@ use crate::modules::{LoadedProgram, LoadedSources, Loader};
 use crate::packages::Packages;
 use crate::resolve::{Resolution, ResolutionInput};
 use crate::typed;
+use crate::warnings::Warnings;
 use crate::{Symbol, builders};
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -97,6 +98,8 @@ impl Library {
             sources,
             symbols,
             sites: &mut earlier.sites,
+            // The library's own package reports them.
+            warnings: &mut Warnings::default(),
         })?;
         earlier.modules = modules.len();
         let module_sources = modules.iter().map(|module| module.source).collect();
@@ -110,6 +113,7 @@ impl Library {
             host_module: None,
             prelude,
             host: None,
+            warnings: Warnings::default(),
         };
         Ok(crate::ResolvedProgram {
             program: h::Program { modules: resolved },
@@ -229,7 +233,9 @@ mod tests {
             &platform,
             &Packages::default(),
             snapshot,
-        ) {
+        )
+        .map(|checked| checked.output)
+        {
             Ok(crate::Package::Application(barb)) => Ok(Some(barb)),
             Ok(crate::Package::Library) => Ok(None),
             Err(error) => Err(error.to_string()),

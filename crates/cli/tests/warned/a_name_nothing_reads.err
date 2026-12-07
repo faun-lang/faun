@@ -1,0 +1,32 @@
+warning: this binding of `y` is unused
+ --> a_name_nothing_reads.fn:5:7
+  |
+5 |   {x, y} = point
+  |       ^
+  |
+  = help: write `y: _`, or leave the field out with `*`
+
+warning: this binding of `second` is unused
+ --> a_name_nothing_reads.fn:6:11
+  |
+6 |   (first, second) = (x, 2)
+  |           ^^^^^^
+  |
+  = help: name it `_second`
+
+warning: this binding of `doubled` is unused
+ --> a_name_nothing_reads.fn:7:3
+  |
+7 |   doubled = first * 2
+  |   ^^^^^^^
+  |
+  = help: remove the line, or name it `_doubled`
+
+warning: this binding of `written` is unused
+  --> a_name_nothing_reads.fn:15:3
+   |
+15 |   written = host.println!("${sum({x: 1, y: 2})}")
+   |   ^^^^^^^
+   |
+   = help: remove `written =`, or name it `_written`
+

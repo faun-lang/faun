@@ -1,6 +1,7 @@
 use super::{
     ClauseResolver, Compared, Comparison, NameKind, PassError, PatternAlternatives, PatternContext,
-    ResolveError, capitalised, error, h, literal, named_whole, repeated, s, similar, twice,
+    ResolveError, UnusedBinding, WrittenBinding, capitalised, error, h, literal, named_whole,
+    repeated, s, similar, twice,
 };
 
 impl ClauseResolver<'_> {
@@ -90,15 +91,14 @@ impl ClauseResolver<'_> {
                     .alternative
                     .as_ref()
                     .and_then(|first| first.get(&spelling).copied());
-                let local = again.unwrap_or_else(|| {
-                    let local = h::LocalId(self.next_local);
-                    self.next_local = self
-                        .next_local
-                        .checked_add(1)
-                        .expect("fewer than 2^32 locals");
-                    local
-                });
+                let local = again.unwrap_or_else(|| self.fresh_local());
                 self.locals.insert(spelling, local);
+                self.record_binding(WrittenBinding {
+                    local,
+                    span: name.0,
+                    name: spelling,
+                    kind: UnusedBinding::Part,
+                });
                 Ok(h::Pattern::Bind(local))
             }
             s::Pattern::Constructor {
@@ -195,10 +195,13 @@ impl ClauseResolver<'_> {
                 let mut resolved = tree[*fields]
                     .iter()
                     .map(|field| {
-                        Ok((
-                            self.symbols.intern(field.name.text(self.source)),
-                            self.pattern(field.pattern)?,
-                        ))
+                        let pattern = self.pattern(field.pattern)?;
+                        if let Some(binding) = self.bound.last_mut()
+                            && binding.span == field.name.0
+                        {
+                            binding.kind = UnusedBinding::Field;
+                        }
+                        Ok((self.symbols.intern(field.name.text(self.source)), pattern))
                     })
                     .collect::<Result<Vec<_>, PassError>>()?;
                 if let Some(written) =
@@ -230,11 +233,7 @@ impl ClauseResolver<'_> {
                     span: name.0,
                     kind: s::ExprKind::Name(*name),
                 })?;
-                let local = h::LocalId(self.next_local);
-                self.next_local = self
-                    .next_local
-                    .checked_add(1)
-                    .expect("fewer than 2^32 locals");
+                let local = self.fresh_local();
                 if let Some(compared) = self.compared.as_mut() {
                     compared.push(Compared {
                         value,
