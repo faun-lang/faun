@@ -21,6 +21,8 @@ pub(super) struct Runtime {
     pub(super) claiming: FunctionId,
     /// `seq.carry(buffer, start, dest, count)`.
     pub(super) carrying: FunctionId,
+    /// `seq.stale(object, from, to)`.
+    pub(super) staling: FunctionId,
 }
 
 #[derive(Clone, Copy)]
@@ -113,39 +115,24 @@ impl Runtime {
     /// the `grown` end it was last grown at, which is nearly every time,
     /// only moves that end.
     fn claim_slots(self, b: &mut Builder<'_>, object: ValueId, span: Span, grown: End) {
-        let low = b.load(Width::Word, object, Offset::Words(LOW));
-        let high = b.load(Width::Word, object, Offset::Words(HIGH));
-        let (beside, moved, to) = match grown {
-            End::Last => (b.compare(Relation::Equal, span.from, high), HIGH, span.to),
-            End::First => (b.compare(Relation::Equal, span.to, low), LOW, span.from),
+        let (counted, beside, to) = match grown {
+            End::Last => (HIGH, span.from, span.to),
+            End::First => (LOW, span.to, span.from),
         };
+        let end = b.load(Width::Word, object, Offset::Words(counted));
+        let adjoining = b.compare(Relation::Equal, beside, end);
         b.if_(
-            beside,
+            adjoining,
             &[],
             |b| {
-                b.store(Width::Word, object, Offset::Words(moved), to);
+                b.store(Width::Word, object, Offset::Words(counted), to);
                 b.yield_(&[]);
             },
             |b| {
-                self.claim_stale_slots(b, object, span, Span::new(low, high));
+                b.call(self.staling, &[object, span.from, span.to]);
                 b.yield_(&[]);
             },
         );
-    }
-
-    fn claim_stale_slots(self, b: &mut Builder<'_>, object: ValueId, span: Span, counted: Span) {
-        let Span {
-            from: low,
-            to: high,
-        } = counted;
-        let descriptor = b.load(Width::Word, object, Offset::Words(DESCRIPTOR));
-        let stale_from = greater(b, low, span.from);
-        let stale_to = lesser(b, high, span.to);
-        self.release_elements(b, object, descriptor, Span::new(stale_from, stale_to));
-        let low = lesser(b, low, span.from);
-        let high = greater(b, high, span.to);
-        b.store(Width::Word, object, Offset::Words(LOW), low);
-        b.store(Width::Word, object, Offset::Words(HIGH), high);
     }
 
     /// Scalar layouts can use a fixed slot before asking the arena to grow.
@@ -336,11 +323,6 @@ pub(super) fn in_place(
             b.yield_(&[ahead]);
         },
     )[0]
-}
-
-fn lesser(b: &mut Builder<'_>, left: ValueId, right: ValueId) -> ValueId {
-    let less = b.compare(Relation::Less, left, right);
-    b.if_(less, &[W], |b| b.yield_(&[left]), |b| b.yield_(&[right]))[0]
 }
 
 pub(super) fn element_at(
@@ -570,6 +552,7 @@ pub(super) fn define_reserve(
     id: FunctionId,
     layout: ElementLayout<'_>,
     runtime: Runtime,
+    grow: FunctionId,
 ) {
     program.define(id, |b, args| {
         let (object, start, len) = (args[0], args[1], args[2]);
@@ -596,13 +579,7 @@ pub(super) fn define_reserve(
                 // Copy when the buffer is shared or lacks space at the front.
 
                 let total = b.binary(Binary::Add, len, one);
-                let fresh = runtime.grown(
-                    b,
-                    BufferSlice::new(object, start, len),
-                    total,
-                    layout,
-                    Placed::AtEnd,
-                );
+                let fresh = b.call_one(grow, &[object, start, len, total]);
                 b.yield_(&[fresh]);
             },
         );
@@ -657,6 +634,7 @@ pub(super) fn define_room(
     id: FunctionId,
     layout: ElementLayout<'_>,
     runtime: Runtime,
+    grow: FunctionId,
 ) {
     program.define(id, |b, args| {
         let (target, start, len, count) = (args[0], args[1], args[2], args[3]);
@@ -676,13 +654,7 @@ pub(super) fn define_room(
         });
 
         let total = b.binary(Binary::Add, len, count);
-        let fresh = runtime.grown(
-            b,
-            BufferSlice::new(target, start, len),
-            total,
-            layout,
-            Placed::AtEnd,
-        );
+        let fresh = b.call_one(grow, &[target, start, len, total]);
         b.ret(&[fresh]);
     });
 }
@@ -702,6 +674,7 @@ pub(super) fn define_after(
     id: FunctionId,
     layout: ElementLayout<'_>,
     runtime: Runtime,
+    grow: FunctionId,
 ) {
     program.define(id, |b, args| {
         let (object, start, len, count) = (args[0], args[1], args[2], args[3]);
@@ -723,13 +696,7 @@ pub(super) fn define_after(
         });
 
         let total = b.binary(Binary::Add, len, count);
-        let fresh = runtime.grown(
-            b,
-            BufferSlice::new(object, start, len),
-            total,
-            layout,
-            Placed::AtStart,
-        );
+        let fresh = b.call_one(grow, &[object, start, len, total]);
         b.ret(&[fresh]);
     });
 }
@@ -740,6 +707,7 @@ pub(super) fn define_own(
     id: FunctionId,
     layout: ElementLayout<'_>,
     runtime: Runtime,
+    grow: FunctionId,
 ) {
     program.define(id, |b, args| {
         let (object, start, len, index) = (args[0], args[1], args[2], args[3]);
@@ -752,13 +720,7 @@ pub(super) fn define_own(
                 &[A, W],
                 |b| b.yield_(&[object, start]),
                 |b| {
-                    let fresh = runtime.grown(
-                        b,
-                        BufferSlice::new(object, start, len),
-                        len,
-                        layout,
-                        Placed::AtEnd,
-                    );
+                    let fresh = b.call_one(grow, &[object, start, len, len]);
                     let capacity = b.load(Width::Word, fresh, Offset::Words(CAPACITY));
                     let first = b.binary(Binary::Sub, capacity, len);
                     b.yield_(&[fresh, first]);
@@ -1093,6 +1055,7 @@ pub(super) fn define_claims(program: &mut Program, runtime: Runtime) {
         b.ret(&[]);
     });
     define_carry(program, runtime);
+    define_stale(program, runtime);
     program.define(runtime.claiming, |b, args| {
         let (dest, count, stride, descriptor) = (args[0], args[1], args[2], args[3]);
         let descriptor = b.convert(A, descriptor);
@@ -1146,5 +1109,45 @@ fn define_carry(program: &mut Program, runtime: Runtime) {
         };
         claim_run(b, runtime, dest, count, layout);
         b.ret(&[]);
+    });
+}
+
+/// `seq.stale(object, from, to)`: count the slots `from` up to `to` of
+/// `object` as holding claims, giving up what any of them held before.
+fn define_stale(program: &mut Program, runtime: Runtime) {
+    program.define(runtime.staling, |b, args| {
+        let (object, from, to) = (args[0], args[1], args[2]);
+        let low = b.load(Width::Word, object, Offset::Words(LOW));
+        let high = b.load(Width::Word, object, Offset::Words(HIGH));
+        let descriptor = b.load(Width::Word, object, Offset::Words(DESCRIPTOR));
+        // How far the slots counted start past the new ones, and end
+        // short of them: either is zero where they do not.
+        let later = b.binary(Binary::Monus, low, from);
+        let shorter = b.binary(Binary::Monus, to, high);
+        let stale_from = b.binary(Binary::Add, from, later);
+        let stale_to = b.binary(Binary::Sub, to, shorter);
+        runtime.release_elements(b, object, descriptor, Span::new(stale_from, stale_to));
+        let low = b.binary(Binary::Sub, low, later);
+        let high = b.binary(Binary::Add, high, shorter);
+        b.store(Width::Word, object, Offset::Words(LOW), low);
+        b.store(Width::Word, object, Offset::Words(HIGH), high);
+        b.ret(&[]);
+    });
+}
+
+/// `seq.grow.n(object, start, len, total)`: [`Runtime::grown`] for one
+/// layout and placement, so that each routine growing a sequence calls for
+/// a larger buffer and keeps nothing of its own across the call.
+pub(super) fn define_grow(
+    program: &mut Program,
+    id: FunctionId,
+    layout: ElementLayout<'_>,
+    runtime: Runtime,
+    placed: Placed,
+) {
+    program.define(id, |b, args| {
+        let sequence = BufferSlice::new(args[0], args[1], args[2]);
+        let fresh = runtime.grown(b, sequence, args[3], layout, placed);
+        b.ret(&[fresh]);
     });
 }
