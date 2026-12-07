@@ -2,8 +2,8 @@
 //! flash and 32 KiB of memory.
 //!
 //! The board's loader has the first 8 KiB of flash. It starts the program
-//! through the vectors at the image's start, always just after a reset, so
-//! every clock and register is as the chip's datasheet says.
+//! through the vectors at the image's start, having changed the clock from
+//! what the chip resets to, so the program's start sets it again.
 //!
 //! The stack grows down to the start of memory, with the globals and then
 //! the heap above it. A program that runs out of stack therefore faults
@@ -40,10 +40,22 @@ const STOPPED: u32 = 0x4E55_4146;
 const RESET_CONTROL: u32 = 0xE000_ED0C;
 const RESET: u32 = 0x05FA_0004;
 
-/// `SYSCTRL_OSC8M`. The processor starts on this oscillator divided by
-/// eight, and clearing [`DIVIDED_BY_EIGHT`] gives it all 8 MHz.
+/// `SYSCTRL_OSC8M`, an oscillator of 8 MHz, divided by eight unless
+/// [`DIVIDED_BY_EIGHT`] is cleared.
 const OSCILLATOR: u32 = 0x4000_0820;
 const DIVIDED_BY_EIGHT: u32 = 0x0300;
+
+/// `GCLK_CTRL`. Its generators pass a clock on, and the processor runs on
+/// the first. The loader leaves that one on an oscillator of 48 MHz.
+const GENERATORS: u32 = 0x4000_0C00;
+/// The offsets of `GCLK_GENDIV` and `GCLK_GENCTRL`.
+const GENERATOR_DIVISOR: u32 = 8;
+const GENERATOR_CONTROL: u32 = 4;
+/// The first generator, on, from the oscillator of 8 MHz.
+const FROM_OSCILLATOR: u32 = 0x0001_0600;
+/// `GCLK_STATUS`, whose top bit is set while a generator changes.
+const GENERATOR_STATUS: u32 = 1;
+const GENERATOR_BUSY: u32 = 0x80;
 
 /// Running out of stack is the only fault a program can cause, so this is
 /// the status the other targets give that.
@@ -173,7 +185,7 @@ fn handlers(generated: &mut Generated, globals: u32) -> Handlers {
         fault: asm.label(),
     };
     asm.bind(handlers.start);
-    raise_clock(asm);
+    set_clock(asm);
     if globals > 0 {
         copy_globals(asm, globals);
     }
@@ -187,12 +199,32 @@ fn handlers(generated: &mut Generated, globals: u32) -> Handlers {
     handlers
 }
 
-fn raise_clock(asm: &mut Assembler) {
+fn set_clock(asm: &mut Assembler) {
     asm.literal(R0, Literal::Number(OSCILLATOR));
     asm.push(word(Access::Load, R1, R0, 0));
     asm.number(R2, DIVIDED_BY_EIGHT);
     asm.alu(Alu::ClearBits, R1, R2);
     asm.push(word(Access::Store, R1, R0, 0));
+    asm.literal(R0, Literal::Number(GENERATORS));
+    asm.number(R1, 0);
+    asm.push(word(Access::Store, R1, R0, GENERATOR_DIVISOR));
+    asm.literal(R1, Literal::Number(FROM_OSCILLATOR));
+    asm.push(word(Access::Store, R1, R0, GENERATOR_CONTROL));
+    let wait = asm.label();
+    asm.number(R2, GENERATOR_BUSY);
+    asm.bind(wait);
+    asm.push(Inst::Memory {
+        access: Access::Load,
+        size: Size::Byte,
+        reg: R1,
+        base: R0,
+        offset: GENERATOR_STATUS,
+    });
+    asm.alu(Alu::And, R1, R2);
+    asm.push(Inst::JumpIf {
+        cond: Cond::NotEqual,
+        target: wait,
+    });
 }
 
 fn copy_globals(asm: &mut Assembler, globals: u32) {

@@ -51,8 +51,9 @@ releasing a list of lists counts as recursion.
 A program that fills the heap stops with status 2. One that runs out of stack
 stops with status 3.
 
-The start of the program sets the clock to 8 MHz. The chip can run at 48 MHz,
-which also needs its flash slowed and an oscillator calibrated.
+The loader leaves the clock at 48 MHz, and the start of the program sets it to
+8 MHz, which depends on nothing the loader did. Running at 48 MHz would need
+the start to slow the flash and calibrate an oscillator itself.
 
 ## Not yet
 

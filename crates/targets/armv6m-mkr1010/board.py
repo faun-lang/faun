@@ -8,7 +8,8 @@ processor's timer, then `status N`, or `running` where `--for` ended it.
 The processor is QEMU's, through Unicorn, and faults as the chip does on an
 unaligned access or an instruction Armv6-M lacks. The chip around it is only
 what the host module uses: pins, the timer, the clock's register and the
-reset. Time passes as the timer is read, not as instructions run.
+reset. Time passes as the timer is read, not as instructions run, and at the
+48 MHz the board's loader leaves the processor at until the program changes it.
 """
 
 import sys
@@ -26,13 +27,15 @@ STATUS = 0x2000_4000
 HARD_FAULT = 3
 LED = 1 << 20
 LONGEST_RUN_MICROSECONDS = 20_000_000
-CYCLES_PER_MS = 8000
+OSCILLATOR, GENERATOR = 0x4000_0820, 0x4000_0C04
+LOADER_HZ = 48_000_000
 
 
 class Board:
     def __init__(self, image, for_ms):
         self.for_ms = for_ms
-        self.cycles = 0
+        self.ms = 0.0
+        self.hz = LOADER_HZ
         self.led = False
         self.stopped = False
         self.said = []
@@ -55,8 +58,8 @@ class Board:
     def read(self, _uc, offset, size, start):
         address = start + offset
         if address == 0xE000_E010 and self.registers.get(address, 0) & 1:
-            self.cycles += self.registers[0xE000_E014] + 1
-            if self.for_ms is not None and self.cycles >= self.for_ms * CYCLES_PER_MS:
+            self.ms += (self.registers[0xE000_E014] + 1) * 1000 / self.hz
+            if self.for_ms is not None and self.ms >= self.for_ms:
                 self.uc.emu_stop()
             return self.registers[address] | 1 << 16
         return self.registers.get(address, 0)
@@ -64,6 +67,8 @@ class Board:
     def write(self, _uc, offset, size, value, start):
         address = start + offset
         self.registers[address] = value
+        if address == GENERATOR and value == 0x1_0600:
+            self.hz = 8_000_000 >> (self.registers[OSCILLATOR] >> 8 & 3)
         if address == 0xE000_ED0C and value == 0x05FA_0004:
             self.stopped = True
             self.uc.emu_stop()
@@ -75,7 +80,7 @@ class Board:
                 self.say(f"led {'on' if lit else 'off'}")
 
     def say(self, what):
-        self.said.append(f"{self.cycles // CYCLES_PER_MS} {what}")
+        self.said.append(f"{round(self.ms)} {what}")
 
     def run(self):
         self.uc.reg_write(UC_ARM_REG_SP, self.vector(0))
@@ -96,7 +101,7 @@ class Board:
         if self.stopped:
             status = int.from_bytes(self.uc.mem_read(STATUS, 4), "little")
             self.said.append(f"status {status}")
-        elif self.for_ms is not None and self.cycles >= self.for_ms * CYCLES_PER_MS:
+        elif self.for_ms is not None and self.ms >= self.for_ms:
             self.said.append("running")
         else:
             self.said.append("timed out")
