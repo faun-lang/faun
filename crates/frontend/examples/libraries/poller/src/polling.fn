@@ -44,12 +44,12 @@ Watch(c) : [Unwatched, Watching(c), Asked(c)]
 
 # What a poller is to do next: the operation of a descriptor ready for it;
 # an operation past its deadline, to hand back as timed out, each by its
-# descriptor, which a kernel numbers below 2^32; a timer due, to hand back;
+# descriptor; a timer due, to hand back;
 # ask the kernel which descriptors are ready, waiting so many nanoseconds
 # at most; nothing, as nothing is left to wait on; or find what time it
 # is, and ask `poller_due`; or hand back that the program was asked to
 # stop.
-Step(c) : [Perform(Polling(c), U32, Pending(c)), Expire(Polling(c), U32, Pending(c)), Fire(Polling(c), c), Wait(Polling(c), U64), Idle(Polling(c)), Timed(Polling(c)), Signal(Polling(c), c)]
+Step(c) : [Perform(Polling(c), Nat, Pending(c)), Expire(Polling(c), Nat, Pending(c)), Fire(Polling(c), c), Wait(Polling(c), U64), Idle(Polling(c)), Timed(Polling(c)), Signal(Polling(c), c)]
 
 # A poller waiting on nothing.
 polling : Polling(c)
@@ -241,11 +241,11 @@ poller_step(state) if state.busy == 0 & state.timers.is_empty() & !is_watching(s
 poller_step(state) -> Timed(state)
 
 ready_step : (Polling(c), Nat, Result(Pending(c), [Missing])) -> Step(c)
-ready_step(state, fd, Ok(pending)) -> Perform(state, U32.of_nat(fd), pending)
+ready_step(state, fd, Ok(pending)) -> Perform(state, fd, pending)
 ready_step(state, _, Err(_)) -> poller_step(state)
 
 expired_step : (Polling(c), (Nat, U64), Result(Pending(c), [Missing])) -> Step(c)
-expired_step(state, (fd, deadline), Ok(pending)) if deadline_of(Known(0, Busy(pending))) == deadline -> Expire(state, U32.of_nat(fd), pending)
+expired_step(state, (fd, deadline), Ok(pending)) if deadline_of(Known(0, Busy(pending))) == deadline -> Expire(state, fd, pending)
 expired_step(state, _, _) -> poller_step(state)
 
 # What to do next knowing it is `now`, after `poller_step` said to find

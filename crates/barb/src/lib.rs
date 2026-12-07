@@ -58,6 +58,7 @@ mod sink;
 mod solve;
 mod specialize;
 mod split;
+mod swap;
 mod sweep;
 mod target;
 mod terms;
