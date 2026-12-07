@@ -1,7 +1,7 @@
 use super::{
-    Interface, ModuleId, ModuleScope, ModuleSyntax, NameKind, PassError, PassErrors, ResolutionIds,
-    ResolveError, Symbol, Symbols, TypeBinding, error, h, method_name, repeated, resolve_clause, s,
-    similar, twice,
+    ModuleId, ModuleScope, ModuleSyntax, NameKind, PassError, PassErrors, ResolutionIds,
+    ResolveError, Scope, Symbol, Symbols, TypeBinding, error, h, method_name, repeated,
+    resolve_clause, s, similar, twice,
 };
 
 pub(super) fn resolve_data(
@@ -16,7 +16,7 @@ pub(super) fn resolve_data(
         .symbols
         .find(data.name.text(source))
         .expect("declaration collection interns type names");
-    let binding = names.scope.types.get(&local).ok_or_else(|| {
+    let binding = names.scope.names.types.get(&local).ok_or_else(|| {
         error(
             module,
             data.name.0,
@@ -67,7 +67,7 @@ fn resolve_representation(
     data: &s::DataDecl,
     binding: &TypeBinding,
     syntax: ModuleSyntax<'_>,
-    scope: &Interface,
+    scope: &Scope,
     symbols: &mut Symbols,
 ) -> Result<Representation, PassError> {
     let ModuleSyntax { source, tree } = syntax;
@@ -136,7 +136,7 @@ pub(super) fn resolve_signature(
     signature: &s::SignatureDecl,
     name: Symbol,
     ModuleSyntax { source, tree }: ModuleSyntax<'_>,
-    scope: &Interface,
+    scope: &Scope,
     symbols: &mut Symbols,
 ) -> Result<h::SignatureDecl, PassError> {
     let parameters = &tree[signature.parameters];
@@ -190,7 +190,7 @@ pub(super) fn resolve_constraint(
     module: ModuleId,
     constraint: &s::Constraint,
     ModuleSyntax { source, tree }: ModuleSyntax<'_>,
-    scope: &Interface,
+    scope: &Scope,
     symbols: &mut Symbols,
 ) -> Result<h::Constraint, PassError> {
     Ok(match constraint {
@@ -224,14 +224,14 @@ pub(super) fn resolve_constraint(
             name, arguments, ..
         } => {
             let spelling = symbols.intern(name.text(source));
-            let binding = scope.types.get(&spelling).ok_or_else(|| {
+            let binding = scope.use_type(spelling).ok_or_else(|| {
                 error(
                     module,
                     name.0,
                     ResolveError::Unknown {
                         kind: NameKind::ConstraintAlias,
                         name: name.text(source).to_owned(),
-                        similar: similar(name.text(source), scope.types.keys(), symbols),
+                        similar: similar(name.text(source), scope.names.types.keys(), symbols),
                     },
                 )
             })?;
@@ -253,7 +253,7 @@ pub(super) fn written_type(
     module: ModuleId,
     ty: s::TypeId,
     ModuleSyntax { source, tree }: ModuleSyntax<'_>,
-    scope: &Interface,
+    scope: &Scope,
     symbols: &mut Symbols,
 ) -> Result<h::Type, PassError> {
     if let Some(span) = hole(tree, ty) {
@@ -324,7 +324,7 @@ fn resolve_type(
     module: ModuleId,
     ty: s::TypeId,
     ModuleSyntax { source, tree }: ModuleSyntax<'_>,
-    scope: &Interface,
+    scope: &Scope,
     symbols: &mut Symbols,
 ) -> Result<h::Type, PassError> {
     match tree[ty] {
@@ -363,8 +363,7 @@ fn resolve_type(
                 }
             } else {
                 scope
-                    .types
-                    .get(&spelling)
+                    .use_type(spelling)
                     .map(|binding| h::Type::Named(binding.canonical, arguments))
                     .ok_or_else(|| {
                         error(
@@ -373,7 +372,11 @@ fn resolve_type(
                             ResolveError::Unknown {
                                 kind: NameKind::Type,
                                 name: name.text(source).to_owned(),
-                                similar: similar(name.text(source), scope.types.keys(), symbols),
+                                similar: similar(
+                                    name.text(source),
+                                    scope.names.types.keys(),
+                                    symbols,
+                                ),
                             },
                         )
                     })

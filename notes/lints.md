@@ -37,14 +37,21 @@ Built:
   `print_lines!`, which every small program calls, and `dbg`. See
   [effects](forms/effects.md#why-not-refuse-an-effects-answer-dropped-on-a-line-of-its-own).
 
+- **An unused import,** a name that the module neither uses nor exports. An
+  import that only inference needs, to say whose method an unknown value
+  has, is used. So is `import checks` for a module of the same package,
+  since that is how its expectations come to run.
+- **An unused definition,** a function or constant that no export, `main!`,
+  method or expectation reaches. Functions that only call each other are
+  unused. A leading `_` keeps one, with all it uses. A package with neither
+  exports nor `main!` gets none of these, as it is still being written.
+- **`x = x`,** a line that binds a name to itself.
+- **A `dbg` left in,** in a build without `--debug`, where it writes nothing.
+  With `--debug` it is doing its job. See [debugging](forms/debugging.md).
+
 Not built:
 
-- **An unused import.**
-- **A private function nothing calls.**
-- **`x = x`,** a binding to itself.
 - **A test that always holds,** `n is _`, or `n is m` binding `m`.
-- **A `dbg` left in,** which writes nothing without `--debug` but was likely
-  meant to go. See [debugging](forms/debugging.md).
 - **An expectation that holds whatever the code does,** `expect f(x) ==
   f(x)` or `expect … | True`.
 - **A file name some host cannot create,** `CON`, `aux.txt`, a trailing

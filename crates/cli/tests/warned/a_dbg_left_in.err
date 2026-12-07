@@ -1,0 +1,16 @@
+warning: this `dbg` writes nothing without `--debug`
+ --> a_dbg_left_in.fn:4:14
+  |
+4 | double(n) -> dbg(n * 2)
+  |              ^^^
+  |
+  = help: remove it, or pass `--debug`
+
+warning: this `dbg` writes nothing without `--debug`
+ --> a_dbg_left_in.fn:8:3
+  |
+8 |   dbg("started")
+  |   ^^^
+  |
+  = help: remove it, or pass `--debug`
+

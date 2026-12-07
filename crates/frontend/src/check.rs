@@ -9,6 +9,7 @@
 #![allow(clippy::too_many_lines)]
 
 use crate::literal::{Notation, Sign};
+use crate::warnings::VisibleOwner;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::{Deserialize, Serialize};
 
@@ -135,6 +136,7 @@ struct Facts {
     narrowed: Vec<crate::typed::Written>,
     unshown: HashMap<h::SiteId, String>,
     unsigned_members: HashMap<(Symbol, Symbol), Symbol>,
+    visible_owners: HashSet<VisibleOwner>,
 }
 
 mod cause;
@@ -259,6 +261,7 @@ pub(crate) fn type_check_after(
 ) -> Result<crate::typed::Program, Diagnostic> {
     let facts = infer(&program, cx, environment, earlier)
         .map_err(|errors| errors.into_diagnostic(|module| cx.source(module)))?;
+    cx.warnings.keep_imports(&facts.visible_owners);
     Ok(elaborate::finish(
         program,
         facts,

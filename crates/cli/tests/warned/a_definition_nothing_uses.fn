@@ -1,0 +1,28 @@
+import std.host {Host}
+
+# Each is used only by the other.
+is_even : Nat -> Bool
+is_even(0) -> True
+is_even(n) -> is_odd(n - 1)
+
+is_odd(0) -> False
+is_odd(n) -> is_even(n - 1)
+
+limit : Nat
+limit = 10
+
+# A `_` keeps this and what it uses.
+_later : Nat -> Nat
+_later(n) -> helper(n)
+
+helper : Nat -> Nat
+helper(n) -> n + 1
+
+# An expectation is a use.
+tested : Nat -> Nat
+tested(n) -> n * 2
+
+expect tested(2) == 4
+
+main! : Host -> []
+main!(host) -> host.exit!(0)
