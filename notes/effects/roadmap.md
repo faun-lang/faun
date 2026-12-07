@@ -23,7 +23,7 @@ the order to add the rest in.
   [README](README.md#clocks-and-entropy) has the decisions.
 - **TCP serving, a `Watcher` and `Signals`** on Linux and macOS, with the
   poller and an HTTP server as libraries over them. See
-  [network.md](network.md) and [events.md](events.md).
+  [network.md](README.md#networking) and [events.md](events.md).
 - **Routines declared by each target's package.** The compiler reads how to
   call a routine from its signature. See
   [adding a target](../machine/adding-a-target.md).
@@ -86,7 +86,7 @@ layout.
 
 Outbound TCP reuses the socket routines that serving has. Resolution on
 Linux is Faun code over UDP, so UDP comes first (see
-[network.md](network.md)). `accept!` returning the peer's address is the
+[network.md](README.md#networking)). `accept!` returning the peer's address is the
 first case that wants two results, and filling a buffer with the `sockaddr`
 covers it.
 
