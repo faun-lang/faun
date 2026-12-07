@@ -54,6 +54,7 @@ pub(super) fn is_intrinsic(facts: &barb::Facts, routines: &Routines, id: barb::F
         || facts.sequence_operation(id).is_some()
         || facts.rotation(id).is_some()
         || facts.bit_count(id).is_some()
+        || facts.tag_conversion(id).is_some()
         || float_here(facts, routines, id).is_some()
 }
 

@@ -189,6 +189,11 @@ impl Lowering<'_> {
                 let counted = bits_counted(b, count, value, plan);
                 return ReturnValue::Value(LoweredValue::One(b.convert(self.width(expr), counted)));
             }
+            &Callee::Tags(conversion) => {
+                let args = self.call_arguments(function, arguments, locals);
+                let converted = converted_tag(b, conversion, args[0], self.width(expr));
+                return ReturnValue::Value(LoweredValue::One(converted));
+            }
             Callee::Sequence(barb::SequenceOperation::Length) => {
                 return ReturnValue::Value(LoweredValue::One(
                     self.length(b, expr, arguments, locals, statics),
@@ -749,4 +754,39 @@ impl Lowering<'_> {
             operation => crate::ir::arithmetic::lower(b, operation, class, args[0], args[1]),
         }
     }
+}
+
+/// A constructor is held as its place, so only a number past those named
+/// is anything but what was passed.
+fn converted_tag(
+    b: &mut Builder,
+    conversion: barb::TagConversion,
+    passed: ValueId,
+    class: Class,
+) -> ValueId {
+    let barb::TagConversion::Constructor { named, past } = conversion else {
+        return met(b, passed, class);
+    };
+    let most = b.class(passed).facts().and_then(|facts| facts.high);
+    if most.is_some_and(|most| most < u64::from(named)) {
+        return met(b, passed, class);
+    }
+    // Both arms must fit the join, even where ranges prove only one taken.
+    let last = width(barb::Bounds::at(past.into()));
+    let join = crate::ir::arithmetic::widest(class, last);
+    let limit = b.constant(width(barb::Bounds::at(named.into())), named.into());
+    let is_named = crate::ir::arithmetic::compare(b, Relation::Less, passed, limit);
+    let tag = b.if_(
+        is_named,
+        &[join],
+        |b| {
+            let tag = met(b, passed, join);
+            b.yield_(&[tag]);
+        },
+        |b| {
+            let tag = b.constant(join, past.into());
+            b.yield_(&[tag]);
+        },
+    )[0];
+    met(b, tag, class)
 }

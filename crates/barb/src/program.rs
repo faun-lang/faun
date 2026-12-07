@@ -215,12 +215,14 @@ impl Program {
             .collect();
         let rotations = super::rotation::recognize(self, &operations);
         let counts = super::counting::recognize(self, &operations);
+        let tags = super::tags::recognize(self, &operations);
         Recognised {
             operations,
             sequences,
             floats,
             rotations,
             counts,
+            tags,
         }
     }
 

@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use super::model::{Body, ConstId, Expr, ExprId, FnId, Range, Symbol, TypeId};
 use super::program::Program;
-use super::{Facts, Operation, SequenceOperation};
+use super::{Facts, Operation, SequenceOperation, TagConversion};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum IntrinsicTraversal {
@@ -181,21 +181,14 @@ impl Program {
         if let Some(count) = facts.bit_count(id) {
             return Some(count.to_string());
         }
+        if let Some(conversion) = facts.tag_conversion(id) {
+            return Some(match conversion {
+                TagConversion::Number => "number of case".to_owned(),
+                TagConversion::Constructor { named, .. } => format!("case below {named}"),
+            });
+        }
         if let Some(operation) = facts.operation(id) {
-            let name = match operation {
-                Operation::Add => "add",
-                Operation::Monus => "monus",
-                Operation::Mul => "mul",
-                Operation::Div => "div",
-                Operation::Mod => "mod",
-                Operation::And => "and",
-                Operation::Or => "or",
-                Operation::Xor => "xor",
-                Operation::Pow => "pow",
-                Operation::Equals { .. } => "equals",
-                Operation::LessThan { .. } => "less than",
-            };
-            return Some(name.to_owned());
+            return Some(arithmetic_name(operation).to_owned());
         }
         let name = match facts.sequence_operation(id)? {
             SequenceOperation::Length => "length",
@@ -295,5 +288,21 @@ impl Program {
                 format!("<{}>", self.name(self.type_(known.owner()).name))
             }
         }
+    }
+}
+
+const fn arithmetic_name(operation: Operation) -> &'static str {
+    match operation {
+        Operation::Add => "add",
+        Operation::Monus => "monus",
+        Operation::Mul => "mul",
+        Operation::Div => "div",
+        Operation::Mod => "mod",
+        Operation::And => "and",
+        Operation::Or => "or",
+        Operation::Xor => "xor",
+        Operation::Pow => "pow",
+        Operation::Equals { .. } => "equals",
+        Operation::LessThan { .. } => "less than",
     }
 }

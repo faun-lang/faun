@@ -39,6 +39,7 @@ records it as a fact:
 - bit counts: ones, trailing zeros, leading zeros, at a word's width
 - sequences: length, reverse-onto, prepend, append, drop, take, replace
 - floats: add, subtract, multiply, divide, square root, comparison
+- enumerations: each case to its place among them, and back
 
 A recognized definition keeps its body. The body is the meaning; the fact
 lets later passes fold the call and lets a target use one instruction for
@@ -61,6 +62,14 @@ one without writes the same arithmetic where the count is asked, shifts
 and masks summed by a product on a wide word and by shifting on a narrow
 one. A count spelled another way, such as a loop clearing bits, runs its
 body.
+
+An enumeration is held as the place of its case. So a definition answering
+each case's place, `index(A1) -> 0`, `index(B1) -> 1` and on, returns what
+it was passed, and one going back, `at(0) -> A1` and on to `at(_) -> H8`,
+does after one comparison, or none where the number is known to be small
+enough. Each is recognized by running its body on every case, for
+enumerations of eight cases or more: a match on fewer is better seen where
+it is called.
 
 What is recognized of a definition turns on its code alone, never on the
 target. So the frontend API is just the program: types, functions, the

@@ -47,6 +47,8 @@ use crate::platform::{
     Parameter, Returns, Routine, Routines, describe_classes, describe_parameters,
 };
 
+#[path = "lower/alike.rs"]
+mod alike;
 #[path = "lower/constant_calls.rs"]
 mod constant_calls;
 #[path = "lower/modular_powers.rs"]
@@ -187,6 +189,7 @@ enum Callee {
     Float(barb::float::Float),
     Rotation(barb::Rotation),
     Count(barb::BitCount, CountPlan),
+    Tags(barb::TagConversion),
     Sequence(barb::SequenceOperation),
     Function(FunctionId),
     TooLong(FunctionId),
@@ -260,6 +263,10 @@ fn declare(
         }
         if let Some(rotation) = facts.rotation(id) {
             callees.push(Callee::Rotation(rotation));
+            continue;
+        }
+        if let Some(conversion) = facts.tag_conversion(id) {
+            callees.push(Callee::Tags(conversion));
             continue;
         }
         if let Some(float) = float_here(facts, routines, id) {

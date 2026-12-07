@@ -89,7 +89,8 @@ impl Lowering<'_> {
                 .iter()
                 .map(|value| value.as_ref().map(|value| value.carried(b)))
                 .collect();
-            tag_plan([first, second].into_iter().chain(arms), |body| {
+            let arms = self.with_default([first, second].into_iter().chain(arms).collect());
+            tag_plan(arms.into_iter(), |body| {
                 self.body_result(body, &mut carried)
             })
         };
