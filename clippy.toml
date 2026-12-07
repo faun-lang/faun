@@ -2,3 +2,6 @@
 too-many-lines-threshold = 40
 # A flag among a function's parameters cannot be read where it is called.
 max-fn-params-bools = 1
+# Four functions are past this today, each marked; step it down as they
+# are split. At 15 it is 22 functions.
+cognitive-complexity-threshold = 25

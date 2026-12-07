@@ -3331,7 +3331,6 @@ impl<R: Register> From<parallel_copy::PlanError<R>> for String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use barb::index::Range;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Two {

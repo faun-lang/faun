@@ -120,14 +120,11 @@ impl Wrote {
         // With round-to-nearest and gradual underflow, two distinct finite
         // operands differ by at least one subnormal. Only -0 minus +0 yields
         // a negative zero. Exclude that pair before using an ordered compare.
-        if self.number(a).is_some_and(|n| n != sign_bit) || self.number(b).is_some_and(|n| n != 0) {
-            Some(Difference {
+        (self.number(a).is_some_and(|n| n != sign_bit) || self.number(b).is_some_and(|n| n != 0))
+            .then_some(Difference {
                 format,
                 left: a,
                 right: b,
             })
-        } else {
-            None
-        }
     }
 }

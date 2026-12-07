@@ -9,7 +9,10 @@
 //! Division uses Knuth's algorithm D.
 //! Retain requires a live object. Release requires ownership.
 
-#![allow(clippy::many_single_char_names)]
+#![allow(
+    clippy::many_single_char_names,
+    reason = "the runtime follows the letters of the algorithms it is written from"
+)]
 
 mod runs;
 

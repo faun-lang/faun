@@ -1691,7 +1691,6 @@ impl Lowering<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use faun_core::ir::Class;
 
     fn entry(build: impl FnOnce(&mut faun_core::ir::Builder)) -> Program {
         let (mut program, main) = Program::new("main");

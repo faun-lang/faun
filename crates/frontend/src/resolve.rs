@@ -1,7 +1,10 @@
 //! Resolve module-local source names into canonical globals and compact locals.
 
 // Keeping each exhaustive match together exposes omitted syntax variants.
-#![allow(clippy::too_many_lines)]
+#![allow(
+    clippy::too_many_lines,
+    reason = "functions here predate the 40-line limit and are still to split"
+)]
 
 use crate::ast::Arrow;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};

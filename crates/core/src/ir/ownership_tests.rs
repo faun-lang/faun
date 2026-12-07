@@ -1,7 +1,7 @@
 //! The same ownership graph is interpreted here and executed by native targets.
 use num_bigint::BigUint;
 
-use super::evaluate::{self, Evaluation, Host, HostResult, Memory};
+use super::evaluate::{Evaluation, Host, HostResult, Memory};
 use super::test_support::{no_live_objects, word};
 use super::*;
 use crate::{ir, targets};

@@ -5,7 +5,11 @@
 //! Only a package's root module may declare its dependencies.
 
 // Keeping the state transitions together makes loading easier to audit.
-#![allow(clippy::too_many_lines, clippy::useless_let_if_seq)]
+#![allow(
+    clippy::too_many_lines,
+    clippy::useless_let_if_seq,
+    reason = "functions here predate the 40-line limit and are still to split"
+)]
 
 mod errors;
 mod similar;
@@ -569,7 +573,7 @@ impl Loader {
                     span: import.span,
                     parts: syntax.tree[import.path]
                         .iter()
-                        .map(|part| part.text(&text).to_string())
+                        .map(|part| part.text(&text).to_owned())
                         .collect(),
                     part_spans: syntax.tree[import.path].iter().map(|part| part.0).collect(),
                 }),
@@ -836,7 +840,7 @@ impl Loader {
                 .to_string_lossy()
                 .replace(['/', '\\', '-'], "_");
             if name == "std" {
-                name = "root".to_string();
+                "root".clone_into(&mut name);
             }
             return format!("Mstd_{name}");
         }
@@ -1021,7 +1025,7 @@ fn declarations(
     symbols: &mut Symbols,
 ) -> Result<Interface, Diagnostic> {
     let source = file.text();
-    let namespace = symbols.text(namespace).to_string();
+    let namespace = symbols.text(namespace).to_owned();
     let mut own = Interface::default();
     for item in &module.items {
         match item {

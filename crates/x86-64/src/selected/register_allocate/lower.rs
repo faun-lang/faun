@@ -818,6 +818,10 @@ impl<'a> Lowering<'a> {
         clippy::too_many_lines,
         reason = "one verified expansion per selected x86 opcode"
     )]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "predates the complexity limit and is still to split"
+    )]
     fn emit_instruction(&mut self, points: &InstPoints) -> Result<(), String> {
         let inst = self.selected.instructions[points.instruction];
         let uses = &self.allocation.operands[inst.operands.range()];

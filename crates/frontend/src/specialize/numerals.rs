@@ -269,7 +269,7 @@ impl Specializer<'_> {
     ) -> Result<LiteralExpr, PassError> {
         let site = ModuleSite { module, span };
         let name = match expected.kind() {
-            TypeKind::Named(name, _) => self.symbols.spelling(*name).to_string(),
+            TypeKind::Named(name, _) => self.symbols.spelling(*name).to_owned(),
             _ => "its type".to_owned(),
         };
         let scheme = self

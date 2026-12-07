@@ -40,7 +40,10 @@ pub struct Data {
 }
 
 #[must_use]
-#[allow(clippy::too_many_lines)] // Keep the declaration walk exhaustive in one place.
+#[allow(
+    clippy::too_many_lines,
+    reason = "functions here predate the 40-line limit and are still to split"
+)] // Keep the declaration walk exhaustive in one place.
 pub fn normalize(program: h::Program) -> Program {
     let mut output = Program {
         functions: Vec::new(),

@@ -1,4 +1,4 @@
-use super::evaluate::{self, Error, Host, HostResult, Memory, Outcome};
+use super::evaluate::{Error, Host, HostResult, Memory, Outcome};
 use super::*;
 use crate::targets::Target;
 use barb::constructor;
