@@ -79,29 +79,67 @@ pub(crate) fn image(
     debug_assert_eq!(table.bytes.len(), import_len);
     relocate(&mut text, code, program, constants, globals);
 
+    let read_only = read_only_section(program, constants, tables, &table);
+    let written = written_section(program, globals, slots, &imports, &table);
+    let directories = [
+        Directory {
+            index: 1, // the import table
+            address: tables + table.descriptors,
+            len: table.descriptors_len,
+        },
+        Directory {
+            index: 12, // the import address table
+            address: globals + start(program, slots),
+            len: Import::SLOTS_BYTES,
+        },
+    ];
+    write(&[text, read_only, written], &directories)
+}
+
+/// The program's constants, then the import table at `tables`.
+fn read_only_section(
+    program: &Program,
+    constants: usize,
+    tables: usize,
+    table: &ImportTable,
+) -> Section {
     let mut bytes = program.data().to_vec();
     bytes.resize(tables - constants, 0);
     bytes.extend_from_slice(&table.bytes);
-    let read_only = Section {
+    Section {
         name: *b".rdata\0\0",
         flags: INITIALIZED | READ,
         address: constants,
         memory_len: bytes.len(),
         bytes,
-    };
-    let initialized = program.globals().iter().rposition(|&byte| byte != 0);
-    let written = Section {
+    }
+}
+
+/// The program's globals, and among them the slots of its imports.
+fn written_section(
+    program: &Program,
+    globals: usize,
+    slots: DataId,
+    imports: &[Import],
+    table: &ImportTable,
+) -> Section {
+    // The loader fills in only a table that is in the file, where each slot
+    // holds what its lookup does.
+    let mut bytes = program.globals().to_vec();
+    let table_start = start(program, slots);
+    for (at, import) in imports.iter().enumerate() {
+        let slot = table_start + import.slot();
+        bytes[slot..slot + 8].copy_from_slice(&table.bytes[at * 16..at * 16 + 8]);
+    }
+    let initialized = bytes.iter().rposition(|&byte| byte != 0);
+    bytes.truncate(initialized.map_or(0, |last| last + 1));
+    Section {
         name: *b".data\0\0\0",
         flags: INITIALIZED | READ | WRITE,
         address: globals,
         memory_len: program.globals().len(),
-        bytes: program.globals()[..initialized.map_or(0, |last| last + 1)].to_vec(),
-    };
-    let directory = Directory {
-        address: tables + table.descriptors,
-        len: table.descriptors_len,
-    };
-    write(&[text, read_only, written], &directory)
+        bytes,
+    }
 }
 
 fn start(program: &Program, data: DataId) -> usize {
@@ -182,11 +220,12 @@ fn import_table(imports: &[Import], at: usize, slots: usize) -> ImportTable {
 }
 
 struct Directory {
+    index: u32,
     address: usize,
     len: usize,
 }
 
-fn write(sections: &[Section; 3], imports: &Directory) -> Vec<u8> {
+fn write(sections: &[Section; 3], directories: &[Directory]) -> Vec<u8> {
     let headers = usize::try_from(DOS_BYTES).expect("a short header")
         + 24
         + usize::from(OPTIONAL_HEADER_BYTES)
@@ -204,7 +243,7 @@ fn write(sections: &[Section; 3], imports: &Directory) -> Vec<u8> {
     out.le32(0); // NumberOfSymbols
     out.le16(OPTIONAL_HEADER_BYTES);
     out.le16(0x22); // EXECUTABLE_IMAGE, LARGE_ADDRESS_AWARE
-    optional_header(&mut out, sections, imports, headers);
+    optional_header(&mut out, sections, directories, headers);
     let mut offset = headers;
     for section in sections {
         section_header(&mut out, section, offset);
@@ -218,7 +257,12 @@ fn write(sections: &[Section; 3], imports: &Directory) -> Vec<u8> {
     out.finish()
 }
 
-fn optional_header(out: &mut Bytes, sections: &[Section; 3], imports: &Directory, headers: usize) {
+fn optional_header(
+    out: &mut Bytes,
+    sections: &[Section; 3],
+    directories: &[Directory],
+    headers: usize,
+) {
     let [text, read_only, written] = sections;
     out.le16(0x20B); // Magic: PE32+
     out.le16(0); // linker version
@@ -249,13 +293,9 @@ fn optional_header(out: &mut Bytes, sections: &[Section; 3], imports: &Directory
     out.le32(0); // LoaderFlags
     out.le32(DATA_DIRECTORIES);
     for at in 0..DATA_DIRECTORIES {
-        let is_imports = at == 1;
-        out.le32(if is_imports {
-            len32(imports.address)
-        } else {
-            0
-        });
-        out.le32(if is_imports { len32(imports.len) } else { 0 });
+        let directory = directories.iter().find(|directory| directory.index == at);
+        out.le32(directory.map_or(0, |directory| len32(directory.address)));
+        out.le32(directory.map_or(0, |directory| len32(directory.len)));
     }
 }
 
