@@ -36,7 +36,7 @@ pub fn lower_to_machine_ir(
     program: &barb::Optimized,
     routines: &platform::Routines,
 ) -> Result<ir::Program, String> {
-    let lowered = spread(ir::lower(program, routines)?, routines);
+    let lowered = ir::lower(program, routines)?;
     ir::validate(&lowered)?;
     Ok(ir::accumulate(&ir::optimize(&lowered)))
 }
@@ -50,15 +50,4 @@ pub(crate) fn lower_built_to_machine_ir(
     routines: &platform::Routines,
 ) -> Result<ir::Program, String> {
     lower_to_machine_ir(&ir::built(program, routines), routines)
-}
-
-/// `program` with each cell answered only to be destructured answered as its
-/// fields, for a target whose word is wide enough to hold them in registers:
-/// see [`ir::spread`].
-fn spread(program: ir::Program, routines: &platform::Routines) -> ir::Program {
-    if routines.word() >= 32 {
-        ir::spread(&program)
-    } else {
-        program
-    }
 }

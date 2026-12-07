@@ -77,7 +77,6 @@ mod legalize;
 mod lower;
 mod merge_ifs;
 mod model;
-mod narrow;
 pub mod natural;
 mod optimize;
 mod ownership;
@@ -93,7 +92,6 @@ mod sequence;
 mod shifts;
 mod simplify;
 mod split;
-mod spread;
 mod statics;
 mod steady;
 mod uniqueness;
@@ -124,7 +122,6 @@ pub use program::Program;
 pub use rotate::rotate;
 pub(crate) use shifts::{RegisterShifts, expand_shifts};
 pub use split::split;
-pub use spread::spread;
 pub use steady::steady;
 pub use validate::validate;
 pub(crate) use word_comparisons::lower as lower_word_comparisons;
@@ -152,8 +149,6 @@ mod legalize_tests;
 #[cfg(test)]
 mod merge_ifs_tests;
 #[cfg(test)]
-mod narrow_tests;
-#[cfg(test)]
 mod natural_tests;
 #[cfg(test)]
 mod optimize_tests;
@@ -167,8 +162,6 @@ mod reuse_tests;
 mod rotate_tests;
 #[cfg(test)]
 mod split_tests;
-#[cfg(test)]
-mod spread_tests;
 #[cfg(test)]
 mod steady_tests;
 #[cfg(test)]
