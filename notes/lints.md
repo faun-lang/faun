@@ -34,7 +34,9 @@ Built:
 - **An ignored `Result`,** a line that is an effect's call alone, such as
   `file.close!()`, where the error would go unseen. `?` passes the error on,
   and `_ = file.close!()` discards it. Exempt are `print!`, `println!` and
-  `print_lines!`, which every small program calls, and `dbg`. See
+  `print_lines!`, which every small program calls, and `dbg`. In a generic
+  definition, such as one without a signature, the callers may be what says
+  that a line is a `Result`. One that nothing calls then gets no warning. See
   [effects](forms/effects.md#why-not-refuse-an-effects-answer-dropped-on-a-line-of-its-own).
 
 - **An unused import,** a name that the module neither uses nor exports. An

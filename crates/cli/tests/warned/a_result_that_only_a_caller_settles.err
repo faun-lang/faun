@@ -1,0 +1,16 @@
+warning: this `Result` is ignored
+ --> a_result_that_only_a_caller_settles.fn:6:3
+  |
+6 |   file.write_all!("saved".to_utf8())
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: pass its error on with `?`, or discard it: `_ = …`
+
+warning: this `Result` is ignored
+ --> a_result_that_only_a_caller_settles.fn:8:3
+  |
+8 |   file.close!()
+  |   ^^^^^^^^^^^^^
+  |
+  = help: pass its error on with `?`, or discard it: `_ = …`
+

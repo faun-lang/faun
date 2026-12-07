@@ -1,0 +1,31 @@
+import std.host {Host, Mode.*}
+
+# Without a signature, only the calls below say what each line returns.
+save!(files, name) -> (
+  file = files.open!(name, Overwrite)?
+  file.write_all!("saved".to_utf8())
+  _ = file.write_all!("again".to_utf8())
+  file.close!()
+  Ok({})
+)
+
+# Printing is exempt through a caller and through a bound.
+greet!(out) -> (
+  out.println!("hello")
+  {}
+)
+
+say! : (a, Str) -> {} where a.println! : (a, Str) -> Result({}, e)
+say!(out, text) -> (
+  out.println!(text)
+  {}
+)
+
+main! : Host -> []
+main!(host) -> (
+  _ = save!(host.files, "a.tmp")
+  _ = save!(host.files, "b.tmp")
+  greet!(host)
+  say!(host, "hello")
+  host.exit!(0)
+)
