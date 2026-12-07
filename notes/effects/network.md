@@ -101,7 +101,7 @@ ConnectError : [Refused, Unreachable, TimedOut, Denied, Other(Nat)]
   should not need a poller. As built, only the poller's operations take one.
 - **`SIGPIPE`.** A send to a reset peer is `Err(BrokenPipe)` and never a
   signal. The Linux target ignores the signal in any program that writes
-  (see [console.md](console.md#why-are-broken-pipes-values)). Sending with
+  (see [console.md](README.md#why-are-broken-pipes-values)). Sending with
   `MSG_NOSIGNAL` would keep a socket write safe even in a program that
   never ignored it.
 

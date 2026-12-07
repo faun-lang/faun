@@ -11,8 +11,6 @@ host.
 
 These areas have a note each:
 
-- [console.md](console.md): args, environment, standard streams, exit,
-  terminals
 - [files.md](files.md): rooted directories and files
 - [network.md](network.md): name resolution, TCP, UDP
 - [events.md](events.md): the poller, and why its events are completions
@@ -294,6 +292,101 @@ call crosses into a component, the inferred borrow or consume must agree
 with the WIT signature, and the target's package is where that would be
 checked.
 
+## Startup values and standard streams
+
+The arguments, `exit!`, the three standard streams, printing and the
+runners are built on every target with an operating system and on sim65.
+The environment, buffering, terminals and the exit split are not built.
+
+- **A startup value is read from `Host` as a field is.** The target
+  produces one only if the program reads it, so an extra one costs nothing.
+- **The standard streams are unrestricted services, not resources.** They
+  are granted independently: a library that logs can take `Stderr` alone.
+- **A read returns `End` at the end of input.** An empty list could not be
+  told apart from a read of zero bytes.
+- **Each operation has its own error row.** A stream's read or write cannot
+  meet `NotFound` or `NotEmpty`. Tag rows join where `?` meets them, so
+  callers lose nothing. `IoError` is their union for a program's own
+  signatures.
+- **Closing returns a `Result`.** A number that is always zero says
+  nothing.
+- **The Windows target sets the console's output code page to UTF-8** while
+  the program runs and restores it after, so standard output stays a byte
+  stream.
+
+### Why are the arguments text?
+
+Unix arguments are bytes, Windows arguments are UTF-16, and WASI 0.2 and
+later requires UTF-8. If an argument is not valid text, the program reports
+it on standard error and ends with status 1, where it first reads the
+arguments. A program that never reads them checks nothing, so a runner can
+pass them to an app that ignores them. Reading them stays pure: ending the
+program there is the same kind of event as running out of memory.
+
+The bytes of each argument are not offered. They are for tools such as `ls`
+that must handle any file name, and no file with such a name can be opened
+yet.
+
+Windows passes one command line, and each program splits it itself. The
+Windows target splits it by the Microsoft C runtime's rules, which nearly
+every program uses. No other rule is invented.
+
+### Why does `exit!` take a `U8`?
+
+Linux keeps only the low 8 bits of a status, so a `Nat` status of 256
+reported success. `U8` states the portable range in the type. The cost is a
+real modulo where a status is computed from a `Nat` and the machine tier
+cannot see the guard that bounds it.
+
+### Why are broken pipes values?
+
+Writing to a pipe nobody reads raises `SIGPIPE` on Linux, which ends the
+process by default. The Linux target ignores the signal before anything
+else runs in a program that writes, so the write returns `Err(BrokenPipe)`,
+as it does under WASI and Windows. That costs 25 bytes of code in every
+program that writes.
+
+- **C** keeps the default. `| head` ends a program quietly, but control
+  leaves from inside a write, with no `Result` and no cleanup. That is the
+  surprise control flow Faun rules out, and it would make Linux the one
+  target where a write can end the program.
+- **Go** splits by descriptor: a broken pipe on stdout or stderr ends the
+  program, and on any other descriptor it is an error. That is consistent
+  within Linux, but a write still ends the program.
+- **Rust**, **Python** and **Node** ignore the signal, as Faun does. Their
+  known cost is `rust-tool | head` printing "failed printing to stdout:
+  Broken pipe", because each program must handle the error. Faun's runners
+  handle it for the common case: a runner whose output meets `BrokenPipe`
+  finishes quietly with status one.
+
+The cost is that a program that discards its write results keeps running
+after its reader is gone, until its loop ends. A warning for a discarded
+write `Result` would catch it.
+
+### Why does the host not buffer?
+
+Each write is one `write` syscall, one `fd_write` or one `WriteFile`.
+Buffering would be a Faun value threaded through the program, so its cost
+and its flush are visible. A buffer over a standard stream is not linear. A
+buffer around a file is linear by containment, and must be flushed and
+closed explicitly. No buffer type is built.
+
+### What is decided for what is not built?
+
+- **The environment is a snapshot capability with a pure lookup and no
+  `set!`.** The environment is ambient configuration, which capabilities
+  exist to stop, and a snapshot taken once at startup never changes. A
+  child's environment is given explicitly where the child is spawned. A
+  WASI runtime passes only the names it was configured to pass. A native Linux
+  binary has no launcher, so its target passes the real environment.
+- **A terminal is a separate, optional contract.** A pipe has no size, and
+  a board has no terminal. Colors and cursor movement are bytes on standard
+  output and belong in a library.
+- **Raw mode is a linear value.** It is a change to shared state that must
+  be undone, so the checker requires the program to restore it on every
+  path. A crashed program that leaves the terminal in raw mode is the bug
+  class that destructors try to solve implicitly.
+
 ## Open questions
 
 - How does a host module declare that one contract is split from another,
@@ -309,3 +402,8 @@ checked.
   would run one Faun program on every target that claims the contract and
   compare the outputs.
 - **WASI.** When to add a component target that imports 0.3 interfaces.
+- **Exit.** Whether `exit!` splits into one of success or failure for
+  every command target, and one with a code where codes exist. Linux and
+  macOS keep 0 to 255, Windows a 32-bit code, WASI 0.2 and later only
+  success or failure, and a browser or a board nothing. The built `exit!`
+  takes a code.

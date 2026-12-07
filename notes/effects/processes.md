@@ -100,7 +100,7 @@ included and no background thread.
   ignored signal is inherited across `execve`. The child side of the clone
   restores the default before `execve`, so a C program started from Faun
   still ends quietly under `| head` (see
-  [console.md](console.md#why-are-broken-pipes-values)).
+  [console.md](README.md#why-are-broken-pipes-values)).
 - **`Child` is a pidfd.** That makes it a descriptor like any other: `wait!`
   is `waitid(P_PIDFD, ...)`, `kill!` is `pidfd_send_signal`, and a watcher
   can wait on a child's exit as it waits on a socket. There is no `SIGCHLD`
