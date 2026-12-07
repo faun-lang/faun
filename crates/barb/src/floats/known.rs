@@ -6,73 +6,73 @@ use crate::float::{Float, Format, Operation};
 
 pub(super) const KNOWN: &[(u128, Float)] = &[
     (
-        0x3426_1db0_592f_8fa7_d171_4418_5f10_9db5,
-        Float {
-            operation: Operation::Mul,
-            format: Format::Binary64,
-        },
-    ),
-    (
-        0x3db2_2e71_ddeb_a3a2_a851_89a0_7669_4ca6,
-        Float {
-            operation: Operation::Div,
-            format: Format::Binary32,
-        },
-    ),
-    (
-        0x6f5b_1649_4973_ab06_96f7_f7df_5ff5_2bd4,
-        Float {
-            operation: Operation::Add,
-            format: Format::Binary64,
-        },
-    ),
-    (
-        0x8aa5_fe51_9b6c_8bcb_a218_4a1a_cdc4_fb4f,
-        Float {
-            operation: Operation::Add,
-            format: Format::Binary32,
-        },
-    ),
-    (
-        0x8ee3_ab5e_a780_93cc_0899_5d74_bec6_3078,
-        Float {
-            operation: Operation::Sub,
-            format: Format::Binary64,
-        },
-    ),
-    (
-        0x9329_e53d_d92c_387d_aa86_c80a_f787_c2bb,
+        0x2bd8_5f82_a4dd_42b0_5765_bbda_399f_1f08,
         Float {
             operation: Operation::Sqrt,
             format: Format::Binary64,
         },
     ),
     (
-        0x94b1_8cfa_a619_b187_44b0_d295_1cb0_7fd8,
-        Float {
-            operation: Operation::Mul,
-            format: Format::Binary32,
-        },
-    ),
-    (
-        0xca98_5385_c073_be73_5750_1284_87fd_3fe2,
+        0x4f0f_bdde_b135_5de2_15ab_c265_1f1a_4735,
         Float {
             operation: Operation::Sqrt,
             format: Format::Binary32,
         },
     ),
     (
-        0xd159_d6db_576b_6e6d_d3e9_63b9_d82f_83ef,
+        0x5fac_550f_7ba5_f491_6dbd_221f_314e_ad1a,
+        Float {
+            operation: Operation::Sub,
+            format: Format::Binary32,
+        },
+    ),
+    (
+        0x6a70_0f5c_62fa_c047_9428_ac52_50f1_9890,
+        Float {
+            operation: Operation::Add,
+            format: Format::Binary32,
+        },
+    ),
+    (
+        0x9da4_df3d_becc_b24e_488a_6cb9_ee3c_8d9f,
+        Float {
+            operation: Operation::Mul,
+            format: Format::Binary64,
+        },
+    ),
+    (
+        0xa50e_4d36_294f_4f01_4340_6126_5142_90cd,
         Float {
             operation: Operation::Div,
             format: Format::Binary64,
         },
     ),
     (
-        0xd532_5c49_5a0b_c329_03f1_ca4d_243c_9ab0,
+        0xb09b_c8c6_94f5_5209_9ce3_7933_b356_c74b,
+        Float {
+            operation: Operation::Add,
+            format: Format::Binary64,
+        },
+    ),
+    (
+        0xb2da_53f9_5d08_01bf_5df9_2b45_6415_e518,
+        Float {
+            operation: Operation::Div,
+            format: Format::Binary32,
+        },
+    ),
+    (
+        0xbace_be15_c2d1_3cb8_efdb_9e2e_6986_f10e,
+        Float {
+            operation: Operation::Mul,
+            format: Format::Binary32,
+        },
+    ),
+    (
+        0xff8f_04a2_c664_b24c_f6c7_e071_3fac_3562,
         Float {
             operation: Operation::Sub,
-            format: Format::Binary32,
+            format: Format::Binary64,
         },
     ),
 ];

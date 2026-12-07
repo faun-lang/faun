@@ -248,7 +248,9 @@ fn compared_literal() {
     // PNG's tRNS: a grey sample is hidden where it is the key's one element.
     assert_as_cheap(
         "unbuilt-literal",
-        5,
+        // The literal's remainder is found before the list is looked at, and
+        // a remainder by a constant is several operations.
+        6,
         r"
         key : Nat -> List(Nat)
         key(at) -> if at % 3 == 0 then [] else [at % 5]
@@ -274,7 +276,7 @@ fn longer_literal_by_element() {
     // PNG's tRNS for an RGB sample, three elements against three.
     assert_as_cheap(
         "unbuilt-literal-rgb",
-        2,
+        3,
         r"
         key : Nat -> List(Nat)
         key(at) -> if at % 4 == 0 then [] else [at % 2, at % 3, at % 5]

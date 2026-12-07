@@ -222,9 +222,10 @@ impl Simplify {
         true
     }
 
-    /// A branch on a condition known before the program runs is the arm it
-    /// takes, written where the branch was, where that arm yields: what it
-    /// yields is what the branch returned.
+    /// A branch on a condition known before the program runs, or one either
+    /// arm of which returns what the other would, is the arm it takes, written
+    /// where the branch was, where that arm yields: what it yields is what the
+    /// branch returned.
     pub(super) fn taken(
         &mut self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -233,11 +234,15 @@ impl Simplify {
         arms: [RegionId; 2],
         results: &[ValueId],
     ) -> bool {
-        let Some(number) = self.number(condition) else {
-            return false;
-        };
         let source = rebuild.source();
-        let arm = arms[usize::from(number == 0)];
+        let known = self.number(condition);
+        let arm = match known {
+            Some(number) => arms[usize::from(number == 0)],
+            None => match self.equality_alone(source, condition, arms) {
+                Some(arm) => arm,
+                None => return false,
+            },
+        };
         let region = source.region(arm);
         let Some(terminator) = region.terminator else {
             return false;

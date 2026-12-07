@@ -1,11 +1,14 @@
 //! Simplifications for shapes introduced by lowering.
 
+mod division;
+mod equality;
 mod float_sign;
 mod guarded;
 mod prepend;
 
 mod arithmetic;
 
+use division::Divided;
 use prepend::{Pushed, temporary_pushes};
 
 use rustc_hash::FxHashMap as HashMap;
@@ -236,6 +239,7 @@ impl rewrite::Pass for Simplify {
                 self.places(right)
                     .is_some_and(|by| shifting(rebuild, b, Direction::Down, left, by, results[0]))
                     || self.moved(rebuild, b, Binary::ShiftDown, left, right, results[0])
+                    || self.divided(rebuild, b, left, right, results[0], Divided::Quotient)
             }
             Op::Binary {
                 op: Binary::Mod,
@@ -245,6 +249,7 @@ impl rewrite::Pass for Simplify {
                 self.kept(rebuild.source(), right)
                     .is_some_and(|bits| Self::remainder(rebuild, b, left, bits, results[0]))
                     || self.below_moved(rebuild, b, left, right, results[0])
+                    || self.divided(rebuild, b, left, right, results[0], Divided::Remainder)
             }
             Op::Binary {
                 op: Binary::And,
