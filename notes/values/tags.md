@@ -9,145 +9,58 @@ is resolved, and how a module keeps its constructors to itself.
 
 A capitalised word that no visible declaration claims is a structural tag.
 It exists by being written: it belongs to no module, needs no import, and is
-identified by its spelling and its payload types. The standard list's
-`first` is one:
+identified by its spelling and its payload types.
 
-```ruby
-first : List(a) -> Result(a, [Empty])
-first([]) -> Err(Empty)
-first([head, *_]) -> Ok(head)
-```
-
-`[Empty]` is a variant row: a set of tags, each with its payload types. Rows
-are row-polymorphic: while a type is inferred, it may be "these tags, and
-any others joined to them". Where two rows meet, unification joins them into
-one row with the tags of both:
-
-```ruby ignore
-MyError = [NotFound, SomethingElse]
-AnotherError = [Blah, NotFound]
-
-cat : Nat -> Result(Nat, MyError)
-dog : Nat -> Result(Nat, AnotherError)
-
-foo : Nat -> Result(Nat, [Blah, NotFound, SomethingElse])
-foo(n) -> (
-  x = cat(n)?
-  y = dog(n)?
-  Ok(x + y)
-)
-```
-
-Each `?` adds its producer's failure tags to the result's row, and the two
-`NotFound`s are one tag. There is no umbrella type and no conversion. The
-same word may carry different payloads in rows that never meet. Where they
-meet, the payloads must unify: joining `[Invalid(Nat), Missing]` with
-`[Denied, Invalid(Str)]` is rejected.
-
-A caller that needs to know which producer failed wraps each at the join.
-A tag may be passed as a callback for this:
-
-```ruby ignore
-combined(n) -> (
-  x = cat(n).map_err(CatFailure)?
-  y = dog(n).map_err(DogFailure)?
-  Ok(x + y)
-)
-```
-
-### Closed and open
-
-A row written in a signature is closed for the body and open to callers.
-The body may return only those tags: `first([]) -> Err(Nope)` under
-`[Empty]` is rejected. A caller may still join `first`'s row with its own,
-as `?` does. A test joins nothing: `xs.first() is Err(Emtpy)` is rejected,
-since no value of the row has that tag, and so is `xs.first() ==
-Err(Emtpy)`. A row in a parameter is what the definition handles, and stays
-closed. Clauses or arms that destructure a row with no catch-all close it
-too, so after `f(A) -> 1` and `f(B) -> 2`, the call `f(C)` is rejected.
-
-A parameter's row may write `*` last, as a record does: `[A, *]` is `A` and
-any other tags the caller's row has. The body must destructure it with a
-catch-all, may name only the tags the row writes, and cannot compare or
-print it:
-
-```ruby
-describe : [NotFound, Denied(Str), *] -> Str
-describe(NotFound) -> "missing"
-describe(Denied(who)) -> "denied to ${who}"
-describe(_) -> "failed"
-
-expect describe(Denied("ada")) == "denied to ada"
-expect describe(TimedOut) == "failed"
-```
-
-Without `*`, `describe(TimedOut)` is rejected, whatever catch-all the
-clauses have. The same applies to the row a callback parameter returns. A
-`*` is rejected in a result's row, in the parameter of a callback, and in a
-declared type. To return the row it was passed, a definition writes its
-result as `_`. A signature may also write `_` for a row it leaves to its
-`?`s: `parse_pair : (Str, Str) -> Result((Nat, Nat), _)`.
-
-A closed row has `equals` and `to_str` without declaring them. Two values
-are equal where they are one tag with equal payloads, and a tag is written
-as its name followed by its payloads: `Invalid(3)`.
+- **A variant row** is a set of tags, each with its payload types,
+  `[Empty, Invalid(Nat)]`. Where two rows meet, unification joins them into
+  one row with the tags of both. Each `?` adds its producer's failure tags
+  to the result's row, with no umbrella type and no conversion.
+- **A word in two rows that meet** is one tag, and its payloads must
+  unify. Joining `[Invalid(Nat), Missing]` with `[Denied, Invalid(Str)]`
+  is rejected.
+- **A row written in a signature** is closed for the body and open to
+  callers. The body may return only those tags. A caller may join the row
+  with its own.
+- **A test or a comparison joins nothing.** `xs.first() is Err(Emtpy)` is
+  rejected, since no value of the row has that tag.
+- **A row in a parameter** is what the definition handles, and stays
+  closed. Clauses or arms that destructure a row with no catch-all close it
+  too.
+- **A parameter's row may write `*` last**, as a record does: `[A, *]` is
+  `A` and any other tags the caller's row has. The body must destructure it
+  with a catch-all, may name only the tags the row writes, and cannot
+  compare or print it. A `*` is rejected in a result's row, in the
+  parameter of a callback, and in a declared type.
+- **A result written `_`** is inferred, so a definition can return the row
+  it was passed or leave the row to its `?`s.
+- **A closed row has `equals` and `to_str`** without declaring them.
 
 ## Nominal types
 
-A capitalised `:` declaration creates a type and its constructors:
-
-```ruby
-Light : [Low, High]
-Tree(a) : [Leaf, Node(Tree(a), a, Tree(a))]
-Email : Str
-```
-
-`Email : Str` is short for a type with one constructor, `Email(Str)`. A
-constructor belongs to its type, so `Match` and `Parse` may both declare
-`Failed`. A nominal type never unifies with a structural row
-of the same shape. Methods, and the derived `equals`, `cmp`, `to_str` and
-`hash_into`, are in the type's block ([methods](../forms/methods.md)).
+A capitalised `:` declaration creates a type and its constructors, `Light :
+[Low, High]`. `Email : Str` is short for a type with one constructor,
+`Email(Str)`. A constructor belongs to its type, so two types may declare
+the same word. A nominal type never unifies with a structural row of the
+same shape. Its methods and derived members are in the type's block
+([methods](../forms/methods.md)).
 
 ## Resolution by position
 
 The type of its position decides how a word that a visible declaration
 also claims is read. A position that expects a row takes the structural
 tag. A position that expects a nominal type takes that type's constructor.
-One clause can use both:
-
-```ruby
-Light : [Low, High]
-
-lift : [Low, Found(Nat)] -> Light
-lift(Low) -> Low
-lift(Found(_)) -> High
-```
-
-The pattern's `Low` is the row's tag, since the parameter is a row. The
-body's `Low` is `Light`'s, since the result is a `Light`.
-
-Where nothing decides, a word one declaration claims takes that declaration.
-A word several declarations claim is an error:
-
-```text
-error: constructor `Failed` is ambiguous here
-  = note: more than one type has it
-  = help: name the type: `Match.Failed` or `Parse.Failed`
-```
-
-`Type.Ctor` names a constructor directly, in expressions and patterns:
-`describe(Mode.Read) -> "read only"`. Inside a type's block, a bare word the
-type declares always means its own constructor.
+Where nothing decides, a word one declaration claims takes that
+declaration, and a word several declarations claim is an error.
+`Type.Ctor` names a constructor directly, in expressions and patterns.
+Inside a type's block, a bare word the type declares always means its own
+constructor.
 
 ## Constructor visibility
 
 A module always sees its own constructors. Its export list decides what
-importers see ([modules](../forms/modules.md)):
-
-- `export {T}` publishes the type and its methods, and keeps construction
-  and matching inside the module.
-- `export {T.*}` publishes the constructors too, and an importer may then
-  take one alone: `import std.host {Read}`.
+importers see ([modules](../forms/modules.md)): `export {T}` publishes the
+type and its methods and keeps construction and matching inside the module,
+and `export {T.*}` publishes the constructors too.
 
 A sealed type cannot be forged. Outside the module, `Email("x")` can only be
 a structural tag, which no `Email` parameter accepts. Qualifying does not
@@ -156,15 +69,8 @@ help: `Failure.NotFound` is rejected outside a module that exports only
 
 ## Data contains no functions
 
-No payload, structural or nominal, may contain a function:
-
-```text
-Bad : [B((Nat -> Nat))]
-error: constructor `B` cannot contain a function
-  = note: a function can only be called or passed as an argument
-```
-
-What a function may do is in [functions](functions.md).
+No payload, structural or nominal, may contain a function. What a function
+may do is in [functions](functions.md).
 
 ## Rationale
 
