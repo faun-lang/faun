@@ -994,6 +994,7 @@ pub(super) fn append(
         moving: define_move(program, word_bits, config.word_access),
         giving: program.declare("seq.give", &[A, W, W, W], &[]),
         claiming: program.declare("seq.claim", &[A, W, W, W], &[]),
+        carrying: program.declare("seq.carry", &[A, W, A, W], &[]),
     };
     define_release(program, runtime);
     define_claims(program, runtime);
