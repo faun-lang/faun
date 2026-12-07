@@ -3,6 +3,7 @@ use super::{
     ModuleId, ModuleSite, PassError, SchemeInstance, Signature, Specializer, Symbol, Ty, Type,
     TypeKind, TypeVariable, View, defect, ordinary_variables, substitute_type, surface_type, t,
 };
+use crate::check::Reach;
 
 pub(super) enum Undischarged<'b> {
     Undetermined(&'b InferredBound),
@@ -194,7 +195,7 @@ impl Specializer<'_> {
         equations: &mut Equations,
     ) -> Result<(), Defect> {
         let required = equations.own(bound.ty);
-        let field = if bound.bare {
+        let field = if bound.reach == Reach::Bare {
             self.field_type(owner, bound.member)?
         } else {
             None
@@ -241,7 +242,7 @@ pub(super) fn equate_implementation(
     };
     // The receiver fixes a method. A member of the type is fixed by its
     // result where that is the type itself.
-    if required.associated {
+    if required.reach == Reach::Type {
         equations.equate(result, required.owner);
     } else if let Some(receiver) = parameters.first() {
         equations.equate(*receiver, required.owner);
