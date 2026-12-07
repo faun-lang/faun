@@ -1,279 +1,110 @@
-# Roadmap: from today's host modules to the mature shape
+# Roadmap: which host effects to add next
 
-**Status: proposal.** How the current host modules
-(`crates/frontend/std/targets/*/host.fn`) compare with the other notes, the small
-fixes worth making now, and the order to add effects in.
+**Status: proposal.** What the host modules
+(`crates/frontend/std/targets/*`) have of the other notes' proposals, and
+the order to add the rest in.
 
-## Where we are
+## What is built
 
-The foundation is sound. The hardest pieces already exist:
+- **Authority as a value.** `Host` has a private constructor, each target
+  mounts its own host module at `std.host`, and what a program starts with
+  is read only if the program asks for it.
+- **Weak primitives in the host, loops in Faun.** `write_all!`,
+  `read_to_end!` and the runners are Faun code, shared by every target in
+  `targets/shared`.
+- **Linearity.** The compiler infers borrow and consume. It rejects a
+  dropped resource, a resource used twice, and `?` while a resource is held.
+- **Bytes passed without copying**, both into a write and out of a read.
+- **Confinement.** Linux opens files with `openat2` and `RESOLVE_BENEATH`,
+  WASI uses its preopens, and Windows opens beneath a directory handle.
+- **Streams and files** on every target with an operating system, with
+  per-operation error rows. [console.md](console.md) has the decisions.
+- **Entropy and both clocks** on Linux, macOS, Windows and WASI. The
+  [README](README.md#clocks-and-entropy) has the decisions.
+- **TCP serving, a `Watcher` and `Signals`** on Linux and macOS, with the
+  poller and an HTTP server as libraries over them. See
+  [network.md](network.md) and [events.md](events.md).
+- **Routines declared by each target's package.** The compiler reads how to
+  call a routine from its signature. See
+  [adding a target](../machine/adding-a-target.md).
+- **A test of each shared tier's types.** `crates/cli/tests/host-surface/`
+  writes every method's type, and each target checks the tiers it
+  implements.
 
-- **Authority as a value.** `Host` has a private constructor, what a
-  program starts with is read only if asked for, and each target mounts its own host module at
-  `std.host`.
-- **Weak primitives in the host, loops in Faun.** Four descriptor routines
-  plus `exit!`. `write_all!`, `read_to_end!` and the runners are Faun
-  code.
-- **Linearity.** `crates/frontend/src/linearity.rs` infers borrow and consume,
-  and rejects drops, double use, and `?` while a resource is held.
-- **Bytes passed over without copying.** `Parameter::Bytes` and
-  `Returns::Filled`.
-- **Confinement.** Linux opens with `openat2` and `RESOLVE_BENEATH`, and WASI
-  uses its preopens.
+### What did the first fixes decide?
 
-The gaps are breadth (no clocks, environment, sockets or processes),
-a routine vocabulary that returns only one word or one filled buffer, the
-routine catalog living in `faun_core`, which is gone now, and no reactor.
-
-## Small fixes to the existing host modules
-
-**Status: done.** All eight are in the host modules now. What each became:
-
-- `exit!` takes a `U8`, so a status evaluated from a `Nat` says
-  `U8.of_nat(n)`. The success-or-failure split is not made.
-- `read!` returns `Chunk = [Data(List(U8)), End]`, and a read asked for none
-  returns none without asking the target.
-- `close!` returns `Result({}, CloseError)`.
-- The rows are `OpenError`, `ReadError`, `WriteError` and `CloseError`, all
-  structural aliases, with `IoError` their union for a program's own
-  signatures. `IoError.*` is no longer an import; tags need none.
-- The Linux target ignores `SIGPIPE` before anything else runs in a program
-  that writes, so every write reports `BrokenPipe` as a value, on every
-  target: 25 bytes of code, hello world included. Go's split was considered
-  and set aside; see "Broken pipes" in [console.md](console.md).
-- Linux opens every file with `O_CLOEXEC`.
-- `Handle : [Handle(U32)]`, and `[Handle(U16)]` on sim65, which has 16-bit
-  words.
-- What needs nothing of a target is in `targets/shared`: see "A target's package"
-  in [host-effects.md](../host-effects.md).
-
-Costs: statuses computed from a `Nat` now pay a real modulo where the machine
-tier can't see the guard that bounds them (up to 44 bytes on WASI in the test
-corpus), and the recorded sizes say why. Narrowing a value refined by its
-branch would win it back, as `expression_cost.rs` already notes.
-
-What each fix was, as proposed:
-
-1. **`exit!` silently wraps.** Linux keeps only the low 8 bits of the status,
-   so `host.exit!(256)` reports success. `examples/main.fn` exits with the
-   argument count, which is the case where this bites. Take a `U8`, or split
-   into `exit! : (Host, [Success, Failure]) => []` and `exit_code!` (see
-   [console.md](console.md)).
-2. **Answer `End` instead of an empty list.** `read!` returns `[]` at end of
-   input, which can't be told apart from a zero-byte request. Use
-   `[Data(List(U8)), End]`. `read_chunks!` and `read_on!` get simpler.
-3. **Drop meaningless numbers from results.** `close!` returns
-   `Result(Nat, IoError)` where the `Nat` is always 0. Answer `{}`.
-4. **Narrow the error rows.** A stream `read!` or `write!` can't meet
-   `NotFound`, `IsADirectory` or `NotEmpty`. Give streams
-   `[BrokenPipe, NoSpace, Denied, Other(Nat)]` and keep the wider row for
-   `open!`. Faun's tag rows join where `?` meets them, so callers lose nothing.
-5. **`BrokenPipe` can't happen on Linux today.** No `SIGPIPE` disposition is
-   set, so writing to a closed pipe kills the process before the tag is ever
-   returned. Either ignore `SIGPIPE` at startup, so the write returns
-   `Err(BrokenPipe)`, or remove the tag from the Linux row. Ignoring is the
-   more consistent choice.
-6. **Open with `O_CLOEXEC`.** Linux's `flags(Mode)` doesn't set it (it is
-   `0x80000`). Nothing notices until processes exist, and then every open file
-   leaks into every child. It's free to add now.
-7. **Wrap descriptors in a fixed-width `Fd`.** `File : [File(Fd)]` with
-   `Fd : [Fd(U32)]`, and `U8` on sim65 (see "Representing resources" in the
-   [README](README.md)).
-8. **Share the portable half.** The three host modules are about 335 lines
-   each, and differ only in the open flags, the error-number table, the word
-   size, and nul-termination. `read_chunks!`, `write_rest!`, `read_text!`,
-   the runners and the reporting are already generic over `where` bounds and
-   could live in one shared module. The loader resolves imports relative to
-   the importing package, so a shared `streams.fn` looks possible. I
-   haven't tried it.
+- `exit!` takes a `U8`. Linux keeps only the low 8 bits of a status, so a
+  `Nat` status of 256 reported success. The cost is a real modulo where a
+  status is computed from a `Nat` and the machine tier cannot see the guard
+  that bounds it. The split into success-or-failure and `exit_code!` is not
+  made (see [console.md](console.md)).
+- `read!` returns `[Data(List(U8)), End]`. An empty list at the end of input
+  could not be told apart from a read of zero bytes.
+- `close!` returns `Result({}, CloseError)`. A number that is always zero
+  says nothing.
+- A stream's `read!` or `write!` cannot meet `NotFound` or `NotEmpty`, so
+  each operation has its own row: `OpenError`, `ReadError`, `WriteError` and
+  `CloseError`. Tag rows join where `?` meets them, so callers lose nothing.
+  `IoError` is their union for a program's own signatures.
+- Linux opens every file with `O_CLOEXEC`. Otherwise every open file leaks
+  into every child once processes exist.
 
 ## Effects to add next
 
-The ordering principle: first the effects that fit the routine shapes we
-already have, then the ones that need new shapes.
+The ordering principle: first the effects that fit the routine shapes that
+exist, then the ones that need new shapes.
 
-A useful discovery: **filling a buffer and parsing it in Faun covers
-structured results.** Linux's `statx` and `getdents64`, and WASI's
-`path_filestat_get` and `fd_readdir`, all write a struct or a run of records
-into caller memory. That is `Returns::Filled`, the shape `read!` already
-uses. Each target's `system.fn` parses its own layout.
+**Filling a buffer and parsing it in Faun covers structured results.**
+Linux's `statx` and `getdents64`, and WASI's `path_filestat_get` and
+`fd_readdir`, all write a struct or a run of records into caller memory.
+That is the shape `read!` uses. Each target's `system.fn` parses its own
+layout.
 
-### 1. Entropy
+### 1. Environment
 
-**Status: done.** `host.entropy` is an `Entropy`, whose `bytes!(count)`
-returns exactly `count` bytes or `Err(EntropyUnavailable)`. One method: a
-partial draw is no use to a program, and the capability already says where
-the bytes come from, so the method names only what it returns.
+- **Shape:** a byte at a time, as the arguments are read. On Linux the
+  environment follows `argv` on the startup stack. WASI has
+  `environ_sizes_get` and `environ_get`, which mirror its argument calls.
+- **API:** `host.env`, with a pure `get` (see [console.md](console.md)). It
+  is produced only if read, as `args` is.
 
-- **Shape:** fill a buffer, as `read!` does. `random!` takes only
-  how many, so the target is passed the buffer and that.
-- **Linux:** `getrandom(buf, len, 0)`, which blocks only until the kernel's
-  generator is first ready. **WASI:** `random_get(buf, len)`, imported only by
-  a program that draws. **sim65 and macOS:** omitted, so a program drawing is
-  rejected at compile time.
-- **Failure is a value.** Faun has no panics, so the one tag is returned
-  rather than the program aborted. It is rare: a sandbox rejecting the call, or
-  a WASI runner that has no generator.
-- **The loop is in Faun.** `drawing!` in each `entropy.fn` draws until it has
-  `count`, since Linux may answer fewer than asked past 256 bytes, and a
-  draw returning none where some were asked is `EntropyUnavailable` rather
-  than a reason to ask forever. Nothing is buffered between draws.
-- **Why first:** it's the smallest possible new routine, and it unlocks
-  seeded hashing that can't be predicted, randomized tests, and UUIDs.
+### 2. File namespace operations
 
-### 2. Clocks and sleep
-
-**Status: the monotonic clock, sleep and the wall clock are done.**
-`host.monotonic.now!()` returns an `Instant`, and `later.since(earlier)` a
-`Duration`, on x86-64 Linux and WASI. What was decided, and why:
-
-- **Names follow Rust and Jiff together.** `Instant` is the monotonic
-  moment, as in Rust's standard library; wall time will be a `Timestamp`, as
-  in Jiff, which chose that name so as not to be taken for Rust's
-  `Instant`. Temporal's `Instant` means wall time, so that name stays off it.
-- **`Duration` is signed**, as Jiff's `SignedDuration` is: one moment less a
-  later one is negative, and saturating it to zero, as Rust's `Duration`
-  does, hides the mistake. It holds an `Int` of nanoseconds, so no sum
-  overflows. It is exact: a calendar's day or month is a calendar library's,
-  apart from it, as Jiff keeps `Span` apart from `SignedDuration`. It lives
-  in the standard library, since a program makes one without a host.
-- **`Instant` holds a `U64` and shows nobody.** It has `cmp` and `since` and
-  no `to_str` or number to read, so how it is held (a `U64`, as WASI,
-  Haskell's `getMonotonicTimeNSec` and OCaml's `mtime` hold one; signed, as
-  Go and Java do; or seconds and nanoseconds, as Rust does) can change with
-  no program noticing.
-- **A read returns its nanoseconds.** `clock!(id)` returns a 64-bit
-  number, which `split.rs` now splits for a routine as for any function: a
-  routine returning something wider than a word returns it as words, the
-  least significant first, and is still passed what it was. On x86-64 that
-  is one register: a `timespec` of zeros pushed, the syscall, then the
-  seconds popped, multiplied and the nanoseconds added. On WASI it is two:
-  `clock_time_get` writes eight aligned bytes into the target's scratch
-  cells, which WASI requires and a list's bytes are not, and each word is
-  loaded from there.
-- **x86-64 reads the clock through the vDSO.** A program reading a clock
-  finds `__vdso_clock_gettime` before anything moves the stack: past the
-  arguments and the environment to the auxiliary vector's
-  `AT_SYSINFO_EHDR`, then through the vDSO's program headers, dynamic
-  segment, hash table and symbols. Where it lies goes in a word of the
-  program's globals, which a read calls through with the stack aligned to
-  sixteen bytes, as the C convention asks; where the kernel mapped no vDSO
-  or it has no such symbol, the word is zero and a read makes the
-  syscall. A program reading no clock has neither the word nor the search.
-- **Measured** on x86-64 over a million reads: 16 ns each through the vDSO,
-  against 15.1 ns for C through glibc's, and 205 ns through the syscall,
-  which C's raw syscall matches at 206 ns. The syscall's way is 20
-  instructions of the program's own work, against 312 when a read filled a
-  16-byte list and parsed it, and 1318 before its bytes were read by index.
-- **Sleep is against a deadline.** `Monotonic.sleep_until!(instant)` is the
-  primitive, as C++'s `sleep_until`, Swift's `sleep(until:)` and Tokio's
-  `sleep_until` are, and `sleep!(duration)` is until now plus that long.
-  A loop sleeping by lengths drifts by its work and each oversleep; one
-  adding a period to its deadline does not. Linux sleeps with
-  `clock_nanosleep` and `TIMER_ABSTIME` on the clock `now!` reads, and
-  WASI with `poll_oneoff` and one clock subscription whose time is
-  absolute. A sleep never wakes before its deadline, and how late it wakes
-  is the target's: timer slack, scheduling and a runner's rounding. A signal
-  waking it sooner is asked again with the same deadline, in Faun, which
-  adds no time. A deadline past, or a length of none or less, returns at
-  once, the latter without asking the target. Sleep cannot fail, so it
-  returns `{}`.
-- **`Instant.plus` and `minus` saturate**: past the latest moment a `U64`
-  holds is that moment, and before the clock's start is its start. As
-  deadlines they mean forever and already past, which is what was asked,
-  so no sleep needs a `?`. `Duration` is an `Int` and never needs this.
-- **A routine is passed wide numbers as words too**: the deadline is 64
-  bits, two words on WASI, as `clock!`'s answer is.
-- **The wall clock returns a `Timestamp`.** `host.wall_clock.now!()` reads
-  `CLOCK_REALTIME`, through the vDSO on x86-64 and `clock_time_get` on
-  WASI, as the monotonic clock reads its own. A `Timestamp` is in the
-  standard library, an `Int` of nanoseconds after the epoch, as Jiff's is
-  an exact moment apart from any calendar: `since`, `plus`, `minus`, the
-  epoch's seconds and nanoseconds, and `to_str` as RFC 3339 in UTC. Its
-  own capability, apart from `Monotonic`, says which a program reads: a
-  program that measures with a clock someone may set is wrong whenever
-  they do. A moment before 1970 is not read, since `clock!` returns a
-  `U64`.
-- **Still to come:** an opaque value for a benchmark to time work that an
-  optimizer may not move past a read.
-
-What was proposed:
-
-- **Shape:** a 64-bit value. Linux's `clock_gettime` fills a 16-byte
-  `timespec`, and WASI's `clock_time_get` writes a `u64` through a pointer, so
-  both are "fill a buffer". Sleep is `clock_nanosleep` on Linux, and
-  `poll_oneoff` with a clock subscription on WASI.
-- **Why:** programs can time themselves. The MD5 benchmark could report its
-  own hashrate instead of relying on `perf`. Timeouts need it, and so does the
-  reactor's `After` source.
-- **API:** `Monotonic.now!`, `Monotonic.sleep!`, `WallClock.now!`, as sketched
-  in the [README](README.md). sim65 omits them.
-
-### 3. Environment
-
-- **Shape:** a byte at a time, like `args`. On Linux the environment follows
-  `argv` on the startup stack. WASI has `environ_sizes_get` and `environ_get`,
-  which mirror its argument calls.
-- **API:** `host.env`, with a pure `get` (see [console.md](console.md)).
-  Produced only if read, like `args`.
-
-### 4. File namespace operations
-
-- **Shapes:** "name plus scalars, answering a status" (the `open!` shape)
-  for `make_dir!`, `remove!` and `rename!`; "fill a buffer" for `stat!` and
+- **Shapes:** a name and scalars that return a status, as `open!` does, for
+  `make_dir!`, `remove!` and `rename!`. A filled buffer for `stat!` and
   `list!`.
-- **Linux:** `mkdirat`, `unlinkat`, `renameat2`, `statx`, `getdents64`, all
-  relative to the root descriptor. **WASI:** `path_create_directory`,
+- **Linux:** `mkdirat`, `unlinkat`, `renameat2`, `statx` and `getdents64`,
+  all relative to the root descriptor. **WASI:** `path_create_directory`,
   `path_unlink_file`, `path_remove_directory`, `path_rename`,
-  `path_filestat_get`, `fd_readdir`.
-- Add positional `read_at!`/`write_at!` (`pread64`/`pwrite64`, `fd_pread`/
-  `fd_pwrite`), and split `File` into `Reader`, `Writer` and `File` (see
-  [files.md](files.md)).
-- **Why:** with these, real tools become possible: a `find`, a `du`, a static
-  site generator, and the atomic `write_file!` helper.
+  `path_filestat_get` and `fd_readdir`.
+- Positional `read_at!` and `write_at!` come with them, and `File` splits
+  into `Reader`, `Writer` and `File` (see [files.md](files.md)).
+- **Why:** these allow real tools: a `find`, a `du`, a static site
+  generator, and the atomic `write_file!` helper.
 
-### 5. Blocking TCP (Linux first)
+### 3. Connecting, resolution and UDP
 
-**Status: done, with the poller (step 7) and an HTTP server over both.**
-See [network.md](network.md) and [events.md](events.md) for what was
-decided, and the http library's README for what it measures: about 44% of
-a minimal C `epoll` server's requests per second, and ten thousand idle
-connections held. Building it found two things outside networking: the
-standard `Map` doubled its index on every rebuild however much of it was
-removed, so a map that keys come and go from grew with everything it ever
-held (it now rebuilds at the size of what it holds); and a loop written as
-functions calling each other grows the stack, where one calling itself last
-does not.
+Outbound TCP reuses the socket routines that serving has. Resolution on
+Linux is Faun code over UDP, so UDP comes first (see
+[network.md](network.md)). `accept!` returning the peer's address is the
+first case that wants two results, and filling a buffer with the `sockaddr`
+covers it.
 
-- **Shapes:** `socket`, `connect`, `bind`, `listen` and `accept4` all take
-  scalars plus a `sockaddr`. Faun builds the `sockaddr` as bytes, passed with
-  `Parameter::Bytes`. Reads and writes reuse the stream routines on the socket's
-  descriptor.
-- **Targets:** Linux only at first. WASI preview 1 can't create sockets, and
-  sim65 has none.
-- **Why:** it's the first effect that makes Faun useful for services. A
-  blocking server that handles one connection at a time is enough to exercise
-  the API and the linearity rules before the poller exists.
-- `accept4` also returns the peer's address, which is the first case that
-  wants two results. Filling a buffer with the `sockaddr` covers it.
+### 4. Processes (Linux first)
 
-### 6. Processes (Linux first)
-
-- **Needs new target work:** the child side of `clone3` runs between the
-  clone and `execve`, and the target has to emit it directly.
+- **New target work:** the child side of `clone3` runs between the clone
+  and `execve`, and the target has to emit it directly.
 - **Shape:** `Child` is a pidfd, which makes `wait!` and `kill!` ordinary
-  descriptor calls and lets the poller wait on it later (see
+  descriptor calls and lets a watcher wait on a child (see
   [processes.md](processes.md)).
-- Do the `run!` form (collect stdout and stderr) first. It needs `poll`
-  inside the host routine, which is a small, contained first use of it.
+- The `run!` form, which collects stdout and stderr, comes first. It needs
+  `poll` inside the host routine, which is a small, contained use of it.
 
-### 7. The poller
+### 5. The reactor entry profile
 
-- `epoll_create1`, `epoll_ctl` and `epoll_wait` on Linux. On WASI preview 1,
-  `poll_oneoff` covers the clock and stream sources it has.
-- Batch `main!` use first (see [events.md](events.md)), then the reactor
-  entry profile once the memory story for state that survives activations is
-  settled.
+The poller is a library and a batch `main!` uses it. The entry profile
+(`init!`, `handle!`, `finish!`) waits until the memory design for state that
+survives activations is settled (see [events.md](events.md)).
 
 ### Later
 
@@ -282,17 +113,12 @@ structural steps below.
 
 ## Structural steps, in order
 
-1. **Move the routine catalog into the target crates.** Done: each target's Faun
-   package declares its routines, and the compiler reads how to call one off its
-   signature. See [adding a target](../machine/adding-a-target.md).
-2. **Share the host module's portable half** (fix 8 above), so that adding an
-   effect means writing its target-specific part only.
-3. **Extend `Returns` with several scalar results.** Filling a buffer covers
-   most cases; this covers the rest cleanly, and the C binding layer needs the
-   same thing for out-parameters (see [bindings.md](bindings.md)).
-4. **A conformance test per contract.** The same Faun program runs on every
-   target that claims a contract, and the outputs must agree. Much of the
-   suite already runs programs across the three backends, so this is mostly
-   organization.
-5. **Calling C symbols, then dynamic linking**, when the first macOS target
-   or the first library binding needs them.
+1. **Routines that return several scalars.** A routine returns one number,
+   or a filled list beside a number. Filling a buffer covers most other
+   cases. Several scalars cover the rest cleanly, and the C binding layer
+   needs the same for out-parameters (see [bindings.md](bindings.md)).
+2. **A conformance test per contract.** The same Faun program runs on every
+   target that claims a contract, and the outputs must agree. The
+   host-surface test checks types only.
+3. **Calling C symbols, then dynamic linking**, when the first library
+   binding needs them.
