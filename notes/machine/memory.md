@@ -31,7 +31,7 @@ fields, is one static cell, so building one allocates nothing.
 
 A constant evaluated as the program runs is not static. The entry builds it
 and passes it down as a parameter
-([computation](../computation.md#a-constant-is-worked-out-once)), so it is
+([computation](../computation.md#a-constant-is-evaluated-once)), so it is
 counted as any other value is.
 
 ## Where counts are placed
