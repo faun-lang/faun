@@ -69,6 +69,13 @@ struct Span {
     to: ValueId,
 }
 
+/// Which end of a sequence grows.
+#[derive(Clone, Copy)]
+enum End {
+    First,
+    Last,
+}
+
 impl Chunk {
     const fn new(width: Width, bytes: u64) -> Self {
         Self { width, bytes }
@@ -99,9 +106,36 @@ impl Runtime {
 
     /// Count elements `from` up to `to` of `object` as holding claims from
     /// now on, giving up what any of them held before.
-    fn claim_slots(self, b: &mut Builder<'_>, object: ValueId, span: Span) {
+    ///
+    /// Slots beside those counted held nothing, so growing a sequence at
+    /// the `grown` end it was last grown at, which is nearly every time,
+    /// only moves that end.
+    fn claim_slots(self, b: &mut Builder<'_>, object: ValueId, span: Span, grown: End) {
         let low = b.load(Width::Word, object, Offset::Words(LOW));
         let high = b.load(Width::Word, object, Offset::Words(HIGH));
+        let (beside, moved, to) = match grown {
+            End::Last => (b.compare(Relation::Equal, span.from, high), HIGH, span.to),
+            End::First => (b.compare(Relation::Equal, span.to, low), LOW, span.from),
+        };
+        b.if_(
+            beside,
+            &[],
+            |b| {
+                b.store(Width::Word, object, Offset::Words(moved), to);
+                b.yield_(&[]);
+            },
+            |b| {
+                self.claim_stale_slots(b, object, span, Span::new(low, high));
+                b.yield_(&[]);
+            },
+        );
+    }
+
+    fn claim_stale_slots(self, b: &mut Builder<'_>, object: ValueId, span: Span, counted: Span) {
+        let Span {
+            from: low,
+            to: high,
+        } = counted;
         let descriptor = b.load(Width::Word, object, Offset::Words(DESCRIPTOR));
         let stale_from = greater(b, low, span.from);
         let stale_to = lesser(b, high, span.to);
@@ -552,7 +586,7 @@ pub(super) fn define_reserve(
                 // sequence.
                 if layout.descriptor.is_some() {
                     let slot = b.binary(Binary::Sub, start, one);
-                    runtime.claim_slots(b, object, Span::new(slot, start));
+                    runtime.claim_slots(b, object, Span::new(slot, start), End::First);
                 }
                 b.yield_(&[object]);
             },
@@ -627,16 +661,16 @@ pub(super) fn define_room(
         let one = number(b, 1);
         let refs = b.load(Width::Word, target, Offset::Words(1));
         let alone = b.compare(Relation::Equal, refs, one);
-        let both = b.both(alone, |b| {
+        b.exit_if(alone, |b| {
             let short = b.compare(Relation::Less, start, count);
-            b.binary(Binary::Sub, one, short)
-        });
-        b.exit_if(both, |b| {
-            let first = b.binary(Binary::Sub, start, count);
-            if layout.descriptor.is_some() {
-                runtime.claim_slots(b, target, Span::new(first, start));
-            }
-            b.ret(&[target]);
+            b.exit_unless(short, |b| {
+                let first = b.binary(Binary::Sub, start, count);
+                if layout.descriptor.is_some() {
+                    runtime.claim_slots(b, target, Span::new(first, start), End::First);
+                }
+                b.ret(&[target]);
+            });
+            b.yield_(&[]);
         });
 
         let total = b.binary(Binary::Add, len, count);
@@ -674,16 +708,16 @@ pub(super) fn define_after(
         let alone = b.compare(Relation::Equal, refs, one);
         let end = b.binary(Binary::Add, start, len);
         let past = b.binary(Binary::Add, end, count);
-        let both = b.both(alone, |b| {
+        b.exit_if(alone, |b| {
             let capacity = b.load(Width::Word, object, Offset::Words(CAPACITY));
             let short = b.compare(Relation::Less, capacity, past);
-            b.binary(Binary::Sub, one, short)
-        });
-        b.exit_if(both, |b| {
-            if layout.descriptor.is_some() {
-                runtime.claim_slots(b, object, Span::new(end, past));
-            }
-            b.ret(&[object]);
+            b.exit_unless(short, |b| {
+                if layout.descriptor.is_some() {
+                    runtime.claim_slots(b, object, Span::new(end, past), End::Last);
+                }
+                b.ret(&[object]);
+            });
+            b.yield_(&[]);
         });
 
         let total = b.binary(Binary::Add, len, count);
