@@ -25,7 +25,7 @@ Host.args : Host -> List(Str)
   such as `ls` that must handle any file name, and no file with such a name can
   be opened yet. Windows has no separate arguments to give.
 - **Windows quoting.** Windows passes one command line, and each program
-  splits it itself. `hosts/windows_arguments.fn` splits it by the Microsoft C
+  splits it itself. `hosts/windows.fn` splits it by the Microsoft C
   runtime's rules, which is what nearly every program uses.
   Document that, and don't invent another rule.
 

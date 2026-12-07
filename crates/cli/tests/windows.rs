@@ -322,3 +322,69 @@ fn links_are_refused() {
     assert_eq!(act(&package, &[("get", "link/main.fn")]), ["Escapes"]);
     std::fs::remove_dir(link).unwrap();
 }
+
+/// A console of its own, which only Windows gives a test.
+#[cfg(windows)]
+#[test]
+fn typed_text_arrives_whole() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NEW_CONSOLE: u32 = 0x10;
+
+    let package = Package::new(
+        "windows-typed",
+        r#"import std.host {File, Mode.*, OpenError}
+
+        main!(host) -> (
+          read = host.stdin.read_to_str!()
+          opened = host.files.open!("typed.txt", CreateNew)
+          save!(opened, read.ok_or("not text"))
+          host.exit!(0)
+        )
+
+        save! : (Result(File, OpenError), Str) -> {}
+        save!(Err(_), _) -> {}
+        save!(Ok(file), text) -> (
+          _ = file.write_all!(text.to_utf8())
+          _ = file.close!()
+          {}
+        )"#,
+    );
+    let program = package.entry().with_file_name("typed.exe");
+    let built = Command::new(env!("CARGO_BIN_EXE_faun"))
+        .args(["build", "-o"])
+        .arg(&program)
+        .arg(package.entry())
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let typed = Command::new("powershell")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(repository("crates/cli/tests/windows/type.ps1"))
+        .arg(&program)
+        .current_dir(package.entry().parent().unwrap())
+        .creation_flags(CREATE_NEW_CONSOLE)
+        .output()
+        .unwrap();
+    assert!(
+        typed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&typed.stderr)
+    );
+    let text = std::fs::read_to_string(package.entry().with_file_name("typed.txt")).unwrap();
+    assert_eq!(text, "\u{e9}\u{20ac}\u{1f600} x\r\ntwo\r\n");
+}
+
+/// Windows's absolute paths have a prefix that nobody writes.
+#[cfg(windows)]
+#[test]
+fn error_shows_plain_path() {
+    let package = Package::new("windows-path-shown", "main!(host) -> missing");
+    let checked = support::faun(&["check"], &package.entry(), &[], b"");
+    assert_eq!(checked.status, Some(1));
+    assert!(checked.stderr.contains(":\\"), "{}", checked.stderr);
+    assert!(!checked.stderr.contains(r"\\?\"), "{}", checked.stderr);
+}
