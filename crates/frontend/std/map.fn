@@ -70,7 +70,7 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
 
   # Whether `key` is bound in `map`.
   contains : (Map(k, v), k) -> Bool where Hashable(k)
-  contains(map, key) -> get(map, key).is_ok()
+  contains(Map({seed, slots, index, *}), key) -> slot_of(seed, index, slots, key).is_ok()
   expect Map.of_list([("a", 1)]).contains("a")
   expect !Map.of_list([("a", 1)]).contains("b")
 
@@ -86,15 +86,33 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   # is the common shape of a keyed edit, and doing it in one step means no
   # caller has to name a value for a key that is not there.
   update : (Map(k, v), k, v -> v) -> Map(k, v) where Hashable(k)
-  update(map, key, change) -> changed(map, key, change, get(map, key))
+  update(map, key, change) -> (
+    Map({seed, slots, index, size}) = map
+    slot_of(seed, index, slots, key) is Ok(position) else return map
+    Map({seed: seed, slots: edited(slots, position, key, change), index: index, size: size})
+  )
   expect Map.of_list([("a", 1)]).update("a", |n| n + 1).update("b", |n| n + 1).to_list() == [("a", 2)]
+  # A map kept from before a change still has what it had.
+  expect (
+    before = Map.of_list([("a", [1])])
+    after = before.update("a", .append(2))
+    before.get("a") == Ok([1]) & after.get("a") == Ok([1, 2])
+  )
 
   # `map` with `key`'s value replaced by `change` applied to it, or to
   # `missing` where `key` is absent, as Python's `defaultdict` updates:
   # `counts.update_or(word, 0, |count| count + 1)`.
   update_or : (Map(k, v), k, v, v -> v) -> Map(k, v) where Hashable(k)
-  update_or(map, key, missing, change) -> insert(map, key, change(get(map, key).ok_or(missing)))
+  update_or(Map({seed, slots, index, size}), key, missing, change) -> slot_of(seed, index, slots, key) is (
+    Ok(position) then Map({seed: seed, slots: edited(slots, position, key, change), index: index, size: size})
+    Err(_) then added(seed, slots, index, size, key, change(missing))
+  )
   expect Map.of_list([("a", 1)]).update_or("a", 0, |n| n + 1).update_or("b", 0, |n| n + 1).to_list() == [("a", 2), ("b", 1)]
+  expect (
+    before = Map.of_list([("a", [1])])
+    after = before.update_or("a", [], .append(2)).update_or("b", [], .append(3))
+    before.to_list() == [("a", [1])] & after.to_list() == [("a", [1, 2]), ("b", [3])]
+  )
 
   # `map` without any binding for `key`; unchanged when `key` is absent.
   remove : (Map(k, v), k) -> Map(k, v) where Hashable(k)
@@ -196,12 +214,6 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   expect Map.of_list([("a", 1)]) != Map.of_list([("a", 2)])
 )
 
-# The read `update` already made, spent: a hit writes the changed value back
-# and a miss returns the map it was given.
-changed : (Map(k, v), k, v -> v, Result(v, [Missing])) -> Map(k, v) where Hashable(k)
-changed(map, key, change, Ok(value)) -> Map.insert(map, key, change(value))
-changed(map, _, _, _) -> map
-
 # The digest of `key`, fed into the map's starting state.
 digest_of : (U64, k) -> U64 where k.hash_into : (k, Mixer) -> Mixer
 digest_of(seed, key) -> mixer_finish(key.hash_into(mixer_seeded(seed)))
@@ -252,6 +264,16 @@ fold_slots([Filled(key, value), *rest], initial, combine) ->
   fold_slots(rest, combine(initial, key, value), combine)
 fold_slots([Removed, *rest], initial, combine) -> fold_slots(rest, initial, combine)
 
+# The slots with the value at `position` replaced by `change` applied to it.
+# The slot is emptied first, so that the value is `change`'s alone and a list
+# there can grow where it lies: left in the slot, it would be held twice, and
+# copied.
+edited : (List(Slot(k, v)), Nat, k, v -> v) -> List(Slot(k, v))
+edited(slots, position, key, change) -> slots.get(position) is (
+  Ok(Filled(_, value)) then slots.put(position, Removed).put(position, Filled(key, change(value)))
+  _ then slots
+)
+
 # One slot's value through `change`; a slot holding none has none to change.
 value_changed : (Slot(k, v), v -> w) -> Slot(k, w)
 value_changed(Filled(key, value), change) -> Filled(key, change(value))
@@ -261,15 +283,20 @@ filled : Slot(k, v) -> List((k, v))
 filled(Filled(key, value)) -> [(key, value)]
 filled(Removed) -> []
 
-# An insert lands on the key's existing slot or opens a new one at the end,
-# naming it at the first free place from its own, and grows the index once
-# three quarters of it name slots. Each list is held once, so each `put`
-# writes it where it lies.
+# An insert lands on the key's existing slot or opens a new one. Each list
+# is held once, so each `put` writes it where it lies.
 replaced : (Result(Nat, [Missing]), U64, List(Slot(k, v)), List(U64), Nat, k, v) -> Map(k, v) where
   k.hash_into : (k, Mixer) -> Mixer
 replaced(Ok(position), seed, slots, index, size, key, value) ->
   Map({seed: seed, slots: slots.put(position, Filled(key, value)), index: index, size: size})
-replaced(Err(_), seed, slots, index, size, key, value) -> (
+replaced(Err(_), seed, slots, index, size, key, value) -> added(seed, slots, index, size, key, value)
+
+# The map with a slot for `key`, which it does not hold, at the end: named at
+# the first free place from its own, with the index grown once three quarters
+# of it name slots.
+added : (U64, List(Slot(k, v)), List(U64), Nat, k, v) -> Map(k, v) where
+  k.hash_into : (k, Mixer) -> Mixer
+added(seed, slots, index, size, key, value) -> (
   position = slots.len()
   resized(
     Map({
