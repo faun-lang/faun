@@ -25,8 +25,9 @@ Offset : [Offset(Int)].(
 
   # An offset of `seconds`, within 25:59:59 of zero.
   from_seconds : Int -> Result(Offset, [OutOfRange])
-  from_seconds(seconds) if seconds.abs() <= offset_seconds_limit -> Ok(Offset(seconds))
-  from_seconds(_) -> Err(OutOfRange)
+  from_seconds(seconds)
+    if seconds.abs() <= offset_seconds_limit then Ok(Offset(seconds))
+    else Err(OutOfRange)
   expect Offset.from_seconds(93599).is_ok() & Offset.from_seconds(-93600).is_err()
 
   # The offset in seconds east of UTC.
@@ -93,7 +94,7 @@ offset_part([':', *rest], Colon | Unknown) -> (
   (value, after) = digits(rest, 2)?
   Ok((Colon, value, after))
 )
-offset_part(bytes is [b, *_], Bare | Unknown) if b.is_digit() -> (
+offset_part(bytes is [b, *_], Bare | Unknown) if b.is_digit() then (
   (value, after) = digits(bytes, 2)?
   Ok((Bare, value, after))
 )

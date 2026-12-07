@@ -33,9 +33,10 @@ two(n) -> padded(Int.of_nat(n), 2)
 # A year as ISO 8601 writes it: four digits from 0 to 9999, and otherwise
 # a sign and six digits, as its extended years are.
 year_text : Int -> Str
-year_text(year) if year.is_negative() -> "-".concat(padded(Int.of_nat(year.abs()), 6))
-year_text(year) if year > 9999 -> "+".concat(padded(year, 6))
-year_text(year) -> padded(year, 4)
+year_text(year)
+  if year.is_negative() then "-".concat(padded(Int.of_nat(year.abs()), 6))
+  if year > 9999 then "+".concat(padded(year, 6))
+  else padded(year, 4)
 expect year_text(2024) == "2024" & year_text(5) == "0005"
 expect year_text(-5) == "-000005" & year_text(10000) == "+010000"
 
@@ -48,8 +49,7 @@ expect fraction(500000000) == ".5" & fraction(1) == ".000000001" & fraction(0) =
 
 # `text` without the zeros that end it.
 trimmed : Str -> Str
-trimmed(text) if text.ends_with("0") -> trimmed(text.drop_suffix("0"))
-trimmed(text) -> text
+trimmed(text) -> if text.ends_with("0") then trimmed(text.drop_suffix("0")) else text
 
 # Exactly `count` decimal digits, as a number.
 digits : (List(U8), Nat) -> Result((Nat, List(U8)), [Malformed])
@@ -59,29 +59,29 @@ expect digits("20".to_utf8(), 4) == Err(Malformed)
 
 digits_into : (List(U8), Nat, Nat) -> Result((Nat, List(U8)), [Malformed])
 digits_into(bytes, 0, value) -> Ok((value, bytes))
-digits_into([b, *rest], count, value) if b.is_digit() ->
+digits_into([b, *rest], count, value) if b.is_digit() then
   digits_into(rest, count - 1, value * 10 + (b - '0').to_nat())
 digits_into(_, _, _) -> Err(Malformed)
 
 # One decimal digit or more, as many as there are, as a number.
 some_digits : List(U8) -> Result((Nat, List(U8)), [Malformed])
-some_digits([b, *rest]) if b.is_digit() -> Ok(more_digits(rest, (b - '0').to_nat()))
+some_digits([b, *rest]) if b.is_digit() then Ok(more_digits(rest, (b - '0').to_nat()))
 some_digits(_) -> Err(Malformed)
 expect some_digits("12a".to_utf8()) == Ok((12, ['a']))
 
 more_digits : (List(U8), Nat) -> (Nat, List(U8))
-more_digits([b, *rest], value) if b.is_digit() -> more_digits(rest, value * 10 + (b - '0').to_nat())
+more_digits([b, *rest], value) if b.is_digit() then more_digits(rest, value * 10 + (b - '0').to_nat())
 more_digits(bytes, value) -> (value, bytes)
 
 # The bytes after `wanted`, where they begin with it.
 byte : (List(U8), U8) -> Result(List(U8), [Malformed])
-byte([b, *rest], wanted) if b == wanted -> Ok(rest)
+byte([b, *rest], wanted) if b == wanted then Ok(rest)
 byte(_, _) -> Err(Malformed)
 
 # Whether the bytes begin with `wanted`, and the bytes after it where they
 # do, or all of them.
 optional_byte : (List(U8), U8) -> (Bool, List(U8))
-optional_byte([b, *rest], wanted) if b == wanted -> (True, rest)
+optional_byte([b, *rest], wanted) if b == wanted then (True, rest)
 optional_byte(bytes, _) -> (False, bytes)
 
 # A leading `+` or `-`, as 1 or -1, and the bytes after it. ISO 8601 also
@@ -103,9 +103,9 @@ expect fraction_nanos(".".to_utf8()) == Err(Malformed)
 expect fraction_nanos(".1234567891".to_utf8()) == Err(Malformed)
 
 decimals : (List(U8), Nat, Nat) -> Result((Nat, List(U8)), [Malformed])
-decimals([b, *rest], count, value) if b.is_digit() & count < 9 ->
-  decimals(rest, count + 1, value * 10 + (b - '0').to_nat())
-decimals([b, *_], _, _) if b.is_digit() -> Err(Malformed)
+decimals([b, *rest], count, value)
+  if b.is_digit() & count < 9 then decimals(rest, count + 1, value * 10 + (b - '0').to_nat())
+  if b.is_digit() then Err(Malformed)
 decimals(_, 0, _) -> Err(Malformed)
 decimals(bytes, count, value) -> Ok((value * 10.pow(9 - count), bytes))
 

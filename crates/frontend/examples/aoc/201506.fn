@@ -24,7 +24,7 @@ parse_range(action, start, end) -> (
 bounded : (Action, Area) -> Result(Instruction, [MalformedInstruction])
 bounded(action, {left, top, right, bottom})
   if left <= right & top <= bottom & right < 1000 & bottom < 1000
-  -> Ok(Instruction(action, {left, top, right, bottom}))
+  then Ok(Instruction(action, {left, top, right, bottom}))
 bounded(_, _) -> Err(MalformedInstruction)
 
 parse_instruction : Str -> Result(Instruction, [MalformedInstruction])

@@ -21,9 +21,9 @@ Route = {presents: Nat, stops: Stops}
 # its stops are made or the street ends.
 deliver : (List(Nat), Nat, Nat, Nat, Stops) -> List(Nat)
 deliver(houses, _, _, _, After(0)) -> houses
-deliver(houses, house, _, _, _) if house >= houses.len() -> houses
-deliver(houses, house, elf, gift, stops) ->
-  deliver(houses.update(house, .add(gift)), house + elf, elf, gift, fewer(stops))
+deliver(houses, house, elf, gift, stops)
+  if house >= houses.len() then houses
+  else deliver(houses.update(house, .add(gift)), house + elf, elf, gift, fewer(stops))
 
 fewer : Stops -> Stops
 fewer(After(left)) -> After(left - 1)
@@ -32,9 +32,9 @@ fewer(stops) -> stops
 # Every elf from `elf` up, each starting at its own house. Index zero is a
 # house nobody visits, so house n is element n.
 elves : (List(Nat), Nat, Route) -> List(Nat)
-elves(houses, elf, _) if elf >= houses.len() -> houses
-elves(houses, elf, route) ->
-  elves(deliver(houses, elf, elf, elf * route.presents, route.stops), elf + 1, route)
+elves(houses, elf, route)
+  if elf >= houses.len() then houses
+  else elves(deliver(houses, elf, elf, elf * route.presents, route.stops), elf + 1, route)
 
 street : (Nat, Route) -> List(Nat)
 street(houses, route) -> elves(List.repeat(0, houses + 1), 1, route)

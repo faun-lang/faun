@@ -62,10 +62,7 @@ pub fn walk_clause<V: Visit + ?Sized>(visitor: &mut V, tree: &Tree, clause: &Cla
     for &pattern in &tree[clause.patterns] {
         visitor.pattern(tree, pattern);
     }
-    if let Some(guard) = clause.guard {
-        visitor.expr(tree, guard);
-    }
-    visitor.expr(tree, clause.body);
+    walk_results(visitor, tree, clause.results);
 }
 
 pub fn walk_expr<V: Visit + ?Sized>(visitor: &mut V, tree: &Tree, expr: ExprId) {
@@ -106,10 +103,13 @@ fn walk_arms<V: Visit + ?Sized>(
 ) {
     for arm in &tree[arms] {
         visitor.pattern(tree, arm.pattern);
-        if let Some(guard) = arm.guard {
-            visitor.expr(tree, guard);
-        }
-        visitor.expr(tree, arm.body);
+        walk_results(visitor, tree, arm.results);
+    }
+}
+
+fn walk_results<V: Visit + ?Sized>(visitor: &mut V, tree: &Tree, results: super::ast::Results) {
+    for expr in tree.branches(results).flat_map(super::ast::Branch::exprs) {
+        visitor.expr(tree, expr);
     }
 }
 

@@ -12,8 +12,9 @@ table = List.range(256).map(|n| entry(U32.of_nat(n), 8))
 
 entry : (U32, Nat) -> U32
 entry(register, 0) -> register
-entry(register, Succ(bits)) if (register & 1) == 1 -> entry(0xedb88320 ^ register.shift_right(1), bits)
-entry(register, Succ(bits)) -> entry(register.shift_right(1), bits)
+entry(register, Succ(bits))
+  if (register & 1) == 1 then entry(0xedb88320 ^ register.shift_right(1), bits)
+  else entry(register.shift_right(1), bits)
 
 # One byte into the register: the low byte of the two together picks the
 # entry, and the rest moves down a byte.

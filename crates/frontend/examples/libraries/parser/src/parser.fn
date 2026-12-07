@@ -44,7 +44,7 @@ Input : List(U8).(
   # if it is missing or differs.
   byte : (Input, U8) -> Result(Read(U8), ParserError)
   byte(Input([]), expected) -> Err(ParserExpectedByte(expected))
-  byte(Input([found, *rest]), expected) if found.equals(expected) -> Ok(Read(found, Input(rest)))
+  byte(Input([found, *rest]), expected) if found.equals(expected) then Ok(Read(found, Input(rest)))
   byte(Input([found, *]), expected) -> Err(ParserExpectedByte(expected))
 
   # Reads a nonempty run of ASCII digits, leaving the next byte unread.
@@ -117,7 +117,7 @@ parse_all_rest(value, [_, *]) -> Err(ParserTrailingInput)
 # `seen` records whether any digit has been consumed, so the end-of-input and
 # non-digit shapes dispatch on it; a digit extends the value and marks it seen.
 parser_read_nat : (List(U8), Nat, Bool) -> Result(Read(Nat), ParserError)
-parser_read_nat([byte, *rest], value, _) if byte.is_digit() ->
+parser_read_nat([byte, *rest], value, _) if byte.is_digit() then
   parser_read_nat(rest, value.mul(10).add(byte.to_nat().sub('0')), True)
 parser_read_nat(input, value, True) -> Ok(Read(value, Input(input)))
 parser_read_nat(_, _, False) -> Err(ParserExpectedNat)
@@ -168,9 +168,9 @@ parser_split(bytes, separator) -> split_go(bytes, separator, [], [])
 
 split_go : (List(U8), U8, List(U8), List(List(U8))) -> List(List(U8))
 split_go([], separator, current, done) -> done.prepend(current.reverse()).reverse()
-split_go([h, *t], separator, current, done) if h.equals(separator) ->
-  split_go(t, separator, [], done.prepend(current.reverse()))
-split_go([h, *t], separator, current, done) -> split_go(t, separator, current.prepend(h), done)
+split_go([h, *t], separator, current, done)
+  if h.equals(separator) then split_go(t, separator, [], done.prepend(current.reverse()))
+  else split_go(t, separator, current.prepend(h), done)
 
 to_nat : List(U8) -> Result(Nat, [NotADigit])
 to_nat(digits) -> to_nat_go(digits, 0, False)
@@ -178,9 +178,9 @@ to_nat(digits) -> to_nat_go(digits, 0, False)
 to_nat_go : (List(U8), Nat, Bool) -> Result(Nat, [NotADigit])
 to_nat_go([], value, True) -> Ok(value)
 to_nat_go([], value, False) -> Err(NotADigit)
-to_nat_go([h, *t], value, seen) if h.is_digit() ->
-  to_nat_go(t, value.mul(10).add(h.to_nat().sub('0')), True)
-to_nat_go([h, *t], value, seen) -> Err(NotADigit)
+to_nat_go([h, *t], value, seen)
+  if h.is_digit() then to_nat_go(t, value.mul(10).add(h.to_nat().sub('0')), True)
+  else Err(NotADigit)
 
 parser_example_pair : Input -> Result(Read({left: Nat, right: Nat}), ParserError)
 parser_example_pair(input) -> (

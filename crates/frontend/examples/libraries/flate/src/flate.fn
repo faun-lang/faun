@@ -252,8 +252,9 @@ huffman(lengths, lone) -> (
 # A code `length` bits long whose bits, first first, are `at`'s: in every
 # entry it starts where it fits the table, and as `long` where it does not.
 place : (List(Nat), Nat, Nat, Nat, Nat) -> List(Nat)
-place(table, at, length, size, _) if length > quick_bits -> table.put(at % size, long)
-place(table, at, length, size, entry) -> fill(table, at, 1 << length, size, entry)
+place(table, at, length, size, entry)
+  if length > quick_bits then table.put(at % size, long)
+  else fill(table, at, 1 << length, size, entry)
 
 # The symbols that have codes, shortest code first and in order within a
 # length, which is the order of their codes.
@@ -273,8 +274,9 @@ unused(counts, length, left) -> (
 
 # Every index below `size` whose low bits are `index`'s, `step` apart.
 fill : (List(Nat), Nat, Nat, Nat, Nat) -> List(Nat)
-fill(table, index, step, size, entry) if index < size -> fill(table.put(index, entry), index + step, step, size, entry)
-fill(table, _, _, _, _) -> table
+fill(table, index, step, size, entry)
+  if index < size then fill(table.put(index, entry), index + step, step, size, entry)
+  else table
 
 # The next symbol of `code` at `bit`, and the bit after it.
 decode : (List(U8), Nat, Huffman, Nat) -> Result((Nat, Nat), InflateError)
@@ -391,8 +393,9 @@ extra(input, total, (base, count), bit) -> (
 # writes is a run of `out` joined to it, written where `out` lies; one
 # that overlaps what it writes repeats it, a byte at a time.
 copy : (List(U8), Nat, Nat) -> List(U8)
-copy(out, from, length) if from + length <= out.len() -> out.concat(out.drop(from).take(length))
-copy(out, from, length) -> repeat(out, from, length)
+copy(out, from, length)
+  if from + length <= out.len() then out.concat(out.drop(from).take(length))
+  else repeat(out, from, length)
 
 # `left` bytes from `from` on appended, one at a time.
 repeat : (List(U8), Nat, Nat) -> List(U8)

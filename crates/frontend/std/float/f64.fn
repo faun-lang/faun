@@ -106,8 +106,9 @@ F64 : U64.(
   # `2^52 + n`, and taking `2^52` away leaves `n`, both exactly, so the
   # conversion is one claimed subtraction rather than a rounding in software.
   of_nat : Nat -> F64
-  of_nat(n) if n < 0x10000000000000 -> sub(wrap64(n + 0x4330000000000000), two_to_52)
-  of_nat(n) -> wrap64(round_pack(binary64, False, n, 3225))
+  of_nat(n)
+    if n < 0x10000000000000 then sub(wrap64(n + 0x4330000000000000), two_to_52)
+    else wrap64(round_pack(binary64, False, n, 3225))
   expect F64.of_nat(3) == 3.0
   expect F64.of_nat(9007199254740993) == 9007199254740992.0
 
@@ -287,9 +288,10 @@ F64 : U64.(
   # the two zeros, and otherwise the total order, with which it agrees on
   # every remaining pair.
   partial_cmp : (F64, F64) -> Result(Order, [Unordered])
-  partial_cmp(x, y) if is_nan(x) | is_nan(y) -> Err(Unordered)
-  partial_cmp(x, y) if is_zero(x) & is_zero(y) -> Ok(Eq)
-  partial_cmp(x, y) -> Ok(cmp(x, y))
+  partial_cmp(x, y)
+    if is_nan(x) | is_nan(y) then Err(Unordered)
+    if is_zero(x) & is_zero(y) then Ok(Eq)
+    else Ok(cmp(x, y))
   expect (-0.0).partial_cmp(0.0) == Ok(Eq)
   expect 1.0.partial_cmp(F64.nan) == Err(Unordered)
 
@@ -357,13 +359,12 @@ integral64 : (F64, Rounding) -> F64
 integral64(x, rule) -> rounded64(unpack64(x), rule, x)
 
 rounded64 : (Unpacked, Rounding, F64) -> F64
-rounded64(Finite(sign, mantissa, field), rule, _) if field < 1075 ->
+rounded64(Finite(sign, mantissa, field), rule, _) if field < 1075 then
   wrap64(rounded(binary64, sign, mantissa, field, rule))
 rounded64(_, _, x) -> x
 
 exact_int64 : (F64, Int) -> Result(F64, [Inexact])
-exact_int64(x, i) if F64.integer_part(x) == Ok(i) -> Ok(x)
-exact_int64(_, _) -> Err(Inexact)
+exact_int64(x, i) -> if F64.integer_part(x) == Ok(i) then Ok(x) else Err(Inexact)
 
 # The exponent thresholds work for all NaN payloads and signs.
 magnitude64 : F64 -> Nat

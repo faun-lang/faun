@@ -122,7 +122,7 @@ fn helper_takes_stream_or_fake() {
         "fake-stream",
         "Marked : [Marked(Host, Nat)].(
            write_all! : (Marked, List(U8)) => Result(Nat, [Full])
-           write_all!(Marked(_, room), bytes) if bytes.len() > room -> Err(Full)
+           write_all!(Marked(_, room), bytes) if bytes.len() > room then Err(Full)
            write_all!(Marked(host, _), bytes) -> (
              printed = host.print!(\"<${Str.from_utf8(bytes).ok_or(\"\")}>\")
              Ok(bytes.len())
@@ -180,7 +180,7 @@ fn runners_print_result() {
         "import std.host {Host}
 
          check : {stdin: List(U8), *} -> Result(Nat, Str)
-         check({stdin, *}) if stdin.len() > 3 -> Err(\"too long\")
+         check({stdin, *}) if stdin.len() > 3 then Err(\"too long\")
          check({stdin, *}) -> Ok(stdin.len())
 
          main! : Host => []
@@ -756,7 +756,7 @@ fn is_inner_module(path: &Path) -> bool {
 fn syntax_examples_pass() {
     let Checked { failed, count } = support::test_file(&example("syntax/main.fn"));
     assert_eq!(failed, Vec::<String>::new());
-    assert_eq!(count, 176);
+    assert_eq!(count, 182);
 }
 
 /// These run as `faun test` does, since their floats are the machine's own.
@@ -1101,7 +1101,7 @@ fn entropy_draws_exact_count() {
          )
 
          checked : (Result(List(U8), EntropyError), Result(List(U8), EntropyError), Result(List(U8), EntropyError), Result(List(U8), EntropyError)) -> U8
-         checked(Ok([]), Ok(a), Ok(b), Ok(big)) if a.len() == 32 & b.len() == 32 & big.len() == 100000 & a != b -> 0
+         checked(Ok([]), Ok(a), Ok(b), Ok(big)) if a.len() == 32 & b.len() == 32 & big.len() == 100000 & a != b then 0
          checked(_, _, _, _) -> 1",
     );
     for target in ["x86_64-linux", "wasm32-wasi"] {

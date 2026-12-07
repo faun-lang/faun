@@ -30,7 +30,7 @@ Stream : [Stream(U32)].(
 # is read as it is.
 Input : [Input].(
   read! : (Input, Nat) => (List(U8), Nat)
-  read!(_, count) if count < 4 -> Stream(0).read!(count)
+  read!(_, count) if count < 4 then Stream(0).read!(count)
   read!(_, count) -> (
     (units, answer) = Stream(0).read_console!(count / 3 * 2)
     typed!(count, units, outcome(answer))
@@ -69,8 +69,9 @@ stop : List(U8) -> []
 
 # No error is more than 65535, so an answer that near the top of a word is one.
 outcome : Nat -> Result(Nat, Nat)
-outcome(answer) if answer < 18446744073709486081 -> Ok(answer)
-outcome(answer) -> Err(18446744073709551615 - (answer - 1))
+outcome(answer)
+  if answer < 18446744073709486081 then Ok(answer)
+  else Err(18446744073709551615 - (answer - 1))
 
 # What an answer opened, where the system answered one by opening something.
 opened : Nat -> Result(Handle, Nat)

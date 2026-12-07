@@ -54,8 +54,7 @@ lay!(ppu, brick) -> (
 restock!(ppu, 0) -> lay!(ppu, 0)
 restock!(_, _) -> {}
 
-restocked(game) if game.left == 0 -> {bricks: start.bricks, left: start.left, *game}
-restocked(game) -> game
+restocked(game) -> if game.left == 0 then {bricks: start.bricks, left: start.left, *game} else game
 
 play!(ppu, pad, game) -> (
   held = pad.read!()

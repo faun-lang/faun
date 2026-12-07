@@ -19,7 +19,10 @@ expect counted([5, 6, 7], 0) == 3
 # A walk that stops early is a fold that stops: `fold_until`'s step returns
 # `Continue` to go on and `Stop` to answer at once.
 evens_until : (List(Nat), Nat) -> Nat
-evens_until(xs, stop) -> xs.fold_until(0, |total, x| if x == stop then Stop(total) else if x % 2 == 0 then Continue(total + x) else Continue(total))
+evens_until(xs, stop) -> xs.fold_until(0, |total, x|
+  if x == stop then Stop(total)
+  if x % 2 == 0 then Continue(total + x)
+  else Continue(total))
 
 first_over : (List(Nat), Nat) -> Nat
 first_over(xs, limit) -> xs.find(|x| x > limit).ok_or(0)

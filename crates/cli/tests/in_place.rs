@@ -139,7 +139,7 @@ fn reads_before_write() {
           {head: head.put(at * 7 % 1024, at + 1), prev: prev.put(at, head.get(at * 7 % 1024).ok_or(0))}
 
         walk : (Chains, Nat, Nat) -> Chains
-        walk(chains, at, end) if at >= end -> chains
+        walk(chains, at, end) if at >= end then chains
         walk(chains, at, end) -> walk(insert(chains, at), at + 1, end)
 
         app : {stdin: List(U8), *} -> Str
@@ -189,7 +189,7 @@ fn element_write_back_in_place() {
         )
 
         dealt : (List(List(Nat)), Nat, Nat) -> List(List(Nat))
-        dealt(buckets, at, value) if at >= 6 -> dealt(buckets, at - 6, value)
+        dealt(buckets, at, value) if at >= 6 then dealt(buckets, at - 6, value)
         dealt(buckets, at, value) -> buckets.put(at, buckets.get(at).ok_or([]).append(value))
 
         app : {stdin: List(U8), *} -> Str

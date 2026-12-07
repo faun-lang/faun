@@ -78,7 +78,7 @@ fn bool_guard_bounds_match() {
         "import std.host {Host}\n\n\
          Small : Nat.(\n\
          \x20 from_nat : Nat -> Result(Small, [TooBig])\n\
-         \x20 from_nat(n) if fits(n) -> Ok(Small(n))\n\
+         \x20 from_nat(n) if fits(n) then Ok(Small(n))\n\
          \x20 from_nat(_) -> Err(TooBig)\n\n\
          \x20 digits : Small -> Nat\n\
          \x20 digits(Small(n)) -> count(n)\n\
@@ -108,7 +108,7 @@ fn folds_shared_loop_argument() {
         "invariant",
         "import std.host {Host}\nimport std {Succ}\n\n\
          seek : (List(U8), Nat) -> Nat\n\
-         seek(name, _) if name.contains(0) -> 1\n\
+         seek(name, _) if name.contains(0) then 1\n\
          seek(_, 0) -> 0\n\
          seek(name, Succ(fuel)) -> seek(name, fuel)\n\n\
          main! : Host => []\n\
@@ -125,7 +125,7 @@ fn folds_shared_loop_argument() {
 #[test]
 fn specializes_loop_per_string() {
     let seek = "seek : (List(U8), Nat) -> Nat\n\
-                seek(name, _) if name.contains(0) -> 1\n\
+                seek(name, _) if name.contains(0) then 1\n\
                 seek(_, 0) -> 0\n\
                 seek(name, Succ(fuel)) -> seek(name, fuel)\n\n\
                 count : (List(U8), Nat) -> Nat\n\

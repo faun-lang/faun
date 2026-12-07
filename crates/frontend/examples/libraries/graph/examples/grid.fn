@@ -19,7 +19,7 @@ Maze : {width: Nat, height: Nat, walls: List(Nat)}.(
   node_count(Maze({width, height, *})) -> width * height
 
   edges_from : (Maze, Nat) -> List(Edge(Nat))
-  edges_from(Maze({walls, *}), cell) if walls.contains(cell) -> []
+  edges_from(Maze({walls, *}), cell) if walls.contains(cell) then []
   edges_from(Maze({width, height, walls}), cell) -> (
     x = cell % width
     y = cell / width

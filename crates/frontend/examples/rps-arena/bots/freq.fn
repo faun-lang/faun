@@ -29,6 +29,7 @@ count(tally, Rock) -> {rock: tally.rock + 1, *tally}
 count(tally, Paper) -> {paper: tally.paper + 1, *tally}
 count(tally, Scissors) -> {scissors: tally.scissors + 1, *tally}
 
-favourite(tally) if tally.rock >= tally.paper & tally.rock >= tally.scissors -> Rock
-favourite(tally) if tally.paper >= tally.scissors -> Paper
-favourite(_) -> Scissors
+favourite(tally)
+  if tally.rock >= tally.paper & tally.rock >= tally.scissors then Rock
+  if tally.paper >= tally.scissors then Paper
+  else Scissors

@@ -296,7 +296,7 @@ fn computes_wide_numbers_using_multiple_words() {
         "import std.host {Host}
 
          above : (Nat, Nat) -> Nat
-         above(x, limit) if x > limit -> 1
+         above(x, limit) if x > limit then 1
          above(_, _) -> 0
 
          main! : Host => []

@@ -49,8 +49,7 @@ Json : [
   to_str(Bool(False)) -> "false"
   to_str(Bool(True)) -> "true"
   to_str(Int(n)) -> n.to_str()
-  to_str(Float(x)) if x.is_finite() -> x.to_str()
-  to_str(Float(_)) -> "null"
+  to_str(Float(x)) -> if x.is_finite() then x.to_str() else "null"
   to_str(String(text)) -> render_string(text)
   to_str(Array(values)) -> "[${values.map(.to_str()).join(",")}]"
   to_str(Object(members)) -> "{${members.map(render_member).join(",")}}"
@@ -91,25 +90,25 @@ Json : [
   int(_) -> Failed(Expected("integer"))
 
   nat : Json -> Decode(Nat)
-  nat(Int(value)) if Nat.from_int(value) is Ok(n) -> Decoded(n, [])
+  nat(Int(value)) if Nat.from_int(value) is Ok(n) then Decoded(n, [])
   nat(_) -> Failed(Expected("natural number"))
 
   # The four widths, through each type's own `from_nat`: an integer the type
   # cannot hold is rejected as the wrong kind of value.
   u8 : Json -> Decode(U8)
-  u8(Int(value)) if Nat.from_int(value) is Ok(n) -> fitted(U8.from_nat(n), "u8")
+  u8(Int(value)) if Nat.from_int(value) is Ok(n) then fitted(U8.from_nat(n), "u8")
   u8(_) -> Failed(Expected("u8"))
 
   u16 : Json -> Decode(U16)
-  u16(Int(value)) if Nat.from_int(value) is Ok(n) -> fitted(U16.from_nat(n), "u16")
+  u16(Int(value)) if Nat.from_int(value) is Ok(n) then fitted(U16.from_nat(n), "u16")
   u16(_) -> Failed(Expected("u16"))
 
   u32 : Json -> Decode(U32)
-  u32(Int(value)) if Nat.from_int(value) is Ok(n) -> fitted(U32.from_nat(n), "u32")
+  u32(Int(value)) if Nat.from_int(value) is Ok(n) then fitted(U32.from_nat(n), "u32")
   u32(_) -> Failed(Expected("u32"))
 
   u64 : Json -> Decode(U64)
-  u64(Int(value)) if Nat.from_int(value) is Ok(n) -> fitted(U64.from_nat(n), "u64")
+  u64(Int(value)) if Nat.from_int(value) is Ok(n) then fitted(U64.from_nat(n), "u64")
   u64(_) -> Failed(Expected("u64"))
 
   # Any number, an integer rounded to the nearest `F64`.
@@ -362,7 +361,7 @@ Stop = (Problem, List(U8))
 # plumbing there is.
 parse_value : List(U8) -> Result((Json, List(U8)), Stop)
 parse_value([]) -> Err((UnexpectedEnd, []))
-parse_value([x, *rest]) if is_space(x) -> parse_value(rest)
+parse_value([x, *rest]) if is_space(x) then parse_value(rest)
 parse_value(['n', 'u', 'l', 'l', *rest]) -> Ok(parsed_json(Null, rest))
 parse_value(['t', 'r', 'u', 'e', *rest]) -> Ok(parsed_json(Bool(True), rest))
 parse_value(['f', 'a', 'l', 's', 'e', *rest]) -> Ok(parsed_json(Bool(False), rest))
@@ -372,20 +371,19 @@ parse_value(['"', *rest]) -> (
 )
 parse_value(['[', *rest]) -> parse_array(rest, [])
 parse_value(['{', *rest]) -> parse_object(rest, [])
-parse_value(bytes is [first, *_]) if first == '-' | first.is_digit() -> parse_number(bytes)
+parse_value(bytes is [first, *_]) if first == '-' | first.is_digit() then parse_number(bytes)
 parse_value(bytes) -> Err((UnexpectedToken, bytes))
 
 # Whether anything but whitespace followed the one value.
 parsed_all : (Json, List(U8)) -> Result(Json, Stop)
-parsed_all(value, rest) if is_blank(rest) -> Ok(value)
-parsed_all(_, rest) -> Err((TrailingInput, rest))
+parsed_all(value, rest) -> if is_blank(rest) then Ok(value) else Err((TrailingInput, rest))
 
 parsed_json : (Json, List(U8)) -> (Json, List(U8))
 parsed_json(value, rest) -> (value, skip_space(rest))
 
 parse_array : (List(U8), List(Json)) -> Result((Json, List(U8)), Stop)
 parse_array([], _) -> Err((UnexpectedEnd, []))
-parse_array([x, *rest], acc) if is_space(x) -> parse_array(rest, acc)
+parse_array([x, *rest], acc) if is_space(x) then parse_array(rest, acc)
 parse_array([']', *rest], acc) -> Ok(parsed_json(Array(acc.reverse()), rest))
 parse_array(bytes, acc) -> (
   (value, after) = parse_value(bytes)?
@@ -405,7 +403,7 @@ parse_array_comma(next, acc, value) -> parse_array(next, acc.prepend(value))
 
 parse_object : (List(U8), List((Str, Json))) -> Result((Json, List(U8)), Stop)
 parse_object([], _) -> Err((UnexpectedEnd, []))
-parse_object([x, *rest], acc) if is_space(x) -> parse_object(rest, acc)
+parse_object([x, *rest], acc) if is_space(x) then parse_object(rest, acc)
 parse_object(['}', *rest], acc) -> Ok(parsed_json(Object(acc.reverse()), rest))
 parse_object(['"', *key_bytes], acc) -> (
   (key, after_key) = parse_text(key_bytes)?
@@ -438,7 +436,7 @@ is_space : U8 -> Bool
 is_space(b) -> b == ' ' | b == '\n' | b == '\r' | b == '\t'
 
 skip_space : List(U8) -> List(U8)
-skip_space([b, *rest]) if is_space(b) -> skip_space(rest)
+skip_space([b, *rest]) if is_space(b) then skip_space(rest)
 skip_space(bytes) -> bytes
 
 is_blank : List(U8) -> Bool
@@ -479,7 +477,7 @@ parse_string(bytes is ['\\', 'u', a, b, c, d, *rest], acc) -> (
   unicode_escape(code, rest, acc, bytes)
 )
 parse_string(bytes is ['\\', *], _) -> Err((InvalidEscape, bytes))
-parse_string(bytes is [b, *_], _) if b < 32 -> Err((InvalidString, bytes))
+parse_string(bytes is [b, *_], _) if b < 32 then Err((InvalidString, bytes))
 parse_string([b, *rest], acc) -> parse_string(rest, acc.prepend(b))
 
 string_done : (Result(Str, [InvalidUtf8]), List(U8)) -> Result((Str, List(U8)), Stop)
@@ -490,37 +488,39 @@ string_done(Err(_), rest) -> Err((InvalidUnicode, rest))
 # surrogates is a character; a high surrogate takes the low one after it;
 # anything else, a lone low surrogate or a high one with none, is rejected.
 unicode_escape : (Nat, List(U8), List(U8), List(U8)) -> Result((Str, List(U8)), Stop)
-unicode_escape(code, rest, acc, _) if code < 0xd800 | 0xdfff < code ->
+unicode_escape(code, rest, acc, _) if code < 0xd800 | 0xdfff < code then
   parse_string(rest, prepend_codepoint(acc, code))
-unicode_escape(code, ['\\', 'u', e, f, g, h, *after], acc, escape) if code <= 0xdbff -> (
+unicode_escape(code, ['\\', 'u', e, f, g, h, *after], acc, escape) if code <= 0xdbff then (
   low = hex4(e, f, g, h).err_as((InvalidUnicode, escape))?
   pair_low(code, low, after, acc, escape)
 )
 unicode_escape(_, _, _, escape) -> Err((InvalidUnicode, escape))
 
 pair_low : (Nat, Nat, List(U8), List(U8), List(U8)) -> Result((Str, List(U8)), Stop)
-pair_low(high, low, after, acc, _) if 0xdc00 <= low & low <= 0xdfff ->
-  parse_string(after, prepend_codepoint(acc, surrogate(high, low)))
-pair_low(_, _, _, _, escape) -> Err((InvalidUnicode, escape))
+pair_low(high, low, after, acc, escape)
+  if 0xdc00 <= low & low <= 0xdfff then
+    parse_string(after, prepend_codepoint(acc, surrogate(high, low)))
+  else Err((InvalidUnicode, escape))
 
 surrogate : (Nat, Nat) -> Nat
 surrogate(high, low) -> 0x10000 + (high - 0xd800) * 0x400 + (low - 0xdc00)
 
 # `code`'s UTF-8 bytes on the front of `acc`, which is backwards.
 prepend_codepoint : (List(U8), Nat) -> List(U8)
-prepend_codepoint(acc, code) if code <= 0x7f -> acc.prepend(U8.of_nat(code))
-prepend_codepoint(acc, code) if code <= 0x7ff -> acc
-  .prepend(U8.of_nat(0xc0 + code / 0x40))
-  .prepend(U8.of_nat(0x80 + code % 0x40))
-prepend_codepoint(acc, code) if code <= 0xffff -> acc
-  .prepend(U8.of_nat(0xe0 + code / 0x1000))
-  .prepend(U8.of_nat(0x80 + code / 0x40 % 0x40))
-  .prepend(U8.of_nat(0x80 + code % 0x40))
-prepend_codepoint(acc, code) -> acc
-  .prepend(U8.of_nat(0xf0 + code / 0x40000))
-  .prepend(U8.of_nat(0x80 + code / 0x1000 % 0x40))
-  .prepend(U8.of_nat(0x80 + code / 0x40 % 0x40))
-  .prepend(U8.of_nat(0x80 + code % 0x40))
+prepend_codepoint(acc, code)
+  if code <= 0x7f then acc.prepend(U8.of_nat(code))
+  if code <= 0x7ff then acc
+    .prepend(U8.of_nat(0xc0 + code / 0x40))
+    .prepend(U8.of_nat(0x80 + code % 0x40))
+  if code <= 0xffff then acc
+    .prepend(U8.of_nat(0xe0 + code / 0x1000))
+    .prepend(U8.of_nat(0x80 + code / 0x40 % 0x40))
+    .prepend(U8.of_nat(0x80 + code % 0x40))
+  else acc
+    .prepend(U8.of_nat(0xf0 + code / 0x40000))
+    .prepend(U8.of_nat(0x80 + code / 0x1000 % 0x40))
+    .prepend(U8.of_nat(0x80 + code / 0x40 % 0x40))
+    .prepend(U8.of_nat(0x80 + code % 0x40))
 
 hex4 : (U8, U8, U8, U8) -> Result(Nat, [NotHex])
 hex4(a, b, c, d) -> (
@@ -562,23 +562,23 @@ number_end(text) -> magnitude_end(text)
 
 magnitude_end : List(U8) -> Result({}, Stop)
 magnitude_end(['0', *rest]) -> integer_end(rest)
-magnitude_end(text is [first, *_]) if first.is_digit() -> integer_end(text.drop_while(.is_digit()))
+magnitude_end(text is [first, *_]) if first.is_digit() then integer_end(text.drop_while(.is_digit()))
 magnitude_end(text) -> Err((InvalidNumber, text))
 
 # After the integer part: a digit here follows a leading zero, as in `01`.
 integer_end : List(U8) -> Result({}, Stop)
-integer_end(text is [next, *_]) if next.is_digit() -> Err((InvalidNumber, text))
+integer_end(text is [next, *_]) if next.is_digit() then Err((InvalidNumber, text))
 integer_end(['.', *rest]) -> fraction_end(digits_end(rest)?)
 integer_end(text) -> fraction_end(text)
 
 fraction_end : List(U8) -> Result({}, Stop)
-fraction_end([e, sign, *rest]) if (e == 'e' | e == 'E') & (sign == '+' | sign == '-') -> whole(digits_end(rest)?)
-fraction_end([e, *rest]) if e == 'e' | e == 'E' -> whole(digits_end(rest)?)
+fraction_end([e, sign, *rest]) if (e == 'e' | e == 'E') & (sign == '+' | sign == '-') then whole(digits_end(rest)?)
+fraction_end([e, *rest]) if e == 'e' | e == 'E' then whole(digits_end(rest)?)
 fraction_end(text) -> whole(text)
 
 # What follows one digit or more.
 digits_end : List(U8) -> Result(List(U8), Stop)
-digits_end(text is [first, *_]) if first.is_digit() -> Ok(text.drop_while(.is_digit()))
+digits_end(text is [first, *_]) if first.is_digit() then Ok(text.drop_while(.is_digit()))
 digits_end(text) -> Err((InvalidNumber, text))
 
 whole : List(U8) -> Result({}, Stop)
@@ -614,7 +614,7 @@ claimed(Decoded(value, used_b), used_a) -> Decoded(value, used_a.concat(used_b))
 # The first member named `wanted`, from place `at`, by `decode`.
 scan_field : (List((Str, Json)), Str, Json -> Decode(a), Nat) -> Field(a)
 scan_field([], wanted, _, _) -> Missing(wanted)
-scan_field([(name, value), *_], wanted, decode, at) if name == wanted -> found_field(decode(value), wanted, at)
+scan_field([(name, value), *_], wanted, decode, at) if name == wanted then found_field(decode(value), wanted, at)
 scan_field([_, *rest], wanted, decode, at) -> scan_field(rest, wanted, decode, at + 1)
 
 found_field : (Decode(a), Str, Nat) -> Field(a)
@@ -635,15 +635,17 @@ finish_object(members, Decoded(value, used)) -> marked(used, List.repeat(False, 
 # `marks` with each of `places` set, rejected where one already is.
 marked : (List(Nat), List(Bool)) -> Result(List(Bool), [Overlap])
 marked([], marks) -> Ok(marks)
-marked([place, *_], marks) if marks.get(place).ok_or(False) -> Err(Overlap)
-marked([place, *rest], marks) -> marked(rest, marks.put(place, True))
+marked([place, *rest], marks)
+  if marks.get(place).ok_or(False) then Err(Overlap)
+  else marked(rest, marks.put(place, True))
 
 # Why the first member not marked was not read, `read` holding the names of
 # those before it that were.
 unread : (List(((Str, Json), Bool)), List(Str)) -> DecodeError
 unread([((name, _), True), *rest], read) -> unread(rest, [name, *read])
-unread([((name, _), False), *_], read) if read.contains(name) -> DuplicateField(name)
-unread([((name, _), False), *_], _) -> UnknownField(name)
+unread([((name, _), False), *_], read)
+  if read.contains(name) then DuplicateField(name)
+  else UnknownField(name)
 unread([], _) -> OverlappingFields
 
 # An array's elements from `index` on, `done` holding those decoded so far
@@ -658,7 +660,7 @@ decode_values([value, *rest], decode, index, done) -> decode(value) is (
 # An object's members into `map`, each value by `decode`.
 decode_members : (List((Str, Json)), Json -> Decode(a), Map(Str, a)) -> Decode(Map(Str, a))
 decode_members([], _, map) -> Decoded(map, [])
-decode_members([(name, _), *], _, map) if map.contains(name) -> Failed(DuplicateField(name))
+decode_members([(name, _), *], _, map) if map.contains(name) then Failed(DuplicateField(name))
 decode_members([(name, value), *rest], decode, map) ->
   member_decoded(decode(value), name, rest, decode, map)
 
@@ -672,7 +674,7 @@ member_decoded(Decoded(found, _), name, rest, decode, map) ->
 # A string in quotes, escaped where it must be. Most need no escape, and are
 # quoted as they are.
 render_string : Str -> Str
-render_string(text) if text.to_utf8().all(plain) -> "\"${text}\""
+render_string(text) if text.to_utf8().all(plain) then "\"${text}\""
 render_string(text) -> (
   escaped = Str.from_utf8(text.to_utf8().flat_map(escape_byte)).ok_or("")
   "\"${escaped}\""
@@ -688,12 +690,11 @@ escape_byte(12) -> ['\\', 'f']
 escape_byte('\n') -> ['\\', 'n']
 escape_byte('\r') -> ['\\', 'r']
 escape_byte('\t') -> ['\\', 't']
-escape_byte(control) if control < 32 -> ['\\', 'u', '0', '0', hex_upper(control / 16), hex_upper(control % 16)]
+escape_byte(control) if control < 32 then ['\\', 'u', '0', '0', hex_upper(control / 16), hex_upper(control % 16)]
 escape_byte(other) -> [other]
 
 hex_upper : U8 -> U8
-hex_upper(v) if v < 10 -> '0' + v
-hex_upper(v) -> 'A' + v - 10
+hex_upper(v) -> if v < 10 then '0' + v else 'A' + v - 10
 
 render_member : ((Str, Json)) -> Str
 render_member((name, value)) -> "${render_string(name)}:${value.to_str()}"

@@ -1,0 +1,65 @@
+guarded_with_an_arrow(n) if n > 3 -> "big"
+
+guards_after_an_arrow(n) ->
+  if n > 10 then "big"
+  else if n > 3 then "medium"
+  else "small"
+
+guarded_else_if(n)
+  if n > 10 then "big"
+  else if n > 3 then "medium"
+
+nested(a, b)
+  if a then if b then "both"
+  if b then "b"
+  else "neither"
+
+condition(a, b, c) -> if if a then b else c then 1 else 2
+
+returned(a, b) -> (
+  if a return if b then 1 else 2
+  3
+)
+
+returned_or(a) -> (
+  if a return 1
+  else return 2
+)
+
+returning_clause(n) if n > 3 return "big"
+
+returning_else(n) if n > 3 then "big" else return "small"
+
+arm(r) -> r is (
+  Ok(n) then if n > 3 then "big" else "small"
+  Err(_) then "none"
+)
+
+unguarded_arm(r) -> r is (
+  Ok(_) then "some"
+    if True then "more"
+  Err(_) then "none"
+)
+
+pattern_alone(r) -> r is (
+  Err(_) then "none"
+  Ok(n)
+    if n > 3 then "big"
+    else "small"
+)
+
+first_pattern_alone(r) -> r is (
+  Ok(n)
+    if n > 3 then "big"
+    else "small"
+  Err(_) then "none"
+)
+
+unfinished(p, q) -> (
+  a = if p then 1
+  if q return 2
+  a
+)
+
+after_a_body(n) -> "small"
+  if n > 3 then "big"

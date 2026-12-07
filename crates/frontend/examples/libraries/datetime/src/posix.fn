@@ -62,8 +62,7 @@ rule_day(Week(month, week, weekday), year) -> (
 
 # `day` brought back a week at a time until it is within the month.
 fitted : (Nat, Nat) -> Nat
-fitted(day, last) if day > last -> fitted(day - 7, last)
-fitted(day, _) -> day
+fitted(day, last) -> if day > last then fitted(day - 7, last) else day
 
 # A POSIX TZ string read from the front of `bytes`, and the bytes after
 # it. Daylight saving time without rules takes the United States' since

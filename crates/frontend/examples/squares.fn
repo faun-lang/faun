@@ -28,7 +28,7 @@ squares(words) -> words.to_list().flat_map(|first|
 
 # The middle and last thirds, only when both cuts leave valid text.
 thirds : Str -> Result((Str, Str), [NotNineBytes, InvalidUtf8])
-thirds(word) if word.len() != 9 -> Err(NotNineBytes)
+thirds(word) if word.len() != 9 then Err(NotNineBytes)
 thirds(word) -> (
   bytes = word.to_utf8()
   middle = Str.from_utf8(bytes.drop(3).take(3))?

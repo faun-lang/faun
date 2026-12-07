@@ -10,7 +10,7 @@ expect texts(2, |at, place| ["p", "é"].get(at).ok_or("").to_utf8().get(place).o
 expect texts(2, |at, place| [[112], [255]].get(at).ok_or([]).get(place).ok_or(0)) == Err([255])
 
 texts_from : (Nat, Nat, (Nat, Nat) -> U8, List(Str)) -> Result(List(Str), List(U8))
-texts_from(at, count, _, texts) if at >= count -> Ok(texts)
+texts_from(at, count, _, texts) if at >= count then Ok(texts)
 texts_from(at, count, byte, texts) -> (
   argument = bytes_from(at, 0, byte, [])
   Str.from_utf8(argument) is (

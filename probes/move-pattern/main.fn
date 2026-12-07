@@ -12,8 +12,8 @@ step : (Walker, Nat) -> Walker
 step({x, y, heading, steps}, i) -> (
   turned = (heading + (i * i + i / 7) % 3) % 4
   if turned == 0 then {x: (x + 1) % 1000, y, heading: turned, steps: steps + 1}
-  else if turned == 1 then {x, y: (y + 1) % 1000, heading: turned, steps: steps + 1}
-  else if turned == 2 then {x: (x + 999) % 1000, y, heading: turned, steps: steps + 1}
+  if turned == 1 then {x, y: (y + 1) % 1000, heading: turned, steps: steps + 1}
+  if turned == 2 then {x: (x + 999) % 1000, y, heading: turned, steps: steps + 1}
   else {x, y: (y + 999) % 1000, heading: turned, steps: steps + 1}
 )
 

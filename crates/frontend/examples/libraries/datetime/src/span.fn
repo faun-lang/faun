@@ -164,8 +164,7 @@ Span : {
 
   # The span made positive.
   abs : Span -> Span
-  abs(span) if span.is_negative() -> span.negate()
-  abs(span) -> span
+  abs(span) -> if span.is_negative() then span.negate() else span
 
   # The span multiplied by `factor`, each unit alike.
   times : (Span, Int) -> Span
@@ -222,8 +221,9 @@ Span : {
   # The span as an exact `Duration`, where it has no calendar units, whose
   # length would depend on where it starts.
   to_duration : Span -> Result(Duration, [HasCalendarUnits])
-  to_duration(span) if span.has_calendar_units() -> Err(HasCalendarUnits)
-  to_duration(span) -> Ok(Duration.of_nanos(span.time_nanos()))
+  to_duration(span)
+    if span.has_calendar_units() then Err(HasCalendarUnits)
+    else Ok(Duration.of_nanos(span.time_nanos()))
   expect Span.zero.hours(1).to_duration() == Ok(Duration.of_secs(3600))
   expect Span.zero.days(1).to_duration() == Err(HasCalendarUnits)
 
@@ -241,8 +241,9 @@ Span : {
   # `-` before a negative one, and `PT0S` for none. The units below a
   # second are written as decimals of the seconds.
   to_str : Span -> Str
-  to_str(span) if span.is_zero() -> "PT0S"
-  to_str(span) if span.is_negative() -> "-".concat(span.negate().to_str())
+  to_str(span)
+    if span.is_zero() then "PT0S"
+    if span.is_negative() then "-".concat(span.negate().to_str())
   to_str(Span(u)) -> (
     below = Int.of_nat((u.milliseconds * 1000000 + u.microseconds * 1000 + u.nanoseconds).abs())
     secs = u.seconds + below / nanos_per_second
@@ -302,9 +303,10 @@ Span : {
 # `span` with one unit replaced by `count` through `put`, its other units
 # turned negative first where `count` is negative and the span is not.
 resigned : (Span, Int, (Span, Int) -> Span) -> Span
-resigned(span, count, put) if count.is_negative() & !span.is_negative() -> put(span.negate(), count)
-resigned(span, count, put) if span.is_negative() -> put(span, Int.of_nat(count.abs()).neg())
-resigned(span, count, put) -> put(span, count)
+resigned(span, count, put)
+  if count.is_negative() & !span.is_negative() then put(span.negate(), count)
+  if span.is_negative() then put(span, Int.of_nat(count.abs()).neg())
+  else put(span, count)
 
 # The counts of `parts` that are not zero, each with its designator.
 written : List((Int, Str)) -> Str
@@ -318,12 +320,12 @@ time_units = [('H', Hour), ('M', Minute), ('S', Second)]
 
 # The bytes after `letter`, in either case.
 designator : (List(U8), U8) -> Result(List(U8), [Malformed])
-designator([b, *rest], letter) if b.to_ascii_upper() == letter -> Ok(rest)
+designator([b, *rest], letter) if b.to_ascii_upper() == letter then Ok(rest)
 designator(_, _) -> Err(Malformed)
 
 # The time part of a duration: nothing, or `T` and one unit or more.
 clock_part : List(U8) -> Result((List((Unit, Int)), List(U8)), [Malformed])
-clock_part([b, *rest]) if b.to_ascii_upper() == 'T' -> (
+clock_part([b, *rest]) if b.to_ascii_upper() == 'T' then (
   (parts, after) = read_units(rest, time_units, [])
   !parts.is_empty() else return Err(Malformed)
   Ok((parts, after))

@@ -56,7 +56,7 @@ expect pixel(-0.5, 0.0) & !pixel(1.0, 1.0)
 
 # Rows `y` to `n - 1`, written a row at a time.
 drawn! : (Host, Nat, Nat) => Result({}, WriteError)
-drawn!(_, y, n) if y == n -> Ok({})
+drawn!(_, y, n) if y == n then Ok({})
 drawn!(host, y, n) -> (
   host.stdout.write_all!(row(y, n))?
   drawn!(host, y + 1, n)

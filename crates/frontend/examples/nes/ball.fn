@@ -9,9 +9,10 @@ colours = [
   15, 22, 39, 48, 15, 0, 16, 48, 15, 0, 16, 48, 15, 0, 16, 48,
 ]
 
-moved(at, back, on) if back -> at - 1
-moved(at, back, on) if on -> at + 1
-moved(at, _, _) -> at
+moved(at, back, on)
+  if back then at - 1
+  if on then at + 1
+  else at
 
 play!(ppu, pad, x, y) -> (
   held = pad.read!()

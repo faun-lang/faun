@@ -71,11 +71,12 @@ expect nested(1) == 5
 
 # A guard is an expression, so it may be a block too.
 large : Nat -> Bool
-large(n) if (
-  limit = 10
-  n > limit
-) -> True
-large(_) -> False
+large(n)
+  if (
+    limit = 10
+    n > limit
+  ) then True
+  else False
 
 expect large(11) & !large(3)
 

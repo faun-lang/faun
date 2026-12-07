@@ -39,11 +39,11 @@ fn fill_and_sum() {
     let package = Package::new(
         "loops-fill",
         r#"fill : (List(U8), Nat, U8) -> List(U8)
-        fill(bytes, at, _) if at >= bytes.len() -> bytes
+        fill(bytes, at, _) if at >= bytes.len() then bytes
         fill(bytes, at, seed) -> fill(bytes.put(at, U8.wrap(at) * 7 + seed), at + 1, seed)
 
         total : (List(U8), Nat, U16) -> U16
-        total(bytes, at, sum) if at >= bytes.len() -> sum
+        total(bytes, at, sum) if at >= bytes.len() then sum
         total(bytes, at, sum) -> total(bytes, at + 1, sum + U16.wrap(bytes.get(at).ok_or(0)))
 
         main!(host) -> (
@@ -68,7 +68,7 @@ fn count_to_limit() {
         r#"import std {Succ}
 
         below : (U8, U8, U16) -> U16
-        below(at, limit, sum) if at >= limit -> sum
+        below(at, limit, sum) if at >= limit then sum
         below(at, limit, sum) -> below(at + 1, limit, sum + U16.wrap(at))
 
         rounds : (Nat, U8, U16) -> U16
@@ -121,14 +121,14 @@ fn move_records_in_place() {
         step(thing) -> turned({x: thing.x + thing.dx, y: thing.y + thing.dy, *thing})
 
         turned : {x: U8, y: U8, dx: U8, dy: U8} -> {x: U8, y: U8, dx: U8, dy: U8}
-        turned(thing) if thing.x >= 240 | thing.x < 8 -> {dx: 0 - thing.dx, *thing}
+        turned(thing) if thing.x >= 240 | thing.x < 8 then {dx: 0 - thing.dx, *thing}
         turned(thing) -> thing
 
         frames(things, 0) -> things
         frames(things, Succ(left)) -> frames(things.map(step), left)
 
         made : (Nat, Nat, List({x: U8, y: U8, dx: U8, dy: U8})) -> List({x: U8, y: U8, dx: U8, dy: U8})
-        made(at, most, things) if at >= most -> things
+        made(at, most, things) if at >= most then things
         made(at, most, things) -> made(at + 1, most, things.append({x: U8.wrap(at * 13 + 20), y: U8.wrap(at * 11 + 20), dx: U8.wrap(at % 3 + 1), dy: U8.wrap(at % 2 + 1)}))
 
         main!(host) -> (
@@ -153,11 +153,11 @@ fn count_to_known_length() {
             &format!("loops-known-{length}"),
             &format!(
                 r#"fill : (List(U8), Nat, U8) -> List(U8)
-        fill(bytes, at, _) if at >= bytes.len() -> bytes
+        fill(bytes, at, _) if at >= bytes.len() then bytes
         fill(bytes, at, seed) -> fill(bytes.put(at, U8.wrap(at) * 7 + seed), at + 1, seed)
 
         total : (List(U8), Nat, U16) -> U16
-        total(bytes, at, sum) if at >= bytes.len() -> sum
+        total(bytes, at, sum) if at >= bytes.len() then sum
         total(bytes, at, sum) -> total(bytes, at + 1, sum + U16.wrap(bytes.get(at).ok_or(0)))
 
         main!(host) -> (
@@ -239,11 +239,11 @@ fn bounce_records_off_walls() {
         step(thing) -> turned({x: thing.x + thing.dx, y: thing.y + thing.dy, *thing})
 
         turned : {x: U8, y: U8, dx: U8, dy: U8} -> {x: U8, y: U8, dx: U8, dy: U8}
-        turned(thing) if thing.x >= 240 | thing.x < 8 -> turned_y({dx: 0 - thing.dx, *thing})
+        turned(thing) if thing.x >= 240 | thing.x < 8 then turned_y({dx: 0 - thing.dx, *thing})
         turned(thing) -> turned_y(thing)
 
         turned_y : {x: U8, y: U8, dx: U8, dy: U8} -> {x: U8, y: U8, dx: U8, dy: U8}
-        turned_y(thing) if thing.y >= 220 | thing.y < 8 -> {dy: 0 - thing.dy, *thing}
+        turned_y(thing) if thing.y >= 220 | thing.y < 8 then {dy: 0 - thing.dy, *thing}
         turned_y(thing) -> thing
 
         frames(things, 0) -> things
@@ -303,12 +303,12 @@ fn search_stops_at_match() {
     let package = Package::new(
         "loops-search",
         r#"fill : (List(U8), Nat) -> List(U8)
-        fill(bytes, at) if at >= bytes.len() -> bytes
+        fill(bytes, at) if at >= bytes.len() then bytes
         fill(bytes, at) -> fill(bytes.put(at, U8.wrap(at) * 7), at + 1)
 
         find : (List(U8), Nat, U8) -> Nat
-        find(bytes, at, _) if at >= bytes.len() -> at
-        find(bytes, at, wanted) if bytes.get(at).ok_or(0) == wanted -> at
+        find(bytes, at, _) if at >= bytes.len() then at
+        find(bytes, at, wanted) if bytes.get(at).ok_or(0) == wanted then at
         find(bytes, at, wanted) -> find(bytes, at + 1, wanted)
 
         main!(host) -> (
@@ -335,7 +335,7 @@ fn step_records_of_pairs() {
         frames(things, Succ(left)) -> frames(things.map(|thing| {at: thing.at + thing.by, *thing}), left)
 
         made : (Nat, Nat, List({at: U16, by: U16})) -> List({at: U16, by: U16})
-        made(at, most, things) if at >= most -> things
+        made(at, most, things) if at >= most then things
         made(at, most, things) -> made(at + 1, most, things.append({at: U16.wrap(at * 1000), by: U16.wrap(at * 37 + 100)}))
 
         main!(host) -> (

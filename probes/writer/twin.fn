@@ -18,11 +18,12 @@ put({out, bits, count}, value, width) -> (
 )
 
 flush : (List(U8), U64, Nat) -> List(U8)
-flush(out, bits, count) if count >= 8 -> (
-  (a, _, _, _, _, _, _, _) = bits.le_bytes()
-  flush(out.append(a), bits.shift_right(8), count - 8)
-)
-flush(out, _, _) -> out
+flush(out, bits, count)
+  if count >= 8 then (
+    (a, _, _, _, _, _, _, _) = bits.le_bytes()
+    flush(out.append(a), bits.shift_right(8), count - 8)
+  )
+  else out
 
 walk : (Nat, Nat, Writer) -> Writer
 walk(0, _, written) -> written

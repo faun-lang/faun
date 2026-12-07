@@ -268,11 +268,11 @@ const RUNNING: &[Program] = &[
     Program {
         name: "a signature's `_` is the row its clauses fail with",
         source: "half : Nat -> Result(Nat, [Odd])
-         half(n) if n % 2 == 0 -> Ok(n / 2)
+         half(n) if n % 2 == 0 then Ok(n / 2)
          half(_) -> Err(Odd)
 
          small : Nat -> Result(Nat, [Big])
-         small(n) if n < 10 -> Ok(n)
+         small(n) if n < 10 then Ok(n)
          small(_) -> Err(Big)
 
          both : Nat -> Result(Nat, _)
@@ -345,7 +345,7 @@ const RUNNING: &[Program] = &[
          first_code([Err(NotFound), *rest], judge) -> 100 + first_code(rest, judge)
          first_code([Err(_), *rest], judge) -> 10 + first_code(rest, judge)
 
-         judge(n) -> if n > 5 then Stop else if n == 0 then Zero else Go(n)
+         judge(n) -> if n > 5 then Stop if n == 0 then Zero else Go(n)
 
          main! : Host => []
          main!(host) -> host.exit!(U8.of_nat(first_code([Err(Odd), Ok(1), Err(NotFound), Ok(0), Ok(9), Ok(20)], judge)))",
@@ -382,7 +382,7 @@ const RUNNING: &[Program] = &[
          )
 
          climbed(0) -> status(0)
-         climbed(n) -> if climbed(n - 1) is Stopped then Stopped else if n > 2 then Stopped else status(n)
+         climbed(n) -> if climbed(n - 1) is Stopped then Stopped if n > 2 then Stopped else status(n)
 
          even(0) -> status(0)
          even(n) -> if odd(n - 1) is Odd then Even else status(n)
@@ -455,9 +455,9 @@ const RUNNING: &[Program] = &[
          same(x) -> x == Whatever
 
          climbed(0) -> status(0)
-         climbed(n) -> if climbed(n - 1) == Stopped then Stopped else if n > 2 then Stopped else status(n)
+         climbed(n) -> if climbed(n - 1) == Stopped then Stopped if n > 2 then Stopped else status(n)
 
-         walk(xs) -> xs.fold(Done, |acc, x| if acc == Stopped then acc else if x > 3 then Stopped else acc)
+         walk(xs) -> xs.fold(Done, |acc, x| if acc == Stopped then acc if x > 3 then Stopped else acc)
 
          one(b) -> if b then 1 else 0
 

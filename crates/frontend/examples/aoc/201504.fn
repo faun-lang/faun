@@ -26,8 +26,9 @@ six_zeroes(_) -> False
 
 # The first candidate, from `candidate` on, whose digest qualifies.
 mine : (List(U8), List(U8) -> Bool, Nat) -> Nat
-mine(key, qualifies, candidate) if qualifies(candidate_digest(key, candidate)) -> candidate
-mine(key, qualifies, candidate) -> mine(key, qualifies, candidate + 1)
+mine(key, qualifies, candidate)
+  if qualifies(candidate_digest(key, candidate)) then candidate
+  else mine(key, qualifies, candidate + 1)
 
 part1 : List(U8) -> Nat
 part1(key) -> mine(key, five_zeroes, 1)

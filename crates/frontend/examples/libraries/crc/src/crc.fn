@@ -128,9 +128,9 @@ crc_slices(first, tables, left) -> (
 
 crc_entry : (U32, Nat) -> U32
 crc_entry(register, 0) -> register
-crc_entry(register, bits) if (register & 1) == 1 ->
-  crc_entry(0xedb88320 ^ (register >> 1), bits - 1)
-crc_entry(register, bits) -> crc_entry(register >> 1, bits - 1)
+crc_entry(register, bits)
+  if (register & 1) == 1 then crc_entry(0xedb88320 ^ (register >> 1), bits - 1)
+  else crc_entry(register >> 1, bits - 1)
 
 # How many bytes the sums take before they are reduced. zlib reduces its
 # 32-bit sums every 5552 bytes; in 64 bits, from below the modulus, the

@@ -126,7 +126,16 @@ impl Coverage<'_> {
                 "a guard can fail, so a clause with one does not cover its values"
             });
         }
-        explain_open_row(error, columns).help(cases.help("clause", &catch))
+        let error = explain_open_row(error, columns);
+        let needs_else = clauses.last().is_some_and(|last| {
+            last.guard.is_some()
+                && !compares_in_head(last)
+                && last.patterns.iter().all(is_irrefutable)
+        });
+        if needs_else {
+            return error.help(NEEDS_ELSE);
+        }
+        error.help(cases.help("clause", &catch))
     }
 
     pub(super) fn uncovered_match(
@@ -148,7 +157,14 @@ impl Coverage<'_> {
         if arms.iter().any(|arm| arm.guard.is_some()) {
             error = error.note("a guard can fail, so an arm with one does not cover its values");
         }
-        explain_open_row(error, &[value.ty]).help(cases.help("arm", "`_ then …`"))
+        let error = explain_open_row(error, &[value.ty]);
+        let needs_else = arms
+            .last()
+            .is_some_and(|last| last.guard.is_some() && is_irrefutable(&last.pattern));
+        if needs_else {
+            return error.help(NEEDS_ELSE);
+        }
+        error.help(cases.help("arm", "`_ then …`"))
     }
 
     fn every(&self, ty: Ty) -> String {
@@ -464,6 +480,8 @@ fn listed(items: &[String]) -> String {
         [init @ .., last] => format!("{}, and {last}", init.join(", ")),
     }
 }
+
+const NEEDS_ELSE: &str = "write the result for when every condition is false: `else …`";
 
 fn words(count: usize) -> String {
     const WORDS: [&str; 11] = [

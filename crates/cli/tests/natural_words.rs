@@ -157,7 +157,7 @@ fn table_symbol() {
         bases = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
 
         symbol_of : (Nat, Nat) -> Nat
-        symbol_of(value, symbol) if bases.get(symbol + 1).ok_or(value + 1) <= value -> symbol_of(value, symbol + 1)
+        symbol_of(value, symbol) if bases.get(symbol + 1).ok_or(value + 1) <= value then symbol_of(value, symbol + 1)
         symbol_of(_, symbol) -> symbol
 
         step : (List(U8), Nat, Nat) -> Nat
@@ -174,7 +174,7 @@ fn table_symbol() {
         bases = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
 
         symbol_of : (Nat, U64) -> Nat
-        symbol_of(value, symbol) if bases.get((symbol + 1).to_nat()).ok_or(value + 1) <= value -> symbol_of(value, symbol + 1)
+        symbol_of(value, symbol) if bases.get((symbol + 1).to_nat()).ok_or(value + 1) <= value then symbol_of(value, symbol + 1)
         symbol_of(_, symbol) -> symbol.to_nat()
 
         step : (List(U8), Nat, Nat) -> Nat
@@ -199,7 +199,7 @@ fn compare_lookups_unbuilt() {
         3,
         r"
         agree : (List(U8), Nat, Nat, Nat) -> Nat
-        agree(input, a, count, most) if count < most & input.get(a + count) == input.get(count) ->
+        agree(input, a, count, most) if count < most & input.get(a + count) == input.get(count) then
           agree(input, a, count + 1, most)
         agree(_, _, count, _) -> count
 
@@ -214,7 +214,7 @@ fn compare_lookups_unbuilt() {
         ",
         r"
         agree : (List(U8), Nat, Nat, Nat) -> Nat
-        agree(input, a, count, most) if count < most & input.get(a + count).ok_or(0) == input.get(count).ok_or(0) ->
+        agree(input, a, count, most) if count < most & input.get(a + count).ok_or(0) == input.get(count).ok_or(0) then
           agree(input, a, count + 1, most)
         agree(_, _, count, _) -> count
 
@@ -242,7 +242,7 @@ fn record_keeps_guard_bound() {
         Writer = {bits: Nat, count: Nat, total: Nat}
 
         flush : Writer -> Writer
-        flush({bits, count, total}) if count >= 8 -> flush({bits: bits / 256, count: count - 8, total: total + bits % 256})
+        flush({bits, count, total}) if count >= 8 then flush({bits: bits / 256, count: count - 8, total: total + bits % 256})
         flush(writer) -> writer
 
         put : (Writer, Nat) -> Writer
@@ -261,7 +261,7 @@ fn record_keeps_guard_bound() {
         Writer = {bits: Nat, count: Nat, total: Nat}
 
         flush : Writer -> Writer
-        flush({bits, count, total}) if count >= 8 -> flush({bits: bits / 256, count: count - 8, total: total + bits % 256})
+        flush({bits, count, total}) if count >= 8 then flush({bits: bits / 256, count: count - 8, total: total + bits % 256})
         flush({bits, count, total}) -> {bits, count, total}
 
         put : (Writer, Nat) -> Writer
@@ -288,7 +288,7 @@ fn count_below_constant_and() {
         3,
         r"
         agree : (List(U8), Nat, Nat) -> Nat
-        agree(input, at, count) if count < 16 & input.get(at + count).ok_or(0) == input.get(count).ok_or(0) ->
+        agree(input, at, count) if count < 16 & input.get(at + count).ok_or(0) == input.get(count).ok_or(0) then
           agree(input, at, count + 1)
         agree(_, _, count) -> count
 
@@ -303,7 +303,7 @@ fn count_below_constant_and() {
         ",
         r"
         agree : (List(U8), Nat, U64) -> U64
-        agree(input, at, count) if count < 16 & input.get(at + count.to_nat()).ok_or(0) == input.get(count.to_nat()).ok_or(0) ->
+        agree(input, at, count) if count < 16 & input.get(at + count.to_nat()).ok_or(0) == input.get(count.to_nat()).ok_or(0) then
           agree(input, at, count + 1)
         agree(_, _, count) -> count
 

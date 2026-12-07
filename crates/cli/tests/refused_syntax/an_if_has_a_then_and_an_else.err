@@ -1,10 +1,10 @@
-error: expected `then`, found `{`
+error: expected `return` or `then`, found `{`
  --> an_if_has_a_then_and_an_else.fn:1:19
   |
 1 | braces(a) -> if a { 1 } else { 2 }
   |                   ^
   |
-  = help: write `if a then b else c`
+  = help: write `if a then b else c`, or return early with `if a return b`
 
 error: this `if` needs an `else`
  --> an_if_has_a_then_and_an_else.fn:2:15

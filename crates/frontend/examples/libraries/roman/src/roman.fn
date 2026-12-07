@@ -29,8 +29,7 @@ RomanNumeral : Nat.(
 
   # The numeral for `n`, where one writes it: 1 to 3,999.
   from_nat : Nat -> Result(RomanNumeral, [OutOfRange])
-  from_nat(n) if fits(n) -> Ok(RomanNumeral(n))
-  from_nat(_) -> Err(OutOfRange)
+  from_nat(n) -> if fits(n) then Ok(RomanNumeral(n)) else Err(OutOfRange)
 
   # The numeral `text` writes, in capitals or small letters.
   from_str : Str -> Result(RomanNumeral, [Malformed])
@@ -70,7 +69,7 @@ ascii(text, change) -> Str.from_ascii(text.to_utf8().map(change)).ok_or(text)
 written : (Nat, List((Nat, Str))) -> Str
 written(0, _) -> ""
 written(_, []) -> ""
-written(n, [(value, letters), *rest]) if n >= value ->
+written(n, [(value, letters), *rest]) if n >= value then
   letters.concat(written(n - value, [(value, letters), *rest]))
 written(n, [_, *rest]) -> written(n, rest)
 
@@ -78,7 +77,7 @@ written(n, [_, *rest]) -> written(n, rest)
 # whether it is written as `written` would write it is the caller's to check.
 read : (Str, List((Nat, Str)), Nat) -> Nat
 read(_, [], total) -> total
-read(text, [(value, letters), *rest], total) if text.starts_with(letters) ->
+read(text, [(value, letters), *rest], total) if text.starts_with(letters) then
   read(text.drop_prefix(letters), [(value, letters), *rest], total + value)
 read(text, [_, *rest], total) -> read(text, rest, total)
 

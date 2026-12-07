@@ -285,7 +285,7 @@ header_at(input, at) -> (
 # The extra field at `at`, where the flags say there is one, and where
 # what follows it starts.
 extra_at : (List(U8), U8, Nat) -> Result((Result(List(U8), [Missing]), Nat), GzipError)
-extra_at(_, flags, at) if (flags & 4) == 0 -> Ok((Err(Missing), at))
+extra_at(_, flags, at) if (flags & 4) == 0 then Ok((Err(Missing), at))
 extra_at(input, _, at) -> (
   if at + 2 > input.len() return Err(Truncated)
   length = byte(input, at).to_nat() + byte(input, at + 1).to_nat() * 256
@@ -315,7 +315,7 @@ zero_at(input, at) -> input.get(at) is (
 # where the flags say it has one: the low half of the CRC-32 of the
 # header's bytes from `at` before it.
 header_checked : (List(U8), U8, Nat, Nat) -> Result(Nat, GzipError)
-header_checked(_, flags, _, end) if (flags & 2) == 0 -> Ok(end)
+header_checked(_, flags, _, end) if (flags & 2) == 0 then Ok(end)
 header_checked(input, _, at, end) -> (
   if end + 2 > input.len() return Err(Truncated)
   (a, b, _, _) = crc32(input.drop(at).take(end - at)).le_bytes()

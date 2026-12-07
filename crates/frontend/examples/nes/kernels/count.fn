@@ -1,7 +1,6 @@
 # Add up the numbers below a limit, a byte at a time, many times over.
 below : (U8, U8, U16) -> U16
-below(at, limit, sum) if at >= limit -> sum
-below(at, limit, sum) -> below(at + 1, limit, sum + U16.wrap(at))
+below(at, limit, sum) -> if at >= limit then sum else below(at + 1, limit, sum + U16.wrap(at))
 
 rounds : (Nat, U8, U16) -> U16
 rounds(0, _, sum) -> sum

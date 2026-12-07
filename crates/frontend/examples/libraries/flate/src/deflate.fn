@@ -35,8 +35,7 @@ Level : Nat.(
   of_nat(n) -> Level(n.min(9))
 
   from_nat : Nat -> Result(Level, [TooBig])
-  from_nat(n) if n <= 9 -> Ok(Level(n))
-  from_nat(_) -> Err(TooBig)
+  from_nat(n) -> if n <= 9 then Ok(Level(n)) else Err(TooBig)
 
   to_nat : Level -> Nat
   to_nat(Level(n)) -> n
@@ -90,8 +89,7 @@ search_for(level) -> (
 Context = {input: List(U8), n: Nat, search: Search, shift: Nat}
 
 hash_bits : (Nat, Nat) -> Nat
-hash_bits(n, bits) if bits < 15 & (1 << bits) < n -> hash_bits(n, bits + 1)
-hash_bits(_, bits) -> bits
+hash_bits(n, bits) -> if bits < 15 & (1 << bits) < n then hash_bits(n, bits + 1) else bits
 
 # The most symbols a block holds before it is written, zlib's.
 block_symbols : Nat
@@ -120,11 +118,12 @@ insert(context, head, prev, at) -> (
 # Every position from `at` below `end` put in the chains, where three bytes
 # start there.
 insert_until : (Context, List(Nat), List(Nat), Nat, Nat) -> (List(Nat), List(Nat))
-insert_until(context, head, prev, at, end) if at < end & at + 2 < context.n -> (
-  (head2, prev2, _) = insert(context, head, prev, at)
-  insert_until(context, head2, prev2, at + 1, end)
-)
-insert_until(_, head, prev, _, _) -> (head, prev)
+insert_until(context, head, prev, at, end)
+  if at < end & at + 2 < context.n then (
+    (head2, prev2, _) = insert(context, head, prev, at)
+    insert_until(context, head2, prev2, at + 1, end)
+  )
+  else (head, prev)
 
 # The longest match for `at` along its chain from `candidate`, longer than
 # `best`, as its length and distance; a distance of zero where there is
@@ -147,9 +146,10 @@ longest(input, prev, at, candidate, chain, best, distance, nice, most) -> (
 # How many bytes from `a` and from `b` on agree, `count` known to and no
 # more than `most`.
 matching : (List(U8), Nat, Nat, Nat, Nat) -> Nat
-matching(input, a, b, count, most) if count < most & byte_at(input, a + count) == byte_at(input, b + count) ->
-  matching(input, a, b, count + 1, most)
-matching(_, _, _, count, _) -> count
+matching(input, a, b, count, most)
+  if count < most & byte_at(input, a + count) == byte_at(input, b + count) then
+    matching(input, a, b, count + 1, most)
+  else count
 
 # A match found, with a match of three bytes far back left out, as zlib
 # leaves it: its distance costs more than its three literals.
@@ -223,12 +223,13 @@ put : (Writer, Nat, Nat) -> Writer
 put({out, bits, count}, value, width) -> whole_bytes(out, bits | (value << count), count + width)
 
 whole_bytes : (List(U8), Nat, Nat) -> Writer
-whole_bytes(out, bits, count) if count >= 8 -> whole_bytes(out.append(U8.of_nat(bits)), bits >> 8, count - 8)
-whole_bytes(out, bits, count) -> {out, bits, count}
+whole_bytes(out, bits, count)
+  if count >= 8 then whole_bytes(out.append(U8.of_nat(bits)), bits >> 8, count - 8)
+  else {out, bits, count}
 
 # The bits written out, the last byte filled with zeros.
 aligned : Writer -> Writer
-aligned({out, bits, count}) if count > 0 -> {out: out.append(U8.of_nat(bits)), bits: 0, count: 0}
+aligned({out, bits, count}) if count > 0 then {out: out.append(U8.of_nat(bits)), bits: 0, count: 0}
 aligned(written) -> written
 
 # A code to write with: for each symbol, its length and its bits in the
@@ -405,21 +406,23 @@ run_lengths(lengths is [length, *], runs) -> (
 
 run_of : (Nat, Nat, List((Nat, Nat))) -> List((Nat, Nat))
 run_of(_, 0, runs) -> runs
-run_of(0, count, runs) if count >= 11 -> (
-  taken = count.min(138)
-  run_of(0, count - taken, runs.append((18, taken - 11)))
-)
-run_of(0, count, runs) if count >= 3 -> runs.append((17, count - 3))
-run_of(0, count, runs) -> runs.concat(List.repeat((0, 0), count))
+run_of(0, count, runs)
+  if count >= 11 then (
+    taken = count.min(138)
+    run_of(0, count - taken, runs.append((18, taken - 11)))
+  )
+  if count >= 3 then runs.append((17, count - 3))
+  else runs.concat(List.repeat((0, 0), count))
 run_of(length, count, runs) -> repeats(length, count - 1, runs.append((length, 0)))
 
 # `count` more of `length` after one written, six at most to a 16.
 repeats : (Nat, Nat, List((Nat, Nat))) -> List((Nat, Nat))
-repeats(length, count, runs) if count >= 3 -> (
-  taken = count.min(6)
-  repeats(length, count - taken, runs.append((16, taken - 3)))
-)
-repeats(length, count, runs) -> runs.concat(List.repeat((length, 0), count))
+repeats(length, count, runs)
+  if count >= 3 then (
+    taken = count.min(6)
+    repeats(length, count - taken, runs.append((16, taken - 3)))
+  )
+  else runs.concat(List.repeat((length, 0), count))
 
 # The lengths of a Huffman code for symbols coming as often as `counts`
 # say, none longer than `limit`. At least two symbols are given lengths,
@@ -461,13 +464,14 @@ longest_first(per_length, length) ->
 # leaves, and the joined nodes, which are made in rising order too. Node
 # `m + k` is the `k`th joined; the result is each node's parent.
 tree : (List(Nat), Nat, Nat, Nat, Nat, List(Nat), List(Nat)) -> List(Nat)
-tree(weights, m, made, leaf, joined, joined_weights, parents) if made + 1 < m -> (
-  (a, weight_a, leaf2, joined2) = lightest(weights, m, made, leaf, joined, joined_weights)
-  (b, weight_b, leaf3, joined3) = lightest(weights, m, made, leaf2, joined2, joined_weights)
-  node = m + made
-  tree(weights, m, made + 1, leaf3, joined3, joined_weights.append(weight_a + weight_b), parents.put(a, node).put(b, node))
-)
-tree(_, _, _, _, _, _, parents) -> parents
+tree(weights, m, made, leaf, joined, joined_weights, parents)
+  if made + 1 < m then (
+    (a, weight_a, leaf2, joined2) = lightest(weights, m, made, leaf, joined, joined_weights)
+    (b, weight_b, leaf3, joined3) = lightest(weights, m, made, leaf2, joined2, joined_weights)
+    node = m + made
+    tree(weights, m, made + 1, leaf3, joined3, joined_weights.append(weight_a + weight_b), parents.put(a, node).put(b, node))
+  )
+  else parents
 
 # The lighter of the next leaf and the next joined node, its weight, and
 # where each queue continues from.

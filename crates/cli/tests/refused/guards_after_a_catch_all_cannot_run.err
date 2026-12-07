@@ -1,0 +1,9 @@
+error: this clause cannot run
+ --> guards_after_a_catch_all_cannot_run.fn:3:6
+  |
+2 | size(_) -> "any"
+  |      - this matches them
+3 | size(n)
+  |      ^ earlier clauses match all of these values
+  |
+  = help: remove this clause, or move it up

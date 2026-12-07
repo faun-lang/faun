@@ -147,7 +147,7 @@ Rational : {num: Int, den: Nat}.(
   # `limit_denominator` finds: the better of the last two bounds the
   # continued fraction's convergents give.
   limit_den : (Rational, Nat) -> Rational
-  limit_den(r is Rational({den, *}), limit) if den <= limit | limit == 0 -> r
+  limit_den(r is Rational({den, *}), limit) if den <= limit | limit == 0 then r
   limit_den(r, limit) -> bounded(r, limit, (0, 1), (1, 0), r)
 )
 

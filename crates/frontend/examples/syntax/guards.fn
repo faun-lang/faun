@@ -1,23 +1,35 @@
-# A guard: `if` and a Boolean after a clause's patterns, before its arrow.
-# When it fails, the next clause is tried; a guarded clause covers nothing,
-# so a chain of them ends in one without.
+# Guards: conditions after a clause's patterns, each with its result. They
+# are tried in order, and `else` is the result where none holds.
 
 allowed : Nat -> Bool
 allowed(distance) -> distance % 2 == 0
 
 step : [Move(Nat), Stop] -> Nat
-step(Move(distance)) if distance > 100 & allowed(distance) -> 3
-step(Move(distance)) if distance > 50 | distance == 7 -> 2
-step(Move(_)) -> 1
+step(Move(distance))
+  if distance > 100 & allowed(distance) then 3
+  if distance > 50 | distance == 7 then 2
+  else 1
 step(Stop) -> 0
 
 expect step(Move(102)) == 3
 expect step(Move(101)) == 2 & step(Move(7)) == 2
 expect step(Move(8)) == 1 & step(Stop) == 0
 
-# A guard reads the head's names, and may call and compare.
+# Without an `else`, the next clause is tried where no guard holds. Such a
+# clause covers nothing, so one after it must.
+token : List(U8) -> Str
+token(['.', *_]) -> "any"
+token([byte, *_])
+  if byte.is_digit() then "digit"
+  if byte != '*' then "letter"
+token(_) -> "nothing"
+
+expect ["..", "7", "x", "*", ""].map(|text| token(text.to_utf8())) == ["any", "digit", "letter", "nothing", "nothing"]
+
+# One guard may stay on its head's line. A guard reads the head's names, and
+# may call and compare.
 lower : U8 -> U8
-lower(byte) if 'A' <= byte & byte <= 'Z' -> byte + 32
+lower(byte) if 'A' <= byte & byte <= 'Z' then byte + 32
 lower(byte) -> byte
 
 expect lower('Q') == 'q' & lower('q') == 'q' & lower('@') == '@'
@@ -25,9 +37,9 @@ expect lower('Q') == 'q' & lower('q') == 'q' & lower('@') == '@'
 # A literal in the head is tested before the guard, and a guard may reach a
 # binding the literal left alone.
 label : (Nat, Nat) -> Nat
-label(0, n) if n > 9 -> 10
+label(0, n) if n > 9 then 10
 label(0, _) -> 0
-label(m, n) if m == n -> 1
+label(m, n) if m == n then 1
 label(_, _) -> 2
 
 expect label(0, 10) == 10 & label(0, 3) == 0
@@ -36,32 +48,37 @@ expect label(4, 4) == 1 & label(4, 5) == 2
 # A guard over a list's head, with the rest passed on.
 count_small : List(Nat) -> Nat
 count_small([]) -> 0
-count_small([x, *rest]) if x < 10 -> 1 + count_small(rest)
-count_small([_, *rest]) -> count_small(rest)
+count_small([x, *rest])
+  if x < 10 then 1 + count_small(rest)
+  else count_small(rest)
 
 expect count_small([1, 20, 3, 40, 5]) == 3
 
-# A guard's body may run over lines.
+# A guard's result may be a block.
 clamp : Nat -> Nat
-clamp(n) if n > 100 -> (
-  over = n - 100
-  n - over
-)
-clamp(n) -> n
+clamp(n)
+  if n > 100 then (
+    over = n - 100
+    n - over
+  )
+  else n
 
 expect clamp(150) == 100 & clamp(42) == 42
 
 # `!` and `^` in a guard.
 odd_one : (Bool, Bool) -> Nat
-odd_one(a, b) if a ^ b -> 1
-odd_one(a, _) if !a -> 2
-odd_one(_, _) -> 3
+odd_one(a, b)
+  if a ^ b then 1
+  if !a then 2
+  else 3
 
 expect odd_one(True, False) == 1 & odd_one(False, False) == 2 & odd_one(True, True) == 3
 
-# What a guard's test binds, the clause's body sees.
+# What a guard's test binds, its own result sees, and no other.
 first_large : List(Nat) -> Nat
-first_large(xs) if xs.first() is Ok(x) & x > 10 -> x
-first_large(_) -> 0
+first_large(xs)
+  if xs.first() is Ok(x) & x > 10 then x
+  if xs.last() is Ok(x) & x > 10 then x + 1
+  else 0
 
-expect first_large([20, 1]) == 20 & first_large([5]) == 0 & first_large([]) == 0
+expect first_large([20, 1]) == 20 & first_large([5, 30]) == 31 & first_large([5]) == 0 & first_large([]) == 0

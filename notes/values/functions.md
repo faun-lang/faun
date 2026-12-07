@@ -9,8 +9,9 @@ and a type's own functions to [methods](../forms/methods.md).
 ## Definitions
 
 A definition is an optional signature and one or more clauses. A clause is
-a head of patterns, an optional guard, `->`, and a body: one expression, or
-a block of lines in parentheses.
+a head of patterns, then `->` and a body: one expression, or a block of
+lines in parentheses. In place of `->` it may have
+[conditions](../forms/pattern-matching.md#conditions), each with its result.
 
 ```ruby
 gcd : (Nat, Nat) -> Nat

@@ -94,7 +94,7 @@ climb(entries, hole, entry is (key, _)) -> (
 # written where it stops sinking from there: the cheaper child, where it
 # costs less, comes up into the hole, and the hole goes down to it.
 sink : (List((k, v)), Nat, (k, v), Nat) -> List((k, v)) where Ordered(k)
-sink(entries, hole, entry, count) if hole * 2 + 1 >= count -> entries.put(hole, entry)
+sink(entries, hole, entry, count) if hole * 2 + 1 >= count then entries.put(hole, entry)
 sink(entries, hole, entry is (key, _), count) -> (
   left = hole * 2 + 1
   child = cheaper(entries, left, count, entry)
@@ -155,5 +155,4 @@ expect Heap.empty.push_all([(2, 'b'), (1, 'a')]).to_list() == [(1, 'a'), (2, 'b'
 
 # The entries a key below three adds: the next two keys.
 following : Nat -> List((Nat, {}))
-following(key) if key < 3 -> [(key + 1, {}), (key + 2, {})]
-following(_) -> []
+following(key) -> if key < 3 then [(key + 1, {}), (key + 2, {})] else []

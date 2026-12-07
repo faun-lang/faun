@@ -12,8 +12,8 @@ step : (Walker, Nat) -> Walker
 step(w, i) -> (
   heading = (w.heading + (i * i + i / 7) % 3) % 4
   if heading == 0 then {x: (w.x + 1) % 1000, heading, steps: w.steps + 1, *w}
-  else if heading == 1 then {y: (w.y + 1) % 1000, heading, steps: w.steps + 1, *w}
-  else if heading == 2 then {x: (w.x + 999) % 1000, heading, steps: w.steps + 1, *w}
+  if heading == 1 then {y: (w.y + 1) % 1000, heading, steps: w.steps + 1, *w}
+  if heading == 2 then {x: (w.x + 999) % 1000, heading, steps: w.steps + 1, *w}
   else {y: (w.y + 999) % 1000, heading, steps: w.steps + 1, *w}
 )
 

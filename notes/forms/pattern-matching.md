@@ -1,17 +1,19 @@
 # Pattern matching
 
 This note owns taking values apart: the patterns themselves, where they
-stand, the `is` test and its arms, the leaving lines that go with them, what
-the compiler checks a group of clauses or arms to cover, and how a name in a
-pattern binds, with the blocks those lines and names live in. The long
+stand, the conditions that choose a result, the `is` test and its arms, the
+leaving lines that go with them, what the compiler checks a group of clauses
+or arms to cover, and how a name in a pattern binds, with the blocks those
+lines and names live in. The long
 exploration that led here, with the designs weighed and the superseded
 `when` draft, is [pattern matching, the domain](pattern-matching-domain.md);
 why there are no loops is [iteration's](../iteration.md).
 
 ## Where a pattern stands
 
-- **A clause's parameters,** with an optional guard, `if condition`. A
-  clause whose patterns or guard fail falls to the next clause.
+- **A clause's parameters,** before `->` and a body, or before
+  [conditions](#conditions). Where the patterns fail, or no condition holds,
+  the next clause is tried.
 - **A test,** `value is pattern`, a `Bool`, and **arms,** `value is ( … )`,
   which answer by the first arm that matches.
 - **A binding and a lambda's parameters.** These cannot fail, so their
@@ -20,8 +22,9 @@ why there are no loops is [iteration's](../iteration.md).
 
 ```ruby
 describe : Result(Nat, [Missing]) -> Str
-describe(Ok(v)) if v > 100 -> "large"
-describe(Ok(_)) -> "small"
+describe(Ok(v))
+  if v > 100 then "large"
+  else "small"
 describe(Err(Missing)) -> "missing"
 ```
 
@@ -42,6 +45,55 @@ describe(Err(Missing)) -> "missing"
 | Equal to a name    | `Ok(==n)`, `[a, ==a]`    | a part, outside any `\|`   |
 
 The ranges are described in full in the standard README's Ranges section.
+
+## Conditions
+
+A choice between results is written one way: `if`, a condition, and its
+result, as many as there are, then `else` and what is left. Conditions are
+tried in order, and the first that holds decides. The same lines are a
+value, a clause's guards or an arm's:
+
+```ruby
+value(n) -> (
+  size =
+    if n > 10 then "big"
+    if n > 3 then "medium"
+    else "small"
+  size
+)
+
+clause(n)
+  if n > 10 then "big"
+  if n > 3 then "medium"
+  else "small"
+
+arm(r) -> r is (
+  Ok(n) if n > 10 then "big"
+    if n > 3 then "medium"
+    else "small"
+  Err(_) then "none"
+)
+```
+
+- **A value needs its `else`.** A clause or an arm may leave it out, and
+  where no condition holds the next case is tried.
+- **A result follows `then`,** or `return`, which leaves the function. An
+  `if` may return early where it is a line's whole value, as an arm may, and
+  not inside a larger expression. A clause's result is the function's
+  already, so a clause has no `return`.
+- **An `if` needs parentheses** as a condition, or straight after `then` or
+  `return`: `then (if a then b else c)`. There is no `else if`: the `else`
+  is left out.
+- **An arm's first condition is on its pattern's line.** The rest may be
+  below it. Elsewhere line breaks and indentation mean nothing.
+- **What a condition binds** is seen by its own result, and by no other.
+
+Layout is for a formatter. Until there is one: one condition stays on a
+line where it fits, and two or more have a line each. Where clauses next to
+each other have the same head, the head is written once, unless a short case
+comes before a long block, which is easier to read as a clause of its own.
+A clause that chooses between two short values is `f(n) -> if c then a else
+b`.
 
 ## Tests and arms
 
@@ -64,9 +116,9 @@ reading what an earlier one bound. A test is neither chained nor compared:
 parenthesize. `?` on the right of `&` or `|` is rejected, since that side may
 not be evaluated.
 
-Arms answer by the first arm, a line apiece, whose pattern matches and
-whose guard holds. An arm's names are seen by its guard and its value, and
-the arms answer one type. An arm's value follows `then`, or a leave stands
+Arms answer by the first arm whose pattern matches and, if it has
+[conditions](#conditions), one of which holds. An arm's names are seen by its
+conditions and its results, and the arms answer one type. An arm's value follows `then`, or a leave stands
 in its place, `P return value`, adding nothing to the arms' type. An arm
 may leave only where its `is` is a line's value, a binding's or a body's
 answer; inside an operand or an argument it is rejected. Arms on a line of
@@ -113,9 +165,10 @@ function.
 
 A block's line `condition else return value` continues where the condition
 holds, its names seen below, and leaves the clause where it fails. A line
-`if condition return value` leaves where the condition holds. `return`
-stands nowhere else, so every way out of a body is a line saying one, an
-arm, or `?`. In an `if` line, what the condition binds is seen by the leave
+`if condition return value` leaves where the condition holds. Besides these
+lines, `return` stands only as the result of an `if` or an arm that is a
+line's whole value, so every way out of a body is a `return` or a `?` that
+no larger expression hides. In an `if` line, what the condition binds is seen by the leave
 alone, `if r is Err(e) return Err(e)`, since below the line it failed. A
 line `r is Ok(v)` missing its `else` throws a `Bool` away and is rejected.
 `return`'s value may be a block doing its effects first, and the condition
@@ -175,7 +228,7 @@ found(r, node) -> r is Ok(==node)
 
 strip_prefix([byte, *rest], [==byte, *prefix]) -> strip_prefix(rest, prefix)
 
-merge([x, *xs], right is [y, *_]) if x <= y -> [x, *merge(xs, right)]
+merge([x, *xs], right is [y, *_]) if x <= y then [x, *merge(xs, right)]
 ```
 
 `==name` compares a part, never a test's whole pattern, which is `x == y`.
@@ -208,6 +261,120 @@ capped(limit, r) -> (
 ```
 
 ## Rationale
+
+### Why one way to write conditions?
+
+So that a choice can move between a value, a clause and an arm without being
+rewritten, and a reader learns it once. Until 2026-12-07 there were three: a
+clause's guard was `if c -> a`, an arm's `if c then a`, and a value's `if c
+then a else if d then b else e`.
+
+A condition and a pattern ask different things, and the words say which. A
+result follows `then` after a test, whether that is a condition or an arm's
+pattern. `->` begins a function's body.
+
+### Why may conditions share a head?
+
+Clause heads are where most of the commas and brackets are
+([syntax](syntax.md#what-do-commas-cost)), and a head written again says
+nothing new. Of 460 guarded clauses in the standard library and the
+examples, about 300 were followed by one with the same head. Written once,
+it is plain that only the condition changes:
+
+```ruby ignore
+# Before
+written(nanos) if nanos >= 1000000000 -> in_unit(nanos, 1000000000, 9, "s")
+written(nanos) if nanos >= 1000000 -> in_unit(nanos, 1000000, 6, "ms")
+written(nanos) if nanos >= 1000 -> in_unit(nanos, 1000, 3, "µs")
+written(nanos) -> nanos.to_str().concat("ns")
+
+# After
+written(nanos)
+  if nanos >= 1000000000 then in_unit(nanos, 1000000000, 9, "s")
+  if nanos >= 1000000 then in_unit(nanos, 1000000, 6, "ms")
+  if nanos >= 1000 then in_unit(nanos, 1000, 3, "µs")
+  else nanos.to_str().concat("ns")
+```
+
+Haskell's guards are the model. Arms repeat a pattern far less, 4 times in
+438 arms, and share one so that clauses and arms are alike.
+
+The cost is a second way to write two clauses, which a layout rule settles,
+and a case that moves on to the next without saying so where `else` is left
+out. A missing case is still an error.
+
+### Why no `else if`?
+
+A value's `if` always has an `else`, so a second `if` before it can only be
+the next condition, and the `else` between them says nothing. Without it the
+conditions line up. They also read as the early returns above them do:
+
+```ruby
+size(n) -> (
+  if n == 0 return "none"
+  if n > 10 then "big"
+  if n > 3 then "medium"
+  else "small"
+)
+```
+
+Keeping `else if`, for guards too, was tried first, as was a ladder of `if`s
+for guards beside `else if` for values. The first was wordy, and the second
+was two ways to write one thing. `elif` would be a keyword for what no word
+says.
+
+The cost falls on a choice squeezed into one line, `if a then x if b then y
+else z`, which is harder to read than with `else if`; conditions have a line
+each. A reader of Python may take the `if`s for separate tests. And `if …
+then` can never come to mean "do this only where the condition holds", since
+two in a row are one choice. It is an expression that gives a value, so Faun
+has no use for that.
+
+### Why does a nested `if` need parentheses?
+
+Without them, an `if` that is another's result would take the conditions
+below it:
+
+```ruby ignore
+f(a, b, c)
+  if a then if b then "both"
+  if c then "c"
+  else "neither"
+```
+
+This looks like two guards and an `else`. It would be one guard, whose
+result is a choice of three. The same holds after `return`, and a condition
+that is an `if` is hard to read whatever it means.
+
+### Why `if` and not `|` before a guard?
+
+Haskell's `|` reads well, as "such that" does in mathematics. In Faun `|` is
+already the `Bool` or, a pattern's alternatives and a lambda's bars. A guard
+on the line below a body would be read as an or with it, and in an arm
+`Ok(n) | ready` would be a guard or an alternative. OCaml and F# also use
+`|` for the next pattern, not the next condition. `if` needs no explaining.
+
+### Why `->` before a body, and not `=`?
+
+`=` would make one symbol define values, types and functions, and leave
+arrows to types. It was tried on the whole standard library and the examples
+(2026-12-07) and turned down for how it reads:
+
+- **A line's two halves blend together.** Both are often full of brackets
+  and commas, and `->` is the one thing on the line that looks like nothing
+  else: `merge(a, Node(_, k, v, l, r)) = joined(k, v, l, merge(a, r))`.
+- **A function's head looks like a binding.** `energy([body, *rest]) = (` is
+  followed by lines that are `name = value`.
+- **Clauses are tried in order.** `place(_) -> Err(BadColor)` reads as
+  "reduces to". As an equation it is false for every value that an earlier
+  clause matches.
+
+In Haskell the same `=` is easier to see, since a call has no brackets or
+commas and each guard has its own line.
+
+The cost is that `->` means two things. After a `:` it is a pure function's
+type, where an effect's is `=>`, and after a head it begins the body, for an
+effect too: `main! : Host => []`, then `main!(host) -> …`.
 
 ### Why `is` and no `match` or `when`?
 
@@ -259,8 +426,9 @@ back(settled, node, route) -> (
 
 stepped : (Settled(e), Nat, Result(Step(e), [Unreachable]), List(Nat)) -> Result(List(Nat), [Unreachable])
 stepped(_, _, Err(Unreachable), _) -> Err(Unreachable)
-stepped(_, node, Ok({from, *}), route) if from == node -> Ok(route)
-stepped(settled, _, Ok({from, *}), route) -> back(settled, from, route)
+stepped(settled, node, Ok({from, *}), route)
+  if from == node then Ok(route)
+  else back(settled, from, route)
 
 # With a test
 back(settled, node, route) -> (
@@ -287,8 +455,8 @@ the case open to the end of its `else`. Dijkstra's `back` became three flat
 lines.
 
 The cost is that the leave is at the line's end: a line begins like any
-expression and says it leaves only at `else return`. `return` stands only
-in a leaving line or an arm, so a search for it finds every exit but `?`.
+expression and says it leaves only at `else return`. `return` is written at
+every exit, so a search for it finds each one but `?`.
 
 ### Why two leaving lines?
 
@@ -310,7 +478,9 @@ else return x` was turned down for the same reason: a keyword where the
 
 ### Why no `return` expression?
 
-So every exit is a line saying so. A `return` anywhere in an expression,
+So every exit is easy to see. `return` is the result of a condition or an
+arm that is a line's whole value, and nothing else. A `return` anywhere in an
+expression,
 or `??` with an exit as Zig's `orelse` is, `v = x ?? return 0`, would let a
 leave hide inside an operand; `??` would also serve only a `Result`, a
 second way to write what an `else` line writes. Syntax is spent on what a
@@ -345,8 +515,8 @@ predicate admits. Leaving guards out keeps coverage decidable, quick
 same holds for every pattern that is really a test: a range is two
 comparisons, a string or a word's numeral is `equals`.
 
-The cost is a final unguarded clause even where the guards plainly tile the
-values, as `n < 10` and `n >= 10` do. The recourse is to say the shape in
+The cost is an `else` even where the conditions plainly tile the values, as
+`n < 10` and `n >= 10` do. The recourse is to say the shape in
 the pattern rather than the guard: what a pattern says, the checker checks.
 
 ### Why is a missing case still an error, now that termination is not checked?
@@ -531,6 +701,12 @@ mismatch notes that such a block returns `{}`, and points at its last line.
   had been left to a linter.
 - **2026-12-06:** a binding again that nothing reads came to be a warning,
   where it had been rejected, and so did a first binding nothing reads.
+- **2026-12-07:** conditions came to be written one way. A guard's result
+  follows `then`, not `->`; several conditions share a clause's head or an
+  arm's pattern; `else if` became `if`; an `if` may return early where it is a
+  line's whole value; and an `if` needs parentheses as a condition or a
+  result. A script migrated every program, and each compiled to the same
+  code as before.
 
 ## Related
 

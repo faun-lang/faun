@@ -20,9 +20,10 @@ Player(b) = where
 Outcome : [Left, Right, Draw]
 
 judge : (Throw, Throw) -> Outcome
-judge(left, right) if left.beats(right) -> Left
-judge(left, right) if right.beats(left) -> Right
-judge(_, _) -> Draw
+judge(left, right)
+  if left.beats(right) then Left
+  if right.beats(left) then Right
+  else Draw
 
 # The running score of one match.
 Tally = {left: Nat, right: Nat, draws: Nat}

@@ -282,8 +282,8 @@ impl ClauseResolver<'_> {
                 let resolved = tree[arms]
                     .iter()
                     .map(|&arm| self.arm(arm))
-                    .collect::<Result<_, _>>()?;
-                h::ExprKind::Match(Box::new(value), resolved)
+                    .collect::<Result<Vec<_>, _>>()?;
+                h::ExprKind::Match(Box::new(value), resolved.concat())
             }
             s::ExprKind::Arms(_) => {
                 unreachable!("match arms must be attached to an `is` expression")

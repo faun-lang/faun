@@ -22,17 +22,19 @@ choices : (List(Nat), Nat, Nat) -> List(List(Nat))
 choices(_, 0, 0) -> [[]]
 choices(_, 0, _) -> []
 choices([], _, _) -> []
-choices([heaviest, *_], count, wanted) if heaviest * count < wanted -> []
-choices([parcel, *rest], count, wanted) if parcel > wanted -> choices(rest, count, wanted)
-choices([parcel, *rest], count, wanted) ->
-  choices(rest, count - 1, wanted - parcel).map(|taken| [parcel, *taken])
-    .concat(choices(rest, count, wanted))
+choices([heaviest, *_], count, wanted) if heaviest * count < wanted then []
+choices([parcel, *rest], count, wanted)
+  if parcel > wanted then choices(rest, count, wanted)
+  else
+    choices(rest, count - 1, wanted - parcel).map(|taken| [parcel, *taken])
+      .concat(choices(rest, count, wanted))
 
 # Whether `packages` split into `groups` groups each weighing `goal`, given
 # that together they weigh `groups * goal`: one group is then the rest.
 splits : (List(Nat), Nat, Nat) -> Bool
-splits(_, groups, _) if groups <= 1 -> True
-splits(packages, groups, goal) -> filling(packages, goal, [], groups, goal)
+splits(packages, groups, goal)
+  if groups <= 1 then True
+  else filling(packages, goal, [], groups, goal)
 
 # Fill one group to `wanted` from `packages`, setting aside in `left` those
 # it passes over; once full, the left and untried packages must split into
@@ -49,7 +51,7 @@ filling([parcel, *rest], wanted, left, groups, goal) ->
 without : (List(Nat), List(Nat)) -> List(Nat)
 without(all, []) -> all
 without([], _) -> []
-without([parcel, *rest], [taken, *others]) if parcel == taken -> without(rest, others)
+without([parcel, *rest], [taken, *others]) if parcel == taken then without(rest, others)
 without([parcel, *rest], taken) -> [parcel, *without(rest, taken)]
 
 entanglement : List(Nat) -> Nat
@@ -65,7 +67,7 @@ balance(packages, groups) -> (
 )
 
 sized : (List(Nat), Nat, Nat, Nat) -> Result(Nat, [Unbalanced])
-sized(packages, _, _, count) if count > packages.len() -> Err(Unbalanced)
+sized(packages, _, _, count) if count > packages.len() then Err(Unbalanced)
 sized(packages, groups, goal, count) -> (
   firsts = choices(packages, count, goal).sort_on(entanglement)
   found = firsts.find(|group| splits(without(packages, group), groups - 1, goal))

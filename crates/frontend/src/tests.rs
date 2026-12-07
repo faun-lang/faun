@@ -1,4 +1,6 @@
-use super::ast::{BinaryOp, Clause, ExprId, ExprKind, Item, Pattern, Statement, Tree, UnaryOp};
+use super::ast::{
+    BinaryOp, Branch, Clause, ExprId, ExprKind, Item, Pattern, Statement, Tree, UnaryOp,
+};
 use super::parse;
 
 #[test]
@@ -18,7 +20,10 @@ fn expects_type_after_arrow() {
 fn body(source: &str) -> (Tree, ExprId) {
     let mut module = parse(source).unwrap();
     match module.items.pop() {
-        Some(Item::Clause(clause)) => (module.tree, clause.body),
+        Some(Item::Clause(clause)) => {
+            let body = first_branch(&module.tree, &clause).result;
+            (module.tree, body)
+        }
         other => panic!("expected a clause, found {other:?}"),
     }
 }
@@ -103,9 +108,11 @@ fn accepts_block_expressions() {
         tree[tree.get(arguments, 0)].kind,
         ExprKind::Lambda(_, body) if lines(&tree, body).len() == 2
     ));
-    let (tree, read) = clauses("f(x) if (\n  y = x\n  y > 1\n) -> x\n");
+    let (tree, read) = clauses("f(x) if (\n  y = x\n  y > 1\n) then x\n");
     assert!(matches!(
-        read[0].guard.map(|guard| tree[guard].kind),
+        first_branch(&tree, &read[0])
+            .guard
+            .map(|guard| tree[guard].kind),
         Some(ExprKind::Block(_))
     ));
     let (tree, written) = body("f(x) -> (\n  y = (\n    z = x\n    z\n  )\n  (y, (y))\n)\n");
@@ -509,6 +516,11 @@ fn recovers_after_bad_block_line() {
     assert_eq!(messages[1].0, 10);
 }
 
+fn first_branch(tree: &Tree, clause: &Clause) -> Branch {
+    let branch = tree.branches(clause.results).next();
+    branch.expect("a clause has a result")
+}
+
 /// The clauses of `source`, in order, and the tree they are in.
 fn clauses(source: &str) -> (Tree, Vec<Clause>) {
     let module = parse(source).unwrap();
@@ -526,22 +538,26 @@ fn clauses(source: &str) -> (Tree, Vec<Clause>) {
 #[test]
 fn parses_clause_guard() {
     let (tree, read) = clauses(
-        "f(Some(x), y) if x > 1 & y.ok() | !x -> (\n  z = x\n  z\n)\nf(_, _) -> 0\ng(x) if\n  x -> x\n",
+        "f(Some(x), y) if x > 1 & y.ok() | !x then (\n  z = x\n  z\n)\nf(_, _) -> 0\ng(x) if\n  x then x\n",
     );
     let [guarded, fallback, continued] = &read[..] else {
         panic!("three clauses, found {read:?}");
     };
     assert!(matches!(
-        guarded.guard.map(|guard| tree[guard].kind),
+        first_branch(&tree, guarded)
+            .guard
+            .map(|guard| tree[guard].kind),
         Some(ExprKind::Binary {
             op: BinaryOp::Or,
             ..
         })
     ));
-    assert_eq!(lines(&tree, guarded.body).len(), 2);
-    assert!(fallback.guard.is_none());
+    assert_eq!(lines(&tree, first_branch(&tree, guarded).result).len(), 2);
+    assert!(first_branch(&tree, fallback).guard.is_none());
     assert!(matches!(
-        continued.guard.map(|guard| tree[guard].kind),
+        first_branch(&tree, continued)
+            .guard
+            .map(|guard| tree[guard].kind),
         Some(ExprKind::Name(_))
     ));
 }
@@ -550,10 +566,10 @@ fn parses_clause_guard() {
 fn rejects_invalid_guards() {
     for (source, said) in [
         ("f(x) if -> x\n", "expected an expression, found `->`"),
-        ("f(x) if x\n", "expected `->`"),
-        ("f(x) if x if y -> x\n", "expected `->`, found `if`"),
-        ("f(x) if x = 1 -> x\n", "expected `->`, found `=`"),
-        ("f(x) -> x if x\n", "found `if`"),
+        ("f(x) if x\n", "expected `then`"),
+        ("f(x) if x if y then x\n", "expected `then`, found `if`"),
+        ("f(x) if x = 1 then x\n", "expected `then`, found `=`"),
+        ("f(x) -> x if x\n", "after the clause's result"),
         ("f : Nat if x -> Nat\n", "found `if`"),
     ] {
         let error = parse(source).unwrap_err();
@@ -606,7 +622,7 @@ fn validates_literals_in_all_positions() {
         r#"value = "\q""#,
         r#"match("\q") -> 0"#,
         r"match('\q'..'z') -> 0",
-        r"match(x) if x == '\q' -> 0",
+        r"match(x) if x == '\q' then 0",
         "value = (\n  x = '\\q'\n  x\n)",
         r"value = map(|'\q'| 0)",
         r#"value = "${'\q'}""#,
@@ -756,8 +772,9 @@ fn and_binds_before_or() {
     ] {
         let (tree, mut read) = clauses(source);
         let clause = read.remove(0);
-        let ExprKind::Binary { op, left, right } = tree[clause.body].kind else {
-            panic!("{source}: {:?}", tree[clause.body]);
+        let ExprKind::Binary { op, left, right } = tree[first_branch(&tree, &clause).result].kind
+        else {
+            panic!("{source}: {:?}", tree[first_branch(&tree, &clause).result]);
         };
         assert_eq!(op, outer, "{source}");
         match inner_left {
@@ -803,9 +820,9 @@ fn combines_comparisons_with_connectives() {
         op: BinaryOp::Xor,
         left,
         right,
-    } = tree[read[0].body].kind
+    } = tree[first_branch(&tree, &read[0]).result].kind
     else {
-        panic!("{:?}", tree[read[0].body]);
+        panic!("{:?}", tree[first_branch(&tree, &read[0]).result]);
     };
     assert!(matches!(
         tree[left].kind,
@@ -955,9 +972,9 @@ fn shifts_bind_before_comparisons() {
         op: BinaryOp::Equal,
         left,
         right,
-    } = tree[read[0].body].kind
+    } = tree[first_branch(&tree, &read[0]).result].kind
     else {
-        panic!("{:?}", tree[read[0].body]);
+        panic!("{:?}", tree[first_branch(&tree, &read[0]).result]);
     };
     let ExprKind::Binary {
         op: BinaryOp::ShiftLeft,
@@ -994,7 +1011,7 @@ fn accepts_blocks_without_tail_value() {
         // As written, the block's last line is no value; it answers `{}`
         // once resolved.
         let (tree, read) = clauses(source);
-        let written = lines(&tree, read[0].body);
+        let written = lines(&tree, first_branch(&tree, &read[0]).result);
         assert!(
             !matches!(written.last(), Some(Statement::Value(_))),
             "{source}: {written:?}"

@@ -63,7 +63,7 @@ A guard is not empty
 :error
 ========================================
 
-f(x) if -> x
+f(x) if then x
 
 ---
 
@@ -73,7 +73,7 @@ A guard does not bind
 :error
 ========================================
 
-f(x) if x = 1 -> x
+f(x) if x = 1 then x
 
 ---
 

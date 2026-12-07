@@ -11,8 +11,9 @@ put : (Writer, Nat, Nat) -> Writer
 put({out, bits, count}, value, width) -> whole_bytes(out, bits + value.shift_left(count), count + width)
 
 whole_bytes : (List(U8), Nat, Nat) -> Writer
-whole_bytes(out, bits, count) if count >= 8 -> whole_bytes(out.append(U8.of_nat(bits % 256)), bits / 256, count - 8)
-whole_bytes(out, bits, count) -> {out, bits, count}
+whole_bytes(out, bits, count)
+  if count >= 8 then whole_bytes(out.append(U8.of_nat(bits % 256)), bits / 256, count - 8)
+  else {out, bits, count}
 
 walk : (Nat, Nat, Writer) -> Writer
 walk(0, _, written) -> written

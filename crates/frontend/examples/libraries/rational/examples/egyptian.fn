@@ -12,7 +12,7 @@ import rational {Rational}
 
 # The denominators of the unit fractions summing to `r`, smallest first.
 egyptian : Rational -> List(Nat)
-egyptian(r) if r <= Rational.zero -> []
+egyptian(r) if r <= Rational.zero then []
 egyptian(r) -> (
   unit = Nat.from_int(r.recip().ceil()).ok_or(1)
   [unit, *egyptian(r - Rational.of_nat(unit).recip())]

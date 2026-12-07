@@ -18,9 +18,9 @@ record(counts, stop, reversed) -> (
 )
 
 scan : (List(U8), List(Str), List(U8), Map(Str, Nat)) -> Map(Str, Nat)
-scan([byte, *rest], stop, word, counts) if byte.is_ascii_letter() ->
-  scan(rest, stop, [byte.to_ascii_lower(), *word], counts)
-scan([_, *rest], stop, word, counts) -> scan(rest, stop, [], record(counts, stop, word))
+scan([byte, *rest], stop, word, counts)
+  if byte.is_ascii_letter() then scan(rest, stop, [byte.to_ascii_lower(), *word], counts)
+  else scan(rest, stop, [], record(counts, stop, word))
 scan([], stop, word, counts) -> record(counts, stop, word)
 
 lines : List(U8) -> List(Str)

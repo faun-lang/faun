@@ -163,7 +163,7 @@ const RUNNING: &[Program] = &[
         name: "a bound on a constructor that can refuse is met by every type with one, refusing with its own",
         source: "Level : Nat.(
            from_nat : Nat -> Result(Level, [TooHigh])
-           from_nat(n) if n <= 9 -> Ok(Level(n))
+           from_nat(n) if n <= 9 then Ok(Level(n))
            from_nat(_) -> Err(TooHigh)
          
            rung : Level -> Nat
@@ -233,24 +233,24 @@ const RUNNING: &[Program] = &[
         source: "Opt : [Some(Nat), None]
          
          g : Opt -> Nat
-         g(x) if x is Some(y) & y == 0 -> 0
-         g(x) if x is Some(y) & y == 1 -> 1
-         g(x) if x is Some(y) & y == 2 -> 2
-         g(x) if x is Some(y) & y == 3 -> 3
-         g(x) if x is Some(y) & y == 4 -> 4
-         g(x) if x is Some(y) & y == 5 -> 5
-         g(x) if x is Some(y) & y == 6 -> 6
-         g(x) if x is Some(y) & y == 7 -> 7
-         g(x) if x is Some(y) & y == 8 -> 8
-         g(x) if x is Some(y) & y == 9 -> 9
-         g(x) if x is Some(y) & y == 10 -> 10
-         g(x) if x is Some(y) & y == 11 -> 11
-         g(x) if x is Some(y) & y == 12 -> 12
-         g(x) if x is Some(y) & y == 13 -> 13
-         g(x) if x is Some(y) & y == 14 -> 14
-         g(x) if x is Some(y) & y == 15 -> 15
-         g(x) if x is Some(y) & y == 16 -> 16
-         g(x) if x is Some(y) & y == 17 -> 17
+         g(x) if x is Some(y) & y == 0 then 0
+         g(x) if x is Some(y) & y == 1 then 1
+         g(x) if x is Some(y) & y == 2 then 2
+         g(x) if x is Some(y) & y == 3 then 3
+         g(x) if x is Some(y) & y == 4 then 4
+         g(x) if x is Some(y) & y == 5 then 5
+         g(x) if x is Some(y) & y == 6 then 6
+         g(x) if x is Some(y) & y == 7 then 7
+         g(x) if x is Some(y) & y == 8 then 8
+         g(x) if x is Some(y) & y == 9 then 9
+         g(x) if x is Some(y) & y == 10 then 10
+         g(x) if x is Some(y) & y == 11 then 11
+         g(x) if x is Some(y) & y == 12 then 12
+         g(x) if x is Some(y) & y == 13 then 13
+         g(x) if x is Some(y) & y == 14 then 14
+         g(x) if x is Some(y) & y == 15 then 15
+         g(x) if x is Some(y) & y == 16 then 16
+         g(x) if x is Some(y) & y == 17 then 17
          g(_) -> 50
          
          main! : Host => []
@@ -263,7 +263,7 @@ const RUNNING: &[Program] = &[
     Program {
         name: "a guard of alternatives each testing goes on to the next clause once",
         source: "h : (Bool, Bool) -> Nat
-         h(a, b) if (a is True | b is True) & (a is True | b is True) & (a is True | b is True) & (a is True | b is True) & (a is True | b is True) & (a is True | b is True) -> 7
+         h(a, b) if (a is True | b is True) & (a is True | b is True) & (a is True | b is True) & (a is True | b is True) & (a is True | b is True) & (a is True | b is True) then 7
          h(_, _) -> 3
          
          main! : Host => []
@@ -280,27 +280,27 @@ const RUNNING: &[Program] = &[
          pick : Opt -> Nat
          pick(o) -> (
            if o is Some(y) & y == 0 then 100
-           else if o is Some(y) & y == 1 then 1
-           else if o is Some(y) & y == 2 then 2
-           else if o is Some(y) & y == 3 then 3
-           else if o is Some(y) & y == 4 then 4
-           else if o is Some(y) & y == 5 then 5
-           else if o is Some(y) & y == 6 then 6
-           else if o is Some(y) & y == 7 then 7
-           else if o is Some(y) & y == 8 then 8
-           else if o is Some(y) & y == 9 then 9
-           else if o is Some(y) & y == 10 then 10
-           else if o is Some(y) & y == 11 then 11
-           else if o is Some(y) & y == 12 then 12
-           else if o is Some(y) & y == 13 then 13
-           else if o is Some(y) & y == 14 then 14
-           else if o is Some(y) & y == 15 then 15
-           else if o is Some(y) & y == 16 then 16
-           else if o is Some(y) & y == 17 then 17
-           else if o is Some(y) & y == 18 then 18
-           else if o is Some(y) & y == 19 then 19
-           else if o is Some(y) & y == 20 then 20
-           else if o is Some(y) & y == 21 then 21
+           if o is Some(y) & y == 1 then 1
+           if o is Some(y) & y == 2 then 2
+           if o is Some(y) & y == 3 then 3
+           if o is Some(y) & y == 4 then 4
+           if o is Some(y) & y == 5 then 5
+           if o is Some(y) & y == 6 then 6
+           if o is Some(y) & y == 7 then 7
+           if o is Some(y) & y == 8 then 8
+           if o is Some(y) & y == 9 then 9
+           if o is Some(y) & y == 10 then 10
+           if o is Some(y) & y == 11 then 11
+           if o is Some(y) & y == 12 then 12
+           if o is Some(y) & y == 13 then 13
+           if o is Some(y) & y == 14 then 14
+           if o is Some(y) & y == 15 then 15
+           if o is Some(y) & y == 16 then 16
+           if o is Some(y) & y == 17 then 17
+           if o is Some(y) & y == 18 then 18
+           if o is Some(y) & y == 19 then 19
+           if o is Some(y) & y == 20 then 20
+           if o is Some(y) & y == 21 then 21
            else 50
          )
          
@@ -317,7 +317,7 @@ const RUNNING: &[Program] = &[
          work(xs, n) -> worked(xs, 0, 0, n)
 
          worked : (List(U8), Nat, Nat, Nat) -> Nat
-         worked(xs, i, count, n) if i >= n -> xs.len() + count
+         worked(xs, i, count, n) if i >= n then xs.len() + count
          worked(xs, i, count, n) -> (
            xs = xs.set(i % 3, U8.of_nat(i % 200)).ok_or([])
            (xs, count) = if i % 2 == 0 then (xs, count + 1) else (xs, count)
@@ -659,7 +659,7 @@ const RUNNING: &[Program] = &[
     Program {
         name: "? in a lambda answers from the lambda",
         source: "half : Nat -> Result(Nat, [Odd])
-         half(n) if n % 2 == 0 -> Ok(n / 2)
+         half(n) if n % 2 == 0 then Ok(n / 2)
          half(_) -> Err(Odd)
 
          main! : Host => []
@@ -708,7 +708,7 @@ const RUNNING: &[Program] = &[
          doubled(_) -> False
 
          same : (Nat, Nat) -> Nat
-         same(n, ==n) if n > 0 -> 4
+         same(n, ==n) if n > 0 then 4
          same(_, _) -> 0
 
          paired : List((Str, Nat)) -> Nat
@@ -728,19 +728,19 @@ const RUNNING: &[Program] = &[
         source: "import std {Succ}
 
          upto : (Nat, Nat) -> Nat
-         upto(i, n) if i < n -> upto(Succ(i), n)
+         upto(i, n) if i < n then upto(Succ(i), n)
          upto(i, _) -> i
 
          countdown : (Nat, Nat) -> Nat
-         countdown(n, total) if n > 0 -> countdown(n - 1, total + 1)
+         countdown(n, total) if n > 0 then countdown(n - 1, total + 1)
          countdown(_, total) -> total
 
          bisect : (Nat, Nat, Nat) -> Nat
          bisect(n, lo, hi) -> probe(n, lo, (lo + hi) / 2, hi)
 
          probe : (Nat, Nat, Nat, Nat) -> Nat
-         probe(_, lo, mid, hi) if mid <= lo | hi <= mid -> lo
-         probe(n, lo, mid, hi) if mid * mid <= n -> bisect(n, mid, hi)
+         probe(_, lo, mid, hi) if mid <= lo | hi <= mid then lo
+         probe(n, lo, mid, hi) if mid * mid <= n then bisect(n, mid, hi)
          probe(n, lo, mid, _) -> bisect(n, lo, mid)
 
          main! : Host => []
@@ -756,14 +756,14 @@ const RUNNING: &[Program] = &[
          at(xs, i) -> xs.get(i).ok_or(0)
 
          larger : (List(Nat), Nat, Nat, Nat) -> Nat
-         larger(xs, a, b, n) if b < n & at(xs, a) < at(xs, b) -> b
+         larger(xs, a, b, n) if b < n & at(xs, a) < at(xs, b) then b
          larger(_, a, _, _) -> a
 
          sift : (List(Nat), Nat, Nat) -> List(Nat)
          sift(xs, i, n) -> settle(xs, i, larger(xs, larger(xs, i, 2 * i + 1, n), 2 * i + 2, n), n)
 
          settle : (List(Nat), Nat, Nat, Nat) -> List(Nat)
-         settle(xs, i, top, n) if i < top & top < n -> sift(xs.exchange(i, top).ok_or(xs), top, n)
+         settle(xs, i, top, n) if i < top & top < n then sift(xs.exchange(i, top).ok_or(xs), top, n)
          settle(xs, _, _, _) -> xs
 
          main! : Host => []
@@ -817,7 +817,7 @@ const RUNNING: &[Program] = &[
         source: "merge : (List(Nat), List(Nat)) -> List(Nat)
          merge([], right) -> right
          merge(left, []) -> left
-         merge([x, *xs], [y, *ys]) if x <= y -> [x, *merge(xs, [y, *ys])]
+         merge([x, *xs], [y, *ys]) if x <= y then [x, *merge(xs, [y, *ys])]
          merge(left, [y, *ys]) -> [y, *merge(left, ys)]
 
          sort : List(Nat) -> List(Nat)
@@ -851,26 +851,26 @@ const RUNNING: &[Program] = &[
     Program {
         name: "a number a guard keeps at least ten, or one grown past a bound, ends a walk",
         source: "digits : (Nat, Nat) -> Nat
-         digits(n, count) if n < 10 -> count + 1
+         digits(n, count) if n < 10 then count + 1
          digits(n, count) -> digits(n / 10, count + 1)
 
          below : (Nat, Nat, Nat) -> Nat
          below(0, _, j) -> j
-         below(tenths, unit, j) if tenths * 10 < unit -> below(tenths * 10, unit, j + 1)
+         below(tenths, unit, j) if tenths * 10 < unit then below(tenths * 10, unit, j + 1)
          below(_, _, j) -> j
 
          hundreds : (Nat, Nat, Nat) -> Nat
          hundreds(0, _, j) -> j
-         hundreds(tenths, unit, j) if tenths * 10 < unit -> hundreds(tenths * 100, unit, j + 1)
+         hundreds(tenths, unit, j) if tenths * 10 < unit then hundreds(tenths * 100, unit, j + 1)
          hundreds(_, _, j) -> j
 
          narrow : (Nat, Nat, Nat) -> Nat
-         narrow(n, low, high) if high > low + 1 -> halved(n, low, (low + high) / 2, high)
+         narrow(n, low, high) if high > low + 1 then halved(n, low, (low + high) / 2, high)
          narrow(_, _, high) -> high
 
          halved : (Nat, Nat, Nat, Nat) -> Nat
-         halved(_, low, middle, high) if middle <= low | high <= middle -> high
-         halved(n, _, middle, high) if n >= middle * middle -> narrow(n, middle, high)
+         halved(_, low, middle, high) if middle <= low | high <= middle then high
+         halved(n, _, middle, high) if n >= middle * middle then narrow(n, middle, high)
          halved(n, low, middle, _) -> narrow(n, low, middle)
 
          main! : Host => []
@@ -886,7 +886,7 @@ const RUNNING: &[Program] = &[
 
          until : (List(Nat), Nat, Nat) -> Read
          until([], _, _) -> NotFound
-         until([x, *rest], stop, seen) if x == stop -> Found(seen, rest)
+         until([x, *rest], stop, seen) if x == stop then Found(seen, rest)
          until([_, *rest], stop, seen) -> until(rest, stop, seen + 1)
 
          value : List(Nat) -> Result((Nat, List(Nat)), [Bad])
@@ -1149,7 +1149,7 @@ const RUNNING: &[Program] = &[
          bytes : U8 -> Nat
          bytes(0) -> 10
          bytes(255) -> 20
-         bytes(b) if b.to_nat() > 100 -> 30
+         bytes(b) if b.to_nat() > 100 then 30
          bytes(_) -> 40
 
          nested : Result(U8, Str) -> Nat
@@ -1310,7 +1310,7 @@ const RUNNING: &[Program] = &[
     Program {
         name: "tags compare and print structurally, and results compare by their sides",
         source: "kind : Nat -> [Small, Big(Nat)]
-         kind(n) if n < 10 -> Small
+         kind(n) if n < 10 then Small
          kind(n) -> Big(n)
 
          parse : Str -> Result(Nat, [Malformed])
@@ -1570,7 +1570,7 @@ const RUNNING: &[Program] = &[
          )
 
          pick! : (Host, Nat) => Nat
-         pick!(host, n) -> if n > 3 then n * 10 else if n > 1 then fail!(host, n) else host.exit!(9)
+         pick!(host, n) -> if n > 3 then n * 10 if n > 1 then fail!(host, n) else host.exit!(9)
 
          unsigned!(host, n) -> if n == 0 then fail!(host, 5) else n + 1
 

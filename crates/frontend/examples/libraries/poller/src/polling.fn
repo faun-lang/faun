@@ -85,8 +85,9 @@ known_slot(_) -> True
 
 # `slots` with `fd`'s slot `entry`, as long as it must be to hold it.
 placed : (List(Slot(c)), Nat, Slot(c)) -> List(Slot(c))
-placed(slots, fd, entry) if fd < slots.len() -> slots.put(fd, entry)
-placed(slots, fd, entry) -> slots.concat(List.repeat(Vacant, fd - slots.len())).append(entry)
+placed(slots, fd, entry)
+  if fd < slots.len() then slots.put(fd, entry)
+  else slots.concat(List.repeat(Vacant, fd - slots.len())).append(entry)
 
 # `state` with `fd`'s slot `entry`. The state is destructured where it is
 # passed in, so its slots are held once and `fd`'s is written where it
@@ -170,7 +171,7 @@ reported(state, [Writable(fd), *rest]) -> reported(marked(state, fd, writable, s
 reported(state, [Stopping, *rest]) -> reported(asked(state), rest)
 
 marked : (Polling(c), Nat, Nat, Slot(c)) -> Polling(c)
-marked(state, fd, ways, Known(held, Busy(pending))) if (ways & wanted(pending)) != 0 ->
+marked(state, fd, ways, Known(held, Busy(pending))) if (ways & wanted(pending)) != 0 then
   readied(slotted(state, fd, Known(held | ways, Busy(pending))), state.ready.prepend(fd))
 marked(state, fd, ways, Known(held, holding)) -> slotted(state, fd, Known(held | ways, holding))
 marked(state, _, _, Vacant) -> state
@@ -200,9 +201,10 @@ swept(state, now) -> (
 )
 
 sweep : (Nat, List((Nat, U64)), U64, U64, U64) -> (Nat, List((Nat, U64)), U64)
-sweep(fd, found, least, deadline, _) if deadline == U64.zero -> (fd + 1, found, least)
-sweep(fd, found, least, deadline, now) if deadline <= now -> (fd + 1, found.prepend((fd, deadline)), least)
-sweep(fd, found, least, deadline, _) -> (fd + 1, found, least.min(deadline))
+sweep(fd, found, least, deadline, now)
+  if deadline == U64.zero then (fd + 1, found, least)
+  if deadline <= now then (fd + 1, found.prepend((fd, deadline)), least)
+  else (fd + 1, found, least.min(deadline))
 
 # When the operation a slot holds gives up; zero for none, and for one
 # that never does.
@@ -237,15 +239,16 @@ poller_step : Polling(c) -> Step(c)
 poller_step(state is {interrupt: Asked(payload), *}) -> Signal(interrupting(state, Unwatched), payload)
 poller_step(state is {ready: [fd, *rest], *}) -> ready_step(readied(state, rest), fd, pending_in(slot(state, fd)))
 poller_step(state is {expired: [(fd, deadline), *rest], *}) -> expired_step(expiring(state, rest), (fd, deadline), pending_in(slot(state, fd)))
-poller_step(state) if state.busy == 0 & state.timers.is_empty() & !is_watching(state.interrupt) -> Idle(state)
-poller_step(state) -> Timed(state)
+poller_step(state)
+  if state.busy == 0 & state.timers.is_empty() & !is_watching(state.interrupt) then Idle(state)
+  else Timed(state)
 
 ready_step : (Polling(c), Nat, Result(Pending(c), [Missing])) -> Step(c)
 ready_step(state, fd, Ok(pending)) -> Perform(state, fd, pending)
 ready_step(state, _, Err(_)) -> poller_step(state)
 
 expired_step : (Polling(c), (Nat, U64), Result(Pending(c), [Missing])) -> Step(c)
-expired_step(state, (fd, deadline), Ok(pending)) if deadline_of(Known(0, Busy(pending))) == deadline -> Expire(state, fd, pending)
+expired_step(state, (fd, deadline), Ok(pending)) if deadline_of(Known(0, Busy(pending))) == deadline then Expire(state, fd, pending)
 expired_step(state, _, _) -> poller_step(state)
 
 # What to do next knowing it is `now`, after `poller_step` said to find
@@ -256,9 +259,10 @@ poller_due : (Polling(c), U64) -> Step(c)
 poller_due(state, now) -> due(state, now, state.timers.first())
 
 due : (Polling(c), U64, Result(((U64, Nat), c), [Empty])) -> Step(c)
-due(state, now, Ok(((deadline, key), payload))) if deadline <= now -> Fire(untimed(state, key, deadline), payload)
-due(state, now, _) if state.soonest <= now -> known(poller_step(swept(state, now)), now)
-due(state, now, first) -> Wait(state, earliest(state.soonest, first) - now)
+due(state, now, Ok(((deadline, key), payload))) if deadline <= now then Fire(untimed(state, key, deadline), payload)
+due(state, now, first)
+  if state.soonest <= now then known(poller_step(swept(state, now)), now)
+  else Wait(state, earliest(state.soonest, first) - now)
 
 # A step taken knowing it is `now`, so never one asking for the time.
 known : (Step(c), U64) -> Step(c)

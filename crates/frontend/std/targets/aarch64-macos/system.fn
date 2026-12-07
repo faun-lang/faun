@@ -66,8 +66,9 @@ signal_action! : (Nat, List(U8)) => Nat
 
 # No error is more than 4095, so an answer that near the top of a word is one.
 outcome : Nat -> Result(Nat, Nat)
-outcome(answer) if answer < 18446744073709547521 -> Ok(answer)
-outcome(answer) -> Err(18446744073709551615 - (answer - 1))
+outcome(answer)
+  if answer < 18446744073709547521 then Ok(answer)
+  else Err(18446744073709551615 - (answer - 1))
 
 # What an answer opened, where the system answered one by opening something.
 opened : Nat -> Result(Handle, Nat)
@@ -83,8 +84,7 @@ longest_read = 65536
 
 # A name as the system reads it, ended by a zero byte, so none may be in it.
 path : Str -> Result(List(U8), OpenError)
-path(name) if name.to_utf8().contains(0) -> Err(Other(22))
-path(name) -> Ok(name.to_utf8().append(0))
+path(name) -> if name.to_utf8().contains(0) then Err(Other(22)) else Ok(name.to_utf8().append(0))
 
 # Whether an error says only to ask again: a signal came first, or the name was
 # moving.
@@ -236,17 +236,19 @@ changes!(watcher, timeout) -> (
 
 # What `events` says from the event at `at`, after `found`.
 changes_from : (List(U8), Nat, List(Change)) -> List(Change)
-changes_from(events, at, found) if at + 32 > events.len() -> found
-changes_from(events, at, found) -> changes_from(events, at + 32, changed(found, number_at(events, at, 4), number_at(events, at + 8, 2), number_at(events, at + 10, 2)))
+changes_from(events, at, found)
+  if at + 32 > events.len() then found
+  else changes_from(events, at + 32, changed(found, number_at(events, at, 4), number_at(events, at + 8, 2), number_at(events, at + 10, 2)))
 expect changes_from(kevent(5, reading).concat(kevent(6, writing)), 0, []) == [Readable(5), Writable(6)]
 expect changes_from(kevent(2, signal), 0, []) == [Stopping]
 
 # An event's filter says what it is of. Either way will answer an error.
 changed : (List(Change), Nat, Nat, Nat) -> List(Change)
-changed(found, _, filter, _) if filter == signal -> found.append(Stopping)
-changed(found, id, _, flags) if (flags & 16384) != 0 -> found.append(Readable(id)).append(Writable(id))
-changed(found, id, filter, _) if filter == reading -> found.append(Readable(id))
-changed(found, id, _, _) -> found.append(Writable(id))
+changed(found, id, filter, flags)
+  if filter == signal then found.append(Stopping)
+  if (flags & 16384) != 0 then found.append(Readable(id)).append(Writable(id))
+  if filter == reading then found.append(Readable(id))
+  else found.append(Writable(id))
 
 # The little-endian number of `count` bytes at `at`, four at most.
 number_at : (List(U8), Nat, Nat) -> Nat

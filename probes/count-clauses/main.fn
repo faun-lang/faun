@@ -4,9 +4,10 @@ package {}
 import std.host {Host}
 
 total : (Nat, Nat, Nat) -> Nat
-total(i, n, sum) if i >= n -> sum
-total(i, n, sum) if i % 3 == 0 | i % 5 == 0 -> total(i + 1, n, sum + i)
-total(i, n, sum) -> total(i + 1, n, sum)
+total(i, n, sum)
+  if i >= n then sum
+  if i % 3 == 0 | i % 5 == 0 then total(i + 1, n, sum + i)
+  else total(i + 1, n, sum)
 
 main! : Host => []
 main!(host) -> (

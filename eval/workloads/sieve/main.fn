@@ -4,15 +4,17 @@ import std.host {Host}
 
 # Strike every `step`th number from `at` on.
 strike : (List(Bool), Nat, Nat) -> List(Bool)
-strike(prime, at, _) if at >= prime.len() -> prime
-strike(prime, at, step) -> strike(prime.put(at, False), at + step, step)
+strike(prime, at, step)
+  if at >= prime.len() then prime
+  else strike(prime.put(at, False), at + step, step)
 
 # Strike each prime's multiples from its square on, which is where the
 # first one no smaller prime has struck lies.
 sieve : (List(Bool), Nat) -> List(Bool)
-sieve(prime, n) if n * n >= prime.len() -> prime
-sieve(prime, n) if prime.get(n).ok_or(False) -> sieve(strike(prime, n * n, n), n + 1)
-sieve(prime, n) -> sieve(prime, n + 1)
+sieve(prime, n)
+  if n * n >= prime.len() then prime
+  if prime.get(n).ok_or(False) then sieve(strike(prime, n * n, n), n + 1)
+  else sieve(prime, n + 1)
 
 primes : Nat -> Nat
 primes(limit) -> sieve(List.repeat(True, limit).put(0, False).put(1, False), 2).count(|prime| prime)

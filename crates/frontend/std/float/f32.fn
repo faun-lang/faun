@@ -106,8 +106,9 @@ F32 : U32.(
   # `2^23 + n`, and taking `2^23` away leaves `n`, both exactly, so the
   # conversion is one claimed subtraction rather than a rounding in software.
   of_nat : Nat -> F32
-  of_nat(n) if n < 0x800000 -> sub(wrap32(n + 0x4b000000), two_to_23)
-  of_nat(n) -> wrap32(round_pack(binary32, False, n, 450))
+  of_nat(n)
+    if n < 0x800000 then sub(wrap32(n + 0x4b000000), two_to_23)
+    else wrap32(round_pack(binary32, False, n, 450))
   expect F32.of_nat(3) == 3.0
   expect F32.of_nat(16777217) == 16777216.0
 
@@ -288,9 +289,10 @@ F32 : U32.(
   # the two zeros, and otherwise the total order, with which it agrees on
   # every remaining pair.
   partial_cmp : (F32, F32) -> Result(Order, [Unordered])
-  partial_cmp(x, y) if is_nan(x) | is_nan(y) -> Err(Unordered)
-  partial_cmp(x, y) if is_zero(x) & is_zero(y) -> Ok(Eq)
-  partial_cmp(x, y) -> Ok(cmp(x, y))
+  partial_cmp(x, y)
+    if is_nan(x) | is_nan(y) then Err(Unordered)
+    if is_zero(x) & is_zero(y) then Ok(Eq)
+    else Ok(cmp(x, y))
   expect F32.partial_cmp(-0.0, 0.0) == Ok(Eq)
   expect F32.partial_cmp(1.0, F32.nan) == Err(Unordered)
 
@@ -358,13 +360,12 @@ integral32 : (F32, Rounding) -> F32
 integral32(x, rule) -> rounded32(unpack32(x), rule, x)
 
 rounded32 : (Unpacked, Rounding, F32) -> F32
-rounded32(Finite(sign, mantissa, field), rule, _) if field < 150 ->
+rounded32(Finite(sign, mantissa, field), rule, _) if field < 150 then
   wrap32(rounded(binary32, sign, mantissa, field, rule))
 rounded32(_, _, x) -> x
 
 exact_int32 : (F32, Int) -> Result(F32, [Inexact])
-exact_int32(x, i) if F32.integer_part(x) == Ok(i) -> Ok(x)
-exact_int32(_, _) -> Err(Inexact)
+exact_int32(x, i) -> if F32.integer_part(x) == Ok(i) then Ok(x) else Err(Inexact)
 
 # The exponent thresholds work for all NaN payloads and signs.
 magnitude32 : F32 -> Nat

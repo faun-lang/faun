@@ -386,7 +386,7 @@ impl ModuleResolver<'_> {
     }
 
     fn clause(&mut self, clause: &s::Clause, name: Symbol) -> Result<(), PassErrors> {
-        let clause = resolve_clause(
+        let clauses = resolve_clause(
             self.module.id,
             clause,
             name,
@@ -395,7 +395,7 @@ impl ModuleResolver<'_> {
             None,
             self.ids.reborrow(),
         )?;
-        self.items.push(h::Item::Clause(clause));
+        self.items.extend(clauses.into_iter().map(h::Item::Clause));
         Ok(())
     }
 
@@ -426,7 +426,9 @@ impl ModuleResolver<'_> {
             constraints: Vec::new(),
         }));
         self.clause(clause, name)?;
-        certain_expectation::warn(self.module.id, clause.body, self.syntax, self.ids.warnings);
+        let value = clause.results.otherwise;
+        let value = value.expect("an expectation has no guard");
+        certain_expectation::warn(self.module.id, value, self.syntax, self.ids.warnings);
         self.expectations.push(name);
         if let Some(example) = example_of {
             let example = self.ids.symbols.intern(&example.text(self.syntax.source));
@@ -1061,9 +1063,44 @@ fn named_whole(tree: &s::Tree, pattern: s::PatternId) -> Option<s::Span> {
         .err()
 }
 
+/// Each branch of a clause becomes a clause of its own.
 fn resolve_clause(
     module: ModuleId,
     clause: &s::Clause,
+    name: Symbol,
+    syntax: ModuleSyntax<'_>,
+    names: ModuleScope<'_>,
+    methods: Option<&TypeBinding>,
+    mut ids: ResolutionIds<'_>,
+) -> Result<Vec<h::Clause>, PassErrors> {
+    let mut errors = PassErrors::default();
+    let clauses = syntax
+        .tree
+        .branches(clause.results)
+        .filter_map(|branch| {
+            errors.collect(resolve_branch(
+                module,
+                ClauseBranch { clause, branch },
+                name,
+                syntax,
+                names,
+                methods,
+                ids.reborrow(),
+            ))
+        })
+        .collect();
+    errors.finish().map(|()| clauses)
+}
+
+#[derive(Clone, Copy)]
+struct ClauseBranch<'a> {
+    clause: &'a s::Clause,
+    branch: s::Branch,
+}
+
+fn resolve_branch(
+    module: ModuleId,
+    written: ClauseBranch<'_>,
     name: Symbol,
     ModuleSyntax { source, tree }: ModuleSyntax<'_>,
     ModuleScope {
@@ -1108,7 +1145,7 @@ fn resolve_clause(
         effects: Vec::new(),
         errors: PassErrors::default(),
     };
-    let outcome = resolver.clause(clause, name);
+    let outcome = resolver.clause(written, name);
     let mut errors = resolver.errors;
     errors.collect(outcome).ok_or(errors)
 }
@@ -1125,7 +1162,11 @@ impl ClauseResolver<'_> {
         self.effects.extend(marked);
     }
 
-    fn clause(&mut self, clause: &s::Clause, name: Symbol) -> Result<h::Clause, PassErrors> {
+    fn clause(
+        &mut self,
+        ClauseBranch { clause, branch }: ClauseBranch<'_>,
+        name: Symbol,
+    ) -> Result<h::Clause, PassErrors> {
         let tree = self.tree;
         let patterns = tree[clause.patterns]
             .iter()
@@ -1134,12 +1175,12 @@ impl ClauseResolver<'_> {
         let compared = self.compared.take().unwrap_or_default();
         self.mark_effects(&self.locals.clone());
         // Bindings from a clause guard are visible in its body.
-        let written = clause
+        let written = branch
             .guard
             .map(|guard| self.condition(guard))
             .transpose()?;
         let guard = prepend_equalities(compared, written, self.sites);
-        let body = self.clause_body(clause.body)?;
+        let body = self.clause_body(branch.result)?;
         // An unknown name may be a misspelled read of a local.
         std::mem::take(&mut self.errors).finish()?;
         self.warn_of_unused();

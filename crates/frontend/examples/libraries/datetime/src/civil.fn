@@ -72,9 +72,10 @@ Date : [Date(Int, Nat, Nat)].(
 
   # The date, where the year is in range and the month has the day.
   new : (Int, Nat, Nat) -> Result(Date, [OutOfRange])
-  new(y, m, d) if y >= min_year & y <= max_year & m >= 1 & m <= 12 & d >= 1 & d <= month_length(y, m) ->
-    Ok(Date(y, m, d))
-  new(_, _, _) -> Err(OutOfRange)
+  new(y, m, d)
+    if y >= min_year & y <= max_year & m >= 1 & m <= 12 & d >= 1 & d <= month_length(y, m) then
+      Ok(Date(y, m, d))
+    else Err(OutOfRange)
   expect Date.new(2024, 2, 29).is_ok()
   expect Date.new(2023, 2, 29) == Err(OutOfRange)
   expect Date.new(10000, 1, 1) == Err(OutOfRange)
@@ -144,16 +145,17 @@ Date : [Date(Int, Nat, Nat)].(
   # where `n` is positive and back from its end where it is negative:
   # `nth_weekday_of_month(-1, Sunday)` is its last Sunday.
   nth_weekday_of_month : (Date, Int, Weekday) -> Result(Date, [OutOfRange])
-  nth_weekday_of_month(Date(y, m, _), n, wanted) if n > 0 -> (
-    ahead = Date(y, m, 1).weekday().until(wanted)
-    Date.new(y, m, 1 + ahead + (n.abs() - 1) * 7)
-  )
-  nth_weekday_of_month(Date(y, m, _), n, wanted) if n < 0 -> (
-    last = month_length(y, m)
-    back = Date(y, m, last).weekday().since(wanted)
-    spare = Int.of_nat(last) - Int.of_nat(back) - Int.of_nat((n.abs() - 1) * 7)
-    (spare >= 1).select(Ok(Date(y, m, spare.abs())), Err(OutOfRange))
-  )
+  nth_weekday_of_month(Date(y, m, _), n, wanted)
+    if n > 0 then (
+      ahead = Date(y, m, 1).weekday().until(wanted)
+      Date.new(y, m, 1 + ahead + (n.abs() - 1) * 7)
+    )
+    if n < 0 then (
+      last = month_length(y, m)
+      back = Date(y, m, last).weekday().since(wanted)
+      spare = Int.of_nat(last) - Int.of_nat(back) - Int.of_nat((n.abs() - 1) * 7)
+      (spare >= 1).select(Ok(Date(y, m, spare.abs())), Err(OutOfRange))
+    )
   nth_weekday_of_month(_, _, _) -> Err(OutOfRange)
   expect Date(2024, 11, 20).nth_weekday_of_month(1, Sunday) == Date.new(2024, 11, 3)
   expect Date(2024, 3, 1).nth_weekday_of_month(-1, Sunday) == Date.new(2024, 3, 31)
@@ -190,9 +192,9 @@ Date : [Date(Int, Nat, Nat)].(
   # is not reached until the 31st, or the month's end where the month
   # after has no 31st and its day is the last.
   until_in : (Date, Unit, Date) -> Span
-  until_in(date, largest, other) if largest < Day ->
-    balanced(largest, (epoch_days(other) - epoch_days(date)) * nanos_per_day)
-  until_in(date, largest, other) -> date_until(date, other, largest)
+  until_in(date, largest, other)
+    if largest < Day then balanced(largest, (epoch_days(other) - epoch_days(date)) * nanos_per_day)
+    else date_until(date, other, largest)
   expect Date(2024, 1, 15).until_in(Year, Date(2025, 3, 20)) == Span.zero.years(1).months(2).days(5)
   expect Date(2024, 1, 31).until_in(Month, Date(2024, 2, 29)) == Span.zero.days(29)
   expect Date(2024, 1, 31).until_in(Month, Date(2024, 3, 31)) == Span.zero.months(2)
@@ -285,11 +287,12 @@ epoch_days(Date(y, m, d)) -> days_from_civil(y, m, d)
 
 # The date `days` after 1970-01-01, where it is in range.
 of_epoch_days : Int -> Result(Date, [OutOfRange])
-of_epoch_days(days) if days >= -4371587 & days <= 2932896 -> (
-  (y, m, d) = civil_from_days(days)
-  Ok(Date(y, m, d))
-)
-of_epoch_days(_) -> Err(OutOfRange)
+of_epoch_days(days)
+  if days >= -4371587 & days <= 2932896 then (
+    (y, m, d) = civil_from_days(days)
+    Ok(Date(y, m, d))
+  )
+  else Err(OutOfRange)
 
 weekday_of : Int -> Weekday
 weekday_of(days) -> Weekday.from_monday_one_offset(weekday_number(days)).ok_or(Monday)
@@ -308,8 +311,7 @@ shifted(Date(y, m, d), months, days) -> (
 
 # `a` divided by `b`, rounded toward zero.
 quotient : (Int, Int) -> Int
-quotient(a, b) if a.is_negative() -> (Int.of_nat(a.abs()) / b).neg()
-quotient(a, b) -> a / b
+quotient(a, b) -> if a.is_negative() then (Int.of_nat(a.abs()) / b).neg() else a / b
 expect quotient(-7, 2) == -3 & quotient(7, 2) == 3
 
 # Temporal's difference of two dates in units no greater than `largest`,
@@ -317,8 +319,8 @@ expect quotient(-7, 2) == -3 & quotient(7, 2) == 3
 # `start` that do not surpass `end`, where surpassing reads the day
 # before it is fitted to its month, then the days left.
 date_until : (Date, Date, Unit) -> Span
-date_until(start, end, _) if start == end -> Span.zero
-date_until(start is Date(y1, m1, d1), end is Date(y2, m2, d2), largest) if largest >= Month -> (
+date_until(start, end, _) if start == end then Span.zero
+date_until(start is Date(y1, m1, d1), end is Date(y2, m2, d2), largest) if largest >= Month then (
   direction = (end > start).select(1, -1)
   months_apart = (y2 - y1) * 12 + Int.of_nat(m2) - Int.of_nat(m1)
   surpassed = direction * (Int.of_nat(d1) - Int.of_nat(d2)) > 0
@@ -346,8 +348,9 @@ Time : [Time(Nat, Nat, Nat, Nat)].(
 
   # The time, where each part is in range.
   new : (Nat, Nat, Nat, Nat) -> Result(Time, [OutOfRange])
-  new(h, m, s, ns) if h < 24 & m < 60 & s < 60 & ns < 1000000000 -> Ok(Time(h, m, s, ns))
-  new(_, _, _, _) -> Err(OutOfRange)
+  new(h, m, s, ns)
+    if h < 24 & m < 60 & s < 60 & ns < 1000000000 then Ok(Time(h, m, s, ns))
+    else Err(OutOfRange)
   expect Time.new(23, 59, 59, 999999999).is_ok() & Time.new(24, 0, 0, 0).is_err()
 
   # 00:00:00, the first time of a day.
@@ -586,7 +589,7 @@ DateTime : [DateTime(Date, Time)].(
   # borrowing a day where the times would otherwise give the span two
   # signs, then the times'.
   until_in : (DateTime, Unit, DateTime) -> Span
-  until_in(datetime, largest, other) if largest < Day ->
+  until_in(datetime, largest, other) if largest < Day then
     balanced(largest, local_nanos(other) - local_nanos(datetime))
   until_in(DateTime(d1, t1), largest, DateTime(d2, t2)) -> (
     clock = day_nanos(t2) - day_nanos(t1)
@@ -789,7 +792,7 @@ Zoned : [Zoned({timestamp: Timestamp, time_zone: TimeZone, datetime: DateTime, o
   # units are then added to the moment exactly, so an hour is always an
   # hour.
   plus : (Zoned, Span) -> Result(Zoned, [OutOfRange])
-  plus(Zoned(z), span) if !span.has_calendar_units() ->
+  plus(Zoned(z), span) if !span.has_calendar_units() then
     zoned_at(z.timestamp.plus(Duration.of_nanos(span.time_nanos())), z.time_zone)
   plus(Zoned(z), span) -> (
     DateTime(date, time) = z.datetime
@@ -811,9 +814,10 @@ Zoned : [Zoned({timestamp: Timestamp, time_zone: TimeZone, datetime: DateTime, o
   # this zone's civil clock, as Temporal counts: the calendar units that
   # do not pass `other`, and the exact time left after them.
   until_in : (Zoned, Unit, Zoned) -> Span
-  until_in(Zoned(a), largest, Zoned(b)) if largest < Day ->
-    balanced(largest, b.timestamp.to_unix_nanos() - a.timestamp.to_unix_nanos())
-  until_in(Zoned(a), largest, Zoned(b)) -> zoned_until(a, b, largest)
+  until_in(Zoned(a), largest, Zoned(b))
+    if largest < Day then
+      balanced(largest, b.timestamp.to_unix_nanos() - a.timestamp.to_unix_nanos())
+    else zoned_until(a, b, largest)
 
   since : (Zoned, Zoned) -> Span
   since(zoned, other) -> zoned.until(other).negate()
@@ -1108,8 +1112,7 @@ seconds_follow(bytes, False) -> (starts_with_digit(bytes), bytes)
 # digits follow; zero where the time stops at its hours.
 clock_digits : (List(U8), Bool) -> Result((Nat, List(U8)), [Malformed])
 clock_digits(bytes, True) -> digits(bytes, 2)
-clock_digits(bytes, False) if starts_with_digit(bytes) -> digits(bytes, 2)
-clock_digits(bytes, False) -> Ok((0, bytes))
+clock_digits(bytes, False) -> if starts_with_digit(bytes) then digits(bytes, 2) else Ok((0, bytes))
 
 starts_with_digit : List(U8) -> Bool
 starts_with_digit([b, *_]) -> b.is_digit()

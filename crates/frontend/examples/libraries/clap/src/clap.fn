@@ -47,11 +47,10 @@ Match(a) : [
     Documented(sequence(left, inner, combine), item)
   sequence(Failed(message), _, _) -> Failed(message)
   sequence(_, Failed(message), _) -> Failed(message)
-  sequence(Matched(_, used_a), Matched(_, used_b), _)
-    if used_a.any(|index| used_b.contains(index)) ->
-    Failed("two option declarations claimed the same argument")
-  sequence(Matched(a, used_a), Matched(b, used_b), combine) ->
-    Matched(combine(a, b), used_a.concat(used_b))
+  sequence(Matched(a, used_a), Matched(b, used_b), combine)
+    if used_a.any(|index| used_b.contains(index)) then
+      Failed("two option declarations claimed the same argument")
+    else Matched(combine(a, b), used_a.concat(used_b))
 
   # Require at least this many positional values. Intended for `args.rest()`:
   # the requirement lives on the Rest declaration item — stated where help
@@ -71,9 +70,8 @@ Args : List(Str).(
   # Help is an alternate successful process outcome, but cannot construct the
   # requested record. Keep it distinct from invalid input in the Result error.
   finish(Args(argv), matched)
-    if help_requested(argv) -> Err(Help(render_help(help_items(matched))))
-  finish(Args(argv), matched) ->
-    finish_match(argv, matched, rest_min(matched))
+    if help_requested(argv) then Err(Help(render_help(help_items(matched))))
+    else finish_match(argv, matched, rest_min(matched))
 
   # Declares a long option by name, without the leading `--`.
   opt : (Args, Str) -> Opt
@@ -218,7 +216,7 @@ finish_match(argv, Matched(value, claims), n) -> (
   with_rest(value, rest, n)
 )
 
-with_rest(value, rest, n) if n <= rest.len() -> Ok({rest, *value})
+with_rest(value, rest, n) if n <= rest.len() then Ok({rest, *value})
 with_rest(_, rest, n) -> (
   got = rest.len()
   Err(Invalid("expected at least ${n} positional values, got ${got}"))

@@ -8,7 +8,7 @@ multi_specialized : List(Nat)
 multi_specialized = identity([identity(1)])
 
 guarded : Bool -> Nat
-guarded(True) if True -> 1
+guarded(True) if True then 1
 guarded(_) -> 0
 
 guarded_entry : Nat

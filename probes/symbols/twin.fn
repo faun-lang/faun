@@ -7,8 +7,9 @@ import std {Succ}
 
 gather : (Nat, Nat, List(U32)) -> List(U32)
 gather(0, _, symbols) -> symbols
-gather(Succ(left), x, symbols) if x % 3 == 0 -> gather(left, (x * 5 + 1) % 65536, symbols.append(U32.of_nat((x % 256 + 3) * 65536 + x % 32768 + 1)))
-gather(Succ(left), x, symbols) -> gather(left, (x * 5 + 1) % 65536, symbols.append(U32.of_nat(x % 256)))
+gather(Succ(left), x, symbols)
+  if x % 3 == 0 then gather(left, (x * 5 + 1) % 65536, symbols.append(U32.of_nat((x % 256 + 3) * 65536 + x % 32768 + 1)))
+  else gather(left, (x * 5 + 1) % 65536, symbols.append(U32.of_nat(x % 256)))
 
 weight : List(U32) -> Nat
 weight(symbols) -> symbols.fold(0, |total, symbol|

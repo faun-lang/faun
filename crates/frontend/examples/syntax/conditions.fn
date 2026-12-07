@@ -1,10 +1,21 @@
 # `if condition then yes else no`: an expression returning one of two
 # values, the condition a `Bool`. Only the branch it chooses is evaluated,
-# and both answer one type. It takes everything after its `else`, so it
+# and both return one type. It takes everything after its `else`, so it
 # begins an expression: as an operand it is written in parentheses.
 
+larger : (Nat, Nat) -> Nat
+larger(a, b) -> if a > b then a else b
+
+# Several conditions are tried in order, and `else` is the result where none
+# holds. A clause's guards and an arm's are written the same way.
 sign : Int -> Str
-sign(n) -> if n < 0 then "negative" else if n == 0 then "zero" else "positive"
+sign(n) -> (
+  word =
+    if n < 0 then "negative"
+    if n == 0 then "zero"
+    else "positive"
+  word
+)
 
 # The branch not chosen is not evaluated, so a recursion stops there.
 count : Nat -> Nat
@@ -21,14 +32,15 @@ spread(a, b) -> (
   )
 )
 
-# A branch is a value and never leaves: to pass a failure on, both
-# branches answer a `Result`, and the whole `if` is asked `?`.
+# To pass a failure on, both branches return a `Result`, and the whole `if`
+# is given `?`.
 parsed : (Bool, Str) -> Result(Nat, [Malformed])
 parsed(strict, text) -> (
   n = (if strict then Nat.from_str(text) else Ok(0))?
   Ok(n + 1)
 )
 
+expect larger(3, 8) == 8 & larger(8, 3) == 8
 expect sign(-3) == "negative" & sign(0) == "zero" & sign(5) == "positive"
 expect count(4) == 4
 expect spread(3, 7) == 4 & spread(5, 5) == 0
@@ -130,14 +142,27 @@ described(reading) -> reading is (
 expect described(Celsius(0)) == "freezing" & described(Celsius(35)) == "hot"
 expect described(Kelvin(300)) == "300 degrees" & described(Missing) == "no reading"
 
-# An arm may leave in place of `then`, as an `if` line does.
+# An arm's guards share its pattern. The first stands on the pattern's line.
+feels : Reading -> Str
+feels(reading) -> reading is (
+  Celsius(c) if c > 30 then "hot"
+    if c > 15 then "warm"
+    else "cold"
+  Kelvin(k) if k > 300 then "hot"
+  _ then "unknown"
+)
+
+expect [Celsius(31), Celsius(20), Celsius(3)].map(feels) == ["hot", "warm", "cold"]
+expect feels(Kelvin(301)) == "hot" & feels(Kelvin(3)) == "unknown" & feels(Missing) == "unknown"
+
+# An arm may return early in place of `then`, as an `if` line does.
 warmest : List(Reading) -> Result(Nat, [Unreadable])
 warmest([]) -> Ok(0)
 warmest([reading, *readings]) -> (
   c = reading is (
     Celsius(c) then c
     Kelvin(k) if k < 273 return warmest(readings)
-    Kelvin(k) then k - 273
+      else k - 273
     Missing return Err(Unreadable)
   )
   best = warmest(readings)?
@@ -203,3 +228,21 @@ allowed(n, open) -> (
 )
 
 expect allowed(0, True) == Err(Missing) & allowed(3, True) == Ok(3) & allowed(3, False) == Err(Refused)
+
+# So may a branch of an `if` that is a line's whole value.
+priced : (Nat, Nat) -> Result(Nat, [SoldOut])
+priced(stock, price) -> (
+  discount =
+    if stock == 0 return Err(SoldOut)
+    if stock > 100 then price / 2
+    else 0
+  Ok(price - discount)
+)
+
+expect priced(0, 10) == Err(SoldOut) & priced(200, 10) == Ok(5) & priced(3, 10) == Ok(10)
+
+# In a lambda, `return` leaves the lambda.
+expect [0, 3, 200].map(|stock| (
+  left = if stock == 0 return "none" else stock
+  "${left} left"
+)) == ["none", "3 left", "200 left"]

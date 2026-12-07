@@ -21,14 +21,14 @@ integer(text) -> Int.from_str(text).err_as(MalformedIngredient)
 # it was actually removed keeps a line with merely the right words from being
 # accepted when its punctuation is wrong.
 comma_integer : Str -> Result(Int, [MalformedIngredient])
-comma_integer(text) if !text.ends_with(",") -> Err(MalformedIngredient)
-comma_integer(text) -> integer(text.drop_suffix(","))
+comma_integer(text)
+  if !text.ends_with(",") then Err(MalformedIngredient)
+  else integer(text.drop_suffix(","))
 
 ingredient_name : Str -> Result(Str, [MalformedIngredient])
 ingredient_name(label)
-  if !label.ends_with(":") | label.drop_suffix(":").is_empty()
-  -> Err(MalformedIngredient)
-ingredient_name(label) -> Ok(label.drop_suffix(":"))
+  if !label.ends_with(":") | label.drop_suffix(":").is_empty() then Err(MalformedIngredient)
+  else Ok(label.drop_suffix(":"))
 
 parse_ingredient : Str -> Result(Ingredient, [MalformedIngredient])
 parse_ingredient(line) -> labelled(line.split(" "))
@@ -91,8 +91,9 @@ consider : Totals -> Best
 consider(totals) -> considered(cookie(totals))
 
 considered : ((Nat, Int)) -> Best
-considered((quality, calories)) if calories == 500 -> Best(quality, quality, True)
-considered((quality, _)) -> Best(quality, 0, False)
+considered((quality, calories))
+  if calories == 500 then Best(quality, quality, True)
+  else Best(quality, 0, False)
 
 # Fixing the last amount to whatever remains is the useful algebraic insight:
 # only n - 1 amounts are choices. Score each completed recipe immediately

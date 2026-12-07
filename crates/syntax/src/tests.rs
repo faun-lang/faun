@@ -10,8 +10,38 @@ fn clause_body(source: &str) -> (Module, ExprId) {
     let Some(Item::Clause(clause)) = module.items.first() else {
         panic!("{source}: one clause");
     };
-    let body = clause.body;
+    let body = clause.results.otherwise.expect("an unguarded clause");
     (module, body)
+}
+
+#[test]
+fn keeps_guards_under_one_head() {
+    let source = "f(x, y)\n  if x then 1\n  if y then 2\n  else 3\nf(_, _) if y then 4\n";
+    let module = parse(source).unwrap();
+    let tree = &module.tree;
+    let branches: Vec<Vec<_>> = module
+        .items
+        .iter()
+        .map(|item| match item {
+            Item::Clause(clause) => tree
+                .branches(clause.results)
+                .map(|branch| {
+                    (
+                        branch.guard.is_some(),
+                        tree[branch.result].span.text(source),
+                    )
+                })
+                .collect(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        branches,
+        [
+            vec![(true, "1"), (true, "2"), (false, "3")],
+            vec![(true, "4")]
+        ]
+    );
 }
 
 #[test]

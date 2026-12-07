@@ -102,8 +102,9 @@ Clock : {monotonic: Monotonic, opened: Instant}.(
 )
 
 nanos : Duration -> U64
-nanos(duration) if duration <= Duration.zero -> U64.zero
-nanos(duration) -> U64.wrap(duration.to_nanos().abs())
+nanos(duration)
+  if duration <= Duration.zero then U64.zero
+  else U64.wrap(duration.to_nanos().abs())
 
 # Whether the poller hears that the program is asked to stop.
 Hearing : [Deaf, Hearing(Stops, Signals)].(
@@ -157,7 +158,7 @@ Socket : [Listener(TcpListener), Stream(TcpStream)].(
 # watcher knows already is not told again: an id is used again once its socket is
 # closed, and then the next socket to have it is not watched yet.
 hold! : (Poller(c), Socket, Pending(c), U64) => Poller(c)
-hold!(Poller(tools, sockets, state), socket, pending, deadline) if socket.is_watched & registered(state, socket.id) -> (
+hold!(Poller(tools, sockets, state), socket, pending, deadline) if socket.is_watched & registered(state, socket.id) then (
   id = socket.id
   kept = put!(sockets, id, socket)
   Poller(tools, kept, pend(state, id, pending, deadline))
@@ -229,14 +230,14 @@ accepted_now!(poller, id, listener, (accepted, payload)) -> Fired(finished(polle
 # something; fewer bytes than asked for leave nothing more to read.
 received_now! : (Poller(c), Nat, TcpStream, (Nat, Result(Chunk, ReceiveError), c)) => Next(c)
 received_now!(poller, id, stream, (_, Err(WouldWait), _)) -> waited!(poller, id, Stream(stream), readable)
-received_now!(poller, id, stream, (count, Ok(Data(bytes)), payload)) if bytes.len() < count -> Fired(finished(poller, id, readable), Received(stream, Ok(Data(bytes)), payload))
+received_now!(poller, id, stream, (count, Ok(Data(bytes)), payload)) if bytes.len() < count then Fired(finished(poller, id, readable), Received(stream, Ok(Data(bytes)), payload))
 received_now!(poller, id, stream, (_, got, payload)) -> Fired(finished(poller, id, 0), Received(stream, got, payload))
 
 # What sending returned: where there was no room after all, wait for some;
 # fewer bytes than offered leave no more room.
 sent_now! : (Poller(c), Nat, TcpStream, (Nat, Result(Nat, SendError), c)) => Next(c)
 sent_now!(poller, id, stream, (_, Err(WouldWait), _)) -> waited!(poller, id, Stream(stream), writable)
-sent_now!(poller, id, stream, (offered, Ok(went), payload)) if went < offered -> Fired(finished(poller, id, writable), Sent(stream, Ok(went), payload))
+sent_now!(poller, id, stream, (offered, Ok(went), payload)) if went < offered then Fired(finished(poller, id, writable), Sent(stream, Ok(went), payload))
 sent_now!(poller, id, stream, (_, went, payload)) -> Fired(finished(poller, id, 0), Sent(stream, went, payload))
 
 # No longer waiting on `id`, which is no longer ready the ways `spent` says.

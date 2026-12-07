@@ -10,8 +10,9 @@ Symbol = [Literal(U8), Match(Nat, Nat)]
 
 gather : (Nat, Nat, List(Symbol)) -> List(Symbol)
 gather(0, _, symbols) -> symbols
-gather(Succ(left), x, symbols) if x % 3 == 0 -> gather(left, (x * 5 + 1) % 65536, symbols.append(Match(x % 256 + 3, x % 32768 + 1)))
-gather(Succ(left), x, symbols) -> gather(left, (x * 5 + 1) % 65536, symbols.append(Literal(U8.of_nat(x % 256))))
+gather(Succ(left), x, symbols)
+  if x % 3 == 0 then gather(left, (x * 5 + 1) % 65536, symbols.append(Match(x % 256 + 3, x % 32768 + 1)))
+  else gather(left, (x * 5 + 1) % 65536, symbols.append(Literal(U8.of_nat(x % 256))))
 
 weight : List(Symbol) -> Nat
 weight(symbols) -> symbols.fold(0, |total, symbol| symbol is (

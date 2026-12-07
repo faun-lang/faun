@@ -67,10 +67,16 @@ brief at the end (by Claude and by GPT-6 Astra, both of which arrived at
   to its right along `&`, in `then`, below an `else` line. Whichever side held
   supplies it. A name only one side binds is seen nowhere past the `|`.
   Built, 2026-10-06.
+- **Conditions are written one way,** for a value, a clause and an arm: `if c
+  then a`, as many as there are, then `else b`. Revised 2026-12-07, when a
+  guard's `->`, a value's `else if` and a head written again for each guard
+  went; see
+  [pattern matching](pattern-matching.md#why-one-way-to-write-conditions).
+  The designs below are spelled as they were weighed.
 - **What a guard's test binds is seen in its clause's body,** as `then` sees
   an `if`'s. Often the test belongs in the head instead: `describe(Ok(v))
   if v > 100`, or `describe(r is Ok(v))`; a guard's test is for a value the
-  head cannot reach, `f(x) if lookup(x) is Some(v) -> …`. Built,
+  head cannot reach, `f(x) if lookup(x) is Some(v) then …`. Built,
   2026-10-06.
 - **Rules that pick between forms** are a linter's, not the compiler's:
   `x is 3` written `x == 3`; a two-arm `is` ending in `_` written as an
@@ -86,8 +92,10 @@ brief at the end (by Claude and by GPT-6 Astra, both of which arrived at
 
 **Kinds of match**
 
-- **Clauses:** pattern, optional guard, `->` body. Kept as they are.
-- **Ternary:** `if c then a else b`. Built.
+- **Clauses:** patterns, then `->` and a body, or conditions with their
+  results. Built.
+- **Choosing a value:** `if c then a else b`, with any number of conditions
+  before the `else`. Built.
 - **Infallible destructure:** `(a, b) = pair`. A pattern that can fail is
   rejected, with advice.
 - **Fallible destructure:** pattern and optional conditions, else leave by
@@ -96,7 +104,7 @@ brief at the end (by Claude and by GPT-6 Astra, both of which arrived at
 - **Leave early on a test:** `if n == 0 return 0`, or `n != 0 else
   return 0` for what should hold.
 - **Many-way on a computed value:** `x is ( arms )`, each arm a pattern,
-  optional guard, `then` value; exhaustive. No `when`.
+  optional conditions, `then` value; exhaustive. No `when`.
 - **Plain test:** is it this shape, as a `Bool`: `x is P`. Several values
   at once as a tuple, `(a, b) is (Ok(x), Ok(y))`; a chain, `x is Some(y) &
   f(y) is Some(z)`, where a test reads what an earlier one bound.
@@ -152,8 +160,11 @@ whether it is built or planned.
 {x, y, *} = point
 total = pairs.fold(0, |sum, (_, value)| sum + value)
 
-# Choose between two values. Built.
-sign = if n < 0 then -1 else if n == 0 then 0 else 1
+# Choose between values. Built.
+sign =
+  if n < 0 then -1
+  if n == 0 then 0
+  else 1
 
 # Pass a failure on to the caller. Built.
 count = Nat.from_str(text)?
@@ -510,13 +521,14 @@ first, then the pattern** (`x is P`) reads as a question and composes with
 
 ### Guards
 
-- **`f(Move(d)) if d > 100 ->`,** today. Familiar from Rust and Scala; `if`
-  is also an expression.
+- **`f(Move(d)) if d > 100 ->`,** until 2026-12-07, and `if d > 100 then`
+  since. Familiar from Rust and Scala; `if` is also an expression.
 - **`f(Move(d)) & d > 100 ->`.** Reads as `is P & c`, and the lexer's rule
   for a line beginning `if` goes; `|` in a guard needs parentheses.
 - **`f(Move(d)) when d > 100 ->`.** Elixir's, OCaml's and F#'s; `when` is the
   many-way keyword here.
-- **`f(Move(d)) | d > 100 ->`.** Haskell's; clashes with or.
+- **`f(Move(d)) | d > 100 ->`.** Haskell's; clashes with or, and in an arm
+  with alternatives.
 
 ### Or-patterns
 
@@ -961,8 +973,9 @@ better.
 - Laziness beyond the logical operators.
 - References, identity and mutation a caller can see.
 - Indentation-sensitive layout.
-- View patterns, active patterns, pattern synonyms, and splitting a
-  condition from a shared prefix.
+- View patterns, active patterns, pattern synonyms, and splitting one
+  condition after a part that several share. Conditions may share a clause's
+  head or an arm's pattern whole.
 - Macros and operators a program defines.
 - Syntax for choosing a value, such as a default operator: a method or a
   conditional does it. Syntax is for control flow and for binding names.

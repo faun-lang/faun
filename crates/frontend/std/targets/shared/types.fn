@@ -73,8 +73,9 @@ Instant : [Instant(U64)].(
 
 # `nanos` as an `Instant` holds it, kept to the moments one can hold.
 clamped : Int -> U64
-clamped(nanos) if nanos.is_negative() -> U64.zero
-clamped(nanos) -> U64.from_nat(nanos.abs()).ok_or(U64.of_nat(18446744073709551615))
+clamped(nanos)
+  if nanos.is_negative() then U64.zero
+  else U64.from_nat(nanos.abs()).ok_or(U64.of_nat(18446744073709551615))
 
 # An internet address: an IPv4 one's four bytes as a word, or an IPv6
 # one's sixteen as two, the most significant first, as they are written.
@@ -104,11 +105,11 @@ Ip : [V4(U32), V6(U64, U64)].(
 # The four parts `parts` write, after `word` holds `count` of them.
 v4 : (List(Str), U32, Nat) -> Result(Ip, [Malformed])
 v4([], word, 4) -> Ok(V4(word))
-v4([part, *rest], word, count) if count < 4 -> v4_part(rest, word, count, Nat.from_str(part))
+v4([part, *rest], word, count) if count < 4 then v4_part(rest, word, count, Nat.from_str(part))
 v4(_, _, _) -> Err(Malformed)
 
 v4_part : (List(Str), U32, Nat, Result(Nat, [Malformed])) -> Result(Ip, [Malformed])
-v4_part(rest, word, count, Ok(byte)) if byte < 256 -> v4(rest, (word << 8) | U32.of_nat(byte), count + 1)
+v4_part(rest, word, count, Ok(byte)) if byte < 256 then v4(rest, (word << 8) | U32.of_nat(byte), count + 1)
 v4_part(_, _, _, _) -> Err(Malformed)
 
 # Sixteen bits in hexadecimal, without leading zeros.
@@ -116,12 +117,12 @@ hex16 : U64 -> Str
 hex16(value) -> hex_digits(value.to_nat(), [])
 
 hex_digits : (Nat, List(U8)) -> Str
-hex_digits(value, digits) if value < 16 -> Str.from_ascii(digits.prepend(hex_digit(value))).ok_or("")
-hex_digits(value, digits) -> hex_digits(value / 16, digits.prepend(hex_digit(value % 16)))
+hex_digits(value, digits)
+  if value < 16 then Str.from_ascii(digits.prepend(hex_digit(value))).ok_or("")
+  else hex_digits(value / 16, digits.prepend(hex_digit(value % 16)))
 
 hex_digit : Nat -> U8
-hex_digit(n) if n < 10 -> U8.of_nat(48 + n)
-hex_digit(n) -> U8.of_nat(87 + n)
+hex_digit(n) -> if n < 10 then U8.of_nat(48 + n) else U8.of_nat(87 + n)
 
 # Where a socket is: an address and a port.
 Address = {ip: Ip, port: U16}

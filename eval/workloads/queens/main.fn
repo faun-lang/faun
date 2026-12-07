@@ -7,8 +7,9 @@ import std.host {Host}
 # nearest row first: `distance` rows away, a diagonal is as many columns off.
 clear : (Nat, List(Nat), Nat) -> Bool
 clear(_, [], _) -> True
-clear(column, [queen, *_], distance) if queen == column | queen + distance == column | column + distance == queen -> False
-clear(column, [_, *queens], distance) -> clear(column, queens, distance + 1)
+clear(column, [queen, *queens], distance)
+  if queen == column | queen + distance == column | column + distance == queen then False
+  else clear(column, queens, distance + 1)
 
 # The ways to fill the `rows` left, given the queens already placed.
 ways : (Nat, Nat, List(Nat)) -> Nat

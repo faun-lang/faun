@@ -30,8 +30,9 @@ Regex : [
   derive(Any, _) -> Empty
   derive(Char(byte), ==byte) -> Empty
   derive(Char(_), _) -> Nothing
-  derive(Seq(a, b), byte) if a.nullable() -> alt(seq(a.derive(byte), b), b.derive(byte))
-  derive(Seq(a, b), byte) -> seq(a.derive(byte), b)
+  derive(Seq(a, b), byte)
+    if a.nullable() then alt(seq(a.derive(byte), b), b.derive(byte))
+    else seq(a.derive(byte), b)
   derive(Alt(a, b), byte) -> alt(a.derive(byte), b.derive(byte))
   derive(Star(a), byte) -> seq(a.derive(byte), Star(a))
 
@@ -57,12 +58,14 @@ alt : (Regex, Regex) -> Regex
 alt(Nothing, regex) -> regex
 alt(regex, Nothing) -> regex
 alt(Alt(a, b), c) -> alt(a, alt(b, c))
-alt(a, Alt(b, c)) if a == b -> Alt(b, c)
-alt(a, Alt(b, c)) if a > b -> Alt(b, alt(a, c))
-alt(a, Alt(b, c)) -> Alt(a, Alt(b, c))
-alt(a, b) if a == b -> a
-alt(a, b) if a > b -> Alt(b, a)
-alt(a, b) -> Alt(a, b)
+alt(a, Alt(b, c))
+  if a == b then Alt(b, c)
+  if a > b then Alt(b, alt(a, c))
+  else Alt(a, Alt(b, c))
+alt(a, b)
+  if a == b then a
+  if a > b then Alt(b, a)
+  else Alt(a, b)
 
 # The usual syntax: `|` between alternatives, `*` after what repeats,
 # parentheses, `.` for any byte and `\` before a byte meant as itself.
@@ -103,7 +106,7 @@ atom(['(', *rest]) -> (
 )
 atom(['.', *rest]) -> Ok((Any, rest))
 atom(['\\', byte, *rest]) -> Ok((Char(byte), rest))
-atom([byte, *rest]) if byte != '*' -> Ok((Char(byte), rest))
+atom([byte, *rest]) if byte != '*' then Ok((Char(byte), rest))
 atom(_) -> Err(Malformed)
 
 matching : (Str, Str) -> Bool

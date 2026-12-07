@@ -183,17 +183,16 @@ node(left, key, value, right) -> Bin(left, key, value, right, height(left).max(h
 # AVL allows (one child just grew by one), restoring the invariant with the
 # classic single or double rotation toward the lighter side.
 balanced : (SortedMap(k, v), k, v, SortedMap(k, v)) -> SortedMap(k, v)
-balanced(left, key, value, right) if height(right) + 1 < height(left) ->
-  rotate_right(left, key, value, right)
-balanced(left, key, value, right) if height(left) + 1 < height(right) ->
-  rotate_left(left, key, value, right)
-balanced(left, key, value, right) -> node(left, key, value, right)
+balanced(left, key, value, right)
+  if height(right) + 1 < height(left) then rotate_right(left, key, value, right)
+  if height(left) + 1 < height(right) then rotate_left(left, key, value, right)
+  else node(left, key, value, right)
 
 # The left child grew. A heavier-or-level inner-left rotates once; a heavier
 # inner-right needs the double rotation through it.
 rotate_right : (SortedMap(k, v), k, v, SortedMap(k, v)) -> SortedMap(k, v)
 rotate_right(Tip, key, value, right) -> node(Tip, key, value, right)
-rotate_right(Bin(inner_left, pivot_key, pivot_value, inner_right, _), key, value, right) if height(inner_right) <= height(inner_left) ->
+rotate_right(Bin(inner_left, pivot_key, pivot_value, inner_right, _), key, value, right) if height(inner_right) <= height(inner_left) then
   node(inner_left, pivot_key, pivot_value, node(inner_right, key, value, right))
 rotate_right(Bin(inner_left, pivot_key, pivot_value, Tip, depth), key, value, right) ->
   node(Bin(inner_left, pivot_key, pivot_value, Tip, depth), key, value, right)
@@ -208,7 +207,7 @@ rotate_right(Bin(inner_left, pivot_key, pivot_value, Bin(middle_left, middle_key
 # The mirror image: the right child grew.
 rotate_left : (SortedMap(k, v), k, v, SortedMap(k, v)) -> SortedMap(k, v)
 rotate_left(left, key, value, Tip) -> node(left, key, value, Tip)
-rotate_left(left, key, value, Bin(inner_left, pivot_key, pivot_value, inner_right, _)) if height(inner_left) <= height(inner_right) ->
+rotate_left(left, key, value, Bin(inner_left, pivot_key, pivot_value, inner_right, _)) if height(inner_left) <= height(inner_right) then
   node(node(left, key, value, inner_left), pivot_key, pivot_value, inner_right)
 rotate_left(left, key, value, Bin(Tip, pivot_key, pivot_value, inner_right, depth)) ->
   node(left, key, value, Bin(Tip, pivot_key, pivot_value, inner_right, depth))
@@ -278,14 +277,15 @@ all_onto(Bin(left, key, value, right, _), after) -> all_onto(left, [(key, value)
 # The entries whose keys are at least `low`, before `after`.
 from_onto : (SortedMap(k, v), k, List((k, v))) -> List((k, v)) where Ordered(k)
 from_onto(Tip, _, after) -> after
-from_onto(Bin(_, key, _, right, _), low, after) if key < low -> from_onto(right, low, after)
-from_onto(Bin(left, key, value, right, _), low, after) -> from_onto(left, low, [(key, value), *all_onto(right, after)])
+from_onto(Bin(left, key, value, right, _), low, after)
+  if key < low then from_onto(right, low, after)
+  else from_onto(left, low, [(key, value), *all_onto(right, after)])
 
 # The entries whose keys are at least `low` and below `high`, before
 # `after`.
 range_onto : (SortedMap(k, v), k, k, List((k, v))) -> List((k, v)) where Ordered(k)
 range_onto(Tip, _, _, after) -> after
-range_onto(Bin(_, key, _, right, _), low, high, after) if key < low -> range_onto(right, low, high, after)
-range_onto(Bin(left, key, _, _, _), low, high, after) if key >= high -> range_onto(left, low, high, after)
-range_onto(Bin(left, key, value, right, _), low, high, after) ->
-  range_onto(left, low, high, [(key, value), *range_onto(right, low, high, after)])
+range_onto(Bin(left, key, value, right, _), low, high, after)
+  if key < low then range_onto(right, low, high, after)
+  if key >= high then range_onto(left, low, high, after)
+  else range_onto(left, low, high, [(key, value), *range_onto(right, low, high, after)])

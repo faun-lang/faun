@@ -31,9 +31,10 @@ sweep([], signals) -> signals
 sweep([(out, tokens), *rest], signals) -> sweep(rest, settle(signals, out, tokens))
 
 settle : (Signals, Str, List(Str)) -> Signals
-settle(signals, out, _) if signals.contains(out) -> signals
-settle(signals, out, tokens) ->
-  if value(tokens, signals) is Ok(signal) then signals.insert(out, signal) else signals
+settle(signals, out, tokens)
+  if signals.contains(out) then signals
+  if value(tokens, signals) is Ok(signal) then signals.insert(out, signal)
+  else signals
 
 # A gate's worth, read straight off the tokens — no recursion, no gate
 # datatype: a lone operand connects, NOT inverts within the mask, and every

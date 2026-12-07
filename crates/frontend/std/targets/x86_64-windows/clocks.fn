@@ -41,7 +41,7 @@ Monotonic : [Monotonic].(
   # `sleep_until!` sleeps. None, or a negative one, asks the system
   # nothing.
   sleep! : (Monotonic, Duration) => {}
-  sleep!(_, duration) if duration <= Duration.zero -> {}
+  sleep!(_, duration) if duration <= Duration.zero then {}
   sleep!(clock, duration) -> (
     now = clock.now!()
     clock.sleep_until!(now.plus(duration))
@@ -58,5 +58,5 @@ sleeping!(deadline) -> (
 )
 
 woke! : (U64, Result(Nat, Nat)) => {}
-woke!(deadline, Err(code)) if is_passing(code) -> sleeping!(deadline)
+woke!(deadline, Err(code)) if is_passing(code) then sleeping!(deadline)
 woke!(_, _) -> {}

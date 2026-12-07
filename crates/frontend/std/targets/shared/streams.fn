@@ -82,7 +82,7 @@ write_on!(output, bytes, left, went) -> write_rest!(output, bytes, left - went)
 # All of `bytes` from `from` on.
 send_everything! : (w, List(U8), Nat) => Result({}, SendError) where
   w.send! : (w, List(U8)) => Result(Nat, SendError)
-send_everything!(_, bytes, from) if from >= bytes.len() -> Ok({})
+send_everything!(_, bytes, from) if from >= bytes.len() then Ok({})
 send_everything!(stream, bytes, from) -> (
   went = stream.send!(bytes.drop(from))
   send_on!(stream, bytes, from, went)

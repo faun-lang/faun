@@ -36,8 +36,7 @@ Nat : [Zero, Succ(Nat)].(
   # `a - b`, or `Err(Negative)` where `b` is the larger and `a - b` would
   # stop at zero.
   checked_sub : (Nat, Nat) -> Result(Nat, [Negative])
-  checked_sub(a, b) if a < b -> Err(Negative)
-  checked_sub(a, b) -> Ok(a - b)
+  checked_sub(a, b) -> if a < b then Err(Negative) else Ok(a - b)
   expect 5.checked_sub(3) == Ok(2)
   expect 5.checked_sub(5) == Ok(0)
   expect 3.checked_sub(5) == Err(Negative)
@@ -141,8 +140,7 @@ Nat : [Zero, Succ(Nat)].(
   # fallible narrowing `Int.of_nat` widens from, where `Int.abs` drops the
   # sign instead.
   from_int : Int -> Result(Nat, [Negative])
-  from_int(n) if n.is_negative() -> Err(Negative)
-  from_int(n) -> Ok(n.abs())
+  from_int(n) -> if n.is_negative() then Err(Negative) else Ok(n.abs())
   expect Nat.from_int(4) == Ok(4)
   expect Nat.from_int(-2) == Err(Negative)
 
@@ -167,12 +165,13 @@ nat_decimal(n) -> nat_decimal_onto(n, [])
 
 # Prepending digits keeps only one working number live.
 nat_decimal_onto : (Nat, List(U8)) -> List(U8)
-nat_decimal_onto(n, written) if n < 10 -> [U8.of_nat(n + '0'), *written]
-nat_decimal_onto(n, written) -> nat_decimal_onto(n / 10, [U8.of_nat(n % 10 + '0'), *written])
+nat_decimal_onto(n, written)
+  if n < 10 then [U8.of_nat(n + '0'), *written]
+  else nat_decimal_onto(n / 10, [U8.of_nat(n % 10 + '0'), *written])
 
 nat_digits : (List(U8), Nat, Bool) -> Result(Nat, [Malformed])
 nat_digits([], value, seen) -> seen.select(Ok(value), Err(Malformed))
-nat_digits([byte, *rest], value, _) if byte.is_digit() ->
+nat_digits([byte, *rest], value, _) if byte.is_digit() then
   nat_digits(rest, value * 10 + (byte.to_nat() - '0'), True)
 nat_digits(_, _, _) -> Err(Malformed)
 

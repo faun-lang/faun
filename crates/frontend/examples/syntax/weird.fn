@@ -12,10 +12,9 @@ minus_minus(n) -> ----n
 expect not_quite(True) == False
 expect minus_minus(3) == 3 & minus_minus(-3) == -3
 
-# An `if` is no operand, so its condition can be one only in parentheses;
-# but a condition may be an `if` whole.
+# An `if` is no operand, condition or result without parentheses.
 which : (Bool, Bool, Bool) -> Nat
-which(a, b, c) -> if if a then b else c then 1 else 2
+which(a, b, c) -> if (if a then b else c) then 1 else 2
 
 expect which(True, True, False) == 1 & which(False, True, False) == 2
 
@@ -56,7 +55,7 @@ expect at_once(3) == 300 & at_once(20) == 7
 # them.
 returned : (Nat, Bool) -> Str
 returned(n, loud) -> (
-  if n == 0 return if loud then "ZERO" else "zero"
+  if n == 0 return (if loud then "ZERO" else "zero")
   n > 1 else return (
     word = n is (
       1 then "one"
@@ -93,7 +92,7 @@ answer : Nat
 answer = 42
 
 pairs_of : (Nat, List(Nat)) -> Nat
-pairs_of(limit, all is [first, ==first, *rest]) if all.len() > limit -> first + rest.len()
+pairs_of(limit, all is [first, ==first, *rest]) if all.len() > limit then first + rest.len()
 pairs_of(limit, [==limit, *_]) -> 1000
 pairs_of(_, [==answer]) -> answer
 pairs_of(_, _) -> 0

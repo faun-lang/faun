@@ -105,7 +105,7 @@ civil(days) -> (
 
 # `n` led by zeros to `width` digits, after a `-` where it is negative.
 padded : (Int, Nat) -> Str
-padded(n, width) if n.is_negative() -> "-".concat(padded(Int.of_nat(n.abs()), width))
+padded(n, width) if n.is_negative() then "-".concat(padded(Int.of_nat(n.abs()), width))
 padded(n, width) -> (
   text = n.abs().to_str()
   "0".repeat(width - text.len()).concat(text)
@@ -120,5 +120,4 @@ fraction(0) -> ""
 fraction(nanos) -> ".".concat(trimmed(padded(Int.of_nat(nanos), 9)))
 
 trimmed : Str -> Str
-trimmed(text) if text.ends_with("0") -> trimmed(text.drop_suffix("0"))
-trimmed(text) -> text
+trimmed(text) -> if text.ends_with("0") then trimmed(text.drop_suffix("0")) else text

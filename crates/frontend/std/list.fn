@@ -82,8 +82,9 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   filter : (List(a), a -> Bool) -> List(a)
   filter([], _) -> []
-  filter([head, *tail], keep) if keep(head) -> [head, *filter(tail, keep)]
-  filter([_, *tail], keep) -> filter(tail, keep)
+  filter([head, *tail], keep)
+    if keep(head) then [head, *filter(tail, keep)]
+    else filter(tail, keep)
   expect [1, 2, 3, 4].filter(|n| n % 2 == 0) == [2, 4]
 
   count : (List(a), a -> Bool) -> Nat
@@ -92,14 +93,13 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   any : (List(a), a -> Bool) -> Bool
   any([], _) -> False
-  any([head, *_], test) if test(head) -> True
-  any([_, *tail], test) -> any(tail, test)
+  any([head, *tail], test) -> if test(head) then True else any(tail, test)
   expect [1, 5, 9].any(|n| n > 8)
   expect ![].any(|n| n > 8)
 
   all : (List(a), a -> Bool) -> Bool
   all([], _) -> True
-  all([head, *tail], test) if test(head) -> all(tail, test)
+  all([head, *tail], test) if test(head) then all(tail, test)
   all(_, _) -> False
   expect [2, 4].all(|n| n % 2 == 0)
   expect [].all(|n| n % 2 == 0)
@@ -169,7 +169,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   # `equals`.
   equals : (List(a), List(a)) -> Bool where Equatable(a)
   equals([], []) -> True
-  equals([x, *left], [y, *right]) if x.equals(y) -> equals(left, right)
+  equals([x, *left], [y, *right]) if x.equals(y) then equals(left, right)
   equals(_, _) -> False
   expect [1, 2] == [1, 2] & [1, 2] != [2, 1]
 
@@ -245,8 +245,9 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # `put`, where a miss is `Err(OutOfBounds)` rather than the list unchanged.
   set : (List(a), Nat, a) -> Result(List(a), [OutOfBounds])
-  set(values, index, value) if index < len(values) -> Ok(put(values, index, value))
-  set(_, _, _) -> Err(OutOfBounds)
+  set(values, index, value)
+    if index < len(values) then Ok(put(values, index, value))
+    else Err(OutOfBounds)
   expect [1, 2].set(0, 9) == Ok([9, 2])
   expect [1, 2].set(2, 9) == Err(OutOfBounds)
 
@@ -269,8 +270,7 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   find : (List(a), a -> Bool) -> Result(a, [NotFound])
   find([], _) -> Err(NotFound)
-  find([head, *_], test) if test(head) -> Ok(head)
-  find([_, *tail], test) -> find(tail, test)
+  find([head, *tail], test) -> if test(head) then Ok(head) else find(tail, test)
   expect [3, 8, 12].find(|n| n > 5) == Ok(8)
   expect [3].find(|n| n > 5) == Err(NotFound)
 
@@ -299,12 +299,12 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [1, 2, 3].drop(2) == [3]
 
   take_while : (List(a), a -> Bool) -> List(a)
-  take_while([head, *tail], keep) if keep(head) -> [head, *take_while(tail, keep)]
+  take_while([head, *tail], keep) if keep(head) then [head, *take_while(tail, keep)]
   take_while(_, _) -> []
   expect [1, 2, 5, 1].take_while(|n| n < 3) == [1, 2]
 
   drop_while : (List(a), a -> Bool) -> List(a)
-  drop_while([head, *tail], skip) if skip(head) -> drop_while(tail, skip)
+  drop_while([head, *tail], skip) if skip(head) then drop_while(tail, skip)
   drop_while(values, _) -> values
   expect [1, 2, 5, 1].drop_while(|n| n < 3) == [5, 1]
 
@@ -468,8 +468,9 @@ flatten_into([head, *tail], built) -> flatten_into(tail, reverse_into(head, buil
 
 count_from : (List(a), a -> Bool, Nat) -> Nat
 count_from([], _, counted) -> counted
-count_from([head, *tail], keep, counted) if keep(head) -> count_from(tail, keep, counted + 1)
-count_from([_, *tail], keep, counted) -> count_from(tail, keep, counted)
+count_from([head, *tail], keep, counted)
+  if keep(head) then count_from(tail, keep, counted + 1)
+  else count_from(tail, keep, counted)
 
 fold_back : (List(a), b, (a, b) -> b) -> b
 fold_back([], state, _) -> state
@@ -497,7 +498,7 @@ try_map_into([head, *tail], f, built) -> (
 )
 
 partition_between : (List(a), a -> Bool, Nat, Nat) -> Nat
-partition_between(_, _, low, high) if low >= high -> low
+partition_between(_, _, low, high) if low >= high then low
 partition_between(values, test, low, high) -> (
   middle = (low + high) / 2
   values.get(middle) is Ok(value) & test(value) else return partition_between(values, test, low, middle)
@@ -506,8 +507,9 @@ partition_between(values, test, low, high) -> (
 
 find_index_from : (List(a), a -> Bool, Nat) -> Result(Nat, [NotFound])
 find_index_from([], _, _) -> Err(NotFound)
-find_index_from([head, *_], test, at) if test(head) -> Ok(at)
-find_index_from([_, *tail], test, at) -> find_index_from(tail, test, at + 1)
+find_index_from([head, *tail], test, at)
+  if test(head) then Ok(at)
+  else find_index_from(tail, test, at + 1)
 
 take_into : (List(a), Nat, List(a)) -> List(a)
 take_into([head, *tail], Succ(count), built) -> take_into(tail, count, [head, *built])
@@ -515,9 +517,9 @@ take_into(_, _, built) -> reverse_into(built, [])
 
 partition_into : (List(a), a -> Bool, List(a), List(a)) -> (List(a), List(a))
 partition_into([], _, kept, left) -> (reverse_into(kept, []), reverse_into(left, []))
-partition_into([head, *tail], keep, kept, left) if keep(head) ->
-  partition_into(tail, keep, [head, *kept], left)
-partition_into([head, *tail], keep, kept, left) -> partition_into(tail, keep, kept, [head, *left])
+partition_into([head, *tail], keep, kept, left)
+  if keep(head) then partition_into(tail, keep, [head, *kept], left)
+  else partition_into(tail, keep, kept, [head, *left])
 
 unzip_into : (List((a, b)), List(a), List(b)) -> (List(a), List(b))
 unzip_into([], firsts, seconds) -> (reverse_into(firsts, []), reverse_into(seconds, []))
@@ -546,7 +548,7 @@ merge_sort(values, key) -> (
 merge_into : (List(a), List(a), a -> k, List(a)) -> List(a) where Ordered(k)
 merge_into([], right, _, built) -> reverse_into(built, right)
 merge_into(left, [], _, built) -> reverse_into(built, left)
-merge_into([x, *left], right is [y, *_], key, built) if key(x) <= key(y) ->
+merge_into([x, *left], right is [y, *_], key, built) if key(x) <= key(y) then
   merge_into(left, right, key, [x, *built])
 merge_into(left, [y, *right], key, built) -> merge_into(left, right, key, [y, *built])
 

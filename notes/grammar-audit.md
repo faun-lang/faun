@@ -29,8 +29,9 @@ cannot see.
 
 - **`(`:** a call, a group, a tuple, a block, or arms. Touching an
   operand, a call; otherwise the token after its first line says which.
-- **`if`:** the ternary, a leaving line, a clause's guard, an arm's guard.
-  The token after its condition, and where it stands.
+- **`if`:** a choice of values, a clause's guard, an arm's guard, each with
+  any number of conditions, or a leaving line. Where it stands, and for a
+  leaving line the `return` after a first condition with no `else`.
 - **`else`:** the ternary's, or a line's. A ternary takes its own, so the
   next is the line's.
 - **`|`:** the `Bool` or, pattern alternatives, a lambda's bars. A lambda
@@ -42,7 +43,7 @@ cannot see.
 - **`==`:** a comparison, or a pattern's `==name`, which only begins an
   operand.
 - **`is`:** a test, or inside a pattern the whole and its parts.
-- **`->`:** a clause's, an arm's, or a function type's: where it stands.
+- **`->`:** a clause's or a function type's: where it stands.
 
 ## Line breaks
 
@@ -56,7 +57,9 @@ a spaced infix operator.
 - **`if` at the start of a line** continues the clause above as its guard
   where items are written, and begins an `if` in a block. The lexer reads
   this from the bracket it is in. It is context, but a block holds no
-  clauses, so the two never meet.
+  clauses, so the two never meet. After a condition's result in a block or
+  among arms, a line beginning `if` is the next condition: a value is not
+  finished before its `else`, and no pattern begins with `if`.
 
 ## Told after parsing, not by the grammar
 
@@ -99,5 +102,5 @@ a spaced infix operator.
 5. **`clause` and `arm-tail`** were one rule written twice. Resolved
    2026-10-10: an arm is an expression and a clause.
 
-What reads but is better written another way, `if if …` or `!!c`, is a
+What reads but is better written another way, `!!c` or `((x))`, is a
 linter's to flag: see [lints](lints.md).
