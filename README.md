@@ -1,88 +1,134 @@
 # Faun
 
-Faun is an experimental, compiled functional language. The goal is C-like
-performance with a small language, immutable values, and no source-level
-memory management.
+Tutorial (soon) · Documentation (soon) · Specification (soon) ·
+[Examples](https://faun-lang.github.io/examples/) ·
+[Benchmarks](https://faun-lang.github.io/examples/benchmarks/) ·
+[Install](#install)
 
-## What stands out
-
-- **Inferred types and structural records.** Signatures are optional. A
-  function can ask for the fields it needs without naming a record type.
-- **Pure code, explicit effects.** Pattern matches must cover every case.
-  Names ending in `!` mark effects. Programs get their I/O capabilities from
-  the host, and the compiler checks that resources such as open files are
-  neither dropped nor used after closing.
-- **Immutable values, reusable storage.** Reference counting tracks ownership.
-  The compiler can reuse storage in place when nothing else can observe the
-  change, without a tracing garbage collector.
-
-## When it isn't a good fit
-
-Faun is unfinished. There is no FFI, stable binary interface, or concurrency
-model. You can pass known functions and call-site lambdas, but can't store or
-return functions as values. Exhaustive matching doesn't guarantee recursion
-will terminate.
-
-## Examples
-
-**Match on a record.** The `*` lets callers supply extra fields. Save as
-`names.fn`:
+Faun is a functional, statically typed language that compiles to native code.
+It builds programs for Linux, Windows and macOS, for WebAssembly, and for
+machines as small as an Arduino board and the Nintendo Entertainment System.
+Values are immutable, so a list you pass to a function is still the list you
+had when the function returns. You write recursive functions over plain data,
+and the compiler turns them into the jumps and writes in place that you would
+have written by hand in C.
 
 ```ruby
-display_name : {name: Str, *} -> Str
-display_name({name: "", *}) -> "anonymous"
-display_name({name, *}) -> name
+Tree : [Empty, Node(Tree, Tree)]
 
-expect display_name({name: "Ada", age: 36}) == "Ada"
-expect display_name({name: ""}) == "anonymous"
+# A perfect tree `depth` levels below its root.
+build : Nat -> Tree
+build(0) -> Node(Empty, Empty)
+build(depth) -> Node(build(depth - 1), build(depth - 1))
+
+# How many nodes a tree has.
+count : Tree -> Nat
+count(Empty) -> 0
+count(Node(left, right)) -> 1 + count(left) + count(right)
+
+expect count(build(10)) == 2047
 ```
 
-**Pass only the capability you need.** `greet!` gets stdout, not the whole
-host. Save as `hello.fn`:
+This is the benchmarks game's binary trees. There is no pointer in it, no
+`malloc` and no `free`: the compiler frees each node after its last use. At
+depth 21 the Faun program runs in 4.7 seconds. The game's C program, which
+allocates every node with `malloc` and follows pointers to count them, takes
+7.1 seconds built with `gcc -O3`.
+[Both programs and the measurements](https://faun-lang.github.io/examples/binary-trees/)
+are side by side.
+
+## What it has
+
+- Static types that are inferred. A signature is optional, and records and
+  tags need no declaration.
+- Pattern matching, which must cover every case.
+- Integers that don't overflow. `Nat` and `Int` are as large as they need to
+  be, and `U8` to `U64` wrap.
+- Errors as values. `?` passes one to the caller, and the compiler infers
+  the set of errors a function can return.
+- Effects in the name. A function that does I/O ends in `!`, and can use only
+  the files, streams or sockets it was passed.
+- Tests beside the code. `expect` lines are run by `faun test`.
+- Cross-compilation. `--target` builds for any of the targets from one machine.
+- Small programs. Hello world is a 225-byte executable on Linux.
+
+## What it doesn't have
+
+- No null, no exceptions and no panics. Every operation returns a value.
+- No mutation and no global state.
+- No pointers, no references and no lifetime annotations.
+- No garbage collector and no manual memory management. Values are counted,
+  and one with a single owner is updated in place.
+- No loops. Iteration is recursion or a list method, and a call in tail
+  position is a jump.
+- No dynamic dispatch. There are no traits, vtables or inheritance, and
+  the target of every call is known when the program is compiled.
+- No macros and no reflection.
+- No hidden control flow: no destructors, no implicit conversions and no
+  overloading by argument type.
+- No LLVM and no libc. The compiler writes the executable itself.
+
+[Anti-features](notes/anti-features.md) has the full list and the reason for
+each.
+
+## No built-in types
+
+The compiler has no numbers and no lists of its own. The standard library
+declares `Nat` as `[Zero, Succ(Nat)]` and writes `+` as two clauses of
+recursion over those constructors. `List` is declared the same way, and
+`F64` is IEEE 754 arithmetic written in Faun. The whole library is ordinary
+Faun that you can read.
+
+The compiler reads what a definition computes from its equations and gives it
+the machine's version: addition over `Zero` and `Succ` becomes an add
+instruction, and a list becomes a buffer that knows its length. It goes by
+the shape of the code and never by a name, so the functions you write are
+treated as the library's are:
 
 ```ruby
-greet!(stdout) -> stdout.write!("Hello, world!\n".to_utf8())
+length : List(a) -> Nat
+length([]) -> 0
+length([_, *rest]) -> 1 + length(rest)
 
+expect length([4, 5, 6]) == 3
+```
+
+This `length` does not walk the list. It compiles to the same instructions
+as the library's `len`, which reads the length the buffer stores. A
+definition the compiler does not recognize still means what it says, and
+runs as written.
+
+## Install
+
+Build the compiler with the Rust toolchain that
+[rust-toolchain.toml](rust-toolchain.toml) pins and a C compiler, or run
+`nix develop` first to get both.
+
+```sh
+git clone https://github.com/faun-lang/faun
+cd faun
+cargo build --release
+```
+
+Save the first example as `tree.fn`, add a `main!`, and run it:
+
+```ruby
 main!(host) -> (
-  greet!(host.stdout)
+  host.println!("Hello, world!")
   host.exit!(0)
 )
 ```
 
-## Get started
-
-In a checkout, build with the [pinned Rust toolchain](rust-toolchain.toml)
-and a C compiler. Save the two examples in the repository root, then run:
-
 ```sh
-cargo build --locked
-./target/debug/faun test names.fn
-./target/debug/faun run hello.fn
+./target/release/faun test tree.fn
+./target/release/faun run tree.fn
+./target/release/faun build -o tree tree.fn
+./target/release/faun build --target wasm32-wasi tree.fn
 ```
 
-The default target is native on x86-64 Linux, x86-64 Windows and Apple Silicon
-macOS. For other hosts, choose `--target wasm32-wasi` or `--target mos6502-sim65`;
-`nix develop` includes their runners.
-
-`--target x86_64-windows` builds an `.exe` on any of them. The flake's
-`windows` shell has Wine, which `faun run` opens it in.
-
-`--target mos6502-nes` builds a Nintendo Entertainment System cartridge.
-The flake's `nes` shell has an emulator, Mesen, which `faun run` opens the
-cartridge in; [brick breaker](crates/frontend/examples/nes/bricks/main.fn)
-is the example to start from:
-
-```sh
-nix develop .#nes --command cargo run --release -- \
-  run --target mos6502-nes crates/frontend/examples/nes/bricks/main.fn
-```
-
-`--target armv6m-mkr1010` builds for an Arduino MKR WiFi 1010, a
-microcontroller board with no operating system. Its
-[README](crates/targets/armv6m-mkr1010/README.md) says how to load
-[blink](crates/frontend/examples/mkr1010/blink.fn).
-
-[Language notes](notes/README.md) · [Standard library](crates/frontend/std/README.md) ·
-[More examples](crates/frontend/examples) · [Example libraries](crates/frontend/examples/libraries) · [Helix highlighting](editors/tree-sitter-faun/README.md)
-
-[0BSD](LICENSE), except where a separate license is noted.
+The targets are `x86_64-linux`, `x86_64-windows`, `aarch64-macos`,
+`wasm32-wasi`, `mos6502-sim65`, `mos6502-nes` and `armv6m-mkr1010`. The
+[standard library](crates/frontend/std/README.md) and the
+[design notes](notes/README.md) describe the rest of the language, and
+[brick breaker for the NES](crates/frontend/examples/nes/bricks/main.fn) is
+a larger program to read.
