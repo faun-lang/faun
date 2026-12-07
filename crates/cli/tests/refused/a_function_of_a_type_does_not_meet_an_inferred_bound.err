@@ -1,0 +1,10 @@
+error: `Box.of_nat` is a function, not a method
+ --> a_function_of_a_type_does_not_meet_an_inferred_bound.fn:8:8
+  |
+6 | f(b) -> b.of_nat(3)
+  |         ----------- this calls `of_nat` on a `Box`
+...
+8 | expect f(Box(1)) is Box(3)
+  |        ^
+  |
+  = note: `f` needs `of_nat` to be a method

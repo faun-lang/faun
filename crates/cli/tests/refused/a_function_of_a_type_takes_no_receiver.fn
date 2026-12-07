@@ -1,0 +1,7 @@
+Box : Nat.(
+  of_nat : Nat -> Box
+  of_nat(n) -> Box(n)
+)
+
+f : Box -> Box
+f(b) -> b.of_nat()
