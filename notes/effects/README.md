@@ -11,7 +11,6 @@ host.
 
 These areas have a note each:
 
-- [wasi.md](wasi.md): what to take from WASI and what to leave
 - [console.md](console.md): args, environment, standard streams, exit,
   terminals
 - [files.md](files.md): rooted directories and files
@@ -250,6 +249,51 @@ source, named for what it grants. A generator is named for its algorithm,
 into the draws a program wants
 (`crates/frontend/examples/libraries/random`).
 
+## WASI
+
+The `wasm32-wasi` target imports `wasi_snapshot_preview1`. Preview 1 is a C
+ABI, which fits a first-order language and runs on every runtime. The WASI
+target adapts Faun's portable contracts to WASI and is not a second design.
+Where a WASI interface cannot meet a Faun contract, the target omits that
+contract: WASI has no process spawning, for example.
+
+WASI's capability model comes from Capsicum through CloudABI: a process
+acts only through descriptors it already has, and a path is resolved
+relative to a directory descriptor and may not escape it. Faun takes from
+that line:
+
+- **Capabilities as values, rooted directories as the filesystem.** The
+  Linux target does the same with `openat2`.
+- **Owned and borrowed handles.** WIT's `own<T>` and `borrow<T>` are Faun's
+  consume and borrow, written at the interface where Faun infers them.
+- **Worlds as named requirement sets.** A world is a constraint alias over
+  the host, and requirement inference already computes the one a program
+  needs.
+- **Error enums per interface,** which match tag rows per operation.
+- **Interfaces split by what a launcher grants.** A component that never
+  imports sockets cannot use the network. Faun gets the same property from
+  structural requirements.
+
+Faun leaves:
+
+- **Rights bitmasks.** Preview 1 gave every descriptor two 64-bit rights
+  masks. They were hard to use, runtimes largely ignored them, and 0.2 did
+  not carry them forward. Faun splits authority by type, not by bits on a
+  handle.
+- **Descriptor numbers and seek state.** Faun's resources are opaque.
+- **Async as the base layer.** WASI 0.3 is async-first because its hosts
+  must multiplex and component composition needs a shared scheduler. Faun
+  keeps a blocking core, which serves batch programs and small targets, and
+  a [poller](#events) for multiplexing.
+- **Traps for host failures.** A contract violation is a compile error, and
+  a host failure is a value.
+
+A component target that imports 0.3 interfaces is not built. Lists, closed
+tag rows, resources and UTF-8 strings each have a WIT counterpart. When a
+call crosses into a component, the inferred borrow or consume must agree
+with the WIT signature, and the target's package is where that would be
+checked.
+
 ## Open questions
 
 - How does a host module declare that one contract is split from another,
@@ -264,3 +308,4 @@ into the draws a program wants
 - The host-surface test checks only types. A conformance test per contract
   would run one Faun program on every target that claims the contract and
   compare the outputs.
+- **WASI.** When to add a component target that imports 0.3 interfaces.
