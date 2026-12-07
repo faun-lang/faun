@@ -20,7 +20,7 @@ expect usage("atgNNNATGgaTcc".to_utf8()) == ["ATG\t2", "GAT\t1", "NNN\t1"]
 expect usage([]) == [] & usage("ac".to_utf8()) == []
 expect usage([255, 65, 67, 65, 67, 71]) == ["ACG\t1"]
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   input = host.stdin.read_to_end!()
   input is Ok(dna) else return host.exit!(1)

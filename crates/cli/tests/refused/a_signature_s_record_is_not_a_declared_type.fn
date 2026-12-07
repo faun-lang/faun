@@ -10,5 +10,5 @@ Point : {x: Nat, y: Nat}.(
 x_of : {x: Nat, *} -> Nat
 x_of(v) -> v.x
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(U8.of_nat(x_of(Point.of(1, 2))))

@@ -20,5 +20,5 @@ C14(a) = where C13(a), C13(b), a.m14 : b
 C15(a) = where C14(a), C14(b), a.m15 : b
 C16(a) = where C15(a), C15(b), a.m16 : b
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(0)

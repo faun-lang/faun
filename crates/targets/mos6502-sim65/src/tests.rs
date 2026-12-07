@@ -135,7 +135,7 @@ fn byte_arm_result_read_in_full() {
     let program = shared::read(
         "import std.host {Host}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.argument_count * 4030 + 1
            bits = U64.of_nat(n % 512).shift_left(n % 32)
@@ -370,7 +370,7 @@ fn deep_recursion_reports_stack_overflow() {
          again(0) -> 0
          again(Succ(n)) -> again(n) + 1
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            host.println!(again(200 + host.argument_count).to_str())
            host.exit!(0)

@@ -3,6 +3,7 @@ use super::{
     PendingTag, Reach, Reading, Symbol, TagPosition, TagResolution, Ty, TypePair, View, defect,
     failure, show_pair,
 };
+use crate::ast::Arrow;
 
 use crate::check::cause::{Cause, Field};
 use crate::check::component_bounds::RequiredBound;
@@ -26,7 +27,8 @@ impl Checker<'_> {
             if pending.reach != Reach::Type {
                 parameters.insert(0, owner);
             }
-            let ty = Ty::function(parameters, pending.result);
+            let arrow = Arrow::of_name(self.symbols.text(pending.name));
+            let ty = Ty::function(parameters, arrow, pending.result);
             let member = pending.name;
             let site = ModuleSite {
                 module: pending.module,
@@ -156,7 +158,7 @@ impl Checker<'_> {
                 View::Var(_) if resolution == TagResolution::Wait => continue,
                 View::Function(parameters, _) => {
                     let row = self.tag(pending.label, parameters.to_vec());
-                    Ty::function(parameters.to_vec(), row)
+                    Ty::function(parameters.to_vec(), Arrow::Pure, row)
                 }
                 _ => self.tag(pending.label, Vec::new()),
             };

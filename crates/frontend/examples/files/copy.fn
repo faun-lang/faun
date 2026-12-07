@@ -7,7 +7,7 @@
 
 import std.host {Host, Files, Stdout, Chunk, IoError, Mode.*}
 
-copy! : (Files, Stdout) -> Result(Nat, IoError)
+copy! : (Files, Stdout) => Result(Nat, IoError)
 copy!(files, output) -> (
   source = files.open!("input.txt", Read)?
   reading = source.read!(4096)
@@ -26,7 +26,7 @@ copy!(files, output) -> (
   Ok(0)
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   copied = copy!(host.files, host.stdout)
   host.exit!(status(copied))

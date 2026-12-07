@@ -1,12 +1,12 @@
 import std.host {Host, Files, Mode.*}
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   ran = program!(host.files)
   host.exit!(0)
 )
 
-program! : Files -> Nat
+program! : Files => Nat
 program!(files) -> (
   opened = files.open!("a.tmp", Overwrite)
   if opened is Ok(file) then (

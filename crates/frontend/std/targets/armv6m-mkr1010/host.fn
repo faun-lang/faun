@@ -17,13 +17,13 @@ export {Host, Led, Timer, Pins, Pin, Pull.*, Input, Output, Source.*, Bus}
 
 # A program is `start!` of its `main!`, so what `main!` takes is said here. This is
 # not exported: whoever called it would have a `Host`.
-start! : (Host -> []) -> []
+start! : (Host => []) => []
 start!(main!) -> main!(Host)
 
 Host : [Host].(
   # Stop with `status` and restart the board in its loader, ready for the
   # next program. The status stays in memory, where a test reads it.
-  exit! : (Host, U8) -> []
+  exit! : (Host, U8) => []
   exit!(_, status) -> exit!(status)
 
   # The orange light beside the 5V pin.
@@ -44,7 +44,7 @@ Host : [Host].(
   # Sleep until one of `sources` is ready, and return what it was given. Of
   # several that are ready, the first in the list returns. A change that
   # comes while the program is busy is kept for the next wait.
-  wait! : (Host, List(Source(c))) -> c
+  wait! : (Host, List(Source(c))) => c
   wait!(_, sources) -> (
     poke32!(line_enable, lines(sources, 0))
     poke32!(interrupt_enable, line_interrupt)
@@ -68,13 +68,13 @@ Source(c) : [Changed(Input, c), After(U32, c)]
 
 # The light is off until a program turns it on.
 Led : [Led].(
-  on! : Led -> {}
+  on! : Led => {}
   on!(_) -> (
     poke32!(port_a + direction_set, led_pin)
     poke32!(port_a + output_set, led_pin)
   )
 
-  off! : Led -> {}
+  off! : Led => {}
   off!(_) -> (
     poke32!(port_a + direction_set, led_pin)
     poke32!(port_a + output_clear, led_pin)
@@ -83,7 +83,7 @@ Led : [Led].(
 
 Timer : [Timer].(
   # Return after this many thousandths of a second.
-  sleep_ms! : (Timer, U32) -> {}
+  sleep_ms! : (Timer, U32) => {}
   sleep_ms!(_, ms) -> pause!(ms)
 )
 
@@ -119,7 +119,7 @@ Pins : [Pins].(
 # here has an interrupt line of its own, so any of them can be waited for
 # together.
 Pin : [Pin({port: U32, number: U32, line: U32})].(
-  input! : (Pin, Pull) -> Input
+  input! : (Pin, Pull) => Input
   input!(Pin(pin), pull) -> (
     start_lines!({})
     poke32!(pin.port + direction_clear, bit(pin.number))
@@ -133,7 +133,7 @@ Pin : [Pin({port: U32, number: U32, line: U32})].(
     Input(pin)
   )
 
-  output! : Pin -> Output
+  output! : Pin => Output
   output!(Pin(pin)) -> (
     poke8!(pin.port + pin_settings + pin.number, 0)
     poke32!(pin.port + direction_set, bit(pin.number))
@@ -146,7 +146,7 @@ Pin : [Pin({port: U32, number: U32, line: U32})].(
 Pull : [Floating, Up, Down]
 
 Input : [Input({port: U32, number: U32, line: U32})].(
-  is_high! : Input -> Bool
+  is_high! : Input => Bool
   is_high!(Input(pin)) -> (
     levels = peek32!(pin.port + port_levels)
     levels.and(bit(pin.number)) != 0
@@ -154,10 +154,10 @@ Input : [Input({port: U32, number: U32, line: U32})].(
 )
 
 Output : [Output({port: U32, number: U32})].(
-  high! : Output -> {}
+  high! : Output => {}
   high!(Output(pin)) -> poke32!(pin.port + output_set, bit(pin.number))
 
-  low! : Output -> {}
+  low! : Output => {}
   low!(Output(pin)) -> poke32!(pin.port + output_clear, bit(pin.number))
 )
 
@@ -168,27 +168,27 @@ Output : [Output({port: U32, number: U32})].(
 # whatever is asked for. So the program's own memory, which is below, is out
 # of reach, except to a device told to write there.
 Bus : [Bus].(
-  read8! : (Bus, U32) -> U8
+  read8! : (Bus, U32) => U8
   read8!(_, at) -> peek8!(at.or(devices))
 
-  read16! : (Bus, U32) -> U16
+  read16! : (Bus, U32) => U16
   read16!(_, at) -> peek16!(at.or(devices))
 
-  read32! : (Bus, U32) -> U32
+  read32! : (Bus, U32) => U32
   read32!(_, at) -> peek32!(at.or(devices))
 
-  write8! : (Bus, U32, U8) -> {}
+  write8! : (Bus, U32, U8) => {}
   write8!(_, at, value) -> poke8!(at.or(devices), value)
 
-  write16! : (Bus, U32, U16) -> {}
+  write16! : (Bus, U32, U16) => {}
   write16!(_, at, value) -> poke16!(at.or(devices), value)
 
-  write32! : (Bus, U32, U32) -> {}
+  write32! : (Bus, U32, U32) => {}
   write32!(_, at, value) -> poke32!(at.or(devices), value)
 
   # Sleep until an interrupt is pending, and return at once if one is. None
   # runs a handler: what asked is read from the device that did.
-  wait_interrupt! : Bus -> {}
+  wait_interrupt! : Bus => {}
   wait_interrupt!(_) -> wait_interrupt!({})
 )
 
@@ -198,7 +198,7 @@ devices = 0x40000000
 bit : U32 -> U32
 bit(n) -> U32.wrap(1).shift_left(n.to_nat())
 
-start_ticks! : U32 -> {}
+start_ticks! : U32 => {}
 start_ticks!(control) -> (
   poke32!(tick_reload, cycles_per_ms - 1)
   poke32!(tick_current, 0)
@@ -207,7 +207,7 @@ start_ticks!(control) -> (
 
 # Sleep until something is pending, and return the thousandths of a second
 # that passed: none or one. Reading the counted flag clears it.
-ticked! : {} -> U32
+ticked! : {} => U32
 ticked!(_) -> (
   wait_interrupt!({})
   control = peek32!(tick_control)
@@ -215,14 +215,14 @@ ticked!(_) -> (
   if control.and(tick_counted) == 0 then 0 else 1
 )
 
-pause! : U32 -> {}
+pause! : U32 => {}
 pause!(ms) -> (
   start_ticks!(tick_waking)
   ticks!(ms)
   poke32!(tick_control, 0)
 )
 
-ticks! : U32 -> {}
+ticks! : U32 => {}
 ticks!(0) -> {}
 ticks!(left) -> (
   passed = ticked!({})
@@ -231,14 +231,14 @@ ticks!(left) -> (
 
 # The interrupt is marked as dealt with before the lines are read, so a
 # change after they are read is pending when the processor next sleeps.
-ready! : (List(Source(c)), U32) -> c
+ready! : (List(Source(c)), U32) => c
 ready!(sources, elapsed) -> (
   poke32!(interrupt_pending_clear, line_interrupt)
   changed = peek32!(line_changed)
   finish!(sources, elapsed, first_ready(sources, changed, elapsed))
 )
 
-finish! : (List(Source(c)), U32, Readiness(c)) -> c
+finish! : (List(Source(c)), U32, Readiness(c)) => c
 finish!(_, _, Ready(line, value)) -> (
   poke32!(line_changed, line)
   value
@@ -268,7 +268,7 @@ lines([Changed(Input(pin), _), *rest], found) -> lines(rest, found.or(bit(pin.li
 lines([After(_, _), *rest], found) -> lines(rest, found)
 
 # The clock of the interrupt controller for pins, then the controller.
-start_lines! : {} -> {}
+start_lines! : {} => {}
 start_lines!(_) -> (
   poke16!(generator_users, lines_on_processor_clock)
   settled!(generator_status)
@@ -277,14 +277,14 @@ start_lines!(_) -> (
 )
 
 # The top bit of a status is set while what was written takes effect.
-settled! : U32 -> {}
+settled! : U32 => {}
 settled!(status) -> (
   busy = peek8!(status)
   if busy >= 128 then settled!(status) else {}
 )
 
 # Four bits say what a line is ready for, and three is a change either way.
-sense! : (U32, U32) -> {}
+sense! : (U32, U32) => {}
 sense!(register, place) -> (
   senses = peek32!(register)
   poke32!(register, senses.or(U32.wrap(3).shift_left(place.to_nat())))
@@ -292,7 +292,7 @@ sense!(register, place) -> (
 
 # Half a byte says which device a pin is for, and none is the interrupt
 # controller.
-route! : (U32, U32) -> {}
+route! : (U32, U32) => {}
 route!(register, half) -> (
   functions = peek8!(register)
   poke8!(register, functions.and(if half == 0 then 0xF0 else 0x0F))

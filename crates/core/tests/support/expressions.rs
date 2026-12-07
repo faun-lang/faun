@@ -57,7 +57,7 @@ impl Case {
              below(0, Succ(_)) -> True
              below(Succ(a), Succ(b)) -> below(a, b)
 
-             finish! : (Host, Bool, Nat) -> []
+             finish! : (Host, Bool, Nat) => []
              finish!(host, False, _) -> (
                five = 5
                host.exit!(U8.of_nat(five * five * 4))
@@ -69,7 +69,7 @@ impl Case {
                {expression}
              )
 
-             main! : Host -> []
+             main! : Host => []
              main!(host) -> (
                count = host.argument_count
                finish!(host, below(count, 32), count)

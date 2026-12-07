@@ -10,7 +10,7 @@ summed(xs, i, total) -> (
   summed(xs, i + 1, total + xs.get(i).ok_or(0))
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   input = List.range(n).map(|i| i * 7919 % 251)

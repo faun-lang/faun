@@ -4,6 +4,7 @@
 //! is. Each is settled once unification has said what it can, at the end
 //! of a binding, a clause, or a group of definitions inferred together.
 
+use crate::ast::Arrow;
 use crate::literal::{IntegerLiteral, Notation, Sign};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -245,6 +246,7 @@ impl Checker<'_> {
                 std::iter::once(bound.owner)
                     .chain(parameters.iter().skip(skipped).copied())
                     .collect(),
+                bound.ty.arrow(),
                 result,
             ));
             let Some(repeats) = self.requirement_repeats(
@@ -309,6 +311,7 @@ impl Checker<'_> {
                     std::iter::once(pending.receiver)
                         .chain(pending.arguments.iter().copied())
                         .collect(),
+                    Arrow::of_name(self.symbols.text(pending.name)),
                     pending.result,
                 ));
                 if earlier == *required_ty {

@@ -110,7 +110,7 @@ main!(host) -> (
   host.exit!(status)
 )
 
-finish! : (Host, Result(Str, Str)) -> U8
+finish! : (Host, Result(Str, Str)) => U8
 finish!(host, Ok(table)) -> (
   host.print!(table)
   0

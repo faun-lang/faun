@@ -138,7 +138,7 @@ const SQUARES: &str = "import std.host {Host}
                        square : Nat -> Nat
                        square(n) -> n * n
 
-                       main! : Host -> []
+                       main! : Host => []
                        main!(host) -> (
                          a = square(2)
                          b = square(a)

@@ -505,40 +505,40 @@ const HELPERS: &str = "Chain : [Link(File, Chain), End]
 Bundle : [Bound(Wrapper, File)]
 Wrapper : [Wrap(Bundle), Empty]
 
-close_bundle! : Bundle -> Nat
+close_bundle! : Bundle => Nat
 close_bundle!(Bound(inner, file)) -> (
   closed = file.close!()
   count = close_wrapper!(inner)
   count + 1
 )
 
-close_wrapper! : Wrapper -> Nat
+close_wrapper! : Wrapper => Nat
 close_wrapper!(Empty) -> 0
 close_wrapper!(Wrap(bundle)) -> (
   count = close_bundle!(bundle)
   count
 )
 
-peek! : File -> Nat
+peek! : File => Nat
 peek!(file) -> (
   seen = file.read!(1)
   0
 )
 
-close_it! : File -> Nat
+close_it! : File => Nat
 close_it!(file) -> (
   closed = file.close!()
   0
 )
 
-close_both! : ((File, File)) -> Nat
+close_both! : ((File, File)) => Nat
 close_both!((first, second)) -> (
   a = first.close!()
   b = second.close!()
   0
 )
 
-close_all! : List(File) -> Nat
+close_all! : List(File) => Nat
 close_all!([]) -> 0
 close_all!([file, *rest]) -> (
   closed = file.close!()
@@ -546,7 +546,7 @@ close_all!([file, *rest]) -> (
   count + 1
 )
 
-close_chain! : Chain -> Nat
+close_chain! : Chain => Nat
 close_chain!(End) -> 0
 close_chain!(Link(file, rest)) -> (
   closed = file.close!()
@@ -554,7 +554,7 @@ close_chain!(Link(file, rest)) -> (
   count + 1
 )
 
-release! : Result(File, IoError) -> Nat
+release! : Result(File, IoError) => Nat
 release!(Ok(file)) -> (
   closed = file.close!()
   0
@@ -573,7 +573,7 @@ fn write_program(files: usize, conditions: [bool; 2], body: &Block) -> String {
     let names =
         |prefix: &str| -> Vec<String> { (0..files).map(|at| format!("{prefix}{at}")).collect() };
     let mut written = format!(
-        "import std.host {{File, IoError, Mode.*}}\n\n{HELPERS}\nrun! : ({}, Bool, Bool) -> Nat\n",
+        "import std.host {{File, IoError, Mode.*}}\n\n{HELPERS}\nrun! : ({}, Bool, Bool) => Nat\n",
         vec!["File"; files].join(", ")
     );
     let mut next = 0;
@@ -595,7 +595,7 @@ fn write_start(files: usize, conditions: [bool; 2]) -> String {
     } else {
         format!("({})", join_as_tuple(&results))
     };
-    writeln!(written, "start! : {results} -> U8").expect("writing");
+    writeln!(written, "start! : {results} => U8").expect("writing");
     let [first, second] = conditions.map(|value| if value { "True" } else { "False" });
     let oks: Vec<String> = names("f")
         .iter()
@@ -618,7 +618,7 @@ fn write_start(files: usize, conditions: [bool; 2]) -> String {
 }
 
 fn write_main(files: usize) -> String {
-    let mut written = "main! : Host -> []\nmain!(host) -> (\n".to_owned();
+    let mut written = "main! : Host => []\nmain!(host) -> (\n".to_owned();
     for at in 0..files {
         writeln!(
             written,

@@ -12,7 +12,7 @@ walk : (Map(Nat, Nat), Nat, Nat, Nat) -> Nat
 walk(_, 0, _, sum) -> sum
 walk(table, Succ(left), x, sum) -> walk(table, left, (x * 5 + 1) % 65536, (sum + table.get(x % 4096).ok_or(0)) % 1000000007)
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   host.println!("${walk(keys(64), n, 1, 0)}")

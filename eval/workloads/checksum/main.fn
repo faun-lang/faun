@@ -9,7 +9,7 @@ checksum(bytes) -> bytes.fold(0, |sum, byte| sum.rotate_left(1) ^ U16.of_nat(byt
 expect checksum([]) == 0 & checksum([1]) == 1
 expect checksum([0x80, 0, 0, 0, 0, 0, 0, 0, 0, 1]) == 0
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   input = host.stdin.read_to_end!()
   input is Ok(bytes) else return host.exit!(1)

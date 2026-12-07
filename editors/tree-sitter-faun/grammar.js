@@ -241,7 +241,7 @@ module.exports = grammar({
 
     function_type: $ => seq(
       field('parameters', $._type_operand),
-      '->',
+      choice('->', '=>'),
       field('result', $._type_operand),
     ),
 

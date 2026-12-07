@@ -19,7 +19,7 @@ main!(host) -> (
   host.exit!(status)
 )
 
-started! : (Host, Result(TcpListener, BindError), Result(Poller({}), WatchError)) -> U8
+started! : (Host, Result(TcpListener, BindError), Result(Poller({}), WatchError)) => U8
 started!(host, Ok(listener), Ok(poller)) -> (
   accepting = poller.add!(Accept(listener, {}))
   stoppable = accepting.add!(Interrupt(host.signals, {}))
@@ -40,7 +40,7 @@ started!(_, Err(_), Err(_)) -> 1
 idle : Duration
 idle = Duration.of_secs(30)
 
-serve! : Next({}) -> U8
+serve! : Next({}) => U8
 serve!(Fired(poller, Accepted(listener, Ok(stream), _))) -> (
   accepting = poller.add!(Accept(listener, {}))
   receiving = accepting.add!(Receive(stream, 4096, idle, {}))

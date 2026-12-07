@@ -179,7 +179,7 @@ fn list_literal(count: usize) -> String {
 /// An application writing one line `count` times, each its own statement.
 fn print_statements(count: usize) -> String {
     let mut source =
-        String::from("import std.host {Host}\n\nmain! : Host -> []\nmain!(host) -> (\n");
+        String::from("import std.host {Host}\n\nmain! : Host => []\nmain!(host) -> (\n");
     for _ in 0..count {
         source.push_str("  host.println!(\"hello\")\n");
     }

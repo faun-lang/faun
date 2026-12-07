@@ -3,5 +3,5 @@ import std.host {Host}
 euro : U8
 euro = '€'
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(euro)

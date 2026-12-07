@@ -32,7 +32,7 @@ expect lines("The red FOX; a fox!".to_utf8()) == ["fox\t2", "red\t1"]
 expect lines("a AND the".to_utf8()) == [] & lines([]) == []
 expect lines("antidisestablishmentarianism".to_utf8()) == ["antidisestablishmentarianism\t1"]
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   input = host.stdin.read_to_end!()
   input is Ok(bytes) else return host.exit!(1)

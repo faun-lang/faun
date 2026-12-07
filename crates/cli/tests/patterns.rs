@@ -597,7 +597,7 @@ fn write_program(functions: &[&Function], spell_calls: impl Fn(&Function) -> Str
         written.push_str(&spell_function(function));
         written.push('\n');
     }
-    written.push_str("main! : Host -> []\nmain!(host) -> (\n");
+    written.push_str("main! : Host => []\nmain!(host) -> (\n");
     for function in functions {
         let called = spell_calls(function);
         if !called.is_empty() {

@@ -4,5 +4,5 @@ last_zero : List(Nat) -> Nat
 last_zero([*, 0]) -> 1
 last_zero([]) -> 0
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(U8.of_nat(last_zero([host.args.len()])))

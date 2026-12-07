@@ -121,14 +121,14 @@ A type with an identity of its own is declared with `:`, as
 ## What never answers
 
 `[]`, the tag row with no tags, has no values, so it is the type of what
-never returns: `exit! : (Host, U8) -> []`, and `main!` returns it
+never returns: `exit! : (Host, U8) => []`, and `main!` returns it
 ([effects](forms/effects.md)). Where paths join, a path whose type is `[]`
 takes the type the others answer, and where every path is `[]`, so is the
 join. The joins are the branches of an `if`, the arms of an `is`, and a
 `return` or leaving line meeting its clause's or lambda's answer:
 
 ```ruby ignore
-port! : Host -> Nat
+port! : Host => Nat
 port!(host) -> if host.args.len() > 1 then 8080 else host.exit!(2)
 ```
 
@@ -292,7 +292,7 @@ leaves a file open.
 - **`[]` equal to every type.** Unification is symmetric, so values would
   flow into `[]` as freely as out of it: `bad` above would check, and its
   `3` could be read as a `Str`. Unsound.
-- **A free result, `exit! : (Host, U8) -> a`,** as OCaml's `exit`. HM needs
+- **A free result, `exit! : (Host, U8) => a`,** as OCaml's `exit`. HM needs
   no new rule, but the signature stops saying the call never returns, and
   every helper that exits would need the same idiom.
 - **A coercion wherever a type is wanted,** as Rust's `!`. More general,

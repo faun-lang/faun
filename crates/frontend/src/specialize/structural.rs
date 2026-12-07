@@ -12,6 +12,7 @@ use super::{
     Specializer, Type, TypeKind, defect,
 };
 use crate::Symbol;
+use crate::ast::Arrow;
 use crate::check::Ty;
 use crate::diagnostic::{Defect, LocateDefect, ModuleSite, PassError};
 use crate::hir as h;
@@ -96,13 +97,13 @@ impl Specializer<'_> {
         let named = |name| Ty::named(name, Vec::new());
         let member = Some(member);
         if member == self.prelude.to_str {
-            Ty::function(vec![owner], named(self.prelude.str_))
+            Ty::function(vec![owner], Arrow::Pure, named(self.prelude.str_))
         } else if member == self.prelude.hash_into {
-            Ty::function(vec![owner, hasher], hasher)
+            Ty::function(vec![owner, hasher], Arrow::Pure, hasher)
         } else if member == self.prelude.cmp {
-            Ty::function(vec![owner, owner], named(self.prelude.order))
+            Ty::function(vec![owner, owner], Arrow::Pure, named(self.prelude.order))
         } else {
-            Ty::function(vec![owner, owner], named(self.prelude.bool_))
+            Ty::function(vec![owner, owner], Arrow::Pure, named(self.prelude.bool_))
         }
     }
 

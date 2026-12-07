@@ -4,7 +4,7 @@
 
 import std.host {Host, Stdin, Stdout, Stderr, Files, File, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError}
 
-host_exit! : (Host, U8) -> []
+host_exit! : (Host, U8) => []
 host_exit!(host, status) -> host.exit!(status)
 
 host_args : Host -> List(Str)
@@ -25,67 +25,67 @@ host_stderr(host) -> host.stderr
 host_files : Host -> Files
 host_files(host) -> host.files
 
-host_print! : (Host, Str) -> Result({}, WriteError)
+host_print! : (Host, Str) => Result({}, WriteError)
 host_print!(host, text) -> host.print!(text)
 
-host_println! : (Host, Str) -> Result({}, WriteError)
+host_println! : (Host, Str) => Result({}, WriteError)
 host_println!(host, text) -> host.println!(text)
 
-host_print_lines! : (Host, List(Str)) -> Result({}, WriteError)
+host_print_lines! : (Host, List(Str)) => Result({}, WriteError)
 host_print_lines!(host, lines) -> host.print_lines!(lines)
 
-host_run! : (Host, {args: List(Str)} -> a) -> [] where Printable(a)
+host_run! : (Host, {args: List(Str)} -> a) => [] where Printable(a)
 host_run!(host, app) -> host.run!(app)
 
-host_run_stdin! : (Host, {args: List(Str), stdin: List(U8)} -> a) -> [] where Printable(a)
+host_run_stdin! : (Host, {args: List(Str), stdin: List(U8)} -> a) => [] where Printable(a)
 host_run_stdin!(host, app) -> host.run_stdin!(app)
 
-stdin_read! : (Stdin, Nat) -> Result(Chunk, ReadError)
+stdin_read! : (Stdin, Nat) => Result(Chunk, ReadError)
 stdin_read!(input, count) -> input.read!(count)
 
-stdin_read_to_end! : Stdin -> Result(List(U8), ReadError)
+stdin_read_to_end! : Stdin => Result(List(U8), ReadError)
 stdin_read_to_end!(input) -> input.read_to_end!()
 
-stdin_read_to_str! : Stdin -> Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
+stdin_read_to_str! : Stdin => Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
 stdin_read_to_str!(input) -> input.read_to_str!()
 
-stdin_lines! : Stdin -> Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
+stdin_lines! : Stdin => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
 stdin_lines!(input) -> input.lines!()
 
-stdout_write! : (Stdout, List(U8)) -> Result(Nat, WriteError)
+stdout_write! : (Stdout, List(U8)) => Result(Nat, WriteError)
 stdout_write!(output, bytes) -> output.write!(bytes)
 
-stdout_write_all! : (Stdout, List(U8)) -> Result(Nat, WriteError)
+stdout_write_all! : (Stdout, List(U8)) => Result(Nat, WriteError)
 stdout_write_all!(output, bytes) -> output.write_all!(bytes)
 
-stderr_write! : (Stderr, List(U8)) -> Result(Nat, WriteError)
+stderr_write! : (Stderr, List(U8)) => Result(Nat, WriteError)
 stderr_write!(output, bytes) -> output.write!(bytes)
 
-stderr_write_all! : (Stderr, List(U8)) -> Result(Nat, WriteError)
+stderr_write_all! : (Stderr, List(U8)) => Result(Nat, WriteError)
 stderr_write_all!(output, bytes) -> output.write_all!(bytes)
 
-files_open! : (Files, Str, Mode) -> Result(File, OpenError)
+files_open! : (Files, Str, Mode) => Result(File, OpenError)
 files_open!(files, name, mode) -> files.open!(name, mode)
 
-file_read! : (File, Nat) -> Result(Chunk, ReadError)
+file_read! : (File, Nat) => Result(Chunk, ReadError)
 file_read!(file, count) -> file.read!(count)
 
-file_write! : (File, List(U8)) -> Result(Nat, WriteError)
+file_write! : (File, List(U8)) => Result(Nat, WriteError)
 file_write!(file, bytes) -> file.write!(bytes)
 
-file_close! : File -> Result({}, CloseError)
+file_close! : File => Result({}, CloseError)
 file_close!(file) -> file.close!()
 
-file_read_to_end! : File -> Result(List(U8), ReadError)
+file_read_to_end! : File => Result(List(U8), ReadError)
 file_read_to_end!(file) -> file.read_to_end!()
 
-file_read_to_str! : File -> Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
+file_read_to_str! : File => Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
 file_read_to_str!(file) -> file.read_to_str!()
 
-file_lines! : File -> Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
+file_lines! : File => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
 file_lines!(file) -> file.lines!()
 
-file_write_all! : (File, List(U8)) -> Result(Nat, WriteError)
+file_write_all! : (File, List(U8)) => Result(Nat, WriteError)
 file_write_all!(file, bytes) -> file.write_all!(bytes)
 
 modes : List(Mode)
@@ -94,5 +94,5 @@ modes = [Read, Overwrite, Append, CreateNew, Edit, Load]
 io_error : IoError -> Str
 io_error(_) -> "an error"
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(0)

@@ -55,14 +55,14 @@ expect row(0, 8) == [2]
 expect pixel(-0.5, 0.0) & !pixel(1.0, 1.0)
 
 # Rows `y` to `n - 1`, written a row at a time.
-drawn! : (Host, Nat, Nat) -> Result({}, WriteError)
+drawn! : (Host, Nat, Nat) => Result({}, WriteError)
 drawn!(_, y, n) if y == n -> Ok({})
 drawn!(host, y, n) -> (
   host.stdout.write_all!(row(y, n))?
   drawn!(host, y + 1, n)
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("200")).ok_or(200)
   host.print!("P4\n${n} ${n}\n")

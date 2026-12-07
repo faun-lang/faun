@@ -9,5 +9,5 @@ area(shape) -> shape is (
   Dot then 0
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(0)

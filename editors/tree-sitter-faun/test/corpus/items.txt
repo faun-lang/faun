@@ -523,7 +523,7 @@ expect "a\t${x:<12}$${"in ${y}"}" == "${{a: x}.a:>3}"
 Effects
 ========================================
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.print!("hi")
 expect a!=b
 

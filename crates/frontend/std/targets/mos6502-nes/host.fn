@@ -18,7 +18,7 @@ export {Host, Ppu, Pad, Buttons, Bus}
 
 # A program is `start!` of its `main!`, so what `main!` takes is said here. This is
 # not exported: whoever called it would have a `Host`.
-start! : (Host -> []) -> []
+start! : (Host => []) => []
 start!(main!) -> main!(Host)
 
 Host : [Host].(
@@ -26,7 +26,7 @@ Host : [Host].(
   # stays as it was, and the status is kept where a debugger or a test
   # reads it. A game never asks this; a test of one does, to say how it
   # went.
-  exit! : (Host, U8) -> []
+  exit! : (Host, U8) => []
   exit!(_, status) -> exit!(status)
 
   # The picture.
@@ -50,7 +50,7 @@ Ppu : [Ppu].(
   # dot's colour a row to a byte, then the high bit the same way. Only
   # before `show!`, while nothing is drawn: after it the pictures are
   # being read sixty times a second, and writing them tears what is shown.
-  load_sprite_tiles! : (Ppu, List(U8)) -> {}
+  load_sprite_tiles! : (Ppu, List(U8)) => {}
   load_sprite_tiles!(_, tiles) -> (
     poke!(vram_address, 16)
     poke!(vram_address, 0)
@@ -62,7 +62,7 @@ Ppu : [Ppu].(
   # background's being what shows where nothing is drawn and the first of
   # every other four being see-through. A colour is one of the console's
   # 64, by its number. Any past the thirty-second are left out.
-  palette! : (Ppu, List(U8)) -> {}
+  palette! : (Ppu, List(U8)) => {}
   palette!(_, colours) -> (
     colours!(colours, 0)
     poke!(palette_changed, 1)
@@ -72,7 +72,7 @@ Ppu : [Ppu].(
   # the top left, showing picture `tile` in the sprites' first four
   # colours. The console draws a sprite a row lower than it is put, and one
   # put 239 down or lower is off the screen.
-  sprite! : (Ppu, U8, U8, U8, U8) -> {}
+  sprite! : (Ppu, U8, U8, U8, U8) => {}
   sprite!(_, slot, x, y, tile) -> (
     at = sprites + slot.and(63).to_nat() * 4
     poke!(U16.wrap(at), y)
@@ -82,26 +82,26 @@ Ppu : [Ppu].(
   )
 
   # Sprite `slot` off the screen, as every one starts.
-  hide_sprite! : (Ppu, U8) -> {}
+  hide_sprite! : (Ppu, U8) => {}
   hide_sprite!(_, slot) -> poke!(U16.wrap(sprites + slot.and(63).to_nat() * 4), 255)
 
   # Draw the picture from the next frame on: the sprites, and the
   # background, which is blank until something draws on it.
-  show! : Ppu -> {}
+  show! : Ppu => {}
   show!(_) -> poke!(mask, 30)
 
   # Say the frame is ready, and come back once it has been shown: the
   # sprites and colours as last set are then on the screen, and the
   # controllers have been read. A program that takes longer than a frame
   # to come back here shows the last one it finished meanwhile.
-  wait_frame! : Ppu -> {}
+  wait_frame! : Ppu => {}
   wait_frame!(_) -> frame_shown!({})
 )
 
 # The first controller.
 Pad : [Pad].(
   # What was held when the last frame was shown.
-  read! : Pad -> Buttons
+  read! : Pad => Buttons
   read!(_) -> (
     held = peek!(pad_one)
     Buttons(held)
@@ -138,13 +138,13 @@ Buttons : [Buttons(U8)].(
 # The console's registers, which are at 0x2000 and above. The program's own
 # memory is below, so there a read is 0 and a write does nothing.
 Bus : [Bus].(
-  read! : (Bus, U16) -> U8
+  read! : (Bus, U16) => U8
   read!(_, at) if at < registers -> 0
   read!(_, at) -> peek!(at)
 
   # A write to an address not known until the program runs reads it first,
   # which some registers notice.
-  write! : (Bus, U16, U8) -> {}
+  write! : (Bus, U16, U8) => {}
   write!(_, at, _) if at < registers -> {}
   write!(_, at, value) -> poke!(at, value)
 )
@@ -180,7 +180,7 @@ vram_data = 8199
 
 # Each of `colours` where the cartridge keeps the palette, from place `at`
 # on, as far as the thirty-second.
-colours! : (List(U8), Nat) -> {}
+colours! : (List(U8), Nat) => {}
 colours!([], _) -> {}
 colours!(_, 32) -> {}
 colours!([colour, *rest], at) -> (

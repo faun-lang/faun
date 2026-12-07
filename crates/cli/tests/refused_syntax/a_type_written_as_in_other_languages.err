@@ -1,4 +1,4 @@
-error: expected `->` or a new line, found `<`
+error: expected `->`, `=>` or a new line, found `<`
  --> a_type_written_as_in_other_languages.fn:1:11
   |
 1 | sum : List<Nat> -> Nat
@@ -6,7 +6,7 @@ error: expected `->` or a new line, found `<`
   |
   = help: write a type's arguments in parentheses: `List(…)`
 
-error: expected `->` or a new line, found `|`
+error: expected `->`, `=>` or a new line, found `|`
  --> a_type_written_as_in_other_languages.fn:2:13
   |
 2 | Color = Red | Green

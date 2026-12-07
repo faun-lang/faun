@@ -4,5 +4,5 @@ error: this lambda cannot call the effect `println!`
 4 | said(host, lines) -> lines.map(|line| host.println!(line)).len()
   |                                       ^^^^^^^^^^^^^^^^^^^
   |
-  = note: only a parameter whose name ends in `!` takes an effect
+  = note: only a parameter whose type has `=>` takes an effect
   = help: pass it to a definition with such a parameter, such as `List.each!`

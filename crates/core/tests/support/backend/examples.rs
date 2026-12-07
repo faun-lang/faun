@@ -44,7 +44,7 @@ fn preserves_values_across_list_layouts() {
         let text = format!(
             "import std.host {{Host}}
 
-             main! : Host -> []
+             main! : Host => []
              main!(host) -> (
                n = host.argument_count % 4
                host.exit!(U8.of_nat(held({first}(n)) + held({second}(n)) * 2))
@@ -104,7 +104,7 @@ fn preserves_effect_order_in_recursive_walks() {
     let program = read(
         "import std.host {Host, Stdout, IoError}
 
-         summed! : (Stdout, List(Nat), Nat) -> Result(Nat, IoError)
+         summed! : (Stdout, List(Nat), Nat) => Result(Nat, IoError)
          summed!(_, [], total) -> Ok(total)
          summed!(_, [4, *_], total) -> Ok(total)
          summed!(out, [x, *xs], total) if x % 2 == 0 -> summed!(out, xs, total)
@@ -113,7 +113,7 @@ fn preserves_effect_order_in_recursive_walks() {
            summed!(out, xs, total + x)
          )
 
-         counted! : (Stdout, Nat) -> Result(Nat, IoError)
+         counted! : (Stdout, Nat) => Result(Nat, IoError)
          counted!(out, n) -> (
            total = summed!(out, List.range(n + 3), 0)?
            found = [5, 6].find(|head| head > 5)
@@ -121,7 +121,7 @@ fn preserves_effect_order_in_recursive_walks() {
            Ok(total)
          )
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            tried = counted!(host.stdout, host.argument_count)
            answer = tried.ok_or(99)
@@ -144,7 +144,7 @@ fn reads_optional_greeting_argument() {
     let program = read(
         "import std.host {Host}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            name = host.args.get(1).ok_or(\"world\")
            host.println!(\"Hello, ${name}!\")
@@ -175,7 +175,7 @@ fn reads_wall_clock_epoch_seconds() {
     let program = read(
         "import std.host {Host}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            now = host.wall_clock.now!()
            told = host.println!(\"${now.unix_secs()}\")
@@ -210,7 +210,7 @@ fn keeps_argument_strings_distinct_from_number_lists() {
     let program = read(
         "import std.host {Host}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            name = host.args.get(1).ok_or(\"world\")
            sizes = [name.len(), host.argument_count]
@@ -273,7 +273,7 @@ fn builds_recursive_lists_in_constant_stack() {
            (last, [total, *totals])
          )
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            xs = List.range({length} + host.argument_count - 1)
            (last, totals) = running(odd(xs), 0)
@@ -376,7 +376,7 @@ fn runs_nested_walks_in_constant_stack() {
          skip_innermost([*stack, node], total) if node % 8 == 4 -> skip_innermost(stack, total)
          skip_innermost([*stack, _], total) -> skip_innermost(stack, total + 1)
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            count = {rounds} + host.argument_count - 1
            two = marked(count) + first_past(count, count - 2)
@@ -421,7 +421,7 @@ fn preserves_sums_across_loop_specialization_threshold() {
            below(i + 1, n, total + i * 7919 % 251)
          )
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = {base} + host.argument_count
            down = summed(List.range(n).map(|i| i * 7919 % 251), 0)
@@ -540,7 +540,7 @@ fn indexes_mapped_ranges_and_checks_bounds() {
 
              {}
 
-             main! : Host -> []
+             main! : Host => []
              main!(host) -> (
                n = 3 + host.argument_count
                printed = host.println!(\"{}\")

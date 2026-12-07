@@ -1,6 +1,6 @@
 import std.host {Host}
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   [1, 2].len()
   host.exit!(0)

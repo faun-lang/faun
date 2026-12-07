@@ -10,7 +10,7 @@ use std::convert::Infallible;
 
 use num_bigint::BigUint;
 
-use super::ast::{BinaryOp, Span, UnaryOp};
+use super::ast::{Arrow, BinaryOp, Span, UnaryOp};
 use super::unimported::UnimportedConstructor;
 use super::{ModuleId, Symbol};
 
@@ -76,6 +76,7 @@ pub struct SignatureDecl {
     /// Method lookup and diagnostics still need the source spelling.
     pub spelling: Symbol,
     pub parameters: Vec<Type>,
+    pub arrow: Arrow,
     pub result: Type,
     pub source: SignatureSource,
     pub constraints: Vec<Constraint>,
@@ -85,6 +86,8 @@ pub struct SignatureDecl {
 pub enum SignatureSource {
     Written {
         parameters: Vec<Span>,
+        /// None where an alias gives the whole type.
+        arrow: Option<Span>,
         result: Span,
     },
     /// An `expect` line returns a `Bool`.
@@ -113,7 +116,7 @@ pub enum Constraint {
 pub enum Type {
     Named(Symbol, Vec<Self>),
     Variable(Symbol),
-    Function(Vec<Self>, Box<Self>),
+    Function(Vec<Self>, Arrow, Box<Self>),
     /// An open row also allows tags from the caller.
     Variants(Vec<ConstructorDecl>, bool),
     /// An open record also allows fields from the caller.
@@ -129,7 +132,7 @@ impl Type {
         match self {
             Self::Variable(_) | Self::Hole => Vec::new(),
             Self::Named(_, types) | Self::Tuple(types) => types.iter().collect(),
-            Self::Function(parameters, result) => parameters.iter().chain([&**result]).collect(),
+            Self::Function(parameters, _, result) => parameters.iter().chain([&**result]).collect(),
             Self::Variants(tags, _) => tags.iter().flat_map(|tag| &tag.fields).collect(),
             Self::Record(fields, _) => fields.iter().map(|(_, field)| field).collect(),
         }
@@ -145,9 +148,9 @@ impl Type {
             Self::Variable(_) | Self::Hole => self.clone(),
             Self::Named(name, arguments) => Self::Named(*name, each(arguments)?),
             Self::Tuple(members) => Self::Tuple(each(members)?),
-            Self::Function(parameters, result) => {
+            Self::Function(parameters, arrow, result) => {
                 let parameters = each(parameters)?;
-                Self::Function(parameters, Box::new(child(result)?))
+                Self::Function(parameters, *arrow, Box::new(child(result)?))
             }
             Self::Variants(tags, open) => Self::Variants(
                 tags.iter()
@@ -194,7 +197,6 @@ pub struct Clause {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EffectParameter {
-    pub at: usize,
     pub local: LocalId,
     pub name: Symbol,
 }

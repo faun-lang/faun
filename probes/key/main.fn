@@ -10,7 +10,7 @@ hidden(_, 0, _, count) -> count
 hidden(key, Succ(left), x, count) ->
   hidden(key, left, (x * 5 + 1) % 256, if key == [x] then count + 1 else count)
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   host.println!("${hidden([7], n, 1, 0)}")

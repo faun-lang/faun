@@ -10,7 +10,7 @@ apply(acc, 1) -> acc * 2 % 65521
 apply(acc, 2) -> acc / 2
 apply(acc, _) -> (acc + acc / 3 + 7) % 65521
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   ops = List.range(n).map(|i| (i * 7 + i / 5) % 4)

@@ -9,14 +9,14 @@ below(_, 0) -> False
 below(0, Succ(_)) -> True
 below(Succ(a), Succ(b)) -> below(a, b)
 
-finish! : (Host, Bool, Nat) -> []
+finish! : (Host, Bool, Nat) => []
 finish!(host, True, n) -> (
   a = n + 2
   host.exit!(U8.of_nat(a + n))
 )
 finish!(host, False, _) -> host.exit!(0)
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   one = 1
   two = one + one

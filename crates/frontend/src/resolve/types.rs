@@ -3,6 +3,7 @@ use super::{
     ResolveError, Scope, Symbol, Symbols, TypeBinding, error, h, method_name, repeated,
     resolve_clause, s, similar, twice,
 };
+use crate::ast::Arrow;
 
 pub(super) fn resolve_data(
     module: ModuleId,
@@ -160,6 +161,7 @@ pub(super) fn resolve_signature(
             .iter()
             .map(|&ty| resolve_type(module, ty, ModuleSyntax { source, tree }, scope, symbols))
             .collect::<Result<_, _>>()?,
+        arrow: signature.arrow.map_or(Arrow::Pure, |written| written.arrow),
         result: resolve_type(
             module,
             signature.result,
@@ -169,6 +171,7 @@ pub(super) fn resolve_signature(
         )?,
         source: h::SignatureSource::Written {
             parameters: parameters.iter().map(|&ty| tree[ty].span()).collect(),
+            arrow: signature.arrow.map(|written| written.span),
             result: tree[signature.result].span(),
         },
         constraints: tree[signature.constraints]
@@ -193,11 +196,21 @@ pub(super) fn resolve_constraint(
     scope: &Scope,
     symbols: &mut Symbols,
 ) -> Result<h::Constraint, PassError> {
+    if let s::Constraint::Member {
+        member,
+        arrow: Some(written),
+        ..
+    } = constraint
+        && written.arrow != Arrow::of_name(member.text(source))
+    {
+        return Err(crate::check::wrong_arrow(member.text(source)).at(module, written.span));
+    }
     Ok(match constraint {
         s::Constraint::Member {
             variable,
             member,
             parameters,
+            arrow,
             result,
             ..
         } => h::Constraint::Member {
@@ -210,6 +223,7 @@ pub(super) fn resolve_constraint(
                         written_type(module, ty, ModuleSyntax { source, tree }, scope, symbols)
                     })
                     .collect::<Result<_, _>>()?,
+                arrow.map_or(Arrow::Pure, |written| written.arrow),
                 Box::new(written_type(
                     module,
                     *result,
@@ -383,7 +397,10 @@ fn resolve_type(
             }
         }
         s::Type::Function {
-            parameters, result, ..
+            parameters,
+            arrow,
+            result,
+            ..
         } => Ok(h::Type::Function(
             tree[parameters]
                 .iter()
@@ -397,6 +414,7 @@ fn resolve_type(
                     )
                 })
                 .collect::<Result<_, _>>()?,
+            arrow,
             Box::new(resolve_type(
                 module,
                 result,

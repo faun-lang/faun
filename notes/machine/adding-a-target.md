@@ -14,8 +14,8 @@ run a program.
 ```ruby ignore
 export {write!, exit!}
 
-write! : (Nat, List(U8)) -> Nat
-exit! : U8 -> []
+write! : (Nat, List(U8)) => Nat
+exit! : U8 => []
 ```
 
 `host.fn` is the package's root. What it exports is what a program sees as
@@ -28,17 +28,17 @@ import system {write!, exit!}
 
 export {Host}
 
-start! : (Host -> []) -> []
+start! : (Host => []) => []
 start!(main!) -> main!(Host)
 
 Host : [Host].(
-  println! : (Host, Str) -> {}
+  println! : (Host, Str) => {}
   println!(_, text) -> (
     write!(1, "${text}\n".to_utf8())
     {}
   )
 
-  exit! : (Host, U8) -> []
+  exit! : (Host, U8) => []
   exit!(_, status) -> exit!(status)
 )
 ```

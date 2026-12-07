@@ -1,0 +1,7 @@
+error: this lambda's callback needs a `!` in its name
+ --> a_lambda_names_its_effectful_callback_with_a_bang.fn:8:9
+  |
+8 |   hand!(|word, say| say(word), |_| {})
+  |         ^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: the callback's type has `=>`

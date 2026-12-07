@@ -10,7 +10,7 @@ pixels(width, height) -> List.range(height).fold([], |out, y| List.range(width).
   out.append(level).append(level).append(level).append(255)
 )))
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("100")).ok_or(100)
   out = pixels(n, n)

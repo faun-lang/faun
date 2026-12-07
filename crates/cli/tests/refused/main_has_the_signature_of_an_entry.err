@@ -1,4 +1,4 @@
-error: `main!` needs the signature `main! : Host -> []`
+error: `main!` needs the signature `main! : Host => []`
  --> main_has_the_signature_of_an_entry.fn:2:1
   |
 2 | main!(n) -> n

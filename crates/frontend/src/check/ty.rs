@@ -15,6 +15,7 @@
 //! ([`crate::specialize`]): a compilation's types are few beside its
 //! expressions, and compilations in one process share most of them.
 
+use crate::ast::Arrow;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::{LazyLock, Mutex};
@@ -49,7 +50,7 @@ struct Node {
 #[derive(PartialEq, Eq, Hash)]
 enum Kind {
     Named(Symbol, Box<[Ty]>),
-    Function(Box<[Ty]>, Ty),
+    Function(Box<[Ty]>, Arrow, Ty),
     Variants(Box<[(Symbol, Box<[Ty]>)]>, Option<Ty>),
     Record(Box<[(Symbol, Ty)]>, Option<Ty>),
     Tuple(Box<[Ty]>),
@@ -118,8 +119,22 @@ impl Ty {
     }
 
     #[must_use]
-    pub fn function(parameters: Vec<Self>, result: Self) -> Self {
-        Self::intern(Kind::Function(parameters.into(), result))
+    pub fn function(parameters: Vec<Self>, arrow: Arrow, result: Self) -> Self {
+        Self::intern(Kind::Function(parameters.into(), arrow, result))
+    }
+
+    /// Which arrow a function's type has. Inference does not compare it: a
+    /// pure function goes where an effect may, so `second_class` checks it
+    /// where functions are passed.
+    #[must_use]
+    pub const fn arrow(self) -> Arrow {
+        match self.0 {
+            Repr::Interned(Node {
+                kind: Kind::Function(_, arrow, _),
+                ..
+            }) => *arrow,
+            _ => Arrow::Pure,
+        }
     }
 
     #[must_use]
@@ -178,7 +193,7 @@ impl Ty {
             Repr::Rigid(index) => View::Rigid(index),
             Repr::Interned(node) => match &node.kind {
                 Kind::Named(name, arguments) => View::Named(*name, arguments),
-                Kind::Function(parameters, result) => View::Function(parameters, *result),
+                Kind::Function(parameters, _, result) => View::Function(parameters, *result),
                 Kind::Variants(tags, tail) => View::Variants(tags, *tail),
                 Kind::Record(fields, tail) => View::Record(fields, *tail),
                 Kind::Tuple(members) => View::Tuple(members),
@@ -234,7 +249,7 @@ impl Kind {
     fn parts(&self) -> Vec<Ty> {
         match self {
             Self::Named(_, parts) | Self::Tuple(parts) => parts.to_vec(),
-            Self::Function(parameters, result) => {
+            Self::Function(parameters, _, result) => {
                 parameters.iter().copied().chain([*result]).collect()
             }
             Self::Variants(tags, tail) => tags
@@ -293,7 +308,7 @@ enum Wire {
     Var(u32),
     Rigid(u32),
     Named(Symbol, Vec<Ty>),
-    Function(Vec<Ty>, Ty),
+    Function(Vec<Ty>, Arrow, Ty),
     Variants(Vec<(Symbol, Vec<Ty>)>, Option<Ty>),
     Record(Vec<(Symbol, Ty)>, Option<Ty>),
     Tuple(Vec<Ty>),
@@ -305,7 +320,9 @@ impl Serialize for Ty {
             View::Var(index) => Wire::Var(index),
             View::Rigid(index) => Wire::Rigid(index),
             View::Named(name, arguments) => Wire::Named(name, arguments.to_vec()),
-            View::Function(parameters, result) => Wire::Function(parameters.to_vec(), result),
+            View::Function(parameters, result) => {
+                Wire::Function(parameters.to_vec(), self.arrow(), result)
+            }
             View::Variants(tags, tail) => Wire::Variants(
                 tags.iter()
                     .map(|(name, fields)| (*name, fields.to_vec()))
@@ -325,7 +342,7 @@ impl<'de> Deserialize<'de> for Ty {
             Wire::Var(index) => Self::var(index),
             Wire::Rigid(index) => Self::rigid(index),
             Wire::Named(name, arguments) => Self::named(name, arguments),
-            Wire::Function(parameters, result) => Self::function(parameters, result),
+            Wire::Function(parameters, arrow, result) => Self::function(parameters, arrow, result),
             Wire::Variants(tags, tail) => Self::variants(tags, tail),
             Wire::Record(fields, tail) => Self::record(fields, tail),
             Wire::Tuple(members) => Self::tuple(members),

@@ -34,7 +34,7 @@ const RUNNING: &[Program] = &[
 
          widest(Row(sizes)) -> sizes.max().ok_or(Size(0))
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            tree = [Node([Leaf(1), Leaf(5)]), Node([Leaf(2), Node([])])].max()
            rows = Row([Size(1), Size(9)]) > Row([Size(8), Size(2)])
@@ -76,7 +76,7 @@ const RUNNING: &[Program] = &[
          total = [Sum(4), Sum(5)].sum()
          covered = covers([Tile(Square(6))])
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            Size(size) = largest.ok_or(Size(0))
            Sum(sum) = total
@@ -101,7 +101,7 @@ const RUNNING: &[Program] = &[
            until(Date(a), Date(b)) -> b - a
          )
          
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(U8.of_nat(Monday.until(Friday) * 10 + Date(3).since(Date(5))))",
         expected: 112,
     },
@@ -111,7 +111,7 @@ const RUNNING: &[Program] = &[
          
          odd(n, stop) -> if n == 0 | stop > 5 then 2 else even(n - 1, stop)
          
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(U8.of_nat(even(4, 2) * 10 + odd(4, 9)))",
         expected: 12,
     },
@@ -124,7 +124,7 @@ const RUNNING: &[Program] = &[
            _ then 0
          )
          
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.args.len()
            host.exit!(U8.of_nat(bucket(n + 69) * 10 + bucket(n + 199) + bucket(n)))
@@ -141,7 +141,7 @@ const RUNNING: &[Program] = &[
          f(70) -> 5
          f(Succ(n)) -> if n > 100 then 7 else n % 50
          
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            k = host.args.len()
            host.exit!(U8.of_nat(f(k - 1) + f(k + 1999) * 10 + f(k + 69) * 20 + f(k + 9) + f(k + 300)))
@@ -155,7 +155,7 @@ const RUNNING: &[Program] = &[
            foo(_, _) -> 6
          )
          
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(U8.of_nat(B(1).foo(B(2))))",
         expected: 6,
     },
@@ -173,7 +173,7 @@ const RUNNING: &[Program] = &[
          made : (Nat, a) -> a where a.from_nat : Nat -> Result(a, e)
          made(n, otherwise) -> a.from_nat(n).ok_or(otherwise)
          
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            level = made(7, Level(1)).rung() + made(12, Level(1)).rung()
            byte = made(200, U8.wrap(1)).to_nat() + made(300, U8.wrap(1)).to_nat()
@@ -190,7 +190,7 @@ const RUNNING: &[Program] = &[
          lowered : a -> a where a.add : (a, a) -> a, a.from_nat : Nat -> Result(a, e), a.neg : a -> a
          lowered(x) -> x + -3
          
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(bumped(U8.wrap(4)) + U8.wrap(bumped(10) + lowered(-1).abs()))",
         expected: 24,
     },
@@ -204,7 +204,7 @@ const RUNNING: &[Program] = &[
          count : Node -> Nat
          count(_) -> 0
          
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(9)",
         expected: 9,
     },
@@ -221,7 +221,7 @@ const RUNNING: &[Program] = &[
          f([*_, a0]) -> 1 * 10 + a0
          f([]) -> 0
          
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.args.len()
            host.exit!(U8.of_nat(f([n, 2, 3]) + f([n]) + f([]) + f([n, 1, 1, 1, 1, 1, 1, 1, 1, 1])))
@@ -253,7 +253,7 @@ const RUNNING: &[Program] = &[
          g(x) if x is Some(y) & y == 17 -> 17
          g(_) -> 50
          
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.args.len()
            host.exit!(U8.of_nat(g(Some(n + 4)) + g(Some(n + 40)) + g(None)))
@@ -266,7 +266,7 @@ const RUNNING: &[Program] = &[
          h(a, b) if (a is True | b is True) & (a is True | b is True) & (a is True | b is True) & (a is True | b is True) & (a is True | b is True) & (a is True | b is True) -> 7
          h(_, _) -> 3
          
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.args.len()
            host.exit!(U8.of_nat(h(n == 1, False) * 10 + h(False, n == 2)))
@@ -304,7 +304,7 @@ const RUNNING: &[Program] = &[
            else 50
          )
          
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.args.len()
            host.exit!(U8.of_nat(pick(Some(n + 6)) + pick(Some(n + 60)) + pick(None)))
@@ -351,7 +351,7 @@ const RUNNING: &[Program] = &[
            worked(xs, i + 1, count, n)
          )
          
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(U8.of_nat(work([1, 2, 3], host.args.len())))",
         expected: 31,
     },
@@ -363,7 +363,7 @@ const RUNNING: &[Program] = &[
            [x, *rest] then w(rest, built.append(x + 1))
          )
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(U8.of_nat(w([1, 2, 3].take(host.args.len() + 1), [])))",
         expected: 2,
     },
@@ -380,7 +380,7 @@ const RUNNING: &[Program] = &[
          w : (Nat, Nat) -> Nat
          w(a, _) -> d(a + 1)
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            k = host.args.len()
            host.exit!(U8.of_nat(w(k, k) / 65536))
@@ -399,7 +399,7 @@ const RUNNING: &[Program] = &[
          leaves(Leaf(_)) -> 1
          leaves(Node(children)) -> children.fold(0, |sum, child| sum + leaves(child))
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            tree = Node([Leaf(\"a\"), Node([Leaf(\"b\"), Leaf(\"c\")])])
            host.exit!(U8.of_nat(size(\"s\", 3) * 10 + leaves(tree)))
@@ -411,7 +411,7 @@ const RUNNING: &[Program] = &[
         source: "forever : Nat -> Nat
          forever(n) -> forever(n + 1)
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.args.len()
            order = n.cmp(n + 1) | forever(n).cmp(0)
@@ -421,7 +421,7 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "a list of words mapped, written without asking, is read after as it was",
-        source: "main! : Host -> []
+        source: "main! : Host => []
          main!(host) -> (
            n = host.args.len()
            xs = [U32.of_nat(n), U32.of_nat(n + 1), U32.of_nat(n + 2)]
@@ -439,7 +439,7 @@ const RUNNING: &[Program] = &[
          )
          pass([]) -> []
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.args.len()
            xs = [n, n + 1, n + 2]
@@ -457,7 +457,7 @@ const RUNNING: &[Program] = &[
          )
          pass([]) -> []
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.args.len()
            ys = pass([n, n + 1, n + 2]).map(|y| y * 2)
@@ -467,7 +467,7 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "a list mapped is read after as it was",
-        source: "main! : Host -> []
+        source: "main! : Host => []
          main!(host) -> (
            n = host.args.len()
            xs = [n, n + 1, n + 2]
@@ -478,7 +478,7 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "a list nothing else holds is mapped where it lies",
-        source: "main! : Host -> []
+        source: "main! : Host => []
          main!(host) -> (
            n = host.args.len()
            ys = [n, n + 1, n + 2].map(|x| x * 2)
@@ -488,7 +488,7 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "a list mapped with a running state keeps the state and the order",
-        source: "main! : Host -> []
+        source: "main! : Host => []
          main!(host) -> (
            n = host.args.len()
            (total, ys) = [n, n + 1, n + 2].map_accum(0, |s, x| (s + x, s))
@@ -507,7 +507,7 @@ const RUNNING: &[Program] = &[
          hop : Nat -> Nat
          hop(m) -> step(Succ(Succ(m)))
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(U8.of_nat(step(0)))",
         expected: 7,
     },
@@ -519,7 +519,7 @@ const RUNNING: &[Program] = &[
          code(2000) -> 3
          code(_) -> 0
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(U8.of_nat(code(95) * 27 + code(2000) * 9 + code(13) * 3 + code(7)))",
         expected: 84,
     },
@@ -530,13 +530,13 @@ const RUNNING: &[Program] = &[
          sign(40) -> 6
          sign(_) -> 7
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(U8.of_nat(sign(-40) * 25 + sign(40) * 5 + sign(-39)))",
         expected: 162,
     },
     Program {
         name: "a type nothing pins is Nat",
-        source: "main! : Host -> []
+        source: "main! : Host => []
          main!(host) -> host.exit!(U8.of_nat([].len() + [[], []].len()))",
         expected: 2,
     },
@@ -545,7 +545,7 @@ const RUNNING: &[Program] = &[
         source: "twice : Nat -> Nat
          twice(n) -> n * 2
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            doubled = [1, 2].map(twice).fold(0, |s, x| s + x)
            wrapped = [3].map(Ok).map(|r| r.ok_or(0)).fold(0, |s, x| s + x)
@@ -570,7 +570,7 @@ const RUNNING: &[Program] = &[
          total : Numbers -> Nat
          total(xs) -> xs.fold(0, |s, x| s + x)
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(U8.of_nat(cat(5).ok_or(0) + sum({x: 1, y: 2}) + total([4])))",
         expected: 12,
     },
@@ -589,7 +589,7 @@ const RUNNING: &[Program] = &[
          swap : Pair(a, b) -> Pair(b, a)
          swap((x, y)) -> (y, x)
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            edges = [{target: 4, weight: 30}, {target: 2, weight: 7}]
            (named, _) = swap((1, \"a\"))
@@ -603,7 +603,7 @@ const RUNNING: &[Program] = &[
         source: "bit : Bool -> Nat
          bit(b) -> b.to_nat()
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.args.len() + 2
            a = bit(n < 5) + bit(n <= 3) * 2 + bit(n > 3) * 4 + bit(n >= 3) * 8
@@ -621,7 +621,7 @@ const RUNNING: &[Program] = &[
            cmp(_, _) -> Eq
          )
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(U8.of_nat((Small < Large).to_nat() + (Large <= Small).to_nat() * 2))",
         expected: 1,
     },
@@ -652,7 +652,7 @@ const RUNNING: &[Program] = &[
          code(Err(SomethingElse)) -> 101
          code(Err(Blah)) -> 102
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(U8.of_nat(code(foo(5)) + code(foo(1)) + code(foo(0)) + code(inline(3)) - 190))",
         expected: 31,
     },
@@ -662,7 +662,7 @@ const RUNNING: &[Program] = &[
          half(n) if n % 2 == 0 -> Ok(n / 2)
          half(_) -> Err(Odd)
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            halves = [2, 4].map(|n| Ok(half(n)? + 1))
            host.exit!(U8.of_nat(halves.map(|r| r.ok_or(0)).fold(0, |s, x| s + x)))
@@ -690,7 +690,7 @@ const RUNNING: &[Program] = &[
          subtract((Succ(m), 0)) -> Succ(m)
          subtract((Succ(m), Succ(n))) -> subtract((m, n))
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            (flag, n) = swap((3, True))
            user = {name: 7, age: 30, city: 2}
@@ -715,7 +715,7 @@ const RUNNING: &[Program] = &[
          paired([(key, v), (==key, w), *_]) -> v + w
          paired(_) -> 0
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.args.len()
            two = doubled([n, n]).select(1, 0) + doubled([n, n + 1]).select(10, 0)
@@ -743,7 +743,7 @@ const RUNNING: &[Program] = &[
          probe(n, lo, mid, hi) if mid * mid <= n -> bisect(n, mid, hi)
          probe(n, lo, mid, _) -> bisect(n, lo, mid)
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.args.len()
            host.exit!(U8.of_nat((upto(n, 5) + countdown(n + 2, 0) + bisect(n + 15, 0, n + 16)) % 64))
@@ -766,7 +766,7 @@ const RUNNING: &[Program] = &[
          settle(xs, i, top, n) if i < top & top < n -> sift(xs.exchange(i, top).ok_or(xs), top, n)
          settle(xs, _, _, _) -> xs
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            heap = sift([host.args.len(), 9, 4, 7, 8], 0, 5)
            host.exit!(U8.of_nat((at(heap, 0) * 10 + at(heap, 1)) % 128))
@@ -804,7 +804,7 @@ const RUNNING: &[Program] = &[
          kept([x, *rest]) -> x + kept(rest.filter(|y| y > x).reverse())
          kept([]) -> 0
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            xs = [host.args.len(), 2, 3]
            walked = walk(xs).fold(0, |sum, x| sum + x)
@@ -840,7 +840,7 @@ const RUNNING: &[Program] = &[
          halvings(0) -> 0
          halvings(n) -> 1 + halvings(n / 2)
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            xs = [5, host.args.len(), 4, 2, 3]
            sorted = sort(xs)
@@ -873,7 +873,7 @@ const RUNNING: &[Program] = &[
          halved(n, _, middle, high) if n >= middle * middle -> narrow(n, middle, high)
          halved(n, low, middle, _) -> narrow(n, low, middle)
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.args.len()
            host.exit!(U8.of_nat(digits(12345 * n, 0) + below(n, 1000, 1) + hundreds(n, 1000, 1) + narrow(50 * n, 0, 64)))
@@ -911,7 +911,7 @@ const RUNNING: &[Program] = &[
          read(Found(seen, rest)) -> seen + skipped(rest)
          read(NotFound) -> 0
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.args.len()
            (total, _) = value([0, 2, n, 3, 1]).ok_or((0, []))
@@ -937,7 +937,7 @@ const RUNNING: &[Program] = &[
          value(Found(n)) -> n
          value(Bad(n)) -> n
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(U8.of_nat(value(scanned(host.args.len() + 2)) % 64))",
         expected: 3,
     },
@@ -950,7 +950,7 @@ const RUNNING: &[Program] = &[
 
          count(config) -> config.rest.len() + config.size
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(U8.of_nat((count({rest: [1, 2], size: 4}) + Args(3).rest) % 64))",
         expected: 9,
     },
@@ -964,7 +964,7 @@ const RUNNING: &[Program] = &[
          bump : Step
          bump(n) -> n + 3
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(U8.of_nat(twice(bump, host.args.len()) % 64))",
         expected: 7,
     },
@@ -977,7 +977,7 @@ const RUNNING: &[Program] = &[
          step : Nat -> (Nat, Memo)
          step(n) -> (n + 1, Memo([n, n]))
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            (value, Memo(entries)) = step(host.args.len())
            Pair(left, right) = Pair(value, 10)
@@ -995,7 +995,7 @@ const RUNNING: &[Program] = &[
          wide : U16 -> U16
          wide(w) -> w * 300
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(U8.of_nat(byte(10).to_nat() + wide(300).to_nat() % 256 + (0 - U64.of_nat(1)).to_nat() % 7))",
         expected: 149,
     },
@@ -1012,7 +1012,7 @@ const RUNNING: &[Program] = &[
 
          said = (t + t).to_str().len()
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            both = if byte.to_nat() + nat == 400 then 100 else 0
            host.exit!(U8.of_nat(said + (n + n).to_str().len() * 10 + (half + half).to_str().len() * 40 + both))
@@ -1024,7 +1024,7 @@ const RUNNING: &[Program] = &[
         source: "make(n) -> {n: n, k: 1, low: -2, half: 0.5}
          keep(f) -> {call: f, k: 1}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            x = make(3)
            y = keep(4)
@@ -1035,9 +1035,9 @@ const RUNNING: &[Program] = &[
     Program {
         name: "a numeral a generic receiver's method takes is what the method takes where the receiver is known",
         source: "Quiet : [Quiet(Host)].(
-           println! : (Quiet, Str) -> {}
+           println! : (Quiet, Str) => {}
            println!(Quiet(_), _) -> {}
-           exit! : (Quiet, Nat) -> []
+           exit! : (Quiet, Nat) => []
            exit!(Quiet(host), code) -> host.exit!(U8.of_nat(code + 40))
          )
 
@@ -1052,9 +1052,9 @@ const RUNNING: &[Program] = &[
     Program {
         name: "a numeral reaches the type a bound takes through two calls",
         source: "Quiet : [Quiet(Host)].(
-           println! : (Quiet, Str) -> {}
+           println! : (Quiet, Str) => {}
            println!(Quiet(_), _) -> {}
-           exit! : (Quiet, Nat) -> []
+           exit! : (Quiet, Nat) => []
            exit!(Quiet(host), code) -> host.exit!(U8.of_nat(code + 40))
          )
 
@@ -1065,7 +1065,7 @@ const RUNNING: &[Program] = &[
            bail!(host, 4)
          )
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> if host.args.len() == 1 then fail!(host, \"x\") else fail!(Quiet(host), \"q\")",
         expected: 5,
     },
@@ -1076,7 +1076,7 @@ const RUNNING: &[Program] = &[
            Ok(n)
          )
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(U8.of_nat(second({words: [\"a\", \"7\"]}).ok_or(0) + second({words: [\"a\"]}).ok_or(10)))",
         expected: 17,
     },
@@ -1093,19 +1093,19 @@ const RUNNING: &[Program] = &[
            x), x)
          )
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(U8.of_nat(assigned(1) + called(1) * 10))",
         expected: 66,
     },
     Program {
         name: "values say themselves as text",
-        source: "main! : Host -> []
+        source: "main! : Host => []
          main!(host) -> host.exit!(U8.of_nat(1234.to_str().len() + (-56).to_str().len() * 10 + True.to_str().concat(\"x\").len() * 100))",
         expected: 22,
     },
     Program {
         name: "a splice is its value's text",
-        source: "main! : Host -> []
+        source: "main! : Host => []
          main!(host) -> (
            n = host.args.len() + 41
            host.exit!(U8.of_nat(\"n is ${n}, big ${n > 3}, neg ${-7}!\".len() + \"${n}${n}\".len() * 10))
@@ -1117,7 +1117,7 @@ const RUNNING: &[Program] = &[
         source: "bit : Bool -> Nat
          bit(b) -> b.to_nat()
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(U8.of_nat(bit(\"apple\" < \"banana\") + bit(\"ab\" < \"a\") * 2 + bit(\"x\" == \"x\") * 4))",
         expected: 5,
     },
@@ -1130,7 +1130,7 @@ const RUNNING: &[Program] = &[
            a.add : (a, a) -> a
          total(values) -> values.fold(a.zero, |sum, value| sum.add(value))
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            a = double(3) + double(U8.of_nat(200)).to_nat()
            b = [1, 2, 3].sum() + (-10 + [-1, -2].sum()).abs() + total([4, 5])
@@ -1157,7 +1157,7 @@ const RUNNING: &[Program] = &[
          nested(Err(\"x\")) -> 2
          nested(_) -> 3
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(U8.of_nat(verb(\"put\") + verb(\"post\") * 10 + bytes(255) + bytes(150) + bytes(3) + nested(Ok(7)) + nested(Err(\"x\")) * 10))",
         expected: 113,
     },
@@ -1167,7 +1167,7 @@ const RUNNING: &[Program] = &[
          weigh(True, n) -> n
          weigh(False, _) -> 0
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            same = weigh((1, \"a\") == (1, \"a\"), 1) + weigh({x: 1, y: [2, 3]} == {y: [2, 3], x: 1}, 2)
            differ = weigh((1, 2) != (1, 3), 4) + weigh({x: 1, y: [2]} == {x: 1, y: [3]}, 64)
@@ -1200,7 +1200,7 @@ const RUNNING: &[Program] = &[
          bit : Bool -> Nat
          bit(b) -> b.to_nat()
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            p = Point({x: 1, y: 2})
            points = bit(p == Point({y: 2, x: 1})) + bit(p != Point({x: 1, y: 3})) * 2 + bit(p.to_str() == \"{x: 1, y: 2}\") * 4
@@ -1241,7 +1241,7 @@ const RUNNING: &[Program] = &[
          measure : a -> Nat where Sized(a)
          measure(x) -> x.size()
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(U8.of_nat(total([1, 2, 3]) + total([-4, -5]).abs() + tally([7, 8], \"e\") + measure(Crate(20))))",
         expected: 37,
     },
@@ -1257,7 +1257,7 @@ const RUNNING: &[Program] = &[
            x.name : x -> Str
          row(items) -> items.fold(0, |total, item| total + item.name().len())
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(U8.of_nat(row([Person(\"ab\"), Person(\"cde\")])))",
         expected: 5,
     },
@@ -1269,7 +1269,7 @@ const RUNNING: &[Program] = &[
            -k
          )
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = 2
              + 3
@@ -1298,7 +1298,7 @@ const RUNNING: &[Program] = &[
          opens([1 | 2, *_] | [_, 3, *_]) -> 1
          opens(_) -> 0
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            sizes = size(Circle(3)) + size(Square(4)) + size(Dot)
            buckets = bucket(0) + bucket(2) * 10 + bucket(7) * 100
@@ -1323,7 +1323,7 @@ const RUNNING: &[Program] = &[
          bit : Bool -> Nat
          bit(b) -> b.to_nat()
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            tags = bit(kind(3) == Small) + bit(kind(30) == Big(30)) * 2 + bit(kind(30) != Big(31)) * 4
            printed = bit(\"${kind(30)} ${kind(1)}\" == \"Big(30) Small\") * 8
@@ -1346,7 +1346,7 @@ const RUNNING: &[Program] = &[
          double : Nat -> Nat
          double(n) -> n * 2
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            counted = vowels(['a', 'b', 'e'])
            wrapped = shifted(1, double)
@@ -1364,7 +1364,7 @@ const RUNNING: &[Program] = &[
          ends([only]) -> only
          ends([*front, a, b]) -> front.len() * 50 + a * 10 + b
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.args.len()
            host.exit!(U8.of_nat(ends([n, 2, 3, n + 3]) + ends([n + 6]) + ends([])))
@@ -1381,7 +1381,7 @@ const RUNNING: &[Program] = &[
          kind([x, *_]) -> x + 100
          kind([]) -> 3
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.args.len()
            host.exit!(U8.of_nat(kind([n, 0]) + kind([n + 4, n, n]) + kind([n, n]) + kind([])))
@@ -1396,7 +1396,7 @@ const RUNNING: &[Program] = &[
          shape([first, second, *middle, y, z]) -> first + second + middle.len() * 20 + y * 10 + z
          shape(_) -> 0
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.args.len()
            host.exit!(U8.of_nat(shape([n, 2, 3, 4, 5, n + 6]) + shape([n, 2, 3]) + shape([n, 2, 3, 4])))
@@ -1419,7 +1419,7 @@ const RUNNING: &[Program] = &[
          beside(([*, x], y)) -> x * y
          beside(_) -> 0
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.args.len()
            digit = if ends_in_digit(['a', 'b', '7']) then 1 else 0
@@ -1435,7 +1435,7 @@ const RUNNING: &[Program] = &[
         source: "spin : Nat -> Bool
          spin(n) -> spin(n)
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.args.len()
            yes = n < 100
@@ -1455,7 +1455,7 @@ const RUNNING: &[Program] = &[
          both(a, f) -> a & f(a)
          either(a, f) -> a | f(a)
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.args.len()
            yes = n < 100
@@ -1490,7 +1490,7 @@ const RUNNING: &[Program] = &[
          bit : Bool -> Nat
          bit(b) -> b.to_nat()
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            wide = bit(n == 233) + bit(w == 233) * 2 + bit(accented(U32.of_nat(233))) * 4
            bytes = bit(a == 97) * 8 + bit(lower('q')) * 16 + bit(\"q\".to_utf8() == ['q']) * 32
@@ -1500,7 +1500,7 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "a branch that never answers takes the type of the other, which answers here",
-        source: "main! : Host -> []
+        source: "main! : Host => []
          main!(host) -> (
            n = if host.args.len() > 0 then 3 else host.exit!(2)
            host.exit!(U8.of_nat(n))
@@ -1509,7 +1509,7 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "a branch that never answers takes the type of the other, and ends the program",
-        source: "main! : Host -> []
+        source: "main! : Host => []
          main!(host) -> (
            n = if host.args.len() > 1 then 3 else host.exit!(2)
            host.exit!(U8.of_nat(n))
@@ -1518,7 +1518,7 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "an arm whose block never answers takes the type of the arm that does",
-        source: "main! : Host -> []
+        source: "main! : Host => []
          main!(host) -> (
            text = if host.args.len() > 1 then \"forty\" else \"42\"
            v = Nat.from_str(text) is (
@@ -1534,7 +1534,7 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "an arm that never answers ends the program with the status it is given",
-        source: "main! : Host -> []
+        source: "main! : Host => []
          main!(host) -> (
            text = if host.args.len() > 0 then \"forty\" else \"42\"
            v = Nat.from_str(text) is (
@@ -1547,13 +1547,13 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "a leaving line returning what never answers meets the clause's answer",
-        source: "port! : (Host, Str) -> Nat
+        source: "port! : (Host, Str) => Nat
          port!(host, text) -> (
            Nat.from_str(text) is Ok(n) else return host.exit!(2)
            n
          )
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            good = port!(host, \"8\")
            bad = port!(host, \"eight\")
@@ -1563,18 +1563,18 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "nested branches that never answer, and a helper that never answers",
-        source: "fail! : (Host, Nat) -> []
+        source: "fail! : (Host, Nat) => []
          fail!(host, status) -> (
            printed = host.print!(\"failed\")
            host.exit!(U8.of_nat(status))
          )
 
-         pick! : (Host, Nat) -> Nat
+         pick! : (Host, Nat) => Nat
          pick!(host, n) -> if n > 3 then n * 10 else if n > 1 then fail!(host, n) else host.exit!(9)
 
          unsigned!(host, n) -> if n == 0 then fail!(host, 5) else n + 1
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.args.len()
            a = pick!(host, n + 3)
@@ -1593,7 +1593,7 @@ const RUNNING: &[Program] = &[
            total / count
          )
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(U8.of_nat(f([1, 2]) * 10 + mean([2, 4])))",
         expected: 23,
     },
@@ -1603,7 +1603,7 @@ const RUNNING: &[Program] = &[
          more(x) -> ones(x) + 3
          chain(x) -> x.map(|_| 1).map(|n| n + 1).sum()
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(U8.of_nat(more([1, 2]) * 10 + chain([1, 2])))",
         expected: 54,
     },
@@ -1626,7 +1626,7 @@ const RUNNING: &[Program] = &[
          bytes : List(U8)
          bytes = [200, 100]
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            signed = below([1, 2]) == -4 & mean([-20, 10]) == -5
            host.exit!(if signed then byte([1, 2]) * 10 + mean(bytes) else 0)
@@ -1651,7 +1651,7 @@ const RUNNING: &[Program] = &[
          digit(cell) -> cell.digit(|_| 49)
          weigh(items) -> items.map(|_| 200).sum()
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            right = digit(Cell(1)) & weigh([1, 2]) == 400
            host.exit!(if right then weigh(Bytes([1, 2])) else 0)
@@ -1676,7 +1676,7 @@ const RUNNING: &[Program] = &[
 
          shown(x) -> x.map(|_| 1).sum().to_str()
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(if shown([1, 2]) == "2" then 1 else 0)"#,
         expected: 1,
     },
@@ -1689,7 +1689,7 @@ const RUNNING: &[Program] = &[
          single : List(Nat) -> F32
          single(x) -> decimal(x)
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            integer = negative([1, 2]) == -2
            double = decimal([1, 2]) == F64.of_decimal(30, 1) & both([1, 2]) == -3.0
@@ -1720,7 +1720,7 @@ const RUNNING: &[Program] = &[
          byte : List(Str) -> U8
          byte(x) -> named(x)
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            naturals = tuple([1, 2]) == 6 & record([2, 4]) == 3 & tag([0, 2]) == 12
            wrapped = record(bytes) == 22 & named(["a", "b"]) == 502
@@ -1749,7 +1749,7 @@ fn drop_past_end_is_empty() {
         r"
         import std.host {Host}
 
-        main! : Host -> []
+        main! : Host => []
         main!(host) -> (
           big = List.range(100 + host.args.len()).map(|n| n % 7)
           ys = big.drop(110).append(9).append(3)
@@ -1771,7 +1771,7 @@ fn wrapping_uses_projection() {
           to_nat(Count(n)) -> n
         )
 
-        main! : Host -> []
+        main! : Host => []
         main!(host) -> host.exit!(U8.wrap(Count(299 + host.args.len())))
         ",
     );

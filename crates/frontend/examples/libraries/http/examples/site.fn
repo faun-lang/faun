@@ -24,7 +24,7 @@ Site = {files: Files, counts: Counts}
 # How many requests have come, and for which paths.
 Counts = {requests: Nat, paths: Map(Str, Nat)}
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   port = U16.from_str(host.args.get(1).ok_or("8080"))
   status = started!(host, port)
@@ -32,7 +32,7 @@ main!(host) -> (
 )
 
 # Serve on `port`, or say why there is no such port.
-started! : (Host, Result(U16, [Malformed, TooBig])) -> U8
+started! : (Host, Result(U16, [Malformed, TooBig])) => U8
 started!(host, Ok(port)) -> (
   host.println!("serving http://127.0.0.1:${port}")
   (site, status) = serve!(host, {ip: Ip.loopback, port}, {files: host.files, counts: {requests: 0, paths: Map.empty}}, route!)
@@ -45,14 +45,14 @@ started!(host, Err(_)) -> (
 )
 
 # The site after counting `request`, and what it returns.
-route! : (Site, Request) -> (Site, Response)
+route! : (Site, Request) => (Site, Response)
 route!(site, request) -> (
   now = {files: site.files, counts: counted(site.counts, request)}
   response = answered!(now, request)
   (now, response)
 )
 
-answered! : (Site, Request) -> Response
+answered! : (Site, Request) => Response
 answered!(site, {method: Get, segments: ["stats"], *}) -> json(200, stats(site.counts))
 answered!(_, request is {method: Get, segments: ["hello", name], *}) -> greeted(request, name)
 answered!(site, {method: Get, segments: [], *}) -> served!(site.files, "index.html")
@@ -61,14 +61,14 @@ answered!(_, {method: Get, *}) -> not_found
 answered!(_, _) -> with_header(text(405, "only GET\n"), "Allow", "GET")
 
 # The file `name`, read whole, or not found.
-served! : (Files, Str) -> Response
+served! : (Files, Str) => Response
 served!(files, name) -> (
   opened = files.open!(name, Read)
   read = contents!(opened)
   found(name, read)
 )
 
-contents! : Result(File, OpenError) -> Result(List(U8), [Unread])
+contents! : Result(File, OpenError) => Result(List(U8), [Unread])
 contents!(Ok(file)) -> (
   read = file.read_to_end!()
   _ = file.close!()

@@ -15,7 +15,7 @@ last_byte : List(U8) -> U8
 last_byte([]) -> 0
 last_byte([*_, last]) -> last
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = host.argument_count
   ended = ends([n, 0])

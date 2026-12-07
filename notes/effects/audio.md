@@ -28,10 +28,10 @@ directly.
 stream of frames, exactly like `Stdout`:
 
 ```faun
-Audio.open_output! : (Audio, Format) -> Result(AudioOut, [NoDevice, Unsupported, Other(Nat)])
-AudioOut.write! : (AudioOut, Samples) -> Result(Nat, [Disconnected, Other(Nat)])  # frames taken
-AudioOut.drain! : AudioOut -> Result({}, ...)     # wait until everything queued has played
-AudioOut.close! : AudioOut -> Result({}, ...)
+Audio.open_output! : (Audio, Format) => Result(AudioOut, [NoDevice, Unsupported, Other(Nat)])
+AudioOut.write! : (AudioOut, Samples) => Result(Nat, [Disconnected, Other(Nat)])  # frames taken
+AudioOut.drain! : AudioOut => Result({}, ...)     # wait until everything queued has played
+AudioOut.close! : AudioOut => Result({}, ...)
 
 Format : {rate: Nat, channels: Nat}
 Samples = List(F32)                               # interleaved, in -1.0 to 1.0
@@ -47,7 +47,7 @@ Samples = List(F32)                               # interleaved, in -1.0 to 1.0
   actually runs (`AudioOut.format`). Resampling is a Faun library. The sample
   type is fixed to `F32` interleaved, since every modern mixer is float
   internally and a portable contract should pick one.
-- **Time is counted in frames.** `AudioOut.played! : AudioOut -> U64` is the
+- **Time is counted in frames.** `AudioOut.played! : AudioOut => U64` is the
   one clock that stays in sync with what is heard, and A/V sync uses it, never
   the wall clock.
 - **Underruns are counted, not raised.** `AudioOut.underruns! -> Nat`. A
