@@ -160,9 +160,11 @@ Tally : [Empty, Mark(Tally)].(
 product of two tallies of a million marks each is one multiplication.
 
 For a modular power, write `base.pow(exponent) % modulus`. When a
-recognized power is used only by the remainder in the same block, machine
-lowering reduces after each multiplication instead of constructing the
-full power. For a positive modulus the products before reduction are
+recognized power is used only by the remainder in the same block, and is
+not known to fit a word, machine lowering reduces after each multiplication
+instead of constructing the full power. One that fits is worked out whole:
+`2.pow(n) % 18446744073709551616` with `n < 64`, as `U64.shift_left` of one
+comes to, is a shift. For a positive modulus the products before reduction are
 smaller than the square of the modulus. A zero modulus still leaves the
 power unreduced, and a modulus of one gives zero even at exponent zero.
 
