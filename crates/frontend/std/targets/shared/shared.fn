@@ -1,0 +1,11 @@
+# What the targets' packages share: the types a program sees on every target,
+# and code that needs nothing of any system.
+
+package {}
+
+import types
+import arguments
+import streams
+import polling
+
+export {types, arguments, streams, polling}

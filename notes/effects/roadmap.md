@@ -1,7 +1,7 @@
 # Roadmap: from today's host modules to the mature shape
 
 **Status: proposal.** How the current host modules
-(`crates/frontend/std/hosts/*.fn`) compare with the other notes, the small
+(`crates/frontend/std/targets/*/host.fn`) compare with the other notes, the small
 fixes worth making now, and the order to add effects in.
 
 ## Where we are
@@ -44,8 +44,8 @@ routine catalog living in `faun_core`, and no poller or reactor.
 - Linux opens every file with `O_CLOEXEC`.
 - `Handle : [Handle(U32)]`, and `[Handle(U16)]` on sim65, which has 16-bit
   words.
-- What hosts share is written once, over each target's system module: see "The
-  system and the host" in [host-effects.md](../host-effects.md).
+- What needs nothing of a target is in `targets/shared`: see "A target's package"
+  in [host-effects.md](../host-effects.md).
 
 Costs: statuses computed from a `Nat` now pay a real modulo where the machine
 tier can't see the guard that bounds them (up to 44 bytes on WASI in the test
@@ -84,7 +84,7 @@ What each fix was, as proposed:
    size, and nul-termination. `read_chunks!`, `write_rest!`, `read_text!`,
    the runners and the reporting are already generic over `where` bounds and
    could live in one shared module. The loader resolves imports relative to
-   the importing package, so a shared `hosts/streams.fn` looks possible. I
+   the importing package, so a shared `streams.fn` looks possible. I
    haven't tried it.
 
 ## Effects to add next
@@ -96,7 +96,7 @@ A useful discovery: **filling a buffer and parsing it in Faun covers
 structured results.** Linux's `statx` and `getdents64`, and WASI's
 `path_filestat_get` and `fd_readdir`, all write a struct or a run of records
 into caller memory. That is `Returns::Filled`, the shape `read!` already
-uses. Each target's system module parses its own layout.
+uses. Each target's `system.fn` parses its own layout.
 
 ### 1. Entropy
 
@@ -115,7 +115,7 @@ the bytes come from, so the method names only what it returns.
 - **Failure is a value.** Faun has no panics, so the one tag is returned
   rather than the program aborted. It is rare: a sandbox rejecting the call, or
   a WASI runner that has no generator.
-- **The loop is in Faun.** `drawing!` in `hosts/entropy.fn` draws until it has
+- **The loop is in Faun.** `drawing!` in each `entropy.fn` draws until it has
   `count`, since Linux may answer fewer than asked past 256 bytes, and a
   draw returning none where some were asked is `EntropyUnavailable` rather
   than a reason to ask forever. Nothing is buffered between draws.

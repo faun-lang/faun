@@ -189,7 +189,7 @@ fn print_statements(count: usize) -> String {
 
 /// Time each phase at its best of several runs, and print them.
 fn benchmark(name: &str, entry: &Path) {
-    let host = faun_frontend::standard_path().with_file_name("hosts/x86_64-linux.fn");
+    let host = faun_frontend::standard_path().with_file_name("targets/x86_64-linux/host.fn");
     let load = || modules::load_program(entry, faun_frontend::standard_path(), &host);
     if let Err(diagnostic) = load()
         .map_err(|error| error.to_string())

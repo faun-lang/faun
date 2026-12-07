@@ -895,24 +895,26 @@ mod tests {
             crate::modules::load_program(&entry, crate::standard_path(), &crate::test_host())
                 .unwrap();
         let main = crate::host::Main::find_in(&loaded).unwrap().unwrap();
-        let crate::Checked { program: typed, cx } = crate::checked_for_test(&entry);
-        crate::host::check_application_abi(&typed, &cx, &main).unwrap();
-        let specialized = specialize::monomorphize_package(&typed, &cx, Some(&main)).unwrap();
+        let crate::Checked {
+            program: mut typed,
+            mut cx,
+        } = crate::checked_for_test(&entry);
+        let entry = crate::host::start(&mut typed, &mut cx, &main).unwrap();
+        let specialized = specialize::monomorphize_package(&typed, &cx, Some(entry)).unwrap();
         crate::second_class::check(&specialized, &cx).unwrap();
         let program = crate::callbacks::lower(specialized).unwrap();
         let program = p::compile(program, &cx).unwrap();
         let mut program = lower_package_to_barb(program, &cx).unwrap();
         barb::test_support::schedule(&mut program);
         let rendered = program.render();
-        // `Host` holds nothing, `main!` is the entry as written, and only the system's `exit!` is defined elsewhere. What
-        // the machine tier makes of it is the driver's test.
-        assert!(rendered.contains("\nHost = Host\n"), "{rendered}");
-        assert!(rendered.contains("main!(v0: Host) -> [] ="), "{rendered}");
+        // The entry is the host's `start!` of `main!`, both inlined into it, and
+        // only the system's `exit!` is defined elsewhere. What the machine tier
+        // makes of it is the driver's test.
+        assert!(rendered.contains("start main!() -> [] ="), "{rendered}");
         assert!(
             rendered.contains("\nexit!(v0: U8) -> [] = <elsewhere>"),
             "{rendered}"
         );
-        assert!(!rendered.contains("start"));
         assert!(!rendered.contains('$'));
     }
 

@@ -10,7 +10,7 @@
 //! hands it here: a compile reads that in place of checking the library,
 //! unless `FAUN_STD` names other text.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
 /// Each built-in module's text, by its path under the root.
@@ -58,6 +58,25 @@ pub(crate) fn built_in(path: &Path) -> Option<&'static str> {
         .iter()
         .find(|(name, _)| Path::new(name) == relative)
         .map(|(_, text)| *text)
+}
+
+/// `path` from `directory`. A built-in module has no file system to say what
+/// `..` names, so that is worked out here.
+pub(crate) fn join(directory: &Path, path: &str) -> PathBuf {
+    let joined = directory.join(path);
+    if !joined.starts_with(BUILT_IN) {
+        return joined;
+    }
+    let mut resolved = PathBuf::new();
+    for part in joined.components() {
+        match part {
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            part => resolved.push(part),
+        }
+    }
+    resolved
 }
 
 /// The text of the built-in module a diagnostic shows as `name`: its path

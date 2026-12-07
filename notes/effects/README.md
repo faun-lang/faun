@@ -1,7 +1,7 @@
 # Host effects: brainstorm
 
 **Status: brainstorm.** Nothing here is implemented beyond what
-[host-effects.md](../host-effects.md) and `crates/frontend/std/hosts/*.fn`
+[host-effects.md](../host-effects.md) and `crates/frontend/std/targets/*`
 already describe. The notes sketch which host modules Faun should have, what
 their APIs could look like, and how to choose semantics that stay portable and
 still compile to the platform's cheapest primitive.
@@ -184,11 +184,11 @@ The backing type differs per target, and is fixed-width rather than `Nat`:
 - **Fixed width.** `U32` for Linux and WASI descriptors, `U16` on sim65,
   whose word is 16 bits, and `U64` for a future Windows `HANDLE`. `Nat` is
   unbounded, so a descriptor's width would rest on range analysis.
-- **One handle type per way of closing something**, in the target's system
-  module, wrapped by each resource:
+- **One handle type per way of closing something**, in the target's
+  `system.fn`, wrapped by each resource:
 
   ```faun
-  Handle : [Handle(U32)]       # opaque outside the system module
+  Handle : [Handle(U32)]       # opaque outside the target's package
   File : [File(Handle)]
   Dir : [Dir(Handle)]
   TcpStream : [TcpStream(Handle)]

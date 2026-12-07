@@ -9,7 +9,7 @@ target shares. This crate is what is Windows's own:
   of Windows's libraries.
 - `src/pe.rs` writes the image.
 
-What can be Faun is, in `std/hosts/windows.fn`: it splits the command line,
+What can be Faun is, in `std/targets/x86_64-windows/text.fn`: it splits the command line,
 which Windows passes as one string of UTF-16, and turns a name into a path.
 
 ```sh

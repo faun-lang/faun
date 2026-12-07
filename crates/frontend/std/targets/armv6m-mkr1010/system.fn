@@ -1,6 +1,5 @@
 # What an Arduino MKR WiFi 1010 provides.
-# Only the host's module imports this, as `system`. The system provides each
-# definition here.
+# The system provides each definition here.
 
 export {exit!, peek8!, peek16!, peek32!, poke8!, poke16!, poke32!, wait_interrupt!}
 

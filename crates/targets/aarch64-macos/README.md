@@ -47,7 +47,7 @@ target/release/faun build --target aarch64-macos crates/frontend/examples/hello.
 - Sockets are Darwin's, opened and then closed on `exec` by `fcntl`, which
   Darwin's `socket` and `accept` have no flag for, their addresses laid out
   with a length byte first. The poller is `kqueue`: the shared bookkeeping in
-  `hosts/polling.fn` says what to do next, and the system module registers each
+  `targets/shared/polling.fn` says what to do next, and `system.fn` registers each
   descriptor once with `EV_CLEAR` and reads what `kevent` answers. The core's poller routines lower to `kevent` here.
 - A program whose calls can go round says `stack overflow` and ends with
   status 3 where the stack runs out, from a handler on a stack of its own;

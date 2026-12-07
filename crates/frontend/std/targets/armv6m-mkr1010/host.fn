@@ -4,11 +4,21 @@
 # one of them has something to say. `host.bus` is for the chip's other
 # devices, which a package can support with it.
 
-import bounds {Printable}
-import hosts.common {dbg_hidden}
+package {
+  uses: {
+    shared: "../shared",
+  },
+}
+
+import shared.types {dbg_hidden}
 import system {peek8!, peek16!, peek32!, poke8!, poke16!, poke32!, wait_interrupt!, exit!}
 
 export {Host, Led, Timer, Pins, Pin, Pull.*, Input, Output, Source.*, Bus}
+
+# A program is `start!` of its `main!`, so what `main!` takes is said here. This is
+# not exported: whoever called it would have a `Host`.
+start! : (Host -> []) -> []
+start!(main!) -> main!(Host)
 
 Host : [Host].(
   # Stop with `status` and restart the board in its loader, ready for the

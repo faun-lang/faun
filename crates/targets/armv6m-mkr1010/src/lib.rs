@@ -3,7 +3,7 @@
 //!
 //! A program reads and writes the chip's registers through `peek!` and
 //! `poke!` routines that only the host module can call. Everything about a
-//! light or a timer is Faun code in `hosts/armv6m-mkr1010.fn`, which also
+//! light or a timer is Faun code in `targets/armv6m-mkr1010/host.fn`, which also
 //! offers programs the registers, but not the memory. The code generator is
 //! `faun_thumb`, and this crate is what is the board's own.
 
