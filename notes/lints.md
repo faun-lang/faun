@@ -59,7 +59,7 @@ Built:
 Not built:
 
 - **A file name some host cannot create,** `CON`, `aux.txt`, a trailing
-  dot, on every host. See [files](effects/files.md).
+  dot, on every host. See [files](effects/README.md#files).
 
 ## Lints: forms with a plainer spelling
 

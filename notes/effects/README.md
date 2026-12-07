@@ -11,7 +11,6 @@ host.
 
 These areas have a note each:
 
-- [files.md](files.md): rooted directories and files
 - [network.md](network.md): name resolution, TCP, UDP
 - [events.md](events.md): the poller, and why its events are completions
 - [processes.md](processes.md): spawning, pipes, waiting
@@ -387,6 +386,79 @@ closed explicitly. No buffer type is built.
   path. A crashed program that leaves the terminal in raw mode is the bug
   class that destructors try to solve implicitly.
 
+## Files
+
+Built: opening a name with a mode, confined to the directory the program
+starts in, and a linear file with partial reads and writes and a close.
+Linux, macOS, WASI and Windows enforce the confinement in the system.
+sim65 checks names textually. Nothing else in this section is built.
+
+- **A mode is a sum, not a record of flags.** Each mode maps to one fixed
+  set of flags per target.
+- **Linux opens every file with `O_CLOEXEC`.** Otherwise every open file
+  leaks into every child once processes exist.
+- **Reads and writes are partial.** Reading to the end and writing all of a
+  list are Faun loops.
+
+### Why directory capabilities?
+
+Directory capabilities would replace the single files service. That is the
+Capsicum and WASI preopen model, and it gives a program as many roots as it
+was granted. Authority is split by type, never by bits on a handle: a
+read-only directory opens, lists and inspects, and a directory also
+creates, writes, removes and renames. A root directory is unrestricted,
+since its descriptor is the host's and lives for the whole program.
+
+### Why are names checked before the host is called?
+
+A name is a `Str` of `/`-separated components relative to a directory
+capability. `..`, a leading `/`, an empty component and NUL are rejected in
+Faun code that every target shares. Symlinks cannot escape either. A target
+that cannot confine symlinks, such as sim65, treats them as unsupported. It
+never weakens the rule.
+
+Names that Windows cannot create are rejected on Windows only. Which names
+are valid is a host property, and so are case sensitivity and Unicode
+normalization. They are documented, not emulated. A portable lint could
+warn about such names everywhere ([lints](../lints.md)).
+
+### What is decided for the rest?
+
+- **A file opened to read, to write, or for both would be three types.**
+  That turns a write to a file opened for reading into a type error where
+  it is `EBADF` today. All three are linear.
+- **Positional reads and writes are primary for random access.** `pread`
+  and `pwrite`, WASI's `fd_pread`, and `ReadFile` with an offset are each
+  one call with no cursor state, and they are what a database or an archive
+  reader wants. Streams keep the cursor, because the kernel keeps it
+  anyway.
+- **Offsets are `U64`.** File sizes are bounded by the host, not by `Nat`,
+  and the type says so.
+- **Syncing is its own operation.** Durability is never implied by closing.
+- **Listing returns the whole directory as a list, in an unspecified
+  order.** The platform's cursor is a detail Faun should not see, and very
+  large directories are rare.
+- **Only a rename within one directory capability promises atomicity.** A
+  rename across capabilities might cross filesystems.
+- **A timestamp has host precision, and unknown is a valid result,** as on
+  FAT and some WASI hosts.
+- **Replacing a file atomically is library code:** write a temporary
+  sibling, sync it, and rename it over the target. No host needs a
+  primitive for it.
+
+### What is left out?
+
+- **A current working directory.** It is process-global mutable state. The
+  starting directory is the root.
+- **Absolute paths.** A tool that needs `/etc/hosts` is granted a read-only
+  directory for `/etc` by its launcher, or uses a root that only
+  full-authority targets offer.
+- **`mmap`.** A mapped file changes under the program when another process
+  writes it, which breaks value semantics for a list of bytes. A target may
+  map a file privately to read all of it, as its own optimization.
+- **Locks, permissions, ownership and extended attributes.** These are
+  Unix-specific or Windows-specific contracts, if they are ever needed.
+
 ## Open questions
 
 - How does a host module declare that one contract is split from another,
@@ -407,3 +479,6 @@ closed explicitly. No buffer type is built.
   macOS keep 0 to 255, Windows a 32-bit code, WASI 0.2 and later only
   success or failure, and a browser or a board nothing. The built `exit!`
   takes a code.
+- **Files.** Whether a subdirectory is a pure prefix on its root or a
+  linear descriptor. The prefix costs a longer path per call, and it drops
+  the obligation to close and a syscall. The lean is the prefix.

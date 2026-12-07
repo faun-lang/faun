@@ -78,7 +78,7 @@ layout.
   `path_unlink_file`, `path_remove_directory`, `path_rename`,
   `path_filestat_get` and `fd_readdir`.
 - Positional `read_at!` and `write_at!` come with them, and `File` splits
-  into `Reader`, `Writer` and `File` (see [files.md](files.md)).
+  into `Reader`, `Writer` and `File` (see [files.md](README.md#files)).
 - **Why:** these allow real tools: a `find`, a `du`, a static site
   generator, and the atomic `write_file!` helper.
 
