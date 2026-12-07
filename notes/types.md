@@ -2,16 +2,16 @@
 
 This note owns how Faun gives every value a type: inference, signatures and
 `_`, `where` bounds, aliases, and specialization. Rows are summarized here
-and owned by [records](values/records.md) and [tags](values/tags.md);
-numerals by [numbers](values/numbers.md).
+and owned by [records](values/records.md) and [tags](values/tags.md).
+Numerals are owned by [numbers](values/numbers.md).
 
 ## Inference
 
 Faun infers types by Hindley–Milner (HM): each definition gets its most
 general type by unification, with no annotation needed. Polymorphism is
-rank-1: a type variable is chosen once per use, and quantifiers stand only
-at the outside of a type. An unsigned definition is generic, and anything
-it asks of a value becomes a `where` bound on that value's type:
+rank-1: a type variable is chosen once per use, and quantifiers are only
+at the outside of a type. An unsigned definition is generic, and each
+member it uses of a value becomes a `where` bound on that value's type:
 
 ```ruby
 double(x) -> x.mul(2)
@@ -22,13 +22,13 @@ expect double(U8.of_nat(200)) == U8.of_nat(144)
 expect name_of({name: "Ada", age: 36}) == "Ada"
 ```
 
-`double` serves every type with a `mul`, and `name_of` every value with a
-`name`. A use whose type lacks the member is rejected there: `double(True)`
-says "`Bool` has no method `mul`" and that `double` needs it.
+`double` accepts every type with a `mul`, and `name_of` every value with a
+`name`. A use whose type lacks the member is rejected at the use, as
+`double(True)` is.
 
 Records and tag unions are row-polymorphic: a row is a set of fields or
-tags that may be open (a caller's value can hold more) or closed. Rows are
-unified like any other type, so `{name: Str, *}` takes any record with a
+tags that may be open (a caller's value can have more) or closed. Rows are
+unified like any other type, so `{name: Str, *}` accepts any record with a
 `name`, and the failure tags of two `?`s join into one row.
 
 ```ruby
@@ -42,11 +42,10 @@ expect greet({name: "Bo"}) == "Hello, Bo"
 ## Signatures
 
 A signature is optional. Where one is written, the body is checked against
-it and may use only what it says: `flip : a -> a` with `flip(x) -> x.not()`
-is rejected, with the help "write `a.not : a -> a` in the signature's
-`where`".
+it and may use only what it states: `flip : a -> a` with `flip(x) ->
+x.not()` is rejected until the signature's `where` has `a.not : a -> a`.
 
-A signature can also choose a type that nothing else would. An unsigned
+A signature can also choose a type that nothing else decides. An unsigned
 value's numeral stays generic, and is a `Nat` wherever a use leaves its type
 open, so the signature here changes the result:
 
@@ -61,8 +60,8 @@ expect s + s == U8.of_nat(144)
 
 A signature may write `_` for any part of a type it leaves to the clauses.
 The definition is then inferred as an unsigned one is, starting from what
-is written, so it takes no `where` bounds. `_` stands for a type only in a
-function's signature; a data declaration or an alias states its type in
+is written, so it takes no `where` bounds. `_` is a type only in a
+function's signature. A data declaration or an alias states its type in
 full.
 
 ```ruby ignore
@@ -74,10 +73,10 @@ failure row is whatever the body's `?`s join.)
 
 ## Bounds
 
-A `where` bound asks a type variable's type for a member by its shape. It
-is structural: any type that has the member meets it, and nothing declares
-that it does. An unsigned definition infers its bounds; a signed one writes
-them, parted by commas, on one line or a line apiece:
+A `where` bound requires a member of a type variable's type, by its shape.
+It is structural: any type that has the member meets it, and nothing
+declares that it does. An unsigned definition infers its bounds. A signed
+one writes them, separated by commas:
 
 ```ruby
 sum_of : List(a) -> a where
@@ -88,8 +87,9 @@ sum_of(values) -> values.sum()
 
 A bound may name a variable the signature does not, when an implementation
 determines it: in `r.fold : (r, Nat, (Nat, x) -> Nat) -> Nat`, `x` is
-whatever `r`'s `fold` hands over. A bound on a variable nothing reaches is
-rejected, and so is one whose types no implementation fixes at its use.
+what `r`'s `fold` passes. A bound on a variable that no parameter or result
+names is rejected, and so is one whose types no implementation fixes at its
+use.
 
 ## Aliases
 
@@ -109,51 +109,47 @@ Walkable(g, e) = where
   g.edges_from : (g, Nat) -> List(Edge(e))
 ```
 
-The standard library names the bounds the derived members meet, and its
-own signatures use them: `Equatable(a)`, `Ordered(a)`, `Printable(a)`, and
-`Hashable(a)`, the equality and hashing a `Map`'s key needs. A signature
-asks `where Hashable(k)` rather than spelling both members out, and where a
-bound is missing the checker offers the alias that names it.
+The standard library names the bounds that the derived members meet:
+`Equatable(a)`, `Ordered(a)`, `Printable(a)`, and `Hashable(a)`, the
+equality and hashing a `Map`'s key needs.
 
 A type with an identity of its own is declared with `:`, as
 `Stack(a) : [Empty, Push(a, Stack(a))]`.
 
-## What never answers
+## What never returns
 
 `[]`, the tag row with no tags, has no values, so it is the type of what
 never returns: `exit! : (Host, U8) => []`, and `main!` returns it
 ([effects](forms/effects.md)). Where paths join, a path whose type is `[]`
-takes the type the others answer, and where every path is `[]`, so is the
-join. The joins are the branches of an `if`, the arms of an `is`, and a
-`return` or leaving line meeting its clause's or lambda's answer:
+takes the type of the others, and where every path is `[]`, so is the join.
+The joins are the branches of an `if`, the arms of an `is`, and a `return`
+or leaving line with the result of its clause or lambda:
 
 ```ruby ignore
 port! : Host => Nat
 port!(host) -> if host.args.len() > 1 then 8080 else host.exit!(2)
 ```
 
-It is one way: nothing becomes `[]` by it. `bad : Nat -> []` returning `3`
-is rejected, since its answer is a `Nat` where `[]` is wanted, and an `if`
-whose branches both exit is a `[]` and cannot be used as a number. Only a
-path known to be `[]` when its definition is checked fits: in an unsigned
-helper whose `host` is still generic, `host.exit!(2)` is not yet `[]`, so a
-signature naming `Host` is needed. A branch that never returns ends the
-program, so it must consume what it holds: a `File` still held there is
-rejected, "still held where this never answers"
+The rule is one-way: no value becomes `[]` by it. `bad : Nat -> []`
+returning `3` is rejected, and an `if` whose branches both exit is a `[]`
+and cannot be used as a number. Only a path known to be `[]` when its
+definition is checked fits: in an unsigned helper whose `host` is still
+generic, `host.exit!(2)` is not yet `[]`, so a signature naming `Host` is
+needed. A branch that never returns ends the program, so it must consume
+its resources: an open `File` there is rejected
 ([effects](forms/effects.md#resources)).
 
 ## Specialization
 
 Faun compiles a whole program at once and monomorphizes it: each generic
 definition is compiled once for each set of concrete types it is used at,
-and each bound becomes a direct call of that type's own member. Barb, below
-the frontend, is monomorphized: no type variable or bound reaches it, and
-nothing of them exists at run time. Functions passed to a call are
+and each bound becomes a direct call of that type's own member. No type
+variable or bound exists at run time. Functions passed to a call are
 specialized the same way ([functions](values/functions.md)).
 
 Polymorphic recursion, where a definition calls itself at another type, is
-never inferred: unsigned, it fails with "a type would contain itself". With
-a signature it is checked, and accepted where the types it reaches are
+never inferred, so an unsigned definition that needs it is rejected. With a
+signature it is checked, and accepted where the types it reaches are
 finite:
 
 ```ruby
@@ -162,8 +158,8 @@ swap(_, 0) -> 0
 swap(x, n) -> 1 + swap(True, n - 1)
 ```
 
-A call that grows the type each round is rejected, since it would need a
-definition for every round. From the rejected cases:
+A call that grows the type in each recursive call is rejected, since it
+would need a definition for every call:
 
 ```ruby ignore
 nest : (a, Nat) -> Nat
@@ -171,9 +167,9 @@ nest(_, 0) -> 0
 nest(x, n) -> 1 + nest([x], n - 1)
 ```
 
-"this call asks for `nest` again, at a larger type". A type that holds
-itself at a larger type, `Nest(a) : [Flat(a), Deeper(Nest((a, a)))]`, is
-rejected at its declaration for the same reason.
+A type that contains itself at a larger type,
+`Nest(a) : [Flat(a), Deeper(Nest((a, a)))]`, is rejected at its declaration
+for the same reason.
 
 ## Rationale
 
@@ -181,52 +177,50 @@ rejected at its declaration for the same reason.
 
 HM gives every definition a principal type: one most general type, found
 without annotations, of which every other valid type is an instance. That
-is what lets signatures be optional. Rows add structural records and tags
+is why signatures can be optional. Rows add structural records and tags
 without leaving HM: an open row is one more variable to unify, so a
-function can ask for "a record with a `name`" and failure tags can join
+function can require "a record with a `name`" and failure tags can join
 across `?` without a declared error type.
 
-The cost is that inference is whole-program and not local: a type error can
-surface at a use rather than in the definition that is wrong. Writing the
-signature moves the error back to the definition.
+The cost is that inference is not local: a type error can be reported at a
+use and not in the definition that is wrong. Writing the signature moves
+the error back to the definition.
 
 ### Why are signatures optional, and why `_`?
 
 A signature should be written for a reader, not for the compiler. The
-n-body benchmark is in the repository twice: `examples/benchmarks-game/n-body` with 20
-signatures and `examples/nbody-untyped` with none. Both compile to
-identical x86-64 code.
+n-body benchmark is in the repository twice,
+`examples/benchmarks-game/n-body` with signatures and
+`examples/nbody-untyped` with none. Both compile to identical x86-64 code.
 
-Most signatures restate what inference finds. Some do choose: `s : U8`
-above is part of the program, and deleting it changes the result. That
-happens only where nothing else picks the type; it is the same defaulting
-Haskell has.
+Most signatures restate what inference finds. Some choose: `s : U8` above
+is part of the program, and deleting it changes the result. That happens
+only where nothing else decides the type, as with Haskell's defaulting.
 
-A type that nothing picks and whose values are only shown or compared
-defaults to `[]`, as GHCi's extended defaulting picks `()`. A stub's
+A type that nothing decides and whose values are only shown or compared
+defaults to `[]`, as GHCi's extended defaulting chooses `()`. A stub's
 `Ok("")` leaves its error type open, and printing the `Result` needs that
-type's `to_str`. Nothing builds a value of the type, so no call of it runs
-and the choice cannot change what the program does. A type that needs any
-other member, such as `cmp` to sort, is still an error.
+type's `to_str`. Nothing builds a value of the type, so the choice cannot
+change what the program does. A type that needs any other member, such as
+`cmp` to sort, is still an error.
 
-`_` covers the common middle case. A function's input and answer are worth
-writing; its failure row is the union of whatever its `?`s pass on, and
-writing that out by hand means editing the signature every time a callee
-gains a failure. 59 of the 1,095 signatures in the examples write `_`.
+`_` covers the common middle case. A function's parameters and result are
+worth writing. Its failure row is the union of what its `?`s pass on, and
+writing it by hand means editing the signature every time a callee gains a
+failure.
 
 ### Why structural `where` bounds instead of traits or typeclasses?
 
 A type meets a bound by having the member, as a Go interface is met. There
 is no trait to declare, no `impl` to write, and no instance to import, so
 there is no orphan rule and no overlap: a type has one `add`, and every
-bound asking for `add` gets it. Bounds can be inferred, because the member
-a body calls is the bound.
+bound that requires `add` gets it. Bounds can be inferred, because the
+member a body calls is the bound.
 
 The cost is that a bound says nothing about meaning. Any type with a
 `zero : a` and an `add : (a, a) -> a` meets `sum_of`'s bounds, whether or
-not its `add` is associative, as with any interface. Constraint aliases
-give a set of bounds a name, as `Hasher(h)` does, without making it a
-nominal thing a type must sign up to.
+not its `add` is associative. Constraint aliases name a set of bounds, as
+`Hasher(h)` does, without a declaration that a type must opt into.
 
 ### Why no runtime dictionaries?
 
@@ -238,54 +232,49 @@ known at each specialization, so each call is a direct call, which the
 optimizer can then inline.
 
 The cost is code size, one copy per instantiation, and no separate
-compilation of generic code. Faun compiles whole programs from source, so
-the second costs nothing it did not already pay.
+compilation of generic code. Faun already compiles whole programs from
+source.
 
 ### Why are aliases transparent?
 
-An alias is for naming a long type, such as a record of options or a row of
-failures, not for making a new one. Structural values are built anywhere,
-from literals, so an alias that minted an identity would reject the very
-records it names. Where identity is wanted, `:` declares a type, and its
+An alias names a long type, such as a record of options or a row of
+failures. It does not create one. Structural values are built anywhere,
+from literals, so an alias with its own identity would reject the records
+it names. Where identity is needed, `:` declares a type, and its
 constructor can be kept private with `export {T}`.
 
-Because an alias is the type it names, `Tagged(unit) = Nat` cannot tell
-`Tagged(Meters)` from `Tagged(Feet)`, so it is rejected rather than
-promising a distinction it does not keep.
+Because an alias is the type it names, `Tagged(unit) = Nat` cannot
+distinguish `Tagged(Meters)` from `Tagged(Feet)`. It is rejected, so it
+cannot promise a distinction it does not keep.
 
 ### Why no subtyping?
 
-HM with subtyping can infer (Dolan's MLsub), but what it infers is a type
-plus a set of constraints that needs simplifying heuristics to read, so a
-user can no longer predict the inferred type. Variance would also reach
-into layout, method resolution and specialization.
+HM with subtyping can infer (Dolan's MLsub), but it infers a type plus a
+set of constraints that needs simplifying heuristics to read, so a user can
+no longer predict the inferred type. Variance would also affect layout,
+method resolution and specialization.
 
-Rows cover most of what subtyping is used for: a function asks for
-`{name: Str, *}` and takes any record with a `name`, and tag rows widen by
-joining. The cost is no heterogeneous collections and no implicit widening
-of a declared type: a conversion is written. The one exception is `[]`, the
-type of what never returns: where paths meet, a path of type `[]` takes the
-others' type, one way only (below).
+Rows cover most uses of subtyping: a function requires `{name: Str, *}` and
+accepts any record with a `name`, and tag rows widen by joining. The cost
+is no heterogeneous collections and no implicit widening of a declared
+type: a conversion is written. The one exception is `[]`, the type of what
+never returns, in the next answer.
 
-### Why does a path that never answers fit any join?
+### Why does a path that never returns fit any join?
 
-A program that cannot go on says so and exits, in a branch or an arm beside
-the paths that do go on. Unifying the paths of a join asks their types to
-be equal, and `[]` equals only itself, so a helper that reads an argument
-or exits, returning a `Nat`, had no way to write the exit. `main!` hid the
-gap, since its own answer is `[]`.
+A program that cannot continue exits, in a branch or an arm beside the
+paths that do continue. Unifying the paths of a join requires their types
+to be equal, and `[]` equals only itself. So a helper that reads an
+argument or exits, and returns a `Nat`, could not be written.
 
-The rule is one-way, so no value is ever passed out as a `[]`, nor one of
-another type where a `[]` was wanted. It applies only at joins because an
-effect stands on a line of its own, never as an argument or an operand: a
-branch's, an arm's or a `return`'s value, or a whole body, is every place
-what never returns turns up. Barb already lowers a call that never comes
-back at whatever type its position wants.
+The rule is one-way, so no value is passed out as a `[]`, and no value of
+another type is passed where a `[]` is expected. It applies only at joins
+because an effect is written on a line of its own, never as an argument or
+an operand. A branch, an arm, a `return` and a whole body are the only
+places a call that never returns can be.
 
 The cost is one rule in the checker, applied where it already unifies
-paths, measured at 2–4% of checking time on the benchmark's cases. A reader
-meets it as code that builds, and as an error where a branch that exits
-leaves a file open.
+paths, at 2–4% of checking time.
 
 ### Why not make `[]` a free type variable or a coercion?
 
@@ -295,49 +284,46 @@ leaves a file open.
 - **A free result, `exit! : (Host, U8) => a`,** as OCaml's `exit`. HM needs
   no new rule, but the signature stops saying the call never returns, and
   every helper that exits would need the same idiom.
-- **A coercion wherever a type is wanted,** as Rust's `!`. More general,
-  and a form of subtyping in inference, with nothing more for it to do in a
-  language whose effects stand on lines of their own.
+- **A coercion wherever a type is expected,** as Rust's `!`. More general,
+  and a form of subtyping in inference. It would add nothing in a language
+  whose effects are written on lines of their own.
 - **An explicit `absurd : [] -> a`,** as Haskell's. No rule, but
-  `host.exit!(2).absurd()` in exactly the code the rule tidies.
+  `host.exit!(2).absurd()` in exactly the code the rule simplifies.
 
 ### Why no higher-kinded or higher-rank types?
 
-Unifying `f(a)` with `List(Nat)` has more than one answer, and
+Unifying `f(a)` with `List(Nat)` has more than one solution, and
 higher-order unification is undecidable in general (Goldfarb 1981).
 Higher-rank types, where a function's parameter is itself generic, need an
 annotation at every such binder to stay decidable.
 
-The abstraction would also buy little here. Under monomorphization a
-`Functor` over `List` and over a tree compiles to per-type code anyway, so
-it shares only a name. Structural resolution already finds `xs.map(f)` on a
-`List`. The library has little to share: `map` is defined on `List` alone,
-and the five `fold`s take callbacks of different shapes, `(b, a) -> b` for
-a list and `(a, k, v) -> a` for a map.
+The abstraction would also gain little here. Under monomorphization a
+`Functor` over `List` and over a tree compiles to per-type code, so it
+shares only a name. Structural resolution already finds `xs.map(f)` on a
+`List`. The library has little to share: `map` is defined on `List` only,
+and the `fold`s take callbacks of different shapes, `(b, a) -> b` for a
+list and `(a, k, v) -> a` for a map.
 
-The cost is real: code generic over any container, such as `traverse`, is
-written once per container, and there is no monad abstraction or
-`do`-notation.
+The cost: code generic over any container, such as `traverse`, is written
+once per container, and there is no monad abstraction or `do`-notation.
 
 ### Why is polymorphic recursion limited?
 
 Inferring it is undecidable (Henglein 1993), so an unsigned definition
-never gets it. A signature makes it checkable, and Faun accepts it.
-Specialization adds the second limit: each instantiation is a definition of
-its own, so a definition must reach finitely many. `nest` above would need
-one for `a`, `List(a)`, `List(List(a))` and so on without end.
+never has it. A signature makes it checkable, and Faun accepts it.
+Specialization adds the second limit: each instantiation is a separate
+definition, so a definition must reach finitely many. `nest` above would
+need one for `a`, `List(a)`, `List(List(a))` and so on without end.
 
 The cost is non-regular datatypes, such as a syntax tree whose variables
 are typed by the binders around them, `Lam(Term(Maybe(a)))`. The recourse
 is a regular encoding: de Bruijn indices, `Var(Nat)`, give the same tree
-with scope checked by the program rather than the type.
+with scope checked by the program and not by the type.
 
 ## History
 
-- **2026-11-04:** a path whose type is `[]` came to fit any join, proposed,
-  approved and built the same day, while weighing a never type: `[]` was
-  already the right type for `exit!`, and the branches beside it could not
-  be written. Before, `if ok then 3 else host.exit!(2)` was rejected.
+- **2026-11-04:** a path whose type is `[]` fits any join. Before,
+  `if ok then 3 else host.exit!(2)` was rejected.
 
 ## Related
 
