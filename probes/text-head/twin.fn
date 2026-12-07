@@ -29,6 +29,6 @@ main! : Host -> []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   text = listed(n)
-  printed = host.println!("${text.len()} ${digest(text)}")
+  host.println!("${text.len()} ${digest(text)}")
   host.exit!(0)
 )

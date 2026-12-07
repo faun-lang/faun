@@ -38,7 +38,7 @@ main!(host) -> (
     [] then False
     ["--list"] then True
     _ return (
-      written = host.stderr.write_all!("${usage}\n".to_utf8())
+      host.stderr.write_all!("${usage}\n".to_utf8())
       host.exit!(2)
     )
   )
@@ -47,7 +47,7 @@ main!(host) -> (
   found = members(input) is (
     Ok(found) then found
     Err(why) return (
-      written = host.stderr.write_all!("gunzip: ${why}\n".to_utf8())
+      host.stderr.write_all!("gunzip: ${why}\n".to_utf8())
       host.exit!(1)
     )
   )

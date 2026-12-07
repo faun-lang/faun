@@ -27,6 +27,6 @@ main! : Host -> []
 main!(host) -> (
   input = host.stdin.read_to_end!()
   input is Ok(bytes) else return host.exit!(1)
-  printed = host.println!(report(bytes))
+  host.println!(report(bytes))
   host.exit!(0)
 )

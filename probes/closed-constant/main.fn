@@ -22,6 +22,6 @@ walk(Succ(left), x, sum) -> walk(left, (x * 5 + 1) % 65536, (sum + lookup(x)) % 
 main! : Host -> []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
-  printed = host.println!("${walk(n, 1, 0)}")
+  host.println!("${walk(n, 1, 0)}")
   host.exit!(0)
 )

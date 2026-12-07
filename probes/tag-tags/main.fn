@@ -21,6 +21,6 @@ main! : Host -> []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   ops = List.range(n).map(|i| op((i * 7 + i / 5) % 4))
-  printed = host.println!("${ops.fold(1, apply)}")
+  host.println!("${ops.fold(1, apply)}")
   host.exit!(0)
 )

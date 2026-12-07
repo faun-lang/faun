@@ -100,7 +100,7 @@ compile_template(name, source) -> compile_template_checked(template_valid_name(n
 compile_template_checked : (Bool, Str, Str) -> Result(Str, TemplateError)
 compile_template_checked(False, _, _) -> Err(InvalidTemplateName)
 compile_template_checked(True, name, source) -> (
-  validated = template_validate_context(source.to_utf8(), TemplateTextContext)?
+  _ = template_validate_context(source.to_utf8(), TemplateTextContext)?
   Ok(template_module(name, template_parse(source.to_utf8())?))
 )
 

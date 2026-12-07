@@ -19,14 +19,14 @@ copy!(files) -> (
   reading = source.read!(64)
   closing = source.close!()
   chunk = reading?
-  closed = closing?
+  _ = closing?
   bytes = held(chunk)
   target = files.open!("output.txt", Overwrite)?
-  wrote = write_and_close!(target, bytes)?
+  write_and_close!(target, bytes)?
   after = files.open!("output.txt", Append)?
-  added = write_and_close!(after, "+tail".to_utf8())?
+  write_and_close!(after, "+tail".to_utf8())?
   made = files.open!("created.txt", CreateNew)?
-  shut = made.close!()?
+  made.close!()?
   again = files.open!("created.txt", CreateNew)
   above = files.open!("../outside.txt", Read)
   long = files.open!(twice(twice(twice(twice("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))), Read)
@@ -47,23 +47,23 @@ write_and_close!(file, bytes) -> (
   writing = file.write_all!(bytes)
   closing = file.close!()
   count = writing?
-  done = closing?
+  _ = closing?
   Ok(count)
 )
 
 refused! : (Result(File, IoError), Result(File, IoError), Result(File, IoError)) -> Result(Nat, IoError)
 refused!(Err(_), Err(_), Err(_)) -> Ok(0)
 refused!(again, above, long) -> (
-  a = shut!(again)
-  b = shut!(above)
-  c = shut!(long)
+  shut!(again)
+  shut!(above)
+  shut!(long)
   Ok(3)
 )
 
 # Close a file opened where none should have been.
 shut! : Result(File, IoError) -> Nat
 shut!(Ok(file)) -> (
-  closing = file.close!()
+  file.close!()
   1
 )
 shut!(Err(_)) -> 0

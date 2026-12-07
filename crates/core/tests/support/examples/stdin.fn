@@ -7,7 +7,7 @@ main! : Host -> []
 main!(host) -> (
   read = host.stdin.read_to_end!()
   input = read.ok_or([])
-  echoed = host.stdout.write_all!(input)
-  told = host.stderr.write_all!(input)
+  host.stdout.write_all!(input)
+  host.stderr.write_all!(input)
   host.exit!(U8.of_nat(input.len() + 4))
 )

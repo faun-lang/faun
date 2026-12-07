@@ -69,6 +69,6 @@ expect counted([">THREE", "acgt", "ggta"]).take(5) == ["G 37.500", "A 25.000", "
 main! : Host -> []
 main!(host) -> (
   read = host.stdin.lines!()
-  printed = host.print_lines!(counted(read.ok_or([])))
+  host.print_lines!(counted(read.ok_or([])))
   host.exit!(0)
 )

@@ -26,6 +26,6 @@ main! : Host -> []
 main!(host) -> (
   limit = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   (start, count) = longest(limit)
-  printed = host.println!("${start} ${count}")
+  host.println!("${start} ${count}")
   host.exit!(0)
 )

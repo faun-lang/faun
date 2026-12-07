@@ -19,7 +19,7 @@ import random {Pcg32}
 app : {args: List(Str)} -> Result(Str, [Empty, Malformed, OutOfBounds, TooBig])
 app(input) -> (
   seed = U64.from_nat(Nat.from_str(input.args.get(0)?)?)?
-  (winner, after) = Pcg32.seed(seed).choice(input.args.drop(1))?
+  (winner, _) = Pcg32.seed(seed).choice(input.args.drop(1))?
   Ok(winner)
 )
 

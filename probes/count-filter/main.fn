@@ -10,6 +10,6 @@ total(n) -> List.range(n).filter(|i| i % 3 == 0 | i % 5 == 0).sum()
 main! : Host -> []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
-  printed = host.println!("${total(n)}")
+  host.println!("${total(n)}")
   host.exit!(0)
 )

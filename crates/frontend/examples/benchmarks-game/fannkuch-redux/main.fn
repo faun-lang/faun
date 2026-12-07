@@ -61,6 +61,6 @@ main! : Host -> []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
   (checksum, most) = fannkuch(n)
-  printed = host.print_lines!(["${checksum}", "Pfannkuchen(${n}) = ${most}"])
+  host.print_lines!(["${checksum}", "Pfannkuchen(${n}) = ${most}"])
   host.exit!(0)
 )

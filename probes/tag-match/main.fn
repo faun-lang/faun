@@ -14,6 +14,6 @@ main!(host) -> (
     2 then acc / 2
     _ then (acc + acc / 3 + 7) % 65521
   ))
-  printed = host.println!("${done}")
+  host.println!("${done}")
   host.exit!(0)
 )

@@ -8,6 +8,6 @@ main! : Host -> []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   out = List.range(n).map(|i| i * i % 1000)
-  printed = host.println!("${out.len()} ${out.sum()}")
+  host.println!("${out.len()} ${out.sum()}")
   host.exit!(0)
 )

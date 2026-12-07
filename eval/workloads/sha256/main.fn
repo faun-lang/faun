@@ -16,6 +16,6 @@ main! : Host -> []
 main!(host) -> (
   input = host.stdin.read_to_end!()
   input is Ok(bytes) else return host.exit!(1)
-  printed = host.println!(sha256(bytes).to_hex())
+  host.println!(sha256(bytes).to_hex())
   host.exit!(0)
 )

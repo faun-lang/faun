@@ -112,11 +112,11 @@ main!(host) -> (
 
 finish! : (Host, Result(Str, Str)) -> U8
 finish!(host, Ok(table)) -> (
-  printed = host.print!(table)
+  host.print!(table)
   0
 )
 finish!(host, Err(message)) -> (
-  written = host.stderr.write_all!("${message}\n".to_utf8())
+  host.stderr.write_all!("${message}\n".to_utf8())
   2
 )
 

@@ -19,6 +19,6 @@ main!(host) -> (
     ["adler32"] then adler32(input)
     _ return host.exit!(2)
   )
-  printed = host.println!("${sum}")
+  host.println!("${sum}")
   host.exit!(0)
 )

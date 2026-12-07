@@ -33,6 +33,6 @@ main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   {out, bits, count} = walk(n, 1, {out: [], bits: U64.of_nat(0), count: 0})
   whole = flush(out, bits, count)
-  printed = host.println!("${whole.len()} ${whole.fold(0, |sum, byte| sum + byte.to_nat())}")
+  host.println!("${whole.len()} ${whole.fold(0, |sum, byte| sum + byte.to_nat())}")
   host.exit!(0)
 )

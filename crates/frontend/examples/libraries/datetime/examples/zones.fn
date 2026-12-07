@@ -16,7 +16,7 @@ main! : Host -> []
 main!(host) -> (
   now = host.wall_clock.now!()
   lines = [america_toronto, asia_kolkata, australia_lord_howe, europe_london].map(|zone| shown(now, zone)).join("\n")
-  told = host.println!(lines)
+  host.println!(lines)
   host.exit!(0)
 )
 

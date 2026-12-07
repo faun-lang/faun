@@ -12,6 +12,6 @@ main! : Host -> []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   k = host.args.len() + 9
-  printed = host.println!("${walk(n, 1, 2.pow(k), 0)}")
+  host.println!("${walk(n, 1, 2.pow(k), 0)}")
   host.exit!(0)
 )

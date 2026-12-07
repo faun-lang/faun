@@ -44,6 +44,6 @@ walk(Succ(left), sum) -> walk(left, sum + step(left))
 main! : Host -> []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
-  printed = host.println!("${walk(n, 0)}")
+  host.println!("${walk(n, 0)}")
   host.exit!(0)
 )

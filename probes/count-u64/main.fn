@@ -13,6 +13,6 @@ total(i, n, sum) -> (
 main! : Host -> []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
-  printed = host.println!("${total(U64.of_nat(0), U64.of_nat(n), U64.of_nat(0))}")
+  host.println!("${total(U64.of_nat(0), U64.of_nat(n), U64.of_nat(0))}")
   host.exit!(0)
 )

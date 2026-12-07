@@ -34,13 +34,13 @@ main!(host) -> (
 # Serve on `port`, or say why there is no such port.
 started! : (Host, Result(U16, [Malformed, TooBig])) -> U8
 started!(host, Ok(port)) -> (
-  told = host.println!("serving http://127.0.0.1:${port}")
+  host.println!("serving http://127.0.0.1:${port}")
   (site, status) = serve!(host, {ip: Ip.loopback, port}, {files: host.files, counts: {requests: 0, paths: Map.empty}}, route!)
-  said = host.println!("stopped after ${site.counts.requests} requests: ${stats(site.counts)}")
+  host.println!("stopped after ${site.counts.requests} requests: ${stats(site.counts)}")
   status
 )
 started!(host, Err(_)) -> (
-  told = host.stderr.write_all!("a port is a number below 65536\n".to_utf8())
+  host.stderr.write_all!("a port is a number below 65536\n".to_utf8())
   2
 )
 
@@ -71,7 +71,7 @@ served!(files, name) -> (
 contents! : Result(File, OpenError) -> Result(List(U8), [Unread])
 contents!(Ok(file)) -> (
   read = file.read_to_end!()
-  closed = file.close!()
+  file.close!()
   read.map_err(|_| Unread)
 )
 contents!(Err(_)) -> Err(Unread)

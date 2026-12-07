@@ -25,6 +25,6 @@ walk(Succ(left), word, sum) -> (
 main! : Host -> []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
-  printed = host.println!("${walk(n, U64.of_nat(n), 0)}")
+  host.println!("${walk(n, U64.of_nat(n), 0)}")
   host.exit!(0)
 )

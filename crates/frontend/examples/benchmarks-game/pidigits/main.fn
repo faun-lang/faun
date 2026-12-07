@@ -58,6 +58,6 @@ expect pi(27) == ["3141592653\t:10", "5897932384\t:20", "6264338   \t:27"]
 main! : Host -> []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("27")).ok_or(27)
-  printed = host.print_lines!(pi(n))
+  host.print_lines!(pi(n))
   host.exit!(0)
 )

@@ -15,6 +15,6 @@ walk(table, Succ(left), x, sum) -> walk(table, left, (x * 5 + 1) % 65536, (sum +
 main! : Host -> []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
-  printed = host.println!("${walk(keys(64), n, 1, 0)}")
+  host.println!("${walk(keys(64), n, 1, 0)}")
   host.exit!(0)
 )

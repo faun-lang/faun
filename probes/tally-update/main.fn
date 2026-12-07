@@ -11,6 +11,6 @@ main! : Host -> []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   counts = tallied(List.range(n).map(|i| i * i % 97))
-  printed = host.println!("${counts.len()} ${counts.fold(0, |sum, key, count| sum + key * count)}")
+  host.println!("${counts.len()} ${counts.fold(0, |sum, key, count| sum + key * count)}")
   host.exit!(0)
 )

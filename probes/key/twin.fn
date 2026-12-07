@@ -18,6 +18,6 @@ hidden(key, Succ(left), x, count) -> (
 main! : Host -> []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
-  printed = host.println!("${hidden([7], n, 1, 0)}")
+  host.println!("${hidden([7], n, 1, 0)}")
   host.exit!(0)
 )

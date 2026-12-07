@@ -92,14 +92,14 @@ random_take(state, count) -> (
 # A permutation this short is still sensitive to every draw before it, so a
 # fixed vector pins the placement order and the `mod i+1` convention together.
 expect (
-  (shuffled, after) = Pcg32.seed(42).shuffle([1, 2, 3, 4, 5, 6, 7, 8])
+  (shuffled, _) = Pcg32.seed(42).shuffle([1, 2, 3, 4, 5, 6, 7, 8])
   shuffled == [3, 5, 6, 2, 1, 8, 4, 7]
 )
 
 # A single element still draws once — `mod 1` places it at zero — so the
 # returned state has advanced.
 expect (
-  (shuffled, after) = Pcg32.seed(7).shuffle([9])
+  (shuffled, _) = Pcg32.seed(7).shuffle([9])
   shuffled == [9]
 )
 

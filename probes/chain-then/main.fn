@@ -22,6 +22,6 @@ main! : Host -> []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   total = List.range(n).fold(0, |sum, i| sum + reading(i).ok_or(1))
-  printed = host.println!("${total}")
+  host.println!("${total}")
   host.exit!(0)
 )
