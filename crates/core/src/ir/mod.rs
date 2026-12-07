@@ -99,6 +99,7 @@ mod steady;
 mod uniqueness;
 mod validate;
 mod word_comparisons;
+pub mod word_rotates;
 
 pub use accumulate::accumulate;
 pub use bounds::conversions_taking_nothing;
