@@ -247,6 +247,7 @@ struct Machine<'a, H> {
     config: Config,
     host: &'a mut H,
     memory: Memory<'a>,
+    owned_heap: Option<u64>,
     slots: Vec<Option<Number>>,
     frames: Vec<Frame>,
     /// Frame slots are assigned to their defining function.
@@ -286,6 +287,7 @@ pub fn evaluate(
         config,
         host,
         memory: memory(program, config)?,
+        owned_heap: None,
         slots: Vec::new(),
         frames: Vec::new(),
         places: vec![None; program.classes.len()],
@@ -1209,6 +1211,10 @@ impl<H: Host> Machine<'_, H> {
             };
             let bytes = bytes.index().ok_or(Error::InvalidMemory)?;
             vec![Number::from(self.memory.grow(bytes)?)]
+        } else if name == "heap_start" {
+            vec![Number::from(self.owned_heap()?)]
+        } else if name == "heap_bytes" {
+            vec![Number::from(OWNED_HEAP_BYTES)]
         } else if let Some(run) = Run::ALL.into_iter().find(|run| run.name() == name) {
             vec![Number::from(self.digit_run(run, args)?)]
         } else {
@@ -1227,7 +1233,20 @@ impl<H: Host> Machine<'_, H> {
     }
 }
 
+/// This fits beside a small program in a 16-bit address space.
+const OWNED_HEAP_BYTES: u64 = 16 * 1024;
+
 impl<H: Host> Machine<'_, H> {
+    fn owned_heap(&mut self) -> Result<u64, Error> {
+        if let Some(start) = self.owned_heap {
+            return Ok(start);
+        }
+        let bytes = usize::try_from(OWNED_HEAP_BYTES).map_err(|_| Error::InvalidMemory)?;
+        let start = self.memory.grow(bytes)?;
+        self.owned_heap = Some(start);
+        Ok(start)
+    }
+
     /// Overlapping runs observe each digit write before reading the next digit.
     fn digit_run(&mut self, run: Run, args: &[Number]) -> Result<u64, Error> {
         let [out, a, third, fourth] = args else {

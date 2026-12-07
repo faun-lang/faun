@@ -144,13 +144,13 @@ pub(super) fn check(target: &dyn Target, runner: Option<&str>, exit: NestedExit)
         &p,
         super::ir::natural::Config {
             word_bits: target.word(),
-            heap_bytes: HEAP_BYTES,
-            growth: super::ir::natural::HeapGrowth::Fixed,
+            heap: super::ir::natural::Heap::Globals { bytes: HEAP_BYTES },
             inline_small: true,
             reference_counts: super::ir::natural::ReferenceCounts::Inline,
             join_routines: false,
             digit_runs: false,
             size_classes: false,
+            word_access: super::ir::natural::WordAccess::Anywhere,
         },
     )
     .expect("legalization with a target-matching tiny heap");

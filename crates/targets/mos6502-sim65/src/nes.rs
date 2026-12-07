@@ -14,9 +14,10 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use faun_core::ir::natural::Heap;
 use faun_core::ir::{Budget, Class, Program};
 use faun_core::platform::{Parameter, Returns, Routine, Routines};
-use faun_core::targets::{Target, write_image};
+use faun_core::targets::{Favour, Target, write_image};
 
 use super::machine::Machine;
 use super::{Code, T0, T1, WORD_BITS, budget, check_limits, lower};
@@ -91,7 +92,14 @@ impl Target for Mos6502Nes {
     }
 
     fn provides(&self) -> &'static [&'static str] {
-        &["exit!", "grow", "poke!", "peek!", "frame_shown!"]
+        &[
+            "exit!",
+            "heap_start",
+            "heap_bytes",
+            "poke!",
+            "peek!",
+            "frame_shown!",
+        ]
     }
 
     fn routines(&self) -> Routines {
@@ -119,6 +127,14 @@ impl Target for Mos6502Nes {
         ));
         routines.push(host_routine("frame_shown!", &[], Returns::Unit));
         routines
+    }
+
+    fn heap(&self) -> Heap {
+        Heap::Owned
+    }
+
+    fn runtime_favour(&self, _: Favour) -> Favour {
+        Favour::Size
     }
 
     fn budget(&self) -> Budget {

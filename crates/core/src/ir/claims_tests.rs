@@ -38,7 +38,11 @@ fn moves_claim_only_at_last_use() {
         b.ret(&[sum]);
     });
     validate(&p).unwrap();
-    let placed = place(&p, 64, super::natural::HeapGrowth::Dynamic);
+    let placed = place(
+        &p,
+        64,
+        super::natural::Heap::Requested { first_bytes: 1024 },
+    );
     validate(&placed).unwrap();
     assert_eq!(counted(&p), (0, 0));
     assert_eq!(counted(&placed), (1, 2));
@@ -66,7 +70,11 @@ fn skips_claim_for_word_sized_natural() {
         b.ret(&result);
     });
     validate(&p).unwrap();
-    let placed = place(&p, 64, super::natural::HeapGrowth::Dynamic);
+    let placed = place(
+        &p,
+        64,
+        super::natural::Heap::Requested { first_bytes: 1024 },
+    );
     let elided = super::claims::elide(&placed, 64);
     validate(&elided).unwrap();
     assert_eq!(counted(&elided), (0, 0));
@@ -82,7 +90,11 @@ fn borrows_unchanged_loop_state() {
     let (p, sum) = summed();
     validate(&p).unwrap();
     assert!(!owned_parameters(&p)[sum.index()][0]);
-    let placed = place(&p, 64, super::natural::HeapGrowth::Dynamic);
+    let placed = place(
+        &p,
+        64,
+        super::natural::Heap::Requested { first_bytes: 1024 },
+    );
     validate(&placed).unwrap();
     let body = placed.function(sum).body().unwrap();
     assert_eq!(
@@ -161,7 +173,11 @@ fn shares_claim_for_self_prepend() {
         b.ret(&[first]);
     });
     validate(&p).unwrap();
-    let placed = place(&p, 64, super::natural::HeapGrowth::Dynamic);
+    let placed = place(
+        &p,
+        64,
+        super::natural::Heap::Requested { first_bytes: 1024 },
+    );
     validate(&placed).unwrap();
     assert_eq!(counted(&placed).0, 0);
     assert_eq!(returned(&placed, placed.entry()), [2u8.into()]);

@@ -160,10 +160,7 @@ const EXAMPLES: [&str; 10] = [
 /// and nothing said: 129 bytes on every such program, 25 of them telling
 /// that fault from any other.
 ///
-/// On the 6502, a program that grows its heap pays 38 bytes for `grow`
-/// rejecting to pass the frames, and for the frame pointer being set for it
-/// to be measured against, which is what lets the heap have all the memory
-/// the frames leave. A program whose calls can iterate says `stack
+/// On the 6502, a program whose calls can iterate says `stack
 /// overflow` on standard error and exits with status 3 where its calls run
 /// out of stack, rather than wrapping the hardware stack and hanging: 39
 /// bytes on every such program for the routine, the arguments it hands
@@ -189,7 +186,7 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("recursion", [303, 260, 141]),
     ("values across a call", [233, 390, 168]),
     ("a global", [224, 118, 148]),
-    ("a computed length", [201, 178, 168]),
+    ("a computed length", [233, 110, 168]),
     ("eight bits", [133, 49, 104]),
     ("a flag", [205, 90, 131]),
     ("a carried total", [148, 75, 152]),

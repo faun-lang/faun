@@ -188,12 +188,12 @@ main!(host) -> (
 fn config(word_bits: u16) -> Config {
     Config {
         word_bits,
-        heap_bytes: 128,
-        growth: faun_core::ir::natural::HeapGrowth::Fixed,
+        heap: faun_core::ir::natural::Heap::Globals { bytes: 128 },
         inline_small: true,
         reference_counts: faun_core::ir::natural::ReferenceCounts::Calls,
         join_routines: false,
         digit_runs: false,
         size_classes: false,
+        word_access: faun_core::ir::natural::WordAccess::Anywhere,
     }
 }

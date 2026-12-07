@@ -14,7 +14,9 @@
 mod runs;
 
 mod heap;
-use heap::{Arena, CountRoutines, SizeClasses, allocation, counting};
+use heap::{Arena, CountRoutines, SizeClasses, counting, growing};
+mod owned;
+use owned::allocator;
 mod operations;
 use operations::addition;
 use operations::bitwise_digits;
@@ -44,10 +46,31 @@ use super::{
 use runs::Runs;
 pub use runs::{DIGIT_RUNS, Run};
 
+/// Where the memory the runtime allocates from comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HeapGrowth {
-    Fixed,
-    Dynamic,
+pub enum Heap {
+    /// Whatever runs the program gives it more through `grow`, at least
+    /// `first_bytes` the first time.
+    Requested { first_bytes: usize },
+    /// Nothing else uses the memory the image leaves, so the target knows
+    /// where it is: `heap_start` and `heap_bytes` say.
+    Owned,
+    /// A test can read a heap in the globals.
+    Globals { bytes: usize },
+}
+
+impl Heap {
+    pub(super) const fn is_requested(self) -> bool {
+        matches!(self, Self::Requested { .. })
+    }
+}
+
+/// Where in memory the processor can load or store a word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WordAccess {
+    Anywhere,
+    /// An address that is no multiple of the word's size faults.
+    Aligned,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,10 +86,7 @@ pub enum ReferenceCounts {
 )]
 pub struct Config {
     pub word_bits: u16,
-    /// A growing 16-bit heap starts from this budget and grows by a quarter.
-    pub heap_bytes: usize,
-    /// Targets without a bound on their growth request leave this disabled.
-    pub growth: HeapGrowth,
+    pub heap: Heap,
     /// Inlining speeds up loop counters at the cost of code size.
     pub inline_small: bool,
     /// Inlining speeds up ownership changes at the cost of code size.
@@ -81,6 +101,7 @@ pub struct Config {
     /// Size lists avoid scanning live blocks and return free blocks before heap
     /// growth.
     pub size_classes: bool,
+    pub word_access: WordAccess,
 }
 
 /// One inventory for helper requests, generated handles and omission tests.
@@ -582,10 +603,15 @@ impl Config {
         }
         let bytes = usize::from(self.word_bits / 8);
         let max = u64::MAX >> (64 - self.word_bits);
-        if self.heap_bytes < 4 * bytes
-            || !self.heap_bytes.is_multiple_of(bytes)
-            || !u64::try_from(self.heap_bytes).is_ok_and(|n| n <= max)
-            || u32::try_from(self.heap_bytes).is_err()
+        let heap_bytes = match self.heap {
+            Heap::Requested { first_bytes } => first_bytes,
+            Heap::Globals { bytes } => bytes,
+            Heap::Owned => return Ok((bytes, max)),
+        };
+        if heap_bytes < 4 * bytes
+            || !heap_bytes.is_multiple_of(bytes)
+            || !u64::try_from(heap_bytes).is_ok_and(|n| n <= max)
+            || u32::try_from(heap_bytes).is_err()
         {
             return Err(
                 "natural heap must fit a word, be word-aligned, and hold a header and digit"
@@ -728,7 +754,11 @@ pub(super) fn append(
     let (word, max) = config.checked()?;
     let half = half(config.word_bits);
     let empty = constant(program, config, &BigUint::default())?;
-    let classes = (config.growth == HeapGrowth::Dynamic && config.size_classes)
+    let arithmetic = Helper::ALL.into_iter().any(|helper| {
+        needs.contains(helper) && !matches!(helper, Helper::Compare | Helper::ToWord)
+    });
+    let classes = config
+        .size_classes
         .then(|| SizeClasses::append(program, word, max));
     let CountRoutines {
         retain,
@@ -746,9 +776,6 @@ pub(super) fn append(
         half,
         helpers: [None; Helper::ALL.len()],
     };
-    let arithmetic = Helper::ALL.into_iter().any(|helper| {
-        needs.contains(helper) && !matches!(helper, Helper::Compare | Helper::ToWord)
-    });
     let narrow = (arithmetic || needs.contains(Helper::ToWord)).then(|| narrowing(program, word));
     let compare = (needs.contains(Helper::Compare)
         || [Helper::Sub, Helper::Div, Helper::Mod]
@@ -766,27 +793,26 @@ pub(super) fn append(
         library.insert(Helper::ToWord, lowering(program, narrow));
     }
     if arithmetic {
-        let alloc = allocation(
-            program,
-            config,
-            Arena {
-                word,
-                max,
-                empty,
-                fail,
-            },
-            classes,
-        )?;
+        let arena = Arena {
+            word,
+            max,
+            empty,
+            fail,
+        };
+        let alloc = if let Heap::Requested { first_bytes } = config.heap {
+            growing(program, first_bytes, arena, classes)
+        } else {
+            allocator(program, config.heap, arena, classes)?
+        };
         if needs.contains(Helper::Allocate) {
             library.insert(Helper::Allocate, alloc);
         }
         // This limit is the heap less its header, or a quarter of the address
         // space
         // when the heap grows.
-        let most = if config.growth == HeapGrowth::Dynamic {
-            max / 4
-        } else {
-            size64(config.heap_bytes - 3 * word)
+        let most = match config.heap {
+            Heap::Requested { .. } | Heap::Owned => max / 4,
+            Heap::Globals { bytes } => size64(bytes - 3 * word),
         } / size64(word);
         let digits = digits_allocation(program, alloc, fail, word, most);
         let trim = trimming(program, word);

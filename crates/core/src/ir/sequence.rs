@@ -989,9 +989,9 @@ pub(super) fn append(
         release,
         block: naturals.release,
         allocate: naturals.require(Helper::Allocate),
-        small: (config.growth == super::natural::HeapGrowth::Dynamic && word_bits == 64)
+        small: (config.heap.is_requested() && word_bits == 64)
             .then(|| scalar_workspace(program, naturals.require(Helper::Allocate))),
-        moving: define_move(program, word_bits),
+        moving: define_move(program, word_bits, config.word_access),
         giving: program.declare("seq.give", &[A, W, W, W], &[]),
         claiming: program.declare("seq.claim", &[A, W, W, W], &[]),
     };
