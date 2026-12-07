@@ -26,6 +26,7 @@ const LONG_REST: usize = 1024;
 
 #[derive(Clone, Copy)]
 enum Rules {
+    #[cfg(any(test, feature = "test-support"))]
     Structural,
     Recognition,
     #[cfg(test)]
@@ -74,6 +75,7 @@ pub(crate) fn canonical(program: &mut Program) {
     program.redefined();
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn structural(program: &mut Program) {
     rewrite(
         program,
@@ -121,19 +123,6 @@ pub(super) fn reinline(program: &mut Program, changed: &[FnId]) {
         rules,
         FoldLimits::default(),
         Some(changed),
-    );
-}
-
-/// Inline across recursive cycles that simplification exposes, so lowering can
-/// emit loops.
-pub(super) fn join_rounds(program: &mut Program) {
-    let inlining = Inlining::joining(program, InlineLimits::default());
-    rewrite(
-        program,
-        inlining,
-        Rules::Structural,
-        FoldLimits::default(),
-        None,
     );
 }
 

@@ -90,8 +90,8 @@ fn lowered(program: Program, target: &Target) -> Optimized {
 ///
 /// 1. Reachability sweep, so nothing the entry never reaches is worked on.
 /// 2. Canonicalization: structural normalization of every body, before
-///    anything is recognized, then again with what is. Float operations
-///    are recognized by their code in between.
+///    anything is recognized. Float operations are then recognized by
+///    their code.
 /// 3. Elements swapped in a list read and replaced where they lie.
 /// 4. Forward list construction.
 /// 5. Descent over natural numbers.
@@ -110,11 +110,10 @@ fn lowered(program: Program, target: &Target) -> Optimized {
 ///     passed as their fields.
 /// 16. Specialization for known arguments, resimplifying changed
 ///     definitions.
-/// 17. Joining recursive rounds through helper inlining.
-/// 18. Parameters nothing reads passed the caller's own in place of what
+/// 17. Parameters nothing reads passed the caller's own in place of what
 ///     was evaluated for them.
-/// 19. Reachability sweep.
-/// 20. Effect-safe cleanup.
+/// 18. Reachability sweep.
+/// 19. Effect-safe cleanup.
 ///
 /// Recognized induction equations are left intact. Cleanup removes aliases
 /// and unused pure bindings while preserving observable calls. Inlining and
@@ -129,7 +128,6 @@ pub(crate) fn schedule(program: &mut Program) {
     super::sweep::sweep(program);
     super::canonical(program);
     super::floats::recognise(program);
-    super::structural(program);
     super::swap::swaps(program);
     super::forward::forward(program);
     super::descent::descend(program);
@@ -144,7 +142,6 @@ pub(crate) fn schedule(program: &mut Program) {
     super::indexed::positions(program);
     super::unbuilt::constructions(program);
     super::specialize::specialize(program);
-    super::normalize::join_rounds(program);
     super::unread::unread(program);
     super::sweep::sweep(program);
     super::cleanup::cleanup(program);
