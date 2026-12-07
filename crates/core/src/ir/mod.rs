@@ -59,6 +59,7 @@
 //! Barb follows the same split. Public types are re-exported here; the file
 //! layout is not part of the public API.
 
+mod accumulate;
 mod arithmetic;
 mod bounds;
 mod builder;
@@ -99,6 +100,7 @@ mod uniqueness;
 mod validate;
 mod word_comparisons;
 
+pub use accumulate::accumulate;
 pub use bounds::conversions_taking_nothing;
 pub use builder::Builder;
 pub use claims::{elide as elide_claims, place as place_claims};

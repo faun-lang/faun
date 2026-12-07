@@ -128,6 +128,26 @@ const fn pure(op: &Op) -> bool {
     )
 }
 
+/// Whether an instruction, with everything in the regions it holds, is such
+/// work, and leaves only to what follows it.
+pub(super) fn is_pure(source: &Program, op: &Op) -> bool {
+    let answers = |region: RegionId| {
+        source
+            .region(region)
+            .terminator
+            .is_some_and(|leaving| leaving.exit == Exit::Yield)
+            && source.ops(region).iter().all(|op| is_pure(source, op))
+    };
+    match *op {
+        Op::If {
+            then_region,
+            else_region,
+            ..
+        } => answers(then_region) && answers(else_region),
+        _ => pure(op),
+    }
+}
+
 /// Whether an instruction builds something worth building once: a buffer
 /// or a cell it fills, or a branch or loop answering one. An empty buffer,
 /// known bytes and a cell of no fields cost nothing to make again, and held
