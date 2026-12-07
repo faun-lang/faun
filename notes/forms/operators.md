@@ -9,47 +9,21 @@ on `Bool`, and precedence. The members behind `==` and `<` are owned by
 ## Operators are methods
 
 Every operator is a method of its left operand's type, found as a dot call
-is:
+is. A type gets an operator by having the method, and generic code requires
+it by a `where` bound on the same member.
 
-| Written              | Calls                                 |
-| -------------------- | ------------------------------------- |
-| `a + b`, `a - b`     | `a.add(b)`, `a.sub(b)`                |
-| `a * b`, `a / b`     | `a.mul(b)`, `a.div(b)`                |
-| `a % b`              | `a.mod(b)`                            |
-| `a == b`, `a != b`   | `a.equals(b)`, and its `not`          |
-| `a < b` and the rest | `a.cmp(b)`, read as below             |
-| `a & b`, `a \| b`    | `a.and(b)`, `a.or(b)`                 |
-| `a ^ b`              | `a.xor(b)`                            |
-| `a << b`, `a >> b`   | `a.shift_left(b)`, `a.shift_right(b)` |
-| `-a`, `!a`           | `a.neg()`, `a.not()`                  |
-
-A type gets an operator by having the method, and generic code requires it
-by a `where` bound on the same member:
-
-```ruby
-Money : [Cents(Int)].(
-  add : (Money, Money) -> Money
-  add(Cents(a), Cents(b)) -> Cents(a + b)
-
-  neg : Money -> Money
-  neg(Cents(a)) -> Cents(-a)
-
-  cmp : (Money, Money) -> Order
-  cmp(Cents(a), Cents(b)) -> a.cmp(b)
-)
-
-total : List(a) -> a where a.zero : a, a.add : (a, a) -> a
-total(xs) -> xs.fold(a.zero, |sum, x| sum + x)
-
-expect Cents(5) + Cents(7) == Cents(12)
-expect -Cents(5) < Cents(0)
-expect total([1, 2, 3]) == 6
-```
+- **Arithmetic:** `+`, `-`, `*`, `/` and `%` call `add`, `sub`, `mul`, `div`
+  and `mod`. Prefix `-` calls `neg`.
+- **Equality:** `==` calls `equals`, and `!=` is its `not`.
+- **Order:** `<`, `<=`, `>` and `>=` read one `cmp`.
+- **Logic and bits:** `&`, `|` and `^` call `and`, `or` and `xor`. Prefix
+  `!` calls `not`.
+- **Shifts:** `<<` and `>>` call `shift_left` and `shift_right`.
 
 There is no operator declaration: the set of operators and their precedence
-are fixed. Rotations, powers and conversions are named, `rotate_right`,
-`2.pow(n)`, `U64.of_nat(n)`. What `/` and `%` return, by zero among other
-cases, is owned by [numbers](../values/numbers.md).
+are fixed. Rotations, powers and conversions are named methods. What `/`
+and `%` return, by zero among other cases, is owned by
+[numbers](../values/numbers.md).
 
 ## Orderings
 
@@ -60,8 +34,8 @@ with no `cmp` has none.
 
 ## `&`, `|`, `^` and `!`
 
-`&`, `|` and `^` are `and`, `or` and `xor`: logical on `Bool`, bitwise on
-`Nat` and the words. `!` is `not`. `Int` has no bitwise operations.
+`&`, `|` and `^` are logical on `Bool` and bitwise on `Nat` and the words.
+`Int` has no bitwise operations.
 
 `|` is also the first value that did not give up. On `Order` it is the
 first that is not `Eq`, so `a.x.cmp(b.x) | a.y.cmp(b.y)` orders by `x` and
@@ -71,15 +45,8 @@ parse(b)` tries each in turn.
 ### On `Bool`, the right side waits
 
 On `Bool`, `&` and `|` evaluate their right side only where the left has
-not decided the result. This is promised:
-
-```ruby
-odd : Nat -> Bool
-odd(n) -> n != 0 & !odd(n - 1)
-```
-
-The method call `a.or(b)` is not the operator. It is an ordinary call, and
-evaluates both arguments first.
+not decided the result. This is promised. The method call `a.or(b)` is not
+the operator. It is an ordinary call, and evaluates both arguments first.
 
 Because the right side may not run:
 
@@ -96,11 +63,9 @@ For any other type an operator's right side is an argument like any other.
 
 ## Shifts
 
-`<<` and `>>` are `shift_left` and `shift_right`, on `Nat` and the unsigned
-words. The count is a `Nat` whatever the word: `b << 3`, or `b <<
-n.to_nat()` for a word count. `>>` brings in zeros from the top. A word
-shifted by its width or more is zero, and a `Nat` has no width and grows,
-`1 << 100`.
+`<<` and `>>` shift a `Nat` and the unsigned words. The count is a `Nat`
+whatever the word. `>>` brings in zeros from the top. A word shifted by its
+width or more is zero, and a `Nat` has no width and grows.
 
 ## What an operator should mean
 
@@ -126,19 +91,10 @@ these conventions:
 
 ## Precedence
 
-Loosest first. Each level is left-associative, except the shifts:
-
-| Level | Operators                                          |
-| ----- | -------------------------------------------------- |
-| 1     | `\|`, and `^` (beside `&` or `\|`, parenthesized)  |
-| 2     | `&`                                                |
-| 3     | `is`                                               |
-| 4     | `==`, `!=`, `<`, `<=`, `>`, `>=`                   |
-| 5     | `<<`, `>>` (beside 1, 2, 5, 6 or 7, parenthesized) |
-| 6     | `+`, `-`                                           |
-| 7     | `*`, `/`, `%`                                      |
-| 8     | prefix `-` and `!`                                 |
-| 9     | calls, `.member`, `?`                              |
+The [grammar](../../crates/syntax/src/grammar.ebnf) states the levels.
+Loosest first: `|`, `&`, `is`, the comparisons, the shifts, `+` and `-`,
+then `*`, `/` and `%`, then the prefixes, then calls, `.member` and `?`.
+Each level is left-associative, except the shifts.
 
 - **A condition needs no parentheses and a mask does.** `x == 3 & y == 5`
   reads as written. `(b & mask) == mask` needs its parentheses: without
@@ -273,20 +229,7 @@ odd(n - 1)` need no parentheses. C puts its bitwise operators at the same
 place, and the cost is C's: a mask test needs parentheses, `(b & mask) ==
 mask`. In C the unparenthesized form compiles and does the wrong thing. In
 Faun it passes a `Nat` and a `Bool` to one `and`, which is a type error that
-says what the precedence is and what to write:
-
-```text
-error: mismatched types
- --> flate.fn:3:30
-  |
-3 | compressed(flags) -> flags & 4 == 0
-  |                      -----   ^^^^^^ expected `Nat`, found `Bool`
-  |                      |
-  |                      expected because this is `Nat`
-  |
-  = note: `&` binds looser than `==`
-  = help: group the `&`: `(flags & 4) == 0`
-```
+says what the precedence is and what to write.
 
 The alternative is Rust's: the bit operators above comparison. A mask test
 would need no parentheses, but `a == 1 & b == 2` would read `(a == (1 & b))
