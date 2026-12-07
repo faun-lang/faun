@@ -75,8 +75,7 @@ nix develop .#nes --command cargo run --release -- \
 ```
 
 `--target armv6m-mkr1010` builds for an Arduino MKR WiFi 1010, a
-microcontroller board with no operating system. It has no heap yet, so a
-program for it cannot build a list. Its
+microcontroller board with no operating system. Its
 [README](crates/targets/armv6m-mkr1010/README.md) says how to load
 [blink](crates/frontend/examples/mkr1010/blink.fn).
 

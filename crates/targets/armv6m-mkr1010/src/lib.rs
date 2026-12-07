@@ -11,14 +11,22 @@ mod image;
 mod tests;
 
 use faun_core::ir::Program;
+use faun_core::ir::natural::{Heap, WordAccess};
 use faun_core::platform::Routines;
 use faun_core::targets::{Target, write_image};
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// `grow` is here so that [`Target::limits`] can explain its absence.
 const PROVIDED: &[&str] = &[
-    "exit!", "grow", "peek8!", "peek16!", "peek32!", "poke8!", "poke16!", "poke32!",
+    "exit!",
+    "heap_start",
+    "heap_bytes",
+    "peek8!",
+    "peek16!",
+    "peek32!",
+    "poke8!",
+    "poke16!",
+    "poke32!",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +43,14 @@ impl Target for Armv6mMkr1010 {
 
     fn provides(&self) -> &'static [&'static str] {
         PROVIDED
+    }
+
+    fn heap(&self) -> Heap {
+        Heap::Owned
+    }
+
+    fn word_access(&self) -> WordAccess {
+        WordAccess::Aligned
     }
 
     fn shifts_by_register(&self) -> bool {
@@ -56,12 +72,6 @@ impl Target for Armv6mMkr1010 {
         if let Some(name) = program.parameter_names(program.entry()).next() {
             return Err(format!(
                 "{} cannot supply entry parameter 0 `{name}`",
-                self.name()
-            ));
-        }
-        if program.reaches("grow") {
-            return Err(format!(
-                "{} has no heap yet, and this program builds a list, a string, a recursive value or an unbounded number as it runs",
                 self.name()
             ));
         }

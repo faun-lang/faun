@@ -40,21 +40,22 @@ serial port belongs to a group, `dialout` on most distributions.
 | flash, from `0x2000`    | vectors, code, data, the globals' image  |
 | memory, from its start  | the stack, which grows down to the start |
 | memory, above the stack | the globals, copied from flash           |
+| memory, above those     | the heap                                 |
 | the last word of memory | what asks the loader to stay             |
 
 With the stack lowest, running out of it faults rather than overwriting the
-globals. A program without recursion whose calls need more than there is gets
-an error when it is built.
+globals or the heap. A program without recursion keeps exactly the stack its
+deepest calls need. One with recursion keeps a quarter of the memory, and
+releasing a list of lists counts as recursion.
+
+A program that fills the heap stops with status 2. One that runs out of stack
+stops with status 3.
 
 The start of the program sets the clock to 8 MHz. The chip can run at 48 MHz,
 which also needs its flash slowed and an oscillator calibrated.
 
 ## Not yet
 
-- **A heap.** A program that builds a list or a string as it runs is an
-  error. The shared runtime needs two changes first: `seq.move` copies words
-  from addresses that may not be aligned, which faults here, and the heap
-  asks a 32-bit target for 64 KiB at a time, twice what the chip has.
 - **Interrupts and DMA.** The timer is polled.
 - **Wi-Fi, USB and every other pin.**
 

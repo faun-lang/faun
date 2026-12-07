@@ -76,27 +76,123 @@ fn exits_with_computed_status() {
     );
 }
 
-#[test]
-fn explains_that_there_is_no_heap() {
-    let package = Package::new(
-        "mkr1010-heap",
-        "count!(timer, n, kept) -> (
+/// Each program sleeps in its loop, which keeps the compiler from evaluating
+/// it, and exits with a checksum of what it built.
+const HEAP_PROGRAMS: [(&str, u8, &str); 6] = [
+    (
+        "lists",
+        100,
+        "build!(timer, n, kept) -> (
           timer.sleep_ms!(1)
-          if n == 0 then kept.len() else count!(timer, n - 1, [n, *kept])
+          if n == 0 then kept else build!(timer, n - 1, [n * n, *kept])
         )
 
         main!(host) -> (
-          many = count!(host.timer, 1000, [])
-          host.exit!(U8.wrap(many))
+          squares = build!(host.timer, 100, [])
+          kept = squares.map(|n| n + 1).filter(|n| n % 3 == 0)
+          host.exit!(U8.wrap(kept.sum() + squares.reverse().len()))
         )",
-    );
-    let Ran { status, stderr, .. } =
-        faun(&["build", "--target", TARGET], &package.entry(), &[], b"");
-    assert_ne!(status, Some(0));
-    assert!(
-        stderr.contains("armv6m-mkr1010 has no heap yet"),
-        "{stderr}"
-    );
+    ),
+    // Bytes are copied from and to addresses no word is loaded from.
+    (
+        "unaligned bytes",
+        52,
+        "start : List(U8)
+        start = List.range(40).map(|n| U8.wrap(n * 7))
+
+        shift!(timer, n, bytes) -> (
+          timer.sleep_ms!(1)
+          if n == 0 then bytes else shift!(timer, n - 1, bytes.drop(1).concat(bytes.take(9)).take(40))
+        )
+
+        main!(host) -> (
+          out = shift!(host.timer, 33, start)
+          total = out.fold(0, |acc, b| (acc * 31 + b.to_nat()) % 251)
+          host.exit!(U8.wrap(total))
+        )",
+    ),
+    (
+        "text",
+        216,
+        "say!(timer, n, text) -> (
+          timer.sleep_ms!(1)
+          if n == 0 then text else say!(timer, n - 1, \"${text}${n},\")
+        )
+
+        main!(host) -> (
+          text = say!(host.timer, 30, \"x\")
+          host.exit!(U8.wrap(text.to_utf8().map(|b| b.to_nat()).sum()))
+        )",
+    ),
+    // The digits of 60 factorial, a number of 272 bits.
+    (
+        "factorial",
+        32,
+        "fact!(timer, n, acc) -> (
+          timer.sleep_ms!(1)
+          if n == 0 then acc else fact!(timer, n - 1, acc * n)
+        )
+
+        main!(host) -> (
+          big = fact!(host.timer, 60, 1)
+          host.exit!(U8.wrap(big.to_str().to_utf8().map(|b| b.to_nat() - 48).sum()))
+        )",
+    ),
+    // Far more is allocated in all than the board has.
+    (
+        "churn",
+        135,
+        "turn!(timer, n, kept) -> (
+          timer.sleep_ms!(1)
+          next = List.range(n % 37).map(|k| k * n)
+          if n == 0 then kept else turn!(timer, n - 1, [next, *kept].take(20))
+        )
+
+        main!(host) -> (
+          kept = turn!(host.timer, 3000, [])
+          host.exit!(U8.wrap(kept.map(|row| row.sum()).sum()))
+        )",
+    ),
+    // A full heap ends a program with status two.
+    (
+        "a full heap",
+        2,
+        "more!(timer, n, kept) -> (
+          timer.sleep_ms!(1)
+          if n == 0 then kept else more!(timer, n - 1, [n, *kept])
+        )
+
+        main!(host) -> (
+          kept = more!(host.timer, 100000, [])
+          host.exit!(U8.wrap(kept.sum()))
+        )",
+    ),
+];
+
+#[test]
+fn allocates_in_the_memory_the_board_has() {
+    for (name, status, source) in HEAP_PROGRAMS {
+        let package = Package::new("mkr1010-heap", source);
+        let said = run_for(200_000, &build(&package, &package.entry()));
+        assert_eq!(said, format!("status {status}"), "{name}");
+    }
+}
+
+/// The first vector is the top of the stack, which is lowest in memory.
+#[test]
+fn keeps_only_the_stack_calls_need() {
+    let stack_bytes = |name: &str| {
+        let source = HEAP_PROGRAMS
+            .iter()
+            .find_map(|&(at, _, source)| (at == name).then_some(source))
+            .unwrap();
+        let package = Package::new("mkr1010-stack", source);
+        let image = std::fs::read(build(&package, &package.entry())).unwrap();
+        u32::from_le_bytes(image[..4].try_into().unwrap()) - 0x2000_0000
+    };
+    assert!(stack_bytes("lists") < 256);
+    // Releasing a list of lists can recur, so a quarter is kept for it.
+    assert_eq!(stack_bytes("churn") / 1024, 7);
 }
 
 #[test]

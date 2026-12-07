@@ -5,9 +5,9 @@
 //! through the vectors at the image's start, always just after a reset, so
 //! every clock and register is as the chip's datasheet says.
 //!
-//! The stack grows down to the start of memory, with the globals above it.
-//! A program that runs out of stack therefore faults rather than writing
-//! over its globals.
+//! The stack grows down to the start of memory, with the globals and then
+//! the heap above it. A program that runs out of stack therefore faults
+//! rather than writing over either.
 
 use faun_core::ir::Program;
 use faun_core::targets::bytes::Bytes;
@@ -59,41 +59,68 @@ struct Handlers {
     fault: Label,
 }
 
+/// Where everything a program writes is, from the lowest address up: the
+/// stack, the globals, then the heap.
+#[derive(Clone, Copy)]
+struct Memory {
+    stack_top: u32,
+    heap_start: u32,
+    heap_bytes: u32,
+}
+
+impl Memory {
+    /// Without a heap the stack takes everything. With one it takes what the
+    /// deepest calls need, and a program whose calls recur keeps a quarter.
+    fn new(program: &Program, stack: StackUse) -> Result<Self, String> {
+        let room = (LOADER_REQUEST - MEMORY) / 8 * 8;
+        let globals = globals_bytes(program)?;
+        let left = room.checked_sub(globals).ok_or_else(|| {
+            format!("the program's globals take {globals} bytes, and the board has {room}")
+        })?;
+        let kept = match stack {
+            _ if !program.reaches("heap_start") => left,
+            StackUse::AtMost(bytes) => bytes.next_multiple_of(8),
+            StackUse::Unbounded => left / 4 / 8 * 8,
+        };
+        let needed = match stack {
+            StackUse::AtMost(bytes) => bytes,
+            StackUse::Unbounded => 0,
+        };
+        if needed > left {
+            return Err(format!(
+                "the program's calls need {needed} bytes of stack, and the board has {left}"
+            ));
+        }
+        let kept = kept.min(left);
+        let heap_start = MEMORY + kept + globals;
+        Ok(Self {
+            stack_top: MEMORY + kept,
+            heap_start,
+            heap_bytes: MEMORY + room - heap_start,
+        })
+    }
+}
+
+fn globals_bytes(program: &Program) -> Result<u32, String> {
+    u32::try_from(program.globals().len().next_multiple_of(8))
+        .map_err(|_| "the program's globals do not fit the board's memory".to_owned())
+}
+
 /// # Errors
 /// Reports a program too large for the board.
 pub(crate) fn image(program: &Program) -> Result<Vec<u8>, String> {
-    let globals = u32::try_from(program.globals().len().next_multiple_of(8))
-        .map_err(|_| "the program's globals do not fit the board's memory")?;
-    let stack_top = stack_top(globals)?;
     let mut generated = generate(program)?;
-    if let StackUse::AtMost(bytes) = generated.stack
-        && bytes > stack_top - MEMORY
-    {
-        return Err(format!(
-            "the program's calls need {bytes} bytes of stack, and the board has {}",
-            stack_top - MEMORY
-        ));
-    }
-    let handlers = handlers(&mut generated, globals);
+    let memory = Memory::new(program, generated.stack)?;
+    let handlers = handlers(&mut generated, globals_bytes(program)?);
     let laid = generated.asm.lay_out(&[handlers.start, handlers.fault]);
-    write(program, &laid, &handlers, stack_top)
-}
-
-fn stack_top(globals: u32) -> Result<u32, String> {
-    let room = (LOADER_REQUEST - MEMORY) / 8 * 8;
-    room.checked_sub(globals)
-        .filter(|&stack| stack > 0)
-        .map(|stack| MEMORY + stack)
-        .ok_or_else(|| {
-            format!("the program's globals take {globals} bytes, and the board has {room}")
-        })
+    write(program, &laid, &handlers, memory)
 }
 
 fn write(
     program: &Program,
     laid: &Laid,
     handlers: &Handlers,
-    stack_top: u32,
+    memory: Memory,
 ) -> Result<Vec<u8>, String> {
     let too_large = || "the program does not fit the board's 248 KiB of flash".to_owned();
     let size = |len: usize| u32::try_from(len.next_multiple_of(8)).map_err(|_| too_large());
@@ -105,11 +132,13 @@ fn write(
     }
     let address = |literal| match literal {
         Literal::Number(number) => number,
+        Literal::HeapStart => memory.heap_start,
+        Literal::HeapBytes => memory.heap_bytes,
         Literal::Address { section, offset } => {
             offset
                 + match section {
                     Section::Data => data,
-                    Section::Globals => stack_top,
+                    Section::Globals => memory.stack_top,
                     Section::GlobalsImage => globals_image,
                 }
         }
@@ -117,7 +146,7 @@ fn write(
     let handler =
         |label| CODE + u32::try_from(laid.offset(label)).expect("code within flash") + THUMB;
     let mut out = Bytes::default();
-    out.le32(stack_top);
+    out.le32(memory.stack_top);
     out.le32(handler(handlers.start));
     for _ in 2..VECTORS {
         out.le32(handler(handlers.fault));

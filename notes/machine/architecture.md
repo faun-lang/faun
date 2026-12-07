@@ -9,8 +9,8 @@ cc65's sim65 simulator. A fourth, for Apple Silicon macOS, takes only a
 baseline so far: exiting, the argument count and writes of static data. The 6502's code generator
 writes for a second machine too, a Nintendo Entertainment System, whose
 cartridge is the same instructions around a different memory and host. A
-fifth writes Thumb for a microcontroller board, an Arduino MKR WiFi 1010,
-and has [no heap yet](../../crates/targets/armv6m-mkr1010/README.md). How values are counted and reused in memory is in
+fifth writes Thumb for a microcontroller board, an
+[Arduino MKR WiFi 1010](../../crates/targets/armv6m-mkr1010/README.md). How values are counted and reused in memory is in
 [memory](memory.md).
 
 ## The tiers
