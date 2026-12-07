@@ -1,7 +1,7 @@
 /* Scalar reference for main.fn, using a fixed array instead of immutable
  * lists. Keep the order of operations, including momentum and energy sums,
  * the same as Faun. Compile without reassociation or FMA contraction.
- * See notes/nbody-performance.md for build and comparison commands.
+ * Build with -O3 -ffp-contract=off -fno-math-errno.
  */
 #include <errno.h>
 #include <inttypes.h>

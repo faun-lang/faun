@@ -168,9 +168,7 @@ written in machine IR, so every target has the same ones.
 
 The cost is everything LLVM would give for free: vectorization, a mature
 register allocator, debug information, and more targets. Scalar C still
-runs spectral norm 1.54 times as fast; the measurements are in
-[spectral norm](../spectralnorm-performance.md) and
-[n-body](../nbody-performance.md). macOS and Windows offer no
+runs spectral norm 1.54 times as fast. macOS and Windows offer no
 stable system call interface, so a target for either will need their
 system libraries; how is part of the open FFI question in
 [effects](../forms/effects.md).
