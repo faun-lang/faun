@@ -14,18 +14,23 @@ steps(n, count)
   else steps(3 * n + 1, count + 1)
 
 # The start with the most steps and how many it takes; the first of equals.
-longest : Nat -> (Nat, Nat)
-longest(limit) -> List.range(limit).drop(1).fold((1, 0), |(best, most), start| (
-  count = steps(U64.of_nat(start), 0).to_nat()
-  if count > most then (start, count) else (best, most)
-))
+longest : U64 -> (U64, U64)
+longest(limit) -> best_from(1, limit, 1, 0)
+
+# The same over the starts from `start` up, given the best below it.
+best_from : (U64, U64, U64, U64) -> (U64, U64)
+best_from(start, limit, best, most) -> (
+  if start >= limit return (best, most)
+  count = steps(start, 0)
+  if count > most then best_from(start + 1, limit, start, count) else best_from(start + 1, limit, best, most)
+)
 
 expect steps(27, 0) == 111
 expect longest(10) == (9, 19)
 
 main! : Host => []
 main!(host) -> (
-  limit = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  limit = U64.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   (start, count) = longest(limit)
   host.println!("${start} ${count}")
   host.exit!(0)

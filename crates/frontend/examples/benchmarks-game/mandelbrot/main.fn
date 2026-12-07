@@ -25,7 +25,7 @@ pixel(x, y) -> (
 
 # At radius two the point is still in range. On this finite grid the sign
 # of the distance to the squared limit detects strict escape.
-orbit : (F64, F64, F64, F64, Nat) -> Bool
+orbit : (F64, F64, F64, F64, U64) -> Bool
 orbit(x, y, re, im, left) -> (
   rr = re * re
   ii = im * im
@@ -34,16 +34,16 @@ orbit(x, y, re, im, left) -> (
   orbit(x, y, rr - ii + x, 2.0 * re * im + y, left - 1)
 )
 
-coordinate : (Nat, Nat, F64) -> F64
-coordinate(at, n, low) -> 2.0 * F64.of_nat(at) / F64.of_nat(n) - low
+coordinate : (U64, U64, F64) -> F64
+coordinate(at, n, low) -> 2.0 * F64.of_nat(at.to_nat()) / F64.of_nat(n.to_nat()) - low
 
 # Build each PBM byte from its most significant bit. The last byte
 # shifts in zeroes for positions past the end of the row.
-row : (Nat, Nat) -> List(U8)
+row : (U64, U64) -> List(U8)
 row(y, n) -> (
   im = coordinate(y, n, 1.0)
-  List.range((n + 7) / 8).map(|i| (
-    (_, byte) = 8.times((i * 8, U8.of_nat(0)), |(x, byte)| (
+  List.range(((n + 7) / 8).to_nat()).map(|i| (
+    (_, byte) = 8.times((U64.of_nat(i) * 8, U8.of_nat(0)), |(x, byte)| (
       set = x < n & pixel(coordinate(x, n, 1.5), im)
       (x + 1, byte + byte + set.select(1, 0))
     ))
@@ -55,7 +55,7 @@ expect row(0, 8) == [2]
 expect pixel(-0.5, 0.0) & !pixel(1.0, 1.0)
 
 # Rows `y` to `n - 1`, written a row at a time.
-drawn! : (Host, Nat, Nat) => Result({}, WriteError)
+drawn! : (Host, U64, U64) => Result({}, WriteError)
 drawn!(_, y, n) if y == n then Ok({})
 drawn!(host, y, n) -> (
   host.stdout.write_all!(row(y, n))?
@@ -64,7 +64,7 @@ drawn!(host, y, n) -> (
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("200")).ok_or(200)
+  n = U64.from_str(host.args.get(1).ok_or("200")).ok_or(200)
   host.print!("P4\n${n} ${n}\n")
   _ = drawn!(host, 0, n)
   host.exit!(0)

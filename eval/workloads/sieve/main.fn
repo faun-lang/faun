@@ -3,28 +3,28 @@
 import std.host {Host}
 
 # Strike every `step`th number from `at` on.
-strike : (List(Bool), Nat, Nat) -> List(Bool)
+strike : (List(Bool), U64, U64) -> List(Bool)
 strike(prime, at, step)
-  if at >= prime.len() then prime
-  else strike(prime.put(at, False), at + step, step)
+  if at.to_nat() >= prime.len() then prime
+  else strike(prime.put(at.to_nat(), False), at + step, step)
 
 # Strike each prime's multiples from its square on, which is where the
 # first one no smaller prime has struck lies.
-sieve : (List(Bool), Nat) -> List(Bool)
+sieve : (List(Bool), U64) -> List(Bool)
 sieve(prime, n)
-  if n * n >= prime.len() then prime
-  if prime.get(n).ok_or(False) then sieve(strike(prime, n * n, n), n + 1)
+  if (n * n).to_nat() >= prime.len() then prime
+  if prime.get(n.to_nat()).ok_or(False) then sieve(strike(prime, n * n, n), n + 1)
   else sieve(prime, n + 1)
 
-primes : Nat -> Nat
-primes(limit) -> sieve(List.repeat(True, limit).put(0, False).put(1, False), 2).count(|prime| prime)
+primes : U64 -> Nat
+primes(limit) -> sieve(List.repeat(True, limit.to_nat()).put(0, False).put(1, False), 2).count(|prime| prime)
 
 expect primes(0) == 0 & primes(2) == 0 & primes(3) == 1
 expect primes(100) == 25
 
 main! : Host => []
 main!(host) -> (
-  limit = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  limit = U64.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   host.println!("${primes(limit)}")
   host.exit!(0)
 )

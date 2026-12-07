@@ -43,9 +43,9 @@ times_ata(u) -> (
 
 # Starting from ones, ten rounds each taking `u` to `v` and `v` to the next
 # `u`; then the square root of the ratio of `u`·`v` to `v`·`v`.
-norm : Nat -> F64
+norm : U64 -> F64
 norm(n) -> (
-  (u, v) = 10.times((List.repeat(1.0, n), []), |(u, _)| (
+  (u, v) = 10.times((List.repeat(1.0, n.to_nat()), []), |(u, _)| (
     v = times_ata(u)
     (times_ata(v), v)
   ))
@@ -54,9 +54,9 @@ norm(n) -> (
   (vbv / vv).sqrt()
 )
 
-app : {args: List(Str)} -> Result(Str, [OutOfBounds, Malformed])
+app : {args: List(Str)} -> Result(Str, [OutOfBounds, Malformed, TooBig])
 app(input) -> (
-  n = Nat.from_str(input.args.get(1)?)?
+  n = U64.from_str(input.args.get(1)?)?
   Ok(norm(n).to_fixed(9))
 )
 

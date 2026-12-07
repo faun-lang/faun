@@ -8,18 +8,18 @@ alu : List(U8)
 alu =
   "GGCCGGGCGCGGTGGCTCACGCCTGTAATCCCAGCACTTTGGGAGGCCGAGGCGGGCGGATCACCTGAGGTCAGGAGTTCGAGACCAGCCTGGCCAACATGGTGAAACCCCGTCTCTACTAAAAATACAAAAATTAGCCGGGCGTGGTGGCGCGCGCCTGTAATCCCAGCTACTCGGGAGGCTGAGGCAGGAGAATCGCTTGAACCCGGGAGGCGGAGGTTGCAGTGAGCCGAGATCGCGCCACTGCACTCCAGCCTGGGCGACAGAGCGAGACTCCGTCTCAAAAA".to_utf8()
 
-width : Nat
+width : U64
 width = 60
 
 # The generator's next seed. A seed `s` draws `s / 139968`.
-next : Nat -> Nat
+next : U64 -> U64
 next(seed) -> (seed * 3877 + 29573) % 139968
 
 # One step produces the next state and one base.
-Generator = Nat -> (Nat, U8)
+Generator = U64 -> (U64, U8)
 
 # Write at most 64 lines per block, carrying the generator across writes.
-emit! : (Host, Nat, Nat, Generator) => Result(Nat, WriteError)
+emit! : (Host, U64, U64, Generator) => Result(U64, WriteError)
 emit!(_, 0, seed, _) -> Ok(seed)
 emit!(host, n, seed, draw) -> (
   count = n.min(width * 64)
@@ -30,7 +30,7 @@ emit!(host, n, seed, draw) -> (
 
 # Append in output order. A newline ends the current line without advancing
 # the generator, including the final, possibly short line of the block.
-block : (Nat, Nat, Nat, Generator, List(U8)) -> (Nat, List(U8))
+block : (U64, U64, U64, Generator, List(U8)) -> (U64, List(U8))
 block(0, _, seed, _, bytes) -> (seed, bytes.append(10))
 block(n, 0, seed, draw, bytes) -> block(n, width, seed, draw, bytes.append(10))
 block(n, col, seed, draw, bytes) -> (
@@ -41,10 +41,10 @@ block(n, col, seed, draw, bytes) -> (
 # Weights are integers in a common unit. A seed belongs to the first
 # interval whose cumulative share is greater than seed / 139968.
 # Rounding each upper limit up makes the integer comparison exact.
-random! : (Host, Nat, Nat, Str, List(Nat)) => Result(Nat, WriteError)
+random! : (Host, U64, U64, Str, List(Nat)) => Result(U64, WriteError)
 random!(host, n, seed, bases, weights) -> (
   total = weights.sum()
-  limits = weights.trail(0, |sum, w| sum + w).map(|sum| (sum * 139968 + total - 1) / total)
+  limits = weights.trail(0, |sum, w| sum + w).map(|sum| U64.of_nat((sum * 139968 + total - 1) / total))
   table = bases.to_utf8().zip(limits)
   emit!(host, n, seed, |s| (
     s = next(s)
@@ -57,9 +57,9 @@ expect next(42) == 52439
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  n = U64.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   host.print!(">ONE Homo sapiens alu\n")
-  _ = emit!(host, 2 * n, 0, |i| ((i + 1) % alu.len(), alu.get(i).ok_or(0)))
+  _ = emit!(host, 2 * n, 0, |i| ((i + 1) % U64.of_nat(alu.len()), alu.get(i.to_nat()).ok_or(0)))
   host.print!(">TWO IUB ambiguity codes\n")
   drawn = random!(host, 3 * n, 42, "acgtBDHKMNRSVWY", [27, 12, 12, 27, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2])
   seed = drawn.ok_or(42)
