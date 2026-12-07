@@ -285,6 +285,12 @@ impl Routines {
                 Returns::Filled,
                 Built::Read("read_fd!".into()),
             ),
+            described(
+                "console_read!",
+                &[word, word],
+                Returns::Filled,
+                Built::Read("read_console!".into()),
+            ),
             // Host modules terminate paths with zero where required.
             define_routine(
                 "fd_open!",
@@ -426,6 +432,11 @@ impl Routines {
             primitive("write_fd!", &[word, Parameter::StaticBytes], count),
             primitive(
                 "read_fd!",
+                &[word, Parameter::Scalar(Class::Address), word],
+                count,
+            ),
+            primitive(
+                "read_console!",
                 &[word, Parameter::Scalar(Class::Address), word],
                 count,
             ),

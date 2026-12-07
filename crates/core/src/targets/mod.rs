@@ -104,6 +104,8 @@ pub const WINDOWS: &[&str] = &[
     "clock_sleep!",
     "command_line",
     "command_line!",
+    "console_read!",
+    "read_console!",
 ];
 
 /// What a hosted target provides, and Linux's sockets and poller.

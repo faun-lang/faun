@@ -9,9 +9,8 @@ target shares. This crate is what is Windows's own:
   of Windows's libraries.
 - `src/pe.rs` writes the image.
 
-What can be Faun is. `std/hosts/windows_arguments.fn` splits the command line,
-which Windows passes as one string of UTF-16, and `std/hosts/windows_path.fn`
-turns a name into a path.
+What can be Faun is, in `std/hosts/windows.fn`: it splits the command line,
+which Windows passes as one string of UTF-16, and turns a name into a path.
 
 ```sh
 nix develop -c cargo run -- build --target x86_64-windows \
@@ -32,7 +31,8 @@ always report that a stack ran out.
 - **Names** Windows cannot give a file, such as `nul.txt` or `a:b`, are
   rejected.
 - **The console** is set to UTF-8 output while a program runs, and put back.
-  What is typed into it arrives in the console's own code page, so only ASCII
-  is safe. A file or a pipe carries any bytes either way.
+  What is typed into it is read as UTF-16. Reading fewer than four bytes at
+  once gets the console's own code page, as a character may take four. A file
+  or a pipe carries any bytes either way.
 - **`--symbols`** changes nothing, as an image has no symbol table.
 - **Sleeping** is in whole milliseconds.
