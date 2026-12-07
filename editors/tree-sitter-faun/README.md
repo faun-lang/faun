@@ -3,7 +3,7 @@
 A tree-sitter grammar for Faun, for editors: Helix highlights, indents, and
 selects by it.
 
-`grammar.js` ports `crates/frontend/src/grammar.ebnf` rule for rule. What the
+`grammar.js` ports `crates/syntax/src/grammar.ebnf` rule for rule. What the
 compiler's lexer reads by looking past a token, `src/scanner.c` reads here:
 where a line ends, and whether a name's `!` makes it an effect's. Lines stay
 flat, as in the EBNF, so a clause's body is the lines after it rather than a
@@ -42,7 +42,7 @@ Then install the parser and queries one of three ways, and check with
 its queries into the runtime, where garbage collection leaves them. Rerun it
 after the grammar or a query changes.
 
-**Without a clone, with Nix.** The flake's `tree-sitter-faun` package holds
+**Without a clone, with Nix.** The flake's `tree-sitter-faun` package contains
 `parser` and `queries/`; link them into the runtime by hand, or with
 home-manager:
 
@@ -59,7 +59,7 @@ C compiler. Add to `languages.toml`, pinning a commit:
 ```toml
 [[grammar]]
 name = "faun"
-source = { git = "https://github.com/cullback/faun-lang", rev = "<commit>", subpath = "editors/tree-sitter-faun" }
+source = { git = "https://github.com/faun-lang/faun", rev = "<commit>", subpath = "editors/tree-sitter-faun" }
 ```
 
 and run:
@@ -67,7 +67,7 @@ and run:
 ```sh
 mkdir -p ~/.config/helix/runtime/grammars ~/.config/helix/runtime/queries
 hx --grammar fetch && hx --grammar build
-git clone https://github.com/cullback/faun-lang ~/src/faun-lang
+git clone https://github.com/faun-lang/faun ~/src/faun-lang
 ln -s ~/src/faun-lang/editors/tree-sitter-faun/queries ~/.config/helix/runtime/queries/faun
 ```
 
@@ -75,11 +75,11 @@ Helix fetches no queries with a grammar, hence the clone.
 
 ## Where it reads more than the compiler
 
-The grammar reads every program the compiler reads, and refuses most of what
-it refuses, but not all: an editor needs a tree, not a verdict.
+The grammar reads every program the compiler reads, and rejects most of what
+it rejects, but not all: an editor needs a tree, not a verdict.
 
 - `.`, `..` and `.*` may stand apart from what they join, as in `x .y`. The
   compiler allows a detached `.` only at a line's start, and tree-sitter
   cannot tell a space from a line break there without scanning every `.`.
-- What `lines.rs` refuses after reading, such as a `_` left in an expression
-  or a binding after a body's answer, is read without complaint.
+- What the compiler rejects after parsing, such as a `_` left in an
+  expression or a binding after a body's result, is read without complaint.
