@@ -11,52 +11,25 @@ Faun infers types by Hindley–Milner (HM): each definition gets its most
 general type by unification, with no annotation needed. Polymorphism is
 rank-1: a type variable is chosen once per use, and quantifiers are only
 at the outside of a type. An unsigned definition is generic, and each
-member it uses of a value becomes a `where` bound on that value's type:
-
-```ruby
-double(x) -> x.mul(2)
-name_of(v) -> v.name
-
-expect double(3) == 6
-expect double(U8.of_nat(200)) == U8.of_nat(144)
-expect name_of({name: "Ada", age: 36}) == "Ada"
-```
-
-`double` accepts every type with a `mul`, and `name_of` every value with a
-`name`. A use whose type lacks the member is rejected at the use, as
-`double(True)` is.
+member it uses of a value becomes a `where` bound on that value's type. So
+`double(x) -> x.mul(2)` accepts every type with a `mul`, and a use whose
+type lacks the member is rejected at the use.
 
 Records and tag unions are row-polymorphic: a row is a set of fields or
 tags that may be open (a caller's value can have more) or closed. Rows are
 unified like any other type, so `{name: Str, *}` accepts any record with a
 `name`, and the failure tags of two `?`s join into one row.
 
-```ruby
-greet : {name: Str, *} -> Str
-greet(person) -> "Hello, ${person.name}"
-
-expect greet({name: "Ada", age: 36}) == "Hello, Ada"
-expect greet({name: "Bo"}) == "Hello, Bo"
-```
-
 ## Signatures
 
 A signature is optional. Where one is written, the body is checked against
-it and may use only what it states: `flip : a -> a` with `flip(x) ->
-x.not()` is rejected until the signature's `where` has `a.not : a -> a`.
+it and may use only what it states: a body that calls a member of a type
+variable is rejected until the signature's `where` has that member.
 
 A signature can also choose a type that nothing else decides. An unsigned
-value's numeral stays generic, and is a `Nat` wherever a use leaves its type
-open, so the signature here changes the result:
-
-```ruby
-t = 200
-s : U8
-s = 200
-
-expect t + t == 400
-expect s + s == U8.of_nat(144)
-```
+value's numeral stays generic, and is a `Nat` wherever a use leaves its
+type open. So `s = 200` under `s : U8` wraps where the unsigned `t = 200`
+does not: `t + t` is 400 and `s + s` is 144.
 
 A signature may write `_` for any part of a type it leaves to the clauses.
 The definition is then inferred as an unsigned one is, starting from what
@@ -64,71 +37,39 @@ is written, so it takes no `where` bounds. `_` is a type only in a
 function's signature. A data declaration or an alias states its type in
 full.
 
-```ruby ignore
-app : {stdin: List(U8), *} -> Result({part1: Nat, part2: Nat}, _)
-```
-
-(`examples/aoc/201505.fn`: the input and the result are written, and the
-failure row is whatever the body's `?`s join.)
-
 ## Bounds
 
-A `where` bound requires a member of a type variable's type, by its shape.
-It is structural: any type that has the member meets it, and nothing
-declares that it does. An unsigned definition infers its bounds. A signed
-one writes them, separated by commas:
-
-```ruby
-sum_of : List(a) -> a where
-  a.zero : a,
-  a.add : (a, a) -> a
-sum_of(values) -> values.sum()
-```
+A `where` bound requires a member of a type variable's type, by its shape,
+as `a.add : (a, a) -> a` does. It is structural: any type that has the
+member meets it, and nothing declares that it does. An unsigned definition
+infers its bounds. A signed one writes them.
 
 A bound may name a variable the signature does not, when an implementation
-determines it: in `r.fold : (r, Nat, (Nat, x) -> Nat) -> Nat`, `x` is
-what `r`'s `fold` passes. A bound on a variable that no parameter or result
-names is rejected, and so is one whose types no implementation fixes at its
-use.
+determines it, such as the type a `fold` passes its callback. A bound on a
+variable that no parameter or result names is rejected, and so is one whose
+types no implementation fixes at its use.
 
 ## Aliases
 
 `Name(a) = type` names a type. It is transparent: it expands where it is
-used, so `Edge(Nat)` is the record `{target: Nat, weight: Nat}` and nothing
-downstream sees `Edge`. An alias must use every parameter and may not name
-itself, directly or through another.
+used, and nothing downstream sees the name. An alias must use every
+parameter and may not name itself, directly or through another.
 
 `Name(a) = where …` names a set of bounds, applied in a `where` clause and
-nowhere else. From the graph library (`libraries/graph/src/edge.fn`):
+nowhere else. The standard library names the bounds that the derived
+members meet, such as `Equatable(a)` and `Hashable(a)`.
 
-```ruby
-Edge(e) = {target: Nat, weight: e}
-
-Walkable(g, e) = where
-  g.node_count : g -> Nat,
-  g.edges_from : (g, Nat) -> List(Edge(e))
-```
-
-The standard library names the bounds that the derived members meet:
-`Equatable(a)`, `Ordered(a)`, `Printable(a)`, and `Hashable(a)`, the
-equality and hashing a `Map`'s key needs.
-
-A type with an identity of its own is declared with `:`, as
-`Stack(a) : [Empty, Push(a, Stack(a))]`.
+A type with an identity of its own is declared with `:`
+([tags](values/tags.md)).
 
 ## What never returns
 
 `[]`, the tag row with no tags, has no values, so it is the type of what
-never returns: `exit! : (Host, U8) => []`, and `main!` returns it
+never returns: `exit!` and `main!` return it
 ([effects](forms/effects.md)). Where paths join, a path whose type is `[]`
 takes the type of the others, and where every path is `[]`, so is the join.
 The joins are the branches of an `if`, the arms of an `is`, and a `return`
-or leaving line with the result of its clause or lambda:
-
-```ruby ignore
-port! : Host => Nat
-port!(host) -> if host.args.len() > 1 then 8080 else host.exit!(2)
-```
+or leaving line with the result of its clause or lambda.
 
 The rule is one-way: no value becomes `[]` by it. `bad : Nat -> []`
 returning `3` is rejected, and an `if` whose branches both exit is a `[]`
@@ -150,24 +91,9 @@ specialized the same way ([functions](values/functions.md)).
 Polymorphic recursion, where a definition calls itself at another type, is
 never inferred, so an unsigned definition that needs it is rejected. With a
 signature it is checked, and accepted where the types it reaches are
-finite:
-
-```ruby
-swap : (a, Nat) -> Nat
-swap(_, 0) -> 0
-swap(x, n) -> 1 + swap(True, n - 1)
-```
-
-A call that grows the type in each recursive call is rejected, since it
-would need a definition for every call:
-
-```ruby ignore
-nest : (a, Nat) -> Nat
-nest(_, 0) -> 0
-nest(x, n) -> 1 + nest([x], n - 1)
-```
-
-A type that contains itself at a larger type,
+finite. A call that grows the type in each recursive call, as
+`nest(x, n) -> 1 + nest([x], n - 1)` does, is rejected, since it would need
+a definition for every call. A type that contains itself at a larger type,
 `Nest(a) : [Flat(a), Deeper(Nest((a, a)))]`, is rejected at its declaration
 for the same reason.
 
@@ -218,8 +144,8 @@ bound that requires `add` gets it. Bounds can be inferred, because the
 member a body calls is the bound.
 
 The cost is that a bound says nothing about meaning. Any type with a
-`zero : a` and an `add : (a, a) -> a` meets `sum_of`'s bounds, whether or
-not its `add` is associative. Constraint aliases name a set of bounds, as
+`zero : a` and an `add : (a, a) -> a` meets the bounds of a sum, whether
+or not its `add` is associative. Constraint aliases name a set of bounds, as
 `Hasher(h)` does, without a declaration that a type must opt into.
 
 ### Why no runtime dictionaries?
