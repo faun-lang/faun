@@ -1,7 +1,7 @@
 """Compare release builds of the same x86-64 Linux programs with fixed C references.
 
 Run this from the trusted prep checkout. Each Faun tree supplies its own
-main.fn and compiler. The verifier supplies everything else. See LAB.md.
+main.fn and compiler. The verifier supplies everything else.
 """
 
 import argparse

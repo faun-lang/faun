@@ -222,16 +222,6 @@ run wherever nothing faster does, on a target without float instructions
 such as the 6502, and `examples/floats/` is run both with the instructions
 and walking every body to check them.
 
-## Open questions
-
-The x86-64 code generator (`crates/x86-64`) began as an
-experimental second backend with its own copy of the machine tier, beside
-a stock emitter and a stock lowering; the [experiment contract](../../crates/frontend/examples/benchmarks-game/LAB.md) describes
-how the two were compared. The experiment's lowering became the only one
-and its emitter the only x86-64 one, so every target now reads the same
-machine IR. Its [README](../../crates/targets/x86-64-linux/README.md)
-keeps what was measured along the way.
-
 ## Related
 
 - [Memory](memory.md): reference counting and reuse in the machine tier
