@@ -10,7 +10,7 @@
 //! through their respective helpers.
 
 use super::natural::{Counting, Helper, Library as NaturalLibrary};
-use super::packing::{BUFFER, CELL, NATURAL};
+use super::packing::{BUFFER, CELL, HeldKinds, NATURAL};
 use super::{Binary, Builder, Class, FunctionId, Offset, Program, Relation, ValueId, Width};
 
 /// The word holding a cell's tag.
@@ -41,6 +41,7 @@ pub(super) struct Claims {
     pub buffers: Option<FunctionId>,
     /// How a claim is counted where it is taken or given up, where it is.
     pub counting: Option<Counting>,
+    pub held: HeldKinds,
 }
 
 impl Claims {
@@ -83,12 +84,8 @@ impl Claims {
     /// Give up a claim of a kind read while the program runs, which a
     /// descriptor lists and so is never a scalar's.
     pub(super) fn release_by_kind(self, b: &mut Builder<'_>, kind: ValueId, value: ValueId) {
-        let kinds: &[u64] = if self.buffers.is_some() {
-            &[NATURAL, CELL, BUFFER]
-        } else {
-            &[NATURAL, CELL]
-        };
-        self.choose(b, kind, value, kinds);
+        let kinds: Vec<u64> = self.held.iter().collect();
+        self.choose(b, kind, value, &kinds);
     }
 
     fn choose(self, b: &mut Builder<'_>, kind: ValueId, value: ValueId, kinds: &[u64]) {
@@ -184,6 +181,7 @@ pub(super) fn append(
     naturals: &NaturalLibrary,
     buffers: Option<FunctionId>,
     word_bits: u16,
+    held: HeldKinds,
     fixed: Option<&[(u64, u64)]>,
 ) -> Library {
     let release = program.declare("cell.release", &[A], &[]);
@@ -198,8 +196,11 @@ pub(super) fn append(
         cells: release,
         buffers,
         counting: naturals.counting,
+        held,
     };
-    if let Some(fields) = fixed {
+    if held.is_empty() {
+        define_fixed_release(program, library, naturals.release, claims, &[]);
+    } else if let Some(fields) = fixed {
         define_fixed_release(program, library, naturals.release, claims, fields);
     } else {
         define_release(program, library, naturals.release, claims);
@@ -238,6 +239,11 @@ fn define_fixed_release(
 ) {
     p.define(library.release, |b, args| {
         let object = args[0];
+        if fields.is_empty() {
+            b.call(block, &[object]);
+            b.ret(&[]);
+            return;
+        }
         let refs = b.load(Width::Word, object, Offset::Words(1));
         let one = number(b, 1);
         let last = b.compare(Relation::Equal, refs, one);

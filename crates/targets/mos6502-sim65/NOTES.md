@@ -24,6 +24,12 @@ them, and `$0300` to `$033F` the cartridge's own. The eight bytes of stack
 are an interrupt's: it pushes where it arrives. A program's globals, heap
 and frames share the 1,216 bytes after.
 
+The heap and the frames are given their shares where the program is laid
+out, in `src/split.rs`. The frames keep what the deepest calls need. Calls
+that recur can go as deep as the hardware stack, and where that would be
+more than a quarter of the memory, the frames keep a quarter and each
+function checks that it has one.
+
 A store to a register of the console goes by `sta` to the address itself.
 `sta (pair),y` reads the byte it is about to write, and the PPU's data
 register steps on at every read, so `poke!` to a known address never goes
@@ -44,7 +50,7 @@ nix develop .#nes --command cargo nextest run -p faun --test nes --run-ignored a
 
 ### Measured, in Mesen
 
-Brick breaker, `crates/frontend/examples/nes/bricks`: 9,447 bytes of the
+Brick breaker, `crates/frontend/examples/nes/bricks`: 6,597 bytes of the
 cartridge's 32,762, and 1,449 cycles of work a frame, 2,468 at most, of the
 29,780 a frame has. No frame is late.
 
@@ -136,7 +142,7 @@ it was done:
 
 Across the suite the 6502 runs a quarter fewer cycles for them and its
 images are 15% smaller: 1.74 times C's cycles, where it began at 2.42.
-Brick breaker's cartridge is 9,447 bytes and its frame 1,449 cycles,
+Brick breaker's cartridge was then 9,447 bytes and its frame 1,449 cycles,
 2,468 at most; they were 13,915 and 1,742 before the first of these.
 
 Compiling for the 6502 takes 14% fewer instructions than it did before
