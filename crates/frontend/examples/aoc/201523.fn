@@ -80,12 +80,11 @@ execute(JumpIfOne(name, by), machine) ->
 # A jump before the first instruction has a negative address, which is no
 # natural; it halts the machine as running off the end does.
 run : (List(Instruction), Int, Machine) -> Machine
-run(program, at, machine)
-  if Nat.from_int(at) is Ok(index) & program.get(index) is Ok(next) then (
-    (after, by) = execute(next, machine)
-    run(program, at + by, after)
-  )
-  else machine
+run(program, at, machine) -> (
+  Nat.from_int(at) is Ok(index) & program.get(index) is Ok(next) else return machine
+  (after, by) = execute(next, machine)
+  run(program, at + by, after)
+)
 
 boot : (List(Instruction), Nat) -> Machine
 boot(program, a) -> run(program, 0, {a, b: 0})

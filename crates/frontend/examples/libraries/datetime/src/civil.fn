@@ -287,12 +287,11 @@ epoch_days(Date(y, m, d)) -> days_from_civil(y, m, d)
 
 # The date `days` after 1970-01-01, where it is in range.
 of_epoch_days : Int -> Result(Date, [OutOfRange])
-of_epoch_days(days)
-  if days >= -4371587 & days <= 2932896 then (
-    (y, m, d) = civil_from_days(days)
-    Ok(Date(y, m, d))
-  )
-  else Err(OutOfRange)
+of_epoch_days(days) -> (
+  days >= -4371587 & days <= 2932896 else return Err(OutOfRange)
+  (y, m, d) = civil_from_days(days)
+  Ok(Date(y, m, d))
+)
 
 weekday_of : Int -> Weekday
 weekday_of(days) -> Weekday.from_monday_one_offset(weekday_number(days)).ok_or(Monday)
