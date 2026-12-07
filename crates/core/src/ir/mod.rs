@@ -67,6 +67,7 @@ mod cell;
 mod claims;
 mod common;
 mod digits;
+#[cfg(any(test, feature = "test-support"))]
 pub mod evaluate;
 mod fit;
 mod fronts;

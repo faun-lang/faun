@@ -12,6 +12,7 @@ faun-x86-64.workspace = true
 
 [dev-dependencies]
 faun-barb = { workspace = true, features = ["test-support"] }
+faun-core = { workspace = true, features = ["test-support"] }
 faun-driver.workspace = true
 faun-frontend.workspace = true
 

@@ -9,5 +9,8 @@ description = "The armv6m-mkr1010 target for Faun"
 faun-core.workspace = true
 faun-thumb.workspace = true
 
+[dev-dependencies]
+faun-core = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true
