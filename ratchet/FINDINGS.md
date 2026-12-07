@@ -116,6 +116,10 @@ it gained, and `just standings` writes where Faun stands beside C today.
   two programs within 3 KB of the frames ran out of room. Starting the
   search there instead cost 210 bytes and more cycles. It is the next
   gain once it is cheap in bytes.
+- **Bounding a list's length by addressable memory.** Rejected twice:
+  checksum's loop ran 19% slower from where it then fell in the image.
+- **A Huffman first-level table of 8, 9 or 11 bits in inflate.** None did
+  better than 10, and a second level was not needed.
 - **Answering a recognized append directly in constant evaluation.** The
   attempts went further instead of stopping sooner: 9% more compiling.
   Folding a list built at its end is quadratic, so `List.repeat` stays
@@ -128,6 +132,9 @@ it gained, and `just standings` writes where Faun stands beside C today.
 - A wider fold made the 6502 sort write 1,508 bytes instead of 804 with
   the same output and frames. Following a number to a word only from an
   address avoided it. The cause was not found.
+
+- A constant the compiler passes down cost inflate 3% over passing it by
+  hand.
 
 ## About the measures
 
