@@ -5,16 +5,17 @@ import std.host {Host}
 
 # Whether a queen in `column` is clear of those in the rows before it, the
 # nearest row first: `distance` rows away, a diagonal is as many columns off.
-clear : (Nat, List(Nat), Nat) -> Bool
+clear : (U64, List(U64), U64) -> Bool
 clear(_, [], _) -> True
 clear(column, [queen, *queens], distance)
   if queen == column | queen + distance == column | column + distance == queen then False
   else clear(column, queens, distance + 1)
 
 # The ways to fill the `rows` left, given the queens already placed.
-ways : (Nat, Nat, List(Nat)) -> Nat
+ways : (U64, U64, List(U64)) -> U64
 ways(_, 0, _) -> 1
-ways(size, rows, queens) -> List.range(size)
+ways(size, rows, queens) -> List.range(size.to_nat())
+  .map(U64.of_nat)
   .filter(|column| clear(column, queens, 1))
   .map(|column| ways(size, rows - 1, [column, *queens]))
   .sum()
@@ -24,7 +25,7 @@ expect ways(6, 6, []) == 4
 
 main! : Host => []
 main!(host) -> (
-  size = Nat.from_str(host.args.get(1).ok_or("6")).ok_or(6)
+  size = U64.from_str(host.args.get(1).ok_or("6")).ok_or(6)
   host.println!("${ways(size, size, [])}")
   host.exit!(0)
 )

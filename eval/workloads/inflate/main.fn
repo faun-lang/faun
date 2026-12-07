@@ -9,16 +9,16 @@ import std {Succ}
 
 # The text: `size` bytes of words, each followed by a space, chosen by a
 # generator from a seed.
-text : Nat -> List(U8)
+text : U64 -> List(U8)
 text(size) -> (
   words = ["the", "quick", "brown", "fox", "jumps", "over", "lazy", "dog", "and", "runs", "far", "away", "from", "a", "big", "cat"].map(|word| word.to_utf8())
-  words_until(words, size, 42, []).take(size)
+  words_until(words, size.to_nat(), 42, []).take(size.to_nat())
 )
 
-words_until : (List(List(U8)), Nat, Nat, List(U8)) -> List(U8)
+words_until : (List(List(U8)), Nat, U64, List(U8)) -> List(U8)
 words_until(_, size, _, out) if out.len() >= size then out
 words_until(words, size, seed, out) -> (
-  word = words.get(seed / 256 % words.len()).ok_or([])
+  word = words.get((seed / 256).to_nat() % words.len()).ok_or([])
   words_until(words, size, (seed * 25173 + 13849) % 65536, out.concat(word).append(' '))
 )
 
@@ -250,7 +250,7 @@ crc_entry(register, Succ(bits))
   if (register & 1) == 1 then crc_entry(0xedb88320 ^ register.shift_right(1), bits)
   else crc_entry(register.shift_right(1), bits)
 
-report : Nat -> Str
+report : U64 -> Str
 report(size) -> (
   compressed = compress(text(size))
   inflate(compressed) is (
@@ -268,7 +268,7 @@ expect [0, 1, 2, 3, 50, 1000].all(|n| inflate(compress(text(n))) == Ok(text(n)))
 
 main! : Host => []
 main!(host) -> (
-  size = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  size = U64.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   host.println!(report(size))
   host.exit!(0)
 )

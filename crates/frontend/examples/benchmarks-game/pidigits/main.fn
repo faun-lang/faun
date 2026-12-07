@@ -31,7 +31,7 @@ eliminated : (Spigot, Int) -> Spigot
 eliminated({num, acc, den}, d) -> {num: num * 10, acc: (acc - den * d) * 10, den}
 
 # The `n` digits left after `spigot`, the `k`th term the last folded in.
-digits : (Spigot, Int, Nat) -> List(Int)
+digits : (Spigot, Int, U64) -> List(Int)
 digits(_, _, 0) -> []
 digits(spigot, k, n) -> (
   spigot = term(spigot, k + 1)
@@ -50,14 +50,14 @@ lines(all) -> (
   rows.enumerate().map(|(at, row)| "${row.map(|d| "${d}").join("").pad_end(10)}\t:${at * 10 + row.len()}")
 )
 
-pi : Nat -> List(Str)
+pi : U64 -> List(Str)
 pi(n) -> lines(digits({num: 1, acc: 0, den: 1}, 0, n))
 
 expect pi(27) == ["3141592653\t:10", "5897932384\t:20", "6264338   \t:27"]
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("27")).ok_or(27)
+  n = U64.from_str(host.args.get(1).ok_or("27")).ok_or(27)
   host.print_lines!(pi(n))
   host.exit!(0)
 )

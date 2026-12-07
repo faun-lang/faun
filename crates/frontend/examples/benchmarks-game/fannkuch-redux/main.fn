@@ -13,7 +13,7 @@
 import std.host {Host}
 
 # How many flips put `0` first, `done` already made.
-flips : (List(Nat), Nat) -> Nat
+flips : (List(Nat), U64) -> U64
 flips([0, *_], done) -> done
 flips(p is [first, *_], done) -> flips(p.take(first + 1).reverse().concat(p.drop(first + 1)), done + 1)
 flips([], done) -> done
@@ -40,11 +40,11 @@ following(perm, count, r) -> (
 # the flips of each even one and taking those of each odd one, and the
 # most flips. `count` says how many turns each prefix has left, and those
 # below `r` start again.
-walk : (List(Nat), List(Nat), Nat, Nat, Int, Nat) -> (Int, Nat)
+walk : (List(Nat), List(Nat), Nat, U64, Int, U64) -> (Int, U64)
 walk(perm, count, r, seen, checksum, most) -> (
   count = List.range(r).map(|i| i + 1).concat(count.drop(r))
   flipped = flips(perm, 0)
-  checksum = if seen % 2 == 0 then checksum + Int.of_nat(flipped) else checksum - Int.of_nat(flipped)
+  checksum = if seen % 2 == 0 then checksum + Int.of_nat(flipped.to_nat()) else checksum - Int.of_nat(flipped.to_nat())
   most = most.max(flipped)
   following(perm, count, 1) is (
     Ok((perm, count, r)) then walk(perm, count, r, seen + 1, checksum, most)
@@ -52,14 +52,14 @@ walk(perm, count, r, seen, checksum, most) -> (
   )
 )
 
-fannkuch : Nat -> (Int, Nat)
-fannkuch(n) -> walk(List.range(n), List.repeat(0, n), n, 0, 0, 0)
+fannkuch : U64 -> (Int, U64)
+fannkuch(n) -> walk(List.range(n.to_nat()), List.repeat(0, n.to_nat()), n.to_nat(), 0, 0, 0)
 
 expect fannkuch(7) == (228, 16)
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  n = U64.from_str(host.args.get(1).ok_or("7")).ok_or(7)
   (checksum, most) = fannkuch(n)
   host.print_lines!(["${checksum}", "Pfannkuchen(${n}) = ${most}"])
   host.exit!(0)

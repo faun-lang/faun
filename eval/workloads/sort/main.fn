@@ -4,22 +4,22 @@
 import std.host {Host}
 
 # The generator's next seed, below 65,536.
-next : Nat -> Nat
+next : U64 -> U64
 next(seed) -> (seed * 25173 + 13849) % 65536
 
 # `count` numbers, each the seed after the last.
-draw : (Nat, Nat) -> List(Nat)
+draw : (U64, U64) -> List(U64)
 draw(0, _) -> []
 draw(count, seed) -> [seed, *draw(count - 1, next(seed))]
 
 # Each number times its place from one, summed, below 65,521.
-weighed : List(Nat) -> Nat
-weighed(numbers) -> numbers.enumerate().fold(0, |sum, (place, n)| (sum + (place + 1) * n) % 65521)
+weighed : List(U64) -> U64
+weighed(numbers) -> numbers.enumerate().fold(0, |sum, (place, n)| (sum + U64.of_nat(place + 1) * n) % 65521)
 
-report : Nat -> Str
+report : U64 -> Str
 report(count) -> (
   sorted = draw(count, 42).sort()
-  "${sorted.first().ok_or(0)} ${sorted.get(count / 2).ok_or(0)} ${sorted.last().ok_or(0)} ${weighed(sorted)}"
+  "${sorted.first().ok_or(0)} ${sorted.get((count / 2).to_nat()).ok_or(0)} ${sorted.last().ok_or(0)} ${weighed(sorted)}"
 )
 
 expect draw(3, 42) == [42, 22539, 42944]
@@ -27,7 +27,7 @@ expect report(3) == "42 22539 42944 42910"
 
 main! : Host => []
 main!(host) -> (
-  count = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  count = U64.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   host.println!(report(count))
   host.exit!(0)
 )

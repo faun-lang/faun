@@ -14,29 +14,29 @@ import std.host {Host}
 Tree : [Leaf, Node(Tree, Tree)]
 
 # A perfect tree `depth` levels below its root.
-made : Nat -> Tree
+made : U64 -> Tree
 made(0) -> Leaf
 made(depth) -> Node(made(depth - 1), made(depth - 1))
 
 # How many nodes `tree` holds, its leaves among them.
-checked : Tree -> Nat
+checked : Tree -> U64
 checked(Leaf) -> 1
 checked(Node(left, right)) -> 1 + checked(left) + checked(right)
 
-least : Nat
+least : U64
 least = 4
 
 # The lines for each depth from `depth` to `most` by twos: as many trees
 # of the depth as the deepest, made and counted one at a time.
-rounds : (Nat, Nat) -> List(Str)
+rounds : (U64, U64) -> List(Str)
 rounds(depth, most) if depth > most then []
 rounds(depth, most) -> (
-  count = 2.pow(most - depth + least)
-  sum = count.times(0, |sum| sum + checked(made(depth)))
+  count = U64.of_nat(1).shift_left((most - depth + least).to_nat())
+  sum = count.to_nat().times(0, |sum| sum + checked(made(depth)))
   ["${count}\t trees of depth ${depth}\t check: ${sum}", *rounds(depth + 2, most)]
 )
 
-lines : Nat -> List(Str)
+lines : U64 -> List(Str)
 lines(n) -> (
   most = n.max(least + 2)
   stretch = most + 1
@@ -52,7 +52,7 @@ expect checked(made(10)) == 2047
 main! : Host => []
 main!(host) -> (
   n = host.args.get(1).ok_or("10")
-  depth = Nat.from_str(n).ok_or(10)
+  depth = U64.from_str(n).ok_or(10)
   host.print_lines!(lines(depth))
   host.exit!(0)
 )

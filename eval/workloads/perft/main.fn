@@ -17,10 +17,10 @@ kiwipete : Str
 kiwipete = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
 
 # Each position's perft to `depth`, a line each.
-counts : Nat -> Str
+counts : U64 -> Str
 counts(depth) -> (
   tricky = Position.from_fen(kiwipete).ok_or(Position.start)
-  "start ${perft(Position.start, depth)}\nkiwipete ${perft(tricky, depth)}"
+  "start ${perft(Position.start, depth.to_nat())}\nkiwipete ${perft(tricky, depth.to_nat())}"
 )
 
 expect counts(1) == "start 20\nkiwipete 48"
@@ -28,7 +28,7 @@ expect counts(2) == "start 400\nkiwipete 2039"
 
 main! : Host => []
 main!(host) -> (
-  depth = Nat.from_str(host.args.get(1).ok_or("2")).ok_or(2)
+  depth = U64.from_str(host.args.get(1).ok_or("2")).ok_or(2)
   host.println!(counts(depth))
   host.exit!(0)
 )

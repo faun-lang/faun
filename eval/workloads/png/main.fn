@@ -18,28 +18,29 @@ import crc {crc32}
 import png {Image, Color, encode, decode}
 
 # A little noise for the pixel in column `x` of row `y`, below 17.
-noise : (Nat, Nat) -> Nat
+noise : (U64, U64) -> U64
 noise(x, y) -> (x * 7 + y * 13) * (x + 3 * y + 1) % 17
 
 # A pixel of red, green, blue and alpha: red and green rising across and
 # down, blue along the diagonal, and alpha in tiles.
-rgba : (Nat, Nat) -> List(U8)
+rgba : (U64, U64) -> List(U8)
 rgba(x, y) -> [
-  U8.of_nat(x * 4 + noise(x, y)),
-  U8.of_nat(y * 4),
-  U8.of_nat(x + y + noise(x, y)),
-  U8.of_nat(255 - (x ^ y) % 64),
+  U8.wrap(x * 4 + noise(x, y)),
+  U8.wrap(y * 4),
+  U8.wrap(x + y + noise(x, y)),
+  U8.wrap(255 - (x ^ y) % 64),
 ]
 
 # A grey pixel: the product of its column and row, a quarter of it.
-grey : (Nat, Nat) -> List(U8)
-grey(x, y) -> [U8.of_nat(x * y / 4 + noise(x, y))]
+grey : (U64, U64) -> List(U8)
+grey(x, y) -> [U8.wrap(x * y / 4 + noise(x, y))]
 
 # The image `size` pixels square of `color`, each pixel as `pixel` makes it.
-square : (Nat, Color, (Nat, Nat) -> List(U8)) -> Str
+square : (U64, Color, (U64, U64) -> List(U8)) -> Str
 square(size, color, pixel) -> (
-  pixels = List.range(size).flat_map(|y| List.range(size).flat_map(|x| pixel(x, y)))
-  Image.from_pixels(size, size, color, pixels) is (
+  along = List.range(size.to_nat()).map(U64.of_nat)
+  pixels = along.flat_map(|y| along.flat_map(|x| pixel(x, y)))
+  Image.from_pixels(size.to_nat(), size.to_nat(), color, pixels) is (
     Ok(image) then report(image)
     Err(error) then "${error}"
   )
@@ -70,7 +71,7 @@ expect square(3, Grey, grey) == "3x3 crc32 2bddc531 matches"
 
 main! : Host => []
 main!(host) -> (
-  size = Nat.from_str(host.args.get(1).ok_or("64")).ok_or(64)
+  size = U64.from_str(host.args.get(1).ok_or("64")).ok_or(64)
   wrote = host.println!("rgba ${square(size, Rgba, rgba)}\ngrey ${square(size, Grey, grey)}")
   host.exit!(if wrote.is_ok() then 0 else 1)
 )
