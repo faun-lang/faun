@@ -21,6 +21,6 @@ main! : Host -> []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("100")).ok_or(100)
   out = rows(n, n, 0, [])
-  printed = host.println!("${out.len()} ${out.fold(0, |sum, byte| sum + byte.to_nat())}")
+  host.println!("${out.len()} ${out.fold(0, |sum, byte| sum + byte.to_nat())}")
   host.exit!(0)
 )

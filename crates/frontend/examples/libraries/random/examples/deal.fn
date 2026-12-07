@@ -23,11 +23,11 @@ main!(host) -> (
 
 dealt! : (Host, Result(Pcg32, EntropyError)) -> U8
 dealt!(host, Err(EntropyUnavailable)) -> (
-  told = host.stderr.write_all!("no entropy to seed from\n".to_utf8())
+  host.stderr.write_all!("no entropy to seed from\n".to_utf8())
   1
 )
 dealt!(host, Ok(generator)) -> (
-  (deck, after) = generator.shuffle(List.range(52))
-  printed = host.println!(deck.map(Nat.to_str).join(" "))
+  (deck, _) = generator.shuffle(List.range(52))
+  host.println!(deck.map(Nat.to_str).join(" "))
   0
 )

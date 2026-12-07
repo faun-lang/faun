@@ -263,6 +263,6 @@ expect [0, 1, 2, 3, 50, 1000].all(|n| inflate(compress(text(n))) == Ok(text(n)))
 main! : Host -> []
 main!(host) -> (
   size = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
-  printed = host.println!(report(size))
+  host.println!(report(size))
   host.exit!(0)
 )

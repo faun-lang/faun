@@ -58,13 +58,13 @@ expect next(42) == 52439
 main! : Host -> []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
-  one = host.print!(">ONE Homo sapiens alu\n")
-  repeated = emit!(host, 2 * n, 0, |i| ((i + 1) % alu.len(), alu.get(i).ok_or(0)))
-  two = host.print!(">TWO IUB ambiguity codes\n")
+  host.print!(">ONE Homo sapiens alu\n")
+  emit!(host, 2 * n, 0, |i| ((i + 1) % alu.len(), alu.get(i).ok_or(0)))
+  host.print!(">TWO IUB ambiguity codes\n")
   drawn = random!(host, 3 * n, 42, "acgtBDHKMNRSVWY", [27, 12, 12, 27, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2])
   seed = drawn.ok_or(42)
-  three = host.print!(">THREE Homo sapiens frequency\n")
+  host.print!(">THREE Homo sapiens frequency\n")
   # The published human frequencies in units of 10^-13.
-  written = random!(host, 5 * n, seed, "acgt", [3029549426680, 1979883004921, 1975473066391, 3015094502008])
+  random!(host, 5 * n, seed, "acgt", [3029549426680, 1979883004921, 1975473066391, 3015094502008])
   host.exit!(0)
 )

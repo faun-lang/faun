@@ -13,16 +13,16 @@ copy!(files, output) -> (
   reading = source.read!(4096)
   closing_source = source.close!()
   chunk = reading?
-  closed_source = closing_source?
+  _ = closing_source?
   contents = bytes(chunk)
 
   target = files.open!("output.txt", Overwrite)?
   writing = target.write_all!(contents)
   closing_target = target.close!()
-  wrote = writing?
-  closed_target = closing_target?
+  _ = writing?
+  _ = closing_target?
 
-  said = output.write_all!("copied\n".to_utf8())?
+  output.write_all!("copied\n".to_utf8())?
   Ok(0)
 )
 

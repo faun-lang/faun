@@ -111,7 +111,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   each! : (List(a), c, (c, a) -> {}) -> {}
   each!([], _, _) -> {}
   each!([item, *rest], context, visit!) -> (
-    visited = visit!(context, item)
+    visit!(context, item)
     each!(rest, context, visit!)
   )
 

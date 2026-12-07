@@ -16,6 +16,6 @@ main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   xs = List.range(n).map(|i| i * 7919 % 251)
   ys = List.range(n).map(|i| i * 31 % 97)
-  printed = host.println!("${dot(xs, ys)}")
+  host.println!("${dot(xs, ys)}")
   host.exit!(0)
 )

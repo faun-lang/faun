@@ -29,6 +29,6 @@ expect counts(2) == "start 400\nkiwipete 2039"
 main! : Host -> []
 main!(host) -> (
   depth = Nat.from_str(host.args.get(1).ok_or("2")).ok_or(2)
-  printed = host.println!(counts(depth))
+  host.println!(counts(depth))
   host.exit!(0)
 )
