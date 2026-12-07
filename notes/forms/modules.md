@@ -9,14 +9,7 @@ and [tags](../values/tags.md).
 ## Modules and imports
 
 Every file is a module. A module imports names from another by its path, and
-names each one it takes. From the arena example's `bots/random.fn`:
-
-```ruby ignore
-export {RandomBot}
-
-import pcg {Pcg32}
-import throw {Throw}
-```
+names each one it takes.
 
 - **A path is read from the package's root,** the directory of its root
   module. `import a.b {…}` finds `a/b.fn` or `a/b/b.fn`, and is rejected as
@@ -29,53 +22,34 @@ import throw {Throw}
   itself, so that the module can export it. A module's name gives no access
   to its contents: there is no `combinatorics.permutations`.
 - **Imports form no cycle.**
-
-The prelude is in scope in every module without an import: what the standard
-library's `prelude.fn` exports. It has the constructors of `Bool`, `Order`
-and `Result`, and not those of `Nat`, `Int` and `List`
-([why](#why-does-the-prelude-leave-out-the-constructors-of-numbers-and-lists)),
-which `std` exports. A module may not declare a type that the prelude has.
-The rest of the standard library is imported from `std`, a package like any
-other. `std.host` is the one special path, the target's host module.
-
-A capitalised word that is not a constructor in scope is a tag
-([tags](../values/tags.md)). Where the expected type has a constructor of
-that name, the error gives the import:
-
-```text
-error: constructor `Succ` is not imported
-  |
-2 | pred(Succ(n)) -> n
-  |      ^^^^^^^
-  |
-  = help: import it: `import std {Succ}`
-```
+- **The prelude is in scope in every module without an import.** It is what
+  the standard library's `prelude.fn` exports. It has the constructors of
+  `Bool`, `Order` and `Result`, and not those of `Nat`, `Int` and `List`,
+  which `std` exports. A module may not declare a type that the prelude has.
+- **The rest of the standard library is imported from `std`,** a package
+  like any other. `std.host` is the one special path, the target's host
+  module.
 
 ## Exports
 
-A module exports only what `export {…}` lists. A type exported as `T` takes
-its methods with it and keeps its constructors private. Exported as `T.*`,
-its constructors are public. A private constructor cannot be reached by
-qualifying it, `Failure.NotFound`, and a structural tag of the same spelling
-is not one, so another module cannot forge the type's values.
-
-A module may export what it imported, a module included. Within a package,
-a module's exports are what its siblings may import. To other packages,
-only the root's exports are public: its names, and the modules it exports.
-So `import std.combinatorics {…}` works because the root of `std` exports
-`combinatorics`, and `import std.mixer {…}` is rejected, though `mixer.fn`
-exports names its siblings use.
-
-A package that wants a module public with fewer names than its siblings use
-puts a facade in front of it: a module that imports the subset and exports
-only that, which the root then exports.
+- **A module exports only what `export {…}` lists.**
+- **A type exported as `T`** takes its methods with it and keeps its
+  constructors private. Exported as `T.*`, its constructors are public.
+- **A private constructor cannot be forged.** Qualifying it,
+  `Failure.NotFound`, does not reach it, and a structural tag of the same
+  spelling is not one.
+- **A module may export what it imported,** a module included.
+- **Within a package, a module's exports are what its siblings may import.**
+  To other packages, only the root's exports are public: its names, and the
+  modules it exports.
+- **A facade** makes a module public with fewer names than its siblings use:
+  a module that imports the subset and exports only that, which the root
+  then exports.
 
 ## Dividing a library
 
 A module is small and mainly contains one type: the type, its methods, and
-what exists only to serve it, such as its error type. A chess library has a
-`square` module for `Square`, a `file` for `File` and a `position` for
-`Position`, with the position's `FenError` beside it. A function that
+what exists only to serve it, such as its error type. A function that
 belongs to no one type goes where it is used, or in the root.
 
 The library's root module imports its siblings and exports the public
@@ -89,21 +63,8 @@ form a cycle.
 ## Packages
 
 A package is its root module's directory and every module it imports from
-there. Its root may begin with a header, a record of optional fields:
-
-```ruby ignore
-package {
-  faun: "0.1",
-  uses: {
-    md5: "../libraries/md5/src/md5",
-  },
-  test_uses: {
-    proptest: "../libraries/proptest/src/proptest",
-  },
-}
-
-import md5 {md5_hash}
-```
+there. Its root may begin with a header, `package { … }`, a record of
+optional fields:
 
 - `uses` names the packages it depends on, each by a module base relative
   to the header's file, or by a [URL](#url-dependencies).
@@ -123,46 +84,28 @@ Whether a package is an application is whether its entry defines `main!`.
 
 ### Language versions
 
-`faun` is read the way Rust reads an edition and Go its `go` line: each
-package is read by its own version's rules, so one build mixes packages
-written for different versions. A version newer than the compiler's is
-rejected.
+Each package is read by its own version's rules, as Rust reads an edition
+and Go its `go` line, so one build mixes packages written for different
+versions. A version newer than the compiler's is rejected. A header without
+`faun` is read by the running compiler's version.
 
-A header without `faun` is read by the running compiler's version. A
-language change that would break a package, such as a name added to the
-prelude, applies only to packages whose version is new enough. No change
-has needed one yet, so every version up to the compiler's is read alike.
-
-The version is a request to whichever compiler runs, not a pin of one.
-Fetching and running a compiler is left to the tools that install it.
+No language change has needed a version yet, so every version up to the
+compiler's is read alike. The version is a request to whichever compiler
+runs, not a pin of one.
 
 ### Test dependencies
 
 A package's test code is its expectations and what only they reach. Its
 real code is the rest. Real code that names something only a `test_uses`
-package provides is rejected, with the advice to move the dependency to
-`uses`.
+package provides is rejected.
 
 A dependency's own `test_uses` take no part in choosing versions, so its
 test tooling never changes what the packages that depend on it build with.
 
-Planned, not built: a warning for a `uses` dependency that only test code
-reaches, and leaving a dependency's expectations unchecked, so that its
-`test_uses` packages are not fetched.
-
 ### URL dependencies
 
 A dependency may be an `https` URL to a bundle, a `.tar.zst` file named by
-the BLAKE3 hash of its bytes, as in Roc:
-
-```ruby ignore
-package {
-  uses: {
-    pcg: "https://example.com/pcg/1.2.0/4ZuGvfzgQ8bm8nVz7dLNYRTYHoNeuDLPdrvzeAUm7gwF.tar.zst",
-    md5: "../libraries/md5/src/md5",
-  },
-}
-```
+the BLAKE3 hash of its bytes, as in Roc.
 
 - The compiler hashes the bytes it downloads and rejects a bundle whose
   hash differs from its name, so a URL always names the same contents.
@@ -198,97 +141,44 @@ sets of types: a `Pcg32` from one is not a `Pcg32` from the other.
 place of the one written. Vendoring a dependency is unpacking its bundle
 beside the package and writing its path in place of the URL.
 
-Planned, not built: `faun bump PATH` compares a package's exported
-interface with its previous version's and says whether the change is major,
-minor or patch.
-
 ## Expectations
 
 `expect` followed by a `Bool` expression or a block is a claim that a
-module makes about its own definitions:
+module makes about its own definitions.
 
-```ruby
-double : Nat -> Nat
-double(n) -> n * 2
-
-expect double(2) == 4
-expect (
-  doubled = [1, 2, 3].map(double)
-  doubled.len() == 3
-    & doubled.last().ok_or(0) == 6
-)
-```
-
-An expectation is type-checked as a definition is, whenever its package is
-checked. It may use the module's private definitions. It is pure, and no
-program can name it.
-
-`faun test PATH` evaluates every expectation of every module in the package
-at `PATH` and reports each that is false. The expectations of the packages
-it depends on are theirs to test.
-
-An expectation whose last line is a comparison shows each side where it is
-false, by its `to_str`, as Rust's `assert_eq!` does:
-
-```text
-error: this expectation is false
- --> main.fn:4:1
-  |
-4 | expect double(3) == 7
-  | ^^^^^^^^^^^^^^^^^^^^^
-  |
-  = note: left:  6
-  = note: right: 7
-```
-
-Any other expectation, `a == b & c == d` included, reports only that it is
-false.
+- **It is type-checked as a definition is,** whenever its package is
+  checked. It may use the module's private definitions. It is pure, and no
+  program can name it.
+- **`faun test PATH`** evaluates every expectation of every module in the
+  package at `PATH` and reports each that is false. The expectations of the
+  packages it depends on are theirs to test.
+- **An expectation whose last line is a comparison** shows each side where
+  it is false, by its `to_str`, as Rust's `assert_eq!` does. Any other
+  reports only that it is false.
 
 ### Examples
 
 An `expect` directly beneath a definition, or beneath another of its
-examples, with no blank line between, is an example of that definition.
-From the standard `Str`:
+examples, with no blank line between, is an example of that definition. The
+standard library's source, `crates/frontend/std/`, is written this way.
 
-```ruby ignore
-Str : List(U8).(
-  # The pieces between each `separator`, empty ones kept, so there is one
-  # more piece than separators. An empty separator leaves the text whole.
-  split : (Str, Str) -> List(Str)
-  split(text, Str([])) -> [text]
-  split(Str(bytes), Str([first, *more])) -> split_into(bytes, (first, more), [], [])
-  expect "a,b,c".split(",") == ["a", "b", "c"]
-  expect "a,,b".split(",") == ["a", "", "b"]
-  expect "abc".split("") == ["abc"]
-)
-```
+- **An example is an expectation and nothing more.** What it adds is a
+  name: a failing one reports which definition it is an example of.
+- **A method's examples are written in its type's block,** beneath the
+  method. They are read as though written after the block, so an example
+  calls a method as a caller does. An `expect` in a block with no method
+  directly above it is rejected.
+- **Only `faun test` reads examples today.** A documentation generator or a
+  language server would find them by the same rule.
 
-A definition then reads top to bottom: its comment, its signature, its
-clauses, and its examples.
+## Open questions
 
-An example is an expectation and nothing more. What it adds is a name: a
-failing one reports which definition it is an example of.
-
-A method's examples are written in its type's block, beneath the method.
-They are read as though written after the block, so an example calls a
-method as a caller does, `"a,b".split(",")`. An `expect` in a block with no
-method directly above it is rejected.
-
-```ruby
-# Twice `n`.
-double : Nat -> Nat
-double(n) -> n * 2
-expect double(2) == 4
-expect double(0) == 0
-
-expect [1, 2].map(double) == [2, 4]
-```
-
-The first two are examples of `double`. The third, after a blank line, is a
-test of the module.
-
-Only `faun test` reads examples today. A documentation generator or a
-language server would find them by the same rule.
+- **A warning for a `uses` dependency that only test code reaches.**
+- **Leaving a dependency's expectations unchecked,** so that its
+  `test_uses` packages are not fetched.
+- **`faun bump PATH`,** which would compare a package's exported interface
+  with its previous version's and say whether the change is major, minor or
+  patch.
 
 ## Rationale
 
@@ -352,14 +242,7 @@ Because a program rarely needs `Zero`, `Succ`, `Pos`, `NegSucc`, `Nil` or
 of their own, `0`, `5`, `[]` and `[x, *rest]`, which both builds and matches
 them. With the constructors in the prelude, an unsigned `Err(Zero)` was an
 error containing the number 0, and a tag named `Zero` needed a signature to
-be one. Now it is a tag like any other:
-
-```ruby
-eval(0, _) -> Err(Zero)
-eval(v, env) -> env.get(v).map_err(|_| Unbound)
-
-expect eval(7, [1]) == Err(Unbound)
-```
+be one. Now `Err(Zero)` contains a tag like any other.
 
 `True`, `Lt` and `Ok` have no other spelling, so `Bool`, `Order` and
 `Result` keep their constructors in the prelude.
