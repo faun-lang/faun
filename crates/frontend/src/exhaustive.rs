@@ -8,7 +8,10 @@
 //! to match.
 
 // Keeping exhaustive matches together exposes omitted pattern variants.
-#![allow(clippy::too_many_lines)]
+#![allow(
+    clippy::too_many_lines,
+    reason = "functions here predate the 40-line limit and are still to split"
+)]
 
 use crate::literal::Sign;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};

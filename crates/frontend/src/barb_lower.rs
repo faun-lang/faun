@@ -3,7 +3,10 @@
 //! Pattern compilation has already resolved source patterns and clause
 //! selection, so lowering can work directly from decisions.
 
-#![allow(clippy::too_many_lines)]
+#![allow(
+    clippy::too_many_lines,
+    reason = "functions here predate the 40-line limit and are still to split"
+)]
 
 use rustc_hash::FxHashMap as HashMap;
 use std::collections::BTreeSet;
@@ -441,7 +444,7 @@ impl<'a> Lowerer<'a> {
                         .iter()
                         .map(|(name, fields)| {
                             (
-                                self.cx.symbols.spelling(*name).to_string(),
+                                self.cx.symbols.spelling(*name).to_owned(),
                                 fields
                                     .iter()
                                     .map(|field| self.type_ids[field])
@@ -769,7 +772,7 @@ use emit::emit_decision;
 fn type_name(ty: Type, symbols: &crate::Symbols) -> String {
     match ty.kind() {
         TypeKind::Named(name, arguments) if arguments.is_empty() => {
-            symbols.spelling(*name).to_string()
+            symbols.spelling(*name).to_owned()
         }
         TypeKind::Named(name, arguments) => format!(
             "{}<{}>",

@@ -1,4 +1,4 @@
-use super::evaluate::{self, Config, Error, Host, HostResult, Memory, RejectHost};
+use super::evaluate::{Config, Error, Host, HostResult, Memory, RejectHost};
 use super::*;
 use barb::constructor;
 use barb::parameter;

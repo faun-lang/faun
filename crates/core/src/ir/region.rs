@@ -272,16 +272,12 @@ impl Plan {
         }
         let mut shapes = self.shapes(p, AllocationSites::Ordinary);
         let fixed: Vec<_> = packed[shapes.next()?.index()].managed().collect();
-        if fixed.len() <= 1
+        (fixed.len() <= 1
             && shapes.all(|s| packed[s.index()].managed().eq(fixed.iter().copied()))
             && self
                 .shapes(p, AllocationSites::Regional)
-                .any(|s| !packed[s.index()].managed().eq(fixed.iter().copied()))
-        {
-            Some(fixed)
-        } else {
-            None
-        }
+                .any(|s| !packed[s.index()].managed().eq(fixed.iter().copied())))
+        .then_some(fixed)
     }
 
     /// The plan for a 64-bit heap that can grow, and an empty one for others.

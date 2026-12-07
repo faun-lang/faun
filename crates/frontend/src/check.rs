@@ -6,7 +6,10 @@
 //! in the body, and callers may widen it.
 //! Structural `where` bounds defer member selection until specialization.
 
-#![allow(clippy::too_many_lines)]
+#![allow(
+    clippy::too_many_lines,
+    reason = "functions here predate the 40-line limit and are still to split"
+)]
 
 use crate::literal::{Notation, Sign};
 use crate::warnings::VisibleOwner;

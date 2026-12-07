@@ -306,7 +306,7 @@ impl Drop for Server {
 fn with_poller(name: &str, source: &str) -> support::Package {
     let poller = support::library("poller").join("src/poller");
     let header = format!("package {{uses: {{poller: \"{}\"}}}}\n\n", poller.display());
-    support::Package::new(name, &(header + source))
+    support::Package::new(name, &format!("{header}{source}"))
 }
 
 fn build_program(package: &support::Package) -> std::path::PathBuf {

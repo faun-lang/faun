@@ -11,7 +11,10 @@
 
 // Token recognition is clearer as one exhaustive byte match than as
 // forwarding helpers cut to satisfy a line-count heuristic.
-#![allow(clippy::too_many_lines)]
+#![allow(
+    clippy::too_many_lines,
+    reason = "functions here predate the 40-line limit and are still to split"
+)]
 
 use super::ast::Span;
 

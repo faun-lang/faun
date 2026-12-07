@@ -64,8 +64,11 @@ fn run(program: &Program) -> (u64, i32) {
     let status = output.status.code().expect("the image was not signalled");
     // The simulator prints its cycle count on stdout or stderr depending on
     // the build.
-    let text = String::from_utf8_lossy(&output.stderr).into_owned()
-        + &String::from_utf8_lossy(&output.stdout);
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
     let cycles = text
         .lines()
         .rev()
