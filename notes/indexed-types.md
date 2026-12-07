@@ -1,10 +1,9 @@
 # Indexed types
 
 An open question, not a decision. This note owns what indexed types are,
-where they sit between Faun's types and full dependent types, what they
-could buy Faun, what they would cost, and what would have to hold to adopt
-them. Why full dependent types are out is
-[dependent types](dependent-types.md)'s.
+what they could give Faun, what they would cost, and what must be true
+before Faun adopts them. Why full dependent types are out is owned by
+[dependent types](dependent-types.md).
 
 ## What they are
 
@@ -31,12 +30,9 @@ than full dependent types is two restrictions:
   arithmetic whether `m + n = k`. A full dependent checker would normalize
   both types by running their terms.
 
-So, to the question of whether indexed types are a subset of dependent
-types that is easier to prove: yes, with one correction. They are
-dependent, since a type mentions a value. What makes them easy is not that
-indices are constants; it is that every proof obligation falls in a theory
-a machine decides, so no one writes a proof and the checker never runs the
-program.
+So indexed types are dependent, since a type mentions a value. They are
+cheap because every proof obligation falls in a theory that a machine
+decides. No one writes a proof, and the checker never runs the program.
 
 ## The spectrum
 
@@ -79,34 +75,33 @@ Each row admits more and costs more:
   kind of type variable, and `zip` of two `[n]` arrays checks without a
   solver. Arithmetic on sizes, as `append` needs, is the next row.
 - **Indexed types** add arithmetic on indices. Dependent ML (Xi and
-  Pfenning) used them to remove array bounds checks from ML programs, and
-  ATS builds on it. Rust's arithmetic on const generics has stayed
-  unstable for years, which says something about the cost.
-- **Refinement types** attach a predicate, `{r : Nat | r < b}`, and hand
-  the obligation to an SMT solver: Liquid Haskell, F\*, and contracts like
-  SPARK's or Evergreen's `where` and `ensures`. They reach further, and
-  their failures come from a solver whose time and verdicts are hard to
-  predict.
+  Pfenning) used them to remove array bounds checks from ML programs.
+  Rust's arithmetic on const generics has stayed unstable for years, which
+  says something about the cost.
+- **Refinement types** attach a predicate, `{r : Nat | r < b}`, and pass
+  the obligation to an SMT solver, as Liquid Haskell does. They reach
+  further, and their failures come from a solver whose time and verdicts
+  are hard to predict.
 
-## What they could buy Faun
+## What they could give Faun
 
 - **Lookups that cannot miss.** A `get` whose index is shown to be below
-  the length could answer the element rather than a `Result`, with no check
+  the length could return the element and not a `Result`, with no check
   when the program runs.
 - **Lengths that must agree.** `zip` of two lists of one length, or the
   dimensions of matrices multiplied, rejected where they are built rather
   than quietly cut short: today `[1, 2, 3].zip([4])` is `[(1, 4)]`.
-- **Fixed-size data held flat.** n-body steps a list of exactly five bodies.
-  The compiler already finds that length by shape and keeps it through
-  `map` and `put`, so a step builds no list; an index would make the five
-  part of the type, and a program could rely on it rather than hope the
-  analysis found it.
+- **Fixed-size data stored flat.** n-body steps a list of exactly five
+  bodies. The compiler already finds that length by shape and keeps it
+  through `map` and `put`, so a step builds no list. With an index, the
+  five would be part of the type, and a program could rely on it and not
+  hope that the analysis found it.
 - **Nothing at run time.** An index is erased: a `Vec(n, a)` would be a
   `List(a)` in memory.
 
-Much of Ori's case was termination: a length index would let mergesort's
-halving be seen to descend. Faun does not check termination, so that part
-of the case is gone ([totality](totality.md)).
+A length index would also show that mergesort's halving descends. Faun does
+not check termination, so that benefit does not apply
+([totality](totality.md)).
 
 ## What they would cost
 
@@ -144,7 +139,7 @@ The tiers suggest an order, each worth having on its own:
 Step 2 is the one worth an experiment: it may give most of the practical
 benefit at little of the cost.
 
-## What would have to hold
+## What must be true
 
 - Indices are inferred in ordinary code: a program that never writes one
   reads and checks as it does today, and signatures stay optional.
@@ -153,7 +148,7 @@ benefit at little of the cost.
 - An error names the fact that failed in the program's own terms, never a
   solver's.
 - Real programs get shorter or faster: fewer `Result`s from lookups, fewer
-  checks when they run, or data held flat that is boxed today.
+  checks when they run, or data stored flat that is boxed today.
 
 ## Rationale
 
