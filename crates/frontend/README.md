@@ -7,16 +7,7 @@ Every error a programmer can cause is found here. What comes out is plain
 Barb: typed, monomorphized, first-order, with no syntax sugar left. Below
 the frontend, a program is only refused for what its target cannot do.
 
-## API
-
-| Function              | Input     | Returns                     |
-| --------------------- | --------- | --------------------------- |
-| `check_package`       | a package | `Library`, or `Application` |
-| `lower_to_barb`       | a package | the application as Barb     |
-| `lower_tests_to_barb` | a package | Barb running its `expect`s  |
-
-Each also takes the target, as a `Platform`. `Library` and `Application`
-are the two cases of `Package`; an application carries its Barb.
+## Applications and libraries
 
 A package whose entry defines `main!` is an application. One that doesn't
 is a library, and the frontend's checks are all a library has: it never
@@ -108,19 +99,3 @@ position; closed tag rows get `equals` and `to_str`. A record has no
 `cmp`, since nothing in it says which field comes first, and neither has a
 type over one unless it writes its own. A type that declares `cmp` gets an
 `equals` from it.
-
-## Stages
-
-Each stage takes the program as one tree.
-
-1. **Loading** reads every module of the package and the packages it names.
-2. **Resolution** names every global and local, and finds the blessed items.
-3. **Checking** infers types, writes the members a type asks for, and checks
-   coverage.
-4. **Specialization** makes each definition concrete at every type it's
-   used at.
-5. **Callback lowering** gives each set of callbacks its own definition, so
-   no value is a function. Resources are then checked.
-6. **Pattern compilation** turns clauses into decisions. A library stops
-   here.
-7. **Barb lowering** writes an application as Barb and validates it.

@@ -28,7 +28,7 @@ game's output at a small size, which the tests hold the Faun program to.
 
 For comparing compilers, see [RATCHET.md](../../../../RATCHET.md): `just eval`
 scores a revision against main on every target, these programs among its
-suite, and `ratchet/standings.md` holds them beside C there. The [x86 experiment contract](LAB.md) is the gate that came before it.
+suite, and `ratchet/standings.md` holds them beside C there.
 
 ## Running
 
@@ -112,51 +112,14 @@ programs are under its [revised BSD license](LICENSE).
 
 ## Results
 
-On an AMD Ryzen 9 9950X, pinned to one core, on 2026-11-12: the lowest of
-five runs at the default sizes, and of one run at the game's.
+`ratchet/standings.md` has each program beside C, measured again after
+each merge. What the slow ones wait on:
 
-| Program        | Size      | Faun s | C s  | ×    | Memory × | Source × |
-| -------------- | --------- | ------ | ---- | ---- | -------- | -------- |
-| binary-trees   | 18        | 0.69   | 0.48 | 1.4  | 0.9      | 0.8      |
-| fannkuch-redux | 10        | 2.44   | 0.14 | 16.8 | 0.1      | 1.3      |
-| fasta          | 2,500,000 | 1.27   | 0.64 | 2.0  | 0.2      | 1.2      |
-| k-nucleotide   | 250,000   | 1.66   | 0.03 | 50.3 | 24.5     | 0.4      |
-| mandelbrot     | 4,000     | 11.44  | 0.57 | 19.9 | 0.1      | 1.7      |
-| n-body         | 5,000,000 | 0.26   | 0.17 | 1.5  | 0.1      | 1.4      |
-| pidigits       | 4,000     | 0.65   | 0.05 | 12.4 | 0.3      | 1.4      |
-| spectral-norm  | 2,000     | 0.19   | 0.34 | 0.6  | 0.1      | 1.5      |
-
-At the game's sizes:
-
-| Program       | Size       | Faun s | C s  | ×    | Memory, Faun / C |
-| ------------- | ---------- | ------ | ---- | ---- | ---------------- |
-| binary-trees  | 21         | 7.11   | 8.05 | 0.9  | 262 / 264 MB     |
-| fasta         | 25,000,000 | 12.62  | 6.59 | 1.9  | 0.3 / 1.8 MB     |
-| mandelbrot    | 16,000     | 192.76 | 9.40 | 20.5 | 0.8 / 2.1 MB     |
-| n-body        | 50,000,000 | 2.59   | 1.69 | 1.5  | 0.3 / 2.1 MB     |
-| pidigits      | 10,000     | 4.49   | 0.36 | 12.6 | 1.8 / 3.0 MB     |
-| spectral-norm | 5,500      | 1.43   | 2.60 | 0.5  | 0.8 / 2.1 MB     |
-
-fannkuch-redux at 12 takes Faun several minutes, and k-nucleotide at the
-game's size gigabytes, so neither is measured there.
-
-What they say, each slow one a thing for the compiler to learn:
-
-- **Close to C:** binary-trees, n-body, fasta, and spectral-norm, where
-  this C program is the slower. A Faun program's memory is its own: with
-  no C library beneath it, one holding little peaks at a third of a
-  megabyte.
 - **Lists rebuilt where C writes in place:** fannkuch-redux flips a
-  permutation by taking it apart and building it again, three lists a
-  flip, where C swaps in an array. A list nothing else holds could be
-  turned over where it lies.
-- **`Map` against a tuned hash table:** k-nucleotide makes a string of
+  permutation by destructuring it and building it again, where C swaps in
+  an array.
+- **`Map` against a tuned hash table:** k-nucleotide builds a string of
   each run of bases and counts it into Faun's `Map`, where C's khash
   counts a number the bases spell, in place.
 - **`Int` against GMP:** pidigits' arithmetic is Faun's own, against
   hand-tuned assembly.
-- **Comparing floats through naturals:** mandelbrot's escape test asks
-  whether a float exceeds four, and `F64.cmp` compares two `U64` keys by
-  calling `Nat.cmp`, which takes naturals: a key past 2^63, as every
-  positive float's is, is boxed on the heap to be compared. Comparing
-  words that fit a register as words would make the test one instruction.
