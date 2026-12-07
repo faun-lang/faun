@@ -137,7 +137,7 @@ fn byte_arm_result_read_in_full() {
 
          main! : Host -> []
          main!(host) -> (
-           n = host.passed.count() * 4030 + 1
+           n = host.argument_count * 4030 + 1
            bits = U64.of_nat(n % 512).shift_left(n % 32)
            kept = if n % 32 < 23 then bits else bits.shift_right(32)
            host.println!(kept.to_nat().to_str())
@@ -154,13 +154,16 @@ fn byte_arm_result_read_in_full() {
 #[test]
 fn byte_arm_result_in_pair_read_in_full() {
     use faun_core::ir::Direction;
-    let (mut program, main) = Program::new_with_params("main", &[("argc", Class::Word)]);
+    let (mut program, main) = Program::new("main");
+    let argument_count = TARGET.routines().declare(&mut program, "argument_count");
     let exit = TARGET.routines().declare(&mut program, "exit!");
-    program.define(main, |b, params| {
+    program.define(main, |b, _| {
+        let count = b.call_one(argument_count, &[]);
+        let count = b.convert(Class::Word, count);
         let high = b.constant(Class::Word, 0xAB00);
-        let wide = b.binary(Binary::Add, params[0], high);
+        let wide = b.binary(Binary::Add, count, high);
         let zero = b.constant(Class::Word, 0);
-        let none = b.compare(Relation::Equal, params[0], zero);
+        let none = b.compare(Relation::Equal, count, zero);
         let kept = b.if_(
             none,
             &[Class::Word],
@@ -369,7 +372,7 @@ fn deep_recursion_reports_stack_overflow() {
 
          main! : Host -> []
          main!(host) -> (
-           host.println!(again(200 + host.passed.count()).to_str())
+           host.println!(again(200 + host.argument_count).to_str())
            host.exit!(0)
          )",
     )

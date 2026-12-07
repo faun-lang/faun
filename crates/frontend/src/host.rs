@@ -122,13 +122,6 @@ pub(crate) fn check_application_abi(
         .find(|function| function.name == main.symbol)
         .map_or_else(Span::default, |function| function.span);
     let diagnostic = |message: String| cx.diagnostic(main.module, span, message);
-    let wrapper = program
-        .data
-        .get(&host.host)
-        .and_then(|data| data.wrapper.as_ref());
-    if !wrapper.is_some_and(|wrapper| matches!(wrapper.field, h::Type::Record(..))) {
-        return Err(diagnostic(NOT_STARTUP_RECORD.to_owned()));
-    }
     let expected = Ty::function(
         vec![Ty::named(host.host, Vec::new())],
         Ty::variants(Vec::new(), None),
@@ -146,8 +139,6 @@ pub(crate) fn check_application_abi(
         ))
     }
 }
-
-const NOT_STARTUP_RECORD: &str = "type `Host` needs to be a record of startup values";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Main {

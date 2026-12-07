@@ -11,7 +11,7 @@ import system {peek!, poke!, frame_shown!, exit!}
 
 export {Host, Ppu, Pad, Buttons, Bus}
 
-Host : {}.(
+Host : [Host].(
   # Stop with `status`, which a console has nowhere to hand: the picture
   # stays as it was, and the status is kept where a debugger or a test
   # reads it. A game never asks this; a test of one does, to say how it

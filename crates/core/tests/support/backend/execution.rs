@@ -1,7 +1,7 @@
 use super::faun_core::targets::Target as _;
 use super::{
-    Binary, Class, Directory, EXIT_ZERO, Op, Program, TARGET, ValueId, execute_among,
-    execute_counts, execute_with_input, faun, faun_core, programs, read, status,
+    Binary, Class, Directory, Op, Program, TARGET, ValueId, execute_among, execute_counts,
+    execute_with_input, faun, faun_core, programs, read, status,
 };
 
 /// Every way a file is opened, beneath where the program runs, as
@@ -93,17 +93,19 @@ fn passes_managed_products_through_calls_and_matches() {
 /// alive. The two calls still share one inner cell after forwarding.
 #[test]
 fn preserves_managed_fields_across_calls() {
-    let (mut machine, main) = Program::new_with_params("main", &[("argc", Class::Word)]);
+    let (mut machine, main) = Program::new("main");
+    let argument_count = TARGET.routines().declare(&mut machine, "argument_count");
     let read = machine.declare("read", &[Class::Cell], &[Class::Word]);
     machine.define(read, |b, args| {
         let shape = b.shape(&[Class::Word]);
         let value = b.cell_field(Class::Word, shape, args[0], 0);
         b.ret(&[value]);
     });
-    machine.define(main, |b, args| {
+    machine.define(main, |b, _| {
         let word = b.shape(&[Class::Word]);
         let cells = b.shape(&[Class::Cell; 2]);
-        let inner = b.cell(7, word, &[args[0]]);
+        let count = b.call_one(argument_count, &[]);
+        let inner = b.cell(7, word, &[count]);
         let outer = b.cell(0, cells, &[inner, inner]);
         let left = b.cell_field(Class::Cell, cells, outer, 0);
         let right = b.cell_field(Class::Cell, cells, outer, 1);
@@ -115,13 +117,10 @@ fn preserves_managed_fields_across_calls() {
     faun_core::ir::validate(&machine).unwrap();
     let optimized = faun_core::ir::optimize(&machine);
     let body = optimized.function(main).body().unwrap();
-    assert_eq!(
-        optimized
-            .every(body)
-            .filter(|op| matches!(op, Op::Cell { .. }))
-            .count(),
-        1
-    );
+    let cells = optimized
+        .every(body)
+        .filter(|op| matches!(op, Op::Cell { .. }));
+    assert_eq!(cells.count(), 1);
     assert!(
         !optimized
             .every(body)
@@ -172,7 +171,7 @@ pub(super) const PRODUCTS: &str = "import std.host {Host}
 
                         main! : Host -> []
                         main!(host) -> (
-                          count = host.passed.count()
+                          count = host.argument_count
                           flag = is_one(count)
                           start = T(swap(P(False, flag)), True)
                           kept = unwrap(Just(start))
@@ -199,7 +198,7 @@ const NUMBER_PAIR: &str = "import std.host {Host}
 
                            main! : Host -> []
                            main!(host) -> (
-                             count = host.passed.count()
+                             count = host.argument_count
                              p = swap(P(small(count), 2))
                              host.exit!(U8.of_nat(both(p)))
                            )";
@@ -363,7 +362,7 @@ const LIST: &str = "import std.host {Host}
 
                     main! : Host -> []
                     main!(host) -> (
-                      c = host.passed.count()
+                      c = host.argument_count
                       n = small(c)
                       counted = count(4 + n, [])
                       host.exit!(U8.of_nat(head(turn(counted, []))))
@@ -397,7 +396,7 @@ const LENGTH: &str = "import std.host {Host}
                       count(Succ(k), acc) -> count(k, [k, *acc])
 
                       main! : Host -> []
-                      main!(host) -> host.exit!(U8.of_nat(count(4 + small(host.passed.count()), []).len()))";
+                      main!(host) -> host.exit!(U8.of_nat(count(4 + small(host.argument_count), []).len()))";
 
 #[test]
 fn reads_list_length_without_traversal() {
@@ -453,11 +452,13 @@ fn preserves_managed_aliases_across_wide_calls() {
 }
 
 #[test]
-fn supplies_argument_count_to_named_parameter() {
-    let (mut program, main) = Program::new_with_params("main", &[("argc", Class::Word)]);
+fn counts_arguments() {
+    let (mut program, main) = Program::new("main");
+    let argument_count = TARGET.routines().declare(&mut program, "argument_count");
     let exit = TARGET.routines().declare(&mut program, "exit!");
-    program.define(main, |b, params| {
-        b.call(exit, &[params[0]]);
+    program.define(main, |b, _| {
+        let count = b.call_one(argument_count, &[]);
+        b.call(exit, &[count]);
     });
     faun_core::ir::validate(&program).unwrap();
     let results = execute_counts(&program, &[1, 4, 9]);
@@ -468,22 +469,4 @@ fn supplies_argument_count_to_named_parameter() {
             .collect::<Vec<_>>(),
         [1, 4, 9]
     );
-}
-
-/// A startup value nothing reads is not an entry parameter, so the target
-/// never produces it.
-#[test]
-fn omits_unused_startup_parameters() {
-    let reads = read(
-        "import std.host {Host}
-         main! : Host -> []
-         main!(host) -> host.exit!(U8.of_nat(host.passed.count()))",
-    )
-    .expect("a program reading argc");
-    assert_eq!(
-        reads.parameter_names(reads.entry()).collect::<Vec<_>>(),
-        ["argc"]
-    );
-    let ignores = read(EXIT_ZERO).expect("a program ignoring argc");
-    assert_eq!(ignores.parameter_names(ignores.entry()).count(), 0);
 }

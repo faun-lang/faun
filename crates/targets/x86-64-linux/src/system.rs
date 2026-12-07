@@ -9,6 +9,9 @@ use faun_x86_64::{
 
 use crate::vdso;
 
+/// These are no system calls, and no system call has their numbers.
+const ARGUMENT_COUNT: u64 = u64::MAX;
+const ARGUMENT_ARRAY: u64 = u64::MAX - 1;
 const SYS_READ: u64 = 0;
 const SYS_WRITE: u64 = 1;
 const SYS_CLOSE: u64 = 3;
@@ -58,28 +61,35 @@ const MAP_PRIVATE_ANONYMOUS: u64 = 0x22;
 pub(crate) struct Linux {
     /// Where the start writes the address of the vDSO's `clock_gettime`.
     pub(crate) vdso: Option<DataId>,
+    /// The start keeps what `rsp` was in `rbx`: the address of the argument
+    /// count, with the arguments' addresses above it.
+    pub(crate) reads_arguments: bool,
 }
 
 impl System for Linux {
     fn number(&self, routine: &str) -> Option<u64> {
-        syscall_number(routine)
+        match routine {
+            "argument_count" => Some(ARGUMENT_COUNT),
+            "argument_array" => Some(ARGUMENT_ARRAY),
+            _ => syscall_number(routine),
+        }
     }
 
-    fn start(&mut self, uses: ProgramUses, out: &mut Emitter) -> u32 {
+    fn start(&mut self, uses: ProgramUses, out: &mut Emitter) {
+        if self.reads_arguments {
+            out.mov_reg(Reg::Rbx, Reg::Rsp, RegisterWidth::Word);
+        }
         if uses.clock
             && let Some(slot) = self.vdso
         {
             vdso::find_vdso_clock(out, slot);
         }
-        let left = if uses.recursion {
-            report_stack_overflow(out)
-        } else {
-            0
-        };
-        if uses.writes {
-            ignore_broken_pipes(out, uses);
+        if uses.recursion {
+            report_stack_overflow(out);
         }
-        left
+        if uses.writes {
+            ignore_broken_pipes(out);
+        }
     }
 
     #[expect(clippy::too_many_lines, reason = "one arm for each operation")]
@@ -134,6 +144,14 @@ impl System for Linux {
                 out.asm.alu(Alu::Add, Reg::Rax, Reg::Rcx, 64);
                 out.asm.bind(joined);
                 out.forget_all();
+            }
+            Operation::Numbered(ARGUMENT_COUNT) => {
+                out.asm.load(MemoryWidth::Word, Reg::Rax, Reg::Rbx, 0);
+                out.forget(Reg::Rax);
+            }
+            Operation::Numbered(ARGUMENT_ARRAY) => {
+                out.asm.add3(Reg::Rax, Reg::Rbx, None, 8);
+                out.forget(Reg::Rax);
             }
             Operation::Numbered(number) => {
                 // The arguments are already where the kernel reads them.
@@ -235,7 +253,7 @@ impl System for Linux {
 /// Ignoring `SIGPIPE` makes a write to a pipe nobody reads return `EPIPE`.
 ///
 /// A child inherits this, so its parent must restore the default in it.
-fn ignore_broken_pipes(out: &mut Emitter, uses: ProgramUses) {
+fn ignore_broken_pipes(out: &mut Emitter) {
     // Zero also says no old action is to be written.
     out.materialize(Reg::Rdx, 0);
     for _ in 0..3 {
@@ -247,20 +265,14 @@ fn ignore_broken_pipes(out: &mut Emitter, uses: ProgramUses) {
     out.materialize(Reg::R10, SIGSET_BYTES);
     out.materialize(Reg::Rax, SYS_RT_SIGACTION);
     out.asm.syscall();
-    // Only a program that reads its arguments needs the stack as the start
-    // left it. Otherwise the words stay, and the stack stays aligned.
-    if uses.arguments {
-        for _ in 0..4 {
-            out.asm.pop(Reg::Rcx);
-        }
-    }
+    // The words stay on the stack, and it stays aligned.
     out.forget_all();
 }
 
 /// This reports a stack overflow rather than end with a bare `SIGSEGV`.
 ///
 /// The handler runs on the stack's top, which deep calls reach last.
-fn report_stack_overflow(out: &mut Emitter) -> u32 {
+fn report_stack_overflow(out: &mut Emitter) {
     out.asm.open_frame(SIGNAL_STACK_BYTES / 8 - 1);
     out.materialize(Reg::Rax, u64::from(SIGNAL_STACK_BYTES));
     out.asm.push_reg(Reg::Rax);
@@ -293,8 +305,6 @@ fn report_stack_overflow(out: &mut Emitter) -> u32 {
     out.materialize(Reg::Rax, SYS_RT_SIGACTION);
     out.asm.syscall();
     out.forget_all();
-    // The opened frame, the three words of `stack_t` and the action's four.
-    SIGNAL_STACK_BYTES - 8 + 3 * 8 + 4 * 8
 }
 
 /// On any other fault the handler faults in turn, with `SIGSEGV` held back

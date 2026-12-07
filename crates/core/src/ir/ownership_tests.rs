@@ -14,6 +14,7 @@ use crate::{ir, targets};
 mod fixture;
 
 struct Observer {
+    arguments: u64,
     bytes: Vec<u8>,
     calls: Vec<String>,
 }
@@ -34,22 +35,24 @@ impl Host for Observer {
                 Ok(HostResult::Return(vec![]))
             }
             "exit!" => Ok(HostResult::Halt(args.to_vec())),
+            "argument_count" => Ok(HostResult::Return(vec![self.arguments.into()])),
             _ => Err(evaluate::Error::Host(name.to_owned())),
         }
     }
 }
 
-/// Run `p` passed the entry arguments `args`.
-fn run(p: &Program, bits: u16, args: &[u64]) -> (Evaluation, Observer) {
+/// Run `p` with this many arguments.
+fn run(p: &Program, bits: u16, arguments: u64) -> (Evaluation, Observer) {
     validate(p).expect("valid fixture");
     let mut host = Observer {
+        arguments,
         bytes: Vec::new(),
         calls: Vec::new(),
     };
     let result = evaluate::evaluate(
         p,
         p.entry(),
-        &args.iter().copied().map(BigUint::from).collect::<Vec<_>>(),
+        &[],
         evaluate::Config {
             word_bits: bits,
             fuel: 100_000_000,
@@ -124,8 +127,8 @@ fn preserves_loop_parameter_classes_during_rebuild() {
                 Class::Word,
                 "preserve declared loop width"
             );
-            let (before, _) = run(&original, bits, &[]);
-            let (after, _) = run(&scalar, bits, &[]);
+            let (before, _) = run(&original, bits, 1);
+            let (after, _) = run(&scalar, bits, 1);
             assert_eq!(before.returned().unwrap(), [BigUint::from(260u16)]);
             assert_eq!(
                 after.outcome, before.outcome,
@@ -163,8 +166,8 @@ fn balances_claims_across_packed_boundaries() {
             };
             let scalar = legalize(&fitted, config).unwrap();
             for argc in [1, 3] {
-                let (before, before_host) = run(&fitted, bits, &[argc]);
-                let (after, after_host) = run(&scalar, bits, &[argc]);
+                let (before, before_host) = run(&fitted, bits, argc);
+                let (after, after_host) = run(&scalar, bits, argc);
                 assert_eq!(before.returned().unwrap(), [BigUint::from(0u8)]);
                 assert_eq!(after.outcome, before.outcome);
                 assert_eq!(before_host.bytes, fixture::expected(argc));

@@ -21,16 +21,16 @@ use expressions::{CASES, COUNTS, Case};
 
 // Case, image bytes, maximum cycles over `COUNTS` with rejected inputs.
 const BASELINES: &[(Case, usize, u64)] = &[
-    (Case::Chain, 48, 36),
+    (Case::Chain, 55, 46),
     // An exit status is a `U8`, so the sum is taken modulo 256 where the arm
     // is not seen to bound it. Narrowing a refined local would save this.
-    (Case::Shared, 62, 56),
-    (Case::ConstantLeft, 48, 36),
+    (Case::Shared, 63, 58),
+    (Case::ConstantLeft, 55, 46),
     // The guard branches on the count rather than a narrowed copy, and the
     // arm that proves the count small adds at its word width. Narrowing a
     // refined local in its arm would save this.
-    (Case::Carry, 94, 93),
-    (Case::Monus, 59, 43),
+    (Case::Carry, 101, 103),
+    (Case::Monus, 73, 64),
 ];
 
 #[test]

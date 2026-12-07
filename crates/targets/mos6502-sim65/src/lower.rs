@@ -11,8 +11,8 @@ use super::asm::{Assembler, ByteOperand, Cc, Half, Mnemonic};
 use super::machine::Machine;
 use super::split::MemorySplit;
 use super::{
-    ARG_COUNT, ARGC, ARGS, CSP, CSTACK_TOP, Code, FP, FQ, HEAP, HOME_COUNT, HOMES, HOOK_ARGS,
-    HOOK_CLOSE, HOOK_OPEN, HOOK_READ, HOOK_WRITE, PTR, R0, RESULT_COUNT, T0, T1, nes,
+    ARG_COUNT, ARGC, ARGS, ARGV, CSP, CSTACK_TOP, Code, FP, FQ, HOME_COUNT, HOMES, HOOK_ARGS,
+    HOOK_BYTES, HOOK_CLOSE, HOOK_OPEN, HOOK_READ, HOOK_WRITE, PTR, R0, RESULT_COUNT, T0, T1, nes,
 };
 use crate::WORD_BITS;
 use faun_core::ir::{
@@ -909,7 +909,7 @@ pub(crate) fn lower(program: &Program, machine: Machine) -> Result<Code, String>
         let end = u16::try_from(end).map_err(|_| too_large(machine, end))?;
         if end <= heap {
             check_stack_depth(&planned, heap)?;
-            planned.memory().starting_at(heap).check(program, machine)?;
+            planned.memory().starting_at(heap).check(machine)?;
             return Ok(code);
         }
         heap = end;
@@ -1169,12 +1169,6 @@ impl Lowering<'_> {
         self.split.expect("the memory is split with the plan")
     }
 
-    /// The simulator puts its table of arguments where the heap would start,
-    /// so the start is known only as the program runs.
-    fn starts_past_arguments(&self) -> bool {
-        self.machine.has_streams() && self.program.entry_parameter(0, "argc").is_some()
-    }
-
     fn reset(&mut self, stack: StackPointer) {
         // A program may not rely on where the simulator leaves the stack
         // pointer, and only `X` can set it.
@@ -1185,8 +1179,8 @@ impl Lowering<'_> {
         if self.plans.iter().flatten().any(|plan| plan.frame > 0) {
             self.set_pair(FP, self.machine.frames_top());
         }
-        if self.machine.has_streams() {
-            self.fetch_arguments(self.memory().heap_start);
+        if self.program.reaches("argument_count") || self.program.reaches("argument_array") {
+            self.fetch_arguments();
         }
 
         // An entry that leaves through the exit hook never returns here. It
@@ -1200,72 +1194,17 @@ impl Lowering<'_> {
         self.asm.jmp_abs(self.machine.exit_address());
     }
 
-    fn fetch_arguments(&mut self, heap: u16) {
-        // The hook writes the arguments where `A` and `X` point, here the
-        // heap since nothing has asked for memory yet, finds the argument
-        // stack through the pair the header named, and returns the count.
-        if self.program.entry_parameter(0, "argc").is_some() {
-            let [low, high] = heap.to_le_bytes();
-            // `X` is free until the hook's argument and holds what the stack
-            // pointer was set from, so a neighbouring number is a step away.
-            let [stack_low, stack_high] = (CSTACK_TOP - 2).to_le_bytes();
-            self.asm.ldx_imm(stack_low);
-            self.asm.stx_zp(CSP);
-            self.asm.ldx_imm(stack_high);
-            self.asm.stx_zp(CSP + 1);
-            self.asm.lda_imm(low);
-            self.asm.ldx_imm(high);
-            self.jsr_hook(HOOK_ARGS);
-            self.asm.sta_zp(ARGC);
-            if self.counts_wide() {
-                self.asm.stx_zp(ARGC + 1);
-            }
-            if self.memory().has_heap || self.memory().checks_frames {
-                self.start_heap_past_arguments(heap);
-            }
-            // The simulator wrote the arguments on its C stack and left where
-            // their addresses lie at the place it was passed; that is the
-            // entry's second argument.
-            if self.program.entry_parameter(1, "argv").is_some() {
-                self.set_pair(T0, heap);
-                self.asm.ldy_imm(0);
-                self.asm.lda_ind_y(T0);
-                self.asm.sta_zp(ARGS + 2);
-                self.asm.iny();
-                self.asm.lda_ind_y(T0);
-                self.asm.sta_zp(ARGS + 3);
-            }
-        }
-    }
-
-    /// The hook's table of argument addresses holds a pair for each argument
-    /// and one more, and the count is in `A` and `X` on entry.
-    fn start_heap_past_arguments(&mut self, heap: u16) {
-        self.asm.sta_zp(T0);
-        self.asm.stx_zp(T0 + 1);
-        let next = self.asm.label();
-        self.asm.inc_zp(T0);
-        self.asm.branch(Cc::NotEqual, next);
-        self.asm.inc_zp(T0 + 1);
-        self.asm.bind(next);
-        self.asm.asl_zp(T0);
-        self.asm.rol_zp(T0 + 1);
-        let [low, high] = heap.to_le_bytes();
-        self.asm.clc();
-        self.asm.lda_zp(T0);
-        self.asm.adc_imm(low);
-        self.asm.sta_zp(HEAP);
-        self.asm.lda_zp(T0 + 1);
-        self.asm.adc_imm(high);
-        self.asm.sta_zp(HEAP + 1);
-    }
-
-    /// The simulator returns the count in two registers, and keeping the high
-    /// byte is wasted wherever every reader narrows the count.
-    fn counts_wide(&self) -> bool {
-        self.program
-            .entry_parameter(0, "argc")
-            .is_some_and(|value| self.is_wide(value))
+    /// The hook puts the arguments on the stack it finds through `CSP`, writes
+    /// where their addresses are to the pair `A` and `X` name, and returns how
+    /// many there are. It does this once, so it is asked as the program starts.
+    /// They start below what the other hooks take, and so outlast them.
+    fn fetch_arguments(&mut self) {
+        self.set_pair(CSP, CSTACK_TOP - HOOK_BYTES);
+        self.asm.lda_imm(ARGV);
+        self.asm.ldx_imm(0);
+        self.jsr_hook(HOOK_ARGS);
+        self.asm.sta_zp(ARGC);
+        self.asm.stx_zp(ARGC + 1);
     }
 
     fn set_pair(&mut self, pair: u8, value: u16) {
@@ -1355,12 +1294,7 @@ impl Lowering<'_> {
         // anything it calls can overwrite them.
         let params = self.program.values(self.program.region(body).params);
         for (index, &param) in params.to_vec().iter().enumerate() {
-            let pair =
-                if id == self.program.entry() && self.program.parameter_name(id, index) == "argc" {
-                    ARGC
-                } else {
-                    ARGS + 2 * u8::try_from(index).expect("a few arguments")
-                };
+            let pair = ARGS + 2 * u8::try_from(index).expect("a few arguments");
             self.commit(param, pair);
         }
         self.region(body);
@@ -1393,16 +1327,10 @@ impl Lowering<'_> {
         let memory = self.memory();
         self.asm.sec();
         self.asm.lda_zp(FP);
-        if !memory.has_heap && self.starts_past_arguments() {
-            self.asm.sbc_zp(HEAP);
-            self.asm.lda_zp(FP + 1);
-            self.asm.sbc_zp(HEAP + 1);
-        } else {
-            let [low, high] = memory.frames_end.to_le_bytes();
-            self.asm.sbc_imm(low);
-            self.asm.lda_zp(FP + 1);
-            self.asm.sbc_imm(high);
-        }
+        let [low, high] = memory.frames_end.to_le_bytes();
+        self.asm.sbc_imm(low);
+        self.asm.lda_zp(FP + 1);
+        self.asm.sbc_imm(high);
         self.asm.branch(Cc::NoCarry, overflow.routine);
     }
 
@@ -1500,12 +1428,6 @@ impl Lowering<'_> {
         let mut uses = vec![0u32; self.program.values_count()];
         let mut values = Vec::new();
         self.survey(body, 0, &mut weight, &mut uses, &mut values);
-        // The count was read at reset and left at a pair nothing writes
-        // again, so the entry's `argc` is already where it lives.
-        if let Some(argc) = self.program.entry_parameter(0, "argc") {
-            values.retain(|&value| value != argc);
-            self.source[argc.index()] = Source::Home(ARGC);
-        }
 
         // Value numbers are unique across the program, so what one function
         // marks cannot be mistaken for another's.
@@ -3984,6 +3906,8 @@ impl Lowering<'_> {
             "poke!" => self.poke(args[0], args[1]),
             "peek!" => self.peek(args[0], results[0]),
             "frame_shown!" => self.jsr_hook(nes::SHOW_FRAME),
+            "argument_count" => self.commit(results[0], ARGC),
+            "argument_array" => self.commit(results[0], ARGV),
             "heap_start" => self.heap_start(results[0]),
             "heap_bytes" => self.heap_bytes(results[0]),
             other => panic!("`accepts` must filter unsupported routine `{other}`"),
@@ -4023,12 +3947,8 @@ impl Lowering<'_> {
     }
 
     fn heap_start(&mut self, result: ValueId) {
-        if self.starts_past_arguments() {
-            self.commit(result, HEAP);
-        } else {
-            self.set_pair(T1, self.memory().heap_start);
-            self.commit(result, T1);
-        }
+        self.set_pair(T1, self.memory().heap_start);
+        self.commit(result, T1);
     }
 
     fn heap_bytes(&mut self, result: ValueId) {
@@ -4037,18 +3957,7 @@ impl Lowering<'_> {
             frames_end,
             ..
         } = self.memory();
-        if self.starts_past_arguments() {
-            let [low, high] = frames_end.to_le_bytes();
-            self.asm.sec();
-            self.asm.lda_imm(low);
-            self.asm.sbc_zp(HEAP);
-            self.asm.sta_zp(T1);
-            self.asm.lda_imm(high);
-            self.asm.sbc_zp(HEAP + 1);
-            self.asm.sta_zp(T1 + 1);
-        } else {
-            self.set_pair(T1, frames_end.saturating_sub(heap_start));
-        }
+        self.set_pair(T1, frames_end.saturating_sub(heap_start));
         self.commit(result, T1);
     }
 

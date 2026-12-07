@@ -1,9 +1,9 @@
 use super::{
-    Binary, BufferPosition, BufferSlice, Built, BuiltRoutine, CallSite, Class, Fact, FunctionId,
-    HostArgument, Known, Locals, Lowering, Parameter, Relation, RoutineArgument, SEQUENCE_LEAVES,
-    Storage, ValueId, byte_element, met,
+    Binary, BufferPosition, Built, BuiltRoutine, CallSite, Class, Fact, FunctionId, HostArgument,
+    Known, Locals, Lowering, Parameter, Relation, RoutineArgument, Storage, ValueId, byte_element,
+    met,
 };
-use crate::ir::Builder;
+use crate::ir::{Builder, Offset, Width};
 
 struct ByteRun {
     address: ValueId,
@@ -83,7 +83,36 @@ impl Lowering<'_> {
                 let count = Self::scalar(locals, *count);
                 Self::filled(b, built.primitive, &leading, count, bytes).to_vec()
             }
+            Built::Argument(_) => {
+                let [argument, place] = &carried[..] else {
+                    unreachable!("an argument's byte is named by two places");
+                };
+                let array = b.call_one(built.primitive, &[]);
+                let argument = Self::scalar(locals, argument.atom);
+                let argument = Self::element(b, array, argument, self.word_bytes);
+                let start = b.load(Width::Word, argument, Offset::Bytes(0));
+                let place = Self::element(b, start, Self::scalar(locals, place.atom), 1);
+                vec![b.load_as(Width::Byte, place, Offset::Bytes(0), Class::fixed(8))]
+            }
+            Built::Unit(_) => {
+                let [place] = &carried[..] else {
+                    unreachable!("a unit is named by its place");
+                };
+                let start = b.call_one(built.primitive, &[]);
+                let place = Self::element(b, start, Self::scalar(locals, place.atom), 2);
+                vec![b.load_as(Width::Bits16, place, Offset::Bytes(0), Class::fixed(16))]
+            }
         }
+    }
+
+    /// The address of `place` from `start`, where each takes `bytes`.
+    fn element(b: &mut Builder, start: ValueId, place: ValueId, bytes: u64) -> ValueId {
+        let start = b.convert(Class::Word, start);
+        let place = b.convert(Class::Word, place);
+        let bytes = b.constant(Class::Word, bytes);
+        let offset = b.binary(Binary::Mul, place, bytes);
+        let at = b.binary(Binary::Add, start, offset);
+        b.convert(Class::Address, at)
     }
 
     fn put(
@@ -223,36 +252,6 @@ impl Lowering<'_> {
             |b| b.yield_(&[result]),
         )[0];
         [room, start, got, result]
-    }
-
-    /// Push from the end because sequences grow at their front.
-    pub(super) fn pushed_bytes(
-        b: &mut Builder,
-        start: ValueId,
-        total: ValueId,
-        class: Class,
-    ) -> [ValueId; 3] {
-        let bytes = b.shape(&[class]);
-        let empty = b.buffer_empty(bytes);
-        let none = b.constant(Class::Word, 0);
-        let built = b.loop_(&[empty, none, none], &SEQUENCE_LEAVES, |b, state| {
-            let (buffer, first, len) = (state[0], state[1], state[2]);
-            let done = b.compare(Relation::Equal, len, total);
-            b.exit_if(done, |b| b.break_(&[buffer, first, len]));
-            let one = b.constant(Class::Word, 1);
-            let rest = b.binary(Binary::Sub, total, len);
-            let at = b.binary(Binary::Sub, rest, one);
-            let base = b.convert(Class::Word, start);
-            let place = b.binary(Binary::Add, base, at);
-            let place = b.convert(Class::Address, place);
-            let byte = b.load(crate::ir::Width::Byte, place, crate::ir::Offset::Bytes(0));
-            let byte = b.convert(class, byte);
-            let [longer, earlier] =
-                b.buffer_push(BufferSlice::new(buffer, first, len), bytes, &[byte]);
-            let more = b.binary(Binary::Add, len, one);
-            b.continue_(&[longer, earlier, more]);
-        });
-        [built[0], built[1], built[2]]
     }
 
     /// Read a compile-time byte string's encoding.

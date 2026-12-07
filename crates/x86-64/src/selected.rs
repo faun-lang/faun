@@ -242,9 +242,6 @@ pub(crate) enum Opcode {
     Clock,
     Exit,
     Grow,
-    ArgumentCount,
-    /// The address of the argument addresses, just past the count.
-    ArgumentVector,
     ReadByte,
     /// The natural runtime's loop over runs of digits, which returns the carry.
     Digits,
@@ -395,7 +392,6 @@ impl Opcode {
             },
             Self::DataAddress
             | Self::Convert
-            | Self::ArgumentCount
             // Comparison and setcc form one atomic pseudo, so their flags do
             // not escape it.
             | Self::Equal
@@ -416,10 +412,6 @@ impl Opcode {
                 | Self::RotateLeft
             | Self::CountBits
             | Self::Shift => arithmetic,
-            Self::ArgumentVector => Effects {
-                clobbers: RegSet::of(&[Reg::Rcx]),
-                ..arithmetic
-            },
             Self::Divide | Self::Modulo => Effects {
                 clobbers: RegSet::of(&[Reg::Rdx]),
                 ..arithmetic
@@ -497,7 +489,6 @@ impl Opcode {
             | Self::Exit
             | Self::Grow
             | Self::ReadByte
-            | Self::ArgumentVector
             | Self::FloatNotAbove
             | Self::CountBits
             | Self::Digits
@@ -511,7 +502,6 @@ impl Opcode {
             Self::Exit => RegSet::of(&[Reg::Rax]),
             Self::Grow => RegSet::of(&[Reg::Rdi, Reg::Rdx, Reg::R10, Reg::R8, Reg::R9]),
             Self::ReadByte => RegSet::of(&[Reg::Rax, Reg::Rcx, Reg::Rdi, Reg::Rsi]),
-            Self::ArgumentVector => RegSet::of(&[Reg::Rcx]),
             Self::Digits => RegSet::of(&[Reg::R8, Reg::R9, Reg::R10]),
             _ => RegSet(0),
         };
@@ -1037,8 +1027,6 @@ impl Selected {
         let expected = match inst.opcode {
             Opcode::Constant
             | Opcode::DataAddress
-            | Opcode::ArgumentCount
-            | Opcode::ArgumentVector
             | Opcode::ReadByte
             | Opcode::LoadIncoming
             | Opcode::LoadOutgoing
@@ -1515,8 +1503,7 @@ fn verify_effects(opcode: Opcode, id: InstId) -> Result<(), String> {
             | Opcode::Modulo
             | Opcode::Shift
             | Opcode::RotateLeft
-            | Opcode::CountBits
-            | Opcode::ArgumentVector => effects.flags == Access::Write,
+            | Opcode::CountBits => effects.flags == Access::Write,
             Opcode::Digits => {
                 effects.flags == Access::Write
                     && effects.memory == Access::ReadWrite
@@ -1526,7 +1513,6 @@ fn verify_effects(opcode: Opcode, id: InstId) -> Result<(), String> {
             | Opcode::Equal
             | Opcode::Below
             | Opcode::Convert
-            | Opcode::ArgumentCount
             | Opcode::FloatNotAbove
             | Opcode::CallResult
             | Opcode::Float => effects == Effects::PURE,
@@ -1608,8 +1594,6 @@ fn verify_immediate(inst: Inst, id: InstId) -> Result<(), String> {
                     | Opcode::Clock
                     | Opcode::Exit
                     | Opcode::Grow
-                    | Opcode::ArgumentCount
-                    | Opcode::ArgumentVector
                     | Opcode::ReadByte
                     // A conversion that truncates nothing.
                     | Opcode::Convert,
@@ -1927,7 +1911,7 @@ pub(crate) fn select(source: &Program, system: &dyn System) -> Result<Selected, 
         };
         let params = source.values(source.region(body).params);
         let first = if source_id == entry {
-            selector.program_entry(owner_of(source_id), params)
+            selector.block(owner_of(source_id), &[])
         } else {
             selector.function_entry(owner_of(source_id), params)?
         };
@@ -1961,17 +1945,6 @@ pub(crate) fn select(source: &Program, system: &dyn System) -> Result<Selected, 
 }
 
 impl Selector<'_> {
-    fn program_entry(&mut self, owner: Owner, params: &[ValueId]) -> BlockId {
-        let block = self.block(owner, &[]);
-        for (&value, opcode) in params
-            .iter()
-            .zip([Opcode::ArgumentCount, Opcode::ArgumentVector])
-        {
-            self.emit(block, opcode, Some(value), &[], Immediate::None);
-        }
-        block
-    }
-
     fn function_entry(&mut self, owner: Owner, params: &[ValueId]) -> Result<BlockId, String> {
         let registers = params.len().min(ARG_COUNT);
         let block = self.block(owner, &params[..registers]);

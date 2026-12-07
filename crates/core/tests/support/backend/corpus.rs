@@ -94,7 +94,7 @@ const WRITTEN: &[(&str, &str, i32)] = &[
          finish!(host, False, _) -> host.exit!(0)
          main! : Host -> []
          main!(host) -> (
-           count = host.passed.count()
+           count = host.argument_count
            finish!(host, below(count, 2), count)
          )",
         2,
@@ -112,7 +112,7 @@ const WRITTEN: &[(&str, &str, i32)] = &[
          finish!(host, False, _) -> host.exit!(7)
          main! : Host -> []
          main!(host) -> (
-           count = host.passed.count()
+           count = host.argument_count
            finish!(host, below(count, 1), count)
          )",
         7,
@@ -217,7 +217,7 @@ macro_rules! arithmetic {
              )
              main! : Host -> []
              main!(host) -> (
-               count = host.passed.count()
+               count = host.argument_count
                finish!(host, below(count, 2), count)
              )"
         )
@@ -248,7 +248,7 @@ macro_rules! listed {
              small(Succ(_)) -> 1
              main! : Host -> []
              main!(host) -> (
-               n = 4 + small(host.passed.count())
+               n = 4 + small(host.argument_count)
                xs = [0, 1, 2, 3, n - 1]
                host.exit!(U8.of_nat(",
             $expected,
@@ -315,7 +315,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main! : Host -> []
          main!(host) -> (
-           n = host.passed.count() % 4
+           n = host.argument_count % 4
            symbols = [Literal(U8.of_nat(n + 6))].concat([Match(n + 257, n + 32767), Literal(200)]).append(Match(3, 1))
            changed = symbols.put(2, Match(258, 32768)).reverse()
            same = symbols.reverse().reverse() == symbols & symbols != changed
@@ -333,7 +333,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main! : Host -> []
          main!(host) -> (
-           x = U16.of_nat(host.passed.count() * 1000 + 300)
+           x = U16.of_nat(host.argument_count * 1000 + 300)
            host.exit!(U8.of_nat((x.shift_right(9) & 0x7f).to_nat()))
          )",
         &[1],
@@ -366,7 +366,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main! : Host -> []
          main!(host) -> (
-           bits = 0x4008000000000000 + host.passed.count() - 1
+           bits = 0x4008000000000000 + host.argument_count - 1
            field = bits / 0x10000000000000 % 2048
            host.exit!(U8.of_nat(add(classify(field, bits % 0x10000000000000)) % 251))
          )",
@@ -385,7 +385,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main! : Host -> []
          main!(host) -> (
-           n = host.passed.count()
+           n = host.argument_count
            answer = if n > 1 then 99 else (
              more = n + 4
              count(more)
@@ -407,7 +407,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main! : Host -> []
          main!(host) -> (
-           n = host.passed.count()
+           n = host.argument_count
            r = parsed(n)
            a = if r is Ok(v) & v < 25 then v else 1
            b = if (r, n) is (Ok(_), 2) then 2 else 3
@@ -431,7 +431,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main! : Host -> []
          main!(host) -> (
-           n = host.passed.count()
+           n = host.argument_count
            listed = if n > 1 then [n] else []
            answer = first_or(listed, 7)
            host.exit!(U8.of_nat(answer))
@@ -461,7 +461,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main! : Host -> []
          main!(host) -> (
-           n = host.passed.count()
+           n = host.argument_count
            merged = merge([n, 5], [2, 4])
            second = lookup(merged, 1)
            found = if merged is [_, ==n, *_] then 100 else 0
@@ -497,7 +497,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main! : Host -> []
          main!(host) -> (
-           n = host.passed.count()
+           n = host.argument_count
            answer = picked([1, n + 1, 0, 7]) + picked([0, 5])
            host.exit!(U8.of_nat(answer))
          )",
@@ -530,7 +530,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main! : Host -> []
          main!(host) -> (
-           n = host.passed.count()
+           n = host.argument_count
            shape = if n > 1 then Square(n) else Dot
            counted = sized([n]) + sized([])
            answer = area(shape) + counted
@@ -563,7 +563,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main! : Host -> []
          main!(host) -> (
-           n = host.passed.count()
+           n = host.argument_count
            text = if n > 1 then \"x\" else \"5\"
            tried = parsed(True, text).ok_or(9) + parsed(False, text).ok_or(9)
            answer = tried + scaled(4, n - 1)
@@ -590,7 +590,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main! : Host -> []
          main!(host) -> (
-           count = host.passed.count()
+           count = host.argument_count
            n = if count > 1 then 3 else host.exit!(2)
            p = port!(host, if count == 3 then \"x\" else \"1\")
            m = count is (
@@ -610,7 +610,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main! : Host -> []
          main!(host) -> (
-           n = host.passed.count()
+           n = host.argument_count
            count = n
            count = count * 10
            label = if n > 1 then (
@@ -632,7 +632,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main! : Host -> []
          main!(host) -> (
-           n = host.passed.count() % 4
+           n = host.argument_count % 4
            host.exit!(U8.of_nat(held(threaded(n)) + held(shared(n)) * 2 + held(strings(n)) * 4 + held(past(n)) * 8))
          )
 

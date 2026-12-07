@@ -13,8 +13,6 @@ pub struct Target {
     pub longest: u64,
     /// Results of routines absent from this table are unconstrained.
     pub routines: Vec<RoutineBounds>,
-    /// Bounds follow the entry function's parameter order.
-    pub entry: Vec<ExternalValueBounds>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,7 +25,6 @@ impl Target {
     pub(crate) fn assumed(&self) -> Assumed {
         Assumed {
             routines: self.routines.clone(),
-            entry: self.entry.clone(),
             length: Some(Bounds {
                 low: 0,
                 high: Some(self.longest),
