@@ -7,26 +7,7 @@ that asks it to, and why it is the one place pure code writes anything.
 
 `dbg(value)` returns `value`. In a build with `--debug`, it also writes
 `value` to standard error, after its source position and the expression it
-was passed:
-
-```ruby
-square : Nat -> Nat
-square(n) -> dbg(n) * n
-
-main!(host) -> (
-  host.println!(dbg(square(3)).to_str())
-  host.exit!(0)
-)
-```
-
-`faun run --debug square.fn` writes to standard error:
-
-```text
-[square.fn:2] n = 3
-[square.fn:5] square(3) = 9
-```
-
-and `9` to standard output.
+was passed: `[square.fn:2] n = 3`.
 
 - **The argument must have a `to_str`.** That is checked with `--debug` or
   without, so a program that builds one way builds the other.
