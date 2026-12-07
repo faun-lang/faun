@@ -35,8 +35,6 @@ pub struct ProgramUses {
 /// A negative result is an error the host module understands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
-    /// Writes `rdx` bytes at `rsi` to standard output, changing `rdi`.
-    Write,
     /// Writes `rdx` bytes at `rsi` to `rdi`. Returns how many were written.
     WriteFd,
     /// Reads up to `rdx` bytes from `rdi` into `rsi`. Returns how many.
@@ -58,9 +56,6 @@ pub enum Operation {
     /// Returns the address of `rsi` new bytes of memory, changing `rdi`,
     /// `rdx`, `r8`, `r9` and `r10`.
     Grow,
-    /// Returns a byte of standard input plus one in `rdx`, or zero at its end,
-    /// changing `rsi` and `rdi`.
-    ReadByte,
     EpollWait,
     Numbered(u64),
 }

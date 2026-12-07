@@ -589,7 +589,8 @@ impl Selector<'_> {
         results: &[ValueId],
     ) {
         if let Some(symbol) = self.source.function(function).external() {
-            let operation = crate::routines::operation(self.source.name(symbol));
+            let operation = crate::routines::operation(self.source.name(symbol))
+                .expect("acceptance rejects any other routine");
             self.emit(block, operation, results.first().copied(), args);
             return;
         }

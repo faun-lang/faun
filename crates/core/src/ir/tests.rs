@@ -248,11 +248,8 @@ fn resolves_multiple_declarations_to_same_provider() {
     let mut routines = crate::platform::Routines::builtin();
     routines.push(crate::platform::Routine {
         name: "hold".to_owned(),
-        offered: false,
         parameters: vec![crate::platform::Parameter::Scalar(Class::Word)],
         returns: crate::platform::Returns::Value(Class::Word),
-        built: None,
-        consumes: false,
     });
 
     let machine = lower_built(&program, &routines).expect("a representable program");
@@ -280,11 +277,8 @@ fn rejects_external_argument_outside_signature_width() {
     let mut routines = crate::platform::Routines::builtin();
     routines.push(crate::platform::Routine {
         name: "narrow".to_owned(),
-        offered: false,
         parameters: vec![crate::platform::Parameter::Scalar(Class::fixed(4))],
         returns: crate::platform::Returns::Unit,
-        built: None,
-        consumes: false,
     });
 
     let try_lower = |value: u64| {

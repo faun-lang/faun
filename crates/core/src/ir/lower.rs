@@ -23,6 +23,7 @@ mod externals;
 pub use externals::barb_target;
 use externals::byte_element;
 use externals::byte_shaped;
+use externals::contract;
 use externals::leaf_names;
 use externals::peeled;
 use externals::provided;
@@ -43,7 +44,7 @@ use super::model::{Binary, Class, FunctionId, Relation, ShapeId, ValueId};
 use super::program::Program;
 use super::validate::validate;
 use crate::platform::{
-    Built, Parameter, Returns, Routine, Routines, describe_classes, describe_parameters,
+    Parameter, Returns, Routine, Routines, describe_classes, describe_parameters,
 };
 
 #[path = "lower/constant_calls.rs"]
@@ -107,13 +108,13 @@ pub(crate) fn lower_built(program: &barb::Program, routines: &Routines) -> Resul
 
 #[cfg(test)]
 pub(crate) fn built(program: &barb::Program, routines: &Routines) -> barb::Optimized {
-    barb::test_support::unoptimized(program.clone(), &barb_target(routines))
+    barb::test_support::unoptimized(program.clone(), &barb_target(program, routines))
 }
 
 fn transfer_facts(
     machine: &mut Program,
     program: &barb::Program,
-    callees: &[Callee<'_>],
+    callees: &[Callee],
     facts: &barb::Facts,
 ) {
     for (at, callee) in program.function_ids().zip(callees) {
@@ -180,7 +181,7 @@ enum Formed {
 
 /// Keep one entry per source function without inventing IDs for intrinsics.
 #[derive(Clone)]
-enum Callee<'a> {
+enum Callee {
     Unreachable,
     Instruction(barb::Operation),
     Float(barb::float::Float),
@@ -198,14 +199,12 @@ enum Callee<'a> {
     },
     External {
         id: FunctionId,
-        routine: &'a Routine,
-        host_args: Vec<HostArgument>,
+        routine: Routine,
     },
-    Built {
-        routine: &'a Routine,
-        built: &'a Built,
-        primitive: FunctionId,
-    },
+    /// A byte of an argument, in the array of addresses this returns.
+    Argument(FunctionId),
+    /// A unit of the command line, in the string this returns.
+    CommandUnit(FunctionId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -232,15 +231,15 @@ fn describe_host_arguments(arguments: &[HostArgument]) -> String {
     clippy::too_many_lines,
     reason = "one dispatch over demanded declarations and their contracts"
 )]
-fn declare<'a>(
+fn declare(
     demand: &Demand<'_>,
-    routines: &'a Routines,
+    routines: &Routines,
     machine: &mut Program,
     FunctionIds {
         source: entry,
         machine: main,
     }: FunctionIds,
-) -> Result<Vec<Callee<'a>>, String> {
+) -> Result<Vec<Callee>, String> {
     let (program, facts) = (demand.program, demand.facts);
     let mut callees = Vec::with_capacity(program.functions().len());
     let mut too_long = None;
@@ -319,19 +318,15 @@ fn declare<'a>(
                     callees.push(Callee::AsLength(checked));
                     continue;
                 }
-                let Some(required) = routines.get(outside) else {
-                    return Err(format!(
-                        "the target does not provide the external routine `{name}`"
-                    ));
-                };
+                let required = contract(program, routines, id)?;
                 // No reachable call bounds this routine’s parameters.
                 if !facts.is_called(id) {
                     let fail = *never.get_or_insert_with(|| never_called(machine));
                     callees.push(Callee::NeverCalled(fail));
                     continue;
                 }
-                let host_args = demand.host_arguments(id, required)?;
-                provided(required, &host_args, &returns).map_err(|error| {
+                let host_args = demand.host_arguments(id, &required)?;
+                provided(&required, &host_args, &returns).map_err(|error| {
                     let culprits = unbounded_callers(program, facts, id);
                     if culprits.is_empty() {
                         error
@@ -352,33 +347,27 @@ fn declare<'a>(
                         "`{outside}` disagrees with `{name}` about returning"
                     ));
                 }
-                if let Some(built) = &required.built {
-                    let (Built::Put(through)
-                    | Built::Read(through)
-                    | Built::Argument(through)
-                    | Built::Unit(through)
-                    | Built::Stop(through)) = built;
-                    let Some(primitive) = routines.get(through) else {
-                        return Err(format!(
-                            "the target does not provide `{through}`, which `{outside}` requires"
-                        ));
-                    };
-                    callees.push(Callee::Built {
+                match outside {
+                    "argument" => {
+                        let returns = super::Returns::Values([Class::Address].as_slice());
+                        Callee::Argument(machine.external("argument_array", &[], returns))
+                    }
+                    "command_unit" => {
+                        let returns = super::Returns::Values([Class::Address].as_slice());
+                        Callee::CommandUnit(machine.external("command_line", &[], returns))
+                    }
+                    "stop" => Callee::External {
+                        id: stopping(machine),
                         routine: required,
-                        built,
-                        primitive: match built {
-                            Built::Stop(_) => stopping(machine, primitive),
-                            _ => primitive.declare(machine),
-                        },
-                    });
-                    continue;
-                }
-                let taken = demand.host_parameter_names(id);
-                let borrowed: Vec<_> = taken.iter().map(String::as_str).collect();
-                Callee::External {
-                    id: required.declare_named(machine, &borrowed),
-                    routine: required,
-                    host_args,
+                    },
+                    _ => {
+                        let taken = demand.host_parameter_names(id);
+                        let borrowed: Vec<_> = taken.iter().map(String::as_str).collect();
+                        Callee::External {
+                            id: required.declare_named(machine, &borrowed),
+                            routine: required,
+                        }
+                    }
                 }
             }
         });
@@ -406,10 +395,13 @@ fn out_of_room(machine: &mut Program) -> FunctionId {
     fail
 }
 
-/// A routine that writes to standard error through `write` and ends the
-/// program.
-fn stopping(machine: &mut Program, write: &Routine) -> FunctionId {
-    let write = write.declare(machine);
+/// A routine that writes to standard error and ends the program.
+fn stopping(machine: &mut Program) -> FunctionId {
+    let write = machine.external(
+        "write!",
+        &[Class::Word, Class::Address, Class::Word],
+        super::Returns::Values(&[Class::Word]),
+    );
     let exit = machine.external("exit!", &[Class::Word], super::Returns::Never);
     let stop = machine.declare_never("stop", &[Class::Address, Class::Word]);
     machine.define(stop, |b, args| {
@@ -785,13 +777,6 @@ struct CallSite {
     arguments: barb::Range,
 }
 
-#[derive(Clone, Copy)]
-struct BuiltRoutine<'a> {
-    routine: &'a Routine,
-    implementation: &'a Built,
-    primitive: FunctionId,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PrependOrder {
     Forward,
@@ -813,7 +798,7 @@ struct Lowering<'a> {
     carries: Vec<Storage>,
     leaves: Vec<Class>,
     takes: Vec<Vec<bool>>,
-    callees: Vec<Callee<'a>>,
+    callees: Vec<Callee>,
     /// Region callbacks return values, so lowering records a deferred layout
     /// error.
     error: std::cell::RefCell<Option<String>>,

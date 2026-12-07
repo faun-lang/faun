@@ -38,8 +38,8 @@ impl Target for Wasm32Wasi {
         WORD_BITS
     }
 
-    fn provides(&self) -> &'static [&'static str] {
-        faun_core::targets::HOSTED
+    fn provides(&self, routine: &str) -> bool {
+        lower::Performed::named(routine).is_some()
     }
 
     /// Each count is one instruction: `i32.popcnt`, `i32.ctz` or `i32.clz`.

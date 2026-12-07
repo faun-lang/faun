@@ -20,7 +20,7 @@ pub mod targets;
 /// mistake.
 #[must_use]
 pub fn optimize(program: barb::Program, routines: &platform::Routines) -> barb::Optimized {
-    let target = ir::barb_target(routines);
+    let target = ir::barb_target(&program, routines);
     barb::optimize(program, &target)
 }
 

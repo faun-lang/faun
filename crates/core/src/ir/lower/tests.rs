@@ -527,7 +527,7 @@ fn ignores_parameter_reads_after_nonreturning_call() {
     let nat = declare_natural(&mut source);
     let never = source.declare_type("Never");
     source.define_type(never, &[]);
-    let stop = source.declare("stop", &[], never);
+    let stop = source.declare("leave", &[], never);
     let main = source.declare_named("main", &[parameter("after", nat)], nat);
     source.define(main, |b, args| {
         b.call(stop, &[]);
@@ -537,12 +537,9 @@ fn ignores_parameter_reads_after_nonreturning_call() {
     barb::test_support::validate(&source).unwrap();
     let mut routines = Routines::default();
     routines.push(Routine {
-        name: "stop".to_owned(),
-        offered: true,
+        name: "leave".to_owned(),
         parameters: vec![],
         returns: Returns::Never,
-        built: None,
-        consumes: false,
     });
 
     let machine = lower_built(&source, &routines).unwrap();
@@ -560,7 +557,7 @@ fn preserves_external_parameter_names() {
     let zero = source.ctor_at(nat, 0);
     let never = source.declare_type("Never");
     source.define_type(never, &[]);
-    let stop = source.declare_named("stop", &[parameter("status", nat)], never);
+    let stop = source.declare_named("leave", &[parameter("status", nat)], never);
     let main = source.declare("main", &[], never);
     source.define(main, |b, _| {
         let status = b.con(zero, &[]);
@@ -570,19 +567,16 @@ fn preserves_external_parameter_names() {
     barb::test_support::validate(&source).unwrap();
     let mut routines = Routines::default();
     routines.push(Routine {
-        name: "stop".to_owned(),
-        offered: true,
+        name: "leave".to_owned(),
         parameters: vec![Parameter::Scalar(Class::fixed(0))],
         returns: Returns::Never,
-        built: None,
-        consumes: false,
     });
 
     let machine = lower_built(&source, &routines).unwrap();
     let stop = machine
         .functions()
         .iter()
-        .position(|function| machine.name(function.name) == "stop")
+        .position(|function| machine.name(function.name) == "leave")
         .map(FunctionId::at)
         .unwrap();
     assert_eq!(
@@ -944,7 +938,7 @@ fn passes_wrapped_string_as_bytes() {
     let text = source.declare_type("Str");
     source.define_type(text, &[constructor("Str", &[list])]);
     let greeting = wrapped_bytes(&mut source, nat, list, text);
-    let write = source.declare("write_out!", &[host, text], unit);
+    let write = source.declare("log!", &[host, text], unit);
     let zero_constant = source.intern_number(nat, 0).unwrap();
     let main = source.declare_named("main!", &[parameter("host", host)], nat);
     source.define(main, |b, args| {
@@ -959,4 +953,71 @@ fn passes_wrapped_string_as_bytes() {
     // call is passed its bytes, so only those are left.
     let machine = crate::ir::optimize(&lower_built(&source, &Routines::builtin()).unwrap());
     assert_eq!(machine.data(), b"hi\n");
+}
+
+/// A target's routine is called as its Faun signature says.
+#[test]
+#[expect(clippy::too_many_lines, reason = "each kind of type in a signature")]
+fn reads_contract_off_signature() {
+    let mut source = barb::Program::default();
+    let nat = declare_natural(&mut source);
+    let word = source.declare_type("U64");
+    source.define_type(word, &[constructor("U64", &[nat])]);
+    let byte = source.declare_type("U8");
+    source.define_type(byte, &[constructor("U8", &[nat])]);
+    let handle = source.declare_type("Handle");
+    source.define_type(handle, &[constructor("Handle", &[byte])]);
+    let unit = source.declare_type("Unit");
+    source.define_type(unit, &[constructor("Unit", &[])]);
+    let never = source.declare_type("Never");
+    source.define_type(never, &[]);
+    let bytes = source.declare_type("List");
+    source.define_type(
+        bytes,
+        &[constructor("Nil", &[]), constructor("Cons", &[byte, bytes])],
+    );
+    let read = source.declare_type("Read");
+    source.define_type(read, &[constructor("Read", &[bytes, nat])]);
+
+    let routines = Routines::builtin().with_word(16);
+    let (a_word, wide) = (Parameter::Scalar(Class::Word), Class::fixed(64));
+    let count = Class::fixed(16);
+    let cases = [
+        (
+            &[handle, nat][..],
+            read,
+            &[a_word, a_word][..],
+            Returns::Filled(count),
+        ),
+        (
+            &[nat, bytes],
+            nat,
+            &[a_word, Parameter::Bytes],
+            Returns::Value(count),
+        ),
+        (
+            &[unit, word],
+            unit,
+            &[Parameter::Scalar(wide)],
+            Returns::Unit,
+        ),
+        (&[], word, &[], Returns::Value(wide)),
+        (&[nat], byte, &[a_word], Returns::Value(Class::fixed(8))),
+        (&[byte], never, &[a_word], Returns::Never),
+    ];
+    for (at, (takes, gives, parameters, returns)) in cases.into_iter().enumerate() {
+        let id = source.declare(&format!("routine{at}!"), takes, gives);
+        let contract = contract(&source, &routines, id).unwrap();
+        assert_eq!(contract.parameters, parameters, "{at}");
+        assert_eq!(contract.returns, returns, "{at}");
+    }
+    for (takes, gives, expected) in [
+        (&[read][..], nat, "takes a `Read`"),
+        (&[nat], bytes, "returns a `List`"),
+        (&[bytes], read, "how many there is room for"),
+    ] {
+        let id = source.declare("wrong!", takes, gives);
+        let error = contract(&source, &routines, id).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
 }

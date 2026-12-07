@@ -8,9 +8,8 @@ use faun_core::targets::Target;
 )]
 fn program() -> Program {
     let (mut p, main) = Program::new("main");
-    let routines = faun_core::platform::Routines::builtin();
-    let write = routines.declare(&mut p, "write_out!");
-    let argument_count = routines.declare(&mut p, "argument_count");
+    let write = faun_core::programs::declare_write(&mut p);
+    let argument_count = faun_core::programs::declare_argument_count(&mut p);
     let bytes = p.global(&[0; 80]);
     p.define(main, |b, _| {
         let count = b.call_one(argument_count, &[]);
@@ -49,7 +48,7 @@ fn program() -> Program {
             }
         }
         let length = b.constant(Class::Word, 80);
-        b.call(write, &[address, length]);
+        faun_core::programs::write_out(b, write, address, length);
         let status = b.constant(Class::Word, 0);
         b.ret(&[status]);
     });

@@ -12,6 +12,8 @@ use crate::vdso;
 /// These are no system calls, and no system call has their numbers.
 const ARGUMENT_COUNT: u64 = u64::MAX;
 const ARGUMENT_ARRAY: u64 = u64::MAX - 1;
+const SIGNAL_MASK: u64 = u64::MAX - 2;
+const SYS_RT_SIGPROCMASK: u64 = 14;
 const SYS_READ: u64 = 0;
 const SYS_WRITE: u64 = 1;
 const SYS_CLOSE: u64 = 3;
@@ -52,8 +54,6 @@ const STACK_FAULT_REACH_BITS: u8 = 16;
 const STACK_OVERFLOW_MESSAGE: &[u8; 16] = b"stack overflow\n\0";
 const STACK_OVERFLOW_STATUS: u64 = 3;
 const SYS_EXIT: u64 = 60;
-const STDIN: u64 = 0;
-const STDOUT: u64 = 1;
 const STDERR: u64 = 2;
 const PROT_READ_WRITE: u64 = 0x3;
 const MAP_PRIVATE_ANONYMOUS: u64 = 0x22;
@@ -68,11 +68,7 @@ pub(crate) struct Linux {
 
 impl System for Linux {
     fn number(&self, routine: &str) -> Option<u64> {
-        match routine {
-            "argument_count" => Some(ARGUMENT_COUNT),
-            "argument_array" => Some(ARGUMENT_ARRAY),
-            _ => syscall_number(routine),
-        }
+        number(routine)
     }
 
     fn start(&mut self, uses: ProgramUses, out: &mut Emitter) {
@@ -95,13 +91,6 @@ impl System for Linux {
     #[expect(clippy::too_many_lines, reason = "one arm for each operation")]
     fn perform(&mut self, operation: Operation, out: &mut Emitter) {
         match operation {
-            Operation::Write => {
-                out.materialize(Reg::Rax, SYS_WRITE);
-                debug_assert_eq!(SYS_WRITE, STDOUT);
-                out.mov_reg(Reg::Rdi, Reg::Rax, RegisterWidth::Low32);
-                out.asm.syscall();
-                out.forget_all();
-            }
             Operation::WriteFd | Operation::ReadFd | Operation::CloseFd => {
                 let call = match operation {
                     Operation::WriteFd => SYS_WRITE,
@@ -152,6 +141,20 @@ impl System for Linux {
             Operation::Numbered(ARGUMENT_ARRAY) => {
                 out.asm.add3(Reg::Rax, Reg::Rbx, None, 8);
                 out.forget(Reg::Rax);
+            }
+            Operation::Numbered(SIGNAL_MASK) => {
+                // The kernel takes where to write the old set before the new
+                // set's size, and zero says not to write it.
+                out.asm.push_reg(Reg::Rdx);
+                out.asm.push_reg(Reg::R10);
+                out.mov_reg(Reg::R10, Reg::Rdx, RegisterWidth::Word);
+                out.asm.xor_self(Reg::Rdx);
+                out.forget_all();
+                out.materialize(Reg::Rax, SYS_RT_SIGPROCMASK);
+                out.asm.syscall();
+                out.asm.pop(Reg::R10);
+                out.asm.pop(Reg::Rdx);
+                out.forget_all();
             }
             Operation::Numbered(number) => {
                 // The arguments are already where the kernel reads them.
@@ -224,20 +227,6 @@ impl System for Linux {
                 out.materialize(Reg::R9, 0);
                 out.asm.syscall();
                 out.forget_all();
-            }
-            Operation::ReadByte => {
-                out.materialize(Reg::Rax, SYS_READ);
-                out.materialize(Reg::Rdi, STDIN);
-                out.materialize(Reg::Rdx, 1);
-                out.asm.push_imm8(0);
-                out.asm.mov_reg(Reg::Rsi, Reg::Rsp, RegisterWidth::Word);
-                out.asm.syscall();
-                out.forget_all();
-                out.asm.pop(Reg::Rdx);
-                out.materialize(Reg::Rcx, 1);
-                out.asm.alu(Alu::Compare, Reg::Rax, Reg::Rcx, 64);
-                out.asm.set_if(Condition::Equal, Reg::Rax);
-                out.asm.alu(Alu::Add, Reg::Rdx, Reg::Rax, 64);
             }
         }
     }
@@ -341,19 +330,27 @@ fn handle_stack_fault(out: &mut Emitter) {
     out.asm.halt();
 }
 
+pub(crate) fn number(routine: &str) -> Option<u64> {
+    match routine {
+        "argument_count" => Some(ARGUMENT_COUNT),
+        "argument_array" => Some(ARGUMENT_ARRAY),
+        "signal_mask!" => Some(SIGNAL_MASK),
+        _ => syscall_number(routine),
+    }
+}
+
 /// Each routine listed passes its words as the kernel reads them and returns
 /// what the kernel returns.
 fn syscall_number(name: &str) -> Option<u64> {
     Some(match name {
         "socket!" => 41,
-        "bind_at!" => 49,
+        "bind!" => 49,
         "listen!" => 50,
-        "setsockopt!" => 54,
+        "option!" => 54,
         "control!" => 72,
-        "epoll_ctl!" => 233,
+        "watch!" => 233,
         "accept_from!" => 288,
-        "rt_sigprocmask!" => 14,
-        "signalfd4!" => 289,
+        "signal_fd!" => 289,
         "poller!" => 291,
         _ => return None,
     })

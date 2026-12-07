@@ -58,6 +58,13 @@ pub struct Options {
     pub frame_pointers: FramePointers,
 }
 
+/// Whether the generator has an operation of its own for `routine`, which its
+/// [`System`] performs.
+#[must_use]
+pub fn performs(routine: &str) -> bool {
+    selected::Opcode::performing(routine).is_some()
+}
+
 /// `program` must be one the target accepts.
 ///
 /// # Errors

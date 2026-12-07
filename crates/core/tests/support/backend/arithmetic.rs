@@ -70,7 +70,8 @@ fn encodes_successor_chain_as_scalar() {
 fn lowers_constructed_barb_to_native_arithmetic() {
     let barb = programs::two_and_two_in_barb();
     let routines = TARGET.routines();
-    let built = barb::test_support::unoptimized(barb, &faun_core::ir::barb_target(&routines));
+    let facts = faun_core::ir::barb_target(&barb, &routines);
+    let built = barb::test_support::unoptimized(barb, &facts);
     let machine = faun_core::ir::lower(&built, &routines).expect("a representable program");
     // Recognized addition becomes an instruction; only the entry survives.
     assert_eq!(
@@ -255,7 +256,7 @@ fn prints_factorial_beyond_machine_width() {
 fn preserves_large_frames_across_calls() {
     const ELEMENT_COUNT: u64 = 200;
     let (mut program, main) = Program::new("main");
-    let argument_count = TARGET.routines().declare(&mut program, "argument_count");
+    let argument_count = programs::declare_argument_count(&mut program);
     let echo = program.declare("echo", &[Class::Word], &[Class::Word]);
     program.define(echo, |b, params| b.ret(&[params[0]]));
     program.define(main, |b, _| {

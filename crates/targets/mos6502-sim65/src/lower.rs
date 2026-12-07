@@ -3018,37 +3018,6 @@ impl Lowering<'_> {
         self.commit(result, T0);
     }
 
-    /// The count from sim65's `read(0, buffer, 1)` hook is at most one, so a
-    /// low-byte comparison distinguishes success, EOF and the `-1` error.
-    fn read_byte(&mut self, result: ValueId) {
-        let block = self.intern([u16::from(T0), 0]);
-        self.asm.lda_imm_half(block, Half::Low);
-        self.asm.sta_zp(CSP);
-        self.asm.lda_imm_half(block, Half::High);
-        self.asm.sta_zp(CSP + 1);
-        self.asm.lda_imm(1);
-        self.asm.ldx_imm(0);
-        self.jsr_hook(HOOK_READ);
-
-        let eof = self.asm.label();
-        let done = self.asm.label();
-        self.asm.cmp_imm(1);
-        self.asm.branch(Cc::NotEqual, eof);
-        self.asm.lda_zp(T0);
-        self.asm.clc();
-        self.asm.adc_imm(1);
-        self.asm.sta_zp(T0);
-        self.asm.lda_imm(0);
-        self.asm.adc_imm(0);
-        self.asm.sta_zp(T0 + 1);
-        self.asm.jmp(done);
-
-        self.asm.bind(eof);
-        self.set_pair(T0, 0);
-        self.asm.bind(done);
-        self.commit(result, T0);
-    }
-
     fn build_arguments(&mut self, words: &[Operand]) {
         let bytes = u16::try_from(2 * words.len()).expect("a few words");
         self.set_pair(CSP, CSTACK_TOP - bytes);
@@ -3891,12 +3860,10 @@ impl Lowering<'_> {
 
     fn platform_call(&mut self, name: &str, args: &[ValueId], results: &[ValueId]) {
         match name {
-            "write_out!" => self.move_bytes(Operand::Imm(1), args[0], args[1], HOOK_WRITE),
-            "write_fd!" => self.stream(args, HOOK_WRITE, results[0]),
-            "read_fd!" => self.stream(args, HOOK_READ, results[0]),
-            "open_at!" => self.open_at(args, results[0]),
+            "write!" => self.stream(args, HOOK_WRITE, results[0]),
+            "read!" => self.stream(args, HOOK_READ, results[0]),
+            "open!" => self.open_at(args, results[0]),
             "close!" => self.close_fd(args, results[0]),
-            "read_byte!" => self.read_byte(results[0]),
             "exit!" => {
                 let status = self.operand(args[0], T0);
                 self.load(status.byte(0));
