@@ -6,6 +6,5 @@ package {}
 import types
 import arguments
 import streams
-import polling
 
-export {types, arguments, streams, polling}
+export {types, arguments, streams}

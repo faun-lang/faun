@@ -3,7 +3,7 @@
 import std {Succ}
 import shared.types {Chunk, Mode, OpenError, ReadError, WriteError, CloseError}
 import shared.streams {filled, read_chunks!, read_text!, read_lines!, write_everything!}
-import system {Handle, input, longest_read, outcome, read_error, output, write_error, errors, path, open!, flags, rights, is_passing, open_error, close_error}
+import system {Handle, input, longest_read, outcome, opened, read_error, output, write_error, errors, path, open!, flags, rights, is_passing, open_error, close_error}
 
 export {Stdin.*, Stdout.*, Stderr.*, Files.*, File, dbg_shown}
 
@@ -73,13 +73,13 @@ Files : [Files].(
 opening! : (List(U8), Mode, Nat) -> Result(File, OpenError)
 opening!(path, mode, tries) -> (
   answer = open!(path, flags(mode), rights(mode))
-  opened!(path, mode, tries, outcome(answer))
+  opening_again!(path, mode, tries, opened(answer))
 )
 
-opened! : (List(U8), Mode, Nat, Result(Nat, Nat)) -> Result(File, OpenError)
-opened!(_, _, _, Ok(number)) -> Ok(File(Handle.adopt(number)))
-opened!(path, mode, Succ(tries), Err(code)) if is_passing(code) -> opening!(path, mode, tries)
-opened!(_, _, _, Err(code)) -> Err(open_error(code))
+opening_again! : (List(U8), Mode, Nat, Result(Handle, Nat)) -> Result(File, OpenError)
+opening_again!(_, _, _, Ok(handle)) -> Ok(File(handle))
+opening_again!(path, mode, Succ(tries), Err(code)) if is_passing(code) -> opening!(path, mode, tries)
+opening_again!(_, _, _, Err(code)) -> Err(open_error(code))
 
 # An open file: what `Files.open!` returns, and the program's to close.
 File : [File(Handle)].(

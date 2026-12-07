@@ -7,17 +7,13 @@
 
 import shared.types {Mode.*, OpenError, ReadError, WriteError, CloseError}
 
-export {Handle, Stream, input, output, errors, longest_read, outcome, is_passing, open!, path, flags, rights, exit!, stop, argument_count, argument, open_error, read_error, write_error, close_error}
+export {Handle, Stream, input, output, errors, longest_read, outcome, opened, is_passing, open!, path, flags, rights, exit!, stop, argument_count, argument, open_error, read_error, write_error, close_error}
 
 # Something open, by sim65's number for it, until it is closed.
 Handle : [Handle(U16)].(
   read! : (Handle, Nat) -> (List(U8), Nat)
   write! : (Handle, List(U8)) -> Nat
   close! : Handle -> Nat
-
-  # Make a handle of a number that is ours, as opening answers.
-  adopt : Nat -> Handle
-  adopt(number) -> Handle(U16.of_nat(number))
 )
 
 # One of the streams a program starts with, which it never closes.
@@ -52,6 +48,14 @@ argument : (Nat, Nat) -> U8
 outcome : Nat -> Result(Nat, Nat)
 outcome(answer) if answer < 61441 -> Ok(answer)
 outcome(answer) -> Err(65535 - (answer - 1))
+
+# What an answer opened, where the system answered one by opening something.
+opened : Nat -> Result(Handle, Nat)
+opened(answer) -> handled(outcome(answer))
+
+handled : Result(Nat, Nat) -> Result(Handle, Nat)
+handled(Ok(number)) -> Ok(Handle(U16.of_nat(number)))
+handled(Err(code)) -> Err(code)
 
 # The most bytes one read asks for.
 longest_read : Nat

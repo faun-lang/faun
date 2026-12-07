@@ -1,36 +1,31 @@
 # Events: the reactor, with completion-shaped custody
 
-**Status: the linear poller below is built on x86-64 Linux and Apple Silicon
-macOS**, as `host.open_poller!()` with `Accept`, `Receive` and `Send` (each
-with a deadline), `After`, and `Interrupt`, completion-shaped as proposed
-here. Its
-custody is Faun code: what any host's poller holds and decides is in
-`targets/shared/polling.fn`, as values and a pure step saying what to do next: a
-slot for each descriptor, by its number, holding what the kernel last said
-of it and what is waited for, with the program's payload. Each target's
-`network.fn` does what the step says, over `epoll_create1`, `epoll_ctl` and `epoll_wait` on
-Linux, and `kqueue` and `kevent` on macOS. An operation's deadline is
-kept with it; once the soonest passes, every operation is looked at once
-and those past theirs passed back, so adding and finishing one costs
-nothing more. Timers, rarer and wanting to be on time, are kept in deadline
-order, and the nearer of the two is the kernel's timeout. Each descriptor is
-registered once, edge-triggered for reading and writing (`EPOLLET` on
-Linux, `EV_CLEAR` on both of kqueue's filters on macOS), and made never to
-wait: an operation is done at once where its descriptor was last said to be
-ready, and waits only once doing it would wait or a read or a write moved
-less than it asked, after which the kernel reports the next change. A
-request to a server so costs one read and one send, and nothing to change
-what the kernel waits for. `Interrupt(host.signals, c)` hands back `Interrupted` once Ctrl-C,
-`SIGINT`, or whatever runs the program, `SIGTERM`, asks it to stop, rather
-than the program being stopped there and then: on Linux the two are held
-back from what they would do and read from a `signalfd` the poller
-registers, marked apart from any connection; on macOS they are ignored, and
-kqueue's `EVFILT_SIGNAL` still reports them. Like every source it is
-waited on once: once passed back, the two stop the program again, so a
-second Ctrl-C while it shuts down stops it there and then. `Signals` is a
-capability of its own, since to keep a program from stopping is authority
-over it. A listener or connection goes into custody by giving
-up its handle for a number, and its event makes it of that number again. A program's loop is one function calling itself last, which runs in
+**Status: the linear poller below is built, as an ordinary library**
+([`poller`](../../crates/frontend/examples/libraries/poller/README.md)), with
+`Accept`, `Receive` and `Send` (each with a deadline), `After`, and `Interrupt`,
+completion-shaped as proposed here. The host, on x86-64 Linux and Apple Silicon
+macOS, has only a `Watcher`: it is told of sockets and says which are ready, over
+`epoll` or `kqueue`. A socket it watches never waits, and answers `WouldWait` where
+it would.
+
+The library owns each socket in a tree by its id, from which one is taken whole, and
+keeps what it knows as values, with a pure step that says what to do next. An
+operation's deadline is kept with it; once the soonest passes, every operation is
+looked at once and those past theirs passed back, so adding and finishing one costs
+nothing more. Timers, rarer and wanting to be on time, are kept in deadline order,
+and the nearer of the two is how long it waits. Each socket is watched once, for
+reading and writing (`EPOLLET` on Linux, `EV_CLEAR` on both of kqueue's filters on
+macOS): an operation is done at once where its socket was last said to be ready, and
+waits only once doing it would wait or a read or a write moved less than it asked,
+after which the watcher reports the next change. A request to a server so costs one
+read and one write, and nothing to change what the kernel waits for.
+
+`Interrupt(host.signals, c)` hands back `Interrupted` once Ctrl-C, `SIGINT`, or
+whatever runs the program, `SIGTERM`, asks it to stop, rather than the program being
+stopped there and then. Like every source it is waited on once: once passed back, the
+two stop the program again, so a second Ctrl-C while it shuts down stops it there and
+then. `Signals` is a capability of its own, since to keep a program from stopping is
+authority over it. A program's loop is one function calling itself last, which runs in
 constant stack; the entry profile (`init!`, `handle!`) is not built. The
 rest is the brainstorm it was.
 

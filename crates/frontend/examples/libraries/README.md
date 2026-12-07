@@ -35,6 +35,7 @@ assume the dependency is already named in `package.uses`. See
 - [parser](parser/README.md): Parse bytes with an explicit cursor, or apply
   the same sequence of reads to every chunk.
 - [png](png/README.md): PNG decoding and encoding.
+- [poller](poller/README.md): Wait on many connections and timers at once.
 - [proptest](proptest/README.md): Test a property against reproducible
   generated inputs and shrink the first counterexample.
 - [random](random/README.md): Draw repeatable pseudorandom numbers, choose

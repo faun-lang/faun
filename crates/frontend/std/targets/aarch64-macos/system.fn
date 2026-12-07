@@ -5,9 +5,9 @@
 # `outcome` reads it. Bytes are passed where they lie, and a read fills a list
 # of its own, returned beside its number.
 
-import shared.types {Mode.*, Ip.*, Address, Change.*, OpenError, ReadError, WriteError, CloseError, BindError, AcceptError, ReceiveError, SendError, readable, writable, sockaddr: linux_sockaddr}
+import shared.types {Mode.*, Ip.*, Address, Change.*, OpenError, ReadError, WriteError, CloseError, BindError, AcceptError, ReceiveError, SendError, sockaddr: linux_sockaddr}
 
-export {Handle, Stream, input, output, errors, longest_read, outcome, is_passing, open!, path, flags, rights, exit!, stop, argument_count, argument, random!, clock!, sleep!, open_socket!, reuse!, sockaddr, accept!, open_poller!, register!, changes!, catch_stops!, release_stops!, would_wait, accepts_again, open_error, read_error, write_error, close_error, bind_error, accept_error, receive_error, send_error}
+export {Handle, Stream, Stops, input, output, errors, longest_read, outcome, opened, is_passing, open!, path, flags, rights, exit!, stop, argument_count, argument, random!, clock!, sleep!, open_socket!, reuse!, sockaddr, accept!, open_watcher!, register!, changes!, catch_stops!, accepts_again, open_error, read_error, write_error, close_error, bind_error, accept_error, receive_error, send_error}
 
 # Something open, by Darwin's number for it, until it is closed.
 Handle : [Handle(U32)].(
@@ -17,14 +17,9 @@ Handle : [Handle(U32)].(
   bind! : (Handle, List(U8)) -> Nat
   listen! : (Handle, Nat) -> Nat
 
-  # Give up a handle for its number, which is then whoever has it to close,
-  # and make a handle of a number that is ours. Opening answers a number, and
-  # a poller knows what it holds by one.
-  release : Handle -> Nat
-  release(Handle(number)) -> number.to_nat()
-
-  adopt : Nat -> Handle
-  adopt(number) -> Handle(U32.of_nat(number))
+  # The number itself, from which nothing makes a handle.
+  number : Handle -> Nat
+  number(Handle(number)) -> number.to_nat()
 )
 
 # One of the streams a program starts with, which it never closes.
@@ -63,7 +58,7 @@ argument : (Nat, Nat) -> U8
 socket! : (Nat, Nat, Nat) -> Nat
 option! : (Handle, Nat, Nat, List(U8)) -> Nat
 accept_from! : (Handle, Nat, Nat, Nat) -> Nat
-control! : (Nat, Nat, Nat) -> Nat
+control! : (Handle, Nat, Nat) -> Nat
 poller! : Nat -> Nat
 watch! : (Handle, Nat, Nat, List(U8)) -> Nat
 events! : (Handle, Nat, Nat) -> (List(U8), Nat)
@@ -73,6 +68,14 @@ signal_action! : (Nat, List(U8), Nat) -> Nat
 outcome : Nat -> Result(Nat, Nat)
 outcome(answer) if answer < 18446744073709547521 -> Ok(answer)
 outcome(answer) -> Err(18446744073709551615 - (answer - 1))
+
+# What an answer opened, where the system answered one by opening something.
+opened : Nat -> Result(Handle, Nat)
+opened(answer) -> handled(outcome(answer))
+
+handled : Result(Nat, Nat) -> Result(Handle, Nat)
+handled(Ok(number)) -> Ok(Handle(U32.of_nat(number)))
+handled(Err(code)) -> Err(code)
 
 # The most bytes one read asks for.
 longest_read : Nat
@@ -139,23 +142,23 @@ close_error(69) -> NoSpace
 close_error(code) -> Other(code)
 
 # A stream socket for an address of this kind.
-open_socket! : Address -> Nat
+open_socket! : Address -> Result(Handle, Nat)
 open_socket!(address) -> (
-  opened = socket!(family(address), 1, 0)
-  kept!(outcome(opened), opened)
+  answer = socket!(family(address), 1, 0)
+  kept!(opened(answer))
 )
 
 family : Address -> Nat
 family({ip: V4(_), *}) -> 2
 family({ip: V6(_, _), *}) -> 30
 
-# `answer`, its descriptor closed in any program this one starts where it is
-# one. Darwin has no flag saying so as a socket is opened.
-kept! : (Result(Nat, Nat), Nat) -> Nat
-kept!(Err(_), answer) -> answer
-kept!(Ok(number), answer) -> (
-  control!(number, 2, 1)
-  answer
+# A socket closed in any program this one starts. Darwin has no flag saying so as
+# it is opened.
+kept! : Result(Handle, Nat) -> Result(Handle, Nat)
+kept!(Err(code)) -> Err(code)
+kept!(Ok(socket)) -> (
+  control!(socket, 2, 1)
+  Ok(socket)
 )
 
 # Let a socket take an address whose last connections are still winding down.
@@ -172,15 +175,11 @@ sockaddr(address) -> (
 expect sockaddr({ip: V4(0x7f000001), port: 8080}) == [16, 2, 31, 144, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
 
 # The next connection.
-accept! : Handle -> Nat
+accept! : Handle -> Result(Handle, Nat)
 accept!(socket) -> (
-  accepted = accept_from!(socket, 0, 0, 0)
-  kept!(outcome(accepted), accepted)
+  answer = accept_from!(socket, 0, 0, 0)
+  kept!(opened(answer))
 )
-
-# What an operation answers where it would wait.
-would_wait : Nat
-would_wait = 35
 
 # Whether accepting says only to ask again: a signal came first, or a
 # connection was given up before it was taken.
@@ -194,57 +193,60 @@ bind_error(49) -> AddressUnavailable
 bind_error(code) -> Other(code)
 
 accept_error : Nat -> AcceptError
+accept_error(35) -> WouldWait
 accept_error(24) -> TooManyOpen
 accept_error(code) -> Other(code)
 
 receive_error : Nat -> ReceiveError
+receive_error(35) -> WouldWait
 receive_error(54) -> Reset
 receive_error(60) -> TimedOut
 receive_error(code) -> Other(code)
 
 send_error : Nat -> SendError
+send_error(35) -> WouldWait
 send_error(32) -> BrokenPipe
 send_error(54) -> Reset
 send_error(60) -> TimedOut
 send_error(code) -> Other(code)
 
 # Darwin's `kqueue`, which takes no flags.
-open_poller! : {} -> Nat
-open_poller!(_) -> poller!(0)
+open_watcher! : {} -> Result(Handle, Nat)
+open_watcher!(_) -> (
+  answer = poller!(0)
+  opened(answer)
+)
 
-# Tell `poller` of each change to what is open by this number, and make its
-# operations never wait.
-register! : (Handle, Nat) -> {}
-register!(poller, number) -> (
-  control!(number, 4, 4)
-  watch!(poller, 0, 0, kevent(number, reading).concat(kevent(number, writing)))
+# Tell `watcher` of each change to a socket, by its number, and make its operations
+# never wait.
+register! : (Handle, Handle) -> {}
+register!(watcher, socket) -> (
+  control!(socket, 4, 4)
+  watch!(watcher, 0, 0, kevent(socket.number, reading).concat(kevent(socket.number, writing)))
   {}
 )
 
 # What changed, waiting `timeout` milliseconds at most for something: as many
-# as 64 changes at once, 32 bytes each, which the target counts on.
+# as 64 events at once, 32 bytes each, which the target counts on.
 changes! : (Handle, Nat) -> List(Change)
-changes!(poller, timeout) -> (
-  (events, _) = events!(poller, timeout, 2048)
+changes!(watcher, timeout) -> (
+  (events, _) = events!(watcher, timeout, 2048)
   changes_from(events, 0, [])
 )
 
 # What `events` says from the event at `at`, after `found`.
 changes_from : (List(U8), Nat, List(Change)) -> List(Change)
-changes_from(events, at, found) if at + 32 > events.len() -> found.reverse()
-changes_from(events, at, found) -> (
-  change = changed(number_at(events, at, 4), number_at(events, at + 8, 2), number_at(events, at + 10, 2))
-  changes_from(events, at + 32, found.prepend(change))
-)
-expect changes_from(kevent(5, reading).concat(kevent(6, writing)), 0, []) == [Ready(5, readable), Ready(6, writable)]
+changes_from(events, at, found) if at + 32 > events.len() -> found
+changes_from(events, at, found) -> changes_from(events, at + 32, changed(found, number_at(events, at, 4), number_at(events, at + 8, 2), number_at(events, at + 10, 2)))
+expect changes_from(kevent(5, reading).concat(kevent(6, writing)), 0, []) == [Readable(5), Writable(6)]
 expect changes_from(kevent(2, signal), 0, []) == [Stopping]
 
 # An event's filter says what it is of. Either way will answer an error.
-changed : (Nat, Nat, Nat) -> Change
-changed(_, filter, _) if filter == signal -> Stopping
-changed(number, _, flags) if (flags & 16384) != 0 -> Ready(number, readable + writable)
-changed(number, filter, _) if filter == reading -> Ready(number, readable)
-changed(number, _, _) -> Ready(number, writable)
+changed : (List(Change), Nat, Nat, Nat) -> List(Change)
+changed(found, _, filter, _) if filter == signal -> found.append(Stopping)
+changed(found, id, _, flags) if (flags & 16384) != 0 -> found.append(Readable(id)).append(Writable(id))
+changed(found, id, filter, _) if filter == reading -> found.append(Readable(id))
+changed(found, id, _, _) -> found.append(Writable(id))
 
 # The little-endian number of `count` bytes at `at`, four at most.
 number_at : (List(U8), Nat, Nat) -> Nat
@@ -269,23 +271,25 @@ writing = 65534
 signal : Nat
 signal = 65530
 
-# Tell `poller` of `SIGINT` and `SIGTERM`, which no longer stop the program. A
-# kqueue hears of a signal that is ignored, and by no descriptor, so there is
-# no number to answer.
-catch_stops! : Handle -> Nat
-catch_stops!(poller) -> (
+# Tell `watcher` of `SIGINT` and `SIGTERM`, which no longer stop the program. A
+# kqueue hears of a signal that is ignored, and by no descriptor.
+catch_stops! : Handle -> Result(Stops, Nat)
+catch_stops!(watcher) -> (
   signal_action!(2, ignored, 0)
   signal_action!(15, ignored, 0)
-  watch!(poller, 0, 0, kevent(2, signal).concat(kevent(15, signal)))
-  0
+  watch!(watcher, 0, 0, kevent(2, signal).concat(kevent(15, signal)))
+  Ok(Stops)
 )
 
-# Let them stop the program again.
-release_stops! : Nat -> {}
-release_stops!(_) -> (
-  signal_action!(2, defaulted, 0)
-  signal_action!(15, defaulted, 0)
-  {}
+# What keeps the program from being stopped, until it is closed.
+Stops : [Stops].(
+  # Let it be stopped again.
+  close! : Stops -> {}
+  close!(_) -> (
+    signal_action!(2, defaulted, 0)
+    signal_action!(15, defaulted, 0)
+    {}
+  )
 )
 
 # Darwin's `struct __sigaction` for a signal ignored, and for one doing what it
