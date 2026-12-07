@@ -692,14 +692,14 @@ impl Host for Streams {
         let count = |value: &BigUint| usize::try_from(word(value)).expect("a count");
         let result = match name {
             "exit!" => return Ok(HostResult::Halt(args.to_vec())),
-            "read_fd!" => self
+            "read!" => self
                 .read_from(word(&args[0]), count(&args[2]))
                 .and_then(|taken| {
                     memory.write(word(&args[1]), &taken).map_err(|_| 14u64)?;
                     Ok(u64::try_from(taken.len()).expect("a count"))
                 }),
             // Never a short write.
-            "write_fd!" => {
+            "write!" => {
                 let bytes = memory.read(word(&args[1]), count(&args[2]))?.to_vec();
                 if word(&args[0]) == 1 {
                     let ended = bytes.split(|&byte| byte == 0x1e).skip(1).count();
@@ -709,7 +709,7 @@ impl Host for Streams {
                 self.write_to(word(&args[0]), &bytes)
                     .map(|written| u64::try_from(written).expect("a count"))
             }
-            "open_at!" => {
+            "open!" => {
                 // A name arrives ended by a nul byte, as Linux reads it.
                 let name = memory.read(word(&args[0]), count(&args[1]))?;
                 let name = name.strip_suffix(&[0]).unwrap_or(name).to_vec();

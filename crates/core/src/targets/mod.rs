@@ -23,119 +23,6 @@ pub enum Favour {
     Size,
 }
 
-/// The routines a host's streams, files, exit, heap and arguments take,
-/// whether the machine has a kernel to ask or a simulator's hooks: what a
-/// target provides unless it says otherwise.
-pub const STREAMS: &[&str] = &[
-    "write!",
-    "read!",
-    "open!",
-    "close!",
-    "exit!",
-    "stop",
-    "write_fd!",
-    "read_fd!",
-    "open_at!",
-    "write_out!",
-    "read_byte!",
-    "grow",
-    "argument_count",
-    "argument",
-    "argument_array",
-];
-
-/// The streams' routines, the generator's and the clocks': what a target
-/// with an operating system to ask for cryptographically secure bytes and
-/// the time provides.
-pub const HOSTED: &[&str] = &[
-    "write!",
-    "read!",
-    "open!",
-    "close!",
-    "exit!",
-    "stop",
-    "write_fd!",
-    "read_fd!",
-    "open_at!",
-    "write_out!",
-    "read_byte!",
-    "grow",
-    "argument_count",
-    "argument",
-    "argument_array",
-    "random!",
-    "getrandom!",
-    "clock!",
-    "sleep!",
-];
-
-/// What a hosted target provides, with the command line as Windows passes it
-/// in place of separate arguments.
-pub const WINDOWS: &[&str] = &[
-    "write!",
-    "read!",
-    "open!",
-    "close!",
-    "exit!",
-    "stop",
-    "write_fd!",
-    "read_fd!",
-    "open_at!",
-    "write_out!",
-    "read_byte!",
-    "grow",
-    "random!",
-    "getrandom!",
-    "clock!",
-    "sleep!",
-    "command_unit",
-    "command_line",
-    "read_console!",
-    "console_read!",
-];
-
-/// What a hosted target provides, and Linux's sockets and poller.
-pub const LINUX: &[&str] = &[
-    "write!",
-    "read!",
-    "open!",
-    "close!",
-    "exit!",
-    "stop",
-    "write_fd!",
-    "read_fd!",
-    "open_at!",
-    "write_out!",
-    "read_byte!",
-    "grow",
-    "argument_count",
-    "argument",
-    "argument_array",
-    "random!",
-    "getrandom!",
-    "clock!",
-    "sleep!",
-    "socket!",
-    "listen!",
-    "accept_from!",
-    "control!",
-    "option!",
-    "bind!",
-    "poller!",
-    "watch!",
-    "events!",
-    "setsockopt!",
-    "bind_at!",
-    "epoll_ctl!",
-    "epoll_wait!",
-    "signal_mask!",
-    "signal_fd!",
-    "signal_action!",
-    "rt_sigprocmask!",
-    "signalfd4!",
-    "sigaction!",
-];
-
 /// A backend supplies everything below the IR.
 /// Shared preparation checks representation before target-specific ABI and
 /// image checks.
@@ -151,9 +38,9 @@ pub trait Target: fmt::Debug {
         self.word()
     }
 
-    fn provides(&self) -> &'static [&'static str] {
-        STREAMS
-    }
+    /// Whether the target performs a routine, by its name in the target's Faun
+    /// package or by one the compiler calls itself.
+    fn provides(&self, routine: &str) -> bool;
 
     fn floats(&self) -> bool {
         false
@@ -165,15 +52,7 @@ pub trait Target: fmt::Debug {
     }
 
     fn routines(&self) -> crate::platform::Routines {
-        let runs = self.runs_digits().then_some(crate::ir::natural::DIGIT_RUNS);
-        let names: Vec<&str> = self
-            .provides()
-            .iter()
-            .copied()
-            .chain(runs.into_iter().flatten())
-            .collect();
         let routines = crate::platform::Routines::builtin()
-            .only(&names)
             .with_word(self.word())
             .with_address(self.address())
             .with_counts(self.counts());
@@ -461,8 +340,28 @@ fn accepts_op<T: Target + ?Sized>(
 }
 
 fn supports_external<T: Target + ?Sized>(target: &T, symbol_name: &str) -> bool {
-    target.provides().contains(&symbol_name)
+    target.provides(symbol_name)
         || (target.runs_digits() && crate::ir::natural::DIGIT_RUNS.contains(&symbol_name))
+}
+
+fn is_declared_as(
+    program: &Program,
+    function: &crate::ir::Function,
+    routine: &crate::platform::Routine,
+    word: u16,
+) -> bool {
+    let classes_agree = |left: &[Class], right: &[Class]| {
+        left.iter()
+            .map(|&c| abi_class(c, word))
+            .eq(right.iter().map(|&c| abi_class(c, word)))
+    };
+    classes_agree(
+        program.signature(function.params),
+        &in_words(&routine.parameter_classes(), word),
+    ) && classes_agree(
+        program.signature(function.returns.classes()),
+        &in_words(routine.returned_class().as_slice(), word),
+    ) && matches!(function.returns, Returns::Never) != routine.can_return()
 }
 
 fn accepts_externals<T: Target + ?Sized>(target: &T, program: &Program) -> Result<(), String> {
@@ -483,22 +382,14 @@ fn accepts_externals<T: Target + ?Sized>(target: &T, program: &Program) -> Resul
             continue;
         };
         let symbol_name = program.name(symbol);
-        let routine = routines
-            .get(symbol_name)
-            .filter(|_| supports_external(target, symbol_name))
-            .ok_or_else(|| format!("{name} does not provide a routine named `{symbol_name}`"))?;
-        let classes_agree = |left: &[Class], right: &[Class]| {
-            left.iter()
-                .map(|&c| abi_class(c, word))
-                .eq(right.iter().map(|&c| abi_class(c, word)))
-        };
-        if !classes_agree(
-            program.signature(function.params),
-            &in_words(&routine.parameter_classes(), word),
-        ) || !classes_agree(
-            program.signature(function.returns.classes()),
-            &in_words(routine.result_class().as_slice(), word),
-        ) || matches!(function.returns, Returns::Never) == routine.can_return()
+        if !supports_external(target, symbol_name) {
+            return Err(format!(
+                "{name} does not provide a routine named `{symbol_name}`"
+            ));
+        }
+        // The target's own package says what the rest are passed.
+        if let Some(routine) = routines.get(symbol_name)
+            && !is_declared_as(program, function, routine, word)
         {
             return Err(format!(
                 "{name}: external `{symbol_name}` disagrees with its provider contract"
@@ -595,28 +486,6 @@ pub fn write_image(
     Ok(path)
 }
 
-/// A program can reach only the routines offered by its own target.
-#[cfg(test)]
-mod reading {
-    use super::*;
-
-    #[test]
-    fn checks_external_contracts_against_target() {
-        let spartan = tests::Spartan.routines();
-        assert!(spartan.get("exit!").is_some());
-        assert!(
-            spartan.get("write_out!").is_none(),
-            "one it does not answer for"
-        );
-        assert!(
-            crate::platform::Routines::builtin()
-                .get("write_out!")
-                .is_some(),
-            "which something else does"
-        );
-    }
-}
-
 impl fmt::Display for dyn Target {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())
@@ -629,7 +498,7 @@ mod tests {
     use crate::ir::Builder;
 
     #[derive(Debug)]
-    pub(super) struct Spartan;
+    struct Spartan;
 
     impl Target for Spartan {
         fn name(&self) -> &'static str {
@@ -640,8 +509,8 @@ mod tests {
             32
         }
 
-        fn provides(&self) -> &'static [&'static str] {
-            &["exit!"]
+        fn provides(&self, routine: &str) -> bool {
+            routine == "exit!"
         }
 
         fn emit(&self, _: &Program) -> Vec<u8> {
@@ -699,9 +568,9 @@ mod tests {
 
         try_emit("exit!").expect("the target must implement this routine");
 
-        let error = try_emit("write_out!").unwrap_err();
+        let error = try_emit("grow").unwrap_err();
         assert!(
-            error.contains("spartan does not provide a routine named `write_out!`"),
+            error.contains("spartan does not provide a routine named `grow`"),
             "{error}"
         );
     }

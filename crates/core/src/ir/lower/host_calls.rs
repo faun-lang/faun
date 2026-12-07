@@ -1,7 +1,6 @@
 use super::{
-    Binary, BufferPosition, Built, BuiltRoutine, CallSite, Class, Fact, FunctionId, HostArgument,
-    Known, Locals, Lowering, Parameter, Relation, RoutineArgument, Storage, ValueId, byte_element,
-    met,
+    Binary, BufferPosition, CallSite, Class, Fact, FunctionId, Known, Locals, Lowering, Parameter,
+    Relation, Returns, Routine, RoutineArgument, Storage, ValueId, byte_element, met,
 };
 use crate::ir::{Builder, Offset, Width};
 
@@ -12,97 +11,79 @@ struct ByteRun {
 }
 
 impl Lowering<'_> {
-    /// The provider contract passes byte strings by address and length.
-    pub(super) fn outside_arguments(
-        &self,
-        b: &mut Builder,
-        CallSite {
-            function,
-            arguments,
-        }: CallSite,
-        locals: &Locals,
-        statics: &[Option<Fact>],
-        host_args: &[HostArgument],
-    ) -> Vec<ValueId> {
-        let mut args = Vec::with_capacity(host_args.len());
-        let carried = self
-            .barb
-            .atoms(arguments)
-            .iter()
-            .zip(self.barb.params(function))
-            .filter(|(_, ty)| self.carries[ty.index()] != Storage::Erased);
-        for ((atom, _), host_arg) in carried.zip(host_args) {
-            match host_arg {
-                HostArgument::Value(_) => args.push(Self::scalar(locals, *atom)),
-                HostArgument::Bytes => {
-                    // Passing a runtime value would first require copying it to
-                    // contiguous storage.
-                    let whole = statics[atom.0.index()]
-                        .as_ref()
-                        .and_then(Fact::bytes)
-                        .filter(|known| known.skip.is_none());
-                    let bytes = whole.map(|known| known.value).map_or_else(
-                        || {
-                            self.record_error(format!(
-                                "`{}` requires a byte string known at compile time, but this argument is computed at runtime",
-                                self.barb.name(self.barb.function(function).name)
-                            ));
-                            Vec::new()
-                        },
-                        |literal| self.bytes(literal),
-                    );
-                    let data = b.data(&bytes);
-                    args.push(b.address_of(data));
-                    args.push(b.data_len(data));
-                }
-            }
-        }
-        args
-    }
-
-    pub(super) fn built(
+    /// Call what the target provides, as its contract says. Bytes are passed where
+    /// they lie, and a routine that returns some fills a buffer made for them.
+    pub(super) fn outside(
         &self,
         b: &mut Builder,
         call: CallSite,
         locals: &Locals,
         statics: &[Option<Fact>],
-        built: BuiltRoutine<'_>,
+        (id, routine): (FunctionId, &Routine),
     ) -> Vec<ValueId> {
+        let mut args = Vec::new();
+        let mut buffers = Vec::new();
         let carried = self.call_parameter_atoms(call);
-        match built.implementation {
-            Built::Put(_) | Built::Stop(_) => self.put(b, &carried, locals, statics, built),
-            Built::Read(_) => {
-                let [leading @ .., RoutineArgument { atom: count, .. }] = &carried[..] else {
-                    unreachable!("a read routine must take a byte count as its final argument");
-                };
-                let leading: Vec<_> = leading
-                    .iter()
-                    .map(|argument| Self::scalar(locals, argument.atom))
-                    .collect();
-                let bytes = self.filled_element(self.barb.function(call.function).result);
-                let count = Self::scalar(locals, *count);
-                Self::filled(b, built.primitive, &leading, count, bytes).to_vec()
-            }
-            Built::Argument(_) => {
-                let [argument, place] = &carried[..] else {
-                    unreachable!("an argument's byte is named by two places");
-                };
-                let array = b.call_one(built.primitive, &[]);
-                let argument = Self::scalar(locals, argument.atom);
-                let argument = Self::element(b, array, argument, self.word_bytes);
-                let start = b.load(Width::Word, argument, Offset::Bytes(0));
-                let place = Self::element(b, start, Self::scalar(locals, place.atom), 1);
-                vec![b.load_as(Width::Byte, place, Offset::Bytes(0), Class::fixed(8))]
-            }
-            Built::Unit(_) => {
-                let [place] = &carried[..] else {
-                    unreachable!("a unit is named by its place");
-                };
-                let start = b.call_one(built.primitive, &[]);
-                let place = Self::element(b, start, Self::scalar(locals, place.atom), 2);
-                vec![b.load_as(Width::Bits16, place, Offset::Bytes(0), Class::fixed(16))]
+        for (&RoutineArgument { atom, ty }, takes) in carried.iter().zip(&routine.parameters) {
+            match takes {
+                Parameter::Scalar(_) => args.push(Self::scalar(locals, atom)),
+                Parameter::Bytes => {
+                    let run = self.run(b, atom, locals, statics, self.byte_element(ty));
+                    args.extend([run.address, run.len]);
+                    buffers.extend(run.buffer);
+                }
             }
         }
+        let results = if matches!(routine.returns, Returns::Filled(_)) {
+            let count = args.pop().expect("there is room for some bytes");
+            let bytes = self.filled_element(self.barb.function(call.function).result);
+            Self::filled(b, id, &args, count, bytes).to_vec()
+        } else {
+            b.call(id, &args)
+        };
+        // A buffer must stay live until the routine finishes reading.
+        if routine.can_return() {
+            for buffer in buffers {
+                b.keep(buffer);
+            }
+        }
+        results
+    }
+
+    /// The byte of an argument that its place in the arguments, and then a place in
+    /// it, name, in the array of addresses that `array` returns.
+    pub(super) fn argument(
+        &self,
+        b: &mut Builder,
+        call: CallSite,
+        locals: &Locals,
+        array: FunctionId,
+    ) -> ValueId {
+        let [argument, place] = &self.call_parameter_atoms(call)[..] else {
+            unreachable!("an argument's byte is named by two places");
+        };
+        let array = b.call_one(array, &[]);
+        let argument = Self::scalar(locals, argument.atom);
+        let argument = Self::element(b, array, argument, self.word_bytes);
+        let start = b.load(Width::Word, argument, Offset::Bytes(0));
+        let place = Self::element(b, start, Self::scalar(locals, place.atom), 1);
+        b.load_as(Width::Byte, place, Offset::Bytes(0), Class::fixed(8))
+    }
+
+    /// The 16-bit unit at a place in the string that `string` returns.
+    pub(super) fn command_unit(
+        &self,
+        b: &mut Builder,
+        call: CallSite,
+        locals: &Locals,
+        string: FunctionId,
+    ) -> ValueId {
+        let [place] = &self.call_parameter_atoms(call)[..] else {
+            unreachable!("a unit is named by its place");
+        };
+        let start = b.call_one(string, &[]);
+        let place = Self::element(b, start, Self::scalar(locals, place.atom), 2);
+        b.load_as(Width::Bits16, place, Offset::Bytes(0), Class::fixed(16))
     }
 
     /// The address of `place` from `start`, where each takes `bytes`.
@@ -113,41 +94,6 @@ impl Lowering<'_> {
         let offset = b.binary(Binary::Mul, place, bytes);
         let at = b.binary(Binary::Add, start, offset);
         b.convert(Class::Address, at)
-    }
-
-    fn put(
-        &self,
-        b: &mut Builder,
-        carried: &[RoutineArgument],
-        locals: &Locals,
-        statics: &[Option<Fact>],
-        built: BuiltRoutine<'_>,
-    ) -> Vec<ValueId> {
-        let mut args = Vec::with_capacity(carried.len() + 1);
-        let mut buffers = Vec::new();
-        for (&RoutineArgument { atom, ty }, takes) in carried.iter().zip(&built.routine.parameters)
-        {
-            match takes {
-                Parameter::Scalar(_) => args.push(Self::scalar(locals, atom)),
-                Parameter::StaticBytes | Parameter::Bytes | Parameter::Address => {
-                    let bytes = self.byte_element(ty);
-                    let run = self.run(b, atom, locals, statics, bytes);
-                    args.extend([run.address, run.len].into_iter().take(takes.width()));
-                    buffers.extend(run.buffer);
-                }
-            }
-        }
-        if !built.routine.can_return() {
-            b.call(built.primitive, &args);
-            return Vec::new();
-        }
-        let result = b.call_one(built.primitive, &args);
-        // The buffer must stay live until the primitive finishes
-        // reading.
-        for buffer in buffers {
-            b.keep(buffer);
-        }
-        vec![result]
     }
 
     /// Erased arguments take no machine slots.

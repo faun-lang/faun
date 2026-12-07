@@ -186,7 +186,7 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("recursion", [303, 260, 141]),
     ("values across a call", [233, 390, 168]),
     ("a global", [224, 118, 148]),
-    ("a computed length", [233, 110, 168]),
+    ("a computed length", [236, 110, 168]),
     ("eight bits", [133, 49, 104]),
     ("a flag", [205, 90, 131]),
     ("a carried total", [148, 75, 152]),

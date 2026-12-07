@@ -71,20 +71,17 @@ impl Target for Provider {
     fn word(&self) -> u16 {
         self.0
     }
-    fn provides(&self) -> &'static [&'static str] {
-        &["exit!", "write_out!", "count!"]
+    fn provides(&self, routine: &str) -> bool {
+        ["exit!", "count!"].contains(&routine)
     }
     /// The built-in routines it provides, and one answering a whole word,
     /// which no built-in routine does.
     fn routines(&self) -> crate::platform::Routines {
-        let mut routines = crate::platform::Routines::builtin().only(self.provides());
+        let mut routines = crate::platform::Routines::builtin();
         routines.push(crate::platform::Routine {
             name: "count!".to_owned(),
-            offered: true,
             parameters: Vec::new(),
             returns: crate::platform::Returns::Value(Class::Word),
-            built: None,
-            consumes: false,
         });
         routines.with_word(self.0)
     }
@@ -184,11 +181,8 @@ fn rejects_unit_declaration_for_terminal_provider() {
         let mut routines = platform::Routines::default();
         routines.push(platform::Routine {
             name: "foreign".into(),
-            offered: false,
             parameters: vec![],
             returns,
-            built: None,
-            consumes: false,
         });
         let error = lower_built(&source, &routines).unwrap_err();
         assert!(error.contains("about returning"), "{error}");

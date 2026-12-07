@@ -142,7 +142,7 @@ fn check_package_from(
     test_uses::check(&program, &cx, &facts)?;
     unused_definitions::warn(&program, &entrances, &mut cx);
     let program = host::sign_main(program, &cx, main.as_ref());
-    lower(program, cx, earlier, main.as_ref(), platform)
+    lower(program, cx, earlier, main.as_ref())
 }
 
 /// Lowers an application to unoptimized Barb.
@@ -314,7 +314,7 @@ pub fn lower_tests_to_barb_using(
         program,
         expectations,
     } = expectations::enter(program, &mut cx, &main, reporting);
-    let WithWarnings { output, warnings } = lower(program, cx, earlier, Some(&main), platform)?;
+    let WithWarnings { output, warnings } = lower(program, cx, earlier, Some(&main))?;
     let Package::Application(barb) = output else {
         unreachable!("the expectations' runner is an application")
     };
@@ -472,7 +472,6 @@ fn lower(
     mut cx: Context,
     mut earlier: Earlier,
     main: Option<&Main>,
-    platform: &Platform,
 ) -> Result<WithWarnings<Package>, Diagnostic> {
     checked_after(program, &mut cx, &mut earlier)?;
     let mut typed = earlier.typed;
@@ -485,7 +484,7 @@ fn lower(
     let to_diagnostic = |error| cx.to_diagnostic(error);
     second_class::check(&program, &cx).map_err(to_diagnostic)?;
     let program = callbacks::lower(program).map_err(to_diagnostic)?;
-    linearity::check(&program, &typed, &cx, platform)?;
+    linearity::check(&program, &typed, &cx)?;
     let program = pattern_compile::compile(program, &cx).map_err(to_diagnostic)?;
     let output = if main.is_some() {
         let barb = barb_lower::lower_package_to_barb(program, &cx).map_err(to_diagnostic)?;
@@ -535,7 +534,7 @@ fn test_host() -> PathBuf {
 
 #[cfg(test)]
 fn test_platform() -> Platform {
-    Platform::new("x86_64-linux", ["close!".to_owned()])
+    Platform::new("x86_64-linux")
 }
 
 #[cfg(test)]

@@ -22,22 +22,44 @@ pub mod control;
 pub mod external;
 
 use crate::ir::Class::Word;
-use crate::ir::{Binary, Builder, Class, Offset, Program, Relation, Width};
+use crate::ir::{
+    Binary, Builder, Class, FunctionId, Offset, Program, Relation, Returns, ValueId, Width,
+};
 use barb::constructor;
 use barb::parameter;
 
 const MESSAGE: &[u8] = b"Hello, World!\n";
 
+/// Declare the target's `write!`: a descriptor, and an address and a length.
+pub fn declare_write(program: &mut Program) -> FunctionId {
+    program.external(
+        "write!",
+        &[Word, Class::Address, Word],
+        Returns::Values(&[Word]),
+    )
+}
+
+/// Write to standard output.
+pub fn write_out(b: &mut Builder, write: FunctionId, address: ValueId, length: ValueId) {
+    let output = b.constant(Word, 1);
+    b.call(write, &[output, address, length]);
+}
+
+/// Declare the target's count of arguments, which no compiler can predict.
+pub fn declare_argument_count(program: &mut Program) -> FunctionId {
+    program.external("argument_count", &[], Returns::Values(&[Word]))
+}
+
 #[must_use]
 pub fn hello_world() -> Program {
     let (mut program, main) = Program::new("main");
     let message = program.intern(MESSAGE);
-    let write = crate::platform::Routines::builtin().declare(&mut program, "write_out!");
+    let write = declare_write(&mut program);
 
     program.define(main, |b, _| {
         let buf = b.address_of(message);
         let len = b.data_len(message);
-        b.call(write, &[buf, len]);
+        write_out(b, write, buf, len);
 
         let status = b.constant(Word, 0);
         b.ret(&[status]);
@@ -221,7 +243,7 @@ pub fn branches_on_a_flag_it_read() -> Program {
 pub fn writes_computed_length() -> Program {
     let (mut program, main) = Program::new("main");
     let page = program.global(&[0; 8]);
-    let write = crate::platform::Routines::builtin().declare(&mut program, "write_out!");
+    let write = declare_write(&mut program);
 
     program.define(main, |b, _| {
         let page = b.address_of(page);
@@ -234,7 +256,7 @@ pub fn writes_computed_length() -> Program {
         let one = b.constant(Word, 1);
         let two = b.constant(Word, 2);
         let length = b.binary(Binary::Add, one, two);
-        b.call(write, &[page, length]);
+        write_out(b, write, page, length);
         let status = b.constant(Word, 0);
         b.ret(&[status]);
     });
@@ -283,7 +305,7 @@ pub fn carries_a_total_into_an_arm(times: u64) -> Program {
 pub fn counts_down_before_it_branches(times: u64) -> Program {
     let (mut program, main) = Program::new("main");
     let tick = program.intern(b"tick\n".as_slice());
-    let write = crate::platform::Routines::builtin().declare(&mut program, "write_out!");
+    let write = declare_write(&mut program);
 
     program.define(main, |b, _| {
         let start = b.constant(Word, times);
@@ -300,7 +322,7 @@ pub fn counts_down_before_it_branches(times: u64) -> Program {
                 |b| {
                     let buf = b.address_of(tick);
                     let len = b.constant(Word, 5);
-                    b.call(write, &[buf, len]);
+                    write_out(b, write, buf, len);
                     b.yield_(&[]);
                 },
             );

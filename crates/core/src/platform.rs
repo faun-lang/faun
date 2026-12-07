@@ -1,8 +1,8 @@
-//! Define host routine contracts through [`Routines`].
+//! What a program asks of its target, through [`Routines`].
 //!
-//! The driver copies names and resource consumption into the frontend.
-//! Machine IR stores external declarations, which targets check against
-//! their contracts before emission.
+//! A target's Faun package declares each routine that a program can reach, and
+//! [`crate::ir::lower()`] reads its contract off that signature. This module holds
+//! the contracts of the routines that the compiler itself calls.
 
 use crate::ir::Class;
 
@@ -10,12 +10,9 @@ use crate::ir::Class;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Parameter {
     Scalar(Class),
-    /// Pass immutable bytes by address and length.
-    StaticBytes,
-    /// The buffer must remain live until the primitive returns.
+    /// Pass bytes by address and length. They must remain live until the routine
+    /// returns.
     Bytes,
-    /// Use only an address when the primitive obtains its length separately.
-    Address,
 }
 
 impl Parameter {
@@ -23,16 +20,7 @@ impl Parameter {
     pub fn classes(self) -> Vec<Class> {
         match self {
             Self::Scalar(class) => vec![class],
-            Self::StaticBytes | Self::Bytes => vec![Class::Address, Class::Word],
-            Self::Address => vec![Class::Address],
-        }
-    }
-
-    #[must_use]
-    pub const fn width(self) -> usize {
-        match self {
-            Self::Scalar(_) | Self::Address => 1,
-            Self::StaticBytes | Self::Bytes => 2,
+            Self::Bytes => vec![Class::Address, Class::Word],
         }
     }
 }
@@ -42,73 +30,55 @@ pub enum Returns {
     Never,
     Unit,
     Value(Class),
-    /// The filled byte string and the primitive’s result.
-    Filled,
+    /// The bytes that the routine filled, and the number it returned. Its last
+    /// parameter is how many bytes there is room for, which follows their address.
+    Filled(Class),
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Routine {
     /// The source and the target use the same name, including any `!`.
     pub name: String,
-    /// A private target primitive is unavailable to source programs.
-    pub offered: bool,
     pub parameters: Vec<Parameter>,
     pub returns: Returns,
-    /// Only primitives are provided directly by the target.
-    pub built: Option<Built>,
-    /// The consumed first argument must be a resource used exactly once.
-    pub consumes: bool,
-}
-
-impl std::fmt::Debug for Routine {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("Routine")
-            .field("name", &self.name)
-            .field("offered", &self.offered)
-            .field("takes", &self.parameters)
-            .field("returns", &self.returns)
-            .field("built", &self.built)
-            .field("consumes", &self.consumes)
-            .finish()
-    }
-}
-
-/// Wrappers forward raw results, including kernel errors encoded as `-errno`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Built {
-    /// Pass the byte string by address and length without copying it.
-    Put(String),
-    /// Return the bytes read and the raw result, with no bytes on error.
-    Read(String),
-    /// The byte of an argument that its place in the arguments, and then a place
-    /// in it, name, in the array of addresses that the primitive returns.
-    Argument(String),
-    /// The 16-bit unit at a place in the string that the primitive returns.
-    Unit(String),
-    /// End the program after writing the byte string to standard error, as a
-    /// failed allocation ends it: for what a pure routine cannot answer.
-    Stop(String),
 }
 
 impl Routine {
+    #[must_use]
+    pub fn new(name: &str, parameters: &[Parameter], returns: Returns) -> Self {
+        Self {
+            name: name.to_owned(),
+            parameters: parameters.to_vec(),
+            returns,
+        }
+    }
+
     pub fn declare(&self, program: &mut crate::ir::Program) -> crate::ir::FunctionId {
-        let result_class = self.result_class();
-        let returns = if self.can_return() {
-            crate::ir::Returns::Values(result_class.as_slice())
-        } else {
-            crate::ir::Returns::Never
-        };
-        program.external(&self.name, &self.parameter_classes(), returns)
+        let names = vec!["argument"; self.parameters.len()];
+        self.declare_named(program, &names)
     }
 
     #[must_use]
     pub fn parameter_classes(&self) -> Vec<Class> {
-        self.parameters
+        let mut classes: Vec<_> = self
+            .parameters
             .iter()
             .copied()
             .flat_map(Parameter::classes)
-            .collect()
+            .collect();
+        if matches!(self.returns, Returns::Filled(_)) {
+            classes.insert(classes.len() - 1, Class::Address);
+        }
+        classes
+    }
+
+    /// What the target returns in a register.
+    #[must_use]
+    pub const fn returned_class(&self) -> Option<Class> {
+        match self.returns {
+            Returns::Value(class) | Returns::Filled(class) => Some(class),
+            Returns::Unit | Returns::Never => None,
+        }
     }
 
     /// Retain the source parameter names on the external declaration.
@@ -121,36 +91,37 @@ impl Routine {
         names: &[&str],
     ) -> crate::ir::FunctionId {
         assert_eq!(names.len(), self.parameters.len(), "one name per argument");
-        // ABI expansion derives extra names for diagnostics only.
-        let mut owned: Vec<(String, Class)> = Vec::with_capacity(self.parameters.len());
+        let mut expanded: Vec<String> = Vec::new();
         for (&name, parameter) in names.iter().zip(&self.parameters) {
             match parameter {
-                Parameter::Scalar(class) => owned.push((name.to_owned(), *class)),
-                Parameter::StaticBytes | Parameter::Bytes => {
-                    owned.push((format!("{name}.at"), Class::Address));
-                    owned.push((format!("{name}.len"), Class::Word));
+                Parameter::Scalar(_) => expanded.push(name.to_owned()),
+                Parameter::Bytes => {
+                    expanded.extend([format!("{name}.at"), format!("{name}.len")]);
                 }
-                Parameter::Address => owned.push((format!("{name}.at"), Class::Address)),
             }
         }
-        let params: Vec<(&str, Class)> = owned
+        if matches!(self.returns, Returns::Filled(_)) {
+            expanded.insert(expanded.len() - 1, "filled.at".to_owned());
+        }
+        let parameters: Vec<(&str, Class)> = expanded
             .iter()
-            .map(|(name, class)| (name.as_str(), *class))
+            .map(String::as_str)
+            .zip(self.parameter_classes())
             .collect();
-        let result_class = self.result_class();
+        let returned = self.returned_class();
         let returns = if self.can_return() {
-            crate::ir::Returns::Values(result_class.as_slice())
+            crate::ir::Returns::Values(returned.as_slice())
         } else {
             crate::ir::Returns::Never
         };
-        program.external_named(&self.name, &params, returns)
+        program.external_named(&self.name, &parameters, returns)
     }
 
     #[must_use]
     pub const fn result_class(&self) -> Option<Class> {
         match self.returns {
             Returns::Value(class) => Some(class),
-            Returns::Unit | Returns::Never | Returns::Filled => None,
+            Returns::Unit | Returns::Never | Returns::Filled(_) => None,
         }
     }
 
@@ -209,144 +180,31 @@ impl Default for Routines {
 }
 
 impl Routines {
-    /// Built-in contracts describe routines provided by the target itself.
+    /// The routines that compiled code calls for itself: to end the program, and to
+    /// get memory.
     #[must_use]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one contract per line, in the order a reader looks for them"
-    )]
     pub fn builtin() -> Self {
-        let define = |name: &str, offered, parameters: &[Parameter], returns, built| Routine {
-            name: name.to_owned(),
-            offered,
-            parameters: parameters.to_vec(),
-            returns,
-            built,
-            consumes: false,
-        };
-        let offered = |name: &str, parameters: &[Parameter], returns| {
-            define(name, true, parameters, returns, None)
-        };
-        let described = |name: &str, parameters: &[Parameter], returns, built: Built| {
-            define(name, true, parameters, returns, Some(built))
-        };
-        let primitive = |name: &str, parameters: &[Parameter], returns| {
-            define(name, false, parameters, returns, None)
-        };
         let word = Parameter::Scalar(Class::Word);
-        let address = Parameter::Scalar(Class::Address);
-        let nanoseconds = Class::fixed(64);
-        let bytes = Parameter::Bytes;
-        let fixed_bytes = Parameter::StaticBytes;
-        let count = Returns::Value(Class::Word);
-        let filled = Returns::Filled;
-        let put = |primitive: &str| Built::Put(primitive.into());
-        let read = |primitive: &str| Built::Read(primitive.into());
-        let contracts = vec![
-            described("read!", &[word, word], filled, read("read_fd!")),
-            described("write!", &[word, bytes], count, put("write_fd!")),
-            Routine {
-                consumes: true,
-                ..offered("close!", &[word], count)
-            },
-            // System modules terminate paths with zero where required.
-            described("open!", &[bytes, word, word], count, put("open_at!")),
-            offered("exit!", &[word], Returns::Never),
-            described(
-                "stop",
-                &[bytes],
-                Returns::Never,
-                Built::Stop("write_fd!".into()),
-            ),
-            described("random!", &[word], filled, read("getrandom!")),
-            // Nanoseconds stay 64-bit on targets with narrower words.
-            offered("clock!", &[word], Returns::Value(nanoseconds)),
-            offered("sleep!", &[word, Parameter::Scalar(nanoseconds)], count),
-            offered("argument_count", &[], count),
-            described(
-                "argument",
-                &[word, word],
-                Returns::Value(Class::fixed(8)),
-                Built::Argument("argument_array".into()),
-            ),
-            // Windows passes every argument in one string of UTF-16.
-            described(
-                "command_unit",
-                &[word],
-                Returns::Value(Class::fixed(16)),
-                Built::Unit("command_line".into()),
-            ),
-            described(
-                "read_console!",
-                &[word, word],
-                filled,
-                read("console_read!"),
-            ),
-            offered("socket!", &[word, word, word], count),
-            offered("listen!", &[word, word], count),
-            offered("accept_from!", &[word, word, word, word], count),
-            offered("control!", &[word, word, word], count),
-            described(
-                "option!",
-                &[word, word, word, bytes],
-                count,
-                put("setsockopt!"),
-            ),
-            described("bind!", &[word, bytes], count, put("bind_at!")),
-            offered("poller!", &[word], count),
-            described(
-                "watch!",
-                &[word, word, word, bytes],
-                count,
-                put("epoll_ctl!"),
-            ),
-            described("events!", &[word, word, word], filled, read("epoll_wait!")),
-            // The kernel receives the signal set and its size separately.
-            described(
-                "signal_mask!",
-                &[word, Parameter::Address, word, word],
-                count,
-                put("rt_sigprocmask!"),
-            ),
-            described("signal_fd!", &[word, bytes, word], count, put("signalfd4!")),
-            described(
-                "signal_action!",
-                &[word, Parameter::Address, word],
-                count,
-                put("sigaction!"),
-            ),
-            primitive("write_fd!", &[word, fixed_bytes], count),
-            primitive("read_fd!", &[word, address, word], count),
-            primitive("console_read!", &[word, address, word], count),
-            primitive("open_at!", &[fixed_bytes, word, word], count),
-            primitive("setsockopt!", &[word, word, word, fixed_bytes], count),
-            primitive("bind_at!", &[word, fixed_bytes], count),
-            primitive("epoll_ctl!", &[word, word, word, fixed_bytes], count),
-            primitive("epoll_wait!", &[word, word, address, word], count),
-            primitive("getrandom!", &[address, word], count),
-            primitive("argument_array", &[], Returns::Value(Class::Address)),
-            primitive("command_line", &[], Returns::Value(Class::Address)),
-            primitive("rt_sigprocmask!", &[word, address, word, word], count),
-            primitive("signalfd4!", &[word, fixed_bytes, word], count),
-            primitive("sigaction!", &[word, address, word], count),
-            primitive("write_out!", &[fixed_bytes], Returns::Unit),
-            // Add one to every byte so zero can represent EOF.
-            primitive("read_byte!", &[], Returns::Value(Class::fixed(9))),
-            primitive("grow", &[word], Returns::Value(Class::Address)),
+        let a_word = Returns::Value(Class::Word);
+        let an_address = Returns::Value(Class::Address);
+        let runs = crate::ir::natural::Run::ALL.map(|run| {
+            // A digit routine returns the carry from its last digit.
+            Routine::new(run.name(), &run.params().map(Parameter::Scalar), a_word)
+        });
+        let contracts = [
+            Routine::new("exit!", &[word], Returns::Never),
+            Routine::new("grow", &[word], an_address),
             // A target that owns its memory answers these two in its place.
-            primitive("heap_start", &[], Returns::Value(Class::Address)),
-            primitive("heap_bytes", &[], Returns::Value(Class::Word)),
+            Routine::new("heap_start", &[], an_address),
+            Routine::new("heap_bytes", &[], a_word),
         ];
-        // Digit routines return the carry from their last digit.
-        let contracts = contracts
-            .into_iter()
-            .chain(crate::ir::natural::Run::ALL.map(|run| {
-                let parameters = run.params().map(Parameter::Scalar);
-                primitive(run.name(), &parameters, count)
-            }))
-            .collect();
+        #[cfg(test)]
+        let contracts = contracts.into_iter().chain([
+            // The unit tests' programs take their input from this.
+            Routine::new("read_byte!", &[], Returns::Value(Class::fixed(9))),
+        ]);
         Self {
-            contracts,
+            contracts: contracts.into_iter().chain(runs).collect(),
             word: DEFAULT_WORD,
             address: None,
             floats: false,
@@ -424,15 +282,6 @@ impl Routines {
         }
     }
 
-    /// Includes routines reserved for the target.
-    pub fn all(&self) -> impl Iterator<Item = &Routine> {
-        self.contracts.iter()
-    }
-
-    pub fn offered(&self) -> impl Iterator<Item = &Routine> {
-        self.contracts.iter().filter(|routine| routine.offered)
-    }
-
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&Routine> {
         self.contracts.iter().find(|routine| routine.name == name)
@@ -448,22 +297,6 @@ impl Routines {
             .declare(program)
     }
 
-    #[must_use]
-    pub fn only(&self, names: &[&str]) -> Self {
-        Self {
-            contracts: self
-                .contracts
-                .iter()
-                .filter(|routine| names.contains(&routine.name.as_str()))
-                .cloned()
-                .collect(),
-            word: self.word,
-            address: self.address,
-            floats: self.floats,
-            counts: self.counts,
-        }
-    }
-
     pub fn push(&mut self, routine: Routine) {
         self.contracts.push(routine);
     }
@@ -477,9 +310,7 @@ pub fn describe_parameters(parameters: &[Parameter]) -> String {
     parameters
         .iter()
         .map(|parameter| match parameter {
-            Parameter::StaticBytes | Parameter::Bytes | Parameter::Address => {
-                "a byte string".to_owned()
-            }
+            Parameter::Bytes => "a byte string".to_owned(),
             Parameter::Scalar(class) => describe_classes(std::slice::from_ref(class)),
         })
         .collect::<Vec<_>>()

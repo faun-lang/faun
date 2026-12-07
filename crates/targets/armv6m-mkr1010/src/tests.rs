@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use faun_core::ir::evaluate::{Config, RejectHost, evaluate};
 use faun_core::ir::{
-    Binary, Builder, Class, FunctionId, Offset, Program, Relation, ValueId, Width,
+    Binary, Builder, Class, FunctionId, Offset, Program, Relation, Returns, ValueId, Width,
 };
 use faun_core::programs::{self, abi, arithmetic, control};
 use faun_core::targets::Target;
@@ -255,10 +255,13 @@ fn registers_are_accessed_at_their_width() {
     let mut cases = Vec::new();
     for (bits, after) in [(8, 0x4433_22DD_u32), (16, 0x4433_CCDD), (32, 0xAABB_CCDD)] {
         let (mut program, main) = Program::new("main");
-        let routines = Armv6mMkr1010.routines();
-        let poke = routines.declare(&mut program, &format!("poke{bits}!"));
-        let peek = routines.declare(&mut program, &format!("peek{bits}!"));
-        let peek_word = routines.declare(&mut program, "peek32!");
+        let word = Class::Word;
+        let poke = format!("poke{bits}!");
+        let poke = program.external(&poke, &[word, word], Returns::Values(&[]));
+        let peek = format!("peek{bits}!");
+        let narrow = Class::fixed(bits);
+        let peek = program.external(&peek, &[word], Returns::Values(&[narrow]));
+        let peek_word = program.external("peek32!", &[word], Returns::Values(&[word]));
         let register = program.global(&0x4433_2211_u32.to_le_bytes());
         program.define(main, |b, _| {
             let at = b.address_of(register);

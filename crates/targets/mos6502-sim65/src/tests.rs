@@ -155,7 +155,7 @@ fn byte_arm_result_read_in_full() {
 fn byte_arm_result_in_pair_read_in_full() {
     use faun_core::ir::Direction;
     let (mut program, main) = Program::new("main");
-    let argument_count = TARGET.routines().declare(&mut program, "argument_count");
+    let argument_count = faun_core::programs::declare_argument_count(&mut program);
     let exit = TARGET.routines().declare(&mut program, "exit!");
     program.define(main, |b, _| {
         let count = b.call_one(argument_count, &[]);

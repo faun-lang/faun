@@ -17,8 +17,6 @@ use faun_core::ir::{
 };
 use faun_core::targets::bytes::{Bytes, len32};
 
-const STDIN: i32 = 0;
-const STDOUT: i32 = 1;
 /// The first directory the runner passes, which is where the program runs.
 const PREOPENED: i32 = 3;
 const SYMLINK_FOLLOW: i32 = 1;
@@ -103,6 +101,41 @@ struct WidthOpcodes {
     word: u8,
 }
 
+/// What the target does for a program.
+#[derive(Clone, Copy)]
+pub(crate) enum Performed {
+    Write,
+    Read,
+    Open,
+    Close,
+    Random,
+    Clock,
+    Sleep,
+    Exit,
+    Grow,
+    ArgumentCount,
+    ArgumentArray,
+}
+
+impl Performed {
+    pub(crate) fn named(routine: &str) -> Option<Self> {
+        Some(match routine {
+            "write!" => Self::Write,
+            "read!" => Self::Read,
+            "open!" => Self::Open,
+            "close!" => Self::Close,
+            "random!" => Self::Random,
+            "clock!" => Self::Clock,
+            "sleep!" => Self::Sleep,
+            "exit!" => Self::Exit,
+            "grow" => Self::Grow,
+            "argument_count" => Self::ArgumentCount,
+            "argument_array" => Self::ArgumentArray,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Source {
     Const(u64),
@@ -117,14 +150,7 @@ enum Source {
 pub(crate) fn lower(program: &Program) -> Code {
     let plan = Plan::new(program);
 
-    let after_writes = IOVECS + IOVEC_LEN * len32(plan.iovec_count);
-    let read_scratch = plan.has_byte_read.then_some(ReadScratch {
-        iovec: after_writes,
-        byte: after_writes + IOVEC_LEN,
-    });
-    // The read buffer is one byte, but a whole word keeps the data at an even
-    // address, as a natural requires.
-    let mut data_start = after_writes + read_scratch.map_or(0, |_| IOVEC_LEN + 4);
+    let mut data_start = IOVECS + IOVEC_LEN * len32(plan.iovec_count);
     // WASI reads and writes a sleep's subscription, event and count of
     // events eight-byte aligned.
     let sleep_scratch = plan.required_imports.contains(&"poll_oneoff").then(|| {
@@ -145,7 +171,6 @@ pub(crate) fn lower(program: &Program) -> Code {
         entry: program.entry(),
         role: FunctionRole::Entry,
         iovecs: vec![None; plan.iovec_count],
-        read_scratch,
         sleep_scratch,
         arguments,
         plan,
@@ -169,7 +194,6 @@ pub(crate) fn lower(program: &Program) -> Code {
 
     // The set of imports decides their indices, so it must be settled before
     // anything calls an import.
-    let has_byte_read = state.read_scratch.is_some();
     for import in [
         "fd_write",
         "fd_read",
@@ -181,7 +205,7 @@ pub(crate) fn lower(program: &Program) -> Code {
         "args_sizes_get",
         "args_get",
     ] {
-        if required_imports.contains(&import) || (has_byte_read && import == "fd_read") {
+        if required_imports.contains(&import) {
             state.imports.push(import);
         }
     }
@@ -346,7 +370,6 @@ struct Plan {
     source: Vec<Source>,
     locals: u32,
     iovec_count: usize,
-    has_byte_read: bool,
     required_imports: Vec<&'static str>,
     functions: Vec<Option<Frame>>,
 }
@@ -358,7 +381,6 @@ impl Plan {
             source: vec![Source::Local(0); program.values_count()],
             locals: 0,
             iovec_count: 0,
-            has_byte_read: false,
             required_imports: Vec::new(),
             functions: Vec::new(),
         };
@@ -376,16 +398,37 @@ impl Plan {
         plan
     }
 
+    fn plan_call(&mut self, performed: Option<Performed>) {
+        match performed {
+            Some(Performed::Write) => {
+                self.iovec_count += 1;
+                self.require("fd_write");
+            }
+            Some(Performed::Read) => {
+                self.iovec_count += 1;
+                self.require("fd_read");
+            }
+            Some(Performed::Open) => self.require("path_open"),
+            Some(Performed::Close) => self.require("fd_close"),
+            Some(Performed::Random) => self.require("random_get"),
+            Some(Performed::Clock) => self.require("clock_time_get"),
+            Some(Performed::Sleep) => self.require("poll_oneoff"),
+            Some(Performed::ArgumentCount) => self.require("args_sizes_get"),
+            // Asking for the arguments needs their size as well.
+            Some(Performed::ArgumentArray) => {
+                self.require("args_sizes_get");
+                self.require("args_get");
+            }
+            Some(Performed::Exit | Performed::Grow) | None => {}
+        }
+    }
+
     fn require(&mut self, import: &'static str) {
         if !self.required_imports.contains(&import) {
             self.required_imports.push(import);
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one exhaustive walk assigns value storage and counts platform calls"
-    )]
     fn plan_region(&mut self, program: &Program, region: RegionId) {
         for &param in program.values(program.region(region).params) {
             self.give_local(param);
@@ -402,41 +445,10 @@ impl Plan {
                     }
                 }
             }
-            let called = match *op {
-                Op::Call { function, .. } => program
-                    .function(function)
-                    .external()
-                    .map(|symbol| program.name(symbol)),
-                _ => None,
-            };
-            let required_import = match called {
-                Some("write_out!" | "write_fd!") => {
-                    self.iovec_count += 1;
-                    Some("fd_write")
-                }
-                Some("read_fd!") => {
-                    self.iovec_count += 1;
-                    Some("fd_read")
-                }
-                Some("read_byte!") => {
-                    self.has_byte_read = true;
-                    None
-                }
-                Some("open_at!") => Some("path_open"),
-                Some("close!") => Some("fd_close"),
-                Some("getrandom!") => Some("random_get"),
-                Some("clock!") => Some("clock_time_get"),
-                Some("sleep!") => Some("poll_oneoff"),
-                Some("argument_count") => Some("args_sizes_get"),
-                // Asking for the arguments needs their size as well.
-                Some("argument_array") => {
-                    self.require("args_sizes_get");
-                    Some("args_get")
-                }
-                _ => None,
-            };
-            if let Some(import) = required_import {
-                self.require(import);
+            if let Op::Call { function, .. } = *op
+                && let Some(symbol) = program.function(function).external()
+            {
+                self.plan_call(Performed::named(program.name(symbol)));
             }
             match *op {
                 Op::If {
@@ -512,12 +524,6 @@ struct FinishedBody {
     named: u32,
 }
 
-#[derive(Clone, Copy)]
-struct ReadScratch {
-    iovec: u32,
-    byte: u32,
-}
-
 struct Lowering<'a> {
     program: &'a Program,
     data_start: u32,
@@ -527,7 +533,6 @@ struct Lowering<'a> {
     body: Bytes,
     /// Absent where a call's contents were not known.
     iovecs: Vec<Option<Iovec>>,
-    read_scratch: Option<ReadScratch>,
     /// Present only where the program sleeps.
     sleep_scratch: Option<u32>,
     /// The cell holding where the arguments' addresses are.
@@ -662,15 +667,6 @@ impl Lowering<'_> {
             data.push(Segment {
                 offset: IOVECS,
                 bytes: vectors,
-            });
-        }
-        if let Some(read) = self.read_scratch {
-            let mut iovec = Vec::with_capacity(8);
-            iovec.extend_from_slice(&read.byte.to_le_bytes());
-            iovec.extend_from_slice(&1u32.to_le_bytes());
-            data.push(Segment {
-                offset: read.iovec,
-                bytes: iovec,
             });
         }
         let mut blob = self.program.data().to_vec();
@@ -1120,56 +1116,33 @@ impl Lowering<'_> {
         results: &[ValueId],
         position: Position,
     ) {
-        match name {
-            "write_fd!" | "read_fd!" => self.stream(name, args, results[0]),
-            "open_at!" => self.open_at(args, results[0]),
-            "close!" => self.close_fd(args[0], results[0]),
-            "getrandom!" => self.random(args, results[0]),
-            "clock!" => self.clock(args[0], results),
-            "sleep!" => self.sleep(args, results[0]),
-            "write_out!" => self.write_stdout(args),
-            "exit!" => self.exit(args[0], position),
-            "read_byte!" => self.read_byte(results[0]),
-            "argument_count" => self.argument_count(results[0]),
-            "argument_array" => {
+        match Performed::named(name).expect("acceptance rejects any other routine") {
+            Performed::Write => self.stream("fd_write", args, results[0]),
+            Performed::Read => self.stream("fd_read", args, results[0]),
+            Performed::Open => self.open_at(args, results[0]),
+            Performed::Close => self.close_fd(args[0], results[0]),
+            Performed::Random => self.random(args, results[0]),
+            Performed::Clock => self.clock(args[0], results),
+            Performed::Sleep => self.sleep(args, results[0]),
+            Performed::Exit => self.exit(args[0], position),
+            Performed::ArgumentCount => self.argument_count(results[0]),
+            Performed::ArgumentArray => {
                 let cell = self.arguments.expect("the plan has a cell for them");
                 self.constant_i32(cell);
                 self.access(Width::Word, Offset::Bytes(0), LOADS);
                 self.set(results[0]);
             }
-            "grow" => {
+            Performed::Grow => {
                 self.push(args[0]);
                 self.grow_memory();
                 self.set(results[0]);
             }
-            other => panic!("`accepts` must filter unsupported routine `{other}`"),
         }
-    }
-
-    fn write_stdout(&mut self, args: &[ValueId]) {
-        let index = self.next_iovec;
-        self.next_iovec += 1;
-        let iovec = IOVECS + IOVEC_LEN * len32(index);
-
-        if let (Some(base), Some(length)) = (self.constant(args[0]), self.constant(args[1])) {
-            self.iovecs[index] = Some(Iovec { base, length });
-        } else {
-            self.store(iovec, args[0]);
-            self.store(iovec + 4, args[1]);
-        }
-
-        self.constant_i32(STDOUT);
-        self.constant_i32(iovec.cast_signed());
-        self.constant_i32(1);
-        self.constant_i32(NWRITTEN);
-        let fd_write = self.import("fd_write").expect("a write imports fd_write");
-        self.call(fd_write);
-        self.body.byte(DROP); // There is nobody to report the errno to.
     }
 
     /// The result is how many bytes moved, or `-errno`, as a kernel would
     /// return.
-    fn stream(&mut self, name: &str, args: &[ValueId], result: ValueId) {
+    fn stream(&mut self, import: &str, args: &[ValueId], result: ValueId) {
         let index = self.next_iovec;
         self.next_iovec += 1;
         let iovec = IOVECS + IOVEC_LEN * len32(index);
@@ -1179,11 +1152,6 @@ impl Lowering<'_> {
             self.store(iovec, args[1]);
             self.store(iovec + 4, args[2]);
         }
-        let import = if name == "write_fd!" {
-            "fd_write"
-        } else {
-            "fd_read"
-        };
         self.push(args[0]);
         self.constant_i32(iovec.cast_signed());
         self.constant_i32(1);
@@ -1334,44 +1302,6 @@ impl Lowering<'_> {
         self.constant_i32(0);
         self.push(result);
         self.body.byte(I32_SUB);
-        self.close();
-        self.set(result);
-    }
-
-    /// The result is zero at EOF or on a host error, and otherwise the byte
-    /// plus one. The offset preserves all 256 byte values in one scalar result.
-    fn read_byte(&mut self, result: ValueId) {
-        let read = self.read_scratch.expect("a byte read reserves its scratch");
-        self.constant_i32(STDIN);
-        self.constant_i32(read.iovec.cast_signed());
-        self.constant_i32(1);
-        self.constant_i32(NWRITTEN);
-        let fd_read = self.import("fd_read").expect("a byte read imports fd_read");
-        self.call(fd_read);
-
-        self.constant_i32(0);
-        self.body.byte(I32_EQ);
-        self.body.byte(IF);
-        self.body.byte(I32);
-        self.open();
-
-        self.constant_i32(NWRITTEN);
-        self.access(Width::Word, Offset::Bytes(0), LOADS);
-        self.constant_i32(1);
-        self.body.byte(I32_EQ);
-        self.body.byte(IF);
-        self.body.byte(I32);
-        self.open();
-        self.constant_i32(read.byte.cast_signed());
-        self.access(Width::Byte, Offset::Bytes(0), LOADS);
-        self.constant_i32(1);
-        self.body.byte(I32_ADD);
-        self.body.byte(ELSE);
-        self.constant_i32(0);
-        self.close();
-
-        self.body.byte(ELSE);
-        self.constant_i32(0);
         self.close();
         self.set(result);
     }

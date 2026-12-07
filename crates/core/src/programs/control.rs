@@ -1,7 +1,6 @@
 //! Completion without a redundant marker, including returns across regions.
 
 use crate::ir::{Class, Program};
-use crate::platform::Routines;
 
 /// Both entry branches return, without a trailing transfer at their join.
 #[must_use]
@@ -39,7 +38,7 @@ pub fn function_returns(condition: u64) -> Program {
 #[must_use]
 pub fn early_success(condition: u64) -> Program {
     let (mut p, main) = Program::new("main");
-    let write = Routines::builtin().declare(&mut p, "write_out!");
+    let write = super::declare_write(&mut p);
     let text = p.intern(b"continued\n");
     p.define(main, |b, _| {
         let condition = b.constant(Class::Word, condition);
@@ -49,7 +48,7 @@ pub fn early_success(condition: u64) -> Program {
         });
         let address = b.address_of(text);
         let len = b.data_len(text);
-        b.call(write, &[address, len]);
+        super::write_out(b, write, address, len);
         b.ret(&[zero]);
     });
     p

@@ -134,7 +134,6 @@ pub(crate) enum Opcode {
     CallResult,
     /// Writes a stack argument before a call.
     StoreOutgoing,
-    Write,
     WriteFd,
     ReadFd,
     OpenAt,
@@ -147,7 +146,6 @@ pub(crate) enum Opcode {
     /// These read what the start kept in the word its immediate names.
     ArgumentCount,
     ArgumentArray,
-    ReadByte,
     /// Passes up to six words in x0 to x5 to the system call its immediate
     /// numbers, and returns the kernel's result or `-errno`.
     Syscall,
@@ -158,6 +156,8 @@ pub(crate) enum Opcode {
     /// and its bytes, and returns the bytes the written events fill, or
     /// `-errno`.
     PollerWait,
+    /// Sets what a signal does, from the bytes it is passed.
+    SignalAction,
     Float,
     FloatNotAbove,
     /// The natural runtime's loop over runs of digits, with its four values
@@ -165,7 +165,32 @@ pub(crate) enum Opcode {
     Digits,
 }
 
+/// Whether the generator performs `routine`.
+pub(crate) fn performs(routine: &str) -> bool {
+    Opcode::performing(routine).is_some() || syscall_number(routine).is_some()
+}
+
 impl Opcode {
+    fn performing(routine: &str) -> Option<Self> {
+        Some(match routine {
+            "write!" => Self::WriteFd,
+            "read!" => Self::ReadFd,
+            "open!" => Self::OpenAt,
+            "close!" => Self::CloseFd,
+            "random!" => Self::Random,
+            "sleep!" => Self::Sleep,
+            "clock!" => Self::Clock,
+            "exit!" => Self::Exit,
+            "grow" => Self::Grow,
+            "watch!" => Self::PollerChange,
+            "events!" => Self::PollerWait,
+            "signal_action!" => Self::SignalAction,
+            "argument_count" => Self::ArgumentCount,
+            "argument_array" => Self::ArgumentArray,
+            _ => return None,
+        })
+    }
+
     pub(crate) const fn is_call_area_access(self) -> bool {
         matches!(
             self,
@@ -177,7 +202,6 @@ impl Opcode {
         matches!(
             self,
             Self::Call
-                | Self::Write
                 | Self::WriteFd
                 | Self::ReadFd
                 | Self::OpenAt
@@ -187,24 +211,23 @@ impl Opcode {
                 | Self::Sleep
                 | Self::Exit
                 | Self::Grow
-                | Self::ReadByte
                 | Self::Syscall
                 | Self::PollerChange
                 | Self::PollerWait
+                | Self::SignalAction
         )
     }
 
     fn kernel_operand(self, at: usize) -> Option<Reg> {
         match (self, at) {
-            // `write!` writes to standard output, so its operands are only
-            // its bytes and count.
-            (Self::Write | Self::Grow, 0) | (Self::Sleep, 1) => Some(Reg::x(1)),
-            (Self::Write, 1) => Some(Reg::x(2)),
+            (Self::Grow, 0) | (Self::Sleep, 1) => Some(Reg::x(1)),
             (Self::Exit | Self::CloseFd | Self::Clock | Self::Sleep, 0) => Some(Reg::x(0)),
             (Self::WriteFd | Self::ReadFd | Self::Random | Self::OpenAt, n) if n < 4 => {
                 Some(Reg::x(u8::try_from(n).expect("below four")))
             }
-            (Self::Syscall | Self::PollerChange | Self::PollerWait, n) if n < 6 => {
+            (Self::Syscall | Self::PollerChange | Self::PollerWait | Self::SignalAction, n)
+                if n < 6 =>
+            {
                 Some(Reg::x(u8::try_from(n).expect("below six")))
             }
             _ => None,
@@ -222,10 +245,10 @@ impl Opcode {
             | Self::Sleep
             | Self::Clock
             | Self::Grow
-            | Self::ReadByte
             | Self::Syscall
             | Self::PollerChange
             | Self::PollerWait
+            | Self::SignalAction
             | Self::Digits => Constraint::Fixed(Reg::x(0)),
             _ => Constraint::Any,
         }
@@ -1410,61 +1433,29 @@ impl Selector<'_> {
                 SourceOp::Call { function, args } => {
                     let callee = source.function(function);
                     let opcode = if let Some(symbol) = callee.external() {
-                        match source.name(symbol) {
-                            "write_out!" => Opcode::Write,
-                            "write_fd!" => Opcode::WriteFd,
-                            "read_fd!" => Opcode::ReadFd,
-                            "open_at!" => Opcode::OpenAt,
-                            "close!" => Opcode::CloseFd,
-                            "getrandom!" => Opcode::Random,
-                            "sleep!" => Opcode::Sleep,
-                            "clock!" => Opcode::Clock,
-                            "exit!" => Opcode::Exit,
-                            "grow" => Opcode::Grow,
-                            "read_byte!" => Opcode::ReadByte,
-                            "epoll_ctl!" => Opcode::PollerChange,
-                            "epoll_wait!" => Opcode::PollerWait,
-                            name @ ("argument_count" | "argument_array") => {
-                                let opcode = if name == "argument_count" {
-                                    Opcode::ArgumentCount
-                                } else {
-                                    Opcode::ArgumentArray
-                                };
-                                let slot = self
-                                    .arguments
-                                    .ok_or_else(|| "aarch64 kept no arguments".to_owned())?;
-                                let result = results.first().copied();
-                                self.emit(block, opcode, result, &[], Immediate::Data(slot));
-                                continue;
-                            }
-                            other if let Some(number) = syscall_number(other) => {
-                                self.emit(
-                                    block,
-                                    Opcode::Syscall,
-                                    results.first().copied(),
-                                    source.values(args),
-                                    Immediate::Integer(number),
-                                );
-                                continue;
-                            }
-                            other => match Run::ALL.into_iter().find(|run| run.name() == other) {
-                                Some(run) => {
-                                    self.emit(
-                                        block,
-                                        Opcode::Digits,
-                                        results.first().copied(),
-                                        source.values(args),
-                                        Immediate::Run(run),
-                                    );
-                                    continue;
-                                }
-                                None => {
-                                    return Err(format!(
-                                        "aarch64 has no selected call for `{other}`"
-                                    ));
-                                }
-                            },
+                        let name = source.name(symbol);
+                        let result = results.first().copied();
+                        if let Some(run) = Run::ALL.into_iter().find(|run| run.name() == name) {
+                            let args = source.values(args);
+                            self.emit(block, Opcode::Digits, result, args, Immediate::Run(run));
+                            continue;
                         }
+                        if let Some(number) = syscall_number(name) {
+                            let args = source.values(args);
+                            let number = Immediate::Integer(number);
+                            self.emit(block, Opcode::Syscall, result, args, number);
+                            continue;
+                        }
+                        let opcode = Opcode::performing(name)
+                            .ok_or_else(|| format!("aarch64 has no selected call for `{name}`"))?;
+                        if matches!(opcode, Opcode::ArgumentCount | Opcode::ArgumentArray) {
+                            let slot = self
+                                .arguments
+                                .ok_or_else(|| "aarch64 kept no arguments".to_owned())?;
+                            self.emit(block, opcode, result, &[], Immediate::Data(slot));
+                            continue;
+                        }
+                        opcode
                     } else {
                         Opcode::Call
                     };
@@ -1690,12 +1681,11 @@ fn syscall_number(name: &str) -> Option<u64> {
     Some(match name {
         "socket!" => 97,
         "accept_from!" => 30,
-        "bind_at!" => 104,
-        "setsockopt!" => 105,
+        "bind!" => 104,
+        "option!" => 105,
         "listen!" => 106,
         "control!" => 92,
         "poller!" => 362,
-        "sigaction!" => 46,
         _ => return None,
     })
 }

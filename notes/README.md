@@ -70,6 +70,8 @@ syntax shown on purpose, marks its fence `` ```ruby ignore ``.
 
 - [Architecture](machine/architecture.md): the frontend, Barb, the machine
   IR and the targets
+- [Adding a target](machine/adding-a-target.md): the smallest Faun package that
+  runs a program, and what its signatures mean
 - [Barb](machine/barb.md): the first-order core's shape
 - [Memory](machine/memory.md): reference counting and in-place reuse
 - [Ranges](machine/ranges.md): what a number can be, as intervals and

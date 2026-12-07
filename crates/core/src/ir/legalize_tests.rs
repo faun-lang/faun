@@ -404,11 +404,8 @@ fn rejects_natural_host_arguments_as_addresses() {
     let mut routines = crate::platform::Routines::builtin();
     routines.push(crate::platform::Routine {
         name: "foreign".into(),
-        offered: false,
         parameters: vec![crate::platform::Parameter::Scalar(Class::Natural)],
         returns: crate::platform::Returns::Value(Class::Natural),
-        built: None,
-        consumes: false,
     });
     let (mut p, main) = Program::new("main");
     let foreign = routines.declare(&mut p, "foreign");
@@ -445,11 +442,8 @@ fn halts_on_exhaustion_after_prior_effects() {
         let mut routines = crate::platform::Routines::builtin();
         routines.push(crate::platform::Routine {
             name: "mark".into(),
-            offered: false,
             parameters: vec![],
             returns: crate::platform::Returns::Unit,
-            built: None,
-            consumes: false,
         });
         let (mut p, main) = Program::new("main");
         let mark = routines.declare(&mut p, "mark");

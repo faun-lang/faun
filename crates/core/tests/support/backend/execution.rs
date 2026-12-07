@@ -94,7 +94,7 @@ fn passes_managed_products_through_calls_and_matches() {
 #[test]
 fn preserves_managed_fields_across_calls() {
     let (mut machine, main) = Program::new("main");
-    let argument_count = TARGET.routines().declare(&mut machine, "argument_count");
+    let argument_count = programs::declare_argument_count(&mut machine);
     let read = machine.declare("read", &[Class::Cell], &[Class::Word]);
     machine.define(read, |b, args| {
         let shape = b.shape(&[Class::Word]);
@@ -454,7 +454,7 @@ fn preserves_managed_aliases_across_wide_calls() {
 #[test]
 fn counts_arguments() {
     let (mut program, main) = Program::new("main");
-    let argument_count = TARGET.routines().declare(&mut program, "argument_count");
+    let argument_count = programs::declare_argument_count(&mut program);
     let exit = TARGET.routines().declare(&mut program, "exit!");
     program.define(main, |b, _| {
         let count = b.call_one(argument_count, &[]);

@@ -215,7 +215,6 @@ pub(crate) enum Opcode {
     CallResult,
     /// Write a stack argument before a call.
     StoreOutgoing,
-    Write,
     /// Returns the number of bytes moved, or `-errno`.
     WriteFd,
     ReadFd,
@@ -242,7 +241,6 @@ pub(crate) enum Opcode {
     Clock,
     Exit,
     Grow,
-    ReadByte,
     /// The natural runtime's loop over runs of digits, which returns the carry.
     Digits,
     /// IEEE 754 arithmetic on scalar patterns allocated to XMM registers.
@@ -251,6 +249,24 @@ pub(crate) enum Opcode {
 }
 
 impl Opcode {
+    /// The operation that performs a routine, where the generator has one of its
+    /// own for it.
+    pub(crate) fn performing(routine: &str) -> Option<Self> {
+        Some(match routine {
+            "write!" => Self::WriteFd,
+            "read!" => Self::ReadFd,
+            "open!" => Self::OpenAt,
+            "close!" => Self::CloseFd,
+            "random!" => Self::Random,
+            "sleep!" => Self::Sleep,
+            "clock!" => Self::Clock,
+            "exit!" => Self::Exit,
+            "grow" => Self::Grow,
+            "events!" => Self::EpollWait,
+            _ => return None,
+        })
+    }
+
     pub(crate) const fn is_call_area_access(self) -> bool {
         matches!(
             self,
@@ -283,12 +299,12 @@ impl Opcode {
             (Self::Syscall, 5) => Some(Reg::R9),
             // The deadline is divided in place, and `div` reads it there.
             (Self::Sleep, 1) => Some(Reg::Rax),
-            (Self::Write | Self::OpenAt, 0)
+            (Self::OpenAt, 0)
             | (Self::WriteFd | Self::ReadFd | Self::Random | Self::Syscall, 1)
             | (Self::EpollWait, 2) => Some(Reg::Rsi),
-            (Self::Write, 1)
-            | (Self::WriteFd | Self::ReadFd | Self::Syscall, 2)
-            | (Self::EpollWait, 3) => Some(Reg::Rdx),
+            (Self::WriteFd | Self::ReadFd | Self::Syscall, 2) | (Self::EpollWait, 3) => {
+                Some(Reg::Rdx)
+            }
             (
                 Self::WriteFd
                 | Self::ReadFd
@@ -336,7 +352,7 @@ impl Opcode {
             | Self::Sleep
             | Self::Clock
             | Self::Grow => Constraint::Fixed(Reg::Rax),
-            Self::ReadByte | Self::MultiplyHigh => Constraint::Fixed(Reg::Rdx),
+            Self::MultiplyHigh => Constraint::Fixed(Reg::Rdx),
             _ => Constraint::Any,
         }
     }
@@ -436,8 +452,7 @@ impl Opcode {
             // A clock read may call the vDSO's `clock_gettime`, which follows
             // the C calling convention like any call.
             Self::Call | Self::Clock => call,
-            Self::Write
-            | Self::WriteFd
+            Self::WriteFd
             | Self::ReadFd
             | Self::OpenAt
             | Self::CloseFd
@@ -446,17 +461,14 @@ impl Opcode {
             | Self::EpollWait
             | Self::Sleep
             | Self::Exit
-            | Self::Grow
-            | Self::ReadByte => {
+            | Self::Grow => {
                 let scratch = match self {
                     // The target writes the event count of `EpollWait`.
                     Self::Random | Self::EpollWait => RegSet::of(&[Reg::Rdx]),
                     Self::Sleep => RegSet::of(&[Reg::Rdx, Reg::Rsi, Reg::R10]),
-                    Self::Write => RegSet::of(&[Reg::Rax, Reg::Rdi]),
                     Self::OpenAt => RegSet::of(&[Reg::Rdi, Reg::Rdx, Reg::R10]),
                     Self::Exit => RegSet::of(&[Reg::Rax]),
                     Self::Grow => RegSet::of(&[Reg::Rdi, Reg::Rdx, Reg::R10, Reg::R8, Reg::R9]),
-                    Self::ReadByte => RegSet::of(&[Reg::Rax, Reg::Rcx, Reg::Rdi, Reg::Rsi]),
                     _ => RegSet(0),
                 };
                 Effects {
@@ -476,7 +488,6 @@ impl Opcode {
             | Self::Modulo
             | Self::Equal
             | Self::Below
-            | Self::Write
             | Self::WriteFd
             | Self::ReadFd
             | Self::OpenAt
@@ -488,7 +499,6 @@ impl Opcode {
             | Self::Clock
             | Self::Exit
             | Self::Grow
-            | Self::ReadByte
             | Self::FloatNotAbove
             | Self::CountBits
             | Self::Digits
@@ -497,11 +507,9 @@ impl Opcode {
         };
         let scratch = match self {
             Self::Divide | Self::Modulo => RegSet::of(&[Reg::Rdx]),
-            Self::Write => RegSet::of(&[Reg::Rax, Reg::Rdi]),
             Self::OpenAt => RegSet::of(&[Reg::Rdi, Reg::Rdx, Reg::R10]),
             Self::Exit => RegSet::of(&[Reg::Rax]),
             Self::Grow => RegSet::of(&[Reg::Rdi, Reg::Rdx, Reg::R10, Reg::R8, Reg::R9]),
-            Self::ReadByte => RegSet::of(&[Reg::Rax, Reg::Rcx, Reg::Rdi, Reg::Rsi]),
             Self::Digits => RegSet::of(&[Reg::R8, Reg::R9, Reg::R10]),
             _ => RegSet(0),
         };
@@ -1027,7 +1035,6 @@ impl Selected {
         let expected = match inst.opcode {
             Opcode::Constant
             | Opcode::DataAddress
-            | Opcode::ReadByte
             | Opcode::LoadIncoming
             | Opcode::LoadOutgoing
             | Opcode::CallResult => 0,
@@ -1068,8 +1075,7 @@ impl Selected {
             | Opcode::Below
             | Opcode::FloatNotAbove
             | Opcode::Random
-            | Opcode::Sleep
-            | Opcode::Write => 2,
+            | Opcode::Sleep => 2,
             Opcode::WriteFd | Opcode::ReadFd => 3,
             Opcode::Syscall => uses.min(6),
             Opcode::OpenAt | Opcode::Digits | Opcode::EpollWait => 4,
@@ -1082,11 +1088,9 @@ impl Selected {
             ));
         }
         let result_is_valid = match inst.opcode {
-            Opcode::Store
-            | Opcode::Write
-            | Opcode::Exit
-            | Opcode::StoreIncoming
-            | Opcode::StoreOutgoing => inst.result.is_none(),
+            Opcode::Store | Opcode::Exit | Opcode::StoreIncoming | Opcode::StoreOutgoing => {
+                inst.result.is_none()
+            }
             Opcode::Call => true,
             _ => inst.result.is_some(),
         };
@@ -1471,7 +1475,6 @@ fn verify_effects(opcode: Opcode, id: InstId) -> Result<(), String> {
                 effects.memory == Access::Write
             }
             Opcode::Call
-            | Opcode::Write
             | Opcode::WriteFd
             | Opcode::ReadFd
             | Opcode::OpenAt
@@ -1482,8 +1485,7 @@ fn verify_effects(opcode: Opcode, id: InstId) -> Result<(), String> {
             | Opcode::Sleep
             | Opcode::Clock
             | Opcode::Exit
-            | Opcode::Grow
-            | Opcode::ReadByte => {
+            | Opcode::Grow => {
                 effects.control
                     && effects.memory == Access::Unknown
                     && effects.clobbers.contains(Reg::Rax)
@@ -1583,8 +1585,7 @@ fn verify_immediate(inst: Inst, id: InstId) -> Result<(), String> {
                 Immediate::Slot(_)
             )
             | (
-                Opcode::Write
-                    | Opcode::WriteFd
+                Opcode::WriteFd
                     | Opcode::ReadFd
                     | Opcode::OpenAt
                     | Opcode::CloseFd
@@ -1594,7 +1595,6 @@ fn verify_immediate(inst: Inst, id: InstId) -> Result<(), String> {
                     | Opcode::Clock
                     | Opcode::Exit
                     | Opcode::Grow
-                    | Opcode::ReadByte
                     // A conversion that truncates nothing.
                     | Opcode::Convert,
                 Immediate::None
@@ -2345,35 +2345,19 @@ impl Selector<'_> {
                     let opcode = if number.is_some() {
                         Opcode::Syscall
                     } else if let Some(symbol) = callee.external() {
-                        match source.name(symbol) {
-                            "epoll_wait!" => Opcode::EpollWait,
-                            "write_out!" => Opcode::Write,
-                            "write_fd!" => Opcode::WriteFd,
-                            "read_fd!" => Opcode::ReadFd,
-                            "open_at!" => Opcode::OpenAt,
-                            "close!" => Opcode::CloseFd,
-                            "getrandom!" => Opcode::Random,
-                            "sleep!" => Opcode::Sleep,
-                            "clock!" => Opcode::Clock,
-                            "exit!" => Opcode::Exit,
-                            "grow" => Opcode::Grow,
-                            "read_byte!" => Opcode::ReadByte,
-                            other => match Run::ALL.into_iter().find(|run| run.name() == other) {
-                                Some(run) => {
-                                    self.emit(
-                                        block,
-                                        Opcode::Digits,
-                                        results.first().copied(),
-                                        source.values(args),
-                                        Immediate::Run(run),
-                                    );
-                                    continue;
-                                }
-                                None => {
-                                    return Err(format!("x86 has no selected call for `{other}`"));
-                                }
-                            },
+                        let name = source.name(symbol);
+                        if let Some(run) = Run::ALL.into_iter().find(|run| run.name() == name) {
+                            self.emit(
+                                block,
+                                Opcode::Digits,
+                                results.first().copied(),
+                                source.values(args),
+                                Immediate::Run(run),
+                            );
+                            continue;
                         }
+                        Opcode::performing(name)
+                            .ok_or_else(|| format!("x86 has no selected call for `{name}`"))?
                     } else {
                         Opcode::Call
                     };
@@ -2754,7 +2738,7 @@ mod tests {
         assert!(requirements.effects.control);
         assert!(requirements.effects.clobbers.contains(Reg::R11));
 
-        let write = Opcode::Write.requirements();
+        let write = Opcode::WriteFd.requirements();
         assert!(write.effects.clobbers.contains(Reg::Rcx));
         assert!(write.effects.clobbers.contains(Reg::R11));
         assert!(!write.effects.clobbers.contains(Reg::Rsi));

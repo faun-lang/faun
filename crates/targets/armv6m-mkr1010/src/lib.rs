@@ -13,23 +13,9 @@ mod tests;
 
 use faun_core::ir::Program;
 use faun_core::ir::natural::{Heap, WordAccess};
-use faun_core::platform::Routines;
 use faun_core::targets::{Target, write_image};
 use std::io;
 use std::path::{Path, PathBuf};
-
-const PROVIDED: &[&str] = &[
-    "exit!",
-    "heap_start",
-    "heap_bytes",
-    "peek8!",
-    "peek16!",
-    "peek32!",
-    "poke8!",
-    "poke16!",
-    "poke32!",
-    "wait_interrupt!",
-];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Armv6mMkr1010;
@@ -43,8 +29,8 @@ impl Target for Armv6mMkr1010 {
         faun_thumb::WORD_BITS
     }
 
-    fn provides(&self) -> &'static [&'static str] {
-        PROVIDED
+    fn provides(&self, routine: &str) -> bool {
+        faun_thumb::performs(routine)
     }
 
     fn heap(&self) -> Heap {
@@ -57,17 +43,6 @@ impl Target for Armv6mMkr1010 {
 
     fn shifts_by_register(&self) -> bool {
         true
-    }
-
-    fn routines(&self) -> Routines {
-        let mut routines = Routines::builtin()
-            .only(self.provides())
-            .with_word(self.word())
-            .with_address(self.address());
-        for routine in faun_thumb::device_routines() {
-            routines.push(routine);
-        }
-        routines
     }
 
     fn limits(&self, program: &Program) -> Result<(), String> {

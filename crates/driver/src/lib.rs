@@ -10,7 +10,6 @@
 //! targets and back ends, and a target's own tests can run the whole pipeline.
 
 use faun_core::ir;
-use faun_core::platform::Routines;
 use faun_core::targets::{Favour, SymbolTable, Target};
 use faun_frontend::Diagnostic;
 use faun_frontend::platform::Platform;
@@ -18,17 +17,7 @@ use faun_frontend::platform::Platform;
 /// Describes `target` to the frontend.
 #[must_use]
 pub fn platform(target: &dyn Target) -> Platform {
-    platform_for(target.name(), &target.routines())
-}
-
-fn platform_for(name: &str, routines: &Routines) -> Platform {
-    Platform::new(
-        name,
-        routines
-            .all()
-            .filter(|routine| routine.consumes)
-            .map(|routine| routine.name.clone()),
-    )
+    Platform::new(target.name())
 }
 
 /// Optimizes Barb from the frontend for `target`.
@@ -73,11 +62,12 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use faun_core::platform::Routines;
 
     #[test]
     fn lowers_entry_to_machine_ir() {
         let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/examples/main.fn");
-        let platform = platform_for("x86_64-linux", &Routines::builtin());
+        let platform = Platform::new("x86_64-linux");
         let program = faun_frontend::lower_to_barb(&entry, &platform).unwrap();
         for bits in [16, 32, 64] {
             let routines = Routines::builtin().with_word(bits);

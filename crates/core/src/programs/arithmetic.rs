@@ -369,8 +369,7 @@ pub fn doubles_then_reads_the_same_number() -> Program {
 #[must_use]
 pub fn preserves_host_count() -> Program {
     let (mut program, main) = Program::new("main");
-    let argument_count =
-        crate::platform::Routines::builtin().declare(&mut program, "argument_count");
+    let argument_count = super::declare_argument_count(&mut program);
     program.define(main, |b, _| {
         let argc = b.call_one(argument_count, &[]);
         let two = b.constant(Class::Word, 2);

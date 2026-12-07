@@ -62,7 +62,7 @@ control! : (Handle, Nat, Nat) -> Nat
 poller! : Nat -> Nat
 watch! : (Handle, Nat, Handle, List(U8)) -> Nat
 events! : (Handle, Nat, Nat) -> (List(U8), Nat)
-signal_mask! : (Nat, List(U8), Nat, Nat) -> Nat
+signal_mask! : (Nat, List(U8)) -> Nat
 signal_fd! : (Nat, List(U8), Nat) -> Nat
 
 # No error is more than 4095, so an answer that near the top of a word is one.
@@ -250,7 +250,7 @@ stopping = 1
 # descriptor they are read from.
 catch_stops! : Handle -> Result(Stops, Nat)
 catch_stops!(watcher) -> (
-  signal_mask!(0, stop_signals, 0, 8)
+  signal_mask!(0, stop_signals)
   answer = signal_fd!(18446744073709551615, stop_signals, 526336)
   caught!(watcher, opened(answer))
 )
@@ -261,7 +261,7 @@ caught!(watcher, Ok(signals)) -> (
   Ok(Stops(signals))
 )
 caught!(_, Err(code)) -> (
-  signal_mask!(1, stop_signals, 0, 8)
+  signal_mask!(1, stop_signals)
   Err(code)
 )
 
@@ -273,7 +273,7 @@ Stops : [Stops(Handle)].(
   close!(Stops(signals)) -> (
     signals.read!(256)
     signals.close!()
-    signal_mask!(1, stop_signals, 0, 8)
+    signal_mask!(1, stop_signals)
     {}
   )
 )

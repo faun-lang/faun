@@ -2,54 +2,18 @@
 
 use crate::assembler::Literal;
 use crate::select::Operation;
-use faun_core::ir::{Class, Width};
-use faun_core::platform::{Parameter, Returns, Routine};
+use faun_core::ir::Width;
 
-/// The routines a host module drives a device with.
+/// The operation that performs a routine.
 ///
 /// `peek8!` to `poke32!` each read or write one register once, at its own
 /// width. `wait_interrupt!` returns once an interrupt is pending. No handler
 /// runs: a target masks interrupts where a program starts, and the program
 /// reads what happened from the device that asked.
-#[must_use]
-pub fn device_routines() -> Vec<Routine> {
-    let word = Parameter::Scalar(Class::Word);
-    [
-        ("8", Class::fixed(8)),
-        ("16", Class::fixed(16)),
-        ("32", Class::Word),
-    ]
-    .into_iter()
-    .flat_map(|(bits, class)| {
-        [
-            device_routine(format!("peek{bits}!"), vec![word], Returns::Value(class)),
-            device_routine(format!("poke{bits}!"), vec![word, word], Returns::Unit),
-        ]
-    })
-    .chain([device_routine(
-        "wait_interrupt!".to_owned(),
-        Vec::new(),
-        Returns::Unit,
-    )])
-    .collect()
-}
-
-const fn device_routine(name: String, parameters: Vec<Parameter>, returns: Returns) -> Routine {
-    Routine {
-        name,
-        offered: true,
-        parameters,
-        returns,
-        built: None,
-        consumes: false,
-    }
-}
-
-/// Acceptance checks every routine against what the target provides.
-pub(crate) fn operation(name: &str) -> Operation {
+pub(crate) fn operation(routine: &str) -> Option<Operation> {
     let load = |width| Operation::Load { width, offset: 0 };
     let store = |width| Operation::Store { width, offset: 0 };
-    match name {
+    Some(match routine {
         "peek8!" => load(Width::Byte),
         "peek16!" => load(Width::Bits16),
         "peek32!" => load(Width::Word),
@@ -60,6 +24,12 @@ pub(crate) fn operation(name: &str) -> Operation {
         "heap_bytes" => Operation::Constant(Literal::HeapBytes),
         "wait_interrupt!" => Operation::WaitForInterrupt,
         "exit!" => Operation::Exit,
-        other => unreachable!("acceptance rejects the routine `{other}`"),
-    }
+        _ => return None,
+    })
+}
+
+/// Whether the generator performs `routine`.
+#[must_use]
+pub fn performs(routine: &str) -> bool {
+    operation(routine).is_some()
 }

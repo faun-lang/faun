@@ -28,11 +28,11 @@ impl Host for Observer {
     ) -> Result<HostResult, evaluate::Error> {
         self.calls.push(name.to_owned());
         match name {
-            "write_out!" => {
-                let address = u64::try_from(word(&args[0].to_bytes_le())).unwrap();
-                let len = word(&args[1].to_bytes_le());
+            "write!" => {
+                let address = u64::try_from(word(&args[1].to_bytes_le())).unwrap();
+                let len = word(&args[2].to_bytes_le());
                 self.bytes.extend_from_slice(memory.read(address, len)?);
-                Ok(HostResult::Return(vec![]))
+                Ok(HostResult::Return(vec![args[2].clone()]))
             }
             "exit!" => Ok(HostResult::Halt(args.to_vec())),
             "argument_count" => Ok(HostResult::Return(vec![self.arguments.into()])),

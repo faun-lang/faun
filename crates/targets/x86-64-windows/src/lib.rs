@@ -29,8 +29,10 @@ impl Target for X86_64Windows {
         faun_x86_64::WORD_BITS
     }
 
-    fn provides(&self) -> &'static [&'static str] {
-        faun_core::targets::WINDOWS
+    fn provides(&self, routine: &str) -> bool {
+        // The generator's `events!` is Linux's.
+        routine != "events!"
+            && (faun_x86_64::performs(routine) || system::number(routine).is_some())
     }
 
     /// A process is given the low 47 bits of address.

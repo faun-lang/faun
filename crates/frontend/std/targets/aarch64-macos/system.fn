@@ -62,7 +62,7 @@ control! : (Handle, Nat, Nat) -> Nat
 poller! : Nat -> Nat
 watch! : (Handle, Nat, Nat, List(U8)) -> Nat
 events! : (Handle, Nat, Nat) -> (List(U8), Nat)
-signal_action! : (Nat, List(U8), Nat) -> Nat
+signal_action! : (Nat, List(U8)) -> Nat
 
 # No error is more than 4095, so an answer that near the top of a word is one.
 outcome : Nat -> Result(Nat, Nat)
@@ -275,8 +275,8 @@ signal = 65530
 # kqueue hears of a signal that is ignored, and by no descriptor.
 catch_stops! : Handle -> Result(Stops, Nat)
 catch_stops!(watcher) -> (
-  signal_action!(2, ignored, 0)
-  signal_action!(15, ignored, 0)
+  signal_action!(2, ignored)
+  signal_action!(15, ignored)
   watch!(watcher, 0, 0, kevent(2, signal).concat(kevent(15, signal)))
   Ok(Stops)
 )
@@ -286,8 +286,8 @@ Stops : [Stops].(
   # Let it be stopped again.
   close! : Stops -> {}
   close!(_) -> (
-    signal_action!(2, defaulted, 0)
-    signal_action!(15, defaulted, 0)
+    signal_action!(2, defaulted)
+    signal_action!(15, defaulted)
     {}
   )
 )

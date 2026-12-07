@@ -1,7 +1,7 @@
 use super::{
-    Binary, BufferSlice, BuiltRoutine, CallSite, Callee, Carried, Class, Fact, Known, Locals,
-    LoweredValue, Lowering, PrependOrder, Relation, ReturnValue, ValueId, below, bits_counted, met,
-    sequence_run, width,
+    Binary, BufferSlice, CallSite, Callee, Carried, Class, Fact, Known, Locals, LoweredValue,
+    Lowering, PrependOrder, Relation, ReturnValue, ValueId, below, bits_counted, met, sequence_run,
+    width,
 };
 use crate::ir::Builder;
 
@@ -173,37 +173,30 @@ impl Lowering<'_> {
                     order,
                 ));
             }
-            Callee::External {
-                id,
-                routine,
-                host_args,
-            } => {
+            Callee::External { id, routine } => {
                 let call = CallSite {
                     function,
                     arguments,
                 };
-                let args = self.outside_arguments(b, call, locals, statics, host_args);
-                (b.call(*id, &args), routine.result_class())
-            }
-            Callee::Built {
-                routine,
-                built,
-                primitive,
-            } => {
-                let call = CallSite {
-                    function,
-                    arguments,
-                };
-                let built = BuiltRoutine {
-                    routine,
-                    implementation: built,
-                    primitive: *primitive,
-                };
-                let results = self.built(b, call, locals, statics, built);
+                let results = self.outside(b, call, locals, statics, (*id, routine));
                 if !routine.can_return() {
                     return ReturnValue::Never;
                 }
-                (results, None)
+                (results, routine.result_class())
+            }
+            &Callee::Argument(array) => {
+                let call = CallSite {
+                    function,
+                    arguments,
+                };
+                (vec![self.argument(b, call, locals, array)], None)
+            }
+            &Callee::CommandUnit(string) => {
+                let call = CallSite {
+                    function,
+                    arguments,
+                };
+                (vec![self.command_unit(b, call, locals, string)], None)
             }
             Callee::Inline { params, returns } => {
                 let mut args = self.call_arguments(function, arguments, locals);

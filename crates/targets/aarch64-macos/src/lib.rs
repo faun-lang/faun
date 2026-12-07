@@ -43,10 +43,8 @@ impl Target for Aarch64Macos {
         47
     }
 
-    /// The host provides what Linux provides, but the poller uses `kqueue`
-    /// and `kevent` here.
-    fn provides(&self) -> &'static [&'static str] {
-        faun_core::targets::LINUX
+    fn provides(&self, routine: &str) -> bool {
+        select::performs(routine)
     }
 
     /// Every `AArch64` processor has scalar binary32 and binary64
