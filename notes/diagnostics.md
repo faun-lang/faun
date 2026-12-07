@@ -2,17 +2,9 @@
 
 An error says what is wrong with the reader's code and what to type
 instead. Every error is built from the same few sentences, so a reader who
-has seen one can predict the next.
-
-```
-error: this binding cannot contain alternatives
- --> main.fn:4:3
-  |
-4 |   (A(x) | B(x)) = value
-  |   ^^^^^^^^^^^^^
-  |
-  = help: test the value: `value is (A(x) | B(x)) else return …`
-```
+has seen one can predict the next. Every message the compiler writes is
+beside the program that gets it, in `crates/cli/tests/refused` and
+`crates/cli/tests/warned`.
 
 ## The parts
 
@@ -63,7 +55,7 @@ what deserves one.
    expected by `f`". Where the compiler acts, call it "the compiler".
 3. **One clause, at most one "but".** A second fact is a note.
 4. **Lowercase first letter, no full stop.** Join a help to its code with
-   a colon: "group the alternatives: `x is (A | B)`".
+   a colon.
 5. **Code in backticks, as the reader wrote it.** `a`, never `'a672`.
 6. **Cannot, not "may not", "must not" or "is not allowed to".** Not
    "illegal", "invalid" or "bad": say what is wrong.
@@ -85,18 +77,10 @@ what deserves one.
 
 ## Words
 
-The standard words of [STYLE.md](../STYLE.md#names) apply. A message also
-writes:
-
-| Write         | Not                          |
-| ------------- | ---------------------------- |
-| on every path | on every way it goes on      |
-| returns early | leaves                       |
-| infers        | decides                      |
-| needs         | requires, wants              |
-| takes         | expects, accepts (arguments) |
-| catch-all     | one that catches the rest    |
-| group         | bracket                      |
+The standard words of [STYLE.md](../STYLE.md#names) apply. A message
+also writes "needs" and not "requires" or "wants", and "takes" and not
+"expects" or "accepts" for arguments. The test of the rejected programs
+lists the words no message uses.
 
 Faun's own terms keep their names: clause, tag, row, effect, section,
 guard, arm, numeral. A declared type has constructors, and a row has tags.
@@ -110,10 +94,8 @@ expression or the definition that the pass was reading.
 
 ## Where the words are
 
-A stage reports an enum of facts, and one file beside it turns them into
-sentences, so a stage's wording is read and edited in one place.
-`crates/frontend/src/resolve/errors.rs` is the pattern to copy. Convert
-another stage when its messages are next reworded.
+A stage reports facts, and one place beside it turns them into sentences,
+so a stage's wording is read and edited in one place.
 
 Each rejected program in `crates/cli/tests/refused` has an `.err` file with
 its whole output. Those whose syntax is wrong are in `refused_syntax`, and
