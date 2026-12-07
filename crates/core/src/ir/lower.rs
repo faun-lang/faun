@@ -253,15 +253,15 @@ fn entry_parameters(
     let arguments = params.windows(3).position(|run| {
         run == [
             NamedParameter {
-                name: "args.0".to_owned(),
+                name: "passed.0".to_owned(),
                 class: Class::Buffer,
             },
             NamedParameter {
-                name: "args.1".to_owned(),
+                name: "passed.1".to_owned(),
                 class: Class::Word,
             },
             NamedParameter {
-                name: "args.2".to_owned(),
+                name: "passed.2".to_owned(),
                 class: Class::Word,
             },
         ]
@@ -517,7 +517,7 @@ fn declare<'a>(
                     ));
                 }
                 if let Some(built) = &required.built {
-                    let (Built::Put(through) | Built::Read(through)) = built;
+                    let (Built::Put(through) | Built::Read(through) | Built::Stop(through)) = built;
                     let Some(primitive) = routines.get(through) else {
                         return Err(format!(
                             "the target does not provide `{through}`, which `{outside}` requires"
@@ -526,7 +526,10 @@ fn declare<'a>(
                     callees.push(Callee::Built {
                         routine: required,
                         built,
-                        primitive: primitive.declare(machine),
+                        primitive: match built {
+                            Built::Stop(_) => stopping(machine, primitive),
+                            Built::Put(_) | Built::Read(_) => primitive.declare(machine),
+                        },
                     });
                     continue;
                 }
@@ -561,6 +564,21 @@ fn out_of_room(machine: &mut Program) -> FunctionId {
         b.call(exit, &[status]);
     });
     fail
+}
+
+/// A routine that writes to standard error through `write` and ends the
+/// program.
+fn stopping(machine: &mut Program, write: &Routine) -> FunctionId {
+    let write = write.declare(machine);
+    let exit = machine.external("exit!", &[Class::Word], super::Returns::Never);
+    let stop = machine.declare_never("stop", &[Class::Address, Class::Word]);
+    machine.define(stop, |b, args| {
+        let standard_error = b.constant(Class::Word, 2);
+        b.call(write, &[standard_error, args[0], args[1]]);
+        let status = b.constant(Class::Word, 1);
+        b.call(exit, &[status]);
+    });
+    stop
 }
 
 /// Reaching this routine means the reachability analysis was wrong.

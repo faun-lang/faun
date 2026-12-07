@@ -6,13 +6,26 @@
 
 import nat {Succ}
 import hosts.common {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
+import hosts.windows_arguments {arguments}
 import hosts.windows_path {located}
 import bounds {Printable}
 
 export {Host, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, WallClock, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
 
-# The arguments the program was run with, its own name first.
-Host : {args: List(Str)}.(
+# Windows passes no separate arguments, so a `Host` holds nothing to read.
+Host : {}.(
+  # The arguments the program was run with as text, its own name first. The
+  # program ends with an error where they are not valid UTF-16.
+  args : Host -> List(Str)
+  args(_) -> (
+    # No command line is as long as 65536 bytes.
+    (command, _) = command_line(65536)
+    arguments(command) is (
+      Ok(texts) then texts
+      Err(_) then stop("error: the command line is not valid UTF-16\n".to_utf8())
+    )
+  )
+
   # Finish with `status`: zero is done, and anything else says what went
   # wrong. A status is a byte, which is all of one every target keeps.
   exit! : (Host, U8) -> []
@@ -238,6 +251,13 @@ sleeping!(clock, deadline) -> (
 # of Windows for any other. Only this module makes one, so no
 # number a program evaluated can be passed to a routine as one.
 Fd : [Fd(U32)]
+
+# These do nothing but answer, so their names have no `!`, and one whose
+# answer nothing reads is not asked. `stop` has no answer: it ends the program
+# with status one after writing its bytes on standard error, as running out of
+# memory would end it.
+stop : List(U8) -> []
+command_line : Nat -> (List(U8), Nat)
 
 # These routines return a byte count, a handle, or an error decoded by
 # `outcome`. A read returns its own buffer. A path is UTF-16, passed with its

@@ -79,30 +79,7 @@ impl Lowering<'_> {
     ) -> Vec<ValueId> {
         let carried = self.call_parameter_atoms(call, built.routine);
         match built.implementation {
-            Built::Put(_) => {
-                let mut args = Vec::with_capacity(carried.len() + 1);
-                let mut buffers = Vec::new();
-                for (&RoutineArgument { atom, ty }, takes) in
-                    carried.iter().zip(&built.routine.parameters)
-                {
-                    match takes {
-                        Parameter::Scalar(_) => args.push(Self::scalar(locals, atom)),
-                        Parameter::StaticBytes | Parameter::Bytes | Parameter::Address => {
-                            let bytes = self.byte_element(ty);
-                            let run = self.run(b, atom, locals, statics, bytes);
-                            args.extend([run.address, run.len].into_iter().take(takes.width()));
-                            buffers.extend(run.buffer);
-                        }
-                    }
-                }
-                let result = b.call_one(built.primitive, &args);
-                // The buffer must stay live until the primitive finishes
-                // reading.
-                for buffer in buffers {
-                    b.keep(buffer);
-                }
-                vec![result]
-            }
+            Built::Put(_) | Built::Stop(_) => self.put(b, &carried, locals, statics, built),
             Built::Read(_) => {
                 let [leading @ .., RoutineArgument { atom: count, .. }] = &carried[..] else {
                     unreachable!("a read routine must take a byte count as its final argument");
@@ -116,6 +93,41 @@ impl Lowering<'_> {
                 Self::filled(b, built.primitive, &leading, count, bytes).to_vec()
             }
         }
+    }
+
+    fn put(
+        &self,
+        b: &mut Builder,
+        carried: &[RoutineArgument],
+        locals: &Locals,
+        statics: &[Option<Fact>],
+        built: BuiltRoutine<'_>,
+    ) -> Vec<ValueId> {
+        let mut args = Vec::with_capacity(carried.len() + 1);
+        let mut buffers = Vec::new();
+        for (&RoutineArgument { atom, ty }, takes) in carried.iter().zip(&built.routine.parameters)
+        {
+            match takes {
+                Parameter::Scalar(_) => args.push(Self::scalar(locals, atom)),
+                Parameter::StaticBytes | Parameter::Bytes | Parameter::Address => {
+                    let bytes = self.byte_element(ty);
+                    let run = self.run(b, atom, locals, statics, bytes);
+                    args.extend([run.address, run.len].into_iter().take(takes.width()));
+                    buffers.extend(run.buffer);
+                }
+            }
+        }
+        if !built.routine.can_return() {
+            b.call(built.primitive, &args);
+            return Vec::new();
+        }
+        let result = b.call_one(built.primitive, &args);
+        // The buffer must stay live until the primitive finishes
+        // reading.
+        for buffer in buffers {
+            b.keep(buffer);
+        }
+        vec![result]
     }
 
     /// The authority and erased arguments take no machine slots.

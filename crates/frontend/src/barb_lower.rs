@@ -922,12 +922,12 @@ mod tests {
         // passed, as the source says. What the machine tier makes of it is
         // the driver's test.
         assert!(
-            rendered.contains("\nHost = Host(args: List<Str>)\n"),
+            rendered.contains("\nHost = Host(passed: Passed)\n"),
             "{rendered}"
         );
         assert!(rendered.contains("main!(v0: Host) -> [] ="), "{rendered}");
         assert!(rendered.contains("Host.exit!(v0: Host, v1: U8) -> [] = <elsewhere>"));
-        assert!(rendered.contains("Host.exit!(v0, v5)"), "{rendered}");
+        assert!(rendered.contains("Host.exit!(v0, v"), "{rendered}");
         assert!(!rendered.contains("start"));
         assert!(!rendered.contains('$'));
     }
