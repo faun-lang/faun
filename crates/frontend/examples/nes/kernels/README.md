@@ -30,7 +30,7 @@ Both sides leave the same answers.
 | count  | 886,621       | 1,013,510   | 1.14  | 2.42     | 72         |
 | find   | 449,956       | 748,860     | 1.66  | 4.24     | 3,360      |
 | move   | 146,035       | 386,773     | 2.65  | 11.67    | 3,790      |
-| touch  | 85,093        | 410,589     | 4.83  | 5.17     | 565        |
+| touch  | 85,093        | 379,227     | 4.46  | 5.17     | 512        |
 | glide  | 42,983        | 351,007     | 8.17  | 11.79    | 3,582      |
 
 NESFab was 1.8 built as it comes, which uses the 6502's unofficial
@@ -55,7 +55,7 @@ What is left:
   function called each frame, which keeps what it is handed in its frame.
 - **touch** walks its boxes by a count of sixteen bits, since a fold does
   not know how long its list is, so each box's address is worked out
-  afresh: 270 cycles a box to NESFab's 53. A pointer stepped from box to
+  afresh: 240 cycles a box to NESFab's 53. A pointer stepped from box to
   box would do.
 - **glide** is 150 cycles a thing to NESFab's 27. NESFab keeps each field
   of every thing in an array of its own at an address known before the

@@ -1348,6 +1348,44 @@ fn push_after_dropping_past_end() {
     }
 }
 
+/// A known divisor becomes a multiplication, and equality asked through an
+/// order becomes equality alone.
+#[test]
+fn constant_division_and_equality() {
+    let package = support::Package::new(
+        "constant-division",
+        "whole : Nat -> Bool
+         whole(n) -> n / 3 * 3 + n % 3 == n & n % 3 < 3
+           & n / 7 * 7 + n % 7 == n & n % 7 < 7
+           & n / 10 * 10 + n % 10 == n & n % 10 < 10
+           & n / 27 * 27 + n % 27 == n & n % 27 < 27
+
+         bytes : List(U8)
+         bytes = ['a', 'b', 'c', 'b']
+
+         main! : Host -> []
+         main!(host) -> (
+           count = host.args.len() * 300
+           small = List.range(count).all(|n| whole(n % 300))
+           large = List.range(count).all(|n| whole(n * 1000003))
+           same = List.range(count).count(|n| bytes.get(n % 5) == Ok('b'))
+           different = List.range(count).count(|n| bytes.get(n % 5) != Ok('b'))
+           host.println!(\"${small} ${large} ${same / host.args.len()} ${different / host.args.len()}\")
+           host.exit!(0)
+         )",
+    );
+    // It is too large for the 6502.
+    for target in ["x86_64-linux", "wasm32-wasi"] {
+        let Ran {
+            status,
+            stdout: printed,
+            stderr: error,
+        } = support::faun(&["run", "--target", target], &package.entry(), &[], b"");
+        assert_eq!(status, Some(0), "{target}: {error}");
+        assert_eq!(printed, "True True 120 180\n", "{target}");
+    }
+}
+
 /// A read returns a count or `-errno` beside its bytes; cutting an error's
 /// high bits off would leave it a count of zero, the end.
 #[test]
