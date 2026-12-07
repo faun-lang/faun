@@ -105,6 +105,7 @@ fn prepare_pass<'a>(
     let owned = ownership::owned_parameters(source);
     let chunks = (!plan.constructors.is_empty()).then(|| Chunks::append(output, &library, &plan));
     let unique = super::uniqueness::unique(source, &owned, &|shape| shapes.plain(shape));
+    let reserved = super::reserved::reserved(source, &|shape| shapes.plain(shape));
     Ok(Pass {
         reuse: reuse(source, &library, &shapes, &plan),
         blocks: RefCell::default(),
@@ -127,6 +128,7 @@ fn prepare_pass<'a>(
         divisors,
         values: vec![Cell::new(None); source.values_count()],
         unique,
+        reserved,
     })
 }
 

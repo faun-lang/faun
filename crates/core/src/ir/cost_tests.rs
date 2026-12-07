@@ -146,10 +146,10 @@ fn matches_list_round_trip_cost() {
     assert_eq!(
         cost(&round_trip(100)),
         Cost {
-            allocations: 5,
+            allocations: 1,
             retains: 0,
-            releases: 7,
-            stored_bytes: 750,
+            releases: 3,
+            stored_bytes: 280,
         }
     );
 }

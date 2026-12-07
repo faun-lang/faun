@@ -4,6 +4,7 @@ use super::{
     Terminator, Unit, ValueId, Width, Word, always_small, cell, constant_factor, helper_for,
     managed, natural, region, representation, sequence, word,
 };
+use crate::ir::reserved::{Counted, End};
 use crate::ir::reuse::{Reuse, Site};
 use crate::ir::{BufferMove, BufferPosition, BufferSlice, Relation};
 use std::{
@@ -81,6 +82,7 @@ pub(super) struct Pass<'a> {
     /// Which replacements write a buffer nothing else holds, and which
     /// loops make theirs one on entry.
     pub(super) unique: crate::ir::uniqueness::Unique,
+    pub(super) reserved: crate::ir::reserved::Reserved,
     /// Which cells are built in the block of one given up.
     pub(super) reuse: Reuse,
     /// The block kept at each place a cell is given up, as a word, which is
@@ -489,6 +491,68 @@ impl Pass<'_> {
         initial
     }
 
+    /// A counted loop's first state, its list made a buffer nothing else
+    /// holds with room for every element the loop is to write.
+    fn reserved_on_entry(
+        &self,
+        b: &mut Builder,
+        body: RegionId,
+        mut initial: Vec<ValueId>,
+    ) -> Vec<ValueId> {
+        let Some(&Counted {
+            sequence: at,
+            count,
+            end,
+            shape,
+        }) = self.reserved.loops.get(&body)
+        else {
+            return initial;
+        };
+        let sequences = self
+            .sequences
+            .as_ref()
+            .expect("buffer helpers were requested");
+        let (start, len) = (word(b, initial[at + 1]), word(b, initial[at + 2]));
+        let count = word(b, initial[count]);
+        let sequence = BufferSlice::new(initial[at], start, len);
+        let [room, front] = sequences.reserved(b, self.shapes.packed(shape), sequence, count, end);
+        initial[at] = room;
+        initial[at + 1] = if b.class(initial[at + 1]) == Class::Word {
+            front
+        } else {
+            b.convert(b.class(initial[at + 1]), front)
+        };
+        initial
+    }
+
+    /// One element written at `end` of a sequence a counted loop made room
+    /// for before it began.
+    fn write_reserved(
+        &self,
+        b: &mut Builder,
+        BufferSlice { buffer, start, len }: BufferSlice,
+        end: End,
+        shape: ShapeId,
+        claimed: &[ValueId],
+    ) -> Vec<ValueId> {
+        let packed = self.shapes.packed(shape);
+        let sequences = self
+            .sequences
+            .as_ref()
+            .expect("buffer helpers were requested");
+        let (front, at) = match end {
+            End::Front => {
+                let one = b.constant(Class::Word, 1);
+                let front = b.binary(Binary::Sub, start, one);
+                (front, front)
+            }
+            End::Back => (start, b.binary(Binary::Add, start, len)),
+        };
+        let element = sequences.element(b, buffer, packed.size, at);
+        Self::store_leaves(b, Payload::new(element, 0), packed, claimed);
+        vec![buffer, front]
+    }
+
     /// Read one leaf of element `start` of a buffer, holding a claim to it.
     fn buffer_field(
         &self,
@@ -886,6 +950,10 @@ impl Pass<'_> {
                 let buffer = v(operands[0]);
                 let (start, len) = (word(b, v(operands[1])), word(b, v(operands[2])));
                 let claimed: Vec<_> = operands[3..].iter().map(|&old| v(old)).collect();
+                if self.reserved.written.contains(&results[0]) {
+                    let sequence = BufferSlice::new(buffer, start, len);
+                    return self.write_reserved(b, sequence, End::Front, shape, &claimed);
+                }
                 return self
                     .push(b, BufferSlice::new(buffer, start, len), shape, &claimed)
                     .to_vec();
@@ -895,6 +963,10 @@ impl Pass<'_> {
                 let buffer = v(operands[0]);
                 let (start, len) = (word(b, v(operands[1])), word(b, v(operands[2])));
                 let claimed: Vec<_> = operands[3..].iter().map(|&old| v(old)).collect();
+                if self.reserved.written.contains(&results[0]) {
+                    let sequence = BufferSlice::new(buffer, start, len);
+                    return self.write_reserved(b, sequence, End::Back, shape, &claimed);
+                }
                 return self
                     .append(b, BufferSlice::new(buffer, start, len), shape, &claimed)
                     .to_vec();
@@ -1192,6 +1264,7 @@ impl Pass<'_> {
                     })
                     .collect();
                 let initial = self.owned_on_entry(b, body, initial);
+                let initial = self.reserved_on_entry(b, body, initial);
                 return b.loop_(&initial, &classes(), |b, params| {
                     self.region(b, body, params);
                 });
