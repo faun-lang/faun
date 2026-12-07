@@ -237,6 +237,7 @@ impl<'a> Specializer<'a> {
         let clauses = match &function.definition {
             t::Definition::External(provider) => {
                 return Ok(Function {
+                    captured: 0,
                     key: key.clone(),
                     site: function.site(),
                     definition: Definition::External(*provider),
@@ -272,6 +273,7 @@ impl<'a> Specializer<'a> {
             )?);
         }
         Ok(Function {
+            captured: 0,
             key: key.clone(),
             site: function.site(),
             definition: Definition::Body(specialized),

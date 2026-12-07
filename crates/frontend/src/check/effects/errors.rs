@@ -2,6 +2,10 @@
 
 use crate::diagnostic::{Advised, Unplaced};
 
+pub(crate) const CALLBACK_NOTE: &str = "only a parameter whose name ends in `!` takes an effect";
+pub(crate) const CALLBACK_HELP: &str =
+    "pass it to a definition with such a parameter, such as `List.each!`";
+
 pub(super) enum EffectError {
     /// Another clause names the same parameter `marked`, with a `!`.
     UnmarkedCallback {
@@ -89,13 +93,9 @@ fn in_pure_code(effect: &str, by: EffectUse, code: &PureCode) -> Unplaced {
                 ))
         }
         PureCode::Lambda => {
-            let help = match by {
-                EffectUse::Call => "move the call to a definition whose name ends in `!`",
-                EffectUse::Pass => "pass it in a definition whose name ends in `!`",
-            };
             Unplaced::from(format!("this lambda cannot {verb} the effect `{effect}`"))
-                .note("a lambda is pure")
-                .help(help)
+                .note(CALLBACK_NOTE)
+                .help(CALLBACK_HELP)
         }
     }
 }

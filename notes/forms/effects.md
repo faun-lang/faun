@@ -11,7 +11,7 @@ modules to add next is brainstormed in [effects](../effects/README.md).
 
 An effect is a call of a name ending `!`. A definition that calls one is
 named with `!` too; one without `!` is pure, and calling an effect from it,
-or from a lambda, is rejected:
+or from a lambda passed to it, is rejected:
 
 ```text
 error: `greet` cannot call the effect `println!`
@@ -161,7 +161,7 @@ capability passed down every call on the way. Pass the narrowest one, as
 ### Why no effect handlers, IO monad, effect polymorphism or `async`?
 
 Each needs functions as values, and Faun's are second class: a callback is
-passed straight into a call and never held, and a lambda is pure.
+passed straight into a call and never held.
 
 - **Handlers** capture the rest of a computation as a continuation, a
   suspended function value that Faun has no way to hold, and would have to
@@ -176,22 +176,24 @@ passed straight into a call and never held, and a lambda is pure.
 
 What Faun does allow is narrower than effect polymorphism: an **effectful
 callback**. An effect may take a parameter named with a `!`, as
-`each!(list, context, visit!)` takes `visit!`, and calls it as it calls any
-effect, on a line of its own, in order. An effect hands one on: a named
-effect, `each!(words, out, shout!)`, or a callback it was itself passed. A
-pure definition takes no such parameter and forwards no effect, a lambda
-stays pure, and an effect goes only where its callee names the parameter
-with a `!`, which is checked once every call names its callee: `map(words,
-shout!)` is refused, since `map` is free to call its function once, twice
-or not at all. After specialization a callback is a direct call of the
+`each!(list, visit!)` takes `visit!`, and calls it as it calls any effect,
+on a line of its own, in order. An effect hands one on: a named effect,
+`each!(words, shout!)`, a callback it was itself passed, or a lambda that
+uses an effect, `each!(words, |word| out.println!(word))`. A pure function
+may be passed there too. A pure definition takes no such parameter and
+forwards no effect, and an effect goes only where its callee names the
+parameter with a `!`, which is checked once every call names its callee:
+`map(words, shout!)` is refused, since `map` is free to call its function
+once, twice or not at all. A callback is itself passed no effect, since its
+type does not name its parameters. After specialization a callback is a direct call of the
 effect it was, so the rest of the reasoning above holds as written:
 every effectful call names its callee, and loans are read from bodies.
 
-A callback is passed what it needs, a capability or a resource it
-borrows, by the effect calling it, as `each!` hands `visit!` its
-`context`, since a lambda can carry none. So `with_file!(name, files,
-use!)` can be written, where it could not before; there is still no
-effectful `map`, since a pure walk stays pure.
+A lambda reads the capabilities and files around it, so `each!` hands
+`visit!` nothing but the element. It borrows a file it captures and never
+closes or returns it, since whatever calls the lambda may call it any
+number of times. `with_file!(name, files, use!)` can be written; there is
+still no effectful `map`, since a pure walk stays pure.
 
 ### Why linear resources instead of destructors or RAII?
 
@@ -292,6 +294,10 @@ The cost is that a failed print stays silent where nothing looks at it.
   decided.
 - **2026-12-06:** with warnings built, a dropped `Result` came to get one,
   except from printing.
+- **2026-12-07:** a lambda passed for a parameter named with a `!` came to
+  call effects, and `List.each!` lost the `context` it had carried for want
+  of that. The same day an effect passed on to a callback was refused: a pure
+  function passed for that callback had been able to call it.
 
 ## Related
 

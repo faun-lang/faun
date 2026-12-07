@@ -1,8 +1,8 @@
-error: this lambda cannot pass the effect `run!`
- --> a_lambda_passes_no_effect.fn:4:29
+error: `map` cannot take a lambda that uses the effect `shout!`
+ --> a_lambda_passes_no_effect.fn:5:27
   |
-4 | go!(xs) -> xs.map(|x| x.map(run!))
-  |                             ^^^^
+5 | go!(groups) -> groups.map(|words| words.map(shout!))
+  |                           ^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = note: a lambda is pure
-  = help: pass it in a definition whose name ends in `!`
+  = note: only a parameter whose name ends in `!` takes an effect
+  = help: pass it to a definition with such a parameter, such as `List.each!`

@@ -8,22 +8,22 @@
 //! would be held. Where that is outside the package, in a definition it
 //! depends on, the package's call that passed the function on is blamed.
 //!
-//! An effectful function, a named effect or a callback an effect was
-//! passed, goes only where its callee names the parameter with a `!`, so it
+//! An effectful function, a named effect, a callback an effect was passed or
+//! a lambda that uses either, goes only where its callee names the parameter with a `!`, so it
 //! is called as an effect there and never where a pure function is free to
 //! call it once, twice or not at all.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::collections::VecDeque;
 
-use crate::ModuleId;
-use crate::check::FUNCTION_USE_NOTE;
+use crate::check::{CALLBACK_HELP, CALLBACK_NOTE, FUNCTION_USE_NOTE};
 use crate::context::Context;
 use crate::diagnostic::{Advised, PassError};
 use crate::hir::LocalId;
 use crate::specialize::{
     Clause, Definition, Expr, ExprKind, FunctionKey, Pattern, Program, TypeKind,
 };
+use crate::{ModuleId, Symbol};
 
 /// Reject the first function value held anywhere but a call's argument,
 /// and the first effectful one passed to a parameter that is no callback.
@@ -67,8 +67,7 @@ fn callback_parameters(program: &Program) -> HashMap<&FunctionKey, HashSet<usize
 }
 
 /// The first effectful function `clause` hands to a parameter its callee
-/// does not take one at: a named effect, or a callback the clause was
-/// itself passed.
+/// does not take one at.
 fn misplaced_in(
     clause: &Clause,
     callbacks: &HashMap<&FunctionKey, HashSet<usize>>,
@@ -77,47 +76,74 @@ fn misplaced_in(
     let mut found = Ok(());
     for expression in clause.exprs() {
         expression.for_each_within(&mut |call| {
-            let ExprKind::DirectCall(callee, arguments) = &call.kind else {
-                return;
+            let (callee, taken, arguments) = match &call.kind {
+                ExprKind::DirectCall(callee, arguments) => (
+                    format!("`{}`", spelled(symbols, callee.name)),
+                    callbacks.get(callee),
+                    arguments,
+                ),
+                // A callback's type does not name its parameters, so what is
+                // passed here may be a pure function's to call.
+                ExprKind::Invoke(_, arguments, _) => ("this callback".to_owned(), None, arguments),
+                _ => return,
             };
             for (at, argument) in arguments.iter().enumerate() {
-                let effect = match &argument.kind {
-                    ExprKind::Function(key, _) if symbols.text(key.name).ends_with('!') => {
-                        Some(key.name)
-                    }
-                    ExprKind::Local(local) => clause
-                        .effects
-                        .iter()
-                        .find(|effect| effect.local == *local)
-                        .map(|effect| effect.name),
-                    _ => None,
-                };
-                let taken = callbacks
-                    .get(callee)
-                    .is_some_and(|taking| taking.contains(&at));
-                if let Some(effect) = effect
-                    && !taken
-                    && found.is_ok()
-                {
-                    let message = format!(
-                        "`{}` cannot take the effect `{}`",
-                        spelled(symbols, callee.name),
-                        spelled(symbols, effect)
-                    );
-                    found = Err(located(argument, &message)
-                        .note("only a parameter whose name ends in `!` takes an effect")
-                        .help(
-                            "pass it to a definition with such a parameter, such as `List.each!`",
-                        ));
+                if found.is_err() || taken.is_some_and(|taken| taken.contains(&at)) {
+                    continue;
                 }
+                let message = if let Some(effect) = named_effect(clause, argument, symbols) {
+                    format!(
+                        "{callee} cannot take the effect `{}`",
+                        spelled(symbols, effect)
+                    )
+                } else if let ExprKind::Lambda(_, _, body, _) = &argument.kind
+                    && let Some(effect) = effect_used(clause, body, symbols)
+                {
+                    format!(
+                        "{callee} cannot take a lambda that uses the effect `{}`",
+                        spelled(symbols, effect)
+                    )
+                } else {
+                    continue;
+                };
+                found = Err(located(argument, &message)
+                    .note(CALLBACK_NOTE)
+                    .help(CALLBACK_HELP));
             }
         });
     }
     found
 }
 
+/// The effect `expression` names: a definition, or a callback `clause` was
+/// passed.
+fn named_effect(clause: &Clause, expression: &Expr, symbols: &crate::Symbols) -> Option<Symbol> {
+    match &expression.kind {
+        ExprKind::Function(key, _) if symbols.text(key.name).ends_with('!') => Some(key.name),
+        ExprKind::Local(local) => clause
+            .effects
+            .iter()
+            .find(|effect| effect.local == *local)
+            .map(|effect| effect.name),
+        _ => None,
+    }
+}
+
+/// The first effect a lambda's body calls or passes on.
+fn effect_used(clause: &Clause, body: &Expr, symbols: &crate::Symbols) -> Option<Symbol> {
+    let mut used = None;
+    body.for_each_within(&mut |inner| {
+        let effect = match &inner.kind {
+            ExprKind::DirectCall(key, _) if symbols.text(key.name).ends_with('!') => Some(key.name),
+            _ => named_effect(clause, inner, symbols),
+        };
+        used = used.or(effect);
+    });
+    used
+}
+
 /// What a definition is called where it is written: its last name.
-fn spelled(symbols: &crate::Symbols, name: crate::Symbol) -> &str {
+fn spelled(symbols: &crate::Symbols, name: Symbol) -> &str {
     let spelled = symbols.spelling(name);
     spelled
         .rsplit_once('.')

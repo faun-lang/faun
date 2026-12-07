@@ -5,6 +5,9 @@
 //! a file does. Record fields are tracked separately. Calls and returns transfer ownership, and `?`
 //! performs no implicit cleanup.
 //!
+//! A lambda may lend what it captures but never consume it, since its callee
+//! may call it any number of times.
+//!
 //! Infer parameter contracts over the first-order call graph. Every returning
 //! path must agree on whether it lends or takes each parameter. A path ending
 //! at a call returning `[]` must consume its own resources but does not
@@ -47,7 +50,10 @@ pub(crate) fn check(
         return Ok(());
     }
     let settled = settle(&facts);
-    for at in 0..program.functions.len() {
+    // A lambda is blamed before the definition that calls it again.
+    let (lambdas, written): (Vec<_>, Vec<_>) =
+        (0..program.functions.len()).partition(|&at| program.functions[at].captured > 0);
+    for at in lambdas.into_iter().chain(written) {
         let mut found = Vec::new();
         facts.walk(at, &settled, Some(&mut found));
         if let Some(first) = found.into_iter().next() {
@@ -261,7 +267,13 @@ impl<'a> Facts<'a> {
         }
         if let Some(found) = found {
             for (parameter, contract) in contracts.iter().enumerate() {
-                if *contract == Contract::Disagrees {
+                let taken = paths.iter().find_map(|path| path.taken_at(parameter));
+                if parameter < function.captured
+                    && let Some(site) = taken
+                {
+                    let resource = self.called(self.resource_in(parameters[parameter]));
+                    found.push(ResourceError::ConsumedCapture { resource }.at(site));
+                } else if *contract == Contract::Disagrees {
                     found.push(self.disagreement(at, parameter, &paths));
                 }
             }
@@ -273,12 +285,7 @@ impl<'a> Facts<'a> {
         // Prefer a path that consumes only part of the parameter.
         let partly = paths.iter().find(|path| path.partly.contains(&parameter));
         let paths = partly.map_or(paths, std::slice::from_ref);
-        let taken = paths.iter().find_map(|path| {
-            path.taken
-                .iter()
-                .find(|entry| entry.parameter == parameter)
-                .map(|entry| entry.site)
-        });
+        let taken = paths.iter().find_map(|path| path.taken_at(parameter));
         let kept = paths
             .iter()
             .find_map(|path| path.kept.contains(&parameter).then_some(path.end));
@@ -663,8 +670,15 @@ enum WalkContext {
 }
 
 impl Path {
+    fn taken_at(&self, parameter: usize) -> Option<Place> {
+        self.taken
+            .iter()
+            .find(|entry| entry.parameter == parameter)
+            .map(|entry| entry.site)
+    }
+
     fn contract(&self, parameter: usize) -> Contract {
-        let taken = self.taken.iter().any(|entry| entry.parameter == parameter);
+        let taken = self.taken_at(parameter).is_some();
         let kept = self.kept.contains(&parameter);
         match (taken, kept) {
             (true, true) => Contract::Disagrees,

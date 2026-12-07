@@ -72,9 +72,10 @@ doubled : List(Str) -> Result(List(Nat), [Malformed])
 doubled(texts) -> texts.try_map(|text| Ok(Nat.from_str(text)? * 2))
 ```
 
-A lambda passed to a pure
-definition is pure: `names.map(|name| host.println!(name))` is rejected, as
-`map` calls no effect ([effects](../forms/effects.md)).
+A lambda calls effects where it is passed for a parameter named with a `!`:
+`names.each!(|name| host.println!(name))`. Passed to a pure definition it is
+pure: `names.map(|name| host.println!(name))` is rejected, as `map` calls no
+effect ([effects](../forms/effects.md)).
 
 ## Sections
 
@@ -98,8 +99,8 @@ own, reading the argument passed to it. Where the argument continues past
 its chain, is read again, `|n| n > 2 & n < 5`, or stands anywhere but
 first, `|x| f(x)`, the lambda is written. A section names a field or a
 method, never a tuple's position: `.0` is rejected as `pair.0` is
-([tuples](tuples.md)). Being a lambda, a section is pure, and its `?`
-returns it.
+([tuples](tuples.md)). Being a lambda, a section calls an effect
+only where a lambda may, and its `?` returns it.
 
 The parser makes a section the lambda it stands for, its parameter named by
 its own dot, which no written name can be, so nothing after parsing knows
@@ -140,8 +141,8 @@ filled with a function and its body would answer one.
 ### Effectful callbacks
 
 A function parameter named with a `!` is an effectful callback: only an
-effect takes one, calls it as an effect, and hands it on, and a named
-effect is passed for it. The rules, and why they stop short of effect
+effect takes one, calls it as an effect, and hands it on. A named effect is
+passed for it, or a lambda, or a pure function. The rules, and why they stop short of effect
 polymorphism, are in [effects](../forms/effects.md).
 
 ### How a callback is compiled

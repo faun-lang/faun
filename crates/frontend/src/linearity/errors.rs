@@ -6,6 +6,9 @@ use crate::diagnostic::{Advised, PassError, Unplaced};
 /// Each `resource` is the resource type in backticks, or "resource".
 pub(super) enum ResourceError {
     ConsumedInGuard,
+    ConsumedCapture {
+        resource: String,
+    },
     UnevenParameter {
         function: String,
         parameter: usize,
@@ -85,7 +88,7 @@ impl ResourceError {
             }
             Self::UsedAgain { gone, by, .. } => error.also(gone.module, gone.span, by.label()),
             Self::Dropped { function, end, .. } => point_at_end(error, end, &function),
-            Self::ConsumedInGuard | Self::NamedWhole { .. } => error,
+            Self::ConsumedInGuard | Self::ConsumedCapture { .. } | Self::NamedWhole { .. } => error,
         }
     }
 
@@ -94,6 +97,7 @@ impl ResourceError {
             Self::ConsumedInGuard => Unplaced::from("this guard cannot consume a resource")
                 .label("consumed here")
                 .help("consume it in the clause's body"),
+            Self::ConsumedCapture { resource } => consumed_capture(resource),
             Self::UnevenParameter {
                 function,
                 parameter,
@@ -142,6 +146,15 @@ fn point_at_end(error: PassError, end: Option<PathEnd>, function: &str) -> PassE
         Leaving::Ending => "not consumed before this call, which never returns".to_owned(),
     };
     error.also(site.module, site.span, label)
+}
+
+fn consumed_capture(resource: &str) -> Unplaced {
+    Unplaced::from(format!(
+        "this lambda cannot consume the {resource} it captures"
+    ))
+    .label("consumed here")
+    .note("a lambda can be called any number of times")
+    .help("consume it after the call that takes the lambda")
 }
 
 fn uneven_parameter(function: &str, resource: &str, ordinal: &str, kind: Disagreement) -> Unplaced {

@@ -273,6 +273,7 @@ impl<'a> Callbacks<'a> {
                 return Ok(d::Function {
                     key,
                     site: function.site,
+                    captured: 0,
                     definition: d::Definition::External(*provider),
                 });
             }
@@ -310,6 +311,7 @@ impl<'a> Callbacks<'a> {
         Ok(d::Function {
             key,
             site: function.site,
+            captured: 0,
             definition: d::Definition::Body(clauses),
         })
     }
@@ -356,6 +358,7 @@ impl<'a> Callbacks<'a> {
                 parameters.push(Pattern::Bind(*local));
             }
         }
+        let own_parameters_from = parameters.len();
         let TypeKind::Function(signature) = ty.kind() else {
             return Err(defect("a lambda does not have a function type").at(site));
         };
@@ -373,6 +376,7 @@ impl<'a> Callbacks<'a> {
         Ok(d::Function {
             key,
             site,
+            captured: own_parameters_from,
             definition: d::Definition::Body(vec![d::Clause {
                 patterns: parameters,
                 parameters_span: site.span,
@@ -757,11 +761,13 @@ mod tests {
                 Function {
                     key: external.clone(),
                     site,
+                    captured: 0,
                     definition: Definition::External(provider),
                 },
                 Function {
                     key: defined.clone(),
                     site,
+                    captured: 0,
                     definition: Definition::Body(Vec::new()),
                 },
             ],
