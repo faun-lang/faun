@@ -21,12 +21,6 @@ step([]) -> []
 play : (List(U8), Nat) -> List(U8)
 play(digits, rounds) -> rounds.times(digits, step)
 
-part1 : Str -> Nat
-part1(input) -> play(input.trim().to_utf8(), 40).len()
-
-part2 : Str -> Nat
-part2(input) -> play(input.trim().to_utf8(), 50).len()
-
 # Part two is ten more readings of part one's sequence, so main plays the
 # first forty rounds once and both returns share them.
 app : {stdin: List(U8), *} -> Result({part1: Nat, part2: Nat}, _)

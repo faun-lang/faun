@@ -15,7 +15,7 @@
 # gave.
 
 import square {Square.*}
-import direction {Direction.*, step}
+import direction {step}
 import color {Color.*, color_letter, color_of_letter}
 import role {Role.*, promotions}
 import piece {Piece.*}

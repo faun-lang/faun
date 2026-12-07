@@ -4,7 +4,7 @@
 # Ori's oracle harness. `faun test` asks them, and so does
 # `cargo test --release -p faun --test expectations -- --ignored`.
 
-import helpers {f, f64, is_unordered, is_eq}
+import helpers {f, is_unordered, is_eq}
 
 # Spec-defined results: correctly rounded, the standard's special cases.
 expect F32.add(1.0, 1.0) == 2.0

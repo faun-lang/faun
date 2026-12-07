@@ -4,7 +4,6 @@
 #
 #     faun run sat.fn 7
 
-import std.host {Host}
 
 Literal(v) : [Yes(v), Not(v)].(
   # The opposite literal, written `-literal`.

@@ -75,11 +75,10 @@ returned(n, loud) -> (
 
 expect returned(0, True) == "ZERO" & returned(1, False) == "one" & returned(5, False) == "many"
 
-# A name bound to itself, a swap, and a step that changes a name's type.
+# A swap, and a step that changes a name's type.
 shuffled : (Nat, Nat) -> (Str, Nat)
 shuffled(a, b) -> (
   x = a
-  x = x
   y = b
   (x, y) = (y, x)
   x = "${x}"

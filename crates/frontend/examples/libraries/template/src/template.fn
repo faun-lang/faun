@@ -351,9 +351,6 @@ template_module(name, nodes) -> (
     .concat(rendered.helpers)
 )
 
-template_render_nodes : List(TemplateNode) -> Str
-template_render_nodes(nodes) -> template_render_nodes_at(nodes, 0).text
-
 template_render_nodes_at(nodes, next) -> (
   rendered = template_render_pieces(nodes, next)
   {

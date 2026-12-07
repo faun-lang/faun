@@ -14,9 +14,9 @@ inspect_all!([file, *rest]) -> (
   inspect_all!(rest)
 )
 
-split : List(File) -> (List(File), List(File))
-split([]) -> ([], [])
-split([file, *rest]) -> halves(split(rest), file)
+_split : List(File) -> (List(File), List(File))
+_split([]) -> ([], [])
+_split([file, *rest]) -> halves(_split(rest), file)
 
 halves : ((List(File), List(File)), File) -> (List(File), List(File))
 halves((left, right), file) -> (right, left.prepend(file))

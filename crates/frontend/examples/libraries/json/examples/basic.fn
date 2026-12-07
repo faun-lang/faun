@@ -13,7 +13,7 @@ package {
 }
 
 import json {
-  Json, Null, Float, String, Array,
+  Json, String,
   ParseError, DecodeError, Decode, Decoded, Failed, Fields,
   InvalidValue
 }

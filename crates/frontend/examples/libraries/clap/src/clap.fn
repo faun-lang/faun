@@ -14,13 +14,12 @@ package {}
 
 import parse {
   ArgSpec,
-  FlagScan, ValueScan,
   spec_long,
   scan_flag_spec, scan_value_spec,
   collect_rest
 }
 import help {
-  HelpValue, HelpMode, HelpItem,
+  HelpValue, HelpItem,
   spec_metavar, help_option, help_min, help_requested, render_help
 }
 

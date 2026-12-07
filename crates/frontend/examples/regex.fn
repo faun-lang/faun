@@ -7,7 +7,6 @@
 #
 #     faun run regex.fn 'a(b|c)*d' ad abcbd abx
 
-import std.host {Host}
 
 Regex : [
   Nothing,

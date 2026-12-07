@@ -4,7 +4,6 @@
 #
 #     faun run grep.fn '.*(error|warn).*timeout.*' < log.txt
 
-import std.host {Host}
 
 Regex : [
   Nothing,

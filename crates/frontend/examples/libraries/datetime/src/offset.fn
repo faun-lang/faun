@@ -1,7 +1,7 @@
 # How far a civil clock is ahead of UTC, to the second: what a time zone
 # returns for each moment, and what RFC 3339 writes after a time.
 
-import text {two, digits, byte, sign}
+import text {two, digits, sign}
 
 export {Offset.*, offset_seconds_limit, read_offset}
 

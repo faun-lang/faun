@@ -13,7 +13,6 @@
 # the map of Australia in three colours, a variable for each region in each
 # colour.
 
-import std.host {Host}
 
 Literal(v) : [Yes(v), Not(v)].(
   # The opposite literal, written `-literal`.
