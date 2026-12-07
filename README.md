@@ -60,9 +60,12 @@ cargo build --locked
 ./target/debug/faun run hello.fn
 ```
 
-The default target is native on x86-64 Linux and Apple Silicon macOS. For
-other hosts, choose `--target wasm32-wasi` or `--target mos6502-sim65`;
+The default target is native on x86-64 Linux, x86-64 Windows and Apple Silicon
+macOS. For other hosts, choose `--target wasm32-wasi` or `--target mos6502-sim65`;
 `nix develop` includes their runners.
+
+`--target x86_64-windows` builds an `.exe` on any of them. The flake's
+`windows` shell has Wine, which `faun run` opens it in.
 
 `--target mos6502-nes` builds a Nintendo Entertainment System cartridge.
 The flake's `nes` shell has an emulator, Mesen, which `faun run` opens the

@@ -254,6 +254,7 @@ dependencies = [
  "faun-mos6502-sim65",
  "faun-wasm32-wasi",
  "faun-x86-64-linux",
+ "faun-x86-64-windows",
  "libtest-mimic",
  "mimalloc",
  "num-bigint",
@@ -393,6 +394,18 @@ dependencies = [
  "faun-frontend",
  "faun-regalloc",
  "faun-x86-64",
+]
+
+[[package]]
+name = "faun-x86-64-windows"
+version = "0.1.0"
+dependencies = [
+ "faun-barb",
+ "faun-core",
+ "faun-driver",
+ "faun-frontend",
+ "faun-x86-64",
+ "num-bigint",
 ]
 
 [[package]]

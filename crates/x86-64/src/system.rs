@@ -1,3 +1,6 @@
+use faun_core::ir::FunctionId;
+use faun_core::targets::code::Label;
+
 use crate::emitter::Emitter;
 use crate::machine::Reg;
 
@@ -15,7 +18,7 @@ pub trait System {
 
     /// Writes what runs before the program. Returns how many bytes it leaves
     /// on the stack below the argument count.
-    fn start(&mut self, uses: ProgramUses, out: &mut Emitter) -> u32;
+    fn start(&mut self, start: &Start<'_>, out: &mut Emitter) -> u32;
 
     fn perform(&mut self, operation: Operation, out: &mut Emitter);
 
@@ -24,6 +27,26 @@ pub trait System {
 
     /// Writes the routines that the rest calls, after all other code.
     fn finish(&mut self, out: &mut Emitter);
+}
+
+/// What a [`System`] knows of the program it starts.
+#[derive(Debug)]
+pub struct Start<'a> {
+    pub uses: ProgramUses,
+    pub(crate) functions: &'a [Option<Label>],
+}
+
+impl Start<'_> {
+    /// Where to call a function that has a body, with its arguments in `rdi`,
+    /// `rsi`, `rdx`, `rcx`, `r8` and `r9` and its first result in `rax`. It
+    /// keeps only `rbx`, `rsp` and the registers C keeps.
+    ///
+    /// # Panics
+    /// If the function has no body.
+    #[must_use]
+    pub fn label(&self, function: FunctionId) -> Label {
+        self.functions[function.index()].expect("a function with a body")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +74,7 @@ pub enum Operation {
     CloseFd,
     /// Opens the path at `rsi`, changing `rdi`, `rdx` and `r10`.
     OpenAt {
+        length: Reg,
         flags: Reg,
         mode: Reg,
     },

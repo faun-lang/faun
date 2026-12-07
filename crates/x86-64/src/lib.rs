@@ -31,7 +31,7 @@ pub use machine::{
     RegisterWidth, ScanDirection, ShiftDirection,
 };
 pub use selected::FramePointers;
-pub use system::{Operation, ProgramUses, System};
+pub use system::{Operation, ProgramUses, Start, System};
 
 /// The width of every class except a fixed one.
 pub const WORD_BITS: u16 = 64;
