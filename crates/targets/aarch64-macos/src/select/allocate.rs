@@ -3,7 +3,7 @@
 
 mod lower;
 
-use super::{Immediate, Inst, OperandSpec, RESULT_REGISTERS, Selected};
+use super::{Immediate, Inst, OperandSpec, Placed, RESULT_REGISTERS, Selected};
 use crate::machine::{Allocated, COPY, Reg};
 use barb::index::Range;
 use faun_regalloc as codegen;

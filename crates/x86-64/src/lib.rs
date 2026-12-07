@@ -62,7 +62,7 @@ pub struct Options {
 /// [`System`] performs.
 #[must_use]
 pub fn performs(routine: &str) -> bool {
-    selected::Opcode::performing(routine).is_some()
+    <selected::Opcode as selected::Described>::performing(routine).is_some()
 }
 
 /// `program` must be one the target accepts.

@@ -2,9 +2,10 @@
 
 The Apple Silicon macOS target reads the machine IR `faun-core` lowers,
 optimizes and legalizes for every target, and implements
-`faun_core::targets::Target`. `src/select.rs` flattens machine-IR regions
-into a target-local SSA CFG and selects instructions, as the x86-64
-backend's does; the shared allocator places them in registers;
+`faun_core::targets::Target`. `faun-regalloc`'s selector, shared with x86-64,
+flattens machine-IR regions into an SSA CFG and selects instructions, and
+`src/select.rs` tells it this target's opcodes, registers and calls; the
+shared allocator places them in registers;
 `src/select/allocate/lower.rs` lowers what it says to `AArch64`
 instructions, `src/encode.rs` encodes them and `src/macho.rs` writes a
 self-signed Mach-O that dyld starts. The program asks the kernel itself,
