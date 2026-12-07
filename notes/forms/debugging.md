@@ -94,13 +94,13 @@ decide anything, has a bug.
 `dbg` is no keyword but a name every module sees, as it sees what the
 standard package exports. A local may bind the name again, and hides it
 where it does; a module defining its own `dbg` is rejected. Resolution binds
-it to one of two definitions in the target's host module, as `--debug`
+it to one of two definitions the target's host module has, as `--debug`
 asks:
 
 ```ruby ignore
 dbg_shown : (Str, a) -> a where Printable(a)
 dbg_shown(at, value) -> (
-  fd_put!(Fd(2), "${at}${value}\n".to_utf8())
+  errors.write!("${at}${value}\n".to_utf8())
   value
 )
 
@@ -111,7 +111,7 @@ dbg_hidden(_, value) -> value
 and hands each call where it is written as its first argument. Both ask
 for `Printable`, which is what makes the type check alike either way.
 `dbg_hidden` is inlined away, and what it was passed is all that is left.
-`dbg_shown` calls the bodyless `fd_put!`, which keeps it in the order and
+`dbg_shown` calls the bodyless `Stream.write!`, which keeps it in the order and
 number it is called, as Barb keeps every call reaching a bodyless name. It
 is the one definition without a `!` that the effect check lets call an
 effect. Every target writes standard error the same way, so `dbg` works on

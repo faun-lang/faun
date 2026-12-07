@@ -392,7 +392,7 @@ impl evaluate::Host for ReturnHost {
         _: &[BigUint],
         _: &mut evaluate::Memory<'_>,
     ) -> Result<evaluate::HostResult, evaluate::Error> {
-        assert_eq!(name, "clock_now!");
+        assert_eq!(name, "clock!");
         let mask = (1u128 << self.word_bits) - 1;
         Ok(evaluate::HostResult::Return(
             (0..self.words)
@@ -454,7 +454,7 @@ fn returns_wide_external_result_as_words() {
     }
 }
 
-/// A program whose `test` answers one more than `clock_now!`, which answers
+/// A program whose `test` answers one more than `clock!`, which answers
 /// a number of `wide`: the program, the routine, and `test`.
 fn one_after_the_clock(wide: Class) -> (Program, FunctionId, FunctionId) {
     let (mut p, entry) = Program::new("main");
@@ -462,11 +462,7 @@ fn one_after_the_clock(wide: Class) -> (Program, FunctionId, FunctionId) {
         let zero = b.constant(Class::Word, 0);
         b.ret(&[zero]);
     });
-    let routine = p.external(
-        "clock_now!",
-        &[Class::Word],
-        super::Returns::Values(&[wide]),
-    );
+    let routine = p.external("clock!", &[Class::Word], super::Returns::Values(&[wide]));
     let test = p.declare("test", &[], &[wide]);
     p.define(test, |b, _| {
         let id = b.constant(Class::Word, 1);
@@ -513,7 +509,7 @@ impl evaluate::Host for ArgumentHost {
         args: &[BigUint],
         _: &mut evaluate::Memory<'_>,
     ) -> Result<evaluate::HostResult, evaluate::Error> {
-        assert_eq!(name, "clock_sleep!");
+        assert_eq!(name, "sleep!");
         self.0 = args.to_vec();
         Ok(evaluate::HostResult::Return(vec![BigUint::default()]))
     }
@@ -532,7 +528,7 @@ fn passes_wide_external_argument_as_words() {
         b.ret(&[zero]);
     });
     let routine = p.external(
-        "clock_sleep!",
+        "sleep!",
         &[Class::Word, wide],
         super::Returns::Values(&[Class::Word]),
     );

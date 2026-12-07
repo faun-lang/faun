@@ -108,7 +108,7 @@ fn vdso_slot(program: &Program) -> Option<ProgramSlot> {
         .functions()
         .iter()
         .filter_map(faun_core::ir::Function::external)
-        .any(|symbol| program.name(symbol) == "clock_now!");
+        .any(|symbol| program.name(symbol) == "clock!");
     reads_a_clock.then(|| {
         let mut extended = program.clone();
         let slot = extended.global(&[0; 8]);

@@ -17,7 +17,6 @@ use crate::diagnostic::{Defect, LocateDefect, PassError, StepError, defect};
 use crate::first_order::{Expr, ExprKind};
 use crate::hir::LocalId;
 use crate::pattern_compile::{self as p, Decision, Unpack, Value};
-use crate::platform::Platform;
 use crate::specialize::{self, Connective, FunctionKey, Type, TypeKind};
 
 #[cfg(test)]
@@ -29,19 +28,18 @@ fn program(checked: &crate::Checked, entry: Symbol) -> Result<barb::Program, Pas
     crate::second_class::check(&specialized, cx)?;
     let program = crate::callbacks::lower(specialized)?;
     let program = p::compile(program, cx)?;
-    Lowerer::new(program, cx, None)?.lower()
+    Lowerer::new(program, cx)?.lower()
 }
 
 /// The Barb entry preserves the source `main!` and its host parameter.
 ///
 /// # Errors
-/// Reports Barb construction failures or a missing `exit!` routine.
+/// Reports Barb construction failures.
 pub(crate) fn lower_package_to_barb(
     program: p::Program,
     cx: &Context,
-    platform: &Platform,
 ) -> Result<barb::Program, PassError> {
-    Lowerer::new(program, cx, Some(platform))?.lower()
+    Lowerer::new(program, cx)?.lower()
 }
 
 pub(crate) struct Definition {
@@ -51,7 +49,7 @@ pub(crate) struct Definition {
 }
 
 pub(crate) fn lower_definition(program: p::Program, cx: &Context) -> Result<Definition, PassError> {
-    let mut lowerer = Lowerer::new(program, cx, None)?;
+    let mut lowerer = Lowerer::new(program, cx)?;
     let function = lowerer.emit()?;
     let constructors = lowerer
         .constructor_ids
@@ -86,7 +84,6 @@ fn pair_fields(source: Vec<Type>, target: impl IntoIterator<Item = Type>) -> Vec
 struct Lowerer<'a> {
     cx: &'a Context,
     prelude: &'a PreludeIds,
-    platform: Option<&'a Platform>,
     program: p::Program,
     types: BTreeSet<Type>,
     unexpanded: Vec<Type>,
@@ -106,15 +103,10 @@ struct Lowerer<'a> {
 }
 
 impl<'a> Lowerer<'a> {
-    fn new(
-        program: p::Program,
-        cx: &'a Context,
-        platform: Option<&'a Platform>,
-    ) -> Result<Self, PassError> {
+    fn new(program: p::Program, cx: &'a Context) -> Result<Self, PassError> {
         let mut lowerer = Self {
             cx,
             prelude: &cx.prelude,
-            platform,
             program,
             types: BTreeSet::new(),
             unexpanded: Vec::new(),
@@ -160,11 +152,6 @@ impl<'a> Lowerer<'a> {
         self.define_functions();
         self.define_widenings()?;
         self.define_unreachables();
-        if let Some(platform) = self.platform
-            && platform.routine("exit!").is_none()
-        {
-            return Err(defect("the selected target does not provide `exit!`"));
-        }
         // Barb validation failures indicate a compiler bug.
         let entry = self.function_ids[entry];
         self.output.set_entry(entry);
@@ -914,33 +901,23 @@ mod tests {
         crate::second_class::check(&specialized, &cx).unwrap();
         let program = crate::callbacks::lower(specialized).unwrap();
         let program = p::compile(program, &cx).unwrap();
-        let mut program = lower_package_to_barb(program, &cx, &crate::test_platform()).unwrap();
+        let mut program = lower_package_to_barb(program, &cx).unwrap();
         barb::test_support::schedule(&mut program);
         let rendered = program.render();
-        // `Host` holds what its target hands the program; `main!` is the
-        // entry as written, and a routine is asked with the `Host` it was
-        // passed, as the source says. What the machine tier makes of it is
-        // the driver's test.
+        // `Host` holds what its target hands the program, `main!` is the entry
+        // as written, and only the system's `exit!` is defined elsewhere. What
+        // the machine tier makes of it is the driver's test.
         assert!(
             rendered.contains("\nHost = Host(passed: Passed)\n"),
             "{rendered}"
         );
         assert!(rendered.contains("main!(v0: Host) -> [] ="), "{rendered}");
-        assert!(rendered.contains("Host.exit!(v0: Host, v1: U8) -> [] = <elsewhere>"));
-        assert!(rendered.contains("Host.exit!(v0, v"), "{rendered}");
+        assert!(
+            rendered.contains("\nexit!(v0: U8) -> [] = <elsewhere>"),
+            "{rendered}"
+        );
         assert!(!rendered.contains("start"));
         assert!(!rendered.contains('$'));
-    }
-
-    #[test]
-    fn requires_host_exit() {
-        let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/main.fn");
-        let platform = Platform::new("x86_64-linux", []);
-        let error = crate::lower_to_barb(&entry, &platform).unwrap_err();
-        assert!(
-            error.to_string().contains("does not provide `exit!`"),
-            "{error}"
-        );
     }
 
     #[test]

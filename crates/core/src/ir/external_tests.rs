@@ -72,7 +72,7 @@ impl Target for Provider {
         self.0
     }
     fn provides(&self) -> &'static [&'static str] {
-        &["exit!", "write!", "count!"]
+        &["exit!", "write_out!", "count!"]
     }
     /// The built-in routines it provides, and one answering a whole word,
     /// which no built-in routine does.
@@ -81,7 +81,6 @@ impl Target for Provider {
         routines.push(crate::platform::Routine {
             name: "count!".to_owned(),
             offered: true,
-            authority: false,
             parameters: Vec::new(),
             returns: crate::platform::Returns::Value(Class::Word),
             built: None,
@@ -186,7 +185,6 @@ fn rejects_unit_declaration_for_terminal_provider() {
         routines.push(platform::Routine {
             name: "foreign".into(),
             offered: false,
-            authority: false,
             parameters: vec![],
             returns,
             built: None,

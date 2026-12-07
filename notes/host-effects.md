@@ -24,7 +24,9 @@ main!(host) -> ...
   parameter only looked at on every path is lent, one consumed or returned on every path is
   taken, and paths that disagree are rejected (`crates/frontend/src/linearity.rs`). The one
   written fact is the target's: a routine declared as consuming its first argument
-  (`fd_close!`) makes that argument's type a resource. It remains part of the API contract;
+  (`close!`) makes that argument's type a resource: `Handle`, and so everything
+  holding one, such as a `File`. Building a resource starts its life and taking
+  it apart ends it, which only the module declaring it can do. It remains part of the API contract;
   an optional `consume` checked against the inferred contract is the way to make it visible.
 - Resource mutation inside the host implementation is fine. `Buffer.write!`, `Socket.send!`, etc. mutate external state without introducing ordinary source-level mutable values.
 - Explicit consuming operations handle cleanup: `close!`, `destroy!`, etc. No RAII/destructors/finalizers.
@@ -43,5 +45,48 @@ main!(host) -> ...
 - Native libraries should be wrapped behind Faun-native host APIs rather than exposing arbitrary C declarations directly.
 - Trusted target/native-extension implementations may call dylibs and deal with pointers, ABI layouts, callbacks, etc., but the API exposed to user code should only contain ordinary values, opaque types, resources, borrow/consume contracts, and explicit effects.
 - This lets Metal, Vulkan, Win32, proprietary dylibs, etc. be supported without importing C's pointer/aliasing/lifetime model into user code.
+
+## The system and the host
+
+A target is two layers of Faun. The **system module**,
+`crates/frontend/std/systems/<target>.fn`, is everything that differs between
+systems: what the system provides, as definitions without a body, and what its
+flags and error numbers mean. The **host modules** above it, in `hosts/`, are
+everything that does not: `Host`, `File`, `TcpStream` and the rest are ordinary
+Faun over `import system`, and a target's own host module chooses which of them
+it has.
+
+- **Only the host's modules can import `system`.** It is a package of its own,
+  so they see what it exports and no more. A program cannot name it.
+- **There is one linear type for each way the system has of closing something.**
+  That is `Handle` on every system with files, and none on the NES or the
+  Arduino. A `File` holds a `Handle`, so it is linear without the compiler
+  knowing of files. An error about one names the `File`, the host's type that a
+  program knows.
+- **What works on something open is a method of `Handle`,** and the rest are
+  functions. The standard streams are never closed, so they are `Stream`s, which
+  read and write by the same two routines.
+- **What could be misused is not exported.** A call that takes an address, or
+  reads past a short list, is called only from the system module, by a function
+  that cannot pass it a wrong one, as `accept!` calls `accept_from!`.
+- **`Handle.release` and `Handle.adopt` trade a handle for its number and
+  back.** Opening answers a number, and a poller's kernel names what is ready by
+  one. Only host modules can reach them, and each number adopted must be one
+  nothing else holds.
+- **There is no single `syscall!`.** It could not be safe, and each system's
+  numbers would be in every module above it.
+
+How many routines each target provides, with the four closes and the two
+handovers to a poller now one `close!`, and sockets written as files are:
+
+| Target           | Before | After |
+| ---------------- | ------ | ----- |
+| `x86_64-linux`   | 26     | 20    |
+| `aarch64-macos`  | 25     | 19    |
+| `x86_64-windows` | 11     | 11    |
+| `wasm32-wasi`    | 9      | 9     |
+| `mos6502-sim65`  | 6      | 6     |
+| `mos6502-nes`    | 4      | 4     |
+| `armv6m-mkr1010` | 8      | 8     |
 
 Concrete host modules and their APIs are brainstormed in [effects/](effects/README.md).

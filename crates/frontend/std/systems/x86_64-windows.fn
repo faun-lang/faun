@@ -1,0 +1,143 @@
+# What Windows provides on x86-64, and what its numbers mean.
+# Only the host's modules import this, as `system`. A definition without a
+# body is one the system provides, and the rest is Faun.
+#
+# Most answer a number: how many bytes moved, a handle or an error, as
+# `outcome` reads it. Bytes are passed where they lie, and a read fills a list
+# of its own, returned beside its number.
+
+import hosts.common {Mode.*, OpenError, ReadError, WriteError, CloseError}
+import hosts.windows {located, utf8_lossy}
+
+export {Handle, input, output, errors, longest_read, outcome, is_passing, open!, path, flags, rights, exit!, stop, command_line, random!, clock!, sleep!, open_error, read_error, write_error, close_error}
+
+# Something open, by Windows's number for it, until it is closed.
+Handle : [Handle(U32)].(
+  read! : (Handle, Nat) -> (List(U8), Nat)
+  write! : (Handle, List(U8)) -> Nat
+  close! : Handle -> Nat
+
+  # Make a handle of a number that is ours, as opening answers.
+  adopt : Nat -> Handle
+  adopt(number) -> Handle(U32.of_nat(number))
+)
+
+# One of the streams a program starts with, which it never closes: 0, 1 and 2.
+Stream : [Stream(U32)].(
+  read! : (Stream, Nat) -> (List(U8), Nat)
+  write! : (Stream, List(U8)) -> Nat
+  read_console! : (Stream, Nat) -> (List(U8), Nat)
+)
+
+# Standard input. What is typed into a console is UTF-16, which makes at most
+# three bytes of each unit. Only fewer than four bytes are read as the console's
+# own code page has them, as a character may take four. Anything but a console
+# is read as it is.
+Input : [Input].(
+  read! : (Input, Nat) -> (List(U8), Nat)
+  read!(_, count) if count < 4 -> Stream(0).read!(count)
+  read!(_, count) -> (
+    (units, answer) = Stream(0).read_console!(count / 3 * 2)
+    typed!(count, units, outcome(answer))
+  )
+)
+
+# What was typed. Control-Z at the start of a line ends it.
+typed! : (Nat, List(U8), Result(Nat, Nat)) -> (List(U8), Nat)
+typed!(count, _, Err(_)) -> Stream(0).read!(count)
+typed!(_, [26, 0, *_], _) -> ([], 0)
+typed!(_, units, _) -> (utf8_lossy(units), 0)
+
+input : Input
+input = Input
+
+output : Stream
+output = Stream(1)
+
+errors : Stream
+errors = Stream(2)
+
+open! : (List(U8), Nat, Nat) -> Nat
+random! : Nat -> (List(U8), Nat)
+clock! : Nat -> U64
+sleep! : (Nat, U64) -> Nat
+exit! : U8 -> []
+
+# The program's whole command line, in UTF-16.
+command_line : Nat -> (List(U8), Nat)
+
+# End the program with status one after writing these bytes on standard
+# error, as running out of memory would. It is pure, for code that is and has
+# no answer to give.
+stop : List(U8) -> []
+
+# No error is more than 65535, so an answer that near the top of a word is one.
+outcome : Nat -> Result(Nat, Nat)
+outcome(answer) if answer < 18446744073709486081 -> Ok(answer)
+outcome(answer) -> Err(18446744073709551615 - (answer - 1))
+
+# The most bytes one read asks for.
+longest_read : Nat
+longest_read = 65536
+
+# No error here says only to ask again.
+is_passing : Nat -> Bool
+is_passing(_) -> False
+
+# A name as a path Windows opens, in UTF-16. One Windows cannot give a file,
+# such as `CON` or `a:b`, is rejected as `Other(51)`.
+path : Str -> Result(List(U8), OpenError)
+path(name) -> (
+  path = located(name)?
+  Ok(path)
+)
+
+# What opening does with a file that is there, or is not: open it, make it,
+# either, or empty or make it.
+flags : Mode -> Nat
+flags(Read) -> 1
+flags(Edit) -> 1
+flags(CreateNew) -> 2
+flags(Append) -> 3
+flags(Load) -> 3
+flags(Overwrite) -> 5
+
+# What may be done with what a mode opens: to read it, to write it, to write
+# only past its end, or to read and write it, as Windows's generic rights.
+rights : Mode -> Nat
+rights(Read) -> 0x120089
+rights(Overwrite) -> 0x120116
+rights(Append) -> 0x120114
+rights(CreateNew) -> 0x120116
+rights(_) -> 0x12019f
+
+# An error opening a file is the low half of an `NTSTATUS`, as the lower layer
+# of Windows opens it. A file another program holds to itself is `Denied`.
+open_error : Nat -> OpenError
+open_error(34) -> Denied
+open_error(52) -> NotFound
+open_error(53) -> AlreadyExists
+open_error(58) -> NotFound
+open_error(67) -> Denied
+open_error(86) -> Denied
+open_error(127) -> NoSpace
+open_error(186) -> IsADirectory
+open_error(259) -> NotADirectory
+open_error(1291) -> Escapes
+open_error(code) -> Other(code)
+
+# Any other error is one of Windows's own numbers.
+read_error : Nat -> ReadError
+read_error(code) -> Other(code)
+
+write_error : Nat -> WriteError
+write_error(39) -> NoSpace
+write_error(109) -> BrokenPipe
+write_error(112) -> NoSpace
+write_error(232) -> BrokenPipe
+write_error(233) -> BrokenPipe
+write_error(code) -> Other(code)
+
+close_error : Nat -> CloseError
+close_error(112) -> NoSpace
+close_error(code) -> Other(code)

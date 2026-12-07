@@ -104,12 +104,9 @@ impl Target for Mos6502Nes {
 
     fn routines(&self) -> Routines {
         let word = Parameter::Scalar(Class::Word);
-        // These need the authority of the host module's own token, which no
-        // program can make.
         let host_routine = |name: &str, parameters: &[Parameter], returns| Routine {
             name: name.to_owned(),
             offered: true,
-            authority: true,
             parameters: parameters.to_vec(),
             returns,
             built: None,
