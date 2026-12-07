@@ -5,220 +5,113 @@ that choose a result, the `is` test and its arms, the lines that return
 early, what a group of clauses or arms must cover, how a name in a pattern
 binds, and blocks. Why there are no loops is in [iteration](../iteration.md).
 
-## Where a pattern stands
+## Patterns
 
-- **A clause's parameters,** before `->` and a body, or before
-  [conditions](#conditions). Where the patterns fail, or no condition holds,
-  the next clause is tried.
-- **A test,** `value is pattern`, a `Bool`, and **arms,** `value is ( … )`,
-  whose value is that of the first arm that matches.
-- **A binding and a lambda's parameters.** These cannot fail, so their
-  pattern must match whatever it is passed: names, records, tuples, and the
-  constructor of a type that has no other.
+The [grammar](../../crates/syntax/src/grammar.ebnf) states the forms.
 
-```ruby
-describe : Result(Nat, [Missing]) -> Str
-describe(Ok(v))
-  if v > 100 then "large"
-  else "small"
-describe(Err(Missing)) -> "missing"
-```
-
-## What a pattern may be
-
-| Form               | Example                  | Notes                      |
-| ------------------ | ------------------------ | -------------------------- |
-| Name, wildcard     | `x`, `_`                 | a name always binds        |
-| Constructor        | `Ok(v)`, `Order.Lt`      | qualified where ambiguous  |
-| Numeral, character | `0`, `-1`, `'a'`         | a test but on `Nat`, `Int` |
-| String             | `"get"`                  | a test                     |
-| Range              | `0..9`, `_..-1`          | inclusive; a test          |
-| List               | `[a, b, *rest]`, `[]`    | the rest may go unnamed    |
-| List's end         | `[*init, last]`          | clauses only               |
-| Record, tuple      | `{x, y: p, *}`, `(a, b)` | `*` leaves other fields    |
-| Alternatives       | `Circle(n) \| Square(n)` | same names, same types     |
-| Whole and parts    | `right is [y, *_]`       | binds the whole as `right` |
-| Equal to a name    | `Ok(==n)`, `[a, ==a]`    | a part, outside any `\|`   |
-
-The ranges are described in full in the standard README's Ranges section.
+- **Where a pattern stands:** a clause's parameters, a test `value is
+  pattern`, an arm of `value is ( … )`, a binding, and a lambda's
+  parameters. A binding and a lambda's parameters cannot fail, so their
+  pattern must match every value it is passed.
+- **A pattern is spelled as the expression that builds its value.** Four
+  forms build nothing: a range `0..9`, `==name`, `name is pattern`, and a
+  list's end `[*init, last]`.
+- **A name always binds,** and a pattern binds each name once. Alternatives,
+  `A(n) | B(n)`, bind the same names at the same types.
+- **`==name` compares a part** with a name already bound, outside the
+  pattern or earlier in it. It calls the type's `equals`, after the rest of
+  the pattern has matched and before the guard.
+- **`name is pattern`** binds the whole value and destructures it.
 
 ## Conditions
 
 A choice between results is written one way: any number of `if condition
 then result`, then `else` and the last result. Conditions are tried in
 order, and the first that is true decides. The same lines are a value, a
-clause's guards or an arm's guards:
-
-```ruby
-value(n) -> (
-  size =
-    if n > 10 then "big"
-    if n > 3 then "medium"
-    else "small"
-  size
-)
-
-clause(n)
-  if n > 10 then "big"
-  if n > 3 then "medium"
-  else "small"
-
-arm(r) -> r is (
-  Ok(n) if n > 10 then "big"
-    if n > 3 then "medium"
-    else "small"
-  Err(_) then "none"
-)
-```
+clause's guards or an arm's guards.
 
 - **A value needs its `else`.** A clause or an arm may omit it, and where no
   condition is true the next clause or arm is tried.
+- **Adjacent clauses with the same head may write the head once,** with a
+  condition on each line below it.
 - **A result follows `then`,** or `return`, which returns from the function.
-  An `if` may return early where it is a line's whole value, as an arm may,
-  and not inside a larger expression. A clause's result is already the
-  function's result, so a clause has no `return`.
+  An `if` may return early where it is a line's whole value, and not inside
+  a larger expression. A clause has no `return`, since its result is already
+  the function's result.
 - **An `if` needs parentheses** as a condition, or straight after `then` or
-  `return`: `then (if a then b else c)`. There is no `else if`: the next
-  condition is a plain `if`.
-- **An arm's first condition is on its pattern's line.** The rest may be
-  below it. Elsewhere line breaks and indentation mean nothing.
+  `return`. There is no `else if`: the next condition is a plain `if`.
+- **An arm's first condition is on its pattern's line.** Elsewhere line
+  breaks and indentation mean nothing.
 - **What a condition binds** is in scope in its own result only.
 
-Layout is a formatter's job. Until there is one: a single condition stays on
-its line where it fits, and two or more have a line each. Adjacent clauses
-with the same head write the head once, unless a short case comes before a
-long block, which reads better as a clause of its own. A clause that chooses
-between two short values is `f(n) -> if c then a else b`.
+Layout is a formatter's job. Until there is one, a single condition stays on
+its line where it fits, and two or more have a line each.
 
 ## Tests and arms
 
-`value is pattern` returns whether the value matches the pattern. The names
-it binds are in scope only where the test is known to have passed: along the
-rest of an `&` chain, in the `then` of an `if`, in a clause's body after its
-guard, and on the lines below an `else` line. After `|`, a name that both
-sides bind is in scope. A name that one side binds, or one under `!`, is
-not, and the error for a use there names what hid it.
+- **A test,** `value is pattern`, is a `Bool`. The names it binds are in
+  scope only where the test is known to have passed: along the rest of an
+  `&` chain, in the `then` of an `if`, in a clause's body after its guard,
+  and on the lines below an `else` line. After `|`, only a name that both
+  sides bind is in scope. A name under `!` is not.
+- **Alternatives after `is` are parenthesized,** `x is (A | B)`, since `|`
+  is also the `Bool` or.
+- **A test is neither chained nor compared.** `a is P is Q` and `x is 3 ==
+  y` are rejected. So is `?` on the right of `&` or `|`, since that side may
+  not be evaluated.
+- **Arms,** `value is ( … )`, choose the first arm whose pattern matches
+  and, where it has conditions, has one that is true. An arm's value follows
+  `then`, and every arm has the same type.
+- **An arm may return early,** `P return value`, which adds nothing to the
+  arms' type. That is allowed only where the `is` is a line's value, a
+  binding's value or a body's result.
 
-```ruby
-doubled(r) -> if r is Ok(v) & v < 100 then v * 2 else 0
-```
-
-Alternatives after `is` are parenthesized, `x is (A | B)`, since `|` is
-also the `Bool` or. Several values are tested at once as a tuple, `(a, b)
-is (Ok(x), Ok(y))`. A chain, `x is Ok(y) & f(y) is Ok(z)`, is for a test
-that reads what an earlier one bound. A test is neither chained nor
-compared: `a is P is Q` and `x is 3 == y` are rejected. `?` on the right of
-`&` or `|` is rejected, since that side may not be evaluated.
-
-Arms choose the first arm whose pattern matches and, if it has
-[conditions](#conditions), has one that is true. An arm's names are in scope
-in its conditions and results, and every arm has the same type. An arm's
-value follows `then`. An arm may return early instead, `P return value`,
-which adds nothing to the arms' type. That is allowed only where the `is` is
-a line's value, a binding's value or a body's result, and is rejected inside
-an operand or an argument. Arms on a line of their own have type `{}`.
-
-```ruby
-area(shape) -> shape is (
-  Circle(r) then 3 * r * r
-  Rect(w, h) then w * h
-  Dot then 0
-)
-```
-
-Clauses suit a body that is only a dispatch, arms suit a value computed
-partway through a body, and `if … then … else` suits a choice of two values.
-Which to write where is for a [lint](../lints.md), not the compiler.
+Which of clauses, arms and `if … then … else` to write where is for a
+[lint](../lints.md), not the compiler.
 
 ## Blocks
 
-A body of more than one line is a block: lines in parentheses, bindings and
-effect calls first, then the result. A body of one expression needs none. A
-block may stand wherever an expression may: a clause's or a lambda's body,
-an argument, a binding's value, a guard, an `expect`, a `return`'s value.
+A block is lines in parentheses: bindings and effect calls, then the result.
+It may stand wherever an expression may.
 
-```ruby ignore
-edges.fold(state, |inner, edge| (
-  target = edge.target
-  discover(target, inner)
-))
-```
-
-A block's bindings are in scope in its later lines and nowhere else. Its
-value is its last line, or `{}` where that line is a binding or a leaving
-line. A line that is neither a binding nor the last must be an
-[effect](effects.md) call: a value that is computed and discarded is
-rejected. `?` and `return` return from the clause or lambda that contains
-the block, not from the block, since a block is not a function.
+- **Scope:** a block's bindings are in scope in its later lines and nowhere
+  else.
+- **Value:** its last line, or `{}` where that line is a binding or a
+  leaving line.
+- **A line that is neither a binding nor the last** must be an
+  [effect](effects.md) call. A value that is computed and discarded is
+  rejected.
+- **`?` and `return`** return from the clause or lambda that contains the
+  block, not from the block.
 
 ## Leaving lines
 
-A block's line `condition else return value` continues where the condition
-is true, with its names in scope below, and returns from the clause where it
-is false. A line `if condition return value` returns where the condition is
-true. Besides these lines, `return` is only the result of an `if` or an arm
-that is a line's whole value. So every exit from a body is a `return` or a
-`?` that no larger expression hides.
+- **`condition else return value`** continues where the condition is true,
+  with its names in scope below, and returns from the clause where it is
+  false.
+- **`if condition return value`** returns where the condition is true. The
+  names the condition binds are in scope in the returned value only.
 
-In an `if` line, the names the condition binds are in scope in the returned
-value only, `if r is Err(e) return Err(e)`, since below the line the test
-failed. A line `r is Ok(v)` without its `else` discards a `Bool` and is
-rejected. The returned value may be a block that runs effects first, and the
-condition may test what an effect returned ([effects](effects.md)).
-
-```ruby
-first_over(xs, k) -> (
-  if k == 0 return 0
-  xs is [x, *_] else return 0
-  x / k
-)
-```
+Besides these lines, `return` is only the result of an `if` or an arm that
+is a line's whole value. So every exit from a body is a `return` or a `?`
+that no larger expression hides.
 
 ## Coverage
 
-A definition's clauses, and the arms of an `is`, must cover every value
-they destructure. A clause or arm with a guard covers nothing, since the
-guard may fail. Neither does a pattern that tests equality or order: a
-range, a string, a numeral of any type but `Nat` or `Int`, and `==name`. A
-missing case is an error that shows examples of it, and so is a clause or
-arm that can never be chosen because earlier ones match every value it
-does:
+A definition's clauses, and the arms of an `is`, must cover every value they
+destructure. A missing case is an error that shows examples of it. So is a
+clause or arm that can never be chosen because earlier ones match every
+value it does.
 
-```text
-error: `parse_cmd` does not handle every list
-  |
-4 | parse_cmd([a, b]) -> a
-  |           ^^^^^^ only lists of exactly two match
-  |
-  = note: the missing cases are `[]`, `[_]`, and lists of three or more, `[_, _, _, *_]`
-  = help: add clauses for them, or a catch-all: `parse_cmd(_) -> …`
-```
-
-A numeral on `Nat` is one of its constructors, so `0` and an imported
-`Succ(n)` cover a `Nat`, and numerals alone never do. Clauses or arms that
-destructure a tag row with no catch-all close the row, so a caller cannot
-pass a tag that nothing matches ([tags](../values/tags.md)). An `if … is …
-then … else` closes nothing, since its `else` takes everything the test does
-not match.
-
-## Comparing in a pattern
-
-A name in a pattern always binds, and a pattern binds each name once. To
-compare, write `==name`. The name is one already bound, outside the pattern
-or earlier in it, and the nearest where both exist. The comparison calls the
-type's `equals`, after the rest of the pattern has matched and before the
-guard.
-
-```ruby ignore
-found(r, node) -> r is Ok(==node)
-
-strip_prefix([byte, *rest], [==byte, *prefix]) -> strip_prefix(rest, prefix)
-
-merge([x, *xs], right is [y, *_]) if x <= y then [x, *merge(xs, right)]
-```
-
-`==name` compares a part, never a test's whole pattern, which is `x == y`.
-`[a, a]` is rejected, with help to write `[a, ==a]`.
+- **A guard covers nothing,** since it may fail. Neither does a pattern that
+  tests equality or order: a range, a string, a numeral of any type but
+  `Nat` or `Int`, and `==name`.
+- **A numeral on `Nat` is one of its constructors,** so `0` and an imported
+  `Succ(n)` cover a `Nat`, and numerals alone never do.
+- **Clauses or arms that destructure a tag row with no catch-all close the
+  row,** so a caller cannot pass a tag that nothing matches
+  ([tags](../values/tags.md)). An `if … is … then … else` closes nothing,
+  since its `else` takes everything the test does not match.
 
 ## Binding again
 
@@ -229,21 +122,6 @@ the block. The bindings of a branch, an arm and a lambda are their own, so
 none is in scope after it. The pattern of a test or an arm binds a name
 already in scope the same way, where it matched. A binding that nothing
 reads gets a [warning](../lints.md).
-
-```ruby
-tally(xs, strict) -> (
-  count = xs.len()
-  (count, total) = if strict then (count + 1, xs.sum() * 2) else (count, xs.sum())
-  (count, total)
-)
-```
-
-```ruby
-capped(limit, r) -> (
-  r is Ok(limit) else return 0
-  limit
-)
-```
 
 ## Open questions
 
@@ -274,15 +152,7 @@ Clause heads are where most of the commas and brackets are
 ([syntax](syntax.md#what-do-commas-cost)), and a repeated head says nothing
 new. Of 460 guarded clauses in the standard library and the examples, about
 300 were followed by one with the same head. Written once, it is plain that
-only the condition changes:
-
-```ruby ignore
-written(nanos)
-  if nanos >= 1000000000 then in_unit(nanos, 1000000000, 9, "s")
-  if nanos >= 1000000 then in_unit(nanos, 1000000, 6, "ms")
-  if nanos >= 1000 then in_unit(nanos, 1000, 3, "µs")
-  else nanos.to_str().concat("ns")
-```
+only the condition changes.
 
 Haskell's guards are the model. Arms repeat a pattern far less, 4 times in
 438 arms, and share one so that clauses and arms are alike.
@@ -295,16 +165,7 @@ saying so. A missing case is still an error.
 
 A value's `if` always has an `else`, so a second `if` before it can only be
 the next condition, and an `else` between them says nothing. Without it the
-conditions line up, and they read as the early returns above them do:
-
-```ruby
-size(n) -> (
-  if n == 0 return "none"
-  if n > 10 then "big"
-  if n > 3 then "medium"
-  else "small"
-)
-```
+conditions line up, and they read as the early returns above them do.
 
 Keeping `else if`, for guards too, was tried first and was wordy. A ladder
 of `if`s for guards beside `else if` for values was two ways to write one
@@ -431,29 +292,6 @@ passed in by hand. The heap's sift-down, one loop with one comparison in a
 textbook, was spread across four definitions. Ori's code showed the same
 pressure: an arm whose body immediately matched another computed value
 appeared 72 times.
-
-Dijkstra's walk back along a path shows the difference:
-
-```ruby ignore
-# With a helper
-back(settled, node, route) -> (
-  step = settled.get(node).ok_or(Err(Unreachable))
-  stepped(settled, node, step, [node, *route])
-)
-
-stepped : (Settled(e), Nat, Result(Step(e), [Unreachable]), List(Nat)) -> Result(List(Nat), [Unreachable])
-stepped(_, _, Err(Unreachable), _) -> Err(Unreachable)
-stepped(settled, node, Ok({from, *}), route)
-  if from == node then Ok(route)
-  else back(settled, from, route)
-
-# With a test
-back(settled, node, route) -> (
-  settled.get(node).ok_or(Err(Unreachable)) is Ok({from, *}) else return Err(Unreachable)
-  walked = [node, *route]
-  if from == node then Ok(walked) else back(settled, from, walked)
-)
-```
 
 A guard on a definition's own parameters, or a step any language would
 name, is still clauses.
