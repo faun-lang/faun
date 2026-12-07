@@ -1,292 +1,215 @@
 # Specializing by ownership
 
 A Faun program never says whether an argument is borrowed, owned or copied,
-nor whether what a function returns is new. Those are facts about how a
-value is held, and the compiler works them out. This note, written on
-2026-11-19, is the design for working them out per call rather than per
-definition: making a definition into code for each way its arguments and
-its answer are held, as monomorphization makes one generic definition into
-code for each type it is used at. Nothing here is built. What the compiler
-does today is owned by [memory](machine/memory.md); this note says it again
-only where the design starts from it.
+nor whether the result of a function is new. The compiler infers those
+facts. This note is a design, written on 2026-11-19, for inferring them per
+call and not per definition: compiling a definition once for each way its
+arguments and its result are shared, as monomorphization compiles a generic
+definition once for each type. Nothing here is built. What the compiler
+does today is owned by [memory](machine/memory.md).
 
 ## The idea
 
-A definition is written once, and the compiler makes it into the code each
-use needs, along three axes:
+A definition is written once, and the compiler specializes it along three
+axes:
 
-| Written once               | Made into                           |
-| -------------------------- | ----------------------------------- |
-| a generic definition       | a definition per concrete type      |
-| a `Nat`                    | a word, where its range fits one    |
-| a definition taking a list | code per way its arguments are held |
+| Written once               | Compiled as                           |
+| -------------------------- | ------------------------------------- |
+| a generic definition       | a definition per concrete type        |
+| a `Nat`                    | a word, where its range fits one      |
+| a definition taking a list | code per way its arguments are shared |
 
-The first two are built. Types are specialized per call
-([types](types.md#specialization)); a `Nat` is held as a word where range
-analysis bounds it ([numbers](values/numbers.md#how-a-nat-runs),
+The first two are built ([types](types.md#specialization),
 [ranges](machine/ranges.md)). The third is this note.
 
-An argument that holds a count can reach a function in one of three ways:
+An argument that has a count can reach a function in three ways:
 
-- **Borrowed:** the caller keeps it, and the function only reads it.
-- **Owned and held once:** the caller hands over its claim, and nothing
-  else holds the value, so the function may write it where it lies.
-- **Owned and perhaps shared:** the caller hands over a claim, but
-  something else may hold the value too, so a write must copy first.
+- **Borrowed:** the caller keeps its claim, and the function only reads the
+  value.
+- **Owned and unshared:** the caller passes its claim, and nothing else has
+  one, so the function may write the value where it lies.
+- **Owned and perhaps shared:** the caller passes a claim, but something
+  else may have one too, so a write must copy first.
 
-A result is either **new**, held by nothing but the caller it is passed
-to, or **perhaps shared**, as an argument passed back unchanged may be.
-Specializing by ownership makes a definition into a version for each of
-these its callers need: the version passed a value held once writes in
-place and asks nothing, the version passed a shared one copies or borrows
-and asks nothing either, and a caller passed a result known to be new
-writes it in place in turn.
+A result is either **new**, with no claim on it but the caller's, or
+**perhaps shared**, as an argument returned unchanged may be.
 
-"Specialize" is the accurate word, not "generic". A generic definition has
-a parameter the programmer writes, a type variable or a bound. Here the
-programmer writes nothing: the source is the same whatever the ownership,
-and the copies are the compiler's, made from what it knows at each call,
-as range analysis makes a word of a `Nat` no one declared small.
+A version passed an unshared value would write in place with no test. A
+version passed a shared one would copy or borrow, also with no test. A
+caller passed a result known to be new would write it in place in turn.
 
-## Today
+The programmer writes nothing. The source is the same whatever the
+ownership, and the copies are the compiler's, as a `Nat` becomes a word
+that no one declared small.
 
-The compiler decides ownership once per definition, not per call:
+## The gap today
 
-- **Borrowed or owned** is one fact per parameter of each function
-  (`crates/core/src/ir/ownership.rs`). A parameter is owned where the
-  function takes a claim to it anywhere, a write, a field of a new cell, a
-  loop's state or an owned parameter of something it calls, and borrowed
-  otherwise. It is settled to a fixed point, since handing a parameter on
-  to an owned one consumes it. Every caller passes it the same way: moving
-  its own claim where the call is the argument's last use, and retaining a
-  new one otherwise.
-- **Writing in place** is decided as the program runs. Legalization
-  (`crates/core/src/ir/legalize.rs`) makes each write of a buffer read the
-  buffer's count and compare it with one: held once, it is written where it
-  lies; held more than once, it is copied first
-  (`crates/core/src/ir/sequence.rs`). The test is a load, a comparison and a
-  branch for elements holding no counts, and a call of the layout's routine
-  for elements that do.
-- **Known before the program runs**, within one function, that a buffer is
-  held once, a replacement asks nothing (`crates/core/src/ir/uniqueness.rs`).
-  That is known of a buffer returned by a replacement, a push or an append
-  and forwarded since only by being moved, and of a buffer a loop carries
-  and rewrites every time round, which is made one held once on entry,
-  copied there if it is shared. It covers only buffers whose elements hold
-  no counts, and only replacing an element: adding to either end and
-  joining ask every time.
+The compiler decides ownership once per definition:
 
-So a parameter, owned or not, is never known to be held once, and neither
-is anything a call returns: the analysis stops at a function's edges. A
-function passed a buffer it rewrites asks the count at every write, however
-every caller holds it, and a caller passed back a buffer the function just
-built asks again before its own write.
+- **Borrowed or owned** is one fact per parameter. Every caller passes the
+  parameter the same way.
+- **A write in place** is decided as the program runs, by a test of the
+  buffer's count. The test is a load, a comparison and a branch for
+  elements that contain no counts, and a call of a routine for elements
+  that do.
+- **A buffer is known to be unshared** only inside one function, only for
+  elements that contain no counts, and only for replacing an element.
+  Adding to either end and joining test every time.
+
+So no parameter and no result of a call is ever known to be unshared: the
+analysis stops at the edges of a function. A function passed a buffer that
+it rewrites tests the count at every write, whatever its callers have, and
+a caller passed a buffer that the function just built tests again.
 
 Two things already specialize by ownership in effect. Barb inlines a small
-definition into its caller, and the inlined body is then analysed with
-everything the caller knows, ownership included; the gap is what is too
-large or too recursive to inline. And the loop that makes its buffer one
-held once on entry is a specialization in miniature: one copy, or none,
-outside the loop, and a body that never asks.
+definition into its caller, and the inlined body is analysed with what the
+caller knows. The gap is what is too large or too recursive to inline. And
+a walk that copies its buffer once on entry if it is shared, and never
+tests after, is a specialization in miniature.
 
-Ranges, the second axis, are also one fact per definition: a definition
-starts from what every call hands it, joined
-([ranges](machine/ranges.md#the-domain)). The precedent for copying
-per call is Barb's specialization by known values
-(`crates/barb/src/specialize.rs`): a recursive definition passed
-different constants by its callers gets a copy for each, at most four, of
-definitions no larger than a bound, and a copy is kept only where it
-decides a match its original could not. Ownership copies would need the
-same three limits.
+Ranges are also one fact per definition: a definition starts from what
+every call passes it, joined ([ranges](machine/ranges.md#the-domain)). The
+precedent for a copy per call is Barb's specialization by known values. A
+recursive definition whose callers pass different constants gets a copy for
+each, at most four, only below a size, and only where the copy decides a
+match that the original could not. Copies by ownership would need the same
+three limits.
 
 ## What it would add
 
-Each call site would know, as it knows an argument's type, how it holds
-each argument it passes: whether it is the argument's last use, and
-whether the value is one held once there. Each function would then be made
-into a version per combination its callers ask for, among the parameters
-whose mode changes what the function does:
+Each call site would know how it shares each argument: whether the call is
+the argument's last use, and whether the value is unshared there. A
+function would be compiled once per combination that its callers need,
+among the parameters whose mode changes what the function does:
 
-- **A version for arguments held once** writes them in place with no test,
-  and has no copying branch, so its code is smaller and its control
-  simpler for what follows.
-- **A version for arguments the caller keeps** borrows them: the caller
+- **A version for unshared arguments** writes them in place with no test
+  and has no copying branch, so it is smaller.
+- **A version for arguments the caller keeps** borrows them. The caller
   neither retains before the call nor releases after, and a write in the
-  function copies without asking.
-- **Where nothing is known**, the version is the one compiled today, with
-  its test. So a call site the analysis cannot read loses nothing.
+  function copies without a test.
+- **Where nothing is known,** the version is the one compiled today. A call
+  site that the analysis cannot read loses nothing.
 
-Returns come second. A function whose every path returns a buffer it built,
-or wrote in place, returns one held once, and its callers' writes of that
-answer need no test. That needs no copies: it is one fact per definition,
-like borrowed or owned, and is the first thing to build. Copies are needed
-only where the result's ownership follows an argument's, as when a path
-hands the argument back unchanged:
+Results come second, and are the first thing to build. A function that
+returns a buffer it built or wrote in place on every path returns an
+unshared one, and its callers' writes need no test. That is one fact per
+definition and needs no copies. Copies are needed only where the result's
+ownership follows an argument's:
 
 ```ruby ignore
 bump(counts, at) -> counts.put(at, counts.get(at).ok_or(0) + 1)
 pad(xs, n) -> if xs.len() >= n then xs else pad(xs.append(0), n)
 ```
 
-`bump` returns a buffer held once whatever it is passed, since a
-replacement writes one or copies one. `pad` returns what it was passed
-where that is already long enough, so its answer is new only in the
-version passed one held once.
+`bump` returns an unshared buffer whatever it is passed, since a
+replacement writes one or copies one. `pad` returns its argument where that
+is already long enough, so its result is new only in the version passed an
+unshared one.
 
-Recursion closes quickly. A version passed a buffer held once and writing
-it forwards one held once, so it calls itself. A version passed a shared
-buffer copies at its first write and from then on holds its own, so it
-calls the version for buffers held once. Two versions of a self-recursive
-function cover it, which is the loop's entry copy above, made for recursion
-that is not a loop.
+Recursion closes quickly. A version passed an unshared buffer passes one on
+when it calls itself. A version passed a shared buffer copies at its first
+write, and then calls the version for unshared buffers. So two versions
+cover a function that calls itself.
 
 ## What it would cost
 
-- **Code size.** Each version is a copy of the function through the
-  machine tier and the target. Images are measured, the 6502's most of
-  all, and a version with no copying branch is smaller than the original,
-  so whether a program grows is a measurement, not a given.
+- **Code size.** Each version is a copy of the function through the machine
+  tier and the target. A version with no copying branch is smaller than the
+  original, so whether a program grows must be measured.
 - **Compile time.** Each version is lowered, legalized and emitted again,
-  and the machine tier is most of what a compile spends beyond the
-  standard library.
-- **A cap.** Versions multiply with types and callbacks already
-  specialized, and with each parameter whose mode matters. So, as Barb
-  copies a definition for known values at most four times, and only where
-  the copy decides something, a version would be made only for a parameter
-  some write in the function reads, and kept only where it removes a test
-  or a copy its caller runs.
-- **Fields.** A list taken out of a record's field is held by the record
-  too, unless the record dies there. Today nothing in the machine tier
-  follows ownership through a cell: cells are not written in place, and a
-  field read retains. So a list carried in a record, as state often is, is
-  never known to be held once, and versions would not change that until
-  fields are followed, or cells written in place, as
-  [memory](machine/memory.md#writing-in-place) plans.
-- **Elements that hold counts.** Writing over an element that holds a count
-  gives that count up, which the layout's routine does; static uniqueness
-  today covers only elements that hold none. A version for those buffers
-  saves the test but not the call.
+  and the machine tier is most of what a compile spends beyond the standard
+  library.
+- **A cap.** Versions multiply with the types and callbacks already
+  specialized, and with each parameter whose mode matters. A version would
+  be compiled only for a parameter that some write in the function reads,
+  and kept only where it removes a test or a copy.
+- **Fields.** A list read from a field of a record has the record's claim
+  too, unless the record dies there. The analysis that knows a buffer is
+  unshared does not follow a value through a cell. So a list carried in a
+  record, as state often is, would still be tested.
+- **Elements that contain counts.** Writing over such an element releases
+  its count, which a routine does. A version for those buffers saves the
+  test but not the call.
 - **Reading the output.** `faun emit target` would show several versions of
-  a function, which must be named so a reader can tell which call takes
-  which.
+  a function, which need names that say which call takes which.
 
 ## Measuring first
 
-How much the tests and copies cost is not known, and the test is cheap:
-a load, a comparison and a branch a processor predicts well when the same
-buffer is held once every time. So the work starts with counting, in the
-suite and the probes, before any version is made:
+What the tests and copies cost is not known, and the test is cheap: a load,
+a comparison and a branch that a processor predicts well. So the work
+starts by counting, in the suite and the probes, before any version is
+compiled. The machine IR's evaluator already counts calls and bytes stored
+and could count these without a target:
 
-1. **Every count test executed,** by the write it guards, and what it
-   found: held once or shared. The machine IR's evaluator
-   (`crates/core/src/ir/evaluate.rs`) already counts the calls of each
-   function and the bytes stored, as the cost oracle representation work
-   is judged by, and runs a legalized program, so it could count tests by
-   site too without touching a target.
-2. **Every copy those tests made,** and its bytes: a copy made because a
-   caller still holds the value is required, and no version removes it;
-   one made because the analysis could not see the value was held once is
-   what this design is for.
-3. **Every retain and release at a call** to an owned parameter, where the
+1. **Every count test executed,** by the write it guards, and whether it
+   found the buffer unshared.
+2. **Every copy those tests made,** and its bytes. A copy made because a
+   caller still has a claim is required. A copy made because the analysis
+   could not see that the value was unshared is what this design removes.
+3. **Every retain and release at a call** of an owned parameter, where the
    caller keeps the argument.
-4. **Where each sits:** in a loop, in a recursion, or in code run once, and
-   what share of the program's instructions it is.
-5. **Which of them one fact per definition removes,** a result known to be
-   new or a parameter known held once by every caller, and which need
+4. **Where each one is:** in a recursion or in code run once, and its share
+   of the program's instructions.
+5. **Which of them one fact per definition removes,** and which need
    versions.
 
 The baseline profile of n-body spent 8% of its time releasing and 36%
-allocating ([memory](machine/memory.md#why-reference-counting-and-not-a-tracing-collector));
-how much of that is tests at function edges is what step 1 would say. If
-the tests that remain sit outside hot loops, or the per-definition facts
-remove most of them, the versions are not worth their code, and only the
-facts are built. A change built from this goes through the ratchet like
-any other, and is accepted only where speed, memory, size and compile time
-together say so.
+allocating
+([memory](machine/memory.md#why-reference-counting-and-not-a-tracing-collector)).
+Step 1 would say how much of that is tests at the edges of functions. If
+the remaining tests are outside hot code, or the facts per definition
+remove most of them, the versions are not worth their code and only the
+facts are built.
 
 ## Related work
 
-- **Lean 4.** Ullrich and de Moura, "Counting Immutable Beans: Reference
-  Counting Optimized for Purely Functional Programming" (IFL 2019), infer
-  for each function which parameters are borrowed and which owned, to a
-  fixed point, as Faun does today. Lean reuses a cell and updates an array
-  in place where a test as the program runs finds it unshared, and lets a
-  programmer mark a parameter borrowed, `@&`. One convention per parameter
-  per function, not per call.
-- **Koka.** Perceus (Reinking, Xie, de Moura and Leijen, PLDI 2021) places
-  counts precisely and reuses a cell a match destructures for a constructor
-  of the same size, where its count is one when the program runs. "Functional
-  but in-place" names the style this allows; Lorenzen, Leijen and
-  Swierstra's FP² (ICFP 2023) adds a `fip` mark the compiler checks, so
-  that a function written so runs in place. Koka, as far as we know, also
-  lets a programmer mark a parameter borrowed. Reuse there is decided by a
-  test as the program runs, as Faun's writes are.
-- **Roc.** Roc's compiler runs an alias analysis over the whole program,
-  Morphic, to find values nothing else holds and update them in place
-  without a test, and, as we understand its design, can make a function
-  into versions by what that analysis finds. We have not checked how far
-  the shipped compiler goes; it may be the nearest to this note.
-- **Swift.** The optimizer's function signature specialization can turn an
-  owned parameter into a guaranteed, that is borrowed, one, keeping the
-  original as a thunk for callers it cannot see. Swift's collections are
-  copied on write by a uniqueness test as the program runs, and since 5.9
-  a programmer may write `borrowing` or `consuming` on a parameter.
-- **Mojo.** Each parameter's convention, reading it, mutating it or owning
-  it, is written by the programmer, with an explicit transfer of
-  ownership; the names have changed between releases. The compiler checks
-  them rather than choosing them.
-- **Linear Haskell.** Bernardy and others (POPL 2018) put multiplicities in
-  function types, `a %1 -> b`, polymorphic over them, `a %m -> b`. The
-  programmer writes them, and they say what a function may do with an
-  argument, not how it is passed; GHC does not, as far as we know, choose
-  a calling convention from them.
-- **Clean.** Uniqueness types say in the type that a value is held once,
-  so that it may be written in place; the compiler infers them, with
-  polymorphism over uniqueness, but they are part of a function's type,
-  and a program relying on a write in place states it there.
+Lean 4 (Ullrich and de Moura, "Counting Immutable Beans", IFL 2019) and
+Koka (Perceus, PLDI 2021) infer one convention per parameter per function
+and test the rest as the program runs, as Faun does today. Mojo, Linear
+Haskell and Clean write ownership in the source or in the type. Swift's
+optimizer specializes a function's signature from owned to borrowed, and
+Roc's alias analysis, Morphic, updates in place what it proves unshared.
+Those two are the nearest to this note. We have not checked how far Roc's
+shipped compiler goes.
 
-What would be Faun's own is the combination: ownership treated as a
-parameter no program writes and no type shows, inferred and specialized on
-like a type parameter or a range, for results as well as arguments. Lean,
-Koka and Faun today infer one convention per function and test the rest as
-the program runs; Mojo, Linear Haskell and Clean write ownership in the
-source or the type; Swift specializes signatures under its optimizer, and
-Roc specializes for uniqueness it proves, both nearer to this note than
-the rest.
+What would be Faun's own is the combination: ownership as a parameter that
+no program writes and no type shows, inferred and specialized on as a type
+or a range is, for results as well as arguments.
 
 ## Rationale
 
-### Why specialize rather than let a program say how it holds a value?
+### Why specialize, and not let a program say how it shares a value?
 
-Because a program cannot see the difference
+A program cannot see the difference
 ([memory](machine/memory.md#why-is-writing-in-place-invisible-to-a-program)).
-A value cannot change, so whether a write is in place shows only in time,
-and a mode written in the source would be a promise about speed that the
-types would then carry everywhere, as Mojo's conventions and Clean's
-uniqueness do. The compiler already knows, at each call, whether the call
-is an argument's last use; it is the one placing the counts. The cost
-accepted is the one memory names: how a program performs rests on facts it
-does not write, and `faun emit target` is how to see them.
+A value cannot change, so whether a write is in place shows only in time. A
+mode written in the source would be a promise about speed that the types
+then carry everywhere, as Mojo's conventions and Clean's uniqueness types
+do. The compiler already knows at each call whether the call is an
+argument's last use, because it places the counts.
+
+The cost is the one memory names: a program's speed depends on facts it
+does not write. The recourse is `faun emit target`.
 
 ### Why not one fact per definition, and stop there?
 
-One fact per definition is where to start: a result known to be new, and
-a parameter known held once by every caller, remove tests with no copies.
-It stops where callers differ. A function called both with a buffer held
-once and with one its caller keeps must test, and with one version per
-definition the many callers that could write in place pay for the few that
-cannot. Monomorphization faced the same choice for types, a boxed uniform
-representation or a copy per type, and chose copies; ranges have not yet,
-and are joined over callers.
+One fact per definition is where to start. A result known to be new, and a
+parameter that every caller passes unshared, remove tests with no copies.
+
+It stops where callers differ. A function called both with an unshared
+buffer and with one its caller keeps must test, so the many callers that
+could write in place pay for the few that cannot. Monomorphization faced
+the same choice for types, between a boxed uniform representation and a
+copy per type, and chose copies.
 
 ## Open questions
 
 - Whether counting the tests finds enough in hot code to build versions at
-  all, or only the per-definition facts.
-- Whether a version should be keyed by each parameter's mode, or only by
-  those a write in the function reads.
+  all, or only the facts per definition.
+- Whether a version should be keyed by every parameter's mode, or only by
+  the parameters that a write in the function reads.
 - Whether ranges should be specialized per call in the same pass, since
-  both are facts a caller knows and a callee joins.
+  both are facts that a caller knows and a callee joins.
 - How versions should be named in `faun emit` output.
 
 ## Related
