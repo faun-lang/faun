@@ -37,6 +37,7 @@ mod linearity;
 pub mod literal;
 pub mod modules;
 mod narrow;
+mod package_names;
 pub mod packages;
 mod parse;
 mod pass_errors;
