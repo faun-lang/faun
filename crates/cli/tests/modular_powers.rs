@@ -71,3 +71,28 @@ fn keeps_other_arithmetic() {
         assert_eq!(output.trim(), expected, "{input:?}");
     }
 }
+
+/// A bit moved up within a word is a shift, so however far it goes takes as
+/// long.
+#[test]
+fn moves_bit_without_multiplying() {
+    let package = Package::new(
+        "moved-bit",
+        r#"
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          places = input.stdin.get(0).ok_or(0).to_nat()
+          wide = U64.of_nat(1).shift_left(places)
+          narrow = U32.of_nat(1).shift_left(places)
+          "${wide == 2} ${wide == 9223372036854775808} ${narrow == 2} ${narrow == 0}"
+        )
+        main!(host) -> host.run_stdin!(app)
+        "#,
+    );
+    let run = |places: u8| run_counting_fuel(&package.entry(), &[places]);
+    let [near, far, past] = [1, 63, 64].map(run);
+    assert_eq!(near.written.trim(), "True False True False");
+    assert_eq!(far.written.trim(), "False True False True");
+    assert_eq!(past.written.trim(), "False False False True");
+    assert!(far.fuel < near.fuel + 100, "{} {}", near.fuel, far.fuel);
+}
