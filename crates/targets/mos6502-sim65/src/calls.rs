@@ -15,6 +15,10 @@ pub(crate) const RETURN_ADDRESS: u32 = 2;
 
 pub(crate) const STACK: u32 = 256;
 
+/// A byte left over where a function checks the stack. Filled to its last
+/// byte, the stack pointer comes round to where an empty stack's is.
+const SPARE: u32 = 1;
+
 /// Each function in a call cycle gets the bytes its body may push before a
 /// function it calls checks again. Every other function gets `None`.
 pub(crate) fn reserves(program: &Program) -> Vec<Option<u16>> {
@@ -146,8 +150,8 @@ impl<'a> ChainMeasure<'a> {
         for &callee in &callees[function] {
             let beneath = match callee {
                 Some(at) if !self.cycles[at] => self.deepest_unchecked(at),
-                _ => Chain {
-                    bytes: 0,
+                checked => Chain {
+                    bytes: if checked.is_some() { SPARE } else { 0 },
                     last_function: FunctionId::at(function),
                 },
             };

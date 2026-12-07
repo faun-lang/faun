@@ -368,7 +368,7 @@ fn deep_recursion_reports_stack_overflow() {
 
          again : Nat -> Nat
          again(0) -> 0
-         again(Succ(n)) -> again(n) + 1
+         again(Succ(n)) -> again(n) * 3 % 7 + 1
 
          main! : Host => []
          main!(host) -> (
