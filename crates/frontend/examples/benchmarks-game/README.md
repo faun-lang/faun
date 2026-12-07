@@ -28,7 +28,7 @@ game's output at a small size, which the tests hold the Faun program to.
 
 For comparing compilers, see [RATCHET.md](../../../../RATCHET.md): `just eval`
 scores a revision against main on every target, these programs among its
-suite, and `ratchet/standings.md` holds them beside C there. The [x86 experiment contract](LAB.md) is the gate that came before it.
+suite, and `ratchet/standings.md` holds them beside C there.
 
 ## Running
 
