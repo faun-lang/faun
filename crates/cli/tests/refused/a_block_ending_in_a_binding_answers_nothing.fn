@@ -6,5 +6,5 @@ next(n) -> (
   y = x + 1
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(0)

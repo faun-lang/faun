@@ -48,7 +48,7 @@ Addresses are plain values. Parsing `"127.0.0.1:8080"` is pure library
 code. Only resolution touches the host:
 
 ```faun
-Resolver.resolve! : (Resolver, Str) -> Result(List(Ip), [NotFound, Other(Nat)])
+Resolver.resolve! : (Resolver, Str) => Result(List(Ip), [NotFound, Other(Nat)])
 ```
 
 Resolution is its own capability because it is the operation with the most
@@ -68,15 +68,15 @@ per-platform policy: `/etc/hosts`, `nsswitch`, split DNS, and search domains.
 ## TCP
 
 ```faun
-Connect.connect! : (Connect, Address) -> Result(TcpStream, ConnectError)
-Listen.bind! : (Listen, Address) -> Result(TcpListener, BindError)
-TcpListener.accept! : TcpListener -> Result((TcpStream, Address), AcceptError)
-TcpListener.close! : TcpListener -> Result({}, [Other(Nat)])
+Connect.connect! : (Connect, Address) => Result(TcpStream, ConnectError)
+Listen.bind! : (Listen, Address) => Result(TcpListener, BindError)
+TcpListener.accept! : TcpListener => Result((TcpStream, Address), AcceptError)
+TcpListener.close! : TcpListener => Result({}, [Other(Nat)])
 
-TcpStream.receive! : (TcpStream, Nat) -> Result([Data(List(U8)), End], ReceiveError)
-TcpStream.send! : (TcpStream, List(U8)) -> Result(Nat, SendError)
-TcpStream.shutdown! : TcpStream -> Result(TcpReader, [Other(Nat)])  # half-close: stop sending
-TcpStream.close! : TcpStream -> Result({}, [Other(Nat)])
+TcpStream.receive! : (TcpStream, Nat) => Result([Data(List(U8)), End], ReceiveError)
+TcpStream.send! : (TcpStream, List(U8)) => Result(Nat, SendError)
+TcpStream.shutdown! : TcpStream => Result(TcpReader, [Other(Nat)])  # half-close: stop sending
+TcpStream.close! : TcpStream => Result({}, [Other(Nat)])
 TcpStream.split : TcpStream -> (TcpReader, TcpWriter)                # for the reactor; see events.md
 
 ConnectError : [Refused, Unreachable, TimedOut, Denied, Other(Nat)]
@@ -93,7 +93,7 @@ SendError : [Reset, BrokenPipe, Other(Nat)]
   shutdown" impossible. This is linearity doing a little typestate for free.
 - **No socket options at first**, except `TCP_NODELAY`. Latency-sensitive
   code needs it, and it has the same meaning everywhere: `set_no_delay! :
-  (TcpStream, Bool) -> Result({}, ...)`. Everything else (buffer sizes,
+  (TcpStream, Bool) => Result({}, ...)`. Everything else (buffer sizes,
   keepalive, linger) is a later contract or target-specific.
 - **Timeouts.** A blocking `connect!` or `receive!` can wait forever, and
   batch programs need a bound. Two options: a deadline argument on the
@@ -107,10 +107,10 @@ SendError : [Reset, BrokenPipe, Other(Nat)]
 ## UDP
 
 ```faun
-Udp.bind! : (Udp, Address) -> Result(UdpSocket, BindError)
-UdpSocket.send_to! : (UdpSocket, Address, List(U8)) -> Result({}, SendToError)
-UdpSocket.receive_from! : (UdpSocket, Nat) -> Result((List(U8), Address), ReceiveError)
-UdpSocket.close! : UdpSocket -> Result({}, [Other(Nat)])
+Udp.bind! : (Udp, Address) => Result(UdpSocket, BindError)
+UdpSocket.send_to! : (UdpSocket, Address, List(U8)) => Result({}, SendToError)
+UdpSocket.receive_from! : (UdpSocket, Nat) => Result((List(U8), Address), ReceiveError)
+UdpSocket.close! : UdpSocket => Result({}, [Other(Nat)])
 ```
 
 - A datagram goes whole or not at all, so `send_to!` returns `{}`, not a

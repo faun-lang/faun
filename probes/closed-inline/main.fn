@@ -18,7 +18,7 @@ walk : (Nat, Nat, Nat) -> Nat
 walk(0, _, sum) -> sum
 walk(Succ(left), x, sum) -> walk(left, (x * 5 + 1) % 65536, (sum + lookup(x)) % 1000000007)
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   host.println!("${walk(n, 1, 0)}")

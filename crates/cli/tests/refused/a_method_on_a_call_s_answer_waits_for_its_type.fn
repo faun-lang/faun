@@ -5,5 +5,5 @@ import std.host {Host}
 padded : List(Nat) -> Str
 padded(xs) -> xs.pad_start(3).pad_start("x")
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(0)

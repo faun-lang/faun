@@ -22,7 +22,7 @@ adler_bytes(low, high, left, [byte, *rest]) if left > 0 -> (
 adler_bytes(low, high, _, []) -> (low % 65521, high % 65521)
 adler_bytes(low, high, _, bytes) -> adler_bytes(low % 65521, high % 65521, 4194304, bytes)
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   input = List.repeat(U8.of_nat(0xab), n)

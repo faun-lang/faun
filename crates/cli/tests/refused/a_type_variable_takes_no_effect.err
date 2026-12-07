@@ -1,0 +1,8 @@
+error: `apply` cannot take the effect `shout!`
+  --> a_type_variable_takes_no_effect.fn:11:13
+   |
+11 |   _ = apply(shout!, |f| f("a"))
+   |             ^^^^^^
+   |
+   = note: only a parameter whose type has `=>` takes an effect
+   = help: pass it to a definition with such a parameter, such as `List.each!`

@@ -12,7 +12,7 @@ package {
 import http {Request, Response, Method.*, serve!, text, request_to}
 import std.host {Host, Ip}
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   port = U16.from_str(host.args.get(1).ok_or("8080"))
   status = started!(host, port)
@@ -20,7 +20,7 @@ main!(host) -> (
 )
 
 # Serve on `port`, or say why there is no such port.
-started! : (Host, Result(U16, [Malformed, TooBig])) -> U8
+started! : (Host, Result(U16, [Malformed, TooBig])) => U8
 started!(host, Ok(port)) -> (
   (_, status) = serve!(host, {ip: Ip.loopback, port}, {}, hello)
   status

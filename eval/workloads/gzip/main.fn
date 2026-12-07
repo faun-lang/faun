@@ -23,7 +23,7 @@ report(input) -> decompress(compress(input, Level.default)) is (
 expect report([]) == "length 0\ncrc32 0\nround trip matched"
 expect report("123456789".to_utf8()) == "length 9\ncrc32 3421780262\nround trip matched"
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   input = host.stdin.read_to_end!()
   input is Ok(bytes) else return host.exit!(1)

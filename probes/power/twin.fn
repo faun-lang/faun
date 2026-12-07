@@ -8,7 +8,7 @@ walk : (Nat, Nat, Nat, Nat) -> Nat
 walk(0, _, _, sum) -> sum
 walk(Succ(left), x, size, sum) -> walk(left, (x * 5 + 1) % 16777216, size, sum + x % size)
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   k = host.args.len() + 9

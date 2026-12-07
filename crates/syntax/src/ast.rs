@@ -281,11 +281,47 @@ pub enum MethodItem {
     Error(Span),
 }
 
+/// Which arrow a function's type has: `->` if it is pure, `=>` if it may
+/// perform effects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Arrow {
+    Pure,
+    Effect,
+}
+
+impl Arrow {
+    /// The arrow a definition of this name has.
+    #[must_use]
+    pub fn of_name(name: &str) -> Self {
+        if name.ends_with('!') {
+            Self::Effect
+        } else {
+            Self::Pure
+        }
+    }
+
+    #[must_use]
+    pub const fn text(self) -> &'static str {
+        match self {
+            Self::Pure => "->",
+            Self::Effect => "=>",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WrittenArrow {
+    pub span: Span,
+    pub arrow: Arrow,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SignatureDecl {
     pub span: Span,
     pub name: Name,
     pub parameters: Run<TypeId>,
+    /// None where nothing is before the result.
+    pub arrow: Option<WrittenArrow>,
     pub result: TypeId,
     pub constraints: Run<Constraint>,
 }
@@ -299,6 +335,7 @@ pub enum Constraint {
         variable: Name,
         member: Name,
         parameters: Run<TypeId>,
+        arrow: Option<WrittenArrow>,
         result: TypeId,
     },
     Alias {
@@ -327,6 +364,7 @@ pub enum Type {
     Function {
         span: Span,
         parameters: Run<TypeId>,
+        arrow: Arrow,
         result: TypeId,
     },
     /// With `*`, as in `[A, *]`, the tag row contains at least these tags,

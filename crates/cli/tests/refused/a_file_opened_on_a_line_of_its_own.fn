@@ -2,13 +2,13 @@ import std.host {Host}
 
 import std.host {Files, File, IoError, Mode.*}
 
-    main! : Host -> []
+    main! : Host => []
     main!(host) -> (
       ran = program!(host.files)
       host.exit!(0)
     )
 
-    program! : Files -> Result(Nat, IoError)
+    program! : Files => Result(Nat, IoError)
 program!(files) -> (
   files.open!("a.txt", Read)
   Ok(0)

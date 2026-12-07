@@ -6,7 +6,7 @@ error: this arm needs `then`, not `->`
   |
   = help: write `then` before an arm's result: `pattern then …`
 
-error: unknown operator `=>`
+error: `=>` can only be in a type
  --> an_arm_written_as_in_other_languages.fn:5:5
   |
 5 |   0 => 1

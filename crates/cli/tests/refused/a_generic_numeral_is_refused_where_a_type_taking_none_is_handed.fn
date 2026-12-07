@@ -13,5 +13,5 @@ Money : Nat.(
 
 bumped(amount) -> amount + 3
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(U8.wrap(bumped(Money(4)).cents()))

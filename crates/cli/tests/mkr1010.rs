@@ -144,7 +144,7 @@ fn exits_with_computed_status() {
         "mkr1010-status",
         "import std.host {Timer}
 
-        collatz! : (Timer, U32, U32) -> U32
+        collatz! : (Timer, U32, U32) => U32
         collatz!(_, 1, steps) -> steps
         collatz!(timer, n, steps) -> (
           timer.sleep_ms!(1)

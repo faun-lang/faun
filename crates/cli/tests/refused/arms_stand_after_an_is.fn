@@ -9,5 +9,5 @@ f(n) -> (
   arms
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(0)

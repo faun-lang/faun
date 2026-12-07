@@ -12,7 +12,7 @@ import sha256 {Sha256}
 
 # Each piece read is given to `hasher`; at the end of the input, its digest
 # is printed.
-hash! : (Host, Sha256) -> []
+hash! : (Host, Sha256) => []
 hash!(host, hasher) -> (
   read = host.stdin.read!(65536)
   read is Ok(chunk) else return host.exit!(1)
@@ -23,5 +23,5 @@ hash!(host, hasher) -> (
   )
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> hash!(host, Sha256.empty)

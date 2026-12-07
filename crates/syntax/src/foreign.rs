@@ -15,6 +15,7 @@ impl Unexpected<'_> {
             .or_else(|| self.keyword())
             .or_else(|| self.word_operator())
             .or_else(|| self.ternary())
+            .or_else(|| self.fat_arrow())
             .or_else(|| self.operator(-1))
             .or_else(|| self.operator(0))
     }
@@ -181,7 +182,6 @@ impl Unexpected<'_> {
             ":=" => (self.kind(at - 1) == Some(Kind::Ident))
                 .then(|| format!("write `=`: `{before} = …`")),
             "::" => self.double_colon(at),
-            "=>" => self.fat_arrow(at),
             _ => return None,
         };
         let error = SyntaxError::new(
@@ -219,12 +219,23 @@ impl Unexpected<'_> {
         joins_names.then(|| format!("write `.`: `{before}.{after}`"))
     }
 
-    fn fat_arrow(&self, at: isize) -> Option<String> {
+    fn fat_arrow(&self) -> Option<SyntaxError> {
+        if self.kind(0) != Some(Kind::FatArrow) {
+            return None;
+        }
+        let error = SyntaxError::new(self.span(0, 0), "`=>` can only be in a type");
+        Some(match self.fat_arrow_fix() {
+            Some(help) => error.help(help),
+            None => error,
+        })
+    }
+
+    fn fat_arrow_fix(&self) -> Option<String> {
         let Some(open) = self.opener() else {
             return Some("write `->` before a function's body: `f(x) -> …`".to_owned());
         };
         match self.tokens[open].kind {
-            Kind::CallParen => self.arrow_lambda(at),
+            Kind::CallParen => self.arrow_lambda(0),
             Kind::LParen if open > 0 && self.tokens[open - 1].kind == Kind::KwIs => {
                 Some("write `then` before an arm's result: `pattern then …`".to_owned())
             }

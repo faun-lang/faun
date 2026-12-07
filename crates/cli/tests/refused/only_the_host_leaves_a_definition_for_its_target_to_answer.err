@@ -1,7 +1,7 @@
 error: `fd_put!` needs a clause
  --> only_the_host_leaves_a_definition_for_its_target_to_answer.fn:5:1
   |
-5 | fd_put! : (U32, List(U8)) -> Nat
+5 | fd_put! : (U32, List(U8)) => Nat
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = note: only the host can declare a definition without one

@@ -7,13 +7,13 @@
 
 import std.host {Files, File, Chunk, IoError, Host, Mode.*}
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   copied = copy!(host.files)
   host.exit!(U8.of_nat(copied.ok_or(2)))
 )
 
-copy! : Files -> Result(Nat, IoError)
+copy! : Files => Result(Nat, IoError)
 copy!(files) -> (
   source = files.open!("input.txt", Read)?
   reading = source.read!(64)
@@ -42,7 +42,7 @@ held(End) -> []
 twice : Str -> Str
 twice(text) -> text.concat(text)
 
-write_and_close! : (File, List(U8)) -> Result(Nat, IoError)
+write_and_close! : (File, List(U8)) => Result(Nat, IoError)
 write_and_close!(file, bytes) -> (
   writing = file.write_all!(bytes)
   closing = file.close!()
@@ -51,7 +51,7 @@ write_and_close!(file, bytes) -> (
   Ok(count)
 )
 
-refused! : (Result(File, IoError), Result(File, IoError), Result(File, IoError)) -> Result(Nat, IoError)
+refused! : (Result(File, IoError), Result(File, IoError), Result(File, IoError)) => Result(Nat, IoError)
 refused!(Err(_), Err(_), Err(_)) -> Ok(0)
 refused!(again, above, long) -> (
   shut!(again)
@@ -61,7 +61,7 @@ refused!(again, above, long) -> (
 )
 
 # Close a file opened where none should have been.
-shut! : Result(File, IoError) -> Nat
+shut! : Result(File, IoError) => Nat
 shut!(Ok(file)) -> (
   _ = file.close!()
   1

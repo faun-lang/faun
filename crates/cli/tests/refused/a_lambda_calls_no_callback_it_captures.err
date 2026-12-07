@@ -4,5 +4,5 @@ error: `map` cannot take a lambda that uses the effect `visit!`
 6 |   seen = rest.map(|y| visit!(y))
   |                   ^^^^^^^^^^^^^
   |
-  = note: only a parameter whose name ends in `!` takes an effect
+  = note: only a parameter whose type has `=>` takes an effect
   = help: pass it to a definition with such a parameter, such as `List.each!`

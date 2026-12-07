@@ -35,5 +35,5 @@ expect newton(f, df, 0.0, 50) == Err(NoConvergence)
 app : {args: List(Str)} -> Result(F64, [NoConvergence])
 app(_) -> root_two
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.run!(app)

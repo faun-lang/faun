@@ -75,7 +75,7 @@ fn arguments_stay_as_they_were() {
 
         import std.host {File, Mode.*}
 
-        held! : File -> Str
+        held! : File => Str
         held!(file) -> (
           _ = file.close!()
           "some"

@@ -8,5 +8,5 @@ double(n) -> (
   m
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(U8.of_nat(double(2)))

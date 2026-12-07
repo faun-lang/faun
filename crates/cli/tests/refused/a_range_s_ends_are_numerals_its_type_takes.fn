@@ -4,5 +4,5 @@ byte : U8 -> Bool
 byte(0..300) -> True
 byte(_) -> False
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(0)

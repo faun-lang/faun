@@ -61,23 +61,23 @@ const WRITTEN: &[(&str, &str, i32)] = &[
     (
         "a status it was told",
         "import std.host {Host}
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(3)",
         3,
     ),
     (
         "a name that leaves",
         "import std.host {Host}
-         die! : (Host, Nat) -> []
+         die! : (Host, Nat) => []
          die!(host, n) -> host.exit!(U8.of_nat(n))
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> die!(host, 2)",
         2,
     ),
     (
         "a tag from a count",
         "import std.host {Host}
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(U8.of_nat(True.to_nat()))",
         1,
     ),
@@ -89,10 +89,10 @@ const WRITTEN: &[(&str, &str, i32)] = &[
          below(_, 0) -> False
          below(0, Succ(_)) -> True
          below(Succ(a), Succ(b)) -> below(a, b)
-         finish! : (Host, Bool, Nat) -> []
+         finish! : (Host, Bool, Nat) => []
          finish!(host, True, n) -> host.exit!(U8.of_nat(n + n))
          finish!(host, False, _) -> host.exit!(0)
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            count = host.argument_count
            finish!(host, below(count, 2), count)
@@ -107,10 +107,10 @@ const WRITTEN: &[(&str, &str, i32)] = &[
          below(_, 0) -> False
          below(0, Succ(_)) -> True
          below(Succ(a), Succ(b)) -> below(a, b)
-         finish! : (Host, Bool, Nat) -> []
+         finish! : (Host, Bool, Nat) => []
          finish!(host, True, n) -> host.exit!(U8.of_nat(n))
          finish!(host, False, _) -> host.exit!(7)
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            count = host.argument_count
            finish!(host, below(count, 1), count)
@@ -151,7 +151,7 @@ macro_rules! ordering {
              pick : Nat -> Place
              pick(0) -> First
              pick(Succ(_)) -> Third
-             main! : Host -> []
+             main! : Host => []
              main!(host) -> host.exit!(U8.of_nat(rank(pick(",
             $which,
             "))))"
@@ -181,7 +181,7 @@ macro_rules! columns {
              rank(Lt) -> 0
              rank(Eq) -> 1
              rank(Gt) -> 2
-             main! : Host -> []
+             main! : Host => []
              main!(host) -> host.exit!(U8.of_nat(",
             $expected,
             "))"
@@ -205,7 +205,7 @@ macro_rules! arithmetic {
              below(_, 0) -> False
              below(0, Succ(_)) -> True
              below(Succ(a), Succ(b)) -> below(a, b)
-             finish! : (Host, Bool, Nat) -> []
+             finish! : (Host, Bool, Nat) => []
              finish!(host, False, _) -> host.exit!(0)
              finish!(host, True, n) -> (
                a = n + 8
@@ -215,7 +215,7 @@ macro_rules! arithmetic {
             $expected,
             "))
              )
-             main! : Host -> []
+             main! : Host => []
              main!(host) -> (
                count = host.argument_count
                finish!(host, below(count, 2), count)
@@ -246,7 +246,7 @@ macro_rules! listed {
              small : Nat -> Nat
              small(0) -> 0
              small(Succ(_)) -> 1
-             main! : Host -> []
+             main! : Host => []
              main!(host) -> (
                n = 4 + small(host.argument_count)
                xs = [0, 1, 2, 3, n - 1]
@@ -313,7 +313,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
          weigh(total, Literal(byte)) -> total + byte.to_nat()
          weigh(total, Match(length, distance)) -> total + length + distance % 100
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.argument_count % 4
            symbols = [Literal(U8.of_nat(n + 6))].concat([Match(n + 257, n + 32767), Literal(200)]).append(Match(3, 1))
@@ -331,7 +331,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
         "a shift down read narrow keeps what it moves down",
         "import std.host {Host}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            x = U16.of_nat(host.argument_count * 1000 + 300)
            host.exit!(U8.of_nat((x.shift_right(9) & 0x7f).to_nat()))
@@ -364,7 +364,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
          aligned(m) if m > 0 -> m + 2
          aligned(_) -> 0
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            bits = 0x4008000000000000 + host.argument_count - 1
            field = bits / 0x10000000000000 % 2048
@@ -383,7 +383,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
          count : Nat -> Nat
          count(n) -> if n == 0 then 0 else 1 + count(n - 1)
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.argument_count
            answer = if n > 1 then 99 else (
@@ -405,7 +405,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
          parsed : Nat -> Result(Nat, [Few])
          parsed(n) -> if n > 1 then Ok(n * 10) else Err(Few)
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.argument_count
            r = parsed(n)
@@ -429,7 +429,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
            x * 10
          )
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.argument_count
            listed = if n > 1 then [n] else []
@@ -459,7 +459,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
          either : (Result(Nat, [Gone]), Result(Nat, [Gone])) -> Nat
          either(a, b) -> if a is Ok(v) | b is Ok(v) then v else 1
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.argument_count
            merged = merge([n, 5], [2, 4])
@@ -495,7 +495,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
            picked(xs)
          )
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.argument_count
            answer = picked([1, n + 1, 0, 7]) + picked([0, 5])
@@ -528,7 +528,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
            Err(_) then 1
          )
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.argument_count
            shape = if n > 1 then Square(n) else Dot
@@ -561,7 +561,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
            step * 10
          )
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.argument_count
            text = if n > 1 then \"x\" else \"5\"
@@ -579,16 +579,16 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
         "a way that never answers meets one that does",
         "import std.host {Host}
 
-         fail! : (Host, Nat) -> []
+         fail! : (Host, Nat) => []
          fail!(host, status) -> host.exit!(U8.of_nat(status))
 
-         port! : (Host, Str) -> Nat
+         port! : (Host, Str) => Nat
          port!(host, text) -> (
            Nat.from_str(text) is Ok(n) else return host.exit!(6)
            n
          )
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            count = host.argument_count
            n = if count > 1 then 3 else host.exit!(2)
@@ -608,7 +608,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
         "a name bound again shadows to the end of its block",
         "import std.host {Host}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.argument_count
            count = n
@@ -630,7 +630,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
         "a list set where nothing else holds it is written in place",
         "import std.host {Host}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.argument_count % 4
            host.exit!(U8.of_nat(held(threaded(n)) + held(shared(n)) * 2 + held(strings(n)) * 4 + held(past(n)) * 8))

@@ -9,7 +9,7 @@ fib(n) -> (
   a
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   host.println!("${fib(n)}")

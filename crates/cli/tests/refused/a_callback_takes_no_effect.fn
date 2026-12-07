@@ -1,11 +1,11 @@
-# What `through!` is may be a pure function, free to call `say!` twice.
+# `through!` may be a pure function, free to call what it is passed twice.
 
 import std.host {Host}
 
-hand! : ((Str, Str -> {}) -> {}, Str -> {}) -> {}
+hand! : ((Str, Str -> {}) => {}, Str => {}) => {}
 hand!(through!, say!) -> through!("a", say!)
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   hand!(|word, say| say(word), |word| (
     host.println!(word)

@@ -217,7 +217,7 @@ fn functions_match_ori() {
                  small(0) -> 0
                  small(Succ(_)) -> 1
 
-                 main! : Host -> []
+                 main! : Host => []
                  main!(host) -> (
                    n = 4 + small(host.args.len())
                    xs = [0, 1, 2, 3, n - 1]

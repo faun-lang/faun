@@ -1,6 +1,6 @@
 # A section is a lambda, and one passed to `map` is pure.
 
-shout! : Str -> {}
+shout! : Str => {}
 shout!(text) -> {}
 
 expect ["a"].map(.shout!()) == [{}]

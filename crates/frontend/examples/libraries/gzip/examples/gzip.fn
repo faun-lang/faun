@@ -31,7 +31,7 @@ level_of(flag) -> flag.to_utf8() is (
   _ then Err(Usage)
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   options(host.args.drop(1), Header.empty, Level.default) is Ok((header, level)) else return (
     _ = host.stderr.write_all!("${usage}\n".to_utf8())

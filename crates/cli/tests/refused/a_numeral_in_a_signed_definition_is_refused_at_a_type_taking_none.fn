@@ -14,5 +14,5 @@ Money : Nat.(
 bumped : a -> a where a.add : (a, a) -> a, a.from_nat : Nat -> Result(a, e)
 bumped(x) -> x + 3
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(U8.wrap(bumped(Money(4)).cents()))

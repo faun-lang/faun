@@ -70,7 +70,7 @@ it accepts, so **connections stay where they are and pure work moves.**
 It takes one message at a time and returns its next state:
 
 ```ruby ignore
-serve! : (State, Message) -> State
+serve! : (State, Message) => State
 
 main!(host) -> (
   worker = host.start!(serve!, first_state)
@@ -140,7 +140,7 @@ silently lost.
 **A step** is the program's, for a reaction that cannot wait:
 
 ```ruby ignore
-step! : (Motor, State, Event) -> State
+step! : (Motor, State, Event) => State
 
 control = host.react!([Every(1, Tick), Changed(button, Stop)], motor, start, step!)
 ```

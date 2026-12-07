@@ -1,4 +1,4 @@
-shout! : Str -> {}
+shout! : Str => {}
 shout!(_) -> {}
 
 greeting : {}

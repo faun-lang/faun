@@ -19,7 +19,7 @@ export {Host, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, W
 
 # A program is `start!` of its `main!`, so what `main!` takes is said here. This is
 # not exported: whoever called it would have a `Host`.
-start! : (Host -> []) -> []
+start! : (Host => []) => []
 start!(main!) -> main!(Host)
 
 Host : [Host].(
@@ -37,7 +37,7 @@ Host : [Host].(
 
   # Finish with `status`: zero is done, and anything else says what went
   # wrong. A status is a byte, which is all of one every target keeps.
-  exit! : (Host, U8) -> []
+  exit! : (Host, U8) => []
   exit!(_, status) -> exit!(status)
 
   stdin : Host -> Stdin
@@ -67,7 +67,7 @@ Host : [Host].(
 
   # What says which of many sockets are ready. The `poller` library waits on many
   # connections and timers with it.
-  open_watcher! : Host -> Result(Watcher, WatchError)
+  open_watcher! : Host => Result(Watcher, WatchError)
   open_watcher!(_) -> start_watcher!({})
 
   # The monotonic clock: moments to measure between, never the time of day.
@@ -80,18 +80,18 @@ Host : [Host].(
   wall_clock(_) -> WallClock
 
   # `text` on standard output, all of it.
-  print! : (Host, Str) -> Result({}, WriteError)
+  print! : (Host, Str) => Result({}, WriteError)
   print!(host, text) -> (
     wrote = host.stdout.write_all!(text.to_utf8())
     wrote.map_ok(|_| {})
   )
 
   # `text` and a line's end on standard output.
-  println! : (Host, Str) -> Result({}, WriteError)
+  println! : (Host, Str) => Result({}, WriteError)
   println!(host, text) -> host.print!("${text}\n")
 
   # Each of `lines`, and a line's end after each, on standard output.
-  print_lines! : (Host, List(Str)) -> Result({}, WriteError)
+  print_lines! : (Host, List(Str)) => Result({}, WriteError)
   print_lines!(host, lines) -> host.print!(lines.map(|line| "${line}\n").join(""))
 
   # Run `app` on the arguments the program was run with, its own name
@@ -100,7 +100,7 @@ Host : [Host].(
   # none at all. This is the quick way to a whole program: an app returning a
   # `Result` prints `Ok(...)` or `Err(...)`, which says which it was, and one
   # that must finish with another status writes its own `main!`.
-  run! : (Host, {args: List(Str)} -> a) -> [] where Printable(a)
+  run! : (Host, {args: List(Str)} -> a) => [] where Printable(a)
   run!(host, app) -> (
     status = finish!(host.stdout, app({args: host.args}))
     host.exit!(status)
@@ -110,7 +110,7 @@ Host : [Host].(
   # as bytes beside the arguments: an app wanting text asks
   # `Str.from_utf8` itself. Input that cannot be read is reported on
   # standard error, and the app is not run.
-  run_stdin! : (Host, {args: List(Str), stdin: List(U8)} -> a) -> [] where Printable(a)
+  run_stdin! : (Host, {args: List(Str), stdin: List(U8)} -> a) => [] where Printable(a)
   run_stdin!(host, app) -> (
     input = host.stdin.read_to_end!()
     status = serve_stdin!(host.stdout, host.stderr, input, host.args, app)

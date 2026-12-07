@@ -442,6 +442,7 @@ impl ClauseResolver<'_> {
         let saved = std::mem::take(&mut self.locals);
         let patterns = parameters(self);
         let bound = std::mem::replace(&mut self.locals, saved.clone());
+        self.mark_effects(&bound);
         self.locals.extend(bound);
         self.nested += 1;
         let body = patterns.and_then(|patterns| Ok((patterns, self.expr(body)?)));

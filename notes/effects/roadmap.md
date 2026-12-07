@@ -57,7 +57,7 @@ What each fix was, as proposed:
 1. **`exit!` silently wraps.** Linux keeps only the low 8 bits of the status,
    so `host.exit!(256)` reports success. `examples/main.fn` exits with the
    argument count, which is the case where this bites. Take a `U8`, or split
-   into `exit! : (Host, [Success, Failure]) -> []` and `exit_code!` (see
+   into `exit! : (Host, [Success, Failure]) => []` and `exit_code!` (see
    [console.md](console.md)).
 2. **Answer `End` instead of an empty list.** `read!` returns `[]` at end of
    input, which can't be told apart from a zero-byte request. Use

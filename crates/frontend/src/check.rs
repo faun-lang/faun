@@ -23,7 +23,7 @@ use crate::declarations as n;
 use crate::diagnostic::ModuleSite;
 use crate::unimported::UnimportedConstructor;
 
-pub(crate) use effects::{CALLBACK_HELP, CALLBACK_NOTE};
+pub(crate) use effects::{CALLBACK_HELP, CALLBACK_NOTE, wrong_arrow};
 pub(crate) use equations::{Equations, Instance};
 pub use ty::{Ty, TypeVariable, View};
 
@@ -759,7 +759,7 @@ fn has_hole(ty: &h::Type) -> bool {
 
 fn passable(ty: &h::Type) -> bool {
     match ty {
-        h::Type::Function(parameters, result) => {
+        h::Type::Function(parameters, _, result) => {
             !parameters.is_empty() && parameters.iter().all(passable) && first_order(result)
         }
         other => first_order(other),

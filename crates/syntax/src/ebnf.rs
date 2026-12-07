@@ -101,6 +101,7 @@ fn terminal(spelling: &str) -> Kind {
         "\".\"" => Kind::Dot,
         "\":\"" => Kind::Colon,
         "\"->\"" => Kind::Arrow,
+        "\"=>\"" => Kind::FatArrow,
         "\"=\"" => Kind::Eq,
         "\"?\"" => Kind::Question,
         "\"!\"" => Kind::Bang,
@@ -575,7 +576,7 @@ const ACCEPTED: &[&str] = &[
 /// Programs both reject.
 const REJECTED: &[&str] = &[
     "f : a -> a where a.zero : a b.one : b\n",
-    "main! : Host -> [] main!(host) -> 0\n",
+    "main! : Host => [] main!(host) -> 0\n",
     "Name = 1 + 2\n",
     "f(x) -> x .y\n",
     "f(x) -> x?? .y\n",

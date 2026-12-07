@@ -7,5 +7,5 @@ Box(a) : [B(a)].(
   foo(_, _) -> 0
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(U8.of_nat(B(1).foo(B(2))))

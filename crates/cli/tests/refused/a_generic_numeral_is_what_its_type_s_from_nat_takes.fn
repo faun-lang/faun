@@ -2,5 +2,5 @@ import std.host {Host}
 
 bumped(word) -> word + 300
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(bumped(U8.wrap(3)))

@@ -30,7 +30,7 @@ expect crc32([]) == 0
 expect crc32("123456789".to_utf8()) == 0xcbf43926
 expect crc32("The quick brown fox jumps over the lazy dog".to_utf8()) == 0x414fa339
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   input = host.stdin.read_to_end!()
   input is Ok(bytes) else return host.exit!(1)

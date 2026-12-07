@@ -15,22 +15,22 @@ filled(bytes, Ok(_)) -> Ok(Data(bytes))
 # Every byte to the end, after `read`. Each chunk continues the end of what
 # came before, in place where there is room. A stream that never ends is
 # read for as long as it continues.
-read_chunks! : (r, List(U8)) -> Result(List(U8), ReadError) where
-  r.read! : (r, Nat) -> Result(Chunk, ReadError)
+read_chunks! : (r, List(U8)) => Result(List(U8), ReadError) where
+  r.read! : (r, Nat) => Result(Chunk, ReadError)
 read_chunks!(input, read) -> (
   got = input.read!(65536)
   read_on!(input, read, got)
 )
 
-read_on! : (r, List(U8), Result(Chunk, ReadError)) -> Result(List(U8), ReadError) where
-  r.read! : (r, Nat) -> Result(Chunk, ReadError)
+read_on! : (r, List(U8), Result(Chunk, ReadError)) => Result(List(U8), ReadError) where
+  r.read! : (r, Nat) => Result(Chunk, ReadError)
 read_on!(_, _, Err(error)) -> Err(error)
 read_on!(_, read, Ok(End)) -> Ok(read)
 read_on!(input, read, Ok(Data(chunk))) -> read_chunks!(input, read.concat(chunk))
 
 # Every byte to the end of what `input` reads, as text.
-read_text! : r -> Result(Str, [IsADirectory, Other(Nat), InvalidUtf8]) where
-  r.read! : (r, Nat) -> Result(Chunk, ReadError)
+read_text! : r => Result(Str, [IsADirectory, Other(Nat), InvalidUtf8]) where
+  r.read! : (r, Nat) => Result(Chunk, ReadError)
 read_text!(input) -> (
   read = read_chunks!(input, [])
   bytes = read?
@@ -40,8 +40,8 @@ read_text!(input) -> (
 
 # Every line of what `input` reads, without its ending, as `Str.lines`
 # parts text.
-read_lines! : r -> Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8]) where
-  r.read! : (r, Nat) -> Result(Chunk, ReadError)
+read_lines! : r => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8]) where
+  r.read! : (r, Nat) => Result(Chunk, ReadError)
 read_lines!(input) -> (
   read = read_text!(input)
   text = read?
@@ -49,8 +49,8 @@ read_lines!(input) -> (
 )
 
 # All of `bytes`: how many that is.
-write_everything! : (w, List(U8)) -> Result(Nat, WriteError) where
-  w.write! : (w, List(U8)) -> Result(Nat, WriteError)
+write_everything! : (w, List(U8)) => Result(Nat, WriteError) where
+  w.write! : (w, List(U8)) => Result(Nat, WriteError)
 write_everything!(output, bytes) -> (
   wrote = write_rest!(output, bytes, bytes.len())
   wrote.map_ok(|_| bytes.len())
@@ -62,8 +62,8 @@ write_everything!(output, bytes) -> (
 # round unchanged, so bytes known before the program runs are still known on
 # every round, and what is left only falls, so it is never more than there
 # were.
-write_rest! : (w, List(U8), Nat) -> Result({}, WriteError) where
-  w.write! : (w, List(U8)) -> Result(Nat, WriteError)
+write_rest! : (w, List(U8), Nat) => Result({}, WriteError) where
+  w.write! : (w, List(U8)) => Result(Nat, WriteError)
 write_rest!(_, _, 0) -> Ok({})
 write_rest!(output, bytes, left) -> (
   wrote = output.write!(bytes.drop(bytes.len() - left))
@@ -74,29 +74,29 @@ write_rest!(output, bytes, left) -> (
 # Go on writing after a write that moved `went`. A stream that took none of
 # what it was offered would take none of it again, so that is an I/O error
 # rather than a reason to ask again.
-write_on! : (w, List(U8), Nat, Nat) -> Result({}, WriteError) where
-  w.write! : (w, List(U8)) -> Result(Nat, WriteError)
+write_on! : (w, List(U8), Nat, Nat) => Result({}, WriteError) where
+  w.write! : (w, List(U8)) => Result(Nat, WriteError)
 write_on!(_, _, _, 0) -> Err(Other(5))
 write_on!(output, bytes, left, went) -> write_rest!(output, bytes, left - went)
 
 # All of `bytes` from `from` on.
-send_everything! : (w, List(U8), Nat) -> Result({}, SendError) where
-  w.send! : (w, List(U8)) -> Result(Nat, SendError)
+send_everything! : (w, List(U8), Nat) => Result({}, SendError) where
+  w.send! : (w, List(U8)) => Result(Nat, SendError)
 send_everything!(_, bytes, from) if from >= bytes.len() -> Ok({})
 send_everything!(stream, bytes, from) -> (
   went = stream.send!(bytes.drop(from))
   send_on!(stream, bytes, from, went)
 )
 
-send_on! : (w, List(U8), Nat, Result(Nat, SendError)) -> Result({}, SendError) where
-  w.send! : (w, List(U8)) -> Result(Nat, SendError)
+send_on! : (w, List(U8), Nat, Result(Nat, SendError)) => Result({}, SendError) where
+  w.send! : (w, List(U8)) => Result(Nat, SendError)
 send_on!(_, _, _, Err(error)) -> Err(error)
 send_on!(stream, bytes, from, Ok(went)) -> send_everything!(stream, bytes, from + went)
 
 # Print what an app returned and a line's end on `output`: the status to finish
 # with, zero where it was written.
-finish! : (o, a) -> U8 where
-  o.write_all! : (o, List(U8)) -> Result(Nat, WriteError),
+finish! : (o, a) => U8 where
+  o.write_all! : (o, List(U8)) => Result(Nat, WriteError),
   Printable(a)
 finish!(output, value) -> (
   wrote = output.write_all!("${value}\n".to_utf8())
@@ -106,9 +106,9 @@ finish!(output, value) -> (
 # Run `app` on the arguments and what standard input held, as `finish!` does.
 # Input that could not be read is reported on `errors`, and the app is not run:
 # one, or two where even that could not be written.
-serve_stdin! : (o, w, Result(List(U8), ReadError), List(Str), {args: List(Str), stdin: List(U8)} -> a) -> U8 where
-  o.write_all! : (o, List(U8)) -> Result(Nat, WriteError),
-  w.write_all! : (w, List(U8)) -> Result(Nat, WriteError),
+serve_stdin! : (o, w, Result(List(U8), ReadError), List(Str), {args: List(Str), stdin: List(U8)} -> a) => U8 where
+  o.write_all! : (o, List(U8)) => Result(Nat, WriteError),
+  w.write_all! : (w, List(U8)) => Result(Nat, WriteError),
   Printable(a)
 serve_stdin!(output, _, Ok(input), args, app) -> finish!(output, app({args: args, stdin: input}))
 serve_stdin!(_, errors, Err(error), _, _) -> (

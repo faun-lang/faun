@@ -4,7 +4,7 @@ package {}
 
 import std.host {Host}
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   out = List.range(n).fold([], |out, i| out.append(i * i % 1000))

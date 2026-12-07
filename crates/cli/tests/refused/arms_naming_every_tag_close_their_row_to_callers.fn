@@ -5,5 +5,5 @@ f(r) -> r is (
   B then 2
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(U8.of_nat(f(C)))

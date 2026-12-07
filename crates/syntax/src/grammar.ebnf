@@ -67,7 +67,7 @@ constraint        = TYPE CALL_PAREN types ")"
                   | member-constraint ;
 member-constraint = NAME "." ( NAME | EFFECT ) ":" type ;
 
-type              = type-operand [ "->" type-operand ] ;
+type              = type-operand [ ( "->" | "=>" ) type-operand ] ;
 type-operand      = TYPE [ CALL_PAREN types ")" ]
                   | NAME
                   | "_"

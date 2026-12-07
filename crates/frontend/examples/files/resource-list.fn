@@ -7,7 +7,7 @@
 
 import std.host {Host, File, Files, IoError, Mode.*}
 
-inspect_all! : List(File) -> Nat
+inspect_all! : List(File) => Nat
 inspect_all!([]) -> 0
 inspect_all!([file, *rest]) -> (
   _ = file.read!(0)
@@ -21,14 +21,14 @@ _split([file, *rest]) -> halves(_split(rest), file)
 halves : ((List(File), List(File)), File) -> (List(File), List(File))
 halves((left, right), file) -> (right, left.prepend(file))
 
-close_head! : List(File) -> List(File)
+close_head! : List(File) => List(File)
 close_head!([]) -> []
 close_head!([file, *rest]) -> (
   _ = file.close!()
   rest
 )
 
-close_all! : List(File) -> Nat
+close_all! : List(File) => Nat
 close_all!([]) -> 0
 close_all!([file, *rest]) -> (
   _ = file.close!()
@@ -36,21 +36,21 @@ close_all!([file, *rest]) -> (
   count + 1
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   opened = host.files.open!("a.tmp", Overwrite)
   status = first!(opened, host.files)
   host.exit!(status)
 )
 
-first! : (Result(File, IoError), Files) -> U8
+first! : (Result(File, IoError), Files) => U8
 first!(Err(_), _) -> 1
 first!(Ok(a), files) -> (
   opened = files.open!("b.tmp", Overwrite)
   second!(opened, a)
 )
 
-second! : (Result(File, IoError), File) -> U8
+second! : (Result(File, IoError), File) => U8
 second!(Err(_), a) -> (
   _ = a.close!()
   1

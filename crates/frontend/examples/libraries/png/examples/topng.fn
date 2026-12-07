@@ -60,7 +60,7 @@ header(input, at, fields) -> (
 number : Str -> Result(Nat, [NotPam])
 number(text) -> Nat.from_str(text).map_err(|_| NotPam)
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   asked = options_of(host.args.drop(1), {level: Level.default, filter: Adaptive})
   asked is Ok(options) else return (

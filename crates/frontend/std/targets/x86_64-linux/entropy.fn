@@ -11,21 +11,21 @@ export {Entropy.*}
 Entropy : [Entropy].(
   # Exactly `count` random bytes, or `EntropyUnavailable` where the
   # generator has none to give.
-  bytes! : (Entropy, Nat) -> Result(List(U8), EntropyError)
+  bytes! : (Entropy, Nat) => Result(List(U8), EntropyError)
   bytes!(_, count) -> drawing!(count, [])
 )
 
 # Exactly `count` more random bytes after `got`, however few each draw returns.
 # A draw that returns none where some were asked is the generator having none
 # to give, rather than a reason to ask forever.
-drawing! : (Nat, List(U8)) -> Result(List(U8), EntropyError)
+drawing! : (Nat, List(U8)) => Result(List(U8), EntropyError)
 drawing!(0, got) -> Ok(got)
 drawing!(count, got) -> (
   (bytes, answer) = random!(longest_read - (longest_read - count))
   drew!(count, got, bytes, outcome(answer))
 )
 
-drew! : (Nat, List(U8), List(U8), Result(Nat, Nat)) -> Result(List(U8), EntropyError)
+drew! : (Nat, List(U8), List(U8), Result(Nat, Nat)) => Result(List(U8), EntropyError)
 drew!(_, _, _, Err(_)) -> Err(EntropyUnavailable)
 drew!(_, _, [], Ok(_)) -> Err(EntropyUnavailable)
 drew!(count, got, bytes, Ok(_)) -> drawing!(count - bytes.len(), got.concat(bytes))

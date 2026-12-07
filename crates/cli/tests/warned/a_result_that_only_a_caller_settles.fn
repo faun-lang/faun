@@ -15,13 +15,13 @@ greet!(out) -> (
   {}
 )
 
-say! : (a, Str) -> {} where a.println! : (a, Str) -> Result({}, e)
+say! : (a, Str) => {} where a.println! : (a, Str) => Result({}, e)
 say!(out, text) -> (
   out.println!(text)
   {}
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   _ = save!(host.files, "a.tmp")
   _ = save!(host.files, "b.tmp")

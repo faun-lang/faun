@@ -3,5 +3,5 @@ import std.host {Host}
 twice : (a, a -> {}) -> {}
 twice(x, visit!) -> visit!(x)
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(0)

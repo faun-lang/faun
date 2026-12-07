@@ -10,7 +10,7 @@ listed(n) -> List.range(n).map(|i| "${i % 1000}").join(",")
 digest : Str -> Nat
 digest(text) -> text.to_utf8().fold(0, |h, byte| (h * 31 + byte.to_nat()) % 1000003)
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   text = listed(n)

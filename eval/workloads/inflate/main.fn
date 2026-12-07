@@ -260,7 +260,7 @@ expect compress("a".to_utf8()) == [0x4b, 0x04, 0x00]
 expect inflate([0x4b, 0x4c, 0x4a, 0x4e, 0x84, 0x21, 0x00]) == Ok("abcabcabcabc".to_utf8())
 expect [0, 1, 2, 3, 50, 1000].all(|n| inflate(compress(text(n))) == Ok(text(n)))
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   size = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   host.println!(report(size))

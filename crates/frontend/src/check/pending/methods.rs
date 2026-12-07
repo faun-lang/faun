@@ -5,6 +5,7 @@ use super::{
     argument_at, counted, defect, extra_arguments, failure, free_variables, given,
     missing_arguments, n, show, show_pair,
 };
+use crate::ast::Arrow;
 use crate::check::calls::PassedArguments;
 use crate::check::{Callee, Cause, Mismatch, NUMERAL_NOTE, TypedSpan};
 use crate::spelling::closest;
@@ -653,9 +654,10 @@ impl Checker<'_> {
             .chain(&pending.arguments)
             .map(|ty| self.infer.resolve(ty))
             .collect();
-        let ty = Ty::function(parameters, self.infer.resolve(pending.result));
-        let shown = show(ty, &self.names);
         let member = self.symbols.text(pending.name);
+        let arrow = Arrow::of_name(member);
+        let ty = Ty::function(parameters, arrow, self.infer.resolve(pending.result));
+        let shown = show(ty, &self.names);
         (!shown.contains('_')).then(|| format!("{variable}.{member} : {shown}"))
     }
 
@@ -753,6 +755,7 @@ impl Checker<'_> {
                     vec![(name, Ty::var(field))],
                     Some(Ty::var(rest)),
                 )],
+                Arrow::Pure,
                 Ty::var(field),
             ),
         }

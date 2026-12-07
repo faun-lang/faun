@@ -6,5 +6,5 @@ pick(found, n) -> if found then n else 0
 first : Result(Nat, [Gone]) -> Nat
 first(r) -> pick(r is Ok(v), v)
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(0)

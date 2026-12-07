@@ -49,7 +49,7 @@ lines(n) -> (
 expect lines(4).len() == 4
 expect checked(made(10)) == 2047
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = host.args.get(1).ok_or("10")
   depth = Nat.from_str(n).ok_or(10)

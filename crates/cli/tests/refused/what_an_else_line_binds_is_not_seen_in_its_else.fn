@@ -6,5 +6,5 @@ head(xs) -> (
   x
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(0)

@@ -34,7 +34,7 @@ texts = ["", "éééééééééééé", "abcdefghijklmnopqrstuvw"]
 raw : List(List(U8))
 raw = [[255, 192], [0, 216], [128]]
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   at = host.argument_count
   text = texts.get(at).ok_or("")
@@ -68,7 +68,7 @@ pick(n, table, last) -> (
   if n == 0 then last.concat(next) else pick(n - 1, table, next)
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   name = pick(host.argument_count + 4, names, "")
   host.print!(name)
@@ -103,7 +103,7 @@ fn live_slices_survive_overlapping_reads_and_eof() {
     let source = r"
 import std.host {Host}
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   first = host.stdin.read!(4)
   first is Ok(Data(a)) else return host.exit!(1)
@@ -161,7 +161,7 @@ fn short_buffers_keep_snapshots_across_growth() {
     let source = r"
 import std.host {Host}
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   read = host.stdin.read!(2)
   read is Ok(Data(bytes)) else return host.exit!(1)

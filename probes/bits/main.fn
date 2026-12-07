@@ -13,7 +13,7 @@ walk(Succ(left), word, sum) -> (
   walk(left, next, sum + word.count_ones() + word.trailing_zeros())
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   host.println!("${walk(n, U64.of_nat(n), 0)}")

@@ -1,6 +1,6 @@
 import std.host {Host}
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   host.println!("Hello, world!")
   host.exit!(0)

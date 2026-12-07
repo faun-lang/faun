@@ -861,7 +861,7 @@ mod tests {
         let mut sources = Sources::default();
         let id = sources.add(
             "main.fn",
-            "main! : Host -> []\nmain!(host) ->\n  host.exit!(True)\n",
+            "main! : Host => []\nmain!(host) ->\n  host.exit!(True)\n",
         );
         let source = sources.get(id).unwrap();
         let text = source.text();

@@ -1,0 +1,7 @@
+error: the type of `main!` needs `=>`, not `->`
+ --> an_effect_s_type_has_a_fat_arrow.fn:3:14
+  |
+3 | main! : Host -> []
+  |              ^^
+  |
+  = note: `main!` is an effect, since its name ends in `!`

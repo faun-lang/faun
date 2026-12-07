@@ -1,9 +1,9 @@
 error: this callback needs a `!` in its name
  --> a_callback_is_named_with_a_bang_in_every_clause.fn:4:11
   |
+3 | each! : (List(a), a => {}) => {}
+  |                   ------- its type has `=>`
 4 | each!([], visit) -> {}
   |           ^^^^^
-5 | each!([x, *rest], visit!) -> (
-  |                   ------ another clause names it `visit!`
   |
-  = help: name it `visit!`, or `_` if it is unused
+  = help: end its name in `!`, or name it `_` if it is unused

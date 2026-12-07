@@ -170,7 +170,7 @@ pub fn lower_to_barb_using(
             warnings,
         }),
         Package::Library => Err(Diagnostic::new("a library has no `main!` to build")
-            .help("write `main! : Host -> []` and a clause `main!(host) -> ...`")),
+            .help("write `main! : Host => []` and a clause `main!(host) -> ...`")),
     }
 }
 
@@ -482,7 +482,7 @@ fn lower(
         .map_err(|error| cx.to_diagnostic(error))?;
     ignored_results::warn(&typed, &program, &mut cx);
     let to_diagnostic = |error| cx.to_diagnostic(error);
-    second_class::check(&program, &cx).map_err(to_diagnostic)?;
+    second_class::check(&program, &typed, &cx).map_err(to_diagnostic)?;
     let program = callbacks::lower(program).map_err(to_diagnostic)?;
     linearity::check(&program, &typed, &cx)?;
     let program = pattern_compile::compile(program, &cx).map_err(to_diagnostic)?;

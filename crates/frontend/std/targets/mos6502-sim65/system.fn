@@ -11,15 +11,15 @@ export {Handle, Stream, input, output, errors, longest_read, outcome, opened, is
 
 # Something open, by sim65's number for it, until it is closed.
 Handle : [Handle(U16)].(
-  read! : (Handle, Nat) -> (List(U8), Nat)
-  write! : (Handle, List(U8)) -> Nat
-  close! : Handle -> Nat
+  read! : (Handle, Nat) => (List(U8), Nat)
+  write! : (Handle, List(U8)) => Nat
+  close! : Handle => Nat
 )
 
 # One of the streams a program starts with, which it never closes.
 Stream : [Stream(U16)].(
-  read! : (Stream, Nat) -> (List(U8), Nat)
-  write! : (Stream, List(U8)) -> Nat
+  read! : (Stream, Nat) => (List(U8), Nat)
+  write! : (Stream, List(U8)) => Nat
 )
 
 input : Stream
@@ -31,8 +31,8 @@ output = Stream(1)
 errors : Stream
 errors = Stream(2)
 
-open! : (List(U8), Nat, Nat) -> Nat
-exit! : U8 -> []
+open! : (List(U8), Nat, Nat) => Nat
+exit! : U8 => []
 
 # End the program with status one after writing these bytes on standard
 # error, as running out of memory would. It is pure, for code that is and has

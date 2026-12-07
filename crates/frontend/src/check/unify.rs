@@ -252,7 +252,7 @@ impl Infer {
                 if resolved == parameters && resolved_result == result {
                     return ty;
                 }
-                Ty::function(resolved, resolved_result)
+                Ty::function(resolved, ty.arrow(), resolved_result)
             }
             // Flatten a linked tail into the row so only an unbound tail can
             // remain.
@@ -680,7 +680,9 @@ pub(super) fn replaced(ty: impl Into<Ty>, leaf: &impl Fn(Ty) -> Option<Ty>) -> T
     match ty.view() {
         View::Var(_) | View::Rigid(_) => leaf(ty).unwrap_or(ty),
         View::Named(name, arguments) => Ty::named(name, all(arguments)),
-        View::Function(parameters, result) => Ty::function(all(parameters), replaced(result, leaf)),
+        View::Function(parameters, result) => {
+            Ty::function(all(parameters), ty.arrow(), replaced(result, leaf))
+        }
         View::Variants(tags, tail) => Ty::variants(
             tags.iter()
                 .map(|(name, fields)| (*name, all(fields)))

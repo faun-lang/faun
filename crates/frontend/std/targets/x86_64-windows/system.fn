@@ -12,16 +12,16 @@ export {Handle, input, output, errors, longest_read, outcome, opened, is_passing
 
 # Something open, by Windows's number for it, until it is closed.
 Handle : [Handle(U32)].(
-  read! : (Handle, Nat) -> (List(U8), Nat)
-  write! : (Handle, List(U8)) -> Nat
-  close! : Handle -> Nat
+  read! : (Handle, Nat) => (List(U8), Nat)
+  write! : (Handle, List(U8)) => Nat
+  close! : Handle => Nat
 )
 
 # One of the streams a program starts with, which it never closes: 0, 1 and 2.
 Stream : [Stream(U32)].(
-  read! : (Stream, Nat) -> (List(U8), Nat)
-  write! : (Stream, List(U8)) -> Nat
-  read_console! : (Stream, Nat) -> (List(U8), Nat)
+  read! : (Stream, Nat) => (List(U8), Nat)
+  write! : (Stream, List(U8)) => Nat
+  read_console! : (Stream, Nat) => (List(U8), Nat)
 )
 
 # Standard input. What is typed into a console is UTF-16, which makes at most
@@ -29,7 +29,7 @@ Stream : [Stream(U32)].(
 # own code page has them, as a character may take four. Anything but a console
 # is read as it is.
 Input : [Input].(
-  read! : (Input, Nat) -> (List(U8), Nat)
+  read! : (Input, Nat) => (List(U8), Nat)
   read!(_, count) if count < 4 -> Stream(0).read!(count)
   read!(_, count) -> (
     (units, answer) = Stream(0).read_console!(count / 3 * 2)
@@ -38,7 +38,7 @@ Input : [Input].(
 )
 
 # What was typed. Control-Z at the start of a line ends it.
-typed! : (Nat, List(U8), Result(Nat, Nat)) -> (List(U8), Nat)
+typed! : (Nat, List(U8), Result(Nat, Nat)) => (List(U8), Nat)
 typed!(count, _, Err(_)) -> Stream(0).read!(count)
 typed!(_, [26, 0, *_], _) -> ([], 0)
 typed!(_, units, _) -> (utf8_lossy(units), 0)
@@ -52,11 +52,11 @@ output = Stream(1)
 errors : Stream
 errors = Stream(2)
 
-open! : (List(U8), Nat, Nat) -> Nat
-random! : Nat -> (List(U8), Nat)
-clock! : Nat -> U64
-sleep! : (Nat, U64) -> Nat
-exit! : U8 -> []
+open! : (List(U8), Nat, Nat) => Nat
+random! : Nat => (List(U8), Nat)
+clock! : Nat => U64
+sleep! : (Nat, U64) => Nat
+exit! : U8 => []
 
 # The unit at a place in the program's command line, which is in UTF-16 and ends
 # with a zero. Nothing checks the place.

@@ -10,7 +10,7 @@ package {
 import std.host {Host}
 import crc {crc32, adler32}
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   read = host.stdin.read_to_end!()
   read is Ok(input) else return host.exit!(1)

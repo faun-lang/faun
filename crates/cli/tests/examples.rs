@@ -77,7 +77,7 @@ fn streams_return_count_or_error() {
         "streams",
         "import std.host {Host, IoError}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            read = host.stdin.read_to_str!()
            text = read.ok_or(\"unreadable\")
@@ -121,7 +121,7 @@ fn helper_takes_stream_or_fake() {
     let package = support::Package::new(
         "fake-stream",
         "Marked : [Marked(Host, Nat)].(
-           write_all! : (Marked, List(U8)) -> Result(Nat, [Full])
+           write_all! : (Marked, List(U8)) => Result(Nat, [Full])
            write_all!(Marked(_, room), bytes) if bytes.len() > room -> Err(Full)
            write_all!(Marked(host, _), bytes) -> (
              printed = host.print!(\"<${Str.from_utf8(bytes).ok_or(\"\")}>\")
@@ -131,11 +131,11 @@ fn helper_takes_stream_or_fake() {
 
          say!(out, text) -> out.write_all!(text.to_utf8())
 
-         shout! : (o, Str) -> Result(Nat, e) where
-           o.write_all! : (o, List(U8)) -> Result(Nat, e)
+         shout! : (o, Str) => Result(Nat, e) where
+           o.write_all! : (o, List(U8)) => Result(Nat, e)
          shout!(out, text) -> out.write_all!(\"${text}!\".to_utf8())
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            a = say!(host.stdout, \"a\")
            b = say!(Marked(host, 9), \"b\")
@@ -164,7 +164,7 @@ fn runners_print_result() {
          answer : {args: List(Str), *} -> Nat
          answer(_) -> 42
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.run!(answer)",
     );
     assert_eq!(
@@ -183,7 +183,7 @@ fn runners_print_result() {
          check({stdin, *}) if stdin.len() > 3 -> Err(\"too long\")
          check({stdin, *}) -> Ok(stdin.len())
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.run_stdin!(check)",
     );
     assert_eq!(
@@ -206,7 +206,7 @@ fn runners_print_result() {
 fn effect_line_continues() {
     let package = support::Package::new(
         "statements",
-        "main! : Host -> []
+        "main! : Host => []
          main!(host) -> (
            host.println!(\"Hello, world!\")
            name = \"Faun\"
@@ -215,7 +215,7 @@ fn effect_line_continues() {
            host.exit!(3)
          )
 
-         greet! : (Host, Str) -> {}
+         greet! : (Host, Str) => {}
          greet!(host, name) -> (
            host.println!(name)
            {}
@@ -236,13 +236,13 @@ fn forwarded_failure_continues() {
         "passed-on",
         "import std.host {WriteError}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            _ = greet!(host)
            host.exit!(3)
          )
 
-         greet! : Host -> Result({}, WriteError)
+         greet! : Host => Result({}, WriteError)
          greet!(host) -> (
            host.print!(\"Hi, \")?
            host.println!(\"Faun\")?
@@ -361,7 +361,7 @@ fn diverging_call_hangs() {
 fn diverging_five_argument_call() {
     let package = support::Package::new(
         "never-five",
-        "count! : (Host, U16, U16, U16, U16, U16) -> []
+        "count! : (Host, U16, U16, U16, U16, U16) => []
          count!(host, a, b, c, d, e) -> (
            read = host.stdin.read!(4)
            read is Ok(chunk) else return host.exit!(1)
@@ -372,7 +372,7 @@ fn diverging_five_argument_call() {
            )
          )
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> count!(host, 1, 2, 3, 4, 5)",
     );
     for target in support::MACHINES {
@@ -395,7 +395,7 @@ fn diverging_five_argument_call() {
 fn arm_byte_prints_unchanged() {
     let package = support::Package::new(
         "arm-byte",
-        "main! : Host -> []
+        "main! : Host => []
          main!(host) -> (
            n = host.args.len() * 4030 + 1
            bits = U64.of_nat(n % 512).shift_left(n % 32)
@@ -463,7 +463,7 @@ fn write_shift_program(name: &str, width: u32) -> String {
          nat : {name} -> Nat
          nat(w) -> {nat}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            x = host.args.len() * 0x8421842184218421
            w = {one}
@@ -498,7 +498,7 @@ fn records_sort_by_key_or_cmp() {
          items : Nat -> List({id: Nat, score: Nat})
          items(n) -> List.range(n).map(|i| {id: i, score: i * 7 % 5})
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = 8 + host.args.len()
            keyed = items(n).sort_on(|r| r.score).map(|r| r.id)
@@ -1039,13 +1039,13 @@ fn open_returns_error_kind() {
         "files",
         "import std.host {Files, File, IoError, Mode.*}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            status = met!(host.files)
            host.exit!(U8.of_nat(status))
          )
 
-         met! : Files -> Nat
+         met! : Files => Nat
          met!(files) -> (
            missing = files.open!(\"missing.txt\", Read)
            again = files.open!(\"here.txt\", CreateNew)
@@ -1054,7 +1054,7 @@ fn open_returns_error_kind() {
            said!(missing, again, above, kept)
          )
 
-         said! : (Result(File, IoError), Result(File, IoError), Result(File, IoError), Result(File, IoError)) -> Nat
+         said! : (Result(File, IoError), Result(File, IoError), Result(File, IoError), Result(File, IoError)) => Nat
          said!(Err(NotFound), Err(AlreadyExists), Err(Escapes), Ok(file)) -> (
            wrote = file.write_all!(\"!\".to_utf8())
            closed = file.close!()
@@ -1068,7 +1068,7 @@ fn open_returns_error_kind() {
            1
          )
 
-         close_any! : Result(File, IoError) -> Nat
+         close_any! : Result(File, IoError) => Nat
          close_any!(Ok(file)) -> (
            closed = file.close!()
            0
@@ -1090,7 +1090,7 @@ fn entropy_draws_exact_count() {
         "entropy",
         "import std.host {EntropyError}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            none = host.entropy.bytes!(0)
            a = host.entropy.bytes!(32)
@@ -1172,7 +1172,7 @@ fn monotonic_clock_never_decreases() {
         "monotonic",
         "import std.host {Host, Monotonic}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            first = host.monotonic.now!()
            second = host.monotonic.now!()
@@ -1213,7 +1213,7 @@ fn wall_clock_returns_time() {
         "wall_clock",
         "import std.host {Host, WallClock}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            now = host.wall_clock.now!()
            printed = host.println!(\"${now.unix_secs()} ${now}\")
@@ -1259,7 +1259,7 @@ fn sleep_never_wakes_early() {
         "sleep",
         "import std.host {Host, Monotonic}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            clock = host.monotonic
            start = clock.now!()
@@ -1291,20 +1291,20 @@ fn effect_calls_callback_in_order() {
         "callbacks",
         "import std.host {Stdout}
 
-         shout! : (Stdout, Str) -> {}
+         shout! : (Stdout, Str) => {}
          shout!(out, word) -> (
            wrote = out.write_all!(\"${word}!\\n\".to_utf8())
            {}
          )
 
-         twice! : (Stdout, Str, (Stdout, Str) -> {}) -> {}
+         twice! : (Stdout, Str, (Stdout, Str) => {}) => {}
          twice!(out, word, visit!) -> (
            first = visit!(out, word)
            second = [word].each!(|again| visit!(out, again))
            {}
          )
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            walked = [\"one\", \"two\"].each!(|word| shout!(host.stdout, word))
            again = twice!(host.stdout, \"three\", shout!)
@@ -1328,7 +1328,7 @@ fn effect_calls_callback_in_order() {
 fn push_after_dropping_past_end() {
     let package = support::Package::new(
         "drop-past-end",
-        "main! : Host -> []
+        "main! : Host => []
          main!(host) -> (
            n = host.args.len()
            left = [n].drop(300).drop(100)
@@ -1363,7 +1363,7 @@ fn constant_division_and_equality() {
          bytes : List(U8)
          bytes = ['a', 'b', 'c', 'b']
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            count = host.args.len() * 300
            small = List.range(count).all(|n| whole(n % 300))
@@ -1387,12 +1387,48 @@ fn constant_division_and_equality() {
 }
 
 #[test]
+fn callback_is_passed_effect() {
+    let package = support::Package::new(
+        "callback-of-callback",
+        "hand! : ((Str, Str => {}) => {}, Str => {}) => {}
+         hand!(through!, say!) -> through!(\"a\", say!)
+
+         twice! : (Str, Str => {}) => {}
+         twice!(word, say!) -> (
+           say!(word)
+           say!(word)
+         )
+
+         say_to! : (Str, Host) => {}
+         say_to!(word, host) -> (
+           host.println!(word)
+           {}
+         )
+
+         main! : Host => []
+         main!(host) -> (
+           hand!(twice!, |word| say_to!(word, host))
+           hand!(|word, say!| say!(word.concat(\"b\")), |word| say_to!(word, host))
+           hand!(|_, _| {}, |word| say_to!(word, host))
+           host.exit!(0)
+         )",
+    );
+    let Ran {
+        status,
+        stdout: printed,
+        stderr: error,
+    } = support::faun(&["run"], &package.entry(), &[], b"");
+    assert_eq!(status, Some(0), "{error}");
+    assert_eq!(printed, "a\na\nab\n");
+}
+
+#[test]
 fn effect_lambda_writes_to_captured_file() {
     let package = support::Package::new(
         "effect-lambdas",
         "import std.host {Mode.*}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            opened = host.files.open!(\"words.txt\", Overwrite)
            opened is (
@@ -1432,14 +1468,14 @@ fn failed_read_returns_error() {
         "read-a-directory",
         "import std.host {Files, File, Mode.*, OpenError, ReadError, Chunk}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            opened = host.files.open!(\".\", Read)
            status = tried!(opened)
            host.exit!(status)
          )
 
-         tried! : Result(File, OpenError) -> U8
+         tried! : Result(File, OpenError) => U8
          tried!(Err(_)) -> 1
          tried!(Ok(file)) -> (
            got = file.read!(100)
@@ -1472,7 +1508,7 @@ fn appends_are_linear() {
          built(0, values) -> values
          built(Succ(n), values) -> built(n, values.append(n % 7))
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            values = built(20000, [])
            host.exit!(U8.of_nat(values.len() % 256 + values.get(19999).ok_or(9)))
@@ -1495,7 +1531,7 @@ fn first_answer_stops_search() {
          leaves(0, k) -> [k]
          leaves(Succ(n), k) -> leaves(n, 2 * k).concat(leaves(n, 2 * k + 1))
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(U8.of_nat(leaves(60, 7).first().ok_or(0) % 256))",
     );
     assert_eq!(package.run(), 0);
@@ -1514,7 +1550,7 @@ fn first_answer_stops_walk() {
          leaves(0, k) -> [k]
          leaves(Succ(n), k) -> leaves(n, 2 * k).concat(leaves(n, 2 * k + 1))
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            deep = [
              leaves(60, 1).filter(|n| n % 2 == 1).first() == Ok(1152921504606846977),
@@ -1549,7 +1585,7 @@ fn joins_before_list_are_linear() {
          built(0, values) -> values
          built(Succ(n), values) -> built(n, [n % 7, 1].concat(values))
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            values = built(200000, [])
            host.exit!(U8.of_nat(values.len() % 256 + values.get(0).ok_or(9)))

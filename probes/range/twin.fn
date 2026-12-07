@@ -17,7 +17,7 @@ columns(width, y, x, out) -> (
   columns(width, y, x + 1, out.append(level).append(level).append(level).append(255))
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("100")).ok_or(100)
   out = rows(n, n, 0, [])

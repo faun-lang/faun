@@ -55,7 +55,7 @@ pi(n) -> lines(digits({num: 1, acc: 0, den: 1}, 0, n))
 
 expect pi(27) == ["3141592653\t:10", "5897932384\t:20", "6264338   \t:27"]
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("27")).ok_or(27)
   host.print_lines!(pi(n))

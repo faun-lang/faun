@@ -107,7 +107,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   # Each element passed to `visit!`, first to last: the walk that does
   # something with each, where `fold` works something out. What `visit!`
   # returns is thrown away.
-  each! : (List(a), a -> b) -> {}
+  each! : (List(a), a => b) => {}
   each!([], _) -> {}
   each!([item, *rest], visit!) -> (
     visit!(item)

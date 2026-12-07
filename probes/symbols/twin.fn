@@ -15,7 +15,7 @@ weight(symbols) -> symbols.fold(0, |total, symbol|
   if symbol < 65536 then total + symbol.to_nat()
   else total + symbol.shift_right(16).to_nat() + (symbol & 0xffff).to_nat())
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   host.println!("${weight(gather(n, 1, []))}")

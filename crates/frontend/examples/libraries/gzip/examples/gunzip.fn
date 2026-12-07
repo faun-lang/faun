@@ -32,7 +32,7 @@ text(Ok(bytes)) -> Str.from_utf8(bytes) is (
 )
 text(Err(Missing)) -> "-"
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   list = host.args.drop(1) is (
     [] then False

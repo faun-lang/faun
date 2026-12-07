@@ -62,7 +62,10 @@ fn point_at_signature(
     module: ModuleId,
     signature: &h::SignatureDecl,
 ) -> PassError {
-    let h::SignatureSource::Written { parameters, result } = &signature.source else {
+    let h::SignatureSource::Written {
+        parameters, result, ..
+    } = &signature.source
+    else {
         return error;
     };
     let span = match parameters.as_slice() {

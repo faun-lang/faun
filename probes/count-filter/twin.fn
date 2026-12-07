@@ -10,7 +10,7 @@ total(i, n, sum) -> (
   total(i + 1, n, if i % 3 == 0 | i % 5 == 0 then sum + i else sum)
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   host.println!("${total(0, n, 0)}")

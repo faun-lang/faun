@@ -13,5 +13,5 @@ row(at) -> (
   word.to_nat() % 4 + count
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(U8.of_nat(row(host.argument_count - 1)))

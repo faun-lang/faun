@@ -222,13 +222,14 @@ impl Printer<'_> {
                 };
                 let shown = self.parts(parameters, others);
                 let result = self.part(result, other_result);
+                let arrow = ty.arrow().text();
                 match parameters {
                     // Keep parentheses around a lone tuple or function parameter
                     // to avoid changing how it parses.
                     [one] if !matches!(one.view(), View::Tuple(_) | View::Function(..)) => {
-                        format!("{shown} -> {result}")
+                        format!("{shown} {arrow} {result}")
                     }
-                    _ => format!("({shown}) -> {result}"),
+                    _ => format!("({shown}) {arrow} {result}"),
                 }
             }
             View::Variants(row, tail) => {

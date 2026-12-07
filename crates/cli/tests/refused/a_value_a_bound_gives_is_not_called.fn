@@ -5,5 +5,5 @@ total : List(a) -> a where
   a.add : (a, a) -> a
 total(values) -> values.fold(a.zero(), |sum, value| sum + value)
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(U8.of_nat(total([1, 2])))

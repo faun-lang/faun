@@ -46,7 +46,7 @@ format_of("--zlib") -> Ok(Zlib)
 format_of("--raw") -> Ok(Raw)
 format_of(_) -> Err(Usage)
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   command = command_of(host.args.drop(1))
   command is Ok((mode, format)) else return (

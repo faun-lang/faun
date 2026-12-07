@@ -53,6 +53,7 @@ pub enum Kind {
     Dot,
     Colon,
     Arrow,
+    FatArrow,
     Eq,
     EqEq,
     Ne,
@@ -151,6 +152,7 @@ impl Kind {
                 | Self::Question
                 | Self::Colon
                 | Self::Arrow
+                | Self::FatArrow
                 | Self::Eq
                 | Self::EqEq
                 | Self::Ne
@@ -654,6 +656,7 @@ impl Lexer<'_> {
             b'.' if next == Some(b'*') => two(self, Kind::DotStar),
             b'.' => one(self, Kind::Dot),
             b'=' if next == Some(b'=') => two(self, Kind::EqEq),
+            b'=' if next == Some(b'>') => two(self, Kind::FatArrow),
             b'=' => one(self, Kind::Eq),
             b'!' if next == Some(b'=') => two(self, Kind::Ne),
             b'!' => one(self, Kind::Bang),

@@ -16,7 +16,7 @@ The snippet assumes `datetime` is declared in `package.uses`.
 import datetime {TimeZone, Zoned, Span, america_toronto}
 import std.host {Host}
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   now = host.wall_clock.now!()
   told = host.println!("${next_week(now, america_toronto)}")

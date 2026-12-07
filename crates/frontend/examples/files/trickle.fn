@@ -6,25 +6,25 @@
 
 import std.host {Host, Files, File, Stdout, IoError, Mode.*}
 
-trickle! : (File, File) -> Result(Nat, IoError)
+trickle! : (File, File) => Result(Nat, IoError)
 trickle!(source, target) -> trickled!(source, target, 0)
 
 # The rest of `source` copied to `target`, `copied` bytes copied before.
-trickled! : (File, File, Nat) -> Result(Nat, IoError)
+trickled! : (File, File, Nat) => Result(Nat, IoError)
 trickled!(source, target, copied) -> (
   source.read!(2)? is Data(bytes) else return Ok(copied)
   target.write_all!(bytes)?
   trickled!(source, target, copied + bytes.len())
 )
 
-copy! : (Files, Stdout) -> Result(Nat, IoError)
+copy! : (Files, Stdout) => Result(Nat, IoError)
 copy!(files, output) -> (
   source = files.open!("input.txt", Read)?
   making = files.open!("output.txt", Overwrite)
   made!(making, source, output)
 )
 
-made! : (Result(File, IoError), File, Stdout) -> Result(Nat, IoError)
+made! : (Result(File, IoError), File, Stdout) => Result(Nat, IoError)
 made!(Err(error), source, _) -> (
   _ = source.close!()
   Err(error)
@@ -40,7 +40,7 @@ made!(Ok(target), source, output) -> (
   Ok(0)
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   copied = copy!(host.files, host.stdout)
   host.exit!(U8.of_nat(copied.ok_or(1)))

@@ -625,7 +625,7 @@ orbit(x, n) -> (
   n is Succ(left) else return True
   orbit(x + 1.0, left)
 )
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   read = host.stdin.read!({})
   read is Ok(Data([{bytes}])) else return host.exit!(255)

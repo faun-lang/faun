@@ -361,7 +361,7 @@ streams declares:
 Host : [Host].(
   args : Host -> List(Str)
   argument_count : Host -> Nat
-  exit! : (Host, U8) -> []
+  exit! : (Host, U8) => []
   stdin : Host -> Stdin
   stdout : Host -> Stdout
   stderr : Host -> Stderr
@@ -369,30 +369,30 @@ Host : [Host].(
   entropy : Host -> Entropy      # not sim65
   monotonic : Host -> Monotonic  # not sim65
   listen : Host -> Listen        # Linux and macOS
-  open_watcher! : Host -> Result(Watcher, WatchError)   # Linux and macOS
+  open_watcher! : Host => Result(Watcher, WatchError)   # Linux and macOS
 )
 
-Stdin    read! : (Stdin, Nat) -> Result(Chunk, ReadError)
-         read_to_end! : Stdin -> Result(List(U8), ReadError)
-         read_to_str! : Stdin -> Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
-         lines! : Stdin -> Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
-Stdout   write!, write_all! : (Stdout, List(U8)) -> Result(Nat, WriteError)
-Stderr   write!, write_all! : (Stderr, List(U8)) -> Result(Nat, WriteError)
-Files    open! : (Files, Str, Mode) -> Result(File, OpenError)
+Stdin    read! : (Stdin, Nat) => Result(Chunk, ReadError)
+         read_to_end! : Stdin => Result(List(U8), ReadError)
+         read_to_str! : Stdin => Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
+         lines! : Stdin => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
+Stdout   write!, write_all! : (Stdout, List(U8)) => Result(Nat, WriteError)
+Stderr   write!, write_all! : (Stderr, List(U8)) => Result(Nat, WriteError)
+Files    open! : (Files, Str, Mode) => Result(File, OpenError)
 File     read!, read_to_end!, read_to_str!, lines!, write!, write_all!, as the streams
-         close! : File -> Result({}, CloseError)
-Entropy  bytes! : (Entropy, Nat) -> Result(List(U8), EntropyError)
-Monotonic now! : Monotonic -> Instant
-         sleep_until! : (Monotonic, Instant) -> {}
-         sleep! : (Monotonic, Duration) -> {}
+         close! : File => Result({}, CloseError)
+Entropy  bytes! : (Entropy, Nat) => Result(List(U8), EntropyError)
+Monotonic now! : Monotonic => Instant
+         sleep_until! : (Monotonic, Instant) => {}
+         sleep! : (Monotonic, Duration) => {}
 Instant  since : (Instant, Instant) -> Duration, and cmp
          plus, minus : (Instant, Duration) -> Instant, kept to what an Instant holds
-Listen   bind! : (Listen, Address) -> Result(TcpListener, BindError)
-TcpListener accept! : TcpListener -> Result(TcpStream, AcceptError); close!
-TcpStream receive! : (TcpStream, Nat) -> Result(Chunk, ReceiveError)
-         send!, send_all! : (TcpStream, List(U8)) -> Result(…, SendError); close!
-Watcher  watch_stream!, watch_listener! : (Watcher, s) -> s
-         wait! : (Watcher, Duration) -> List(Change); close!
+Listen   bind! : (Listen, Address) => Result(TcpListener, BindError)
+TcpListener accept! : TcpListener => Result(TcpStream, AcceptError); close!
+TcpStream receive! : (TcpStream, Nat) => Result(Chunk, ReceiveError)
+         send!, send_all! : (TcpStream, List(U8)) => Result(…, SendError); close!
+Watcher  watch_stream!, watch_listener! : (Watcher, s) => s
+         wait! : (Watcher, Duration) => List(Change); close!
 Change   [Readable(Nat), Writable(Nat), Stopping]
 Ip       [V4(U32), V6(U64, U64)], with parse, any and loopback; Address = {ip: Ip, port: U16}
 Mode     [Read, Overwrite, Append, CreateNew, Edit, Load]
@@ -515,7 +515,7 @@ up an element at a time, each clause closing what it takes or handing it
 on, and every file opened is closed once on every way the walk goes.
 
 ```
-closed_all! : List(File) -> Nat
+closed_all! : List(File) => Nat
 closed_all!([]) -> 0
 closed_all!([file, *files]) -> (
   closed = file.close!()
@@ -797,8 +797,9 @@ recursive call that wraps the callback it was handed in a new lambda
 each time round is refused, since it would need a definition for every
 round; recurse on data that says what to call instead.
 
-An effect may take an effectful callback, a parameter named with a `!`,
-and calls it as an effect; only an effect hands one on, and only to such a
+An effect's type has `=>`, and a pure function's `->`. An effect may take an
+effectful callback, a parameter whose type has `=>` and whose name ends in
+`!`, and calls it as an effect; only an effect hands one on, and only to such a
 parameter. `List.each!(list, visit!)` hands each element to `visit!` in
 order: `words.each!(|word| host.println!(word))`. The lambda reads `host`
 from around it, and may write to a file it captures but not close it. See

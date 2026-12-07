@@ -12,7 +12,7 @@ down : Nat -> Nat
 down(0) -> 0
 down(Succ(k)) -> k
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = host.argument_count
   held = False.not().and(False.or(is_zero(down(n))))

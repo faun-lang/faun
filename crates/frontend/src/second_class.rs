@@ -16,134 +16,280 @@
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::collections::VecDeque;
 
-use crate::check::{CALLBACK_HELP, CALLBACK_NOTE, FUNCTION_USE_NOTE};
+use crate::ast::Arrow;
+use crate::check::{CALLBACK_HELP, CALLBACK_NOTE, FUNCTION_USE_NOTE, Ty, View};
 use crate::context::Context;
 use crate::diagnostic::{Advised, PassError};
 use crate::hir::LocalId;
 use crate::specialize::{
     Clause, Definition, Expr, ExprKind, FunctionKey, Pattern, Program, TypeKind,
 };
-use crate::{ModuleId, Symbol};
+use crate::{ModuleId, Symbol, Symbols, typed};
 
 /// Reject the first function value held anywhere but a call's argument,
 /// and the first effectful one passed to a parameter that is no callback.
-pub(crate) fn check(program: &Program, cx: &Context) -> Result<(), PassError> {
+pub(crate) fn check(
+    program: &Program,
+    typed: &typed::Program,
+    cx: &Context,
+) -> Result<(), PassError> {
     check_function_values(program, &cx.package)?;
-    first_effect_misplaced(program, &cx.symbols)
+    first_effect_misplaced(program, typed, &cx.symbols)
 }
 
-/// Reject the first effectful function passed to a parameter its callee
-/// does not name with a `!`.
-fn first_effect_misplaced(program: &Program, symbols: &crate::Symbols) -> Result<(), PassError> {
-    let callbacks = callback_parameters(program);
+/// Reject the first effectful function passed to a parameter whose type does
+/// not have `=>`.
+fn first_effect_misplaced(
+    program: &Program,
+    typed: &typed::Program,
+    symbols: &Symbols,
+) -> Result<(), PassError> {
+    let declared: HashMap<Symbol, Arrows> = typed
+        .functions
+        .iter()
+        .filter_map(|function| Some((function.name, Arrows::of_function(function)?)))
+        .collect();
     for function in &program.functions {
         let Definition::Body(clauses) = &function.definition else {
             continue;
         };
         for clause in clauses {
-            misplaced_in(clause, &callbacks, symbols)?;
+            let mut passing = Passing {
+                declared: &declared,
+                clause,
+                symbols,
+                callbacks: HashMap::default(),
+            };
+            if let Some(arrows) = declared.get(&function.key.name) {
+                passing.bind(&clause.patterns, &arrows.parameters);
+            }
+            let mut found = Ok(());
+            for expression in clause.exprs() {
+                expression.for_each_within(&mut |inner| {
+                    if found.is_ok() {
+                        found = passing.call(inner);
+                    }
+                });
+            }
+            found?;
         }
     }
     Ok(())
 }
 
-/// Where each definition takes an effectful callback, by position among
-/// its parameters.
-fn callback_parameters(program: &Program) -> HashMap<&FunctionKey, HashSet<usize>> {
-    program
-        .functions
-        .iter()
-        .map(|function| {
-            let at = match &function.definition {
-                Definition::Body(clauses) => clauses
-                    .iter()
-                    .flat_map(|clause| clause.effects.iter().map(|effect| effect.at))
-                    .collect(),
-                Definition::External(_) => HashSet::default(),
-            };
-            (&function.key, at)
-        })
-        .collect()
+/// The arrow of a function's type, and of each function it takes. A
+/// parameter that is no function, or a type variable, has none: what goes
+/// there is pure.
+#[derive(Clone)]
+struct Arrows {
+    arrow: Arrow,
+    parameters: Vec<Option<Self>>,
 }
 
-/// The first effectful function `clause` hands to a parameter its callee
-/// does not take one at.
-fn misplaced_in(
-    clause: &Clause,
-    callbacks: &HashMap<&FunctionKey, HashSet<usize>>,
-    symbols: &crate::Symbols,
-) -> Result<(), PassError> {
-    let mut found = Ok(());
-    for expression in clause.exprs() {
-        expression.for_each_within(&mut |call| {
-            let (callee, taken, arguments) = match &call.kind {
-                ExprKind::DirectCall(callee, arguments) => (
-                    format!("`{}`", spelled(symbols, callee.name)),
-                    callbacks.get(callee),
-                    arguments,
-                ),
-                // A callback's type does not name its parameters, so what is
-                // passed here may be a pure function's to call.
-                ExprKind::Invoke(_, arguments, _) => ("this callback".to_owned(), None, arguments),
-                _ => return,
-            };
-            for (at, argument) in arguments.iter().enumerate() {
-                if found.is_err() || taken.is_some_and(|taken| taken.contains(&at)) {
-                    continue;
-                }
-                let message = if let Some(effect) = named_effect(clause, argument, symbols) {
-                    format!(
-                        "{callee} cannot take the effect `{}`",
-                        spelled(symbols, effect)
-                    )
-                } else if let ExprKind::Lambda(_, _, body, _) = &argument.kind
-                    && let Some(effect) = effect_used(clause, body, symbols)
-                {
-                    format!(
-                        "{callee} cannot take a lambda that uses the effect `{}`",
-                        spelled(symbols, effect)
-                    )
-                } else {
-                    continue;
-                };
-                found = Err(located(argument, &message)
-                    .note(CALLBACK_NOTE)
-                    .help(CALLBACK_HELP));
-            }
-        });
-    }
-    found
-}
-
-/// The effect `expression` names: a definition, or a callback `clause` was
-/// passed.
-fn named_effect(clause: &Clause, expression: &Expr, symbols: &crate::Symbols) -> Option<Symbol> {
-    match &expression.kind {
-        ExprKind::Function(key, _) if symbols.text(key.name).ends_with('!') => Some(key.name),
-        ExprKind::Local(local) => clause
-            .effects
-            .iter()
-            .find(|effect| effect.local == *local)
-            .map(|effect| effect.name),
-        _ => None,
-    }
-}
-
-/// The first effect a lambda's body calls or passes on.
-fn effect_used(clause: &Clause, body: &Expr, symbols: &crate::Symbols) -> Option<Symbol> {
-    let mut used = None;
-    body.for_each_within(&mut |inner| {
-        let effect = match &inner.kind {
-            ExprKind::DirectCall(key, _) if symbols.text(key.name).ends_with('!') => Some(key.name),
-            _ => named_effect(clause, inner, symbols),
+impl Arrows {
+    fn of_type(ty: Ty) -> Option<Self> {
+        let View::Function(parameters, _) = ty.view() else {
+            return None;
         };
-        used = used.or(effect);
-    });
-    used
+        Some(Self {
+            arrow: ty.arrow(),
+            parameters: parameters.iter().map(|ty| Self::of_type(*ty)).collect(),
+        })
+    }
+
+    /// With no signature, a clause's `!` says which callback is an effect.
+    fn of_function(function: &typed::Function) -> Option<Self> {
+        let mut arrows = Self::of_type(function.scheme.ty)?;
+        let typed::Definition::Body(clauses) = &function.definition else {
+            return Some(arrows);
+        };
+        for clause in clauses {
+            for (pattern, taken) in clause.patterns.iter().zip(&mut arrows.parameters) {
+                if let typed::Pattern::Bind(local) = pattern
+                    && clause.effects.iter().any(|effect| effect.local == *local)
+                    && let Some(taken) = taken
+                {
+                    taken.arrow = Arrow::Effect;
+                }
+            }
+        }
+        Some(arrows)
+    }
+
+    fn parameter(arrows: Option<&Self>, at: usize) -> Option<&Self> {
+        arrows?.parameters.get(at)?.as_ref()
+    }
+
+    fn is_effect(arrows: Option<&Self>) -> bool {
+        arrows.is_some_and(|arrows| arrows.arrow == Arrow::Effect)
+    }
+
+    /// Whether `passed` may go where `taken` is asked for: it is pure unless
+    /// an effect may go there, and takes every callback it may be handed.
+    fn fits(passed: Option<&Self>, taken: Option<&Self>) -> bool {
+        (Self::is_effect(taken) || !Self::is_effect(passed))
+            && (0..taken.map_or(0, |taken| taken.parameters.len()))
+                .all(|at| Self::fits(Self::parameter(taken, at), Self::parameter(passed, at)))
+    }
+}
+
+/// The functions a clause passes on.
+struct Passing<'a> {
+    declared: &'a HashMap<Symbol, Arrows>,
+    clause: &'a Clause,
+    symbols: &'a Symbols,
+    /// The callbacks the clause and its lambdas were passed.
+    callbacks: HashMap<LocalId, Arrows>,
+}
+
+impl Passing<'_> {
+    fn bind(&mut self, patterns: &[Pattern], taken: &[Option<Arrows>]) {
+        for (pattern, taken) in patterns.iter().zip(taken) {
+            if let (Pattern::Bind(local), Some(taken)) = (pattern, taken) {
+                self.callbacks.insert(*local, taken.clone());
+            }
+        }
+    }
+
+    /// Check a call's arguments, and note what its lambdas are passed before
+    /// their bodies are checked.
+    fn call(&mut self, call: &Expr) -> Result<(), PassError> {
+        let (callee, taking, arguments) = match &call.kind {
+            ExprKind::DirectCall(key, arguments) => (
+                format!("`{}`", spelled(self.symbols, key.name)),
+                self.declared.get(&key.name).cloned(),
+                arguments,
+            ),
+            ExprKind::Invoke(head, arguments, _) => (
+                "this callback".to_owned(),
+                self.function(head).cloned(),
+                arguments,
+            ),
+            _ => return Ok(()),
+        };
+        for (at, argument) in arguments.iter().enumerate() {
+            let taken = Arrows::parameter(taking.as_ref(), at);
+            self.argument(&callee, argument, taken)?;
+        }
+        Ok(())
+    }
+
+    fn argument(
+        &mut self,
+        callee: &str,
+        argument: &Expr,
+        taken: Option<&Arrows>,
+    ) -> Result<(), PassError> {
+        let refused = |message: String| {
+            Err(located(argument, &message)
+                .note(CALLBACK_NOTE)
+                .help(CALLBACK_HELP))
+        };
+        if let ExprKind::Lambda(_, patterns, body, _) = &argument.kind {
+            if !Arrows::is_effect(taken)
+                && let Some(effect) = self.effect_used(body)
+            {
+                let effect = spelled(self.symbols, effect);
+                return refused(format!(
+                    "{callee} cannot take a lambda that uses the effect `{effect}`"
+                ));
+            }
+            return self.lambda(argument, patterns, taken);
+        }
+        if !Arrows::is_effect(taken)
+            && let Some(effect) = self.named_effect(argument)
+        {
+            let effect = spelled(self.symbols, effect);
+            return refused(format!("{callee} cannot take the effect `{effect}`"));
+        }
+        if Arrows::fits(self.function(argument), taken) {
+            return Ok(());
+        }
+        Err(located(
+            argument,
+            "this function cannot take the effect it is passed",
+        )
+        .label(format!("{callee} passes it an effect"))
+        .note(CALLBACK_NOTE))
+    }
+
+    /// A lambda names a callback with a `!` where it is passed an effect.
+    fn lambda(
+        &mut self,
+        lambda: &Expr,
+        patterns: &[Pattern],
+        taken: Option<&Arrows>,
+    ) -> Result<(), PassError> {
+        for (at, pattern) in patterns.iter().enumerate() {
+            let Pattern::Bind(local) = pattern else {
+                continue;
+            };
+            let is_marked = self.marked(*local).is_some();
+            let is_effect = Arrows::is_effect(Arrows::parameter(taken, at));
+            if is_effect && !is_marked {
+                return Err(
+                    located(lambda, "this lambda's callback needs a `!` in its name")
+                        .note("the callback's type has `=>`"),
+                );
+            }
+            if is_marked && !is_effect {
+                return Err(located(
+                    lambda,
+                    "this lambda's callback cannot have a `!` in its name",
+                )
+                .note("the callback's type has no `=>`"));
+            }
+        }
+        if let Some(taken) = taken {
+            self.bind(patterns, &taken.parameters);
+        }
+        Ok(())
+    }
+
+    fn function(&self, expression: &Expr) -> Option<&Arrows> {
+        match &expression.kind {
+            ExprKind::Function(key, _) => self.declared.get(&key.name),
+            ExprKind::Local(local) => self.callbacks.get(local),
+            _ => None,
+        }
+    }
+
+    fn marked(&self, local: LocalId) -> Option<Symbol> {
+        let mut effects = self.clause.effects.iter();
+        effects
+            .find(|effect| effect.local == local)
+            .map(|effect| effect.name)
+    }
+
+    /// The effect `expression` names: a definition, or a callback.
+    fn named_effect(&self, expression: &Expr) -> Option<Symbol> {
+        match &expression.kind {
+            ExprKind::Function(key, _) if self.is_effect(key) => Some(key.name),
+            ExprKind::Local(local) => self.marked(*local),
+            _ => None,
+        }
+    }
+
+    fn is_effect(&self, key: &FunctionKey) -> bool {
+        self.symbols.text(key.name).ends_with('!')
+    }
+
+    /// The first effect a lambda's body calls or passes on.
+    fn effect_used(&self, body: &Expr) -> Option<Symbol> {
+        let mut used = None;
+        body.for_each_within(&mut |inner| {
+            let effect = match &inner.kind {
+                ExprKind::DirectCall(key, _) if self.is_effect(key) => Some(key.name),
+                _ => self.named_effect(inner),
+            };
+            used = used.or(effect);
+        });
+        used
+    }
 }
 
 /// What a definition is called where it is written: its last name.
-fn spelled(symbols: &crate::Symbols, name: Symbol) -> &str {
+fn spelled(symbols: &Symbols, name: Symbol) -> &str {
     let spelled = symbols.spelling(name);
     spelled
         .rsplit_once('.')

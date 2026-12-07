@@ -57,7 +57,7 @@ fannkuch(n) -> walk(List.range(n), List.repeat(0, n), n, 0, 0, 0)
 
 expect fannkuch(7) == (228, 16)
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
   (checksum, most) = fannkuch(n)

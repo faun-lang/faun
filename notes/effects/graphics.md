@@ -26,8 +26,8 @@ The window system owns the loop (it sends resize, close, input and frame
 callbacks), so a graphical program is a reactor program:
 
 ```faun
-Display.open_window! : (Display, WindowSpec) -> Result(Window, [Unsupported, Other(Nat)])
-Window.close! : Window -> Result({}, ...)
+Display.open_window! : (Display, WindowSpec) => Result(Window, [Unsupported, Other(Nat)])
+Window.close! : Window => Result({}, ...)
 
 WindowSpec : {title: Str, size: {width: Nat, height: Nat}, resizable: Bool}
 
@@ -65,7 +65,7 @@ InputEvent : [
 ## 2. Surface: pixels
 
 ```faun
-Window.present! : (Window, Pixels) -> Result({}, [SizeMismatch, Other(Nat)])
+Window.present! : (Window, Pixels) => Result({}, [SizeMismatch, Other(Nat)])
 
 Pixels : {width: Nat, height: Nat, data: List(U8)}     # BGRA8, premultiplied, rows packed
 ```

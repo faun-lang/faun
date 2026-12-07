@@ -25,7 +25,7 @@ report(count) -> (
 expect draw(3, 42) == [42, 22539, 42944]
 expect report(3) == "42 22539 42944 42910"
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   count = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   host.println!(report(count))

@@ -6,5 +6,5 @@ Box : {item: Nat}.(
 
 x_of(v) -> v.x
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(U8.of_nat(x_of(Box.of(1))))

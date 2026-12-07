@@ -5,5 +5,5 @@ rotate((dx, dy), _) -> (dy, -dx)
 
 facing(turns) -> turns.fold((0, 1), |facing, turn| rotate(facing, turn))
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(U8.of_nat(facing(['L']).to_str().len()))

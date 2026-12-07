@@ -3,7 +3,7 @@
 faun has a nice abstraction over host effects
 
 ```ruby ignore
-main! : Host -> []
+main! : Host => []
 main!(host) -> ...
 ```
 
@@ -32,8 +32,8 @@ main!(host) -> ...
 - The root as built:
 
   ```ruby
-  main! : Host -> []
-  exit! : (Host, U8) -> []
+  main! : Host => []
+  exit! : (Host, U8) => []
   ```
 
   `Host` is authority, not a resource: it is passed freely and never consumed, and
@@ -62,7 +62,7 @@ Two things about it are special, and no more:
   `start!(main!)`, and the host says in Faun what a `main!` is passed:
 
   ```ruby ignore
-  start! : (Host -> []) -> []
+  start! : (Host => []) => []
   start!(main!) -> main!(Host)
   ```
 

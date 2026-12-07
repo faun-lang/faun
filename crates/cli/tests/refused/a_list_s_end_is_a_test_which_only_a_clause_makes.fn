@@ -1,4 +1,4 @@
 import std.host {Host}
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(U8.of_nat([[1, 2]].map(|[*_, x]| x).len()))

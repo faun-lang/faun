@@ -1,9 +1,9 @@
 import std.host {Host, File, Files, Mode.*}
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(0)
 
-program! : (Result(File, Nat), [A, B, C]) -> Nat
+program! : (Result(File, Nat), [A, B, C]) => Nat
 program!(opened, how) -> opened is (
   Ok(file) then (
     closed = how is (

@@ -7,6 +7,7 @@ use super::{
     Reach, RequiredBound, RequiredMembers, Scheme, Symbol, Ty, TypeVariable, UnsignedMethod,
     Untyped, View, component_name_set, components, failure, free_variables, n, parameter_counts,
 };
+use crate::ast::Arrow;
 use crate::pass_errors::PassErrors;
 
 impl<'a> Checker<'a> {
@@ -108,7 +109,8 @@ impl<'a> Checker<'a> {
                 self.signed_type(&signature, &mut HashMap::default())
             } else {
                 let parameters = (0..arity).map(|_| self.infer.fresh()).collect();
-                Ty::function(parameters, self.infer.fresh())
+                let arrow = Arrow::of_name(self.symbols.text(*name));
+                Ty::function(parameters, arrow, self.infer.fresh())
             };
             self.set_value(
                 *name,

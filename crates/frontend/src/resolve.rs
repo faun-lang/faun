@@ -3,6 +3,7 @@
 // Keeping each exhaustive match together exposes omitted syntax variants.
 #![allow(clippy::too_many_lines)]
 
+use crate::ast::Arrow;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::{Deserialize, Serialize};
 
@@ -419,6 +420,7 @@ impl ModuleResolver<'_> {
             name,
             spelling,
             parameters: Vec::new(),
+            arrow: Arrow::Pure,
             result: h::Type::Named(boolean.canonical, Vec::new()),
             source: h::SignatureSource::Expect,
             constraints: Vec::new(),
@@ -713,10 +715,11 @@ fn expand_signature(
         )?;
     }
     if signature.parameters.is_empty()
-        && let h::Type::Function(parameters, result) = &signature.result
+        && let h::Type::Function(parameters, arrow, result) = &signature.result
     {
-        let (parameters, result) = (parameters.clone(), (**result).clone());
+        let (parameters, arrow, result) = (parameters.clone(), *arrow, (**result).clone());
         signature.parameters = parameters;
+        signature.arrow = arrow;
         signature.result = result;
     }
     Ok(())
@@ -1102,6 +1105,7 @@ fn resolve_clause(
         bound: Vec::new(),
         read: HashSet::default(),
         unknown: HashSet::default(),
+        effects: Vec::new(),
         errors: PassErrors::default(),
     };
     let outcome = resolver.clause(clause, name);
@@ -1110,6 +1114,17 @@ fn resolve_clause(
 }
 
 impl ClauseResolver<'_> {
+    /// Record which of the parameters just bound are named with a `!`.
+    fn mark_effects(&mut self, bound: &HashMap<Symbol, h::LocalId>) {
+        let mut marked: Vec<_> = bound
+            .iter()
+            .filter(|(name, _)| self.symbols.text(**name).ends_with('!'))
+            .map(|(&name, &local)| h::EffectParameter { local, name })
+            .collect();
+        marked.sort_by_key(|effect| effect.local);
+        self.effects.extend(marked);
+    }
+
     fn clause(&mut self, clause: &s::Clause, name: Symbol) -> Result<h::Clause, PassErrors> {
         let tree = self.tree;
         let patterns = tree[clause.patterns]
@@ -1117,6 +1132,7 @@ impl ClauseResolver<'_> {
             .map(|&pattern| self.pattern(pattern))
             .collect::<Result<_, _>>()?;
         let compared = self.compared.take().unwrap_or_default();
+        self.mark_effects(&self.locals.clone());
         // Bindings from a clause guard are visible in its body.
         let written = clause
             .guard
@@ -1127,19 +1143,7 @@ impl ClauseResolver<'_> {
         // An unknown name may be a misspelled read of a local.
         std::mem::take(&mut self.errors).finish()?;
         self.warn_of_unused();
-        let effects = tree[clause.patterns]
-            .iter()
-            .enumerate()
-            .filter_map(|(at, &pattern)| match tree[pattern] {
-                s::Pattern::Bind(bound) if bound.text(self.source).ends_with('!') => {
-                    let name = self.symbols.intern(bound.text(self.source));
-                    self.locals
-                        .get(&name)
-                        .map(|&local| h::EffectParameter { at, local, name })
-                }
-                _ => None,
-            })
-            .collect();
+        let effects = std::mem::take(&mut self.effects);
         Ok(h::Clause {
             site: self.sites.fresh(),
             span: clause.name.0.through(body.result.span),
@@ -1269,6 +1273,8 @@ struct ClauseResolver<'a> {
     read: HashSet<h::LocalId>,
     /// Each unknown name is reported at its first use in the clause.
     unknown: HashSet<Symbol>,
+    /// The parameters named with a `!`, of the clause and of its lambdas.
+    effects: Vec<h::EffectParameter>,
     errors: PassErrors,
 }
 

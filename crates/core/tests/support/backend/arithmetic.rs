@@ -9,7 +9,7 @@ fn emits_same_image_for_folded_constant() {
     let known = read(
         "import std.host {Host}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            two = 2
            host.exit!(U8.of_nat(two * two))
@@ -19,7 +19,7 @@ fn emits_same_image_for_folded_constant() {
     let four = read(
         "import std.host {Host}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> host.exit!(4)",
     )
     .expect("a program");
@@ -34,7 +34,7 @@ fn omits_unreachable_functions_from_image() {
                    double : Nat -> Nat
                    double(n) -> n + n
 
-                   main! : Host -> []
+                   main! : Host => []
                    main!(host) -> host.exit!(U8.of_nat(double(2)))";
     let spare = format!(
         "{reached}
@@ -55,7 +55,7 @@ fn omits_unreachable_functions_from_image() {
 fn encodes_successor_chain_as_scalar() {
     let chain = |depth: usize| {
         let text = format!(
-            "import std.host {{Host}}\nimport std {{Succ}}\n\nmain! : Host -> []\nmain!(host) -> host.exit!(U8.of_nat({}0{}))",
+            "import std.host {{Host}}\nimport std {{Succ}}\n\nmain! : Host => []\nmain!(host) -> host.exit!(U8.of_nat({}0{}))",
             "Succ(".repeat(depth),
             ")".repeat(depth)
         );
@@ -130,7 +130,7 @@ fn wraps_u64_arithmetic() {
     let program = read(
         "import std.host {Host}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = U64.of_nat(host.argument_count)
            state = n * 0x5851f42d4c957f2d + 0x14057b7ef767814f
@@ -162,7 +162,7 @@ fn truncates_nat_conversions_to_low_bits() {
     let program = read(
         "import std.host {Host}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = (host.argument_count - 1) * 0x1000000000000000000 + 0xfedcba9876543210 + host.argument_count
            small = U8.of_nat(n).to_nat() + U16.of_nat(n).to_nat()
@@ -233,7 +233,7 @@ fn prints_factorial_beyond_machine_width() {
          fact(0, acc) -> acc
          fact(Succ(n), acc) -> fact(n, acc * (n + 1))
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            said = host.stdout.write_all!(\"${fact(host.argument_count + 29, 1)}\\n\".to_utf8())
            host.exit!(0)
@@ -299,7 +299,7 @@ fn computes_wide_numbers_using_multiple_words() {
          above(x, limit) if x > limit -> 1
          above(_, _) -> 0
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            n = host.argument_count + 70000
            m = n + n
@@ -331,7 +331,7 @@ fn stores_long_string_once() {
              found(True) -> 1
              found(False) -> 0
 
-             main! : Host -> []
+             main! : Host => []
              main!(host) -> (
                bytes = \"{}b\".to_utf8()
                host.exit!(U8.of_nat(found(bytes.contains(98)) * 100 + bytes.len() % 100))
@@ -370,13 +370,13 @@ fn evaluates_expression_example_from_argc() {
 const ZERO_WIDTH: &str = "import std.host {Host}
                           import std {Succ}
 
-                          keep_zero! : (Host, Nat) -> Nat
+                          keep_zero! : (Host, Nat) => Nat
                           keep_zero!(host, n) -> (
                             observed = host.argument_count
                             n
                           )
 
-                          select_zero! : (Host, Bool) -> Nat
+                          select_zero! : (Host, Bool) => Nat
                           select_zero!(host, False) -> keep_zero!(host, 0)
                           select_zero!(host, True) -> keep_zero!(host, 0)
 
@@ -384,7 +384,7 @@ const ZERO_WIDTH: &str = "import std.host {Host}
                           zero_or_one(False, n) -> n
                           zero_or_one(True, n) -> Succ(n)
 
-                          main! : Host -> []
+                          main! : Host => []
                           main!(host) -> (
                             count = host.argument_count
                             first = count.equals(1)

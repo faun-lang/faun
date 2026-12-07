@@ -10,7 +10,7 @@ export {Stdin.*, Stdout.*, Stderr.*, Files.*, File, dbg_shown}
 Stdin : [Stdin].(
   # Up to `count` bytes, fewer where fewer are ready, or `End` where none
   # are left. Asked for none, it returns none and asks the system nothing.
-  read! : (Stdin, Nat) -> Result(Chunk, ReadError)
+  read! : (Stdin, Nat) => Result(Chunk, ReadError)
   read!(_, 0) -> Ok(Data([]))
   read!(_, count) -> (
     (bytes, answer) = input.read!(longest_read - (longest_read - count))
@@ -18,41 +18,41 @@ Stdin : [Stdin].(
   )
 
   # Every byte to the end.
-  read_to_end! : Stdin -> Result(List(U8), ReadError)
+  read_to_end! : Stdin => Result(List(U8), ReadError)
   read_to_end!(input) -> read_chunks!(input, [])
 
   # Every byte to the end, as text.
-  read_to_str! : Stdin -> Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
+  read_to_str! : Stdin => Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
   read_to_str!(input) -> read_text!(input)
 
   # Every line to the end, without its ending.
-  lines! : Stdin -> Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
+  lines! : Stdin => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
   lines!(input) -> read_lines!(input)
 )
 
 Stdout : [Stdout].(
   # Some of `bytes`, from the first: how many went.
-  write! : (Stdout, List(U8)) -> Result(Nat, WriteError)
+  write! : (Stdout, List(U8)) => Result(Nat, WriteError)
   write!(_, bytes) -> (
     went = output.write!(bytes)
     outcome(went).map_err(write_error)
   )
 
   # All of `bytes`: how many that is.
-  write_all! : (Stdout, List(U8)) -> Result(Nat, WriteError)
+  write_all! : (Stdout, List(U8)) => Result(Nat, WriteError)
   write_all!(output, bytes) -> write_everything!(output, bytes)
 )
 
 Stderr : [Stderr].(
   # Some of `bytes`, from the first: how many went.
-  write! : (Stderr, List(U8)) -> Result(Nat, WriteError)
+  write! : (Stderr, List(U8)) => Result(Nat, WriteError)
   write!(_, bytes) -> (
     went = errors.write!(bytes)
     outcome(went).map_err(write_error)
   )
 
   # All of `bytes`: how many that is.
-  write_all! : (Stderr, List(U8)) -> Result(Nat, WriteError)
+  write_all! : (Stderr, List(U8)) => Result(Nat, WriteError)
   write_all!(output, bytes) -> write_everything!(output, bytes)
 )
 
@@ -62,7 +62,7 @@ Files : [Files].(
   # `/`. A name reaching above where the program runs, by `..` or from the root
   # or through a link, is rejected as `Escapes`. On Windows so is one through
   # any link, since it does not say where one leads.
-  open! : (Files, Str, Mode) -> Result(File, OpenError)
+  open! : (Files, Str, Mode) => Result(File, OpenError)
   open!(_, name, mode) -> (
     path = path(name)?
     opening!(path, mode, 8)
@@ -70,13 +70,13 @@ Files : [Files].(
 )
 
 # Open `path`, asking again, up to `tries` times, where the error is passing.
-opening! : (List(U8), Mode, Nat) -> Result(File, OpenError)
+opening! : (List(U8), Mode, Nat) => Result(File, OpenError)
 opening!(path, mode, tries) -> (
   answer = open!(path, flags(mode), rights(mode))
   opening_again!(path, mode, tries, opened(answer))
 )
 
-opening_again! : (List(U8), Mode, Nat, Result(Handle, Nat)) -> Result(File, OpenError)
+opening_again! : (List(U8), Mode, Nat, Result(Handle, Nat)) => Result(File, OpenError)
 opening_again!(_, _, _, Ok(handle)) -> Ok(File(handle))
 opening_again!(path, mode, Succ(tries), Err(code)) if is_passing(code) -> opening!(path, mode, tries)
 opening_again!(_, _, _, Err(code)) -> Err(open_error(code))
@@ -85,7 +85,7 @@ opening_again!(_, _, _, Err(code)) -> Err(open_error(code))
 File : [File(Handle)].(
   # Up to `count` bytes, fewer where fewer are ready, or `End` where none
   # are left. Asked for none, it returns none and asks the system nothing.
-  read! : (File, Nat) -> Result(Chunk, ReadError)
+  read! : (File, Nat) => Result(Chunk, ReadError)
   read!(_, 0) -> Ok(Data([]))
   read!(File(handle), count) -> (
     (bytes, answer) = handle.read!(longest_read - (longest_read - count))
@@ -93,7 +93,7 @@ File : [File(Handle)].(
   )
 
   # Some of `bytes`, from the first: how many went.
-  write! : (File, List(U8)) -> Result(Nat, WriteError)
+  write! : (File, List(U8)) => Result(Nat, WriteError)
   write!(File(handle), bytes) -> (
     went = handle.write!(bytes)
     outcome(went).map_err(write_error)
@@ -101,26 +101,26 @@ File : [File(Handle)].(
 
   # Done with it, whether or not what was written got where it was going:
   # the error closing it met, if any. Nothing may be asked of it after.
-  close! : File -> Result({}, CloseError)
+  close! : File => Result({}, CloseError)
   close!(File(handle)) -> (
     closed = handle.close!()
     outcome(closed).map_ok(|_| {}).map_err(close_error)
   )
 
   # Every byte to the end.
-  read_to_end! : File -> Result(List(U8), ReadError)
+  read_to_end! : File => Result(List(U8), ReadError)
   read_to_end!(file) -> read_chunks!(file, [])
 
   # Every byte to the end, as text.
-  read_to_str! : File -> Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
+  read_to_str! : File => Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
   read_to_str!(file) -> read_text!(file)
 
   # Every line to the end, without its ending.
-  lines! : File -> Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
+  lines! : File => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
   lines!(file) -> read_lines!(file)
 
   # All of `bytes`: how many that is.
-  write_all! : (File, List(U8)) -> Result(Nat, WriteError)
+  write_all! : (File, List(U8)) => Result(Nat, WriteError)
   write_all!(file, bytes) -> write_everything!(file, bytes)
 )
 

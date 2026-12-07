@@ -13,7 +13,7 @@ A clause does not follow a signature on its line
 :error
 ========================================
 
-main! : Host -> [] main!(host) -> 0
+main! : Host => [] main!(host) -> 0
 
 ---
 

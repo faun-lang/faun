@@ -4,5 +4,5 @@ error: `map` cannot take a lambda that uses the effect `shout!`
 5 | go!(groups) -> groups.map(|words| words.map(shout!))
   |                           ^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = note: only a parameter whose name ends in `!` takes an effect
+  = note: only a parameter whose type has `=>` takes an effect
   = help: pass it to a definition with such a parameter, such as `List.each!`

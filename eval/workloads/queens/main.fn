@@ -21,7 +21,7 @@ ways(size, rows, queens) -> List.range(size)
 expect ways(1, 1, []) == 1 & ways(3, 3, []) == 0
 expect ways(6, 6, []) == 4
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   size = Nat.from_str(host.args.get(1).ok_or("6")).ok_or(6)
   host.println!("${ways(size, size, [])}")

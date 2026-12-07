@@ -1017,8 +1017,8 @@ fn written(ty: &h::Type, bound: &HashMap<Symbol, Ty>) -> Column {
         h::Type::Named(name, arguments) => Ty::named(*name, all(arguments)?),
         h::Type::Variable(variable) => *bound.get(variable)?,
         h::Type::Hole => return None,
-        h::Type::Function(parameters, result) => {
-            Ty::function(all(parameters)?, written(result, bound)?)
+        h::Type::Function(parameters, arrow, result) => {
+            Ty::function(all(parameters)?, *arrow, written(result, bound)?)
         }
         h::Type::Variants(tags, _) => Ty::variants(
             tags.iter()

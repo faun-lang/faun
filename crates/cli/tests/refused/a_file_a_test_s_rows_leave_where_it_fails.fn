@@ -1,6 +1,6 @@
 import std.host {Host, Files, File, IoError, Mode.*}
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   opened = host.files.open!("a.tmp", Overwrite)
   ran = program!(opened, host.args.len() == 0)
@@ -8,7 +8,7 @@ main!(host) -> (
 )
 
 # Where the test fails, the pair is `(Ok(file), False)`, which holds a file.
-program! : (Result(File, IoError), Bool) -> Nat
+program! : (Result(File, IoError), Bool) => Nat
 program!(opened, quiet) -> (
   pair = (opened, quiet)
   pair is ((Err(_), _) | (_, True)) else return 1

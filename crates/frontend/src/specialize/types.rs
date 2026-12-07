@@ -10,6 +10,7 @@
 //! the process: a compilation's types are few, and many compilations in one
 //! process share most of them.
 
+use crate::ast::Arrow;
 use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -58,9 +59,11 @@ impl Type {
         let all = |types: &[Self]| types.iter().map(|ty| ty.to_checked()).collect();
         match self.kind() {
             TypeKind::Named(name, arguments) => Ty::named(*name, all(arguments)),
-            TypeKind::Function(signature) => {
-                Ty::function(all(&signature.parameters), signature.result.to_checked())
-            }
+            TypeKind::Function(signature) => Ty::function(
+                all(&signature.parameters),
+                Arrow::Pure,
+                signature.result.to_checked(),
+            ),
             TypeKind::Variants(tags) => Ty::variants(
                 tags.iter()
                     .map(|(tag, fields)| (*tag, all(fields)))

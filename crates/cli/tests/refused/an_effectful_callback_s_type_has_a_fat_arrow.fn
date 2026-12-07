@@ -1,0 +1,7 @@
+import std.host {Host}
+
+go! : (Str, Str -> {}) => {}
+go!(word, say!) -> say!(word)
+
+main! : Host => []
+main!(host) -> host.exit!(0)

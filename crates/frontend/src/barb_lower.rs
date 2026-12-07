@@ -25,7 +25,7 @@ fn program(checked: &crate::Checked, entry: Symbol) -> Result<barb::Program, Pas
     let mut functions = checked.program.functions.iter();
     let entry = functions.find(|function| function.name == entry).unwrap();
     let specialized = specialize::monomorphize_from_entry(&checked.program, cx, entry)?;
-    crate::second_class::check(&specialized, cx)?;
+    crate::second_class::check(&specialized, &checked.program, cx)?;
     let program = crate::callbacks::lower(specialized)?;
     let program = p::compile(program, cx)?;
     Lowerer::new(program, cx)?.lower()
@@ -901,7 +901,7 @@ mod tests {
         } = crate::checked_for_test(&entry);
         let entry = crate::host::start(&mut typed, &mut cx, &main).unwrap();
         let specialized = specialize::monomorphize_package(&typed, &cx, Some(entry)).unwrap();
-        crate::second_class::check(&specialized, &cx).unwrap();
+        crate::second_class::check(&specialized, &typed, &cx).unwrap();
         let program = crate::callbacks::lower(specialized).unwrap();
         let program = p::compile(program, &cx).unwrap();
         let mut program = lower_package_to_barb(program, &cx).unwrap();

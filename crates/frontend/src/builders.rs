@@ -69,7 +69,7 @@ fn pairs(signature: &h::SignatureDecl) -> bool {
     let [
         h::Type::Named(shape, first),
         h::Type::Named(other, second),
-        h::Type::Function(combined, combined_result),
+        h::Type::Function(combined, _, combined_result),
     ] = signature.parameters.as_slice()
     else {
         return false;

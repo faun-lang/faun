@@ -1,6 +1,6 @@
 import std.host {Host, Mode.*}
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   opened = host.files.open!("a.txt", Overwrite)
   opened is (

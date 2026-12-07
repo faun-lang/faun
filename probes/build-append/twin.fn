@@ -10,7 +10,7 @@ built(i, n, out) -> (
   built(i + 1, n, out.append(i * i % 1000))
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   out = built(0, n, [])

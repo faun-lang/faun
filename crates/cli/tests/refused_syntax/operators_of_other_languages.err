@@ -110,7 +110,7 @@ error: `?` cannot choose between two values
    |
    = help: write an `if`: `if condition then a else b`
 
-error: unknown operator `=>`
+error: `=>` can only be in a type
   --> operators_of_other_languages.fn:15:10
    |
 15 | arrow(a) => a
@@ -118,7 +118,7 @@ error: unknown operator `=>`
    |
    = help: write `->` before a function's body: `f(x) -> …`
 
-error: unknown operator `=>`
+error: `=>` can only be in a type
   --> operators_of_other_languages.fn:16:24
    |
 16 | mapped(xs) -> xs.map(x => x + 1)

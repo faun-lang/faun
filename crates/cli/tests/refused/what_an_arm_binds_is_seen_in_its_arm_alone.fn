@@ -9,5 +9,5 @@ f(r) -> (
   base + v
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(0)

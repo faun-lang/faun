@@ -10,23 +10,23 @@ host_entropy(host) -> host.entropy
 host_monotonic : Host -> Monotonic
 host_monotonic(host) -> host.monotonic
 
-entropy_bytes! : (Entropy, Nat) -> Result(List(U8), EntropyError)
+entropy_bytes! : (Entropy, Nat) => Result(List(U8), EntropyError)
 entropy_bytes!(entropy, count) -> entropy.bytes!(count)
 
-monotonic_now! : Monotonic -> Instant
+monotonic_now! : Monotonic => Instant
 monotonic_now!(clock) -> clock.now!()
 
-monotonic_sleep_until! : (Monotonic, Instant) -> {}
+monotonic_sleep_until! : (Monotonic, Instant) => {}
 monotonic_sleep_until!(clock, deadline) -> clock.sleep_until!(deadline)
 
-monotonic_sleep! : (Monotonic, Duration) -> {}
+monotonic_sleep! : (Monotonic, Duration) => {}
 monotonic_sleep!(clock, duration) -> clock.sleep!(duration)
 
 host_wall_clock : Host -> WallClock
 host_wall_clock(host) -> host.wall_clock
 
-wall_clock_now! : WallClock -> Timestamp
+wall_clock_now! : WallClock => Timestamp
 wall_clock_now!(clock) -> clock.now!()
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(0)

@@ -1,0 +1,13 @@
+import std.host {Host}
+
+apply : (a, a -> b) -> b
+apply(x, f) -> f(x)
+
+shout! : Str => {}
+shout!(_) -> {}
+
+main! : Host => []
+main!(host) -> (
+  _ = apply(shout!, |f| f("a"))
+  host.exit!(0)
+)

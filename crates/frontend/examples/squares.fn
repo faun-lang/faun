@@ -7,7 +7,7 @@
 
 import std.host {Host}
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   read = host.stdin.lines!()
   words = SortedSet.of_list(read.ok_or([]).map(.trim()))

@@ -10,7 +10,7 @@ fn reports_token_position() {
 
 #[test]
 fn expects_type_after_arrow() {
-    let error = parse("main! : Host -> \n").unwrap_err();
+    let error = parse("main! : Host => \n").unwrap_err();
     assert_eq!(error.message, "expected a type before the end of the file");
 }
 
@@ -33,7 +33,7 @@ fn lines(tree: &Tree, body: ExprId) -> Vec<Statement> {
 
 #[test]
 fn requires_newline_between_items() {
-    let error = parse("main! : Host -> [] main!(host) -> host.exit!(0)").unwrap_err();
+    let error = parse("main! : Host => [] main!(host) -> host.exit!(0)").unwrap_err();
     assert!(error.message.contains("a new line"), "{}", error.message);
 }
 

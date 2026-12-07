@@ -1,7 +1,7 @@
 import std.host {Host, WriteError}
 
 # Printing is exempt, as is a `dbg`, which gets its own warning.
-report! : (Host, List(U8)) -> Result({}, WriteError)
+report! : (Host, List(U8)) => Result({}, WriteError)
 report!(host, bytes) -> (
   host.println!("writing")
   host.print!("")
@@ -16,7 +16,7 @@ report!(host, bytes) -> (
   Ok({})
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   report!(host, [])
   host.exit!(0)

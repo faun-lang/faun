@@ -56,7 +56,7 @@ fn naturals_passed_as_words_compare_correctly() {
 const ROTATE_PROGRAM: &str = r#"
 import std.host {Host}
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   read = host.stdin.read!(2)
   read is Ok(Data(bytes)) else return host.exit!(1)
@@ -119,7 +119,7 @@ fn bit_counts_use_scans_not_popcnt() {
         let source = format!(
             "import std.host {{Host}}
 
-             main! : Host -> []
+             main! : Host => []
              main!(host) -> host.exit!(U8.of_nat(U64.of_nat(host.argument_count).{method}()))"
         );
         let prepared = target

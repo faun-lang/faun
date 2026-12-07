@@ -15,7 +15,7 @@ it was granted:
 Host.dir : Host -> Dir               # read-write, rooted where the program runs
 Host.read_dir : Host -> ReadDir      # the same root, read-only
 
-Dir.sub! : (Dir, Str) -> Result(Dir, OpenError)    # narrow to a subdirectory
+Dir.sub! : (Dir, Str) => Result(Dir, OpenError)    # narrow to a subdirectory
 Dir.read_only : Dir -> ReadDir                     # pure attenuation
 ```
 
@@ -54,9 +54,9 @@ A mode sum is simpler than a flags record, and each mode maps to one fixed
 set of flags per target, as `flags(Mode)` already does:
 
 ```faun
-ReadDir.open_read! : (ReadDir, Str) -> Result(Reader, OpenError)
-Dir.open_write! : (Dir, Str, [Overwrite, Append, CreateNew]) -> Result(Writer, OpenError)
-Dir.open_edit! : (Dir, Str, [Existing, CreateIfAbsent]) -> Result(File, OpenError)
+ReadDir.open_read! : (ReadDir, Str) => Result(Reader, OpenError)
+Dir.open_write! : (Dir, Str, [Overwrite, Append, CreateNew]) => Result(Writer, OpenError)
+Dir.open_edit! : (Dir, Str, [Existing, CreateIfAbsent]) => Result(File, OpenError)
 
 OpenError : [NotFound, AlreadyExists, Denied, IsADirectory, NotADirectory,
              Escapes, InvalidName, NoSpace, Other(Nat)]
@@ -69,13 +69,13 @@ an `EBADF`. All three are linear.
 ## Reading and writing
 
 ```faun
-Reader.read! : (Reader, Nat) -> Result([Data(List(U8)), End], ReadError)
-Reader.read_at! : (Reader, U64, Nat) -> Result([Data(List(U8)), End], ReadError)
-Writer.write! : (Writer, List(U8)) -> Result(Nat, WriteError)
-File.write_at! : (File, U64, List(U8)) -> Result(Nat, WriteError)
-Writer.sync! : Writer -> Result({}, WriteError)
-Reader.close! : Reader -> Result({}, [Other(Nat)])
-Writer.close! : Writer -> Result({}, WriteError)       # consumes on both branches
+Reader.read! : (Reader, Nat) => Result([Data(List(U8)), End], ReadError)
+Reader.read_at! : (Reader, U64, Nat) => Result([Data(List(U8)), End], ReadError)
+Writer.write! : (Writer, List(U8)) => Result(Nat, WriteError)
+File.write_at! : (File, U64, List(U8)) => Result(Nat, WriteError)
+Writer.sync! : Writer => Result({}, WriteError)
+Reader.close! : Reader => Result({}, [Other(Nat)])
+Writer.close! : Writer => Result({}, WriteError)       # consumes on both branches
 ```
 
 - **Positional reads and writes are primary for random access.** `pread`/
@@ -92,11 +92,11 @@ Writer.close! : Writer -> Result({}, WriteError)       # consumes on both branch
 ## Namespace operations
 
 ```faun
-ReadDir.stat! : (ReadDir, Str) -> Result(Stat, StatError)
-ReadDir.list! : (ReadDir, Str) -> Result(List(Entry), ListError)
-Dir.make_dir! : (Dir, Str) -> Result({}, [AlreadyExists, NotFound, Denied, Other(Nat)])
-Dir.remove! : (Dir, Str) -> Result({}, [NotFound, NotEmpty, Denied, Other(Nat)])
-Dir.rename! : (Dir, Str, Str) -> Result({}, RenameError)   # within one Dir: atomic replace
+ReadDir.stat! : (ReadDir, Str) => Result(Stat, StatError)
+ReadDir.list! : (ReadDir, Str) => Result(List(Entry), ListError)
+Dir.make_dir! : (Dir, Str) => Result({}, [AlreadyExists, NotFound, Denied, Other(Nat)])
+Dir.remove! : (Dir, Str) => Result({}, [NotFound, NotEmpty, Denied, Other(Nat)])
+Dir.rename! : (Dir, Str, Str) => Result({}, RenameError)   # within one Dir: atomic replace
 
 Stat : {kind: [File, Directory, Link, Other], size: U64, modified: [Known(Time), Unknown]}
 Entry : {name: Str, kind: [File, Directory, Link, Other]}
@@ -115,8 +115,8 @@ Entry : {name: Str, kind: [File, Directory, Link, Other]}
 ## Whole-file helpers (library, not host)
 
 ```faun
-read_file! : (ReadDir, Str) -> Result(List(U8), ...)          # open, read_to_end, close
-write_file! : (Dir, Str, List(U8)) -> Result({}, ...)         # write temp, sync, rename
+read_file! : (ReadDir, Str) => Result(List(U8), ...)          # open, read_to_end, close
+write_file! : (Dir, Str, List(U8)) => Result({}, ...)         # write temp, sync, rename
 ```
 
 `write_file!` is the atomic-replace idiom done right, once: write a temporary

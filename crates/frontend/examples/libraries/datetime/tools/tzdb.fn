@@ -22,7 +22,7 @@ package {
 import bundle {tzdb_source}
 import std.host {Host, Files, File, Mode.*}
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   index = text!(host.files, "tools/input/jiff-tzdb/tzname.rs")
   data = read!(host.files, "tools/input/jiff-tzdb/concatenated-zoneinfo.dat")
@@ -37,7 +37,7 @@ main!(host) -> (
 regions : List(Str)
 regions = ["africa", "antarctica", "asia", "australasia", "backward", "etcetera", "europe", "northamerica", "southamerica", "factory"]
 
-written! : (Host, ((Result(Str, [Unread(Str)]), Result(List(U8), [Unread(Str)])), (Result(Str, [Unread(Str)]), Result(List(Str), [Unread(Str)]))), Result(Str, [Unread(Str)])) -> U8
+written! : (Host, ((Result(Str, [Unread(Str)]), Result(List(U8), [Unread(Str)])), (Result(Str, [Unread(Str)]), Result(List(Str), [Unread(Str)]))), Result(Str, [Unread(Str)])) => U8
 written!(host, ((Ok(index), Ok(data)), (Ok(version), Ok(links))), Ok(root)) -> (
   release = released(index)
   outcome = generated(release, version.trim(), (index, data), (links, root))
@@ -62,7 +62,7 @@ generated(release, _, (index, data), (links, root)) -> (
   spliced(root, block).map_ok(|root| (module, root))
 )
 
-wrote! : (Host, Result((Str, Str), Str)) -> U8
+wrote! : (Host, Result((Str, Str), Str)) => U8
 wrote!(host, Ok((module, root))) -> (
   first = overwritten!(host.files, "src/tzdb.fn", module)
   second = overwritten!(host.files, "src/datetime.fn", root)
@@ -138,30 +138,30 @@ distinct : List(Nat) -> List(Nat)
 distinct(all) -> all.fold([], |seen, n| seen.contains(n).select(seen, seen.append(n)))
 
 # Every `Link` line of the IANA files `names`, after `found`.
-region_links! : (Files, List(Str), List(Str)) -> Result(List(Str), [Unread(Str)])
+region_links! : (Files, List(Str), List(Str)) => Result(List(Str), [Unread(Str)])
 region_links!(_, [], found) -> Ok(found)
 region_links!(files, [name, *rest], found) -> (
   read = text!(files, "tools/input/tzdata/${name}")
   linked!(files, (read, rest), found)
 )
 
-linked! : (Files, (Result(Str, [Unread(Str)]), List(Str)), List(Str)) -> Result(List(Str), [Unread(Str)])
+linked! : (Files, (Result(Str, [Unread(Str)]), List(Str)), List(Str)) => Result(List(Str), [Unread(Str)])
 linked!(files, (Ok(text), rest), found) -> region_links!(files, rest, found.concat(text.lines().filter(|line| line.starts_with("Link"))))
 linked!(_, (Err(why), _), _) -> Err(why)
 
-text! : (Files, Str) -> Result(Str, [Unread(Str)])
+text! : (Files, Str) => Result(Str, [Unread(Str)])
 text!(files, name) -> (
   read = read!(files, name)
   read.and_then(|bytes| Str.from_utf8(bytes).map_err(|_| Unread(name)))
 )
 
-read! : (Files, Str) -> Result(List(U8), [Unread(Str)])
+read! : (Files, Str) => Result(List(U8), [Unread(Str)])
 read!(files, name) -> (
   opened = files.open!(name, Read)
   whole!(opened, name)
 )
 
-whole! : (Result(File, _), Str) -> Result(List(U8), [Unread(Str)])
+whole! : (Result(File, _), Str) => Result(List(U8), [Unread(Str)])
 whole!(Ok(file), name) -> (
   read = file.read_to_end!()
   _ = file.close!()
@@ -169,13 +169,13 @@ whole!(Ok(file), name) -> (
 )
 whole!(Err(_), name) -> Err(Unread(name))
 
-overwritten! : (Files, Str, Str) -> Result({}, [Unwritten])
+overwritten! : (Files, Str, Str) => Result({}, [Unwritten])
 overwritten!(files, name, text) -> (
   opened = files.open!(name, Overwrite)
   filled!(opened, text)
 )
 
-filled! : (Result(File, _), Str) -> Result({}, [Unwritten])
+filled! : (Result(File, _), Str) => Result({}, [Unwritten])
 filled!(Ok(file), text) -> (
   went = file.write_all!(text.to_utf8())
   _ = file.close!()

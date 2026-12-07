@@ -6,5 +6,5 @@ size(x) -> x.abs()
 
 walked = size(step(0, 3))
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(U8.of_nat(walked.to_str().len()))

@@ -9,6 +9,7 @@ use super::{
     TypedSite, TypedSpan, UNDECLARED_CONSTRUCTOR, View, binary_member, blessed,
     collect_pattern_locals, failure, h, names_a_function, test_in, unary_member,
 };
+use crate::ast::Arrow;
 use crate::ast::Span;
 use crate::diagnostic::defect;
 
@@ -559,7 +560,7 @@ impl Checker<'_> {
                 for local in bound {
                     locals[local.index()] = None;
                 }
-                Ok(Ty::function(parameters, join_ty))
+                Ok(Ty::function(parameters, Arrow::Pure, join_ty))
             }
             h::ExprKind::Call(head, arguments) if matches!(head.kind, h::ExprKind::Dual(_)) => {
                 let h::ExprKind::Dual(dual) = &head.kind else {

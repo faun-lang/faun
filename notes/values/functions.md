@@ -72,7 +72,7 @@ doubled : List(Str) -> Result(List(Nat), [Malformed])
 doubled(texts) -> texts.try_map(|text| Ok(Nat.from_str(text)? * 2))
 ```
 
-A lambda calls effects where it is passed for a parameter named with a `!`:
+A lambda calls effects where the parameter it is passed for has a `=>` type:
 `names.each!(|name| host.println!(name))`. Passed to a pure definition it is
 pure: `names.map(|name| host.println!(name))` is rejected, as `map` calls no
 effect ([effects](../forms/effects.md)).
@@ -140,7 +140,8 @@ filled with a function and its body would answer one.
 
 ### Effectful callbacks
 
-A function parameter named with a `!` is an effectful callback: only an
+A function parameter whose type has `=>` is an effectful callback, named with
+a `!` in clauses and lambdas alike, `|word, say!| say!(word)`: only an
 effect takes one, calls it as an effect, and hands it on. A named effect is
 passed for it, or a lambda, or a pure function. The rules, and why they stop short of effect
 polymorphism, are in [effects](../forms/effects.md).

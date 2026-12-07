@@ -893,7 +893,7 @@ pub(crate) fn surface_type(
             .copied()
             .ok_or_else(|| defect("a data field contains an unbound type variable")),
         h::Type::Hole => Err(defect("a data field contains `_`")),
-        h::Type::Function(parameters, result) => Ok(Type::function(Signature {
+        h::Type::Function(parameters, _, result) => Ok(Type::function(Signature {
             parameters: parameters
                 .iter()
                 .map(|parameter| surface_type(parameter, variables, symbols))

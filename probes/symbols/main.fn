@@ -19,7 +19,7 @@ weight(symbols) -> symbols.fold(0, |total, symbol| symbol is (
   Match(length, distance) then total + length + distance
 ))
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   host.println!("${weight(gather(n, 1, []))}")

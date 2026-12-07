@@ -24,6 +24,9 @@ error: `greet` cannot call the effect `println!`
   = help: rename it to `greet!`, here and where it is called
 ```
 
+Its signature says so too: an effect's type has `=>`, and a pure function's
+`->`. The two must agree, so `greet! : Host -> {}` is rejected.
+
 An effect stands at the top of a line: as a binding's value, as a body, as
 what a line's `if` or `is` tests, or on a line of its own, where what
 it returns is thrown away. It never stands inside an argument, an operand,
@@ -33,7 +36,7 @@ is skipped by `&` or `|` leaving their right side unworked. A line `call!()?` pa
 alone on a line; any other value is bound to a name.
 
 ```ruby ignore
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   host.println!("Hello, world!")
   host.exit!(0)
@@ -67,7 +70,7 @@ to, keeps the order and number of calls to any bodyless definition whose name
 ends in `!`, and the path each is made on; there is no world value threaded beside them. Pure work
 may move across an effect, or be left out where nothing reads it.
 
-`exit! : (Host, U8) -> []` ends the program with a status. `[]`, the empty
+`exit! : (Host, U8) => []` ends the program with a status. `[]`, the empty
 tag row, has no values, so `exit!` never returns, and `main!` returning
 `[]` ends every path in a call that never returns: `exit!`, or one of the
 runners, `run!` and `run_stdin!`, which hand a pure function its input,
@@ -84,7 +87,7 @@ one is held are each rejected.
 it returned:
 
 ```ruby ignore
-measure! : Files -> Result(Nat, IoError)
+measure! : Files => Result(Nat, IoError)
 measure!(files) -> (
   source = files.open!("input.txt", Read)?
   counted = size!(source)
@@ -100,7 +103,7 @@ One that only reads it, writes it, or hands it on to what does the same
 lends it, and may leave by `?`, since its caller still holds the file:
 
 ```ruby ignore
-size! : File -> Result(Nat, IoError)
+size! : File => Result(Nat, IoError)
 size!(file) -> (
   bytes = file.read_to_end!()?
   Ok(bytes.len())
@@ -145,6 +148,23 @@ not what. The capabilities it is passed say what it can reach, and that is
 the finer record. Writing a set of effects into every type would change
 every caller's signature when a callee gains one.
 
+### Why `=>` as well as `!`?
+
+A callback's type has no name to put a `!` in, and neither has a lambda.
+While only names were marked, `each!` and `map` took the same type,
+`a -> b`, and a signature did not say that one runs effects and the other
+cannot. `each! : (List(a), a => b) => {}` says it, and a callback can be
+handed an effect, since its type says whether it takes one.
+
+On a definition the arrow repeats the `!`. Writing `->` there would make the
+arrow mean one thing on a definition and another on a callback, and dropping
+the `!` would hide effects where they are called. So both are written, and
+the compiler checks that they agree.
+
+A lambda is marked by neither: the type of the parameter it is passed for
+says what it may do. A pure function goes where `=>` is asked for, and an
+effect never where `->` is.
+
 ### Why capabilities, and no ambient authority?
 
 A program can touch only what it was passed. There is no global stdout or
@@ -175,17 +195,18 @@ passed straight into a call and never held.
   is open.
 
 What Faun does allow is narrower than effect polymorphism: an **effectful
-callback**. An effect may take a parameter named with a `!`, as
-`each!(list, visit!)` takes `visit!`, and calls it as it calls any effect,
+callback**. An effect may take a parameter whose type has `=>`, named with a
+`!`, as `each!(list, visit!)` takes `visit!`, and calls it as it calls any effect,
 on a line of its own, in order. An effect hands one on: a named effect,
 `each!(words, shout!)`, a callback it was itself passed, or a lambda that
 uses an effect, `each!(words, |word| out.println!(word))`. A pure function
 may be passed there too. A pure definition takes no such parameter and
-forwards no effect, and an effect goes only where its callee names the
-parameter with a `!`, which is checked once every call names its callee:
-`map(words, shout!)` is refused, since `map` is free to call its function
-once, twice or not at all. A callback is itself passed no effect, since its
-type does not name its parameters. After specialization a callback is a direct call of the
+forwards no effect, and an effect goes only where the parameter's type has
+`=>`, which is checked once every call names its callee: `map(words, shout!)`
+is refused, since `map` is free to call its function once, twice or not at
+all. A callback may be passed an effect in turn where its own type takes one,
+as `(Str, Str => {}) => {}` does, and then no function that takes only a pure
+one is passed for it. After specialization a callback is a direct call of the
 effect it was, so the rest of the reasoning above holds as written:
 every effectful call names its callee, and loans are read from bodies.
 
@@ -296,8 +317,9 @@ The cost is that a failed print stays silent where nothing looks at it.
   except from printing.
 - **2026-12-07:** a lambda passed for a parameter named with a `!` came to
   call effects, and `List.each!` lost the `context` it had carried for want
-  of that. The same day an effect passed on to a callback was refused: a pure
-  function passed for that callback had been able to call it.
+  of that. The same day `=>` came to mark an effect's type, a callback's
+  included. Until then an effect could be passed on to a callback that was a
+  pure function, which called it.
 
 ## Related
 

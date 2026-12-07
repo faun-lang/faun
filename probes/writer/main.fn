@@ -18,7 +18,7 @@ walk : (Nat, Nat, Writer) -> Writer
 walk(0, _, written) -> written
 walk(Succ(left), x, written) -> walk(left, (x * 5 + 1) % 512, put(written, x, 9))
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   out = walk(n, 1, {out: [], bits: 0, count: 0}).out

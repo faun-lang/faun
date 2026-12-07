@@ -7,5 +7,5 @@ last_two([]) -> 0
 last_two([*_, True]) -> 1
 last_two([*_, _, False]) -> 2
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(0)

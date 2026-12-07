@@ -11,11 +11,11 @@ export {Handle, Stream, Stops, input, output, errors, longest_read, outcome, ope
 
 # Something open, by Darwin's number for it, until it is closed.
 Handle : [Handle(U32)].(
-  read! : (Handle, Nat) -> (List(U8), Nat)
-  write! : (Handle, List(U8)) -> Nat
-  close! : Handle -> Nat
-  bind! : (Handle, List(U8)) -> Nat
-  listen! : (Handle, Nat) -> Nat
+  read! : (Handle, Nat) => (List(U8), Nat)
+  write! : (Handle, List(U8)) => Nat
+  close! : Handle => Nat
+  bind! : (Handle, List(U8)) => Nat
+  listen! : (Handle, Nat) => Nat
 
   # The number itself, from which nothing makes a handle.
   number : Handle -> Nat
@@ -24,8 +24,8 @@ Handle : [Handle(U32)].(
 
 # One of the streams a program starts with, which it never closes.
 Stream : [Stream(U32)].(
-  read! : (Stream, Nat) -> (List(U8), Nat)
-  write! : (Stream, List(U8)) -> Nat
+  read! : (Stream, Nat) => (List(U8), Nat)
+  write! : (Stream, List(U8)) => Nat
 )
 
 input : Stream
@@ -37,11 +37,11 @@ output = Stream(1)
 errors : Stream
 errors = Stream(2)
 
-open! : (List(U8), Nat, Nat) -> Nat
-random! : Nat -> (List(U8), Nat)
-clock! : Nat -> U64
-sleep! : (Nat, U64) -> Nat
-exit! : U8 -> []
+open! : (List(U8), Nat, Nat) => Nat
+random! : Nat => (List(U8), Nat)
+clock! : Nat => U64
+sleep! : (Nat, U64) => Nat
+exit! : U8 => []
 
 # End the program with status one after writing these bytes on standard
 # error, as running out of memory would. It is pure, for code that is and has
@@ -55,14 +55,14 @@ argument : (Nat, Nat) -> U8
 
 # What these take is an address, or is read past its end where it is short, so
 # only this module calls them.
-socket! : (Nat, Nat, Nat) -> Nat
-option! : (Handle, Nat, Nat, List(U8)) -> Nat
-accept_from! : (Handle, Nat, Nat, Nat) -> Nat
-control! : (Handle, Nat, Nat) -> Nat
-poller! : Nat -> Nat
-watch! : (Handle, Nat, Nat, List(U8)) -> Nat
-events! : (Handle, Nat, Nat) -> (List(U8), Nat)
-signal_action! : (Nat, List(U8)) -> Nat
+socket! : (Nat, Nat, Nat) => Nat
+option! : (Handle, Nat, Nat, List(U8)) => Nat
+accept_from! : (Handle, Nat, Nat, Nat) => Nat
+control! : (Handle, Nat, Nat) => Nat
+poller! : Nat => Nat
+watch! : (Handle, Nat, Nat, List(U8)) => Nat
+events! : (Handle, Nat, Nat) => (List(U8), Nat)
+signal_action! : (Nat, List(U8)) => Nat
 
 # No error is more than 4095, so an answer that near the top of a word is one.
 outcome : Nat -> Result(Nat, Nat)
@@ -142,7 +142,7 @@ close_error(69) -> NoSpace
 close_error(code) -> Other(code)
 
 # A stream socket for an address of this kind.
-open_socket! : Address -> Result(Handle, Nat)
+open_socket! : Address => Result(Handle, Nat)
 open_socket!(address) -> (
   answer = socket!(family(address), 1, 0)
   kept!(opened(answer))
@@ -154,7 +154,7 @@ family({ip: V6(_, _), *}) -> 30
 
 # A socket closed in any program this one starts. Darwin has no flag saying so as
 # it is opened.
-kept! : Result(Handle, Nat) -> Result(Handle, Nat)
+kept! : Result(Handle, Nat) => Result(Handle, Nat)
 kept!(Err(code)) -> Err(code)
 kept!(Ok(socket)) -> (
   control!(socket, 2, 1)
@@ -162,7 +162,7 @@ kept!(Ok(socket)) -> (
 )
 
 # Let a socket take an address whose last connections are still winding down.
-reuse! : Handle -> Nat
+reuse! : Handle => Nat
 reuse!(socket) -> option!(socket, 65535, 4, [1, 0, 0, 0])
 
 # Darwin's `sockaddr` has its length and family, a byte each, and then what
@@ -175,7 +175,7 @@ sockaddr(address) -> (
 expect sockaddr({ip: V4(0x7f000001), port: 8080}) == [16, 2, 31, 144, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
 
 # The next connection.
-accept! : Handle -> Result(Handle, Nat)
+accept! : Handle => Result(Handle, Nat)
 accept!(socket) -> (
   answer = accept_from!(socket, 0, 0, 0)
   kept!(opened(answer))
@@ -211,7 +211,7 @@ send_error(60) -> TimedOut
 send_error(code) -> Other(code)
 
 # Darwin's `kqueue`, which takes no flags.
-open_watcher! : {} -> Result(Handle, Nat)
+open_watcher! : {} => Result(Handle, Nat)
 open_watcher!(_) -> (
   answer = poller!(0)
   opened(answer)
@@ -219,7 +219,7 @@ open_watcher!(_) -> (
 
 # Tell `watcher` of each change to a socket, by its number, and make its operations
 # never wait.
-register! : (Handle, Handle) -> {}
+register! : (Handle, Handle) => {}
 register!(watcher, socket) -> (
   control!(socket, 4, 4)
   watch!(watcher, 0, 0, kevent(socket.number, reading).concat(kevent(socket.number, writing)))
@@ -228,7 +228,7 @@ register!(watcher, socket) -> (
 
 # What changed, waiting `timeout` milliseconds at most for something: as many
 # as 64 events at once, 32 bytes each, which the target counts on.
-changes! : (Handle, Nat) -> List(Change)
+changes! : (Handle, Nat) => List(Change)
 changes!(watcher, timeout) -> (
   (events, _) = events!(watcher, timeout, 2048)
   changes_from(events, 0, [])
@@ -273,7 +273,7 @@ signal = 65530
 
 # Tell `watcher` of `SIGINT` and `SIGTERM`, which no longer stop the program. A
 # kqueue hears of a signal that is ignored, and by no descriptor.
-catch_stops! : Handle -> Result(Stops, Nat)
+catch_stops! : Handle => Result(Stops, Nat)
 catch_stops!(watcher) -> (
   signal_action!(2, ignored)
   signal_action!(15, ignored)
@@ -284,7 +284,7 @@ catch_stops!(watcher) -> (
 # What keeps the program from being stopped, until it is closed.
 Stops : [Stops].(
   # Let it be stopped again.
-  close! : Stops -> {}
+  close! : Stops => {}
   close!(_) -> (
     signal_action!(2, defaulted)
     signal_action!(15, defaulted)

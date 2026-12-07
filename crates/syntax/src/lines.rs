@@ -13,7 +13,7 @@ use super::ast::{
     AliasDecl, BinaryOp, Bound, Clause, Constraint, ConstraintAliasDecl, DataDecl,
     DataRepresentation, Example, Expect, ExportsDecl, Expr, ExprId, ExprKind, HeaderDecl,
     ImportDecl, Item, MethodItem, Name, NumeralKind, Pattern, PatternField, PatternId, Run,
-    SignatureDecl, Span, Statement, StringPart, Tree, Type, TypeId, UnaryOp,
+    SignatureDecl, Span, Statement, StringPart, Tree, Type, TypeId, UnaryOp, WrittenArrow,
 };
 use super::error::{Advised, SyntaxError};
 
@@ -60,6 +60,7 @@ pub(crate) struct MethodBlock {
 #[derive(Debug)]
 pub(crate) struct Typed {
     pub(crate) parameters: Run<TypeId>,
+    pub(crate) arrow: Option<WrittenArrow>,
     pub(crate) result: TypeId,
     pub(crate) constraints: Option<WhereList>,
     pub(crate) methods: Option<MethodBlock>,
@@ -272,7 +273,7 @@ impl<'s> Grouping<'s> {
                     .help(format!("define a value: `{text} = …`"))
             });
         }
-        let patterns = parameters(tree, name, arguments, self.source)?;
+        let patterns = parameters(tree, Some(name), arguments, self.source)?;
         self.item(
             name.0,
             Item::Clause(Clause {
@@ -504,6 +505,7 @@ impl<'s> Grouping<'s> {
                         span,
                         name,
                         parameters: typed.parameters,
+                        arrow: typed.arrow,
                         result: typed.result,
                         constraints,
                     }),
@@ -711,13 +713,13 @@ fn reject_discarded_values(
     Ok(())
 }
 
-/// Only an effect may take a callback parameter named with `!`, since
-/// calling the callback is an effect.
+/// Only an effect, or a lambda, which has no `clause`, may take a callback
+/// parameter named with `!`, since calling the callback is an effect.
 ///
 /// Such a parameter must be a whole parameter, never part of a pattern.
-fn parameters(
+pub(crate) fn parameters(
     tree: &mut Tree,
-    clause: Name,
+    clause: Option<Name>,
     exprs: Run<ExprId>,
     source: &str,
 ) -> Result<Run<PatternId>, SyntaxError> {
@@ -727,7 +729,7 @@ fn parameters(
         let Expr { span, kind } = tree[expr];
         let parameter = match kind {
             ExprKind::Name(name) if name.is_effect(source) => {
-                if !clause.is_effect(source) {
+                if let Some(clause) = clause.filter(|clause| !clause.is_effect(source)) {
                     let function = clause.text(source);
                     return Err(SyntaxError::new(
                         span,

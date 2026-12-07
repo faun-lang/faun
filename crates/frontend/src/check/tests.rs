@@ -336,7 +336,7 @@ fn infers_bound_for_shared_method() {
 fn infers_bound_for_unique_method() {
     let fixture = Fixture::new("check");
     let crate::ResolvedProgram { program, context: mut cx } = fixture.load(
-        "Fake : [Fake].(write_all! : (Fake, Nat) -> Nat\nwrite_all!(_, n) -> n)\nsay!(out, n) -> out.write_all!(n)\n",
+        "Fake : [Fake].(write_all! : (Fake, Nat) => Nat\nwrite_all!(_, n) -> n)\nsay!(out, n) -> out.write_all!(n)\n",
     );
     let checked = crate::checked(program, &mut cx).unwrap();
     let scheme = &checked
@@ -422,7 +422,7 @@ fn rejects_effects_in_pure_contexts() {
     let crate::ResolvedProgram {
         program,
         context: mut cx,
-    } = fixture.load("stop! : Nat -> Nat\nstop!(n) -> n\nbad : Nat\nbad = stop!(0)\n");
+    } = fixture.load("stop! : Nat => Nat\nstop!(n) -> n\nbad : Nat\nbad = stop!(0)\n");
     let failure = crate::checked(program, &mut cx).unwrap_err();
     assert!(
         failure
@@ -431,7 +431,7 @@ fn rejects_effects_in_pure_contexts() {
     );
 
     let crate::ResolvedProgram { program, context: mut cx } = fixture.load(
-        "stop! : Nat -> Nat\nstop!(n) -> n\nid : Nat -> Nat\nid(n) -> n\nbad! : Nat -> Nat\nbad!(n) -> id(stop!(n))\n",
+        "stop! : Nat => Nat\nstop!(n) -> n\nid : Nat -> Nat\nid(n) -> n\nbad! : Nat => Nat\nbad!(n) -> id(stop!(n))\n",
     );
     let failure = crate::checked(program, &mut cx).unwrap_err();
     assert!(failure.message.contains("needs its own line"));
@@ -443,14 +443,14 @@ fn rejects_effects_in_pure_contexts() {
 #[test]
 fn rejects_effect_in_expression_block() {
     let fixture = Fixture::new("check");
-    let stop = "stop! : Bool -> Bool\nstop!(b) -> b\nid : Bool -> Bool\nid(b) -> b\n";
+    let stop = "stop! : Bool => Bool\nstop!(b) -> b\nid : Bool -> Bool\nid(b) -> b\n";
     for body in [
         "ok = b & (\n    s = stop!(b)\n    s\n  )",
         "ok = b | (\n    s = stop!(b)\n    s\n  )",
         "ok = id((\n    s = stop!(b)\n    s\n  ))",
         "ok = b & (if b then (\n    s = stop!(b)\n    s\n  ) else False)",
     ] {
-        let source = format!("{stop}bad! : Bool -> Bool\nbad!(b) -> (\n  {body}\n  ok\n)\n");
+        let source = format!("{stop}bad! : Bool => Bool\nbad!(b) -> (\n  {body}\n  ok\n)\n");
         let crate::ResolvedProgram {
             program,
             context: mut cx,
@@ -472,12 +472,12 @@ fn rejects_effect_in_expression_block() {
 #[test]
 fn allows_effect_in_statement_block() {
     let fixture = Fixture::new("check");
-    let stop = "stop! : Bool -> Bool\nstop!(b) -> b\n";
+    let stop = "stop! : Bool => Bool\nstop!(b) -> b\n";
     for body in [
         "ok = (\n    s = stop!(b)\n    s\n  )",
         "ok = if b then (\n    s = stop!(b)\n    s\n  ) else False",
     ] {
-        let source = format!("{stop}fine! : Bool -> Bool\nfine!(b) -> (\n  {body}\n  ok\n)\n");
+        let source = format!("{stop}fine! : Bool => Bool\nfine!(b) -> (\n  {body}\n  ok\n)\n");
         let crate::ResolvedProgram {
             program,
             context: mut cx,

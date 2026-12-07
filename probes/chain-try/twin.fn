@@ -24,7 +24,7 @@ reading(i) -> digit(i) is (
   Err(fault) then Err(fault)
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   total = List.range(n).fold(0, |sum, i| sum + reading(i).ok_or(1))

@@ -2,14 +2,18 @@
 
 use crate::diagnostic::{Advised, Unplaced};
 
-pub(crate) const CALLBACK_NOTE: &str = "only a parameter whose name ends in `!` takes an effect";
+pub(crate) const CALLBACK_NOTE: &str = "only a parameter whose type has `=>` takes an effect";
 pub(crate) const CALLBACK_HELP: &str =
     "pass it to a definition with such a parameter, such as `List.each!`";
 
 pub(super) enum EffectError {
-    /// Another clause names the same parameter `marked`, with a `!`.
+    /// The arrow in the type of `name` is not the one its name asks for.
+    WrongArrow {
+        name: String,
+    },
+    /// `expected` is what another clause names the parameter.
     UnmarkedCallback {
-        marked: String,
+        expected: Option<String>,
     },
     EffectAsValue {
         effect: String,
@@ -47,8 +51,15 @@ impl From<EffectError> for Unplaced {
     fn from(error: EffectError) -> Self {
         use EffectError as E;
         match error {
-            E::UnmarkedCallback { marked } => Self::from("this callback needs a `!` in its name")
-                .help(format!("name it `{marked}`, or `_` if it is unused")),
+            E::WrongArrow { name } => wrong_arrow(&name),
+            E::UnmarkedCallback { expected } => {
+                let named = expected.map_or_else(
+                    || "end its name in `!`".to_owned(),
+                    |name| format!("name it `{name}`"),
+                );
+                Self::from("this callback needs a `!` in its name")
+                    .help(format!("{named}, or name it `_` if it is unused"))
+            }
             E::EffectAsValue { effect } => {
                 Self::from(format!("`{effect}` is an effect, not a value"))
                     .help(format!("call it on its own line: `{effect}(…)`"))
@@ -67,6 +78,19 @@ impl From<EffectError> for Unplaced {
                 }
             }
         }
+    }
+}
+
+pub(crate) fn wrong_arrow(name: &str) -> Unplaced {
+    if name.ends_with('!') {
+        Unplaced::from(format!("the type of `{name}` needs `=>`, not `->`"))
+            .note(format!("`{name}` is an effect, since its name ends in `!`"))
+    } else {
+        Unplaced::from(format!("the type of `{name}` needs `->`, not `=>`"))
+            .note(format!(
+                "`{name}` is pure, since its name does not end in `!`"
+            ))
+            .help(format!("write `->`, or rename it to `{name}!`"))
     }
 }
 

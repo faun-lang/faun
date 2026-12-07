@@ -1,0 +1,9 @@
+error: the type of `say!` needs `=>`, not `->`
+ --> an_effectful_callback_s_type_has_a_fat_arrow.fn:3:13
+  |
+3 | go! : (Str, Str -> {}) => {}
+  |             ^^^^^^^^^
+4 | go!(word, say!) -> say!(word)
+  |           ---- named as an effect here
+  |
+  = note: `say!` is an effect, since its name ends in `!`
