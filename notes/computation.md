@@ -136,7 +136,7 @@ exhausts the stack is the target running out of room, outside what a
 program means. On x86-64 Linux and on the 6502 the program says
 `stack overflow` on standard error and exits with status 3; under wasmtime
 the engine stops it with a trap. The 6502 holds 128 return addresses, so
-there calls run out of room at most 128 deep.
+there calls run out of room before they are 128 deep.
 
 Nothing about stopping is rejected. Why, what it measured and what it cost
 are in [totality](totality.md).
@@ -154,6 +154,21 @@ summed([], total) -> total
 summed([x, *xs], total) if x > 100 -> summed(xs, total)
 summed([x, *xs], total) -> summed(xs, total + x)
 ```
+
+So does one that adds to its answer, with no total to carry:
+
+```ruby
+summed : List(Nat) -> Nat
+summed([]) -> 0
+summed([x, *xs]) -> x + summed(xs)
+```
+
+Where what is done to the answer is all sums, all products, or all one
+bitwise operation, the order it is done in does not matter, so the compiler
+keeps a running total and jumps. `1 + 3 * steps(n)` mixes two, so each call
+waits for the next. So does one walking down a tree, `1 + size(left) +
+size(right)`: a call borrows each node from its caller, where a loop would
+have to count a claim to it.
 
 A walk that leaves early returns instead of calling itself again, or folds
 with `fold_until`, whose step returns `Continue(state)` or `Stop(state)`.
@@ -338,6 +353,12 @@ special case. The [totality](totality.md) note weighs this against a
 language where the question could not be observed.
 
 ## History
+
+- **2026-12-07:** a function adding to its own answer is a loop, so it takes
+  no stack: `n + triangle(n - 1)` ran out three million deep, and runs a
+  hundred million deep. On the 6502, a recursion filling the hardware stack
+  exactly was taken for one with it empty, and ran on over its own return
+  addresses; it now says `stack overflow`.
 
 - **2026-09-29:** termination stopped being checked, and the rule that
   unneeded pure work may be left out replaced the guarantee fusion and
