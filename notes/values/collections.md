@@ -226,8 +226,8 @@ randomness, and pure code has none: an effect needs the `Host`
 ([effects](../forms/effects.md)). So the default map starts from zero and
 is deterministic. A program that must resist keys chosen to collide passes
 `Map.seeded` a seed it obtained as an effect. Insertion order keeps the
-seed out of every result. No host provides random bytes yet; entropy is
-planned in the [effects roadmap](../effects/roadmap.md).
+seed out of every result. The host's `Entropy` capability provides the
+bytes ([host effects](../effects/README.md#clocks-and-entropy)).
 
 The cost is a list of entries beside the index of buckets, removed entries
 kept until the next resize, and equality by lookup instead of by walking
