@@ -48,8 +48,8 @@ const ECHO_ONCE: &str =
          )
          reply!(_, _) -> 4";
 
-const ECHO_MANY: &str =
-    "import std.host {TcpListener, Poller, Source.*, Event.*, Ip, BindError, PollError}
+const ECHO_MANY: &str = "import std.host {TcpListener, Ip, BindError, WatchError}
+         import poller {Poller, Source.*, Event.*, Next.*}
 
          Step : [Listening, Reading, Echoing]
 
@@ -57,12 +57,12 @@ const ECHO_MANY: &str =
          main!(host) -> (
            port = U16.from_str(host.args.get(1).ok_or(\"\")).ok_or(0)
            bound = host.listen.bind!({ip: Ip.loopback, port})
-           polling = host.open_poller!()
+           polling = Poller.open!(host)
            status = start!(bound, polling)
            host.exit!(status)
          )
 
-         start! : (Result(TcpListener, BindError), Result(Poller(Step), PollError)) -> U8
+         start! : (Result(TcpListener, BindError), Result(Poller(Step), WatchError)) -> U8
          start!(Ok(listener), Ok(poller)) -> (
            watching = poller.add!(Accept(listener, Listening))
            served = serve!(Running(watching))
@@ -91,7 +91,7 @@ const ECHO_MANY: &str =
          within : Duration
          within = Duration.of_secs(1)
 
-         step! : [Fired(Poller(Step), Event(Step)), Empty(Poller(Step))] -> Turn
+         step! : Next(Step) -> Turn
          step!(Empty(poller)) -> (
            closed = poller.close!()
            Stopped(0)
@@ -124,16 +124,17 @@ const ECHO_MANY: &str =
          step!(Fired(poller, Timer(_))) -> Running(poller)
          step!(Fired(poller, Interrupted(_, _))) -> Running(poller)";
 
-const TIMER: &str = "import std.host {Monotonic, Poller, Source.*, Event.*, Instant, PollError, TcpStream, TcpListener}
+const TIMER: &str = "import std.host {Monotonic, Instant, WatchError, TcpStream, TcpListener}
+         import poller {Poller, Source.*, Event.*, Next.*}
 
          main! : Host -> []
          main!(host) -> (
-           polling = host.open_poller!()
+           polling = Poller.open!(host)
            status = timed!(host.monotonic, polling)
            host.exit!(status)
          )
 
-         timed! : (Monotonic, Result(Poller({}), PollError)) -> U8
+         timed! : (Monotonic, Result(Poller({}), WatchError)) -> U8
          timed!(_, Err(_)) -> 1
          timed!(clock, Ok(poller)) -> (
            start = clock.now!()
@@ -143,7 +144,7 @@ const TIMER: &str = "import std.host {Monotonic, Poller, Source.*, Event.*, Inst
            emptied!(fired, now.since(start) >= Duration.of_millis(30))
          )
 
-         emptied! : ([Fired(Poller({}), Event({})), Empty(Poller({}))], Bool) -> U8
+         emptied! : (Next({}), Bool) -> U8
          emptied!(Fired(poller, Timer(_)), True) -> (
            next = poller.wait!()
            ended!(next)
@@ -158,7 +159,7 @@ const TIMER: &str = "import std.host {Monotonic, Poller, Source.*, Event.*, Inst
            3
          )
 
-         ended! : [Fired(Poller({}), Event({})), Empty(Poller({}))] -> U8
+         ended! : Next({}) -> U8
          ended!(Empty(poller)) -> (
            closed = poller.close!()
            0
@@ -190,6 +191,79 @@ const TIMER: &str = "import std.host {Monotonic, Poller, Source.*, Event.*, Inst
          )
          dropped!(Timer(_)) -> {}
          dropped!(Interrupted(_, _)) -> {}";
+
+/// Accepts each connection without the poller, and then waits on it with the one
+/// poller.
+const REUSED_ID: &str = "import std.host {TcpListener, TcpStream, Ip, AcceptError}
+         import poller {Poller, Source.*, Event.*, Next.*}
+
+         main! : Host -> []
+         main!(host) -> (
+           port = U16.from_str(host.args.get(1).ok_or(\"\")).ok_or(0)
+           bound = host.listen.bind!({ip: Ip.loopback, port})
+           opened = Poller.open!(host)
+           ready!(host, bound, opened)
+         )
+
+         ready! : (Host, Result(TcpListener, b), Result(Poller({}), w)) -> []
+         ready!(host, Ok(listener), Ok(poller)) -> (
+           served = serve!(listener, poller, 100)
+           _ = served.close!()
+           _ = listener.close!()
+           host.exit!(0)
+         )
+         ready!(host, Ok(listener), Err(_)) -> (
+           _ = listener.close!()
+           host.exit!(1)
+         )
+         ready!(host, Err(_), Ok(poller)) -> (
+           _ = poller.close!()
+           host.exit!(1)
+         )
+         ready!(host, Err(_), Err(_)) -> host.exit!(1)
+
+         serve! : (TcpListener, Poller({}), Nat) -> Poller({})
+         serve!(_, poller, 0) -> poller
+         serve!(listener, poller, left) -> (
+           accepted = listener.accept!()
+           next = taken!(poller, accepted)
+           serve!(listener, next, left - 1)
+         )
+
+         taken! : (Poller({}), Result(TcpStream, AcceptError)) -> Poller({})
+         taken!(poller, Err(_)) -> poller
+         taken!(poller, Ok(stream)) -> (
+           waiting = poller.add!(Receive(stream, 64, Duration.of_secs(5), {}))
+           next = waiting.wait!()
+           echoed!(next)
+         )
+
+         echoed! : Next({}) -> Poller({})
+         echoed!(Fired(poller, Received(stream, Ok(Data(bytes)), _))) -> (
+           _ = stream.send_all!(bytes)
+           _ = stream.close!()
+           poller
+         )
+         echoed!(Fired(poller, Received(stream, _, _))) -> (
+           _ = stream.close!()
+           poller
+         )
+         echoed!(Fired(poller, Sent(stream, _, _))) -> (
+           _ = stream.close!()
+           poller
+         )
+         echoed!(Fired(poller, Accepted(listener, Ok(stream), _))) -> (
+           _ = listener.close!()
+           _ = stream.close!()
+           poller
+         )
+         echoed!(Fired(poller, Accepted(listener, Err(_), _))) -> (
+           _ = listener.close!()
+           poller
+         )
+         echoed!(Fired(poller, Timer(_))) -> poller
+         echoed!(Fired(poller, Interrupted(_, _))) -> poller
+         echoed!(Empty(poller)) -> poller";
 
 fn find_free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
@@ -226,6 +300,13 @@ impl Drop for Server {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+/// `source` with the poller library to use.
+fn with_poller(name: &str, source: &str) -> support::Package {
+    let poller = support::library("poller").join("src/poller");
+    let header = format!("package {{uses: {{poller: \"{}\"}}}}\n\n", poller.display());
+    support::Package::new(name, &(header + source))
 }
 
 fn build_program(package: &support::Package) -> std::path::PathBuf {
@@ -281,7 +362,7 @@ fn blocking_server_echoes() {
 
 #[test]
 fn poller_drops_idle_client() {
-    let package = support::Package::new("echo-many", ECHO_MANY);
+    let package = with_poller("echo-many", ECHO_MANY);
     let program = build_program(&package);
     let port = find_free_port();
     let directory = program.parent().unwrap().to_owned();
@@ -401,10 +482,29 @@ fn site_serves_and_counts() {
 
 #[test]
 fn timer_fires_on_time() {
-    let package = support::Package::new("timer", TIMER);
+    let package = with_poller("timer", TIMER);
     let program = build_program(&package);
     let status = Command::new(&program).status().unwrap();
     assert_eq!(status.code(), Some(0));
+}
+
+/// A socket's id is used again once it is closed, so a poller must tell its watcher
+/// of a new one that has an id it knows.
+#[test]
+fn poller_watches_reused_ids() {
+    let package = with_poller("reused-id", REUSED_ID);
+    let program = build_program(&package);
+    let port = find_free_port();
+    let directory = program.parent().unwrap().to_owned();
+    let _server = Server::start(&program, &[port.to_string()], &directory, port);
+    for word in ["first", "second", "third"] {
+        let mut stream = connect(port);
+        std::thread::sleep(Duration::from_millis(50));
+        stream.write_all(word.as_bytes()).unwrap();
+        let mut echoed = Vec::new();
+        stream.read_to_end(&mut echoed).unwrap();
+        assert_eq!(echoed, word.as_bytes());
+    }
 }
 
 #[test]

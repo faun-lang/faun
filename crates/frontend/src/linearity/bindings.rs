@@ -63,7 +63,7 @@ impl<'f, 'a> Walk<'f, 'a> {
     /// Bind what a pattern names of a value holding `origins`. A part it
     /// does not name is held all the same, by nothing, which is how a
     /// parameter's part is kept and a made one dropped. A resource taken
-    /// apart is consumed.
+    /// apart, which only the package declaring it can, is looked at.
     pub(super) fn bind(&mut self, pattern: &Pattern, ty: Type, origins: &[Origin]) {
         if origins.is_empty() || !self.facts.carries(ty) {
             return;
@@ -82,7 +82,7 @@ impl<'f, 'a> Walk<'f, 'a> {
                 self.bind(pattern, ty, origins);
             }
             Pattern::Constructor(_, _) if self.facts.is_resource(ty) => {
-                self.consume(origins, self.parameters_site);
+                self.track_unconsumed(origins);
             }
             Pattern::Wild => self.track_unconsumed(origins),
             Pattern::Record(patterns) => {

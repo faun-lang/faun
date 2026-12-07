@@ -5,9 +5,9 @@
 # `outcome` reads it. Bytes are passed where they lie, and a read fills a list
 # of its own, returned beside its number.
 
-import shared.types {Mode.*, Ip.*, Address, Change.*, OpenError, ReadError, WriteError, CloseError, BindError, AcceptError, ReceiveError, SendError, readable, writable, sockaddr}
+import shared.types {Mode.*, Ip.*, Address, Change.*, OpenError, ReadError, WriteError, CloseError, BindError, AcceptError, ReceiveError, SendError, sockaddr}
 
-export {Handle, Stream, input, output, errors, longest_read, outcome, is_passing, open!, path, flags, rights, exit!, stop, argument_count, argument, random!, clock!, sleep!, open_socket!, reuse!, sockaddr, accept!, open_poller!, register!, changes!, catch_stops!, release_stops!, would_wait, accepts_again, open_error, read_error, write_error, close_error, bind_error, accept_error, receive_error, send_error}
+export {Handle, Stream, Stops, input, output, errors, longest_read, outcome, opened, is_passing, open!, path, flags, rights, exit!, stop, argument_count, argument, random!, clock!, sleep!, open_socket!, reuse!, sockaddr, accept!, open_watcher!, register!, changes!, catch_stops!, accepts_again, open_error, read_error, write_error, close_error, bind_error, accept_error, receive_error, send_error}
 
 # Something open, by Linux's number for it, until it is closed.
 Handle : [Handle(U32)].(
@@ -17,14 +17,9 @@ Handle : [Handle(U32)].(
   bind! : (Handle, List(U8)) -> Nat
   listen! : (Handle, Nat) -> Nat
 
-  # Give up a handle for its number, which is then whoever has it to close,
-  # and make a handle of a number that is ours. Opening answers a number, and
-  # a poller knows what it holds by one.
-  release : Handle -> Nat
-  release(Handle(number)) -> number.to_nat()
-
-  adopt : Nat -> Handle
-  adopt(number) -> Handle(U32.of_nat(number))
+  # The number itself, from which nothing makes a handle.
+  number : Handle -> Nat
+  number(Handle(number)) -> number.to_nat()
 )
 
 # One of the streams a program starts with, which it never closes.
@@ -63,9 +58,9 @@ argument : (Nat, Nat) -> U8
 socket! : (Nat, Nat, Nat) -> Nat
 option! : (Handle, Nat, Nat, List(U8)) -> Nat
 accept_from! : (Handle, Nat, Nat, Nat) -> Nat
-control! : (Nat, Nat, Nat) -> Nat
+control! : (Handle, Nat, Nat) -> Nat
 poller! : Nat -> Nat
-watch! : (Handle, Nat, Nat, List(U8)) -> Nat
+watch! : (Handle, Nat, Handle, List(U8)) -> Nat
 events! : (Handle, Nat, Nat) -> (List(U8), Nat)
 signal_mask! : (Nat, List(U8), Nat, Nat) -> Nat
 signal_fd! : (Nat, List(U8), Nat) -> Nat
@@ -74,6 +69,14 @@ signal_fd! : (Nat, List(U8), Nat) -> Nat
 outcome : Nat -> Result(Nat, Nat)
 outcome(answer) if answer < 18446744073709547521 -> Ok(answer)
 outcome(answer) -> Err(18446744073709551615 - (answer - 1))
+
+# What an answer opened, where the system answered one by opening something.
+opened : Nat -> Result(Handle, Nat)
+opened(answer) -> handled(outcome(answer))
+
+handled : Result(Nat, Nat) -> Result(Handle, Nat)
+handled(Ok(number)) -> Ok(Handle(U32.of_nat(number)))
+handled(Err(code)) -> Err(code)
 
 # The most bytes one read asks for.
 longest_read : Nat
@@ -139,21 +142,26 @@ close_error(code) -> Other(code)
 
 # A stream socket for an address of this kind, closed in any program this one
 # starts.
-open_socket! : Address -> Nat
-open_socket!({ip: V4(_), *}) -> socket!(2, 524289, 0)
-open_socket!({ip: V6(_, _), *}) -> socket!(10, 524289, 0)
+open_socket! : Address -> Result(Handle, Nat)
+open_socket!(address) -> (
+  answer = socket!(family(address), 524289, 0)
+  opened(answer)
+)
+
+family : Address -> Nat
+family({ip: V4(_), *}) -> 2
+family({ip: V6(_, _), *}) -> 10
 
 # Let a socket take an address whose last connections are still winding down.
 reuse! : Handle -> Nat
 reuse!(socket) -> option!(socket, 1, 2, [1, 0, 0, 0])
 
 # The next connection, closed in any program this one starts.
-accept! : Handle -> Nat
-accept!(socket) -> accept_from!(socket, 0, 0, 524288)
-
-# What an operation answers where it would wait.
-would_wait : Nat
-would_wait = 11
+accept! : Handle -> Result(Handle, Nat)
+accept!(socket) -> (
+  answer = accept_from!(socket, 0, 0, 524288)
+  opened(answer)
+)
 
 # Whether accepting says only to ask again: a signal came first, or a
 # connection was given up before it was taken.
@@ -167,58 +175,64 @@ bind_error(99) -> AddressUnavailable
 bind_error(code) -> Other(code)
 
 accept_error : Nat -> AcceptError
+accept_error(11) -> WouldWait
 accept_error(24) -> TooManyOpen
 accept_error(code) -> Other(code)
 
 receive_error : Nat -> ReceiveError
+receive_error(11) -> WouldWait
 receive_error(104) -> Reset
 receive_error(110) -> TimedOut
 receive_error(code) -> Other(code)
 
 send_error : Nat -> SendError
+send_error(11) -> WouldWait
 send_error(32) -> BrokenPipe
 send_error(104) -> Reset
 send_error(110) -> TimedOut
 send_error(code) -> Other(code)
 
 # Linux's `epoll`, closed in any program this one starts.
-open_poller! : {} -> Nat
-open_poller!(_) -> poller!(524288)
+open_watcher! : {} -> Result(Handle, Nat)
+open_watcher!(_) -> (
+  answer = poller!(524288)
+  opened(answer)
+)
 
-# Tell `poller` of each change to what is open by this number, and make its
-# operations never wait: `EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET`.
-register! : (Handle, Nat) -> {}
-register!(poller, number) -> (
-  control!(number, 4, 2048)
-  watch!(poller, 1, number, epoll_event(2147491845, number, 0))
+# Tell `watcher` of each change to a socket, by its number, and make its operations
+# never wait: `EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET`.
+register! : (Handle, Handle) -> {}
+register!(watcher, socket) -> (
+  control!(socket, 4, 2048)
+  watch!(watcher, 1, socket, epoll_event(2147491845, socket.number, 0))
   {}
 )
 
 # What changed, waiting `timeout` milliseconds at most for something: as many
-# as 64 changes at once, twelve bytes each, which the target counts on.
+# as 64 events at once, twelve bytes each, which the target counts on.
 changes! : (Handle, Nat) -> List(Change)
-changes!(poller, timeout) -> (
-  (events, _) = events!(poller, timeout, 768)
+changes!(watcher, timeout) -> (
+  (events, _) = events!(watcher, timeout, 768)
   changes_from(events, 0, [])
 )
 
 # What `events` says from the event at `at`, after `found`.
 changes_from : (List(U8), Nat, List(Change)) -> List(Change)
-changes_from(events, at, found) if at + 12 > events.len() -> found.reverse()
-changes_from(events, at, found) if word_at(events, at + 8) == stopping -> changes_from(events, at + 12, found.prepend(Stopping))
-changes_from(events, at, found) -> changes_from(events, at + 12, found.prepend(Ready(word_at(events, at + 4), ways(word_at(events, at)))))
-expect changes_from(epoll_event(1, 5, 0).concat(epoll_event(4, 6, 0)), 0, []) == [Ready(5, readable), Ready(6, writable)]
-expect changes_from(epoll_event(1, 7, stopping).concat(epoll_event(8, 5, 0)), 0, []) == [Stopping, Ready(5, readable + writable)]
+changes_from(events, at, found) if at + 12 > events.len() -> found
+changes_from(events, at, found) if word_at(events, at + 8) == stopping -> changes_from(events, at + 12, found.append(Stopping))
+changes_from(events, at, found) -> changes_from(events, at + 12, changed(found, word_at(events, at), word_at(events, at + 4)))
+expect changes_from(epoll_event(1, 5, 0).concat(epoll_event(4, 6, 0)), 0, []) == [Readable(5), Writable(6)]
+expect changes_from(epoll_event(1, 7, stopping).concat(epoll_event(8, 5, 0)), 0, []) == [Stopping, Readable(5), Writable(5)]
+
+# Something to read, or the peer closed, or an error; and room, or an error.
+changed : (List(Change), Nat, Nat) -> List(Change)
+changed(found, bits, id) if (bits & 8217) != 0 & (bits & 28) != 0 -> found.append(Readable(id)).append(Writable(id))
+changed(found, bits, id) if (bits & 8217) != 0 -> found.append(Readable(id))
+changed(found, _, id) -> found.append(Writable(id))
 
 # The little-endian word of four bytes at `at`.
 word_at : (List(U8), Nat) -> Nat
 word_at(bytes, at) -> [3, 2, 1, 0].fold(U32.zero, |word, k| (word << 8) | U32.wrap(bytes.get(at + k).ok_or(0))).to_nat()
-
-# Readable where there is something to read, or the peer closed, or an error,
-# which a read will answer; writable where there is room, or an error, which a
-# write will answer.
-ways : Nat -> Nat
-ways(bits) -> ((bits & 8217) != 0).select(readable, 0) | ((bits & 28) != 0).select(writable, 0)
 
 # Linux's `struct epoll_event`, packed: what to wait for, then what its events
 # carry, which here is a descriptor and a mark.
@@ -232,25 +246,36 @@ le32(word) -> [0, 8, 16, 24].map(|at| U8.wrap(word >> at))
 stopping : Nat
 stopping = 1
 
-# Tell `poller` of `SIGINT` and `SIGTERM`, which no longer stop the program, by
-# a descriptor they are read from: its number.
-catch_stops! : Handle -> Nat
-catch_stops!(poller) -> (
+# Tell `watcher` of `SIGINT` and `SIGTERM`, which no longer stop the program, by a
+# descriptor they are read from.
+catch_stops! : Handle -> Result(Stops, Nat)
+catch_stops!(watcher) -> (
   signal_mask!(0, stop_signals, 0, 8)
-  number = signal_fd!(18446744073709551615, stop_signals, 526336)
-  watch!(poller, 1, number, epoll_event(2147483649, number, stopping))
-  number
+  answer = signal_fd!(18446744073709551615, stop_signals, 526336)
+  caught!(watcher, opened(answer))
 )
 
-# Let them stop the program again. What came is read first, so that it does
-# not, and closing the descriptor takes it out of `epoll`.
-release_stops! : Nat -> {}
-release_stops!(number) -> (
-  signals = Handle.adopt(number)
-  signals.read!(256)
-  signals.close!()
+caught! : (Handle, Result(Handle, Nat)) -> Result(Stops, Nat)
+caught!(watcher, Ok(signals)) -> (
+  watch!(watcher, 1, signals, epoll_event(2147483649, signals.number, stopping))
+  Ok(Stops(signals))
+)
+caught!(_, Err(code)) -> (
   signal_mask!(1, stop_signals, 0, 8)
-  {}
+  Err(code)
+)
+
+# What keeps the program from being stopped, until it is closed.
+Stops : [Stops(Handle)].(
+  # Let it be stopped again. What came is read first, so that it does not stop the
+  # program, and closing the descriptor takes it out of `epoll`.
+  close! : Stops -> {}
+  close!(Stops(signals)) -> (
+    signals.read!(256)
+    signals.close!()
+    signal_mask!(1, stop_signals, 0, 8)
+    {}
+  )
 )
 
 # `SIGINT` and `SIGTERM`, as Linux's signal set holds them: bits 1 and 14.

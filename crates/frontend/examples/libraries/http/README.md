@@ -4,7 +4,7 @@ HTTP/1.1 as values, and a server that runs them. `parse` turns the bytes a
 connection has delivered into a `Request` (or says more must come), and
 `encode` turns a `Response` into bytes; neither does any input or output,
 so the protocol is tested without a network. `serve!` is the runner: one
-`epoll` loop on Linux, every connection held in a poller's custody, kept
+loop over the [poller](../poller/README.md), which owns every connection, kept
 alive between requests and closed after ten idle seconds, and each request
 answered by `route!`, a function you write, with your state threaded
 through it. `route!` may be pure, or an effect that reads a file or writes
@@ -66,7 +66,7 @@ out:
 On an M4 MacBook Air, `ab -k -c100`: 275,000 a second.
 
 Each request costs both servers the same calls into the kernel, one `read`
-and one `sendto`, and an `epoll_wait` for every fifty or so: the poller
+and one `write`, and an `epoll_wait` for every fifty or so: the poller
 registers each connection once, edge-triggered, and does an operation
 whenever the kernel last said it would not wait. What Faun spends beyond
 that is its own work, counted by `perf stat` under `wrk -t1 -c100`:
@@ -76,6 +76,11 @@ that is its own work, counted by `perf stat` under `wrk -t1 -c100`:
 | C                   | 610          |
 | Faun, `hello.fn`    | 11,800       |
 | Faun, first version | 40,200       |
+
+These were counted when the poller was part of the host, and held its sockets by
+number in an array. As a library that owns them in a tree, it answers about 3% fewer
+requests a second at 64 connections and some 10% fewer at a thousand, for about a
+fifth more instructions.
 
 Since the first version the head is parsed where it lies rather than as
 text split apart, a response is written onto its own bytes rather than
@@ -98,5 +103,6 @@ runtime allocator's, and the next things to look at.
 
 - Bodies are read to their `Content-Length`; chunked requests are refused,
   and a request head over 64 KiB is malformed.
-- Linux only: the poller is `epoll`, and WASI preview 1 cannot listen.
+- Linux and macOS only: WASI preview 1 cannot listen, and Windows has no sockets
+  here yet.
 - One thread: a slow `route!` delays every connection.

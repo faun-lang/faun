@@ -1,8 +1,8 @@
-# What a host with sockets provides: listening, connections and the
-# poller, and hearing the program asked to stop, each method's and each
-# source's and event's type spelled out.
+# What a host with sockets provides: listening, connections, a watcher that says
+# which are ready, and hearing the program asked to stop, each method's type
+# spelled out.
 
-import std.host {Host, Listen, Signals, TcpListener, TcpStream, Poller, Source.*, Event.*, Address, Chunk, BindError, AcceptError, ReceiveError, SendError, PollError, CloseError}
+import std.host {Host, Listen, Signals, TcpListener, TcpStream, Watcher, Stops, Change.*, Address, Chunk, BindError, AcceptError, ReceiveError, SendError, WatchError, CloseError}
 
 host_listen : Host -> Listen
 host_listen(host) -> host.listen
@@ -10,8 +10,8 @@ host_listen(host) -> host.listen
 host_signals : Host -> Signals
 host_signals(host) -> host.signals
 
-host_open_poller! : Host -> Result(Poller(c), PollError)
-host_open_poller!(host) -> host.open_poller!()
+host_open_watcher! : Host -> Result(Watcher, WatchError)
+host_open_watcher!(host) -> host.open_watcher!()
 
 listen_bind! : (Listen, Address) -> Result(TcpListener, BindError)
 listen_bind!(listen, address) -> listen.bind!(address)
@@ -34,31 +34,35 @@ stream_send_all!(stream, bytes) -> stream.send_all!(bytes)
 stream_close! : TcpStream -> Result({}, CloseError)
 stream_close!(stream) -> stream.close!()
 
-poller_add! : (Poller(c), Source(c)) -> Poller(c)
-poller_add!(poller, source) -> poller.add!(source)
+listener_id : TcpListener -> Nat
+listener_id(listener) -> listener.id
 
-poller_wait! : Poller(c) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
-poller_wait!(poller) -> poller.wait!()
+listener_is_watched : TcpListener -> Bool
+listener_is_watched(listener) -> listener.is_watched
 
-poller_close! : Poller(c) -> Result({}, CloseError)
-poller_close!(poller) -> poller.close!()
+stream_id : TcpStream -> Nat
+stream_id(stream) -> stream.id
 
-# Every source, and every event, as a program makes and takes them apart.
-sources : (TcpListener, (TcpStream, TcpStream), Signals, c) -> List(Source(c))
-sources(listener, (receiving, sending), signals, payload) -> [
-  Accept(listener, payload),
-  Receive(receiving, 4096, Duration.of_secs(5), payload),
-  Send(sending, [1, 2, 3], Duration.of_secs(5), payload),
-  After(Duration.of_millis(10), payload),
-  Interrupt(signals, payload),
-]
+stream_is_watched : TcpStream -> Bool
+stream_is_watched(stream) -> stream.is_watched
 
-payload : Event(c) -> c
-payload(Accepted(_, _, c)) -> c
-payload(Received(_, _, c)) -> c
-payload(Sent(_, _, c)) -> c
-payload(Timer(c)) -> c
-payload(Interrupted(_, c)) -> c
+watcher_watch_listener! : (Watcher, TcpListener) -> TcpListener
+watcher_watch_listener!(watcher, listener) -> watcher.watch_listener!(listener)
+
+watcher_watch_stream! : (Watcher, TcpStream) -> TcpStream
+watcher_watch_stream!(watcher, stream) -> watcher.watch_stream!(stream)
+
+watcher_watch_stops! : (Watcher, Signals) -> Result(Stops, WatchError)
+watcher_watch_stops!(watcher, signals) -> watcher.watch_stops!(signals)
+
+watcher_wait! : (Watcher, Duration) -> List(Change)
+watcher_wait!(watcher, timeout) -> watcher.wait!(timeout)
+
+watcher_close! : Watcher -> Result({}, CloseError)
+watcher_close!(watcher) -> watcher.close!()
+
+stops_close! : Stops -> {}
+stops_close!(stops) -> stops.close!()
 
 main! : Host -> []
 main!(host) -> host.exit!(0)

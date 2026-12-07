@@ -25,8 +25,7 @@ main!(host) -> ...
   taken, and paths that disagree are rejected (`crates/frontend/src/linearity.rs`). The one
   written fact is the target's: a routine declared as consuming its first argument
   (`close!`) makes that argument's type a resource: `Handle`, and so everything
-  holding one, such as a `File`. Building a resource starts its life and taking
-  it apart ends it, which only the module declaring it can do. It remains part of the API contract;
+  holding one, such as a `File`. It remains part of the API contract;
   an optional `consume` checked against the inferred contract is the way to make it visible.
 - Resource mutation inside the host implementation is fine. `Buffer.write!`, `Socket.send!`, etc. mutate external state without introducing ordinary source-level mutable values.
 - Explicit consuming operations handle cleanup: `close!`, `destroy!`, etc. No RAII/destructors/finalizers.
@@ -74,10 +73,17 @@ Two things about it are special, and no more:
 The compiler also knows `dbg`, which writes though it is pure, and the printing
 methods, whose results a program may ignore without a warning.
 
-**What needs none of a target's private parts is in a library.** Such code is in
-`targets/shared`, an ordinary package that each target names in its header: the
-types, the argument text, the loops that read or write a whole stream, and all a
-poller keeps and decides. A target keeps what makes, holds or closes a `Handle`.
+**A target keeps only what makes, holds or closes a `Handle`.** Everything else is
+in a library, of two kinds:
+
+- What a program builds on `std.host` is an ordinary package. The
+  [poller](../crates/frontend/examples/libraries/poller/README.md) is one: it owns
+  the sockets it waits on and decides what to do next, and asks the host only for a
+  `Watcher`, which says which sockets are ready. Any program could write another.
+- What the targets' own packages build on is in `targets/shared`, which each names
+  in its header: the types, the argument text, and the loops that read or write a
+  whole stream.
+
 The shared package cannot import a target's `system`, so the thin modules over it,
 such as `streams.fn`, are copied to each target that has them, and a test checks
 that the copies agree.
@@ -95,9 +101,9 @@ Inside the package:
 - **What could be misused is not exported from `system.fn`.** A call that takes an
   address, or reads past a short list, is called only there, by a function that
   cannot pass it a wrong one, as `accept!` calls `accept_from!`.
-- **`Handle.release` and `Handle.adopt` trade a handle for its number and
-  back.** Opening answers a number, and a poller's kernel names what is ready by
-  one. Each number adopted must be one nothing else holds.
+- **Only an answer that opened something makes a handle.** `opened` in `system.fn`
+  reads one, and nothing makes a handle from any other number. A socket has an `id`,
+  which a watcher reports it by, and which is only a number.
 - **There is no single `syscall!`.** It could not be safe, and each system's
   numbers would be in every module above it.
 - **The entry takes nothing.** The arguments are read by `argument_count` and

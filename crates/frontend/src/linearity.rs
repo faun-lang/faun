@@ -2,9 +2,7 @@
 //!
 //! A target routine marks the type of its consumed argument as a resource, such
 //! as a handle of something open. Types containing resources carry them too, as
-//! a file does. Building a resource starts its life and taking it apart ends it,
-//! which only the module declaring it can do. Record fields are tracked
-//! separately. Calls and returns transfer ownership, and `?`
+//! a file does. Record fields are tracked separately. Calls and returns transfer ownership, and `?`
 //! performs no implicit cleanup.
 //!
 //! Infer parameter contracts over the first-order call graph. Every returning

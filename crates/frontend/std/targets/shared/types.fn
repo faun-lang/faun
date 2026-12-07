@@ -1,6 +1,6 @@
 # The types every target shares, and what they mean.
 
-export {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, Change.*, readable, writable, sockaddr, dbg_hidden}
+export {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, Change.*, sockaddr, dbg_hidden}
 
 # What a stream or a file moves.
 Bytes = List(U8)
@@ -149,27 +149,22 @@ BindError = [AddressInUse, AddressUnavailable, Denied, Other(Nat)]
 
 # What accepting a connection can meet: as many open as the program may
 # have.
-AcceptError = [TooManyOpen, Other(Nat)]
+AcceptError = [TooManyOpen, WouldWait, Other(Nat)]
 
 # What receiving or sending on a connection can meet: the peer having
 # reset it, its having closed its side, or nothing arriving in time.
-ReceiveError = [Reset, TimedOut, Other(Nat)]
-SendError = [Reset, BrokenPipe, TimedOut, Other(Nat)]
+ReceiveError = [Reset, TimedOut, WouldWait, Other(Nat)]
+SendError = [Reset, BrokenPipe, TimedOut, WouldWait, Other(Nat)]
 
-# What opening or waiting on a poller can meet.
-PollError = [Other(Nat)]
+# What opening a watcher can meet.
+WatchError = [Other(Nat)]
 
-# What a poller is told: the ways what is open by a number can be used, or that
-# the program was asked to stop.
-Change : [Ready(Nat, Nat), Stopping].(
+# What a watcher reports: that there is something to read from a socket, by its
+# `id`, or room to write to it, or that the program was asked to stop. Reading and
+# writing both answer for a socket that failed, so it is reported as both.
+Change : [Readable(Nat), Writable(Nat), Stopping].(
   equals : (Change, Change) -> Bool
 )
-
-readable : Nat
-readable = 1
-
-writable : Nat
-writable = 4
 
 # What `dbg(value)` is in a build without `--debug`: `value`, which must be one
 # a build with it could write.

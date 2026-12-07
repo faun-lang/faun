@@ -6,16 +6,16 @@ package {
   },
 }
 
-import shared.types {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, dbg_hidden}
+import shared.types {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant, Change.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, dbg_hidden}
 import shared.streams {finish!, serve_stdin!}
 import streams {Stdin.*, Stdout.*, Stderr.*, Files.*, File, dbg_shown}
 import shared.arguments {texts, not_text}
 import entropy {Entropy.*}
 import clocks {WallClock.*, Monotonic.*}
-import network {Listen.*, TcpListener, TcpStream, Signals.*, Source.*, Event.*, Poller, start_poller!}
+import network {Listen.*, TcpListener, TcpStream, Signals.*, Watcher, Stops, start_watcher!}
 import system {argument_count, argument, stop, exit!}
 
-export {Host, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, WallClock, Listen, Signals, TcpListener, TcpStream, Poller, Source.*, Event.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
+export {Host, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, WallClock, Listen, Signals, TcpListener, TcpStream, Watcher, Stops, Change.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
 
 # A program is `start!` of its `main!`, so what `main!` takes is said here. This is
 # not exported: whoever called it would have a `Host`.
@@ -61,16 +61,14 @@ Host : [Host].(
   listen : Host -> Listen
   listen(_) -> Listen
 
-  # Where a program hears that it is asked to stop, by Ctrl-C or by
-  # whatever runs it, rather than being stopped there and then: see
-  # `Interrupt`.
+  # What lets a program hear that it is asked to stop, rather than be stopped.
   signals : Host -> Signals
   signals(_) -> Signals
 
-  # Somewhere to wait on many connections and timers at once: see
-  # `Poller`.
-  open_poller! : Host -> Result(Poller(c), PollError)
-  open_poller!(_) -> start_poller!({})
+  # What says which of many sockets are ready. The `poller` library waits on many
+  # connections and timers with it.
+  open_watcher! : Host -> Result(Watcher, WatchError)
+  open_watcher!(_) -> start_watcher!({})
 
   # The monotonic clock: moments to measure between, never the time of day.
   monotonic : Host -> Monotonic

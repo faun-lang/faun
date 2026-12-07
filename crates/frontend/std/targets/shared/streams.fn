@@ -1,9 +1,9 @@
 # Reading a stream to its end and writing all of what it is given, over any type
 # that reads or writes some.
 
-import types {Chunk, ReadError, WriteError}
+import types {Chunk, ReadError, WriteError, SendError}
 
-export {filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
+export {filled, read_chunks!, read_text!, read_lines!, write_everything!, send_everything!, finish!, serve_stdin!}
 
 # What a read returns, from the bytes the target filled and what it said:
 # none is the end, since a read asked for none never reaches the target.
@@ -78,6 +78,20 @@ write_on! : (w, List(U8), Nat, Nat) -> Result({}, WriteError) where
   w.write! : (w, List(U8)) -> Result(Nat, WriteError)
 write_on!(_, _, _, 0) -> Err(Other(5))
 write_on!(output, bytes, left, went) -> write_rest!(output, bytes, left - went)
+
+# All of `bytes` from `from` on.
+send_everything! : (w, List(U8), Nat) -> Result({}, SendError) where
+  w.send! : (w, List(U8)) -> Result(Nat, SendError)
+send_everything!(_, bytes, from) if from >= bytes.len() -> Ok({})
+send_everything!(stream, bytes, from) -> (
+  went = stream.send!(bytes.drop(from))
+  send_on!(stream, bytes, from, went)
+)
+
+send_on! : (w, List(U8), Nat, Result(Nat, SendError)) -> Result({}, SendError) where
+  w.send! : (w, List(U8)) -> Result(Nat, SendError)
+send_on!(_, _, _, Err(error)) -> Err(error)
+send_on!(stream, bytes, from, Ok(went)) -> send_everything!(stream, bytes, from + went)
 
 # Print what an app returned and a line's end on `output`: the status to finish
 # with, zero where it was written.
