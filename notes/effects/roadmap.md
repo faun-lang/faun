@@ -18,7 +18,7 @@ the order to add the rest in.
 - **Confinement.** Linux opens files with `openat2` and `RESOLVE_BENEATH`,
   WASI uses its preopens, and Windows opens beneath a directory handle.
 - **Streams and files** on every target with an operating system, with
-  per-operation error rows. [console.md](console.md) has the decisions.
+  per-operation error rows. [console.md](README.md#startup-values-and-standard-streams) has the decisions.
 - **Entropy and both clocks** on Linux, macOS, Windows and WASI. The
   [README](README.md#clocks-and-entropy) has the decisions.
 - **TCP serving, a `Watcher` and `Signals`** on Linux and macOS, with the
@@ -37,7 +37,7 @@ the order to add the rest in.
   `Nat` status of 256 reported success. The cost is a real modulo where a
   status is computed from a `Nat` and the machine tier cannot see the guard
   that bounds it. The split into success-or-failure and `exit_code!` is not
-  made (see [console.md](console.md)).
+  made (see [console.md](README.md#startup-values-and-standard-streams)).
 - `read!` returns `[Data(List(U8)), End]`. An empty list at the end of input
   could not be told apart from a read of zero bytes.
 - `close!` returns `Result({}, CloseError)`. A number that is always zero
@@ -65,7 +65,7 @@ layout.
 - **Shape:** a byte at a time, as the arguments are read. On Linux the
   environment follows `argv` on the startup stack. WASI has
   `environ_sizes_get` and `environ_get`, which mirror its argument calls.
-- **API:** `host.env`, with a pure `get` (see [console.md](console.md)). It
+- **API:** `host.env`, with a pure `get` (see [console.md](README.md#startup-values-and-standard-streams)). It
   is produced only if read, as `args` is.
 
 ### 2. File namespace operations
