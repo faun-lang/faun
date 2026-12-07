@@ -647,9 +647,7 @@ impl Library {
             let both = b.both(alone, |b| {
                 let capacity = b.load(Width::Word, buffer, Offset::Words(CAPACITY));
                 let end = b.binary(Binary::Add, start, len);
-                let past = b.binary(Binary::Add, end, one);
-                let short = b.compare(Relation::Less, capacity, past);
-                b.binary(Binary::Sub, one, short)
+                b.compare(Relation::Less, end, capacity)
             });
             let result = b.if_(
                 both,
