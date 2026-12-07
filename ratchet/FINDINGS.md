@@ -220,3 +220,11 @@ The examples repository's sudoku, plain backtracking over a list of 81 bytes, ra
 ## A bit moved up
 
 - **`1 << n` was a loop of multiplications.** perft builds its sets of squares with `U64.of_nat(1).shift_left(n)`, which is `1 * 2.pow(n)` wrapped to 64 bits. Multiplying by one goes, and what is left, a power and its remainder, was worked out as any modular power, squaring and reducing naturals, though `n` is known below 64 and the power to fit a word. Only a power that may not fit is now reduced as it goes. perft on x86-64 takes 305 million instructions where it took 900, and 71 million cycles where it took 196, 5.3 times C's 13 where it was 14.6. The time left is spread over stepping along rays by recursion and moving a board of eight sets from call to call.
+
+## An enumeration and its numbers
+
+The chess library's squares were a number, and are now 64 cases, as shakmaty's and cozy-chess's are. Written that way first, perft took 159 million cycles where the number took 71, with its image 156 KB where it was 90.
+
+- **A case's own number was 64 comparisons.** `index(A1) -> 0` to `index(H8) -> 63` asked which case it had one at a time, and `at` searched for the number, though a case is held as just that number. Recognized, neither does anything but `at`'s one look for a number past the last: 73 million.
+- **A wildcard was asked case by case.** Naming the four corners of the board and then `_` left sixty arms alike, each tested. Arms that do the same, with the same known of each, are now one, tried last: 69 million. The png workload's images are 5% to 11% smaller for it, and the probes sorting by a comparison 2% faster.
+- **The cases come out ahead.** With castles written as the squares they are, perft takes 256 million instructions and 63 million cycles, in an image of 82 KB; the number, built by the same compiler, 278 and 67, in 83 KB. A square is known to be below 64 wherever it is read, so moving a bit by one asks nothing, which the number had to ask.

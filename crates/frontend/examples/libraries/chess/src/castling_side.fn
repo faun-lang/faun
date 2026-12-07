@@ -18,29 +18,13 @@ CastlingSide : [KingSide, QueenSide].(
   to_str : CastlingSide -> Str
 )
 
-# The rank a color's pieces start on.
-back_rank : Color -> Nat
-back_rank(White) -> 0
-back_rank(Black) -> 7
-
 # The squares a castle moves its king and rook from and to, those between
 # king and rook that must be empty, and those the king stands on or
 # crosses, which must not be attacked.
 Castle = {king_from: Square, king_to: Square, rook_from: Square, rook_to: Square, empty: List(Square), safe: List(Square)}
 
 castle_squares : (Color, CastlingSide) -> Castle
-castle_squares(color, KingSide) -> castle(back_rank(color), 6, 7, 5, [5, 6], [4, 5, 6])
-castle_squares(color, QueenSide) -> castle(back_rank(color), 2, 0, 3, [1, 2, 3], [4, 3, 2])
-expect castle_squares(Black, QueenSide).safe.map(Square.to_str) == ["e8", "d8", "c8"]
-
-# A castle on `rank`, the king going from the `e` file to `king_to`, the
-# rook from `rook_from` to `rook_to`, each a file's number.
-castle : (Nat, Nat, Nat, Nat, List(Nat), List(Nat)) -> Castle
-castle(rank, king_to, rook_from, rook_to, empty, safe) -> {
-  king_from: Square(rank * 8 + 4),
-  king_to: Square(rank * 8 + king_to),
-  rook_from: Square(rank * 8 + rook_from),
-  rook_to: Square(rank * 8 + rook_to),
-  empty: empty.map(|file| Square(rank * 8 + file)),
-  safe: safe.map(|file| Square(rank * 8 + file)),
-}
+castle_squares(White, KingSide) -> {king_from: E1, king_to: G1, rook_from: H1, rook_to: F1, empty: [F1, G1], safe: [E1, F1, G1]}
+castle_squares(White, QueenSide) -> {king_from: E1, king_to: C1, rook_from: A1, rook_to: D1, empty: [B1, C1, D1], safe: [E1, D1, C1]}
+castle_squares(Black, KingSide) -> {king_from: E8, king_to: G8, rook_from: H8, rook_to: F8, empty: [F8, G8], safe: [E8, F8, G8]}
+castle_squares(Black, QueenSide) -> {king_from: E8, king_to: C8, rook_from: A8, rook_to: D8, empty: [B8, C8, D8], safe: [E8, D8, C8]}
