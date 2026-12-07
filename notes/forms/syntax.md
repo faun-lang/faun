@@ -46,6 +46,23 @@ Space never chooses between two readings. A prefix `-` or `!` and a rest's
 both sides alike, so `[a -b]`, `x -3` and `a *b` are rejected and not read
 one way.
 
+A token with several readings is decided by its position or the next
+token. `(` is a call where it touches an operand. `|` is a lambda's bar
+only where an argument begins. Every construct puts a word between its
+head and its body: `->` for a clause, `then` for a condition and for an
+arm, and `return` for a line that returns early.
+
+The grammar accepts a few things that a check after parsing rejects, each
+with a message of its own:
+
+- What only a pattern may contain, such as `_`, a range or `==name`, where
+  a line is not a pattern.
+- Arms anywhere but after `is`.
+- A binding or a line that returns early as a tuple's member or an arm's
+  pattern.
+- An `is` tested again or compared, an `if` as an operand without
+  parentheses, `expect` in a body, and a one-member tuple.
+
 ## Rationale
 
 ### Why commas?
@@ -196,6 +213,20 @@ records, imports), and pays with parentheses around compound arguments and
 compound elements in calls and clause heads, changed 17% of Ori lines and
 kept heads and signatures bare, where commas cost most. It was rejected for
 its two separator rules: `f(a b)` beside `(a, b)`.
+
+### Why does `|` keep three readings?
+
+`|` is the `Bool` or, a pattern's alternatives and a lambda's bars. Each is
+decided by position, but a reader learns three. Word operators, `and` and
+`or`, would leave `|` to alternatives. They were declined because every
+`Bool` expression would change. The cost is that alternatives in a test
+need parentheses: `a is (True | False)`.
+
+### Why does a line beginning with a ternary take no `else`?
+
+`if a then b else c else return 0` parsed, with two `else`s that meant two
+things. It is rejected, and the message says to write `(if a then b else c)
+else return 0`.
 
 ## History
 
