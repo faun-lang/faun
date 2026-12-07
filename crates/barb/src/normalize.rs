@@ -443,6 +443,7 @@ impl Rewrite<'_> {
                 return self.floated(binding, arm, &locals, then, scope);
             }
             let value = self.expr(binding, &locals, scope);
+            self.read_checked(&mut locals, value);
             locals.push(value);
         }
         if !then.is_empty()
@@ -750,12 +751,33 @@ impl Rewrite<'_> {
         written
     }
 
+    /// What follows a length check reads the checked length, which is the
+    /// same number known to fit, so the number is not held unbounded past it.
+    fn read_checked(&self, locals: &mut [Atom], value: Atom) {
+        let Some(Expr::Call(called, args)) = self.written_as(value) else {
+            return;
+        };
+        if !super::split::as_length(self.program, called) {
+            return;
+        }
+        let unchecked = self.program.atoms(args)[0];
+        for local in locals.iter_mut().filter(|local| **local == unchecked) {
+            *local = value;
+        }
+    }
+
+    fn is_checked_length(&self, atom: Atom) -> bool {
+        match self.written_as(atom) {
+            Some(Expr::Static(_)) => true,
+            Some(Expr::Call(called, _)) => super::split::as_length(self.program, called),
+            _ => false,
+        }
+    }
+
     /// Keep argument bindings so simplifying a call preserves eager evaluation.
     fn identity(&mut self, scope: &mut Scope, site: &Called) -> Option<Step> {
         let (called, args) = site.parts();
-        if super::split::as_length(self.program, called)
-            && matches!(self.written_as(args[0]), Some(Expr::Static(_)))
-        {
+        if super::split::as_length(self.program, called) && self.is_checked_length(args[0]) {
             return Some(Done(args[0]));
         }
         if let Some(op) = self.recognised.sequences[called.index()] {
