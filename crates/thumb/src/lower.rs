@@ -511,6 +511,11 @@ impl Lowering<'_> {
                 self.asm.push(Inst::Jump { target });
             }
             (Operation::CallResult(_), _, _) => {}
+            (Operation::WaitForInterrupt, _, _) => {
+                // A store that arms an interrupt must land before the wait.
+                self.asm.push(Inst::SyncBarrier);
+                self.asm.push(Inst::WaitForInterrupt);
+            }
             (Operation::StoreOutgoing(slot), &[value], _) => {
                 self.stack_store(value, slot * WORD_BYTES);
             }

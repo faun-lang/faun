@@ -6,9 +6,34 @@ would for another board with such a processor. `src/image.rs` adds what is
 this board's own: the vectors, the start of the program, and where everything
 goes in memory.
 
-A program gets the board's light and a timer. Both are Faun code in
-`hosts/armv6m-mkr1010.fn`, over routines that read or write one register at
-8, 16 or 32 bits. Only that module can call them.
+A program gets the board's light, eight of its pins and a timer. All are Faun
+code in `hosts/armv6m-mkr1010.fn`, over routines that read or write one
+register at 8, 16 or 32 bits, and one that sleeps until an interrupt is
+pending. Only that module can call them.
+
+## Pins and waiting
+
+```faun
+import std.host {Pull.*, Source.*}
+
+switch = host.pins.d0.input!(Up)
+host.wait!([Changed(switch, Moved), After(500, Nothing)])
+```
+
+`host.wait!` sleeps until one of its sources is ready and returns the value
+beside it. A pin that changes while the program is busy is ready at the next
+wait, once, however often it changed.
+
+No interrupt runs a handler. Interrupts stay masked, which still lets one end
+the processor's sleep, and the program then reads what happened from the
+device. So nothing a program does can be interrupted partway, and it shares
+nothing with a handler. The cost is that a change waits for the program to
+come back to `host.wait!`.
+
+The eight pins are those Arduino documents for interrupts, less the light's
+and pin 9. Each has an interrupt line of its own, so any of them can be waited
+for together. **Their signals are 3.3 volts.** A pin is not a resource: a
+program can make one an output while it still has it as an input.
 
 ## Loading a program
 
@@ -57,8 +82,8 @@ the start to slow the flash and calibrate an oscillator itself.
 
 ## Not yet
 
-- **Interrupts and DMA.** The timer is polled.
-- **Wi-Fi, USB and every other pin.**
+- **DMA**, and any interrupt but the pins' and the timer's.
+- **Wi-Fi, USB, the buses, analog inputs and the other pins.**
 
 ## Testing
 

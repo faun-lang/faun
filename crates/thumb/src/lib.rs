@@ -16,7 +16,7 @@ pub use assembler::{
     THUMB,
 };
 pub use lower::StackUse;
-pub use routines::register_routines;
+pub use routines::device_routines;
 pub use select::WORD_BITS;
 
 use faun_core::ir::Program;

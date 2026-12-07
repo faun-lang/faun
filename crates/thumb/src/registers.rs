@@ -7,7 +7,7 @@ use faun_core::platform::{Parameter, Returns, Routine};
 /// `peek8!` to `poke32!`, each of which reads or writes one register once, at
 /// its own width. A target lists those it offers in `provides`.
 #[must_use]
-pub fn register_routines() -> Vec<Routine> {
+pub fn device_routines() -> Vec<Routine> {
     let word = Parameter::Scalar(Class::Word);
     [
         ("8", Class::fixed(8)),
@@ -17,8 +17,8 @@ pub fn register_routines() -> Vec<Routine> {
     .into_iter()
     .flat_map(|(bits, class)| {
         [
-            register_routine(format!("peek{bits}!"), vec![word], Returns::Value(class)),
-            register_routine(format!("poke{bits}!"), vec![word, word], Returns::Unit),
+            device_routine(format!("peek{bits}!"), vec![word], Returns::Value(class)),
+            device_routine(format!("poke{bits}!"), vec![word, word], Returns::Unit),
         ]
     })
     .collect()
@@ -26,7 +26,7 @@ pub fn register_routines() -> Vec<Routine> {
 
 /// The first argument is the host module's own token, so no program can
 /// reach an address of its choosing.
-const fn register_routine(name: String, parameters: Vec<Parameter>, returns: Returns) -> Routine {
+const fn device_routine(name: String, parameters: Vec<Parameter>, returns: Returns) -> Routine {
     Routine {
         name,
         offered: true,
