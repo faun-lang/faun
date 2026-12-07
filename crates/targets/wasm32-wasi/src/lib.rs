@@ -1,6 +1,7 @@
 //! `lower` decides what `_start` does and how linear memory is laid out.
 //! `module` wraps that in the sections that make up a wasm file.
 
+mod doubles;
 mod lower;
 mod module;
 #[cfg(test)]
@@ -14,6 +15,7 @@ use faun_core::targets::{Target, write_image};
 
 const I32: u8 = 0x7F;
 const I64: u8 = 0x7E;
+const F64: u8 = 0x7C;
 const FUNC_TYPE: u8 = 0x60;
 const I32_CONST: u8 = 0x41;
 const CALL: u8 = 0x10;
@@ -78,8 +80,8 @@ struct Segment {
 struct Body {
     params: u32,
     locals: u32,
-    /// `i64` locals, numbered after the `i32` ones.
-    wide_locals: u32,
+    /// `f64` locals, numbered after the `i32` ones.
+    doubles: u32,
     returns: u32,
     code: Vec<u8>,
 }
