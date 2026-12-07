@@ -18,7 +18,7 @@ main!(host) -> (
   read is Ok(input) else return host.exit!(1)
   decoded = decode(input)
   decoded is Ok(image) else return (
-    host.stderr.write_all!("png: ${decoded}\n".to_utf8())
+    _ = host.stderr.write_all!("png: ${decoded}\n".to_utf8())
     host.exit!(1)
   )
   wrote = host.stdout.write_all!(pam(image.to_rgba()))

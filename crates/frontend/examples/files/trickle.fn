@@ -26,7 +26,7 @@ copy!(files, output) -> (
 
 made! : (Result(File, IoError), File, Stdout) -> Result(Nat, IoError)
 made!(Err(error), source, _) -> (
-  source.close!()
+  _ = source.close!()
   Err(error)
 )
 made!(Ok(target), source, output) -> (

@@ -10,7 +10,7 @@ import std.host {Host, File, Files, IoError, Mode.*}
 inspect_all! : List(File) -> Nat
 inspect_all!([]) -> 0
 inspect_all!([file, *rest]) -> (
-  file.read!(0)
+  _ = file.read!(0)
   inspect_all!(rest)
 )
 
@@ -24,14 +24,14 @@ halves((left, right), file) -> (right, left.prepend(file))
 close_head! : List(File) -> List(File)
 close_head!([]) -> []
 close_head!([file, *rest]) -> (
-  file.close!()
+  _ = file.close!()
   rest
 )
 
 close_all! : List(File) -> Nat
 close_all!([]) -> 0
 close_all!([file, *rest]) -> (
-  file.close!()
+  _ = file.close!()
   count = close_all!(rest)
   count + 1
 )
@@ -52,7 +52,7 @@ first!(Ok(a), files) -> (
 
 second! : (Result(File, IoError), File) -> U8
 second!(Err(_), a) -> (
-  a.close!()
+  _ = a.close!()
   1
 )
 second!(Ok(b), a) -> (

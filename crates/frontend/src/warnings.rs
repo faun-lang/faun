@@ -14,15 +14,16 @@ use crate::{ModuleId, Source};
 pub(crate) enum Warning {
     /// Nothing reads a name that a line binds.
     UnusedBinding { name: String, kind: UnusedBinding },
+    /// A line is a `Result` alone.
+    IgnoredResult,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UnusedBinding {
     /// The name is all the line binds.
     Whole,
-    /// As [`Self::Whole`], to the result of an effect, which must stay.
-    EffectResult,
-    /// The name is one of a pattern's, as in `(x, _) = pair`.
+    /// The rest of the line must stay, as in `(x, _) = pair` or the result of
+    /// an effect.
     Part,
     /// The name is also the field's, as in `{x, *} = point`.
     Field,
@@ -35,14 +36,13 @@ pub(crate) enum UnusedBinding {
 impl From<Warning> for Unplaced {
     fn from(warning: Warning) -> Self {
         match warning {
+            Warning::IgnoredResult => Self::from("this `Result` is ignored")
+                .help("pass its error on with `?`, or discard it: `_ = …`"),
             Warning::UnusedBinding { name, kind } => {
                 let warning = Self::from(format!("this binding of `{name}` is unused"));
                 match kind {
                     UnusedBinding::Whole => {
                         warning.help(format!("remove the line, or name it `_{name}`"))
-                    }
-                    UnusedBinding::EffectResult => {
-                        warning.help(format!("remove `{name} =`, or name it `_{name}`"))
                     }
                     UnusedBinding::Part => warning.help(format!("name it `_{name}`")),
                     UnusedBinding::Field => {

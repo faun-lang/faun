@@ -185,12 +185,9 @@ impl ClauseResolver<'_> {
         if let Some(binding) = self.bound.last_mut()
             && binding.local == local
             && binding.kind == UnusedBinding::Part
+            && !self.tree.is_effect_call(value, self.source)
         {
-            binding.kind = if self.tree.is_effect_call(value, self.source) {
-                UnusedBinding::EffectResult
-            } else {
-                UnusedBinding::Whole
-            };
+            binding.kind = UnusedBinding::Whole;
         }
     }
 

@@ -1,0 +1,23 @@
+import std.host {Host, WriteError}
+
+# Printing is exempt, as is a `dbg`, whose value is its argument's.
+report! : (Host, List(U8)) -> Result({}, WriteError)
+report!(host, bytes) -> (
+  host.println!("writing")
+  host.print!("")
+  dbg(bytes.get(0))
+  host.stdout.write_all!(bytes)
+  _ = host.stdout.write_all!(bytes)
+  host.stdout.write_all!(bytes)?
+  if bytes.is_empty() then (
+    host.stderr.write_all!(bytes)
+    {}
+  ) else {}
+  Ok({})
+)
+
+main! : Host -> []
+main!(host) -> (
+  report!(host, [])
+  host.exit!(0)
+)

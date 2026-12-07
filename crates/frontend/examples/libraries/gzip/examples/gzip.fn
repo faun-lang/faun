@@ -34,7 +34,7 @@ level_of(flag) -> flag.to_utf8() is (
 main! : Host -> []
 main!(host) -> (
   options(host.args.drop(1), Header.empty, Level.default) is Ok((header, level)) else return (
-    host.stderr.write_all!("${usage}\n".to_utf8())
+    _ = host.stderr.write_all!("${usage}\n".to_utf8())
     host.exit!(2)
   )
   read = host.stdin.read_to_end!()

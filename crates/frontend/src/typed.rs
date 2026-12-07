@@ -128,6 +128,13 @@ pub struct Binding {
     pub value: Expr,
 }
 
+impl Binding {
+    /// Whether the line is a value alone, which has no pattern to mark.
+    pub(crate) fn is_bare(&self) -> bool {
+        self.pattern_span == self.value.span
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Expr {
     pub site: SiteId,

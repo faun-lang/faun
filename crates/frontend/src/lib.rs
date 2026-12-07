@@ -30,6 +30,7 @@ mod expectations;
 mod first_order;
 pub mod hir;
 pub mod host;
+mod ignored_results;
 pub mod lex;
 mod library;
 mod linearity;
@@ -516,7 +517,9 @@ fn checked_after(
     whole.data.extend(typed.data);
     whole.members.extend(typed.members);
     whole.narrowed.extend(typed.narrowed);
-    exhaustive::check(whole, from, &visible_constructors, cx)
+    exhaustive::check(whole, from, &visible_constructors, cx)?;
+    ignored_results::warn(&whole.functions[from..], cx);
+    Ok(())
 }
 
 #[cfg(test)]

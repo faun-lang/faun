@@ -50,7 +50,7 @@ main! : Host -> []
 main!(host) -> (
   command = command_of(host.args.drop(1))
   command is Ok((mode, format)) else return (
-    host.stderr.write_all!("${usage}\n".to_utf8())
+    _ = host.stderr.write_all!("${usage}\n".to_utf8())
     host.exit!(2)
   )
   read = host.stdin.read_to_end!()
@@ -68,7 +68,7 @@ main!(host) -> (
     )
   )
   result is Ok(output) else return (
-    host.stderr.write_all!("gzip: ${result}\n".to_utf8())
+    _ = host.stderr.write_all!("gzip: ${result}\n".to_utf8())
     host.exit!(1)
   )
   wrote = host.stdout.write_all!(output)

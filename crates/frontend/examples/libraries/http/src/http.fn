@@ -381,17 +381,17 @@ started!(host, (Ok(listener), Ok(poller)), app, route!) -> (
   looped
 )
 started!(host, (Ok(listener), Err(error)), app, _) -> (
-  listener.close!()
-  host.stderr.write_all!("cannot wait on connections: ${error}\n".to_utf8())
+  _ = listener.close!()
+  _ = host.stderr.write_all!("cannot wait on connections: ${error}\n".to_utf8())
   (app, 1)
 )
 started!(host, (Err(error), Ok(poller)), app, _) -> (
-  poller.close!()
-  host.stderr.write_all!("cannot listen: ${error}\n".to_utf8())
+  _ = poller.close!()
+  _ = host.stderr.write_all!("cannot listen: ${error}\n".to_utf8())
   (app, 1)
 )
 started!(host, (Err(error), Err(_)), app, _) -> (
-  host.stderr.write_all!("cannot listen: ${error}\n".to_utf8())
+  _ = host.stderr.write_all!("cannot listen: ${error}\n".to_utf8())
   (app, 1)
 )
 
@@ -411,11 +411,11 @@ loop!(Running(poller, app), route!) -> (
 
 handled! : ([Fired(Poller(Step), Event(Step)), Empty(Poller(Step))], app, (app, Request) -> (app, Response)) -> Turn(app)
 handled!(Empty(poller), app, _) -> (
-  poller.close!()
+  _ = poller.close!()
   Stopped(app, 0)
 )
 handled!(Fired(poller, Interrupted(_, _)), app, _) -> (
-  poller.close!()
+  _ = poller.close!()
   Stopped(app, 0)
 )
 handled!(Fired(poller, Accepted(listener, Ok(stream), _)), app, route!) -> (
@@ -438,7 +438,7 @@ handled!(Fired(poller, Timer(_)), app, route!) -> Running(poller, app)
 # Done with a connection: it closed, failed, or said nothing in time.
 dropped! : (Poller(Step), TcpStream, app, (app, Request) -> (app, Response)) -> Turn(app)
 dropped!(poller, stream, app, route!) -> (
-  stream.close!()
+  _ = stream.close!()
   Running(poller, app)
 )
 
