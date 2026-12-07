@@ -11,7 +11,6 @@ host.
 
 These areas have a note each:
 
-- [bindings.md](bindings.md): calling C libraries without exposing C
 - [roadmap.md](roadmap.md): what is built, and which effects to add next
 
 ## What the host API is for
@@ -820,6 +819,56 @@ variant.
   loop call into the program while it is inside a host call. The target
   queues what arrives and delivers one event at a time.
 
+## Bindings to C libraries
+
+Nothing is built. Faun source never sees a C declaration, a pointer or a
+calling convention ([host effects](../host-effects.md#why-not-expose-c-declarations-for-native-libraries)).
+A binding is trusted code in a target, reviewed as a host module is.
+
+### What is ruled out?
+
+- **A general declaration format.** A C header only works because a C
+  compiler stands behind it and supplies layout, aliasing and lifetimes. A
+  format that says all of that would be a research language, and one that
+  says less would be C's unsafety with new syntax.
+- **Binding a library without recompiling the compiler.** No user needs
+  it.
+- **Pointers and buffers in the language.** A binding allocates, calls,
+  copies out and frees. Nothing a program has is an address, so nothing
+  leaks and nothing is used after it is freed.
+- **Pinned struct layouts.** A binding copies a record's fields into a
+  region laid out as C expects, so the record keeps the representation the
+  compiler chose. The cost is a copy per call.
+- **Inline assembly in a declaration.** A declaration says where a routine
+  is. The target's code says what it does.
+- **Static libraries.** A symbol resolved at link time is a second
+  mechanism, and most static C libraries depend on libc.
+- **More than one ABI per target.** A target with two calling conventions
+  is two targets.
+- **Effectful callbacks.** An effect's order is its dataflow, and a call C
+  makes into the program has no dataflow edge from the program.
+
+### What is the direction?
+
+- **A small annotation beside a C header,** from which a tool generates the
+  Faun module and the marshalling. The format says very little and rejects
+  what it cannot say: callbacks, pointers C keeps after returning, structs
+  that contain pointers, varargs and calls bound to one thread. A wrong
+  length in an annotation is memory corruption, so only a target may supply
+  one.
+- **Dynamic linking first.** Importing symbols from a shared library needs
+  only metadata in the executable. The Windows target already calls
+  library functions. On Linux the static binary with no libc stays the
+  default, and a dynamic variant is added beside it.
+- **A callback becomes an event.** An adapter written once per pattern
+  queues what happened, or returns from a ring buffer the program filled,
+  and wakes the poller. It never calls into Faun.
+- **A shared-memory region is a handle with copy-in and copy-out,** since
+  Faun has no addresses.
+- **A protocol needs no binding.** Wayland, X11, PulseAudio and D-Bus are
+  byte protocols over a Unix socket, so a window or an audio stream on
+  Linux can be Faun library code over sockets.
+
 ## Open questions
 
 - How does a host module declare that one contract is split from another,
@@ -869,3 +918,6 @@ variant.
   which works only when nothing else has the device open; the PulseAudio
   protocol over a Unix socket, which PipeWire serves; or a dynamically
   linked variant that loads a library.
+- **Bindings.** Whether the callback adapters are written once in machine
+  IR, which would need atomic operations and an entry point that a foreign
+  thread can call.

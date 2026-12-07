@@ -130,7 +130,7 @@ and may be copied and passed freely.
 ## Open questions
 
 - **FFI.** How a program reaches a C library.
-  [Bindings](../effects/bindings.md) sketches wrapping one behind a
+  [Bindings](../effects/README.md#bindings-to-c-libraries) sketches wrapping one behind a
   Faun-native host module, with no pointers in the language.
 - **Concurrency.** [Concurrency](../concurrency.md) proposes pure work on
   other cores, then workers that share nothing. Waiting for many things at
