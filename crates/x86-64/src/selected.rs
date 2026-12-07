@@ -5,23 +5,21 @@
 //! identity until register allocation lowers the CFG to
 //! [`super::machine::Allocated`].
 
-mod constants;
 mod register_allocate;
-mod rotates;
-mod thread;
 
 use super::machine::Reg;
 use crate::{ARG_COUNT, Options, System, WORD_BITS};
 use barb::index::{Pool, Range};
 use faun_core::ir::natural::Run;
 use faun_core::ir::{
-    Binary, Class, DataId, Direction, Exit, FunctionId, Offset, Op as SourceOp, Program, RegionId,
-    Relation, Terminator as SourceTerminator, ValueId, Width,
+    Binary, Class, Direction, Exit, FunctionId, Op as SourceOp, Program, RegionId, Relation,
+    Terminator as SourceTerminator, ValueId, Width, word_rotates as rotates,
 };
 
 use faun_regalloc::FunctionId as Owner;
 use faun_regalloc::registers;
 pub(crate) use faun_regalloc::registers::{BlockId, InstId, Role, Timing, VReg};
+use faun_regalloc::selection::{self, Draft, Function, Immediate, Kind, append};
 
 /// A digit run overwrites its argument registers, its result register and
 /// its three scratch registers.
@@ -246,6 +244,21 @@ pub(crate) enum Opcode {
     /// IEEE 754 arithmetic on scalar patterns allocated to XMM registers.
     Float,
     FloatNotAbove,
+}
+
+impl selection::Opcode for Opcode {
+    const CONSTANT: Self = Self::Constant;
+
+    fn kind(self) -> Kind {
+        match self {
+            Self::Constant => Kind::Constant,
+            Self::Equal => Kind::Equal,
+            Self::Below => Kind::Below,
+            Self::Convert => Kind::Convert,
+            Self::StoreOutgoing | Self::StoreIncoming => Kind::CallAreaStore,
+            _ => Kind::Other,
+        }
+    }
 }
 
 impl Opcode {
@@ -521,50 +534,18 @@ impl Opcode {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Immediate {
-    None,
-    Integer(u64),
-    Data(DataId),
-    Bits(u16),
-    /// A load or store's second register operand past its value, if any, is
-    /// an index shifted left by `scale`.
-    Memory {
-        width: Width,
-        offset: Offset,
-        scale: u8,
-    },
-    Shift {
-        direction: Direction,
-        by: u8,
-        bits: u16,
-    },
-    Rotate {
-        bits: u16,
-        by: Option<u8>,
-    },
-    Function(FunctionId),
-    Run(Run),
-    Float(barb::float::Float),
-    Count(barb::BitCount),
-    /// A word slot in a call's area, where overflow arguments precede overflow
-    /// results.
-    Slot(u32),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Inst {
-    opcode: Opcode,
-    result: Option<VReg>,
-    operands: Range,
-    immediate: Immediate,
-}
-
 const GPRS: faun_regalloc::RegSet = faun_regalloc::RegSet(0xFFFF);
 const XMMS: faun_regalloc::RegSet = faun_regalloc::RegSet(0xFFFF_0000);
 const SCALARS: faun_regalloc::RegSet = faun_regalloc::RegSet(0xFFFF_FFFF);
 
-impl Inst {
+/// Where the registers may place an instruction's operands.
+trait Placed {
+    fn can_place_result_anywhere(self) -> bool;
+    fn operand_spec(self, at: usize) -> Option<OperandSpec>;
+    fn allowed(self, role: Role, use_at: usize) -> faun_regalloc::RegSet;
+}
+
+impl Placed for Inst {
     /// A sum computed across the whole register can be emitted as an address
     /// computation, which reads both operands where they are; every sum wider
     /// than 32 bits is one, whatever bound its class gives it.
@@ -670,6 +651,8 @@ const fn abi_register(at: usize) -> Option<Reg> {
 
 type Terminator = registers::Terminator<Reg>;
 type Block = registers::Block<Reg>;
+type Inst = selection::Inst<Opcode>;
+type BlockDraft = selection::BlockDraft<Reg>;
 
 /// Results after the first are returned in registers a call overwrites
 /// anyway, so the caller reads them without a trip through memory; any
@@ -697,16 +680,6 @@ fn owner_of(id: FunctionId) -> Owner {
 
 fn source_function(owner: Owner) -> FunctionId {
     FunctionId::at(owner.index())
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Function {
-    source: Owner,
-    entry: BlockId,
-    stack_params: usize,
-    stack_results: usize,
-    /// Whether a program reaches it only on a rarely taken path.
-    cold: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1610,15 +1583,6 @@ fn verify_immediate(inst: Inst, id: InstId) -> Result<(), String> {
     }
 }
 
-#[derive(Debug)]
-struct BlockDraft {
-    owner: Owner,
-    params: Vec<VReg>,
-    param_specs: Vec<OperandSpec>,
-    instructions: Vec<InstId>,
-    terminator: Option<Terminator>,
-}
-
 #[derive(Clone, Copy)]
 struct Flow {
     join: Option<BlockId>,
@@ -1834,17 +1798,13 @@ struct Selector<'a> {
     source: &'a Program,
     system: &'a dyn System,
     indexed: Indexed,
-    widths: Vec<u16>,
+    draft: Draft<Opcode, Reg>,
     rotates: rotates::Plan,
     /// An entry is true where an enclosing comparison has already bounded
     /// the conversion.
     whole: Vec<bool>,
     forwarded: Vec<Option<ValueId>>,
     passed_to_blocks: Vec<bool>,
-    operands: Vec<VReg>,
-    instructions: Pool<InstId, Inst>,
-    blocks: Pool<BlockId, BlockDraft>,
-    functions: Vec<Function>,
 }
 
 pub(crate) fn allocate(
@@ -1890,15 +1850,17 @@ pub(crate) fn select(source: &Program, system: &dyn System) -> Result<Selected, 
         source,
         system,
         indexed: Indexed::of(source),
-        widths,
+        draft: Draft {
+            widths,
+            operands: Vec::new(),
+            instructions: Pool::default(),
+            blocks: Pool::default(),
+            functions: Vec::new(),
+        },
         whole: faun_core::ir::conversions_taking_nothing(source),
         forwarded: vec![None; source.values_count()],
         passed_to_blocks: passed_to_blocks(source),
-        rotates: rotates::Plan::new(source),
-        operands: Vec::new(),
-        instructions: Pool::default(),
-        blocks: Pool::default(),
-        functions: Vec::new(),
+        rotates: rotates::Plan::new(source, WORD_BITS),
     };
     let entry = source.entry();
     let rest = (0..source.functions().len())
@@ -1915,7 +1877,7 @@ pub(crate) fn select(source: &Program, system: &dyn System) -> Result<Selected, 
         } else {
             selector.function_entry(owner_of(source_id), params)?
         };
-        selector.functions.push(Function {
+        selector.draft.functions.push(Function {
             source: owner_of(source_id),
             entry: first,
             stack_params: params.len().saturating_sub(ARG_COUNT),
@@ -1948,7 +1910,7 @@ impl Selector<'_> {
     fn function_entry(&mut self, owner: Owner, params: &[ValueId]) -> Result<BlockId, String> {
         let registers = params.len().min(ARG_COUNT);
         let block = self.block(owner, &params[..registers]);
-        for (at, spec) in self.blocks[block].param_specs.iter_mut().enumerate() {
+        for (at, spec) in self.draft.blocks[block].param_specs.iter_mut().enumerate() {
             spec.constraint =
                 Constraint::Fixed(abi_register(at).ok_or_else(|| {
                     "x86 function has more than six selected parameters".to_owned()
@@ -1967,14 +1929,14 @@ impl Selector<'_> {
     }
 
     fn finish(mut self) -> Result<Selected, String> {
-        self.thread();
-        self.rematerialize();
-        self.sink_conditions();
+        self.draft.thread();
+        self.draft.rematerialize();
+        self.draft.sink_conditions();
         let mut order = Vec::new();
         let mut block_params = Vec::new();
         let mut block_param_specs = Vec::new();
         let mut blocks = Pool::default();
-        for (at, block) in self.blocks.into_iter().enumerate() {
+        for (at, block) in self.draft.blocks.into_iter().enumerate() {
             let params = append(&mut block_params, &block.params);
             let specs = append(&mut block_param_specs, &block.param_specs);
             assert_eq!(
@@ -1993,21 +1955,21 @@ impl Selector<'_> {
             });
         }
         let selected = Selected {
-            widths: self.widths,
-            operands: self.operands,
-            instructions: self.instructions,
+            widths: self.draft.widths,
+            operands: self.draft.operands,
+            instructions: self.draft.instructions,
             order,
             block_params,
             block_param_specs,
             blocks,
-            functions: self.functions,
+            functions: self.draft.functions,
         };
         selected.verify()?;
         Ok(selected)
     }
 
     fn block(&mut self, owner: Owner, params: &[ValueId]) -> BlockId {
-        self.blocks.push(BlockDraft {
+        self.draft.blocks.push(BlockDraft {
             owner,
             params: params.iter().copied().map(vreg).collect(),
             param_specs: vec![
@@ -2037,14 +1999,14 @@ impl Selector<'_> {
     }
 
     fn compared_bits(&self, left: ValueId, right: ValueId) -> u16 {
-        compared_bits(&self.widths, self.read_as(left), self.read_as(right))
+        compared_bits(&self.draft.widths, self.read_as(left), self.read_as(right))
     }
 
     /// A forwarded conversion emits nothing and copies no register where the
     /// converted value stays live past it.
     fn forward(&mut self, result: ValueId, value: ValueId) -> bool {
         let value = self.read_as(value);
-        let fits = self.widths[value.index()] <= self.widths[result.index()]
+        let fits = self.draft.widths[value.index()] <= self.draft.widths[result.index()]
             || (self.whole[result.index()] && !self.passed_to_blocks[result.index()]);
         if fits {
             self.forwarded[result.index()] = Some(value);
@@ -2061,14 +2023,14 @@ impl Selector<'_> {
         immediate: Immediate,
     ) {
         let operands: Vec<_> = operands.iter().map(|&value| self.vreg(value)).collect();
-        let operands = append(&mut self.operands, &operands);
-        let id = self.instructions.push(Inst {
+        let operands = append(&mut self.draft.operands, &operands);
+        let id = self.draft.instructions.push(Inst {
             opcode,
             result: result.map(vreg),
             operands,
             immediate,
         });
-        self.blocks[block].instructions.push(id);
+        self.draft.blocks[block].instructions.push(id);
     }
 
     fn emit_rotate(&mut self, block: BlockId, result: ValueId, rotate: rotates::Rotate) {
@@ -2092,7 +2054,7 @@ impl Selector<'_> {
     }
 
     fn terminate(&mut self, block: BlockId, terminator: Terminator) {
-        let slot = &mut self.blocks[block].terminator;
+        let slot = &mut self.draft.blocks[block].terminator;
         assert!(slot.is_none(), "an x86 block is terminated once");
         *slot = Some(terminator);
     }
@@ -2104,26 +2066,26 @@ impl Selector<'_> {
         for &value in values {
             let mut read = self.vreg(value);
             if returned.contains(&read) {
-                let copy = VReg::at(self.widths.len());
-                self.widths.push(self.widths[read.index()]);
-                let operands = append(&mut self.operands, &[read]);
-                let id = self.instructions.push(Inst {
+                let copy = VReg::at(self.draft.widths.len());
+                self.draft.widths.push(self.draft.widths[read.index()]);
+                let operands = append(&mut self.draft.operands, &[read]);
+                let id = self.draft.instructions.push(Inst {
                     opcode: Opcode::Convert,
                     result: Some(copy),
                     operands,
                     immediate: Immediate::None,
                 });
-                self.blocks[block].instructions.push(id);
+                self.draft.blocks[block].instructions.push(id);
                 read = copy;
             }
             returned.push(read);
         }
-        append(&mut self.operands, &returned)
+        append(&mut self.draft.operands, &returned)
     }
 
     fn edge_args(&mut self, values: &[ValueId]) -> Range {
         let values: Vec<_> = values.iter().map(|&value| self.vreg(value)).collect();
-        append(&mut self.operands, &values)
+        append(&mut self.draft.operands, &values)
     }
 
     #[expect(
@@ -2517,7 +2479,7 @@ impl Selector<'_> {
                 self.terminate(block, Terminator::Jump { target, args });
             }
             Exit::Return => {
-                let owner = self.blocks[block].owner;
+                let owner = self.draft.blocks[block].owner;
                 let arguments = self
                     .source
                     .function(source_function(owner))
@@ -2563,17 +2525,11 @@ fn stack_slot(slot: usize) -> Result<Immediate, String> {
     Ok(Immediate::Slot(slot))
 }
 
-fn append<T: Clone>(pool: &mut Vec<T>, values: &[T]) -> Range {
-    let range = Range::of(pool.len(), values.len());
-    pool.extend_from_slice(values);
-    range
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tests::NoSystem;
-    use faun_core::ir::validate;
+    use faun_core::ir::{Offset, validate};
 
     #[test]
     fn allocated_code_encodes() {

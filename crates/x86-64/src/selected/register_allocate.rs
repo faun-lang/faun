@@ -6,7 +6,8 @@
 mod lower;
 
 use super::{
-    FramePointers, Immediate, Inst, Opcode, OperandSpec, RESULT_REGISTERS, Reg, RegSet, Selected,
+    FramePointers, Immediate, Inst, Opcode, OperandSpec, Placed, RESULT_REGISTERS, Reg, RegSet,
+    Selected,
 };
 use crate::machine::Allocated;
 use crate::{Options, System};
