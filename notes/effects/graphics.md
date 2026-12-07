@@ -156,8 +156,7 @@ main!(host) -> (
   opaque handles, records the target lays out, and explicit effects. Raw C
   declarations are never exposed (see [host-effects.md](../host-effects.md)).
   Generating these wrappers from the API registries (Vulkan's `vk.xml`,
-  Metal's headers) is the only realistic way, as the archived host-interface
-  draft already noted for structs.
+  Metal's headers) is the only realistic way.
 - **Retro and embedded video** (NES PPU, a Game Boy LCD, an SPI display) are
   small, exact contracts, and the most satisfying kind: `ppu.write_oam!`,
   `lcd.blit!(rect, pixels)`. The `Frame` event maps to the vblank interrupt.

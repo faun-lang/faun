@@ -168,12 +168,24 @@ written in machine IR, so every target has the same ones.
 
 The cost is everything LLVM would give for free: vectorization, a mature
 register allocator, debug information, and more targets. Scalar C still
-runs spectral norm 1.54 times as fast; the measurements are in
-[spectral norm](../spectralnorm-performance.md) and
-[n-body](../nbody-performance.md). macOS and Windows offer no
+runs spectral norm 1.54 times as fast. macOS and Windows offer no
 stable system call interface, so a target for either will need their
 system libraries; how is part of the open FFI question in
 [effects](../forms/effects.md).
+
+### Why does each target own everything below machine IR?
+
+Because the targets want different things there. x86-64 and AArch64 share a
+register allocator and nothing else: it is a library they opt into, not
+part of what a target must be. WebAssembly lowers straight to its
+structured stack machine and has no registers to allocate. The 6502 has
+three registers with fixed jobs, so choosing instructions and choosing
+locations are one problem, as nesfab treats them, and an x86-shaped
+instruction container would force them apart. A target instruction form
+shared by all would fit none of them, so the only boundary every target
+meets is machine IR in, image out. The cost is that an algorithm useful
+to two targets is written twice until both show the same contract, and
+only then moved into a shared crate.
 
 ### Why semantics that no backend changes?
 
@@ -200,6 +212,43 @@ whole that no separately compiled module could know.
 The cost is that the standard library and every dependency are compiled
 again with each program, from source. There are no binary libraries and
 no separate compilation.
+
+### Why is the standard library checked when the compiler is built?
+
+Lexing, parsing, resolving and checking the library was 172 million of
+the 176 million instructions an empty program took to compile, the same
+work in every compile. The frontend now checks the library alone, and a
+program against what that left. The command's build script
+(`crates/cli/build.rs`) writes the checked library as a snapshot built
+into the compiler, and a compile decodes it: 18 million instructions in
+place of 155. An empty program compiles in a fifth of the instructions
+and the suite's median program in 30% fewer.
+
+- **Why not check library bodies only as a program reaches them?** It
+  would leave lexing, parsing and resolving in every compile, and make
+  the checker's order depend on the program.
+- **Why serde and postcard?** It is the least code, and decoding builds
+  the ordinary types, so nothing after it changes. rkyv reads in place,
+  but every stage reads the ordinary types, so they would become generic
+  over archived forms, and safe access validates the whole archive on
+  each load. A hand-written encoding could decode one definition at a
+  time, and is the most code to keep in step with the types.
+- **Why can the snapshot not be stale?** It is built from the library
+  text built into the same compiler, and none is read from disk. Where
+  `FAUN_STD` names a directory, the library is checked from that text
+  and no snapshot is read.
+- **Why no snapshot of the host?** It is 420 lines, mostly signatures,
+  and differs per target, so it is checked in each compile.
+- **Why are a record's fields laid out by their names' spelling?**
+  Checking the library first changed the order names were interned in,
+  which was the order of layout, and moved seven programs' images. A
+  layout now depends on the record's own names alone.
+
+The costs are a compiler 3% larger, and a clean build about 15% longer,
+since the frontend and serde are built a second time for the build
+script. Decoding is half of what an empty program's compile still
+takes. A table of separately encoded definitions, decoded as
+specialization reaches them, is what would save most next.
 
 ### Why recognize by shape and never by name?
 
@@ -241,5 +290,3 @@ keeps what was measured along the way.
 - [Functions](../values/functions.md): second-class callbacks
 - [Floats](../values/floats.md): the float contract the recognized routines stand for
 - [Effects](../forms/effects.md): bodyless definitions, and FFI left open
-- [Machine IR, archived](../archive/machine-ir.md): the tier's contracts in
-  detail, partly out of date

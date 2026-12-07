@@ -1,7 +1,7 @@
 /* Scalar reference for main.fn, using arrays instead of immutable lists.
  * Keep the order of operations, including each row's sum and the two final
  * sums, the same as Faun. Compile without reassociation or FMA contraction.
- * See notes/spectralnorm-performance.md for build and comparison commands.
+ * Build with -O3 -ffp-contract=off -fno-math-errno.
  */
 #include <errno.h>
 #include <inttypes.h>

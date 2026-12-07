@@ -148,7 +148,7 @@ that is not a loop.
   so whether a program grows is a measurement, not a given.
 - **Compile time.** Each version is lowered, legalized and emitted again,
   and the machine tier is most of what a compile spends beyond the
-  standard library ([compile time](compile-time.md)).
+  standard library.
 - **A cap.** Versions multiply with types and callbacks already
   specialized, and with each parameter whose mode matters. So, as Barb
   copies a definition for known values at most four times, and only where
@@ -299,4 +299,3 @@ and are joined over callers.
   definition
 - [Architecture](machine/architecture.md): the tiers, and why the whole
   program is compiled at once
-- [Compile time](compile-time.md): where a compile's work goes
