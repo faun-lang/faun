@@ -338,6 +338,7 @@ fn restores_local_scope_after_nonreturning_binding() {
     let demand = Demand::discover(&source, &facts, &routines, entry).unwrap();
     let lowering = Lowering {
         floats: false,
+        wide_not_above: None,
         barb: &source,
         facts: &facts,
         carries: demand.carries,
