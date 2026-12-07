@@ -1,0 +1,8 @@
+Box : Nat.(
+  of_nat : Nat -> Box
+  of_nat(n) -> Box(n)
+)
+
+f(b) -> b.of_nat(3)
+
+expect f(Box(1)) is Box(3)

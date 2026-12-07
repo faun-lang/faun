@@ -9,6 +9,18 @@ use crate::check::calls::PassedArguments;
 use crate::check::{Callee, Cause, Mismatch, NUMERAL_NOTE, TypedSpan};
 use crate::spelling::closest;
 
+/// A member of a type that no value of the type can call.
+struct TypeMember {
+    owner: Symbol,
+    kind: TypeMemberKind,
+}
+
+#[derive(Clone, Copy)]
+enum TypeMemberKind {
+    Value,
+    Function,
+}
+
 impl Checker<'_> {
     /// The final pass rejects ambiguity except on a generic receiver, which
     /// gets a bound.
@@ -561,7 +573,7 @@ impl Checker<'_> {
         if let Some(variable) = variable
             && is_type_member
         {
-            return self.type_member(pending, variable);
+            return self.type_member_called(pending, variable, TypeMemberKind::Value);
         }
         let message = variable.map_or_else(
             || {
@@ -927,6 +939,9 @@ impl Checker<'_> {
         target: Option<Symbol>,
     ) -> PassError {
         let module = pending.module;
+        if let Some(TypeMember { owner, kind }) = self.type_member(pending, &misfit, target) {
+            return self.type_member_called(pending, self.symbols.spelling(owner), kind);
+        }
         let (at, parameter, parameters, reason) = match misfit {
             CallMismatch::Defect(rule) => {
                 return defect(rule).at(ModuleSite {
@@ -944,14 +959,8 @@ impl Checker<'_> {
                 return self.wrong_result(pending, returned, &reason);
             }
             CallMismatch::TypeMember => {
-                let owner = self
-                    .methods
-                    .get(&pending.name)
-                    .into_iter()
-                    .flatten()
-                    .find(|method| Some(method.target) == target)
-                    .map_or(pending.name, |method| method.owner);
-                return self.type_member(pending, self.symbols.spelling(owner));
+                let owner = self.symbols.spelling(pending.name);
+                return self.type_member_called(pending, owner, TypeMemberKind::Value);
             }
             CallMismatch::Count {
                 parameter_count,
@@ -980,9 +989,63 @@ impl Checker<'_> {
         self.argument_mismatch(module, error, passed, at - 1)
     }
 
-    fn type_member(&self, pending: &PendingMethod, owner: &str) -> PassError {
+    /// The member that `pending` calls on a value, if no value can be its
+    /// receiver.
+    fn type_member(
+        &self,
+        pending: &PendingMethod,
+        misfit: &CallMismatch,
+        target: Option<Symbol>,
+    ) -> Option<TypeMember> {
+        let is_receiver_wrong = matches!(
+            misfit,
+            CallMismatch::TypeMember
+                | CallMismatch::Count { .. }
+                | CallMismatch::Argument { at: 0, .. }
+        );
+        if pending.reach == Reach::Type || !is_receiver_wrong {
+            return None;
+        }
+        let method = self
+            .methods
+            .get(&pending.name)?
+            .iter()
+            .find(|method| Some(method.target) == target)?;
+        let View::Function(parameters, _) = method.scheme.ty.view() else {
+            return None;
+        };
+        let kind = match parameters.first().map(|receiver| receiver.view()) {
+            None => TypeMemberKind::Value,
+            Some(View::Var(_) | View::Rigid(_)) => return None,
+            Some(View::Named(receiver, _)) if receiver == method.owner => return None,
+            Some(_) => TypeMemberKind::Function,
+        };
+        Some(TypeMember {
+            owner: method.owner,
+            kind,
+        })
+    }
+
+    fn type_member_called(
+        &self,
+        pending: &PendingMethod,
+        owner: &str,
+        kind: TypeMemberKind,
+    ) -> PassError {
         let member = self.symbols.text(pending.name);
-        let message = format!("`{owner}.{member}` is a value, not a method");
+        let (noun, help, use_) = match kind {
+            TypeMemberKind::Value => (
+                "value",
+                format!("write it without a receiver: `{owner}.{member}`"),
+                format!("this reads `{member}` from a `{owner}`"),
+            ),
+            TypeMemberKind::Function => (
+                "function",
+                format!("call it on the type: `{owner}.{member}(…)`"),
+                format!("this calls `{member}` on a `{owner}`"),
+            ),
+        };
+        let message = format!("`{owner}.{member}` is a {noun}, not a method");
         let at = ModuleSite {
             module: pending.module,
             span: pending.span,
@@ -990,7 +1053,7 @@ impl Checker<'_> {
         let error = failure(at.module, at.span, message);
         let Some(Requirement { definition, .. }) = pending.required_by else {
             return if names_member(pending) {
-                error.help(format!("write it without a receiver: `{owner}.{member}`"))
+                error.help(help)
             } else {
                 error.note(format!("this operator calls `{member}`"))
             };
@@ -998,11 +1061,7 @@ impl Checker<'_> {
         let definition = self.symbols.spelling(definition);
         let error = error.note(format!("`{definition}` needs `{member}` to be a method"));
         match pending.origin {
-            Some(origin) if origin != at => error.also(
-                origin.module,
-                origin.span,
-                format!("this reads `{member}` from a `{owner}`"),
-            ),
+            Some(origin) if origin != at => error.also(origin.module, origin.span, use_),
             _ => error,
         }
     }

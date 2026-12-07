@@ -1,0 +1,7 @@
+error: `Box.of_nat` is a function, not a method
+ --> a_function_of_a_type_is_not_called_on_a_value.fn:7:9
+  |
+7 | f(b) -> b.of_nat(3)
+  |         ^^^^^^^^^^^
+  |
+  = help: call it on the type: `Box.of_nat(…)`
