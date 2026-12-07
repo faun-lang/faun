@@ -2,138 +2,47 @@
 
 This note owns the standard containers: `List`, the hashed `Map` and `Set`,
 the ordered `SortedMap` and `SortedSet`, and how a key states its parts
-through `hash_into`. Each container is ordinary Faun in the standard
-library (`list.fn`, `map.fn`, `set.fn`, `sorted_map.fn`, `sorted_set.fn`);
-none is built into the compiler. The full list of methods is in the
-[standard library README](../../crates/frontend/std/README.md).
+through `hash_into`. Each container is ordinary Faun in the
+[standard library](../../crates/frontend/std/) (`list.fn`, `map.fn`,
+`set.fn`, `sorted_map.fn`, `sorted_set.fn`). None is built into the
+compiler, and the compiler recognizes nothing about a list by its name.
+Each file's signatures and `expect` lines state its methods.
 
-## Lists
+## The containers
 
-`List(a)` is declared `[Nil, Cons(a, List(a))]`, and written with brackets:
-`[1, 2, 3]`. A literal may end with a tail, `[x, *xs]`, which builds exactly
-what the same pattern destructures. A pattern's rest may come first, so
-`[*_, a, b]` matches the last two, and may be unnamed, `[a, b, *]`.
-
-`sort` is a stable merge sort by the element's `cmp`, and `sort_on` by a
-key's. A lookup that can miss returns a structural tag, so a caller's own
-failures join it in one row ([tags](tags.md)):
-
-```ruby
-expect [1, 2, 3].get(5) == Err(OutOfBounds)
-expect [0].drop(1).first() == Err(Empty)
-expect [1, 2, 3].find(|x| x > 5) == Err(NotFound)
-expect [1, 2, 3].set(5, 9) == Err(OutOfBounds)
-expect [1, 2, 3].put(5, 9) == [1, 2, 3]
-```
-
-`update(index, change)` changes an element by a function, and returns the
-list unchanged where there is no such element, as `put` does. `swap(index,
-value)` returns an element and stores `value` in its place. It consumes
-everything it is passed exactly once, so a list may contain open files or
-sockets and a program can still remove one:
-
-```ruby
-expect [1, 2, 3].update(1, |x| x * 10) == [1, 20, 3]
-expect [1, 2, 3].update(5, |x| x * 10) == [1, 2, 3]
-expect [1, 2, 3].swap(1, 9) == (2, [1, 9, 3])
-expect [1, 2, 3].swap(5, 9) == (9, [1, 2, 3])
-```
-
-The compiler recognizes nothing about a list by its name. How a list is
-laid out, and when one is written in place, is in
-[memory](../machine/memory.md).
-
-## Map and Set
-
-`Map(k, v)` is a persistent hash map, and `Set(k)` is a map with empty
-values. Both keep their entries in insertion order: `to_list`, `keys`,
-`values` and `fold` return entries in the order keys were first inserted.
-Inserting a key that is present changes its value and keeps its position.
-
-```ruby
-m : Map(Str, Nat)
-m = Map.of_list([("a", 1), ("b", 2), ("c", 3)])
-
-expect m.get("z") == Err(Missing)
-expect m.insert("a", 9).keys() == ["a", "b", "c"]
-expect m.remove("a").insert("a", 9).keys() == ["b", "c", "a"]
-```
-
-`update_or(key, missing, change)` updates a key as Python's `defaultdict`
-does:
-
-```ruby ignore
-counts = counts.update_or(word, 0, |count| count + 1)
-```
-
-Two maps or sets are equal where they contain the same entries, in any
-order. Equality is by lookup, linear in the size.
-
-## SortedMap and SortedSet
-
-`SortedMap(k, v)` and `SortedSet(k)` are AVL trees ordered by the key's
-`cmp`, for keys that must be read in order. Lookup, insertion and removal
-take time logarithmic in the size, in the worst case. `to_list`, `keys` and
-`fold` return entries in ascending key order, and two sorted maps are equal
-where their ascending entries are. `len` walks the tree.
-
-## Building a container
-
-A container is built from a list by a function of the container, so the
-caller names which. `Map` and `SortedMap` each have `of_list(entries)`,
-`grouped(values, key)`, which collects values by a key, and
-`counted(values)`, which counts occurrences as Python's `Counter` does:
-
-```ruby
-expect Map.counted(["a", "b", "a"]).to_list() == [("a", 2), ("b", 1)]
-expect SortedMap.counted(["b", "a", "b"]).to_list() == [("a", 1), ("b", 2)]
-groups = Map.grouped([1, 2, 3, 4, 5], |n| n % 2)
-expect groups.to_list() == [(1, [1, 3, 5]), (0, [2, 4])]
-```
-
-`Set` and `SortedSet` have `of_list`.
-
-## Writing a container
-
-A container's `to_str` writes it as the call that builds it, with its
-entries in the order `to_list` returns them. It requires only that the keys
-and values have `to_str`.
-
-```ruby
-expect "${Map.of_list([("b", 2), ("a", 1)])}" == "Map.of_list([(\"b\", 2), (\"a\", 1)])"
-expect "${SortedSet.of_list([3, 1])}" == "SortedSet.of_list([1, 3])"
-expect Map.counted([0].drop(1)).to_str() == "Map.of_list([])"
-```
+- **`List(a)`** is declared `[Nil, Cons(a, List(a))]` and written with
+  brackets, `[1, 2, 3]`. How a list is laid out, and when one is written in
+  place, is in [memory](../machine/memory.md).
+- **A lookup that can miss** returns a structural tag, `Err(OutOfBounds)`,
+  `Err(Empty)`, `Err(NotFound)` or `Err(Missing)`, so a caller's own
+  failures join it in one row ([tags](tags.md)).
+- **`swap(index, value)`** returns an element and stores `value` in its
+  place. It consumes everything it is passed exactly once, so a list may
+  contain open files or sockets and a program can still remove one.
+- **`Map(k, v)`** is a persistent hash map, and `Set(k)` is a map with
+  empty values. Every observation of one is in insertion order. Inserting a
+  key that is present changes its value and keeps its position. Two maps or
+  sets are equal where they contain the same entries, in any order.
+  Equality is by lookup, linear in the size.
+- **`SortedMap(k, v)` and `SortedSet(k)`** are AVL trees ordered by the
+  key's `cmp`. Lookup, insertion and removal are logarithmic in the worst
+  case. Every observation is in ascending key order. `len` walks the tree.
+- **A container is built from a list by a function of the container**:
+  `Map.of_list(entries)`, `SortedMap.counted(values)`,
+  `Map.grouped(values, key)`.
+- **A container's `to_str`** writes it as the call that builds it,
+  `Map.of_list([("b", 2), ("a", 1)])`, with its entries in the order
+  `to_list` returns them.
 
 ## Hashing
 
 A key states its parts through `hash_into : (T, h) -> h`, generic over any
-hasher. `Hasher(h)` is an alias for a type with two methods and
-nothing more:
-
-```ruby ignore
-Hasher(h) = where
-  h.write_u64 : (h, U64) -> h,
-  h.write_bytes : (h, List(U8)) -> h
-```
-
-So a key can write to a hasher but never read a digest from one. The
-numbers, `Bool`, `Str` and `List` define `hash_into`, and a tuple or a
-closed record has one that writes its members. A declared type derives the
-structural one by writing its signature with no body, or writes its own:
-
-```ruby
-Point : {x: Nat, y: Nat}.(
-  equals : (Point, Point) -> Bool
-  hash_into : (Point, h) -> h where Hasher(h)
-)
-
-Celsius : Int.(
-  equals : (Celsius, Celsius) -> Bool
-  hash_into : (Celsius, h) -> h where Hasher(h)
-  hash_into(Celsius(degrees), hasher) -> degrees.hash_into(hasher)
-)
-```
+hasher. `Hasher(h)` is an alias for a type with two methods, `write_u64`
+and `write_bytes`, and nothing more. So a key can write to a hasher but
+never read a digest from one. The numbers, `Bool`, `Str` and `List` define
+`hash_into`. A tuple or a closed record has one that writes its members. A
+declared type derives the structural one or writes its own
+([methods](../forms/methods.md)).
 
 `Map` and `Set` use the standard library's hasher, `Mixer`. The standard
 package exports `Mixer` as a type only, so a generic signature over a map
@@ -153,14 +62,6 @@ policy's value beside its entries, and the policy's type resolves each call
 statically.
 
 ```ruby ignore
-CaseFold : {}.(
-  same : (CaseFold, Str, Str) -> Bool
-  same(_, a, b) -> folded(a) == folded(b)
-
-  feed : (CaseFold, Str, h) -> h where Hasher(h)
-  feed(_, key, hasher) -> folded(key).hash_into(hasher)
-)
-
 KeyHash(p, k) = where
   p.same : (p, k, k) -> Bool,
   p.feed : (p, k, Mixer) -> Mixer
@@ -322,11 +223,6 @@ only, so a heap that returns the largest first wraps its keys. A wrapper
 suits a value that means something different everywhere, an `Email` and not
 a `Str`. For a comparison only one container needs, the undecided recourse
 is a policy.
-
-## History
-
-- **2026-10-01:** containers taking a policy were drafted.
-- **2026-11-05:** `Map`, `Set`, `SortedMap` and `SortedSet` gained `to_str`.
 
 ## Related
 
