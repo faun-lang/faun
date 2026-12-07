@@ -2,12 +2,12 @@
 
 The board's processor is an Arm Cortex-M0+, which runs Armv6-M Thumb code
 with no operating system. [`faun-thumb`](../../thumb) generates the code, and
-would for another board with such a processor. `src/image.rs` adds what is
-this board's own: the vectors, the start of the program, and where everything
-goes in memory.
+would for another board with such a processor. This crate adds what is this
+board's own: the vectors, the start of the program, and where everything goes
+in memory.
 
 A program gets the board's light, eight of its pins and a timer. All are Faun
-code in `targets/armv6m-mkr1010/host.fn`, over routines that read or write one
+code in the target's host module, over routines that read or write one
 register at 8, 16 or 32 bits, and one that sleeps until an interrupt is
 pending. Only that module can call them.
 
@@ -25,15 +25,9 @@ pins and the timer use, either.
 
 ## Pins and waiting
 
-```faun
-import std.host {Pull.*, Source.*}
-
-switch = host.pins.d0.input!(Up)
-host.wait!([Changed(switch, Moved), After(500, Nothing)])
-```
-
+[`button.fn`](../../frontend/examples/mkr1010/button.fn) is an example.
 `host.wait!` sleeps until one of its sources is ready and returns the value
-beside it. A pin that changes while the program is busy is ready at the next
+paired with it. A pin that changes while the program is busy is ready at the next
 wait, once, however often it changed.
 
 No interrupt runs a handler. Interrupts stay masked, which still lets one end
@@ -45,7 +39,7 @@ come back to `host.wait!`.
 The eight pins are those Arduino documents for interrupts, less the light's
 and pin 9. Each has an interrupt line of its own, so any of them can be waited
 for together. **Their signals are 3.3 volts.** A pin is not a resource: a
-program can make one an output while it still has it as an input.
+program can set one as an output while it still has it as an input.
 
 ## Loading a program
 
@@ -78,7 +72,7 @@ serial port belongs to a group, `dialout` on most distributions.
 | memory, from its start  | the stack, which grows down to the start |
 | memory, above the stack | the globals, copied from flash           |
 | memory, above those     | the heap                                 |
-| the last word of memory | what asks the loader to stay             |
+| the last word of memory | the request for the loader to stay       |
 
 With the stack lowest, running out of it faults rather than overwriting the
 globals or the heap. A program without recursion keeps exactly the stack its
