@@ -56,3 +56,20 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: nix develop .#nes --command cargo nextest run -p faun --test nes --run-ignored all
+
+  # What the Windows target builds, run on Windows. Wine runs it on Linux, in
+  # the flake's `windows` shell, and forgives some of what Windows does not.
+  windows:
+    runs-on: windows-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    steps:
+      # Faun reads a line's end as one byte.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test --locked -p faun-x86-64-windows
+      - run: cargo test --locked -p faun --test windows

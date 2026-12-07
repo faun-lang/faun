@@ -4,7 +4,7 @@
 use faun_core::ir::DataId;
 use faun_x86_64::{
     Alu, Condition, Emitter, MemoryWidth, Operation, ProgramUses, Reg, RegisterWidth,
-    ShiftDirection, System,
+    ShiftDirection, Start, System,
 };
 
 use crate::vdso;
@@ -65,7 +65,8 @@ impl System for Linux {
         syscall_number(routine)
     }
 
-    fn start(&mut self, uses: ProgramUses, out: &mut Emitter) -> u32 {
+    fn start(&mut self, start: &Start<'_>, out: &mut Emitter) -> u32 {
+        let uses = start.uses;
         if uses.clock
             && let Some(slot) = self.vdso
         {
@@ -180,7 +181,7 @@ impl System for Linux {
                 out.forget(Reg::Rsi);
                 out.forget(Reg::R10);
             }
-            Operation::OpenAt { flags, mode } => {
+            Operation::OpenAt { flags, mode, .. } => {
                 // `openat2`'s `how` holds the flags, the mode for a created
                 // file, and that the path resolves beneath the working
                 // directory. Pushing each first leaves its source unchanged.

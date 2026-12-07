@@ -151,6 +151,23 @@
               pkgs.mesen
             ];
           };
+          # Runs Windows programs, for the tests that start one and for `faun
+          # run --target x86_64-windows`. The prefix is the tests' own, so
+          # that they neither read nor change one a person uses.
+          windows = pkgs.mkShell {
+            packages = tools ++ [
+              pkgs.python3
+              pkgs.wine64Packages.minimal
+            ];
+            WINEDEBUG = "-all";
+            WINEDLLOVERRIDES = "mscoree,mshtml=";
+            shellHook = ''
+              export WINEPREFIX=$PWD/target/wine
+              unset DISPLAY WAYLAND_DISPLAY
+              mkdir -p $WINEPREFIX
+              wineboot --init >/dev/null 2>&1
+            '';
+          };
           # What writes a program to an Arduino MKR WiFi 1010.
           mkr1010 = pkgs.mkShell {
             packages = tools ++ [

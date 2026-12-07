@@ -38,8 +38,8 @@ Dir.read_only : Dir -> ReadDir                     # pure attenuation
   before the host is called, as `[Escapes, InvalidName]`. The check is Faun
   code, shared by every target.
 - Symlinks can't escape either. Linux uses `openat2` with `RESOLVE_BENEATH`.
-  WASI enforces it itself. Windows resolves relative to a directory handle and
-  checks the final path. A target that can't confine symlinks, such as sim65,
+  WASI enforces it itself. Windows opens relative to a directory handle and
+  refuses a path through any link. A target that can't confine symlinks, such as sim65,
   treats them as unsupported. It never weakens the rule.
 - **Names that Windows can't create** (`CON`, `aux.txt`, names with a trailing
   dot or space, `:`) are rejected as `InvalidName` on Windows only. The
