@@ -30,6 +30,8 @@ syntax shown on purpose, marks its fence `` ```ruby ignore ``.
 - [Dependent types](dependent-types.md): why Faun leaves them out
 - [Indexed types](indexed-types.md): types that carry a length or a tag,
   between Faun's types and dependent ones, left open
+- [Concurrency](concurrency.md): workers, interrupts and a parallel map, with
+  nothing shared between them, left open
 - [Anti-features](anti-features.md): everything left out, each linked to its
   owner
 

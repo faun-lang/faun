@@ -87,5 +87,5 @@ repeated here.
 These are open rather than rejected:
 
 - a foreign-function interface
-- concurrency
+- concurrency ([concurrency](concurrency.md))
 - indexed types ([indexed types](indexed-types.md))
