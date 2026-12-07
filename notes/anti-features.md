@@ -64,8 +64,8 @@ links the note that owns the reason and the recourse.
 ## Metaprogramming
 
 - No macros, no runtime reflection, and no general compile-time
-  metaprogramming. Derived members (`equals`, `cmp`, `to_str`, `hash_into`)
-  are requested by a signature with no body ([methods](forms/methods.md)).
+  metaprogramming. A derived member is requested by a signature with no
+  body ([methods](forms/methods.md)).
 
 ## Modules
 
