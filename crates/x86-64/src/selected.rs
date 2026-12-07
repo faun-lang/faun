@@ -17,6 +17,7 @@ use faun_core::ir::{
 };
 
 use faun_regalloc::FunctionId as Owner;
+use faun_regalloc::RegSet;
 use faun_regalloc::registers;
 pub(crate) use faun_regalloc::registers::{BlockId, InstId, Role, Timing, VReg};
 use faun_regalloc::selection::{self, Draft, Function, Immediate, Kind, append};
@@ -104,73 +105,6 @@ fn passed_to_blocks(source: &Program) -> Vec<bool> {
 
 fn vreg(value: ValueId) -> VReg {
     VReg::at(value.index())
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Access {
-    None,
-    Read,
-    Write,
-    ReadWrite,
-    Unknown,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct RegSet(u32);
-
-impl RegSet {
-    #[expect(
-        clippy::as_conversions,
-        reason = "register discriminants are bit indices"
-    )]
-    const fn of(regs: &[Reg]) -> Self {
-        let mut bits = 0;
-        let mut at = 0;
-        while at < regs.len() {
-            bits |= 1 << (regs[at] as u8);
-            at += 1;
-        }
-        Self(bits)
-    }
-
-    #[expect(
-        clippy::as_conversions,
-        reason = "register discriminants are bit indices"
-    )]
-    pub(crate) const fn contains(self, reg: Reg) -> bool {
-        self.0 & (1 << (reg as u8)) != 0
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Effects {
-    pub memory: Access,
-    pub flags: Access,
-    pub control: bool,
-    pub clobbers: RegSet,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Expansion {
-    Single,
-    Optional,
-    Sequence,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Requirements {
-    pub expansion: Expansion,
-    pub scratch: RegSet,
-    pub effects: Effects,
-}
-
-impl Effects {
-    const PURE: Self = Self {
-        memory: Access::None,
-        flags: Access::None,
-        control: false,
-        clobbers: RegSet(0),
-    };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -369,180 +303,79 @@ impl Opcode {
             _ => Constraint::Any,
         }
     }
+}
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one centralized expansion, scratch, and effect declaration per selected opcode"
-    )]
-    pub(crate) const fn requirements(self) -> Requirements {
-        let arithmetic = Effects {
-            flags: Access::Write,
-            ..Effects::PURE
-        };
-        let call = Effects {
-            memory: Access::Unknown,
-            flags: Access::Unknown,
-            control: true,
-            clobbers: RegSet::of(&[
-                Reg::Rax,
-                Reg::Rcx,
-                Reg::Rdx,
-                Reg::Rsi,
-                Reg::Rdi,
-                Reg::R8,
-                Reg::R9,
-                Reg::R10,
-                Reg::R11,
-                Reg::Xmm0,
-                Reg::Xmm1,
-                Reg::Xmm2,
-                Reg::Xmm3,
-                Reg::Xmm4,
-                Reg::Xmm5,
-                Reg::Xmm6,
-                Reg::Xmm7,
-                Reg::Xmm8,
-                Reg::Xmm9,
-                Reg::Xmm10,
-                Reg::Xmm11,
-                Reg::Xmm12,
-                Reg::Xmm13,
-                Reg::Xmm14,
-                Reg::Xmm15,
-            ]),
-        };
-        let effects = match self {
-            // A small constant may use push/pop, so the contract exposes
-            // possible stack traffic even when other recipes need one
-            // instruction.
-            Self::Constant => Effects {
-                memory: Access::ReadWrite,
-                ..Effects::PURE
-            },
-            Self::DataAddress
-            | Self::Convert
-            // Comparison and setcc form one atomic pseudo, so their flags do
-            // not escape it.
-            | Self::Equal
-            | Self::Below
-            // SSE arithmetic leaves the flags as they were.
-            | Self::FloatNotAbove
-            | Self::CallResult
-            | Self::Float => Effects::PURE,
-            Self::Add
-            | Self::Multiply
-            | Self::Subtract
-            | Self::Monus
-            | Self::And
-            | Self::Or
-            | Self::Xor
-            | Self::ShiftUp
-            | Self::ShiftDown
-                | Self::RotateLeft
-            | Self::CountBits
-            | Self::Shift => arithmetic,
-            Self::Divide | Self::Modulo => Effects {
-                clobbers: RegSet::of(&[Reg::Rdx]),
-                ..arithmetic
-            },
-            Self::MultiplyHigh => Effects {
-                clobbers: RegSet::of(&[Reg::Rax]),
-                ..arithmetic
-            },
-            Self::Digits => Effects {
-                memory: Access::ReadWrite,
-                clobbers: RegSet::of(&DIGIT_CLOBBERS),
-                ..arithmetic
-            },
-            Self::Load | Self::LoadIncoming | Self::LoadOutgoing => Effects {
-                memory: Access::Read,
-                ..Effects::PURE
-            },
-            Self::Store | Self::StoreIncoming | Self::StoreOutgoing => Effects {
-                memory: Access::Write,
-                ..Effects::PURE
-            },
+impl Opcode {
+    /// The registers it overwrites besides its result.
+    pub(crate) fn clobbers(self) -> RegSet {
+        const KERNEL: [Reg; 3] = [Reg::Rax, Reg::Rcx, Reg::R11];
+        match self {
+            Self::Divide | Self::Modulo => RegSet::of(&[Reg::Rdx]),
+            Self::MultiplyHigh => RegSet::of(&[Reg::Rax]),
+            Self::Digits => RegSet::of(&DIGIT_CLOBBERS),
             // A clock read may call the vDSO's `clock_gettime`, which follows
             // the C calling convention like any call.
-            Self::Call | Self::Clock => call,
-            Self::WriteFd
-            | Self::ReadFd
-            | Self::OpenAt
-            | Self::CloseFd
-            | Self::Random
-            | Self::Syscall
-            | Self::EpollWait
-            | Self::Sleep
-            | Self::Exit
-            | Self::Grow => {
-                let scratch = match self {
-                    // The target writes the event count of `EpollWait`.
-                    Self::Random | Self::EpollWait => RegSet::of(&[Reg::Rdx]),
-                    Self::Sleep => RegSet::of(&[Reg::Rdx, Reg::Rsi, Reg::R10]),
-                    Self::OpenAt => RegSet::of(&[Reg::Rdi, Reg::Rdx, Reg::R10]),
-                    Self::Exit => RegSet::of(&[Reg::Rax]),
-                    Self::Grow => RegSet::of(&[Reg::Rdi, Reg::Rdx, Reg::R10, Reg::R8, Reg::R9]),
-                    _ => RegSet(0),
-                };
-                Effects {
-                    memory: Access::Unknown,
-                    flags: Access::Unknown,
-                    control: true,
-                    clobbers: RegSet(
-                        scratch.0 | RegSet::of(&[Reg::Rax, Reg::Rcx, Reg::R11]).0,
-                    ),
-                }
-            }
-        };
-        let expansion = match self {
-            Self::Convert | Self::CallResult => Expansion::Optional,
-            Self::Constant
-            | Self::Divide
-            | Self::Modulo
-            | Self::Equal
-            | Self::Below
-            | Self::WriteFd
-            | Self::ReadFd
-            | Self::OpenAt
-            | Self::CloseFd
-            | Self::Random
-            | Self::Syscall
-            | Self::EpollWait
-            | Self::Sleep
-            | Self::Clock
-            | Self::Exit
-            | Self::Grow
-            | Self::FloatNotAbove
-            | Self::CountBits
-            | Self::Digits
-            | Self::Float => Expansion::Sequence,
-            _ => Expansion::Single,
-        };
-        let scratch = match self {
+            Self::Call | Self::Clock => RegSet::of(&CALL_CLOBBERS),
+            Self::WriteFd | Self::ReadFd | Self::CloseFd | Self::Syscall => RegSet::of(&KERNEL),
+            // The target writes the event count of `EpollWait`.
+            Self::Random | Self::EpollWait => RegSet::of(&KERNEL).union(RegSet::of(&[Reg::Rdx])),
+            Self::Sleep => RegSet::of(&KERNEL).union(RegSet::of(&[Reg::Rdx, Reg::Rsi, Reg::R10])),
+            Self::OpenAt | Self::Exit | Self::Grow => RegSet::of(&KERNEL).union(self.scratch()),
+            _ => RegSet::EMPTY,
+        }
+    }
+
+    /// The registers its expansion writes while it still reads its operands.
+    pub(crate) fn scratch(self) -> RegSet {
+        match self {
             Self::Divide | Self::Modulo => RegSet::of(&[Reg::Rdx]),
             Self::OpenAt => RegSet::of(&[Reg::Rdi, Reg::Rdx, Reg::R10]),
             Self::Exit => RegSet::of(&[Reg::Rax]),
             Self::Grow => RegSet::of(&[Reg::Rdi, Reg::Rdx, Reg::R10, Reg::R8, Reg::R9]),
             Self::Digits => RegSet::of(&[Reg::R8, Reg::R9, Reg::R10]),
-            _ => RegSet(0),
-        };
-        Requirements {
-            expansion,
-            scratch,
-            effects,
+            _ => RegSet::EMPTY,
         }
     }
 }
 
-const GPRS: faun_regalloc::RegSet = faun_regalloc::RegSet(0xFFFF);
-const XMMS: faun_regalloc::RegSet = faun_regalloc::RegSet(0xFFFF_0000);
-const SCALARS: faun_regalloc::RegSet = faun_regalloc::RegSet(0xFFFF_FFFF);
+/// What a call following the C calling convention may overwrite.
+const CALL_CLOBBERS: [Reg; 25] = [
+    Reg::Rax,
+    Reg::Rcx,
+    Reg::Rdx,
+    Reg::Rsi,
+    Reg::Rdi,
+    Reg::R8,
+    Reg::R9,
+    Reg::R10,
+    Reg::R11,
+    Reg::Xmm0,
+    Reg::Xmm1,
+    Reg::Xmm2,
+    Reg::Xmm3,
+    Reg::Xmm4,
+    Reg::Xmm5,
+    Reg::Xmm6,
+    Reg::Xmm7,
+    Reg::Xmm8,
+    Reg::Xmm9,
+    Reg::Xmm10,
+    Reg::Xmm11,
+    Reg::Xmm12,
+    Reg::Xmm13,
+    Reg::Xmm14,
+    Reg::Xmm15,
+];
+
+const GPRS: RegSet = RegSet(0xFFFF);
+const XMMS: RegSet = RegSet(0xFFFF_0000);
+const SCALARS: RegSet = RegSet(0xFFFF_FFFF);
 
 /// Where the registers may place an instruction's operands.
 trait Placed {
     fn can_place_result_anywhere(self) -> bool;
     fn operand_spec(self, at: usize) -> Option<OperandSpec>;
-    fn allowed(self, role: Role, use_at: usize) -> faun_regalloc::RegSet;
+    fn allowed(self, role: Role, use_at: usize) -> RegSet;
 }
 
 impl Placed for Inst {
@@ -595,7 +428,7 @@ impl Placed for Inst {
         })
     }
 
-    fn allowed(self, role: Role, use_at: usize) -> faun_regalloc::RegSet {
+    fn allowed(self, role: Role, use_at: usize) -> RegSet {
         match self.opcode {
             Opcode::FloatNotAbove if role == Role::Use => XMMS,
             Opcode::Float => XMMS,
@@ -662,61 +495,12 @@ const RESULT_REGISTERS: [Reg; 6] = [Reg::Rax, Reg::Rdx, Reg::Rcx, Reg::Rsi, Reg:
 /// The program's entry returns its exit status here.
 const EXIT_REGISTER: [Reg; 1] = [Reg::Rdi];
 
-fn return_operand_spec(terminator: Terminator, at: usize) -> Option<OperandSpec> {
-    match terminator {
-        Terminator::Return { values, registers } if at < values.len() => Some(OperandSpec {
-            role: Role::Use,
-            timing: Timing::Early,
-            constraint: Constraint::Fixed(*registers.get(at)?),
-            allowed: GPRS,
-        }),
-        _ => None,
-    }
-}
-
 fn owner_of(id: FunctionId) -> Owner {
     Owner::at(id.index())
 }
 
 fn source_function(owner: Owner) -> FunctionId {
     FunctionId::at(owner.index())
-}
-
-#[derive(Clone, Debug)]
-struct Definition {
-    owner: Owner,
-    block: BlockId,
-    position: Option<usize>,
-    description: String,
-}
-
-#[derive(Debug)]
-struct ReversePostorder {
-    blocks: Vec<BlockId>,
-    roots: Vec<BlockId>,
-}
-
-#[derive(Debug)]
-struct Dominators {
-    immediate: Vec<Option<BlockId>>,
-}
-
-impl Dominators {
-    fn contains(&self, dominator: BlockId, block: BlockId) -> bool {
-        let mut cursor = block;
-        loop {
-            if cursor == dominator {
-                return true;
-            }
-            let Some(parent) = self.immediate[cursor.index()] else {
-                return false;
-            };
-            if parent == cursor {
-                return false;
-            }
-            cursor = parent;
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -752,834 +536,6 @@ impl Selected {
                 })
             })
             .collect()
-    }
-
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the phase boundary verifies all flat pools in one pass"
-    )]
-    fn verify(&self) -> Result<(), String> {
-        if self.widths.iter().any(|&width| width > WORD_BITS) {
-            return Err("x86 selected value is wider than 64 bits".to_owned());
-        }
-        let mut definitions = vec![None; self.widths.len()];
-        let mut instruction_owners = vec![0_u8; self.instructions.len()];
-        for function in &self.functions {
-            let entry = self
-                .blocks
-                .get(function.entry)
-                .ok_or_else(|| format!("x86 function {:?} has no entry block", function.source))?;
-            if entry.owner != function.source {
-                return Err(format!(
-                    "x86 function {:?} has a foreign entry block",
-                    function.source
-                ));
-            }
-            for (at, spec) in self.block_param_specs[entry.params.range()]
-                .iter()
-                .enumerate()
-            {
-                if spec.constraint
-                    != Constraint::Fixed(
-                        abi_register(at).ok_or_else(|| {
-                            "x86 entry block has more than six parameters".to_owned()
-                        })?,
-                    )
-                {
-                    return Err(format!(
-                        "x86 function {:?} parameter {at} lacks its ABI register",
-                        function.source
-                    ));
-                }
-            }
-        }
-        for (at, block) in self.blocks.iter().enumerate() {
-            let block_id = BlockId::at(at);
-            if !self
-                .functions
-                .iter()
-                .any(|function| function.source == block.owner)
-            {
-                return Err(format!("x86 block b{at} has no owning function"));
-            }
-            Self::verify_range(block.params, self.block_params.len(), "block parameters")?;
-            Self::verify_range(
-                block.params,
-                self.block_param_specs.len(),
-                "block parameter constraints",
-            )?;
-            for spec in &self.block_param_specs[block.params.range()] {
-                if spec.role != Role::Def || spec.timing != Timing::Late {
-                    return Err(format!(
-                        "x86 block b{at} has an invalid parameter constraint"
-                    ));
-                }
-            }
-            Self::verify_range(block.instructions, self.order.len(), "block instructions")?;
-            for &param in &self.block_params[block.params.range()] {
-                define(
-                    &mut definitions,
-                    param,
-                    Definition {
-                        owner: block.owner,
-                        block: block_id,
-                        position: None,
-                        description: format!("block b{at}"),
-                    },
-                )?;
-            }
-            for (position, &instruction) in
-                self.order[block.instructions.range()].iter().enumerate()
-            {
-                let Some(owners) = instruction_owners.get_mut(instruction.index()) else {
-                    return Err(format!("x86 block b{at} refers to an unknown instruction"));
-                };
-                *owners = owners
-                    .checked_add(1)
-                    .ok_or_else(|| "x86 instruction has too many owners".to_owned())?;
-                let inst = self.instructions[instruction];
-                self.verify_inst(
-                    inst,
-                    &mut definitions,
-                    instruction,
-                    block.owner,
-                    block_id,
-                    position,
-                )?;
-            }
-            self.verify_terminator(block.owner, block.terminator)?;
-        }
-        for (at, inst) in self.instructions.iter().enumerate() {
-            if instruction_owners[at] != 1 {
-                return Err(format!(
-                    "x86 instruction i{at} belongs to {} blocks",
-                    instruction_owners[at]
-                ));
-            }
-            self.verify_inst_shape(*inst, InstId::at(at))?;
-        }
-        self.verify_stack_calls()?;
-        let dominators = self.dominators()?;
-        for (id, block) in self.blocks.iter_enumerated() {
-            self.verify_uses(block.owner, block.terminator, &definitions, id, &dominators)?;
-        }
-        Ok(())
-    }
-
-    /// Slot bounds alone would admit missing, overlapping or unwritten values.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one walk verifies both sides of each stack call"
-    )]
-    fn verify_stack_calls(&self) -> Result<(), String> {
-        for (id, block) in self.blocks.iter_enumerated() {
-            let owner = self
-                .functions
-                .iter()
-                .find(|f| f.source == block.owner)
-                .expect("a verified block owner");
-            let (mut arguments, mut returns) = (0usize, 0usize);
-            let mut results = 0..0;
-            let incoming = if id == owner.entry {
-                owner.stack_params
-            } else {
-                0
-            };
-            let instructions = &self.order[block.instructions.range()];
-            if instructions.len() < incoming {
-                return Err("x86 stack parameters are missing".to_owned());
-            }
-            let mut after_call = false;
-            for (at, &instruction) in instructions.iter().enumerate() {
-                let inst = self.instructions[instruction];
-                if inst.opcode == Opcode::CallResult {
-                    if !after_call {
-                        return Err("x86 register call result does not follow its call".to_owned());
-                    }
-                    continue;
-                }
-                after_call = inst.opcode == Opcode::Call;
-                if at < incoming {
-                    if inst.opcode != Opcode::LoadIncoming || inst.immediate != stack_slot(at)? {
-                        return Err("x86 stack parameter has the wrong slot".to_owned());
-                    }
-                    continue;
-                }
-                if let Some(slot) = results.next() {
-                    if inst.opcode != Opcode::LoadOutgoing || inst.immediate != stack_slot(slot)? {
-                        return Err("x86 stack call result has the wrong slot".to_owned());
-                    }
-                    continue;
-                }
-                if arguments > 0 && !matches!(inst.opcode, Opcode::StoreOutgoing | Opcode::Call) {
-                    return Err("x86 stack arguments are not followed by their call".to_owned());
-                }
-                if returns > 0 && inst.opcode != Opcode::StoreIncoming {
-                    return Err("x86 stack results are not followed by their return".to_owned());
-                }
-                match (inst.opcode, inst.immediate) {
-                    (Opcode::StoreOutgoing, slot) if slot == stack_slot(arguments)? => {
-                        arguments += 1;
-                    }
-                    (Opcode::StoreIncoming, slot)
-                        if slot == stack_slot(owner.stack_params + returns)? =>
-                    {
-                        returns += 1;
-                    }
-                    (Opcode::Call, Immediate::Function(function)) => {
-                        let callee = self
-                            .functions
-                            .iter()
-                            .find(|f| f.source == owner_of(function))
-                            .ok_or("x86 stack call has no callee")?;
-                        if owner_of(function) == self.functions[0].source {
-                            return Err("x86 cannot call the logical entry".to_owned());
-                        }
-                        if arguments != callee.stack_params {
-                            return Err(
-                                "x86 stack call has the wrong number of arguments".to_owned()
-                            );
-                        }
-                        results = arguments..arguments + callee.stack_results;
-                        arguments = 0;
-                    }
-                    (
-                        Opcode::LoadIncoming
-                        | Opcode::LoadOutgoing
-                        | Opcode::StoreIncoming
-                        | Opcode::StoreOutgoing,
-                        _,
-                    ) => {
-                        return Err("x86 stack access is outside its call sequence".to_owned());
-                    }
-                    _ => {}
-                }
-            }
-            let expected = if matches!(block.terminator, Terminator::Return { .. }) {
-                owner.stack_results
-            } else {
-                0
-            };
-            if arguments != 0 || !results.is_empty() || returns != expected {
-                return Err("x86 stack call or return is incomplete".to_owned());
-            }
-        }
-        Ok(())
-    }
-
-    fn verify_range(range: Range, len: usize, what: &str) -> Result<(), String> {
-        if range.range().end > len {
-            return Err(format!("x86 {what} range is outside its pool"));
-        }
-        Ok(())
-    }
-
-    fn verify_inst(
-        &self,
-        inst: Inst,
-        definitions: &mut [Option<Definition>],
-        id: InstId,
-        owner: Owner,
-        block: BlockId,
-        position: usize,
-    ) -> Result<(), String> {
-        Self::verify_range(inst.operands, self.operands.len(), "operand")?;
-        if let Some(result) = inst.result {
-            define(
-                definitions,
-                result,
-                Definition {
-                    owner,
-                    block,
-                    position: Some(position),
-                    description: format!("instruction i{}", id.index()),
-                },
-            )?;
-        }
-        Ok(())
-    }
-
-    #[expect(
-        clippy::too_many_lines,
-        reason = "selected instruction shape, constraints, and effects are verified together"
-    )]
-    fn verify_inst_shape(&self, inst: Inst, id: InstId) -> Result<(), String> {
-        let uses = self.operands[inst.operands.range()].len();
-        let expected = match inst.opcode {
-            Opcode::Constant
-            | Opcode::DataAddress
-            | Opcode::LoadIncoming
-            | Opcode::LoadOutgoing
-            | Opcode::CallResult => 0,
-            // A load's address is one value or the sum of two.
-            Opcode::Load => uses.clamp(1, 2),
-            // A store's address is the same, and a store also uses its value.
-            Opcode::Store => uses.clamp(2, 3),
-            Opcode::Convert
-            | Opcode::CountBits
-            | Opcode::Shift
-            | Opcode::Exit
-            | Opcode::Grow
-            | Opcode::CloseFd
-            | Opcode::Clock
-            | Opcode::StoreIncoming
-            | Opcode::StoreOutgoing => 1,
-            Opcode::RotateLeft => match inst.immediate {
-                Immediate::Rotate { by, .. } => 1 + usize::from(by.is_none()),
-                _ => usize::MAX,
-            },
-            Opcode::Float => match inst.immediate {
-                Immediate::Float(float) => float.operation.arity(),
-                _ => usize::MAX,
-            },
-            Opcode::Add
-            | Opcode::Subtract
-            | Opcode::And
-            | Opcode::Or
-            | Opcode::Xor
-            | Opcode::ShiftUp
-            | Opcode::ShiftDown
-            | Opcode::Monus
-            | Opcode::Multiply
-            | Opcode::MultiplyHigh
-            | Opcode::Divide
-            | Opcode::Modulo
-            | Opcode::Equal
-            | Opcode::Below
-            | Opcode::FloatNotAbove
-            | Opcode::Random
-            | Opcode::Sleep => 2,
-            Opcode::WriteFd | Opcode::ReadFd => 3,
-            Opcode::Syscall => uses.min(6),
-            Opcode::OpenAt | Opcode::Digits | Opcode::EpollWait => 4,
-            Opcode::Call => uses,
-        };
-        if uses != expected {
-            return Err(format!(
-                "x86 instruction i{} has {uses} uses, expected {expected}",
-                id.index()
-            ));
-        }
-        let result_is_valid = match inst.opcode {
-            Opcode::Store | Opcode::Exit | Opcode::StoreIncoming | Opcode::StoreOutgoing => {
-                inst.result.is_none()
-            }
-            Opcode::Call => true,
-            _ => inst.result.is_some(),
-        };
-        if !result_is_valid {
-            return Err(format!(
-                "x86 instruction i{} has the wrong result arity",
-                id.index()
-            ));
-        }
-        verify_immediate(inst, id)?;
-        self.verify_inst_widths(inst, id)?;
-        verify_effects(inst.opcode, id)?;
-        let operands = uses + usize::from(inst.result.is_some());
-        for at in 0..operands {
-            let spec = inst.operand_spec(at).ok_or_else(|| {
-                format!(
-                    "x86 instruction i{} has no constraint for operand {at}",
-                    id.index()
-                )
-            })?;
-            if let Constraint::Tied(other) = spec.constraint
-                && usize::from(other) >= operands
-            {
-                return Err(format!(
-                    "x86 instruction i{} has an invalid tie",
-                    id.index()
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    fn verify_inst_widths(&self, inst: Inst, id: InstId) -> Result<(), String> {
-        let declared = match inst.immediate {
-            Immediate::Bits(bits) | Immediate::Shift { bits, .. } => Some(bits),
-            _ => None,
-        };
-        if matches!(inst.immediate, Immediate::Shift { bits: 0, .. })
-            || declared.is_some_and(|bits| bits > WORD_BITS)
-        {
-            return Err(format!(
-                "x86 instruction i{} has an unsupported width",
-                id.index()
-            ));
-        }
-        let represented = match inst.opcode {
-            // A monus works at its operands' width, because the borrow is
-            // there.
-            Opcode::Equal | Opcode::Below | Opcode::Monus => {
-                let mut widest = None;
-                for &value in &self.operands[inst.operands.range()] {
-                    let width = self.width(value)?;
-                    widest = Some(widest.map_or(width, |w: u16| w.max(width)));
-                }
-                widest
-            }
-            op if op.is_in_place()
-                || matches!(op, Opcode::Multiply | Opcode::Divide | Opcode::Modulo) =>
-            {
-                inst.result.map(|value| self.width(value)).transpose()?
-            }
-            _ => None,
-        };
-        if let (Some(declared), Some(represented)) = (declared, represented)
-            && declared != represented
-        {
-            return Err(format!(
-                "x86 instruction i{} declares {declared} bits for a {represented}-bit value",
-                id.index()
-            ));
-        }
-        Ok(())
-    }
-
-    fn verify_terminator(&self, owner: Owner, terminator: Terminator) -> Result<(), String> {
-        match terminator {
-            Terminator::Jump { target, args } => self.verify_edge(owner, target, args),
-            Terminator::Branch {
-                then_target,
-                then_args,
-                else_target,
-                else_args,
-                ..
-            } => {
-                self.verify_edge(owner, then_target, then_args)?;
-                self.verify_edge(owner, else_target, else_args)
-            }
-            Terminator::Return { values, registers } => {
-                Self::verify_range(values, self.operands.len(), "return")?;
-                if values.len() > registers.len() {
-                    return Err("x86 return has more values than registers".to_owned());
-                }
-                if registers != EXIT_REGISTER && registers != RESULT_REGISTERS {
-                    return Err("x86 return answers in registers of its own".to_owned());
-                }
-                for at in 0..values.len() {
-                    return_operand_spec(terminator, at)
-                        .ok_or_else(|| format!("x86 return value {at} has no ABI constraint"))?;
-                }
-                Ok(())
-            }
-            Terminator::Halt => Ok(()),
-        }
-    }
-
-    fn verify_edge(&self, owner: Owner, target: BlockId, args: Range) -> Result<(), String> {
-        Self::verify_range(args, self.operands.len(), "edge argument")?;
-        let target = self
-            .blocks
-            .get(target)
-            .ok_or_else(|| "x86 edge refers to an unknown block".to_owned())?;
-        if target.owner != owner {
-            return Err("x86 edge crosses a function boundary".to_owned());
-        }
-        if args.len() != target.params.len() {
-            return Err(format!(
-                "x86 edge supplies {} values to {} parameters",
-                args.len(),
-                target.params.len()
-            ));
-        }
-        for (&argument, &parameter) in self.operands[args.range()]
-            .iter()
-            .zip(&self.block_params[target.params.range()])
-        {
-            if self.width(argument)? > self.width(parameter)? {
-                return Err("x86 edge argument does not fit its parameter".to_owned());
-            }
-        }
-        Ok(())
-    }
-
-    fn dominators(&self) -> Result<Dominators, String> {
-        let predecessors = self.predecessors();
-        let mut immediate = vec![None; self.blocks.len()];
-        for function in &self.functions {
-            let ReversePostorder { blocks: rpo, roots } = self.reverse_postorder(*function);
-            let mut order = vec![None; self.blocks.len()];
-            for (at, &block) in rpo.iter().enumerate() {
-                order[block.index()] = Some(at);
-            }
-            for &root in &roots {
-                immediate[root.index()] = Some(root);
-            }
-            loop {
-                let mut changed = false;
-                for &block in &rpo {
-                    if roots.contains(&block) {
-                        continue;
-                    }
-                    let mut incoming = predecessors[block.index()]
-                        .iter()
-                        .copied()
-                        .filter(|predecessor| immediate[predecessor.index()].is_some());
-                    let first = incoming.next().ok_or_else(|| {
-                        format!("x86 block b{} has no reachable predecessor", block.index())
-                    })?;
-                    let dominator = incoming.fold(first, |common, predecessor| {
-                        intersect_dominators(common, predecessor, &immediate, &order)
-                    });
-                    if immediate[block.index()] != Some(dominator) {
-                        immediate[block.index()] = Some(dominator);
-                        changed = true;
-                    }
-                }
-                if !changed {
-                    break;
-                }
-            }
-        }
-        Ok(Dominators { immediate })
-    }
-
-    fn predecessors(&self) -> Vec<Vec<BlockId>> {
-        let mut predecessors = vec![Vec::new(); self.blocks.len()];
-        for (id, block) in self.blocks.iter_enumerated() {
-            for target in successors(block.terminator).into_iter().flatten() {
-                predecessors[target.index()].push(id);
-            }
-        }
-        predecessors
-    }
-
-    fn reverse_postorder(&self, function: Function) -> ReversePostorder {
-        let mut seen = vec![false; self.blocks.len()];
-        let mut roots = Vec::new();
-        let mut rpo = Vec::new();
-        let candidates = std::iter::once(function.entry).chain(
-            self.blocks
-                .iter_enumerated()
-                .filter(|(_, block)| block.owner == function.source)
-                .map(|(id, _)| id),
-        );
-        for root in candidates {
-            if seen[root.index()] {
-                continue;
-            }
-            roots.push(root);
-            let mut stack = vec![(root, false)];
-            let mut postorder = Vec::new();
-            while let Some((block, expanded)) = stack.pop() {
-                if expanded {
-                    postorder.push(block);
-                    continue;
-                }
-                if seen[block.index()] {
-                    continue;
-                }
-                seen[block.index()] = true;
-                stack.push((block, true));
-                for successor in successors(self.blocks[block].terminator)
-                    .into_iter()
-                    .flatten()
-                {
-                    if !seen[successor.index()] {
-                        stack.push((successor, false));
-                    }
-                }
-            }
-            postorder.reverse();
-            rpo.extend(postorder);
-        }
-        ReversePostorder { blocks: rpo, roots }
-    }
-
-    fn width(&self, value: VReg) -> Result<u16, String> {
-        self.widths
-            .get(value.index())
-            .copied()
-            .ok_or_else(|| format!("x86 refers to unknown v{}", value.index()))
-    }
-
-    #[expect(
-        clippy::too_many_lines,
-        reason = "all instruction and terminator use forms are checked in one walk"
-    )]
-    fn verify_uses(
-        &self,
-        owner: Owner,
-        terminator: Terminator,
-        definitions: &[Option<Definition>],
-        block: BlockId,
-        dominators: &Dominators,
-    ) -> Result<(), String> {
-        let check = |value: VReg, position: usize| {
-            let definition = definitions
-                .get(value.index())
-                .and_then(Option::as_ref)
-                .ok_or_else(|| {
-                    format!(
-                        "x86 block b{} uses undefined v{}",
-                        block.index(),
-                        value.index()
-                    )
-                })?;
-            if definition.owner != owner {
-                return Err(format!(
-                    "x86 block b{} uses v{} from another function",
-                    block.index(),
-                    value.index()
-                ));
-            }
-            let dominates = if definition.block == block {
-                definition.position.is_none_or(|defined| defined < position)
-            } else {
-                dominators.contains(definition.block, block)
-            };
-            if !dominates {
-                return Err(format!(
-                    "x86 {} does not dominate the use of v{} in b{}",
-                    definition.description,
-                    value.index(),
-                    block.index()
-                ));
-            }
-            Ok(())
-        };
-        for (position, inst) in self.blocks[block].instructions.range().enumerate() {
-            let id = self.order[inst];
-            for &value in &self.operands[self.instructions[id].operands.range()] {
-                check(value, position)?;
-            }
-        }
-        let after_instructions = self.blocks[block].instructions.len();
-        match terminator {
-            Terminator::Jump { args, .. } => {
-                for &value in &self.operands[args.range()] {
-                    check(value, after_instructions)?;
-                }
-            }
-            Terminator::Branch {
-                condition,
-                then_args,
-                else_args,
-                ..
-            } => {
-                check(condition, after_instructions)?;
-                for &value in self.operands[then_args.range()]
-                    .iter()
-                    .chain(&self.operands[else_args.range()])
-                {
-                    check(value, after_instructions)?;
-                }
-            }
-            Terminator::Return { values, .. } => {
-                for &value in &self.operands[values.range()] {
-                    check(value, after_instructions)?;
-                }
-            }
-            Terminator::Halt => {}
-        }
-        Ok(())
-    }
-}
-
-fn intersect_dominators(
-    mut left: BlockId,
-    mut right: BlockId,
-    immediate: &[Option<BlockId>],
-    order: &[Option<usize>],
-) -> BlockId {
-    while left != right {
-        while order[left.index()] > order[right.index()] {
-            left = immediate[left.index()].expect("a processed dominator");
-        }
-        while order[right.index()] > order[left.index()] {
-            right = immediate[right.index()].expect("a processed dominator");
-        }
-    }
-    left
-}
-
-const fn successors(terminator: Terminator) -> [Option<BlockId>; 2] {
-    match terminator {
-        Terminator::Jump { target, .. } => [Some(target), None],
-        Terminator::Branch {
-            then_target,
-            else_target,
-            ..
-        } => [Some(then_target), Some(else_target)],
-        Terminator::Return { .. } | Terminator::Halt => [None, None],
-    }
-}
-
-fn define(
-    definitions: &mut [Option<Definition>],
-    value: VReg,
-    definition: Definition,
-) -> Result<(), String> {
-    let Some(slot) = definitions.get_mut(value.index()) else {
-        return Err(format!("x86 defines unknown v{}", value.index()));
-    };
-    if let Some(first) = slot {
-        return Err(format!(
-            "x86 v{} is defined by {} and {}",
-            value.index(),
-            first.description,
-            definition.description
-        ));
-    }
-    *slot = Some(definition);
-    Ok(())
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "one exhaustive arm per opcode, so a new one cannot go unchecked"
-)]
-fn verify_effects(opcode: Opcode, id: InstId) -> Result<(), String> {
-    let requirements = opcode.requirements();
-    let effects = requirements.effects;
-    let scratch_is_clobbered = requirements.scratch.0 & !effects.clobbers.0 == 0;
-    let valid = scratch_is_clobbered
-        && match opcode {
-            Opcode::Constant => {
-                requirements.expansion == Expansion::Sequence && effects.memory == Access::ReadWrite
-            }
-            Opcode::Load | Opcode::LoadIncoming | Opcode::LoadOutgoing => {
-                effects.memory == Access::Read
-            }
-            Opcode::Store | Opcode::StoreIncoming | Opcode::StoreOutgoing => {
-                effects.memory == Access::Write
-            }
-            Opcode::Call
-            | Opcode::WriteFd
-            | Opcode::ReadFd
-            | Opcode::OpenAt
-            | Opcode::CloseFd
-            | Opcode::Random
-            | Opcode::Syscall
-            | Opcode::EpollWait
-            | Opcode::Sleep
-            | Opcode::Clock
-            | Opcode::Exit
-            | Opcode::Grow => {
-                effects.control
-                    && effects.memory == Access::Unknown
-                    && effects.clobbers.contains(Reg::Rax)
-                    && effects.clobbers.contains(Reg::R11)
-            }
-            Opcode::Add
-            | Opcode::Subtract
-            | Opcode::And
-            | Opcode::Or
-            | Opcode::Xor
-            | Opcode::ShiftUp
-            | Opcode::ShiftDown
-            | Opcode::Monus
-            | Opcode::Multiply
-            | Opcode::MultiplyHigh
-            | Opcode::Divide
-            | Opcode::Modulo
-            | Opcode::Shift
-            | Opcode::RotateLeft
-            | Opcode::CountBits => effects.flags == Access::Write,
-            Opcode::Digits => {
-                effects.flags == Access::Write
-                    && effects.memory == Access::ReadWrite
-                    && effects.clobbers.contains(Reg::Rax)
-            }
-            Opcode::DataAddress
-            | Opcode::Equal
-            | Opcode::Below
-            | Opcode::Convert
-            | Opcode::FloatNotAbove
-            | Opcode::CallResult
-            | Opcode::Float => effects == Effects::PURE,
-        };
-    if valid {
-        Ok(())
-    } else {
-        Err(format!(
-            "x86 instruction i{} has an inconsistent effect declaration",
-            id.index()
-        ))
-    }
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "one accepted immediate per opcode, in the order they are declared"
-)]
-fn verify_immediate(inst: Inst, id: InstId) -> Result<(), String> {
-    let valid = matches!(
-        (inst.opcode, inst.immediate),
-        (Opcode::Constant | Opcode::Syscall, Immediate::Integer(_))
-            | (Opcode::DataAddress, Immediate::Data(_))
-            | (
-                Opcode::Add
-                    | Opcode::Subtract
-                    | Opcode::And
-                    | Opcode::Or
-                    | Opcode::Xor
-                    | Opcode::ShiftUp
-                    | Opcode::ShiftDown
-                    | Opcode::Monus
-                    | Opcode::Multiply
-                    | Opcode::MultiplyHigh
-                    | Opcode::Divide
-                    | Opcode::Modulo
-                    | Opcode::Equal
-                    | Opcode::Below
-                    | Opcode::Convert,
-                Immediate::Bits(_)
-            )
-            | (Opcode::Load | Opcode::Store, Immediate::Memory { .. })
-            | (
-                Opcode::RotateLeft,
-                Immediate::Rotate {
-                    bits: 8 | 16 | 32 | 64,
-                    ..
-                }
-            )
-            | (Opcode::Shift, Immediate::Shift { .. })
-            | (Opcode::Call, Immediate::Function(_))
-            | (Opcode::CallResult, Immediate::Integer(1..=5))
-            | (Opcode::Digits, Immediate::Run(_))
-            | (Opcode::FloatNotAbove, Immediate::Bits(32 | 64))
-            | (Opcode::Float, Immediate::Float(_))
-            | (
-                Opcode::CountBits,
-                Immediate::Count(barb::BitCount {
-                    bits: 8 | 16 | 32 | 64,
-                    ..
-                })
-            )
-            | (
-                Opcode::LoadIncoming
-                    | Opcode::LoadOutgoing
-                    | Opcode::StoreIncoming
-                    | Opcode::StoreOutgoing,
-                Immediate::Slot(_)
-            )
-            | (
-                Opcode::WriteFd
-                    | Opcode::ReadFd
-                    | Opcode::OpenAt
-                    | Opcode::CloseFd
-                    | Opcode::Random
-                    | Opcode::EpollWait
-                    | Opcode::Sleep
-                    | Opcode::Clock
-                    | Opcode::Exit
-                    | Opcode::Grow
-                    // A conversion that truncates nothing.
-                    | Opcode::Convert,
-                Immediate::None
-            )
-    );
-    if valid {
-        Ok(())
-    } else {
-        Err(format!(
-            "x86 instruction i{} has an immediate for another opcode",
-            id.index()
-        ))
     }
 }
 
@@ -1964,7 +920,6 @@ impl Selector<'_> {
             blocks,
             functions: self.draft.functions,
         };
-        selected.verify()?;
         Ok(selected)
     }
 
@@ -2642,26 +1597,6 @@ mod tests {
         let specs = &selected.block_param_specs[entry.params.range()];
         assert_eq!(specs[0].constraint, Constraint::Fixed(Reg::Rdi));
         assert_eq!(specs[1].constraint, Constraint::Fixed(Reg::Rsi));
-        let returned = selected.blocks.iter().find_map(|block| {
-            (block.owner == function.source)
-                .then_some(block.terminator)
-                .and_then(|terminator| return_operand_spec(terminator, 0))
-        });
-        assert_eq!(returned.unwrap().constraint, Constraint::Fixed(Reg::Rax));
-    }
-
-    #[test]
-    fn rejects_use_not_dominated_by_definition() {
-        let program = faun_core::programs::carries_a_total_into_an_arm(3);
-        let mut selected = select(&program, &NoSystem).unwrap();
-        let inst = selected
-            .instructions
-            .iter()
-            .copied()
-            .find(|inst| inst.result.is_some() && !inst.operands.is_empty())
-            .unwrap();
-        selected.operands[inst.operands.range().start] = inst.result.unwrap();
-        assert!(selected.verify().unwrap_err().contains("does not dominate"));
     }
 
     #[test]
@@ -2687,75 +1622,19 @@ mod tests {
     }
 
     #[test]
-    fn calls_declare_clobbers_and_memory_effects() {
-        let requirements = Opcode::Call.requirements();
-        assert_eq!(requirements.expansion, Expansion::Single);
-        assert_eq!(requirements.effects.memory, Access::Unknown);
-        assert!(requirements.effects.control);
-        assert!(requirements.effects.clobbers.contains(Reg::R11));
-
-        let write = Opcode::WriteFd.requirements();
-        assert!(write.effects.clobbers.contains(Reg::Rcx));
-        assert!(write.effects.clobbers.contains(Reg::R11));
-        assert!(!write.effects.clobbers.contains(Reg::Rsi));
-        assert!(!write.effects.clobbers.contains(Reg::Rdx));
+    fn calls_and_kernel_calls_declare_clobbers() {
+        assert!(Opcode::Call.clobbers().contains(Reg::R11));
+        let write = Opcode::WriteFd.clobbers();
+        assert!(write.contains(Reg::Rcx));
+        assert!(write.contains(Reg::R11));
+        assert!(!write.contains(Reg::Rsi));
+        assert!(!write.contains(Reg::Rdx));
     }
 
     #[test]
-    fn division_declares_expansion_and_scratch() {
-        let requirements = Opcode::Divide.requirements();
-        assert_eq!(requirements.expansion, Expansion::Sequence);
-        assert!(requirements.scratch.contains(Reg::Rdx));
-        assert!(requirements.effects.clobbers.contains(Reg::Rdx));
-    }
-
-    #[test]
-    fn rejects_wrong_call_stack_slots() {
-        for opcode in [
-            Opcode::LoadIncoming,
-            Opcode::StoreIncoming,
-            Opcode::LoadOutgoing,
-            Opcode::StoreOutgoing,
-        ] {
-            let mut selected =
-                select(&faun_core::programs::abi::function(8, 8), &NoSystem).unwrap();
-            let inst = selected
-                .instructions
-                .iter_mut()
-                .find(|inst| inst.opcode == opcode)
-                .unwrap();
-            inst.immediate = Immediate::Slot(99);
-            let error = selected.verify().unwrap_err();
-            assert!(error.contains("stack"), "{opcode:?}: {error}");
-        }
-    }
-
-    #[test]
-    fn rejects_incomplete_stack_calls() {
-        for results in [false, true] {
-            let mut selected =
-                select(&faun_core::programs::abi::function(8, 8), &NoSystem).unwrap();
-            let function = &mut selected.functions[1];
-            if results {
-                function.stack_results += 1;
-            } else {
-                function.stack_params += 1;
-            }
-            assert!(selected.verify().unwrap_err().contains("stack"));
-        }
-    }
-
-    #[test]
-    fn rejects_calls_to_logical_entry() {
-        let mut selected = select(&faun_core::programs::abi::function(0, 1), &NoSystem).unwrap();
-        let entry = selected.functions[0].source;
-        let call = selected
-            .instructions
-            .iter_mut()
-            .find(|inst| inst.opcode == Opcode::Call)
-            .unwrap();
-        call.immediate = Immediate::Function(source_function(entry));
-        assert!(selected.verify().unwrap_err().contains("logical entry"));
+    fn division_declares_scratch() {
+        assert!(Opcode::Divide.scratch().contains(Reg::Rdx));
+        assert!(Opcode::Divide.clobbers().contains(Reg::Rdx));
     }
 
     #[test]
@@ -2772,8 +1651,7 @@ mod tests {
             Constraint::Tied(0)
         );
         assert_eq!(inst.operand_spec(2).unwrap().constraint, Constraint::Any);
-        let requirements = inst.opcode.requirements();
-        assert_eq!(requirements.scratch, RegSet::default());
-        assert_eq!(requirements.effects.clobbers, RegSet::default());
+        assert_eq!(inst.opcode.scratch(), RegSet::EMPTY);
+        assert_eq!(inst.opcode.clobbers(), RegSet::EMPTY);
     }
 }

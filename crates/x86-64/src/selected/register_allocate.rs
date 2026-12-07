@@ -6,8 +6,7 @@
 mod lower;
 
 use super::{
-    FramePointers, Immediate, Inst, Opcode, OperandSpec, Placed, RESULT_REGISTERS, Reg, RegSet,
-    Selected,
+    FramePointers, Immediate, Inst, Opcode, OperandSpec, Placed, RESULT_REGISTERS, Reg, Selected,
 };
 use crate::machine::Allocated;
 use crate::{Options, System};
@@ -69,10 +68,6 @@ pub(super) fn allocate(
     lower::lower(selected, &liveness, &allocation, entry, options, system)
 }
 
-fn to_regalloc_set(set: RegSet) -> codegen::RegSet {
-    codegen::RegSet(u64::from(set.0))
-}
-
 impl Selected {
     fn code(&self, frame_pointers: FramePointers) -> Code<Reg> {
         let mut specs = Vec::new();
@@ -116,13 +111,12 @@ fn allocator_inst(inst: &Inst, specs: &mut Vec<OperandSpec>) -> registers::Inst 
         inst.operand_spec(at)
             .expect("a verified selected instruction")
     }));
-    let requirements = inst.opcode.requirements();
     registers::Inst {
         operands: inst.operands,
         result: inst.result,
         specs: Range::of(start, count),
-        scratch: to_regalloc_set(requirements.scratch).union(call_result_scratch(inst)),
-        clobbers: to_regalloc_set(requirements.effects.clobbers),
+        scratch: inst.opcode.scratch().union(call_result_scratch(inst)),
+        clobbers: inst.opcode.clobbers(),
     }
 }
 
