@@ -507,6 +507,11 @@ fn are_aligned(b: &mut Builder<'_>, addresses: [ValueId; 2], word: u64) -> Value
 pub(super) fn define_release(program: &mut Program, runtime: Runtime) {
     program.define(runtime.release, |b, args| {
         let object = args[0];
+        if runtime.claims.held.is_empty() {
+            b.call(runtime.block, &[object]);
+            b.ret(&[]);
+            return;
+        }
         let refs = b.load(Width::Word, object, Offset::Words(1));
         let one = number(b, 1);
         let last = b.compare(Relation::Equal, refs, one);

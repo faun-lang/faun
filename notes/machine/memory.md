@@ -70,29 +70,49 @@ representation is chosen:
   holds it, and passing it costs nothing.
 
 When the last claim on an object goes, its fields are released and its
-block returns to a private heap. Where the heap is full, it asks the target
-for more; where there is no more, the program exits with status 2. A wide
-target's heap starts with a 64 KiB arena and doubles. A 16-bit target's
-grows by a quarter of itself, from what its first request wants: the heap
-searches on from its last allocation, so it writes through all it has
-before it reuses what was freed, and on a 64 KiB machine whose memory is
-counted byte by byte, what it has is what it costs. Where a
-call goes deeper than the stack has room for, an x86-64 Linux or 6502
-program says `stack overflow` on standard error and exits with status 3.
-A 6502 program without recursion whose calls could go that deep is rejected
-when it is built.
+block returns to the heap. Releasing walks only the kinds of claim some
+object of the program holds: a program whose lists hold only numbers has no
+release that could call itself.
 
-On x86-64 and wasm32, a freed block of one of 32 small sizes, up to 35
-words, continues a list for its size rather than back to the search, and
-the next request of that size takes it from there. A search walks every
-live block between where it starts and the first free one large enough,
-and a program that frees and allocates as it goes, as a server returning
-requests does, asked for the same few sizes over and over: the search was
-a fifth of the time an HTTP server took for each request. A listed block
-holds a count the search reads as held, so the search never takes it. Before the heap would grow, every list is
-given back to the search, which joins the blocks with those around them,
-so the lists never make the heap larger. A 16-bit target has none: it
-runs short of room before time, and the lists are code.
+A target says where its heap's memory comes from:
+
+- **Requested.** x86-64, macOS and wasm32 ask whatever runs the program for
+  more through `grow`, 64 KiB first and then as much as the heap has.
+- **Owned.** On the 6502 and the MKR WiFi 1010 nothing else uses the memory
+  the image leaves. The target knows where it starts and how much there is
+  once the program is laid out, and the runtime asks for nothing.
+
+Both search on from the last allocation and join the free blocks they pass.
+An owned heap goes around only the part it has used, and uses a quarter more
+where that has no room. Starting every search from the bottom made
+binary-trees four times slower, since it passes every live block, and using
+all the memory from the start spread a small program's blocks over all of
+it.
+
+Where there is no more memory, the program exits with status 2.
+
+An owned heap shares its memory with the stack, and the split is made where
+the program is laid out. A program without recursion keeps exactly the stack
+its deepest calls need, and the heap has the rest. One with recursion keeps
+a quarter of the memory, or less where the 6502's hardware stack ends it
+sooner.
+
+Where a call goes deeper than the stack has room for, the program exits with
+status 3, having said `stack overflow` on standard error where it has one. A
+program without recursion whose calls could go that deep on the 6502 or the
+MKR WiFi 1010 is rejected when it is built.
+
+A freed block of one of 32 small sizes, up to 35 words, joins a list for its
+size rather than going back to the search, and the next request of that size
+takes it from there. A search walks every live block between where it starts
+and the first free one large enough, and a program that frees and allocates
+as it goes, as a server returning requests does, asked for the same few sizes
+over and over: the search was a fifth of the time an HTTP server took for
+each request. A listed block holds a count the search reads as held, so the
+search never takes it. Before the heap would grow, every list is given back
+to the search, which joins the blocks with those around them, so the lists
+never make the heap larger. The 6502 has none, since the lists are code and
+its runtime always favours size.
 
 ## Writing in place
 
@@ -292,6 +312,11 @@ updated, which a loop that binds a name again does.
   [specializing by ownership](../ownership-specialization.md).
 
 ## History
+
+- **2026-12-07:** the 6502's heap is owned rather than requested, and its
+  frames are no longer measured against it as the program runs. With releases
+  that walk only what a program holds, brick breaker's cartridge went from
+  9,483 bytes to 6,597.
 
 - **2026-11-21:** an element read out of a list and written back changed,
   `xs.put(i, xs.get(i).ok_or([]).append(v))`, is replaced with an empty one

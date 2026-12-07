@@ -31,7 +31,7 @@ use std::collections::BTreeMap;
 
 use super::cell::{self, Claims, byte_offset, number};
 use super::natural::{Helper, Library as NaturalLibrary, SmallPaths};
-use super::packing::{BUFFER, NATURAL, Packed};
+use super::packing::{BUFFER, HeldKinds, NATURAL, Packed};
 use super::{
     Binary, BufferMove, BufferSlice, Builder, Class, DataId, FunctionId, Offset, Program, Relation,
     ValueId, Width,
@@ -973,6 +973,7 @@ pub(super) fn append(
     release: FunctionId,
     naturals: &NaturalLibrary,
     cells: cell::Library,
+    held: HeldKinds,
     needed: impl IntoIterator<Item = (Growth, Packed, Option<DataId>)>,
     config: super::natural::Config,
 ) -> Library {
@@ -985,6 +986,7 @@ pub(super) fn append(
             cells: cells.release,
             buffers: Some(release),
             counting: naturals.counting,
+            held,
         },
         release,
         block: naturals.release,

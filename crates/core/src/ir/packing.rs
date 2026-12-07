@@ -17,6 +17,35 @@ pub(super) const fn kind(class: Class) -> u64 {
     }
 }
 
+/// The kinds of claim that some object of a program holds.
+///
+/// Releasing an object releases only these, so a program whose lists hold
+/// numbers has no release that could call itself.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct HeldKinds(u64);
+
+impl HeldKinds {
+    pub(super) fn of(shapes: &[Packed]) -> Self {
+        let kinds = shapes.iter().flat_map(Packed::managed);
+        Self(kinds.fold(0, |held, (_, kind)| held | 1 << kind))
+    }
+
+    /// A program can name the shape of a list it never makes.
+    pub(super) const fn without_buffers(self) -> Self {
+        Self(self.0 & !(1 << BUFFER))
+    }
+
+    pub(super) const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub(super) fn iter(self) -> impl Iterator<Item = u64> {
+        [NATURAL, CELL, BUFFER]
+            .into_iter()
+            .filter(move |kind| self.0 & 1 << kind != 0)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Leaf {
     pub offset: u64,
