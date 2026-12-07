@@ -1,6 +1,4 @@
-# The types every host shares, and what they mean.
-
-import bounds {Printable}
+# The types every target shares, and what they mean.
 
 export {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, Change.*, readable, writable, sockaddr, dbg_hidden}
 

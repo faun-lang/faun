@@ -2,8 +2,8 @@ use super::members::Undischarged;
 use super::{
     Advised, CONCRETE, CallSite, Context, Definition, Function, FunctionKey, HashMap,
     InferredBound, Instance, LocateDefect, ModuleSite, Narrowings, Origin, PassError, Program, Rc,
-    Specializer, StepError, Symbol, Ty, Type, TypeKind, VecDeque, concrete_scheme, defect,
-    embeds_signature, located, match_parameters, t,
+    Specializer, StepError, Symbol, Ty, Type, VecDeque, concrete_scheme, defect, embeds_signature,
+    located, match_parameters, t,
 };
 use crate::ast::Span;
 
@@ -60,28 +60,12 @@ impl<'a> Specializer<'a> {
         }
     }
 
-    /// An entry takes no arguments, or exactly one `Host` for an application.
-    pub(super) fn entry_key(
-        &self,
-        entry: &t::Function,
-        application_host: Option<Symbol>,
-    ) -> Result<FunctionKey, PassError> {
+    pub(super) fn entry_key(&self, entry: &t::Function) -> Result<FunctionKey, PassError> {
         let signature = concrete_scheme(&entry.scheme, self.symbols)
             .and_then(Type::into_signature)
             .or_defect_at(entry.site())?;
-        let valid_parameters = match (application_host, signature.parameters.as_slice()) {
-            (None, []) => true,
-            (Some(host), [parameter]) => {
-                matches!(parameter.kind(), TypeKind::Named(found, arguments) if *found == host && arguments.is_empty())
-            }
-            _ => false,
-        };
-        if !valid_parameters {
-            let rule = match application_host {
-                Some(_) => "an application entry takes exactly one `Host`",
-                None => "a Barb entry takes no parameters",
-            };
-            return Err(defect(rule).at(entry.site()));
+        if !signature.parameters.is_empty() {
+            return Err(defect("an entry takes no parameters").at(entry.site()));
         }
         Ok(FunctionKey {
             name: entry.name,

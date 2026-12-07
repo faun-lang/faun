@@ -1,13 +1,12 @@
 # What Windows provides on x86-64, and what its numbers mean.
-# Only the host's modules import this, as `system`. A definition without a
-# body is one the system provides, and the rest is Faun.
+# A definition without a body is one the system provides, and the rest is Faun.
 #
 # Most answer a number: how many bytes moved, a handle or an error, as
 # `outcome` reads it. Bytes are passed where they lie, and a read fills a list
 # of its own, returned beside its number.
 
-import hosts.common {Mode.*, OpenError, ReadError, WriteError, CloseError}
-import hosts.windows {located, utf8_lossy}
+import shared.types {Mode.*, OpenError, ReadError, WriteError, CloseError}
+import text {located, utf8_lossy}
 
 export {Handle, input, output, errors, longest_read, outcome, is_passing, open!, path, flags, rights, exit!, stop, command_unit, random!, clock!, sleep!, open_error, read_error, write_error, close_error}
 

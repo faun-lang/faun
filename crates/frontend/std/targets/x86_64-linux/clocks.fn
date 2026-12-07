@@ -1,0 +1,62 @@
+import shared.types {Instant.*}
+import system {clock!, sleep!, outcome, is_passing}
+
+export {WallClock.*, Monotonic.*}
+
+# The clocks every system here numbers alike, each in nanoseconds.
+wall : Nat
+wall = 0
+
+monotonic : Nat
+monotonic = 1
+
+# Where a program reads the time of day: the moment it is now, after the
+# Unix epoch, to make a date and a time of day of. Whoever runs the machine may set it, and
+# a network may correct it, so it can go backwards between two reads: to
+# measure how long something took, read `Monotonic`.
+WallClock : [WallClock].(
+  now! : WallClock -> Timestamp
+  now!(_) -> (
+    nanoseconds = clock!(wall)
+    Timestamp.of_unix_nanos(Int.of_nat(nanoseconds.to_nat()))
+  )
+)
+
+# Where a program reads the monotonic clock, as moments to measure between.
+Monotonic : [Monotonic].(
+  # The moment it is now, never earlier than one read before it.
+  now! : Monotonic -> Instant
+  now!(_) -> (
+    nanoseconds = clock!(monotonic)
+    Instant(nanoseconds)
+  )
+
+  # Sleep until it is `deadline`: never waking before it, and at once
+  # where it is past. Waking later is the system's to say, as a kernel
+  # schedules; nothing here promises how much.
+  sleep_until! : (Monotonic, Instant) -> {}
+  sleep_until!(_, Instant(deadline)) -> sleeping!(deadline)
+
+  # Sleep for `duration`: until it is that long from now, as
+  # `sleep_until!` sleeps. None, or a negative one, asks the system
+  # nothing.
+  sleep! : (Monotonic, Duration) -> {}
+  sleep!(_, duration) if duration <= Duration.zero -> {}
+  sleep!(clock, duration) -> (
+    now = clock.now!()
+    clock.sleep_until!(now.plus(duration))
+  )
+)
+
+# Sleep until the monotonic clock reads `deadline`, asking again with the
+# same deadline where something woke the sleep sooner: since the deadline is
+# absolute, that adds no time.
+sleeping! : U64 -> {}
+sleeping!(deadline) -> (
+  answer = sleep!(monotonic, deadline)
+  woke!(deadline, outcome(answer))
+)
+
+woke! : (U64, Result(Nat, Nat)) -> {}
+woke!(deadline, Err(code)) if is_passing(code) -> sleeping!(deadline)
+woke!(_, _) -> {}

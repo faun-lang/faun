@@ -19,8 +19,8 @@ pub struct Context {
     pub(crate) module_sources: Vec<SourceId>,
     /// Compilation includes every definition in the entry's package.
     pub package: Vec<ModuleId>,
-    /// Target routines may be declared only in `std.host`.
-    pub system_module: Option<ModuleId>,
+    /// Only the target's package can declare what the target provides.
+    pub target: Vec<ModuleId>,
     pub prelude: PreludeIds,
     /// The host is absent while checking the standard package alone.
     pub host: Option<HostIds>,

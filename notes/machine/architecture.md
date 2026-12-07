@@ -91,7 +91,7 @@ tiers below through its `test-support` feature, which only their
 dev-dependencies turn on.
 
 The frontend reads a target as a `faun_frontend::Platform`: the name that
-says which host and system modules a program is checked against, and which
+says which target's package a program is checked against, and which
 routines consume their first argument. The routines themselves (`faun_core::platform`) are written in machine IR's
 classes and declared into machine programs, so they stay with the machine
 tier, and `faun_driver::platform` reads a frontend's `Platform` off a

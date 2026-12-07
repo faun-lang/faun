@@ -1,27 +1,38 @@
-# This module provides `std.host` on x86-64 Windows.
+# This module provides `std.host` on WASI.
 
-import bounds {Printable}
-import hosts.common {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant, dbg_hidden}
-import hosts.streams {Stdin.*, Stdout.*, Stderr.*, Files.*, File, finish!, serve_stdin!, dbg_shown}
-import hosts.windows {arguments}
-import hosts.entropy {Entropy.*}
-import hosts.clocks {WallClock.*, Monotonic.*}
-import system {command_unit, stop, exit!}
+package {
+  uses: {
+    shared: "../shared",
+  },
+}
+
+import shared.types {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant, dbg_hidden}
+import shared.streams {finish!, serve_stdin!}
+import streams {Stdin.*, Stdout.*, Stderr.*, Files.*, File, dbg_shown}
+import shared.arguments {texts, not_text}
+import entropy {Entropy.*}
+import clocks {WallClock.*, Monotonic.*}
+import system {argument_count, argument, stop, exit!}
 
 export {Host, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, WallClock, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
 
+# A program is `start!` of its `main!`, so what `main!` takes is said here. This is
+# not exported: whoever called it would have a `Host`.
+start! : (Host -> []) -> []
+start!(main!) -> main!(Host)
+
 Host : [Host].(
   # The arguments the program was run with as text, its own name first. The
-  # program ends with an error where they are not valid UTF-16.
+  # program ends with an error where one is not UTF-8.
   args : Host -> List(Str)
-  args(_) -> arguments(units_from(0, [])) is (
+  args(_) -> texts(argument_count({}), argument) is (
     Ok(texts) then texts
-    Err(_) then stop("error: the command line is not valid UTF-16\n".to_utf8())
+    Err(argument) then stop(not_text(argument))
   )
 
-  # How many there are.
+  # How many there are, which needs none of them to be text.
   argument_count : Host -> Nat
-  argument_count(host) -> host.args.len()
+  argument_count(_) -> argument_count({})
 
   # Finish with `status`: zero is done, and anything else says what went
   # wrong. A status is a byte, which is all of one every target keeps.
@@ -77,7 +88,7 @@ Host : [Host].(
   # that must finish with another status writes its own `main!`.
   run! : (Host, {args: List(Str)} -> a) -> [] where Printable(a)
   run!(host, app) -> (
-    status = finish!(app({args: host.args}))
+    status = finish!(host.stdout, app({args: host.args}))
     host.exit!(status)
   )
 
@@ -88,15 +99,7 @@ Host : [Host].(
   run_stdin! : (Host, {args: List(Str), stdin: List(U8)} -> a) -> [] where Printable(a)
   run_stdin!(host, app) -> (
     input = host.stdin.read_to_end!()
-    status = serve_stdin!(input, host.args, app)
+    status = serve_stdin!(host.stdout, host.stderr, input, host.args, app)
     host.exit!(status)
   )
-)
-
-# The units of the command line from `place` on, after `units`, each as two
-# bytes, the less significant first.
-units_from : (Nat, List(U8)) -> List(U8)
-units_from(place, units) -> command_unit(place) is (
-  0 then units
-  unit then units_from(place + 1, units.append(U8.wrap(unit)).append(U8.wrap(unit >> 8)))
 )

@@ -5,10 +5,10 @@ macOS**, as `host.open_poller!()` with `Accept`, `Receive` and `Send` (each
 with a deadline), `After`, and `Interrupt`, completion-shaped as proposed
 here. Its
 custody is Faun code: what any host's poller holds and decides is in
-`hosts/polling.fn`, as values and a pure step saying what to do next: a
+`targets/shared/polling.fn`, as values and a pure step saying what to do next: a
 slot for each descriptor, by its number, holding what the kernel last said
-of it and what is waited for, with the program's payload. `hosts/network.fn`
-does what the step says, over `epoll_create1`, `epoll_ctl` and `epoll_wait` on
+of it and what is waited for, with the program's payload. Each target's
+`network.fn` does what the step says, over `epoll_create1`, `epoll_ctl` and `epoll_wait` on
 Linux, and `kqueue` and `kevent` on macOS. An operation's deadline is
 kept with it; once the soonest passes, every operation is looked at once
 and those past theirs passed back, so adding and finishing one costs

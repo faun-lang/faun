@@ -111,7 +111,7 @@ impl Library {
             sites: std::mem::take(&mut earlier.sites),
             module_sources,
             package,
-            system_module: None,
+            target: Vec::new(),
             prelude,
             host: None,
             warnings: Warnings::default(),

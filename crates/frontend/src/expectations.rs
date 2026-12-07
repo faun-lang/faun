@@ -90,15 +90,15 @@ pub(crate) fn enter(
     }
     let clause = entry(cx, main, &records, reporting);
     let spelling = cx.symbols.intern("expect main!");
+    let signature = cx
+        .host()
+        .main_signature(&program, clause.span, main.symbol, spelling);
     let module = program
         .modules
         .iter_mut()
         .find(|module| module.source == main.module)
         .expect("the entry module was resolved");
-    module.items.push(
-        cx.host()
-            .entry_signature(clause.span, main.symbol, spelling),
-    );
+    module.items.extend(signature);
     module.items.push(h::Item::Clause(clause));
     TestProgram {
         program,

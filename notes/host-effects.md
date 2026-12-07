@@ -46,18 +46,44 @@ main!(host) -> ...
 - Trusted target/native-extension implementations may call dylibs and deal with pointers, ABI layouts, callbacks, etc., but the API exposed to user code should only contain ordinary values, opaque types, resources, borrow/consume contracts, and explicit effects.
 - This lets Metal, Vulkan, Win32, proprietary dylibs, etc. be supported without importing C's pointer/aliasing/lifetime model into user code.
 
-## The system and the host
+## A target's package
 
-A target is two layers of Faun. The **system module**,
-`crates/frontend/std/systems/<target>.fn`, is everything that differs between
-systems: what the system provides, as definitions without a body, and what its
-flags and error numbers mean. The **host modules** above it, in `hosts/`, are
-everything that does not: `Host`, `File`, `TcpStream` and the rest are ordinary
-Faun over `import system`, and a target's own host module chooses which of them
-it has.
+A target is one Faun package, `crates/frontend/std/targets/<target>`, with a
+header like any other. Its root, `host.fn`, exports what a program sees as
+`std.host`. Its `system.fn` is the bottom: what the system provides, as
+definitions without a body, and what its flags and error numbers mean. Between
+them are ordinary modules, such as `streams.fn` and `network.fn`.
 
-- **Only the host's modules can import `system`.** It is a package of its own,
-  so they see what it exports and no more. A program cannot name it.
+Two things about it are special, and no more:
+
+- **Only a target's package can leave a definition without a body.** The target
+  answers one by its name. By convention they are all in `system.fn`, which a test
+  checks.
+- **A program is the host's `start!` of its `main!`.** The compiler runs
+  `start!(main!)`, and the host says in Faun what a `main!` is passed:
+
+  ```ruby ignore
+  start! : (Host -> []) -> []
+  start!(main!) -> main!(Host)
+  ```
+
+  So the compiler has no rule about `Host`. It is a type whose constructor the
+  package keeps, and `start!` is not exported, since whoever called it would have
+  one. A `main!` without a signature takes the one that `start!` gives.
+
+The compiler also knows `dbg`, which writes though it is pure, and the printing
+methods, whose results a program may ignore without a warning.
+
+**What needs none of a target's private parts is in a library.** Such code is in
+`targets/shared`, an ordinary package that each target names in its header: the
+types, the argument text, the loops that read or write a whole stream, and all a
+poller keeps and decides. A target keeps what makes, holds or closes a `Handle`.
+The shared package cannot import a target's `system`, so the thin modules over it,
+such as `streams.fn`, are copied to each target that has them, and a test checks
+that the copies agree.
+
+Inside the package:
+
 - **There is one linear type for each way the system has of closing something.**
   That is `Handle` on every system with files, and none on the NES or the
   Arduino. A `File` holds a `Handle`, so it is linear without the compiler
@@ -66,20 +92,17 @@ it has.
 - **What works on something open is a method of `Handle`,** and the rest are
   functions. The standard streams are never closed, so they are `Stream`s, which
   read and write by the same two routines.
-- **What could be misused is not exported.** A call that takes an address, or
-  reads past a short list, is called only from the system module, by a function
-  that cannot pass it a wrong one, as `accept!` calls `accept_from!`.
+- **What could be misused is not exported from `system.fn`.** A call that takes an
+  address, or reads past a short list, is called only there, by a function that
+  cannot pass it a wrong one, as `accept!` calls `accept_from!`.
 - **`Handle.release` and `Handle.adopt` trade a handle for its number and
   back.** Opening answers a number, and a poller's kernel names what is ready by
-  one. Only host modules can reach them, and each number adopted must be one
-  nothing else holds.
+  one. Each number adopted must be one nothing else holds.
 - **There is no single `syscall!`.** It could not be safe, and each system's
   numbers would be in every module above it.
-
 - **The entry takes nothing.** The arguments are read by `argument_count` and
   `argument`, which answers one byte of one of them, or on Windows by
-  `command_unit`, which answers one unit of the command line. They were a field of
-  `Host` that the compiler found by its name and built a list for.
+  `command_unit`, which answers one unit of the command line.
 
 How many routines each target provides. The four closes and the two handovers to
 a poller are now one `close!`, and sockets are written as files are. The

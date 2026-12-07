@@ -7,7 +7,7 @@ this board's own: the vectors, the start of the program, and where everything
 goes in memory.
 
 A program gets the board's light, eight of its pins and a timer. All are Faun
-code in `hosts/armv6m-mkr1010.fn`, over routines that read or write one
+code in `targets/armv6m-mkr1010/host.fn`, over routines that read or write one
 register at 8, 16 or 32 bits, and one that sleeps until an interrupt is
 pending. Only that module can call them.
 

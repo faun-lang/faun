@@ -1,21 +1,35 @@
 # This module provides `std.host` on AArch64 macOS.
 
-import bounds {Printable}
-import hosts.common {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, dbg_hidden}
-import hosts.streams {Stdin.*, Stdout.*, Stderr.*, Files.*, File, finish!, serve_stdin!, dbg_shown}
-import hosts.arguments {argument_texts}
-import hosts.entropy {Entropy.*}
-import hosts.clocks {WallClock.*, Monotonic.*}
-import hosts.network {Listen.*, TcpListener, TcpStream, Signals.*, Source.*, Event.*, Poller, start_poller!}
-import system {argument_count, exit!}
+package {
+  uses: {
+    shared: "../shared",
+  },
+}
+
+import shared.types {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, dbg_hidden}
+import shared.streams {finish!, serve_stdin!}
+import streams {Stdin.*, Stdout.*, Stderr.*, Files.*, File, dbg_shown}
+import shared.arguments {texts, not_text}
+import entropy {Entropy.*}
+import clocks {WallClock.*, Monotonic.*}
+import network {Listen.*, TcpListener, TcpStream, Signals.*, Source.*, Event.*, Poller, start_poller!}
+import system {argument_count, argument, stop, exit!}
 
 export {Host, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, WallClock, Listen, Signals, TcpListener, TcpStream, Poller, Source.*, Event.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
+
+# A program is `start!` of its `main!`, so what `main!` takes is said here. This is
+# not exported: whoever called it would have a `Host`.
+start! : (Host -> []) -> []
+start!(main!) -> main!(Host)
 
 Host : [Host].(
   # The arguments the program was run with as text, its own name first. The
   # program ends with an error where one is not UTF-8.
   args : Host -> List(Str)
-  args(_) -> argument_texts(0, [])
+  args(_) -> texts(argument_count({}), argument) is (
+    Ok(texts) then texts
+    Err(argument) then stop(not_text(argument))
+  )
 
   # How many there are, which needs none of them to be text.
   argument_count : Host -> Nat
@@ -90,7 +104,7 @@ Host : [Host].(
   # that must finish with another status writes its own `main!`.
   run! : (Host, {args: List(Str)} -> a) -> [] where Printable(a)
   run!(host, app) -> (
-    status = finish!(app({args: host.args}))
+    status = finish!(host.stdout, app({args: host.args}))
     host.exit!(status)
   )
 
@@ -101,7 +115,7 @@ Host : [Host].(
   run_stdin! : (Host, {args: List(Str), stdin: List(U8)} -> a) -> [] where Printable(a)
   run_stdin!(host, app) -> (
     input = host.stdin.read_to_end!()
-    status = serve_stdin!(input, host.args, app)
+    status = serve_stdin!(host.stdout, host.stderr, input, host.args, app)
     host.exit!(status)
   )
 )

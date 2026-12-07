@@ -11,26 +11,26 @@ use crate::{ModuleId, Symbol, Symbols};
 
 pub(super) fn check(
     program: &n::Program,
-    system: Option<ModuleId>,
+    target: &[ModuleId],
     symbols: &Symbols,
 ) -> Result<(), PassError> {
-    externals(program, system, symbols)?;
+    externals(program, target, symbols)?;
     check_regular_recursion(&program.data, symbols)?;
     check_inhabited(&program.data, symbols)
 }
 
-/// Only the system module can declare external routines. A target resolves an external
+/// Only the target's package can declare external routines. A target resolves an external
 /// by name, so accepting a user declaration would let it invent the routine's
 /// type and bypass capability checks.
 fn externals(
     program: &n::Program,
-    system: Option<ModuleId>,
+    target: &[ModuleId],
     symbols: &Symbols,
 ) -> Result<(), PassError> {
     let bodyless = program
         .functions
         .iter()
-        .find(|function| function.clauses.is_empty() && Some(function.module) != system);
+        .find(|function| function.clauses.is_empty() && !target.contains(&function.module));
     let Some(function) = bodyless else {
         return Ok(());
     };

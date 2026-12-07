@@ -167,8 +167,9 @@ pub struct LoadedProgram {
     pub prelude: ModuleId,
     /// The target's host is mounted at `std.host`.
     pub host: ModuleId,
-    /// The module its host imports as `system`, where it does.
-    pub system: Option<ModuleId>,
+    /// Compilation trusts the host's package alone to declare what the target
+    /// provides.
+    pub target: Vec<ModuleId>,
     /// Each dependency identifies its package's root module.
     pub dependencies: Vec<LoadedDependency>,
 }
@@ -221,13 +222,6 @@ pub fn load_program(
     host: &Path,
 ) -> Result<LoadedProgram, Diagnostic> {
     load_program_using(entry, prelude, host, &Packages::default())
-}
-
-/// The system module of the host at `host`, `systems/<target>.fn` beside
-/// `hosts/<target>.fn`.
-fn system_path(host: &Path) -> Option<PathBuf> {
-    let standard = host.parent()?.parent()?;
-    Some(standard.join("systems").join(host.file_name()?))
 }
 
 /// Supplies [`load_program`] with resolved URL dependencies.
@@ -355,16 +349,11 @@ pub(crate) struct Loader {
     prelude: Option<Interface>,
     /// The host cannot import itself.
     host: Option<ModuleId>,
-    /// Where the host's modules find `system`: gone once the host is loaded,
-    /// so that nothing else can import it.
-    system_path: Option<PathBuf>,
-    system: Option<ModuleId>,
     standard_root: Option<PathBuf>,
     packages: usize,
     /// The snapshot excludes URL dependencies because the entry supplies them.
     #[serde(skip)]
     fetched: Packages,
-    /// The host's package is rooted beside the standard module.
     standard: Option<StandardModule>,
     imported: Vec<ImportedDependency>,
 }
@@ -441,35 +430,13 @@ impl Loader {
         packages: &Packages,
     ) -> Result<LoadedProgram, Diagnostic> {
         self.fetched = packages.clone();
-        let StandardModule {
-            prelude,
-            path: written,
-            ..
-        } = self
-            .standard
-            .clone()
-            .expect("the standard package loads first");
-        let root = self.package_at(&written);
-        self.system_path = system_path(host);
+        let prelude = self.prelude();
+        let root = self.package_at(host);
         let host_id = self.load_module(host, Loading::Package(root))?;
-        self.system_path = None;
         self.host = Some(host_id);
         let root = self.package_at(entry);
         let entry_id = self.load_module(entry, Loading::Package(root))?;
         Ok(self.into_loaded_program(entry_id, prelude, host_id))
-    }
-
-    /// The system module is a package of its own, so that the host's modules
-    /// see only what it exports.
-    fn load_system(&mut self, path: &Path) -> Result<ModuleId, Diagnostic> {
-        let standard = self
-            .standard
-            .clone()
-            .expect("the standard package loads first");
-        let root = self.package_at(&standard.path);
-        let system = self.load_module(path, Loading::Package(root))?;
-        self.system = Some(system);
-        Ok(system)
     }
 
     fn package_at(&mut self, path: &Path) -> Root {
@@ -499,13 +466,16 @@ impl Loader {
             .collect();
         dependencies.sort_unstable();
         dependencies.dedup();
-        let package = self
-            .pending
-            .iter()
-            .zip(&self.packages_of)
-            .filter(|&(_, &package)| package == own)
-            .map(|(module, _)| module.id)
-            .collect();
+        let modules_beside = |module: ModuleId| {
+            let package = self.packages_of[module.index()];
+            let modules = self.pending.iter().zip(&self.packages_of);
+            modules
+                .filter(|&(_, &of)| of == package)
+                .map(|(module, _)| module.id)
+                .collect()
+        };
+        let package = modules_beside(entry);
+        let target = modules_beside(host);
         LoadedProgram {
             sources: self.sources,
             symbols: self.symbols,
@@ -514,7 +484,7 @@ impl Loader {
             package,
             prelude,
             host,
-            system: self.system,
+            target,
             dependencies,
         }
     }
@@ -622,11 +592,6 @@ impl Loader {
             let dependency = if path_parts == ["std", "host"] {
                 self.host
                     .ok_or_else(|| LoadError::HostImportsItself.at(&file, span))?
-            } else if path_parts == ["system"]
-                && let Some(system) = self.system_path.clone()
-            {
-                self.load_system(&system)
-                    .map_err(|diagnostic| diagnostic.or_at(&file, span))?
             } else if let Some(package) = self
                 .package_root(&root, &path_parts[0])
                 .map_err(|diagnostic| diagnostic.or_at(&file, span))?
@@ -749,12 +714,13 @@ impl Loader {
                             })?
                             .to_path_buf()
                     } else {
-                        module_base(directory, &directory.join(&written)).map_err(|error| {
-                            reject(LoadError::DependencyModule {
-                                name: name.clone(),
-                                error,
-                            })
-                        })?
+                        module_base(directory, &crate::standard::join(directory, &written))
+                            .map_err(|error| {
+                                reject(LoadError::DependencyModule {
+                                    name: name.clone(),
+                                    error,
+                                })
+                            })?
                     };
                     if root
                         .dependencies
@@ -1754,35 +1720,6 @@ mod tests {
         );
         let error = load_program(&entry, crate::standard_path(), &circular).unwrap_err();
         assert!(error.message.contains("cannot import `std.host`"));
-    }
-
-    /// The system module is there for the host alone, which sees only what it
-    /// exports.
-    #[test]
-    fn mounts_system_for_host_alone() {
-        let fixture = Fixture::new("modules");
-        fixture.write(
-            "systems/target.fn",
-            "export {Handle, exit!}\nHandle : [Handle(Nat)]\nexit! : Nat -> []\n",
-        );
-        let host = |imported: &str| {
-            let source = format!("import system {{{imported}}}\nexport {{Host}}\nHost : {{}}\n");
-            fixture.write("hosts/target.fn", &source)
-        };
-        let entry = fixture.write("main.fn", "id(x) -> x\n");
-        let load = |entry: &Path, host: &Path| load_program(entry, crate::standard_path(), host);
-        let loaded = load(&entry, &host("Handle.*, exit!")).unwrap();
-        assert!(loaded.system.is_some());
-        let handle = loaded.symbols.find("Handle").unwrap();
-        let seen = &loaded.module(loaded.host).scope.types[&handle];
-        assert!(
-            seen.constructors.is_empty(),
-            "the host cannot make a `Handle`"
-        );
-
-        let importing = fixture.write("importing.fn", "import system {exit!}\nid(x) -> x\n");
-        let error = load(&importing, &host("exit!")).unwrap_err();
-        assert!(error.message.contains("unknown module `system`"));
     }
 
     #[test]

@@ -5,11 +5,21 @@
 # those updates appear together. The cartridge also stores picture data
 # in memory.
 
-import bounds {Printable}
-import hosts.common {dbg_hidden}
+package {
+  uses: {
+    shared: "../shared",
+  },
+}
+
+import shared.types {dbg_hidden}
 import system {peek!, poke!, frame_shown!, exit!}
 
 export {Host, Ppu, Pad, Buttons, Bus}
+
+# A program is `start!` of its `main!`, so what `main!` takes is said here. This is
+# not exported: whoever called it would have a `Host`.
+start! : (Host -> []) -> []
+start!(main!) -> main!(Host)
 
 Host : [Host].(
   # Stop with `status`, which a console has nowhere to hand: the picture

@@ -452,7 +452,7 @@ pub(crate) fn monomorphize_from_entry(
     entry: &t::Function,
 ) -> Result<Program, PassError> {
     let specializer = Specializer::new(program, cx);
-    let entry = specializer.entry_key(entry, None)?;
+    let entry = specializer.entry_key(entry)?;
     specializer.run(Some(entry), Vec::new())
 }
 
@@ -471,7 +471,7 @@ pub(crate) fn monomorphize_definition<'a>(
 pub(crate) fn monomorphize_package(
     program: &t::Program,
     cx: &Context,
-    main: Option<&crate::host::Main>,
+    entry: Option<Symbol>,
 ) -> Result<Program, PassError> {
     let mut specializer = Specializer::new(program, cx);
     // Check numerals in definitions that specialization may never reach.
@@ -481,18 +481,8 @@ pub(crate) fn monomorphize_package(
             specializer.literal(written.module, written.span, &written.numeral, ty)?;
         }
     }
-    let entry = main
-        .map(|main| {
-            let entry = specializer
-                .definitions
-                .get(&main.symbol)
-                .ok_or_else(|| defect("the entry has no definition"))
-                .or_defect_at(ModuleSite {
-                    module: main.module,
-                    span: Span::default(),
-                })?;
-            specializer.entry_key(entry, Some(cx.host().host))
-        })
+    let entry = entry
+        .map(|entry| specializer.entry_key(specializer.definitions[&entry]))
         .transpose()?;
     specializer.run(entry, package_roots(program, cx)?)
 }

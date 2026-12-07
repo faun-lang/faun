@@ -1,13 +1,12 @@
-//! [`HostIds::find_in`] resolves the selected host's ABI identities.
+//! What the compiler asks of the selected host.
 //!
-//! The target's source module is mounted at `std.host`.
-//! Entry validation and lowering use these identities to distinguish
-//! host authority from other definitions with the same spelling.
+//! A program is the host's `start!` of its own `main!`, so what a `main!` takes
+//! is a matter of the host's types. The host's module is mounted at `std.host`.
 
-use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use rustc_hash::FxHashSet as HashSet;
 
 use crate::ast::{ImportDecl, Imported, Item, Span};
-use crate::check::Ty;
+use crate::check::{InferredScheme, Ty, View};
 use crate::context::Context;
 use crate::diagnostic::Diagnostic;
 use crate::hir as h;
@@ -15,10 +14,10 @@ use crate::modules::LoadedProgram;
 use crate::typed;
 use crate::{ModuleId, Symbol};
 
-/// What the compiler asks of the selected host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostIds {
-    pub host: Symbol,
+    /// This runs a `main!`. A program cannot name it.
+    pub start: Option<Symbol>,
     /// The pure definition that may write: `dbg`, in a build with `--debug`.
     pub dbg_shown: Option<Symbol>,
     /// The types the host exports without their constructors.
@@ -29,54 +28,54 @@ pub struct HostIds {
 }
 
 impl HostIds {
-    /// Finds the selected host's required public interface.
-    ///
-    /// # Errors
-    /// Rejects a host without `Host`, or one exporting its constructor.
-    pub fn find_in(program: &LoadedProgram) -> Result<Self, Diagnostic> {
-        let host_name = symbol(program, "Host")?;
-        let selected_host = program.module(program.host);
-        let binding = selected_host
-            .public
-            .types
-            .get(&host_name)
-            .ok_or_else(|| Diagnostic::new("the host module needs to export `Host`"))?;
-        let exposes_constructor = program.modules.iter().any(|module| {
-            module.public.types.values().any(|candidate| {
-                candidate.canonical == binding.canonical && !candidate.constructors.is_empty()
-            })
-        });
-        if exposes_constructor {
-            return Err(
-                Diagnostic::new("the host module cannot export the constructor of `Host`")
-                    .help("remove the `.*`: `export {Host}`"),
-            );
-        }
-        Ok(Self {
-            host: binding.canonical,
-            opaque: selected_host
-                .public
-                .types
+    #[must_use]
+    pub fn find_in(program: &LoadedProgram) -> Self {
+        let types = &program.module(program.host).public.types;
+        let printing = ["print!", "println!", "print_lines!"];
+        let dbg = ["dbg_shown", "dbg_hidden"];
+        Self {
+            start: find_value(program, "start!"),
+            dbg_shown: find_value(program, "dbg_shown"),
+            opaque: types
                 .values()
                 .filter(|exported| exported.constructors.is_empty())
                 .map(|exported| exported.canonical)
                 .collect(),
-            dbg_shown: find_value(program, "dbg_shown"),
-            ignorable: find_ignorable(program, &binding.methods),
-        })
+            ignorable: printing
+                .into_iter()
+                .filter_map(|name| program.symbols.find(name))
+                .flat_map(|name| types.values().filter_map(move |ty| ty.methods.get(&name)))
+                .copied()
+                .chain(dbg.into_iter().filter_map(|name| find_value(program, name)))
+                .collect(),
+        }
     }
 
-    /// The entry ABI requires `Host -> []`.
-    pub(crate) fn entry_signature(&self, span: Span, name: Symbol, spelling: Symbol) -> h::Item {
-        h::Item::Signature(h::SignatureDecl {
+    /// The type `start!` takes a `main!` at, as a signature of `name`.
+    pub(crate) fn main_signature(
+        &self,
+        program: &h::Program,
+        span: Span,
+        name: Symbol,
+        spelling: Symbol,
+    ) -> Option<h::Item> {
+        let mut items = program.modules.iter().flat_map(|module| &module.items);
+        let start = items.find_map(|item| match item {
+            h::Item::Signature(signature) if Some(signature.name) == self.start => Some(signature),
+            _ => None,
+        })?;
+        let [h::Type::Function(parameters, result)] = start.parameters.as_slice() else {
+            return None;
+        };
+        Some(h::Item::Signature(h::SignatureDecl {
             span,
             name,
             spelling,
-            parameters: vec![h::Type::Named(self.host, Vec::new())],
-            result: h::Type::Variants(Vec::new(), false),
+            parameters: parameters.clone(),
+            result: (**result).clone(),
             source: h::SignatureSource::Implied,
             constraints: Vec::new(),
-        })
+        }))
     }
 }
 
@@ -97,46 +96,96 @@ pub(crate) fn sign_main(mut program: h::Program, cx: &Context, main: Option<&Mai
             _ => {}
         }
     }
-    let spelling = cx.symbols.find("main!");
-    let module = program
+    let (false, Some(span), Some(spelling)) = (signed, written, cx.symbols.find("main!")) else {
+        return program;
+    };
+    let signature = cx
+        .host()
+        .main_signature(&program, span, main.symbol, spelling);
+    if let Some(module) = program
         .modules
         .iter_mut()
-        .find(|module| module.source == main.module);
-    if let (false, Some(span), Some(spelling), Some(module)) = (signed, written, spelling, module) {
-        let signature = cx.host().entry_signature(span, main.symbol, spelling);
-        module.items.push(signature);
+        .find(|module| module.source == main.module)
+    {
+        module.items.extend(signature);
     }
     program
 }
 
-/// The host ABI uses the canonical `Host` and `U8` types.
-pub(crate) fn check_application_abi(
-    program: &typed::Program,
-    cx: &Context,
+/// Add the program's entry, `start!(main!)`, and return its name.
+pub(crate) fn start(
+    program: &mut typed::Program,
+    cx: &mut Context,
     main: &Main,
-) -> Result<(), Diagnostic> {
-    let host = cx.host();
-    let span = program
-        .functions
-        .iter()
-        .find(|function| function.name == main.symbol)
-        .map_or_else(Span::default, |function| function.span);
-    let diagnostic = |message: String| cx.diagnostic(main.module, span, message);
-    let expected = Ty::function(
-        vec![Ty::named(host.host, Vec::new())],
-        Ty::variants(Vec::new(), None),
+) -> Result<Symbol, Diagnostic> {
+    let find = |name| {
+        let mut functions = program.functions.iter();
+        functions.find(|function| function.name == name)
+    };
+    let start = cx
+        .host()
+        .start
+        .and_then(find)
+        .ok_or_else(|| Diagnostic::new("the host module needs to define `start!`"))?;
+    let View::Function(&[main_ty], returns) = start.scheme.ty.view() else {
+        return Err(Diagnostic::new("`start!` needs to take a `main!` alone"));
+    };
+    let written = find(main.symbol).expect("a `main!` with a clause is checked");
+    let span = written.span;
+    if !written.scheme.variables.is_empty() || written.scheme.ty != main_ty {
+        let ty = crate::check::written(main_ty, &cx.symbols);
+        let message = format!("`main!` needs the signature `main! : {ty}`");
+        return Err(cx.diagnostic(main.module, span, message));
+    }
+    let mut expr = |ty, kind| typed::Expr {
+        site: cx.sites.fresh(),
+        span,
+        ty,
+        kind,
+    };
+    let called = expr(start.scheme.ty, typed::ExprKind::Function(start.name));
+    let passed = expr(main_ty, typed::ExprKind::Function(main.symbol));
+    let result = expr(
+        returns,
+        typed::ExprKind::Call(Box::new(called), vec![passed]),
     );
-    let meets = program.functions.iter().any(|function| {
-        function.name == main.symbol
-            && function.scheme.variables.is_empty()
-            && function.scheme.ty == expected
-    });
-    if meets {
-        Ok(())
-    } else {
-        Err(diagnostic(
-            "`main!` needs the signature `main! : Host -> []`".to_owned(),
-        ))
+    // A space in the name keeps a program from writing it.
+    let name = format!("{}$$start main!", cx.symbols.text(main.symbol));
+    let name = cx.symbols.intern(&name);
+    program.functions.push(entry(name, main.module, result));
+    Ok(name)
+}
+
+/// A definition of `name` that takes nothing and returns `result`.
+fn entry(name: Symbol, module: ModuleId, result: typed::Expr) -> typed::Function {
+    let (span, returns) = (result.span, result.ty);
+    let clause = typed::Clause {
+        span,
+        signature: typed::Signature {
+            parameters: Vec::new(),
+            result: returns,
+        },
+        bounds: Vec::new(),
+        patterns: Vec::new(),
+        pattern_spans: Vec::new(),
+        guard: None,
+        body: typed::Body {
+            bindings: Vec::new(),
+            result,
+        },
+        locals: 0,
+        effects: Vec::new(),
+    };
+    typed::Function {
+        module,
+        span,
+        name,
+        scheme: InferredScheme {
+            variables: Vec::new(),
+            ty: Ty::function(Vec::new(), returns),
+            bounds: Vec::new(),
+        },
+        definition: typed::Definition::Body(vec![clause]),
     }
 }
 
@@ -197,28 +246,11 @@ impl Main {
     }
 }
 
-/// A host that cannot print or write a `dbg` lacks those definitions.
-fn find_ignorable(program: &LoadedProgram, methods: &HashMap<Symbol, Symbol>) -> Vec<Symbol> {
-    let printing = ["print!", "println!", "print_lines!"].into_iter();
-    let dbg = ["dbg_shown", "dbg_hidden"].into_iter();
-    printing
-        .filter_map(|name| methods.get(&program.symbols.find(name)?).copied())
-        .chain(dbg.filter_map(|name| find_value(program, name)))
-        .collect()
-}
-
 /// The definition the host's own module calls `name`.
 pub(crate) fn find_value(program: &LoadedProgram, name: &str) -> Option<Symbol> {
     let name = program.symbols.find(name)?;
     let host = program.module(program.host);
     host.scope.values.get(&name).copied()
-}
-
-fn symbol(program: &LoadedProgram, name: &str) -> Result<Symbol, Diagnostic> {
-    program
-        .symbols
-        .find(name)
-        .ok_or_else(|| Diagnostic::new(format!("the host module needs to declare `{name}`")))
 }
 
 #[cfg(test)]
@@ -237,8 +269,6 @@ mod tests {
         }
     }
 
-    const ENTRY: &str =
-        "import std.host {Host}\nmain! : Host -> []\nmain!(host) -> host.exit!(host.argc)\n";
     const HOST: &str = "export {Host}\nHost : {argc: Nat}\n";
 
     #[test]
@@ -254,15 +284,56 @@ mod tests {
         let fixture = Fixture::new("host");
         let loaded = fixture.load_hosted(HOST, "double : Nat -> Nat\ndouble(n) -> n + n\n");
         assert_eq!(Main::find_in(&loaded).unwrap(), None);
-        HostIds::find_in(&loaded).unwrap();
     }
 
+    /// Everything a target provides is in one file of its package.
     #[test]
-    fn protects_host_authority() {
+    fn targets_declare_routines_in_system() {
         let fixture = Fixture::new("host");
-        let exported =
-            HostIds::find_in(&fixture.load_hosted("export {Host.*}\nHost : {argc: Nat}\n", ENTRY))
-                .unwrap_err();
-        assert!(exported.message.contains("cannot export the constructor"));
+        let entry = fixture.write("main.fn", "main!(host) -> host.exit!(0)\n");
+        let targets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("std/targets");
+        let mut found = 0;
+        for target in std::fs::read_dir(targets).unwrap() {
+            let host = target.unwrap().path().join("host.fn");
+            if !host.exists() {
+                continue;
+            }
+            found += 1;
+            let loaded = modules::load_program(&entry, crate::standard_path(), &host).unwrap();
+            let paths: Vec<_> = loaded
+                .modules
+                .iter()
+                .map(|each| each.path.clone())
+                .collect();
+            let mut resolved = crate::resolve(loaded).unwrap();
+            let checked = crate::checked(resolved.program, &mut resolved.context).unwrap();
+            for function in checked.functions {
+                if let typed::Definition::External(name) = function.definition {
+                    let path = &paths[function.module.index()];
+                    let name = resolved.context.symbols.text(name);
+                    assert!(path.ends_with("system.fn"), "{}: {name}", path.display());
+                }
+            }
+        }
+        assert_eq!(found, 7);
+    }
+
+    /// A program is checked against what `start!` passes, whatever that is.
+    #[test]
+    fn start_says_what_main_takes() {
+        let fixture = Fixture::new("host");
+        let host = "export {Log}\nstart! : (Log -> Nat) -> Nat\nstart!(main!) -> main!(Log)\nLog : [Log].(\n  lines : Log -> Nat\n  lines(_) -> 3\n)\n";
+        let entered = |source: &str| {
+            let loaded = fixture.load_hosted(host, source);
+            let main = Main::find_in(&loaded).unwrap().unwrap();
+            let resolved = crate::resolve(loaded).unwrap();
+            let mut cx = resolved.context;
+            let program = sign_main(resolved.program, &cx, Some(&main));
+            let mut checked = crate::checked(program, &mut cx).unwrap();
+            start(&mut checked, &mut cx, &main).map(|_| ())
+        };
+        entered("main!(log) -> log.lines\n").unwrap();
+        let refused = entered("main! : Nat -> Nat\nmain!(n) -> n\n").unwrap_err();
+        assert!(refused.message.contains("`main! : Log -> Nat`"));
     }
 }

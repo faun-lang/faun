@@ -1,6 +1,5 @@
 # What an NES cartridge without a mapper provides.
-# Only the host's module imports this, as `system`. The system provides each
-# definition here.
+# The system provides each definition here.
 
 export {exit!, peek!, poke!, frame_shown!}
 

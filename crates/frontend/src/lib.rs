@@ -429,7 +429,7 @@ fn resolve_after(
         Some(prelude) => prelude,
         None => blessed::PreludeIds::find_in(&loaded)?,
     };
-    let host = host::HostIds::find_in(&loaded)?;
+    let host = host::HostIds::find_in(&loaded);
     let dbg = debug::written_as(&loaded, debug);
     let mut sites = std::mem::take(&mut earlier.sites);
     let mut warnings = Warnings::default();
@@ -451,7 +451,7 @@ fn resolve_after(
         sites,
         module_sources: loaded.modules.iter().map(|module| module.source).collect(),
         package: loaded.package,
-        system_module: loaded.system,
+        target: loaded.target,
         prelude,
         host: Some(host),
         warnings,
@@ -475,11 +475,11 @@ fn lower(
     platform: &Platform,
 ) -> Result<WithWarnings<Package>, Diagnostic> {
     checked_after(program, &mut cx, &mut earlier)?;
-    let typed = earlier.typed;
-    if let Some(main) = main {
-        host::check_application_abi(&typed, &cx, main)?;
-    }
-    let program = specialize::monomorphize_package(&typed, &cx, main)
+    let mut typed = earlier.typed;
+    let entry = main
+        .map(|main| host::start(&mut typed, &mut cx, main))
+        .transpose()?;
+    let program = specialize::monomorphize_package(&typed, &cx, entry)
         .map_err(|error| cx.to_diagnostic(error))?;
     ignored_results::warn(&typed, &program, &mut cx);
     let to_diagnostic = |error| cx.to_diagnostic(error);
@@ -530,7 +530,7 @@ fn checked_after(
 
 #[cfg(test)]
 fn test_host() -> PathBuf {
-    standard_path().with_file_name("hosts/x86_64-linux.fn")
+    standard_path().with_file_name("targets/x86_64-linux/host.fn")
 }
 
 #[cfg(test)]
@@ -556,10 +556,10 @@ pub(crate) fn checked_for_test(entry: &Path) -> Checked {
 }
 
 fn host_path(platform: &Platform) -> Result<PathBuf, Diagnostic> {
-    let path = standard_path().with_file_name(format!("hosts/{}.fn", platform.name()));
+    let path = standard_path().with_file_name(format!("targets/{}/host.fn", platform.name()));
     if !standard::is_module(&path) {
         return Err(Diagnostic::new(format!(
-            "no Faun host module for target `{}`",
+            "no Faun package for target `{}`",
             platform.name()
         )));
     }
