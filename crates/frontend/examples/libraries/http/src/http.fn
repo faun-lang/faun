@@ -5,9 +5,14 @@
 # It lowercases header names because HTTP compares them
 # case-insensitively.
 
-package {}
+package {
+  uses: {
+    poller: "../../poller/src/poller",
+  },
+}
 
-import std.host {Host, Address, TcpListener, TcpStream, Poller, Source.*, Event.*, BindError, PollError}
+import std.host {Host, Address, TcpListener, TcpStream, BindError, WatchError}
+import poller {Poller, Source.*, Event.*, Next.*}
 
 export {Request, Response, Method.*, Parsed.*, parse, encode, keeps_alive, header, param, form, request_to, serve!, bytes, text, html, json, not_found, redirect, with_header}
 
@@ -369,11 +374,11 @@ Step : [Listening, Reading(List(U8)), Writing(List(U8), Bool, List(U8)), Stoppin
 serve! : (Host, Address, app, (app, Request) -> (app, Response)) -> (app, U8)
 serve!(host, address, app, route!) -> (
   bound = host.listen.bind!(address)
-  polling = host.open_poller!()
+  polling = Poller.open!(host)
   started!(host, (bound, polling), app, route!)
 )
 
-started! : (Host, (Result(TcpListener, BindError), Result(Poller(Step), PollError)), app, (app, Request) -> (app, Response)) -> (app, U8)
+started! : (Host, (Result(TcpListener, BindError), Result(Poller(Step), WatchError)), app, (app, Request) -> (app, Response)) -> (app, U8)
 started!(host, (Ok(listener), Ok(poller)), app, route!) -> (
   watching = poller.add!(Accept(listener, Listening))
   guarded = watching.add!(Interrupt(host.signals, Stopping))
@@ -409,7 +414,7 @@ loop!(Running(poller, app), route!) -> (
   loop!(next, route!)
 )
 
-handled! : ([Fired(Poller(Step), Event(Step)), Empty(Poller(Step))], app, (app, Request) -> (app, Response)) -> Turn(app)
+handled! : (Next(Step), app, (app, Request) -> (app, Response)) -> Turn(app)
 handled!(Empty(poller), app, _) -> (
   _ = poller.close!()
   Stopped(app, 0)

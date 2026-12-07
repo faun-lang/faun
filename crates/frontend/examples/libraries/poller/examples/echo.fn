@@ -1,0 +1,86 @@
+# Send each client back what it sends, many at once, until Ctrl-C.
+#
+#     faun run echo.fn -- 8080
+
+package {
+  uses: {
+    poller: "../src/poller",
+  },
+}
+
+import std.host {Host, Ip, TcpListener, BindError, WatchError}
+import poller {Poller, Source.*, Event.*, Next.*}
+
+main!(host) -> (
+  port = U16.from_str(host.args.get(1).ok_or("8080")).ok_or(8080)
+  bound = host.listen.bind!({ip: Ip.loopback, port})
+  opened = Poller.open!(host)
+  status = started!(host, bound, opened)
+  host.exit!(status)
+)
+
+started! : (Host, Result(TcpListener, BindError), Result(Poller({}), WatchError)) -> U8
+started!(host, Ok(listener), Ok(poller)) -> (
+  accepting = poller.add!(Accept(listener, {}))
+  stoppable = accepting.add!(Interrupt(host.signals, {}))
+  next = stoppable.wait!()
+  serve!(next)
+)
+started!(_, Ok(listener), Err(_)) -> (
+  _ = listener.close!()
+  1
+)
+started!(_, Err(_), Ok(poller)) -> (
+  _ = poller.close!()
+  1
+)
+started!(_, Err(_), Err(_)) -> 1
+
+# A client may be silent for this long.
+idle : Duration
+idle = Duration.of_secs(30)
+
+serve! : Next({}) -> U8
+serve!(Fired(poller, Accepted(listener, Ok(stream), _))) -> (
+  accepting = poller.add!(Accept(listener, {}))
+  receiving = accepting.add!(Receive(stream, 4096, idle, {}))
+  next = receiving.wait!()
+  serve!(next)
+)
+serve!(Fired(poller, Accepted(listener, Err(_), _))) -> (
+  accepting = poller.add!(Accept(listener, {}))
+  next = accepting.wait!()
+  serve!(next)
+)
+serve!(Fired(poller, Received(stream, Ok(Data(bytes)), _))) -> (
+  sending = poller.add!(Send(stream, bytes, idle, {}))
+  next = sending.wait!()
+  serve!(next)
+)
+serve!(Fired(poller, Sent(stream, Ok(_), _))) -> (
+  receiving = poller.add!(Receive(stream, 4096, idle, {}))
+  next = receiving.wait!()
+  serve!(next)
+)
+serve!(Fired(poller, Received(stream, _, _))) -> (
+  _ = stream.close!()
+  next = poller.wait!()
+  serve!(next)
+)
+serve!(Fired(poller, Sent(stream, Err(_), _))) -> (
+  _ = stream.close!()
+  next = poller.wait!()
+  serve!(next)
+)
+serve!(Fired(poller, Timer(_))) -> (
+  next = poller.wait!()
+  serve!(next)
+)
+serve!(Fired(poller, Interrupted(_, _))) -> (
+  _ = poller.close!()
+  0
+)
+serve!(Empty(poller)) -> (
+  _ = poller.close!()
+  0
+)

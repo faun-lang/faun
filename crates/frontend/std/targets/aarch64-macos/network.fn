@@ -1,13 +1,11 @@
-# Connections, and a poller to wait on many of them at once, over what the
-# system provides.
+# Connections, and a watcher that says which of many are ready, over what the system
+# provides. The `poller` library waits on many at once with it.
 
-import shared.types {Chunk, Address, CloseError, BindError, AcceptError, ReceiveError, SendError, PollError, readable, writable}
-import clocks {Monotonic.*}
-import shared.polling {Pending.*, Polling, Step.*, polling, watching, watch_handle, registered, enrolled, pend, unpend, spent, fresh, reported, timed, busy_fds, poller_step, poller_due, nanos}
-import shared.streams {filled}
-import system {Handle, open_socket!, outcome, bind_error, reuse!, sockaddr, close_error, accept!, accepts_again, accept_error, send_error, longest_read, receive_error, open_poller!, register!, catch_stops!, release_stops!, changes!, would_wait}
+import shared.types {Chunk, Address, Change, CloseError, BindError, AcceptError, ReceiveError, SendError, WatchError}
+import shared.streams {filled, send_everything!}
+import system {Handle, Stops, open_socket!, outcome, bind_error, reuse!, sockaddr, close_error, accept!, accepts_again, accept_error, send_error, longest_read, receive_error, open_watcher!, register!, changes!, catch_stops!}
 
-export {Listen.*, TcpListener, TcpStream, Signals.*, Source.*, Event.*, Poller, start_poller!}
+export {Listen.*, TcpListener, TcpStream, Signals.*, Watcher, Stops, start_watcher!}
 
 # Where a program listens for connections: on an address it binds.
 Listen : [Listen].(
@@ -18,14 +16,13 @@ Listen : [Listen].(
   bind! : (Listen, Address) -> Result(TcpListener, BindError)
   bind!(_, address) -> (
     opened = open_socket!(address)
-    bound!(address, outcome(opened))
+    bound!(address, opened)
   )
 )
 
-bound! : (Address, Result(Nat, Nat)) -> Result(TcpListener, BindError)
+bound! : (Address, Result(Handle, Nat)) -> Result(TcpListener, BindError)
 bound!(_, Err(code)) -> Err(bind_error(code))
-bound!(address, Ok(number)) -> (
-  socket = Handle.adopt(number)
+bound!(address, Ok(socket)) -> (
   reused = reuse!(socket)
   named = socket.bind!(sockaddr(address))
   listening = socket.listen!(1024)
@@ -33,22 +30,37 @@ bound!(address, Ok(number)) -> (
 )
 
 settled! : (Handle, Result(Nat, Nat)) -> Result(TcpListener, BindError)
-settled!(socket, Ok(_)) -> Ok(TcpListener(socket))
+settled!(socket, Ok(_)) -> Ok(TcpListener(socket, Unwatched))
 settled!(socket, Err(code)) -> (
   socket.close!()
   Err(bind_error(code))
 )
 
+# Whether a watcher was told of a socket, after which it never waits.
+Watched : [Unwatched, Watched]
+
+is_watched : Watched -> Bool
+is_watched(Watched) -> True
+is_watched(Unwatched) -> False
+
 # A socket taking connections: what `Listen.bind!` returns, and the
 # program's to close.
-TcpListener : [TcpListener(Handle)].(
-  # The next connection, waiting for one where none has come.
+TcpListener : [TcpListener(Handle, Watched)].(
+  # The next connection, waiting for one where none has come, or `WouldWait`
+  # where the listener is watched.
   accept! : TcpListener -> Result(TcpStream, AcceptError)
-  accept!(TcpListener(socket)) -> accepting!(socket)
+  accept!(TcpListener(socket, _)) -> accepting!(socket)
+
+  # A number that nothing else open has.
+  id : TcpListener -> Nat
+  id(TcpListener(socket, _)) -> socket.number
+
+  is_watched : TcpListener -> Bool
+  is_watched(TcpListener(_, watched)) -> is_watched(watched)
 
   # Done with it: no more connections are taken.
   close! : TcpListener -> Result({}, CloseError)
-  close!(TcpListener(socket)) -> closing!(socket)
+  close!(TcpListener(socket, _)) -> closing!(socket)
 )
 
 closing! : Handle -> Result({}, CloseError)
@@ -62,38 +74,46 @@ closing!(handle) -> (
 accepting! : Handle -> Result(TcpStream, AcceptError)
 accepting!(socket) -> (
   accepted = accept!(socket)
-  taken!(socket, outcome(accepted))
+  taken!(socket, accepted)
 )
 
-taken! : (Handle, Result(Nat, Nat)) -> Result(TcpStream, AcceptError)
-taken!(_, Ok(number)) -> Ok(TcpStream(Handle.adopt(number)))
+taken! : (Handle, Result(Handle, Nat)) -> Result(TcpStream, AcceptError)
+taken!(_, Ok(stream)) -> Ok(TcpStream(stream, Unwatched))
 taken!(socket, Err(code)) if accepts_again(code) -> accepting!(socket)
 taken!(_, Err(code)) -> Err(accept_error(code))
 
 # A connection: bytes each way until either side closes it, and the
 # program's to close.
-TcpStream : [TcpStream(Handle)].(
+TcpStream : [TcpStream(Handle, Watched)].(
   # Up to `count` bytes, fewer where fewer have come, waiting for some
   # where none have, or `End` where the peer has closed its side. Asked
-  # for none, it returns none and asks the system nothing.
+  # for none, it returns none and asks the system nothing. Where the connection
+  # is watched, it returns `WouldWait` rather than wait.
   receive! : (TcpStream, Nat) -> Result(Chunk, ReceiveError)
-  receive!(TcpStream(socket), count) -> received!(socket, count)
+  receive!(TcpStream(socket, _), count) -> received!(socket, count)
 
-  # Some of `bytes`, from the first, waiting for room where there is none:
-  # how many went.
+  # Some of `bytes`, from the first, waiting for room where there is none, or
+  # `WouldWait` where the connection is watched: how many went.
   send! : (TcpStream, List(U8)) -> Result(Nat, SendError)
-  send!(TcpStream(socket), bytes) -> (
+  send!(TcpStream(socket, _), bytes) -> (
     went = socket.write!(bytes)
     outcome(went).map_err(send_error)
   )
 
   # All of `bytes`.
   send_all! : (TcpStream, List(U8)) -> Result({}, SendError)
-  send_all!(stream, bytes) -> sending!(stream, bytes, 0)
+  send_all!(stream, bytes) -> send_everything!(stream, bytes, 0)
+
+  # A number that nothing else open has.
+  id : TcpStream -> Nat
+  id(TcpStream(socket, _)) -> socket.number
+
+  is_watched : TcpStream -> Bool
+  is_watched(TcpStream(_, watched)) -> is_watched(watched)
 
   # Done with it: the peer reads the end of what was sent.
   close! : TcpStream -> Result({}, CloseError)
-  close!(TcpStream(socket)) -> closing!(socket)
+  close!(TcpStream(socket, _)) -> closing!(socket)
 )
 
 received! : (Handle, Nat) -> Result(Chunk, ReceiveError)
@@ -103,216 +123,55 @@ received!(socket, count) -> (
   filled(bytes, outcome(answer).map_err(receive_error))
 )
 
-sending! : (TcpStream, List(U8), Nat) -> Result({}, SendError)
-sending!(stream, bytes, from) if from >= bytes.len() -> Ok({})
-sending!(stream, bytes, from) -> (
-  went = stream.send!(bytes.drop(from))
-  sending_on!(stream, bytes, from, went)
-)
-
-sending_on! : (TcpStream, List(U8), Nat, Result(Nat, SendError)) -> Result({}, SendError)
-sending_on!(_, _, _, Err(error)) -> Err(error)
-sending_on!(stream, bytes, from, Ok(went)) -> sending!(stream, bytes, from + went)
-
-# The authority to hear that the program is asked to stop: Ctrl-C at a
-# terminal, `SIGINT`, or whatever runs it asking, `SIGTERM`. A poller
-# waiting on `Interrupt` hands it back once one comes, rather than the
-# program being stopped there and then; one comes after that stops the
-# program, as it would have, unless the poller is asked to wait again.
+# The authority to hear that the program is asked to stop, by Ctrl-C at a terminal or
+# by whatever runs it, rather than have it stopped.
 Signals : [Signals]
 
-# What a program asks a poller to do, carrying `c`, the program's own word
-# for what to do once it is done: wait for a connection; receive up to a
-# count of bytes, or give up after a while; send some bytes, or give up
-# after a while; only wait a while; or wait for the program to be asked to
-# stop. What the source holds is in the poller's custody until its event
-# hands it back.
-Source(c) : [Accept(TcpListener, c), Receive(TcpStream, Nat, Duration, c), Send(TcpStream, List(U8), Duration, c), After(Duration, c), Interrupt(Signals, c)]
-
-# What a poller hands back once a source is done: the listener or
-# connection it held, what the operation returned, and the source's `c`.
-Event(c) : [Accepted(TcpListener, Result(TcpStream, AcceptError), c), Received(TcpStream, Result(Chunk, ReceiveError), c), Sent(TcpStream, Result(Nat, SendError), c), Timer(c), Interrupted(Signals, c)]
-
-# A poller, and what it holds in custody. Each source a
-# program adds is waited on until it is done, and then passed back in one
-# event, so a program's loop asks for one event at a time and decides what
-# to add next. A source's listener or connection is the poller's until its
-# event comes: the program cannot use it meanwhile, so nothing reads a
-# connection a receive is waiting on. Each descriptor is registered once, for
-# reading and writing, each reported as it changes, and an operation is done
-# whenever the system last said it would not wait; a timer is the nearest
-# deadline the system is asked to wait no longer than. Ready descriptors are
-# taken in the order the system reports them.
-#
-# A listener or connection a poller has held never waits after: its own
-# `accept!`, `receive!` and `send!` answer `Other`, with the system's error
-# for an operation that would wait, so it is the poller's to wait on from
-# then on.
-Poller(c) : [Poller(Handle, Polling(c))].(
-  # Wait on `source` as well.
-  add! : (Poller(c), Source(c)) -> Poller(c)
-  add!(Poller(poller, state), Accept(TcpListener(socket), payload)) ->
-    held!(poller, state, socket, (Accepting(payload), U64.zero))
-  add!(Poller(poller, state), Receive(TcpStream(socket), count, within, payload)) -> (
-    deadline = deadline!(within)
-    held!(poller, state, socket, (Receiving(count, deadline, payload), deadline))
-  )
-  add!(Poller(poller, state), Send(TcpStream(socket), bytes, within, payload)) -> (
-    deadline = deadline!(within)
-    held!(poller, state, socket, (Sending(bytes, deadline, payload), deadline))
-  )
-  add!(Poller(poller, state), After(within, payload)) -> (
-    deadline = deadline!(within)
-    Poller(poller, timed(state, deadline, payload))
-  )
-  add!(Poller(poller, state), Interrupt(_, payload)) -> (
-    number = caught!(poller, watch_handle(state))
-    Poller(poller, watching(state, number, payload))
+# What is told of sockets, and says which of them changed. A watched socket never
+# waits, and what can be done with it is reported once, as it comes to be: so do it
+# until it answers `WouldWait`, and then wait for the next report.
+Watcher : [Watcher(Handle)].(
+  # Watch a socket, until it is closed. Each is reported by its `id`.
+  watch_listener! : (Watcher, TcpListener) -> TcpListener
+  watch_listener!(Watcher(watcher), TcpListener(socket, _)) -> (
+    register!(watcher, socket)
+    TcpListener(socket, Watched)
   )
 
-  # The next source done, with what it returned, or `Empty` where nothing
-  # is left to wait on.
-  wait! : Poller(c) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
-  wait!(Poller(poller, state)) -> next!(poller, state)
-
-  # Done with it: every listener and connection still in its custody is
-  # closed with it, since nothing else can reach them.
-  close! : Poller(c) -> Result({}, CloseError)
-  close!(Poller(poller, state)) -> (
-    close_all!(busy_fds(state))
-    let_go!(watch_handle(state))
-    closing!(poller)
+  watch_stream! : (Watcher, TcpStream) -> TcpStream
+  watch_stream!(Watcher(watcher), TcpStream(socket, _)) -> (
+    register!(watcher, socket)
+    TcpStream(socket, Watched)
   )
+
+  # Report that the program is asked to stop, which then does not stop it, until
+  # what this returns is closed.
+  watch_stops! : (Watcher, Signals) -> Result(Stops, WatchError)
+  watch_stops!(Watcher(watcher), _) -> (
+    caught = catch_stops!(watcher)
+    caught.map_err(|code| Other(code))
+  )
+
+  # What changed, waiting `timeout` at most for something.
+  wait! : (Watcher, Duration) -> List(Change)
+  wait!(Watcher(watcher), timeout) -> changes!(watcher, milliseconds(timeout))
+
+  # Done with it. Nothing it watched is closed.
+  close! : Watcher -> Result({}, CloseError)
+  close!(Watcher(watcher)) -> closing!(watcher)
 )
 
-start_poller! : {} -> Result(Poller(c), PollError)
-start_poller!(_) -> (
-  opened = open_poller!({})
-  opened_poller(outcome(opened))
+start_watcher! : {} -> Result(Watcher, WatchError)
+start_watcher!(_) -> (
+  opened = open_watcher!({})
+  opened_watcher(opened)
 )
 
-opened_poller : Result(Nat, Nat) -> Result(Poller(c), PollError)
-opened_poller(Err(code)) -> Err(Other(code))
-opened_poller(Ok(number)) -> Ok(Poller(Handle.adopt(number), polling))
+opened_watcher : Result(Handle, Nat) -> Result(Watcher, WatchError)
+opened_watcher(Ok(watcher)) -> Ok(Watcher(watcher))
+opened_watcher(Err(code)) -> Err(Other(code))
 
-# When `within` from now runs out, in the clock's nanoseconds.
-deadline! : Duration -> U64
-deadline!(within) -> (
-  now = Monotonic.now!(Monotonic)
-  nanos(now.plus(within))
-)
-
-# Take custody of `socket`, waiting on it for an operation until a deadline.
-# From here it is known by its number, which the system reports it by, until
-# its event makes a handle of that again.
-held! : (Handle, Polling(c), Handle, (Pending(c), U64)) -> Poller(c)
-held!(poller, state, socket, (pending, deadline)) -> (
-  fd = socket.release()
-  enrolled = enrol!(poller, state, fd)
-  Poller(poller, pend(enrolled, fd, pending, deadline))
-)
-
-# `state` with `fd` registered, where it is not yet.
-enrol! : (Handle, Polling(c), Nat) -> Polling(c)
-enrol!(_, state, fd) if registered(state, fd) -> state
-enrol!(poller, state, fd) -> (
-  register!(poller, fd)
-  enrolled(state, fd)
-)
-
-# The number by which `poller` hears that the program is asked to stop.
-caught! : (Handle, Result(Nat, [Unwatched])) -> Nat
-caught!(_, Ok(number)) -> number
-caught!(poller, Err(_)) -> catch_stops!(poller)
-
-let_go! : Result(Nat, [Unwatched]) -> {}
-let_go!(Err(_)) -> {}
-let_go!(Ok(number)) -> release_stops!(number)
-
-# The next event, as the bookkeeping says to find it: a ready descriptor's
-# operation, done; an operation past its deadline, passed back; a timer due; or
-# the system asked which descriptors are ready, for no longer than the nearest
-# deadline.
-next! : (Handle, Polling(c)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
-next!(poller, state) -> stepped!(poller, poller_step(state))
-
-stepped! : (Handle, Step(c)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
-stepped!(poller, Perform(state, fd, pending)) -> perform!(poller, state, fd.to_nat(), pending)
-stepped!(poller, Expire(state, fd, pending)) -> expire!(poller, state, fd.to_nat(), pending)
-stepped!(poller, Fire(state, payload)) -> Fired(Poller(poller, state), Timer(payload))
-stepped!(poller, Idle(state)) -> Empty(Poller(poller, state))
-stepped!(poller, Wait(state, timeout)) -> (
-  changes = changes!(poller, timeout)
-  next!(poller, reported(state, changes))
-)
-stepped!(poller, Signal(state, number, payload)) -> (
-  release_stops!(number)
-  Fired(Poller(poller, state), Interrupted(Signals, payload))
-)
-stepped!(poller, Timed(state)) -> (
-  now = Monotonic.now!(Monotonic)
-  stepped!(poller, poller_due(state, nanos(now)))
-)
-
-# An operation past its deadline, passed back as timed out. Its descriptor
-# stays registered, which costs nothing while it waits for nothing.
-expire! : (Handle, Polling(c), Nat, Pending(c)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
-expire!(poller, state, fd, Receiving(_, _, payload)) ->
-  Fired(Poller(poller, unpend(state, fd, 0)), Received(TcpStream(Handle.adopt(fd)), Err(TimedOut), payload))
-expire!(poller, state, fd, Sending(_, _, payload)) ->
-  Fired(Poller(poller, unpend(state, fd, 0)), Sent(TcpStream(Handle.adopt(fd)), Err(TimedOut), payload))
-expire!(poller, state, _, _) -> next!(poller, state)
-
-# Do what `fd` was waited on for, now the system last said it will not wait.
-perform! : (Handle, Polling(c), Nat, Pending(c)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
-perform!(poller, state, fd, Accepting(payload)) -> (
-  socket = Handle.adopt(fd)
-  accepted = accept!(socket)
-  accepted_now!((poller, state), socket, (fd, payload), outcome(accepted))
-)
-perform!(poller, state, fd, Receiving(count, _, payload)) -> (
-  socket = Handle.adopt(fd)
-  got = received!(socket, count)
-  received_now!((poller, state), socket, (fd, count, payload), got)
-)
-perform!(poller, state, fd, Sending(bytes, _, payload)) -> (
-  socket = Handle.adopt(fd)
-  went = socket.write!(bytes)
-  sent_now!((poller, state), socket, (fd, bytes.len(), payload), outcome(went))
-)
-
-# What accepting returned: where no connection was there after all, wait
-# for the next; a connection taken is new to the poller.
-accepted_now! : ((Handle, Polling(c)), Handle, (Nat, c), Result(Nat, Nat)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
-accepted_now!((poller, state), socket, _, Err(code)) if code == would_wait -> next!(poller, spent(state, socket.release(), readable))
-accepted_now!((poller, state), socket, (fd, payload), Ok(new)) ->
-  Fired(Poller(poller, fresh(unpend(state, fd, 0), new)), Accepted(TcpListener(socket), Ok(TcpStream(Handle.adopt(new))), payload))
-accepted_now!((poller, state), socket, (fd, payload), Err(code)) ->
-  Fired(Poller(poller, unpend(state, fd, 0)), Accepted(TcpListener(socket), Err(accept_error(code)), payload))
-
-# What receiving returned: where nothing had come after all, wait for
-# something; fewer bytes than asked for leave nothing more to read.
-received_now! : ((Handle, Polling(c)), Handle, (Nat, Nat, c), Result(Chunk, ReceiveError)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
-received_now!((poller, state), socket, _, Err(Other(code))) if code == would_wait -> next!(poller, spent(state, socket.release(), readable))
-received_now!((poller, state), socket, (fd, count, payload), Ok(Data(bytes))) if bytes.len() < count ->
-  Fired(Poller(poller, unpend(state, fd, readable)), Received(TcpStream(socket), Ok(Data(bytes)), payload))
-received_now!((poller, state), socket, (fd, _, payload), got) ->
-  Fired(Poller(poller, unpend(state, fd, 0)), Received(TcpStream(socket), got, payload))
-
-# What sending returned: where there was no room after all, wait for some;
-# fewer bytes than offered leave no more room.
-sent_now! : ((Handle, Polling(c)), Handle, (Nat, Nat, c), Result(Nat, Nat)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
-sent_now!((poller, state), socket, _, Err(code)) if code == would_wait -> next!(poller, spent(state, socket.release(), writable))
-sent_now!((poller, state), socket, (fd, offered, payload), Ok(went)) if went < offered ->
-  Fired(Poller(poller, unpend(state, fd, writable)), Sent(TcpStream(socket), Ok(went), payload))
-sent_now!((poller, state), socket, (fd, _, payload), answer) ->
-  Fired(Poller(poller, unpend(state, fd, 0)), Sent(TcpStream(socket), answer.map_err(send_error), payload))
-
-# Close every descriptor in `fds`, each in a poller's custody.
-close_all! : List(Nat) -> {}
-close_all!([]) -> {}
-close_all!([fd, *rest]) -> (
-  socket = Handle.adopt(fd)
-  socket.close!()
-  close_all!(rest)
-)
+# Rounded up, so that a wait never ends early, and no more than a day.
+milliseconds : Duration -> Nat
+milliseconds(timeout) if timeout <= Duration.zero -> 0
+milliseconds(timeout) -> ((timeout.to_nanos().abs() + 999999) / 1000000).min(86400000)

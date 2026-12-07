@@ -1,15 +1,15 @@
 # Networking: resolution, TCP, UDP
 
-**Status: TCP serving is built on x86-64 Linux** (`Listen.bind!`,
+**Status: TCP serving is built on x86-64 Linux and Apple Silicon macOS** (`Listen.bind!`,
 `TcpListener.accept!`, `TcpStream.receive!`, `send!`, `send_all!`, `close!`,
-and `Ip`/`Address` with `Ip.parse`), with the poller of
-[events.md](events.md) and the http library over both. Connecting, name
+and `Ip`/`Address` with `Ip.parse`), with a `Watcher`, and over
+them the poller of [events.md](events.md) and the http library. Connecting, name
 resolution, UDP and Unix sockets are not built. What was decided:
 
 - **`SO_REUSEADDR` is always set**, so a server restarted at once can take
   its address while connections from before wind down.
 - **A connection reads and writes as a descriptor**: `receive!` is the
-  stream read files use, and `send!` is `sendto` with `MSG_NOSIGNAL`. The
+  stream read files use, and `send!` the write. The
   `sockaddr` is bytes built in Faun, passed as a name is.
 - **Deadlines are on the poller's operations** (`Receive` and `Send` take a
   `Duration`), not on the blocking calls, which wait as long as it takes.

@@ -1,13 +1,7 @@
-import types {Instant.*, Change.*, readable, writable}
-
-export {Pending.*, Polling, Step.*, polling, watching, watch_handle, registered, enrolled, pend, unpend, spent, fresh, reported, timed, busy_fds, poller_step, poller_due, nanos}
-
-# What a poller holds, whatever its system waits with: the bookkeeping, as
-# values, and the step that says what to do next. A poller keeps a
-# `Polling` beside its own handle, registers each descriptor once,
-# edge-triggered for reading and writing, tells it what the kernel reports,
-# and asks `poller_step` what next; doing it, asking the kernel which
-# descriptors are ready, and making the events are each target's `network.fn`'s.
+# What a poller waits for and decides, as values: it asks the system nothing. A
+# poller registers each socket once, for reading and writing, each reported as it
+# changes. It says here what the system reported, asks `poller_step` what to do
+# next, and does it.
 #
 # Each descriptor's slot keeps what the kernel last said of it. An
 # operation is done at once where its descriptor is ready the way it waits,
@@ -16,8 +10,12 @@ export {Pending.*, Polling, Step.*, polling, watching, watch_handle, registered,
 # the kernel reports the next change, so nothing is missed, and no operation
 # costs a call to change what the kernel waits for.
 
+import std.host {Change.*}
+
+export {Pending.*, Polling, Step.*, polling, watching, registered, enrolled, pend, unpend, spent, reported, timed, poller_step, poller_due, readable, writable}
+
 # What a poller waits on a descriptor for: what is to be done once it is
-# ready, and when to give up, in the clock's nanoseconds.
+# ready, and when to give up, in nanoseconds after the poller opened.
 Pending(c) : [Accepting(c), Receiving(Nat, U64, c), Sending(List(U8), U64, c)]
 
 # What a poller knows of one descriptor, by its number: nothing, since it
@@ -40,19 +38,18 @@ Holding(c) : [Idle, Busy(Pending(c))]
 # kept in deadline order.
 Polling(c) = {slots: List(Slot(c)), busy: Nat, timers: SortedMap((U64, Nat), c), ready: List(Nat), expired: List((Nat, U64)), counter: Nat, soonest: U64, interrupt: Watch(c)}
 
-# Whether a poller waits for the program to be asked to stop, by Ctrl-C or
-# by whatever runs it: not; for that, by the host's own number for how it
-# watches, and with what to hand back; or asked, still to be passed back.
-Watch(c) : [Unwatched, Watching(Nat, c), Asked(Nat, c)]
+# Whether a poller waits for the program to be asked to stop: not; for that, with
+# what to hand back; or asked, still to be passed back.
+Watch(c) : [Unwatched, Watching(c), Asked(c)]
 
 # What a poller is to do next: the operation of a descriptor ready for it;
 # an operation past its deadline, to hand back as timed out, each by its
 # descriptor, which a kernel numbers below 2^32; a timer due, to hand back;
-# ask the kernel which descriptors are ready, waiting so many milliseconds
+# ask the kernel which descriptors are ready, waiting so many nanoseconds
 # at most; nothing, as nothing is left to wait on; or find what time it
 # is, and ask `poller_due`; or hand back that the program was asked to
-# stop, by the host's number for how it watched.
-Step(c) : [Perform(Polling(c), U32, Pending(c)), Expire(Polling(c), U32, Pending(c)), Fire(Polling(c), c), Wait(Polling(c), Nat), Idle(Polling(c)), Timed(Polling(c)), Signal(Polling(c), Nat, c)]
+# stop.
+Step(c) : [Perform(Polling(c), U32, Pending(c)), Expire(Polling(c), U32, Pending(c)), Fire(Polling(c), c), Wait(Polling(c), U64), Idle(Polling(c)), Timed(Polling(c)), Signal(Polling(c), c)]
 
 # A poller waiting on nothing.
 polling : Polling(c)
@@ -66,8 +63,12 @@ timer_keys = 4294967296
 forever : U64
 forever = U64.of_nat(18446744073709551615)
 
-nanos : Instant -> U64
-nanos(Instant(at)) -> at
+# What a slot says of a descriptor.
+readable : Nat
+readable = 1
+
+writable : Nat
+writable = 2
 
 # The slot of `fd`.
 slot : (Polling(c), Nat) -> Slot(c)
@@ -160,18 +161,12 @@ spent_slot : (Polling(c), Nat, Nat, Slot(c)) -> Polling(c)
 spent_slot(state, fd, ways, Known(held, holding)) -> slotted(state, fd, Known(held - (held & ways), holding))
 spent_slot(state, _, _, Vacant) -> state
 
-# `state` with `fd`, a connection just accepted, known as nothing yet: a
-# descriptor's number is used again once closed, so what was known of the
-# one before is forgotten, and it is registered again.
-fresh : (Polling(c), Nat) -> Polling(c)
-fresh(state, fd) if fd < state.slots.len() -> slotted(state, fd, Vacant)
-fresh(state, _) -> state
-
 # `state` with what the kernel reported, each descriptor ready the ways it
 # says, and the operation of each ready the way it waits done next.
 reported : (Polling(c), List(Change)) -> Polling(c)
 reported(state, []) -> state
-reported(state, [Ready(fd, ways), *rest]) -> reported(marked(state, fd, ways, slot(state, fd)), rest)
+reported(state, [Readable(fd), *rest]) -> reported(marked(state, fd, readable, slot(state, fd)), rest)
+reported(state, [Writable(fd), *rest]) -> reported(marked(state, fd, writable, slot(state, fd)), rest)
 reported(state, [Stopping, *rest]) -> reported(asked(state), rest)
 
 marked : (Polling(c), Nat, Nat, Slot(c)) -> Polling(c)
@@ -220,41 +215,29 @@ deadline_of(_) -> U64.zero
 interrupting : (Polling(c), Watch(c)) -> Polling(c)
 interrupting({slots, busy, timers, ready, expired, counter, soonest, *}, interrupt) -> {slots, busy, timers, ready, expired, counter, soonest, interrupt}
 
-# `state` waiting for the program to be asked to stop, watched by the
-# host's `handle`, to hand back `payload`.
-watching : (Polling(c), Nat, c) -> Polling(c)
-watching(state, handle, payload) -> interrupting(state, Watching(handle, payload))
+# `state` waiting for the program to be asked to stop, to hand back `payload`.
+watching : (Polling(c), c) -> Polling(c)
+watching(state, payload) -> interrupting(state, Watching(payload))
 
-# The host's number for how `state` watches for a stop, where it does.
-watch_handle : Polling(c) -> Result(Nat, [Unwatched])
-watch_handle({interrupt: Watching(handle, _), *}) -> Ok(handle)
-watch_handle({interrupt: Asked(handle, _), *}) -> Ok(handle)
-watch_handle(_) -> Err(Unwatched)
+is_watching : Watch(c) -> Bool
+is_watching(Unwatched) -> False
+is_watching(_) -> True
 
 # `state` once the kernel said the program was asked to stop: passed back
 # next, where it was waited for.
 asked : Polling(c) -> Polling(c)
-asked(state is {interrupt: Watching(handle, payload), *}) -> interrupting(state, Asked(handle, payload))
+asked(state is {interrupt: Watching(payload), *}) -> interrupting(state, Asked(payload))
 asked(state) -> state
-
-# The descriptors holding an operation, which are in the poller's custody.
-busy_fds : Polling(c) -> List(Nat)
-busy_fds(state) -> busy_from(state.slots, 0, [])
-
-busy_from : (List(Slot(c)), Nat, List(Nat)) -> List(Nat)
-busy_from([], _, found) -> found
-busy_from([Known(_, Busy(_)), *rest], fd, found) -> busy_from(rest, fd + 1, found.prepend(fd))
-busy_from([_, *rest], fd, found) -> busy_from(rest, fd + 1, found)
 
 # What to do next, as far as `state` says without the time: a ready
 # descriptor's operation; an operation past its deadline, unless it was done
 # since, or another with another deadline waits in its place; nothing, with
 # nothing left; or, with none of those, what the time says.
 poller_step : Polling(c) -> Step(c)
-poller_step(state is {interrupt: Asked(handle, payload), *}) -> Signal(interrupting(state, Unwatched), handle, payload)
+poller_step(state is {interrupt: Asked(payload), *}) -> Signal(interrupting(state, Unwatched), payload)
 poller_step(state is {ready: [fd, *rest], *}) -> ready_step(readied(state, rest), fd, pending_in(slot(state, fd)))
 poller_step(state is {expired: [(fd, deadline), *rest], *}) -> expired_step(expiring(state, rest), (fd, deadline), pending_in(slot(state, fd)))
-poller_step(state) if state.busy == 0 & state.timers.is_empty() & watch_handle(state).is_err() -> Idle(state)
+poller_step(state) if state.busy == 0 & state.timers.is_empty() & !is_watching(state.interrupt) -> Idle(state)
 poller_step(state) -> Timed(state)
 
 ready_step : (Polling(c), Nat, Result(Pending(c), [Missing])) -> Step(c)
@@ -275,7 +258,7 @@ poller_due(state, now) -> due(state, now, state.timers.first())
 due : (Polling(c), U64, Result(((U64, Nat), c), [Empty])) -> Step(c)
 due(state, now, Ok(((deadline, key), payload))) if deadline <= now -> Fire(untimed(state, key, deadline), payload)
 due(state, now, _) if state.soonest <= now -> known(poller_step(swept(state, now)), now)
-due(state, now, first) -> Wait(state, milliseconds(earliest(state.soonest, first) - now))
+due(state, now, first) -> Wait(state, earliest(state.soonest, first) - now)
 
 # A step taken knowing it is `now`, so never one asking for the time.
 known : (Step(c), U64) -> Step(c)
@@ -286,11 +269,6 @@ earliest : (U64, Result(((U64, Nat), c), [Empty])) -> U64
 earliest(soonest, Ok(((deadline, _), _))) -> soonest.min(deadline)
 earliest(soonest, Err(_)) -> soonest
 
-# Nanoseconds as milliseconds, rounded up so a wait never ends early, and
-# no more than a day.
-milliseconds : U64 -> Nat
-milliseconds(nanos) -> ((nanos.to_nat() + 999999) / 1000000).min(86400000)
-
 # A step by its kind and what it carries, for the expectations below.
 step_said : Step(Str) -> Str
 step_said(Perform(_, fd, _)) -> "perform ${fd}"
@@ -299,7 +277,7 @@ step_said(Fire(_, payload)) -> "fire ${payload}"
 step_said(Wait(_, timeout)) -> "wait ${timeout}"
 step_said(Idle(_)) -> "idle"
 step_said(Timed(_)) -> "timed"
-step_said(Signal(_, handle, payload)) -> "signal ${handle} ${payload}"
+step_said(Signal(_, payload)) -> "signal ${payload}"
 
 # Descriptor 5 registered, and the kernel's word on it since spent: a
 # receive on it waits for the kernel to say it is readable.
@@ -319,24 +297,22 @@ expect step_said(poller_step(waiting)) == "timed"
 # A descriptor just registered is tried at once; one reported readable is
 # done, and one reported only writable is not.
 expect step_said(poller_step(pend(enrolled(polling, 7), 7, Receiving(64, U64.zero, "read"), U64.zero))) == "perform 7"
-expect step_said(poller_step(reported(waiting, [Ready(5, readable)]))) == "perform 5"
-expect step_said(poller_step(reported(waiting, [Ready(5, writable)]))) == "timed"
-expect step_said(poller_step(reported(waiting, [Ready(7, readable)]))) == "timed"
+expect step_said(poller_step(reported(waiting, [Readable(5)]))) == "perform 5"
+expect step_said(poller_step(reported(waiting, [Writable(5)]))) == "timed"
+expect step_said(poller_step(reported(waiting, [Readable(7)]))) == "timed"
 # A read that moved less than it asked, once done, leaves the descriptor
 # waiting for the kernel's next word; a send on it, still writable, is done
 # at once.
-expect step_said(poller_step(pend(unpend(readied(reported(untimely, [Ready(5, readable + writable)]), []), 5, readable), 5, Receiving(64, U64.zero, "again"), U64.zero))) == "timed"
-expect step_said(poller_step(pend(unpend(readied(reported(untimely, [Ready(5, readable + writable)]), []), 5, readable), 5, Sending([1], U64.zero, "send"), U64.zero))) == "perform 5"
-expect step_said(poller_due(waiting, U64.zero)) == "wait 1"
+expect step_said(poller_step(pend(unpend(readied(reported(untimely, [Readable(5), Writable(5)]), []), 5, readable), 5, Receiving(64, U64.zero, "again"), U64.zero))) == "timed"
+expect step_said(poller_step(pend(unpend(readied(reported(untimely, [Readable(5), Writable(5)]), []), 5, readable), 5, Sending([1], U64.zero, "send"), U64.zero))) == "perform 5"
+expect step_said(poller_due(waiting, U64.zero)) == "wait 1000000"
 expect step_said(poller_due(waiting, U64.of_nat(1000000))) == "fire tick"
 expect step_said(poller_due(waiting, U64.of_nat(1500000))) == "fire tick"
-expect step_said(poller_due(untimely, U64.of_nat(1500000))) == "wait 1"
+expect step_said(poller_due(untimely, U64.of_nat(1500000))) == "wait 500000"
 expect step_said(poller_due(untimely, U64.of_nat(2000000))) == "expire 5"
 expect step_said(poller_due(unpend(untimely, 5, 0), U64.of_nat(2000000))) == "idle"
-expect busy_fds(untimely) == [5]
 # Waiting only for a stop is waiting; once asked, the stop is passed back
 # first, and nothing is left.
-expect step_said(poller_step(watching(polling, 9, "stop"))) == "timed"
-expect step_said(poller_step(reported(watching(untimely, 9, "stop"), [Stopping]))) == "signal 9 stop"
+expect step_said(poller_step(watching(polling, "stop"))) == "timed"
+expect step_said(poller_step(reported(watching(untimely, "stop"), [Stopping]))) == "signal stop"
 expect step_said(poller_step(reported(polling, [Stopping]))) == "idle"
-expect registered(fresh(untimely, 5), 5) == False

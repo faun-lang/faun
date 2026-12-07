@@ -353,7 +353,7 @@ ordinary available constructor spelling. Each target is a package, `targets/<tar
 whose root, `host.fn`, is mounted at `std.host`. Its `system.fn` holds what the
 system provides and what its flags and error numbers mean, and the modules between
 are built on that: `streams.fn` has the streams and files, `clocks.fn` and
-`entropy.fn` theirs, and `network.fn` sockets and the poller. What needs nothing of
+`entropy.fn` theirs, and `network.fn` sockets. What needs nothing of
 a system is in `targets/shared`, which each depends on. Each of the targets with
 streams declares:
 
@@ -369,7 +369,7 @@ Host : [Host].(
   entropy : Host -> Entropy      # not sim65
   monotonic : Host -> Monotonic  # not sim65
   listen : Host -> Listen        # Linux and macOS
-  open_poller! : Host -> Result(Poller(c), PollError)   # Linux and macOS
+  open_watcher! : Host -> Result(Watcher, WatchError)   # Linux and macOS
 )
 
 Stdin    read! : (Stdin, Nat) -> Result(Chunk, ReadError)
@@ -391,9 +391,9 @@ Listen   bind! : (Listen, Address) -> Result(TcpListener, BindError)
 TcpListener accept! : TcpListener -> Result(TcpStream, AcceptError); close!
 TcpStream receive! : (TcpStream, Nat) -> Result(Chunk, ReceiveError)
          send!, send_all! : (TcpStream, List(U8)) -> Result(…, SendError); close!
-Poller   add! : (Poller(c), Source(c)) -> Poller(c)
-         wait! : Poller(c) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]; close!
-Source   [Accept(TcpListener, c), Receive(TcpStream, Nat, Duration, c), Send(TcpStream, List(U8), Duration, c), After(Duration, c)]
+Watcher  watch_stream!, watch_listener! : (Watcher, s) -> s
+         wait! : (Watcher, Duration) -> List(Change); close!
+Change   [Readable(Nat), Writable(Nat), Stopping]
 Ip       [V4(U32), V6(U64, U64)], with parse, any and loopback; Address = {ip: Ip, port: U16}
 Mode     [Read, Overwrite, Append, CreateNew, Edit, Load]
 Chunk    = [Data(List(U8)), End]
