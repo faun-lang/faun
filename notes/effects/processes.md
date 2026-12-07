@@ -147,3 +147,5 @@ has its own heap, World and Host, and talks through pipes. A future
 `worker` contract could spawn the _same_ program at another entry point, with
 a typed channel instead of bytes, using the processes contract underneath.
 Shared-memory threads remain out of scope, as in Ori.
+[Concurrency](../concurrency.md) proposes that worker as a thread, with nothing
+shared.

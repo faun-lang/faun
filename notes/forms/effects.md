@@ -124,9 +124,9 @@ The README leaves two questions open:
   [host interface draft](../archive/rfcs/drafts/host-interface.md) and
   [bindings](../effects/bindings.md) sketch wrapping one behind a
   Faun-native host module, with no pointers in the language.
-- **Concurrency.** Nothing is built. The [events](../effects/events.md)
-  brainstorm leans to a reactor the host drives, as Ori's design did,
-  rather than threads or `async`.
+- **Concurrency.** [Concurrency](../concurrency.md) proposes workers that
+  share nothing. Waiting for many things in one is the
+  [poller](../effects/events.md)'s.
 
 ## Rationale
 
