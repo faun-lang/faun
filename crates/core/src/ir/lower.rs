@@ -963,6 +963,7 @@ impl Lowering<'_> {
     ) -> ReturnValue<LoweredValue> {
         let bindings = self.barb.bindings(body.bindings);
         let modular = modular_powers::find(self, body, locals.len());
+        let inputs = |at| modular.at(at).map_or(Vec::new(), |inputs| inputs.to_vec());
         // Deferring constants until first use keeps record fields from staying
         // live
         // across every push in large list literals.
@@ -981,10 +982,11 @@ impl Lowering<'_> {
                 continue;
             }
             if !deferred.is_empty() {
-                let inputs = modular.at(at).map_or(Vec::new(), |inputs| inputs.to_vec());
-                self.build_read(b, binding, &inputs, &mut deferred, locals, statics);
+                self.build_read(b, binding, &inputs(at), &mut deferred, locals, statics);
             }
-            let value = match self.body_expr(b, binding, modular.at(at), locals, statics) {
+            let later = bindings[at + 1..].iter().chain([&body.tail]).copied();
+            let modular = modular.at(at);
+            let value = match self.bound(b, binding, later, modular, locals, statics) {
                 ReturnValue::Value(value) => {
                     Some(counted(b, value, self.facts.expression_bounds(binding)))
                 }
@@ -998,9 +1000,7 @@ impl Lowering<'_> {
             return ReturnValue::Value(lowered);
         }
         if !deferred.is_empty() {
-            let inputs = modular
-                .at(bindings.len())
-                .map_or(Vec::new(), |inputs| inputs.to_vec());
+            let inputs = inputs(bindings.len());
             self.build_read(b, body.tail, &inputs, &mut deferred, locals, statics);
         }
         self.body_expr(b, body.tail, modular.at(bindings.len()), locals, statics)

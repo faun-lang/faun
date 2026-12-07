@@ -5,7 +5,73 @@ use super::{
 };
 use crate::ir::Builder;
 
+/// Where a dropped sequence starts if nothing is left of it.
+#[derive(Clone, Copy)]
+enum DroppedStart {
+    /// Inside its buffer, since a push onto an empty sequence writes before
+    /// where it starts.
+    Held,
+    /// Anywhere, since nothing reads an empty one's start.
+    Unread,
+}
+
 impl Lowering<'_> {
+    /// The value of the next local, `binding`, which the expressions of
+    /// `later` may read.
+    pub(super) fn bound(
+        &self,
+        b: &mut Builder,
+        binding: barb::ExprId,
+        mut later: impl Iterator<Item = barb::ExprId>,
+        modular: Option<[barb::Atom; 3]>,
+        locals: &Locals,
+        statics: &[Option<Fact>],
+    ) -> ReturnValue<LoweredValue> {
+        if let barb::Expr::Call(function, arguments) = self.barb.expr(binding)
+            && matches!(
+                self.callees[function.index()],
+                Callee::Sequence(barb::SequenceOperation::Drop)
+            )
+            && later.all(|expr| self.leaves_empty_unread(expr, locals.len()))
+        {
+            let dropped = self.dropped(b, arguments, locals, DroppedStart::Unread);
+            return ReturnValue::Value(dropped);
+        }
+        self.body_expr(b, binding, modular, locals, statics)
+    }
+
+    /// Whether `expr` reads where the sequence `local` starts only where it
+    /// is not empty: it asks its length, or matches it and leaves it out of
+    /// the empty arm.
+    fn leaves_empty_unread(&self, expr: barb::ExprId, local: usize) -> bool {
+        let is_local = |barb::Atom(read): barb::Atom| read.index() == local;
+        match self.barb.expr(expr) {
+            barb::Expr::Atom(atom) => !is_local(atom),
+            barb::Expr::Static(_) => true,
+            barb::Expr::Con(_, args) => !self.barb.atoms(args).iter().copied().any(is_local),
+            barb::Expr::Call(function, args) => {
+                matches!(
+                    self.callees[function.index()],
+                    Callee::Sequence(barb::SequenceOperation::Length)
+                ) || !self.barb.atoms(args).iter().copied().any(is_local)
+            }
+            barb::Expr::Match(value, arms) => self.barb.arms(arms).iter().all(|arm| {
+                let owner = self.barb.ctor(arm.ctor).owner;
+                let holds_some = is_local(value)
+                    && matches!(
+                        barb::type_shape(self.barb, owner),
+                        barb::TypeShape::Sequence { empty, .. } if empty != arm.ctor
+                    );
+                let bindings = self.barb.bindings(arm.body.bindings);
+                holds_some
+                    || bindings
+                        .iter()
+                        .chain([&arm.body.tail])
+                        .all(|&inner| self.leaves_empty_unread(inner, local))
+            }),
+        }
+    }
+
     /// Record the first thing this tier cannot lay out. Emission has no
     /// error channel of its own -- a region is built by callbacks that
     /// answer values -- so the failure is kept here and read back once the
@@ -129,7 +195,7 @@ impl Lowering<'_> {
                 ));
             }
             Callee::Sequence(barb::SequenceOperation::Drop) => {
-                return ReturnValue::Value(self.dropped(b, arguments, locals));
+                return ReturnValue::Value(self.dropped(b, arguments, locals, DroppedStart::Held));
             }
             Callee::Sequence(barb::SequenceOperation::Take) => {
                 return ReturnValue::Value(self.taken(b, arguments, locals));
@@ -318,7 +384,13 @@ impl Lowering<'_> {
 
     /// A sequence without as many of its first elements as a count says:
     /// the same buffer, from that many elements on.
-    fn dropped(&self, b: &mut Builder, arguments: barb::Range, locals: &Locals) -> LoweredValue {
+    fn dropped(
+        &self,
+        b: &mut Builder,
+        arguments: barb::Range,
+        locals: &Locals,
+        start: DroppedStart,
+    ) -> LoweredValue {
         let &[sequence, count] = self.barb.atoms(arguments) else {
             unreachable!("a drop is of a sequence and a count");
         };
@@ -328,14 +400,14 @@ impl Lowering<'_> {
             .values();
         let (buffer, first, len) = (values[0], values[1], values[2]);
         let count = Self::scalar(locals, count);
-        // A count a word holds: what is left is the length less the count,
-        // stopping at zero, and it starts that much further on. Where
-        // nothing is left where it starts says nothing, as nothing is read
-        // there, so it needs no holding to the length.
         if !matches!(b.class(count), Class::Natural) {
             let count = met(b, count, Class::Word);
-            let later = b.binary(Binary::Add, first, count);
             let rest = b.binary_at(Class::Word, Binary::Monus, len, count);
+            let skipped = match start {
+                DroppedStart::Held => b.binary_at(Class::Word, Binary::Sub, len, rest),
+                DroppedStart::Unread => count,
+            };
+            let later = b.binary(Binary::Add, first, skipped);
             return LoweredValue::Flat {
                 leaves: sequence_run(),
                 values: [buffer, later, rest].as_slice().into(),

@@ -1322,6 +1322,32 @@ fn effect_calls_callback_in_order() {
     }
 }
 
+/// An empty list left by dropping too many must start inside its buffer, as
+/// a push writes before where it starts.
+#[test]
+fn push_after_dropping_past_end() {
+    let package = support::Package::new(
+        "drop-past-end",
+        "main! : Host -> []
+         main!(host) -> (
+           n = host.args.len()
+           left = [n].drop(300).drop(100)
+           pushed = [n + 4, n + 5, *left]
+           host.println!(\"${pushed.fold(0, |total, x| total * 100 + x) - n * 101}\")
+           host.exit!(0)
+         )",
+    );
+    for target in support::MACHINES {
+        let Ran {
+            status,
+            stdout: printed,
+            stderr: error,
+        } = support::faun(&["run", "--target", target], &package.entry(), &[], b"");
+        assert_eq!(status, Some(0), "{target}: {error}");
+        assert_eq!(printed, "405\n", "{target}");
+    }
+}
+
 /// A read returns a count or `-errno` beside its bytes; cutting an error's
 /// high bits off would leave it a count of zero, the end.
 #[test]
