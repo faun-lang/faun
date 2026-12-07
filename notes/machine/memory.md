@@ -387,5 +387,3 @@ updated, which a loop that binds a name again does.
 - [Pattern matching](../forms/pattern-matching.md): binding a name again,
   which lets the old value die
 - [N-body](../nbody-performance.md): measurements of writing in place
-- [Machine IR, archived](../archive/machine-ir.md): cells and buffers in
-  detail, partly out of date

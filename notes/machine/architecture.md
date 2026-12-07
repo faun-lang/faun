@@ -175,6 +175,20 @@ stable system call interface, so a target for either will need their
 system libraries; how is part of the open FFI question in
 [effects](../forms/effects.md).
 
+### Why does each target own everything below machine IR?
+
+Because the targets want different things there. x86-64 and AArch64 share a
+register allocator and nothing else: it is a library they opt into, not
+part of what a target must be. WebAssembly lowers straight to its
+structured stack machine and has no registers to allocate. The 6502 has
+three registers with fixed jobs, so choosing instructions and choosing
+locations are one problem, as nesfab treats them, and an x86-shaped
+instruction container would force them apart. A target instruction form
+shared by all would fit none of them, so the only boundary every target
+meets is machine IR in, image out. The cost is that an algorithm useful
+to two targets is written twice until both show the same contract, and
+only then moved into a shared crate.
+
 ### Why semantics that no backend changes?
 
 A program means the same on a 64-bit machine, in a 32-bit wasm module and
@@ -241,5 +255,3 @@ keeps what was measured along the way.
 - [Functions](../values/functions.md): second-class callbacks
 - [Floats](../values/floats.md): the float contract the recognized routines stand for
 - [Effects](../forms/effects.md): bodyless definitions, and FFI left open
-- [Machine IR, archived](../archive/machine-ir.md): the tier's contracts in
-  detail, partly out of date

@@ -104,7 +104,6 @@ syntax shown on purpose, marks its fence `` ```ruby ignore ``.
 - [Compression](compression.md): what checksums, DEFLATE and PNG found,
   and the compiler bugs their natural spelling exposes
 - [Faun and AI](ai-future.md)
-- `archive/`: notes kept for reference that no longer describe the compiler
 
 ## Maintenance
 
