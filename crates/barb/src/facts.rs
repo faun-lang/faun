@@ -211,6 +211,12 @@ impl Facts {
         self.comparisons.get(id.index()).copied().flatten()
     }
 
+    #[must_use]
+    pub fn compares_floats(&self, format: crate::float::Format) -> bool {
+        let mut comparisons = self.comparisons.iter().flatten();
+        comparisons.any(|comparison| comparison.format == format)
+    }
+
     /// A source-level construction or consumption summary. Storage proofs
     /// remain the responsibility of the lowering tier.
     #[must_use]

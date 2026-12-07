@@ -42,6 +42,10 @@ impl Target for Wasm32Wasi {
         lower::Performed::named(routine).is_some()
     }
 
+    fn floats(&self) -> bool {
+        true
+    }
+
     /// Each count is one instruction: `i32.popcnt`, `i32.ctz` or `i32.clz`.
     fn counts(&self) -> barb::Counts {
         barb::Counts::ALL
@@ -74,6 +78,8 @@ struct Segment {
 struct Body {
     params: u32,
     locals: u32,
+    /// `i64` locals, numbered after the `i32` ones.
+    wide_locals: u32,
     returns: u32,
     code: Vec<u8>,
 }
