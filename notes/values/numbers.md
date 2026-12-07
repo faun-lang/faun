@@ -187,7 +187,7 @@ of the tag, a word's division and a comparison of words, with nothing to
 release, as on a `U64`. Where range analysis proves a value below a bound, it is held as a
 plain word with no test: in `spectralnorm` the row index, taken from
 `List.range`, is a word, while the column, a counter nothing bounds, is a
-natural ([spectral-norm](../spectralnorm-performance.md)). A loop's
+natural. A loop's
 natural gets its bound only from a guard, never from a guess at how far a
 program counts: where a walk steps `bit` by nine while `bit + 9 <= total`,
 the guard bounds `bit` by `total` less nine, and if `total` is bounded so
@@ -270,8 +270,7 @@ computing it in `F64` and 0.031 s for C. A walk that matches no recognized
 shape runs as written, one call per unit: `again(Succ(n)) -> again(n) + 1`
 nests a million calls for a million and overflows the stack. Where a value
 has a known width, a word is the recourse: n-body holds its step count in a
-`U32`, as C holds it in an `int`, so the loop counts in a machine word
-([n-body](../nbody-performance.md)).
+`U32`, as C holds it in an `int`, so the loop counts in a machine word.
 
 ### Why is natural subtraction monus?
 

@@ -218,8 +218,7 @@ for it: one function, no allocation, every value a word.
 Measured again on 4 MB of the benchmark's text, level 9 ran 29.8 billion
 instructions and runs 28.2 billion, 1.10 s and 1.07 s, since a small
 natural constant is no longer tested at every use and the chain count's
-`chain == 0` is one comparison
-([x86 code generation](x86-codegen-performance.md)). Most of what the
+`chain == 0` is one comparison. Most of what the
 annotation showed is still there. The materialized comparisons are a
 condition joined by `|` or `&` written into a join as zero or one and
 tested there; threading the edges that carry a number straight to the

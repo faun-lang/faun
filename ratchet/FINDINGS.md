@@ -185,3 +185,42 @@ it gained, and `just standings` writes where Faun stands beside C today.
 - **The byte ranges the suite needs come from its own arithmetic.** The
   machine tier states a byte range only for what a routine returns, not
   for every field of a byte type.
+
+## From the investigations before the ratchet
+
+The n-body, spectral-norm, JSON and x86-64 code generation notes are in
+the history. What they taught:
+
+- **Writing a list in place needs to know the buffer is unshared
+  statically.** In n-body, in-place `map` and fusing took a step from 866
+  cycles to 413, and removing the fifteen run-time uniqueness tests took
+  it to 309. Removing index checks and a natural step counter moved
+  nothing: those branches were all predicted.
+- **Raising the flat aggregate budget without stack-passed arguments**
+  only moves the boxing into fitting the call.
+- **Hand-unrolling n-body to five bodies and a fourfold inlining budget
+  both fell short.** A rewrite of one benchmark's source is not evidence
+  of a compiler improvement.
+- **No FMA contraction and no approximate reciprocal square root.** Both
+  change rounding, and Faun's float operations are correctly rounded.
+- **A float operation left in software dominates everything.**
+  `F64.of_nat` rounding in software was four fifths of spectral-norm.
+  Claiming `of_nat` itself was rejected: a claim takes and returns
+  patterns of one format, so a natural of any size would need a new
+  operand kind. It is written as a claimed subtraction instead.
+- **A list is a buffer, not a linked list.** `List.join` built from the
+  right copied the whole result for each piece: 153 s where building from
+  the left takes 0.25 s. The same for `[x].concat(built)` in a loop.
+- **A join puts a short sequence before a longer one in place only where
+  the second is strictly longer.** Allowing equal lengths made a stream's
+  chunks grow at both ends and took JSON parsing's peak from 90 to 127
+  MiB.
+- **A `Map` to index an object's nine members was slower** than comparing
+  the names, and took twice the memory.
+- **An unchecked `Str` slice measured no faster** than a checked one.
+- **Recursion over a long input overflows the stack.** Decoding 20,000
+  records went 20,000 frames deep until the walk was a loop.
+- **Counting claims in place costs size.** It took up to 11% off the
+  instructions of programs that count much and made their images 20% to
+  60% larger, so `--small` counts by calls. Keeping a count out of line
+  where its use is cold would take back much of the size.

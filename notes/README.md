@@ -88,12 +88,9 @@ syntax shown on purpose, marks its fence `` ```ruby ignore ``.
 - [Diagnostics](diagnostics.md): how the compiler words what it rejects
 - [Grammar audit](grammar-audit.md): whether the grammar stays LL(1) and
   free of ambiguity
-- [N-body](nbody-performance.md),
-  [spectral norm](spectralnorm-performance.md),
-  [JSON](json-performance.md),
-  [x86-64 code generation](x86-codegen-performance.md) and
-  [AArch64 macOS code generation](../crates/targets/aarch64-macos/README.md):
-  performance investigations
+- [AArch64 macOS code generation](../crates/targets/aarch64-macos/README.md):
+  a performance investigation. What the finished ones taught is in the
+  [ratchet findings](../ratchet/FINDINGS.md)
 - [Compile time](compile-time.md): where a compile's work goes, and what
   a standard library checked once would save
 - [A checked standard library](std-snapshot.md): the design for checking
