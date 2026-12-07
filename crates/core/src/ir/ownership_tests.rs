@@ -27,7 +27,7 @@ impl Host for Observer {
     ) -> Result<HostResult, evaluate::Error> {
         self.calls.push(name.to_owned());
         match name {
-            "write!" => {
+            "write_out!" => {
                 let address = u64::try_from(word(&args[0].to_bytes_le())).unwrap();
                 let len = word(&args[1].to_bytes_le());
                 self.bytes.extend_from_slice(memory.read(address, len)?);

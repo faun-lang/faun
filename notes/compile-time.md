@@ -112,8 +112,8 @@ program a tenth.
 
 The standard package is loaded first and is a prefix of the module and
 source numbers: the prelude imports every library module but
-`float.format`, which the float modules import. The host module, and
-`hosts/common.fn` it imports, follow it, then the program's package. The
+`float.format`, which the float modules import. The host module, with
+the `hosts/` and `systems/` modules it imports, follows it, then the program's package. The
 library does not import the host, so it is the same on every target; the
 host differs per target and is 400 lines, cheap to check each time.
 

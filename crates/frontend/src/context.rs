@@ -20,7 +20,7 @@ pub struct Context {
     /// Compilation includes every definition in the entry's package.
     pub package: Vec<ModuleId>,
     /// Target routines may be declared only in `std.host`.
-    pub host_module: Option<ModuleId>,
+    pub system_module: Option<ModuleId>,
     pub prelude: PreludeIds,
     /// The host is absent while checking the standard package alone.
     pub host: Option<HostIds>,

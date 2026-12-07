@@ -276,8 +276,9 @@ fn infer(
     environment: &mut Environment,
     earlier: &HashMap<Symbol, n::Data>,
 ) -> Result<Facts, PassErrors> {
-    declared::check(program, cx.host_module, &cx.symbols)?;
-    effects::check(program, &cx.symbols, cx.host_module)?;
+    declared::check(program, cx.system_module, &cx.symbols)?;
+    let dbg_shown = cx.host.as_ref().and_then(|host| host.dbg_shown);
+    effects::check(program, &cx.symbols, dbg_shown)?;
     let mut checker = Checker::new(
         std::mem::take(environment),
         InferenceProgram { program, earlier },

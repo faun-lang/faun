@@ -1,14 +1,9 @@
 use super::{
     Binary, BufferPosition, BufferSlice, Built, BuiltRoutine, CallSite, Class, Fact, FunctionId,
-    HostArgument, Known, Locals, Lowering, Parameter, Relation, Routine, RoutineArgument,
-    SEQUENCE_LEAVES, Storage, ValueId, authority, byte_element, met,
+    HostArgument, Known, Locals, Lowering, Parameter, Relation, RoutineArgument, SEQUENCE_LEAVES,
+    Storage, ValueId, byte_element, met,
 };
 use crate::ir::Builder;
-
-pub(super) struct ExternalRoutine<'a> {
-    pub(super) routine: &'a Routine,
-    pub(super) arguments: &'a [HostArgument],
-}
 
 struct ByteRun {
     address: ValueId,
@@ -27,10 +22,7 @@ impl Lowering<'_> {
         }: CallSite,
         locals: &Locals,
         statics: &[Option<Fact>],
-        ExternalRoutine {
-            routine,
-            arguments: host_args,
-        }: ExternalRoutine<'_>,
+        host_args: &[HostArgument],
     ) -> Vec<ValueId> {
         let mut args = Vec::with_capacity(host_args.len());
         let carried = self
@@ -38,7 +30,6 @@ impl Lowering<'_> {
             .atoms(arguments)
             .iter()
             .zip(self.barb.params(function))
-            .skip(authority(routine))
             .filter(|(_, ty)| self.carries[ty.index()] != Storage::Erased);
         for ((atom, _), host_arg) in carried.zip(host_args) {
             match host_arg {
@@ -77,7 +68,7 @@ impl Lowering<'_> {
         statics: &[Option<Fact>],
         built: BuiltRoutine<'_>,
     ) -> Vec<ValueId> {
-        let carried = self.call_parameter_atoms(call, built.routine);
+        let carried = self.call_parameter_atoms(call);
         match built.implementation {
             Built::Put(_) | Built::Stop(_) => self.put(b, &carried, locals, statics, built),
             Built::Read(_) => {
@@ -130,20 +121,18 @@ impl Lowering<'_> {
         vec![result]
     }
 
-    /// The authority and erased arguments take no machine slots.
+    /// Erased arguments take no machine slots.
     fn call_parameter_atoms(
         &self,
         CallSite {
             function,
             arguments,
         }: CallSite,
-        routine: &Routine,
     ) -> Vec<RoutineArgument> {
         self.barb
             .atoms(arguments)
             .iter()
             .zip(self.barb.params(function))
-            .skip(authority(routine))
             .filter(|(_, ty)| self.carries[ty.index()] != Storage::Erased)
             .map(|(&atom, &ty)| RoutineArgument { atom, ty })
             .collect()

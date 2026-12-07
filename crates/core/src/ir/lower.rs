@@ -21,14 +21,12 @@ use loops::unbounded_callers;
 use loops::written_where_called;
 mod externals;
 use externals::argument_bytes;
-use externals::authority;
 pub use externals::barb_target;
 use externals::byte_element;
 use externals::byte_shaped;
 use externals::leaf_names;
 use externals::peeled;
 use externals::provided;
-use externals::requires_authority;
 mod calls;
 mod constants;
 mod construct;
@@ -533,7 +531,7 @@ fn declare<'a>(
                     });
                     continue;
                 }
-                let taken = demand.host_parameter_names(id, required);
+                let taken = demand.host_parameter_names(id);
                 let borrowed: Vec<_> = taken.iter().map(String::as_str).collect();
                 Callee::External {
                     id: required.declare_named(machine, &borrowed),

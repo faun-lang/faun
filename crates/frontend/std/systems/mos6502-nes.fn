@@ -1,0 +1,15 @@
+# What an NES cartridge without a mapper provides.
+# Only the host's module imports this, as `system`. The system provides each
+# definition here.
+
+export {exit!, peek!, poke!, frame_shown!}
+
+# Stop with `status`, which is kept where a debugger or a test reads it.
+exit! : U8 -> []
+
+# The byte at any address, so the host's module checks what a program asks for.
+peek! : U16 -> U8
+poke! : (U16, U8) -> {}
+
+# Wait for a frame to be shown.
+frame_shown! : {} -> {}

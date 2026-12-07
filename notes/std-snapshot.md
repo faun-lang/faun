@@ -26,7 +26,7 @@ The work goes in steps, each a pull request reviewed before the next:
 The standard package is everything the root, `std.fn`, reaches:
 every library module, `float.format` through the float modules. It never
 imports `std.host`, so it is the same on every target. The host, with
-`hosts/common.fn`, and the program's own package come after it, and are
+what it imports from `hosts/` and `systems/`, and the program's own package come after it, and are
 checked per compile.
 
 **Step one** loads the standard package alone and takes it through every

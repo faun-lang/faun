@@ -58,7 +58,8 @@ main!(host) -> (
 
 (`crates/frontend/examples/files/copy.fn`.) `copy!` can open files and write
 to standard output, and nothing else. A definition with no clauses, whose
-answer the target supplies, may be written only in a host module.
+answer the target supplies, may be written only in the target's system
+module, which the host's modules are written over.
 
 Effects run in the order written. Barb, the core every program is lowered
 to, keeps the order and number of calls to any bodyless definition whose name

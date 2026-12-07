@@ -1,0 +1,115 @@
+# What WASI provides, and what its numbers mean.
+# Only the host's modules import this, as `system`. A definition without a
+# body is one the system provides, and the rest is Faun.
+#
+# Most answer a number: how many bytes moved, a descriptor or an error, as
+# `outcome` reads it. Bytes are passed where they lie, and a read fills a list
+# of its own, returned beside its number.
+
+import hosts.common {Mode.*, OpenError, ReadError, WriteError, CloseError}
+
+export {Handle, Stream, input, output, errors, longest_read, outcome, is_passing, open!, path, flags, rights, exit!, stop, random!, clock!, sleep!, open_error, read_error, write_error, close_error}
+
+# Something open, by WASI's number for it, until it is closed.
+Handle : [Handle(U32)].(
+  read! : (Handle, Nat) -> (List(U8), Nat)
+  write! : (Handle, List(U8)) -> Nat
+  close! : Handle -> Nat
+
+  # Make a handle of a number that is ours, as opening answers.
+  adopt : Nat -> Handle
+  adopt(number) -> Handle(U32.of_nat(number))
+)
+
+# One of the streams a program starts with, which it never closes.
+Stream : [Stream(U32)].(
+  read! : (Stream, Nat) -> (List(U8), Nat)
+  write! : (Stream, List(U8)) -> Nat
+)
+
+input : Stream
+input = Stream(0)
+
+output : Stream
+output = Stream(1)
+
+errors : Stream
+errors = Stream(2)
+
+open! : (List(U8), Nat, Nat) -> Nat
+random! : Nat -> (List(U8), Nat)
+clock! : Nat -> U64
+sleep! : (Nat, U64) -> Nat
+exit! : U8 -> []
+
+# End the program with status one after writing these bytes on standard
+# error, as running out of memory would. It is pure, for code that is and has
+# no answer to give.
+stop : List(U8) -> []
+
+# No error is more than 4095, so an answer that near the top of a word is one.
+outcome : Nat -> Result(Nat, Nat)
+outcome(answer) if answer < 4294963201 -> Ok(answer)
+outcome(answer) -> Err(4294967295 - (answer - 1))
+
+# The most bytes one read asks for.
+longest_read : Nat
+longest_read = 65536
+
+# A name as WASI reads it, to its length. The runner may read a zero byte as
+# ending it, so none may be in it.
+path : Str -> Result(List(U8), OpenError)
+path(name) if name.to_utf8().contains(0) -> Err(Other(28))
+path(name) -> Ok(name.to_utf8())
+
+# Whether an error says only to ask again: a signal came first, or the name was
+# moving.
+is_passing : Nat -> Bool
+is_passing(code) -> code == 27 | code == 6
+
+# WASI's `path_open` flags for each mode, with its descriptor flags above
+# the low byte. WASI starts no programs, so nothing need be kept from one.
+flags : Mode -> Nat
+flags(Read) -> 0
+flags(Overwrite) -> 9
+flags(Append) -> 257
+flags(CreateNew) -> 5
+flags(Edit) -> 0
+flags(Load) -> 1
+
+# What may be done with what a mode opens, as WASI's rights: read it, or
+# write it, or both.
+rights : Mode -> Nat
+rights(Read) -> 2097190
+rights(Overwrite) -> 6291829
+rights(Append) -> 6291829
+rights(CreateNew) -> 6291829
+rights(_) -> 6291831
+
+open_error : Nat -> OpenError
+open_error(2) -> Denied
+open_error(19) -> NoSpace
+open_error(20) -> AlreadyExists
+open_error(31) -> IsADirectory
+open_error(44) -> NotFound
+open_error(51) -> NoSpace
+open_error(54) -> NotADirectory
+open_error(58) -> Unsupported
+open_error(63) -> Denied
+open_error(76) -> Escapes
+open_error(code) -> Other(code)
+
+read_error : Nat -> ReadError
+read_error(31) -> IsADirectory
+read_error(code) -> Other(code)
+
+write_error : Nat -> WriteError
+write_error(19) -> NoSpace
+write_error(51) -> NoSpace
+write_error(64) -> BrokenPipe
+write_error(code) -> Other(code)
+
+close_error : Nat -> CloseError
+close_error(19) -> NoSpace
+close_error(51) -> NoSpace
+close_error(code) -> Other(code)

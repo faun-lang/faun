@@ -1,0 +1,21 @@
+# The arguments a target passes a program as separate strings of bytes.
+
+import system {stop}
+
+export {Passed, argument_texts}
+
+Passed : [Passed(List(List(U8)))].(
+  # How many there are, which needs none of them to be text.
+  count : Passed -> Nat
+  count(Passed(arguments)) -> arguments.len()
+)
+
+# Each argument as text. The program ends with an error where one is not.
+argument_texts : Passed -> List(Str)
+argument_texts(Passed(arguments)) -> arguments.map(argument_text)
+
+argument_text : List(U8) -> Str
+argument_text(argument) -> Str.from_utf8(argument) is (
+  Ok(text) then text
+  Err(_) then stop("error: this argument is not valid UTF-8: ".to_utf8().concat(argument).append(10))
+)

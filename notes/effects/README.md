@@ -166,15 +166,14 @@ turns any generator into the draws a program wants: today
 
 ## Representing resources
 
-A resource type is concrete inside its target's host module and opaque
-everywhere else. That is what Faun does: `File : [File(Fd)]` with the
-constructor unexported, so only the host module can build a `File` or take one
-apart. Lowering treats a one-constructor wrapper as transparent, so a `File`
+A resource type is concrete inside the host's modules and opaque everywhere
+else. That is what Faun does: `File : [File(Handle)]` with the constructor
+unexported, so only they can build a `File` or take one apart. Lowering treats a one-constructor wrapper as transparent, so a `File`
 costs one register.
 
-Keeping the payload visible to the host module is deliberate. The host module
-is trusted Faun code, and it needs the handle to share routines: `Stdout` and
-`File` both write through one `fd_put!`. A fully opaque, target-represented
+Keeping the payload visible to the host's modules is deliberate. They are
+trusted Faun code, and they need the handle to share routines: `TcpStream` and
+`File` both write through one `Handle.write!`. A fully opaque, target-represented
 type would turn every method into its own routine and add a compiler concept
 that private constructors already cover. Portability is unaffected, since
 portable contracts are method signatures and constraint aliases, which never
@@ -185,23 +184,24 @@ The backing type differs per target, and is fixed-width rather than `Nat`:
 - **Fixed width.** `U32` for Linux and WASI descriptors, `U16` on sim65,
   whose word is 16 bits, and `U64` for a future Windows `HANDLE`. `Nat` is
   unbounded, so a descriptor's width would rest on range analysis.
-- **One private handle type per target**, wrapped by each resource:
+- **One handle type per way of closing something**, in the target's system
+  module, wrapped by each resource:
 
   ```faun
-  Fd : [Fd(U32)]               # private to the host module
-  File : [File(Fd)]
-  Dir : [Dir(Fd)]
-  TcpStream : [TcpStream(Fd)]
+  Handle : [Handle(U32)]       # opaque outside the system module
+  File : [File(Handle)]
+  Dir : [Dir(Handle)]
+  TcpStream : [TcpStream(Handle)]
   ```
 
-  Routines take an `Fd`, so even inside the host module a byte count can't be
-  passed as a descriptor. Linearity follows the nominal type, not the payload:
-  `File` is linear because something consumes it, while a root `Dir` holding
-  the same `Fd` stays unrestricted because nothing does.
+  Routines take a `Handle`, so even inside the host's modules a byte count can't
+  be passed as a descriptor. `Handle` is linear because `close!` consumes it, and
+  each type holding one is linear because it does. What is never closed, such as
+  a standard stream, is a type of its own, as a root `Dir` would be.
 
 - **Records for compound backing.** A Wayland window is several protocol
   object ids plus a shared-memory descriptor:
-  `Window : [Window({surface: U32, pool: Fd})]`. Containment makes the whole
+  `Window : [Window({surface: U32, pool: Handle})]`. Containment makes the whole
   record linear.
 - **No derived `equals`, `to_str` or `hash_into` on resources.** Descriptor
   numbers never reach output, and resources can't be compared, which the

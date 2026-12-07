@@ -56,25 +56,6 @@ pub(super) fn provided(
     Ok(())
 }
 
-/// How many of a declaration's first parameters a routine takes as the
-/// authority it is asked with, rather than reads: one or none.
-pub(super) const fn authority(routine: &Routine) -> usize {
-    if routine.authority { 1 } else { 0 }
-}
-
-/// Whether a declaration with no body is answered by a routine asked with
-/// authority.
-pub(super) fn requires_authority(
-    program: &barb::Program,
-    routines: &Routines,
-    function: &barb::Function,
-) -> bool {
-    function
-        .provider()
-        .and_then(|provider| routines.get(program.name(provider)))
-        .is_some_and(|routine| routine.authority)
-}
-
 /// What Barb is told of the target `routines` describe, for `program`:
 /// what each routine it answers for answers, what it hands the entry, how
 /// wide its word is, and how long a list can be there.

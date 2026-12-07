@@ -3969,11 +3969,11 @@ impl Lowering<'_> {
 
     fn platform_call(&mut self, name: &str, args: &[ValueId], results: &[ValueId]) {
         match name {
-            "write!" => self.move_bytes(Operand::Imm(1), args[0], args[1], HOOK_WRITE),
+            "write_out!" => self.move_bytes(Operand::Imm(1), args[0], args[1], HOOK_WRITE),
             "write_fd!" => self.stream(args, HOOK_WRITE, results[0]),
             "read_fd!" => self.stream(args, HOOK_READ, results[0]),
             "open_at!" => self.open_at(args, results[0]),
-            "fd_close!" => self.close_fd(args, results[0]),
+            "close!" => self.close_fd(args, results[0]),
             "read_byte!" => self.read_byte(results[0]),
             "exit!" => {
                 let status = self.operand(args[0], T0);

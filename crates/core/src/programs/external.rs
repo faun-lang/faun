@@ -13,7 +13,7 @@ pub fn interleaved() -> Program {
     let read = p.external("read_byte!", &[], Returns::Values(&[byte]));
     let increment = p.declare("read_byte!", &[Class::Word], &[Class::Word]);
     let write = p.external(
-        "write!",
+        "write_out!",
         &[Class::Address, Class::Word],
         Returns::Values(&[]),
     );

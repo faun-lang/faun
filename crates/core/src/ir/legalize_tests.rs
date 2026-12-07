@@ -405,7 +405,6 @@ fn rejects_natural_host_arguments_as_addresses() {
     routines.push(crate::platform::Routine {
         name: "foreign".into(),
         offered: false,
-        authority: false,
         parameters: vec![crate::platform::Parameter::Scalar(Class::Natural)],
         returns: crate::platform::Returns::Value(Class::Natural),
         built: None,
@@ -447,7 +446,6 @@ fn halts_on_exhaustion_after_prior_effects() {
         routines.push(crate::platform::Routine {
             name: "mark".into(),
             offered: false,
-            authority: false,
             parameters: vec![],
             returns: crate::platform::Returns::Unit,
             built: None,

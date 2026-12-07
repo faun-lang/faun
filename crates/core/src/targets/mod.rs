@@ -43,16 +43,16 @@ pub enum Favour {
 /// whether the machine has a kernel to ask or a simulator's hooks: what a
 /// target provides unless it says otherwise.
 pub const STREAMS: &[&str] = &[
-    "fd_put!",
-    "fd_read!",
-    "fd_open!",
-    "fd_close!",
+    "write!",
+    "read!",
+    "open!",
+    "close!",
     "exit!",
     "stop",
     "write_fd!",
     "read_fd!",
     "open_at!",
-    "write!",
+    "write_out!",
     "read_byte!",
     "grow",
     "argc",
@@ -63,89 +63,82 @@ pub const STREAMS: &[&str] = &[
 /// with an operating system to ask for cryptographically secure bytes and
 /// the time provides.
 pub const HOSTED: &[&str] = &[
-    "fd_put!",
-    "fd_read!",
-    "fd_open!",
-    "fd_close!",
+    "write!",
+    "read!",
+    "open!",
+    "close!",
     "exit!",
     "stop",
     "write_fd!",
     "read_fd!",
     "open_at!",
-    "write!",
+    "write_out!",
     "read_byte!",
     "grow",
     "argc",
     "argv",
-    "random_fill!",
     "random!",
-    "clock_now!",
-    "clock_sleep!",
+    "getrandom!",
+    "clock!",
+    "sleep!",
 ];
 
 /// What a hosted target provides, with the command line as Windows passes it
 /// in place of separate arguments.
 pub const WINDOWS: &[&str] = &[
-    "fd_put!",
-    "fd_read!",
-    "fd_open!",
-    "fd_close!",
+    "write!",
+    "read!",
+    "open!",
+    "close!",
     "exit!",
     "stop",
     "write_fd!",
     "read_fd!",
     "open_at!",
-    "write!",
+    "write_out!",
     "read_byte!",
     "grow",
-    "random_fill!",
     "random!",
-    "clock_now!",
-    "clock_sleep!",
+    "getrandom!",
+    "clock!",
+    "sleep!",
     "command_line",
     "command_line!",
-    "console_read!",
     "read_console!",
+    "console_read!",
 ];
 
 /// What a hosted target provides, and Linux's sockets and poller.
 pub const LINUX: &[&str] = &[
-    "fd_put!",
-    "fd_read!",
-    "fd_open!",
-    "fd_close!",
+    "write!",
+    "read!",
+    "open!",
+    "close!",
     "exit!",
     "stop",
     "write_fd!",
     "read_fd!",
     "open_at!",
-    "write!",
+    "write_out!",
     "read_byte!",
     "grow",
     "argc",
     "argv",
-    "random_fill!",
     "random!",
-    "clock_now!",
-    "clock_sleep!",
-    "socket_open!",
-    "socket_listen!",
-    "socket_accept!",
-    "fd_control!",
-    "socket_option!",
-    "socket_bind!",
-    "socket_send!",
-    "poller_open!",
-    "poller_control!",
-    "poller_wait!",
-    "socket_close!",
-    "listener_close!",
-    "poller_close!",
-    "stream_held!",
-    "listener_held!",
-    "setsockopt!",
+    "getrandom!",
+    "clock!",
+    "sleep!",
+    "socket!",
+    "listen!",
+    "accept_from!",
+    "control!",
+    "option!",
     "bind!",
-    "sendto!",
+    "poller!",
+    "watch!",
+    "events!",
+    "setsockopt!",
+    "bind_at!",
     "epoll_ctl!",
     "epoll_wait!",
     "signal_mask!",
@@ -620,11 +613,13 @@ mod reading {
         let spartan = tests::Spartan.routines();
         assert!(spartan.get("exit!").is_some());
         assert!(
-            spartan.get("write!").is_none(),
+            spartan.get("write_out!").is_none(),
             "one it does not answer for"
         );
         assert!(
-            crate::platform::Routines::builtin().get("write!").is_some(),
+            crate::platform::Routines::builtin()
+                .get("write_out!")
+                .is_some(),
             "which something else does"
         );
     }
@@ -712,9 +707,9 @@ mod tests {
 
         try_emit("exit!").expect("the target must implement this routine");
 
-        let error = try_emit("write!").unwrap_err();
+        let error = try_emit("write_out!").unwrap_err();
         assert!(
-            error.contains("spartan does not provide a routine named `write!`"),
+            error.contains("spartan does not provide a routine named `write_out!`"),
             "{error}"
         );
     }

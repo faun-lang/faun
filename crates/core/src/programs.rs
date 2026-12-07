@@ -32,7 +32,7 @@ const MESSAGE: &[u8] = b"Hello, World!\n";
 pub fn hello_world() -> Program {
     let (mut program, main) = Program::new("main");
     let message = program.intern(MESSAGE);
-    let write = crate::platform::Routines::builtin().declare(&mut program, "write!");
+    let write = crate::platform::Routines::builtin().declare(&mut program, "write_out!");
 
     program.define(main, |b, _| {
         let buf = b.address_of(message);
@@ -221,7 +221,7 @@ pub fn branches_on_a_flag_it_read() -> Program {
 pub fn writes_computed_length() -> Program {
     let (mut program, main) = Program::new("main");
     let page = program.global(&[0; 8]);
-    let write = crate::platform::Routines::builtin().declare(&mut program, "write!");
+    let write = crate::platform::Routines::builtin().declare(&mut program, "write_out!");
 
     program.define(main, |b, _| {
         let page = b.address_of(page);
@@ -283,7 +283,7 @@ pub fn carries_a_total_into_an_arm(times: u64) -> Program {
 pub fn counts_down_before_it_branches(times: u64) -> Program {
     let (mut program, main) = Program::new("main");
     let tick = program.intern(b"tick\n".as_slice());
-    let write = crate::platform::Routines::builtin().declare(&mut program, "write!");
+    let write = crate::platform::Routines::builtin().declare(&mut program, "write_out!");
 
     program.define(main, |b, _| {
         let start = b.constant(Word, times);

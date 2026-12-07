@@ -5,11 +5,11 @@ macOS**, as `host.open_poller!()` with `Accept`, `Receive` and `Send` (each
 with a deadline), `After`, and `Interrupt`, completion-shaped as proposed
 here. Its
 custody is Faun code: what any host's poller holds and decides is in
-`hosts/common.fn`, as values and a pure step saying what to do next: a
+`hosts/polling.fn`, as values and a pure step saying what to do next: a
 slot for each descriptor, by its number, holding what the kernel last said
-of it and what is waited for, with the program's payload. The Linux host
-does what the step says over `epoll_create1`, `epoll_ctl` and `epoll_wait`,
-and the macOS host over `kqueue` and `kevent`. An operation's deadline is
+of it and what is waited for, with the program's payload. `hosts/network.fn`
+does what the step says, over `epoll_create1`, `epoll_ctl` and `epoll_wait` on
+Linux, and `kqueue` and `kevent` on macOS. An operation's deadline is
 kept with it; once the soonest passes, every operation is looked at once
 and those past theirs passed back, so adding and finishing one costs
 nothing more. Timers, rarer and wanting to be on time, are kept in deadline
@@ -29,9 +29,8 @@ kqueue's `EVFILT_SIGNAL` still reports them. Like every source it is
 waited on once: once passed back, the two stop the program again, so a
 second Ctrl-C while it shuts down stops it there and then. `Signals` is a
 capability of its own, since to keep a program from stopping is authority
-over it. A listener or connection goes into custody through a
-routine that uses it up and does nothing outside, and its event makes it
-again. A program's loop is one function calling itself last, which runs in
+over it. A listener or connection goes into custody by giving
+up its handle for a number, and its event makes it of that number again. A program's loop is one function calling itself last, which runs in
 constant stack; the entry profile (`init!`, `handle!`) is not built. The
 rest is the brainstorm it was.
 

@@ -42,10 +42,10 @@ routine catalog living in `faun_core`, and no poller or reactor.
   target: 25 bytes of code, hello world included. Go's split was considered
   and set aside; see "Broken pipes" in [console.md](console.md).
 - Linux opens every file with `O_CLOEXEC`.
-- `Fd : [Fd(U32)]`, and `[Fd(U16)]` on sim65, which has 16-bit words.
-- `hosts/common.fn` holds the rows, `Mode`, `Chunk` and every loop, imported
-  as `hosts.common`. The loader already allowed it: a host module resolves
-  imports from the standard package's root.
+- `Handle : [Handle(U32)]`, and `[Handle(U16)]` on sim65, which has 16-bit
+  words.
+- What hosts share is written once, over each target's system module: see "The
+  system and the host" in [host-effects.md](../host-effects.md).
 
 Costs: statuses computed from a `Nat` now pay a real modulo where the machine
 tier can't see the guard that bounds them (up to 44 bytes on WASI in the test
@@ -95,9 +95,8 @@ already have, then the ones that need new shapes.
 A useful discovery: **filling a buffer and parsing it in Faun covers
 structured results.** Linux's `statx` and `getdents64`, and WASI's
 `path_filestat_get` and `fd_readdir`, all write a struct or a run of records
-into caller memory. That is `Returns::Filled`, the shape `fd_read!` already
-uses. Each target's host module parses its own layout. That's fine, since
-host modules are per target anyway.
+into caller memory. That is `Returns::Filled`, the shape `read!` already
+uses. Each target's system module parses its own layout.
 
 ### 1. Entropy
 
@@ -106,9 +105,9 @@ returns exactly `count` bytes or `Err(EntropyUnavailable)`. One method: a
 partial draw is no use to a program, and the capability already says where
 the bytes come from, so the method names only what it returns.
 
-- **Shape:** fill a buffer, as `fd_read!` does. `Built::Read` now hands its
+- **Shape:** fill a buffer, as `read!` does. `Built::Read` now hands its
   primitive any leading scalars, then the buffer and the count, so
-  `random_fill!` is built on a `random!(address, count)` with no descriptor.
+  `random!` is built on a `getrandom!(address, count)` with no descriptor.
 - **Linux:** `getrandom(buf, len, 0)`, which blocks only until the kernel's
   generator is first ready. **WASI:** `random_get(buf, len)`, imported only by
   a program that draws. **sim65 and macOS:** omitted, so a program drawing is
@@ -116,7 +115,7 @@ the bytes come from, so the method names only what it returns.
 - **Failure is a value.** Faun has no panics, so the one tag is returned
   rather than the program aborted. It is rare: a sandbox rejecting the call, or
   a WASI runner that has no generator.
-- **The loop is in Faun.** Each host module's `drawing!` draws until it has
+- **The loop is in Faun.** `drawing!` in `hosts/entropy.fn` draws until it has
   `count`, since Linux may answer fewer than asked past 256 bytes, and a
   draw returning none where some were asked is `EntropyUnavailable` rather
   than a reason to ask forever. Nothing is buffered between draws.
@@ -144,7 +143,7 @@ the bytes come from, so the method names only what it returns.
   Haskell's `getMonotonicTimeNSec` and OCaml's `mtime` hold one; signed, as
   Go and Java do; or seconds and nanoseconds, as Rust does) can change with
   no program noticing.
-- **A read returns its nanoseconds.** `clock_now!(id)` returns a 64-bit
+- **A read returns its nanoseconds.** `clock!(id)` returns a 64-bit
   number, which `split.rs` now splits for a routine as for any function: a
   routine returning something wider than a word returns it as words, the
   least significant first, and is still passed what it was. On x86-64 that
@@ -185,7 +184,7 @@ the bytes come from, so the method names only what it returns.
   deadlines they mean forever and already past, which is what was asked,
   so no sleep needs a `?`. `Duration` is an `Int` and never needs this.
 - **A routine is passed wide numbers as words too**: the deadline is 64
-  bits, two words on WASI, as `clock_now!`'s answer is.
+  bits, two words on WASI, as `clock!`'s answer is.
 - **The wall clock returns a `Timestamp`.** `host.wall_clock.now!()` reads
   `CLOCK_REALTIME`, through the vDSO on x86-64 and `clock_time_get` on
   WASI, as the monotonic clock reads its own. A `Timestamp` is in the
@@ -194,7 +193,7 @@ the bytes come from, so the method names only what it returns.
   epoch's seconds and nanoseconds, and `to_str` as RFC 3339 in UTC. Its
   own capability, apart from `Monotonic`, says which a program reads: a
   program that measures with a clock someone may set is wrong whenever
-  they do. A moment before 1970 is not read, since `clock_now!` returns a
+  they do. A moment before 1970 is not read, since `clock!` returns a
   `U64`.
 - **Still to come:** an opaque value for a benchmark to time work that an
   optimizer may not move past a read.
@@ -221,7 +220,7 @@ What was proposed:
 
 ### 4. File namespace operations
 
-- **Shapes:** "name plus scalars, answering a status" (the `fd_open!` shape)
+- **Shapes:** "name plus scalars, answering a status" (the `open!` shape)
   for `make_dir!`, `remove!` and `rename!`; "fill a buffer" for `stat!` and
   `list!`.
 - **Linux:** `mkdirat`, `unlinkat`, `renameat2`, `statx`, `getdents64`, all

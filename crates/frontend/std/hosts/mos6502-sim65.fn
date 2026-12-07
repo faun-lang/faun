@@ -1,12 +1,10 @@
 # This module provides `std.host` on sim65.
-# The target initializes only the startup fields that the program reads.
-# Shared stream loops live in `common.fn`. Descriptors, open flags, and
-# error numbers follow the simulator's hooks.
-# Close each opened `File` exactly once on every path that continues.
 
-import nat {Succ}
-import hosts.common {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!, argument_texts, not_text}
 import bounds {Printable}
+import hosts.common {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, dbg_hidden}
+import hosts.streams {Stdin.*, Stdout.*, Stderr.*, Files.*, File, finish!, serve_stdin!, dbg_shown}
+import hosts.arguments {Passed, argument_texts}
+import system {exit!}
 
 export {Host, Stdin, Stdout, Stderr, Files, File, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError}
 
@@ -14,14 +12,12 @@ Host : {passed: Passed}.(
   # The arguments the program was run with as text, its own name first. The
   # program ends with an error where one is not UTF-8.
   args : Host -> List(Str)
-  args(host) -> argument_texts(passed_arguments(host.passed)) is (
-    Ok(texts) then texts
-    Err(argument) then stop(not_text(argument))
-  )
+  args(host) -> argument_texts(host.passed)
 
   # Finish with `status`: zero is done, and anything else says what went
   # wrong. A status is a byte, which is all of one every target keeps.
   exit! : (Host, U8) -> []
+  exit!(_, status) -> exit!(status)
 
   stdin : Host -> Stdin
   stdin(_) -> Stdin
@@ -40,8 +36,7 @@ Host : {passed: Passed}.(
   print! : (Host, Str) -> Result({}, WriteError)
   print!(host, text) -> (
     wrote = host.stdout.write_all!(text.to_utf8())
-    went = wrote?
-    Ok({})
+    wrote.map_ok(|_| {})
   )
 
   # `text` and a line's end on standard output.
@@ -54,14 +49,13 @@ Host : {passed: Passed}.(
 
   # Run `app` on the arguments the program was run with, its own name
   # first, and print what it returns and a line's end, finishing with
-  # status zero. It
-  # declares the fields it reads, `{args: List(Str), *}` or none at all.
-  # This is the quick way to a whole program: an app returning a `Result`
-  # prints `Ok(...)` or `Err(...)`, which says which it was, and one that
-  # must finish with another status writes its own `main!`.
+  # status zero. It declares the fields it reads, `{args: List(Str), *}` or
+  # none at all. This is the quick way to a whole program: an app returning a
+  # `Result` prints `Ok(...)` or `Err(...)`, which says which it was, and one
+  # that must finish with another status writes its own `main!`.
   run! : (Host, {args: List(Str)} -> a) -> [] where Printable(a)
   run!(host, app) -> (
-    status = finish!(host.stdout, app({args: host.args}))
+    status = finish!(app({args: host.args}))
     host.exit!(status)
   )
 
@@ -72,225 +66,7 @@ Host : {passed: Passed}.(
   run_stdin! : (Host, {args: List(Str), stdin: List(U8)} -> a) -> [] where Printable(a)
   run_stdin!(host, app) -> (
     input = host.stdin.read_to_end!()
-    status = serve_stdin!(host.stdout, host.stderr, input, host.args, app)
+    status = serve_stdin!(input, host.args, app)
     host.exit!(status)
   )
 )
-
-# The arguments as the system passed them, as bytes. This module exports no
-# `Passed`, so only it can look inside one.
-Passed : [Passed(List(List(U8)))].(
-  # How many there are, which needs none of them to be text.
-  count : Passed -> Nat
-  count(Passed(arguments)) -> arguments.len()
-)
-
-passed_arguments : Passed -> List(List(U8))
-passed_arguments(Passed(arguments)) -> arguments
-
-Stdin : [Stdin].(
-  # Up to `count` bytes, fewer where fewer are ready, or `End` where none
-  # are left. Asked for none, it returns none and asks the target nothing.
-  read! : (Stdin, Nat) -> Result(Chunk, ReadError)
-  read!(_, count) -> read_from!(Fd(0), count)
-
-  # Every byte to the end.
-  read_to_end! : Stdin -> Result(List(U8), ReadError)
-  read_to_end!(input) -> read_chunks!(input, [])
-
-  # Every byte to the end, as text.
-  read_to_str! : Stdin -> Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
-  read_to_str!(input) -> read_text!(input)
-
-  # Every line to the end, without its ending.
-  lines! : Stdin -> Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
-  lines!(input) -> read_lines!(input)
-)
-
-Stdout : [Stdout].(
-  # Some of `bytes`, from the first: how many went.
-  write! : (Stdout, List(U8)) -> Result(Nat, WriteError)
-  write!(_, bytes) -> put!(Fd(1), bytes)
-
-  # All of `bytes`: how many that is.
-  write_all! : (Stdout, List(U8)) -> Result(Nat, WriteError)
-  write_all!(output, bytes) -> write_everything!(output, bytes)
-)
-
-Stderr : [Stderr].(
-  # Some of `bytes`, from the first: how many went.
-  write! : (Stderr, List(U8)) -> Result(Nat, WriteError)
-  write!(_, bytes) -> put!(Fd(2), bytes)
-
-  # All of `bytes`: how many that is.
-  write_all! : (Stderr, List(U8)) -> Result(Nat, WriteError)
-  write_all!(output, bytes) -> write_everything!(output, bytes)
-)
-
-# Where a program opens files: beneath where it runs, and nowhere else.
-Files : [Files].(
-  # What `name` names, opened as `mode` says. A name reaching above where
-  # the program runs, by `..` or from the root or through a link, is rejected
-  # as `Escapes`.
-  open! : (Files, Str, Mode) -> Result(File, OpenError)
-  open!(files, name, mode) -> named!(files, name.to_utf8(), (flags(mode), made(mode)))
-)
-
-# An open file: what `Files.open!` returns, and the program's to close.
-File : [File(Fd)].(
-  # Up to `count` bytes, fewer where fewer are ready, or `End` where none
-  # are left. Asked for none, it returns none and asks the target nothing.
-  read! : (File, Nat) -> Result(Chunk, ReadError)
-  read!(File(fd), count) -> read_from!(fd, count)
-
-  # Some of `bytes`, from the first: how many went.
-  write! : (File, List(U8)) -> Result(Nat, WriteError)
-  write!(File(fd), bytes) -> put!(fd, bytes)
-
-  # Done with it, whether or not what was written got where it was going:
-  # the error closing it met, if any. Nothing may be asked of it after.
-  close! : File -> Result({}, CloseError)
-  close!(file) -> (
-    closed = fd_close!(file)
-    outcome(closed).map_ok(|_| {}).map_err(close_error)
-  )
-
-  # Every byte to the end.
-  read_to_end! : File -> Result(List(U8), ReadError)
-  read_to_end!(file) -> read_chunks!(file, [])
-
-  # Every byte to the end, as text.
-  read_to_str! : File -> Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
-  read_to_str!(file) -> read_text!(file)
-
-  # Every line to the end, without its ending.
-  lines! : File -> Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
-  lines!(file) -> read_lines!(file)
-
-  # All of `bytes`: how many that is.
-  write_all! : (File, List(U8)) -> Result(Nat, WriteError)
-  write_all!(file, bytes) -> write_everything!(file, bytes)
-)
-
-# What sim65 names an open stream by, in the word it has. Only this module makes one, so no
-# number a program evaluated can be passed to a routine as one.
-Fd : [Fd(U16)]
-
-# These do nothing but answer, so their names have no `!`, and one whose
-# answer nothing reads is not asked. `stop` has no answer: it ends the program
-# with status one after writing its bytes on standard error, as running out of
-# memory would end it.
-stop : List(U8) -> []
-
-# These routines return a byte count, a descriptor, or an error decoded
-# by `outcome`. A read returns its own buffer. Names containing zero bytes
-# cannot cross the ABI because it uses zero-terminated strings.
-fd_put! : (Fd, List(U8)) -> Nat
-fd_read! : (Fd, Nat) -> (List(U8), Nat)
-fd_open! : (Files, List(U8), Nat, Nat) -> Nat
-fd_close! : File -> Nat
-
-# cc65's `open` flags for each mode, which sim65 reads.
-flags : Mode -> Nat
-flags(Read) -> 1
-flags(Overwrite) -> 50
-flags(Append) -> 82
-flags(CreateNew) -> 146
-flags(Edit) -> 3
-flags(Load) -> 19
-
-# Who may read and write a file a mode makes, as cc65 says it: anyone, one
-# bit for reading and one for writing.
-made : Mode -> Nat
-made(_) -> 3
-
-# Open `name`, ended by a zero byte as cc65 reads one, so none may be in it,
-# and none reaching above where the program runs. sim65 copies a name, and
-# the zero byte after it, into 1024 bytes of its own without counting, so
-# a longer one is rejected here, as Linux rejects one too long: error 36.
-named! : (Files, List(U8), (Nat, Nat)) -> Result(File, OpenError)
-named!(_, name, _) if name.contains(0) -> Err(Other(22))
-named!(_, name, _) if name.len() > 1023 -> Err(Other(36))
-named!(_, name, _) if escapes(name) -> Err(Escapes)
-named!(files, name, how) -> opening!(files, name.append(0), how, 8)
-
-# Open `name`, asking again, up to `tries` times, where the kernel was
-# interrupted or found the name moving under it.
-opening! : (Files, List(U8), (Nat, Nat), Nat) -> Result(File, OpenError)
-opening!(files, name, mode is (how, made), tries) -> (
-  answer = fd_open!(files, name, how, made)
-  opened!(files, name, mode, tries, outcome(answer))
-)
-
-opened! : (Files, List(U8), (Nat, Nat), Nat, Result(Nat, Nat)) -> Result(File, OpenError)
-opened!(_, _, _, _, Ok(fd)) -> Ok(File(Fd(U16.of_nat(fd))))
-opened!(_, _, _, _, Err(code)) -> Err(open_error(code))
-
-# Whether a name reaches above where the program runs: from the root, or by
-# a `..` among the parts its slashes make. sim65 opens what it is passed, so
-# this is the only thing that says no; a link beneath that leads above is
-# not seen.
-escapes : List(U8) -> Bool
-escapes([47, *_]) -> True
-escapes(name) -> climbs(name, True)
-
-# Whether a `..` is among the parts of `name`, `starting` one or not.
-climbs : (List(U8), Bool) -> Bool
-climbs([], _) -> False
-climbs([46, 46], True) -> True
-climbs([46, 46, 47, *_], True) -> True
-climbs([47, *rest], _) -> climbs(rest, True)
-climbs([_, *rest], _) -> climbs(rest, False)
-
-# Up to `count` bytes from what `fd` names, and no more than 1024.
-read_from! : (Fd, Nat) -> Result(Chunk, ReadError)
-read_from!(_, 0) -> Ok(Data([]))
-read_from!(fd, count) -> (
-  (bytes, answer) = fd_read!(fd, 1024 - (1024 - count))
-  filled(bytes, outcome(answer).map_err(read_error))
-)
-
-# Some of `bytes` to what `fd` names: how many went.
-put! : (Fd, List(U8)) -> Result(Nat, WriteError)
-put!(fd, bytes) -> (
-  went = fd_put!(fd, bytes)
-  outcome(went).map_err(write_error)
-)
-
-# What the target returns: a number, or an error number that far short of
-# the top of a word, as a kernel returns `-errno`. No error is more than
-# 4095, so a result that far from the top or nearer is one.
-outcome : Nat -> Result(Nat, Nat)
-outcome(answer) -> answered(answer, answer - 61440)
-
-answered : (Nat, Nat) -> Result(Nat, Nat)
-answered(answer, 0) -> Ok(answer)
-answered(answer, Succ(_)) -> Err(65535 - (answer - 1))
-
-# sim65 says only that a call failed, which is error one.
-open_error : Nat -> OpenError
-open_error(code) -> Other(code)
-
-read_error : Nat -> ReadError
-read_error(code) -> Other(code)
-
-write_error : Nat -> WriteError
-write_error(code) -> Other(code)
-
-close_error : Nat -> CloseError
-close_error(code) -> Other(code)
-
-# What `dbg(value)` is in a build asked for with `--debug`: `value`, after
-# writing it on standard error, behind `at`, which says where the `dbg` is
-# written. It writes though it is pure, which only it may, and only on a
-# best effort: see `notes/forms/debugging.md`.
-dbg_shown : (Str, a) -> a where Printable(a)
-dbg_shown(at, value) -> (
-  fd_put!(Fd(2), "${at}${value}\n".to_utf8())
-  value
-)
-
-# What `dbg(value)` is in any other build: `value`, which must be one a
-# build with `--debug` could write.
-dbg_hidden : (Str, a) -> a where Printable(a)
-dbg_hidden(_, value) -> value

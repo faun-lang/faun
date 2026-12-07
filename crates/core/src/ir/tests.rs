@@ -249,7 +249,6 @@ fn resolves_multiple_declarations_to_same_provider() {
     routines.push(crate::platform::Routine {
         name: "hold".to_owned(),
         offered: false,
-        authority: false,
         parameters: vec![crate::platform::Parameter::Scalar(Class::Word)],
         returns: crate::platform::Returns::Value(Class::Word),
         built: None,
@@ -282,7 +281,6 @@ fn rejects_external_argument_outside_signature_width() {
     routines.push(crate::platform::Routine {
         name: "narrow".to_owned(),
         offered: false,
-        authority: false,
         parameters: vec![crate::platform::Parameter::Scalar(Class::fixed(4))],
         returns: crate::platform::Returns::Unit,
         built: None,

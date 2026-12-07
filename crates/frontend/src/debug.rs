@@ -24,8 +24,7 @@ pub(crate) fn written_as(loaded: &LoadedProgram, mode: DebugMode) -> Option<Symb
     } else {
         "dbg_hidden"
     };
-    let name = loaded.symbols.find(name)?;
-    loaded.module(loaded.host).scope.values.get(&name).copied()
+    crate::host::find_value(loaded, name)
 }
 
 #[derive(Clone, Copy)]

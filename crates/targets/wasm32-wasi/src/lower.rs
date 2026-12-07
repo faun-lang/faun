@@ -401,7 +401,7 @@ impl Plan {
                 _ => None,
             };
             let required_import = match called {
-                Some("write!" | "write_fd!") => {
+                Some("write_out!" | "write_fd!") => {
                     self.iovec_count += 1;
                     Some("fd_write")
                 }
@@ -414,10 +414,10 @@ impl Plan {
                     None
                 }
                 Some("open_at!") => Some("path_open"),
-                Some("fd_close!") => Some("fd_close"),
-                Some("random!") => Some("random_get"),
-                Some("clock_now!") => Some("clock_time_get"),
-                Some("clock_sleep!") => Some("poll_oneoff"),
+                Some("close!") => Some("fd_close"),
+                Some("getrandom!") => Some("random_get"),
+                Some("clock!") => Some("clock_time_get"),
+                Some("sleep!") => Some("poll_oneoff"),
                 _ => None,
             };
             if let Some(import) = required_import
@@ -1099,11 +1099,11 @@ impl Lowering<'_> {
         match name {
             "write_fd!" | "read_fd!" => self.stream(name, args, results[0]),
             "open_at!" => self.open_at(args, results[0]),
-            "fd_close!" => self.close_fd(args[0], results[0]),
-            "random!" => self.random(args, results[0]),
-            "clock_now!" => self.clock(args[0], results),
-            "clock_sleep!" => self.sleep(args, results[0]),
-            "write!" => self.write_stdout(args),
+            "close!" => self.close_fd(args[0], results[0]),
+            "getrandom!" => self.random(args, results[0]),
+            "clock!" => self.clock(args[0], results),
+            "sleep!" => self.sleep(args, results[0]),
+            "write_out!" => self.write_stdout(args),
             "exit!" => self.exit(args[0], position),
             "read_byte!" => self.read_byte(results[0]),
             "grow" => {

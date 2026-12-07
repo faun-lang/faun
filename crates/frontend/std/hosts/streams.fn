@@ -1,0 +1,227 @@
+# The standard streams and files, over what the system provides.
+
+import nat {Succ}
+import bounds {Printable}
+import hosts.common {Chunk, Mode, OpenError, ReadError, WriteError, CloseError}
+import system {Handle, input, longest_read, outcome, read_error, output, write_error, errors, path, open!, flags, rights, is_passing, open_error, close_error}
+
+export {Stdin.*, Stdout.*, Stderr.*, Files.*, File, filled, finish!, serve_stdin!, dbg_shown}
+
+Stdin : [Stdin].(
+  # Up to `count` bytes, fewer where fewer are ready, or `End` where none
+  # are left. Asked for none, it returns none and asks the system nothing.
+  read! : (Stdin, Nat) -> Result(Chunk, ReadError)
+  read!(_, 0) -> Ok(Data([]))
+  read!(_, count) -> (
+    (bytes, answer) = input.read!(longest_read - (longest_read - count))
+    filled(bytes, outcome(answer).map_err(read_error))
+  )
+
+  # Every byte to the end.
+  read_to_end! : Stdin -> Result(List(U8), ReadError)
+  read_to_end!(input) -> read_chunks!(input, [])
+
+  # Every byte to the end, as text.
+  read_to_str! : Stdin -> Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
+  read_to_str!(input) -> read_text!(input)
+
+  # Every line to the end, without its ending.
+  lines! : Stdin -> Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
+  lines!(input) -> read_lines!(input)
+)
+
+Stdout : [Stdout].(
+  # Some of `bytes`, from the first: how many went.
+  write! : (Stdout, List(U8)) -> Result(Nat, WriteError)
+  write!(_, bytes) -> (
+    went = output.write!(bytes)
+    outcome(went).map_err(write_error)
+  )
+
+  # All of `bytes`: how many that is.
+  write_all! : (Stdout, List(U8)) -> Result(Nat, WriteError)
+  write_all!(output, bytes) -> write_everything!(output, bytes)
+)
+
+Stderr : [Stderr].(
+  # Some of `bytes`, from the first: how many went.
+  write! : (Stderr, List(U8)) -> Result(Nat, WriteError)
+  write!(_, bytes) -> (
+    went = errors.write!(bytes)
+    outcome(went).map_err(write_error)
+  )
+
+  # All of `bytes`: how many that is.
+  write_all! : (Stderr, List(U8)) -> Result(Nat, WriteError)
+  write_all!(output, bytes) -> write_everything!(output, bytes)
+)
+
+# Where a program opens files: beneath where it runs, and nowhere else.
+Files : [Files].(
+  # What `name` names, opened as `mode` says. Parts of a name are separated by
+  # `/`. A name reaching above where the program runs, by `..` or from the root
+  # or through a link, is rejected as `Escapes`. On Windows so is one through
+  # any link, since it does not say where one leads.
+  open! : (Files, Str, Mode) -> Result(File, OpenError)
+  open!(_, name, mode) -> (
+    path = path(name)?
+    opening!(path, mode, 8)
+  )
+)
+
+# Open `path`, asking again, up to `tries` times, where the error is passing.
+opening! : (List(U8), Mode, Nat) -> Result(File, OpenError)
+opening!(path, mode, tries) -> (
+  answer = open!(path, flags(mode), rights(mode))
+  opened!(path, mode, tries, outcome(answer))
+)
+
+opened! : (List(U8), Mode, Nat, Result(Nat, Nat)) -> Result(File, OpenError)
+opened!(_, _, _, Ok(number)) -> Ok(File(Handle.adopt(number)))
+opened!(path, mode, Succ(tries), Err(code)) if is_passing(code) -> opening!(path, mode, tries)
+opened!(_, _, _, Err(code)) -> Err(open_error(code))
+
+# An open file: what `Files.open!` returns, and the program's to close.
+File : [File(Handle)].(
+  # Up to `count` bytes, fewer where fewer are ready, or `End` where none
+  # are left. Asked for none, it returns none and asks the system nothing.
+  read! : (File, Nat) -> Result(Chunk, ReadError)
+  read!(_, 0) -> Ok(Data([]))
+  read!(File(handle), count) -> (
+    (bytes, answer) = handle.read!(longest_read - (longest_read - count))
+    filled(bytes, outcome(answer).map_err(read_error))
+  )
+
+  # Some of `bytes`, from the first: how many went.
+  write! : (File, List(U8)) -> Result(Nat, WriteError)
+  write!(File(handle), bytes) -> (
+    went = handle.write!(bytes)
+    outcome(went).map_err(write_error)
+  )
+
+  # Done with it, whether or not what was written got where it was going:
+  # the error closing it met, if any. Nothing may be asked of it after.
+  close! : File -> Result({}, CloseError)
+  close!(File(handle)) -> (
+    closed = handle.close!()
+    outcome(closed).map_ok(|_| {}).map_err(close_error)
+  )
+
+  # Every byte to the end.
+  read_to_end! : File -> Result(List(U8), ReadError)
+  read_to_end!(file) -> read_chunks!(file, [])
+
+  # Every byte to the end, as text.
+  read_to_str! : File -> Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
+  read_to_str!(file) -> read_text!(file)
+
+  # Every line to the end, without its ending.
+  lines! : File -> Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
+  lines!(file) -> read_lines!(file)
+
+  # All of `bytes`: how many that is.
+  write_all! : (File, List(U8)) -> Result(Nat, WriteError)
+  write_all!(file, bytes) -> write_everything!(file, bytes)
+)
+
+# What a read returns, from the bytes the target filled and what it said:
+# none is the end, since a read asked for none never reaches the target.
+filled : (List(U8), Result(Nat, e)) -> Result(Chunk, e)
+filled(_, Err(error)) -> Err(error)
+filled([], Ok(_)) -> Ok(End)
+filled(bytes, Ok(_)) -> Ok(Data(bytes))
+
+# Every byte to the end, after `read`. Each chunk continues the end of what
+# came before, in place where there is room. A stream that never ends is
+# read for as long as it continues.
+read_chunks! : (r, List(U8)) -> Result(List(U8), ReadError) where
+  r.read! : (r, Nat) -> Result(Chunk, ReadError)
+read_chunks!(input, read) -> (
+  got = input.read!(65536)
+  read_on!(input, read, got)
+)
+
+read_on! : (r, List(U8), Result(Chunk, ReadError)) -> Result(List(U8), ReadError) where
+  r.read! : (r, Nat) -> Result(Chunk, ReadError)
+read_on!(_, _, Err(error)) -> Err(error)
+read_on!(_, read, Ok(End)) -> Ok(read)
+read_on!(input, read, Ok(Data(chunk))) -> read_chunks!(input, read.concat(chunk))
+
+# Every byte to the end of what `input` reads, as text.
+read_text! : r -> Result(Str, [IsADirectory, Other(Nat), InvalidUtf8]) where
+  r.read! : (r, Nat) -> Result(Chunk, ReadError)
+read_text!(input) -> (
+  read = read_chunks!(input, [])
+  bytes = read?
+  text = Str.from_utf8(bytes)?
+  Ok(text)
+)
+
+# Every line of what `input` reads, without its ending, as `Str.lines`
+# parts text.
+read_lines! : r -> Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8]) where
+  r.read! : (r, Nat) -> Result(Chunk, ReadError)
+read_lines!(input) -> (
+  read = read_text!(input)
+  text = read?
+  Ok(text.lines())
+)
+
+# All of `bytes`: how many that is.
+write_everything! : (w, List(U8)) -> Result(Nat, WriteError) where
+  w.write! : (w, List(U8)) -> Result(Nat, WriteError)
+write_everything!(output, bytes) -> (
+  wrote = write_rest!(output, bytes, bytes.len())
+  wrote.map_ok(|_| bytes.len())
+)
+
+# Write the last `left` of `bytes` until none are left. Nothing is counted,
+# since a total would be a number the host's returns add up to, wider than
+# any word a target picks: once it ends well, every byte went. The bytes go
+# round unchanged, so bytes known before the program runs are still known on
+# every round, and what is left only falls, so it is never more than there
+# were.
+write_rest! : (w, List(U8), Nat) -> Result({}, WriteError) where
+  w.write! : (w, List(U8)) -> Result(Nat, WriteError)
+write_rest!(_, _, 0) -> Ok({})
+write_rest!(output, bytes, left) -> (
+  wrote = output.write!(bytes.drop(bytes.len() - left))
+  went = wrote?
+  write_on!(output, bytes, left, went)
+)
+
+# Go on writing after a write that moved `went`. A stream that took none of
+# what it was offered would take none of it again, so that is an I/O error
+# rather than a reason to ask again.
+write_on! : (w, List(U8), Nat, Nat) -> Result({}, WriteError) where
+  w.write! : (w, List(U8)) -> Result(Nat, WriteError)
+write_on!(_, _, _, 0) -> Err(Other(5))
+write_on!(output, bytes, left, went) -> write_rest!(output, bytes, left - went)
+
+# Print what an app returned and a line's end: the status to finish with, zero
+# where it was written.
+finish! : a -> U8 where Printable(a)
+finish!(value) -> (
+  wrote = Stdout.write_all!(Stdout, "${value}\n".to_utf8())
+  if wrote.is_ok() then 0 else 1
+)
+
+# Run `app` on the arguments and what standard input held, as `finish!` does.
+# Input that could not be read is reported on standard error, and the app is
+# not run: one, or two where even that could not be written.
+serve_stdin! : (Result(List(U8), ReadError), List(Str), {args: List(Str), stdin: List(U8)} -> a) -> U8 where Printable(a)
+serve_stdin!(Ok(input), args, app) -> finish!(app({args: args, stdin: input}))
+serve_stdin!(Err(error), _, _) -> (
+  wrote = Stderr.write_all!(Stderr, "error: ${error}\n".to_utf8())
+  if wrote.is_ok() then 1 else 2
+)
+
+# What `dbg(value)` is in a build asked for with `--debug`: `value`, after
+# writing it on standard error, behind `at`, which says where the `dbg` is
+# written. It writes though it is pure, which only it may, and only on a
+# best effort: see `notes/forms/debugging.md`.
+dbg_shown : (Str, a) -> a where Printable(a)
+dbg_shown(at, value) -> (
+  errors.write!("${at}${value}\n".to_utf8())
+  value
+)

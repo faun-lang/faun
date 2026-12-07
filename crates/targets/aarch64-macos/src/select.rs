@@ -1424,22 +1424,19 @@ impl Selector<'_> {
                     let callee = source.function(function);
                     let opcode = if let Some(symbol) = callee.external() {
                         match source.name(symbol) {
-                            "write!" => Opcode::Write,
+                            "write_out!" => Opcode::Write,
                             "write_fd!" => Opcode::WriteFd,
                             "read_fd!" => Opcode::ReadFd,
                             "open_at!" => Opcode::OpenAt,
-                            "fd_close!" => Opcode::CloseFd,
-                            "random!" => Opcode::Random,
-                            "clock_sleep!" => Opcode::Sleep,
-                            "clock_now!" => Opcode::Clock,
+                            "close!" => Opcode::CloseFd,
+                            "getrandom!" => Opcode::Random,
+                            "sleep!" => Opcode::Sleep,
+                            "clock!" => Opcode::Clock,
                             "exit!" => Opcode::Exit,
                             "grow" => Opcode::Grow,
                             "read_byte!" => Opcode::ReadByte,
                             "epoll_ctl!" => Opcode::PollerChange,
                             "epoll_wait!" => Opcode::PollerWait,
-                            // Passing a descriptor to a poller returns it
-                            // unchanged.
-                            "stream_held!" | "listener_held!" => Opcode::Convert,
                             other if let Some(number) = syscall_number(other) => {
                                 self.emit(
                                     block,
@@ -1691,15 +1688,13 @@ fn append<T: Clone>(pool: &mut Vec<T>, values: &[T]) -> Range {
 /// Linux's poller takes are not read.
 fn syscall_number(name: &str) -> Option<u64> {
     Some(match name {
-        "socket_open!" => 97,
-        "socket_accept!" => 30,
-        "bind!" => 104,
+        "socket!" => 97,
+        "accept_from!" => 30,
+        "bind_at!" => 104,
         "setsockopt!" => 105,
-        "socket_listen!" => 106,
-        "fd_control!" => 92,
-        "sendto!" => 133,
-        "socket_close!" | "listener_close!" | "poller_close!" => 6,
-        "poller_open!" => 362,
+        "listen!" => 106,
+        "control!" => 92,
+        "poller!" => 362,
         "sigaction!" => 46,
         _ => return None,
     })

@@ -1,8 +1,8 @@
 use super::{
     Carried, Class, FLAT_LEAVES, HostArgument, NamedParameter, Parameter, Routine, Routines,
-    SEQUENCE_LEAVES, Storage, append_range, authority, byte_element, byte_shaped, classes,
-    describe_host_arguments, describe_parameters, is_intrinsic, leaf_names, peeled,
-    requires_authority, sequence_run, tagged, uninhabited, width,
+    SEQUENCE_LEAVES, Storage, append_range, byte_element, byte_shaped, classes,
+    describe_host_arguments, describe_parameters, is_intrinsic, leaf_names, peeled, sequence_run,
+    tagged, uninhabited, width,
 };
 
 pub(super) struct Signature {
@@ -155,26 +155,13 @@ impl<'a> Demand<'a> {
             .join(" and ")
     }
 
-    fn read_by(
-        &self,
-        id: barb::FnId,
-        required: &Routine,
-    ) -> Result<Vec<(&barb::TypeId, &barb::Bounds)>, String> {
-        let call = authority(required);
-        if self.program.params(id).len() < call {
-            return Err(format!(
-                "`{}` is asked with authority, and a declaration of it takes none",
-                required.name
-            ));
-        }
-        Ok(self
-            .program
+    fn read_by(&self, id: barb::FnId) -> Vec<(&barb::TypeId, &barb::Bounds)> {
+        self.program
             .params(id)
             .iter()
             .zip(self.facts.parameter_bounds(id))
-            .skip(call)
             .filter(|(ty, _)| self.carries[ty.index()] != Storage::Erased)
-            .collect())
+            .collect()
     }
 
     pub(super) fn host_arguments(
@@ -183,7 +170,7 @@ impl<'a> Demand<'a> {
         required: &Routine,
     ) -> Result<Vec<HostArgument>, String> {
         let name = required.name.as_str();
-        let carried = self.read_by(id, required)?;
+        let carried = self.read_by(id);
         // Validate a converted argument against the provider's accepted class.
         if carried.len() != required.parameters.len() {
             return Err(format!(
@@ -224,11 +211,10 @@ impl<'a> Demand<'a> {
             .collect()
     }
 
-    pub(super) fn host_parameter_names(&self, id: barb::FnId, required: &Routine) -> Vec<String> {
+    pub(super) fn host_parameter_names(&self, id: barb::FnId) -> Vec<String> {
         self.program
             .parameter_names(id)
             .zip(self.program.params(id))
-            .skip(authority(required))
             .filter(|(_, ty)| self.carries[ty.index()] != Storage::Erased)
             .map(|(name, _)| name.to_owned())
             .collect()
@@ -643,16 +629,8 @@ fn read_before_walking(
         .function_ids()
         .zip(program.functions())
         .map(|(id, function)| {
-            let mut takes = vec![
-                function.body().is_none() || is_intrinsic(facts, routines, id);
-                program.params(id).len()
-            ];
-            if let Some(first) = takes.first_mut()
-                && requires_authority(program, routines, function)
-            {
-                *first = false;
-            }
-            takes
+            let external = function.body().is_none() || is_intrinsic(facts, routines, id);
+            vec![external; program.params(id).len()]
         })
         .collect()
 }

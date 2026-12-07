@@ -1,4 +1,3 @@
-use super::host_calls::ExternalRoutine;
 use super::{
     Binary, BufferSlice, BuiltRoutine, CallSite, Callee, Carried, Class, Fact, Known, Locals,
     LoweredValue, Lowering, PrependOrder, Relation, ReturnValue, ValueId, below, bits_counted, met,
@@ -183,11 +182,7 @@ impl Lowering<'_> {
                     function,
                     arguments,
                 };
-                let external = ExternalRoutine {
-                    routine,
-                    arguments: host_args,
-                };
-                let args = self.outside_arguments(b, call, locals, statics, external);
+                let args = self.outside_arguments(b, call, locals, statics, host_args);
                 (b.call(*id, &args), routine.result_class())
             }
             Callee::Built {

@@ -71,14 +71,20 @@ fn hosts_in_tier_agree() {
 }
 
 /// The standard package's tests do not reach the expectations of what hosts
-/// share, such as the poller's bookkeeping, or of how Windows names a file.
+/// share, such as the poller's bookkeeping, or of how each system lays out what
+/// it reads and writes.
 #[test]
-fn shared_host_modules_pass() {
+fn host_module_expectations_hold() {
     let standard = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/std");
-    for module in ["common.fn", "windows.fn"] {
+    for module in [
+        "hosts/common.fn",
+        "hosts/polling.fn",
+        "hosts/windows.fn",
+        "systems/x86_64-linux.fn",
+    ] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
             .args(["test"])
-            .arg(standard.join("hosts").join(module))
+            .arg(standard.join(module))
             .env("FAUN_STD", &standard)
             .output()
             .unwrap();

@@ -16,7 +16,7 @@ const SYS_OPENAT2: u64 = 437;
 const SYS_GETRANDOM: u64 = 318;
 const SYS_CLOCK_GETTIME: u64 = 228;
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
-/// The host module's buffer holds `EPOLL_EVENTS` events.
+/// The system module's buffer holds `EPOLL_EVENTS` events.
 const SYS_EPOLL_WAIT: u64 = 232;
 const EPOLL_EVENTS: u64 = 64;
 const EPOLL_EVENT_BYTES: u32 = 12;
@@ -335,18 +335,16 @@ fn handle_stack_fault(out: &mut Emitter) {
 /// what the kernel returns.
 fn syscall_number(name: &str) -> Option<u64> {
     Some(match name {
-        "socket_open!" => 41,
-        "sendto!" => 44,
-        "bind!" => 49,
-        "socket_listen!" => 50,
+        "socket!" => 41,
+        "bind_at!" => 49,
+        "listen!" => 50,
         "setsockopt!" => 54,
-        "fd_control!" => 72,
-        "socket_close!" | "listener_close!" | "poller_close!" => 3,
+        "control!" => 72,
         "epoll_ctl!" => 233,
-        "socket_accept!" => 288,
+        "accept_from!" => 288,
         "rt_sigprocmask!" => 14,
         "signalfd4!" => 289,
-        "poller_open!" => 291,
+        "poller!" => 291,
         _ => return None,
     })
 }

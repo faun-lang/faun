@@ -25,10 +25,10 @@ use errors::{EffectError, EffectUse, Nesting, PureCode};
 pub(super) fn check(
     program: &n::Program,
     symbols: &Symbols,
-    host: Option<ModuleId>,
+    dbg_shown: Option<Symbol>,
 ) -> Result<(), PassError> {
     for function in &program.functions {
-        if Some(function.module) == host && source_name(symbols, function.name) == "dbg_shown" {
+        if Some(function.name) == dbg_shown {
             continue;
         }
         agreed(function, symbols)?;

@@ -8,10 +8,7 @@ impl Fixture {
     fn load(&self, entry_source: &str) -> crate::ResolvedProgram {
         let standard = self.standard();
         let entry = self.write("main.fn", entry_source);
-        let host = self.write(
-            "host.fn",
-            "export {Host}\nHost : {argc: Nat}.(\n  exit! : (Host, Nat) -> []\n)\n",
-        );
+        let host = self.write("host.fn", "export {Host}\nHost : {argc: Nat}\n");
         let loaded = modules::load_program(&entry, &standard, &host).unwrap();
         crate::resolve(loaded).unwrap()
     }

@@ -720,7 +720,7 @@ impl Host for Streams {
                 let name = name.strip_suffix(&[0]).unwrap_or(name).to_vec();
                 self.open(&name, word(&args[2]))
             }
-            "fd_close!" => self.close(word(&args[0])),
+            "close!" => self.close(word(&args[0])),
             _ => return Err(Error::Host(name.to_owned())),
         };
         Ok(HostResult::Return(vec![BigUint::from(

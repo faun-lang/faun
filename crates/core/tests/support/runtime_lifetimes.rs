@@ -29,7 +29,7 @@ pub(super) fn program(exit: NestedExit) -> Program {
     let accumulate = accumulator(&mut p, identity, exit);
     let serialize = serializer(&mut p);
     let write = p.external(
-        "write!",
+        "write_out!",
         &[Class::Address, Class::Word],
         Returns::Values(&[]),
     );

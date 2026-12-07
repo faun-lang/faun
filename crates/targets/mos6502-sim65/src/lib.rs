@@ -86,16 +86,16 @@ pub(crate) fn globals_offset(program: &Program) -> usize {
 pub(crate) const WORD_BITS: u16 = 16;
 
 const PROVIDED: &[&str] = &[
-    "fd_put!",
-    "fd_read!",
-    "fd_open!",
-    "fd_close!",
+    "write!",
+    "read!",
+    "open!",
+    "close!",
     "exit!",
     "stop",
     "write_fd!",
     "read_fd!",
     "open_at!",
-    "write!",
+    "write_out!",
     "read_byte!",
     "heap_start",
     "heap_bytes",

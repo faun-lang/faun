@@ -454,7 +454,7 @@ impl Windows {
         describe_path(out);
         out.asm.add3(Reg::Rcx, Reg::Rsp, None, HANDLE);
         out.asm
-            .load(MemoryWidth::Word, Reg::Rdx, Reg::Rbp, OPEN_FLAGS);
+            .load(MemoryWidth::Word, Reg::Rdx, Reg::Rbp, OPEN_MODE);
         out.asm.add3(Reg::R8, Reg::Rsp, None, OBJECT_ATTRIBUTES);
         out.asm.add3(Reg::R9, Reg::Rsp, None, STATUS_BLOCK);
         out.forget_all();
@@ -469,7 +469,7 @@ impl Windows {
             store_constant_argument(out, at, value);
         }
         out.asm
-            .load(MemoryWidth::Word, Reg::Rax, Reg::Rbp, OPEN_MODE);
+            .load(MemoryWidth::Word, Reg::Rax, Reg::Rbp, OPEN_FLAGS);
         out.forget(Reg::Rax);
         store_argument(out, 8, Reg::Rax);
         self.call_import(Import::NtCreateFile, out);
@@ -592,7 +592,7 @@ impl System for Windows {
     fn number(&self, routine: &str) -> Option<u64> {
         match routine {
             "command_line!" => Some(COMMAND_LINE),
-            "read_console!" => Some(READ_CONSOLE),
+            "console_read!" => Some(READ_CONSOLE),
             _ => None,
         }
     }
