@@ -536,7 +536,7 @@ fn reports_stack_overflow() {
 
          again : Nat -> Nat
          again(0) -> 0
-         again(Succ(n)) -> again(n) + 1
+         again(Succ(n)) -> again(n) * 3 % 7 + 1
 
          main!(host) -> (
            host.println!(again(10000000 + host.args.len()).to_str())

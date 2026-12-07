@@ -37,7 +37,7 @@ pub fn lower_to_machine_ir(
 ) -> Result<ir::Program, String> {
     let lowered = spread(ir::lower(program, routines)?, routines);
     ir::validate(&lowered)?;
-    Ok(ir::optimize(&lowered))
+    Ok(ir::accumulate(&ir::optimize(&lowered)))
 }
 
 /// [`lower_to_machine_ir`], for a Barb program built by hand and optimized
