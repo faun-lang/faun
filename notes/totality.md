@@ -52,23 +52,17 @@ parallel or reordered.
 
 Without totality a hang is observable, so the language must say what runs.
 Faun pays this in `&` and `|` on `Bool`. Code relies on the right side
-being skipped where the left decides:
-
-```ruby
-even(n) -> n == 0 | odd(n - 1)
-odd(n) -> n != 0 & even(n - 1)
-```
-
-At zero `0 - 1` is `0`, so evaluating the right side would recurse
-forever. So Faun promises it: on `Bool`, `&` and `|` evaluate their right
-side only where the left has not decided
+being skipped where the left decides. A definition that returns its base
+case `|` a recursive call would recurse forever if the right side were
+evaluated at the base case. So Faun promises it: on `Bool`, `&` and `|`
+evaluate their right side only where the left has not decided
 ([operators](forms/operators.md)).
 
 Totality would not make `&` an ordinary call. A condition's `&` carries the
-names an `is` binds to its right, `r is Ok(v) & v < 100`, and `v` exists
-only where the left passed, so that right side is evaluated only there in
-any language. Totality would remove the need for the promise where nothing
-is bound. `select` and `Order.or` are ordinary calls either way.
+names a test on its left binds to its right, and those names exist only
+where the left passed, so that right side is evaluated only there in any
+language. Totality would remove the need for the promise where nothing is
+bound.
 
 ### Work may move, not only be skipped
 
@@ -215,20 +209,13 @@ program that was correct.
 
 ## What Faun does instead
 
-- **Termination is not checked.** A needed call that never returns hangs
-  the program, after every effect written before it.
-- **Unneeded pure work may be left out.** This keeps dead code removal,
-  fusion and pruning sound with no proof. It never lets the optimizer
-  conclude that anything terminates, unlike C++'s forward-progress rule.
-- **Two connectives choose.** `&` and `|` on `Bool` evaluate their right
-  side only where the left does not decide, and a program may rely on it.
-  The methods `and` and `or` are ordinary calls
-  ([operators](forms/operators.md)).
-- **Bounded compile-time work.** Constant folding runs within a budget.
-- **Two checks remain.** Exhaustive matching, for its own reasons
-  ([pattern matching](forms/pattern-matching.md)), and the rejection of a
-  callback wrapped again in each recursive call, which is a limit on what
-  can be compiled ([functions](values/functions.md)).
+Termination is not checked, unneeded pure work may be left out, and
+`&` and `|` on `Bool` promise their order
+([computation](computation.md) owns these rules). Two checks remain:
+exhaustive matching, for its own reasons
+([pattern matching](forms/pattern-matching.md)), and the rejection of a
+callback wrapped again in each recursive call, which is a limit on what
+can be compiled ([functions](values/functions.md)).
 
 ## Rationale
 
