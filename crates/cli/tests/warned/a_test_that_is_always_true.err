@@ -1,0 +1,38 @@
+warning: this test is always true
+ --> a_test_that_is_always_true.fn:3:14
+  |
+3 | any(n) -> if n is _ then 1 else 2
+  |              ^^^^^^
+  |
+  = help: remove the test
+
+warning: this test is always true
+ --> a_test_that_is_always_true.fn:6:13
+  |
+6 | named(n) -> n is m & m > 3
+  |             ^^^^^^
+  |
+  = help: write a binding on its own line: `m = n`
+
+warning: this test is always true
+ --> a_test_that_is_always_true.fn:9:20
+  |
+9 | covered(result) -> result is (Ok(_) | Err(_))
+  |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: remove the test
+
+warning: this test is always true
+  --> a_test_that_is_always_true.fn:13:3
+   |
+13 |   pair is Pair(a, _) else return 0
+   |   ^^^^^^^^^^^^^^^^^^
+   |
+   = help: write a binding on its own line: `Pair(a, _) = pair`
+
+warning: this test is always true
+  --> a_test_that_is_always_true.fn:18:22
+   |
+18 | either(result) -> if result is (Ok(n) | Err(n)) then n else 0
+   |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^
+

@@ -22,11 +22,14 @@ use crate::context::Context;
 use crate::diagnostic::{Diagnostic, PassError};
 use crate::hir as h;
 use crate::typed as t;
+use crate::warnings::Warning;
 use crate::{ModuleId, Symbol, Symbols};
 
+mod certain_tests;
 mod errors;
 mod numbers;
 
+use certain_tests::CertainTest;
 use errors::{destructured, unreachable_head};
 
 type Column = Option<Ty>;
@@ -41,11 +44,20 @@ pub(crate) fn check(
     program: &t::Program,
     from: usize,
     visible_constructors: &VisibleConstructors,
-    cx: &Context,
+    cx: &mut Context,
 ) -> Result<(), Diagnostic> {
     let checker = Coverage::new(program, visible_constructors, cx);
     let functions = &program.functions[from..];
-    covered(functions, &checker, cx).map_err(|error| cx.to_diagnostic(error))
+    covered(functions, &checker, cx).map_err(|error| cx.to_diagnostic(error))?;
+    let mut certain = Vec::new();
+    for function in functions {
+        let source = cx.source(function.module).text();
+        certain.extend(certain_tests::find(function, &checker, source));
+    }
+    for CertainTest { at, instead } in certain {
+        cx.warnings.add(at, Warning::CertainTest { instead });
+    }
+    Ok(())
 }
 
 type VisibleConstructors = HashMap<ModuleId, HashSet<Symbol>>;

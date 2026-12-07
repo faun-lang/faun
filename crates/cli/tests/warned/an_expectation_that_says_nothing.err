@@ -1,0 +1,24 @@
+warning: this expectation compares a value with itself
+ --> an_expectation_that_says_nothing.fn:4:8
+  |
+4 | expect double(2) == double(2)
+  |        ^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: compare it with the value it should be, or call `equals` to test that
+
+warning: this expectation is always true
+ --> an_expectation_that_says_nothing.fn:6:8
+  |
+6 | expect double(2) == 5 | True
+  |        ^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: remove the `True`, or the expectation
+
+warning: this expectation compares a value with itself
+  --> an_expectation_that_says_nothing.fn:10:3
+   |
+10 |   (four) == four
+   |   ^^^^^^^^^^^^^^
+   |
+   = help: compare it with the value it should be, or call `equals` to test that
+
