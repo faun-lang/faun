@@ -28,8 +28,8 @@ impl Target for X86_64Linux {
         faun_x86_64::WORD_BITS
     }
 
-    fn provides(&self) -> &'static [&'static str] {
-        faun_core::targets::LINUX
+    fn provides(&self, routine: &str) -> bool {
+        faun_x86_64::performs(routine) || system::number(routine).is_some()
     }
 
     /// A process is given the low 47 bits of address.

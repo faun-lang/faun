@@ -15,8 +15,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use faun_core::ir::natural::Heap;
-use faun_core::ir::{Budget, Class, Program};
-use faun_core::platform::{Parameter, Returns, Routine, Routines};
+use faun_core::ir::{Budget, Program};
 use faun_core::targets::{Favour, Target, write_image};
 
 use super::machine::Machine;
@@ -91,39 +90,11 @@ impl Target for Mos6502Nes {
         WORD_BITS
     }
 
-    fn provides(&self) -> &'static [&'static str] {
-        &[
-            "exit!",
-            "heap_start",
-            "heap_bytes",
-            "poke!",
-            "peek!",
-            "frame_shown!",
-        ]
-    }
-
-    fn routines(&self) -> Routines {
-        let word = Parameter::Scalar(Class::Word);
-        let host_routine = |name: &str, parameters: &[Parameter], returns| Routine {
-            name: name.to_owned(),
-            offered: true,
-            parameters: parameters.to_vec(),
-            returns,
-            built: None,
-            consumes: false,
-        };
-        let mut routines = Routines::builtin()
-            .only(self.provides())
-            .with_word(self.word())
-            .with_address(self.address());
-        routines.push(host_routine("poke!", &[word, word], Returns::Unit));
-        routines.push(host_routine(
-            "peek!",
-            &[word],
-            Returns::Value(Class::fixed(8)),
-        ));
-        routines.push(host_routine("frame_shown!", &[], Returns::Unit));
-        routines
+    fn provides(&self, routine: &str) -> bool {
+        matches!(
+            routine,
+            "exit!" | "heap_start" | "heap_bytes" | "poke!" | "peek!" | "frame_shown!"
+        )
     }
 
     fn heap(&self) -> Heap {

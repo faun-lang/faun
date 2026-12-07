@@ -29,9 +29,9 @@ pub(super) fn program(exit: NestedExit) -> Program {
     let accumulate = accumulator(&mut p, identity, exit);
     let serialize = serializer(&mut p);
     let write = p.external(
-        "write_out!",
-        &[Class::Address, Class::Word],
-        Returns::Values(&[]),
+        "write!",
+        &[Class::Word, Class::Address, Class::Word],
+        Returns::Values(&[Class::Word]),
     );
     let argument_count = p.external("argument_count", &[], Returns::Values(&[Class::Word]));
     let buffer = p.global(&[0; OUTPUT_BYTES]);
@@ -42,7 +42,8 @@ pub(super) fn program(exit: NestedExit) -> Program {
         let address = b.address_of(buffer);
         b.call(serialize, &[total, address]);
         let length = b.constant(Class::Word, u64::try_from(OUTPUT_BYTES).unwrap());
-        b.call(write, &[address, length]);
+        let output = b.constant(Class::Word, 1);
+        b.call(write, &[output, address, length]);
         let status = b.constant(Class::Word, 0);
         // Cleanup must run on Return, not be skipped by a terminal exit effect.
         b.ret(&[status]);

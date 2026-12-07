@@ -289,7 +289,7 @@ impl<'a> Lowering<'a> {
         ProgramUses {
             clock: uses(&[Opcode::Clock]),
             recursion: self.can_recurse(),
-            writes: uses(&[Opcode::Write, Opcode::WriteFd]),
+            writes: uses(&[Opcode::WriteFd]),
         }
     }
 
@@ -1129,7 +1129,6 @@ impl<'a> Lowering<'a> {
             }
             (opcode, immediate) => {
                 let operation = match (opcode, immediate) {
-                    (Opcode::Write, Immediate::None) => Operation::Write,
                     (Opcode::WriteFd, Immediate::None) => Operation::WriteFd,
                     (Opcode::ReadFd, Immediate::None) => Operation::ReadFd,
                     (Opcode::CloseFd, Immediate::None) => Operation::CloseFd,
@@ -1142,7 +1141,6 @@ impl<'a> Lowering<'a> {
                     (Opcode::Clock, Immediate::None) => Operation::Clock,
                     (Opcode::Sleep, Immediate::None) => Operation::Sleep,
                     (Opcode::Grow, Immediate::None) => Operation::Grow,
-                    (Opcode::ReadByte, Immediate::None) => Operation::ReadByte,
                     (Opcode::EpollWait, Immediate::None) => Operation::EpollWait,
                     (Opcode::Syscall, Immediate::Integer(number)) => Operation::Numbered(number),
                     _ => {

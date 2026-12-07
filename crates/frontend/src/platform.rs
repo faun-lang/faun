@@ -1,13 +1,10 @@
 //! [`Platform`] carries the selected target's name and debug mode.
 //!
-//! The frontend needs to know which routines consume a resource to check the
-//! calls of them. Target representation and image generation belong below Barb.
+//! Target representation and image generation belong below Barb.
 
 #[derive(Clone, Debug)]
 pub struct Platform {
     name: String,
-    /// Each uses up its first argument, whose type is so a resource.
-    consuming: Vec<String>,
     debug: DebugMode,
 }
 
@@ -30,10 +27,9 @@ impl From<bool> for DebugMode {
 impl Platform {
     /// The target's package is `targets/<name>` beside the standard one.
     #[must_use]
-    pub fn new(name: impl Into<String>, consuming: impl IntoIterator<Item = String>) -> Self {
+    pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
-            consuming: consuming.into_iter().collect(),
             debug: DebugMode::Disabled,
         }
     }
@@ -53,10 +49,5 @@ impl Platform {
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
-    }
-
-    #[must_use]
-    pub fn consumes(&self, routine: &str) -> bool {
-        self.consuming.iter().any(|name| name == routine)
     }
 }

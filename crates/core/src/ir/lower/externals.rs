@@ -1,7 +1,7 @@
 use super::{
     Carried, Class, Demand, HostArgument, Parameter, Returns, Routine, Routines, SEQUENCE_LEAVES,
     Storage, classes, describe_classes, describe_host_arguments, describe_parameters,
-    field_carried,
+    field_carried, uninhabited,
 };
 
 /// The routine answering for a name nothing defines, checked against what
@@ -22,10 +22,7 @@ pub(super) fn provided(
     // must never turn an implicit effect argument into modulo-word Convert.
     for (actual, &expected) in arguments.iter().zip(&required.parameters) {
         match (actual, expected) {
-            (
-                HostArgument::Bytes,
-                Parameter::StaticBytes | Parameter::Bytes | Parameter::Address,
-            ) => {}
+            (HostArgument::Bytes, Parameter::Bytes) => {}
             (HostArgument::Value(actual), Parameter::Scalar(expected)) if actual.fits(expected) => {
             }
             (HostArgument::Value(actual), Parameter::Scalar(expected)) => {
@@ -43,7 +40,7 @@ pub(super) fn provided(
         }
     }
     let result_class: Vec<Class> = match required.returns {
-        Returns::Filled => [SEQUENCE_LEAVES.as_slice(), &[Class::Word]].concat(),
+        Returns::Filled(_) => [SEQUENCE_LEAVES.as_slice(), &[Class::Word]].concat(),
         _ => required.result_class().into_iter().collect(),
     };
     if returns.len() != result_class.len() {
@@ -56,20 +53,123 @@ pub(super) fn provided(
     Ok(())
 }
 
-/// What Barb is told of the target `routines` describe:
-/// what each routine it answers for answers, how wide its word is, and how long
-/// a list can be there.
+/// The contract of the routine that `id` declares: one that the compiler calls
+/// itself, or what its signature says.
+pub(super) fn contract(
+    program: &barb::Program,
+    routines: &Routines,
+    id: barb::FnId,
+) -> Result<Routine, String> {
+    let function = program.function(id);
+    let symbol = function.provider().expect("a routine has no body");
+    let name = program.name(symbol);
+    if let Some(known) = routines.get(name) {
+        return Ok(known.clone());
+    }
+    let parameters = program
+        .params(id)
+        .iter()
+        .filter(|&&ty| !is_empty(program, ty))
+        .map(|&ty| {
+            parameter(program, routines, ty).ok_or_else(|| {
+                let ty = program.name(program.type_(ty).name);
+                format!("`{name}` takes a `{ty}`, and a routine takes numbers and byte strings")
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let returns = returned(program, routines, function.result).ok_or_else(|| {
+        let ty = program.name(program.type_(function.result).name);
+        format!("`{name}` returns a `{ty}`, and a routine returns a number, or bytes and a number")
+    })?;
+    if matches!(returns, Returns::Filled(_))
+        && !matches!(parameters.last(), Some(Parameter::Scalar(_)))
+    {
+        return Err(format!(
+            "`{name}` returns bytes, so its last parameter is how many there is room for"
+        ));
+    }
+    Ok(Routine::new(name, &parameters, returns))
+}
+
+fn is_empty(program: &barb::Program, ty: barb::TypeId) -> bool {
+    let shape = peeled(program, ty).map(|ty| barb::type_shape(program, ty));
+    matches!(shape, Some(barb::TypeShape::Unit { .. }))
+}
+
+/// A number is passed in a word, unless its type needs more than one.
+fn parameter(program: &barb::Program, routines: &Routines, ty: barb::TypeId) -> Option<Parameter> {
+    if byte_shaped(program, ty) {
+        return Some(Parameter::Bytes);
+    }
+    let bits = number(program, ty)?;
+    Some(Parameter::Scalar(match bits {
+        Some(bits) if bits > routines.word() => Class::fixed(bits),
+        _ => Class::Word,
+    }))
+}
+
+fn returned(program: &barb::Program, routines: &Routines, ty: barb::TypeId) -> Option<Returns> {
+    if uninhabited(program, ty) {
+        return Some(Returns::Never);
+    }
+    if is_empty(program, ty) {
+        return Some(Returns::Unit);
+    }
+    if let Some(bits) = number(program, ty) {
+        let bits = bits.unwrap_or_else(|| routines.word());
+        return Some(Returns::Value(Class::fixed(bits)));
+    }
+    let barb::TypeShape::Product { constructor } = barb::type_shape(program, ty) else {
+        return None;
+    };
+    let &[bytes, count] = program.fields(constructor) else {
+        return None;
+    };
+    (byte_shaped(program, bytes) && number(program, count).is_some())
+        .then_some(Returns::Filled(Class::fixed(routines.word())))
+}
+
+/// How many bits a number of type `ty` has, or `Some(None)` where its type does not
+/// say. The standard library's words are types around a natural.
+#[expect(
+    clippy::option_option,
+    reason = "a type may be no number, or a number of any size"
+)]
+fn number(program: &barb::Program, mut ty: barb::TypeId) -> Option<Option<u16>> {
+    for _ in 0..=program.types().len() {
+        match program.name(program.type_(ty).name) {
+            "U8" => return Some(Some(8)),
+            "U16" => return Some(Some(16)),
+            "U32" => return Some(Some(32)),
+            "U64" => return Some(Some(64)),
+            _ => {}
+        }
+        match barb::type_shape(program, ty) {
+            barb::TypeShape::Wrapper { field, .. } => ty = field,
+            barb::TypeShape::Natural { .. } => return Some(None),
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// What Barb is told of the target `routines` describe: what each routine that
+/// `program` declares answers, how wide its word is, and how long a list can be
+/// there.
 #[must_use]
-pub fn barb_target(routines: &Routines) -> barb::Target {
+pub fn barb_target(program: &barb::Program, routines: &Routines) -> barb::Target {
+    let declared = program
+        .function_ids()
+        .filter(|&id| program.function(id).provider().is_some())
+        .filter_map(|id| contract(program, routines, id).ok());
     barb::Target {
         word: routines.word(),
         longest: routines.length().high.unwrap_or(u64::MAX),
-        routines: routines
-            .all()
+        routines: declared
             .filter_map(|routine| {
                 Some(barb::RoutineBounds {
-                    name: routine.name.clone(),
-                    result: external_result_bounds(routine, routines)?,
+                    result: external_result_bounds(&routine, routines)?,
+                    name: routine.name,
                 })
             })
             .collect(),
@@ -87,7 +187,7 @@ fn external_result_bounds(
     routines: &Routines,
 ) -> Option<barb::ExternalValueBounds> {
     match routine.returns {
-        Returns::Filled => Some(barb::ExternalValueBounds::Fields(vec![
+        Returns::Filled(_) => Some(barb::ExternalValueBounds::Fields(vec![
             barb::ExternalValueBounds::Elements(Box::new(barb::ExternalValueBounds::Natural(BYTE))),
             barb::ExternalValueBounds::Natural(routines.word_bounds()),
         ])),

@@ -183,7 +183,7 @@ impl<'a> Demand<'a> {
             .into_iter()
             .zip(&required.parameters)
             .map(|((ty, bounds), takes)| match takes {
-                Parameter::StaticBytes | Parameter::Bytes | Parameter::Address => {
+                Parameter::Bytes => {
                     // The provider reads a contiguous run of bytes.
                     let one_byte = |ty| {
                         byte_element(self.program, self.facts, &self.carries, ty)

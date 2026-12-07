@@ -169,7 +169,7 @@ fn reads_optional_greeting_argument() {
 /// side of it, give or take a few for a program run on another machine.
 #[test]
 fn reads_wall_clock_epoch_seconds() {
-    if !TARGET.provides().contains(&"clock!") {
+    if !TARGET.provides("clock!") {
         return;
     }
     let program = read(
@@ -870,15 +870,4 @@ fn matches_recorded_image_sizes() {
         .map(|&(name, sizes)| (name, sizes[column]))
         .collect();
     assert_eq!(measured, recorded, "(program, size)");
-}
-
-#[test]
-fn declares_every_provided_routine() {
-    let routines = TARGET.routines();
-    for export in TARGET.provides() {
-        assert!(
-            routines.get(export).is_some(),
-            "it answers for `{export}`, which is no routine"
-        );
-    }
 }

@@ -23,7 +23,7 @@ The foundation is sound. The hardest pieces already exist:
 
 The gaps are breadth (no clocks, environment, sockets or processes),
 a routine vocabulary that returns only one word or one filled buffer, the
-routine catalog living in `faun_core`, and no poller or reactor.
+routine catalog living in `faun_core`, which is gone now, and no reactor.
 
 ## Small fixes to the existing host modules
 
@@ -105,9 +105,8 @@ returns exactly `count` bytes or `Err(EntropyUnavailable)`. One method: a
 partial draw is no use to a program, and the capability already says where
 the bytes come from, so the method names only what it returns.
 
-- **Shape:** fill a buffer, as `read!` does. `Built::Read` now hands its
-  primitive any leading scalars, then the buffer and the count, so
-  `random!` is built on a `getrandom!(address, count)` with no descriptor.
+- **Shape:** fill a buffer, as `read!` does. `random!` takes only
+  how many, so the target is passed the buffer and that.
 - **Linux:** `getrandom(buf, len, 0)`, which blocks only until the kernel's
   generator is first ready. **WASI:** `random_get(buf, len)`, imported only by
   a program that draws. **sim65 and macOS:** omitted, so a program drawing is
@@ -283,9 +282,9 @@ structural steps below.
 
 ## Structural steps, in order
 
-1. **Move the routine catalog into the target crates.** Core keeps the
-   vocabulary (`Parameter`, `Returns`, `consumes`); each target registers its own
-   routines. This should happen before the list grows much.
+1. **Move the routine catalog into the target crates.** Done: each target's Faun
+   package declares its routines, and the compiler reads how to call one off its
+   signature. See [adding a target](../machine/adding-a-target.md).
 2. **Share the host module's portable half** (fix 8 above), so that adding an
    effect means writing its target-specific part only.
 3. **Extend `Returns` with several scalar results.** Filling a buffer covers

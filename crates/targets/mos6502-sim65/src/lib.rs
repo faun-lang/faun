@@ -88,25 +88,6 @@ pub(crate) fn globals_offset(program: &Program) -> usize {
 /// fixed one is this wide.
 pub(crate) const WORD_BITS: u16 = 16;
 
-const PROVIDED: &[&str] = &[
-    "write!",
-    "read!",
-    "open!",
-    "close!",
-    "exit!",
-    "stop",
-    "write_fd!",
-    "read_fd!",
-    "open_at!",
-    "write_out!",
-    "read_byte!",
-    "heap_start",
-    "heap_bytes",
-    "argument_count",
-    "argument",
-    "argument_array",
-];
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mos6502Sim65;
 
@@ -119,8 +100,19 @@ impl Target for Mos6502Sim65 {
         WORD_BITS
     }
 
-    fn provides(&self) -> &'static [&'static str] {
-        PROVIDED
+    fn provides(&self, routine: &str) -> bool {
+        matches!(
+            routine,
+            "write!"
+                | "read!"
+                | "open!"
+                | "close!"
+                | "exit!"
+                | "heap_start"
+                | "heap_bytes"
+                | "argument_count"
+                | "argument_array"
+        )
     }
 
     fn heap(&self) -> Heap {

@@ -256,20 +256,6 @@ impl Windows {
         self.call_import(Import::TerminateProcess, out);
     }
 
-    fn read_byte(&mut self, out: &mut Emitter) {
-        out.asm.push_imm8(0);
-        out.asm.mov_reg(Reg::Rsi, Reg::Rsp, RegisterWidth::Word);
-        out.forget(Reg::Rsi);
-        out.materialize(Reg::Rdi, 0);
-        out.materialize(Reg::Rdx, 1);
-        self.call(Routine::Read, out);
-        out.asm.pop(Reg::Rdx);
-        out.materialize(Reg::Rcx, 1);
-        out.asm.alu(Alu::Compare, Reg::Rax, Reg::Rcx, 64);
-        out.asm.set_if(Condition::Equal, Reg::Rax);
-        out.asm.alu(Alu::Add, Reg::Rdx, Reg::Rax, 64);
-    }
-
     fn write_routine(&mut self, routine: Routine, out: &mut Emitter) {
         match routine {
             Routine::Write => self.move_bytes(Import::WriteFile, out),
@@ -565,13 +551,17 @@ impl Windows {
     }
 }
 
+pub(crate) fn number(routine: &str) -> Option<u64> {
+    match routine {
+        "command_line" => Some(COMMAND_LINE),
+        "read_console!" => Some(READ_CONSOLE),
+        _ => None,
+    }
+}
+
 impl System for Windows {
     fn number(&self, routine: &str) -> Option<u64> {
-        match routine {
-            "command_line" => Some(COMMAND_LINE),
-            "console_read!" => Some(READ_CONSOLE),
-            _ => None,
-        }
+        number(routine)
     }
 
     fn start(&mut self, uses: ProgramUses, out: &mut Emitter) {
@@ -589,10 +579,6 @@ impl System for Windows {
 
     fn perform(&mut self, operation: Operation, out: &mut Emitter) {
         match operation {
-            Operation::Write => {
-                out.materialize(Reg::Rdi, 1);
-                self.call(Routine::Write, out);
-            }
             Operation::WriteFd => self.call(Routine::Write, out),
             Operation::ReadFd => self.call(Routine::Read, out),
             Operation::CloseFd => self.call(Routine::Close, out),
@@ -613,7 +599,6 @@ impl System for Windows {
             Operation::Clock => self.call(Routine::Clock, out),
             Operation::Sleep => self.call(Routine::Sleep, out),
             Operation::Grow => self.call(Routine::Grow, out),
-            Operation::ReadByte => self.read_byte(out),
             Operation::Numbered(COMMAND_LINE) => self.call(Routine::CommandLine, out),
             Operation::Numbered(READ_CONSOLE) => self.call(Routine::ReadConsole, out),
             Operation::EpollWait | Operation::Numbered(_) => {

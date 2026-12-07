@@ -1,7 +1,7 @@
 //! Check that each resource is consumed exactly once.
 //!
-//! A target routine marks the type of its consumed argument as a resource, such
-//! as a handle of something open. Types containing resources carry them too, as
+//! The target's routine `close!` uses up what it is passed, which makes that type a
+//! resource, such as a handle of something open. Types containing resources carry them too, as
 //! a file does. Record fields are tracked separately. Calls and returns transfer ownership, and `?`
 //! performs no implicit cleanup.
 //!
@@ -21,9 +21,11 @@ use crate::context::Context;
 use crate::diagnostic::{Diagnostic, ModuleSite as Place, PassError};
 use crate::first_order::{self as d, ExprKind};
 use crate::hir::LocalId;
-use crate::platform::Platform;
 use crate::specialize::{Connective, FunctionKey, Pattern, Type, TypeKind, surface_type};
 use crate::{Symbol, Symbols};
+
+/// The one routine that uses up its first argument.
+const CLOSE: &str = "close!";
 
 mod errors;
 mod shapes;
@@ -39,9 +41,8 @@ pub(crate) fn check(
     program: &d::Program,
     declared: &crate::typed::Program,
     cx: &Context,
-    platform: &Platform,
 ) -> Result<(), Diagnostic> {
-    let facts = Facts::of(program, declared, cx, platform);
+    let facts = Facts::of(program, declared, cx);
     if facts.resources.is_empty() {
         return Ok(());
     }
@@ -92,11 +93,7 @@ fn settle(facts: &Facts<'_>) -> Vec<Vec<Contract>> {
 }
 
 /// Include resource declarations even when no call reaches them.
-fn resources(
-    declared: &crate::typed::Program,
-    symbols: &Symbols,
-    platform: &Platform,
-) -> HashSet<Symbol> {
+fn resources(declared: &crate::typed::Program, symbols: &Symbols) -> HashSet<Symbol> {
     declared
         .functions
         .iter()
@@ -108,9 +105,7 @@ fn resources(
                 unreachable!("every definition has a function scheme")
             };
             match parameters.first().map(|ty| ty.view()) {
-                Some(crate::check::View::Named(resource, _))
-                    if platform.consumes(symbols.text(provider)) =>
-                {
+                Some(crate::check::View::Named(resource, _)) if symbols.text(provider) == CLOSE => {
                     Some(resource)
                 }
                 _ => None,
@@ -156,12 +151,7 @@ struct Facts<'a> {
 }
 
 impl<'a> Facts<'a> {
-    fn of(
-        program: &'a d::Program,
-        declared: &crate::typed::Program,
-        cx: &'a Context,
-        platform: &Platform,
-    ) -> Self {
+    fn of(program: &'a d::Program, declared: &crate::typed::Program, cx: &'a Context) -> Self {
         let prelude = &cx.prelude;
         let uses_up = program
             .functions
@@ -170,7 +160,7 @@ impl<'a> Facts<'a> {
                 let d::Definition::External(provider) = function.definition else {
                     return None;
                 };
-                platform.consumes(cx.symbols.text(provider)).then_some(0)
+                (cx.symbols.text(provider) == CLOSE).then_some(0)
             })
             .collect();
         let mut constructors = HashMap::default();
@@ -185,7 +175,7 @@ impl<'a> Facts<'a> {
         Self {
             program,
             cx,
-            resources: resources(declared, &cx.symbols, platform),
+            resources: resources(declared, &cx.symbols),
             functions: program
                 .functions
                 .iter()

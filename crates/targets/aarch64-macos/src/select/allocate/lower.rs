@@ -326,7 +326,7 @@ impl<'a> Lowering<'a> {
     ///
     /// Darwin's `sigaction` reads a handler, a trampoline, a mask and flags.
     fn ignore_broken_pipes(&mut self) {
-        if !self.has_any_opcode(&[Opcode::Write, Opcode::WriteFd]) {
+        if !self.has_any_opcode(&[Opcode::WriteFd]) {
             return;
         }
         self.asm.add_imm(Reg::SP, Reg::SP, -32, RegisterWidth::Word);
@@ -1389,10 +1389,6 @@ impl<'a> Lowering<'a> {
                     .ok_or_else(|| format!("aarch64 call has no body for {function:?}"))?;
                 self.asm.push(Inst::Call { target });
             }
-            (Opcode::Write, _) => {
-                self.asm.mov_imm(Reg::x(0), 1);
-                self.syscall(SYS_WRITE);
-            }
             (Opcode::WriteFd | Opcode::ReadFd | Opcode::CloseFd, _) => {
                 let number = match inst.opcode {
                     Opcode::WriteFd => SYS_WRITE,
@@ -1434,6 +1430,12 @@ impl<'a> Lowering<'a> {
             }
             (Opcode::Digits, Immediate::Run(run)) => crate::runs::emit(&mut self.asm, run),
             (Opcode::Syscall, Immediate::Integer(number)) => self.syscall_with_errno(number),
+            (Opcode::SignalAction, _) => {
+                // The kernel takes where to write the old action in place of the
+                // length of the new one, and zero says not to write it.
+                self.asm.mov_imm(Reg::x(2), 0);
+                self.syscall_with_errno(SYS_SIGACTION);
+            }
             (Opcode::PollerChange, _) => {
                 // Linux's call reads an operation and a descriptor, which the
                 // changes carry here: kevent(kq, changes, changes / 32, NULL,
@@ -1472,27 +1474,6 @@ impl<'a> Lowering<'a> {
                     8
                 };
                 self.asm.load(MemWidth::B64, dst, dst, offset);
-            }
-            (Opcode::ReadByte, _) => {
-                self.asm.add_imm(Reg::SP, Reg::SP, -16, RegisterWidth::Word);
-                self.asm.store(MemWidth::B64, Reg::ZR, Reg::SP, 0);
-                self.asm.mov_imm(Reg::x(0), 0);
-                self.asm.mov(Reg::x(1), Reg::SP);
-                self.asm.mov_imm(Reg::x(2), 1);
-                self.syscall_with_errno(SYS_READ);
-                self.asm.load(MemWidth::B8, Reg::x(1), Reg::SP, 0);
-                self.asm
-                    .add_imm(Reg::x(1), Reg::x(1), 1, RegisterWidth::Low32);
-                self.asm.compare_imm(Reg::x(0), 1, RegisterWidth::Word);
-                self.asm.push(Inst::Select {
-                    dst: Reg::x(0),
-                    left: Reg::x(1),
-                    right: Reg::ZR,
-                    cond: Cond::Eq,
-                    op: SelectOp::Copy,
-                    width: RegisterWidth::Word,
-                });
-                self.asm.add_imm(Reg::SP, Reg::SP, 16, RegisterWidth::Word);
             }
             (opcode, immediate) => {
                 return Err(format!(

@@ -10,21 +10,24 @@
 //! one host has, such as its own plumbing, is not checked here.
 mod support;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use support::{Ran, faun};
 
-const TARGETS: [&str; 7] = [
-    "x86_64-linux",
-    "x86_64-windows",
-    "aarch64-macos",
-    "wasm32-wasi",
-    "mos6502-sim65",
-    // A console has none of what the others share: a picture and
-    // controllers are its own.
-    "mos6502-nes",
-    // A board has a light and a timer.
-    "armv6m-mkr1010",
-];
+fn standard() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/std")
+}
+
+/// Every target, by its Faun package.
+fn targets() -> Vec<String> {
+    let mut targets: Vec<_> = std::fs::read_dir(standard().join("targets"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.join("host.fn").exists())
+        .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
+        .collect();
+    targets.sort();
+    targets
+}
 
 const TIERS: [(&str, &[&str]); 3] = [
     (
@@ -55,13 +58,13 @@ fn hosts_in_tier_agree() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/host-surface")
             .join(format!("{tier}.fn"));
-        for target in TARGETS {
+        for target in &targets() {
             let Ran {
                 status,
                 stderr: said,
                 ..
             } = faun(&["check", "--target", target], &path, &[], b"");
-            if supporting.contains(&target) {
+            if supporting.contains(&target.as_str()) {
                 assert_eq!(status, Some(0), "{target} should answer for {tier}: {said}");
             } else {
                 assert_ne!(status, Some(0), "{target} answers for {tier}, not listed");
@@ -75,7 +78,7 @@ fn hosts_in_tier_agree() {
 /// it reads and writes.
 #[test]
 fn target_expectations_hold() {
-    let standard = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/std");
+    let standard = standard();
     for module in [
         "shared/shared.fn",
         "x86_64-linux/host.fn",
@@ -100,17 +103,64 @@ fn target_expectations_hold() {
 /// package the targets share, and each target has a copy.
 #[test]
 fn copied_target_modules_agree() {
-    let targets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/std/targets");
+    let packages = standard().join("targets");
+    let targets = targets();
     for module in ["streams.fn", "clocks.fn", "entropy.fn", "network.fn"] {
-        let copies: Vec<_> = TARGETS
+        let copies: Vec<_> = targets
             .iter()
-            .map(|target| targets.join(target).join(module))
+            .map(|target| packages.join(target).join(module))
             .filter(|path| path.exists())
             .map(|path| (std::fs::read_to_string(&path).unwrap(), path))
             .collect();
         assert!(copies.len() > 1, "{module} is copied");
         for (text, path) in &copies[1..] {
             assert!(text == &copies[0].0, "{} differs", path.display());
+        }
+    }
+}
+
+/// `notes/machine/adding-a-target.md` gives the smallest package that runs a program.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn guide_package_runs() {
+    let notes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../notes/machine");
+    let guide = std::fs::read_to_string(notes.join("adding-a-target.md")).unwrap();
+    let blocks: Vec<&str> = guide
+        .split("```ruby ignore\n")
+        .skip(1)
+        .map(|block| block.split("```").next().unwrap())
+        .collect();
+    let [system, host, program] = blocks[..] else {
+        panic!("the guide has a system, a host and a program");
+    };
+    let package = support::Package::new("guide-target", program);
+    let root = package.entry().with_file_name("std");
+    copy_standard(&standard(), &root);
+    let target = root.join("targets/x86_64-linux");
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(target.join("system.fn"), system).unwrap();
+    std::fs::write(target.join("host.fn"), host).unwrap();
+    let ran = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
+        .arg("run")
+        .arg(package.entry())
+        .env("FAUN_STD", &root)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&ran.stderr), "");
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "hello from 42\n");
+}
+
+/// The standard library without its targets.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn copy_standard(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap();
+        if path.is_file() {
+            std::fs::copy(&path, to.join(name)).unwrap();
+        } else if name != "targets" {
+            copy_standard(&path, &to.join(name));
         }
     }
 }
