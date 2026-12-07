@@ -10,55 +10,27 @@ relies on, is in
 ## How a walk is written
 
 A walk is a clause for each case, and the continuing case calls itself on
-the rest:
-
-```ruby
-summed : (List(Nat), Nat) -> Nat
-summed([], total) -> total
-summed([x, *xs], total) if x > 100 then summed(xs, total)
-summed([x, *xs], total) -> summed(xs, total + x)
-```
+the rest. The walks of the
+[graph library](../crates/frontend/examples/libraries/graph/src/) are
+written this way.
 
 - **A call whose result is its caller's is a jump** on every target, so a
   walk of any length runs in constant stack.
 - **A list with one owner grows at either end in place.** A worklist reads
   from its front and adds after the rest for a queue, or before it for a
   stack, and neither copies the rest. So breadth first and depth first are
-  one walk, where `next` says where a node's targets go:
-
-  ```ruby
-  walk(_, [], seen, order, _) -> (seen, order)
-  walk(graph, [node, *rest], seen, order, next) if seen.get(node).ok_or(True) then walk(graph, rest, seen, order, next)
-  walk(graph, [node, *rest], seen, order, next) -> (
-    found = targets(graph.edges_from(node))
-    walk(graph, next(found, rest), seen.put(node, True), order.append(node), next)
-  )
-  ```
-
-  `next` is `|found, rest| rest.concat(found)` for breadth first and
-  `found.concat(rest)` for depth first. A function passed to a walk is known
-  where it is called, so it costs no indirect call.
+  one walk, passed a function that says where a node's targets go. A
+  function passed to a walk is known where it is called, so it costs no
+  indirect call.
 - **A walk leaves early by returning** instead of calling itself again, by
   `return` from a leaving line or an arm, or by `?`. A fold that may stop is
-  `fold_until`, whose step returns `Continue(state)` or `Stop(state)`, and
-  one whose step may fail is `try_fold`.
+  `fold_until`, and one whose step may fail is `try_fold`.
 - **A walk inside a walk** returns what it found with the state it was
-  passed, and the enclosing walk destructures the pair. The groups a
-  depth-first search collects share what every walk has seen:
-
-  ```ruby
-  walks(graph, [start, *starts], seen) -> (
-    (seen, group) = walk(graph, [start], seen, [], deeper)
-    (groups, seen) = walks(graph, starts, seen)
-    ([group, *groups], seen)
-  )
-  ```
-- **A list's methods are walks already:** `map`, `filter`, `find`, `count`,
-  `fold`, `try_map`, `flat_map` and the others. A recursion that is one of
-  them is better written as that method.
+  passed, and the enclosing walk destructures the pair.
+- **A list's methods are walks already.** A recursion that is one of them
+  is better written as that method.
 - **A walk that pops a stack from its end** is covered as one that reads
-  from its front is: `[]`, `[*rest, Leave(n)]` and `[*rest, Enter(n)]` cover
-  every list ([pattern matching](forms/pattern-matching.md#coverage)).
+  from its front is ([pattern matching](forms/pattern-matching.md#coverage)).
 
 ## Measured
 
