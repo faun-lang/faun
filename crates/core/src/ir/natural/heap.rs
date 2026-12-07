@@ -1,6 +1,6 @@
 use super::{
-    A, Binary, Builder, Config, DataId, FunctionId, HeapGrowth, Offset, Program, ValueId, W, Width,
-    add, address, declare, eq, header, lt, number, set_length, size64, sub,
+    A, Binary, Builder, DataId, FunctionId, Offset, Program, ValueId, W, Width, add, address,
+    declare, eq, header, lt, number, set_length, size64, sub,
 };
 
 #[derive(Clone, Copy)]
@@ -75,126 +75,27 @@ fn live_count(b: &mut Builder<'_>, object: ValueId, fail: FunctionId) -> ValueId
     refs
 }
 
-// The request checks and first-fit scan stay together; nested work is
-// generated separately to bound the narrow target's frame pressure.
-#[expect(clippy::too_many_lines)]
-fn allocator(
-    p: &mut Program,
-    config: Config,
-    word: usize,
-    zero: DataId,
-    fail: FunctionId,
-) -> Result<FunctionId, String> {
-    let padding = (word - p.globals().len() % word) % word;
-    if p.globals()
-        .len()
-        .checked_add(padding)
-        .and_then(|n| n.checked_add(config.heap_bytes))
-        .is_none_or(|n| u32::try_from(n).is_err())
-    {
-        return Err("natural heap exceeds the globals pool".to_owned());
-    }
-    if padding != 0 {
-        p.global(&vec![0; padding]);
-    }
-    let mut bytes = vec![0; config.heap_bytes];
-    header(&mut bytes, 0, size64(config.heap_bytes), word);
-    let heap = p.global(&bytes);
-    let coalesce = coalescing(p);
-    let claim = claiming(p, word);
-    let allocate = declare(p, "nat.allocate", &[W], &[A]);
-    p.define(allocate, |b, args| {
-        let cap = args[0];
-        let nil = number(b, 0);
-        let empty = eq(b, cap, nil);
-        b.exit_if(empty, |b| {
-            let z = b.address_of(zero);
-            b.ret(&[z]);
-        });
-        let limit = number(b, size64(config.heap_bytes - 3 * word));
-        let huge = lt(b, limit, cap);
-        b.fail_if(huge, fail);
-        // The aligned pool fits a word, so even the rounding addition fits.
-        let overhead = number(b, size64(4 * word - 1));
-        let size = add(b, cap, overhead);
-        let unit = number(b, size64(word));
-        let units = b.binary(Binary::Div, size, unit);
-        let requested = b.binary(Binary::Mul, units, unit);
-        let base = b.address_of(heap);
-        let pool = number(b, size64(config.heap_bytes));
-        let result = b.loop_(&[nil], &[A], |b, state| {
-            let offset = state[0];
-            let end = eq(b, offset, pool);
-            b.fail_if(end, fail);
-            let at = address(b, base, offset);
-            let size = b.load(Width::Word, at, Offset::Words(0));
-            let refs = b.load(Width::Word, at, Offset::Words(1));
-            let free = eq(b, refs, nil);
-            b.if_(
-                free,
-                &[],
-                |b| {
-                    let merged = b.call_one(coalesce, &[base, offset, pool]);
-                    b.store(Width::Word, at, Offset::Words(0), merged);
-                    let small = lt(b, merged, requested);
-                    b.if_(
-                        small,
-                        &[],
-                        |b| {
-                            let next = add(b, offset, merged);
-                            b.continue_(&[next]);
-                        },
-                        |b| {
-                            b.call(claim, &[at, requested, cap]);
-                            b.break_(&[at]);
-                        },
-                    );
-                },
-                |b| {
-                    let next = add(b, offset, size);
-                    b.continue_(&[next]);
-                },
-            );
-        })[0];
-        b.ret(&[result]);
-    });
-    Ok(allocate)
-}
-
-/// The allocator the heap's configuration asks for.
-pub(super) fn allocation(
-    program: &mut Program,
-    config: Config,
-    arena: Arena,
-    classes: Option<SizeClasses>,
-) -> Result<FunctionId, String> {
-    if config.growth == HeapGrowth::Dynamic {
-        Ok(growing(program, config, arena, classes))
-    } else {
-        allocator(program, config, arena.word, arena.empty, arena.fail)
-    }
+/// A block's header and `cap` bytes, in whole words.
+pub(super) fn block_size(b: &mut Builder<'_>, cap: ValueId, word: usize) -> ValueId {
+    let overhead = number(b, size64(4 * word - 1));
+    let size = add(b, cap, overhead);
+    let unit = number(b, size64(word));
+    let units = b.binary(Binary::Div, size, unit);
+    b.binary(Binary::Mul, units, unit)
 }
 
 /// Words at the start of every arena: the next arena, and where its blocks
 /// end. A next of zero is the first arena, the one in the globals.
 const ARENA_WORDS: usize = 2;
 
-/// What a 16-bit heap grows by when it is full, as a part of what it has:
-/// a quarter, so it holds at most about a quarter more than the program
-/// has needed at once, and asks the target a number of times logarithmic in
-/// that.
-const NARROW_GROWTH: u64 = 4;
-
 /// The allocator of a heap that grows: a ring of arenas, searched first-fit
 /// from where the last allocation ended. The first is in the globals and
 /// holds no blocks, so the image holds none of the heap: every other comes
-/// from the target's `grow`, the first of them `heap_bytes` large, which the
+/// from the target's `grow`, the first of them `first_bytes` large, which the
 /// first allocation asks for. Where no arena has room, a new one at least as
 /// large as the heap so far is asked for, so the heap doubles and a program
-/// asks the target a number of times logarithmic in what it holds; on a
-/// 16-bit target, at least a quarter as large, so the heap grows by a
-/// quarter. Where the target has not that much, it is asked for no more
-/// than is wanted.
+/// asks the target a number of times logarithmic in what it holds. Where the
+/// target has not that much, it is asked for no more than is wanted.
 ///
 /// Where the search starts is kept in the globals with the number of
 /// arenas and the heap's size. Every allocation moves it, so a search that
@@ -203,9 +104,9 @@ const NARROW_GROWTH: u64 = 4;
     clippy::too_many_lines,
     reason = "the search and the growth share the state they keep"
 )]
-fn growing(
+pub(super) fn growing(
     p: &mut Program,
-    config: Config,
+    first_bytes: usize,
     Arena {
         word,
         max,
@@ -232,7 +133,7 @@ fn growing(
     let mut state = vec![0; 5 * word];
     header(&mut state, 1, size64(start), word);
     header(&mut state, 2, 1, word);
-    header(&mut state, 3, size64(config.heap_bytes), word);
+    header(&mut state, 3, size64(first_bytes), word);
     let kept_at = p.global(&state);
     let grow = p.external("grow", &[W], crate::ir::Returns::Values(&[A]));
     let coalesce = coalescing(p);
@@ -250,11 +151,7 @@ fn growing(
         let limit = number(b, max / 4);
         let huge = lt(b, limit, cap);
         b.fail_if(huge, fail);
-        let overhead = number(b, size64(4 * word - 1));
-        let size = add(b, cap, overhead);
-        let unit = number(b, size64(word));
-        let units = b.binary(Binary::Div, size, unit);
-        let requested = b.binary(Binary::Mul, units, unit);
+        let requested = block_size(b, cap, word);
         if let Some(classes) = classes {
             classes.take(b, requested, cap, claim);
         }
@@ -371,21 +268,13 @@ fn growing(
         let total = b.load(Width::Word, kept, Offset::Words(3));
         let header_bytes = number(b, size64(start));
         let least = add(b, requested, header_bytes);
-        // A 16-bit heap grows by a quarter of itself rather than doubling:
-        // it searches on from its last allocation, so it writes through
-        // all it has before coming back to what was freed, and on a
-        // 64 KiB machine that is what it holds.
-        let step = if word == 2 {
-            // In whole words, as every block is.
-            let by = number(b, NARROW_GROWTH * size64(word));
-            let words = b.binary(Binary::Div, total, by);
-            let unit = number(b, size64(word));
-            b.binary(Binary::Mul, words, unit)
-        } else {
-            total
-        };
-        let smaller = lt(b, least, step);
-        let chunk = b.if_(smaller, &[W], |b| b.yield_(&[step]), |b| b.yield_(&[least]))[0];
+        let smaller = lt(b, least, total);
+        let chunk = b.if_(
+            smaller,
+            &[W],
+            |b| b.yield_(&[total]),
+            |b| b.yield_(&[least]),
+        )[0];
         // A target that has no more answers an address the chunk would run
         // past the end of the address space from. Rejected as much as the
         // heap so far, it is asked for as much as is wanted.
@@ -507,6 +396,10 @@ impl SizeClasses {
         }
     }
 
+    pub(super) fn flush(self, b: &mut Builder<'_>) -> ValueId {
+        b.call_one(self.flush, &[])
+    }
+
     /// The routine giving every listed block back to the search.
     fn flushing(p: &mut Program, heads: DataId, word: usize) -> FunctionId {
         let flush = declare(p, "nat.flush", &[], &[W]);
@@ -604,7 +497,7 @@ impl SizeClasses {
     }
 }
 
-fn coalescing(p: &mut Program) -> FunctionId {
+pub(super) fn coalescing(p: &mut Program) -> FunctionId {
     let f = declare(p, "nat.coalesce", &[A, W, W], &[W]);
     p.define(f, |b, args| {
         let base = args[0];
@@ -637,7 +530,7 @@ fn coalescing(p: &mut Program) -> FunctionId {
     f
 }
 
-fn claiming(p: &mut Program, word: usize) -> FunctionId {
+pub(super) fn claiming(p: &mut Program, word: usize) -> FunctionId {
     let f = declare(p, "nat.claim", &[A, W, W], &[]);
     p.define(f, |b, args| {
         let at = args[0];

@@ -4,7 +4,7 @@ use barb::parameter;
 use num_bigint::BigUint;
 
 use super::evaluate::{self, Evaluation, Host, HostResult, Memory};
-use super::natural::{Config, HeapGrowth, ReferenceCounts};
+use super::natural::{Config, Heap, ReferenceCounts, WordAccess};
 use super::test_support::{live_objects, no_live_objects, word};
 use super::*;
 
@@ -37,13 +37,13 @@ fn encodes_empty_cell_without_allocation() {
     for reference_counts in [ReferenceCounts::Calls, ReferenceCounts::Inline] {
         let config = Config {
             word_bits: 64,
-            heap_bytes: 512,
-            growth: HeapGrowth::Fixed,
+            heap: Heap::Globals { bytes: 512 },
             inline_small: true,
             reference_counts,
             join_routines: false,
             digit_runs: false,
             size_classes: false,
+            word_access: WordAccess::Anywhere,
         };
         let legalized = legalize(&source, config).unwrap();
         let allocations = allocations_in(&legalized, &[main, identity]);
@@ -240,13 +240,13 @@ fn matches_arithmetic_across_immediate_boundary() {
             });
             let config = Config {
                 word_bits: bits,
-                heap_bytes: 2048,
-                growth: HeapGrowth::Fixed,
+                heap: Heap::Globals { bytes: 2048 },
                 inline_small: true,
                 reference_counts: ReferenceCounts::Calls,
                 join_routines: false,
                 digit_runs: false,
                 size_classes: false,
+                word_access: WordAccess::Anywhere,
             };
             let scalar = legalize(&p, config).expect("legalized");
             for &x in &values {
@@ -358,13 +358,13 @@ fn skips_releases_after_nonreturning_call() {
 const fn fixed_heap(word_bits: u16, heap_bytes: usize) -> Config {
     Config {
         word_bits,
-        heap_bytes,
-        growth: HeapGrowth::Fixed,
+        heap: Heap::Globals { bytes: heap_bytes },
         inline_small: true,
         reference_counts: ReferenceCounts::Calls,
         join_routines: false,
         digit_runs: false,
         size_classes: false,
+        word_access: WordAccess::Anywhere,
     }
 }
 
@@ -423,13 +423,13 @@ fn rejects_natural_host_arguments_as_addresses() {
         &p,
         Config {
             word_bits: 64,
-            heap_bytes: 256,
-            growth: HeapGrowth::Fixed,
+            heap: Heap::Globals { bytes: 256 },
             inline_small: true,
             reference_counts: ReferenceCounts::Calls,
             join_routines: false,
             digit_runs: false,
             size_classes: false,
+            word_access: WordAccess::Anywhere,
         },
     )
     .unwrap_err();
@@ -471,13 +471,15 @@ fn halts_on_exhaustion_after_prior_effects() {
             &p,
             Config {
                 word_bits: bits,
-                heap_bytes: usize::from(bits / 8) * 4,
-                growth: HeapGrowth::Fixed,
+                heap: Heap::Globals {
+                    bytes: usize::from(bits / 8) * 4,
+                },
                 inline_small: true,
                 reference_counts: ReferenceCounts::Calls,
                 join_routines: false,
                 digit_runs: false,
                 size_classes: false,
+                word_access: WordAccess::Anywhere,
             },
         )
         .unwrap();
@@ -556,13 +558,13 @@ fn omits_runtime_sections_for_scalar_code() {
         &p,
         Config {
             word_bits: 64,
-            heap_bytes: 0,
-            growth: HeapGrowth::Fixed,
+            heap: Heap::Globals { bytes: 0 },
             inline_small: true,
             reference_counts: ReferenceCounts::Calls,
             join_routines: false,
             digit_runs: false,
             size_classes: false,
+            word_access: WordAccess::Anywhere,
         },
     )
     .unwrap();
@@ -885,13 +887,13 @@ fn serializes_region_constructor_objects_statically() {
     });
     let config = Config {
         word_bits: 64,
-        heap_bytes: 4096,
-        growth: HeapGrowth::Dynamic,
+        heap: Heap::Requested { first_bytes: 4096 },
         inline_small: true,
         reference_counts: ReferenceCounts::Calls,
         join_routines: false,
         digit_runs: false,
         size_classes: false,
+        word_access: WordAccess::Anywhere,
     };
     let legalized = legalize(&source, config).unwrap();
     assert!(

@@ -41,13 +41,13 @@ fn cost(source: &barb::Program) -> Cost {
     let machine = lower_built(&source.clone(), &Routines::builtin().with_word(64)).unwrap();
     let config = natural::Config {
         word_bits: 64,
-        heap_bytes: HEAP_BYTES,
-        growth: natural::HeapGrowth::Fixed,
+        heap: natural::Heap::Globals { bytes: HEAP_BYTES },
         inline_small: true,
         reference_counts: natural::ReferenceCounts::Calls,
         join_routines: false,
         digit_runs: false,
         size_classes: false,
+        word_access: natural::WordAccess::Anywhere,
     };
     let scalar = legalize(&machine, config).unwrap();
     let result = evaluate::evaluate(
@@ -149,7 +149,7 @@ fn matches_list_round_trip_cost() {
             allocations: 5,
             retains: 0,
             releases: 7,
-            stored_bytes: 758,
+            stored_bytes: 750,
         }
     );
 }
@@ -240,13 +240,13 @@ fn releases_last_use_in_each_branch() {
     });
     let config = natural::Config {
         word_bits: 64,
-        heap_bytes: 256,
-        growth: natural::HeapGrowth::Fixed,
+        heap: natural::Heap::Globals { bytes: 256 },
         inline_small: true,
         reference_counts: natural::ReferenceCounts::Calls,
         join_routines: false,
         digit_runs: false,
         size_classes: false,
+        word_access: natural::WordAccess::Anywhere,
     };
     let scalar = legalize(&p, config).unwrap();
     let release = scalar
@@ -389,13 +389,13 @@ fn run_machine_counting(
     .to_vec();
     let config = natural::Config {
         word_bits: 64,
-        heap_bytes: HEAP_BYTES,
-        growth: natural::HeapGrowth::Fixed,
+        heap: natural::Heap::Globals { bytes: HEAP_BYTES },
         inline_small: true,
         reference_counts,
         join_routines: false,
         digit_runs: false,
         size_classes: false,
+        word_access: natural::WordAccess::Anywhere,
     };
     let scalar = legalize(machine, config).unwrap();
     let result = evaluate::evaluate(

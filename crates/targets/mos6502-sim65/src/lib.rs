@@ -17,14 +17,16 @@ mod image;
 mod lower;
 mod machine;
 mod nes;
+mod split;
 #[cfg(test)]
 mod tests;
 
 use std::io;
 use std::path::{Path, PathBuf};
 
+use faun_core::ir::natural::Heap;
 use faun_core::ir::{Budget, Program};
-use faun_core::targets::{Target, startup_parameters, write_image};
+use faun_core::targets::{Favour, Target, startup_parameters, write_image};
 
 use machine::Machine;
 pub use nes::Mos6502Nes;
@@ -83,6 +85,23 @@ pub(crate) fn globals_offset(program: &Program) -> usize {
 /// fixed one is this wide.
 pub(crate) const WORD_BITS: u16 = 16;
 
+const PROVIDED: &[&str] = &[
+    "fd_put!",
+    "fd_read!",
+    "fd_open!",
+    "fd_close!",
+    "exit!",
+    "write_fd!",
+    "read_fd!",
+    "open_at!",
+    "write!",
+    "read_byte!",
+    "heap_start",
+    "heap_bytes",
+    "argc",
+    "argv",
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mos6502Sim65;
 
@@ -93,6 +112,18 @@ impl Target for Mos6502Sim65 {
 
     fn word(&self) -> u16 {
         WORD_BITS
+    }
+
+    fn provides(&self) -> &'static [&'static str] {
+        PROVIDED
+    }
+
+    fn heap(&self) -> Heap {
+        Heap::Owned
+    }
+
+    fn runtime_favour(&self, _: Favour) -> Favour {
+        Favour::Size
     }
 
     fn budget(&self) -> Budget {

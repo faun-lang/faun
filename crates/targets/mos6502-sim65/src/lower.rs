@@ -9,6 +9,7 @@
 
 use super::asm::{Assembler, ByteOperand, Cc, Half, Mnemonic};
 use super::machine::Machine;
+use super::split::MemorySplit;
 use super::{
     ARG_COUNT, ARGC, ARGS, CSP, CSTACK_TOP, Code, FP, FQ, HEAP, HOME_COUNT, HOMES, HOOK_ARGS,
     HOOK_CLOSE, HOOK_OPEN, HOOK_READ, HOOK_WRITE, PTR, R0, RESULT_COUNT, T0, T1, nes,
@@ -29,10 +30,6 @@ const MOST_SLOTS: usize = 128 * FRAME_PAGES;
 const STACK_OVERFLOW_MESSAGE: &[u8] = b"stack overflow\n";
 const STACK_OVERFLOW_STATUS: u8 = 3;
 const STDERR: u16 = 2;
-
-/// This counts a return address for each of 128 calls, plus the entry, which
-/// the reset routine may run into rather than call.
-const DEEPEST: u32 = 129;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FrameAction {
@@ -912,6 +909,7 @@ pub(crate) fn lower(program: &Program, machine: Machine) -> Result<Code, String>
         let end = u16::try_from(end).map_err(|_| too_large(machine, end))?;
         if end <= heap {
             check_stack_depth(&planned, heap)?;
+            planned.memory().starting_at(heap).check(program, machine)?;
             return Ok(code);
         }
         heap = end;
@@ -943,11 +941,7 @@ pub(crate) fn check_frames(program: &Program, machine: Machine) -> Result<(), St
 fn check_stack_depth(planned: &Lowering, heap: u16) -> Result<(), String> {
     let (program, machine) = (planned.program, planned.machine);
     let target = machine.name();
-    let frames: Vec<u32> = planned
-        .plans
-        .iter()
-        .map(|plan| plan.as_ref().map_or(0, |plan| u32::from(plan.frame)))
-        .collect();
+    let frames = planned.frame_sizes();
     let Some(depth) = super::calls::depth(program, &frames) else {
         return Ok(());
     };
@@ -1019,6 +1013,12 @@ fn plan_program(program: &Program, machine: Machine) -> Result<Lowering<'_>, Str
                 .map(|body| state.plan(body).expect("accepted frame size"))
         })
         .collect();
+    state.split = Some(MemorySplit::new(
+        program,
+        machine,
+        &state.frame_sizes(),
+        origin,
+    ));
     Ok(state)
 }
 
@@ -1026,7 +1026,7 @@ fn assemble(planned: &Lowering, heap: u16, stack: StackPointer) -> Result<Code, 
     let mut state = planned.clone();
     let (program, machine) = (state.program, state.machine);
     state.watch_the_stack(heap);
-    state.reset(heap, stack);
+    state.reset(stack);
     let entry_mode = if stack == StackPointer::Set && !program.can_return(program.entry()) {
         FunctionEntry::FallThrough
     } else {
@@ -1082,7 +1082,7 @@ struct Lowering<'a> {
     bounds: Vec<Bound>,
     reserves: Vec<Option<u16>>,
     overflow: Option<Overflow>,
-    measured: bool,
+    split: Option<MemorySplit>,
     alias: Vec<Option<ValueId>>,
     reached: Vec<Option<Reached>>,
     unbuilt: Vec<bool>,
@@ -1136,7 +1136,7 @@ impl<'a> Lowering<'a> {
             bounds: Vec::new(),
             reserves: Vec::new(),
             overflow: None,
-            measured: false,
+            split: None,
             alias: vec![None; program.values_count()],
             reached: vec![None; program.values_count()],
             unbuilt: vec![false; program.values_count()],
@@ -1158,26 +1158,35 @@ impl<'a> Lowering<'a> {
 }
 
 impl Lowering<'_> {
-    fn reset(&mut self, heap: u16, stack: StackPointer) {
+    fn frame_sizes(&self) -> Vec<u32> {
+        self.plans
+            .iter()
+            .map(|plan| plan.as_ref().map_or(0, |plan| u32::from(plan.frame)))
+            .collect()
+    }
+
+    const fn memory(&self) -> MemorySplit {
+        self.split.expect("the memory is split with the plan")
+    }
+
+    /// The simulator puts its table of arguments where the heap would start,
+    /// so the start is known only as the program runs.
+    fn starts_past_arguments(&self) -> bool {
+        self.machine.has_streams() && self.program.entry_parameter(0, "argc").is_some()
+    }
+
+    fn reset(&mut self, stack: StackPointer) {
         // A program may not rely on where the simulator leaves the stack
         // pointer, and only `X` can set it.
         if stack == StackPointer::Set {
             self.asm.ldx_imm(0xFF);
             self.asm.txs();
         }
-        // The heap is measured against where the frames have reached, so
-        // `FP` is set whether or not anything has a frame yet.
-        let grows = self.program.reaches("grow");
-        if grows || self.plans.iter().flatten().any(|plan| plan.frame > 0) {
+        if self.plans.iter().flatten().any(|plan| plan.frame > 0) {
             self.set_pair(FP, self.machine.frames_top());
         }
-        // Where nothing grows, the heap stays at the end of the image, and
-        // measured frames are measured against it.
-        if self.measured {
-            self.set_pair(HEAP, heap);
-        }
         if self.machine.has_streams() {
-            self.fetch_arguments(heap);
+            self.fetch_arguments(self.memory().heap_start);
         }
 
         // An entry that leaves through the exit hook never returns here. It
@@ -1211,7 +1220,7 @@ impl Lowering<'_> {
             if self.counts_wide() {
                 self.asm.stx_zp(ARGC + 1);
             }
-            if self.measured {
+            if self.memory().has_heap || self.memory().checks_frames {
                 self.start_heap_past_arguments(heap);
             }
             // The simulator wrote the arguments on its C stack and left where
@@ -1306,7 +1315,7 @@ impl Lowering<'_> {
                 message: self.asm.label(),
             });
         }
-        self.measured = self.frames_measured(heap);
+        self.split = Some(self.memory().starting_at(heap));
     }
 
     fn function(&mut self, id: FunctionId, entry: FunctionEntry) {
@@ -1337,8 +1346,8 @@ impl Lowering<'_> {
         if frame > 0 {
             self.adjust_frame(frame, FrameAction::Enter);
             self.reach_frame();
-            if self.measured {
-                self.clear_of_heap();
+            if self.memory().checks_frames {
+                self.check_frames_end();
             }
         }
 
@@ -1377,45 +1386,24 @@ impl Lowering<'_> {
         self.asm.sta_zp(FP + 1);
     }
 
-    /// Where calls cannot recurse, frame depth is fixed and the heap took the
-    /// room, so this exits with status two, as a heap with no more room does.
-    fn clear_of_heap(&mut self) {
+    fn check_frames_end(&mut self) {
+        let overflow = self
+            .overflow
+            .expect("only recursion needs its frames checked");
+        let memory = self.memory();
         self.asm.sec();
         self.asm.lda_zp(FP);
-        self.asm.sbc_zp(HEAP);
-        self.asm.lda_zp(FP + 1);
-        self.asm.sbc_zp(HEAP + 1);
-        if let Some(overflow) = self.overflow {
-            self.asm.branch(Cc::NoCarry, overflow.routine);
-            return;
+        if !memory.has_heap && self.starts_past_arguments() {
+            self.asm.sbc_zp(HEAP);
+            self.asm.lda_zp(FP + 1);
+            self.asm.sbc_zp(HEAP + 1);
+        } else {
+            let [low, high] = memory.frames_end.to_le_bytes();
+            self.asm.sbc_imm(low);
+            self.asm.lda_zp(FP + 1);
+            self.asm.sbc_imm(high);
         }
-        let clear = self.asm.label();
-        self.asm.branch(Cc::Carry, clear);
-        self.asm.lda_imm(2);
-        self.asm.jmp_abs(self.machine.exit_address());
-        self.asm.bind(clear);
-    }
-
-    /// Where no heap grows, a recursive program's hardware stack check bounds
-    /// how many frames exist at once, so frames are measured only where that
-    /// many of the largest could reach the image.
-    fn frames_measured(&self, heap: u16) -> bool {
-        if self.program.reaches("grow") {
-            return true;
-        }
-        if self.overflow.is_none() {
-            return false;
-        }
-        let largest = self
-            .plans
-            .iter()
-            .flatten()
-            .map(|plan| plan.frame)
-            .max()
-            .unwrap_or(0);
-        let deepest = DEEPEST * u32::from(largest);
-        let reached = u32::from(heap) + deepest;
-        reached > u32::from(self.machine.frames_top())
+        self.asm.branch(Cc::NoCarry, overflow.routine);
     }
 
     /// `S` is the next byte a push writes, so `S + 1` bytes are left.
@@ -3996,12 +3984,8 @@ impl Lowering<'_> {
             "poke!" => self.poke(args[0], args[1]),
             "peek!" => self.peek(args[0], results[0]),
             "frame_shown!" => self.jsr_hook(nes::SHOW_FRAME),
-            // There is no kernel to request memory from, so the region is
-            // the next unused memory above the image, up to the frames.
-            "grow" => {
-                self.grow(args[0]);
-                self.commit(results[0], T1);
-            }
+            "heap_start" => self.heap_start(results[0]),
+            "heap_bytes" => self.heap_bytes(results[0]),
             other => panic!("`accepts` must filter unsupported routine `{other}`"),
         }
     }
@@ -4038,41 +4022,34 @@ impl Lowering<'_> {
         }
     }
 
-    /// Puts the start of the new region in `T1`, or `$FFFF` when it would
-    /// pass the frames or the end of memory, since no request fits there.
-    fn grow(&mut self, bytes: ValueId) {
-        self.read(T0, bytes);
-        let no_room = self.asm.label();
-        let done = self.asm.label();
-        self.asm.clc();
-        self.asm.lda_zp(HEAP);
-        self.asm.adc_zp(T0);
-        self.asm.sta_zp(T0);
-        self.asm.lda_zp(HEAP + 1);
-        self.asm.adc_zp(T0 + 1);
-        self.asm.sta_zp(T0 + 1);
-        self.asm.branch(Cc::Carry, no_room);
-        // An end past the frame pointer would overlap the frames.
-        self.asm.sec();
-        self.asm.lda_zp(FP);
-        self.asm.sbc_zp(T0);
-        self.asm.lda_zp(FP + 1);
-        self.asm.sbc_zp(T0 + 1);
-        self.asm.branch(Cc::NoCarry, no_room);
-        self.asm.lda_zp(HEAP);
-        self.asm.sta_zp(T1);
-        self.asm.lda_zp(HEAP + 1);
-        self.asm.sta_zp(T1 + 1);
-        self.asm.lda_zp(T0);
-        self.asm.sta_zp(HEAP);
-        self.asm.lda_zp(T0 + 1);
-        self.asm.sta_zp(HEAP + 1);
-        self.asm.jmp(done);
-        self.asm.bind(no_room);
-        self.asm.lda_imm(0xFF);
-        self.asm.sta_zp(T1);
-        self.asm.sta_zp(T1 + 1);
-        self.asm.bind(done);
+    fn heap_start(&mut self, result: ValueId) {
+        if self.starts_past_arguments() {
+            self.commit(result, HEAP);
+        } else {
+            self.set_pair(T1, self.memory().heap_start);
+            self.commit(result, T1);
+        }
+    }
+
+    fn heap_bytes(&mut self, result: ValueId) {
+        let MemorySplit {
+            heap_start,
+            frames_end,
+            ..
+        } = self.memory();
+        if self.starts_past_arguments() {
+            let [low, high] = frames_end.to_le_bytes();
+            self.asm.sec();
+            self.asm.lda_imm(low);
+            self.asm.sbc_zp(HEAP);
+            self.asm.sta_zp(T1);
+            self.asm.lda_imm(high);
+            self.asm.sbc_zp(HEAP + 1);
+            self.asm.sta_zp(T1 + 1);
+        } else {
+            self.set_pair(T1, frames_end.saturating_sub(heap_start));
+        }
+        self.commit(result, T1);
     }
 
     /// Arguments pass in fixed pairs, so the callee must copy them before

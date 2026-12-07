@@ -3,7 +3,7 @@
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use faun_core::ir::{Binary, Class, FunctionId, Offset, Program, Relation, Width};
+use faun_core::ir::{Binary, Class, Direction, FunctionId, Offset, Program, Relation, Width};
 use faun_core::targets::Target;
 
 use crate::{Mos6502Sim65, T0, T1};
@@ -377,26 +377,52 @@ fn deep_recursion_reports_stack_overflow() {
     assert_reports_stack_overflow(&program);
 }
 
+/// Each call keeps two hundred values across the next. A hundred calls deep
+/// is within what the hardware stack holds, but past the quarter of memory
+/// that frames are kept beside a heap.
 #[test]
 fn frames_meeting_heap_report_stack_overflow() {
     let (mut program, main) = Program::new("main");
-    let grow = faun_core::platform::Routines::builtin().declare(&mut program, "grow");
-    let down = define_countdown(&mut program, 1);
-    // A hundred calls deep is well within what the hardware stack holds.
+    let start = TARGET.routines().declare(&mut program, "heap_start");
+    let down = define_countdown(&mut program, 200);
     program.define(main, |b, _| {
-        b.loop_(&[], &[], |b, _| {
-            let size = b.constant(Class::Word, 32);
-            let page = b.call_one(grow, &[size]);
-            let page = b.convert(Class::Word, page);
-            let refused = b.constant(Class::Word, 0xFFFF);
-            let full = b.compare(Relation::Equal, page, refused);
-            b.if_(full, &[], |b| b.break_(&[]), |b| b.continue_(&[]));
-        });
+        b.call(start, &[]);
         let hundred = b.constant(Class::Word, 100);
         let result = b.call(down, &[hundred]);
         b.ret(&result);
     });
     assert_reports_stack_overflow(&program);
+}
+
+/// Without recursion the heap takes all the frames leave, and with deep
+/// frames that recur it takes three quarters.
+#[test]
+fn heap_takes_what_frames_leave() {
+    for (recursive, quarters) in [(false, 4), (true, 3)] {
+        let (mut program, main) = Program::new("main");
+        let bytes = TARGET.routines().declare(&mut program, "heap_bytes");
+        let start = TARGET.routines().declare(&mut program, "heap_start");
+        let down = define_countdown(&mut program, 200);
+        program.define(main, |b, _| {
+            b.call(start, &[]);
+            if recursive {
+                let two = b.constant(Class::Word, 2);
+                b.call(down, &[two]);
+            }
+            let bytes = b.call_one(bytes, &[]);
+            let pages = b.shift(Class::Word, Direction::Down, bytes, 8);
+            b.ret(&[pages]);
+        });
+        // The frames' top is `$FD00`, and the image is loaded at `$0200`.
+        let image = TARGET.compile_machine_ir(&program).expect("a program");
+        let room = (0xFD00 - 0x0200 - image.len()) / 256;
+        let expected = i32::try_from(room * quarters / 4).expect("a few pages");
+        let pages = run_reporting(&program).status.expect("a status");
+        assert!(
+            (pages - expected).abs() <= 1,
+            "{pages} pages, not {expected}"
+        );
+    }
 }
 
 /// Each call keeps two hundred values across the next, and data fills half

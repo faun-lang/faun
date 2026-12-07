@@ -11,7 +11,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::ir::natural::{HeapGrowth, ReferenceCounts};
+use crate::ir::natural::{Heap, ReferenceCounts, WordAccess};
 use crate::ir::{Budget, Class, Layout, Op, Program, RegisterShifts, Returns, ValueId};
 
 /// Check that entry parameters match the process startup convention.
@@ -216,6 +216,24 @@ pub trait Target: fmt::Debug {
         Budget::UNLIMITED
     }
 
+    /// A target that owns its memory provides `heap_start` and `heap_bytes`
+    /// rather than `grow`.
+    fn heap(&self) -> Heap {
+        Heap::Requested {
+            first_bytes: 64 * 1024,
+        }
+    }
+
+    /// What to favour in the shared runtime when a build asks for `asked`. A
+    /// target short of room for code always favours size.
+    fn runtime_favour(&self, asked: Favour) -> Favour {
+        asked
+    }
+
+    fn word_access(&self) -> WordAccess {
+        WordAccess::Anywhere
+    }
+
     /// Targets without register shifts use a loop of one-bit shifts.
     fn shifts_by_register(&self) -> bool {
         false
@@ -326,26 +344,21 @@ fn runtime_config(
     favour: Favour,
     reference_counts: ReferenceCounts,
 ) -> crate::ir::natural::Config {
-    let speed = favour == Favour::Speed;
+    let speed = target.runtime_favour(favour) == Favour::Speed;
     crate::ir::natural::Config {
         word_bits: target.word(),
-        // A 16-bit heap starts from a quarter of the default and grows by
-        // quarters.
-        heap_bytes: if target.word() == 16 { 64 } else { 64 * 1024 },
-        growth: HeapGrowth::Dynamic,
-        // A call saves space on 16-bit targets.
-        inline_small: speed && target.word() != 16,
+        heap: target.heap(),
+        inline_small: speed,
         // The call for reference counts is smaller than the inline common case.
-        reference_counts: if target.word() == 16 {
-            ReferenceCounts::Calls
-        } else {
+        reference_counts: if speed {
             reference_counts
+        } else {
+            ReferenceCounts::Calls
         },
         join_routines: speed && target.budget().carries(6, 2),
         digit_runs: target.runs_digits(),
-        // On 16-bit targets the search savings cost more space than the free
-        // lists are worth.
-        size_classes: speed && target.word() != 16,
+        size_classes: speed,
+        word_access: target.word_access(),
     }
 }
 

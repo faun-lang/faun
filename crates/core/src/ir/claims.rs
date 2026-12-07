@@ -12,9 +12,9 @@ use super::{Class, Exit, FunctionId, Op, Program, RegionId, Terminator, ValueId}
 
 /// Make ownership transfers explicit before legalizing managed values.
 #[must_use]
-pub fn place(source: &Program, word_bits: u16, growth: super::natural::HeapGrowth) -> Program {
+pub fn place(source: &Program, word_bits: u16, heap: super::natural::Heap) -> Program {
     let packed = packed(source, word_bits);
-    let plan = if growth == super::natural::HeapGrowth::Dynamic && word_bits == 64 {
+    let plan = if heap.is_requested() && word_bits == 64 {
         Plan::of(source, &packed)
     } else {
         Plan::default()

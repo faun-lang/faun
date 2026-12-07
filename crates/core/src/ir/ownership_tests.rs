@@ -108,13 +108,13 @@ fn preserves_loop_parameter_classes_during_rebuild() {
         for bits in [16, 32, 64] {
             let config = natural::Config {
                 word_bits: bits,
-                heap_bytes: 64,
-                growth: natural::HeapGrowth::Fixed,
+                heap: natural::Heap::Globals { bytes: 64 },
                 inline_small: true,
                 reference_counts: natural::ReferenceCounts::Calls,
                 join_routines: false,
                 digit_runs: false,
                 size_classes: false,
+                word_access: natural::WordAccess::Anywhere,
             };
             let scalar = legalize(&original, config).unwrap();
             let params = scalar.values(scalar.region(loop_body(&scalar)).params);
@@ -153,13 +153,13 @@ fn balances_claims_across_packed_boundaries() {
             assert!(fitted.ops.iter().any(|op| matches!(op, Op::Cell { .. })));
             let config = natural::Config {
                 word_bits: bits,
-                heap_bytes: 8192,
-                growth: natural::HeapGrowth::Fixed,
+                heap: natural::Heap::Globals { bytes: 8192 },
                 inline_small: true,
                 reference_counts: natural::ReferenceCounts::Calls,
                 join_routines: false,
                 digit_runs: false,
                 size_classes: false,
+                word_access: natural::WordAccess::Anywhere,
             };
             let scalar = legalize(&fitted, config).unwrap();
             for argc in [1, 3] {

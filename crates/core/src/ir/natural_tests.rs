@@ -2,6 +2,7 @@ use num_bigint::BigUint;
 
 use super::evaluate::{self, Evaluation, Host, HostResult, Memory};
 use super::natural::{self, Config, Helper, Library, Needs};
+use super::test_support::heap_blocks;
 use super::{Binary, Builder, Class, DataId, FunctionId, Program, Relation, ValueId};
 
 const WORD: Class = Class::Word;
@@ -104,13 +105,13 @@ fn program(config: Config, needs: Needs) -> RuntimeFixture {
 fn config(bits: u16) -> Config {
     Config {
         word_bits: bits,
-        heap_bytes: 4096,
-        growth: natural::HeapGrowth::Fixed,
+        heap: natural::Heap::Globals { bytes: 4096 },
         inline_small: true,
         reference_counts: natural::ReferenceCounts::Inline,
         join_routines: false,
         digit_runs: false,
         size_classes: false,
+        word_access: natural::WordAccess::Anywhere,
     }
 }
 
@@ -138,25 +139,12 @@ fn run(p: &Program, function: FunctionId, args: &[BigUint], bits: u16) -> Observ
     }
 }
 
-fn free_heap(globals: &[u8], word: usize) {
-    for (size, refs) in partition(globals, word) {
-        assert_eq!(refs, 0, "unreleased {size}-byte allocation");
-    }
-}
-
-fn partition(globals: &[u8], word: usize) -> Vec<(usize, u64)> {
-    let mut blocks = Vec::new();
-    let mut cursor = 0;
-    while cursor < globals.len() {
-        let size = usize::try_from(read_word(&globals[cursor..cursor + word])).unwrap();
-        assert!(size >= 4 * word && size.is_multiple_of(word));
-        assert!(cursor + size <= globals.len());
-        let refs = read_word(&globals[cursor + word..cursor + 2 * word]);
-        blocks.push((size, refs));
-        cursor += size;
-    }
-    assert_eq!(cursor, globals.len());
-    blocks
+fn assert_heap_is_free(p: &Program, evaluation: &Evaluation, config: Config) {
+    let blocks = heap_blocks(p, &evaluation.globals, config);
+    assert!(
+        blocks.iter().all(|block| block.references == 0),
+        "unreleased allocation"
+    );
 }
 
 fn data_address(p: &Program, datum: DataId) -> BigUint {
@@ -241,13 +229,13 @@ fn omits_unused_arithmetic_families() {
 fn rejects_invalid_runtime_configurations() {
     let bad = |word_bits, heap_bytes| Config {
         word_bits,
-        heap_bytes,
-        growth: natural::HeapGrowth::Fixed,
+        heap: natural::Heap::Globals { bytes: heap_bytes },
         inline_small: true,
         reference_counts: natural::ReferenceCounts::Calls,
         join_routines: false,
         digit_runs: false,
         size_classes: false,
+        word_access: natural::WordAccess::Anywhere,
     };
     for conf in [bad(8, 64), bad(16, 7), bad(16, 65536), bad(32, 17)] {
         let (mut p, _) = Program::new("bad");
@@ -361,7 +349,7 @@ fn matches_biguint_arithmetic_at_each_width() {
                     [expected, a.clone(), c.clone()],
                     "{bits} {op:?} {a} {c}"
                 );
-                free_heap(&evaluation.globals, usize::from(bits / 8));
+                assert_heap_is_free(&p, &evaluation, conf);
             }
         }
     }
@@ -419,7 +407,7 @@ fn matches_biguint_division_by_word() {
                 assert!(evaluation.returned().is_some(), "{bits} {op:?} {a} {d}");
                 let expected = model(op, a, &BigUint::from(d));
                 assert_eq!(seen, [expected, a.clone()], "{bits} {op:?} {a} {d}");
-                free_heap(&evaluation.globals, usize::from(bits / 8));
+                assert_heap_is_free(&p, &evaluation, conf);
             }
         }
     }
@@ -448,50 +436,126 @@ fn word_division_checks(p: &mut Program, lib: &Library) -> Vec<(Binary, Function
     .collect()
 }
 
-/// A 16-bit heap asks for a quarter of what it counts itself as, and
-/// grows by a quarter, where a wider one asks for all of its first arena
-/// and doubles: for one product of two 160-bit numbers, 48 bytes, a 16-bit
-/// heap of 64 takes what the product wants and a 32-bit one all 1024.
+/// One product of two 160-bit numbers takes a block of its own size, and the
+/// rest of the heap is not written.
 #[test]
-fn allocates_small_heap_for_bigint_product() {
-    for bits in [16, 32] {
-        let conf = Config {
-            word_bits: bits,
-            heap_bytes: if bits == 16 { 64 } else { 1024 },
-            growth: natural::HeapGrowth::Dynamic,
-            inline_small: true,
-            reference_counts: natural::ReferenceCounts::Calls,
-            join_routines: false,
-            digit_runs: false,
-            size_classes: false,
-        };
+fn uses_only_part_of_heap_program_needs() {
+    for bits in [16, 32, 64] {
+        let conf = config(bits);
         let RuntimeFixture {
             program: mut p,
             library: lib,
             ..
-        } = program(conf, Needs::from(ARITHMETIC));
-        let observer = observer(&mut p);
-        let product = lib.get(Helper::Mul).unwrap();
-        let check = p.declare("check", &[ADDRESS, ADDRESS], &[WORD]);
-        p.define(check, |b, args| {
-            let out = b.call_one(product, args);
-            observe_and_release(b, &lib, observer, out);
-            let zero = b.constant(WORD, 0);
-            b.ret(&[zero]);
-        });
+        } = program(conf, Needs::from([Helper::Mul]));
         let huge = (BigUint::from(1u8) << 160usize) - BigUint::from(1u8);
-        let da = natural::constant(&mut p, conf, &huge).unwrap();
-        let args = [data_address(&p, da), data_address(&p, da)];
-        let ObservedRun { evaluation, seen } = run(&p, check, &args, bits);
-        assert_eq!(seen, [&huge * &huge], "{bits}");
-        let taken = evaluation.globals.len() - p.globals().len();
-        if bits == 16 {
-            // Twenty 16-bit digits and two headers, and what the evaluator
-            // aligns its grants to.
-            assert!(taken < 64, "{taken} bytes for a 48-byte product");
-        } else {
-            assert!(taken >= 1024, "{taken} bytes: a first arena of 1024");
+        let data = natural::constant(&mut p, conf, &huge).unwrap();
+        let args = [data_address(&p, data), data_address(&p, data)];
+        let ObservedRun { evaluation, .. } = run(&p, lib.require(Helper::Mul), &args, bits);
+        assert!(evaluation.returned().is_some());
+        let used: usize = heap_blocks(&p, &evaluation.globals, conf)
+            .iter()
+            .map(|block| block.size)
+            .sum();
+        let product = 40 + 4 * usize::from(bits / 8);
+        assert!(
+            used <= product,
+            "{bits}: {used} bytes for a 40-byte product"
+        );
+    }
+}
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, limit: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % limit
+    }
+}
+
+struct Held {
+    block: ValueId,
+    words: u64,
+    mark: u64,
+}
+
+/// Check the first and last word of a block, then release it.
+fn check_and_release(b: &mut Builder<'_>, lib: &Library, held: &Held, wrong: ValueId) -> ValueId {
+    let last = i32::try_from(2 + held.words).unwrap();
+    let mark = b.constant(WORD, held.mark);
+    let mut wrong = wrong;
+    for at in [3, last] {
+        let found = b.load(super::Width::Word, held.block, super::Offset::Words(at));
+        let same = b.compare(Relation::Equal, found, mark);
+        let one = b.constant(WORD, 1);
+        let differs = b.binary(Binary::Sub, one, same);
+        wrong = b.binary(Binary::Add, wrong, differs);
+    }
+    b.call(lib.release, &[held.block]);
+    wrong
+}
+
+/// Take blocks of many sizes and release them in any order, and return how
+/// many words of them another block wrote.
+fn use_randomly(b: &mut Builder<'_>, lib: &Library, random: &mut Random, word: u64) -> ValueId {
+    const MOST_HELD_WORDS: u64 = 120;
+    let mut held: Vec<Held> = Vec::new();
+    let mut wrong = b.constant(WORD, 0);
+    for mark in 1..=150 {
+        let words = 1 + random.below(24);
+        let holding: u64 = held.iter().map(|held| held.words + 3).sum();
+        if holding + words + 3 > MOST_HELD_WORDS || (random.below(3) == 0 && !held.is_empty()) {
+            let count = u64::try_from(held.len()).unwrap();
+            let at = usize::try_from(random.below(count)).unwrap();
+            wrong = check_and_release(b, lib, &held.swap_remove(at), wrong);
+            continue;
         }
+        let bytes = b.constant(WORD, words * word);
+        let block = b.call_one(lib.require(Helper::Allocate), &[bytes]);
+        let value = b.constant(WORD, mark);
+        for at in 3..3 + words {
+            let at = super::Offset::Words(i32::try_from(at).unwrap());
+            b.store(super::Width::Word, block, at, value);
+        }
+        held.push(Held { block, words, mark });
+    }
+    for held in &held {
+        wrong = check_and_release(b, lib, held, wrong);
+    }
+    wrong
+}
+
+/// About half of the heap is held at most, with and without size lists.
+#[test]
+fn keeps_blocks_apart_under_random_use() {
+    for (bits, seed) in [16, 32]
+        .into_iter()
+        .flat_map(|bits| (1..=40).map(move |seed| (bits, seed)))
+    {
+        let word = u64::from(bits / 8);
+        let conf = Config {
+            heap: natural::Heap::Globals {
+                bytes: usize::try_from(256 * word).unwrap(),
+            },
+            size_classes: seed % 2 == 0,
+            ..config(bits)
+        };
+        let fixture = program(conf, Needs::from([Helper::Allocate]));
+        let (mut p, lib) = (fixture.program, fixture.library);
+        let mut random = Random(seed * 0x9E37_79B9);
+        p.define(fixture.entry, |b, _| {
+            let wrong = use_randomly(b, &lib, &mut random, word);
+            b.ret(&[wrong]);
+        });
+        let ObservedRun { evaluation, .. } = run(&p, fixture.entry, &[], bits);
+        let outcome = evaluation.returned().map(<[BigUint]>::to_vec);
+        assert_eq!(
+            outcome,
+            Some(vec![BigUint::ZERO]),
+            "{bits} bits, seed {seed}"
+        );
     }
 }
 
@@ -601,13 +665,13 @@ fn halts_on_exhaustion_without_heap_corruption() {
         let word = usize::from(bits / 8);
         let conf = Config {
             word_bits: bits,
-            heap_bytes: 4 * word,
-            growth: natural::HeapGrowth::Fixed,
+            heap: natural::Heap::Globals { bytes: 4 * word },
             inline_small: true,
             reference_counts: natural::ReferenceCounts::Calls,
             join_routines: false,
             digit_runs: false,
             size_classes: false,
+            word_access: natural::WordAccess::Anywhere,
         };
         let fixture = program(conf, Needs::from([Helper::FromWord, Helper::Mul]));
         let mut p = fixture.program;
@@ -629,9 +693,9 @@ fn halts_on_exhaustion_without_heap_corruption() {
             [past_half(bits, 1)],
             "effects before OOM happen exactly once"
         );
-        // The heap, then the two objects a product writes an immediate
-        // operand into.
-        assert_eq!(evaluation.globals.len(), 12 * word);
+        // The heap, its two words of state, then the two objects a product
+        // writes an immediate operand into.
+        assert_eq!(evaluation.globals.len(), 14 * word);
         assert_eq!(
             read_word(&evaluation.globals[..word]),
             u64::try_from(4 * word).unwrap()
@@ -646,13 +710,13 @@ fn rejects_oversized_results_before_allocation() {
         let word = usize::from(bits / 8);
         let conf = Config {
             word_bits: bits,
-            heap_bytes: 4 * word,
-            growth: natural::HeapGrowth::Fixed,
+            heap: natural::Heap::Globals { bytes: 4 * word },
             inline_small: true,
             reference_counts: natural::ReferenceCounts::Calls,
             join_routines: false,
             digit_runs: false,
             size_classes: false,
+            word_access: natural::WordAccess::Anywhere,
         };
         let RuntimeFixture {
             program: mut p,
@@ -667,7 +731,7 @@ fn rejects_oversized_results_before_allocation() {
             bits,
         );
         assert_eq!(evaluation.halted().unwrap(), [BigUint::from(2u8)]);
-        free_heap(&evaluation.globals, word);
+        assert_heap_is_free(&p, &evaluation, conf);
     }
 }
 
@@ -751,13 +815,13 @@ fn preserves_preexisting_and_unaligned_pool_sentinels() {
         let word = usize::from(bits / 8);
         let conf = Config {
             word_bits: bits,
-            heap_bytes: 128,
-            growth: natural::HeapGrowth::Fixed,
+            heap: natural::Heap::Globals { bytes: 128 },
             inline_small: true,
             reference_counts: natural::ReferenceCounts::Calls,
             join_routines: false,
             digit_runs: false,
             size_classes: false,
+            word_access: natural::WordAccess::Anywhere,
         };
         let TestProgram {
             program: mut p,
@@ -784,7 +848,7 @@ fn preserves_preexisting_and_unaligned_pool_sentinels() {
         assert_eq!(evaluation.returned().unwrap(), [BigUint::from(0xa56bu32)]);
         assert_eq!(seen, vec![BigUint::from(513u32 * 513); 100]);
         assert_eq!(&evaluation.globals[..word], prefix);
-        free_heap(&evaluation.globals[word..], word);
+        assert_heap_is_free(&p, &evaluation, conf);
     }
 }
 
@@ -794,7 +858,7 @@ fn isolated_needs(op: Option<Binary>) -> Needs {
 
 fn isolated_family(bits: u16, op: Option<Binary>) {
     let conf = Config {
-        heap_bytes: 128,
+        heap: natural::Heap::Globals { bytes: 128 },
         reference_counts: natural::ReferenceCounts::Calls,
         ..config(bits)
     };
@@ -830,7 +894,7 @@ fn isolated_family(bits: u16, op: Option<Binary>) {
     );
     let expected = op.map_or_else(|| BigUint::from(513u32), |op| model(op, &left, &right));
     assert_eq!(seen, [expected]);
-    free_heap(&evaluation.globals, usize::from(bits / 8));
+    assert_heap_is_free(&p, &evaluation, conf);
 }
 
 #[test]
@@ -870,7 +934,7 @@ fn rejects_retain_and_release_of_dead_objects() {
             let ObservedRun { evaluation, seen } = run(&p, entry, &[], bits);
             assert_eq!(evaluation.halted().unwrap(), [BigUint::from(2u8)]);
             assert!(seen.is_empty());
-            free_heap(&evaluation.globals, usize::from(bits / 8));
+            assert_heap_is_free(&p, &evaluation, conf);
         }
     }
 }
@@ -884,9 +948,9 @@ fn reuses_and_coalesces_blocks_before_growth() {
     for bits in [32, 64] {
         let word = u64::from(bits / 8);
         let conf = Config {
-            heap_bytes: 1024,
-            growth: natural::HeapGrowth::Dynamic,
+            heap: natural::Heap::Requested { first_bytes: 1024 },
             size_classes: true,
+            word_access: natural::WordAccess::Anywhere,
             ..config(bits)
         };
         let fixture = program(conf, Needs::from([Helper::Allocate]));
@@ -1011,9 +1075,9 @@ fn joined_and_over(b: &mut Builder<'_>, lib: &Library, allocate: FunctionId, wor
 fn resumes_free_list_search_after_coalescing() {
     for bits in [32, 64] {
         let conf = Config {
-            heap_bytes: 4096,
-            growth: natural::HeapGrowth::Dynamic,
+            heap: natural::Heap::Requested { first_bytes: 4096 },
             size_classes: true,
+            word_access: natural::WordAccess::Anywhere,
             ..config(bits)
         };
         let RuntimeFixture {

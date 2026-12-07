@@ -449,6 +449,9 @@ impl Routines {
             // Add one to every byte so zero can represent EOF.
             primitive("read_byte!", &[], Returns::Value(Class::fixed(9))),
             hidden("grow", &[word], Returns::Value(Class::Address)),
+            // A target that owns its memory answers these two in its place.
+            hidden("heap_start", &[], Returns::Value(Class::Address)),
+            hidden("heap_bytes", &[], Returns::Value(Class::Word)),
         ];
         // Digit routines return the carry from their last digit.
         let contracts = contracts

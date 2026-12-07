@@ -209,13 +209,13 @@ fn preserves_branch_break_before_terminal_tail() {
                 &p,
                 natural::Config {
                     word_bits,
-                    heap_bytes: 512,
-                    growth: natural::HeapGrowth::Fixed,
+                    heap: natural::Heap::Globals { bytes: 512 },
                     inline_small: true,
                     reference_counts: natural::ReferenceCounts::Calls,
                     join_routines: false,
                     digit_runs: false,
                     size_classes: false,
+                    word_access: natural::WordAccess::Anywhere,
                 },
             )
             .unwrap();

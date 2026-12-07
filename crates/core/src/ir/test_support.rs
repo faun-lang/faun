@@ -2,7 +2,10 @@
 use num_bigint::BigUint;
 
 use super::evaluate::{self, Evaluation};
-use super::{FunctionId, Origin, Program, natural::Config};
+use super::{
+    FunctionId, Origin, Program,
+    natural::{Config, Heap},
+};
 
 /// What `function` answers, called with nothing on a host that answers
 /// nothing.
@@ -41,32 +44,55 @@ pub(super) fn live_objects(p: &Program, result: &Evaluation, config: Config) -> 
         result.returned().is_some(),
         "unexpected runtime exhaustion: {result:?}"
     );
-    let heap = p
+    heap_blocks(p, &result.globals, config)
+        .iter()
+        .filter(|block| block.references != 0)
+        .count()
+}
+
+pub(super) struct HeapBlock {
+    pub(super) size: usize,
+    pub(super) references: usize,
+}
+
+/// The blocks of a heap in `globals`, as far as it is in use.
+pub(super) fn heap_blocks(p: &Program, globals: &[u8], config: Config) -> Vec<HeapBlock> {
+    let Heap::Globals { bytes } = config.heap else {
+        panic!("only a heap in the globals can be read");
+    };
+    let width = usize::from(config.word_bits / 8);
+    let spans: Vec<(usize, usize)> = p
         .spans
         .iter()
-        .rev()
-        .find(|span| {
-            span.origin == Origin::Globals
-                && usize::try_from(span.len).unwrap() == config.heap_bytes
+        .filter(|span| span.origin == Origin::Globals)
+        .map(|span| {
+            let size = |at| usize::try_from(at).expect("a test's size");
+            (size(span.start), size(span.len))
         })
-        .expect("runtime private heap");
-    let width = usize::from(config.word_bits / 8);
-    let mut at = usize::try_from(heap.start).unwrap();
-    let end = at + config.heap_bytes;
-    let mut live = 0;
+        .collect();
+    // The allocator's two words of state follow its heap.
+    let &[(start, _), (state, _)] = spans
+        .windows(2)
+        .find(|pair| pair[0].1 == bytes && pair[1].1 == 2 * width)
+        .expect("runtime private heap")
+    else {
+        unreachable!("a window of two")
+    };
+    let used = word(&globals[state + width..state + 2 * width]);
+    let (mut at, end) = (start, start + used);
+    let mut blocks = Vec::new();
     while at < end {
-        assert!(at + 3 * width <= end, "header escapes heap");
-        let size = word(&result.globals[at..at + width]);
+        let size = word(&globals[at..at + width]);
         assert!(
-            size >= 3 * width && size.is_multiple_of(width),
+            size >= 4 * width && size.is_multiple_of(width),
             "bad block at {at}"
         );
         assert!(size <= end - at, "block escapes heap");
-        if word(&result.globals[at + width..at + 2 * width]) != 0 {
-            live += 1;
-        }
+        blocks.push(HeapBlock {
+            size,
+            references: word(&globals[at + width..at + 2 * width]),
+        });
         at += size;
     }
-    assert_eq!(at, end, "heap block chain");
-    live
+    blocks
 }
