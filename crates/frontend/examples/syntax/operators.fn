@@ -9,7 +9,10 @@ expect 17 % 5 * 2 == 4
 expect 2 * 3 % 4 == 2
 expect 7 - 2 + 1 == 6
 
-expect True | False & False
+expect (
+  yes = True
+  yes | False & False
+)
 expect !(False & True)
 expect True ^ True == False
 expect (True ^ True) == False
