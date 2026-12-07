@@ -38,7 +38,7 @@ What a program gains from the list work:
 - A list literal that is only compared is never built. `key == [grey]`
   compares the key's element.
 - A definition that takes nothing and does work is evaluated once
-  ([computation](../computation.md#a-constant-is-worked-out-once)).
+  ([computation](../computation.md#a-constant-is-evaluated-once)).
 
 ## Rationale
 
