@@ -1,9 +1,9 @@
 # Bindings: C libraries without C in Faun
 
 **Status: brainstorm.** Faun source never sees a C declaration, a pointer or
-a calling convention, and that stays true. This note is about making it cheap
-for a _trusted_ binding to wrap a C library, so that blessing an API doesn't
-mean hand-writing every function.
+a calling convention, and that stays true. This note is about a cheap way
+for a _trusted_ binding to wrap a C library, so that blessing an API does
+not mean writing every function by hand.
 
 ## What stays ruled out
 
@@ -82,7 +82,7 @@ The roles:
   creates a linear resource. `borrow T` and `consume T` feed straight into the
   linearity checker.
 - **Out-scalars:** `out u64` returns an extra value beside the return value.
-  This is the same extension `Returns` needs for host functions that answer
+  This is the same extension `Returns` needs for host functions that return
   several values, such as `accept` or `wait`.
 - **Fixed arguments:** `null` and `const X` pin arguments the program must not
   choose. Pinning `SQLITE_TRANSIENT` removes a retained pointer, because
@@ -105,7 +105,7 @@ scalar and address arguments in its C calling convention (System V on x86-64,
 AAPCS64 on ARM, Win64). Passing structs by value is the hard part of System V,
 so the first version rejects it.
 
-### What it refuses
+### What it rejects
 
 - callbacks;
 - pointers C keeps after returning, unless a `const` pins them away;
@@ -120,7 +120,8 @@ Anything rejected gets a hand-written adapter (below).
 
 A wrong `len =` is memory corruption. The annotation file is trusted code,
 reviewed like a host module, and only a target or a binding crate may supply
-one. The layer makes blessing cheap; it doesn't make it unnecessary.
+one. The layer reduces the cost of blessing an API. It does not remove the
+need.
 
 ### Where annotations come from
 
@@ -143,9 +144,11 @@ Everything else gets a hand-written file.
 - **Dynamic first.** Importing symbols from a shared library needs only
   dynamic-linking metadata in the executable. Most static C libraries depend
   on libc, so linking a `.a` means linking libc too.
-- **macOS and Windows need it regardless.** macOS has no supported syscall
-  interface, and Windows goes through DLLs. So "call a C symbol with the C
-  convention" has to exist for those targets anyway.
+- **Windows has it, and macOS should.** The Windows target already calls
+  the functions of Windows's DLLs. macOS has no supported syscall
+  interface, though the built target uses it (see "Target families" in the
+  [README](README.md)). So "call a C symbol with the C convention" is not
+  new work for bindings alone.
 - **Linux keeps both.** The static, libc-free binary stays the default. A
   dynamic variant adds an interpreter entry, `DT_NEEDED`, and calls through the
   global offset table, which is engineering work, not research.

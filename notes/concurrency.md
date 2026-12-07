@@ -8,7 +8,7 @@ none. Waiting for many things in one piece is [events](effects/events.md)'s.
 ## The rule
 
 **Between two pieces of running code, only two things cross: a value, and a
-resource handed over whole.** A value sent behaves as a copy. A resource
+resource passed whole.** A value sent behaves as a copy. A resource
 belongs to one piece at a time, as a `File` belongs to one function.
 
 There is no shared variable, so there are no locks to take and no data races
@@ -34,7 +34,7 @@ Threads are for the other problem, which is computing on several cores.
 
 ## Pure work on other cores
 
-A pure function gives the same answer wherever it runs, so this is the form
+A pure function returns the same result wherever it runs, so this is the form
 that asks least of a program. It has no inbox, no state and nothing to stop.
 
 **A parallel map** applies a function to a list's elements on several cores:
@@ -43,11 +43,11 @@ that asks least of a program. It has no inbox, no state and nothing to stop.
 thumbnails = images.parallel_map(shrink)
 ```
 
-The answer is `map`'s, always, because the call waits for every part. It is not
+The result is `map`'s, always, because the call waits for every part. It is not
 an effect. How many cores it uses, and how many elements go to each at a time,
 are the compiler's and the host's to choose.
 
-**A pure task** runs one function while the loop goes on, and its answer is an
+**A pure task** runs one function while the loop continues, and its result is an
 event:
 
 ```ruby ignore
@@ -83,19 +83,19 @@ This is the actor model with few, large actors: about one to a core, where
 Erlang has one to a connection.
 
 - **The inbox is bounded.** `send!` never waits. Where the inbox is full it
-  answers `Full` and gives the message back. A program that wants to wait for
+  returns `Full` with the message. A program that wants to wait for
   room adds that to its poller, beside everything else it waits for, so two
   workers sending to each other do not stop each other.
 - **Messages are taken in order.** Two from one sender arrive in the order they
   were sent. Nothing is said of two senders.
 - **A reply is a message.** There is no call that sends and waits for the
-  answer.
+  reply.
 - **A worker that ends is an event** to the worker that started it, with why:
   it finished, ran out of memory or ran out of stack.
 
 Actors as such are a library. Many on one core need only the poller: a map of
 their states, a queue of messages, and one type that lists their kinds, since a
-function cannot be stored. They take turns, so a slow one holds up the rest.
+function cannot be stored. They take turns, so a slow one delays the rest.
 
 ## What the compiler has to know
 
@@ -127,7 +127,7 @@ are libraries over the two.
 ## Interrupts
 
 On a board with no operating system, an interrupt stops the program wherever
-it is, runs other code, and lets it go on. That other code can come from two
+it is, runs other code, and lets it continue. That other code can come from two
 places.
 
 **A recorder** is the target's. It notes what happened and returns, as a
@@ -146,12 +146,12 @@ control = host.react!([Every(1, Tick), Changed(button, Stop)], motor, start, ste
 ```
 
 The target keeps the state in memory of its own. At each event it calls
-`step!` with that state and stores what comes back, so the interrupt makes the
-next call, where a loop would make it itself. One `step!` takes every event
+`step!` with that state and stores the result, so the interrupt causes the
+next call, where a loop would call itself. One `step!` takes every event
 it is given, one at a time, so they share state without a lock.
 
 The program reads a copy of the state with `control.latest!()` and sends an
-event with `control.send!(event)`. `motor` is handed over, so the program no
+event with `control.send!(event)`. `motor` is passed whole, so the program no
 longer has it.
 
 A step may interrupt the program halfway through an allocation. So:
@@ -168,26 +168,26 @@ Faun's values have no identity, so a program cannot tell whether a message was
 copied or shared. The first version can copy everything, and later ones can do
 less with no change to a program:
 
-- **Hand it over,** where nothing else holds the value.
+- **Move it,** where nothing else has a claim on the value.
 - **Lend it,** where the other side only reads it and is known to finish
   first, as the parts of a parallel map are. A
   [borrowed](machine/memory.md#where-counts-are-placed) parameter touches no
-  count, which is what makes reading from two threads safe, and the lender's
+  count, which is why reading from two threads is safe, and the lender's
   own claim keeps it from being written in place meanwhile.
 - **Share it,** where both sides keep it. Koka and Lean mark a value, and all
-  it holds, as shared when it goes to another thread, and count only marked
+  it contains, as shared when it goes to another thread, and count only marked
   values with the slower operations two threads need. Koka's mark is a
   negative count, so one comparison finds it along with the other rare cases.
   Faun's inline count already leaves its rare cases, such as a value in the
   image, to a routine, and a mark could be one more. The mark costs a walk of
   the value, once.
 
-So a small edit can make a program copy what it used to share. That is the
-bargain Faun already makes for writing a list in place, and the answer is the
+So a small edit can cause a program to copy what it used to share. Faun
+already accepts that cost for writing a list in place, and the recourse is the
 same: a profile, which has to name the message and the line that sent it.
 
-**Where a mistake would make a program slow, the compiler decides and the
-profiler tells. Where it would make a program wrong, it is a compile error.**
+**Where a mistake would only slow a program, the compiler decides and the
+profiler reports. Where it would make a program wrong, it is a compile error.**
 Copying is the first kind. An interrupt step that allocates is the second.
 
 ## What this gives up
@@ -220,7 +220,7 @@ On an operating system:
 1. **An actor library on one core,** over the poller there is, to learn whether
    actors read well in Faun and what they ask of a host. It needs nothing new.
 2. **A parallel map** on Linux, which needs threads and an allocator for each,
-   but no inbox. Its answer is checked against `map`'s.
+   but no inbox. Its result is checked against `map`'s.
 3. **Pure tasks,** which add a way to wake the poller.
 4. **Workers,** when a program needs effects on several cores.
 
@@ -245,7 +245,7 @@ allocator for each, a worker needs too.
 
 Tokio's threads take turns at one `epoll` and steal ready tasks from one
 another, which evens out uneven work. But a task then moves between threads at
-any pause, with all it holds. Faun's threads have separate heaps, so a
+any pause, with everything it owns. Faun's threads have separate heaps, so a
 connection would be copied or counted slowly each time. The cost is that one
 core can be swamped while another is idle, and the recourse is that pure work
 does move.
@@ -278,7 +278,7 @@ is one owner.
 ### Why not let threads share every value, since none changes?
 
 Because the runtime changes them. A value's count is written whenever someone
-keeps it, and a buffer held once is written in place. Counting every value so
+keeps it, and an unshared buffer is written in place. Counting every value so
 that two threads may do it at once is slow: Lean's programs took 1.89 times as
 long by geometric mean, and Koka's 5% to 59% longer. So only a value that has
 crossed would be counted that way.
@@ -287,7 +287,7 @@ crossed would be counted that way.
 
 An unbounded one is the default in Erlang and Pekko, and a receiver that falls
 behind then fills the machine's memory. Fred Hebert, writing of years of
-Erlang in production, says there are only two answers: block on input, or drop
+Erlang in production, says there are only two choices: block on input, or drop
 data. A queue that grows puts off the choice. `Full` gives the choice to the
 program. The cost is that every sender has a case for it.
 
@@ -297,7 +297,7 @@ Two workers that call each other would wait for ever. Swift's actors avoid that
 by taking other messages while they wait, and an actor's state can then change
 in the middle of a function. Gleam's call takes a time limit, and the caller
 crashes when it passes. Here the reply is handled where every message is. The
-cost is that a question and what follows from its answer are two pieces of
+cost is that a question and what follows from its reply are two pieces of
 code, as they are with the poller.
 
 ### Why not `async`?
@@ -313,42 +313,18 @@ coarse form. An actor library could run over them before there are threads.
 A board has none, starting one costs more than a thread, and nothing can be
 lent to one.
 
-## What others do
+## Sources
 
-| Language   | What crosses                    | A full inbox         |
-| ---------- | ------------------------------- | -------------------- |
-| Erlang     | a copy, but for large binaries  | grows                |
-| Gleam      | as Erlang, with a typed inbox   | grows                |
-| Pony       | the object itself               | senders are paused   |
-| Dart       | a copy, or a final answer whole | not said             |
-| Swift      | a value nothing else reaches    | does not apply       |
-| Lean, Koka | the value, marked as shared     | does not apply       |
-| RTIC       | a copy, in a fixed queue        | waits, or is refused |
-
-- **Erlang** shares two things without copying: large binaries, and constants.
-  Both exceptions are for large data that is only read.
-- **Gleam** is the nearest in shape: an actor is a function of a state and a
-  message, and one type lists every message it takes.
-- **Pony** shares without copying and proves it by six kinds of reference that a
-  programmer writes. Most of them say who may change a value, which Faun's
-  values need nobody to say.
-- **Swift** proves that a value can be handed over by following what reaches
-  what, with no annotation in the common case.
-- **RTIC** is the nearest to `react!`. A handler owns its own state, every
-  handler runs on one stack, and priorities fixed when the program is built
-  make sharing between levels free of deadlock. It does not bound how long a
-  handler runs.
-
-Sources:
-[Erlang processes](https://www.erlang.org/doc/system/eff_guide_processes.html),
-[handling overload](https://ferd.ca/handling-overload.html) and
-[queues](https://ferd.ca/queues-don-t-fix-overload.html) by Fred Hebert,
-[Gleam actors](https://gleam-otp.hexdocs.pm/gleam/otp/actor.html),
-[Pony's backpressure](https://tutorial.ponylang.io/runtime-basics/backpressure),
-[Pekko mailboxes](https://pekko.apache.org/docs/pekko/current/typed/mailboxes.html),
-[Dart isolates](https://dart.dev/language/isolates),
-Swift's [actors](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0306-actors.md)
-and [regions](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0414-region-based-isolation.md),
-[Counting Immutable Beans](https://arxiv.org/abs/1908.05647) for Lean,
-[Perceus](https://www.microsoft.com/en-us/research/publication/perceus-garbage-free-reference-counting-with-reuse/)
-for Koka, and [RTIC](https://rtic.rs/2/book/en/).
+- Fred Hebert on [handling overload](https://ferd.ca/handling-overload.html)
+  and [queues](https://ferd.ca/queues-don-t-fix-overload.html)
+- [Counting Immutable Beans](https://arxiv.org/abs/1908.05647) for Lean, and
+  [Perceus](https://www.microsoft.com/en-us/research/publication/perceus-garbage-free-reference-counting-with-reuse/)
+  for Koka: marking a value shared, and what counting for two threads costs
+- [Gleam actors](https://gleam-otp.hexdocs.pm/gleam/otp/actor.html), the
+  nearest in shape to a worker: a function of a state and a message, with one
+  type that lists every message
+- [RTIC](https://rtic.rs/2/book/en/), the nearest to `react!`: a handler owns
+  its state and every handler runs on one stack. It does not bound how long a
+  handler runs either.
+- Swift's [actors](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0306-actors.md)
+  and [Pekko mailboxes](https://pekko.apache.org/docs/pekko/current/typed/mailboxes.html)

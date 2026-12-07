@@ -1,9 +1,8 @@
 # Dependent types
 
-This note owns why Faun has no dependent types and no user-written proofs,
-and keeps open the one restricted form that may still be worth having:
-indexed types. The README says it in one line: "No dependent types or
-user-written proofs."
+This note owns why Faun has no dependent types and no user-written proofs.
+The one restricted form that may still be worth having is left open in
+[indexed types](indexed-types.md).
 
 A dependent type is a type that mentions a value: a list whose type says
 its length, `Vec(3, Nat)`, or a function whose result type depends on its
@@ -14,17 +13,15 @@ those terms.
 ## What Faun has instead
 
 Faun's types are Hindley–Milner with rows ([types](types.md)). A type never
-mentions a value, and type checking never runs a program. The ground that
-dependent types cover in other languages is covered by other means:
+mentions a value, and type checking never runs a program. Other means cover
+what dependent types cover in other languages, and none needs a signature:
 
-- **Inference.** What follows is checked with no signature written, so the
-  checks cost nothing in a program's text ([types](types.md)).
 - **Exhaustive matching.** Every match covers every value of its type, so
   there is no partial function to prove safe
   ([pattern matching](forms/pattern-matching.md)).
 - **Operations defined for every input.** Where a dependent language would
-  ask for a proof that an index is in range or a divisor is not zero, Faun
-  returns something for every input:
+  require a proof that an index is in range or a divisor is not zero, Faun
+  returns a value for every input:
 
   ```ruby
   expect [10, 20].get(5) == Err(OutOfBounds)
@@ -36,18 +33,18 @@ dependent types cover in other languages is covered by other means:
 
 - **Invariants kept by a module.** `Str` is UTF-8 bytes behind a private
   constructor, so only `Str`'s own module can build one, and
-  `Str.from_utf8` checks the bytes once. The invariant is held by who may
+  `Str.from_utf8` checks the bytes once. The invariant is kept by who may
   build the value, not by a proof carried with it.
 - **Linear resources.** A `File` must be consumed exactly once on every path,
   checked with nothing written ([effects](forms/effects.md)).
 - **Failure rows in signatures.** A signature's row says exactly which
-  failures a function can answer, and the checker holds the body to it
+  failures a function can return, and the checker checks the body against it
   ([tags](values/tags.md)).
 - **Facts found by shape.** The compiler derives what it needs from what a
-  definition computes rather than from a declared type: a numeral is checked
-  against its type's range (`big : U8` with `big = 300` is rejected), `len`
-  is returned from the length a list holds, and range analysis finds which
-  values fit a machine word.
+  definition computes, not from a declared type. A numeral is checked
+  against its type's range, so `big : U8` with `big = 300` is rejected.
+  Range analysis finds which values fit a machine word
+  ([ranges](machine/ranges.md)).
 
 ## Rationale
 
@@ -72,17 +69,12 @@ languages, yet teams are not bringing proofs into their codebases or
 treating them as a selling point. Even with proofs cheaper, nobody seems
 to want them outside mathematics.
 
-Leaving them out keeps the compiler fast and the code easy to read, and
-holds to Faun's goal of being simple to understand, with very few concepts.
-
 Concision, simplicity and speed of iteration are better goals for ordinary
-software, and dependent types run against all three. The cost is that an
-invariant a type cannot state is checked by a test, a `Result`, or a
-module boundary instead.
+software, and dependent types run against all three. Leaving them out also
+keeps checking decidable, inference complete and the compiler fast.
 
-Ori, and an earlier design before it, ruled out full dependent types from the
-start, to keep checking decidable and inference complete. Ori kept indexed
-types as the one extension under study. Faun inherits that line.
+The cost is that an invariant a type cannot state is checked by a test, a
+`Result` or a module boundary.
 
 ### Why not let an LLM write the proofs?
 
@@ -147,9 +139,9 @@ is a goal; a checker that runs user code has no bound on its own time.
 ### Why not refinement types?
 
 Refinement types, as in Liquid Haskell, attach a predicate to a type,
-`{r : Nat | r < b}`, and hand the obligations to an SMT solver, so no proof
+`{r : Nat | r < b}`, and pass the obligations to an SMT solver, so no proof
 is written. They are the cheapest dependent form, and the closest to
-indexed types below.
+[indexed types](indexed-types.md).
 
 They still put predicates in signatures, which Faun keeps optional, and
 still need re-stating when a rule changes. A solver's time is hard to
@@ -158,7 +150,8 @@ Faun covers the common cases, the ones refinements are usually shown on, by
 defining the operation everywhere instead: division by zero is zero, a
 lookup out of range is an `Err`.
 
-The cost is that those cases give a result rather than a compile error:
+The cost is that those cases return a result where a refinement would give
+a compile error:
 `7 / 0` is `0`, and a program that meant something else is wrong at run
 time. The recourse is an `expect` test, or a `Result` the caller must
 match.
@@ -171,24 +164,17 @@ adopts proofs pulls them into each program that uses it. Ori made the same
 argument the other way about totality: one partial function demotes every
 caller.
 
-Optional proofs also do not make the language smaller. Every reader must
+Optional proofs also do not keep the language small. Every reader must
 still know the proof syntax to read a library, and the checker must still
 normalize terms wherever proofs appear. [Totality](totality.md) rejected
 a `partial` marker for the same reason: it keeps the cost and adds a word
 to the language.
 
-## Open: indexed types
-
-Indexed types are the restricted form that may still fit: a type carries a
-value from a small decidable language, such as a length, and a decision
-procedure checks it without running the program. Faun already has their
-lowest tier, tags as phantom type parameters. Whether to go further is
-open; [indexed types](indexed-types.md) owns the question.
-
 ## Related
 
 - [Types](types.md): what the type system is, and why it stops at HM
-- [Indexed types](indexed-types.md): the restricted form left open
+- [Indexed types](indexed-types.md): the restricted form left open. Faun
+  already has its lowest tier, tags as phantom type parameters.
 - [Computation](computation.md): why termination is not checked
 - [Totality](totality.md): what a total language would allow types to do,
   why termination stopped being checked, and the 10 ms goal

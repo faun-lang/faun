@@ -1,276 +1,172 @@
 # Ranges
 
 Barb evaluates what every number in a program can be, so that machine IR
-can hold a natural known to be small in a word with no tag to test
-([numbers](../values/numbers.md#how-a-nat-runs)). This note owns how: the
-abstract domain, which values are related, the engine that iterates a
-recursion, and what each costs. What comes out is the same `Ranges`
-lowering has always read, a least and a greatest for every term,
-parameter, result and field.
-
-## Three stages
-
-The analysis is a numeric program in, ranges out:
-
-1. **Extract** (`barb/numeric.rs`). Each Barb definition is read once into
-   a numeric program: statements that copy a value, are a constant, build
-   a constructor, call a definition or an operation, or match a value with
-   arms that each say what holds on entry. A tag is the number it is, a
-   sequence its length, a field a slot shared by every value built into
-   it, a record a value nothing is known of. Each statement keeps the Barb
-   term it came from and the site that makes its value.
-2. **Solve** (`barb/solve.rs`, with `packs.rs`). A solver generic over the
-   relational domain, `solve::<D: Domain>(&Numeric) -> Solution`,
-   chooses packs from the numeric program once and runs the engine below.
-   It reads nothing of Barb, so a test writes a numeric program by hand.
-3. **Map back** (`barb/ranges.rs`). What the solver found, by term,
-   definition and slot, becomes `Ranges`: nothing reached is anything, a
-   spine's rest says nothing, and what is assumed of a field holds.
-
-The compiler solves with `Octagon`. The solver is generic over a `Domain`
-trait (`barb/octagon.rs`), and the tests solve the same programs with
-`Zone`, an octagon whose sums are forgotten after every step, and
-`Intervals`, which relates nothing, checking octagons prove at least what
-each does. A pack is shared between a match's arms until one says something
-of it, so taking a state into an arm copies only what the arm changes.
+can store a natural known to be small in a word, with no tag to test
+([numbers](../values/numbers.md#how-a-nat-runs)). The result is a least and
+a greatest value for every term, parameter, result and field. This note
+owns why the analysis has the shape it has. The code is in
+`crates/barb/src`.
 
 ## The domain
 
-Every value a body binds has an interval, a least and a greatest, the
-greatest missing for a natural nothing bounds. Some values have more: a
+Every value that a body binds has an interval. Some values have more: a
 constraint of the form `±x ±y <= c` between two of them, which is an
-octagon (Miné, 2006). `i < len` is `i - len <= -1`; `bit + 9 <= total` is
-`bit - total <= -9`, since the sum is `bit` plus a constant; a count beside
-the list it walks keeps `count + rest <= C`. A bound learned later on one
-side reaches the other through the constraint.
+octagon (Miné, 2006). `i < len` is `i - len <= -1`. `bit + 9 <= total` is
+`bit - total <= -9`. A count beside the list it walks keeps `count + rest
+<= C`. A bound learned later on one side reaches the other through the
+constraint, once the octagon is closed (Bagnara, Hill and Zaffanella,
+2008).
 
-An octagon over `n` values is a matrix of `2n` by `2n` bounds, one row for
-`+x` and one for `-x`. Closing it, shortest paths, then each value's own
-bound made even, then every entry tightened by its two values' own bounds
-(Bagnara, Hill and Zaffanella, 2008), makes every constraint as tight as
-the others imply; the tests check that against every integer point of
-small octagons. Adding one constraint to a closed matrix closes again in
-`O(n^2)`, going through only the constraint's four nodes; a value just
-bound from another, `s = a + [lo, hi]`, takes `a`'s row moved, in `O(n)`.
-A matrix whose closure finds a negative cycle holds no values, and the arm
-that built it is never reached.
+A comparison's `Bool` carries the constraint that each of its tags states,
+and matching the `Bool` applies it. A match that returns tags carries what
+each arm learned, so the `True` of `a < n & b < m` says that both hold. A
+sum states the difference between itself and each operand. A call passes
+its callee the intervals of its arguments and the constraints between them,
+and a definition starts from what every call passes it, joined.
 
-Naturals are at least zero, and that is said of every value. A natural
-past 2^64 is still known exactly where it is a constant, beside the
-octagon, as it was beside the interval: a remainder by 2^64 is a word. A
-constructor's field holds an interval, every value built into it, as
-before; fields are global and relate to nothing.
+A constructor's field has one interval, which covers every value built into
+it. Fields are global and relate to nothing.
 
-## Packing
+## Rationale
 
-A value is related only where the program relates it. Before a definition
-is walked, a pass over its body groups its values: the two sides of a
-comparison; a sum or a difference and its operands, a constant operand
-being an offset rather than a value; a step and what it steps; a match's
-rest and what it took apart; a length and its list; and, in a definition
-that iterates, the numbers and lengths a recursive call forwards, with
-the parameters they become. Only a value reaching a comparison or a
-recursive call through these is grouped. Each group, a pack, is one
-octagon; any other value is an interval alone.
+### Why octagons, and not intervals or zones?
 
-A value is the place that makes it, not its level: two arms side by side
-bind the same levels to different values. Within a pack, a value takes
-the next place no value of the pack still in scope holds, so arms side by
-side share places, and a pack's matrix is as large as the most of its
-values in scope at once. A pack groups at most 96 values.
+Intervals lose every fact that relates two values, and a walk's bound is
+such a fact: `i < len`, or a count that falls as another number rises. A
+zone keeps differences, `x - y <= c`, and an octagon keeps sums as well.
 
-Octagons are kept in every definition, a loop or not. Keeping them only
-in definitions that iterate costs less, but makes a cliff of where a
-guard is written: the same `bit + 9 <= total` bounds `bit` in a recursion
-and is lost one helper away, and 485 ranges came out wider than the walk
-this replaced. Performance should not depend on how a program is spelled,
-so there is one mode.
+Measured on 98 programs for x86-64. Naturals are the values that machine IR
+stores as a natural and not as a word, so fewer is better. Compiling is the
+compiler's instructions for all the programs:
 
-## What a term says
+| Mode                | Naturals | Compiling |
+| ------------------- | -------- | --------- |
+| intervals           | 23,842   | 146.8 G   |
+| zones               | 22,733   | 171.8 G   |
+| octagons in loops   | 22,007   | 158.2 G   |
+| octagons everywhere | 21,923   | 167.8 G   |
 
-- **A comparison** returns a `Bool` that carries, for each tag, what it
-  says: `True` of `a < b` is `a - b <= -1`, `False` is `b - a <= 0`.
-  Matching the `Bool`, now or after handing it through a binding, says that
-  tag's constraint and closes.
-- **A match returning tags** carries, for each tag an arm can answer, what
-  that arm learned of the values before the match, and what its last term
-  says of that tag besides. A tag several arms answer carries what all of
-  them learned, joined, however many tags there are. So the `True` of
-  `a < n & b < m` says both held. This is gathered only for a match whose
-  answer is matched again on its tag.
-- **A sum** `s = a + b` says `s - a` lies in `b`'s interval and `s - b` in
-  `a`'s. A difference, which stops at zero, says `s <= a`. A step says
-  `s - n = 1`.
-- **A call** hands its callee what holds of its arguments: their intervals,
-  and the constraints between any two, from their pack or their intervals.
-  A definition starts from what every call to it hands it, joined, closed.
+A zone costs what an octagon does, because it is one whose sums are
+forgotten after every step. Sums remove 810 more naturals at the same cost,
+the counters among them. The cost accepted against intervals is about a
+seventh more compile time in this table, which the engine below reduced.
 
-## The engine
+The solver is generic over its domain, and reads a numeric program that
+contains nothing of Barb. So the tests write numeric programs by hand,
+solve each with intervals, zones and octagons, and check that octagons
+prove at least what the others do.
 
-A worklist of definitions, callees first, walked in sweeps: a sweep walks
-what is waiting in order, and a definition waits again when what it is
-passed, what something it calls returns or a field it reads grows. Only a
-call that reads its callee's answer waits on it: a call of an operation
-evaluates its answer from its operands where it is made, so `+` returning
-more never walks again everything that adds.
+### Why relate values only in packs?
 
-A round that iterates, a definition calling itself or several calling
-each other, is gone round where the sweep meets it until none of it
-waits, before the sweep continues; what it hands a definition before it
-waits for the next sweep. So what calls a recursion reads where it settled,
-widened and all, rather than walking again for each step of its climb: a
-climb of twenty rungs in `bit_length`'s `widen` once walked the float
-routines that call it twenty times, and now walks them once.
+An octagon over `n` values is a matrix of `2n` by `2n` bounds, and closing
+it is the largest cost of the analysis. So a value is related only where
+the program relates it: the two sides of a comparison, a sum and its
+operands, a step and what it steps, a list and its length, and the numbers
+that a recursive call passes with the parameters they become. Each such
+group is a pack with one octagon. Every other value is an interval alone.
 
-A value, an entry, a result or a field, counts each sweep it grew in, and,
-where the round iterating reads it, each time round it grew within that
-round; past eight of either, a bound that moved jumps to the next
-threshold: a machine width, 2^8, 2^16, 2^32 or 2^64 less one, the most a
-sequence's length can be, or one less than a divisor the program names;
-and past the widest to none. What a definition is passed stops sooner at a
-number the definition tests that parameter for being: a count stepped up
-to 48 and stopped by a clause for 48 settles there, since no more than 48
-and found not to be it, it is 47 at most, and its step 48 again. A bound
-that had jumped past 48 could never show it, being unequal to a number
-taking it from a range only at the range's end. Only the parameter tested
-stops there: with every number a program tests anything for being a stop
-for every bound, a bound with none climbed through them all, and gzip
-compiled a tenth slower.
-A constraint between two parameters widens to
-the widths alone. Counting sweeps rather than walks keeps a value many
-callers each hand a little more from being taken for a value counting up,
-and a round counts afresh each time it is gone round, so a climb it began
-before what it is passed was known does not consume the next one's. What a
-round returns or builds is counted only in a time round after what its
-definitions are passed stopped growing: it grows as they do, and widening
-them first bounds it, where widening it alongside would lose the bound, as
-a count beside a list of at most ten returning at most ten. A recursive
-call handing on a value no more than the parameter it becomes forwards
-only how low it goes, and one handing a parameter on unchanged hands
-nothing, so a bound widened while callers settled comes back down.
+Packs are small. Of 5,339 definitions compiled, 3,073 have a pack. A
+pack's matrix relates 3 values at the median and 24 at most. A pack is
+capped at 96 values.
 
-Every value has finitely many thresholds to pass, so the walk settles;
-there is no round limit, and no forgetting everything when one runs out.
-Narrowing then walks every definition again from the settled state,
-without widening, at most eight times.
+### Why octagons in every definition, and not only in loops?
 
-## What it replaced
+Keeping octagons only in definitions that iterate costs less. It also makes
+a cliff of where a guard is written: the same `bit + 9 <= total` bounds
+`bit` inside a recursion and is lost one helper away. 485 ranges came out
+wider that way, 84 naturals on x86-64 and 1,003 on wasm32. Performance
+should not depend on how a program is spelled, so there is one mode.
 
-| Was                                  | Now                                   |
-| ------------------------------------ | ------------------------------------- |
-| a guard narrowing a sum's operands   | the sum's constraints, closed         |
-| `refine` of `a < b` by intervals     | `a - b <= -1`, kept relational        |
-| per-tag implications, 8 tags at most | per-tag constraints, any tags         |
-| `counting.rs`, a count beside a walk | `count + rest <= C`, kept by widening |
-| 32 rounds, then forgetting all       | sweeps; widening per value; no limit  |
+The cost is most where software float routines relate dozens of values in
+one pack, as in n-body, mandelbrot and spectral-norm.
 
-`affine.rs`, a sum of atoms times constants, returns what an index is in
-terms of others for addressing, a different question, and stays. Machine
-IR's guard analysis, `ir/bounds.rs`, reads comparisons of machine values
-that Barb's terms no longer name one for one, and stays.
+### Why is a recursion iterated before its callers are walked again?
 
-## What it costs and earns
+The engine walks definitions callees first, and walks a definition again
+when a value it reads grows. At first, each step of a recursion's climb to
+its bound walked everything that reads the recursion's result again. A
+climb of twenty steps in a float routine's helper walked the float routines
+twenty times, and n-body compiled in about twice the instructions.
 
-Measured on the examples, the workloads and the probes, 98 programs, for
-x86-64 with the stock backend, with a sequence's length bounded by memory
-in every mode but the old analysis. Naturals are the values machine IR
-holds as `natural`, not as a word; analysis is the compiler's instructions
-analysing twice less analysing once. Before is the walk over Barb itself;
-after is the three stages, which find the same ranges, byte for byte, in
-every mode. The modes other than octagons were measured on the way, and
-octagons everywhere is what the compiler does.
+So a recursion is iterated where the engine meets it, until it settles, and
+only a call that reads its callee's result waits on that callee. n-body
+settles in 11 sweeps where it took 29. Over 94 programs the analysis takes
+25.8 billion instructions where it took 37.3. A few programs with large
+recursions, such as `png`'s deflate, take about a tenth more.
 
-| Mode               | Naturals | Analysis, before | after  | Compiling, after |
-| ------------------ | -------- | ---------------- | ------ | ---------------- |
-| old walk           | 23,632   | 16.9 G           |        | 153.6 G          |
-| intervals          | 23,842   | 16.0 G           | 11.4 G | 146.8 G          |
-| zones              | 22,733   | 51.0 G           | 40.2 G | 171.8 G          |
-| octagons in loops  | 22,007   | 39.1 G           | 28.7 G | 158.2 G          |
-| octagons, the mode | 21,923   | 51.6 G           | 38.6 G | 167.8 G          |
+### Why widen to thresholds, and not stop after a number of rounds?
 
-Profiled before the stages, timing each part of the walk on gzip, a PNG
-decoder, a JSON decoder, n-body and k-nucleotide: closing octagons took 10
-to 35%, copying the state into each arm of a match 20 to 30%, walking Barb
-itself 30 to 55%, gathering what a match's tags say 5 to 7%, and handing
-calls their arguments 2 to 7%; joins, packs and narrowing took little. A
-zone costs what an octagon does because it is one, its matrix closed the
-same way. After the stages, closing is most of what is left.
+An earlier analysis iterated 32 times and then forgot everything it had
+learned. A bound that is still growing is instead widened to the next
+threshold, and only that bound: a machine width, the greatest length a
+sequence can have, or one less than a divisor that the program names. Every
+value has finitely many thresholds to pass, so the analysis settles with no
+round limit. A narrowing pass then recovers some of what widening lost.
 
-On wasm32 the same programs hold 29,297 naturals with the old walk, 29,281
-with zones, 29,468 with octagons in loops and 28,465 with octagons
-everywhere: there, the old walk's guard on a sum outside a loop is worth
-more than octagons in loops make up.
+A result is widened only after the parameters of its recursion have stopped
+growing. The result grows as they do, so widening the parameters first
+bounds it. Widening both at once lost the bound of a count beside a list of
+at most ten elements.
 
-Packs are small. With octagons everywhere, 3,073 of 5,339 definitions
-compiled have a pack; a pack's matrix is 3 values at the median, 6 at the
-90th percentile and 24 at most; a definition's packs hold 4 places at the
-median, 10 at the 90th percentile and 84 at most.
+### Why does a parameter stop at a number it is tested against?
 
-Sums earn their keep over zones: 810 naturals fewer, the counters among
-them, at the same cost. Octagons outside loops earn 84 naturals on x86-64
-and 1,003 on wasm32, where without them a guard on a sum outside a loop is
-lost, and cost most where software float routines relate dozens of values
-a pack: n-body, mandelbrot and spectral-norm compile in about twice the
-instructions. Against the old walk under the same assumptions, a length
-bounded by memory in both, no range is wider but for 1,981 terms, matches
-and fields the octagons prove unreached, such as `List.drop` of a 256-entry
-table by an index below 256 coming back empty.
+A count stepped up to 48 and stopped by a clause for 48 is 47 at most
+inside the step. A bound that had already been widened past 48 could never
+show this, because a test for not being a number narrows a range only
+where the number is the range's end. So a
+parameter's bound stops at a number that the definition tests that
+parameter against.
 
-Those twice-the-instructions were the order of the walk, not the
-octagons: each rung of a recursion's climb was a sweep, and each sweep
-walked again everything reading what the recursion returned, and
-everything that adds whenever a sum grew. Iterating a recursion where
-the sweep meets it, and waking only what reads a result, n-body settles
-in 11 sweeps and 345 walks of a body where it took 29 and 639, mandelbrot
-in 11 and 329 where it took 26 and 648. Over the 94 programs, analysing
-takes 25.8 billion instructions where it took 37.3, and compiling 154.9
-where it took 166.3; n-body, mandelbrot and spectral-norm analyse in a
-third of what they did and k-nucleotide in half, and a few with large
-recursions, such as `png`'s deflate, about a tenth more. Across 102
-programs for x86-64 stock and lab, wasm32 and the 6502, no range is wider
-but three terms of `topam` on the 6502, in an arm of `inflate`'s `blocks`
-now proved unreached; thousands are narrower, from a climb no longer
-widened before what it read had settled.
+Only the tested parameter stops there. With every tested number as a
+threshold for every bound, a bound with no test climbed through all of
+them, and gzip compiled a tenth slower.
 
-## Memory bounds a length
+### Why does memory bound a length?
 
-A sequence's elements each take a byte at least, so no sequence is longer
-than the memory a target addresses: 2^47 bytes on x86-64, 2^32 on wasm32,
-2^16 on the 6502. With that bound, a position compared with
-`input.len() * 8` is a word, and the `position` probe runs 19.5 million
-instructions where it ran 57.7, against 29.1 for its workaround.
+Each element of a sequence takes at least a byte, so no sequence is longer
+than the memory a target addresses: 2^47 bytes on x86-64, 2^32 on wasm32
+and 2^16 on the 6502. With that bound, a position compared with
+`input.len() * 8` is a word. A probe that reads by position ran 19.5
+million instructions where it ran 57.7.
 
-## A counted walk, asked for
+### Why copy a counted walk?
 
-A walk taking a count down while it counts another number up, or counting
-a number up below one it keeps, holds what it counts up below where it
-started and its count together. Where the count comes from outside the
-program, as `n` parsed from an argument does, nothing bounds it, and
-neither is what is counted up nor anything evaluated of it: `i * 7919 %
-251` is a natural product and remainder every step. Built as a list,
-`List.range(n).map(f)` had its length bound `i`; fused into one walk with
-what reads it, the list and its bound are gone.
+A walk that counts one number down while it counts another up bounds the
+second by the first. Where the count comes from outside the program, as `n`
+parsed from an argument does, nothing bounds it, and `i * 7919 % 251` is a
+natural product and remainder at every step. Built as a list,
+`List.range(n).map(f)` had the list's length to bound `i`. Fused into one
+walk, the list and its bound are gone.
 
-Lowering for a target whose word is 32 or 64 bits, `barb::counted` copies
-each innermost such walk, and every call from outside asks first whether
-the numbers it hands the walk to count with are at most half a word, and
-no more than a list's length: where they are, the copy runs, passed
-nothing larger, and analysis bounds all it counts; where not, the walk
-does. A known number asks nothing, and a question analysis returns yes
-everywhere takes only that arm, so a walk already that narrow is the copy
-alone. Half a word, so that two numbers counted up multiplied still fit a
-word: on x86-64 at most 2^32 - 1, on wasm32 2^16 - 1, where a wider bound
-leaves products past 32 bits that wasm32 evaluates in halves. A walk
-keeping a sequence it reads counts positions in it, which its length
-bounds already, and is not copied. On the 6502 half a word is 255, and
-narrow arithmetic is written out where a natural's is a call, so a copy
-costs a small program as much as a tenth of its size: there only a walk
-of numbers alone is copied, whose numbers are otherwise naturals of any
-size, not one holding a list, whose length bounds what it counts already.
+So lowering copies each innermost such walk. A call from outside tests
+whether the numbers it passes are at most half a word. Where they are, the
+copy runs, and analysis bounds everything it counts. Where they are not,
+the original runs. Half a word is the limit so that the product of two
+counted numbers still fits a word. A walk that reads a sequence counts
+positions in it, which the length already bounds, and is not copied.
 
-The walk family's fold, sum and pattern, one fused walk each, ran 19.0
-million instructions on x86-64 at 100,000 and run 4.7; 6.85 million fuel
-on wasm32 at 30,000 and run 2.05; 9.05 million cycles on the 6502 at 200
-and run 2.86, where every product past 2^15 was a natural on the heap.
-The tag family runs 2 to 15 times faster, count about 4 and state about
-3.
+The walk family's fold, sum and pattern ran 19.0 million instructions on
+x86-64 and run 4.7. On the 6502 they ran 9.05 million cycles and run 2.86.
+
+The cost is code size. On the 6502 narrow arithmetic is inline code where a
+natural's is a call, and a copy can be a tenth of a small program. So the
+6502 copies only a walk of numbers alone.
+
+### Why are there two other analyses of numbers?
+
+Each answers a different question. Barb's affine summaries say what an
+index is in terms of other values, for addressing. Machine IR's guard
+analysis reads comparisons of machine values, which no Barb term names one
+for one.
+
+## History
+
+- **2026-11-18:** octagons in packs replaced an interval analysis that had
+  a special case for each relation and a limit of 32 rounds.
+
+## Related
+
+- [Numbers](../values/numbers.md): `Nat`, and how one is stored in a word
+- [Barb](barb.md): the tier the analysis runs in
+- [Specializing by ownership](../ownership-specialization.md): one fact per
+  definition, as ranges are
