@@ -75,9 +75,17 @@ pub(crate) fn image(
     let tables = constants + program.data().len().next_multiple_of(8);
     let import_len = import_table_len(&imports);
     let globals = (tables + import_len).next_multiple_of(PAGE);
-    let table = import_table(&imports, tables, globals + start(program, slots));
+    let table = import_table(&imports, tables, globals);
     debug_assert_eq!(table.bytes.len(), import_len);
-    relocate(&mut text, code, program, constants, globals);
+    let address = |data: DataId| {
+        let start = start(program, data);
+        match program.datum(data).origin {
+            Origin::Data => constants + start,
+            Origin::Globals if data == slots => globals,
+            Origin::Globals => globals + slots_len(program, slots) + start,
+        }
+    };
+    relocate(&mut text, code, address);
 
     let read_only = read_only_section(program, constants, tables, &table);
     let written = written_section(program, globals, slots, &imports, &table);
@@ -89,7 +97,7 @@ pub(crate) fn image(
         },
         Directory {
             index: 12, // the import address table
-            address: globals + start(program, slots),
+            address: globals,
             len: Import::SLOTS_BYTES,
         },
     ];
@@ -115,7 +123,9 @@ fn read_only_section(
     }
 }
 
-/// The program's globals, and among them the slots of its imports.
+/// The slots of the program's imports, which are its last global, then the
+/// rest of its globals. They may end in large buffers of zeros, which are left
+/// out of the file, and the loader fills in only slots that are in it.
 fn written_section(
     program: &Program,
     globals: usize,
@@ -123,23 +133,27 @@ fn written_section(
     imports: &[Import],
     table: &ImportTable,
 ) -> Section {
-    // The loader fills in only a table that is in the file, where each slot
-    // holds what its lookup does.
-    let mut bytes = program.globals().to_vec();
-    let table_start = start(program, slots);
+    let (others, slots) = program.globals().split_at(start(program, slots));
+    let mut bytes = [slots, others].concat();
+    let memory_len = bytes.len();
     for (at, import) in imports.iter().enumerate() {
-        let slot = table_start + import.slot();
+        // Each slot first holds what its lookup does.
+        let slot = import.slot();
         bytes[slot..slot + 8].copy_from_slice(&table.bytes[at * 16..at * 16 + 8]);
     }
-    let initialized = bytes.iter().rposition(|&byte| byte != 0);
-    bytes.truncate(initialized.map_or(0, |last| last + 1));
+    let last = bytes.iter().rposition(|&byte| byte != 0).unwrap_or(0);
+    bytes.truncate((last + 1).max(slots.len()));
     Section {
         name: *b".data\0\0\0",
         flags: INITIALIZED | READ | WRITE,
         address: globals,
-        memory_len: program.globals().len(),
+        memory_len,
         bytes,
     }
+}
+
+fn slots_len(program: &Program, slots: DataId) -> usize {
+    program.globals().len() - start(program, slots)
 }
 
 fn start(program: &Program, data: DataId) -> usize {
@@ -147,16 +161,12 @@ fn start(program: &Program, data: DataId) -> usize {
 }
 
 /// Each displacement counts from the end of its own instruction.
-fn relocate(text: &mut Section, code: &Code, program: &Program, constants: usize, globals: usize) {
+fn relocate(text: &mut Section, code: &Code, address: impl Fn(DataId) -> usize) {
     for reloc in &code.relocs {
-        let base = match program.datum(reloc.data).origin {
-            Origin::Data => constants,
-            Origin::Globals => globals,
-        };
-        let to = base + start(program, reloc.data);
         let from = text.address + reloc.offset + 4;
-        // Both kinds of data follow the code.
-        let displacement = i32::try_from(to - from).expect("data within 2 GiB of the code");
+        // All data follows the code.
+        let distance = address(reloc.data) - from;
+        let displacement = i32::try_from(distance).expect("data within 2 GiB of the code");
         text.bytes[reloc.offset..reloc.offset + 4].copy_from_slice(&displacement.to_le_bytes());
     }
 }
