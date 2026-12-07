@@ -15,6 +15,7 @@ use runtime::copy_run;
 use runtime::define_after;
 use runtime::define_claims;
 use runtime::define_copies;
+use runtime::define_grow;
 use runtime::define_move;
 use runtime::define_own;
 use runtime::define_release;
@@ -118,10 +119,22 @@ enum Joining {
 /// Where a grown buffer puts the sequence it copies: at its end, with room
 /// before for what is put in front, or at its start, with room after for
 /// what follows.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Placed {
     AtEnd,
     AtStart,
+}
+
+impl Placed {
+    /// Only a sequence grown after itself is copied to the start of its
+    /// room, so the other routines of a layout share one move.
+    fn of(growth: Growth) -> Self {
+        if growth == Growth::Extend {
+            Self::AtStart
+        } else {
+            Self::AtEnd
+        }
+    }
 }
 
 fn key(element: &Packed) -> Key {
@@ -647,9 +660,7 @@ impl Library {
             let both = b.both(alone, |b| {
                 let capacity = b.load(Width::Word, buffer, Offset::Words(CAPACITY));
                 let end = b.binary(Binary::Add, start, len);
-                let past = b.binary(Binary::Add, end, one);
-                let short = b.compare(Relation::Less, capacity, past);
-                b.binary(Binary::Sub, one, short)
+                b.compare(Relation::Less, end, capacity)
             });
             let result = b.if_(
                 both,
@@ -996,6 +1007,8 @@ pub(super) fn append(
         moving: define_move(program, word_bits, config.word_access),
         giving: program.declare("seq.give", &[A, W, W, W], &[]),
         claiming: program.declare("seq.claim", &[A, W, W, W], &[]),
+        carrying: program.declare("seq.carry", &[A, W, A, W], &[]),
+        staling: program.declare("seq.stale", &[A, W, W], &[]),
     };
     define_release(program, runtime);
     define_claims(program, runtime);
@@ -1026,6 +1039,7 @@ fn define_growths(
     needed: impl IntoIterator<Item = (Growth, Packed, Option<DataId>)>,
 ) -> GrowthRoutines {
     let mut routines = BTreeMap::new();
+    let mut grows = BTreeMap::new();
     let mut joins: Vec<Packed> = Vec::new();
     for (growth, element, descriptor) in needed {
         let growths: &[Growth] = if growth == Growth::Join {
@@ -1041,16 +1055,16 @@ fn define_growths(
             if routines.contains_key(&key) {
                 continue;
             }
-            let id = define_growth(
-                program,
-                growth,
-                ElementLayout {
-                    element: &element,
-                    descriptor,
-                },
-                runtime,
-                routines.len(),
-            );
+            let layout = ElementLayout {
+                element: &element,
+                descriptor,
+            };
+            let n = routines.len();
+            let grow = *grows
+                .entry((Placed::of(growth), key.1.clone()))
+                .or_insert_with(|| declare_grow(program, growth, layout, runtime, n));
+            let numbered = Numbered { n, grow };
+            let id = define_growth(program, growth, layout, runtime, numbered);
             routines.insert(key, id);
         }
     }
@@ -1090,32 +1104,50 @@ fn define_joins(program: &mut Program, library: &mut Library, joins: &[Packed]) 
     }
 }
 
-fn define_growth(
+fn declare_grow(
     program: &mut Program,
     growth: Growth,
     layout: ElementLayout<'_>,
     runtime: Runtime,
     n: usize,
 ) -> FunctionId {
+    let id = program.declare(&format!("seq.grow.{n}"), &[A, W, W, W], &[A]);
+    define_grow(program, id, layout, runtime, Placed::of(growth));
+    id
+}
+
+/// A growth routine's number, and what it calls for a larger buffer.
+struct Numbered {
+    n: usize,
+    grow: FunctionId,
+}
+
+fn define_growth(
+    program: &mut Program,
+    growth: Growth,
+    layout: ElementLayout<'_>,
+    runtime: Runtime,
+    Numbered { n, grow }: Numbered,
+) -> FunctionId {
     match growth {
         Growth::Push => {
             let id = program.declare(&format!("seq.reserve.{n}"), &[A, W, W], &[A]);
-            define_reserve(program, id, layout, runtime);
+            define_reserve(program, id, layout, runtime, grow);
             id
         }
         Growth::Prepend => {
             let id = program.declare(&format!("seq.room.{n}"), &[A, W, W, W], &[A]);
-            define_room(program, id, layout, runtime);
+            define_room(program, id, layout, runtime, grow);
             id
         }
         Growth::Extend => {
             let id = program.declare(&format!("seq.after.{n}"), &[A, W, W, W], &[A]);
-            define_after(program, id, layout, runtime);
+            define_after(program, id, layout, runtime, grow);
             id
         }
         Growth::Replace => {
             let id = program.declare(&format!("seq.own.{n}"), &[A, W, W, W], &[A]);
-            define_own(program, id, layout, runtime);
+            define_own(program, id, layout, runtime, grow);
             id
         }
         Growth::Join => unreachable!("the join routine must be built from its callees"),
