@@ -70,21 +70,20 @@ fn hosts_in_tier_agree() {
     }
 }
 
-/// The standard package's tests do not reach the expectations of what hosts
+/// The standard package's tests do not reach the expectations of what targets
 /// share, such as the poller's bookkeeping, or of how each system lays out what
 /// it reads and writes.
 #[test]
-fn host_module_expectations_hold() {
+fn target_expectations_hold() {
     let standard = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/std");
     for module in [
-        "hosts/common.fn",
-        "hosts/polling.fn",
-        "hosts/windows.fn",
-        "systems/x86_64-linux.fn",
+        "shared/shared.fn",
+        "x86_64-linux/host.fn",
+        "x86_64-windows/text.fn",
     ] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
             .args(["test"])
-            .arg(standard.join(module))
+            .arg(standard.join("targets").join(module))
             .env("FAUN_STD", &standard)
             .output()
             .unwrap();
@@ -94,5 +93,24 @@ fn host_module_expectations_hold() {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+}
+
+/// These modules need their own target's `system`, so they cannot be in the
+/// package the targets share, and each target has a copy.
+#[test]
+fn copied_target_modules_agree() {
+    let targets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/std/targets");
+    for module in ["streams.fn", "clocks.fn", "entropy.fn", "network.fn"] {
+        let copies: Vec<_> = TARGETS
+            .iter()
+            .map(|target| targets.join(target).join(module))
+            .filter(|path| path.exists())
+            .map(|path| (std::fs::read_to_string(&path).unwrap(), path))
+            .collect();
+        assert!(copies.len() > 1, "{module} is copied");
+        for (text, path) in &copies[1..] {
+            assert!(text == &copies[0].0, "{} differs", path.display());
+        }
     }
 }

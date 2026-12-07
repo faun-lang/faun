@@ -43,11 +43,12 @@ main!(host) -> (
 ## Host
 
 `main!` is passed the program's one `Host`, and is `Host -> []` whether or
-not it says so. `Host`'s constructor is private to the target's host
-module, mounted at `std.host`, so no program can make one. Every effect is
+not it says so. The target's package says that in Faun, with a `start!` that
+passes `main!` a `Host`. `Host`'s constructor is private to that package, whose
+root is mounted at `std.host`, so no program can make one. Every effect is
 a method of `Host` or of something reached from it: `host.stdout`,
 `host.stdin`, `host.stderr` and `host.files`, each a value of its own type
-that can be forwarded alone. `host.args` is an ordinary field.
+that can be forwarded alone. `host.args` is read as a field is.
 
 ```ruby ignore
 main!(host) -> (
@@ -58,8 +59,8 @@ main!(host) -> (
 
 (`crates/frontend/examples/files/copy.fn`.) `copy!` can open files and write
 to standard output, and nothing else. A definition with no clauses, whose
-answer the target supplies, may be written only in the target's system
-module, which the host's modules are written over.
+answer the target supplies, may be written only in the target's own
+package.
 
 Effects run in the order written. Barb, the core every program is lowered
 to, keeps the order and number of calls to any bodyless definition whose name

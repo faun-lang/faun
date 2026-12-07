@@ -1,4 +1,4 @@
-import hosts.common {Instant.*, Change.*, readable, writable}
+import types {Instant.*, Change.*, readable, writable}
 
 export {Pending.*, Polling, Step.*, polling, watching, watch_handle, registered, enrolled, pend, unpend, spent, fresh, reported, timed, busy_fds, poller_step, poller_due, nanos}
 
@@ -7,7 +7,7 @@ export {Pending.*, Polling, Step.*, polling, watching, watch_handle, registered,
 # `Polling` beside its own handle, registers each descriptor once,
 # edge-triggered for reading and writing, tells it what the kernel reports,
 # and asks `poller_step` what next; doing it, asking the kernel which
-# descriptors are ready, and making the events are `network.fn`'s.
+# descriptors are ready, and making the events are each target's `network.fn`'s.
 #
 # Each descriptor's slot keeps what the kernel last said of it. An
 # operation is done at once where its descriptor is ready the way it waits,

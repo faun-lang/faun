@@ -1,4 +1,4 @@
-import hosts.common {Instant.*}
+import shared.types {Instant.*}
 import system {clock!, sleep!, outcome, is_passing}
 
 export {WallClock.*, Monotonic.*}

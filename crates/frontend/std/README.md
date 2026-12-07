@@ -349,15 +349,13 @@ a float's division by zero answers an infinity, or NaN for `0.0 / 0.0`, as above
 
 The structural empty variant type `[]` is the uninhabited result used by
 applications; it needs no blessed standard-library name. `Never` remains an
-ordinary available constructor spelling. Each target has its own host module,
-`hosts/<target>.fn`, mounted at `std.host`, over a system module,
-`systems/<target>.fn`, which only the host's modules import, as `system`.
-The system module holds everything that differs between systems: what the
-system provides, and what its flags and error numbers mean. What is built on
-that is shared: `hosts/streams.fn` has the streams and files,
-`hosts/clocks.fn` and `hosts/entropy.fn` theirs, `hosts/network.fn` sockets and
-the poller, and `hosts/common.fn` the types. Each of the targets with streams
-declares:
+ordinary available constructor spelling. Each target is a package, `targets/<target>`,
+whose root, `host.fn`, is mounted at `std.host`. Its `system.fn` holds what the
+system provides and what its flags and error numbers mean, and the modules between
+are built on that: `streams.fn` has the streams and files, `clocks.fn` and
+`entropy.fn` theirs, and `network.fn` sockets and the poller. What needs nothing of
+a system is in `targets/shared`, which each depends on. Each of the targets with
+streams declares:
 
 ```
 Host : [Host].(
@@ -888,11 +886,12 @@ was run with as text, its own name first, so
 with an error where it reads `args` and one is not valid text.
 `host.argument_count` is how many there are, and reads none of them. The system
 provides only that and a byte of an argument, or on Windows a unit of the command
-line, and the rest is Faun in `hosts/arguments.fn` and `hosts/windows.fn`. A
+line, and the rest is Faun in `targets/shared/arguments.fn` and the Windows target's
+`text.fn`. A
 program that reads no arguments has none of it.
 
 A definition without clauses is one the target provides, by its spelling
-alone. Only the system module may leave one so: written in any other module, as
+alone. Only a target's package may leave one so: written in any other, as
 a program's own `write!`, it would reach the routine at whatever type it
 claimed, and is refused. `Host` is the authority a program needs to ask for an
 effect, not what orders them: its effects happen in the order they are written.

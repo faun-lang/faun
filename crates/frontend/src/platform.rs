@@ -28,8 +28,7 @@ impl From<bool> for DebugMode {
 }
 
 impl Platform {
-    /// The target's host module is `hosts/<name>.fn` in the standard package,
-    /// and its system module `systems/<name>.fn`.
+    /// The target's package is `targets/<name>` beside the standard one.
     #[must_use]
     pub fn new(name: impl Into<String>, consuming: impl IntoIterator<Item = String>) -> Self {
         Self {

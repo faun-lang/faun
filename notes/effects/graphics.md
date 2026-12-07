@@ -2,7 +2,7 @@
 
 **Status: brainstorm, but for one native contract.** The Nintendo
 Entertainment System's picture and controller are built, as
-`hosts/mos6502-nes.fn`; see [native contracts](#4-native-target-specific-contracts).
+`targets/mos6502-nes/host.fn`; see [native contracts](#4-native-target-specific-contracts).
 Nothing else exists yet. Graphics is where "portable" and
 "efficient" pull hardest in opposite directions, so the proposal is layered.
 Each layer is its own optional contract, and a program that uses a lower layer
@@ -202,7 +202,7 @@ play!(ppu, pad, game) -> (
   runs, the pictures and the colours, are passed over as lists, since
   those lie in the cartridge and cost nothing to make.
 - **The target implements three routines**, `poke!`, `peek!` and
-  `frame_shown!`, behind a token only the host module makes. Everything a
+  `frame_shown!`, which only the target's package can call. Everything a
   program calls is Faun written over those, which is where the weak
   primitive and the strong guarantee divide here. `host.bus` offers the
   registers themselves, but not the program's memory, for what the host

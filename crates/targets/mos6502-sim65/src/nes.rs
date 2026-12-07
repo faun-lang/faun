@@ -3,7 +3,7 @@
 //! The cartridge is 32 KiB of read-only memory at `$8000`, and its pictures
 //! are in memory the program fills, so a game is one file. The host module
 //! reads the cartridge's own bytes by address, so the addresses from `READY`
-//! on must match what `hosts/mos6502-nes.fn` names.
+//! on must match what `targets/mos6502-nes/host.fn` names.
 //!
 //! The picture may change only while it is not being drawn, a little over
 //! two thousand cycles sixty times a second, and a program cannot count

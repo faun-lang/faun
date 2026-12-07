@@ -1,10 +1,10 @@
 # Connections, and a poller to wait on many of them at once, over what the
 # system provides.
 
-import hosts.common {Chunk, Address, CloseError, BindError, AcceptError, ReceiveError, SendError, PollError, readable, writable}
-import hosts.clocks {Monotonic.*}
-import hosts.polling {Pending.*, Polling, Step.*, polling, watching, watch_handle, registered, enrolled, pend, unpend, spent, fresh, reported, timed, busy_fds, poller_step, poller_due, nanos}
-import hosts.streams {filled}
+import shared.types {Chunk, Address, CloseError, BindError, AcceptError, ReceiveError, SendError, PollError, readable, writable}
+import clocks {Monotonic.*}
+import shared.polling {Pending.*, Polling, Step.*, polling, watching, watch_handle, registered, enrolled, pend, unpend, spent, fresh, reported, timed, busy_fds, poller_step, poller_due, nanos}
+import shared.streams {filled}
 import system {Handle, open_socket!, outcome, bind_error, reuse!, sockaddr, close_error, accept!, accepts_again, accept_error, send_error, longest_read, receive_error, open_poller!, register!, catch_stops!, release_stops!, changes!, would_wait}
 
 export {Listen.*, TcpListener, TcpStream, Signals.*, Source.*, Event.*, Poller, start_poller!}
