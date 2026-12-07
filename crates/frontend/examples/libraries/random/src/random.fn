@@ -19,8 +19,8 @@ Pcg32 : U64.(
 
   # A generator seeded from 8 bytes `entropy` draws, its whole state, so no
   # two runs are alike: `Pcg32.from_entropy!(host.entropy)`.
-  from_entropy! : e -> Result(Pcg32, error) where
-    e.bytes! : (e, Nat) -> Result(List(U8), error)
+  from_entropy! : e => Result(Pcg32, error) where
+    e.bytes! : (e, Nat) => Result(List(U8), error)
   from_entropy!(entropy) -> (
     drawn = entropy.bytes!(8)
     bytes = drawn?

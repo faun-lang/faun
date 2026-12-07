@@ -6,5 +6,5 @@ f(n) -> if (
   n > 2
 ) then n else 0
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(0)

@@ -17,7 +17,7 @@ step(w, i) -> (
   else {x: w.x, y: (w.y + 999) % 1000, heading: heading, steps: w.steps + 1}
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   w = List.range(n).fold({x: 0, y: 0, heading: 0, steps: 0}, step)

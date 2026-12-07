@@ -9,5 +9,5 @@ f(r) -> g(r is (
   Err(_) return 0
 ))
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(0)

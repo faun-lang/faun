@@ -1,6 +1,6 @@
 import std.host {Host}
 
-say! : Str -> {}
+say! : Str => {}
 say!(_) -> {}
 
 go : List(Str) -> {}
@@ -9,5 +9,5 @@ go(xs) -> (
   {}
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(0)

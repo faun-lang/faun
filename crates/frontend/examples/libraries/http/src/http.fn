@@ -371,14 +371,14 @@ Step : [Listening, Reading(List(U8)), Writing(List(U8), Bool, List(U8)), Stoppin
 # last request left and a status, zero, so the program may save what it
 # holds before it finishes. A second asking while it does stops it there
 # and then. A failure to listen returns the state it was passed and 1.
-serve! : (Host, Address, app, (app, Request) -> (app, Response)) -> (app, U8)
+serve! : (Host, Address, app, (app, Request) => (app, Response)) => (app, U8)
 serve!(host, address, app, route!) -> (
   bound = host.listen.bind!(address)
   polling = Poller.open!(host)
   started!(host, (bound, polling), app, route!)
 )
 
-started! : (Host, (Result(TcpListener, BindError), Result(Poller(Step), WatchError)), app, (app, Request) -> (app, Response)) -> (app, U8)
+started! : (Host, (Result(TcpListener, BindError), Result(Poller(Step), WatchError)), app, (app, Request) => (app, Response)) => (app, U8)
 started!(host, (Ok(listener), Ok(poller)), app, route!) -> (
   watching = poller.add!(Accept(listener, Listening))
   guarded = watching.add!(Interrupt(host.signals, Stopping))
@@ -406,7 +406,7 @@ started!(host, (Err(error), Err(_)), app, _) -> (
 # it serves.
 Turn(app) : [Running(Poller(Step), app), Stopped(app, U8)]
 
-loop! : (Turn(app), (app, Request) -> (app, Response)) -> (app, U8)
+loop! : (Turn(app), (app, Request) => (app, Response)) => (app, U8)
 loop!(Stopped(app, status), _) -> (app, status)
 loop!(Running(poller, app), route!) -> (
   event = poller.wait!()
@@ -414,7 +414,7 @@ loop!(Running(poller, app), route!) -> (
   loop!(next, route!)
 )
 
-handled! : (Next(Step), app, (app, Request) -> (app, Response)) -> Turn(app)
+handled! : (Next(Step), app, (app, Request) => (app, Response)) => Turn(app)
 handled!(Empty(poller), app, _) -> (
   _ = poller.close!()
   Stopped(app, 0)
@@ -441,17 +441,17 @@ handled!(Fired(poller, Sent(stream, _, _)), app, route!) -> dropped!(poller, str
 handled!(Fired(poller, Timer(_)), app, route!) -> Running(poller, app)
 
 # Done with a connection: it closed, failed, or said nothing in time.
-dropped! : (Poller(Step), TcpStream, app, (app, Request) -> (app, Response)) -> Turn(app)
+dropped! : (Poller(Step), TcpStream, app, (app, Request) => (app, Response)) => Turn(app)
 dropped!(poller, stream, app, route!) -> (
   _ = stream.close!()
   Running(poller, app)
 )
 
 # Answer the request `bytes` begin with, once all of it has come.
-answer! : (Poller(Step), TcpStream, List(U8), app, (app, Request) -> (app, Response)) -> Turn(app)
+answer! : (Poller(Step), TcpStream, List(U8), app, (app, Request) => (app, Response)) => Turn(app)
 answer!(poller, stream, bytes, app, route!) -> responded!(poller, stream, parse(bytes), (bytes, app), route!)
 
-responded! : (Poller(Step), TcpStream, Parsed, (List(U8), app), (app, Request) -> (app, Response)) -> Turn(app)
+responded! : (Poller(Step), TcpStream, Parsed, (List(U8), app), (app, Request) => (app, Response)) => Turn(app)
 responded!(poller, stream, Incomplete, (bytes, app), route!) -> (
   reading = poller.add!(Receive(stream, read_size, idle, Reading(bytes)))
   Running(reading, app)
@@ -471,7 +471,7 @@ responded!(poller, stream, Complete(request, after), (_, app), route!) -> (
 
 # What is left to write after a send: more of it, or the next request on
 # a connection kept open, or nothing and the connection closed.
-wrote! : (Poller(Step), TcpStream, (List(U8), Bool, List(U8)), app, (app, Request) -> (app, Response)) -> Turn(app)
+wrote! : (Poller(Step), TcpStream, (List(U8), Bool, List(U8)), app, (app, Request) => (app, Response)) => Turn(app)
 wrote!(poller, stream, ([], True, after), app, route!) -> answer!(poller, stream, after, app, route!)
 wrote!(poller, stream, ([], False, _), app, route!) -> dropped!(poller, stream, app, route!)
 wrote!(poller, stream, (rest, alive, after), app, route!) -> (

@@ -5,16 +5,16 @@ export {exit!, peek8!, peek16!, peek32!, poke8!, poke16!, poke32!, wait_interrup
 
 # Stop with `status`, which stays in memory where a test reads it, and restart
 # the board in its loader.
-exit! : U8 -> []
+exit! : U8 => []
 
 # What is at any address that is a multiple of its width, so the host's module
 # checks what a program asks for.
-peek8! : U32 -> U8
-peek16! : U32 -> U16
-peek32! : U32 -> U32
-poke8! : (U32, U8) -> {}
-poke16! : (U32, U16) -> {}
-poke32! : (U32, U32) -> {}
+peek8! : U32 => U8
+peek16! : U32 => U16
+peek32! : U32 => U32
+poke8! : (U32, U8) => {}
+poke16! : (U32, U16) => {}
+poke32! : (U32, U32) => {}
 
 # Sleep until an interrupt is pending, and return at once if one is.
-wait_interrupt! : {} -> {}
+wait_interrupt! : {} => {}

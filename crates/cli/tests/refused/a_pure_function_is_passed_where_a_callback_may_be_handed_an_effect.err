@@ -1,0 +1,7 @@
+error: this function cannot take the effect it is passed
+  --> a_pure_function_is_passed_where_a_callback_may_be_handed_an_effect.fn:11:9
+   |
+11 |   hand!(pure, |_| {})
+   |         ^^^^ `hand!` passes it an effect
+   |
+   = note: only a parameter whose type has `=>` takes an effect

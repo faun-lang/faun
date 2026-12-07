@@ -13,14 +13,14 @@ Listen : [Listen].(
   # It may take the address again while connections a listener there
   # before it closed are still winding down, as a server restarted at
   # once wants.
-  bind! : (Listen, Address) -> Result(TcpListener, BindError)
+  bind! : (Listen, Address) => Result(TcpListener, BindError)
   bind!(_, address) -> (
     opened = open_socket!(address)
     bound!(address, opened)
   )
 )
 
-bound! : (Address, Result(Handle, Nat)) -> Result(TcpListener, BindError)
+bound! : (Address, Result(Handle, Nat)) => Result(TcpListener, BindError)
 bound!(_, Err(code)) -> Err(bind_error(code))
 bound!(address, Ok(socket)) -> (
   reused = reuse!(socket)
@@ -29,7 +29,7 @@ bound!(address, Ok(socket)) -> (
   settled!(socket, outcome(reused).and_then(|_| outcome(named)).and_then(|_| outcome(listening)))
 )
 
-settled! : (Handle, Result(Nat, Nat)) -> Result(TcpListener, BindError)
+settled! : (Handle, Result(Nat, Nat)) => Result(TcpListener, BindError)
 settled!(socket, Ok(_)) -> Ok(TcpListener(socket, Unwatched))
 settled!(socket, Err(code)) -> (
   socket.close!()
@@ -48,7 +48,7 @@ is_watched(Unwatched) -> False
 TcpListener : [TcpListener(Handle, Watched)].(
   # The next connection, waiting for one where none has come, or `WouldWait`
   # where the listener is watched.
-  accept! : TcpListener -> Result(TcpStream, AcceptError)
+  accept! : TcpListener => Result(TcpStream, AcceptError)
   accept!(TcpListener(socket, _)) -> accepting!(socket)
 
   # A number that nothing else open has.
@@ -59,11 +59,11 @@ TcpListener : [TcpListener(Handle, Watched)].(
   is_watched(TcpListener(_, watched)) -> is_watched(watched)
 
   # Done with it: no more connections are taken.
-  close! : TcpListener -> Result({}, CloseError)
+  close! : TcpListener => Result({}, CloseError)
   close!(TcpListener(socket, _)) -> closing!(socket)
 )
 
-closing! : Handle -> Result({}, CloseError)
+closing! : Handle => Result({}, CloseError)
 closing!(handle) -> (
   closed = handle.close!()
   outcome(closed).map_ok(|_| {}).map_err(close_error)
@@ -71,13 +71,13 @@ closing!(handle) -> (
 
 # The next connection, or an error, asking again where a connection was given
 # up before it was taken or a signal came first.
-accepting! : Handle -> Result(TcpStream, AcceptError)
+accepting! : Handle => Result(TcpStream, AcceptError)
 accepting!(socket) -> (
   accepted = accept!(socket)
   taken!(socket, accepted)
 )
 
-taken! : (Handle, Result(Handle, Nat)) -> Result(TcpStream, AcceptError)
+taken! : (Handle, Result(Handle, Nat)) => Result(TcpStream, AcceptError)
 taken!(_, Ok(stream)) -> Ok(TcpStream(stream, Unwatched))
 taken!(socket, Err(code)) if accepts_again(code) -> accepting!(socket)
 taken!(_, Err(code)) -> Err(accept_error(code))
@@ -89,19 +89,19 @@ TcpStream : [TcpStream(Handle, Watched)].(
   # where none have, or `End` where the peer has closed its side. Asked
   # for none, it returns none and asks the system nothing. Where the connection
   # is watched, it returns `WouldWait` rather than wait.
-  receive! : (TcpStream, Nat) -> Result(Chunk, ReceiveError)
+  receive! : (TcpStream, Nat) => Result(Chunk, ReceiveError)
   receive!(TcpStream(socket, _), count) -> received!(socket, count)
 
   # Some of `bytes`, from the first, waiting for room where there is none, or
   # `WouldWait` where the connection is watched: how many went.
-  send! : (TcpStream, List(U8)) -> Result(Nat, SendError)
+  send! : (TcpStream, List(U8)) => Result(Nat, SendError)
   send!(TcpStream(socket, _), bytes) -> (
     went = socket.write!(bytes)
     outcome(went).map_err(send_error)
   )
 
   # All of `bytes`.
-  send_all! : (TcpStream, List(U8)) -> Result({}, SendError)
+  send_all! : (TcpStream, List(U8)) => Result({}, SendError)
   send_all!(stream, bytes) -> send_everything!(stream, bytes, 0)
 
   # A number that nothing else open has.
@@ -112,11 +112,11 @@ TcpStream : [TcpStream(Handle, Watched)].(
   is_watched(TcpStream(_, watched)) -> is_watched(watched)
 
   # Done with it: the peer reads the end of what was sent.
-  close! : TcpStream -> Result({}, CloseError)
+  close! : TcpStream => Result({}, CloseError)
   close!(TcpStream(socket, _)) -> closing!(socket)
 )
 
-received! : (Handle, Nat) -> Result(Chunk, ReceiveError)
+received! : (Handle, Nat) => Result(Chunk, ReceiveError)
 received!(_, 0) -> Ok(Data([]))
 received!(socket, count) -> (
   (bytes, answer) = socket.read!(longest_read - (longest_read - count))
@@ -132,13 +132,13 @@ Signals : [Signals]
 # until it answers `WouldWait`, and then wait for the next report.
 Watcher : [Watcher(Handle)].(
   # Watch a socket, until it is closed. Each is reported by its `id`.
-  watch_listener! : (Watcher, TcpListener) -> TcpListener
+  watch_listener! : (Watcher, TcpListener) => TcpListener
   watch_listener!(Watcher(watcher), TcpListener(socket, _)) -> (
     register!(watcher, socket)
     TcpListener(socket, Watched)
   )
 
-  watch_stream! : (Watcher, TcpStream) -> TcpStream
+  watch_stream! : (Watcher, TcpStream) => TcpStream
   watch_stream!(Watcher(watcher), TcpStream(socket, _)) -> (
     register!(watcher, socket)
     TcpStream(socket, Watched)
@@ -146,22 +146,22 @@ Watcher : [Watcher(Handle)].(
 
   # Report that the program is asked to stop, which then does not stop it, until
   # what this returns is closed.
-  watch_stops! : (Watcher, Signals) -> Result(Stops, WatchError)
+  watch_stops! : (Watcher, Signals) => Result(Stops, WatchError)
   watch_stops!(Watcher(watcher), _) -> (
     caught = catch_stops!(watcher)
     caught.map_err(|code| Other(code))
   )
 
   # What changed, waiting `timeout` at most for something.
-  wait! : (Watcher, Duration) -> List(Change)
+  wait! : (Watcher, Duration) => List(Change)
   wait!(Watcher(watcher), timeout) -> changes!(watcher, milliseconds(timeout))
 
   # Done with it. Nothing it watched is closed.
-  close! : Watcher -> Result({}, CloseError)
+  close! : Watcher => Result({}, CloseError)
   close!(Watcher(watcher)) -> closing!(watcher)
 )
 
-start_watcher! : {} -> Result(Watcher, WatchError)
+start_watcher! : {} => Result(Watcher, WatchError)
 start_watcher!(_) -> (
   opened = open_watcher!({})
   opened_watcher(opened)

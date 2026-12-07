@@ -76,7 +76,7 @@ fn diverging_branch_closes_file() {
         "never-answers",
         "import std.host {Host, Mode.*}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            opened = host.files.open!(\"a.txt\", Overwrite)
            opened is (
@@ -108,13 +108,13 @@ fn if_closes_file_once() {
         "both-branches",
         "import std.host {Host, Files, IoError, Mode.*}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            ran = program!(host.files, host.args.len())
            host.exit!(if ran == Ok(1) then 0 else 1)
          )
 
-         program! : (Files, Nat) -> Result(Nat, IoError)
+         program! : (Files, Nat) => Result(Nat, IoError)
          program!(files, n) -> (
            file = files.open!(\"a.txt\", Overwrite)?
            closed = if n == 0 then file.close!() else file.close!()
@@ -139,7 +139,7 @@ fn fileless_value_needs_no_close() {
         "nothing-held",
         "import std.host {Host, File, IoError, Mode.*}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            opened = host.files.open!(\"a.txt\", Overwrite)
            other = host.files.open!(\"b.txt\", Overwrite)
@@ -149,7 +149,7 @@ fn fileless_value_needs_no_close() {
            host.exit!(U8.of_nat(none + some + shut))
          )
 
-         close_all! : List(Result(File, IoError)) -> Nat
+         close_all! : List(Result(File, IoError)) => Nat
          close_all!([]) -> 0
          close_all!([opened, *files]) -> (
            opened is Ok(file) else return close_all!(files)
@@ -158,7 +158,7 @@ fn fileless_value_needs_no_close() {
            rest + 1
          )
 
-         shut! : (Result(File, IoError), Bool) -> Nat
+         shut! : (Result(File, IoError), Bool) => Nat
          shut!(opened, quiet) -> (
            pair = (opened, quiet)
            pair is ((Err(_), _) | (_, True) | (_, False)) else return 9
@@ -183,7 +183,7 @@ fn consumes_record_fields() {
         "record-fields",
         "import std.host {Host, File, IoError, Mode.*}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            a = host.files.open!(\"a.txt\", Overwrite)
            b = host.files.open!(\"b.txt\", Overwrite)
@@ -193,7 +193,7 @@ fn consumes_record_fields() {
            host.exit!(U8.of_nat(wrote + closed + pair.count))
          )
 
-         done! : Result(File, IoError) -> Nat
+         done! : Result(File, IoError) => Nat
          done!(Ok(file)) -> (
            wrote = file.write_all!([104, 105])
            closed = file.close!()
@@ -218,13 +218,13 @@ fn lends_fake_to_generic() {
         "import std.host {Host, File, Mode.*}
 
          Logged : [Logged(File)].(
-           write_all! : (Logged, List(U8)) -> Result(Nat, [Lost])
+           write_all! : (Logged, List(U8)) => Result(Nat, [Lost])
            write_all!(Logged(file), bytes) -> (
              wrote = file.write_all!(bytes)
              if wrote is Ok(n) then Ok(n) else Err(Lost)
            )
 
-           close! : Logged -> Nat
+           close! : Logged => Nat
            close!(Logged(file)) -> (
              closed = file.close!()
              if closed is Ok(_) then 0 else 1
@@ -237,7 +237,7 @@ fn lends_fake_to_generic() {
            Ok(n)
          )
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            opened = host.files.open!(\"log.txt\", Overwrite)
            if opened is Ok(file) then logging!(host, Logged(file)) else host.exit!(2)
@@ -269,14 +269,14 @@ fn rejects_zero_byte_name() {
         "nought-name",
         "import std.host {Host, File, IoError, Mode.*}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            opened = host.files.open!(\"bad\\0name\", Overwrite)
            status = shut!(opened)
            host.exit!(U8.of_nat(status))
          )
 
-         shut! : Result(File, IoError) -> Nat
+         shut! : Result(File, IoError) => Nat
          shut!(Ok(file)) -> (
            closed = file.close!()
            0

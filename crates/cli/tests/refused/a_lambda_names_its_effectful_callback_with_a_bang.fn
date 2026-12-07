@@ -1,0 +1,10 @@
+import std.host {Host}
+
+hand! : ((Str, Str => {}) => {}, Str => {}) => {}
+hand!(through!, say!) -> through!("a", say!)
+
+main! : Host => []
+main!(host) -> (
+  hand!(|word, say| say(word), |_| {})
+  host.exit!(0)
+)

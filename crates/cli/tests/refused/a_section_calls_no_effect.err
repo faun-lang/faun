@@ -4,5 +4,5 @@ error: this lambda cannot call the effect `shout!`
 6 | expect ["a"].map(.shout!()) == [{}]
   |                  ^^^^^^^^^
   |
-  = note: only a parameter whose name ends in `!` takes an effect
+  = note: only a parameter whose type has `=>` takes an effect
   = help: pass it to a definition with such a parameter, such as `List.each!`

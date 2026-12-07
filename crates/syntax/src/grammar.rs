@@ -11,10 +11,10 @@
 
 use super::ast::Item;
 use super::ast::{
-    Align, Arm, BinaryOp, Bound, Constraint, ConstructorDecl, Dependency, Export, ExportsDecl,
-    Exposure, Expr, ExprId, ExprKind, Field, HeaderDecl, HeaderField, HeaderKind, HeaderValue,
-    ImportDecl, Imported, Name, Numeral, NumeralKind, Pooled, Run, Span, StringPart, Tree, Type,
-    TypeField, TypeId, UnaryOp, Width,
+    Align, Arm, Arrow, BinaryOp, Bound, Constraint, ConstructorDecl, Dependency, Export,
+    ExportsDecl, Exposure, Expr, ExprId, ExprKind, Field, HeaderDecl, HeaderField, HeaderKind,
+    HeaderValue, ImportDecl, Imported, Name, Numeral, NumeralKind, Pooled, Run, Span, StringPart,
+    Tree, Type, TypeField, TypeId, UnaryOp, Width, WrittenArrow,
 };
 use super::error::{Advised, SyntaxError};
 use super::lex::{Kind, Token};
@@ -86,6 +86,7 @@ impl<T> Spanned<T> {
 
 struct ReadSignature<P> {
     parameters: P,
+    arrow: Option<WrittenArrow>,
     result: TypeId,
 }
 
@@ -843,7 +844,11 @@ impl Parser<'_> {
     }
 
     fn typed(&mut self) -> Parsed<Typed> {
-        let ReadSignature { parameters, result } = self.signature()?;
+        let ReadSignature {
+            parameters,
+            arrow,
+            result,
+        } = self.signature()?;
         let constraints = match self.peek() {
             Kind::KwWhere => Some(self.constraints()?),
             _ => None,
@@ -866,6 +871,7 @@ impl Parser<'_> {
         };
         Ok(Typed {
             parameters,
+            arrow,
             result,
             constraints,
             methods,
@@ -873,9 +879,14 @@ impl Parser<'_> {
     }
 
     fn signature(&mut self) -> Parsed<ReadSignature<Run<TypeId>>> {
-        let ReadSignature { parameters, result } = self.function()?;
+        let ReadSignature {
+            parameters,
+            arrow,
+            result,
+        } = self.function()?;
         Ok(ReadSignature {
             parameters: parameters.unwrap_or_default(),
+            arrow,
             result,
         })
     }
@@ -948,12 +959,17 @@ impl Parser<'_> {
             }
         };
         self.expect(Kind::Colon, "`:`")?;
-        let ReadSignature { parameters, result } = self.signature()?;
+        let ReadSignature {
+            parameters,
+            arrow,
+            result,
+        } = self.signature()?;
         Ok(Constraint::Member {
             span: variable.span().through(self.tree[result].span()),
             variable: name(variable),
             member: name(member),
             parameters,
+            arrow,
             result,
         })
     }
@@ -973,29 +989,38 @@ impl Parser<'_> {
         let start = self.current.span();
         Ok(match self.function()? {
             ReadSignature {
-                parameters: None,
-                result,
-            } => result,
-            ReadSignature {
                 parameters: Some(parameters),
+                arrow: Some(WrittenArrow { arrow, .. }),
                 result,
             } => self.tree.add_type(Type::Function {
                 span: start.through(self.tree[result].span()),
                 parameters,
+                arrow,
                 result,
             }),
+            ReadSignature { result, .. } => result,
         })
     }
 
     fn function(&mut self) -> Parsed<ReadSignature<Option<Run<TypeId>>>> {
         let operand = self.type_operand()?;
-        if self.eat(Kind::Arrow).is_none() {
-            self.note("`->`");
-            return Ok(ReadSignature {
-                parameters: None,
-                result: self.alone(operand)?,
-            });
-        }
+        let arrow = match self.peek() {
+            Kind::Arrow => Arrow::Pure,
+            Kind::FatArrow => Arrow::Effect,
+            _ => {
+                self.note("`->`");
+                self.note("`=>`");
+                return Ok(ReadSignature {
+                    parameters: None,
+                    arrow: None,
+                    result: self.alone(operand)?,
+                });
+            }
+        };
+        let arrow = WrittenArrow {
+            span: self.bump().span(),
+            arrow,
+        };
         let parameters = match operand {
             Operand::Listed { members, .. } => members,
             Operand::One(ty) => self.tree.run(&[ty]),
@@ -1003,6 +1028,7 @@ impl Parser<'_> {
         let result = self.type_operand()?;
         Ok(ReadSignature {
             parameters: Some(parameters),
+            arrow: Some(arrow),
             result: self.alone(result)?,
         })
     }
@@ -1501,7 +1527,7 @@ impl Parser<'_> {
             .items;
         self.expect(Kind::Bar, "`|`")?;
         let body = self.expr()?;
-        let patterns = lines::patterns(&mut self.tree, parameters, self.source)?;
+        let patterns = lines::parameters(&mut self.tree, None, parameters, self.source)?;
         let span = open.span().through(self.tree[body].span);
         Ok(self.add(span, ExprKind::Lambda(patterns, body)))
     }

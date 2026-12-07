@@ -15,7 +15,7 @@ package {
 import datetime {TimeZone, TimeZoneDatabase, Zoned}
 import std.host {Host}
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   names = host.args.drop(1).filter(|arg| !arg.starts_with("--dir="))
   dirs = host.args.filter(|arg| arg.starts_with("--dir=")).map(|arg| arg.drop_prefix("--dir="))
@@ -25,18 +25,18 @@ main!(host) -> (
   host.exit!(status)
 )
 
-opened! : (Host, List(Str)) -> Result(TimeZoneDatabase, [NotFound])
+opened! : (Host, List(Str)) => Result(TimeZoneDatabase, [NotFound])
 opened!(host, [dir, *_]) -> TimeZoneDatabase.from_dir!(host.files, dir)
 opened!(host, []) -> TimeZoneDatabase.system!(host.files)
 
-shown! : (Host, Result(TimeZoneDatabase, [NotFound]), Timestamp, List(Str)) -> U8
+shown! : (Host, Result(TimeZoneDatabase, [NotFound]), Timestamp, List(Str)) => U8
 shown!(host, Err(_), _, _) -> (
   host.println!("no time zone database found from here; run from / or pass --dir=PATH")
   1
 )
 shown!(host, Ok(db), now, names) -> each!(host, db, now, names.is_empty().select(["America/Toronto"], names))
 
-each! : (Host, TimeZoneDatabase, Timestamp, List(Str)) -> U8
+each! : (Host, TimeZoneDatabase, Timestamp, List(Str)) => U8
 each!(_, _, _, []) -> 0
 each!(host, db, now, [name, *rest]) -> (
   zone = db.get!(name)

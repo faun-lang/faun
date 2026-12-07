@@ -1,7 +1,7 @@
 error: mismatched types
  --> main_ends_by_leaving_rather_than_answering.fn:4:16
   |
-3 | main! : Host -> []
+3 | main! : Host => []
   |                 -- expected because of this return type
 4 | main!(host) -> host.println!("hi")
   |                ^^^^^^^^^^^^^^^^^^^ expected one type, found another

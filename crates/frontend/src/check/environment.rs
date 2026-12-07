@@ -1,5 +1,6 @@
 //! Collect declared types, signatures, and methods before checking clauses.
 
+use crate::ast::Arrow;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::Ty;
@@ -205,7 +206,7 @@ impl<'a> Checker<'a> {
             let ty = if fields.is_empty() {
                 result
             } else {
-                Ty::function(fields, result)
+                Ty::function(fields, Arrow::Pure, result)
             };
             self.constructors.insert(
                 constructor.name,
@@ -222,7 +223,7 @@ impl<'a> Checker<'a> {
             }
             if let View::Record(fields, _) = field.view() {
                 for (name, field_ty) in fields {
-                    let ty = Ty::function(vec![result], *field_ty);
+                    let ty = Ty::function(vec![result], Arrow::Pure, *field_ty);
                     self.fields.entry(*name).or_default().push(FieldImpl {
                         owner: data.name,
                         scheme: Scheme {
@@ -232,7 +233,7 @@ impl<'a> Checker<'a> {
                     });
                 }
             }
-            let ty = Ty::function(vec![field], result);
+            let ty = Ty::function(vec![field], Arrow::Pure, result);
             self.constructors.insert(
                 wrapper.constructor,
                 Scheme {
@@ -330,7 +331,7 @@ impl<'a> Checker<'a> {
             .map(|ty| self.surface_type(ty, variables))
             .collect();
         let result = self.surface_type(&signature.result, variables);
-        Ty::function(parameters, result)
+        Ty::function(parameters, signature.arrow, result)
     }
 
     pub(super) fn unsigned_methods(
@@ -475,7 +476,11 @@ impl<'a> Checker<'a> {
             View::Named(name, arguments) => Ty::named(name, all(self, arguments, variance)),
             View::Function(parameters, result) => {
                 let parameters = all(self, parameters, variance.reversed());
-                Ty::function(parameters, self.open_result_rows(result, variance))
+                Ty::function(
+                    parameters,
+                    ty.arrow(),
+                    self.open_result_rows(result, variance),
+                )
             }
             View::Variants(tags, tail) => {
                 let tags: Vec<_> = tags
@@ -515,11 +520,12 @@ impl<'a> Checker<'a> {
             }
             // Infer and generalize the hole after checking the clauses.
             h::Type::Hole => self.infer.fresh(),
-            h::Type::Function(parameters, result) => Ty::function(
+            h::Type::Function(parameters, arrow, result) => Ty::function(
                 parameters
                     .iter()
                     .map(|ty| self.surface_type(ty, variables))
                     .collect(),
+                *arrow,
                 self.surface_type(result, variables),
             ),
             // Quantify an explicit open tail independently.
@@ -571,7 +577,7 @@ impl<'a> Checker<'a> {
             }
             _ => false,
         };
-        let negates = |ty: Ty| ty == Ty::function(vec![int], int);
+        let negates = |ty: Ty| ty == Ty::function(vec![int], Arrow::Pure, int);
         let defined = |function: Symbol| self.values.get(&function).map(|scheme| scheme.ty);
         let missing = if !defined(self.prelude.int_from_nat).is_some_and(narrows) {
             "Int.from_nat : Nat -> Result(Int, e)"
@@ -599,9 +605,9 @@ fn misplaced_function(
         return None;
     }
     let span = match &signature.source {
-        h::SignatureSource::Written { parameters, result } => {
-            misplaced.map_or(*result, |at| parameters[at])
-        }
+        h::SignatureSource::Written {
+            parameters, result, ..
+        } => misplaced.map_or(*result, |at| parameters[at]),
         h::SignatureSource::Expect | h::SignatureSource::Implied => signature.span,
     };
     let ty = misplaced.map_or(&signature.result, |at| &signature.parameters[at]);

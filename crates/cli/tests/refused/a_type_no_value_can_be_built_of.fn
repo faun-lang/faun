@@ -6,5 +6,5 @@ Node : {file: File, next: Node}
 count : Node -> Nat
 count(_) -> 0
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(0)

@@ -1,6 +1,6 @@
 import std.host {Host}
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   ["a"].each!(|line| [host.println!(line)])
   host.exit!(0)

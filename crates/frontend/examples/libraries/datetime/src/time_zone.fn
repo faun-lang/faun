@@ -54,7 +54,7 @@ TimeZoneDatabase : [Database(Files, List(Str))].(
   # left off, since `Files` today rejects a name from the root: so the
   # system's database is found where a program runs from `/` and the
   # database's files are reached without a link out of it.
-  system! : Files -> Result(TimeZoneDatabase, [NotFound])
+  system! : Files => Result(TimeZoneDatabase, [NotFound])
   system!(files) -> (
     found = existing!(files, system_directories.flat_map(|dir| [dir, dir.drop_prefix("/")]), [])
     found is [_, *_] else return Err(NotFound)
@@ -62,7 +62,7 @@ TimeZoneDatabase : [Database(Files, List(Str))].(
   )
 
   # The database in `directory`, where it holds a `UTC` zone.
-  from_dir! : (Files, Str) -> Result(TimeZoneDatabase, [NotFound])
+  from_dir! : (Files, Str) => Result(TimeZoneDatabase, [NotFound])
   from_dir!(files, directory) -> (
     found = existing!(files, [directory], [])
     found is [_, *_] else return Err(NotFound)
@@ -78,7 +78,7 @@ TimeZoneDatabase : [Database(Files, List(Str))].(
   # any file is opened where it is empty, begins with `/`, or has an empty,
   # `.` or `..` part, or a byte that is not a letter, a digit or one of
   # `_-+/`.
-  get! : (TimeZoneDatabase, Str) -> Result(TimeZone, TzifError)
+  get! : (TimeZoneDatabase, Str) => Result(TimeZone, TzifError)
   get!(Database(files, dirs), name) -> (
     valid_name(name) else return Err(InvalidName)
     read = first_reading!(files, dirs, name)
@@ -99,7 +99,7 @@ expect !valid_name("/etc/passwd") & !valid_name("../x") & !valid_name("a//b") & 
 
 # Those of `candidates` that hold a `UTC` zone, in order, after `found`
 # backwards.
-existing! : (Files, List(Str), List(Str)) -> List(Str)
+existing! : (Files, List(Str), List(Str)) => List(Str)
 existing!(_, [], found) -> found.reverse()
 existing!(files, [dir, *rest], found) -> (
   opened = files.open!("${dir}/UTC", Read)
@@ -108,7 +108,7 @@ existing!(files, [dir, *rest], found) -> (
 )
 
 # The bytes of `name` in the first of `dirs` that has it.
-first_reading! : (Files, List(Str), Str) -> Result(List(U8), TzifError)
+first_reading! : (Files, List(Str), Str) => Result(List(U8), TzifError)
 first_reading!(_, [], _) -> Err(NotFound)
 first_reading!(files, [dir, *rest], name) -> (
   opened = files.open!("${dir}/${name}", Read)
@@ -278,7 +278,7 @@ first_change(tz, now, low, high) -> (
 )
 
 # What an opened file holds, and the file closed.
-contents! : Result(File, OpenError) -> Result(List(U8), TzifError)
+contents! : Result(File, OpenError) => Result(List(U8), TzifError)
 contents!(Ok(file)) -> (
   read = file.read_to_end!()
   _ = file.close!()

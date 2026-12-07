@@ -22,7 +22,7 @@ longest(limit) -> List.range(limit).drop(1).fold((1, 0), |(best, most), start| (
 expect steps(27, 0) == 111
 expect longest(10) == (9, 19)
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   limit = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   (start, count) = longest(limit)

@@ -5,7 +5,7 @@
 
 use rustc_hash::FxHashSet as HashSet;
 
-use crate::ast::{ImportDecl, Imported, Item, Span};
+use crate::ast::{Arrow, ImportDecl, Imported, Item, Span};
 use crate::check::{InferredScheme, Ty, View};
 use crate::context::Context;
 use crate::diagnostic::Diagnostic;
@@ -64,7 +64,7 @@ impl HostIds {
             h::Item::Signature(signature) if Some(signature.name) == self.start => Some(signature),
             _ => None,
         })?;
-        let [h::Type::Function(parameters, result)] = start.parameters.as_slice() else {
+        let [h::Type::Function(parameters, arrow, result)] = start.parameters.as_slice() else {
             return None;
         };
         Some(h::Item::Signature(h::SignatureDecl {
@@ -72,6 +72,7 @@ impl HostIds {
             name,
             spelling,
             parameters: parameters.clone(),
+            arrow: *arrow,
             result: (**result).clone(),
             source: h::SignatureSource::Implied,
             constraints: Vec::new(),
@@ -182,7 +183,7 @@ fn entry(name: Symbol, module: ModuleId, result: typed::Expr) -> typed::Function
         name,
         scheme: InferredScheme {
             variables: Vec::new(),
-            ty: Ty::function(Vec::new(), returns),
+            ty: Ty::function(Vec::new(), Arrow::Effect, returns),
             bounds: Vec::new(),
         },
         definition: typed::Definition::Body(vec![clause]),
@@ -274,7 +275,7 @@ mod tests {
     #[test]
     fn requires_entry_clause() {
         let fixture = Fixture::new("host");
-        let loaded = fixture.load_hosted(HOST, "import std.host {Host}\nmain! : Host -> []\n");
+        let loaded = fixture.load_hosted(HOST, "import std.host {Host}\nmain! : Host => []\n");
         let failure = Main::find_in(&loaded).unwrap_err();
         assert!(failure.message.contains("needs a clause"));
     }
@@ -322,7 +323,7 @@ mod tests {
     #[test]
     fn start_says_what_main_takes() {
         let fixture = Fixture::new("host");
-        let host = "export {Log}\nstart! : (Log -> Nat) -> Nat\nstart!(main!) -> main!(Log)\nLog : [Log].(\n  lines : Log -> Nat\n  lines(_) -> 3\n)\n";
+        let host = "export {Log}\nstart! : (Log => Nat) => Nat\nstart!(main!) -> main!(Log)\nLog : [Log].(\n  lines : Log -> Nat\n  lines(_) -> 3\n)\n";
         let entered = |source: &str| {
             let loaded = fixture.load_hosted(host, source);
             let main = Main::find_in(&loaded).unwrap().unwrap();
@@ -333,7 +334,7 @@ mod tests {
             start(&mut checked, &mut cx, &main).map(|_| ())
         };
         entered("main!(log) -> log.lines\n").unwrap();
-        let refused = entered("main! : Nat -> Nat\nmain!(n) -> n\n").unwrap_err();
-        assert!(refused.message.contains("`main! : Log -> Nat`"));
+        let refused = entered("main! : Nat => Nat\nmain!(n) -> n\n").unwrap_err();
+        assert!(refused.message.contains("`main! : Log => Nat`"));
     }
 }

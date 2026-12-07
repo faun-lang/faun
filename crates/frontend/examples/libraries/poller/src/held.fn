@@ -71,14 +71,14 @@ dug(Fork(a, b, c, d), key) -> (
 )
 
 # Close every value.
-close_all! : Held(a) -> {} where a.close! : a -> {}
+close_all! : Held(a) => {} where a.close! : a => {}
 close_all!(Held(rest)) -> close_tree!(rest)
 close_all!(Latest(_, value, rest)) -> (
   value.close!()
   close_tree!(rest)
 )
 
-close_tree! : Tree(a) -> {} where a.close! : a -> {}
+close_tree! : Tree(a) => {} where a.close! : a => {}
 close_tree!(Empty) -> {}
 close_tree!(Leaf(_, value)) -> value.close!()
 close_tree!(Fork(a, b, c, d)) -> (

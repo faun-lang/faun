@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 const ECHO_ONCE: &str =
     "import std.host {TcpListener, TcpStream, Ip, BindError, AcceptError, ReceiveError}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            port = U16.from_str(host.args.get(1).ok_or(\"\")).ok_or(0)
            bound = host.listen.bind!({ip: Ip.loopback, port})
@@ -23,7 +23,7 @@ const ECHO_ONCE: &str =
            host.exit!(status)
          )
 
-         served! : Result(TcpListener, BindError) -> U8
+         served! : Result(TcpListener, BindError) => U8
          served!(Err(_)) -> 1
          served!(Ok(listener)) -> (
            accepted = listener.accept!()
@@ -32,7 +32,7 @@ const ECHO_ONCE: &str =
            echoed
          )
 
-         echo! : Result(TcpStream, AcceptError) -> U8
+         echo! : Result(TcpStream, AcceptError) => U8
          echo!(Err(_)) -> 2
          echo!(Ok(stream)) -> (
            got = stream.receive!(1024)
@@ -41,7 +41,7 @@ const ECHO_ONCE: &str =
            replied
          )
 
-         reply! : (TcpStream, Result([Data(List(U8)), End], ReceiveError)) -> U8
+         reply! : (TcpStream, Result([Data(List(U8)), End], ReceiveError)) => U8
          reply!(stream, Ok(Data(bytes))) -> (
            sent = stream.send_all!(bytes)
            sent.is_ok().select(0, 3)
@@ -53,7 +53,7 @@ const ECHO_MANY: &str = "import std.host {TcpListener, Ip, BindError, WatchError
 
          Step : [Listening, Reading, Echoing]
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            port = U16.from_str(host.args.get(1).ok_or(\"\")).ok_or(0)
            bound = host.listen.bind!({ip: Ip.loopback, port})
@@ -62,7 +62,7 @@ const ECHO_MANY: &str = "import std.host {TcpListener, Ip, BindError, WatchError
            host.exit!(status)
          )
 
-         start! : (Result(TcpListener, BindError), Result(Poller(Step), WatchError)) -> U8
+         start! : (Result(TcpListener, BindError), Result(Poller(Step), WatchError)) => U8
          start!(Ok(listener), Ok(poller)) -> (
            watching = poller.add!(Accept(listener, Listening))
            served = serve!(Running(watching))
@@ -80,7 +80,7 @@ const ECHO_MANY: &str = "import std.host {TcpListener, Ip, BindError, WatchError
 
          Turn : [Running(Poller(Step)), Stopped(U8)]
 
-         serve! : Turn -> U8
+         serve! : Turn => U8
          serve!(Stopped(status)) -> status
          serve!(Running(poller)) -> (
            event = poller.wait!()
@@ -91,7 +91,7 @@ const ECHO_MANY: &str = "import std.host {TcpListener, Ip, BindError, WatchError
          within : Duration
          within = Duration.of_secs(1)
 
-         step! : Next(Step) -> Turn
+         step! : Next(Step) => Turn
          step!(Empty(poller)) -> (
            closed = poller.close!()
            Stopped(0)
@@ -127,14 +127,14 @@ const ECHO_MANY: &str = "import std.host {TcpListener, Ip, BindError, WatchError
 const TIMER: &str = "import std.host {Monotonic, Instant, WatchError, TcpStream, TcpListener}
          import poller {Poller, Source.*, Event.*, Next.*}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            polling = Poller.open!(host)
            status = timed!(host.monotonic, polling)
            host.exit!(status)
          )
 
-         timed! : (Monotonic, Result(Poller({}), WatchError)) -> U8
+         timed! : (Monotonic, Result(Poller({}), WatchError)) => U8
          timed!(_, Err(_)) -> 1
          timed!(clock, Ok(poller)) -> (
            start = clock.now!()
@@ -144,7 +144,7 @@ const TIMER: &str = "import std.host {Monotonic, Instant, WatchError, TcpStream,
            emptied!(fired, now.since(start) >= Duration.of_millis(30))
          )
 
-         emptied! : (Next({}), Bool) -> U8
+         emptied! : (Next({}), Bool) => U8
          emptied!(Fired(poller, Timer(_)), True) -> (
            next = poller.wait!()
            ended!(next)
@@ -159,7 +159,7 @@ const TIMER: &str = "import std.host {Monotonic, Instant, WatchError, TcpStream,
            3
          )
 
-         ended! : Next({}) -> U8
+         ended! : Next({}) => U8
          ended!(Empty(poller)) -> (
            closed = poller.close!()
            0
@@ -171,7 +171,7 @@ const TIMER: &str = "import std.host {Monotonic, Instant, WatchError, TcpStream,
          )
 
          # Whatever an event no test expects holds, closed.
-         dropped! : Event({}) -> {}
+         dropped! : Event({}) => {}
          dropped!(Accepted(listener, Ok(stream), _)) -> (
            a = stream.close!()
            b = listener.close!()
@@ -197,7 +197,7 @@ const TIMER: &str = "import std.host {Monotonic, Instant, WatchError, TcpStream,
 const REUSED_ID: &str = "import std.host {TcpListener, TcpStream, Ip, AcceptError}
          import poller {Poller, Source.*, Event.*, Next.*}
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            port = U16.from_str(host.args.get(1).ok_or(\"\")).ok_or(0)
            bound = host.listen.bind!({ip: Ip.loopback, port})
@@ -205,7 +205,7 @@ const REUSED_ID: &str = "import std.host {TcpListener, TcpStream, Ip, AcceptErro
            ready!(host, bound, opened)
          )
 
-         ready! : (Host, Result(TcpListener, b), Result(Poller({}), w)) -> []
+         ready! : (Host, Result(TcpListener, b), Result(Poller({}), w)) => []
          ready!(host, Ok(listener), Ok(poller)) -> (
            served = serve!(listener, poller, 100)
            _ = served.close!()
@@ -222,7 +222,7 @@ const REUSED_ID: &str = "import std.host {TcpListener, TcpStream, Ip, AcceptErro
          )
          ready!(host, Err(_), Err(_)) -> host.exit!(1)
 
-         serve! : (TcpListener, Poller({}), Nat) -> Poller({})
+         serve! : (TcpListener, Poller({}), Nat) => Poller({})
          serve!(_, poller, 0) -> poller
          serve!(listener, poller, left) -> (
            accepted = listener.accept!()
@@ -230,7 +230,7 @@ const REUSED_ID: &str = "import std.host {TcpListener, TcpStream, Ip, AcceptErro
            serve!(listener, next, left - 1)
          )
 
-         taken! : (Poller({}), Result(TcpStream, AcceptError)) -> Poller({})
+         taken! : (Poller({}), Result(TcpStream, AcceptError)) => Poller({})
          taken!(poller, Err(_)) -> poller
          taken!(poller, Ok(stream)) -> (
            waiting = poller.add!(Receive(stream, 64, Duration.of_secs(5), {}))
@@ -238,7 +238,7 @@ const REUSED_ID: &str = "import std.host {TcpListener, TcpStream, Ip, AcceptErro
            echoed!(next)
          )
 
-         echoed! : Next({}) -> Poller({})
+         echoed! : Next({}) => Poller({})
          echoed!(Fired(poller, Received(stream, Ok(Data(bytes)), _))) -> (
            _ = stream.send_all!(bytes)
            _ = stream.close!()

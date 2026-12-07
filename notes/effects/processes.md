@@ -50,11 +50,11 @@ Spec : {
 ## API
 
 ```faun
-Processes.spawn! : (Processes, Spec) -> Result(Child, SpawnError)
+Processes.spawn! : (Processes, Spec) => Result(Child, SpawnError)
 
 Child : [Child(Nat)].(
-  wait! : Child -> Result(Exit, [Other(Nat)])        # consumes
-  kill! : Child -> Result({}, [Other(Nat)])           # loans; wait! still required
+  wait! : Child => Result(Exit, [Other(Nat)])        # consumes
+  kill! : Child => Result({}, [Other(Nat)])           # loans; wait! still required
 )
 
 Exit : [Exited(U32), Signaled(U8)]
@@ -87,7 +87,7 @@ rediscovers this. The fix belongs in the host, because only the host can wait
 on two descriptors at once without a reactor:
 
 ```faun
-Processes.run! : (Processes, Spec, List(U8)) -> Result(Output, SpawnError)
+Processes.run! : (Processes, Spec, List(U8)) => Result(Output, SpawnError)
 Output : {exit: Exit, stdout: List(U8), stderr: List(U8)}
 ```
 
@@ -130,7 +130,7 @@ included and no background thread.
 `exec!` replaces the current program, so its success type is the empty `[]`:
 
 ```faun
-exec! : (Host, Spec) -> Result([], SpawnError)
+exec! : (Host, Spec) => Result([], SpawnError)
 ```
 
 It returns only on failure. A linear resource may not still be live at the

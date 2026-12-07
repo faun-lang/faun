@@ -59,11 +59,11 @@ alone.
 
 ```faun
 Stdin : [Stdin].(
-  read! : (Stdin, Nat) -> Result([Data(List(U8)), End], ReadError)
+  read! : (Stdin, Nat) => Result([Data(List(U8)), End], ReadError)
 )
 
 Stdout : [Stdout].(
-  write! : (Stdout, List(U8)) -> Result(Nat, WriteError)
+  write! : (Stdout, List(U8)) => Result(Nat, WriteError)
 )
 ```
 
@@ -133,12 +133,12 @@ terminal:
 ```faun
 Terminal : [Terminal].(
   is_terminal : (Terminal, Stream) -> Bool          # startup fact, pure
-  size! : Terminal -> Result({columns: Nat, rows: Nat}, [NotATerminal])
-  raw! : Terminal -> Result(Raw, [NotATerminal, Other(Nat)])
+  size! : Terminal => Result({columns: Nat, rows: Nat}, [NotATerminal])
+  raw! : Terminal => Result(Raw, [NotATerminal, Other(Nat)])
 )
 
 Raw : [Raw(Nat)].(
-  restore! : Raw -> Result({}, [Other(Nat)])        # consumes
+  restore! : Raw => Result({}, [Other(Nat)])        # consumes
 )
 ```
 
@@ -166,15 +166,15 @@ Exit statuses are less portable than they look:
 So split it:
 
 ```faun
-exit! : (Host, [Success, Failure]) -> []       # every command target
-exit_code! : (Host, U8) -> []                  # Unix-like and Windows targets
+exit! : (Host, [Success, Failure]) => []       # every command target
+exit_code! : (Host, U8) => []                  # Unix-like and Windows targets
 ```
 
 `U8` states the portable range in the type, so a code of 300 can't wrap to
 44 by accident. A program that needs `exit_code!` compiles only where exit
 codes exist.
 
-Today's `exit! : (Host, U8) -> []` is the second of these under the first
+Today's `exit! : (Host, U8) => []` is the second of these under the first
 one's name; the split is not made yet.
 
 ## Runners

@@ -169,7 +169,7 @@ pub(super) const PRODUCTS: &str = "import std.host {Host}
                         status : Triple -> Nat
                         status(T(p, c)) -> c.and(second(p)).select(4, 0)
 
-                        main! : Host -> []
+                        main! : Host => []
                         main!(host) -> (
                           count = host.argument_count
                           flag = is_one(count)
@@ -196,7 +196,7 @@ const NUMBER_PAIR: &str = "import std.host {Host}
                            small(0) -> 0
                            small(Succ(_)) -> 1
 
-                           main! : Host -> []
+                           main! : Host => []
                            main!(host) -> (
                              count = host.argument_count
                              p = swap(P(small(count), 2))
@@ -230,7 +230,7 @@ fn bit_counts_program(bits: u16) -> String {
          byte : (List(U8), Nat) -> Nat
          byte(bytes, at) -> bytes.get(at).ok_or(0).to_nat()
 
-         main! : Host -> []
+         main! : Host => []
          main!(host) -> (
            read = host.stdin.read!({})
            read is Ok(Data(bytes)) else return host.exit!(1)
@@ -360,7 +360,7 @@ const LIST: &str = "import std.host {Host}
                     head([]) -> 0
                     head([h, *_]) -> h
 
-                    main! : Host -> []
+                    main! : Host => []
                     main!(host) -> (
                       c = host.argument_count
                       n = small(c)
@@ -395,7 +395,7 @@ const LENGTH: &str = "import std.host {Host}
                       count(0, acc) -> acc
                       count(Succ(k), acc) -> count(k, [k, *acc])
 
-                      main! : Host -> []
+                      main! : Host => []
                       main!(host) -> host.exit!(U8.of_nat(count(4 + small(host.argument_count), []).len()))";
 
 #[test]

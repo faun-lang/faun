@@ -6,5 +6,5 @@ first(x) -> (
   y
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(0)

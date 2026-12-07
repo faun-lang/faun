@@ -12,7 +12,7 @@ ordered(n) -> List.range(n).map(|i| (i * 7919 % 101, i)).sort().map(|(_, id)| id
 digest : List(Nat) -> Nat
 digest(ids) -> ids.fold(0, |h, id| (h * 31 + id) % 1000003)
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   host.println!("${digest(ordered(n))}")

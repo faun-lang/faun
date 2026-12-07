@@ -6,7 +6,7 @@
 
 import std.host {Host, File, Files, Mode.*}
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   names = ["a.txt", "../outside.txt", "b.txt"]
   written = batch!(host.files, names)
@@ -15,14 +15,14 @@ main!(host) -> (
 )
 
 # Each name that opens, written its own name and closed: how many were.
-batch! : (Files, List(Str)) -> Nat
+batch! : (Files, List(Str)) => Nat
 batch!(files, names) -> (
   opened = opening!(files, names)
   writing!(opened)
 )
 
 # Each of `names` that opens for writing, with its file.
-opening! : (Files, List(Str)) -> List((Str, File))
+opening! : (Files, List(Str)) => List((Str, File))
 opening!(_, []) -> []
 opening!(files, [name, *names]) -> (
   opened = files.open!(name, Overwrite)
@@ -35,7 +35,7 @@ opening!(files, [name, *names]) -> (
 
 # How many of `opened` were written their name and closed well. Each is
 # closed, whatever writing it met.
-writing! : List((Str, File)) -> Nat
+writing! : List((Str, File)) => Nat
 writing!([]) -> 0
 writing!([(name, file), *opened]) -> (
   wrote = file.write_all!("${name}\n".to_utf8())
@@ -45,7 +45,7 @@ writing!([(name, file), *opened]) -> (
 )
 
 # What each of `names` holds, written out in turn.
-echoed! : (Host, List(Str)) -> {}
+echoed! : (Host, List(Str)) => {}
 echoed!(_, []) -> {}
 echoed!(host, [name, *names]) -> (
   text = read_back!(host.files, name)
@@ -54,7 +54,7 @@ echoed!(host, [name, *names]) -> (
 )
 
 # What `name` holds, or nothing where it cannot be opened or read.
-read_back! : (Files, Str) -> List(U8)
+read_back! : (Files, Str) => List(U8)
 read_back!(files, name) -> files.open!(name, Read) is (
   Ok(file) then (
     read = file.read_to_end!()

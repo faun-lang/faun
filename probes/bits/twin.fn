@@ -22,7 +22,7 @@ walk(Succ(left), word, sum) -> (
   walk(left, next, sum + ones(word) + ones(!word & (word - 1)))
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   host.println!("${walk(n, U64.of_nat(n), 0)}")

@@ -151,7 +151,7 @@ def prepare(workload):
 
 EMPTY = WORK / "empty.fn"
 EMPTY.write_text(
-    "import std.host {Host}\n\nmain! : Host -> []\nmain!(host) -> host.exit!(0)\n"
+    "import std.host {Host}\n\nmain! : Host => []\nmain!(host) -> host.exit!(0)\n"
 )
 subprocess.run(
     [

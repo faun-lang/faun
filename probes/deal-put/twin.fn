@@ -8,7 +8,7 @@ import std.host {Host}
 dealt : List(Nat) -> List(Nat)
 dealt(values) -> List.range(16).map(|at| values.filter(|value| value % 16 == at)).flatten()
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   out = dealt(List.range(n).map(|i| i * 7919 % 1000))

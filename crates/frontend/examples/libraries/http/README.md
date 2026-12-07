@@ -16,7 +16,7 @@ The snippet assumes `http` is declared in `package.uses`.
 import http {Request, Response, Method.*, serve!, text, json, not_found, param, request_to}
 import std.host {Host, Ip}
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   (seen, status) = serve!(host, {ip: Ip.loopback, port: 8080}, 0, route)
   told = host.println!("stopped after ${seen} requests")

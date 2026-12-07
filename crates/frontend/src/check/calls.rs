@@ -5,6 +5,7 @@ use super::{
     free_scheme, free_variables, given, h, miscounted_callback, missing_arguments, n, show,
     show_pair,
 };
+use crate::ast::Arrow;
 use crate::ast::Span;
 use crate::spelling::closest;
 use crate::unimported::UnimportedConstructor;
@@ -171,7 +172,7 @@ impl Checker<'_> {
             }
             View::Var(_) => {
                 let result = self.infer.fresh();
-                let function = Ty::function(argument_types, result);
+                let function = Ty::function(argument_types, Arrow::Pure, result);
                 self.unify_at(module, span, &function, &head_type)?;
                 Ok(result)
             }

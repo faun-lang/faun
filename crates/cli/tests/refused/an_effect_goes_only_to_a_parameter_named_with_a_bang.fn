@@ -1,16 +1,16 @@
 import std.host {Host}
 
-say! : Str -> {}
+say! : Str => {}
 say!(_) -> {}
 
-go! : List(Str) -> {}
+go! : List(Str) => {}
 go!(xs) -> (
   each = xs.map(say!)
   {}
 )
 
-main_use! : {} -> {}
+main_use! : {} => {}
 main_use!(_) -> go!(["a"])
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(0)

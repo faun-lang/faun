@@ -11,5 +11,5 @@ leak(a) -> (
   0
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(0)

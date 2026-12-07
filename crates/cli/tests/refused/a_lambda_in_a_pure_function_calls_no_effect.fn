@@ -3,5 +3,5 @@ import std.host {Host}
 said : (Host, List(Str)) -> Nat
 said(host, lines) -> lines.map(|line| host.println!(line)).len()
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(0)

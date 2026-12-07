@@ -177,26 +177,26 @@ fn clock_sleeps_and_entropy_draws() {
 
 const FILES: &str = r#"import std.host {Host, Files, File, Mode.*, OpenError}
 
-open! : (Files, Str, Mode) -> Str
+open! : (Files, Str, Mode) => Str
 open!(files, name, mode) -> (
   opened = files.open!(name, mode)
   closed!(opened)
 )
 
-closed! : Result(File, OpenError) -> Str
+closed! : Result(File, OpenError) => Str
 closed!(Err(error)) -> "${error}"
 closed!(Ok(file)) -> (
   closed = file.close!()
   "${closed}"
 )
 
-put! : (Files, Str, Mode) -> Str
+put! : (Files, Str, Mode) => Str
 put!(files, name, mode) -> (
   opened = files.open!(name, mode)
   written!(opened)
 )
 
-written! : Result(File, OpenError) -> Str
+written! : Result(File, OpenError) => Str
 written!(Err(error)) -> "${error}"
 written!(Ok(file)) -> (
   _ = file.write_all!("ab".to_utf8())
@@ -204,13 +204,13 @@ written!(Ok(file)) -> (
   "${closed}"
 )
 
-get! : (Files, Str) -> Str
+get! : (Files, Str) => Str
 get!(files, name) -> (
   opened = files.open!(name, Read)
   read!(opened)
 )
 
-read! : Result(File, OpenError) -> Str
+read! : Result(File, OpenError) => Str
 read!(Err(error)) -> "${error}"
 read!(Ok(file)) -> (
   text = file.read_to_str!()
@@ -218,13 +218,13 @@ read!(Ok(file)) -> (
   "${text}"
 )
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   act!(host, host.args.drop(1))
   host.exit!(0)
 )
 
-act! : (Host, List(Str)) -> {}
+act! : (Host, List(Str)) => {}
 act!(host, ["get", name, *rest]) -> (
   said = get!(host.files, name)
   host.println!(said)
@@ -341,7 +341,7 @@ fn typed_text_arrives_whole() {
           host.exit!(0)
         )
 
-        save! : (Result(File, OpenError), Str) -> {}
+        save! : (Result(File, OpenError), Str) => {}
         save!(Err(_), _) -> {}
         save!(Ok(file), text) -> (
           _ = file.write_all!(text.to_utf8())

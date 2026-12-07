@@ -7,7 +7,7 @@ import std.host {Host}
 dot : (List(Nat), List(Nat)) -> Nat
 dot(xs, ys) -> List.range(xs.len()).fold(0, |sum, i| sum + xs.get(i).ok_or(0) * ys.get(i).ok_or(0))
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   xs = List.range(n).map(|i| i * 7919 % 251)

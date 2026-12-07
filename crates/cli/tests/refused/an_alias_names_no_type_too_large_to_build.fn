@@ -23,5 +23,5 @@ A18 = (A17, A17)
 A19 = (A18, A18)
 A20 = (A19, A19)
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(0)

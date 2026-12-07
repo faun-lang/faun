@@ -8,5 +8,5 @@ Point : {x: Nat, y: Nat}.(
 
 bumped(r) -> {x: r.x + 1, *r}
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(U8.of_nat(bumped(Point.of(1, 2)).x))

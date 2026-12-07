@@ -9,7 +9,7 @@
 //! is a callback is checked once every call names its callee, in
 //! `second_class`.
 
-use crate::ast::Span;
+use crate::ast::{Arrow, Span};
 use crate::declarations as n;
 use crate::diagnostic::{PassError, Unplaced};
 use crate::hir as h;
@@ -17,7 +17,7 @@ use crate::{ModuleId, Symbol, Symbols};
 
 mod errors;
 
-pub(crate) use errors::{CALLBACK_HELP, CALLBACK_NOTE};
+pub(crate) use errors::{CALLBACK_HELP, CALLBACK_NOTE, wrong_arrow};
 use errors::{EffectError, EffectUse, Nesting, PureCode};
 
 /// Reject the first effect called where it may not be.
@@ -33,7 +33,8 @@ pub(super) fn check(
         if Some(function.name) == dbg_shown {
             continue;
         }
-        agreed(function, symbols)?;
+        arrow_agrees(function, symbols)?;
+        callbacks_agree(function, symbols)?;
         for clause in &function.clauses {
             in_clause(function.module, clause, symbols)?;
         }
@@ -41,36 +42,88 @@ pub(super) fn check(
     Ok(())
 }
 
-/// A parameter one clause names as a callback, with a `!`, every clause
-/// does, or leaves unnamed: what a function is passed there is an effect or
-/// is not, whichever clause takes it.
-fn agreed(function: &n::Function, symbols: &Symbols) -> Result<(), PassError> {
-    let marked = || {
-        let clauses = function.clauses.iter();
-        clauses.flat_map(|clause| clause.effects.iter().map(move |effect| (clause, effect)))
+/// A definition's signature has `=>` if its name ends in `!`, and `->` if it
+/// does not.
+fn arrow_agrees(function: &n::Function, symbols: &Symbols) -> Result<(), PassError> {
+    let Some(signature) = &function.signature else {
+        return Ok(());
     };
-    for clause in &function.clauses {
-        for (other, effect) in marked() {
-            let at = effect.at;
-            let is_marked = clause.effects.iter().any(|effect| effect.at == at);
-            if is_marked || matches!(clause.patterns.get(at), Some(h::Pattern::Wild) | None) {
-                continue;
-            }
-            let name = source_name(symbols, effect.name);
-            let error = EffectError::UnmarkedCallback {
-                marked: name.to_owned(),
-            };
-            let module = function.module;
-            return Err(Unplaced::from(error)
-                .at(module, parameter_span(clause, at))
-                .also(
-                    module,
-                    parameter_span(other, at),
-                    format!("another clause names it `{name}`"),
-                ));
-        }
+    let h::SignatureSource::Written { arrow, .. } = &signature.source else {
+        return Ok(());
+    };
+    let name = source_name(symbols, function.name);
+    if signature.parameters.is_empty() || signature.arrow == Arrow::of_name(name) {
+        return Ok(());
     }
-    Ok(())
+    let error = EffectError::WrongArrow {
+        name: name.to_owned(),
+    };
+    Err(Unplaced::from(error).at(function.module, arrow.unwrap_or(signature.span)))
+}
+
+/// Every clause names a parameter with a `!`, or leaves it unnamed, where its
+/// type has `=>`. With no signature, where another clause does.
+fn callbacks_agree(function: &n::Function, symbols: &Symbols) -> Result<(), PassError> {
+    let count = function.clauses.first().map_or(0, |it| it.patterns.len());
+    (0..count).try_for_each(|at| callback_agrees(function, at, symbols))
+}
+
+fn callback_agrees(function: &n::Function, at: usize, symbols: &Symbols) -> Result<(), PassError> {
+    let module = function.module;
+    let mut marked = function
+        .clauses
+        .iter()
+        .filter_map(|clause| Some((clause, marked_at(clause, at)?)));
+    let declared = function.signature.as_ref().and_then(|signature| {
+        let h::SignatureSource::Written { parameters, .. } = &signature.source else {
+            return None;
+        };
+        let h::Type::Function(_, arrow, _) = signature.parameters.get(at)? else {
+            return None;
+        };
+        Some((
+            *arrow,
+            parameters.get(at).copied().unwrap_or(signature.span),
+        ))
+    });
+    let (expected, because) = match (declared, marked.next()) {
+        (Some((Arrow::Pure, span)), Some((clause, effect))) => {
+            let error = EffectError::WrongArrow {
+                name: source_name(symbols, effect.name).to_owned(),
+            };
+            return Err(Unplaced::from(error).at(module, span).also(
+                module,
+                parameter_span(clause, at),
+                "named as an effect here",
+            ));
+        }
+        (Some((Arrow::Effect, span)), _) => (None, (span, "its type has `=>`".to_owned())),
+        (None, Some((clause, effect))) => {
+            let name = source_name(symbols, effect.name).to_owned();
+            let because = format!("another clause names it `{name}`");
+            (Some(name), (parameter_span(clause, at), because))
+        }
+        (Some((Arrow::Pure, _)) | None, None) => return Ok(()),
+    };
+    let unmarked = function.clauses.iter().find(|clause| {
+        marked_at(clause, at).is_none()
+            && !matches!(clause.patterns.get(at), Some(h::Pattern::Wild) | None)
+    });
+    let Some(clause) = unmarked else {
+        return Ok(());
+    };
+    let (span, label) = because;
+    Err(Unplaced::from(EffectError::UnmarkedCallback { expected })
+        .at(module, parameter_span(clause, at))
+        .also(module, span, label))
+}
+
+/// The callback `clause` names with a `!` at `at`.
+fn marked_at(clause: &h::Clause, at: usize) -> Option<&h::EffectParameter> {
+    let Some(h::Pattern::Bind(local)) = clause.patterns.get(at) else {
+        return None;
+    };
+    clause.effects.iter().find(|effect| effect.local == *local)
 }
 
 fn parameter_span(clause: &h::Clause, at: usize) -> Span {
@@ -107,7 +160,7 @@ fn in_clause(module: ModuleId, clause: &h::Clause, symbols: &Symbols) -> Result<
 }
 
 /// What every expression of a clause is checked against: its module, the
-/// callbacks its clause is passed, and the program's names.
+/// callbacks its clause and lambdas are passed, and the program's names.
 #[derive(Clone, Copy)]
 struct Scope<'a> {
     module: ModuleId,

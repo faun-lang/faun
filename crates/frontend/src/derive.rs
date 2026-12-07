@@ -4,6 +4,7 @@
 //! wrapped representation. A type with `cmp` derives equality from it.
 //! Generated bodies are checked against their written signatures and bounds.
 
+use crate::ast::Arrow;
 use crate::ast::{BinaryOp, Span};
 use crate::blessed::PreludeIds;
 use crate::context::Context;
@@ -121,6 +122,7 @@ fn equals_of(program: &n::Program, cx: &mut Context, at: usize, equals: Symbol) 
         name,
         spelling: equals,
         parameters: signature.parameters.clone(),
+        arrow: Arrow::Pure,
         result: h::Type::Named(cx.prelude.bool_, Vec::new()),
         source: h::SignatureSource::Implied,
         constraints: signature.constraints.clone(),

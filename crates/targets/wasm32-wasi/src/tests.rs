@@ -58,7 +58,7 @@ fn counts_bits_one_word_at_a_time() {
             let source = format!(
                 "import std.host {{Host}}
 
-                 main! : Host -> []
+                 main! : Host => []
                  main!(host) -> host.exit!(U8.of_nat({word}.of_nat(host.argument_count).{method}()))"
             );
             let prepared = TARGET

@@ -1,6 +1,6 @@
 import std.host {Host, File, Files, Mode.*}
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> host.exit!(0)
 
 swapped : {a: File, b: File} -> {a: File, b: File}
@@ -8,7 +8,7 @@ swapped({a, b}) -> {a: b, b: a}
 
 # What `swapped` returns is named by nothing, so the file in its field `b`
 # goes with it.
-program! : {a: File, b: File} -> Nat
+program! : {a: File, b: File} => Nat
 program!(pair) -> (
   closed = swapped(pair).a.close!()
   0

@@ -2,7 +2,7 @@
 
 import std.host {Host}
 
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   host.print!("Hello, world!\n")
   host.exit!(0)

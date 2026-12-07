@@ -2,7 +2,7 @@ import std.host {Host, Mode.*}
 
 # A branch that never returns ends `main!` there, so the file must be
 # consumed before it, as anywhere `main!` ends.
-main! : Host -> []
+main! : Host => []
 main!(host) -> (
   opened = host.files.open!("a.txt", Read)
   opened is (

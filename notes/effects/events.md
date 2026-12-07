@@ -38,9 +38,9 @@ handlers.
 ## Ori's contract, briefly
 
 ```faun
-init! : Host -> Outcome
-handle! : (Host, State, Event) -> Outcome
-finish! : (Host, State) -> []
+init! : Host => Outcome
+handle! : (Host, State, Event) => Outcome
+finish! : (Host, State) => []
 
 Outcome : [Continue(State, List(Source)), Stop(State), Fail(Str)]
 ```
@@ -119,10 +119,10 @@ Custody doesn't have to exist only inside the reactor entry profile. Expose it
 as a linear resource that any `!` code can use:
 
 ```faun
-Poller.open! : Host -> Result(Poller, [Other(Nat)])
-Poller.add! : (Poller, Source) -> {}              # takes the source's resource
-Poller.wait! : Poller -> [Fired(Event), Empty]    # hands one back
-Poller.close! : Poller -> Result({}, [NotEmpty])  # only when custody is empty
+Poller.open! : Host => Result(Poller, [Other(Nat)])
+Poller.add! : (Poller, Source) => {}              # takes the source's resource
+Poller.wait! : Poller => [Fired(Event), Empty]    # hands one back
+Poller.close! : Poller => Result({}, [NotEmpty])  # only when custody is empty
 ```
 
 - **Batch programs can multiplex.** Downloading ten URLs at once is a

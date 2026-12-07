@@ -1,5 +1,5 @@
-shout! : Str -> {}
+shout! : Str => {}
 shout!(_) -> {}
 
-go! : List(List(Str)) -> List(List({}))
+go! : List(List(Str)) => List(List({}))
 go!(groups) -> groups.map(|words| words.map(shout!))
