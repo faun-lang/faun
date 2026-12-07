@@ -1,182 +1,59 @@
 # Functions
 
 This note owns how Faun writes and passes functions: definitions as a
-signature and clauses, values written `name = value`, lambdas, and
-callbacks, which are passed into a call and never stored. What a clause's
-patterns match belongs to [pattern matching](../forms/pattern-matching.md),
-and a type's own functions to [methods](../forms/methods.md).
+signature and clauses, values written `name = value`, lambdas, sections,
+and callbacks, which are passed into a call and never stored. What a
+clause's patterns match belongs to
+[pattern matching](../forms/pattern-matching.md), and a type's own
+functions to [methods](../forms/methods.md).
 
-## Definitions
+## Definitions, values and lambdas
 
-A definition is an optional signature and one or more clauses. A clause is
-a head of patterns, then `->` and a body: one expression, or a block of
-lines in parentheses. In place of `->` it may have
-[conditions](../forms/pattern-matching.md#conditions), each with its result.
-
-```ruby
-gcd : (Nat, Nat) -> Nat
-gcd(a, 0) -> a
-gcd(a, b) -> gcd(b, a % b)
-```
-
-A function type writes its parameters in parentheses, `(Nat, Nat) -> Nat`,
-or one alone, `Nat -> Nat`. Without a signature the type is inferred, `where`
-bounds and all; [types](../types.md) owns inference and `_` in signatures.
-
-Calls are uncurried: a call passes every argument at once, so `add(1)` for
-an `add` of two parameters is rejected. There are no default, named or
-variadic arguments.
-
-## Values
-
-A definition of no parameters is a value, written `name = value` and used
-by its name alone, at the top level or in a type's block:
-
-```ruby
-solar_mass : F64
-solar_mass = 4.0 * F64.pi * F64.pi
-```
-
-A function needs a parameter: `zero() -> 0` is rejected, and so is the call
-`zero()` of a value. The same applies to a type's value, `Vec3.zero`, and to one that a `where` bound
-names, `a.zero : a`. The head is one name: a pattern before `=` is rejected,
-and so is an effect's name, since a value is not an effect.
-
-## Lambdas
-
-A lambda is `|patterns| body`, and is written only as a call's argument. It
-takes one parameter or more. Each is a pattern that matches every value it
-can be passed, so a tuple or record may be destructured but `(1 | 2)` is
-rejected.
-Its body is an expression or a block:
-
-```ruby
-summed : List(Nat) -> Nat
-summed(xs) -> xs.fold(0, |total, x| (
-  doubled = x * 2
-  total + doubled
-))
-```
-
-A lambda reads the names around it. Its own `=` binds only its own names:
-assigning `total = total + x` to a name of the enclosing body is rejected.
-`?` inside a lambda returns from the lambda, not from the clause it is
-written in:
-
-```ruby
-doubled : List(Str) -> Result(List(Nat), [Malformed])
-doubled(texts) -> texts.try_map(|text| Ok(Nat.from_str(text)? * 2))
-```
-
-A lambda calls effects where the parameter it is passed for has a `=>` type:
-`names.each!(|name| host.println!(name))`. Passed to a pure definition it is
-pure: `names.map(|name| host.println!(name))` is rejected, as `map` calls no
-effect ([effects](../forms/effects.md)).
+- **A definition** is an optional signature and one or more clauses.
+  Without a signature the type is inferred ([types](../types.md)).
+- **Calls are uncurried.** A call passes every argument at once. There are
+  no default, named or variadic arguments.
+- **A value** is a definition of no parameters, written `name = value` and
+  used by its name alone, at the top level, in a type's block or in a
+  `where` bound, `a.zero : a`. A function needs a parameter: `zero() -> 0`
+  is rejected, and so is the call `zero()` of a value.
+- **A lambda** is `|patterns| body`, written only as a call's argument. It
+  takes one parameter or more, and each is a pattern that matches every
+  value it can be passed. It reads the names around it and assigns none of
+  them. `?` inside a lambda returns from the lambda.
+- **A lambda calls effects** only where the parameter it is passed for has
+  a `=>` type ([effects](../forms/effects.md)).
 
 ## Sections
 
 A section is `.member…` written as a call's argument. It is a lambda of one
 unwritten parameter whose body is a chain of members, calls and `?` on that
-parameter. `.cost` is `|x| x.cost`, and `.trim().len()` is
-`|x| x.trim().len()`:
-
-```ruby
-gear = [{cost: 8, damage: 4}, {cost: 74, damage: 8}, {cost: 10, damage: 5}]
-
-expect gear.map(.cost) == [8, 74, 10]
-expect [[1, 2], [3]].map(.map(.add(1))) == [[2, 3], [4]]
-expect gear.filter(.damage.cmp(5).ge()).map(.cost) == [74, 10]
-```
-
-A section stops before an operator. `.damage >= 5` is rejected: write the
-chain `.damage.cmp(5).ge()` or the lambda `|x| x.damage >= 5`. A section inside a section's arguments is a separate
-section, and reads its own argument. A lambda is written where the argument
-is read twice, `|n| n > 2 & n < 5`, or is not first, `|x| f(x)`. A section
-names a field or a method, never a tuple's position: `.0` is rejected as
-`pair.0` is ([tuples](tuples.md)). A section is a lambda, so it calls an
-effect only where a lambda may, and its `?` returns from it.
+parameter: `.cost` is `|x| x.cost`, and `.trim().len()` is
+`|x| x.trim().len()`. A section stops before an operator, so `.damage >= 5`
+is rejected. A section inside a section's arguments is a separate section,
+and reads its own argument. A section names a field or a method, never a
+tuple's position ([tuples](tuples.md)).
 
 ## Callbacks
 
 A parameter may have a function type, and a call passes a named function, a
-constructor, or a lambda there. Calling the parameter calls what was passed:
+constructor or a lambda there. Functions are second-class: a function is
+passed directly into a call and used nowhere else. A function cannot be
+bound to a name, stored in a list or a constructor, or returned.
 
-```ruby
-bumped : (List(Nat), Nat -> Nat) -> List(Nat)
-bumped(xs, f) -> xs.map(|x| f(x) + 1)
-
-double : Nat -> Nat
-double(n) -> n * 2
-
-expect bumped([1, 2], double) == [3, 5]
-
-wrapped : List(Nat) -> List(Result(Nat, [Bad]))
-wrapped(xs) -> xs.map(Ok)
-```
-
-Functions are second-class: a function is passed directly into a call and
-used nowhere else. Each of these is rejected:
-
-| Written                             | Rejected because                   |
-| ----------------------------------- | ---------------------------------- |
-| `f = twice`, `fs = [double]`        | a function cannot be bound         |
-| `pick : Bool -> (Nat -> Nat)`       | a function is not returned         |
-| `Handler : [Handler((Nat -> Nat))]` | a constructor contains no function |
-| `inc = \|x\| x + 1`                 | a lambda is only an argument       |
-| `True.select(twice, half)(3)`       | `select` would return the function |
-
-### Effectful callbacks
-
-A function parameter whose type has `=>` is an effectful callback, named
-with a `!` in clauses and lambdas alike, `|word, say!| say!(word)`. Only an
-effect takes one, calls it and passes it on. A named effect, a lambda or a
-pure function is passed for it. The rules, and why they stop short of effect
-polymorphism, are in [effects](../forms/effects.md).
-
-### One definition for each set of callbacks
+A function parameter whose type has `=>` is an effectful callback. Its
+rules, and why they stop short of effect polymorphism, are in
+[effects](../forms/effects.md).
 
 Every function value is known where it is passed. So a definition taking a
 function is compiled once for each set of callbacks it is called with, and
 a call of its parameter is a direct call. No function value and no closure
 exists at run time. `faun emit barb` shows the copies.
 
-### What cannot be compiled
-
-A recursive call that wraps the callback it was passed in a new lambda
-would need a new definition for every call, so it is rejected at the
-lambda:
-
-```ruby
-import std {Succ}
-
-nest : (Nat, Nat -> Nat) -> Nat
-nest(0, f) -> f(0)
-nest(Succ(n), f) -> nest(n, |x| f(x) + 1)
-```
-
-```
-error: this lambda wraps another one in each recursive call
-  = note: the compiler builds a definition for each lambda, without end
-  = help: pass data in place of the lambda, and choose the call from it
-```
-
+A recursive call that wraps the callback it was passed in a new lambda,
+`nest(Succ(n), f) -> nest(n, |x| f(x) + 1)`, is rejected at the lambda.
 Wrapping a callback once is accepted: `twice(n, f) -> apply(n, |x|
-f(f(x)))` builds. Only the chain that grows with each call is rejected. The
-recourse is a type whose values say what to call:
-
-```ruby
-import std {Succ}
-
-Wrap : [Plain, Plus1(Wrap)].(
-  call : (Wrap, Nat -> Nat, Nat) -> Nat
-  call(Plain, f, x) -> f(x)
-  call(Plus1(inner), f, x) -> inner.call(f, x) + 1
-)
-
-nest : (Nat, Nat -> Nat, Wrap) -> Nat
-nest(0, f, wrap) -> wrap.call(f, 0)
-nest(Succ(n), f, wrap) -> nest(n, f, Plus1(wrap))
-```
+f(f(x)))` builds.
 
 ## Rationale
 
@@ -229,9 +106,10 @@ wrapped callback is a new set in each call: the lambda captures the callback
 it was passed, which captured the one before. Building them would never
 finish. This is not a termination check, which Faun does not have
 ([computation](../computation.md#why-not-check-termination)). It is a limit
-on what can be compiled. The recourse is to recurse on data, as `Wrap` does
-above: the chain becomes a value the program builds, and one `call` walks
-it.
+on what can be compiled. The recourse is to recurse on data. A type
+`Wrap : [Plain, Plus1(Wrap)]` says what to call, each recursive call passes
+`Plus1(wrap)` in place of a new lambda, and one method of `Wrap` walks the
+chain and calls the callback.
 
 ### Why no currying or partial application?
 
@@ -246,21 +124,9 @@ somewhere else. The recourse is a lambda that says what it fixes,
 ### Why no default, named or variadic arguments?
 
 Every call states every argument, so the reader and method resolution read
-a call the same way. Records cover the cases these features serve. A record parameter names its
-arguments, a record update supplies defaults, and a list takes any number:
-
-```ruby
-Layout = {width: Nat, indent: Nat}
-
-plain : Layout
-plain = {width: 80, indent: 2}
-
-columns : Layout -> Nat
-columns({width, indent}) -> width - indent
-
-expect columns({indent: 4, *plain}) == 76
-expect [3, 4, 5].sum() == 12
-```
+a call the same way. Records cover the cases these features serve. A record
+parameter names its arguments, a record update supplies defaults,
+`columns({indent: 4, *plain})`, and a list takes any number.
 
 The cost is noise at the call: a record literal is longer than keyword
 arguments, and an omitted field is a type error, not a default.
@@ -324,7 +190,6 @@ code assigns: `total = xs.fold(total, |t, x| t + x)`.
 
 - **2026-10-02:** values replaced definitions of no parameters, `pi() ->
   3.14159`.
-- **2026-12-01:** sections were added.
 
 ## Related
 
