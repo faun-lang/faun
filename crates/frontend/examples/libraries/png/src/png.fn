@@ -126,7 +126,7 @@ Image : {width: Nat, height: Nat, color: Color, pixels: List(U8)}.(
   to_str : Image -> Str
 )
 
-expect Image.from_pixels(1, 1, Grey, [3]) == Image.from_pixels(1, 1, Grey, [3])
+expect Image.from_pixels(1, 1, Grey, [3]).equals(Image.from_pixels(1, 1, Grey, [3]))
 expect Image.from_pixels(1, 1, Grey, [3]) != Image.from_pixels(1, 1, Grey, [4])
 expect Image.from_pixels(1, 1, Grey, [3]).map_ok(Image.to_str) == Ok("{color: Grey, height: 1, pixels: [3], width: 1}")
 

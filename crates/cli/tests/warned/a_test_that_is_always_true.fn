@@ -1,0 +1,27 @@
+Pair : [Pair(Nat, Nat)]
+
+any(n) -> if n is _ then 1 else 2
+
+named : Nat -> Bool
+named(n) -> n is m & m > 3
+
+covered : Result(Nat, Str) -> Bool
+covered(result) -> result is (Ok(_) | Err(_))
+
+first : Pair -> Nat
+first(pair) -> (
+  pair is Pair(a, _) else return 0
+  a
+)
+
+either : Result(Nat, Nat) -> Nat
+either(result) -> if result is (Ok(n) | Err(n)) then n else 0
+
+# Each of these can be false.
+starts : ((Nat, Nat), Nat) -> Bool
+starts(pair, n) -> pair is (==n, _)
+
+is_red(color) -> color is Red
+
+in_range : Nat -> Bool
+in_range(n) -> n is 0..9

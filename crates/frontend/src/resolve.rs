@@ -424,6 +424,7 @@ impl ModuleResolver<'_> {
             constraints: Vec::new(),
         }));
         self.clause(clause, name)?;
+        certain_expectation::warn(self.module.id, clause.body, self.syntax, self.ids.warnings);
         self.expectations.push(name);
         if let Some(example) = example_of {
             let example = self.ids.symbols.intern(&example.text(self.syntax.source));
@@ -1272,6 +1273,7 @@ struct ClauseResolver<'a> {
 }
 
 mod bindings;
+mod certain_expectation;
 mod errors;
 use errors::{AliasKind, Comparison, HiddenPlace, MemberKind, NameKind, ResolveError};
 mod expressions;

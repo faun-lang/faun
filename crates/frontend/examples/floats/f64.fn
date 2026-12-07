@@ -21,7 +21,7 @@ expect 9007199254740992.0.add(3.0) == 9007199254740996.0
 expect F64.to_bits(0.1) == 0x3fb999999999999a
 expect F64.fma(f64(0x3ff0000000000001), f64(0x3ff0000000000001), f64(0xbff0000000000002)).to_bits() == 0x3970000000000000
 expect F64.infinity.sub(F64.infinity).to_bits() == 0x7ff8000000000000
-expect F64.nan == F64.nan
+expect F64.nan.equals(F64.nan)
 expect F64.infinity < F64.nan
 expect f64(0xfff0000000000001).to_bits() == 0x7ff8000000000000   # a NaN pattern reads canonical
 expect F64.largest.to_str() == "1.7976931348623157e308"

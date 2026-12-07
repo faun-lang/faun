@@ -46,7 +46,7 @@ expect f(0xffffffff).add(1.0).to_bits() == 0x7fc00000
 
 # Structural equality: the NaN equals itself and the zeros differ; the
 # hardware's equality is `numeric_equals`.
-expect F32.nan == F32.nan
+expect F32.nan.equals(F32.nan)
 expect F32.equals(-0.0, 0.0).not()
 expect F32.numeric_equals(-0.0, 0.0)
 expect F32.numeric_equals(F32.nan, F32.nan).not()

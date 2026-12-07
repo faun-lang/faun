@@ -28,8 +28,23 @@ pub(crate) enum Warning {
     /// Neither an export, `main!`, a method nor an expectation reaches a
     /// definition.
     UnusedDefinition { name: String },
+    /// A pattern in an `is` matches every value.
+    CertainTest { instead: InsteadOfTest },
+    /// An expectation's two sides are written alike.
+    SelfComparison,
+    /// An expectation is `True` whatever the code does.
+    CertainExpectation,
     /// A `dbg` is in a build without `--debug`.
     SilentDbg,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum InsteadOfTest {
+    Nothing,
+    /// The line that binds the pattern's names, `(a, _) = pair`.
+    Binding(String),
+    /// The pattern binds names, and has alternatives, as no binding can.
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,29 +77,41 @@ impl From<Warning> for Unplaced {
                 Self::from(format!("this definition of `{name}` is unused"))
                     .help(format!("remove it, or name it `_{name}`"))
             }
-            Warning::SilentDbg => Self::from("this `dbg` writes nothing without `--debug`")
-                .help("remove it, or pass `--debug`"),
-            Warning::UnusedBinding { name, kind } => {
-                let warning = Self::from(format!("this binding of `{name}` is unused"));
-                match kind {
-                    UnusedBinding::Whole => {
-                        warning.help(format!("remove the line, or name it `_{name}`"))
+            Warning::CertainTest { instead } => {
+                let warning = Self::from("this test is always true");
+                match instead {
+                    InsteadOfTest::Nothing => warning.help("remove the test"),
+                    InsteadOfTest::Binding(line) => {
+                        warning.help(format!("write a binding on its own line: `{line}`"))
                     }
-                    UnusedBinding::Part => warning.help(format!("name it `_{name}`")),
-                    UnusedBinding::Field => {
-                        warning.help(format!("write `{name}: _`, or leave the field out with `*`"))
-                    }
-                    UnusedBinding::Again => warning
-                        .label("bound again here")
-                        .help(format!("read `{name}` after this line, or remove the binding")),
-                    UnusedBinding::AgainInBranch => {
-                        warning.label("bound again here").help(format!(
-                            "bind the branch result to keep the new value: `{name} = if … then … else {name}`"
-                        ))
-                    }
+                    InsteadOfTest::Unknown => warning,
                 }
             }
+            Warning::SelfComparison => Self::from("this expectation compares a value with itself")
+                .help("compare it with the value it should be, or call `equals` to test that"),
+            Warning::CertainExpectation => Self::from("this expectation is always true")
+                .help("remove the `True`, or the expectation"),
+            Warning::SilentDbg => Self::from("this `dbg` writes nothing without `--debug`")
+                .help("remove it, or pass `--debug`"),
+            Warning::UnusedBinding { name, kind } => unused_binding(&name, kind),
         }
+    }
+}
+
+fn unused_binding(name: &str, kind: UnusedBinding) -> Unplaced {
+    let warning = Unplaced::from(format!("this binding of `{name}` is unused"));
+    match kind {
+        UnusedBinding::Whole => warning.help(format!("remove the line, or name it `_{name}`")),
+        UnusedBinding::Part => warning.help(format!("name it `_{name}`")),
+        UnusedBinding::Field => warning.help(format!(
+            "write `{name}: _`, or leave the field out with `*`"
+        )),
+        UnusedBinding::Again => warning.label("bound again here").help(format!(
+            "read `{name}` after this line, or remove the binding"
+        )),
+        UnusedBinding::AgainInBranch => warning.label("bound again here").help(format!(
+            "bind the branch result to keep the new value: `{name} = if … then … else {name}`"
+        )),
     }
 }
 

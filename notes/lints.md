@@ -30,7 +30,6 @@ Built:
   again in a branch, whose value is lost when the branch ends. A name
   starting with `_` is exempt, and so are parameters and the names in a test
   or an arm, which say what a shape contains.
-
 - **An ignored `Result`,** a line that is an effect's call alone, such as
   `file.close!()`, where the error would go unseen. `?` passes the error on,
   and `_ = file.close!()` discards it. Exempt are `print!`, `println!` and
@@ -38,7 +37,6 @@ Built:
   definition, such as one without a signature, the callers may be what says
   that a line is a `Result`. One that nothing calls then gets no warning. See
   [effects](forms/effects.md#why-not-refuse-an-effects-answer-dropped-on-a-line-of-its-own).
-
 - **An unused import,** a name that the module neither uses nor exports. An
   import that only inference needs, to say whose method an unknown value
   has, is used. So is `import checks` for a module of the same package,
@@ -50,12 +48,15 @@ Built:
 - **`x = x`,** a line that binds a name to itself.
 - **A `dbg` left in,** in a build without `--debug`, where it writes nothing.
   With `--debug` it is doing its job. See [debugging](forms/debugging.md).
+- **A test that is always true,** `n is _`, or `pair is (a, b)`, which a
+  binding says more plainly: `(a, b) = pair`.
+- **An expectation that says nothing,** one that is always `True`, as `… |
+  True` is, or that compares a value with itself, `f(x) == f(x)`. Both sides
+  must be written alike. To test equality itself, call it by name:
+  `F64.nan.equals(F64.nan)`.
 
 Not built:
 
-- **A test that always holds,** `n is _`, or `n is m` binding `m`.
-- **An expectation that holds whatever the code does,** `expect f(x) ==
-  f(x)` or `expect … | True`.
 - **A file name some host cannot create,** `CON`, `aux.txt`, a trailing
   dot, on every host. See [files](effects/files.md).
 

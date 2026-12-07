@@ -52,7 +52,7 @@ fn runs_thousands_of_expectations() {
     let mut source = String::from("main!(host) -> host.exit!(0)\n");
     for at in 1..=expectation_count {
         let right = if at == failing { at + 1 } else { at };
-        write!(source, "\nexpect {at} == {right}").unwrap();
+        write!(source, "\nexpect {at} == {right} + 0").unwrap();
     }
     let package = Package::new("thousands", &source);
 
@@ -288,7 +288,7 @@ fn unknown_read_defaults_to_empty_row() {
         "undecided-row",
         "stub(_) -> Ok(\"\")
 
-         expect [] == []
+         expect [] == [].reverse()
          expect \"finished: ${Ok(\"done\")}\" == \"finished: Ok(\\\"done\\\")\"
          expect stub(1).to_str() == \"Ok(\\\"\\\")\"",
     );

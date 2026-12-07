@@ -25,12 +25,6 @@ onion(n) -> ((((((n))))))
 
 expect onion(7) == 7
 
-# Every test of `_` holds, and so does one binding a new name.
-always : Nat -> Bool
-always(n) -> n is _ & n is m & m == n
-
-expect always(4)
-
 # Arms whose values are arms, a test of a tuple of lists, and a range.
 sorted_out : (List(Nat), Nat) -> Str
 sorted_out(xs, n) -> (xs, n) is (
