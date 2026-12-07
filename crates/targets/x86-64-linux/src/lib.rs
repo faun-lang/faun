@@ -1,47 +1,20 @@
-//! The x86-64 Linux backend reads the machine IR every target shares, as
-//! `faun-core` lowers and legalizes it.
-//!
-//! It keeps its own instruction selection, register allocator and ELF
-//! emitter. `selected` turns machine-IR regions into a verified SSA CFG and
-//! allocates registers, planning transfers through `parallel_copy`. Copies
-//! and spills preserve low-word bit patterns across the integer and XMM
-//! banks. `encode` alone lays the result out as bytes. Data addresses remain
-//! `Reloc`s until `elf` chooses the image layout and fills them in.
+//! The x86-64 Linux backend. The code generator is `faun_x86_64`, and this
+//! crate is what is Linux's own: how a program starts, its system calls and
+//! the ELF image.
 
 mod elf;
-mod encode;
-mod jumps;
-mod machine;
-mod parallel_copy;
-mod runs;
-mod selected;
+mod system;
 #[cfg(test)]
 mod tests;
+mod vdso;
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-use faun_core::ir::{DataId, FunctionId, Program};
+use faun_core::ir::{DataId, Program};
 use faun_core::targets::{Favour, SymbolTable, Target, startup_parameters, write_image};
-
-/// The width of every class except a fixed one.
-pub(crate) const WORD_BITS: u16 = 64;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Extensions {
-    /// Where unset, a count of ones uses Hacker's Delight's count, as rustc
-    /// does for `count_ones` at the baseline.
-    ///
-    /// `lzcnt` and `tzcnt` would make the counts of zeros a jump shorter.
-    pub(crate) popcnt: bool,
-}
-
-/// Images use the baseline alone, so they run on every x86-64 processor, as
-/// rustc's do by default.
-pub(crate) const EXTENSIONS: Extensions = Extensions { popcnt: false };
-
-/// One per System V integer argument register.
-const ARG_COUNT: usize = 6;
+use faun_x86_64::{FramePointers, Options};
+use system::Linux;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct X86_64Linux;
@@ -52,7 +25,7 @@ impl Target for X86_64Linux {
     }
 
     fn word(&self) -> u16 {
-        WORD_BITS
+        faun_x86_64::WORD_BITS
     }
 
     fn provides(&self) -> &'static [&'static str] {
@@ -85,17 +58,8 @@ impl Target for X86_64Linux {
         true
     }
 
-    /// A count of ones needs `popcnt`, which is past the baseline, but the
-    /// counts of zeros use `bsf` and `bsr`, with a jump for zero.
     fn counts(&self) -> barb::Counts {
-        let zeros = barb::Counts::NONE
-            .with(barb::Count::TrailingZeros)
-            .with(barb::Count::LeadingZeros);
-        if EXTENSIONS.popcnt {
-            zeros.with(barb::Count::Ones)
-        } else {
-            zeros
-        }
+        faun_x86_64::counts()
     }
 
     fn limits(&self, program: &Program) -> Result<(), String> {
@@ -110,17 +74,20 @@ impl Target for X86_64Linux {
         // A program written with its symbols is one to profile, so each
         // function keeps a frame pointer for a profiler to walk the stack.
         let frame_pointers = if symbols == SymbolTable::Written {
-            selected::FramePointers::Kept
+            FramePointers::Kept
         } else {
-            selected::FramePointers::Omitted
+            FramePointers::Omitted
         };
         let with_slot = vdso_slot(program);
         let (program, vdso) = with_slot.as_ref().map_or((program, None), |extended| {
             (&extended.program, Some(extended.slot))
         });
-        let allocated = selected::select_and_allocate_with(program, favour, frame_pointers, vdso)
+        let options = Options {
+            favour,
+            frame_pointers,
+        };
+        let code = faun_x86_64::generate(program, options, &mut Linux { vdso })
             .expect("accepted machine IR has a valid x86 selected allocation");
-        let code = encode::encode(&allocated);
         elf::image(&code, program, symbols)
     }
 
@@ -150,15 +117,4 @@ fn vdso_slot(program: &Program) -> Option<ProgramSlot> {
             slot,
         }
     })
-}
-
-struct Code {
-    bytes: Vec<u8>,
-    relocs: Vec<Reloc>,
-    functions: Vec<(FunctionId, usize)>,
-}
-
-struct Reloc {
-    offset: usize,
-    data: DataId,
 }

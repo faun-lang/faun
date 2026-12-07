@@ -73,6 +73,7 @@ faun-barb      Barb (read as `barb`), with the indices, IEEE float
 faun-frontend  source to Barb, on faun-barb alone
 faun-core      machine IR, platform, shared codegen, on faun-barb
 faun-regalloc  register allocation, for targets with a register file
+faun-x86-64    x86-64 code, for targets whose processor runs it
 faun-thumb     Armv6-M Thumb code, for boards whose processor runs it
 faun-<target>  one target each, on faun-core and what it shares of these
 faun-driver    the line: source, Barb, optimized Barb, machine IR,
@@ -224,7 +225,7 @@ and walking every body to check them.
 
 ## Open questions
 
-The x86-64 emitter (`crates/targets/x86-64-linux`) began as an
+The x86-64 code generator (`crates/x86-64`) began as an
 experimental second backend with its own copy of the machine tier, beside
 a stock emitter and a stock lowering; the [experiment contract](../../crates/frontend/examples/benchmarks-game/LAB.md) describes
 how the two were compared. The experiment's lowering became the only one

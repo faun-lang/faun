@@ -1,8 +1,8 @@
 use super::shared::status;
-use crate::machine::{Allocated, AllocatedBuilder, Inst, MemoryWidth, Reg, RegisterWidth};
 use barb::float::{Float, Format, Operation};
 use faun_core::ir::{Binary, Builder, Class, Offset, Program, Relation, ValueId, Width};
 use faun_regalloc::FrameSlot;
+use faun_x86_64::{Allocated, Assembler, Inst, MemoryWidth, Reg, RegisterWidth};
 
 const XMMS: [Reg; 16] = [
     Reg::Xmm0,
@@ -228,7 +228,7 @@ fn float_spills_preserve_every_bit() {
         let failed = b.binary(Binary::Sub, expected, passed);
         b.ret(&[failed]);
     });
-    let allocated = crate::selected::select_and_allocate(&program).unwrap();
+    let allocated = crate::tests::allocate(&program).unwrap();
     assert!(allocated.instructions().iter().any(|inst| matches!(
         inst,
         Inst::Float {
@@ -321,7 +321,7 @@ fn binary32_store_writes_four_bytes() {
         let bad = b.binary(Binary::Xor, good, one);
         b.ret(&[bad]);
     });
-    let allocated = crate::selected::select_and_allocate(&program).unwrap();
+    let allocated = crate::tests::allocate(&program).unwrap();
     assert!(allocated.instructions().iter().any(
         |inst| matches!(inst, Inst::Store { width: MemoryWidth::Bits32, src, .. } if src.is_xmm())
     ));
@@ -334,7 +334,7 @@ fn binary32_store_writes_four_bytes() {
     reason = "exercise every physical register encoding and bit-preserving transfer width"
 )]
 fn register_copies_preserve_bits_and_zero_extend() {
-    let mut b = AllocatedBuilder::default();
+    let mut b = Assembler::default();
     let gprs = [
         Reg::Rax,
         Reg::Rcx,
@@ -393,7 +393,7 @@ fn register_copies_preserve_bits_and_zero_extend() {
 
 #[test]
 fn binary32_sqrt_clears_destination_keeps_source() {
-    let mut b = AllocatedBuilder::default();
+    let mut b = Assembler::default();
     b.open_frame(16 * 16 * 2);
     let mut slot = 0;
     let mut expected = Vec::new();
@@ -430,7 +430,7 @@ fn binary32_sqrt_clears_destination_keeps_source() {
     );
 }
 
-fn capture(mut b: AllocatedBuilder, slots: u32) -> Vec<u8> {
+fn capture(mut b: Assembler, slots: u32) -> Vec<u8> {
     b.mov_imm32(Reg::Rax, 1);
     b.mov_imm32(Reg::Rdi, 1);
     b.mov_reg(Reg::Rsi, Reg::Rsp, RegisterWidth::Word);
@@ -452,7 +452,7 @@ fn execute(program: &Allocated) -> Vec<u8> {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     let image = crate::elf::image(
-        &crate::encode::encode(program),
+        &faun_x86_64::encode(program),
         &Program::default(),
         faun_core::targets::SymbolTable::Omitted,
     );
@@ -478,7 +478,7 @@ fn execute(program: &Allocated) -> Vec<u8> {
 
 #[test]
 fn xmm_memory_and_narrowing_keep_widths() {
-    let mut b = AllocatedBuilder::default();
+    let mut b = Assembler::default();
     b.open_frame(16 * 4);
     b.mov_reg(Reg::R12, Reg::Rsp, RegisterWidth::Word);
     let mut expected = Vec::new();
@@ -525,8 +525,8 @@ fn xmm_memory_and_narrowing_keep_widths() {
     reason = "one simultaneous cycle across both banks and two spill slots"
 )]
 fn mixed_copy_cycles_preserve_nan_payloads() {
-    use crate::parallel_copy::{Copy, CopySource, Place, plan, temporary};
-    let mut b = AllocatedBuilder::default();
+    use faun_regalloc::parallel_copy::{Copy, CopySource, Place, plan, temporary};
+    let mut b = Assembler::default();
     b.open_frame(6);
     let places = [
         Place::Register(Reg::Rax),
@@ -587,13 +587,13 @@ fn mixed_copy_cycles_preserve_nan_payloads() {
 
 #[test]
 fn rejects_wrong_register_banks() {
-    let mut b = AllocatedBuilder::default();
+    let mut b = Assembler::default();
     b.mov_imm64(Reg::Xmm8, 0);
     assert!(b.finish().unwrap_err().contains("register banks"));
-    let mut b = AllocatedBuilder::default();
+    let mut b = Assembler::default();
     b.store(MemoryWidth::Byte, Reg::Xmm0, Reg::Rax, 0);
     assert!(b.finish().unwrap_err().contains("register banks"));
-    let mut b = AllocatedBuilder::default();
+    let mut b = Assembler::default();
     b.float(
         Float {
             format: Format::Binary64,
@@ -677,7 +677,7 @@ fn checked_difference_program(
 ) -> Program {
     let bits = format.bits();
     let p = difference_program(format, expression);
-    let code = crate::selected::select_and_allocate(&p).unwrap();
+    let code = crate::tests::allocate(&p).unwrap();
     assert_eq!(
         code.instructions()
             .iter()

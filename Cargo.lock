@@ -374,6 +374,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "faun-x86-64"
+version = "0.1.0"
+dependencies = [
+ "faun-barb",
+ "faun-core",
+ "faun-regalloc",
+ "rustc-hash",
+]
+
+[[package]]
 name = "faun-x86-64-linux"
 version = "0.1.0"
 dependencies = [
@@ -382,7 +392,7 @@ dependencies = [
  "faun-driver",
  "faun-frontend",
  "faun-regalloc",
- "rustc-hash",
+ "faun-x86-64",
 ]
 
 [[package]]

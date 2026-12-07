@@ -4,81 +4,22 @@
 //! expansion is verified before encoding.
 
 use super::{Allocation, BlockPoints, InstPoints, Liveness, Location, Point, Transition, place};
+use crate::emitter::{Emitter, Known, materialize};
 use crate::machine::{
-    Address, Allocated, AllocatedBuilder, Alu, Condition, FrameSlot, IndexedAddress, Label,
-    MemoryWidth, Reg, RegisterWidth, ScanDirection, ShiftDirection,
+    Address, Allocated, Alu, Condition, FrameSlot, IndexedAddress, Label, MemoryWidth, Reg,
+    RegisterWidth, ScanDirection, ShiftDirection,
 };
 use crate::parallel_copy::{self, Copy as ParallelCopy, CopySource, Move as CopyMove, Place};
 use crate::selected::{
     BlockId, FramePointers, Immediate, InstId, Opcode, Selected, Terminator, VReg,
 };
+use crate::{Operation, Options, ProgramUses, System};
 use barb::index::Range;
-use faun_core::ir::{DataId, Direction, Offset, Width};
+use faun_core::ir::{Direction, Offset, Width};
 use faun_core::targets::Favour;
 use faun_regalloc::FunctionId;
 use faun_regalloc::registers::SpillSlot;
 
-const SYS_READ: u64 = 0;
-const SYS_WRITE: u64 = 1;
-const SYS_CLOSE: u64 = 3;
-const SYS_OPENAT2: u64 = 437;
-const SYS_GETRANDOM: u64 = 318;
-const SYS_CLOCK_GETTIME: u64 = 228;
-const NANOS_PER_SECOND: u64 = 1_000_000_000;
-/// The host module's buffer holds `EPOLL_EVENTS` events.
-const SYS_EPOLL_WAIT: u64 = 232;
-const EPOLL_EVENTS: u64 = 64;
-const EPOLL_EVENT_BYTES: u32 = 12;
-const SYS_CLOCK_NANOSLEEP: u64 = 230;
-const TIMER_ABSTIME: u64 = 1;
-const AT_SYSINFO_EHDR: i32 = 33;
-const ELF_PHOFF: i32 = 0x20;
-const ELF_PHNUM: i32 = 0x38;
-const PHDR_BYTES: i32 = 56;
-const PT_LOAD: i32 = 1;
-const PT_DYNAMIC: i32 = 2;
-const PHDR_OFFSET: i32 = 8;
-const PHDR_VADDR: i32 = 16;
-const DT_HASH: i32 = 4;
-const DT_STRTAB: i32 = 5;
-const DT_SYMTAB: i32 = 6;
-const SYM_BYTES: i32 = 24;
-const SYM_SHNDX: i32 = 6;
-const SYM_VALUE: i32 = 8;
-/// The name leaves out the zero byte that ends it.
-const VDSO_CLOCK_GETTIME: &[u8; 20] = b"__vdso_clock_gettime";
-const AT_FDCWD: u64 = (-100i64).cast_unsigned();
-/// The kernel rejects a path that escapes the directory by `..`, from the
-/// root, or through a link.
-const RESOLVE_BENEATH: i8 = 0x08;
-const OPEN_HOW_BYTES: u64 = 24;
-const SYS_MMAP: u64 = 9;
-const SYS_RT_SIGACTION: u64 = 13;
-const SIGPIPE: u64 = 13;
-const SIGSET_BYTES: u64 = 8;
-const SYS_SIGALTSTACK: u64 = 131;
-const SIGSEGV: u64 = 11;
-/// x86-64 needs `sa_restorer` even for a handler that never returns.
-const SA_SIGINFO_ONSTACK_RESTORER: u64 = 0x4 | 0x0800_0000 | 0x0400_0000;
-/// This has room for the kernel's signal frame, which holds every register
-/// state the processor saves, and for the handler's two words.
-const SIGNAL_STACK_BYTES: u32 = 16 * 1024;
-/// These are offsets of the fault address in `siginfo_t` and of the `rsp`
-/// it faulted at in `ucontext_t`.
-const SIGINFO_ADDRESS: i32 = 16;
-const UCONTEXT_RSP: i32 = 160;
-/// A fault up to this power of two above `rsp` still counts as the stack
-/// running out, because a frame's slots lie above where `rsp` was moved to.
-const STACK_FAULT_REACH_BITS: u8 = 16;
-/// The exit status is the one after the heap's, which is 2.
-const STACK_OVERFLOW_MESSAGE: &[u8; 16] = b"stack overflow\n\0";
-const STACK_OVERFLOW_STATUS: u64 = 3;
-const SYS_EXIT: u64 = 60;
-const STDIN: u64 = 0;
-const STDOUT: u64 = 1;
-const STDERR: u64 = 2;
-const PROT_READ_WRITE: u64 = 0x3;
-const MAP_PRIVATE_ANONYMOUS: u64 = 0x22;
 pub(super) const COPY_SCRATCH: Reg = Reg::R11;
 
 /// Swapping a cycle of moves broken through [`COPY_SCRATCH`] takes one
@@ -117,12 +58,6 @@ fn exchanged_cycle(moves: &[CopyMove]) -> Option<Vec<Reg>> {
 pub(crate) const CALLEE_SAVED: [Reg; 5] = [Reg::R12, Reg::R13, Reg::R14, Reg::R15, Reg::Rbp];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Known {
-    Integer(u64),
-    Data(DataId),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Side {
     Before,
     After,
@@ -151,30 +86,27 @@ pub(super) fn lower(
     liveness: &Liveness,
     allocation: &Allocation,
     entry: FunctionId,
-    favour: Favour,
-    frame_pointers: FramePointers,
-    vdso: Option<DataId>,
+    options: Options,
+    system: &mut dyn System,
 ) -> Result<Allocated, String> {
-    let mut lowering = Lowering::new(selected, liveness, allocation);
-    lowering.frame_pointers = frame_pointers;
-    lowering.vdso = vdso;
-    lowering.run(entry, favour)
+    let mut lowering = Lowering::new(selected, liveness, allocation, system);
+    lowering.frame_pointers = options.frame_pointers;
+    lowering.run(entry, options.favour)
 }
 
 struct Lowering<'a> {
     selected: &'a Selected,
     liveness: &'a Liveness,
     allocation: &'a Allocation,
-    asm: AllocatedBuilder,
+    out: Emitter,
+    system: &'a mut dyn System,
     block_labels: Vec<Label>,
     function_labels: Vec<Option<Label>>,
-    known: [Option<Known>; 32],
     argument_count_in_rbx: bool,
     /// Frame pointers let a profiler walk the stack. The entry pushes none:
-    /// Linux starts a program with `rbp` zero, which ends the chain, and the
-    /// entry never holds anything else there.
+    /// the system starts a program with `rbp` zero, which ends the chain, and
+    /// the entry never holds anything else there.
     frame_pointers: FramePointers,
-    vdso: Option<DataId>,
     /// These bytes lie above the entry's frame and below the argument count.
     start_stack_bytes: u32,
     pending_condition: Option<(VReg, Condition)>,
@@ -252,9 +184,16 @@ impl Uses {
 }
 
 impl<'a> Lowering<'a> {
-    fn new(selected: &'a Selected, liveness: &'a Liveness, allocation: &'a Allocation) -> Self {
-        let mut asm = AllocatedBuilder::default();
-        let block_labels: Vec<_> = (0..selected.blocks.len()).map(|_| asm.label()).collect();
+    fn new(
+        selected: &'a Selected,
+        liveness: &'a Liveness,
+        allocation: &'a Allocation,
+        system: &'a mut dyn System,
+    ) -> Self {
+        let mut out = Emitter::default();
+        let block_labels: Vec<_> = (0..selected.blocks.len())
+            .map(|_| out.asm.label())
+            .collect();
         let function_slots = selected
             .functions
             .iter()
@@ -269,13 +208,12 @@ impl<'a> Lowering<'a> {
             selected,
             liveness,
             allocation,
-            asm,
+            out,
+            system,
             block_labels,
             function_labels,
-            known: [None; 32],
             argument_count_in_rbx: false,
             frame_pointers: FramePointers::Omitted,
-            vdso: None,
             start_stack_bytes: 0,
             pending_condition: None,
             exit_epilogue: None,
@@ -302,9 +240,8 @@ impl<'a> Lowering<'a> {
             Favour::Speed => self.open_blocks(entry),
             Favour::Size => vec![true; self.selected.blocks.len()],
         };
-        self.find_vdso_clock();
-        self.report_stack_overflow();
-        self.ignore_broken_pipes();
+        let uses = self.program_uses();
+        self.start_stack_bytes = self.system.start(uses, &mut self.out);
         let mut starts = vec![None; self.selected.blocks.len()];
         for function in self.selected.functions.iter().rev() {
             starts[function.entry.index()] = Some(*function);
@@ -312,12 +249,12 @@ impl<'a> Lowering<'a> {
         for (at, layout) in self.liveness.blocks.iter().enumerate() {
             let block = self.selected.blocks[layout.block];
             let next = self.liveness.blocks.get(at + 1).map(|layout| layout.block);
-            self.asm.bind(self.block_labels[layout.block.index()]);
-            self.known.fill(None);
+            self.out.asm.bind(self.block_labels[layout.block.index()]);
+            self.out.forget_all();
             self.pending_condition = None;
             if let Some(function) = starts[layout.block.index()] {
                 let label = self.block_labels[layout.block.index()];
-                self.asm.starts(
+                self.out.asm.starts(
                     faun_core::ir::FunctionId::at(function.source.index()),
                     label,
                 );
@@ -338,247 +275,28 @@ impl<'a> Lowering<'a> {
             self.emit_terminator(layout, block.terminator, next, entry)?;
         }
         if let Some(epilogue) = self.exit_epilogue {
-            self.asm.bind(epilogue);
-            self.known.fill(None);
-            self.materialize(Reg::Rax, SYS_EXIT);
-            self.asm.syscall();
+            self.out.asm.bind(epilogue);
+            self.out.forget_all();
+            self.system.exit(&mut self.out);
         }
-        self.asm.finish()
+        self.system.finish(&mut self.out);
+        self.out.asm.finish()
     }
 
-    /// The vDSO's `clock_gettime` reads a clock without entering the kernel.
-    ///
-    /// This runs before anything moves the stack, while nothing is live.
-    fn find_vdso_clock(&mut self) {
-        let Some(slot) = self.vdso else {
-            return;
-        };
-        if !self.has_any_opcode(&[Opcode::Clock]) {
-            return;
-        }
-        self.known.fill(None);
-        let done = self.asm.label();
-        // The environment follows the count, the arguments and their zero.
-        self.asm.load(MemoryWidth::Word, Reg::Rax, Reg::Rsp, 0);
-        self.asm.shift(ShiftDirection::Left, Reg::Rax, 3, 64);
-        self.asm.add3(Reg::Rcx, Reg::Rsp, Some(Reg::Rax), 16);
-        let environment = self.asm.label();
-        self.asm.bind(environment);
-        self.asm.load(MemoryWidth::Word, Reg::Rdx, Reg::Rcx, 0);
-        self.asm.alu_immediate(Alu::Add, Reg::Rcx, 8, 64);
-        self.asm.alu(Alu::Test, Reg::Rdx, Reg::Rdx, 64);
-        self.asm.jump_if(Condition::NotEqual, environment);
-        let auxiliary = self.asm.label();
-        let found = self.asm.label();
-        self.asm.bind(auxiliary);
-        self.asm.load(MemoryWidth::Word, Reg::Rdx, Reg::Rcx, 0);
-        self.asm.alu(Alu::Test, Reg::Rdx, Reg::Rdx, 64);
-        self.asm.jump_if(Condition::Equal, done);
-        self.asm
-            .alu_immediate(Alu::Compare, Reg::Rdx, AT_SYSINFO_EHDR, 64);
-        self.asm.jump_if(Condition::Equal, found);
-        self.asm.alu_immediate(Alu::Add, Reg::Rcx, 16, 64);
-        self.asm.jump(auxiliary);
-        self.asm.bind(found);
-        self.asm.load(MemoryWidth::Word, Reg::Rdi, Reg::Rcx, 8);
-        self.find_vdso_dynamic(done);
-        self.find_vdso_symbol(slot, done);
-        self.asm.bind(done);
-        self.known.fill(None);
-    }
-
-    /// This needs the ELF header in `rdi`, leaves the load bias in `r8` and
-    /// the dynamic segment in `r9`, and jumps to `done` where there is none.
-    fn find_vdso_dynamic(&mut self, done: Label) {
-        self.asm
-            .load(MemoryWidth::Word, Reg::Rsi, Reg::Rdi, ELF_PHOFF);
-        self.asm.alu(Alu::Add, Reg::Rsi, Reg::Rdi, 64);
-        self.asm
-            .load(MemoryWidth::Bits16, Reg::Rdx, Reg::Rdi, ELF_PHNUM);
-        self.asm.mov_reg(Reg::R8, Reg::Rdi, RegisterWidth::Word);
-        self.asm.xor_self(Reg::R9);
-        let header = self.asm.label();
-        let next = self.asm.label();
-        let headers_done = self.asm.label();
-        let not_loaded = self.asm.label();
-        self.asm.bind(header);
-        self.asm.alu(Alu::Test, Reg::Rdx, Reg::Rdx, 64);
-        self.asm.jump_if(Condition::Equal, headers_done);
-        self.asm.load(MemoryWidth::Bits32, Reg::Rax, Reg::Rsi, 0);
-        self.asm.alu_immediate(Alu::Compare, Reg::Rax, PT_LOAD, 64);
-        self.asm.jump_if(Condition::NotEqual, not_loaded);
-        // Every loadable segment keeps to the first one's offset less its
-        // address.
-        self.asm.mov_reg(Reg::R8, Reg::Rdi, RegisterWidth::Word);
-        self.asm
-            .load(MemoryWidth::Word, Reg::R10, Reg::Rsi, PHDR_OFFSET);
-        self.asm.alu(Alu::Add, Reg::R8, Reg::R10, 64);
-        self.asm
-            .load(MemoryWidth::Word, Reg::R10, Reg::Rsi, PHDR_VADDR);
-        self.asm.alu(Alu::Subtract, Reg::R8, Reg::R10, 64);
-        self.asm.jump(next);
-        self.asm.bind(not_loaded);
-        self.asm
-            .alu_immediate(Alu::Compare, Reg::Rax, PT_DYNAMIC, 64);
-        self.asm.jump_if(Condition::NotEqual, next);
-        self.asm
-            .load(MemoryWidth::Word, Reg::R9, Reg::Rsi, PHDR_VADDR);
-        self.asm.bind(next);
-        self.asm.alu_immediate(Alu::Add, Reg::Rsi, PHDR_BYTES, 64);
-        self.asm.alu_immediate(Alu::Subtract, Reg::Rdx, 1, 64);
-        self.asm.jump(header);
-        self.asm.bind(headers_done);
-        self.asm.alu(Alu::Test, Reg::R9, Reg::R9, 64);
-        self.asm.jump_if(Condition::Equal, done);
-        self.asm.alu(Alu::Add, Reg::R9, Reg::R8, 64);
-    }
-
-    /// This needs the dynamic segment in `r9` and the load bias in `r8`, and
-    /// jumps to `done` where `__vdso_clock_gettime` is missing.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the dynamic segment's tables, then the symbols, step by step"
-    )]
-    fn find_vdso_symbol(&mut self, slot: DataId, done: Label) {
-        for reg in [Reg::R10, Reg::R11, Reg::Rdx] {
-            self.asm.xor_self(reg);
-        }
-        let entry = self.asm.label();
-        let entries_done = self.asm.label();
-        self.asm.bind(entry);
-        self.asm.load(MemoryWidth::Word, Reg::Rax, Reg::R9, 0);
-        self.asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
-        self.asm.jump_if(Condition::Equal, entries_done);
-        for (tag, reg) in [
-            (DT_STRTAB, Reg::R10),
-            (DT_SYMTAB, Reg::R11),
-            (DT_HASH, Reg::Rdx),
-        ] {
-            let other = self.asm.label();
-            self.asm.alu_immediate(Alu::Compare, Reg::Rax, tag, 64);
-            self.asm.jump_if(Condition::NotEqual, other);
-            self.asm.load(MemoryWidth::Word, reg, Reg::R9, 8);
-            self.asm.bind(other);
-        }
-        self.asm.alu_immediate(Alu::Add, Reg::R9, 16, 64);
-        self.asm.jump(entry);
-        self.asm.bind(entries_done);
-        for reg in [Reg::R10, Reg::R11, Reg::Rdx] {
-            self.asm.alu(Alu::Test, reg, reg, 64);
-            self.asm.jump_if(Condition::Equal, done);
-            self.asm.alu(Alu::Add, reg, Reg::R8, 64);
-        }
-        // The hash table's count of chains is the number of symbols.
-        self.asm.load(MemoryWidth::Bits32, Reg::Rdx, Reg::Rdx, 4);
-        let [first, second, third] = vdso_clock_name();
-        self.asm.mov_imm64(Reg::R12, first);
-        self.asm.mov_imm64(Reg::R13, second);
-        self.asm.mov_imm64(Reg::R14, third);
-        let symbol = self.asm.label();
-        let next = self.asm.label();
-        self.asm.bind(symbol);
-        self.asm.alu(Alu::Test, Reg::Rdx, Reg::Rdx, 64);
-        self.asm.jump_if(Condition::Equal, done);
-        self.asm.load(MemoryWidth::Bits32, Reg::Rax, Reg::R11, 0);
-        self.asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
-        self.asm.jump_if(Condition::Equal, next);
-        self.asm.alu(Alu::Add, Reg::Rax, Reg::R10, 64);
-        for (width, at, expected) in [
-            (MemoryWidth::Word, 0, Reg::R12),
-            (MemoryWidth::Word, 8, Reg::R13),
-            (MemoryWidth::Bits32, 16, Reg::R14),
-        ] {
-            self.asm.load(width, Reg::Rcx, Reg::Rax, at);
-            self.asm.alu(Alu::Compare, Reg::Rcx, expected, 64);
-            self.asm.jump_if(Condition::NotEqual, next);
-        }
-        self.asm.load(MemoryWidth::Byte, Reg::Rcx, Reg::Rax, 20);
-        self.asm.alu(Alu::Test, Reg::Rcx, Reg::Rcx, 64);
-        self.asm.jump_if(Condition::NotEqual, next);
-        self.asm
-            .load(MemoryWidth::Bits16, Reg::Rcx, Reg::R11, SYM_SHNDX);
-        self.asm.alu(Alu::Test, Reg::Rcx, Reg::Rcx, 64);
-        self.asm.jump_if(Condition::Equal, next);
-        self.asm
-            .load(MemoryWidth::Word, Reg::Rax, Reg::R11, SYM_VALUE);
-        self.asm.alu(Alu::Add, Reg::Rax, Reg::R8, 64);
-        self.asm.load_data_address(Reg::Rcx, slot);
-        self.asm.store(MemoryWidth::Word, Reg::Rax, Reg::Rcx, 0);
-        self.asm.jump(done);
-        self.asm.bind(next);
-        self.asm.alu_immediate(Alu::Add, Reg::R11, SYM_BYTES, 64);
-        self.asm.alu_immediate(Alu::Subtract, Reg::Rdx, 1, 64);
-        self.asm.jump(symbol);
-    }
-
-    /// The C convention needs the stack aligned to sixteen bytes at a call,
-    /// so the old stack pointer is kept in `rbp`, which the call leaves alone.
-    fn call_vdso_clock(&mut self, slot: DataId, joined: Label) {
-        let fallback = self.asm.label();
-        self.load_data_address(Reg::Rax, slot);
-        self.asm.load(MemoryWidth::Word, Reg::Rax, Reg::Rax, 0);
-        self.asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
-        self.asm.jump_if(Condition::Equal, fallback);
-        self.asm.push_reg(Reg::Rbp);
-        self.asm.mov_reg(Reg::Rbp, Reg::Rsp, RegisterWidth::Word);
-        self.asm.alu_immediate(Alu::And, Reg::Rsp, -16, 64);
-        self.asm.xor_self(Reg::Rcx);
-        self.asm.push_reg(Reg::Rcx);
-        self.asm.push_reg(Reg::Rcx);
-        self.asm.mov_reg(Reg::Rsi, Reg::Rsp, RegisterWidth::Word);
-        self.asm.call_register(Reg::Rax);
-        self.asm.pop(Reg::Rax);
-        self.asm.mov_imm32(Reg::Rcx, 1_000_000_000);
-        self.asm.multiply(Reg::Rax, Reg::Rcx);
-        self.asm.pop(Reg::Rcx);
-        self.asm.alu(Alu::Add, Reg::Rax, Reg::Rcx, 64);
-        self.asm.mov_reg(Reg::Rsp, Reg::Rbp, RegisterWidth::Word);
-        self.asm.pop(Reg::Rbp);
-        self.asm.jump(joined);
-        self.asm.bind(fallback);
-        self.known.fill(None);
-    }
-
-    fn has_writes(&self) -> bool {
-        self.has_any_opcode(&[Opcode::Write, Opcode::WriteFd])
-    }
-
-    fn has_any_opcode(&self, opcodes: &[Opcode]) -> bool {
-        self.liveness.blocks.iter().any(|layout| {
-            layout.instructions.iter().any(|points| {
-                opcodes.contains(&self.selected.instructions[points.instruction].opcode)
+    fn program_uses(&self) -> ProgramUses {
+        let uses = |opcodes: &[Opcode]| {
+            self.liveness.blocks.iter().any(|layout| {
+                layout.instructions.iter().any(|points| {
+                    opcodes.contains(&self.selected.instructions[points.instruction].opcode)
+                })
             })
-        })
-    }
-
-    /// Ignoring `SIGPIPE` makes a write to a pipe nobody reads return `EPIPE`.
-    ///
-    /// A child inherits this, so its parent must restore the default in it.
-    fn ignore_broken_pipes(&mut self) {
-        if !self.has_writes() {
-            return;
+        };
+        ProgramUses {
+            arguments: uses(&[Opcode::ArgumentCount, Opcode::ArgumentVector]),
+            clock: uses(&[Opcode::Clock]),
+            recursion: self.can_recurse(),
+            writes: uses(&[Opcode::Write, Opcode::WriteFd]),
         }
-        // Zero also says no old action is to be written.
-        self.materialize(Reg::Rdx, 0);
-        for _ in 0..3 {
-            self.asm.push_reg(Reg::Rdx);
-        }
-        self.asm.push_imm8(1);
-        self.asm.mov_reg(Reg::Rsi, Reg::Rsp, RegisterWidth::Word);
-        self.materialize(Reg::Rdi, SIGPIPE);
-        self.materialize(Reg::R10, SIGSET_BYTES);
-        self.materialize(Reg::Rax, SYS_RT_SIGACTION);
-        self.asm.syscall();
-        // Only a program that reads its arguments needs the stack as the start
-        // left it. Otherwise the words stay, and the stack stays aligned.
-        if self.argument_count_in_rbx
-            || self.has_any_opcode(&[Opcode::ArgumentCount, Opcode::ArgumentVector])
-        {
-            for _ in 0..4 {
-                self.asm.pop(Reg::Rcx);
-            }
-        }
-        self.known.fill(None);
     }
 
     /// Only recursion makes the depth of calls depend on the program's input.
@@ -609,90 +327,15 @@ impl<'a> Lowering<'a> {
         removed < count
     }
 
-    /// This reports a stack overflow rather than end with a bare `SIGSEGV`.
-    ///
-    /// The handler runs on the stack's top, which deep calls reach last.
-    fn report_stack_overflow(&mut self) {
-        if !self.can_recurse() {
-            return;
-        }
-        self.asm.open_frame(SIGNAL_STACK_BYTES / 8 - 1);
-        self.materialize(Reg::Rax, u64::from(SIGNAL_STACK_BYTES));
-        self.asm.push_reg(Reg::Rax);
-        // Zero is the flags, and also says no old stack is to be written.
-        self.materialize(Reg::Rsi, 0);
-        self.asm.push_reg(Reg::Rsi);
-        self.asm.push_reg(Reg::Rsp);
-        self.asm.mov_reg(Reg::Rdi, Reg::Rsp, RegisterWidth::Word);
-        self.materialize(Reg::Rax, SYS_SIGALTSTACK);
-        self.asm.syscall();
-        self.forget_call_clobbers();
-
-        // The mask and the restorer are the zero `rsi` still holds, which
-        // `syscall` leaves alone.
-        self.asm.push_reg(Reg::Rsi);
-        self.asm.push_reg(Reg::Rsi);
-        self.materialize(Reg::Rax, SA_SIGINFO_ONSTACK_RESTORER);
-        self.asm.push_reg(Reg::Rax);
-        let install = self.asm.label();
-        // The call steps over the handler, so it pushes the handler's address.
-        self.asm.call(install);
-        self.handle_stack_fault();
-        self.asm.bind(install);
-        self.known.fill(None);
-        self.asm.mov_reg(Reg::Rsi, Reg::Rsp, RegisterWidth::Word);
-        self.materialize(Reg::Rdi, SIGSEGV);
-        // Zero also says no old action is to be written.
-        self.materialize(Reg::Rdx, 0);
-        self.materialize(Reg::R10, SIGSET_BYTES);
-        self.materialize(Reg::Rax, SYS_RT_SIGACTION);
-        self.asm.syscall();
-        self.known.fill(None);
-        // The opened frame, the three words of `stack_t` and the action's four.
-        self.start_stack_bytes = SIGNAL_STACK_BYTES - 8 + 3 * 8 + 4 * 8;
-    }
-
-    /// On any other fault the handler faults in turn, with `SIGSEGV` held back
-    /// while it runs, so the kernel ends the program with it as before.
-    fn handle_stack_fault(&mut self) {
-        self.known.fill(None);
-        let other = self.asm.label();
-        self.asm
-            .load(MemoryWidth::Word, Reg::Rax, Reg::Rsi, SIGINFO_ADDRESS);
-        self.asm
-            .load(MemoryWidth::Word, Reg::Rcx, Reg::Rdx, UCONTEXT_RSP);
-        self.asm.alu(Alu::Subtract, Reg::Rax, Reg::Rcx, 64);
-        self.asm.alu_immediate(Alu::Add, Reg::Rax, 8, 64);
-        self.asm
-            .shift(ShiftDirection::Right, Reg::Rax, STACK_FAULT_REACH_BITS, 64);
-        self.asm.jump_if(Condition::NotEqual, other);
-        let (first, second) = STACK_OVERFLOW_MESSAGE.split_at(8);
-        for word in [second, first] {
-            let word = u64::from_le_bytes(word.try_into().expect("eight bytes"));
-            self.materialize(Reg::Rax, word);
-            self.asm.push_reg(Reg::Rax);
-        }
-        self.asm.mov_reg(Reg::Rsi, Reg::Rsp, RegisterWidth::Word);
-        self.materialize(Reg::Rdi, STDERR);
-        let length = STACK_OVERFLOW_MESSAGE.len() - 1;
-        self.materialize(Reg::Rdx, u64::try_from(length).expect("a short message"));
-        self.materialize(Reg::Rax, SYS_WRITE);
-        self.asm.syscall();
-        self.forget_call_clobbers();
-        self.materialize(Reg::Rdi, STACK_OVERFLOW_STATUS);
-        self.materialize(Reg::Rax, SYS_EXIT);
-        self.asm.syscall();
-        self.asm.bind(other);
-        self.asm.halt();
-    }
-
     fn enter_function(&mut self, function: FunctionId, entry: FunctionId) {
         if function == entry && self.argument_count_in_rbx {
-            self.asm.load_stack(Reg::Rbx, self.start_stack_bytes);
+            self.out.asm.load_stack(Reg::Rbx, self.start_stack_bytes);
         }
         if self.frame_pointers == FramePointers::Kept && function != entry {
-            self.asm.push_reg(Reg::Rbp);
-            self.asm.mov_reg(Reg::Rbp, Reg::Rsp, RegisterWidth::Word);
+            self.out.asm.push_reg(Reg::Rbp);
+            self.out
+                .asm
+                .mov_reg(Reg::Rbp, Reg::Rsp, RegisterWidth::Word);
         }
     }
 
@@ -726,7 +369,7 @@ impl<'a> Lowering<'a> {
                 block.owner == entry && matches!(block.terminator, Terminator::Return { .. })
             })
             .count();
-        self.exit_epilogue = (exits + returns > 1).then(|| self.asm.label());
+        self.exit_epilogue = (exits + returns > 1).then(|| self.out.asm.label());
         self.final_block = self.liveness.blocks.last().map(|layout| layout.block);
     }
 
@@ -866,29 +509,31 @@ impl<'a> Lowering<'a> {
         } = right;
         if op == Opcode::Below
             && self.is_only_zero(left_value)
-            && self.asm.fold_zero_below(left, right_reg, bits)
+            && self.out.asm.fold_zero_below(left, right_reg, bits)
         {
-            self.forget(left);
+            self.out.forget(left);
             return Condition::NotEqual;
         }
         let unique = self.is_unique_constant(right);
-        if unique && op == Opcode::Below && self.asm.fold_below_sign_bit(left, right_reg, bits) {
-            self.forget(right_reg);
+        if unique && op == Opcode::Below && self.out.asm.fold_below_sign_bit(left, right_reg, bits)
+        {
+            self.out.forget(right_reg);
             return Condition::NotSign;
         }
         if (unique || self.is_only_zero(right))
             && self
+                .out
                 .asm
                 .fold_alu_immediate(Alu::Compare, left, right_reg, bits)
         {
-            self.forget(right_reg);
+            self.out.forget(right_reg);
             // Comparing for equality with zero is a test, and the instruction
             // that wrote the register may already have set the flags.
             if op == Opcode::Equal {
-                self.asm.drop_zero_test(left, bits);
+                self.out.asm.drop_zero_test(left, bits);
             }
         } else {
-            self.asm.alu(Alu::Compare, left, right_reg, bits);
+            self.out.asm.alu(Alu::Compare, left, right_reg, bits);
         }
         if op == Opcode::Equal {
             Condition::Equal
@@ -971,14 +616,14 @@ impl<'a> Lowering<'a> {
         self.keep_for_caller(owner, Keeping::Restore);
         let frame = self.frame(owner);
         if frame > 0 {
-            self.asm.close_frame(frame);
+            self.out.asm.close_frame(frame);
         }
     }
 
     fn open_frame(&mut self, owner: FunctionId) {
         let frame = self.frame(owner);
         if frame > 0 {
-            self.asm.open_frame(frame);
+            self.out.asm.open_frame(frame);
         }
         self.keep_for_caller(owner, Keeping::Save);
     }
@@ -1076,13 +721,15 @@ impl<'a> Lowering<'a> {
         for (at, reg) in (first..).zip(saved) {
             match keeping {
                 Keeping::Save => {
-                    self.asm
+                    self.out
+                        .asm
                         .store_slot(reg, self.local_slot(owner, FrameSlot::at(at)));
                 }
                 Keeping::Restore => {
-                    self.asm
+                    self.out
+                        .asm
                         .load_slot(reg, self.local_slot(owner, FrameSlot::at(at)));
-                    self.forget(reg);
+                    self.out.forget(reg);
                 }
             }
         }
@@ -1130,7 +777,8 @@ impl<'a> Lowering<'a> {
         }
         let owner = self.owner_at(point);
         for (reg, SpillSlot(slot)) in stores {
-            self.asm
+            self.out
+                .asm
                 .store_slot(reg, self.local_slot(owner, FrameSlot::at(slot)));
         }
     }
@@ -1146,10 +794,10 @@ impl<'a> Lowering<'a> {
         while at < moves.len() {
             if let Some(swapped) = exchanged_cycle(&moves[at..]) {
                 for pair in swapped.windows(2) {
-                    self.asm.exchange(pair[0], pair[1]);
-                    self.known.swap(pair[0].index(), pair[1].index());
+                    self.out.asm.exchange(pair[0], pair[1]);
+                    self.out.known.swap(pair[0].index(), pair[1].index());
                 }
-                self.forget(COPY_SCRATCH);
+                self.out.forget(COPY_SCRATCH);
                 at += swapped.len() + 1;
                 continue;
             }
@@ -1158,20 +806,22 @@ impl<'a> Lowering<'a> {
             let CopySource::Place(source) = movement.source();
             match (source, movement.destination()) {
                 (Place::Register(src), Place::Register(dst)) if src != dst => {
-                    self.mov_reg(dst, src, RegisterWidth::Word);
+                    self.out.mov_reg(dst, src, RegisterWidth::Word);
                 }
                 (Place::Frame(src), Place::Register(dst)) => {
-                    self.asm.load_slot(dst, self.local_slot(owner, src));
-                    self.forget(dst);
+                    self.out.asm.load_slot(dst, self.local_slot(owner, src));
+                    self.out.forget(dst);
                 }
                 (Place::Register(src), Place::Frame(dst)) => {
-                    self.asm.store_slot(src, self.local_slot(owner, dst));
+                    self.out.asm.store_slot(src, self.local_slot(owner, dst));
                 }
                 (Place::Frame(src), Place::Frame(dst)) if src != dst => {
-                    self.asm
+                    self.out
+                        .asm
                         .load_slot(COPY_SCRATCH, self.local_slot(owner, src));
-                    self.forget(COPY_SCRATCH);
-                    self.asm
+                    self.out.forget(COPY_SCRATCH);
+                    self.out
+                        .asm
                         .store_slot(COPY_SCRATCH, self.local_slot(owner, dst));
                 }
                 _ => {}
@@ -1201,7 +851,7 @@ impl<'a> Lowering<'a> {
         if !matches!(inst.opcode, Opcode::Constant | Opcode::DataAddress)
             && let Some(reg) = result_reg
         {
-            self.forget(reg);
+            self.out.forget(reg);
         }
         match (inst.opcode, inst.immediate) {
             (Opcode::Constant, Immediate::Integer(value)) => {
@@ -1213,36 +863,38 @@ impl<'a> Lowering<'a> {
                     .is_some_and(|result| self.is_unique_constant(result));
                 if alone {
                     let dst = result()?;
-                    if self.known[dst.index()] != Some(Known::Integer(value)) {
-                        materialize(&mut self.asm, dst, value);
-                        self.known[dst.index()] = Some(Known::Integer(value));
+                    if self.out.known[dst.index()] != Some(Known::Integer(value)) {
+                        materialize(&mut self.out.asm, dst, value);
+                        self.out.known[dst.index()] = Some(Known::Integer(value));
                     }
                 } else {
-                    self.materialize(result()?, value);
+                    self.out.materialize(result()?, value);
                 }
             }
             (Opcode::DataAddress, Immediate::Data(data)) => {
-                self.load_data_address(result()?, data);
+                self.out.load_data_address(result()?, data);
             }
             (Opcode::Add, Immediate::Bits(bits)) if bits > 32 => {
                 let source = self.selected.operands[inst.operands.range()][1];
                 let (left, right, dst) = (reg(0)?, reg(1)?, result()?);
                 if dst == left {
                     if self.is_unique_constant(source)
-                        && self.asm.fold_alu_immediate(Alu::Add, dst, right, 64)
+                        && self.out.asm.fold_alu_immediate(Alu::Add, dst, right, 64)
                     {
-                        self.forget(right);
+                        self.out.forget(right);
                     } else {
-                        self.asm.alu(Alu::Add, dst, right, 64);
+                        self.out.asm.alu(Alu::Add, dst, right, 64);
                     }
-                } else if self.is_unique_constant(source) && self.asm.fold_add3(dst, left, right) {
+                } else if self.is_unique_constant(source)
+                    && self.out.asm.fold_add3(dst, left, right)
+                {
                     // The folded constant displaces the other operand, even
                     // where the constant was written to the destination.
-                    self.forget(right);
+                    self.out.forget(right);
                 } else if dst == right {
-                    self.asm.alu(Alu::Add, dst, left, 64);
+                    self.out.asm.alu(Alu::Add, dst, left, 64);
                 } else {
-                    self.asm.add3(dst, left, Some(right), 0);
+                    self.out.asm.add3(dst, left, Some(right), 0);
                 }
             }
             (
@@ -1259,11 +911,14 @@ impl<'a> Lowering<'a> {
                 let source = self.selected.operands[inst.operands.range()][1];
                 let source_reg = reg(1)?;
                 if self.is_unique_constant(source)
-                    && self.asm.fold_alu_immediate(op, result()?, source_reg, bits)
+                    && self
+                        .out
+                        .asm
+                        .fold_alu_immediate(op, result()?, source_reg, bits)
                 {
-                    self.forget(source_reg);
+                    self.out.forget(source_reg);
                 } else {
-                    self.asm.alu(op, result()?, source_reg, bits);
+                    self.out.asm.alu(op, result()?, source_reg, bits);
                 }
             }
             (Opcode::Monus, Immediate::Bits(bits)) => {
@@ -1271,18 +926,19 @@ impl<'a> Lowering<'a> {
                 let source_reg = reg(1)?;
                 if self.is_unique_constant(source)
                     && self
+                        .out
                         .asm
                         .fold_alu_immediate(Alu::Subtract, result()?, source_reg, bits)
                 {
-                    self.forget(source_reg);
+                    self.out.forget(source_reg);
                 } else {
-                    self.asm.alu(Alu::Subtract, result()?, source_reg, bits);
+                    self.out.asm.alu(Alu::Subtract, result()?, source_reg, bits);
                 }
                 // If nothing was borrowed, the difference is the result.
-                let kept = self.asm.label();
-                self.asm.jump_if(Condition::NotBelow, kept);
-                self.asm.xor_self(result()?);
-                self.asm.bind(kept);
+                let kept = self.out.asm.label();
+                self.out.asm.jump_if(Condition::NotBelow, kept);
+                self.out.asm.xor_self(result()?);
+                self.out.asm.bind(kept);
             }
             (Opcode::CountBits, Immediate::Count(count)) => {
                 self.count_bits(count, result()?, reg(0)?);
@@ -1293,22 +949,23 @@ impl<'a> Lowering<'a> {
                 } else {
                     ShiftDirection::Right
                 };
-                self.asm.shift_by_count(direction, result()?);
+                self.out.asm.shift_by_count(direction, result()?);
             }
             (Opcode::RotateLeft, Immediate::Rotate { bits, by }) => {
-                self.asm.rotate_left(result()?, bits, by);
+                self.out.asm.rotate_left(result()?, bits, by);
             }
             (Opcode::Multiply, Immediate::Bits(bits)) => {
                 let source = self.selected.operands[inst.operands.range()][1];
                 let source_reg = reg(1)?;
                 if self.is_unique_constant(source)
                     && self
+                        .out
                         .asm
                         .fold_multiply_immediate(result()?, source_reg, bits)
                 {
-                    self.forget(source_reg);
+                    self.out.forget(source_reg);
                 } else {
-                    self.asm.multiply(result()?, source_reg);
+                    self.out.asm.multiply(result()?, source_reg);
                 }
             }
             (Opcode::Float, Immediate::Float(float)) => {
@@ -1317,14 +974,14 @@ impl<'a> Lowering<'a> {
                 } else {
                     None
                 };
-                self.asm.float(float, result()?, reg(0)?, right);
+                self.out.asm.float(float, result()?, reg(0)?, right);
             }
             // `mul rcx` reads its operands from `rax` and `rcx`, and the high
             // word, in `rdx`, is the result.
             (Opcode::MultiplyHigh, Immediate::Bits(_)) => {
-                self.asm.multiply_wide();
-                self.forget(Reg::Rax);
-                self.forget(Reg::Rdx);
+                self.out.asm.multiply_wide();
+                self.out.forget(Reg::Rax);
+                self.out.forget(Reg::Rdx);
             }
             (Opcode::Divide | Opcode::Modulo, Immediate::Bits(_)) => {
                 let operands = &self.selected.operands[inst.operands.range()];
@@ -1337,7 +994,7 @@ impl<'a> Lowering<'a> {
             }
             (Opcode::Equal | Opcode::Below | Opcode::FloatNotAbove, Immediate::Bits(bits)) => {
                 let condition = if inst.opcode == Opcode::FloatNotAbove {
-                    self.asm.float_compare(reg(0)?, reg(1)?, bits);
+                    self.out.asm.float_compare(reg(0)?, reg(1)?, bits);
                     Condition::NotAbove
                 } else {
                     let operands = &self.selected.operands[inst.operands.range()];
@@ -1356,7 +1013,7 @@ impl<'a> Lowering<'a> {
                     self.pending_condition =
                         Some((inst.result.expect("a compared result"), condition));
                 } else {
-                    self.asm.set_if(condition, result);
+                    self.out.asm.set_if(condition, result);
                 }
             }
             // A second operand is an index, and the address is the sum.
@@ -1368,7 +1025,7 @@ impl<'a> Lowering<'a> {
                     scale,
                 },
             ) if self.selected.operands[inst.operands.range()].len() == 2 => {
-                self.asm.load_indexed(
+                self.out.asm.load_indexed(
                     memory_width(width),
                     result()?,
                     IndexedAddress {
@@ -1379,7 +1036,7 @@ impl<'a> Lowering<'a> {
                     displacement(offset)?,
                 );
             }
-            (Opcode::Load, Immediate::Memory { width, offset, .. }) => self.asm.load(
+            (Opcode::Load, Immediate::Memory { width, offset, .. }) => self.out.asm.load(
                 memory_width(width),
                 result()?,
                 reg(0)?,
@@ -1431,9 +1088,9 @@ impl<'a> Lowering<'a> {
                     },
                 );
                 if matches!(inst.opcode, Opcode::LoadIncoming | Opcode::LoadOutgoing) {
-                    self.asm.load_slot(result()?, slot);
+                    self.out.asm.load_slot(result()?, slot);
                 } else {
-                    self.asm.store_slot(reg(0)?, slot);
+                    self.out.asm.store_slot(reg(0)?, slot);
                 }
             }
             // A conversion that drops no bits, and a value a call left in a
@@ -1442,7 +1099,7 @@ impl<'a> Lowering<'a> {
             (Opcode::Convert, Immediate::Bits(bits)) => {
                 let input = self.selected.operands[inst.operands.range()][0];
                 if bits < self.significant_bits(input) {
-                    self.asm.narrow(result()?, bits);
+                    self.out.asm.narrow(result()?, bits);
                 }
             }
             (
@@ -1452,7 +1109,7 @@ impl<'a> Lowering<'a> {
                     by,
                     bits,
                 },
-            ) => self.asm.shift(
+            ) => self.out.asm.shift(
                 match direction {
                     Direction::Up => ShiftDirection::Left,
                     Direction::Down => ShiftDirection::Right,
@@ -1467,172 +1124,28 @@ impl<'a> Lowering<'a> {
                     .get(function.index())
                     .and_then(|label| *label)
                     .ok_or_else(|| format!("x86 call has no body for {function:?}"))?;
-                self.asm.call(target);
-                self.forget_call_clobbers();
-            }
-            (Opcode::Write, Immediate::None) => {
-                self.materialize(Reg::Rax, SYS_WRITE);
-                debug_assert_eq!(SYS_WRITE, STDOUT);
-                self.mov_reg(Reg::Rdi, Reg::Rax, RegisterWidth::Low32);
-                self.asm.syscall();
-                self.forget_call_clobbers();
-            }
-            (Opcode::WriteFd | Opcode::ReadFd | Opcode::CloseFd, Immediate::None) => {
-                let call = match inst.opcode {
-                    Opcode::WriteFd => SYS_WRITE,
-                    Opcode::ReadFd => SYS_READ,
-                    _ => SYS_CLOSE,
-                };
-                self.materialize(Reg::Rax, call);
-                self.asm.syscall();
-                self.forget_call_clobbers();
-                // The count, or `-errno`, is already where the kernel left it.
-                let dst = result()?;
-                debug_assert_eq!(dst, Reg::Rax);
-                self.forget(dst);
-            }
-            (Opcode::Random, Immediate::None) => {
-                // No flags selects the urandom source, which blocks only
-                // until the kernel's generator is first ready.
-                self.materialize(Reg::Rdx, 0);
-                self.materialize(Reg::Rax, SYS_GETRANDOM);
-                self.asm.syscall();
-                self.forget_call_clobbers();
-                let dst = result()?;
-                debug_assert_eq!(dst, Reg::Rax);
-                self.forget(dst);
-            }
-            (Opcode::Clock, Immediate::None) => {
-                // The `timespec` starts as zeros, so a clock the kernel cannot
-                // read gives zero. Where the start found the vDSO's
-                // `clock_gettime`, it is called instead to avoid the kernel.
-                let joined = self.asm.label();
-                if let Some(slot) = self.vdso {
-                    self.call_vdso_clock(slot, joined);
-                }
-                self.materialize(Reg::Rax, 0);
-                self.asm.push_reg(Reg::Rax);
-                self.asm.push_reg(Reg::Rax);
-                self.asm.mov_reg(Reg::Rsi, Reg::Rsp, RegisterWidth::Word);
-                self.materialize(Reg::Rax, SYS_CLOCK_GETTIME);
-                self.asm.syscall();
-                self.forget_call_clobbers();
-                self.forget(Reg::Rsi);
-                self.asm.pop(Reg::Rax);
-                self.materialize(Reg::Rcx, NANOS_PER_SECOND);
-                self.asm.multiply(Reg::Rax, Reg::Rcx);
-                self.asm.pop(Reg::Rcx);
-                self.asm.alu(Alu::Add, Reg::Rax, Reg::Rcx, 64);
-                self.asm.bind(joined);
-                self.known.fill(None);
-                let dst = result()?;
-                debug_assert_eq!(dst, Reg::Rax);
-                self.forget(dst);
-            }
-            (Opcode::Syscall, Immediate::Integer(number)) => {
-                // The arguments are already where the kernel reads them.
-                self.materialize(Reg::Rax, number);
-                self.asm.syscall();
-                self.forget_call_clobbers();
-                let dst = result()?;
-                debug_assert_eq!(dst, Reg::Rax);
-                self.forget(dst);
-            }
-            (Opcode::EpollWait, Immediate::None) => {
-                // The buffer always holds `EPOLL_EVENTS` packed events of
-                // twelve bytes. The result is the bytes filled, so a read of
-                // them is as long as they are. A `-errno` result stays.
-                let done = self.asm.label();
-                self.materialize(Reg::Rdx, EPOLL_EVENTS);
-                self.materialize(Reg::Rax, SYS_EPOLL_WAIT);
-                self.asm.syscall();
-                self.forget_call_clobbers();
-                self.forget(Reg::Rdx);
-                self.asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
-                self.asm.jump_if(Condition::Sign, done);
-                self.asm.mov_imm32(Reg::Rcx, EPOLL_EVENT_BYTES);
-                self.asm.multiply(Reg::Rax, Reg::Rcx);
-                self.asm.bind(done);
-                self.forget(Reg::Rcx);
-                let dst = result()?;
-                debug_assert_eq!(dst, Reg::Rax);
-                self.forget(dst);
-            }
-            (Opcode::Sleep, Immediate::None) => {
-                // With `TIMER_ABSTIME` the clock sleeps until it reads the
-                // deadline, so a deadline already past wakes at once, and a
-                // sleep a signal interrupts is requested again unchanged.
-                self.materialize(Reg::Rdx, 0);
-                self.materialize(Reg::Rcx, NANOS_PER_SECOND);
-                self.asm.divide(RegisterWidth::Word);
-                self.asm.push_reg(Reg::Rdx);
-                self.asm.push_reg(Reg::Rax);
-                self.asm.mov_reg(Reg::Rdx, Reg::Rsp, RegisterWidth::Word);
-                self.materialize(Reg::Rsi, TIMER_ABSTIME);
-                self.materialize(Reg::R10, 0);
-                self.materialize(Reg::Rax, SYS_CLOCK_NANOSLEEP);
-                self.asm.syscall();
-                self.forget_call_clobbers();
-                self.asm.pop(Reg::Rcx);
-                self.asm.pop(Reg::Rcx);
-                self.forget(Reg::Rcx);
-                self.forget(Reg::Rdx);
-                self.forget(Reg::Rsi);
-                self.forget(Reg::R10);
-                let dst = result()?;
-                debug_assert_eq!(dst, Reg::Rax);
-                self.forget(dst);
-            }
-            (Opcode::OpenAt, Immediate::None) => {
-                // `openat2`'s `how` holds the flags, the mode for a created
-                // file, and that the path resolves beneath the working
-                // directory. Pushing each first leaves its source unchanged.
-                self.asm.push_imm8(RESOLVE_BENEATH);
-                self.asm.push_reg(reg(3)?);
-                self.asm.push_reg(reg(2)?);
-                self.asm.mov_reg(Reg::Rdx, Reg::Rsp, RegisterWidth::Word);
-                self.materialize(Reg::Rdi, AT_FDCWD);
-                self.materialize(Reg::R10, OPEN_HOW_BYTES);
-                self.materialize(Reg::Rax, SYS_OPENAT2);
-                self.asm.syscall();
-                self.forget_call_clobbers();
-                for _ in 0..3 {
-                    self.asm.pop(Reg::Rcx);
-                }
-                let dst = result()?;
-                debug_assert_eq!(dst, Reg::Rax);
-                self.forget(dst);
+                self.out.asm.call(target);
+                self.out.forget_all();
             }
             (Opcode::Exit, Immediate::None) => {
-                self.asm.omit_redundant_exit_narrow();
+                self.out.asm.omit_redundant_exit_narrow();
                 if let Some(epilogue) = self.exit_epilogue {
                     if Some(self.block_at(points.late)) != self.final_block {
-                        self.asm.jump(epilogue);
+                        self.out.asm.jump(epilogue);
                     }
                 } else {
-                    self.materialize(Reg::Rax, SYS_EXIT);
-                    self.asm.syscall();
-                    self.forget_call_clobbers();
+                    self.system.exit(&mut self.out);
+                    self.out.forget_all();
                 }
             }
             (Opcode::Digits, Immediate::Run(run)) => {
-                crate::runs::emit(&mut self.asm, run);
-                self.forget_call_clobbers();
-            }
-            (Opcode::Grow, Immediate::None) => {
-                self.materialize(Reg::Rax, SYS_MMAP);
-                self.materialize(Reg::Rdi, 0);
-                self.materialize(Reg::Rdx, PROT_READ_WRITE);
-                self.materialize(Reg::R10, MAP_PRIVATE_ANONYMOUS);
-                self.materialize(Reg::R8, u64::MAX);
-                self.materialize(Reg::R9, 0);
-                self.asm.syscall();
-                self.forget_call_clobbers();
+                crate::runs::emit(&mut self.out.asm, run);
+                self.out.forget_all();
             }
             (Opcode::ArgumentCount, Immediate::None) => {
                 let dst = result()?;
                 if self.argument_count_in_rbx {
-                    self.mov_reg(dst, Reg::Rbx, RegisterWidth::Word);
+                    self.out.mov_reg(dst, Reg::Rbx, RegisterWidth::Word);
                 } else {
                     let owner = self.owner_at(points.late);
                     let displacement = self
@@ -1640,8 +1153,8 @@ impl<'a> Lowering<'a> {
                         .checked_mul(8)
                         .and_then(|bytes| bytes.checked_add(self.start_stack_bytes))
                         .ok_or_else(|| "x86 entry frame displacement overflows".to_owned())?;
-                    self.asm.load_stack(dst, displacement);
-                    self.forget(dst);
+                    self.out.asm.load_stack(dst, displacement);
+                    self.out.forget(dst);
                 }
             }
             (Opcode::ArgumentVector, Immediate::None) => {
@@ -1654,87 +1167,39 @@ impl<'a> Lowering<'a> {
                     .checked_mul(8)
                     .and_then(|bytes| bytes.checked_add(self.start_stack_bytes + 8))
                     .ok_or_else(|| "x86 entry frame displacement overflows".to_owned())?;
-                self.mov_reg(dst, Reg::Rsp, RegisterWidth::Word);
-                self.materialize(Reg::Rcx, u64::from(displacement));
-                self.asm.alu(Alu::Add, dst, Reg::Rcx, 64);
-                self.forget(dst);
+                self.out.mov_reg(dst, Reg::Rsp, RegisterWidth::Word);
+                self.out.materialize(Reg::Rcx, u64::from(displacement));
+                self.out.asm.alu(Alu::Add, dst, Reg::Rcx, 64);
+                self.out.forget(dst);
             }
-            (Opcode::ReadByte, Immediate::None) => {
-                let dst = result()?;
-                debug_assert_eq!(dst, Reg::Rdx);
-                self.materialize(Reg::Rax, SYS_READ);
-                self.materialize(Reg::Rdi, STDIN);
-                self.materialize(Reg::Rdx, 1);
-                self.asm.push_imm8(0);
-                self.asm.mov_reg(Reg::Rsi, Reg::Rsp, RegisterWidth::Word);
-                self.asm.syscall();
-                self.forget_call_clobbers();
-                self.asm.pop(dst);
-                self.materialize(Reg::Rcx, 1);
-                self.asm.alu(Alu::Compare, Reg::Rax, Reg::Rcx, 64);
-                self.asm.set_if(Condition::Equal, Reg::Rax);
-                self.asm.alu(Alu::Add, dst, Reg::Rax, 64);
-                self.forget(dst);
+            (opcode, immediate) => {
+                let operation = match (opcode, immediate) {
+                    (Opcode::Write, Immediate::None) => Operation::Write,
+                    (Opcode::WriteFd, Immediate::None) => Operation::WriteFd,
+                    (Opcode::ReadFd, Immediate::None) => Operation::ReadFd,
+                    (Opcode::CloseFd, Immediate::None) => Operation::CloseFd,
+                    (Opcode::OpenAt, Immediate::None) => Operation::OpenAt {
+                        flags: reg(2)?,
+                        mode: reg(3)?,
+                    },
+                    (Opcode::Random, Immediate::None) => Operation::Random,
+                    (Opcode::Clock, Immediate::None) => Operation::Clock,
+                    (Opcode::Sleep, Immediate::None) => Operation::Sleep,
+                    (Opcode::Grow, Immediate::None) => Operation::Grow,
+                    (Opcode::ReadByte, Immediate::None) => Operation::ReadByte,
+                    (Opcode::EpollWait, Immediate::None) => Operation::EpollWait,
+                    (Opcode::Syscall, Immediate::Integer(number)) => Operation::Numbered(number),
+                    _ => {
+                        return Err("x86 selected opcode has an invalid late expansion".to_owned());
+                    }
+                };
+                self.system.perform(operation, &mut self.out);
+                if let Some(dst) = result_reg {
+                    self.out.forget(dst);
+                }
             }
-            _ => return Err("x86 selected opcode has an invalid late expansion".to_owned()),
         }
         Ok(())
-    }
-
-    fn materialize(&mut self, dst: Reg, value: u64) {
-        let known = Known::Integer(value);
-        if self.known[dst.index()] == Some(known) {
-            return;
-        }
-        let source = self.known.iter().enumerate().find_map(|(at, &contents)| {
-            (contents == Some(known))
-                .then(|| Reg::from_index(at))
-                .flatten()
-        });
-        if value != 0
-            && let Some(source) = source
-        {
-            self.mov_reg(
-                dst,
-                source,
-                if u32::try_from(value).is_ok() {
-                    RegisterWidth::Low32
-                } else {
-                    RegisterWidth::Word
-                },
-            );
-        } else {
-            materialize(&mut self.asm, dst, value);
-            self.known[dst.index()] = Some(known);
-        }
-    }
-
-    fn load_data_address(&mut self, dst: Reg, data: DataId) {
-        let known = Known::Data(data);
-        if self.known[dst.index()] == Some(known) {
-            return;
-        }
-        if let Some(source) = self.known.iter().enumerate().find_map(|(at, &contents)| {
-            (contents == Some(known))
-                .then(|| Reg::from_index(at))
-                .flatten()
-        }) {
-            self.mov_reg(dst, source, RegisterWidth::Word);
-        } else {
-            self.asm.load_data_address(dst, data);
-            self.known[dst.index()] = Some(known);
-        }
-    }
-
-    fn mov_reg(&mut self, dst: Reg, src: Reg, width: RegisterWidth) {
-        self.asm.mov_reg(dst, src, width);
-        self.known[dst.index()] = match (width, self.known[src.index()]) {
-            (RegisterWidth::Word, known) => known,
-            (RegisterWidth::Low32, Some(Known::Integer(value))) if u32::try_from(value).is_ok() => {
-                Some(Known::Integer(value))
-            }
-            _ => None,
-        };
     }
 
     /// Expects `src` to be zero above its width; `dst` may be `src`.
@@ -1749,24 +1214,28 @@ impl<'a> Lowering<'a> {
         };
         let bits = u32::from(count.bits);
         match count.count {
-            barb::Count::Ones => self.asm.pop_count(dst, src, width),
+            barb::Count::Ones => self.out.asm.pop_count(dst, src, width),
             barb::Count::TrailingZeros => {
-                self.asm.bit_scan(ScanDirection::Forward, dst, src, width);
-                let found = self.asm.label();
-                self.asm.jump_if(Condition::NotEqual, found);
-                self.asm.mov_imm32(dst, bits);
-                self.asm.bind(found);
+                self.out
+                    .asm
+                    .bit_scan(ScanDirection::Forward, dst, src, width);
+                let found = self.out.asm.label();
+                self.out.asm.jump_if(Condition::NotEqual, found);
+                self.out.asm.mov_imm32(dst, bits);
+                self.out.asm.bind(found);
             }
             // The highest set bit's index is below the width, so subtracting
             // it from one less than the width flips its bits. For zero, the
             // code loads the value that the same flip maps to the width.
             barb::Count::LeadingZeros => {
-                self.asm.bit_scan(ScanDirection::Reverse, dst, src, width);
-                let found = self.asm.label();
-                self.asm.jump_if(Condition::NotEqual, found);
-                self.asm.mov_imm32(dst, 2 * bits - 1);
-                self.asm.bind(found);
-                self.asm.alu_immediate(
+                self.out
+                    .asm
+                    .bit_scan(ScanDirection::Reverse, dst, src, width);
+                let found = self.out.asm.label();
+                self.out.asm.jump_if(Condition::NotEqual, found);
+                self.out.asm.mov_imm32(dst, 2 * bits - 1);
+                self.out.asm.bind(found);
+                self.out.asm.alu_immediate(
                     Alu::Xor,
                     dst,
                     i32::try_from(bits - 1).expect("a width below 2^31"),
@@ -1786,30 +1255,23 @@ impl<'a> Lowering<'a> {
         let Operand { value, reg: src } = value;
         if self.is_unique_constant(value)
             && self
+                .out
                 .asm
                 .fold_store_immediate(width, src, address, displacement)
         {
-            self.forget(src);
+            self.out.forget(src);
             return;
         }
         let Address { base, index, scale } = address;
         match index {
-            Some(index) => self.asm.store_indexed(
+            Some(index) => self.out.asm.store_indexed(
                 width,
                 src,
                 IndexedAddress { base, index, scale },
                 displacement,
             ),
-            None => self.asm.store(width, src, base, displacement),
+            None => self.out.asm.store(width, src, base, displacement),
         }
-    }
-
-    fn forget(&mut self, reg: Reg) {
-        self.known[reg.index()] = None;
-    }
-
-    fn forget_call_clobbers(&mut self) {
-        self.known.fill(None);
     }
 
     fn emit_division(&mut self, division: Division, dividend: VReg, divisor: VReg) {
@@ -1828,27 +1290,27 @@ impl<'a> Lowering<'a> {
         let guard = if nonzero {
             None
         } else {
-            let zero = self.asm.label();
-            let end = self.asm.label();
-            self.asm.alu(Alu::Test, Reg::Rcx, Reg::Rcx, bits);
-            self.asm.jump_if(Condition::Equal, zero);
+            let zero = self.out.asm.label();
+            let end = self.out.asm.label();
+            self.out.asm.alu(Alu::Test, Reg::Rcx, Reg::Rcx, bits);
+            self.out.asm.jump_if(Condition::Equal, zero);
             Some((zero, end))
         };
-        self.asm.xor_self(Reg::Rdx);
-        self.asm.divide(width);
+        self.out.asm.xor_self(Reg::Rdx);
+        self.out.asm.divide(width);
         if division == Division::Remainder {
-            self.asm.mov_reg(Reg::Rax, Reg::Rdx, width);
+            self.out.asm.mov_reg(Reg::Rax, Reg::Rdx, width);
         }
         if let Some((zero, end)) = guard {
-            self.asm.jump(end);
-            self.asm.bind(zero);
+            self.out.asm.jump(end);
+            self.out.asm.bind(zero);
             if division == Division::Quotient {
-                self.asm.xor_self(Reg::Rax);
+                self.out.asm.xor_self(Reg::Rax);
             }
-            self.asm.bind(end);
+            self.out.asm.bind(end);
         }
-        self.forget(Reg::Rax);
-        self.forget(Reg::Rdx);
+        self.out.forget(Reg::Rax);
+        self.out.forget(Reg::Rdx);
     }
 
     #[expect(
@@ -1866,7 +1328,7 @@ impl<'a> Lowering<'a> {
             Terminator::Jump { target, .. } => {
                 self.emit_edge(layout.block, target)?;
                 if Some(target) != next {
-                    self.asm.jump(self.block_labels[target.index()]);
+                    self.out.asm.jump(self.block_labels[target.index()]);
                 }
             }
             Terminator::Branch {
@@ -1890,81 +1352,83 @@ impl<'a> Lowering<'a> {
                             return Err("x86 branch condition is spilled".to_owned());
                         }
                     };
-                    if let Some(set) = self.asm.nonzero_by_flags(condition) {
+                    if let Some(set) = self.out.asm.nonzero_by_flags(condition) {
                         (set, set.inverse())
                     } else {
-                        self.asm.alu(Alu::Test, condition, condition, 64);
+                        self.out.asm.alu(Alu::Test, condition, condition, 64);
                         (Condition::NotEqual, Condition::Equal)
                     }
                 };
                 let edges_are_empty = self.edge_is_empty(layout.block, then_target)?
                     && self.edge_is_empty(layout.block, else_target)?;
                 if Some(then_target) == next && edges_are_empty {
-                    self.asm
+                    self.out
+                        .asm
                         .jump_if(when_false, self.block_labels[else_target.index()]);
                 } else if Some(else_target) == next && edges_are_empty {
-                    self.asm
+                    self.out
+                        .asm
                         .jump_if(when_true, self.block_labels[then_target.index()]);
                 } else if Some(then_target) == next {
-                    let then_path = self.asm.label();
-                    self.asm.jump_if(when_true, then_path);
+                    let then_path = self.out.asm.label();
+                    self.out.asm.jump_if(when_true, then_path);
                     self.emit_edge(layout.block, else_target)?;
-                    self.asm.jump(self.block_labels[else_target.index()]);
-                    self.asm.bind(then_path);
+                    self.out.asm.jump(self.block_labels[else_target.index()]);
+                    self.out.asm.bind(then_path);
                     self.emit_edge(layout.block, then_target)?;
                 } else if Some(else_target) == next {
-                    let else_path = self.asm.label();
-                    self.asm.jump_if(when_false, else_path);
+                    let else_path = self.out.asm.label();
+                    self.out.asm.jump_if(when_false, else_path);
                     self.emit_edge(layout.block, then_target)?;
-                    self.asm.jump(self.block_labels[then_target.index()]);
-                    self.asm.bind(else_path);
+                    self.out.asm.jump(self.block_labels[then_target.index()]);
+                    self.out.asm.bind(else_path);
                     self.emit_edge(layout.block, else_target)?;
                 } else {
-                    let otherwise = self.asm.label();
-                    self.asm.jump_if(when_false, otherwise);
+                    let otherwise = self.out.asm.label();
+                    self.out.asm.jump_if(when_false, otherwise);
                     self.emit_edge(layout.block, then_target)?;
-                    self.asm.jump(self.block_labels[then_target.index()]);
-                    self.asm.bind(otherwise);
+                    self.out.asm.jump(self.block_labels[then_target.index()]);
+                    self.out.asm.bind(otherwise);
                     self.emit_edge(layout.block, else_target)?;
-                    self.asm.jump(self.block_labels[else_target.index()]);
+                    self.out.asm.jump(self.block_labels[else_target.index()]);
                 }
             }
             Terminator::Return { values, .. } => {
                 let owner = self.selected.blocks[layout.block].owner;
                 if owner == entry {
                     if values.is_empty() {
-                        self.materialize(Reg::Rdi, 0);
+                        self.out.materialize(Reg::Rdi, 0);
                     } else {
-                        self.asm.omit_redundant_exit_narrow();
+                        self.out.asm.omit_redundant_exit_narrow();
                     }
                     if let Some(epilogue) = self.exit_epilogue {
                         if Some(layout.block) != self.final_block {
-                            self.asm.jump(epilogue);
+                            self.out.asm.jump(epilogue);
                         }
                     } else {
-                        self.materialize(Reg::Rax, SYS_EXIT);
-                        self.asm.syscall();
+                        self.system.exit(&mut self.out);
                     }
                 } else {
                     // A last call whose result is the return value can be a
                     // jump once the frame is closed, because the callee then
                     // returns to this function's caller.
                     let tail = self
+                        .out
                         .asm
                         .last_call()
                         .filter(|&callee| self.can_tail_call(callee));
                     if tail.is_some() {
-                        self.asm.remove_last_call();
+                        self.out.asm.remove_last_call();
                     }
                     if self.opened[layout.block.index()] {
                         self.close_frame(owner);
                     }
                     if self.frame_pointers == FramePointers::Kept {
-                        self.asm.pop(Reg::Rbp);
+                        self.out.asm.pop(Reg::Rbp);
                     }
                     match tail {
-                        Some(callee) => self.asm.jump(callee),
-                        None => self.asm.ret(),
+                        Some(callee) => self.out.asm.jump(callee),
+                        None => self.out.asm.ret(),
                     }
                 }
             }
@@ -2031,21 +1495,6 @@ const fn is_transition_before_instruction(transition: Transition) -> bool {
     matches!(transition.from, Location::Register(_))
 }
 
-fn materialize(asm: &mut AllocatedBuilder, dst: Reg, value: u64) {
-    if value == 0 {
-        asm.xor_self(dst);
-    } else if let Ok(small) = i8::try_from(value.cast_signed()) {
-        asm.push_imm8(small);
-        asm.pop(dst);
-    } else if let Ok(unsigned) = u32::try_from(value) {
-        asm.mov_imm32(dst, unsigned);
-    } else if let Ok(signed) = i32::try_from(value.cast_signed()) {
-        asm.mov_sext_imm32(dst, signed);
-    } else {
-        asm.mov_imm64(dst, value);
-    }
-}
-
 const fn memory_width(width: Width) -> MemoryWidth {
     match width {
         Width::Byte => MemoryWidth::Byte,
@@ -2062,14 +1511,6 @@ fn displacement(offset: Offset) -> Result<i32, String> {
             .checked_mul(8)
             .ok_or_else(|| "x86 memory displacement overflows 32 bits".to_owned()),
     }
-}
-
-fn vdso_clock_name() -> [u64; 3] {
-    let (first, rest) = VDSO_CLOCK_GETTIME.split_at(8);
-    let (second, third) = rest.split_at(8);
-    let word = |bytes: &[u8]| u64::from_le_bytes(bytes.try_into().expect("eight bytes"));
-    let last = u32::from_le_bytes(third.try_into().expect("four bytes"));
-    [word(first), word(second), u64::from(last)]
 }
 
 #[cfg(test)]

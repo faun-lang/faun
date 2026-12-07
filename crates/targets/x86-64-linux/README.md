@@ -2,11 +2,10 @@
 
 The x86-64 Linux target reads the machine IR `faun-core` lowers, optimizes
 and legalizes for every target, and implements `faun_core::targets::Target`.
-`src/selected.rs` flattens machine-IR regions into a target-local SSA CFG
-and selects instructions, its allocator places them in registers,
-`src/encode.rs` encodes them and `src/elf.rs` writes a static executable
-that makes its system calls itself. It shares Barb, the machine tier, the
-register allocator and general utilities with the other targets.
+Instruction selection, register allocation and encoding are `faun-x86-64`'s,
+in `crates/x86-64`, which any x86-64 target can use. This crate is what is
+Linux's own: `src/system.rs` starts a program and makes its system calls, and
+`src/elf.rs` writes a static executable.
 
 ```sh
 nix develop -c cargo build --locked --release -p faun

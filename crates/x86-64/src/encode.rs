@@ -15,7 +15,8 @@ use faun_core::targets::code::{self, BranchWidth, Layout};
     clippy::too_many_lines,
     reason = "one exhaustive encoding arm per x86 target instruction"
 )]
-pub(crate) fn encode(program: &Allocated) -> Code {
+#[must_use]
+pub fn encode(program: &Allocated) -> Code {
     let mut asm = RawEncoder::default();
     let mut positions = Vec::with_capacity(program.instructions().len() + 1);
     let mut branches = Vec::new();
@@ -1147,10 +1148,10 @@ fn encode_jump(bytes: &mut Vec<u8>, cc: Option<u8>, width: BranchWidth, step: i6
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::machine::AllocatedBuilder;
+    use crate::machine::Assembler;
 
-    fn encoded(build: impl FnOnce(&mut AllocatedBuilder)) -> Vec<u8> {
-        let mut instructions = AllocatedBuilder::default();
+    fn encoded(build: impl FnOnce(&mut Assembler)) -> Vec<u8> {
+        let mut instructions = Assembler::default();
         build(&mut instructions);
         encode(&instructions.finish().unwrap()).bytes
     }

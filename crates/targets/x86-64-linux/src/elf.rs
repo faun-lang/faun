@@ -9,10 +9,10 @@
 //! `PT_DYNAMIC`, relocation processing or interpreter. An absolute immediate
 //! is two bytes shorter but needs a fixed load address.
 
-use super::Code;
 use faun_core::ir::{Origin, Program};
 use faun_core::targets::SymbolTable;
 use faun_core::targets::bytes::{Bytes, len32};
+use faun_x86_64::Code;
 
 pub(crate) const EHDR_LEN: u16 = 64;
 pub(crate) const PHDR_LEN: u16 = 56;
