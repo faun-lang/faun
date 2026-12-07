@@ -115,7 +115,7 @@ whose body the compiler derives, which an `expect` cannot stand beneath.
 `any`, `all`, `fold`, `fold_until`, `try_fold`, `fold_right`, `trail`, `reverse`, `first`, `last`,
 `get`, `put`, `set`, `update`, `exchange`, `try_map`, `find`, `find_index`,
 `partition_point`, `equals`,
-`contains`, `sum`, `take`, `drop`, `take_while`, `drop_while`, `step_by`, `split_at`,
+`contains`, `sum`, `take`, `drop`, `take_while`, `drop_while`, `step_by`, `split_at`, `blocks`,
 `partition`, `zip`, `unzip`, `cross`, `enumerate`, `windows`, `min`, `max`,
 `sort`, `sort_on` and `to_str`, and the constructors `List.range(n)` and
 `List.repeat(x, n)`. `sort` is a stable merge sort by the element's `cmp`, and
@@ -135,6 +135,17 @@ lookup that can miss answers a structural tag: `Err(OutOfBounds)`,
 `Err(Empty)` or `Err(NotFound)`. Nothing is recognized by name: `len` is
 answered from the length a list holds because Barb recognizes what it
 computes.
+
+Use `split_at(n)` to cut once and `blocks(n)` for runs of exactly `n`
+elements. `blocks` returns the full runs in `complete` and the short tail in
+`remainder`. Append a nonempty `remainder` if you need a final short run, as
+the [pi digits example](../examples/benchmarks-game/pidigits/main.fn) does.
+A size of zero puts the whole input in `remainder`.
+
+```ruby
+expect [1, 2, 3, 4, 5].blocks(2) == {complete: [[1, 2], [3, 4]], remainder: [5]}
+expect [1, 2].blocks(0) == {complete: [], remainder: [1, 2]}
+```
 
 ## Tags
 
