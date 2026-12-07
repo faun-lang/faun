@@ -7,11 +7,31 @@ mean hand-writing every function.
 
 ## What stays ruled out
 
-The archived host-interface draft rejected a general declaration format: a C
-header only works because a C compiler stands behind it and supplies layout,
-aliasing and lifetimes, and a format that says all of that would be a
-research language. That still holds. The proposal here is the opposite kind
-of format: one that says very little, and rejects whatever it can't say.
+An earlier host-interface draft tried each of these and dropped it:
+
+- **A general declaration format.** A C header only works because a C
+  compiler stands behind it and supplies layout, aliasing and lifetimes. A
+  format that says all of that would be a research language, and one that
+  says less would be C's unsafety with new syntax.
+- **Binding a library without recompiling the compiler.** It was the goal
+  the format served, for a user who does not exist.
+- **Pointers and buffers in the language.** A binding allocates, calls,
+  copies out and frees. Nothing a program holds is an address, so nothing
+  leaks and nothing is used after it is freed.
+- **Pinned struct layouts.** A binding copies a record's fields into a
+  region laid out as C expects, so the record keeps the representation
+  machine IR chose. The cost is a copy per call.
+- **Inline assembly in a declaration.** A declaration says where a routine
+  is. The target's code says what it does.
+- **Static libraries.** A symbol resolved at link time is a second
+  mechanism, and nothing needs one yet.
+- **More than one ABI per target.** A target with two calling conventions
+  is two targets.
+- **Effectful callbacks.** An effect's order is its dataflow, and a call C
+  makes into the program has no dataflow edge from the program.
+
+The proposal here is the opposite kind of format: one that says very
+little, and rejects whatever it can't say.
 
 ## Where routines live
 
@@ -19,7 +39,7 @@ of format: one that says very little, and rejects whatever it can't say.
 target, and each target repeats the names in `provides`. That list moves into
 the target crates. A target, or a binding crate a target depends on, registers
 its own routines, and core keeps only the vocabulary for describing them
-(`Parameter`, `Returns`, `consumes`). The archived draft planned the same move.
+(`Parameter`, `Returns`, `consumes`).
 
 ## A flat-C vocabulary
 
