@@ -19,6 +19,8 @@ pub(super) struct Runtime {
     pub(super) giving: FunctionId,
     /// `seq.claim(dest, count, stride, descriptor)`.
     pub(super) claiming: FunctionId,
+    /// `seq.carry(buffer, start, dest, count)`.
+    pub(super) carrying: FunctionId,
 }
 
 #[derive(Clone, Copy)]
@@ -227,7 +229,7 @@ impl Runtime {
         let bytes = b.binary(Binary::Mul, len, stride);
         b.call(self.moving, &[from, to, bytes]);
         if layout.descriptor.is_some() {
-            claim_run(b, self, to, len, stored);
+            b.call(self.carrying, &[object, start, to, len]);
         }
         b.call(self.release, &[object]);
         fresh
@@ -1090,6 +1092,7 @@ pub(super) fn define_claims(program: &mut Program, runtime: Runtime) {
         );
         b.ret(&[]);
     });
+    define_carry(program, runtime);
     program.define(runtime.claiming, |b, args| {
         let (dest, count, stride, descriptor) = (args[0], args[1], args[2], args[3]);
         let descriptor = b.convert(A, descriptor);
@@ -1105,6 +1108,43 @@ pub(super) fn define_claims(program: &mut Program, runtime: Runtime) {
                 byte_offset(b, dest, distance)
             },
         );
+        b.ret(&[]);
+    });
+}
+
+/// `seq.carry(buffer, start, dest, count)`: count the claims of the `count`
+/// elements copied to `dest` from `start` of `buffer`, which is about to be
+/// given up.
+///
+/// Where nothing else holds the buffer and it counts no other slot, the
+/// elements take their claims with them: the buffer is left counting none,
+/// so giving it up gives up no element. Otherwise each copy takes a claim.
+fn define_carry(program: &mut Program, runtime: Runtime) {
+    program.define(runtime.carrying, |b, args| {
+        let (buffer, start, dest, count) = (args[0], args[1], args[2], args[3]);
+        let one = number(b, 1);
+        let refs = b.load(Width::Word, buffer, Offset::Words(1));
+        let alone = b.compare(Relation::Equal, refs, one);
+        b.exit_if(alone, |b| {
+            let low = b.load(Width::Word, buffer, Offset::Words(LOW));
+            let first = b.compare(Relation::Equal, low, start);
+            b.exit_if(first, |b| {
+                let high = b.load(Width::Word, buffer, Offset::Words(HIGH));
+                let end = b.binary(Binary::Add, start, count);
+                let last = b.compare(Relation::Equal, high, end);
+                b.exit_if(last, |b| {
+                    b.store(Width::Word, buffer, Offset::Words(HIGH), low);
+                    b.ret(&[]);
+                });
+                b.yield_(&[]);
+            });
+            b.yield_(&[]);
+        });
+        let layout = StoredLayout {
+            stride: b.load(Width::Word, buffer, Offset::Words(STRIDE)),
+            descriptor: b.load(Width::Word, buffer, Offset::Words(DESCRIPTOR)),
+        };
+        claim_run(b, runtime, dest, count, layout);
         b.ret(&[]);
     });
 }
