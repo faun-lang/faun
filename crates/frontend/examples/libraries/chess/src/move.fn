@@ -14,12 +14,12 @@ Move : {from: Square, to: Square, promotion: Result(Role, [NoPromotion])}.(
   # move of two squares, `e1` to `g1`.
   of_squares : (Square, Square) -> Move
   of_squares(from, to) -> Move({from, to, promotion: Err(NoPromotion)})
-  expect Move.from_uci("g1f3") == Square.from_str("g1").and_then(|from| Square.from_str("f3").map_ok(|to| Move.of_squares(from, to)))
+  expect Move.from_uci("g1f3") == Ok(Move.of_squares(G1, F3))
 
   # A pawn's move from `from` to `to`, on the last rank, becoming `role`.
   of_promotion : (Square, Square, Role) -> Move
   of_promotion(from, to, role) -> Move({from, to, promotion: Ok(role)})
-  expect Move.from_uci("e7e8q") == Square.from_str("e7").and_then(|from| Square.from_str("e8").map_ok(|to| Move.of_promotion(from, to, Queen)))
+  expect Move.from_uci("e7e8q") == Ok(Move.of_promotion(E7, E8, Queen))
 
   # The square the piece moves from: for a castle, the king's.
   from : Move -> Square
