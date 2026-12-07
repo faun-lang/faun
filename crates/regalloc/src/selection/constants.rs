@@ -1,17 +1,18 @@
-//! Rewrites each constant read in a block other than the one that writes
-//! it, so that the reading block writes its own copy.
+//! Rematerialization of constants read outside the block that writes them.
 //!
-//! A constant held across blocks takes a register or a spill slot, for a
-//! number a machine writes in one instruction or folds into its reader. A
-//! natural's fast path adds the constant as an immediate, and only its
-//! fallback call needs it in a register. Each reader in another block
-//! therefore writes the constant just before it, and constants nothing reads
-//! are dropped. In a loop, this costs one instruction per iteration, or none
-//! where folded, instead of a register for the whole loop.
+//! A constant kept across blocks occupies a register or a spill slot the
+//! whole way, although a machine can write it in one instruction or fold it
+//! into the instruction that reads it. A natural's fast path needs the
+//! number only as an immediate, and only its fallback call needs it in a
+//! register, so writing it before the branch writes it on both paths. A
+//! constant read in a loop body is therefore written on each iteration
+//! instead of being kept in a register from before the loop.
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::{BlockId, Immediate, Inst, InstId, Opcode, Selector, Terminator, VReg, append};
+use super::{Draft, Immediate, Inst, Opcode, append};
+use crate::Register;
+use crate::registers::{BlockId, InstId, Terminator, VReg};
 use barb::index::{Pool, Range};
 
 type Written = HashMap<VReg, (BlockId, u64)>;
@@ -22,8 +23,8 @@ struct LocalCopies {
     writes: Vec<InstId>,
 }
 
-impl Selector<'_> {
-    pub(super) fn rematerialize(&mut self) {
+impl<X: Copy + Eq, R: Register> Draft<X, R> {
+    pub fn rematerialize(&mut self) {
         let mut written = Written::default();
         for (id, block) in self.blocks.iter_enumerated() {
             for &inst in &block.instructions {
@@ -40,6 +41,8 @@ impl Selector<'_> {
         }
         for at in 0..self.blocks.len() {
             let block = BlockId::at(at);
+            // Each copy goes just before its reader, where a target can fold
+            // the constant into the instruction reading it.
             let mut instructions = Vec::new();
             for inst in self.blocks[block].instructions.clone() {
                 let mut copies = LocalCopies::default();
@@ -62,8 +65,8 @@ impl Selector<'_> {
         self.sink_lone();
     }
 
-    /// A constant just before its only reader lets a target fold it into
-    /// that reader.
+    /// A target that folds a constant into its only reader's instruction
+    /// finds the constant just before that reader.
     fn sink_lone(&mut self) {
         let reads = self.reads();
         for at in 0..self.blocks.len() {
@@ -146,10 +149,10 @@ impl Selector<'_> {
     fn terminator(
         &mut self,
         block: BlockId,
-        terminator: Terminator,
+        terminator: Terminator<R>,
         written: &Written,
         copies: &mut LocalCopies,
-    ) -> Terminator {
+    ) -> Terminator<R> {
         let mut edge = |selector: &mut Self, range: Range| {
             selector
                 .rewritten(block, range, written, copies)
@@ -168,7 +171,8 @@ impl Selector<'_> {
                 else_target,
                 else_args,
             } => {
-                // A branch condition is always computed, never a constant.
+                // A condition is always computed, never a constant, so it is
+                // left as it is.
                 Terminator::Branch {
                     condition,
                     allowed,
@@ -239,10 +243,9 @@ impl Selector<'_> {
                 }
             }
         }
-        // Every instruction belongs to a block, so renumbering in block
-        // order loses none.
+        // Every instruction belongs to a block.
         let old = std::mem::take(&mut self.instructions);
-        let mut instructions: Pool<InstId, Inst> = Pool::default();
+        let mut instructions: Pool<InstId, Inst<X>> = Pool::default();
         for block in &mut self.blocks {
             block.instructions = block
                 .instructions
@@ -259,7 +262,7 @@ impl Selector<'_> {
     }
 }
 
-fn passed_ranges(terminator: Option<Terminator>) -> Vec<Range> {
+fn passed_ranges<R: Register>(terminator: Option<Terminator<R>>) -> Vec<Range> {
     match terminator {
         Some(Terminator::Jump { args, .. }) => vec![args],
         Some(Terminator::Branch {

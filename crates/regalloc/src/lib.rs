@@ -6,6 +6,7 @@
 
 pub mod parallel_copy;
 pub mod registers;
+pub mod selection;
 
 use barb::index::index;
 

@@ -1,37 +1,37 @@
-//! Edges that carry a number to a block which only tests it are sent
-//! straight to where the test would send them.
+//! Sends an edge that carries a number to a block that only tests it straight
+//! to the side the test would take.
 //!
-//! A condition such as `a & b` or `a | b` is selected as arms that jump to a
-//! join with zero or one, and the join compares that number and branches.
-//! Threading those edges turns `count < most & …` into the comparison and a
-//! conditional jump, with no number written and tested.
+//! A condition such as `a & b` is selected as arms that pass 0 or 1 to a join
+//! that tests it. Threading those edges turns `count < most & …` into the
+//! comparison and a conditional jump, with no number written and tested.
 //!
 //! A block is passed through only if nothing it writes, its parameters
-//! included, is read outside it, and it does only arithmetic with no effect.
+//! included, is read outside it, and all it does is arithmetic with no effect.
+//! An edge moves only where the walk decided a branch.
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::{BlockDraft, Immediate, Inst, Opcode, Selector, Terminator, VReg, append};
+use super::{BlockDraft, Draft, Immediate, Inst, Opcode, append};
+use crate::Register;
+use crate::registers::{Terminator, VReg};
 use barb::index::{Pool, Range};
 
-use super::{BlockId, InstId};
+use crate::registers::{BlockId, InstId};
 
 const STEPS: usize = 8;
 
 enum Evaluation {
     Known(Carried),
     Unknown,
-    /// The instruction has an effect or is not arithmetic that the walk
-    /// reads, so its block cannot be passed.
+    /// The instruction has an effect or is not arithmetic, so its block
+    /// cannot be passed.
     Stops,
 }
 
+/// Every `VReg` here is a value the edge's source already has.
 #[derive(Clone, Copy)]
 enum Carried {
-    /// A value that the edge's source already has.
     Value(VReg),
-    /// `holder` is a value in the source that contains `number`, if one
-    /// exists.
     Number {
         number: u64,
         holder: Option<VReg>,
@@ -49,10 +49,9 @@ struct Landing {
     values: Vec<Carried>,
 }
 
-impl Selector<'_> {
-    /// Moves every edge whose number decides a later branch.
+impl<X: Copy + Eq, R: Register> Draft<X, R> {
     #[expect(clippy::too_many_lines, reason = "one rewrite per kind of edge")]
-    pub(super) fn thread(&mut self) {
+    pub fn thread(&mut self) {
         let numbers = self.numbers();
         let outside = self.read_outside();
         let mut changed = false;
@@ -115,14 +114,14 @@ impl Selector<'_> {
         }
     }
 
-    /// Copying the branch into the jump's block tests a condition where it
-    /// is computed, so no number is passed on to be tested again.
+    /// Copying the branch into the jump's block tests a condition where it is
+    /// computed, so no number is passed on to be tested again.
     fn inline_branch(
         &mut self,
         target: BlockId,
         args: Range,
         outside: &[bool],
-    ) -> Option<Terminator> {
+    ) -> Option<Terminator<R>> {
         let block = &self.blocks[target];
         let Some(Terminator::Branch {
             condition,
@@ -230,8 +229,6 @@ impl Selector<'_> {
         outside
     }
 
-    /// Returns `None` unless the walk decided a branch, so an edge never
-    /// moves merely to land somewhere else.
     #[expect(
         clippy::too_many_lines,
         reason = "one walk through blocks, evaluating each"
@@ -364,7 +361,7 @@ impl Selector<'_> {
         })
     }
 
-    fn evaluate(&self, inst: Inst, known: &HashMap<VReg, Option<Carried>>) -> Evaluation {
+    fn evaluate(&self, inst: Inst<X>, known: &HashMap<VReg, Option<Carried>>) -> Evaluation {
         let operands = &self.operands[inst.operands.range()];
         let number = |at: usize| match known.get(&operands[at]) {
             Some(Some(Carried::Number { number, .. })) => Some(*number),
@@ -415,7 +412,6 @@ impl Selector<'_> {
         result
     }
 
-    /// The blocks that remain are renumbered in their original order.
     #[expect(
         clippy::too_many_lines,
         reason = "finding, renumbering and rebuilding in one place"
@@ -455,8 +451,8 @@ impl Selector<'_> {
         let renumber = |block: BlockId| renumbered[block.index()].expect("a reached block");
         let drafts = std::mem::take(&mut self.blocks);
         let old_instructions = std::mem::take(&mut self.instructions);
-        let mut instructions: Pool<InstId, Inst> = Pool::default();
-        let mut blocks: Pool<BlockId, BlockDraft> = Pool::default();
+        let mut instructions: Pool<InstId, Inst<X>> = Pool::default();
+        let mut blocks: Pool<BlockId, BlockDraft<R>> = Pool::default();
         for (at, mut draft) in drafts.into_iter().enumerate() {
             if !reached[at] {
                 continue;
@@ -498,15 +494,14 @@ impl Selector<'_> {
     }
 }
 
-impl Selector<'_> {
-    /// Moves a comparison that only its block's branch reads to just before
-    /// the branch, so the branch reads the flags instead of a number tested
-    /// again.
+impl<X: Copy + Eq, R: Register> Draft<X, R> {
+    /// Moving a comparison next to the branch that alone reads it lets the
+    /// branch read its flags rather than test a number written from them.
     #[expect(
         clippy::too_many_lines,
         reason = "counting every read, then one move per branch"
     )]
-    pub(super) fn sink_conditions(&mut self) {
+    pub fn sink_conditions(&mut self) {
         let mut reads = vec![0_u32; self.widths.len()];
         for inst in &self.instructions {
             for &operand in &self.operands[inst.operands.range()] {
