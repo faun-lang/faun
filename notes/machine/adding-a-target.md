@@ -89,24 +89,22 @@ The compiler generates three routines from others: `stop` from `write!` and `exi
 
 ## The Rust crate
 
-Implement `faun_core::targets::Target`, and add the target to the list in
-`crates/cli/src/main.rs`. Most of it is the processor. What is the system's is:
+The crate implements the compiler's target interface and is added to the command's
+list of targets. Most of it is the processor. What is the system's is:
 
-- **`provides`**: whether the target implements a routine, by name. Read it from the
-  table in which the code generator looks a routine up, so there is one list.
+- **Whether the target implements a routine,** by name. It is read from the table in
+  which the code generator looks a routine up, so there is one list.
 - **Each routine's code.** On Linux, a routine that only passes words to the kernel is
   one line: its name and its number.
-- **What every program needs**: `exit!`, and memory. Memory is `grow`, or `heap_start`
-  and `heap_bytes` where the target owns all of it ([memory](memory.md)).
+- **What every program needs**: `exit!`, and memory. A target either grows its memory
+  on request or owns all of it ([memory](memory.md)).
 
-A target for a processor that already has a crate starts from that crate, as
-`x86_64-windows` does from `faun-x86-64`.
+A target for a processor that already has a crate starts from that crate, as the
+x86-64 Windows target does from the x86-64 crate.
 
 ## Tests
 
-- `crates/core/tests/support/backend.rs` runs the shared programs on a target that
-  includes it, with a command to run an image.
-- `crates/cli/tests/host_surface.rs` finds each target's package. Add the target to
-  each tier whose methods it has.
-- `targets_declare_routines_in_system`, in the frontend, checks that every definition
-  without a body is in a `system.fn`.
+The compiler's shared programs run on a target that includes them, with a command to
+run an image. The test of the host's surface finds each target's package, and the
+target is added to each tier whose methods it has. A frontend test checks that every
+definition without a body is in a `system.fn`.
