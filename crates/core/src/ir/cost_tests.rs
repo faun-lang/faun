@@ -16,8 +16,8 @@ const HEAP_BYTES: usize = 1 << 20;
 
 /// What one run cost, as the runtime helpers and stores count it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Cost {
-    allocations: u64,
+pub(super) struct Cost {
+    pub(super) allocations: u64,
     retains: u64,
     releases: u64,
     stored_bytes: u64,
@@ -368,7 +368,7 @@ fn run_machine(machine: &Program) -> (Vec<BigUint>, Cost) {
 
 /// [`run_machine`], counting claims where they are taken and given up, or
 /// by calls.
-fn run_machine_counting(
+pub(super) fn run_machine_counting(
     machine: &Program,
     reference_counts: natural::ReferenceCounts,
 ) -> (Vec<BigUint>, Cost) {
@@ -481,5 +481,6 @@ fn transfers_field_claims_from_unique_cell() {
         run_machine_counting(&program, natural::ReferenceCounts::Inline);
     assert_eq!(result, [BigUint::from(10u8)]);
     assert_eq!(evaluated_result, result);
-    assert_eq!(counted.allocations, called.allocations);
+    // Two cells are built in the blocks of ones taken apart.
+    assert_eq!(counted.allocations + 2, called.allocations);
 }

@@ -24,8 +24,9 @@ use num_bigint::BigUint;
 use super::cell::{self, Library as CellLibrary};
 use super::natural::{self, Config, Helper, Inline, Library, Needs};
 use super::ownership::{self, managed};
-use super::packing::Packed;
+use super::packing::{Packed, Unit};
 use super::region::{self, Chunks, Plan};
+use super::reuse::Reuse;
 use super::sequence::{self, Growth, Library as SequenceLibrary};
 use super::word_comparisons::{Word, word_values};
 use super::{
@@ -90,11 +91,7 @@ fn prepare_pass<'a>(
     divisors: BTreeMap<ValueId, Word>,
 ) -> Result<Pass<'a>, String> {
     let shapes = Shapes::of(source, output, config.word_bits)?;
-    let plan = if config.heap.is_requested() && config.word_bits == 64 {
-        Plan::of(source, &shapes.packed)
-    } else {
-        Plan::default()
-    };
+    let plan = Plan::for_heap(source, &shapes.packed, config.word_bits, config.heap);
     let remaining = plan.remaining_claims(source, &shapes.packed);
     let ManagedRuntime { cells, sequences } = managed_runtime(
         output,
@@ -109,6 +106,8 @@ fn prepare_pass<'a>(
     let chunks = (!plan.constructors.is_empty()).then(|| Chunks::append(output, &library, &plan));
     let unique = super::uniqueness::unique(source, &owned, &|shape| shapes.plain(shape));
     Ok(Pass {
+        reuse: reuse(source, &library, &shapes, &plan),
+        blocks: RefCell::default(),
         read_room: input_storage(source, output, config, &shapes),
         fixed_claims: remaining.is_some(),
         checked_words: super::bounds::CheckedWords::of(source, config.word_bits),
@@ -129,6 +128,20 @@ fn prepare_pass<'a>(
         values: vec![Cell::new(None); source.values_count()],
         unique,
     })
+}
+
+/// Which cells are built in the blocks of ones given up. A build counting
+/// claims by calls favours size, and to free a block and ask for another is
+/// two calls.
+fn reuse(source: &Program, library: &Library, shapes: &Shapes, plan: &Plan) -> Reuse {
+    if library.counting.is_none() {
+        return Reuse::default();
+    }
+    Reuse::of(
+        source,
+        &|given, built| shapes.words(given) == shapes.words(built),
+        &|function| plan.constructors.contains(&function),
+    )
 }
 
 /// Which values are buffers laid out before the program runs: immortal, so a
@@ -388,6 +401,7 @@ pub(super) fn packed(source: &Program, word_bits: u16) -> Vec<Packed> {
 /// Every shape a program holds laid out, and the descriptor of each whose
 /// leaves hold a claim, in the data.
 struct Shapes {
+    word_bytes: u64,
     packed: Vec<Packed>,
     descriptors: Vec<Option<DataId>>,
     /// An empty buffer of each shape a program makes one of, in the data:
@@ -431,6 +445,7 @@ impl Shapes {
         .collect();
         let statics = super::statics::Statics::lay_out(source, output, &packed, word_bits)?;
         Ok(Self {
+            word_bytes: u64::from(word_bits / 8),
             packed,
             descriptors,
             empties,
@@ -452,6 +467,11 @@ impl Shapes {
 
     fn packed(&self, shape: ShapeId) -> &Packed {
         &self.packed[shape.index()]
+    }
+
+    /// How many words the fields of a cell of `shape` take.
+    fn words(&self, shape: ShapeId) -> u64 {
+        self.packed(shape).size.div_ceil(self.word_bytes)
     }
 
     /// Where `shape`'s descriptor lies, as a word, or zero where it has
