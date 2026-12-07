@@ -15,6 +15,6 @@ digest(ids) -> ids.fold(0, |h, id| (h * 31 + id) % 1000003)
 main! : Host -> []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
-  printed = host.println!("${digest(ordered(n))}")
+  host.println!("${digest(ordered(n))}")
   host.exit!(0)
 )

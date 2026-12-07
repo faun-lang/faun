@@ -31,7 +31,7 @@ opened!(host, []) -> TimeZoneDatabase.system!(host.files)
 
 shown! : (Host, Result(TimeZoneDatabase, [NotFound]), Timestamp, List(Str)) -> U8
 shown!(host, Err(_), _, _) -> (
-  told = host.println!("no time zone database found from here; run from / or pass --dir=PATH")
+  host.println!("no time zone database found from here; run from / or pass --dir=PATH")
   1
 )
 shown!(host, Ok(db), now, names) -> each!(host, db, now, names.is_empty().select(["America/Toronto"], names))
@@ -41,7 +41,7 @@ each!(_, _, _, []) -> 0
 each!(host, db, now, [name, *rest]) -> (
   zone = db.get!(name)
   line = described(zone, now, name)
-  told = host.println!(line)
+  host.println!(line)
   each!(host, db, now, rest)
 )
 

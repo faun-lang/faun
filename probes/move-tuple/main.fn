@@ -19,6 +19,6 @@ main! : Host -> []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
   (x, y, heading, steps) = List.range(n).fold((0, 0, 0, 0), step)
-  printed = host.println!("${x} ${y} ${heading} ${steps}")
+  host.println!("${x} ${y} ${heading} ${steps}")
   host.exit!(0)
 )

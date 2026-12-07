@@ -23,6 +23,6 @@ expect primes(100) == 25
 main! : Host -> []
 main!(host) -> (
   limit = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
-  printed = host.println!("${primes(limit)}")
+  host.println!("${primes(limit)}")
   host.exit!(0)
 )

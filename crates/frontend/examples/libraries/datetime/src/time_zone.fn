@@ -281,7 +281,7 @@ first_change(tz, now, low, high) -> (
 contents! : Result(File, OpenError) -> Result(List(U8), TzifError)
 contents!(Ok(file)) -> (
   read = file.read_to_end!()
-  closed = file.close!()
+  file.close!()
   read.map_err(|_| Unread)
 )
 contents!(Err(error)) -> Err(Unreadable(error))

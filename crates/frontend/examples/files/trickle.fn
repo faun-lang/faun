@@ -13,7 +13,7 @@ trickle!(source, target) -> trickled!(source, target, 0)
 trickled! : (File, File, Nat) -> Result(Nat, IoError)
 trickled!(source, target, copied) -> (
   source.read!(2)? is Data(bytes) else return Ok(copied)
-  wrote = target.write_all!(bytes)?
+  target.write_all!(bytes)?
   trickled!(source, target, copied + bytes.len())
 )
 
@@ -26,17 +26,17 @@ copy!(files, output) -> (
 
 made! : (Result(File, IoError), File, Stdout) -> Result(Nat, IoError)
 made!(Err(error), source, _) -> (
-  closed = source.close!()
+  source.close!()
   Err(error)
 )
 made!(Ok(target), source, output) -> (
   copying = trickle!(source, target)
   closing_source = source.close!()
   closing_target = target.close!()
-  copied = copying?
-  a = closing_source?
-  b = closing_target?
-  said = output.write_all!("trickled\n".to_utf8())?
+  _ = copying?
+  _ = closing_source?
+  _ = closing_target?
+  output.write_all!("trickled\n".to_utf8())?
   Ok(0)
 )
 

@@ -65,7 +65,7 @@ drawn!(host, y, n) -> (
 main! : Host -> []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("200")).ok_or(200)
-  header = host.print!("P4\n${n} ${n}\n")
-  drawn = drawn!(host, 0, n)
+  host.print!("P4\n${n} ${n}\n")
+  drawn!(host, 0, n)
   host.exit!(0)
 )

@@ -19,12 +19,12 @@ app : {args: List(Str)} -> Result(Str, [OutOfBounds, Malformed, TooBig])
 app(input) -> (
   count = Nat.from_str(input.args.get(0)?)?
   seed = U64.from_nat(Nat.from_str(input.args.get(1)?)?)?
-  (mixed, after) = Pcg32.seed(seed).shuffle(List.range(count))
+  (mixed, _) = Pcg32.seed(seed).shuffle(List.range(count))
   Ok(mixed.map(Nat.to_str).join(" "))
 )
 
 expect (
-  (mixed, after) = Pcg32.seed(42).shuffle(List.range(8))
+  (mixed, _) = Pcg32.seed(42).shuffle(List.range(8))
   mixed == [2, 4, 5, 1, 0, 7, 3, 6]
 )
 

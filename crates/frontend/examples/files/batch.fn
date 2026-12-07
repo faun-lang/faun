@@ -10,7 +10,7 @@ main! : Host -> []
 main!(host) -> (
   names = ["a.txt", "../outside.txt", "b.txt"]
   written = batch!(host.files, names)
-  echoed = echoed!(host, names)
+  echoed!(host, names)
   host.exit!(U8.of_nat(written))
 )
 
@@ -49,7 +49,7 @@ echoed! : (Host, List(Str)) -> {}
 echoed!(_, []) -> {}
 echoed!(host, [name, *names]) -> (
   text = read_back!(host.files, name)
-  said = host.stdout.write_all!(text)
+  host.stdout.write_all!(text)
   echoed!(host, names)
 )
 
@@ -58,7 +58,7 @@ read_back! : (Files, Str) -> List(U8)
 read_back!(files, name) -> files.open!(name, Read) is (
   Ok(file) then (
     read = file.read_to_end!()
-    closed = file.close!()
+    file.close!()
     if read is Ok(bytes) then bytes else []
   )
   Err(_) then []

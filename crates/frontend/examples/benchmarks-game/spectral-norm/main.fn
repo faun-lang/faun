@@ -67,6 +67,6 @@ expect norm(100).to_fixed(9) == "1.274219991"
 # The game's output, or an empty line where the argument is no size.
 main! : Host -> []
 main!(host) -> (
-  printed = host.print_lines!([app({args: host.args}).ok_or("")])
+  host.print_lines!([app({args: host.args}).ok_or("")])
   host.exit!(0)
 )

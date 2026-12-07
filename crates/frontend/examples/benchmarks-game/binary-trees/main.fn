@@ -53,6 +53,6 @@ main! : Host -> []
 main!(host) -> (
   n = host.args.get(1).ok_or("10")
   depth = Nat.from_str(n).ok_or(10)
-  printed = host.print_lines!(lines(depth))
+  host.print_lines!(lines(depth))
   host.exit!(0)
 )
