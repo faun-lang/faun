@@ -53,7 +53,14 @@ pub enum Section {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Literal {
     Number(u32),
-    Address { section: Section, offset: u32 },
+    Address {
+        section: Section,
+        offset: u32,
+    },
+    /// The target chooses these two once it knows what the stack and the
+    /// globals take.
+    HeapStart,
+    HeapBytes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

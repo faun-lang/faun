@@ -8,7 +8,7 @@
 mod assembler;
 mod divide;
 mod lower;
-mod registers;
+mod routines;
 mod select;
 
 pub use assembler::{
@@ -16,7 +16,7 @@ pub use assembler::{
     THUMB,
 };
 pub use lower::StackUse;
-pub use registers::register_routines;
+pub use routines::register_routines;
 pub use select::WORD_BITS;
 
 use faun_core::ir::Program;

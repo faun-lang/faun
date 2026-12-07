@@ -588,7 +588,7 @@ impl Selector<'_> {
         results: &[ValueId],
     ) {
         if let Some(symbol) = self.source.function(function).external() {
-            let operation = crate::registers::operation(self.source.name(symbol));
+            let operation = crate::routines::operation(self.source.name(symbol));
             self.emit(block, operation, results.first().copied(), args);
             return;
         }
