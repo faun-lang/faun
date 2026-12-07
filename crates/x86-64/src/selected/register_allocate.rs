@@ -9,6 +9,7 @@ use super::{
     FramePointers, Immediate, Inst, Opcode, OperandSpec, RESULT_REGISTERS, Reg, RegSet, Selected,
 };
 use crate::machine::Allocated;
+use crate::{Options, System};
 use barb::index::Range;
 use faun_regalloc as codegen;
 use faun_regalloc::FunctionId;
@@ -58,21 +59,12 @@ const ALLOCATABLE_REGISTERS: [Reg; 29] = [
 pub(super) fn allocate(
     selected: &Selected,
     entry: FunctionId,
-    favour: faun_core::targets::Favour,
-    frame_pointers: FramePointers,
-    vdso: Option<faun_core::ir::DataId>,
+    options: Options,
+    system: &mut dyn System,
 ) -> Result<Allocated, String> {
-    let code = selected.code(frame_pointers);
+    let code = selected.code(options.frame_pointers);
     let (liveness, allocation) = registers::allocate(&code)?;
-    lower::lower(
-        selected,
-        &liveness,
-        &allocation,
-        entry,
-        favour,
-        frame_pointers,
-        vdso,
-    )
+    lower::lower(selected, &liveness, &allocation, entry, options, system)
 }
 
 fn to_regalloc_set(set: RegSet) -> codegen::RegSet {
@@ -149,12 +141,13 @@ fn call_result_scratch(inst: &Inst) -> codegen::RegSet {
 mod tests {
     use super::*;
     use crate::selected::select;
+    use crate::tests::NoSystem;
     use faun_core::ir::{Binary, Class, Program, Relation, ValueId};
 
     #[test]
     fn loops_record_results_and_edge_costs() {
         let program = faun_core::programs::carries_a_total_into_an_arm(3);
-        let selected = select(&program).unwrap();
+        let selected = select(&program, &NoSystem).unwrap();
         let (_, allocation) = registers::allocate(&selected.code(FramePointers::Omitted)).unwrap();
         assert!(allocation.results.iter().any(Option::is_some));
         assert!(allocation.edges > 0);
@@ -170,7 +163,7 @@ mod tests {
             let quotient = builder.binary(Binary::Div, value, value);
             builder.ret(&[quotient]);
         });
-        let selected = select(&program).unwrap();
+        let selected = select(&program, &NoSystem).unwrap();
         let divide = selected
             .instructions
             .iter()
@@ -210,7 +203,7 @@ mod tests {
             }
             builder.ret(&values);
         });
-        let selected = select(&program).unwrap();
+        let selected = select(&program, &NoSystem).unwrap();
         let (_, allocation) = registers::allocate(&selected.code(FramePointers::Omitted)).unwrap();
         assert!(allocation.spill_slots.iter().any(|&slots| slots > 0));
     }
@@ -239,7 +232,7 @@ mod tests {
             }
             builder.ret(&[sum]);
         });
-        let selected = select(&program).unwrap();
+        let selected = select(&program, &NoSystem).unwrap();
         let (_, allocation) = registers::allocate(&selected.code(FramePointers::Omitted)).unwrap();
         assert!(allocation.transitions.iter().any(|transition| {
             matches!(transition.from, Location::Register(_))

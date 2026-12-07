@@ -11,7 +11,7 @@ mod rotates;
 mod thread;
 
 use super::machine::Reg;
-use crate::{ARG_COUNT, WORD_BITS};
+use crate::{ARG_COUNT, Options, System, WORD_BITS};
 use barb::index::{Pool, Range};
 use faun_core::ir::natural::Run;
 use faun_core::ir::{
@@ -1848,6 +1848,7 @@ impl Indexed {
 
 struct Selector<'a> {
     source: &'a Program,
+    system: &'a dyn System,
     indexed: Indexed,
     widths: Vec<u16>,
     rotates: rotates::Plan,
@@ -1862,54 +1863,36 @@ struct Selector<'a> {
     functions: Vec<Function>,
 }
 
-#[cfg(test)]
-pub(crate) fn select_and_allocate(source: &Program) -> Result<crate::machine::Allocated, String> {
-    select_and_allocate_favouring(
-        source,
-        faun_core::targets::Favour::Speed,
-        FramePointers::Omitted,
-    )
+pub(crate) fn allocate(
+    source: &Program,
+    options: Options,
+    system: &mut dyn System,
+) -> Result<crate::machine::Allocated, String> {
+    let selected = select(source, system)?;
+    register_allocate::allocate(&selected, owner_of(source.entry()), options, system)
 }
 
 #[cfg(test)]
-pub(crate) fn select_and_allocate_favouring(
-    source: &Program,
-    favour: faun_core::targets::Favour,
-    frame_pointers: FramePointers,
-) -> Result<crate::machine::Allocated, String> {
-    select_and_allocate_with(source, favour, frame_pointers, None)
+pub(crate) fn select_and_allocate(source: &Program) -> Result<crate::machine::Allocated, String> {
+    let options = Options {
+        favour: faun_core::targets::Favour::Speed,
+        frame_pointers: FramePointers::Omitted,
+    };
+    crate::allocate(source, options, &mut crate::tests::NoSystem)
 }
 
 /// Whether each function except the entry keeps a frame pointer in `rbp`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FramePointers {
+pub enum FramePointers {
     Kept,
     Omitted,
-}
-
-/// A clock read finds the vDSO's `clock_gettime` in the given global, if the
-/// program has one; see [`crate::vdso_slot`].
-pub(crate) fn select_and_allocate_with(
-    source: &Program,
-    favour: faun_core::targets::Favour,
-    frame_pointers: FramePointers,
-    vdso: Option<DataId>,
-) -> Result<crate::machine::Allocated, String> {
-    let selected = select(source)?;
-    register_allocate::allocate(
-        &selected,
-        owner_of(source.entry()),
-        favour,
-        frame_pointers,
-        vdso,
-    )
 }
 
 #[expect(
     clippy::too_many_lines,
     reason = "selection initializes value classes and each function entry"
 )]
-pub(crate) fn select(source: &Program) -> Result<Selected, String> {
+pub(crate) fn select(source: &Program, system: &dyn System) -> Result<Selected, String> {
     let mut widths = Vec::with_capacity(source.values_count());
     for at in 0..source.values_count() {
         let class = source.class(ValueId::at(at));
@@ -1921,6 +1904,7 @@ pub(crate) fn select(source: &Program) -> Result<Selected, String> {
     narrow_constants(source, &mut widths);
     let mut selector = Selector {
         source,
+        system,
         indexed: Indexed::of(source),
         widths,
         whole: faun_core::ir::conversions_taking_nothing(source),
@@ -2384,7 +2368,7 @@ impl Selector<'_> {
                     let callee = source.function(function);
                     let number = callee
                         .external()
-                        .and_then(|symbol| syscall_number(source.name(symbol)));
+                        .and_then(|symbol| self.system.number(source.name(symbol)));
                     let opcode = if number.is_some() {
                         Opcode::Syscall
                     } else if let Some(symbol) = callee.external() {
@@ -2631,29 +2615,10 @@ fn append<T: Clone>(pool: &mut Vec<T>, values: &[T]) -> Range {
     range
 }
 
-/// Each routine listed passes its words as the kernel reads them and returns
-/// what the kernel returns.
-fn syscall_number(name: &str) -> Option<u64> {
-    Some(match name {
-        "socket_open!" => 41,
-        "sendto!" => 44,
-        "bind!" => 49,
-        "socket_listen!" => 50,
-        "setsockopt!" => 54,
-        "fd_control!" => 72,
-        "socket_close!" | "listener_close!" | "poller_close!" => 3,
-        "epoll_ctl!" => 233,
-        "socket_accept!" => 288,
-        "rt_sigprocmask!" => 14,
-        "signalfd4!" => 289,
-        "poller_open!" => 291,
-        _ => return None,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::NoSystem;
     use faun_core::ir::validate;
 
     #[test]
@@ -2728,7 +2693,7 @@ mod tests {
             b.call(put, &[address, byte, word]);
             b.ret(&[]);
         });
-        let selected = select(&program).unwrap();
+        let selected = select(&program, &NoSystem).unwrap();
         let converts = selected
             .order
             .iter()
@@ -2747,7 +2712,7 @@ mod tests {
     fn regions_become_blocks_with_edge_arguments() {
         let program = faun_core::programs::carries_a_total_into_an_arm(3);
         validate(&program).unwrap();
-        let selected = select(&program).unwrap();
+        let selected = select(&program, &NoSystem).unwrap();
         assert!(selected.blocks.len() > program.functions().len());
         assert!(selected.blocks.iter().any(|block| {
             matches!(block.terminator, Terminator::Jump { args, .. } if !args.is_empty())
@@ -2757,7 +2722,7 @@ mod tests {
     #[test]
     fn functions_use_system_v_registers() {
         let program = faun_core::programs::abi::function(2, 1);
-        let selected = select(&program).unwrap();
+        let selected = select(&program, &NoSystem).unwrap();
         let function = selected
             .functions
             .iter()
@@ -2778,7 +2743,7 @@ mod tests {
     #[test]
     fn rejects_use_not_dominated_by_definition() {
         let program = faun_core::programs::carries_a_total_into_an_arm(3);
-        let mut selected = select(&program).unwrap();
+        let mut selected = select(&program, &NoSystem).unwrap();
         let inst = selected
             .instructions
             .iter()
@@ -2842,7 +2807,8 @@ mod tests {
             Opcode::LoadOutgoing,
             Opcode::StoreOutgoing,
         ] {
-            let mut selected = select(&faun_core::programs::abi::function(8, 8)).unwrap();
+            let mut selected =
+                select(&faun_core::programs::abi::function(8, 8), &NoSystem).unwrap();
             let inst = selected
                 .instructions
                 .iter_mut()
@@ -2857,7 +2823,8 @@ mod tests {
     #[test]
     fn rejects_incomplete_stack_calls() {
         for results in [false, true] {
-            let mut selected = select(&faun_core::programs::abi::function(8, 8)).unwrap();
+            let mut selected =
+                select(&faun_core::programs::abi::function(8, 8), &NoSystem).unwrap();
             let function = &mut selected.functions[1];
             if results {
                 function.stack_results += 1;
@@ -2870,7 +2837,7 @@ mod tests {
 
     #[test]
     fn rejects_calls_to_logical_entry() {
-        let mut selected = select(&faun_core::programs::abi::function(0, 1)).unwrap();
+        let mut selected = select(&faun_core::programs::abi::function(0, 1), &NoSystem).unwrap();
         let entry = selected.functions[0].source;
         let call = selected
             .instructions
