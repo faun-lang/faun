@@ -11,6 +11,7 @@
 
 use super::{Body, CALL, Code, DROP, END, I32, I32_CONST, Segment};
 use crate::WORD_BITS;
+use crate::doubles::{Doubles, Half};
 use barb::float::{Float, Format, Operation};
 use faun_core::ir::{
     Binary, Class, DataId, Direction, Exit, FunctionId, Offset, Op, Origin, Program, Range,
@@ -77,6 +78,7 @@ const I32_SHR_U: u8 = 0x76;
 const I64_EXTEND_I32_U: u8 = 0xAD;
 const I32_EQZ: u8 = 0x45;
 const I64_CONST: u8 = 0x42;
+const F64_CONST: u8 = 0x44;
 const I64_OR: u8 = 0x84;
 const I64_SHL: u8 = 0x86;
 const I64_SHR_U: u8 = 0x88;
@@ -171,6 +173,18 @@ enum Source {
     Const(u64),
     Addr(DataId),
     Local(u32),
+    /// A word of a binary64 pattern held in the body's `f64` local `local`,
+    /// which is numbered after every `i32` local.
+    Double {
+        local: u32,
+        half: PatternHalf,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PatternHalf {
+    Low,
+    High,
 }
 
 #[expect(
@@ -200,8 +214,7 @@ pub(crate) fn lower(program: &Program) -> Code {
         program,
         entry: program.entry(),
         role: FunctionRole::Entry,
-        words: 0,
-        uses_wide_scratch: false,
+        frame: Frame::default(),
         iovecs: vec![None; plan.iovec_count],
         sleep_scratch,
         arguments,
@@ -392,17 +405,21 @@ fn regions_within(program: &Program, region: RegionId) -> Vec<RegionId> {
     found
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Frame {
     /// An index among emitted bodies, which external functions do not occupy.
     index: u32,
     /// How many `i32` locals the body was planned, its parameters among them.
     words: u32,
+    /// How many `f64` locals follow them.
+    doubles: u32,
 }
 
 struct Plan {
     source: Vec<Source>,
+    held: Doubles,
     locals: u32,
+    doubles: u32,
     iovec_count: usize,
     required_imports: Vec<&'static str>,
     functions: Vec<Option<Frame>>,
@@ -413,7 +430,9 @@ impl Plan {
     fn new(program: &Program) -> Self {
         let mut plan = Self {
             source: vec![Source::Local(0); program.values_count()],
+            held: Doubles::of(program),
             locals: 0,
+            doubles: 0,
             iovec_count: 0,
             required_imports: Vec::new(),
             functions: Vec::new(),
@@ -422,10 +441,12 @@ impl Plan {
         for function in program.functions() {
             let frame = function.body().map(|body| {
                 plan.locals = 0;
+                plan.doubles = 0;
                 plan.plan_region(program, body);
                 let frame = Frame {
                     index,
                     words: plan.locals,
+                    doubles: plan.doubles,
                 };
                 index += 1;
                 frame
@@ -502,9 +523,30 @@ impl Plan {
         }
     }
 
+    /// The low word of a held pair is defined just before its high word.
     fn give_local(&mut self, value: ValueId) {
-        self.source[value.index()] = Source::Local(self.locals);
-        self.locals += 1;
+        self.source[value.index()] = match self.held.half(value) {
+            None => {
+                self.locals += 1;
+                Source::Local(self.locals - 1)
+            }
+            Some(Half::Low { .. }) => {
+                self.doubles += 1;
+                Source::Double {
+                    local: self.doubles - 1,
+                    half: PatternHalf::Low,
+                }
+            }
+            Some(Half::High { low }) => {
+                let Source::Double { local, .. } = self.source[low.index()] else {
+                    panic!("a pair's low word is planned first");
+                };
+                Source::Double {
+                    local,
+                    half: PatternHalf::High,
+                }
+            }
+        };
     }
 }
 
@@ -566,10 +608,8 @@ struct Lowering<'a> {
     data_start: u32,
     entry: FunctionId,
     role: FunctionRole,
-    /// The `i32` locals planned for the body being written. An `i64` scratch
-    /// local follows them where a binary64 pattern is taken apart.
-    words: u32,
-    uses_wide_scratch: bool,
+    /// Of the body being written.
+    frame: Frame,
     plan: Plan,
     body: Bytes,
     /// Absent where a call's contents were not known.
@@ -661,8 +701,7 @@ impl Lowering<'_> {
                 continue;
             };
             self.role = FunctionRole::at(id, self.entry);
-            self.words = self.plan.functions[id].expect("a body has a frame").words;
-            self.uses_wide_scratch = false;
+            self.frame = self.plan.functions[id].expect("a body has a frame");
             self.body = Bytes::default();
             if self.role == FunctionRole::Entry
                 && let Some(cell) = self.arguments
@@ -689,7 +728,7 @@ impl Lowering<'_> {
             bodies.push(Body {
                 params,
                 locals: named.max(params) - params,
-                wide_locals: u32::from(self.uses_wide_scratch),
+                doubles: self.frame.doubles,
                 returns,
                 code,
             });
@@ -1202,12 +1241,55 @@ impl Lowering<'_> {
         }
     }
 
-    /// Each binary64 pattern is two words, the low one first.
     fn wide_float(&mut self, float: WideFloat, args: &[ValueId], results: &[ValueId]) {
         for pattern in args.chunks_exact(2) {
-            self.push(pattern[0]);
+            self.push_double(pattern[0], pattern[1]);
+        }
+        match float {
+            WideFloat::Operation(operation) => {
+                self.body.byte(float_opcode(Float {
+                    operation,
+                    format: Format::Binary64,
+                }));
+                self.set_double(results[0]);
+            }
+            // Not above is true of an unordered pair, as greater is not.
+            WideFloat::NotAbove => {
+                self.body.byte(F64_GT);
+                self.body.byte(I32_EQZ);
+                self.set(results[0]);
+            }
+        }
+    }
+
+    /// A binary64 pattern from its words, the low one first.
+    fn push_double(&mut self, low: ValueId, high: ValueId) {
+        let sources = (
+            self.plan.source[low.index()],
+            self.plan.source[high.index()],
+        );
+        if let (
+            Source::Double {
+                local,
+                half: PatternHalf::Low,
+            },
+            Source::Double {
+                local: of_high,
+                half: PatternHalf::High,
+            },
+        ) = sources
+            && local == of_high
+        {
+            self.body.byte(LOCAL_GET);
+            self.body.uleb(self.frame.words + local);
+        } else if let (Some(low), Some(high)) = (self.constant(low), self.constant(high)) {
+            self.body.byte(F64_CONST);
+            self.body.bytes(&low.to_le_bytes());
+            self.body.bytes(&high.to_le_bytes());
+        } else {
+            self.push(low);
             self.body.byte(I64_EXTEND_I32_U);
-            self.push(pattern[1]);
+            self.push(high);
             self.body.byte(I64_EXTEND_I32_U);
             self.body.byte(I64_CONST);
             self.body.sleb(32);
@@ -1215,31 +1297,15 @@ impl Lowering<'_> {
             self.body.byte(I64_OR);
             self.body.byte(F64_REINTERPRET_I64);
         }
-        let WideFloat::Operation(operation) = float else {
-            // Not above is true of an unordered pair, as greater is not.
-            self.body.byte(F64_GT);
-            self.body.byte(I32_EQZ);
-            self.set(results[0]);
-            return;
+    }
+
+    /// Set the pattern whose low word is `low` from the `f64` on the stack.
+    fn set_double(&mut self, low: ValueId) {
+        let Source::Double { local, .. } = self.plan.source[low.index()] else {
+            panic!("a float routine's result is held whole");
         };
-        let scratch = self.words;
-        self.uses_wide_scratch = true;
-        self.body.byte(float_opcode(Float {
-            operation,
-            format: Format::Binary64,
-        }));
-        self.body.byte(I64_REINTERPRET_F64);
-        self.body.byte(LOCAL_TEE);
-        self.body.uleb(scratch);
-        self.body.byte(I32_WRAP_I64);
-        self.set(results[0]);
-        self.body.byte(LOCAL_GET);
-        self.body.uleb(scratch);
-        self.body.byte(I64_CONST);
-        self.body.sleb(32);
-        self.body.byte(I64_SHR_U);
-        self.body.byte(I32_WRAP_I64);
-        self.set(results[1]);
+        self.body.byte(LOCAL_SET);
+        self.body.uleb(self.frame.words + local);
     }
 
     /// The result is how many bytes moved, or `-errno`, as a kernel would
@@ -1411,11 +1477,26 @@ impl Lowering<'_> {
     /// Every source is pushed before any destination is set, so the wasm
     /// operand stack does the swapping.
     fn transfer(&mut self, sources: &[ValueId], destinations: &[ValueId]) {
-        for &source in sources {
-            self.push(source);
+        let half = |lowering: &Self, value: ValueId| match lowering.plan.source[value.index()] {
+            Source::Double { half, .. } => Some(half),
+            _ => None,
+        };
+        let mut at = 0;
+        while at < sources.len() {
+            if half(self, destinations[at]) == Some(PatternHalf::Low) {
+                self.push_double(sources[at], sources[at + 1]);
+                at += 2;
+            } else {
+                self.push(sources[at]);
+                at += 1;
+            }
         }
         for &destination in destinations.iter().rev() {
-            self.set(destination);
+            match half(self, destination) {
+                None => self.set(destination),
+                Some(PatternHalf::Low) => self.set_double(destination),
+                Some(PatternHalf::High) => {}
+            }
         }
     }
 
@@ -1428,6 +1509,17 @@ impl Lowering<'_> {
             Source::Addr(data) => {
                 let address = self.address(data);
                 self.constant_i32(address.cast_signed());
+            }
+            Source::Double { local, half } => {
+                self.body.byte(LOCAL_GET);
+                self.body.uleb(self.frame.words + local);
+                self.body.byte(I64_REINTERPRET_F64);
+                if half == PatternHalf::High {
+                    self.body.byte(I64_CONST);
+                    self.body.sleb(32);
+                    self.body.byte(I64_SHR_U);
+                }
+                self.body.byte(I32_WRAP_I64);
             }
             Source::Local(index) => {
                 // The value set by the instruction just written would still
@@ -1487,9 +1579,9 @@ impl Lowering<'_> {
                     || self.sets.get(at).copied().unwrap_or(0) > 0
             })
             .map_or(0, |at| len32(at + 1));
-        // The scratch local is numbered after every planned one.
-        let named = if self.uses_wide_scratch {
-            self.words
+        // The `f64` locals are numbered after every planned `i32` one.
+        let named = if self.frame.doubles > 0 {
+            self.frame.words
         } else {
             named
         };
@@ -1514,7 +1606,7 @@ impl Lowering<'_> {
                 Some(u32::try_from(value).expect("the value must fit in a target word"))
             }
             Source::Addr(data) => Some(self.address(data)),
-            Source::Local(_) => None,
+            Source::Local(_) | Source::Double { .. } => None,
         }
     }
 

@@ -150,15 +150,19 @@ fn computes_binary32_in_a_word() {
     assert!(prepared_ops(&prepared).any(is_float_order));
 }
 
+fn binary64_checks() -> faun_core::ir::Program {
+    let (a, b) = (3.0f64, 7.0f64);
+    let patterns = [a + b, a - b, a * b, a / b, a.sqrt()].map(f64::to_bits);
+    let lowered = faun::lower(&float_checks("F64", patterns), &TARGET).unwrap();
+    TARGET.prepare(&lowered).unwrap()
+}
+
 /// A binary64 pattern is two words, so each operation is a routine the
 /// target writes where it is called.
 #[test]
 fn computes_binary64_by_routines() {
     use faun_core::ir::Op;
-    let (a, b) = (3.0f64, 7.0f64);
-    let patterns = [a + b, a - b, a * b, a / b, a.sqrt()].map(f64::to_bits);
-    let lowered = faun::lower(&float_checks("F64", patterns), &TARGET).unwrap();
-    let prepared = TARGET.prepare(&lowered).unwrap();
+    let prepared = binary64_checks();
     assert_eq!(status(&prepared), FLOAT_CHECKS);
     for routine in faun_core::platform::WideFloat::ALL {
         let calls_routine = |op: &Op| {
@@ -174,4 +178,21 @@ fn computes_binary64_by_routines() {
             routine.name()
         );
     }
+}
+
+/// The loop in `steps` adds to a pattern each time round, so it carries
+/// the pattern in one `f64` local, not as two words.
+#[test]
+fn loop_carries_binary64_whole() {
+    use faun_core::ir::Op;
+    let prepared = binary64_checks();
+    let held = crate::doubles::Doubles::of(&prepared);
+    let carries_whole = |op: &Op| {
+        let Op::Loop { body, .. } = *op else {
+            return false;
+        };
+        let params = prepared.values(prepared.region(body).params);
+        params.iter().any(|&param| held.half(param).is_some())
+    };
+    assert!(prepared_ops(&prepared).any(carries_whole));
 }
