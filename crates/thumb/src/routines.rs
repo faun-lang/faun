@@ -5,10 +5,14 @@ use crate::select::Operation;
 use faun_core::ir::{Class, Width};
 use faun_core::platform::{Parameter, Returns, Routine};
 
-/// `peek8!` to `poke32!`, each of which reads or writes one register once, at
-/// its own width. A target lists those it offers in `provides`.
+/// The routines a host module drives a device with.
+///
+/// `peek8!` to `poke32!` each read or write one register once, at its own
+/// width. `wait_interrupt!` returns once an interrupt is pending. No handler
+/// runs: a target masks interrupts where a program starts, and the program
+/// reads what happened from the device that asked.
 #[must_use]
-pub fn register_routines() -> Vec<Routine> {
+pub fn device_routines() -> Vec<Routine> {
     let word = Parameter::Scalar(Class::Word);
     [
         ("8", Class::fixed(8)),
@@ -18,16 +22,21 @@ pub fn register_routines() -> Vec<Routine> {
     .into_iter()
     .flat_map(|(bits, class)| {
         [
-            register_routine(format!("peek{bits}!"), vec![word], Returns::Value(class)),
-            register_routine(format!("poke{bits}!"), vec![word, word], Returns::Unit),
+            device_routine(format!("peek{bits}!"), vec![word], Returns::Value(class)),
+            device_routine(format!("poke{bits}!"), vec![word, word], Returns::Unit),
         ]
     })
+    .chain([device_routine(
+        "wait_interrupt!".to_owned(),
+        Vec::new(),
+        Returns::Unit,
+    )])
     .collect()
 }
 
 /// The first argument is the host module's own token, so no program can
 /// reach an address of its choosing.
-const fn register_routine(name: String, parameters: Vec<Parameter>, returns: Returns) -> Routine {
+const fn device_routine(name: String, parameters: Vec<Parameter>, returns: Returns) -> Routine {
     Routine {
         name,
         offered: true,
@@ -52,6 +61,7 @@ pub(crate) fn operation(name: &str) -> Operation {
         "poke32!" => store(Width::Word),
         "heap_start" => Operation::Constant(Literal::HeapStart),
         "heap_bytes" => Operation::Constant(Literal::HeapBytes),
+        "wait_interrupt!" => Operation::WaitForInterrupt,
         "exit!" => Operation::Exit,
         other => unreachable!("acceptance rejects the routine `{other}`"),
     }

@@ -1,0 +1,19 @@
+# The light is on while a switch between pin 0 and ground is closed. The
+# processor sleeps until the switch moves.
+
+import std.host {Pull.*, Source.*}
+
+show!(led, True) -> led.off!()
+show!(led, False) -> led.on!()
+
+follow!(host, switch) -> (
+  open = switch.is_high!()
+  show!(host.led, open)
+  host.wait!([Changed(switch, {})])
+  follow!(host, switch)
+)
+
+main!(host) -> (
+  switch = host.pins.d0.input!(Up)
+  follow!(host, switch)
+)

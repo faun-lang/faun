@@ -165,5 +165,7 @@ fn encodes_frames() {
         ("push {r5}", &Inst::PushWithoutLink { regs: one }, 0xB420),
         ("pop {r5}", &Inst::Pop { regs: one }, 0xBC20),
         ("bx lr", &Inst::Return, 0x4770),
+        ("cpsid i", &Inst::MaskInterrupts, 0xB672),
+        ("wfi", &Inst::WaitForInterrupt, 0xBF30),
     ]);
 }

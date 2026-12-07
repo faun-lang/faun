@@ -185,6 +185,7 @@ fn handlers(generated: &mut Generated, globals: u32) -> Handlers {
         fault: asm.label(),
     };
     asm.bind(handlers.start);
+    asm.push(Inst::MaskInterrupts);
     set_clock(asm);
     if globals > 0 {
         copy_globals(asm, globals);

@@ -85,6 +85,7 @@ pub(crate) enum Operation {
     StoreIncoming(u32),
     LoadOutgoing(u32),
     StoreOutgoing(u32),
+    WaitForInterrupt,
     Exit,
 }
 
