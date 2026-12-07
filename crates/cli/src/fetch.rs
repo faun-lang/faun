@@ -32,23 +32,34 @@ pub(crate) struct Fetcher {
     pub(crate) downloaded: usize,
 }
 
+fn cache_directory() -> Option<PathBuf> {
+    let directory = |name: &str| {
+        std::env::var_os(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    let user_cache = || {
+        if cfg!(windows) {
+            return directory("LOCALAPPDATA").map(|data| data.join("faun"));
+        }
+        directory("XDG_CACHE_HOME")
+            .or_else(|| directory("HOME").map(|home| home.join(".cache")))
+            .map(|cache| cache.join("faun"))
+    };
+    directory("FAUN_CACHE").or_else(user_cache)
+}
+
 impl Fetcher {
     pub(crate) fn new() -> Result<Self, Diagnostic> {
-        let root = std::env::var_os("FAUN_CACHE")
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("XDG_CACHE_HOME")
-                    .filter(|value| !value.is_empty())
-                    .map(|cache| PathBuf::from(cache).join("faun"))
-            })
-            .or_else(|| {
-                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache/faun"))
-            })
-            .ok_or_else(|| {
-                Diagnostic::new("unknown cache directory")
-                    .note("neither `XDG_CACHE_HOME` nor `HOME` is set")
-                    .help("set `FAUN_CACHE` to a directory")
-            })?;
+        let root = cache_directory().ok_or_else(|| {
+            Diagnostic::new("unknown cache directory")
+                .note(if cfg!(windows) {
+                    "`LOCALAPPDATA` is not set"
+                } else {
+                    "neither `XDG_CACHE_HOME` nor `HOME` is set"
+                })
+                .help("set `FAUN_CACHE` to a directory")
+        })?;
         let agent = ureq::Agent::config_builder()
             .max_redirects(0)
             .http_status_as_error(false)
