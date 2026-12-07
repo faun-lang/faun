@@ -4,6 +4,8 @@
 //! [`crate::ir::lower()`] reads its contract off that signature. This module holds
 //! the contracts of the routines that the compiler itself calls.
 
+use barb::float::Operation;
+
 use crate::ir::Class;
 
 /// One source parameter may require more than one machine argument.
@@ -153,6 +155,59 @@ fn natural_bounds(class: Class) -> barb::Bounds {
     barb::Bounds { low: 0, high }
 }
 
+/// A binary64 computation as a routine. A target computing floats in a word
+/// narrower than the pattern is passed each pattern as words and performs
+/// the routine in place of a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WideFloat {
+    Operation(Operation),
+    /// True when unordered or the first pattern is at most the second.
+    NotAbove,
+}
+
+impl WideFloat {
+    const BITS: u16 = 64;
+
+    pub const ALL: [Self; 6] = [
+        Self::Operation(Operation::Add),
+        Self::Operation(Operation::Sub),
+        Self::Operation(Operation::Mul),
+        Self::Operation(Operation::Div),
+        Self::Operation(Operation::Sqrt),
+        Self::NotAbove,
+    ];
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Operation(Operation::Add) => "f64.add",
+            Self::Operation(Operation::Sub) => "f64.sub",
+            Self::Operation(Operation::Mul) => "f64.mul",
+            Self::Operation(Operation::Div) => "f64.div",
+            Self::Operation(Operation::Sqrt) => "f64.sqrt",
+            Self::NotAbove => "f64.not_above",
+        }
+    }
+
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|float| float.name() == name)
+    }
+
+    fn routine(self) -> Routine {
+        let pattern = Class::fixed(Self::BITS);
+        let (arity, returned) = match self {
+            Self::Operation(operation) => (operation.arity(), pattern),
+            Self::NotAbove => (2, Class::fixed(1)),
+        };
+        Routine::new(
+            self.name(),
+            &vec![Parameter::Scalar(pattern); arity],
+            Returns::Value(returned),
+        )
+    }
+}
+
 /// External calls remain observable because their effects are opaque.
 #[derive(Clone, Debug)]
 pub struct Routines {
@@ -238,9 +293,19 @@ impl Routines {
 
     /// Native float operations must round to nearest-even without traps.
     #[must_use]
-    pub const fn with_floats(mut self) -> Self {
+    pub fn with_floats(mut self) -> Self {
         self.floats = true;
+        self.contracts
+            .extend(WideFloat::ALL.map(WideFloat::routine));
         self
+    }
+
+    /// The routine computing `float` where its patterns are wider than a word.
+    #[must_use]
+    pub fn wide_float(&self, float: WideFloat) -> Option<&Routine> {
+        (self.floats && WideFloat::BITS > self.word)
+            .then(|| self.get(float.name()))
+            .flatten()
     }
 
     #[must_use]

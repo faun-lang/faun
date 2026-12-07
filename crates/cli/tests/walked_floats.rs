@@ -4,8 +4,8 @@
 //! Recognizing a routine only lets a target replace it with an instruction:
 //! a stale table of fingerprints must leave every program as it was, only
 //! slower. A walked routine is natural-number code the recognized build never
-//! runs on x86-64, so this is also where the targets meet the guard-heavy code
-//! the routines are.
+//! runs, so this is also where the targets meet the guard-heavy code the
+//! routines are.
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 
 use std::path::{Path, PathBuf};
@@ -229,11 +229,12 @@ fn check_program(source: &Path, input: Input, backend: Backend, scratch: &Path) 
     let recognized = build_image(source, backend, Floats::Recognized);
     let walked = build_image(source, backend, Floats::Walked);
     if recognized == walked {
-        // On x86-64 a program computing with floats must differ, or
-        // nothing was recognized to walk.
-        return (!matches!(backend, Backend::Wasm)
-            && source.to_string_lossy().contains("mandelbrot"))
-        .then(|| format!("{}: no float operation recognized", source.display()));
+        // A program computing with floats must differ, or nothing was
+        // recognized to walk.
+        return source
+            .to_string_lossy()
+            .contains("mandelbrot")
+            .then(|| format!("{}: no float operation recognized", source.display()));
     }
     let expected = run(
         &recognized,

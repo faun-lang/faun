@@ -176,6 +176,10 @@ impl Lowering<'_> {
                 let args = self.call_arguments(function, arguments, locals);
                 return ReturnValue::Value(LoweredValue::One(b.float(*float, &args)));
             }
+            &Callee::WideFloat(routine) => {
+                let args = self.call_arguments(function, arguments, locals);
+                return ReturnValue::Value(LoweredValue::One(b.call(routine, &args)[0]));
+            }
             &Callee::Count(count, plan) => {
                 let args = self.call_arguments(function, arguments, locals);
                 // What is counted is below the count's width, which facts

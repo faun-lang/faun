@@ -1,7 +1,7 @@
 //! Only the sections this compiler needs are written. A section that would
 //! be empty is left out entirely.
 
-use super::{Code, END, FUNC_TYPE, I32, I32_CONST, I64};
+use super::{Code, END, F64, FUNC_TYPE, I32, I32_CONST, I64};
 use faun_core::targets::bytes::{Bytes, len32};
 
 /// A module must list its sections in this order.
@@ -112,10 +112,12 @@ fn bodies(out: &mut Bytes, code: &Code) {
         s.uleb(len32(code.bodies.len()));
         for body in &code.bodies {
             s.sized(|f| {
-                f.uleb(u32::from(body.locals > 0));
-                if body.locals > 0 {
-                    f.uleb(body.locals);
-                    f.byte(I32);
+                let groups = [(body.locals, I32), (body.doubles, F64)];
+                let declared = groups.iter().filter(|(count, _)| *count > 0);
+                f.uleb(len32(declared.clone().count()));
+                for &(count, ty) in declared {
+                    f.uleb(count);
+                    f.byte(ty);
                 }
                 f.bytes(&body.code);
                 f.byte(END);
