@@ -71,7 +71,6 @@ pub mod evaluate;
 mod fit;
 mod fronts;
 mod high_products;
-mod hoist;
 mod layout;
 mod legalize;
 mod lower;
@@ -144,8 +143,6 @@ mod external_tests;
 mod fit_tests;
 #[cfg(test)]
 mod flow_tests;
-#[cfg(test)]
-mod hoist_tests;
 #[cfg(test)]
 mod interpreter_tests;
 #[cfg(test)]
