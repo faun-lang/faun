@@ -79,8 +79,9 @@ accepting!(socket) -> (
 
 taken! : (Handle, Result(Handle, Nat)) => Result(TcpStream, AcceptError)
 taken!(_, Ok(stream)) -> Ok(TcpStream(stream, Unwatched))
-taken!(socket, Err(code)) if accepts_again(code) -> accepting!(socket)
-taken!(_, Err(code)) -> Err(accept_error(code))
+taken!(socket, Err(code))
+  if accepts_again(code) then accepting!(socket)
+  else Err(accept_error(code))
 
 # A connection: bytes each way until either side closes it, and the
 # program's to close.
@@ -173,5 +174,6 @@ opened_watcher(Err(code)) -> Err(Other(code))
 
 # Rounded up, so that a wait never ends early, and no more than a day.
 milliseconds : Duration -> Nat
-milliseconds(timeout) if timeout <= Duration.zero -> 0
-milliseconds(timeout) -> ((timeout.to_nanos().abs() + 999999) / 1000000).min(86400000)
+milliseconds(timeout)
+  if timeout <= Duration.zero then 0
+  else ((timeout.to_nanos().abs() + 999999) / 1000000).min(86400000)

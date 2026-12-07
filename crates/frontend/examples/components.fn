@@ -18,7 +18,7 @@ connected(graph) -> (
 )
 
 # The group a walk from `node` reaches, where no earlier walk reached it.
-component(_, node, found) if found.seen.contains(node) -> found
+component(_, node, found) if found.seen.contains(node) then found
 component(graph, node, {seen, groups}) -> (
   walked = walk(graph, [node], {seen, path: []})
   {seen: walked.seen, groups: groups.append(walked.path)}
@@ -26,7 +26,7 @@ component(graph, node, {seen, groups}) -> (
 
 # Take the top of the stack: seen before, pass over it; otherwise add it to
 # the path and push its neighbors, the first on top.
-walk(graph, [current, *stack], walked) if walked.seen.contains(current) ->
+walk(graph, [current, *stack], walked) if walked.seen.contains(current) then
   walk(graph, stack, walked)
 walk(graph, [current, *stack], {seen, path}) -> (
   next = graph.get(current).ok_or([])

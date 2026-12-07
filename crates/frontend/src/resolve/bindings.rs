@@ -82,26 +82,41 @@ impl ClauseResolver<'_> {
     }
 
     /// An arm's guard and body share its pattern bindings.
-    pub(super) fn arm(&mut self, arm: s::Arm) -> Result<h::Arm, PassError> {
-        self.part_compared(arm.pattern, "value")?;
+    /// Each branch of an arm becomes an arm of its own.
+    pub(super) fn arm(&mut self, arm: s::Arm) -> Result<Vec<h::Arm>, PassError> {
+        self.tree
+            .branches(arm.results)
+            .map(|branch| self.arm_branch(arm.pattern, branch))
+            .collect()
+    }
+
+    fn arm_branch(
+        &mut self,
+        written: s::PatternId,
+        branch: s::Branch,
+    ) -> Result<h::Arm, PassError> {
+        self.part_compared(written, "value")?;
         let before = self.locals.clone();
         let outer = std::mem::replace(&mut self.pattern_context, PatternContext::Match);
         let comparing = self.compared.replace(Vec::new());
         self.shadowing = Some(HashSet::default());
-        let pattern = self.pattern(arm.pattern);
+        let pattern = self.pattern(written);
         self.shadowing = None;
         self.pattern_context = outer;
         let compared = std::mem::replace(&mut self.compared, comparing).unwrap_or_default();
         let resolved = pattern.and_then(|pattern| {
-            let written = arm.guard.map(|guard| self.condition(guard)).transpose()?;
-            let guard = prepend_equalities(compared, written, self.sites);
+            let condition = branch
+                .guard
+                .map(|guard| self.condition(guard))
+                .transpose()?;
+            let guard = prepend_equalities(compared, condition, self.sites);
             self.nested += 1;
-            let body = self.expr(arm.body);
+            let body = self.expr(branch.result);
             self.nested -= 1;
             let body = body?;
             Ok(h::Arm {
                 pattern,
-                pattern_span: self.tree[arm.pattern].span(),
+                pattern_span: self.tree[written].span(),
                 guard,
                 body,
             })

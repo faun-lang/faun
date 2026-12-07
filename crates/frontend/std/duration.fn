@@ -45,8 +45,9 @@ Duration : [Duration(Int)].(
   # past 2^53, about 104 days, nor one too large for an `F64` is rounded
   # before it is divided.
   to_secs : Duration -> F64
-  to_secs(Duration(count)) if count.is_negative() -> F64.of_decimal(count.abs(), 9).neg()
-  to_secs(Duration(count)) -> F64.of_decimal(count.abs(), 9)
+  to_secs(Duration(count))
+    if count.is_negative() then F64.of_decimal(count.abs(), 9).neg()
+    else F64.of_decimal(count.abs(), 9)
   expect Duration.of_millis(1500).to_secs() == 1.5
   expect Duration.of_millis(-1500).to_secs() == -1.5
   expect Duration.of_nanos(9007199254740995).to_secs() == 9007199.254740994
@@ -76,8 +77,9 @@ Duration : [Duration(Int)].(
   # In the largest unit it reaches, with as many decimals as it needs and
   # no more: `1.5s`, `250ms`, `3.25µs`, `12ns`, `-2s`, `0s`.
   to_str : Duration -> Str
-  to_str(Duration(count)) if count.is_negative() -> "-".concat(written(count.abs()))
-  to_str(Duration(count)) -> written(count.abs())
+  to_str(Duration(count))
+    if count.is_negative() then "-".concat(written(count.abs()))
+    else written(count.abs())
   expect Duration.of_millis(1500).to_str() == "1.5s"
   expect Duration.of_millis(250).to_str() == "250ms"
   expect Duration.of_nanos(3250).to_str() == "3.25µs"
@@ -90,10 +92,11 @@ Duration : [Duration(Int)].(
 # `nanos` in the largest unit it reaches.
 written : Nat -> Str
 written(0) -> "0s"
-written(nanos) if nanos >= 1000000000 -> in_unit(nanos, 1000000000, 9, "s")
-written(nanos) if nanos >= 1000000 -> in_unit(nanos, 1000000, 6, "ms")
-written(nanos) if nanos >= 1000 -> in_unit(nanos, 1000, 3, "µs")
-written(nanos) -> nanos.to_str().concat("ns")
+written(nanos)
+  if nanos >= 1000000000 then in_unit(nanos, 1000000000, 9, "s")
+  if nanos >= 1000000 then in_unit(nanos, 1000000, 6, "ms")
+  if nanos >= 1000 then in_unit(nanos, 1000, 3, "µs")
+  else nanos.to_str().concat("ns")
 
 # `nanos` as whole units of `scale`, then the rest as `digits` decimals
 # with the zeros that end them dropped, then `unit`.
@@ -111,5 +114,4 @@ zeros(text, width) -> "0".repeat(width - text.len()).concat(text)
 
 # `text` without the zeros that end it.
 trimmed : Str -> Str
-trimmed(text) if text.ends_with("0") -> trimmed(text.drop_suffix("0"))
-trimmed(text) -> text
+trimmed(text) -> if text.ends_with("0") then trimmed(text.drop_suffix("0")) else text

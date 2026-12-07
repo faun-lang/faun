@@ -74,14 +74,14 @@ U32 : Nat.(
   # The bits moved up by `amount`, those past the top lost: zero where
   # `amount` is the width or more.
   shift_left : (U32, Nat) -> U32
-  shift_left(U32(a), amount) if amount < 32 -> of_nat(a * 2.pow(amount))
+  shift_left(U32(a), amount) if amount < 32 then of_nat(a * 2.pow(amount))
   shift_left(_, _) -> U32(0)
   expect U32.of_nat(0x80000001).shift_left(1) == 2
   expect U32.of_nat(1).shift_left(32) == 0
 
   # The bits moved down by `amount`, those below the bottom lost.
   shift_right : (U32, Nat) -> U32
-  shift_right(U32(a), amount) if amount < 32 -> U32(a / 2.pow(amount))
+  shift_right(U32(a), amount) if amount < 32 then U32(a / 2.pow(amount))
   shift_right(_, _) -> U32(0)
   expect U32.of_nat(0x80000001).shift_right(31) == 1
 
@@ -172,8 +172,7 @@ U32 : Nat.(
   # checked narrowing. A numeral is what this returns for the number
   # written, evaluated where it is compiled.
   from_nat : Nat -> Result(U32, [TooBig])
-  from_nat(n) if n <= 0xffffffff -> Ok(U32(n))
-  from_nat(_) -> Err(TooBig)
+  from_nat(n) -> if n <= 0xffffffff then Ok(U32(n)) else Err(TooBig)
   expect U32.from_nat(70000) == Ok(70000)
   expect U32.from_nat(4294967296) == Err(TooBig)
 

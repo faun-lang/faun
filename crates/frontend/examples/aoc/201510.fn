@@ -10,8 +10,9 @@ emit(seen, digit, out) ->
   out.concat(seen.to_str().to_utf8()).append(digit)
 
 say : (List(U8), U8, Nat, List(U8)) -> List(U8)
-say([next, *rest], digit, seen, out) if next == digit -> say(rest, digit, seen + 1, out)
-say([next, *rest], digit, seen, out) -> say(rest, next, 1, emit(seen, digit, out))
+say([next, *rest], digit, seen, out)
+  if next == digit then say(rest, digit, seen + 1, out)
+  else say(rest, next, 1, emit(seen, digit, out))
 say([], digit, seen, out) -> emit(seen, digit, out)
 
 step : List(U8) -> List(U8)

@@ -11,8 +11,9 @@ word : (List(U8), Nat) -> Nat
 word(input, at) -> byte(input, at) + byte(input, at + 1) * 256 + byte(input, at + 2) * 65536 + byte(input, at + 3) * 16777216
 
 walk : (List(U8), Nat, Nat) -> Nat
-walk(input, at, sum) if at < input.len() - 3 -> walk(input, at + 4, sum + word(input, at))
-walk(_, _, sum) -> sum
+walk(input, at, sum)
+  if at < input.len() - 3 then walk(input, at + 4, sum + word(input, at))
+  else sum
 
 main! : Host => []
 main!(host) -> (

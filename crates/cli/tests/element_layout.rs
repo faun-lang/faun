@@ -19,7 +19,7 @@ const SYMBOLS: &str = r#"
 
     gather : (Nat, Nat, List(Symbol)) -> List(Symbol)
     gather(0, _, symbols) -> symbols
-    gather(Succ(left), x, symbols) if x % 3 == 0 ->
+    gather(Succ(left), x, symbols) if x % 3 == 0 then
       gather(left, (x * 5 + 1) % 4096, symbols.append(Match(x % 256 + 3, x * 9 % 32768 + 1)))
     gather(Succ(left), x, symbols) -> gather(left, (x * 5 + 1) % 4096, symbols.append(Literal(U8.of_nat(x % 256))))
 
@@ -73,7 +73,7 @@ fn write_gathering_program(
 
     gather : (Nat, Nat, List({symbol})) -> List({symbol})
     gather(0, _, symbols) -> symbols
-    gather(Succ(left), x, symbols) if x % 3 == 0 -> gather(left, (x * 5 + 1) % 65536, symbols.append({every_third}))
+    gather(Succ(left), x, symbols) if x % 3 == 0 then gather(left, (x * 5 + 1) % 65536, symbols.append({every_third}))
     gather(Succ(left), x, symbols) -> gather(left, (x * 5 + 1) % 65536, symbols.append({otherwise}))
 
     main!(host) -> (

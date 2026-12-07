@@ -553,11 +553,18 @@ begins a line of its own.
 both answer one type, a branch that never answers, of type `[]` as
 `host.exit!(2)` is, taking the other's, and `else` is always written. It takes everything
 after its `else`, so it begins an expression, as a clause's body, a
-binding's value, an argument or a branch; as an operand it is written in
-parentheses, `1 + (if late then 10 else 0)`. A line of a block beginning
-`if` begins one, where after a clause it is that clause's guard.
+binding's value or an argument; as an operand, a condition or a branch it is
+written in parentheses, `1 + (if late then 10 else 0)`. A line of a block
+beginning `if` begins one, where after a clause's head it is that clause's
+guard.
 
-A branch may leave its clause with `?`, as the clause's body may, whether
+There may be several conditions, each with its result. They are tried in
+order, and `else` is the result where none holds. A clause's guards and an
+arm's are written the same way, and may leave the `else` out, to go on to
+the next case.
+
+A branch may leave its clause with `return` in place of `then`, where the
+`if` is a line's whole value, or with `?`, as the clause's body may, whether
 its value is the clause's answer or goes on into more of the body: the rest
 of the body goes on from each branch that does not leave. A resource one
 branch uses up the other uses up too, unless that one leaves.
@@ -573,7 +580,18 @@ first ties.
 
 ```
 sign : Int -> Str
-sign(n) -> if n < 0 then "negative" else if n == 0 then "zero" else "positive"
+sign(n)
+  if n < 0 then "negative"
+  if n == 0 then "zero"
+  else "positive"
+
+priced(stock, price) -> (
+  discount =
+    if stock == 0 return Err(SoldOut)
+    if stock > 100 then price / 2
+    else 0
+  Ok(price - discount)
+)
 ```
 
 ## Is
@@ -581,9 +599,8 @@ sign(n) -> if n < 0 then "negative" else if n == 0 then "zero" else "positive"
 `value is pattern` answers whether the value has the pattern's shape: any
 pattern a clause's parameter takes, with alternatives in parentheses, `x is
 (A | B)`. What the pattern binds is seen where the test is known to have
-held: along the rest of an `&` chain, in the `then` of an `if` whose
-condition is the test or such a chain, in a clause's body from its guard,
-and for the lines below an `else` line. Past an `|`, a name both sides bind is
+held: along the rest of an `&` chain, in the result of a condition that
+is the test or such a chain, and for the lines below an `else` line. Past an `|`, a name both sides bind is
 seen, from whichever held, at one type; one only a side binds is not, and
 neither is a name under `!` or in `else`. A use there says so.
 
@@ -591,7 +608,7 @@ neither is a name under `!` or in `else`. A use there says so.
 doubled(r) -> if r is Ok(v) & v < 100 then v * 2 else 0
 both(a, b) -> if (a, b) is (Ok(x), Ok(y)) & x <= y then y - x else 0
 size(shape) -> if shape is Circle(n) | shape is Square(n) then n else 0
-first_large(xs) if xs.first() is Ok(x) & x > 10 -> x
+first_large(xs) if xs.first() is Ok(x) & x > 10 then x
 ```
 
 A guard's `|` is tried as an `|` among a clause's parameters is: where the
@@ -615,7 +632,7 @@ parameters too: `[a, ==a, *_]`. It touches the name, so `a ==b` is refused,
 as `a -b` is. A pattern binds each name once, so `[a, a, *_]` is refused.
 
 ```
-merge([x, *xs], right is [y, *_]) if x <= y -> [x, *merge(xs, right)]
+merge([x, *xs], right is [y, *_]) if x <= y then [x, *merge(xs, right)]
 found(r, node) -> r is Some(==node)
 strip_prefix([byte, *rest], [==byte, *prefix]) -> strip_prefix(rest, prefix)
 ```
@@ -631,8 +648,10 @@ or taken apart, not both.
 ## Arms
 
 `value is ( arms )` answers by the first arm, a line apiece, whose pattern
-matches the value and whose guard, `if condition`, holds. What an arm's
-pattern and its guard's tests bind is seen by its value alone. The arms
+matches the value and whose guard, `if condition`, holds. An arm may have
+several guards, the first on its pattern's line, and an `else`. What an arm's
+pattern binds is seen by its guards and results, and what a guard's tests
+bind by its own result alone. The arms
 must cover every value, as a definition's clauses must, a guarded arm
 covering nothing; every arm answers one type, an arm of type `[]` taking the
 others'. So does a `return`'s value, against what its clause answers: a
@@ -708,7 +727,7 @@ instead of calling itself again, or by `fold_until`, whose step answers
 ```
 summed : (List(Nat), Nat) -> Nat
 summed([], total) -> total
-summed([x, *xs], total) if x > 100 -> summed(xs, total)
+summed([x, *xs], total) if x > 100 then summed(xs, total)
 summed([x, *xs], total) -> summed(xs, total + x)
 ```
 
@@ -755,7 +774,7 @@ condition, or on the right of `&` or `|`, where it may not be worked out.
 
 A clause that compares with `==name` covers only equal values, so another
 must cover the rest: `doubled([a, ==a]) -> True` is `doubled([a, b]) if a
-== b -> True`, the equality asked before any guard written.
+== b then True`, the equality asked before any guard written.
 
 ```
 bucket : Nat -> Nat
@@ -877,7 +896,7 @@ stream routine on its primitive through a scratch region of one run, and keeps
 the last error for the host module to ask after. What a routine answers as a
 byte string is known to be bytes wherever a program reads them.
 
-An entry's `main!` is `Host -> []`, whether or not it says so: one written
+An entry's `main!` is `Host => []`, whether or not it says so: one written
 without a signature is given that one, so its `host` is a `Host` from the
 start and what it asks of it is found on `Host` without importing it.
 

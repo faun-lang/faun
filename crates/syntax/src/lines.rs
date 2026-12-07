@@ -12,8 +12,8 @@
 use super::ast::{
     AliasDecl, BinaryOp, Bound, Clause, Constraint, ConstraintAliasDecl, DataDecl,
     DataRepresentation, Example, Expect, ExportsDecl, Expr, ExprId, ExprKind, HeaderDecl,
-    ImportDecl, Item, MethodItem, Name, NumeralKind, Pattern, PatternField, PatternId, Run,
-    SignatureDecl, Span, Statement, StringPart, Tree, Type, TypeId, UnaryOp, WrittenArrow,
+    ImportDecl, Item, MethodItem, Name, NumeralKind, Pattern, PatternField, PatternId, Results,
+    Run, SignatureDecl, Span, Statement, StringPart, Tree, Type, TypeId, UnaryOp, WrittenArrow,
 };
 use super::error::{Advised, SyntaxError};
 
@@ -25,8 +25,8 @@ pub(crate) enum Line {
     Expect(Span, ExprId),
     Clause {
         head: ExprId,
-        guard: Option<ExprId>,
-        body: ExprId,
+        results: Results,
+        end: Span,
     },
     Value {
         head: ExprId,
@@ -212,7 +212,7 @@ impl<'s> Grouping<'s> {
             Line::Import(import) => self.item(import.span, Item::Import(import)),
             Line::Exports(exports) => self.item(exports.span, Item::Exports(exports)),
             Line::Expect(keyword, value) => self.expect(tree, keyword, value),
-            Line::Clause { head, guard, body } => self.clause(tree, head, guard, body),
+            Line::Clause { head, results, end } => self.clause(tree, head, results, end),
             Line::Value { head, value } => self.value(tree, head, value),
             Line::Typed(head, typed) => self.typed(tree, head, typed),
             Line::Alias(head, ty) => {
@@ -247,8 +247,7 @@ impl<'s> Grouping<'s> {
                     span: keyword.through(tree[value].span),
                     name: Name(keyword),
                     patterns: Run::empty(),
-                    guard: None,
-                    body: value,
+                    results: Results::unguarded(value),
                 },
                 example_of,
             }),
@@ -259,8 +258,8 @@ impl<'s> Grouping<'s> {
         &mut self,
         tree: &mut Tree,
         head: ExprId,
-        guard: Option<ExprId>,
-        value: ExprId,
+        results: Results,
+        end: Span,
     ) -> Result<(), SyntaxError> {
         let ClauseHead { name, arguments } = self.clause_head(tree, head)?;
         if arguments.is_empty() {
@@ -277,11 +276,10 @@ impl<'s> Grouping<'s> {
         self.item(
             name.0,
             Item::Clause(Clause {
-                span: name.0.through(tree[value].span),
+                span: name.0.through(end),
                 name,
                 patterns,
-                guard,
-                body: value,
+                results,
             }),
         )
     }
@@ -310,8 +308,7 @@ impl<'s> Grouping<'s> {
                 span: name.0.through(tree[value].span),
                 name,
                 patterns: Run::empty(),
-                guard: None,
-                body: value,
+                results: Results::unguarded(value),
             }),
         )
     }
@@ -988,10 +985,12 @@ fn nested_path(path: &[Name], source: &str) -> SyntaxError {
 }
 
 fn clause_expressions(tree: &Tree, clause: &Clause, source: &str) -> Result<(), SyntaxError> {
-    if let Some(guard) = clause.guard {
-        expression(tree, guard, source, Placement::Inner)?;
-    }
-    body_expressions(tree, clause.body, source)
+    tree.branches(clause.results).try_for_each(|branch| {
+        if let Some(guard) = branch.guard {
+            expression(tree, guard, source, Placement::Inner)?;
+        }
+        body_expressions(tree, branch.result, source)
+    })
 }
 
 fn body_expressions(tree: &Tree, body: ExprId, source: &str) -> Result<(), SyntaxError> {
@@ -1108,34 +1107,37 @@ fn expression(
             "these arms need a value to match",
         )
         .help("write the value and `is` before them: `value is (pattern then result …)`")),
-        // An arm is a branch, so it may return early wherever a line could.
         ExprKind::Match(value, arms) => {
             expression(tree, value, source, Placement::Inner)?;
-            for arm in &tree[arms] {
-                if let Some(guard) = arm.guard {
+            let branches = tree[arms].iter().flat_map(|arm| tree.branches(arm.results));
+            for branch in branches {
+                if let Some(guard) = branch.guard {
                     expression(tree, guard, source, Placement::Inner)?;
                 }
-                let returns = matches!(tree[arm.body].kind, ExprKind::Return(_));
-                if returns && whole == Placement::Inner {
-                    return Err(SyntaxError::new(
-                        tree[arm.body].span,
+                let error = || {
+                    SyntaxError::new(
+                        tree[branch.result].span,
                         "this arm cannot return early from inside an expression",
                     )
-                    .help("bind the result of the `is` on its own line, and use its name here"));
-                }
-                if returns {
-                    return_expressions(tree, arm.body, source)?;
-                } else {
-                    expression(tree, arm.body, source, whole)?;
-                }
+                    .help("bind the result of the `is` on its own line, and use its name here")
+                };
+                result_expressions(tree, branch.result, source, whole, error)?;
             }
             Ok(())
         }
-        // A branch may return early, as a body may.
         ExprKind::If { condition, yes, no } => {
             expression(tree, condition, source, Placement::Inner)?;
-            expression(tree, yes, source, whole)?;
-            expression(tree, no, source, whole)
+            for result in [yes, no] {
+                let error = || {
+                    SyntaxError::new(
+                        tree[result].span,
+                        "this `if` cannot return early from inside an expression",
+                    )
+                    .help("bind the result of the `if` on its own line, and use its name here")
+                };
+                result_expressions(tree, result, source, whole, error)?;
+            }
+            Ok(())
         }
         ExprKind::Return(_) => Err(SyntaxError::new(span, "this `return` needs a condition")
             .help("return early on a line of its own: `if condition return …`")),
@@ -1186,6 +1188,24 @@ fn ungrouped_alternative(tree: &Tree, test: ExprId, tag: ExprId, source: &str) -
 enum Placement {
     Whole,
     Inner,
+}
+
+/// A branch may return early wherever a line could, and `inside` is the error
+/// for one that is not a line's whole value.
+fn result_expressions(
+    tree: &Tree,
+    result: ExprId,
+    source: &str,
+    whole: Placement,
+    inside: impl FnOnce() -> SyntaxError,
+) -> Result<(), SyntaxError> {
+    if !matches!(tree[result].kind, ExprKind::Return(_)) {
+        return expression(tree, result, source, whole);
+    }
+    match whole {
+        Placement::Inner => Err(inside()),
+        Placement::Whole => return_expressions(tree, result, source),
+    }
 }
 
 fn return_expressions(tree: &Tree, early_return: ExprId, source: &str) -> Result<(), SyntaxError> {

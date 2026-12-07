@@ -76,9 +76,10 @@ z_function(values) -> (
 
 # How far a match of the front from `at` goes, `length` of it known.
 extended : (List(a), Nat, Nat, Nat) -> Nat where Equatable(a)
-extended(values, length, at, n) if at + length < n & values.get(length) == values.get(at + length) ->
-  extended(values, length + 1, at, n)
-extended(_, length, _, _) -> length
+extended(values, length, at, n)
+  if at + length < n & values.get(length) == values.get(at + length) then
+    extended(values, length + 1, at, n)
+  else length
 
 # The fewest insertions, deletions and substitutions that make `a` into
 # `b`, Levenshtein's distance, a row of the table at a time.
@@ -138,7 +139,7 @@ lengths(_, _, _, _, _) -> []
 # taken, and otherwise the side whose dropping keeps the longer common
 # subsequence is dropped. `rows` begins with the row of `a` as it is.
 traced : (List(a), List(a), List(List(Nat)), List(a)) -> List(a) where Equatable(a)
-traced([x, *xs], [y, *ys], rows, found) if x == y -> traced(xs, ys, rows.drop(1), [x, *found])
+traced([x, *xs], [y, *ys], rows, found) if x == y then traced(xs, ys, rows.drop(1), [x, *found])
 traced(whole is [_, *xs], bs is [_, *ys], rows is [row, next, *], found) -> (
   if next.get(bs.len()).ok_or(0) >= row.get(ys.len()).ok_or(0)
     then traced(xs, bs, rows.drop(1), found)
@@ -152,9 +153,9 @@ scalars(text) -> decoded(text.to_utf8())
 
 decoded : List(U8) -> List(Nat)
 decoded([]) -> []
-decoded([lead, *rest]) if lead < 0x80 -> [lead.to_nat(), *decoded(rest)]
-decoded([lead, a, *rest]) if lead < 0xe0 -> [((lead.to_nat() & 0x1f) << 6) | low(a), *decoded(rest)]
-decoded([lead, a, b, *rest]) if lead < 0xf0 -> [((lead.to_nat() & 0x0f) << 12) | (low(a) << 6) | low(b), *decoded(rest)]
+decoded([lead, *rest]) if lead < 0x80 then [lead.to_nat(), *decoded(rest)]
+decoded([lead, a, *rest]) if lead < 0xe0 then [((lead.to_nat() & 0x1f) << 6) | low(a), *decoded(rest)]
+decoded([lead, a, b, *rest]) if lead < 0xf0 then [((lead.to_nat() & 0x0f) << 12) | (low(a) << 6) | low(b), *decoded(rest)]
 decoded([lead, a, b, c, *rest]) -> [((lead.to_nat() & 0x07) << 18) | (low(a) << 12) | (low(b) << 6) | low(c), *decoded(rest)]
 decoded(_) -> []
 

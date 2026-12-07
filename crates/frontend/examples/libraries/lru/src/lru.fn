@@ -53,7 +53,7 @@ Lru(k, v) : {recent: List((k, v)), room: Nat}.(
 # list without it.
 pluck : (List((k, v)), k) -> (Result(v, [Missing]), List((k, v))) where Equatable(k)
 pluck([], _) -> (Err(Missing), [])
-pluck([(key, value), *rest], wanted) if key == wanted -> (Ok(value), rest)
+pluck([(key, value), *rest], wanted) if key == wanted then (Ok(value), rest)
 pluck([entry, *rest], wanted) -> (
   (found, remaining) = pluck(rest, wanted)
   (found, [entry, *remaining])

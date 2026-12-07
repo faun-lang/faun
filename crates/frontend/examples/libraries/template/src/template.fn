@@ -275,7 +275,7 @@ template_list_header_parts([item_first, *item_rest], [expression_first, *express
 
 template_read_until : (List(U8), List(U8), List(U8)) -> TemplateRead
 template_read_until(bytes, delimiter, reversed)
-  if template_starts_with(bytes, delimiter) ->
+  if template_starts_with(bytes, delimiter) then
   TemplateFound(template_text(reversed.reverse()), bytes.drop(delimiter.len()))
 template_read_until([], _, _) -> TemplateNotFound
 template_read_until([byte, *rest], delimiter, reversed) ->
@@ -285,7 +285,7 @@ template_starts_with : (List(U8), List(U8)) -> Bool
 template_starts_with(_, []) -> True
 template_starts_with([], _) -> False
 template_starts_with([found, *found_rest], [wanted, *wanted_rest])
-  if found.equals(wanted) ->
+  if found.equals(wanted) then
   template_starts_with(found_rest, wanted_rest)
 template_starts_with(_, _) -> False
 
@@ -305,7 +305,7 @@ template_trim : List(U8) -> List(U8)
 template_trim(bytes) -> template_trim_left(template_trim_left(bytes).reverse()).reverse()
 
 template_trim_left : List(U8) -> List(U8)
-template_trim_left([byte, *rest]) if template_horizontal_space(byte) ->
+template_trim_left([byte, *rest]) if template_horizontal_space(byte) then
   template_trim_left(rest)
 template_trim_left(bytes) -> bytes
 

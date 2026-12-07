@@ -8,9 +8,10 @@ byte_at : (List(U8), U64) -> U8
 byte_at(input, at) -> input.get(at.to_nat()).ok_or(0)
 
 matching : (List(U8), U64, U64, U64, U64) -> U64
-matching(input, a, b, count, most) if count < most & byte_at(input, a + count) == byte_at(input, b + count) ->
-  matching(input, a, b, count + 1, most)
-matching(_, _, _, count, _) -> count
+matching(input, a, b, count, most)
+  if count < most & byte_at(input, a + count) == byte_at(input, b + count) then
+    matching(input, a, b, count + 1, most)
+  else count
 
 walk : (List(U8), U64, U64) -> U64
 walk(input, at, total) -> (

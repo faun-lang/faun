@@ -407,21 +407,52 @@ pub struct Clause {
     pub span: Span,
     pub name: Name,
     pub patterns: Run<PatternId>,
-    pub guard: Option<ExprId>,
-    /// For a value, the body follows `=` instead of `->`.
-    pub body: ExprId,
+    pub results: Results,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Arm {
     pub pattern: PatternId,
-    pub guard: Option<ExprId>,
-    pub body: ExprId,
+    pub results: Results,
 }
 
-impl Arm {
-    fn exprs(self) -> impl Iterator<Item = ExprId> {
-        self.guard.into_iter().chain([self.body])
+/// The results of a clause or an arm whose patterns match.
+///
+/// Where every guard is false and there is no `otherwise`, matching continues
+/// with the next case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Results {
+    pub guarded: Run<Guarded>,
+    /// The result after `->`, `=`, an unguarded arm's `then`, or `else`.
+    pub otherwise: Option<ExprId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Guarded {
+    pub condition: ExprId,
+    pub result: ExprId,
+}
+
+/// One way through a case, with its guard if it has one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Branch {
+    pub guard: Option<ExprId>,
+    pub result: ExprId,
+}
+
+impl Branch {
+    pub fn exprs(self) -> impl Iterator<Item = ExprId> {
+        self.guard.into_iter().chain([self.result])
+    }
+}
+
+impl Results {
+    #[must_use]
+    pub const fn unguarded(result: ExprId) -> Self {
+        Self {
+            guarded: Run::empty(),
+            otherwise: Some(result),
+        }
     }
 }
 
@@ -619,6 +650,7 @@ pub struct Tree {
     fields: Vec<Field>,
     pattern_fields: Vec<PatternField>,
     arms: Vec<Arm>,
+    guarded: Vec<Guarded>,
     statements: Vec<Statement>,
     types: Vec<Type>,
     type_runs: Vec<TypeId>,
@@ -664,6 +696,7 @@ pooled! {
     Field => fields,
     PatternField => pattern_fields,
     Arm => arms,
+    Guarded => guarded,
     Statement => statements,
     TypeId => type_runs,
     ConstructorDecl => constructors,
@@ -736,6 +769,19 @@ impl Tree {
         self.suspects.get(at).is_some_and(|&start| start < span.end)
     }
 
+    /// The branches in the order they are tried.
+    pub fn branches(&self, results: Results) -> impl Iterator<Item = Branch> {
+        let guarded = self[results.guarded].iter().map(|guarded| Branch {
+            guard: Some(guarded.condition),
+            result: guarded.result,
+        });
+        let otherwise = results.otherwise.map(|result| Branch {
+            guard: None,
+            result,
+        });
+        guarded.chain(otherwise)
+    }
+
     #[must_use]
     pub fn bare(&self, mut id: ExprId) -> ExprId {
         while let ExprKind::Paren(inner) = self[id].kind {
@@ -783,6 +829,7 @@ impl Tree {
         let branch = self.bare(branch);
         match self[branch].kind {
             ExprKind::Record(fields) => fields.is_empty(),
+            ExprKind::Return(_) => true,
             ExprKind::Block(lines) => {
                 let lines = &self[lines];
                 if lines.iter().any(|line| line.is_early_return()) {
@@ -922,12 +969,14 @@ impl Tree {
                 visit(value)?;
                 self[arms]
                     .iter()
-                    .flat_map(|arm| arm.exprs())
+                    .flat_map(|arm| self.branches(arm.results))
+                    .flat_map(Branch::exprs)
                     .try_for_each(visit)
             }
             ExprKind::Arms(arms) => self[arms]
                 .iter()
-                .flat_map(|arm| arm.exprs())
+                .flat_map(|arm| self.branches(arm.results))
+                .flat_map(Branch::exprs)
                 .try_for_each(visit),
             ExprKind::Block(lines) => self[lines]
                 .iter()

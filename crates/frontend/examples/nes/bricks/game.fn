@@ -25,29 +25,24 @@ step(game, steer) -> (
 )
 
 # The paddle, kept between the walls.
-steered(px, Left) if px >= 11 -> px - 3
-steered(_, Left) -> 8
-steered(px, Right) if px <= 221 -> px + 3
-steered(_, Right) -> 224
+steered(px, Left) -> if px >= 11 then px - 3 else 8
+steered(px, Right) -> if px <= 221 then px + 3 else 224
 steered(px, Still) -> px
 
 # The ball across, turned back at either wall.
-slide(x, Right) if x >= 240 -> (x - 2, Left)
-slide(x, Right) -> (x + 2, Right)
-slide(x, Left) if x <= 8 -> (x + 2, Right)
-slide(x, Left) -> (x - 2, Left)
+slide(x, Right) -> if x >= 240 then (x - 2, Left) else (x + 2, Right)
+slide(x, Left) -> if x <= 8 then (x + 2, Right) else (x - 2, Left)
 
 # The ball down or up, turned back at the top and where it lands on the
 # paddle.
-drop(y, Up, _) if y <= 16 -> (y + 2, Down)
-drop(y, Up, _) -> (y - 2, Up)
+drop(y, Up, _) -> if y <= 16 then (y + 2, Down) else (y - 2, Up)
 drop(200, Down, True) -> (198, Up)
 drop(y, Down, _) -> (y + 2, Down)
 
 # The ball served again where it went past the paddle; a brick broken
 # where the ball's middle is in one still standing, which turns it back.
-settle(game, _) if game.by >= 232 -> ({bx: 124, by: 160, vy: Up, *game}, Missed)
-settle(game, At(brick)) if game.bricks.get(brick) == Ok(1) -> (broken(game, brick), Broke(brick))
+settle(game, _) if game.by >= 232 then ({bx: 124, by: 160, vy: Up, *game}, Missed)
+settle(game, At(brick)) if game.bricks.get(brick) == Ok(1) then (broken(game, brick), Broke(brick))
 settle(game, _) -> (game, Missed)
 
 broken(game, brick) -> {bricks: game.bricks.put(brick, 0), vy: turned(game.vy), left: game.left - 1, *game}
@@ -56,11 +51,13 @@ turned(Up) -> Down
 turned(Down) -> Up
 
 # Which brick the dot `x` across and `y` down lies in, standing or not.
-brick_at(x, y) if x < 32 | x >= 224 | y < 40 | y >= 104 -> Nowhere
-brick_at(x, y) -> in_cell((x - 32) / 16, (y - 40) / 8, (x - 32) % 16)
+brick_at(x, y)
+  if x < 32 | x >= 224 | y < 40 | y >= 104 then Nowhere
+  else in_cell((x - 32) / 16, (y - 40) / 8, (x - 32) % 16)
 
-in_cell(column, half, across) if across < 8 & (column + half) % 2 == 0 -> At(column + 12 * (half / 2))
-in_cell(_, _, _) -> Nowhere
+in_cell(column, half, across)
+  if across < 8 & (column + half) % 2 == 0 then At(column + 12 * (half / 2))
+  else Nowhere
 
 # Where brick `brick` is drawn: its column's place across, and its half
 # row's down, a brick in an odd column being a half row lower.

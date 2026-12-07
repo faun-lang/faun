@@ -4,7 +4,7 @@ package {}
 import std.host {Host}
 
 adler_bytes : (U64, U64, U64, List(U8)) -> (U64, U64)
-adler_bytes(low, high, left, [a, b, c, d, e, f, g, h, *rest]) if left >= 8 -> (
+adler_bytes(low, high, left, [a, b, c, d, e, f, g, h, *rest]) if left >= 8 then (
   s1 = low + U64.of_u8(a)
   s2 = s1 + U64.of_u8(b)
   s3 = s2 + U64.of_u8(c)
@@ -15,7 +15,7 @@ adler_bytes(low, high, left, [a, b, c, d, e, f, g, h, *rest]) if left >= 8 -> (
   s8 = s7 + U64.of_u8(h)
   adler_bytes(s8, high + s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8, left - 8, rest)
 )
-adler_bytes(low, high, left, [byte, *rest]) if left > 0 -> (
+adler_bytes(low, high, left, [byte, *rest]) if left > 0 then (
   sum = low + U64.of_u8(byte)
   adler_bytes(sum, high + sum, left - 1, rest)
 )

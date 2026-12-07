@@ -207,7 +207,7 @@ fn recursive_filter_map() {
         r"
         clear : (Nat, List(Nat), Nat) -> Bool
         clear(_, [], _) -> True
-        clear(column, [queen, *_], distance) if queen == column | queen + distance == column | column + distance == queen -> False
+        clear(column, [queen, *_], distance) if queen == column | queen + distance == column | column + distance == queen then False
         clear(column, [_, *queens], distance) -> clear(column, queens, distance + 1)
 
         ways : (Nat, Nat, List(Nat)) -> Nat
@@ -223,7 +223,7 @@ fn recursive_filter_map() {
         r"
         clear : (Nat, List(Nat), Nat) -> Bool
         clear(_, [], _) -> True
-        clear(column, [queen, *_], distance) if queen == column | queen + distance == column | column + distance == queen -> False
+        clear(column, [queen, *_], distance) if queen == column | queen + distance == column | column + distance == queen then False
         clear(column, [_, *queens], distance) -> clear(column, queens, distance + 1)
 
         columns : (Nat, Nat, Nat, List(Nat), Nat) -> Nat

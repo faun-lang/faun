@@ -33,7 +33,7 @@ code(row, column) ->
 # The machine's message names the cell in its last two numbers: "...  Enter
 # the code at row 2981, column 3075." Read the number after each word.
 coordinate : (List(Str), Str) -> Result(Nat, [MissingCoordinate, MalformedCoordinate])
-coordinate([word, number, *_], label) if word == label -> (
+coordinate([word, number, *_], label) if word == label then (
   value = Nat.from_str(number.drop_suffix(",").drop_suffix(".")).err_as(MalformedCoordinate)?
   positive(value)
 )

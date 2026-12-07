@@ -43,7 +43,7 @@ radix_sort : List(Nat) -> List(Nat)
 radix_sort(values) -> passes(values, 0, values.max().ok_or(0))
 
 passes : (List(Nat), Nat, Nat) -> List(Nat)
-passes(values, shift, largest) if largest >> shift == 0 -> values
+passes(values, shift, largest) if largest >> shift == 0 then values
 passes(values, shift, largest) -> (
   buckets = values.fold(List.repeat([], 256), |buckets, value| (
     digit = (value >> shift) & 255
@@ -54,13 +54,13 @@ passes(values, shift, largest) -> (
 
 # Two sorted lists as one sorted list, the left's first on a tie.
 merge : (List(a), List(a)) -> List(a) where Ordered(a)
-merge([x, *xs], right is [y, *_]) if x <= y -> [x, *merge(xs, right)]
+merge([x, *xs], right is [y, *_]) if x <= y then [x, *merge(xs, right)]
 merge(left, [y, *ys]) -> [y, *merge(left, ys)]
 merge(left, []) -> left
 
 # A sorted list without its repeats.
 dedup : List(a) -> List(a) where Equatable(a)
-dedup([x, *rest is [y, *]]) if x == y -> dedup(rest)
+dedup([x, *rest is [y, *]]) if x == y then dedup(rest)
 dedup([x, *rest]) -> [x, *dedup(rest)]
 dedup([]) -> []
 
@@ -87,7 +87,7 @@ counted(values) -> (
 # The merge, `waiting` the length of `left`, so a right element taken
 # first passes every element still waiting.
 merged_counting : (List(a), Nat, List(a), List(a), Nat) -> (List(a), Nat) where Ordered(a)
-merged_counting([x, *xs], waiting, right is [y, *_], built, count) if x <= y ->
+merged_counting([x, *xs], waiting, right is [y, *_], built, count) if x <= y then
   merged_counting(xs, waiting - 1, right, [x, *built], count)
 merged_counting(left, waiting, [y, *ys], built, count) -> merged_counting(left, waiting, ys, [y, *built], count + waiting)
 merged_counting(left, _, [], built, count) -> (built.reverse().concat(left), count)

@@ -29,7 +29,7 @@ least = 4
 # The lines for each depth from `depth` to `most` by twos: as many trees
 # of the depth as the deepest, made and counted one at a time.
 rounds : (Nat, Nat) -> List(Str)
-rounds(depth, most) if depth > most -> []
+rounds(depth, most) if depth > most then []
 rounds(depth, most) -> (
   count = 2.pow(most - depth + least)
   sum = count.times(0, |sum| sum + checked(made(depth)))

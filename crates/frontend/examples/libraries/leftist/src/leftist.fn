@@ -32,7 +32,7 @@ Leftist(k, v) : [Empty, Node(Nat, k, v, Leftist(k, v), Leftist(k, v))].(
   merge : (Leftist(k, v), Leftist(k, v)) -> Leftist(k, v) where Ordered(k)
   merge(Empty, heap) -> heap
   merge(heap, Empty) -> heap
-  merge(Node(_, ka, va, left, right), b is Node(_, kb, _, _, _)) if ka <= kb -> joined(ka, va, left, merge(right, b))
+  merge(Node(_, ka, va, left, right), b is Node(_, kb, _, _, _)) if ka <= kb then joined(ka, va, left, merge(right, b))
   merge(a, Node(_, kb, vb, left, right)) -> joined(kb, vb, left, merge(a, right))
 
   # The heap holding `value` too, at `key`.
@@ -67,8 +67,9 @@ rank(Node(r, _, _, _, _)) -> r
 
 # A node over two heaps, the one with the longer right spine on the left.
 joined : (k, v, Leftist(k, v), Leftist(k, v)) -> Leftist(k, v)
-joined(key, value, a, b) if rank(a) >= rank(b) -> Node(rank(b) + 1, key, value, a, b)
-joined(key, value, a, b) -> Node(rank(a) + 1, key, value, b, a)
+joined(key, value, a, b)
+  if rank(a) >= rank(b) then Node(rank(b) + 1, key, value, a, b)
+  else Node(rank(a) + 1, key, value, b, a)
 
 # Every heap merged into one, neighbours a pair at a time.
 merged_all : List(Leftist(k, v)) -> Leftist(k, v) where Ordered(k)

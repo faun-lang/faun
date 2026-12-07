@@ -33,8 +33,9 @@ increment(letters) -> carry(letters.reverse()).reverse()
 # valid password lies between, so the search takes the whole jump at once.
 sanitize : List(U8) -> List(U8)
 sanitize([]) -> []
-sanitize([first, *rest]) if confusing(first) -> [bump(first), *List.repeat('a', rest.len())]
-sanitize([first, *rest]) -> [first, *sanitize(rest)]
+sanitize([first, *rest])
+  if confusing(first) then [bump(first), *List.repeat('a', rest.len())]
+  else [first, *sanitize(rest)]
 
 straight : List(U8) -> Bool
 straight([a, b, c]) -> b == a + 1 & c == b + 1
@@ -57,7 +58,7 @@ valid(letters) -> letters.windows(3).any(straight)
   & has_two_pairs(letters)
 
 search : (List(U8), Nat) -> Result(List(U8), [Exhausted])
-search(candidate, _) if valid(candidate) -> Ok(candidate)
+search(candidate, _) if valid(candidate) then Ok(candidate)
 search(_, 0) -> Err(Exhausted)
 search(candidate, remaining) -> search(increment(candidate), remaining - 1)
 

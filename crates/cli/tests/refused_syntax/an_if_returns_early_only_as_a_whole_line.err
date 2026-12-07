@@ -1,0 +1,7 @@
+error: this `if` cannot return early from inside an expression
+ --> an_if_returns_early_only_as_a_whole_line.fn:1:32
+  |
+1 | argument(n) -> double(if n > 1 return 5 else 2)
+  |                                ^^^^^^^^
+  |
+  = help: bind the result of the `if` on its own line, and use its name here

@@ -1,0 +1,111 @@
+error: this condition needs `then`, not `->`
+ --> an_if_is_written_one_way.fn:1:35
+  |
+1 | guarded_with_an_arrow(n) if n > 3 -> "big"
+  |                                   ^^
+  |
+  = help: write `then` before its result: `if condition then …`
+
+error: this `if` cannot follow `else`
+ --> an_if_is_written_one_way.fn:5:3
+  |
+5 |   else if n > 3 then "medium"
+  |   ^^^^^^^
+  |
+  = help: remove the `else`: conditions are tried in order
+
+error: this `if` cannot follow `else`
+  --> an_if_is_written_one_way.fn:10:3
+   |
+10 |   else if n > 3 then "medium"
+   |   ^^^^^^^
+   |
+   = help: remove the `else`: conditions are tried in order
+
+error: this `if` needs parentheses
+  --> an_if_is_written_one_way.fn:13:13
+   |
+13 |   if a then if b then "both"
+   |             ^^
+   |
+   = help: group it: `then (if a then b else c)`
+
+error: this `if` needs parentheses
+  --> an_if_is_written_one_way.fn:17:26
+   |
+17 | condition(a, b, c) -> if if a then b else c then 1 else 2
+   |                          ^^
+   |
+   = help: group it: `(if a then b else c)`
+
+error: this `if` needs parentheses
+  --> an_if_is_written_one_way.fn:20:15
+   |
+20 |   if a return if b then 1 else 2
+   |               ^^
+   |
+   = help: group it: `return (if a then b else c)`
+
+error: this condition needs `then`, not `return`
+  --> an_if_is_written_one_way.fn:29:30
+   |
+29 | returning_clause(n) if n > 3 return "big"
+   |                              ^^^^^^
+   |
+   = help: write `then`: a clause's result is the function's
+
+error: this `else` cannot have a `return`
+  --> an_if_is_written_one_way.fn:31:44
+   |
+31 | returning_else(n) if n > 3 then "big" else return "small"
+   |                                            ^^^^^^
+   |
+   = help: remove `return`: a clause's result is the function's
+
+error: this `if` needs parentheses
+  --> an_if_is_written_one_way.fn:34:14
+   |
+34 |   Ok(n) then if n > 3 then "big" else "small"
+   |              ^^
+   |
+   = help: write it before `then` instead: `pattern if a then b else c`
+
+error: this condition needs a pattern before it
+  --> an_if_is_written_one_way.fn:40:5
+   |
+40 |     if True then "more"
+   |     ^^
+   |
+   = help: write the pattern on the same line: `pattern if condition then …`
+
+error: this condition is below its pattern
+  --> an_if_is_written_one_way.fn:47:5
+   |
+47 |     if n > 3 then "big"
+   |     ^^
+   |
+   = help: write the first condition on the pattern's line: `pattern if condition then …`
+
+error: this condition is below its pattern
+  --> an_if_is_written_one_way.fn:53:5
+   |
+53 |     if n > 3 then "big"
+   |     ^^
+   |
+   = help: write the first condition on the pattern's line: `pattern if condition then …`
+
+error: this `if` needs an `else`
+  --> an_if_is_written_one_way.fn:59:7
+   |
+59 |   a = if p then 1
+   |       ^^
+   |
+   = help: write the value for a false condition: `if a then b else c`
+
+error: this condition is after the clause's result
+  --> an_if_is_written_one_way.fn:65:3
+   |
+65 |   if n > 3 then "big"
+   |   ^^
+   |
+   = help: write the result that needs no condition last, after `else`

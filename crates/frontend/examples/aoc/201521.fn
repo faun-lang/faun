@@ -59,9 +59,10 @@ equipped : (Item, Nat) -> Fighter
 equipped(gear, hit_points) -> {hit_points, damage: gear.damage, armor: gear.armor}
 
 stat : (Str, Str) -> Result(Nat, [MalformedBoss])
-stat(line, label) if line.starts_with(label.concat(": ")) ->
-  Nat.from_str(line.drop_prefix(label.concat(": "))).err_as(MalformedBoss)
-stat(_, _) -> Err(MalformedBoss)
+stat(line, label)
+  if line.starts_with(label.concat(": ")) then
+    Nat.from_str(line.drop_prefix(label.concat(": "))).err_as(MalformedBoss)
+  else Err(MalformedBoss)
 
 boss : Str -> Result(Fighter, [MalformedBoss])
 boss(input) -> stats(input.trim().lines())

@@ -48,9 +48,9 @@ resolve_short(long, Auto) -> Ok(Short(initial_short(long)?))
 
 validate_short(name) -> checked_short(name.to_utf8(), name)
 
-checked_short([byte], name) if byte.is_ascii_letter() -> Ok(name)
-checked_short([_], name) ->
-  Err("short option `-${name}` must be an ASCII letter")
+checked_short([byte], name)
+  if byte.is_ascii_letter() then Ok(name)
+  else Err("short option `-${name}` must be an ASCII letter")
 checked_short(_, _) ->
   Err("short option names must contain exactly one ASCII letter")
 
@@ -58,7 +58,7 @@ initial_short(long) -> initial_byte(long.to_utf8(), long)
 
 initial_byte([], _) ->
   Err("an automatically shortened long option cannot be empty")
-initial_byte([first, *], _) if first.is_ascii_letter() ->
+initial_byte([first, *], _) if first.is_ascii_letter() then
   Str.from_utf8([first]).err_as("short option was not UTF-8")
 initial_byte(_, long) ->
   Err("option `--${long}` needs a leading ASCII letter for an automatic short")
@@ -83,17 +83,18 @@ negative_name(name) -> "--no-${name}"
 
 short_name(name) -> "-${name}"
 
-is_positive(arg, long, _) if arg == long_name(long) -> True
+is_positive(arg, long, _) if arg == long_name(long) then True
 is_positive(arg, _, Short(name)) -> arg == short_name(name)
 is_positive(_, _, LongOnly) -> False
 
 scan_flag([], _, _, _) -> Absent
 scan_flag(["--", *], _, _, _) -> Absent
-scan_flag([arg, *rest], long, short, index) if is_positive(arg, long, short) ->
-  merge_flag(True, arg, scan_flag(rest, long, short, index + 1), index)
-scan_flag([arg, *rest], long, short, index) if arg == negative_name(long) ->
-  merge_flag(False, arg, scan_flag(rest, long, short, index + 1), index)
-scan_flag([_, *rest], long, short, index) -> scan_flag(rest, long, short, index + 1)
+scan_flag([arg, *rest], long, short, index)
+  if is_positive(arg, long, short) then
+    merge_flag(True, arg, scan_flag(rest, long, short, index + 1), index)
+  if arg == negative_name(long) then
+    merge_flag(False, arg, scan_flag(rest, long, short, index + 1), index)
+  else scan_flag(rest, long, short, index + 1)
 
 # One occurrence combined with whatever the rest of argv held: nothing more is
 # a find, an agreeing find is a repeat, a disagreeing one a conflict.
@@ -105,8 +106,8 @@ merge_flag(_, _, Conflict, _) -> Conflict
 
 scan_value([], _, _, _) -> Absent
 scan_value(["--", *], _, _, _) -> Absent
-scan_value([arg], long, short, _) if is_positive(arg, long, short) -> NeedsValue(arg)
-scan_value([arg, value, *rest], long, short, index) if is_positive(arg, long, short) ->
+scan_value([arg], long, short, _) if is_positive(arg, long, short) then NeedsValue(arg)
+scan_value([arg, value, *rest], long, short, index) if is_positive(arg, long, short) then
   merge_value(value, arg, scan_value(rest, long, short, index + 2), index)
 scan_value([_, *tail], long, short, index) -> scan_value(tail, long, short, index + 1)
 
@@ -127,9 +128,9 @@ collect_rest : (List(Str), List(Nat)) -> Result(List(Str), Str)
 collect_rest(argv, claims) -> unclaimed(argv, claims, 0)
 
 unclaimed([], _, _) -> Ok([])
-unclaimed([_, *rest], claims, index) if claims.contains(index) ->
+unclaimed([_, *rest], claims, index) if claims.contains(index) then
   unclaimed(rest, claims, index + 1)
 unclaimed(["--", *rest], _, _) -> Ok(rest)
-unclaimed([arg, *], _, _) if option_like(arg) -> Err("unknown option `${arg}`")
+unclaimed([arg, *], _, _) if option_like(arg) then Err("unknown option `${arg}`")
 unclaimed([arg, *rest], claims, index) ->
   Ok(unclaimed(rest, claims, index + 1)?.prepend(arg))

@@ -1,7 +1,11 @@
-; A clause is a function's case, and its body is one expression: a block
-; where it has several lines.
+; A clause is a function's case, and its body, or each guard's result, is one
+; expression: a block where it has several lines.
 (clause
   body: (_) @function.inside) @function.around
+
+(clause
+  (guard
+    value: (_) @function.inside)) @function.around
 
 (signature
   (methods) @class.inside) @class.around

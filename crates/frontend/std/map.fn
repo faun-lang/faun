@@ -319,7 +319,7 @@ added(seed, slots, index, size, key, value) -> (
 # filled again before it is rebuilt. Where none was removed the slots stay
 # as they are, and the index is built by walking them, counting positions.
 resized : Map(k, v) -> Map(k, v) where k.hash_into : (k, Mixer) -> Mixer
-resized(Map({seed, slots, index, size})) if index.len() * 3 < slots.len() * 4 -> (
+resized(Map({seed, slots, index, size})) if index.len() * 3 < slots.len() * 4 then (
   live = if slots.len() == size then slots else slots.filter(is_filled)
   room = if size * 2 < index.len() then index.len() else index.len() * 2
   Map({seed: seed, slots: live, index: indexed(live, 0, List.repeat(0, room), room, seed), size: size})

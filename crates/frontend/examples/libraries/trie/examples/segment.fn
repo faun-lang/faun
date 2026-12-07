@@ -28,13 +28,14 @@ segmented(text) -> (
 # The best split from byte offset `start`, given the splits after it,
 # nearest first. An offset inside a character cannot start a word.
 split_from : (List(U8), Nat, List(Split)) -> Split
-split_from(bytes, start, _) if start == bytes.len() -> Ok([])
-split_from(bytes, start, later) ->
+split_from(bytes, start, later)
+  if start == bytes.len() then Ok([])
   if Str.from_utf8(bytes.drop(start)) is Ok(rest) then (
     choices = dictionary.prefixes(rest).flat_map(|(word, _)|
       if later.get(word.len() - 1) is Ok(Ok(words)) then [[word, *words]] else [])
     choices.sort_on(.len()).first().err_as(Unsplittable)
-  ) else Err(Unsplittable)
+  )
+  else Err(Unsplittable)
 
 # Of splits as short, the one whose first word is shortest wins, since the
 # trie returns the words beginning a text shortest first.

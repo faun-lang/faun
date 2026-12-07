@@ -107,7 +107,7 @@ fn preserves_effect_order_in_recursive_walks() {
          summed! : (Stdout, List(Nat), Nat) => Result(Nat, IoError)
          summed!(_, [], total) -> Ok(total)
          summed!(_, [4, *_], total) -> Ok(total)
-         summed!(out, [x, *xs], total) if x % 2 == 0 -> summed!(out, xs, total)
+         summed!(out, [x, *xs], total) if x % 2 == 0 then summed!(out, xs, total)
          summed!(out, [x, *xs], total) -> (
            written = out.write_all!(\"${x};\".to_utf8())?
            summed!(out, xs, total + x)
@@ -263,7 +263,7 @@ fn builds_recursive_lists_in_constant_stack() {
 
          odd : List(Nat) -> List(Nat)
          odd([]) -> []
-         odd([x, *rest]) if x % 2 == 1 -> [x, *odd(rest)]
+         odd([x, *rest]) if x % 2 == 1 then [x, *odd(rest)]
          odd([_, *rest]) -> odd(rest)
 
          running : (List(Nat), Nat) -> (Nat, List(Nat))
@@ -319,7 +319,7 @@ fn runs_nested_walks_in_constant_stack() {
 
          marking : (List(Nat), List(Bool), Nat) -> (List(Bool), Nat)
          marking([], seen, groups) -> (seen, groups)
-         marking([start, *starts], seen, groups) if start % 2 == 1 -> marking(starts, seen, groups)
+         marking([start, *starts], seen, groups) if start % 2 == 1 then marking(starts, seen, groups)
          marking([start, *starts], seen, groups) -> marking(starts, walked([start], seen), groups + 1)
 
          walked : (List(Nat), List(Bool)) -> List(Bool)
@@ -331,7 +331,7 @@ fn runs_nested_walks_in_constant_stack() {
 
          past : (List(Nat), Nat) -> Nat
          past([], _) -> 0
-         past([start, *starts], limit) if start % 2 == 1 -> past(starts, limit)
+         past([start, *starts], limit) if start % 2 == 1 then past(starts, limit)
          past([start, *starts], limit) -> (
            found = beyond([start], limit)
            if found is Ok(node) return node
@@ -340,7 +340,7 @@ fn runs_nested_walks_in_constant_stack() {
 
          beyond : (List(Nat), Nat) -> Result(Nat, [Missing])
          beyond([], _) -> Err(Missing)
-         beyond([*_, node], limit) if node >= limit -> Ok(node)
+         beyond([*_, node], limit) if node >= limit then Ok(node)
          beyond([*stack, _], limit) -> beyond(stack, limit)
 
          nested : Nat -> Nat
@@ -363,17 +363,17 @@ fn runs_nested_walks_in_constant_stack() {
 
          skip_outer : (List(Nat), Nat) -> Nat
          skip_outer([], total) -> total
-         skip_outer([a, *rest], total) if a % 2 == 1 -> skip_outer(rest, total)
+         skip_outer([a, *rest], total) if a % 2 == 1 then skip_outer(rest, total)
          skip_outer([a, *rest], total) -> skip_outer(rest, skip_inner([a, a], total))
 
          skip_inner : (List(Nat), Nat) -> Nat
          skip_inner([], total) -> total
-         skip_inner([b, *rest], total) if b % 4 == 2 -> skip_inner(rest, total)
+         skip_inner([b, *rest], total) if b % 4 == 2 then skip_inner(rest, total)
          skip_inner([b, *rest], total) -> skip_inner(rest, skip_innermost([b], total))
 
          skip_innermost : (List(Nat), Nat) -> Nat
          skip_innermost([], total) -> total
-         skip_innermost([*stack, node], total) if node % 8 == 4 -> skip_innermost(stack, total)
+         skip_innermost([*stack, node], total) if node % 8 == 4 then skip_innermost(stack, total)
          skip_innermost([*stack, _], total) -> skip_innermost(stack, total + 1)
 
          main! : Host => []
@@ -717,7 +717,7 @@ fn orders_molecule_search_by_estimated_cost() {
 
          ordered : (Work, Nat, Nat) -> Bool
          ordered(Empty, _, 0) -> True
-         ordered(Queued(cost, _, _, left, right), expected, Succ(fuel)) if cost == expected ->
+         ordered(Queued(cost, _, _, left, right), expected, Succ(fuel)) if cost == expected then
            ordered(merge_work(left, right), expected + 1, fuel)
          ordered(_, _, _) -> False
 

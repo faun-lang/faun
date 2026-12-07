@@ -16,7 +16,7 @@ text(size) -> (
 )
 
 words_until : (List(List(U8)), Nat, Nat, List(U8)) -> List(U8)
-words_until(_, size, _, out) if out.len() >= size -> out
+words_until(_, size, _, out) if out.len() >= size then out
 words_until(words, size, seed, out) -> (
   word = words.get(seed / 256 % words.len()).ok_or([])
   words_until(words, size, (seed * 25173 + 13849) % 65536, out.concat(word).append(' '))
@@ -56,7 +56,7 @@ put({out, bits, count}, value, width) -> flush({out, bits: bits + value.shift_le
 
 # Every whole byte moved to `out`.
 flush : Writer -> Writer
-flush({out, bits, count}) if count >= 8 -> flush({out: out.append(U8.of_nat(bits % 256)), bits: bits / 256, count: count - 8})
+flush({out, bits, count}) if count >= 8 then flush({out: out.append(U8.of_nat(bits % 256)), bits: bits / 256, count: count - 8})
 flush(writer) -> writer
 
 # The low `length` bits of `code` in the other order: a Huffman code is
@@ -70,15 +70,17 @@ reversed_into(code, Succ(left), done) -> reversed_into(code / 2, left, done * 2 
 
 # A literal or length symbol under the fixed code.
 put_symbol : (Writer, Nat) -> Writer
-put_symbol(writer, symbol) if symbol < 144 -> put(writer, reversed(0x30 + symbol, 8), 8)
-put_symbol(writer, symbol) if symbol < 256 -> put(writer, reversed(0x190 + symbol - 144, 9), 9)
-put_symbol(writer, symbol) if symbol < 280 -> put(writer, reversed(symbol - 256, 7), 7)
-put_symbol(writer, symbol) -> put(writer, reversed(0xc0 + symbol - 280, 8), 8)
+put_symbol(writer, symbol)
+  if symbol < 144 then put(writer, reversed(0x30 + symbol, 8), 8)
+  if symbol < 256 then put(writer, reversed(0x190 + symbol - 144, 9), 9)
+  if symbol < 280 then put(writer, reversed(symbol - 256, 7), 7)
+  else put(writer, reversed(0xc0 + symbol - 280, 8), 8)
 
 # The last symbol whose base is no more than `value`.
 symbol_of : (List(Nat), Nat, Nat) -> Nat
-symbol_of(bases, value, symbol) if bases.get(symbol + 1).ok_or(value + 1) <= value -> symbol_of(bases, value, symbol + 1)
-symbol_of(_, _, symbol) -> symbol
+symbol_of(bases, value, symbol)
+  if bases.get(symbol + 1).ok_or(value + 1) <= value then symbol_of(bases, value, symbol + 1)
+  else symbol
 
 # A match: its length's symbol and extra bits, then its distance's.
 put_match : (Writer, Nat, Nat) -> Writer
@@ -104,7 +106,7 @@ Chains = {head: List(Nat), prev: List(Nat)}
 
 # `at` put at the head of its chain.
 insert : (List(U8), Chains, Nat) -> Chains
-insert(input, {head, prev}, at) if at + 3 <= input.len() -> (
+insert(input, {head, prev}, at) if at + 3 <= input.len() then (
   key = hash(input, at)
   {head: head.put(key, at + 1), prev: prev.put(at, head.get(key).ok_or(0))}
 )
@@ -112,13 +114,15 @@ insert(_, chains, _) -> chains
 
 # Every position from `at` below `end` inserted.
 insert_until : (List(U8), Chains, Nat, Nat) -> Chains
-insert_until(input, chains, at, end) if at < end -> insert_until(input, insert(input, chains, at), at + 1, end)
-insert_until(_, chains, _, _) -> chains
+insert_until(input, chains, at, end)
+  if at < end then insert_until(input, insert(input, chains, at), at + 1, end)
+  else chains
 
 # How many bytes from `a` and from `b` agree, up to `most`.
 matching : (List(U8), Nat, Nat, Nat, Nat) -> Nat
-matching(input, a, b, count, most) if count < most & input.get(a + count) == input.get(b + count) -> matching(input, a, b, count + 1, most)
-matching(_, _, _, count, _) -> count
+matching(input, a, b, count, most)
+  if count < most & input.get(a + count) == input.get(b + count) then matching(input, a, b, count + 1, most)
+  else count
 
 # The longest match for `at` along its chain from `candidate`, as its
 # length and distance, no more than `limit` links on.
@@ -136,7 +140,7 @@ longest(input, prev, at, candidate, limit, (length, distance)) -> (
 # The symbols from `at` on: a match of three bytes or more where the
 # chain finds one, and a literal where it does not.
 compress_from : (List(U8), Chains, Nat, Writer) -> Writer
-compress_from(input, _, at, writer) if at >= input.len() -> put_symbol(writer, 256)
+compress_from(input, _, at, writer) if at >= input.len() then put_symbol(writer, 256)
 compress_from(input, chains, at, writer) -> (
   candidate = if at + 3 <= input.len() then chains.head.get(hash(input, at)).ok_or(0) else 0
   (length, distance) = longest(input, chains.prev, at, candidate, chain_limit, (0, 0))
@@ -211,8 +215,9 @@ symbols(input, at, out) -> (
 # writes is a run of `out` joined to it; one that overlaps what it writes
 # repeats it, a byte at a time.
 copy : (List(U8), Nat, Nat) -> List(U8)
-copy(out, from, length) if from + length <= out.len() -> out.concat(out.drop(from).take(length))
-copy(out, from, length) -> repeat(out, from, length)
+copy(out, from, length)
+  if from + length <= out.len() then out.concat(out.drop(from).take(length))
+  else repeat(out, from, length)
 
 # `left` bytes from `from` on appended, one at a time.
 repeat : (List(U8), Nat, Nat) -> List(U8)
@@ -241,8 +246,9 @@ crc32(bytes) -> (
 
 crc_entry : (U32, Nat) -> U32
 crc_entry(register, 0) -> register
-crc_entry(register, Succ(bits)) if (register & 1) == 1 -> crc_entry(0xedb88320 ^ register.shift_right(1), bits)
-crc_entry(register, Succ(bits)) -> crc_entry(register.shift_right(1), bits)
+crc_entry(register, Succ(bits))
+  if (register & 1) == 1 then crc_entry(0xedb88320 ^ register.shift_right(1), bits)
+  else crc_entry(register.shift_right(1), bits)
 
 report : Nat -> Str
 report(size) -> (

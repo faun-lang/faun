@@ -10,7 +10,7 @@
 # those — and only objects, never arrays. The rule rides along as a mode:
 # the gross balance counts everything, the net balance skips the red-passed.
 # The mode is a tag rather than a predicate so it dispatches in the head: the
-# red-passed rule is the clause `total(Object(members), Net) if members.any(red) -> 0`.
+# red-passed rule is the clause `total(Object(members), Net) if members.any(red) then 0`.
 
 package {
   uses: {
@@ -27,7 +27,7 @@ total((Null | Bool(_) | String(_)), _) -> 0
 total(Int(number), _) -> number
 total(Float(number), _) -> number.integer_part().ok_or(0)
 total(Array(values), books) -> values.map(|value| total(value, books)).sum()
-total(Object(members), Net) if members.any(red) -> 0
+total(Object(members), Net) if members.any(red) then 0
 total(Object(members), books) -> members.map(|(_, member)| total(member, books)).sum()
 
 red : ((Str, Json)) -> Bool

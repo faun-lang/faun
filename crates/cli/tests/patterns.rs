@@ -1,7 +1,8 @@
 //! Checks pattern matching against a model, on functions drawn at random.
 //!
 //! Each function takes one or two of `Bool`, `Nat`, `List(Bool)` and `Opt`,
-//! written as clauses, as one `is ( arms )`, or as a chain of `if`s. Where
+//! written as clauses, as one `is ( arms )`, or as a chain of `if`s. Clauses
+//! and arms with the same patterns share them, each with its guard. Where
 //! some sampled value is matched by no clause without a guard, checking must
 //! reject the function; otherwise each value must return the clause the model
 //! picks. A clause or arm the model never reaches is dropped first, since
@@ -39,7 +40,7 @@ enum Value {
     Opt(Option<u32>),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Pattern {
     Wild,
     Bind(String),
@@ -239,7 +240,7 @@ fn draw_function(draw: &mut Draw, name: String) -> Function {
         .map(|_| [Ty::Bool, Ty::Nat, Ty::List, Ty::Opt][draw.below(4)])
         .collect();
     let mut clauses: Vec<Clause> = (0..=draw.below(6))
-        .map(|_| draw_clause(draw, &parameters))
+        .flat_map(|_| draw_clauses(draw, &parameters))
         .collect();
     // Half end taking anything, so that half are likely to cover every case.
     let ends_taking_anything = draw.below(2) == 0;
@@ -267,21 +268,30 @@ fn draw_function(draw: &mut Draw, name: String) -> Function {
     }
 }
 
-fn draw_clause(draw: &mut Draw, parameters: &[Ty]) -> Clause {
+/// After a guarded clause, others may share its patterns.
+fn draw_clauses(draw: &mut Draw, parameters: &[Ty]) -> Vec<Clause> {
     let mut binding = Binding {
         draw,
         bound: Vec::new(),
     };
-    let patterns = parameters
+    let patterns: Vec<Pattern> = parameters
         .iter()
         .map(|&ty| binding.pattern(ty, 2))
         .collect();
-    let guard = if binding.draw.below(3) == 0 {
-        binding.guard()
-    } else {
-        None
-    };
-    Clause { patterns, guard }
+    let mut clauses = Vec::new();
+    let mut is_guarded = binding.draw.below(3) == 0;
+    loop {
+        let guard = if is_guarded { binding.guard() } else { None };
+        let ends = guard.is_none() || binding.draw.below(2) == 0;
+        clauses.push(Clause {
+            patterns: patterns.clone(),
+            guard,
+        });
+        if ends {
+            return clauses;
+        }
+        is_guarded = binding.draw.below(2) == 0;
+    }
 }
 
 const fn spell_type(ty: Ty) -> &'static str {
@@ -345,6 +355,19 @@ fn spell_guard_after(clause: &Clause, lead: &str) -> String {
         .unwrap_or_default()
 }
 
+fn shares_patterns(clauses: &[Clause], at: usize) -> bool {
+    at > 0 && clauses[at - 1].guard.is_some() && clauses[at - 1].patterns == clauses[at].patterns
+}
+
+/// The result of a clause or an arm after its patterns, or after the guard of
+/// the one whose patterns it shares.
+fn spell_result(clause: &Clause, at: usize, unguarded: &str) -> String {
+    clause.guard.as_ref().map_or_else(
+        || format!("{unguarded} {at}"),
+        |guard| format!("if {} then {at}", spell_guard(guard)),
+    )
+}
+
 fn spell_function(function: &Function) -> String {
     let types = function
         .parameters
@@ -358,9 +381,13 @@ fn spell_function(function: &Function) -> String {
         Form::Clauses => {
             for (at, clause) in function.clauses.iter().enumerate() {
                 let patterns = join_parts(clause.patterns.iter().map(spell_pattern), ", ");
-                let guard = spell_guard_after(clause, "if");
-                writeln!(written, "{}({patterns}){guard} -> {at}", function.name)
-                    .expect("writing to a string");
+                let line = if shares_patterns(&function.clauses, at) {
+                    format!("  {}", spell_result(clause, at, "else"))
+                } else {
+                    let result = spell_result(clause, at, "->");
+                    format!("{}({patterns}) {result}", function.name)
+                };
+                writeln!(written, "{line}").expect("writing to a string");
             }
         }
         Form::Arms => written.push_str(&spell_arms(function, &head, &subject)),
@@ -376,9 +403,13 @@ fn spell_tested(clause: &Clause) -> String {
 fn spell_arms(function: &Function, head: &str, subject: &str) -> String {
     let mut written = format!("{head} -> {subject} is (\n");
     for (at, clause) in function.clauses.iter().enumerate() {
-        let guard = spell_guard_after(clause, "if");
-        writeln!(written, "  {}{guard} then {at}", spell_tested(clause))
-            .expect("writing to a string");
+        let line = if shares_patterns(&function.clauses, at) {
+            format!("    {}", spell_result(clause, at, "else"))
+        } else {
+            let result = spell_result(clause, at, "then");
+            format!("  {} {result}", spell_tested(clause))
+        };
+        writeln!(written, "{line}").expect("writing to a string");
     }
     written.push_str(")\n");
     written
@@ -388,11 +419,10 @@ fn spell_chain(function: &Function, head: &str, subject: &str) -> String {
     let tests = &function.clauses[..function.clauses.len() - 1];
     let mut written = format!("{head} ->");
     for (at, clause) in tests.iter().enumerate() {
-        let lead = if at == 0 { "if" } else { "else if" };
         let guard = spell_guard_after(clause, "&");
         write!(
             written,
-            " {lead} {subject} is {}{guard} then {at}",
+            " if {subject} is {}{guard} then {at}",
             spell_tested(clause)
         )
         .expect("writing to a string");
