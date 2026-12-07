@@ -680,7 +680,7 @@ fn emit_expr(
                 context.type_ids[&left.ty],
                 |builder, built, _| {
                     if built == decided {
-                        left_value
+                        builder.con(decided, &[])
                     } else {
                         emit_expr(context, builder, right, locals)
                     }
