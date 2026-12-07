@@ -18,18 +18,6 @@ arguments and clause-head patterns, lambda parameters, tuples, lists,
 records and their patterns, type arguments, function, tuple and record
 types, tag rows, and the names of `import`, `export` and `package`.
 
-```ruby
-export {Area, merge}
-
-Area = {left: Nat, top: Nat, right: Nat, bottom: Nat}
-
-merge : (List(Nat), List(Nat)) -> List(Nat)
-merge([], ys) -> ys
-merge(xs, []) -> xs
-merge([x, *xt], [y, *yt]) if x <= y then [x, *merge(xt, [y, *yt])]
-merge([x, *xt], [y, *yt]) -> [y, *merge([x, *xt], yt)]
-```
-
 - A sequence may end with a comma, a rest's included: `[h, *t,]`. A
   `where` list is the exception: its last constraint takes none.
 - A function type's parameters are parenthesized, as a clause head's are:
@@ -77,13 +65,8 @@ The gains:
 
 - **Compound arguments.** Without commas the reader has to know precedence
   to count arguments. About 2–3% of lines have such an argument, and they
-  are the lines that are hard to read:
-
-  ```ruby ignore
-  lower(r * 10 s mp * 10 mm * 10 k - 1 closed fuel digits)
-  lower(r * 10, s, mp * 10, mm * 10, k - 1, closed, fuel, digits)
-  ```
-
+  are the lines that are hard to read: `lower(r * 10 s mp * 10 mm * 10 k -
+  1 closed fuel digits)` has eight.
 - **Records.** `{x: n y: n.add(n)}` scans as `x: (n y): …` until the eye
   finds the colons.
 - **Editors.** Argument text objects and `f,` jumping split on commas, and
@@ -112,15 +95,8 @@ more Ori lines crossed 80 columns and twice as many Faun lines crossed 100:
 
 Clause heads and signatures take 43% of the commas in Ori and 59% in Faun,
 so pattern-matching code pays the most, and a group of clauses loses the
-look of a table:
-
-```ruby ignore
-merge([x *xt] [y *yt]) if x <= y -> [x *merge(xt [y *yt])]
-merge([x, *xt], [y, *yt]) if x <= y -> [x, *merge(xt, [y, *yt])]
-
-step(digit _ _ _ _ _ _ True False) -> [digit]
-step(digit, _, _, _, _, _, _, True, False) -> [digit]
-```
+look of a table: `step(digit _ _ _ _ _ _ True False)` becomes `step(digit,
+_, _, _, _, _, _, True, False)`.
 
 Short, plain elements (names, `_`, literals, small patterns) read better
 without commas. Anything with an operator, a colon or a nested call reads
