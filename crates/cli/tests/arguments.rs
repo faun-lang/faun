@@ -57,15 +57,39 @@ fn unread_argument_need_not_be_text() {
     }
 }
 
-/// Only the host module can look inside what the system passed.
+/// The arguments outlast whatever else a program asks of the system.
 #[test]
-fn program_cannot_read_unchecked_arguments() {
-    for read in ["host.passed.get(0)", "host.passed is Passed(bytes)"] {
-        let program = format!("main!(host) -> (\n  x = {read}\n  host.exit!(0)\n)");
-        let refused = run_with_invalid("x86_64-linux", &program);
-        assert_eq!(refused.status.code(), Some(1), "{read}");
-        let said = String::from_utf8_lossy(&refused.stderr);
-        assert!(said.starts_with("error: "), "{read}: {said}");
-        assert!(!said.contains("compiler bug"), "{read}: {said}");
+fn arguments_stay_as_they_were() {
+    let package = Package::new(
+        "late-arguments",
+        r#"main!(host) -> (
+          host.println!("${host.argument_count}")
+          opened = host.files.open!("there is no such file", Read)
+          none = opened is (
+            Err(_) then "none"
+            Ok(file) then held!(file)
+          )
+          host.println!("${none} ${host.args.drop(1)}")
+          host.exit!(0)
+        )
+
+        import std.host {File, Mode.*}
+
+        held! : File -> Str
+        held!(file) -> (
+          _ = file.close!()
+          "some"
+        )"#,
+    );
+    for target in ["x86_64-linux", "wasm32-wasi", "mos6502-sim65"] {
+        let ran = Command::new(env!("CARGO_BIN_EXE_faun"))
+            .args(["run", "--target", target])
+            .arg(package.entry())
+            .args(["--", "first", "", "é x", "last"])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&ran.stdout);
+        let expected = "5\nnone [\"first\", \"\", \"é x\", \"last\"]\n";
+        assert_eq!(said, expected, "{target}: {ran:?}");
     }
 }

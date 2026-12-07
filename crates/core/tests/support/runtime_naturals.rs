@@ -7,12 +7,13 @@ use faun_core::targets::Target;
     reason = "shared arithmetic graph and full-byte projection"
 )]
 fn program() -> Program {
-    let (mut p, main) = Program::new_with_params("main", &[("argc", Class::Word)]);
+    let (mut p, main) = Program::new("main");
     let routines = faun_core::platform::Routines::builtin();
     let write = routines.declare(&mut p, "write_out!");
+    let argument_count = routines.declare(&mut p, "argument_count");
     let bytes = p.global(&[0; 80]);
-    p.define(main, |b, params| {
-        let count = params[0];
+    p.define(main, |b, _| {
+        let count = b.call_one(argument_count, &[]);
         let count = b.convert(Class::Natural, count);
         let max = b.constant(Class::Natural, u64::MAX);
         let one = b.constant(Class::Natural, 1);
@@ -147,7 +148,7 @@ const SQUARES: &str = "import std.host {Host}
                          e = square(d)
                          f = square(e)
                          huge = square(f)
-                         count = host.passed.count()
+                         count = host.argument_count
                          product = huge * count
                          quotient = product / huge
                          host.exit!(U8.of_nat(quotient.equals(1).to_nat()))

@@ -349,7 +349,7 @@ fn restores_local_scope_after_nonreturning_binding() {
         looping: std::cell::RefCell::default(),
         round: std::cell::RefCell::default(),
         onward: std::cell::RefCell::default(),
-        arguments: None,
+        word_bytes: 8,
     };
     let body = source.function(entry).body().unwrap();
     let word = Some(Carried::One(Class::Word));
@@ -380,42 +380,52 @@ fn restores_local_scope_after_nonreturning_binding() {
 fn lowers_single_field_products_transparently() {
     let mut source = barb::Program::default();
     let nat = declare_natural(&mut source);
-    let record = source.declare_inline_type("{argc: Nat}");
+    let record = source.declare_inline_type("{count: Nat}");
     source.define_fields(
         record,
-        &[constructor("Record", &[barb::Field::of(nat).named("argc")])],
+        &[constructor(
+            "Record",
+            &[barb::Field::of(nat).named("count")],
+        )],
     );
     let record_ctor = source.ctor_at(record, 0);
     let host = source.declare_type("Host");
     source.define_type(host, &[constructor("Host", &[record])]);
     let host_ctor = source.ctor_at(host, 0);
-    let main = source.declare_named("main", &[parameter("host", host)], nat);
-    source.define(main, |b, args| {
+    let rebuild = source.declare_named("rebuild", &[parameter("host", host)], nat);
+    source.define(rebuild, |b, args| {
         let input = b.match_(args[0], host, |b, _, fields| {
             b.match_(fields[0], record, |_, _, fields| fields[0])
         });
         let startup = b.con(record_ctor, &[input]);
-        let rebuilt = b.con(host_ctor, &[startup]);
-        b.match_(rebuilt, host, |b, _, fields| {
+        let again = b.con(host_ctor, &[startup]);
+        b.match_(again, host, |b, _, fields| {
             b.match_(fields[0], record, |_, _, fields| fields[0])
         })
+    });
+    let input = (0..42).fold(barb::Value(source.ctor_at(nat, 0), vec![]), |tail, _| {
+        barb::Value(source.ctor_at(nat, 1), vec![tail])
+    });
+    let held = barb::Value(host_ctor, vec![barb::Value(record_ctor, vec![input])]);
+    let known = source.intern(host, &held).unwrap();
+    let main = source.declare("main", &[], nat);
+    source.define(main, |b, _| {
+        let held = b.known(known);
+        b.call(rebuild, &[held])
     });
     source.set_entry(main);
     barb::test_support::validate(&source).unwrap();
 
-    // A target whose word is a byte hands the entry a byte-wide count.
-    let machine = lower_built(&source, &Routines::builtin().with_word(8)).unwrap();
-    let entry = machine.entry();
-    assert_eq!(machine.parameter_name(entry, 0), "argc");
-    assert_eq!(
-        machine.signature(machine.function(entry).params),
-        [Class::fixed(8)]
-    );
+    let machine = lower_built(&source, &Routines::builtin()).unwrap();
+    assert!(machine.functions().iter().all(|function| {
+        let held = machine.signature(function.params);
+        held.iter().all(|class| matches!(class, Class::Bounded(_)))
+    }));
     assert_eq!(
         evaluate::evaluate(
             &machine,
-            entry,
-            &[BigUint::from(42u8)],
+            machine.entry(),
+            &[],
             evaluate::Config::default(),
             &mut evaluate::RejectHost,
         )
@@ -949,44 +959,4 @@ fn passes_wrapped_string_as_bytes() {
     // call is passed its bytes, so only those are left.
     let machine = crate::ir::optimize(&lower_built(&source, &Routines::builtin()).unwrap());
     assert_eq!(machine.data(), b"hi\n");
-}
-
-/// An entry parameter held through a field named for a startup value is
-/// named for that field, and is as wide as the target's startup table says,
-/// though nothing in the program bounds it: the target supplies it by name.
-#[test]
-fn derives_entry_parameters_from_startup_fields() {
-    let mut library = barb::fixture::Library::new();
-    let nat = library.nat;
-    let p = &mut library.program;
-    let host = p.declare_type("Host");
-    let word = barb::Bounds {
-        low: 0,
-        high: Some(u64::from(u16::MAX)),
-    };
-    p.define_fields(
-        host,
-        &[constructor("Host", &[barb::Field::of(nat).named("argc")])],
-    );
-    let never = p.declare_type("Never");
-    p.define_type(never, &[]);
-    let exit = p.declare("exit!", &[nat], never);
-    let main = p.declare_named("main!", &[parameter("host", host)], never);
-    p.define(main, |b, args| {
-        b.match_(args[0], host, |b, _, fields| b.call(exit, &[fields[0]]))
-    });
-    p.set_entry(main);
-    assert!(
-        p.render().contains("Host = Host(argc: Nat)"),
-        "{}",
-        p.render()
-    );
-
-    let routines = Routines::builtin().with_word(16);
-    let machine = crate::lower_built_to_machine_ir(&library.program, &routines).unwrap();
-    let entry = machine.entry();
-    assert_eq!(machine.parameter_names(entry).collect::<Vec<_>>(), ["argc"]);
-    let body = machine.function(entry).body().unwrap();
-    let argc = machine.values(machine.region(body).params)[0];
-    assert_eq!(machine.class(argc), Class::Bounded(word));
 }

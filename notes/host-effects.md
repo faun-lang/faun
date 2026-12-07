@@ -10,7 +10,7 @@ main!(host) -> ...
 - main!(host) is the root of all effects. environmental authority enters through host. there aren't any ambient globals. you have to pass host to call an effect
 - `Host` is a nominal unforgeable type supplied by the target. No special notion of capabilities. its not an extra feature in the language. just possession of a nominal type with a private constructor
 - Host can be subdivided into narrower components such as filesystem, network, stdin/stdout, GPU, GPIO, etc. This lets you give a library a subset of functionality e.g. only file I/O.
-- Host startup data like `args`, `cwd` can simply be fields on the host record.
+- What a program starts with, like `args`, is pure and read from `Host` as a field is, though `Host` holds nothing: the host asks the system for it
 - Host APIs are defined by target, and statically structural. A program uses whatever host interfaces it requires, without naming or dispatching on the target
 - If a target cannot provide an operation with the required semantics, it omits that operation. Compatibility checked at compile time
 - Targets can expose extra functionality, e.g. NES hardware, or microcontroller GPIO. Programs using those interfaces can only compile on compatible targets
@@ -76,16 +76,22 @@ it has.
 - **There is no single `syscall!`.** It could not be safe, and each system's
   numbers would be in every module above it.
 
-How many routines each target provides, with the four closes and the two
-handovers to a poller now one `close!`, and sockets written as files are:
+- **The entry takes nothing.** The arguments are read by `argument_count` and
+  `argument`, which answers one byte of one of them, or on Windows by
+  `command_unit`, which answers one unit of the command line. They were a field of
+  `Host` that the compiler found by its name and built a list for.
+
+How many routines each target provides. The four closes and the two handovers to
+a poller are now one `close!`, and sockets are written as files are. The
+arguments, which were no routine before, take two:
 
 | Target           | Before | After |
 | ---------------- | ------ | ----- |
-| `x86_64-linux`   | 26     | 20    |
-| `aarch64-macos`  | 25     | 19    |
+| `x86_64-linux`   | 26     | 22    |
+| `aarch64-macos`  | 25     | 21    |
 | `x86_64-windows` | 11     | 11    |
-| `wasm32-wasi`    | 9      | 9     |
-| `mos6502-sim65`  | 6      | 6     |
+| `wasm32-wasi`    | 9      | 11    |
+| `mos6502-sim65`  | 6      | 8     |
 | `mos6502-nes`    | 4      | 4     |
 | `armv6m-mkr1010` | 8      | 8     |
 

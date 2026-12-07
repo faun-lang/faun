@@ -39,7 +39,9 @@ fn allocate_with(
         favour,
         frame_pointers,
     };
-    faun_x86_64::allocate(program, options, &mut crate::system::Linux { vdso: None })
+    let mut program = program.clone();
+    let mut linux = crate::linux_for(&mut program);
+    faun_x86_64::allocate(&program, options, &mut linux)
 }
 
 #[test]
@@ -60,13 +62,13 @@ fn ladder_code_size_ratchets() {
         sizes,
         [
             ("a constant", 7),
-            ("the count", 9),
-            ("the count and a constant", 12),
-            ("the low bits of a sum", 11),
-            ("the count under a guard", 17),
-            ("the count and more", 22),
-            ("a shared intermediate", 32),
-            ("a count down", 51),
+            ("the count", 13),
+            ("the count and a constant", 19),
+            ("the low bits of a sum", 18),
+            ("the count under a guard", 24),
+            ("the count and more", 27),
+            ("a shared intermediate", 34),
+            ("a count down", 53),
             ("a greeting", 45),
         ]
     );
@@ -74,11 +76,12 @@ fn ladder_code_size_ratchets() {
         panic!("the ladder has a constant and the count");
     };
     assert_eq!(constant, &[0x31, 0xFF, 0x6A, 0x3C, 0x58, 0x0F, 0x05]);
-    // The low byte of the count, loaded directly from where the kernel left
-    // it.
+    // The count, loaded through where the stack was as the program started.
     assert_eq!(
         count,
-        &[0x0F, 0xB6, 0x3C, 0x24, 0x6A, 0x3C, 0x58, 0x0F, 0x05]
+        &[
+            0x48, 0x89, 0xE3, 0x48, 0x8B, 0x03, 0x89, 0xC7, 0x6A, 0x3C, 0x58, 0x0F, 0x05
+        ]
     );
 }
 

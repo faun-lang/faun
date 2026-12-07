@@ -23,7 +23,7 @@ pub(super) enum NestedExit {
 }
 
 pub(super) fn program(exit: NestedExit) -> Program {
-    let (mut p, main) = Program::new_with_params("main", &[("argc", Class::Word)]);
+    let (mut p, main) = Program::new("main");
     let identity = p.declare("borrowed identity", &[Class::Natural], &[Class::Natural]);
     p.define(identity, |b, args| b.ret(&[args[0]]));
     let accumulate = accumulator(&mut p, identity, exit);
@@ -33,9 +33,10 @@ pub(super) fn program(exit: NestedExit) -> Program {
         &[Class::Address, Class::Word],
         Returns::Values(&[]),
     );
+    let argument_count = p.external("argument_count", &[], Returns::Values(&[Class::Word]));
     let buffer = p.global(&[0; OUTPUT_BYTES]);
-    p.define(main, |b, params| {
-        let argc = params[0];
+    p.define(main, |b, _| {
+        let argc = b.call_one(argument_count, &[]);
         let iterations = b.constant(Class::Word, ITERATIONS);
         let total = b.call_one(accumulate, &[argc, iterations]);
         let address = b.address_of(buffer);

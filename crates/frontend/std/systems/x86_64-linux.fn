@@ -8,7 +8,7 @@
 
 import hosts.common {Mode.*, Ip.*, Address, Change.*, OpenError, ReadError, WriteError, CloseError, BindError, AcceptError, ReceiveError, SendError, readable, writable, sockaddr}
 
-export {Handle, Stream, input, output, errors, longest_read, outcome, is_passing, open!, path, flags, rights, exit!, stop, random!, clock!, sleep!, open_socket!, reuse!, sockaddr, accept!, open_poller!, register!, changes!, catch_stops!, release_stops!, would_wait, accepts_again, open_error, read_error, write_error, close_error, bind_error, accept_error, receive_error, send_error}
+export {Handle, Stream, input, output, errors, longest_read, outcome, is_passing, open!, path, flags, rights, exit!, stop, argument_count, argument, random!, clock!, sleep!, open_socket!, reuse!, sockaddr, accept!, open_poller!, register!, changes!, catch_stops!, release_stops!, would_wait, accepts_again, open_error, read_error, write_error, close_error, bind_error, accept_error, receive_error, send_error}
 
 # Something open, by Linux's number for it, until it is closed.
 Handle : [Handle(U32)].(
@@ -53,6 +53,11 @@ exit! : U8 -> []
 # error, as running out of memory would. It is pure, for code that is and has
 # no answer to give.
 stop : List(U8) -> []
+
+# How many arguments the program was run with, its own name first, and the byte
+# at a place in one, which ends with a zero byte. Nothing checks the place.
+argument_count : {} -> Nat
+argument : (Nat, Nat) -> U8
 
 # What these take is an address, or is read past its end where it is short, so
 # only this module calls them.

@@ -54,7 +54,7 @@ fn corpus() -> [(&'static str, Program); 12] {
 macro_rules! counted {
     ($body:literal) => {
         concat!(
-            "import std.host {Host}\n\nmain! : Host -> []\nmain!(host) -> (\n  count = host.passed.count()\n",
+            "import std.host {Host}\n\nmain! : Host -> []\nmain!(host) -> (\n  count = host.argument_count\n",
             $body,
             "\n)\n"
         )
@@ -116,7 +116,7 @@ pub(super) const LADDER: [(&str, &str); 9] = [
 
          main! : Host -> []
          main!(host) -> (
-           count = host.passed.count()
+           count = host.argument_count
            kept = if count < 12 then count else host.exit!(0)
            host.exit!(U8.wrap(total(kept, 0)))
          )",
@@ -170,13 +170,13 @@ const SIZES: &[(&str, [usize; 3])] = &[
     // The ladder, as the compiler builds it: a rise is the compiler getting
     // worse at the one thing small enough to read.
     ("a constant", [127, 17, 36]),
-    ("the count", [129, 31, 152]),
-    ("the count and a constant", [132, 34, 159]),
-    ("the low bits of a sum", [131, 32, 159]),
-    ("the count under a guard", [137, 41, 170]),
-    ("the count and more", [142, 46, 173]),
-    ("a shared intermediate", [152, 54, 185]),
-    ("a count down", [171, 88, 245]),
+    ("the count", [133, 32, 152]),
+    ("the count and a constant", [139, 35, 159]),
+    ("the low bits of a sum", [138, 33, 159]),
+    ("the count under a guard", [144, 48, 170]),
+    ("the count and more", [147, 53, 173]),
+    ("a shared intermediate", [154, 61, 185]),
+    ("a count down", [173, 95, 245]),
     ("a greeting", [178, 51, 140]),
     // Built at the tier a target reads, and written favouring size, as
     // the rest are.
@@ -197,11 +197,11 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("two-and-two", [128, 17, 96]),
     ("double", [128, 17, 96]),
     ("leave", [128, 17, 96]),
-    ("bool", [158, 68, 196]),
-    ("nat", [220, 155, 317]),
-    ("width", [146, 52, 182]),
-    ("argc", [154, 60, 195]),
-    ("expressions", [150, 56, 189]),
+    ("bool", [152, 78, 196]),
+    ("nat", [222, 162, 317]),
+    ("width", [151, 59, 182]),
+    ("argc", [159, 67, 195]),
+    ("expressions", [155, 63, 189]),
     ("hello", [227, 190, 254]),
     // One runtime call, full-result comparison, startup and image headers:
     // these detect reintroduced value-counting regions above the targets.

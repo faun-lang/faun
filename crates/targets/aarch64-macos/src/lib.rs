@@ -15,7 +15,7 @@ mod select;
 mod tests;
 
 use faun_core::ir::{DataId, Program};
-use faun_core::targets::{Favour, SymbolTable, Target, startup_parameters, write_image};
+use faun_core::targets::{Favour, SymbolTable, Target, write_image};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -77,10 +77,6 @@ impl Target for Aarch64Macos {
             .with(barb::Count::LeadingZeros)
     }
 
-    fn limits(&self, program: &Program) -> Result<(), String> {
-        startup_parameters(program, "aarch64-macos")
-    }
-
     fn emit(&self, program: &Program) -> Vec<u8> {
         self.emit_with(program, Favour::Speed, SymbolTable::Omitted)
     }
@@ -109,9 +105,12 @@ struct ProgramSlot {
 /// dyld passes the arguments' count and address in registers, so the start
 /// keeps them in two words of globals.
 fn arguments_slot(program: &Program) -> Option<ProgramSlot> {
-    let entry = program.entry();
-    let takes_arguments = program.parameter_names(entry).next().is_some();
-    takes_arguments.then(|| {
+    let reads_arguments = program
+        .functions()
+        .iter()
+        .filter_map(faun_core::ir::Function::external)
+        .any(|symbol| ["argument_count", "argument_array"].contains(&program.name(symbol)));
+    reads_arguments.then(|| {
         let mut extended = program.clone();
         let slot = extended.global(&[0; 16]);
         ProgramSlot {

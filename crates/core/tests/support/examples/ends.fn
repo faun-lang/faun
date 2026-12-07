@@ -17,7 +17,7 @@ last_byte([*_, last]) -> last
 
 main! : Host -> []
 main!(host) -> (
-  n = host.passed.count()
+  n = host.argument_count
   ended = ends([n, 0])
   total = ends([n, n, 2, n]) + ended - 9 + ends([])
   host.exit!(last_byte([U8.of_nat(n), U8.of_nat(total)]))

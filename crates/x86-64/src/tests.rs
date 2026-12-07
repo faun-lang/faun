@@ -8,9 +8,7 @@ impl System for NoSystem {
         None
     }
 
-    fn start(&mut self, _: ProgramUses, _: &mut Emitter) -> u32 {
-        0
-    }
+    fn start(&mut self, _: ProgramUses, _: &mut Emitter) {}
 
     fn perform(&mut self, operation: Operation, _: &mut Emitter) {
         unreachable!("{operation:?} needs a system")

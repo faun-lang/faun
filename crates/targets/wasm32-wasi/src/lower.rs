@@ -27,8 +27,8 @@ const SYMLINK_FOLLOW: i32 = 1;
 /// reports its byte count into, argument scratch, four-byte aligned WASI
 /// vectors, and program data.
 const NWRITTEN: i32 = 0;
-/// The second result of `args_sizes_get` goes in the cell beside it and is
-/// dropped. Neither cell is live while the call that writes the other runs.
+/// The second result of `args_sizes_get` goes in the cell beside it. Neither
+/// cell is live while the call that writes the other runs.
 const ARGC: i32 = 4;
 const IOVECS: u32 = 8;
 /// A sleep's scratch holds WASI's `subscription`, the `event` returned for
@@ -133,6 +133,12 @@ pub(crate) fn lower(program: &Program) -> Code {
         at
     });
 
+    let arguments = plan.required_imports.contains(&"args_get").then(|| {
+        let at = data_start.next_multiple_of(4);
+        data_start = at + 4;
+        i32::try_from(at).expect("the first bytes of memory")
+    });
+
     let required_imports = plan.required_imports.clone();
     let mut state = Lowering {
         program,
@@ -141,6 +147,7 @@ pub(crate) fn lower(program: &Program) -> Code {
         iovecs: vec![None; plan.iovec_count],
         read_scratch,
         sleep_scratch,
+        arguments,
         plan,
         data_start,
         body: Bytes::default(),
@@ -171,6 +178,8 @@ pub(crate) fn lower(program: &Program) -> Code {
         "random_get",
         "clock_time_get",
         "poll_oneoff",
+        "args_sizes_get",
+        "args_get",
     ] {
         if required_imports.contains(&import) || (has_byte_read && import == "fd_read") {
             state.imports.push(import);
@@ -178,12 +187,6 @@ pub(crate) fn lower(program: &Program) -> Code {
     }
     if state.needs_proc_exit() {
         state.imports.push("proc_exit");
-    }
-    if program.entry_parameter(0, "argc").is_some() {
-        state.imports.push("args_sizes_get");
-    }
-    if program.entry_parameter(1, "argv").is_some() {
-        state.imports.push("args_get");
     }
 
     let bodies = state.bodies();
@@ -373,6 +376,12 @@ impl Plan {
         plan
     }
 
+    fn require(&mut self, import: &'static str) {
+        if !self.required_imports.contains(&import) {
+            self.required_imports.push(import);
+        }
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one exhaustive walk assigns value storage and counts platform calls"
@@ -418,12 +427,16 @@ impl Plan {
                 Some("getrandom!") => Some("random_get"),
                 Some("clock!") => Some("clock_time_get"),
                 Some("sleep!") => Some("poll_oneoff"),
+                Some("argument_count") => Some("args_sizes_get"),
+                // Asking for the arguments needs their size as well.
+                Some("argument_array") => {
+                    self.require("args_sizes_get");
+                    Some("args_get")
+                }
                 _ => None,
             };
-            if let Some(import) = required_import
-                && !self.required_imports.contains(&import)
-            {
-                self.required_imports.push(import);
+            if let Some(import) = required_import {
+                self.require(import);
             }
             match *op {
                 Op::If {
@@ -517,6 +530,8 @@ struct Lowering<'a> {
     read_scratch: Option<ReadScratch>,
     /// Present only where the program sleeps.
     sleep_scratch: Option<u32>,
+    /// The cell holding where the arguments' addresses are.
+    arguments: Option<i32>,
     next_iovec: usize,
     depth: usize,
     open_ifs: Vec<OpenIf>,
@@ -602,12 +617,9 @@ impl Lowering<'_> {
             self.role = FunctionRole::at(id, self.entry);
             self.body = Bytes::default();
             if self.role == FunctionRole::Entry
-                && let Some(argc) = self.program.entry_parameter(0, "argc")
+                && let Some(cell) = self.arguments
             {
-                self.load_argc(argc);
-                if let Some(argv) = self.program.entry_parameter(1, "argv") {
-                    self.load_argv(argc, argv);
-                }
+                self.keep_arguments(cell);
             }
             self.region(body);
             // Wasm does not infer that both branches return, or that a
@@ -1012,22 +1024,22 @@ impl Lowering<'_> {
         }
     }
 
-    fn load_argc(&mut self, result: ValueId) {
+    /// Leaves how many arguments there are in [`ARGC`], and how many bytes
+    /// they take in the cell beside it.
+    fn measure_arguments(&mut self) {
         self.constant_i32(ARGC);
         self.constant_i32(NWRITTEN);
         let sizes = self
             .import("args_sizes_get")
-            .expect("a count imports args_sizes_get");
+            .expect("the arguments import args_sizes_get");
         self.call(sizes);
         self.body.byte(DROP); // There is nobody to report the errno to.
+    }
+
+    fn argument_count(&mut self, result: ValueId) {
+        self.measure_arguments();
         self.constant_i32(ARGC);
-        // The argument vector reads all of the count.
-        let read = if self.program.entry_parameter(1, "argv").is_some() {
-            WORD_BITS
-        } else {
-            self.bits_read[result.index()]
-        };
-        let width = match read {
+        let width = match self.bits_read[result.index()] {
             0..=8 => Width::Byte,
             9..=16 => Width::Bits16,
             _ => Width::Word,
@@ -1041,15 +1053,39 @@ impl Lowering<'_> {
         self.set(result);
     }
 
-    /// `args_sizes_get` left the length of the text in the cell beside the
-    /// count.
-    fn load_argv(&mut self, count: ValueId, addresses: ValueId) {
-        self.push(count);
-        self.constant_i32(WORD);
-        self.body.byte(I32_MUL);
+    /// Has the arguments written to new memory, their addresses first, and
+    /// keeps where that is in `cell`.
+    fn keep_arguments(&mut self, cell: i32) {
+        self.measure_arguments();
+        self.constant_i32(cell);
+        self.push_addresses_size();
         self.constant_i32(NWRITTEN);
         self.access(Width::Word, Offset::Bytes(0), LOADS);
         self.body.byte(I32_ADD);
+        self.grow_memory();
+        self.access(Width::Word, Offset::Bytes(0), STORES);
+        self.constant_i32(cell);
+        self.access(Width::Word, Offset::Bytes(0), LOADS);
+        self.constant_i32(cell);
+        self.access(Width::Word, Offset::Bytes(0), LOADS);
+        self.push_addresses_size();
+        self.body.byte(I32_ADD);
+        let get = self
+            .import("args_get")
+            .expect("the arguments import args_get");
+        self.call(get);
+        self.body.byte(DROP); // There is nobody to report the errno to.
+    }
+
+    fn push_addresses_size(&mut self) {
+        self.constant_i32(ARGC);
+        self.access(Width::Word, Offset::Bytes(0), LOADS);
+        self.constant_i32(WORD);
+        self.body.byte(I32_MUL);
+    }
+
+    /// Turns a number of bytes on the stack into the address of that many more.
+    fn grow_memory(&mut self) {
         self.constant_i32((1 << PAGE_BITS) - 1);
         self.body.byte(I32_ADD);
         self.constant_i32(PAGE_BITS);
@@ -1058,18 +1094,6 @@ impl Lowering<'_> {
         self.body.uleb(0);
         self.constant_i32(PAGE_BITS);
         self.body.byte(I32_SHL);
-        self.set(addresses);
-        self.push(addresses);
-        self.push(addresses);
-        self.push(count);
-        self.constant_i32(WORD);
-        self.body.byte(I32_MUL);
-        self.body.byte(I32_ADD);
-        let get = self
-            .import("args_get")
-            .expect("the arguments import args_get");
-        self.call(get);
-        self.body.byte(DROP); // There is nobody to report the errno to.
     }
 
     /// WebAssembly encodes the alignment as a power of two.
@@ -1106,16 +1130,16 @@ impl Lowering<'_> {
             "write_out!" => self.write_stdout(args),
             "exit!" => self.exit(args[0], position),
             "read_byte!" => self.read_byte(results[0]),
+            "argument_count" => self.argument_count(results[0]),
+            "argument_array" => {
+                let cell = self.arguments.expect("the plan has a cell for them");
+                self.constant_i32(cell);
+                self.access(Width::Word, Offset::Bytes(0), LOADS);
+                self.set(results[0]);
+            }
             "grow" => {
                 self.push(args[0]);
-                self.constant_i32((1 << PAGE_BITS) - 1);
-                self.body.byte(I32_ADD);
-                self.constant_i32(PAGE_BITS);
-                self.body.byte(I32_SHR_U);
-                self.body.byte(MEMORY_GROW);
-                self.body.uleb(0);
-                self.constant_i32(PAGE_BITS);
-                self.body.byte(I32_SHL);
+                self.grow_memory();
                 self.set(results[0]);
             }
             other => panic!("`accepts` must filter unsupported routine `{other}`"),

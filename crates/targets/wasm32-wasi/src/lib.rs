@@ -10,7 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use faun_core::ir::Program;
-use faun_core::targets::{Target, startup_parameters, write_image};
+use faun_core::targets::{Target, write_image};
 
 const I32: u8 = 0x7F;
 const I64: u8 = 0x7E;
@@ -45,10 +45,6 @@ impl Target for Wasm32Wasi {
     /// Each count is one instruction: `i32.popcnt`, `i32.ctz` or `i32.clz`.
     fn counts(&self) -> barb::Counts {
         barb::Counts::ALL
-    }
-
-    fn limits(&self, program: &Program) -> Result<(), String> {
-        startup_parameters(program, self.name())
     }
 
     fn emit(&self, program: &Program) -> Vec<u8> {

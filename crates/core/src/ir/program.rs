@@ -122,19 +122,6 @@ impl Program {
             .map(|parameter| self.name(parameter.name))
     }
 
-    /// Look up the startup value only if the parameter at `at` is named `name`.
-    ///
-    /// # Panics
-    /// If the entry has no body.
-    #[must_use]
-    pub fn entry_parameter(&self, at: usize, name: &str) -> Option<ValueId> {
-        let entry = self.entry();
-        (self.parameter_names(entry).nth(at) == Some(name)).then(|| {
-            let body = self.function(entry).body().expect("the entry has a body");
-            self.values(self.region(body).params)[at]
-        })
-    }
-
     /// Look up a parameter by its signature position.
     ///
     /// # Panics
@@ -450,7 +437,8 @@ impl Program {
         Self::new_with_params(entry, &[])
     }
 
-    /// Targets supply named entry parameters from their startup convention.
+    /// No target passes its entry anything, so only an evaluator can run one that
+    /// takes parameters.
     #[must_use]
     pub fn new_with_params(entry: &str, params: &[(&str, Class)]) -> (Self, FunctionId) {
         let mut program = Self::default();

@@ -14,22 +14,6 @@ use std::path::{Path, PathBuf};
 use crate::ir::natural::{Heap, ReferenceCounts, WordAccess};
 use crate::ir::{Budget, Class, Layout, Op, Program, RegisterShifts, Returns, ValueId};
 
-/// Check that entry parameters match the process startup convention.
-///
-/// # Errors
-/// Names the first parameter that startup cannot supply.
-pub fn startup_parameters(program: &Program, machine: &str) -> Result<(), String> {
-    let entry = program.entry();
-    for (at, name) in program.parameter_names(entry).enumerate() {
-        if ![(0, "argc"), (1, "argv")].contains(&(at, name)) {
-            return Err(format!(
-                "{machine} cannot supply entry parameter {at} `{name}`"
-            ));
-        }
-    }
-    Ok(())
-}
-
 /// Choose speed or size where a build can trade one for the other.
 /// Size builds compare the images with and without a sequence join routine.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,8 +39,9 @@ pub const STREAMS: &[&str] = &[
     "write_out!",
     "read_byte!",
     "grow",
-    "argc",
-    "argv",
+    "argument_count",
+    "argument",
+    "argument_array",
 ];
 
 /// The streams' routines, the generator's and the clocks': what a target
@@ -75,8 +60,9 @@ pub const HOSTED: &[&str] = &[
     "write_out!",
     "read_byte!",
     "grow",
-    "argc",
-    "argv",
+    "argument_count",
+    "argument",
+    "argument_array",
     "random!",
     "getrandom!",
     "clock!",
@@ -102,8 +88,8 @@ pub const WINDOWS: &[&str] = &[
     "getrandom!",
     "clock!",
     "sleep!",
+    "command_unit",
     "command_line",
-    "command_line!",
     "read_console!",
     "console_read!",
 ];
@@ -122,8 +108,9 @@ pub const LINUX: &[&str] = &[
     "write_out!",
     "read_byte!",
     "grow",
-    "argc",
-    "argv",
+    "argument_count",
+    "argument",
+    "argument_array",
     "random!",
     "getrandom!",
     "clock!",
@@ -348,6 +335,11 @@ pub trait Target: fmt::Debug {
             accepts_class(name, word, class)?;
         }
         accepts_externals(self, program)?;
+        if let Some(parameter) = program.parameter_names(program.entry()).next() {
+            return Err(format!(
+                "{name} passes the entry nothing, and it takes `{parameter}`"
+            ));
+        }
         for (op, results) in program
             .functions()
             .iter()

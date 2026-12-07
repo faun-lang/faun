@@ -71,12 +71,6 @@ impl Target for Armv6mMkr1010 {
     }
 
     fn limits(&self, program: &Program) -> Result<(), String> {
-        if let Some(name) = program.parameter_names(program.entry()).next() {
-            return Err(format!(
-                "{} cannot supply entry parameter 0 `{name}`",
-                self.name()
-            ));
-        }
         image::image(program).map(|_| ())
     }
 

@@ -360,8 +360,9 @@ the poller, and `hosts/common.fn` the types. Each of the targets with streams
 declares:
 
 ```
-Host : {passed: Passed}.(
+Host : [Host].(
   args : Host -> List(Str)
+  argument_count : Host -> Nat
   exit! : (Host, U8) -> []
   stdin : Host -> Stdin
   stdout : Host -> Stdout
@@ -881,17 +882,14 @@ An entry's `main!` is `Host -> []`, whether or not it says so: one written
 without a signature is given that one, so its `host` is a `Host` from the
 start and what it asks of it is found on `Host` without importing it.
 
-`Host` is authority carrying what its target passes the program. `host.args` is
-the arguments it was run with as text, its own name first, so
+`Host` is authority and holds nothing. `host.args` is the arguments the program
+was run with as text, its own name first, so
 `host.args.get(1).ok_or("world")` is the first after its name. A program ends
-with an error where it reads `args` and one is not valid text. The arguments as
-the system passed them are `host.passed`, whose type the host module keeps to
-itself. In Barb, `Host` holds its fields itself, `Host(passed: Passed)`, and
-`main!` is the entry as written. A target hands the entry the arguments as C lays them out, a count
-and where their addresses lie, as its startup table says; machine lowering
-makes them the list of strings where the entry begins, once, and only for a
-program that reads them. One that reads only how many there are is handed the
-count alone and makes no list, and one that reads neither is handed nothing.
+with an error where it reads `args` and one is not valid text.
+`host.argument_count` is how many there are, and reads none of them. The system
+provides only that and a byte of an argument, or on Windows a unit of the command
+line, and the rest is Faun in `hosts/arguments.fn` and `hosts/windows.fn`. A
+program that reads no arguments has none of it.
 
 A definition without clauses is one the target provides, by its spelling
 alone. Only the system module may leave one so: written in any other module, as
@@ -899,4 +897,4 @@ a program's own `write!`, it would reach the routine at whatever type it
 claimed, and is refused. `Host` is the authority a program needs to ask for an
 effect, not what orders them: its effects happen in the order they are written.
 Barb keeps the order and number of calls to any bodyless definition whose name
-ends in `!`. A program that never reads `host.args` makes its target produce nothing.
+ends in `!`.

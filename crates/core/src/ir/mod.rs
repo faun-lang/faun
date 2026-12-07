@@ -105,9 +105,8 @@ pub use fit::{Budget, fit};
 pub use high_products::expand_high_products;
 pub use layout::Layout;
 pub use legalize::legalize;
-pub(crate) use lower::Prepared;
 pub use lower::barb_target;
-pub use lower::{BUILD_ARGUMENTS, lower, lower_counting_arguments};
+pub use lower::lower;
 #[cfg(test)]
 pub(crate) use lower::{built, lower_built};
 pub use merge_ifs::merge_ifs;

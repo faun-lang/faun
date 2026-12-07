@@ -83,13 +83,7 @@ mod tests {
             let routines = Routines::builtin().with_word(bits);
             let optimized = faun_core::optimize(program.clone(), &routines);
             let machine = faun_core::lower_to_machine_ir(&optimized, &routines).unwrap();
-            // A program that reads only its argument count is passed only
-            // `argc`, in the entry's frame, as wide as its word.
-            let entry = machine.entry();
-            assert_eq!(machine.parameter_names(entry).collect::<Vec<_>>(), ["argc"]);
-            let body = machine.function(entry).body().unwrap();
-            let argc = machine.values(machine.region(body).params)[0];
-            assert_eq!(machine.class(argc), ir::Class::fixed(bits));
+            assert_eq!(machine.parameter_names(machine.entry()).count(), 0);
             // A status is a byte, so the program reduces the count modulo 256
             // where it requests that, not by whatever the target keeps.
             let rendered = machine.render();

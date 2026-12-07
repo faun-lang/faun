@@ -10,7 +10,7 @@ import system {peek8!, peek16!, peek32!, poke8!, poke16!, poke32!, wait_interrup
 
 export {Host, Led, Timer, Pins, Pin, Pull.*, Input, Output, Source.*, Bus}
 
-Host : {}.(
+Host : [Host].(
   # Stop with `status` and restart the board in its loader, ready for the
   # next program. The status stays in memory, where a test reads it.
   exit! : (Host, U8) -> []

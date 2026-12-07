@@ -23,7 +23,8 @@ type Location = registers::Location<Reg>;
 type Transition = registers::Transition<Reg>;
 
 /// Nothing outside the program calls into it, so no register needs
-/// preserving for a caller. `rbx`, `r11` and `rsp` have their own jobs.
+/// preserving for a caller. `r11` and `rsp` have their own jobs, and `rbx`
+/// is the system's.
 const ALLOCATABLE_REGISTERS: [Reg; 29] = [
     Reg::Rax,
     Reg::Rcx,

@@ -14,4 +14,4 @@ row(at) -> (
 )
 
 main! : Host -> []
-main!(host) -> host.exit!(U8.of_nat(row(host.passed.count() - 1)))
+main!(host) -> host.exit!(U8.of_nat(row(host.argument_count - 1)))

@@ -19,10 +19,6 @@ const DEEPEST: u32 = 129;
 /// three words and a word.
 const SMALLEST_HEAP: u16 = 8;
 
-/// The simulator's table of argument addresses is at most this long, since
-/// the arguments themselves are in one page.
-const ARGUMENT_TABLE: u16 = 256;
-
 /// What the frames of a program take at most.
 #[derive(Clone, Copy, Debug)]
 enum FrameNeeds {
@@ -85,14 +81,9 @@ impl MemorySplit {
 
     /// # Errors
     /// Reports a heap too small to hold anything.
-    pub(crate) fn check(self, program: &Program, machine: Machine) -> Result<(), String> {
-        let table = if program.entry_parameter(0, "argc").is_some() {
-            ARGUMENT_TABLE
-        } else {
-            0
-        };
+    pub(crate) fn check(self, machine: Machine) -> Result<(), String> {
         let room = self.frames_end.saturating_sub(self.heap_start);
-        if self.has_heap && room < SMALLEST_HEAP + table {
+        if self.has_heap && room < SMALLEST_HEAP {
             return Err(format!(
                 "{} has {room} bytes left for the heap after the program and its frames",
                 machine.name()

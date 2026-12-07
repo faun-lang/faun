@@ -8,7 +8,7 @@
 
 import hosts.common {Mode.*, OpenError, ReadError, WriteError, CloseError}
 
-export {Handle, Stream, input, output, errors, longest_read, outcome, is_passing, open!, path, flags, rights, exit!, stop, open_error, read_error, write_error, close_error}
+export {Handle, Stream, input, output, errors, longest_read, outcome, is_passing, open!, path, flags, rights, exit!, stop, argument_count, argument, open_error, read_error, write_error, close_error}
 
 # Something open, by sim65's number for it, until it is closed.
 Handle : [Handle(U16)].(
@@ -43,6 +43,11 @@ exit! : U8 -> []
 # error, as running out of memory would. It is pure, for code that is and has
 # no answer to give.
 stop : List(U8) -> []
+
+# How many arguments the program was run with, its own name first, and the byte
+# at a place in one, which ends with a zero byte. Nothing checks the place.
+argument_count : {} -> Nat
+argument : (Nat, Nat) -> U8
 
 # No error is more than 4095, so an answer that near the top of a word is one.
 outcome : Nat -> Result(Nat, Nat)

@@ -904,13 +904,9 @@ mod tests {
         let mut program = lower_package_to_barb(program, &cx).unwrap();
         barb::test_support::schedule(&mut program);
         let rendered = program.render();
-        // `Host` holds what its target hands the program, `main!` is the entry
-        // as written, and only the system's `exit!` is defined elsewhere. What
+        // `Host` holds nothing, `main!` is the entry as written, and only the system's `exit!` is defined elsewhere. What
         // the machine tier makes of it is the driver's test.
-        assert!(
-            rendered.contains("\nHost = Host(passed: Passed)\n"),
-            "{rendered}"
-        );
+        assert!(rendered.contains("\nHost = Host\n"), "{rendered}");
         assert!(rendered.contains("main!(v0: Host) -> [] ="), "{rendered}");
         assert!(
             rendered.contains("\nexit!(v0: U8) -> [] = <elsewhere>"),

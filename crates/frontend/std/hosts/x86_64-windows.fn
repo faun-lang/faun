@@ -6,22 +6,22 @@ import hosts.streams {Stdin.*, Stdout.*, Stderr.*, Files.*, File, finish!, serve
 import hosts.windows {arguments}
 import hosts.entropy {Entropy.*}
 import hosts.clocks {WallClock.*, Monotonic.*}
-import system {command_line, stop, exit!}
+import system {command_unit, stop, exit!}
 
 export {Host, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, WallClock, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
 
-Host : {}.(
+Host : [Host].(
   # The arguments the program was run with as text, its own name first. The
   # program ends with an error where they are not valid UTF-16.
   args : Host -> List(Str)
-  args(_) -> (
-    # No command line is as long as 65536 bytes.
-    (command, _) = command_line(65536)
-    arguments(command) is (
-      Ok(texts) then texts
-      Err(_) then stop("error: the command line is not valid UTF-16\n".to_utf8())
-    )
+  args(_) -> arguments(units_from(0, [])) is (
+    Ok(texts) then texts
+    Err(_) then stop("error: the command line is not valid UTF-16\n".to_utf8())
   )
+
+  # How many there are.
+  argument_count : Host -> Nat
+  argument_count(host) -> host.args.len()
 
   # Finish with `status`: zero is done, and anything else says what went
   # wrong. A status is a byte, which is all of one every target keeps.
@@ -91,4 +91,12 @@ Host : {}.(
     status = serve_stdin!(input, host.args, app)
     host.exit!(status)
   )
+)
+
+# The units of the command line from `place` on, after `units`, each as two
+# bytes, the less significant first.
+units_from : (Nat, List(U8)) -> List(U8)
+units_from(place, units) -> command_unit(place) is (
+  0 then units
+  unit then units_from(place + 1, units.append(U8.wrap(unit)).append(U8.wrap(unit >> 8)))
 )

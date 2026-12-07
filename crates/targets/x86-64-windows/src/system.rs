@@ -296,7 +296,7 @@ impl Windows {
                 out.asm.mov_sext_imm32(Reg::Rax, NO_MEMORY);
                 out.asm.bind(got);
             }
-            Routine::CommandLine => self.copy_command_line(out),
+            Routine::CommandLine => self.call_import(Import::GetCommandLineW, out),
             Routine::ReadConsole => self.read_console(out),
             Routine::Exit => self.end_process(out),
         }
@@ -547,29 +547,6 @@ impl Windows {
         out.forget_all();
     }
 
-    /// Copies the command line to `rdi`, up to `rsi` bytes, without the zero
-    /// that ends it. Leaves in `rax` how many bytes it copied.
-    fn copy_command_line(&mut self, out: &mut Emitter) {
-        self.call_import(Import::GetCommandLineW, out);
-        out.mov_reg(Reg::R8, Reg::Rax, RegisterWidth::Word);
-        out.asm.xor_self(Reg::Rax);
-        out.forget_all();
-        let copy = out.asm.label();
-        let done = out.asm.label();
-        out.asm.bind(copy);
-        out.asm.alu(Alu::Compare, Reg::Rax, Reg::Rsi, 64);
-        out.asm.jump_if(Condition::NotBelow, done);
-        out.asm.add3(Reg::Rcx, Reg::R8, Some(Reg::Rax), 0);
-        out.asm.load(MemoryWidth::Bits16, Reg::Rdx, Reg::Rcx, 0);
-        out.asm.alu(Alu::Test, Reg::Rdx, Reg::Rdx, 64);
-        out.asm.jump_if(Condition::Equal, done);
-        out.asm.add3(Reg::Rcx, Reg::Rdi, Some(Reg::Rax), 0);
-        out.asm.store(MemoryWidth::Bits16, Reg::Rdx, Reg::Rcx, 0);
-        out.asm.alu_immediate(Alu::Add, Reg::Rax, 2, 64);
-        out.asm.jump(copy);
-        out.asm.bind(done);
-    }
-
     /// Linux keeps the low byte of a status, where Windows keeps 32 bits.
     fn end_process(&mut self, out: &mut Emitter) {
         out.asm.alu_immediate(Alu::And, Reg::Rdi, 0xFF, 64);
@@ -591,13 +568,13 @@ impl Windows {
 impl System for Windows {
     fn number(&self, routine: &str) -> Option<u64> {
         match routine {
-            "command_line!" => Some(COMMAND_LINE),
+            "command_line" => Some(COMMAND_LINE),
             "console_read!" => Some(READ_CONSOLE),
             _ => None,
         }
     }
 
-    fn start(&mut self, uses: ProgramUses, out: &mut Emitter) -> u32 {
+    fn start(&mut self, uses: ProgramUses, out: &mut Emitter) {
         // Windows calls the program, so a return address leaves the stack
         // half aligned. The rest is the room every call needs.
         out.asm.open_frame(5);
@@ -608,7 +585,6 @@ impl System for Windows {
             self.start_console(out);
         }
         out.forget_all();
-        0
     }
 
     fn perform(&mut self, operation: Operation, out: &mut Emitter) {

@@ -70,10 +70,7 @@ fn encodes_successor_chain_as_scalar() {
 fn lowers_constructed_barb_to_native_arithmetic() {
     let barb = programs::two_and_two_in_barb();
     let routines = TARGET.routines();
-    let built = barb::test_support::unoptimized(
-        barb.clone(),
-        &faun_core::ir::barb_target(&barb, &routines),
-    );
+    let built = barb::test_support::unoptimized(barb, &faun_core::ir::barb_target(&routines));
     let machine = faun_core::ir::lower(&built, &routines).expect("a representable program");
     // Recognized addition becomes an instruction; only the entry survives.
     assert_eq!(
@@ -134,7 +131,7 @@ fn wraps_u64_arithmetic() {
 
          main! : Host -> []
          main!(host) -> (
-           n = U64.of_nat(host.passed.count())
+           n = U64.of_nat(host.argument_count)
            state = n * 0x5851f42d4c957f2d + 0x14057b7ef767814f
            below = n - 2
            mixed = (state ^ below) * 0x100000001b3 - state
@@ -166,7 +163,7 @@ fn truncates_nat_conversions_to_low_bits() {
 
          main! : Host -> []
          main!(host) -> (
-           n = (host.passed.count() - 1) * 0x1000000000000000000 + 0xfedcba9876543210 + host.passed.count()
+           n = (host.argument_count - 1) * 0x1000000000000000000 + 0xfedcba9876543210 + host.argument_count
            small = U8.of_nat(n).to_nat() + U16.of_nat(n).to_nat()
            word = U32.of_nat(n).shift_right(24).to_nat() + U64.of_nat(n).shift_right(56).to_nat()
            host.exit!(U8.of_nat(small + word).shift_right(1))
@@ -237,7 +234,7 @@ fn prints_factorial_beyond_machine_width() {
 
          main! : Host -> []
          main!(host) -> (
-           said = host.stdout.write_all!(\"${fact(host.passed.count() + 29, 1)}\\n\".to_utf8())
+           said = host.stdout.write_all!(\"${fact(host.argument_count + 29, 1)}\\n\".to_utf8())
            host.exit!(0)
          )",
     )
@@ -257,11 +254,13 @@ fn prints_factorial_beyond_machine_width() {
 #[test]
 fn preserves_large_frames_across_calls() {
     const ELEMENT_COUNT: u64 = 200;
-    let (mut program, main) = Program::new_with_params("main", &[("argc", Class::Word)]);
+    let (mut program, main) = Program::new("main");
+    let argument_count = TARGET.routines().declare(&mut program, "argument_count");
     let echo = program.declare("echo", &[Class::Word], &[Class::Word]);
     program.define(echo, |b, params| b.ret(&[params[0]]));
-    program.define(main, |b, params| {
-        let argc = params[0];
+    program.define(main, |b, _| {
+        let argc = b.call_one(argument_count, &[]);
+        let argc = b.convert(Class::Word, argc);
         let items: Vec<_> = (1..=ELEMENT_COUNT)
             .map(|at| {
                 let at = b.constant(Class::Word, at);
@@ -301,7 +300,7 @@ fn computes_wide_numbers_using_multiple_words() {
 
          main! : Host -> []
          main!(host) -> (
-           n = host.passed.count() + 70000
+           n = host.argument_count + 70000
            m = n + n
            p = n * 3
            d = p - n
@@ -372,7 +371,7 @@ const ZERO_WIDTH: &str = "import std.host {Host}
 
                           keep_zero! : (Host, Nat) -> Nat
                           keep_zero!(host, n) -> (
-                            observed = host.passed.count()
+                            observed = host.argument_count
                             n
                           )
 
@@ -386,7 +385,7 @@ const ZERO_WIDTH: &str = "import std.host {Host}
 
                           main! : Host -> []
                           main!(host) -> (
-                            count = host.passed.count()
+                            count = host.argument_count
                             first = count.equals(1)
                             z = select_zero!(host, first)
                             host.exit!(U8.of_nat(zero_or_one(first, z)))

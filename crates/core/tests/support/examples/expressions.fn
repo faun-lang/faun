@@ -24,6 +24,6 @@ main!(host) -> (
   eight = four + four
   sixteen = eight + eight
   limit = sixteen + sixteen
-  count = host.passed.count()
+  count = host.argument_count
   finish!(host, below(count, limit), count)
 )

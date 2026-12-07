@@ -3,18 +3,22 @@
 import bounds {Printable}
 import hosts.common {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant, dbg_hidden}
 import hosts.streams {Stdin.*, Stdout.*, Stderr.*, Files.*, File, finish!, serve_stdin!, dbg_shown}
-import hosts.arguments {Passed, argument_texts}
+import hosts.arguments {argument_texts}
 import hosts.entropy {Entropy.*}
 import hosts.clocks {WallClock.*, Monotonic.*}
-import system {exit!}
+import system {argument_count, exit!}
 
 export {Host, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, WallClock, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
 
-Host : {passed: Passed}.(
+Host : [Host].(
   # The arguments the program was run with as text, its own name first. The
   # program ends with an error where one is not UTF-8.
   args : Host -> List(Str)
-  args(host) -> argument_texts(host.passed)
+  args(_) -> argument_texts(0, [])
+
+  # How many there are, which needs none of them to be text.
+  argument_count : Host -> Nat
+  argument_count(_) -> argument_count({})
 
   # Finish with `status`: zero is done, and anything else says what went
   # wrong. A status is a byte, which is all of one every target keeps.

@@ -368,9 +368,11 @@ pub fn doubles_then_reads_the_same_number() -> Program {
 /// count, run as one, is read after every product.
 #[must_use]
 pub fn preserves_host_count() -> Program {
-    let (mut program, main) = Program::new_with_params("main", &[("argc", Class::Word)]);
-    program.define(main, |b, params| {
-        let argc = params[0];
+    let (mut program, main) = Program::new("main");
+    let argument_count =
+        crate::platform::Routines::builtin().declare(&mut program, "argument_count");
+    program.define(main, |b, _| {
+        let argc = b.call_one(argument_count, &[]);
         let two = b.constant(Class::Word, 2);
         let three = b.constant(Class::Word, 3);
         let products: Vec<_> = (0..12).map(|_| b.binary(Binary::Mul, two, three)).collect();

@@ -7,6 +7,12 @@ import std.host {Host, Stdin, Stdout, Stderr, Files, File, Chunk, Mode.*, IoErro
 host_exit! : (Host, U8) -> []
 host_exit!(host, status) -> host.exit!(status)
 
+host_args : Host -> List(Str)
+host_args(host) -> host.args
+
+host_argument_count : Host -> Nat
+host_argument_count(host) -> host.argument_count
+
 host_stdin : Host -> Stdin
 host_stdin(host) -> host.stdin
 

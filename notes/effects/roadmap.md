@@ -8,8 +8,8 @@ fixes worth making now, and the order to add effects in.
 
 The foundation is sound. The hardest pieces already exist:
 
-- **Authority as a value.** `Host` has a private constructor, startup fields
-  are produced only if read, and each target mounts its own host module at
+- **Authority as a value.** `Host` has a private constructor, what a
+  program starts with is read only if asked for, and each target mounts its own host module at
   `std.host`.
 - **Weak primitives in the host, loops in Faun.** Four descriptor routines
   plus `exit!`. `write_all!`, `read_to_end!` and the runners are Faun
@@ -212,7 +212,7 @@ What was proposed:
 
 ### 3. Environment
 
-- **Shape:** a startup value, like `args`. On Linux the environment follows
+- **Shape:** a byte at a time, like `args`. On Linux the environment follows
   `argv` on the startup stack. WASI has `environ_sizes_get` and `environ_get`,
   which mirror its argument calls.
 - **API:** `host.env`, with a pure `get` (see [console.md](console.md)).

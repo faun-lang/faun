@@ -222,10 +222,5 @@ fn matches_native_arithmetic_fixtures() {
             run(&p, p.entry(), &[], bits).unwrap().returned().unwrap(),
             vec![BigUint::from(4u8)]
         );
-        let p = arithmetic::preserves_host_count();
-        assert_eq!(
-            run(&p, p.entry(), &[1], bits).unwrap().returned().unwrap(),
-            vec![BigUint::default()]
-        );
     }
 }

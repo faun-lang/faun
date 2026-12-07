@@ -91,9 +91,8 @@ tiers below through its `test-support` feature, which only their
 dev-dependencies turn on.
 
 The frontend reads a target as a `faun_frontend::Platform`: the name that
-says which host module a program is checked against, and the routines the
-target implements and which routines consume an argument. The
-routines themselves (`faun_core::platform`) are written in machine IR's
+says which host and system modules a program is checked against, and which
+routines consume their first argument. The routines themselves (`faun_core::platform`) are written in machine IR's
 classes and declared into machine programs, so they stay with the machine
 tier, and `faun_driver::platform` reads a frontend's `Platform` off a
 target. The driver depends on no target: the command names the targets
@@ -101,16 +100,14 @@ and every target compiles by the one line the driver runs. A target's
 tests run the whole line with the driver as a dev-dependency.
 
 `faun emit barb FILE`, `faun emit machine FILE` and `faun emit target FILE`
-print each stage. A definition counting a list, compiled for x86-64:
+print each stage. A definition counting a list appears in Barb as
 
 ```text
 count(v0: List<Str>) -> Nat = <length>
-…
-fn f0 main!(argc: 0..18446744073709551615) -> (word) = r0
 ```
 
-Barb recognized `count` as a list's length, and the machine program reads
-only how many arguments there are, so it makes no list of them at all.
+Barb recognized it as a list's length, so machine IR reads the length the list
+holds and walks nothing.
 
 ## Rationale
 

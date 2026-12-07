@@ -20,7 +20,6 @@ use loops::tails;
 use loops::unbounded_callers;
 use loops::written_where_called;
 mod externals;
-use externals::argument_bytes;
 pub use externals::barb_target;
 use externals::byte_element;
 use externals::byte_shaped;
@@ -61,81 +60,11 @@ mod tests;
 /// # Errors
 /// Returns an error if lowering cannot satisfy the target's routine contracts.
 pub fn lower(optimized: &barb::Optimized, routines: &Routines) -> Result<Program, String> {
-    Prepared::new(optimized, routines).build_with_arguments()
-}
-
-/// Tests can lower a shape the optimization schedule would rewrite.
-#[cfg(test)]
-pub(crate) fn lower_built(program: &barb::Program, routines: &Routines) -> Result<Program, String> {
-    lower(&built(program, routines), routines)
-}
-
-#[cfg(test)]
-pub(crate) fn built(program: &barb::Program, routines: &Routines) -> barb::Optimized {
-    barb::test_support::unoptimized(program.clone(), &barb_target(program, routines))
-}
-
-/// Lower a program that needs only the argument count.
-///
-/// # Errors
-/// As [`lower`].
-pub fn lower_counting_arguments(
-    optimized: &barb::Optimized,
-    routines: &Routines,
-) -> Result<Program, String> {
-    Prepared::new(optimized, routines).counted()
-}
-
-/// The symbol detects argument-list construction that survives lowering.
-pub const BUILD_ARGUMENTS: &str = "host.arguments";
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Arguments {
-    Constructed,
-    /// The unused argument list is empty.
-    Counted,
-}
-
-/// Both argument modes reuse optimized Barb and its facts.
-pub(crate) struct Prepared<'a> {
-    program: &'a barb::Program,
-    routines: &'a Routines,
-    facts: &'a barb::Facts,
-}
-
-impl<'a> Prepared<'a> {
-    pub(crate) const fn new(optimized: &'a barb::Optimized, routines: &'a Routines) -> Self {
-        Self {
-            program: optimized.program(),
-            routines,
-            facts: optimized.facts(),
-        }
-    }
-
-    pub(crate) fn build_with_arguments(&self) -> Result<Program, String> {
-        lowered(
-            self.program,
-            self.routines,
-            self.facts,
-            Arguments::Constructed,
-        )
-    }
-
-    pub(crate) fn counted(&self) -> Result<Program, String> {
-        lowered(self.program, self.routines, self.facts, Arguments::Counted)
-    }
-}
-
-fn lowered(
-    program: &barb::Program,
-    routines: &Routines,
-    facts: &barb::Facts,
-    required: Arguments,
-) -> Result<Program, String> {
+    let program = optimized.program();
+    let facts = optimized.facts();
     let entry = program.entry();
     let demand = Demand::discover(program, facts, routines, entry)?;
-    let EntryParameters { params, arguments } =
-        entry_parameters(&demand, entry, routines, required)?;
+    let params = demand.named_params(entry);
     let borrowed = borrow_parameters(&params);
     let (mut machine, main) =
         Program::new_with_params(program.name(program.function(entry).name), &borrowed);
@@ -145,10 +74,10 @@ fn lowered(
     };
     let callees = declare(&demand, routines, &mut machine, entry_ids)?;
     transfer_facts(&mut machine, program, &callees, facts);
-    let bytes = argument_bytes(program, facts, entry, &demand.carries);
 
     let lowering = Lowering {
         floats: routines.floats(),
+        word_bytes: u64::from(routines.word() / 8),
         barb: program,
         facts,
         carries: demand.carries,
@@ -160,7 +89,6 @@ fn lowered(
         looping: std::cell::RefCell::default(),
         round: std::cell::RefCell::default(),
         onward: std::cell::RefCell::default(),
-        arguments: arguments.map(|at| entry_arguments(&mut machine, routines, required, bytes, at)),
     };
     for (id, callee) in program.function_ids().zip(&lowering.callees) {
         if matches!(callee, Callee::Function(_)) && program.function(id).body().is_some() {
@@ -171,20 +99,15 @@ fn lowered(
     Ok(constant_calls::replace_constant_calls(&machine))
 }
 
-fn entry_arguments(
-    machine: &mut Program,
-    routines: &Routines,
-    required: Arguments,
-    bytes: Class,
-    at: usize,
-) -> EntryArguments {
-    let input = match required {
-        Arguments::Constructed => {
-            ArgumentInput::Array(declare_argument_builder(machine, routines, bytes))
-        }
-        Arguments::Counted => ArgumentInput::Count,
-    };
-    EntryArguments { at, input }
+/// Tests can lower a shape the optimization schedule would rewrite.
+#[cfg(test)]
+pub(crate) fn lower_built(program: &barb::Program, routines: &Routines) -> Result<Program, String> {
+    lower(&built(program, routines), routines)
+}
+
+#[cfg(test)]
+pub(crate) fn built(program: &barb::Program, routines: &Routines) -> barb::Optimized {
+    barb::test_support::unoptimized(program.clone(), &barb_target(routines))
 }
 
 fn transfer_facts(
@@ -210,27 +133,10 @@ struct NamedParameter {
     class: Class,
 }
 
-struct EntryParameters {
-    params: Vec<NamedParameter>,
-    arguments: Option<usize>,
-}
-
 #[derive(Clone, Copy)]
 struct FunctionIds {
     source: barb::FnId,
     machine: FunctionId,
-}
-
-#[derive(Clone, Copy)]
-struct EntryArguments {
-    at: usize,
-    input: ArgumentInput,
-}
-
-#[derive(Clone, Copy)]
-enum ArgumentInput {
-    Array(FunctionId),
-    Count,
 }
 
 fn borrow_parameters(params: &[NamedParameter]) -> Vec<(&str, Class)> {
@@ -238,74 +144,6 @@ fn borrow_parameters(params: &[NamedParameter]) -> Vec<(&str, Class)> {
         .iter()
         .map(|param| (param.name.as_str(), param.class))
         .collect()
-}
-
-/// Request the argument array’s address only if the list is used.
-fn entry_parameters(
-    demand: &Demand<'_>,
-    entry: barb::FnId,
-    routines: &Routines,
-    required: Arguments,
-) -> Result<EntryParameters, String> {
-    let mut params = demand.named_params(entry);
-    let arguments = params.windows(3).position(|run| {
-        run == [
-            NamedParameter {
-                name: "passed.0".to_owned(),
-                class: Class::Buffer,
-            },
-            NamedParameter {
-                name: "passed.1".to_owned(),
-                class: Class::Word,
-            },
-            NamedParameter {
-                name: "passed.2".to_owned(),
-                class: Class::Word,
-            },
-        ]
-    });
-    if let Some(at) = arguments {
-        let arguments: &[&str] = match required {
-            Arguments::Constructed => &["argc", "argv"],
-            Arguments::Counted => &["argc"],
-        };
-        let arguments = arguments
-            .iter()
-            .map(|&name| {
-                routines
-                    .startup(name)
-                    .map(|value| NamedParameter {
-                        name: name.to_owned(),
-                        class: value.class,
-                    })
-                    .ok_or_else(|| {
-                        format!("the target does not provide `{name}` to the entry point")
-                    })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        params.splice(at..at + SEQUENCE_LEAVES.len(), arguments);
-    }
-    Ok(EntryParameters { params, arguments })
-}
-
-/// The helper is inert so pruning can remove unused argument construction.
-fn declare_argument_builder(
-    machine: &mut Program,
-    routines: &Routines,
-    bytes: Class,
-) -> FunctionId {
-    let word = u64::from(routines.word() / 8);
-    let constructor = machine.declare(
-        BUILD_ARGUMENTS,
-        &[Class::Word, Class::Address],
-        &SEQUENCE_LEAVES,
-    );
-    machine.define(constructor, |b, args| {
-        let list = Lowering::arguments(b, args[0], args[1], word, bytes);
-        b.ret(&list);
-    });
-    machine.mark_inert(constructor);
-    constructor
 }
 
 #[derive(Clone, Copy)]
@@ -515,7 +353,11 @@ fn declare<'a>(
                     ));
                 }
                 if let Some(built) = &required.built {
-                    let (Built::Put(through) | Built::Read(through) | Built::Stop(through)) = built;
+                    let (Built::Put(through)
+                    | Built::Read(through)
+                    | Built::Argument(through)
+                    | Built::Unit(through)
+                    | Built::Stop(through)) = built;
                     let Some(primitive) = routines.get(through) else {
                         return Err(format!(
                             "the target does not provide `{through}`, which `{outside}` requires"
@@ -526,7 +368,7 @@ fn declare<'a>(
                         built,
                         primitive: match built {
                             Built::Stop(_) => stopping(machine, primitive),
-                            Built::Put(_) | Built::Read(_) => primitive.declare(machine),
+                            _ => primitive.declare(machine),
                         },
                     });
                     continue;
@@ -965,6 +807,7 @@ struct Lowering<'a> {
     /// Whether the machine compares IEEE values itself, so that a float
     /// comparison is one comparison rather than one on bit patterns.
     floats: bool,
+    word_bytes: u64,
     barb: &'a barb::Program,
     facts: &'a barb::Facts,
     carries: Vec<Storage>,
@@ -979,10 +822,6 @@ struct Lowering<'a> {
     looping: std::cell::RefCell<Vec<barb::ExprId>>,
     round: std::cell::RefCell<Vec<Round>>,
     onward: std::cell::RefCell<Vec<barb::ExprId>>,
-    /// Where among the entry's parameters the arguments' count and array
-    /// are, and the routine making the list of strings from them, where the
-    /// program reads the list.
-    arguments: Option<EntryArguments>,
 }
 
 /// Local values, one entry per source local: `None` where it carries nothing.
@@ -1059,7 +898,6 @@ impl Lowering<'_> {
         let Callee::Function(into) = self.callees[id.index()] else {
             unreachable!("only machine functions have bodies to lower");
         };
-        let entry = self.barb.entry() == id;
         let destination = self.return_destination(id);
         if let Some(plan) = self.loop_plan(id, body) {
             let ids = FunctionIds {
@@ -1069,12 +907,7 @@ impl Lowering<'_> {
             self.looped(machine, ids, plan, &destination)?;
         } else {
             machine.try_define(into, |b, params| {
-                let params = if entry {
-                    self.build_entry_arguments(b, params)
-                } else {
-                    params.to_vec()
-                };
-                let result = self.lower_function_result(b, id, body, &params);
+                let result = self.lower_function_result(b, id, body, params);
                 returned(b, result, &destination)
             })?;
         }
@@ -1105,81 +938,6 @@ impl Lowering<'_> {
                 .representation(self.facts.result_bounds(id))
                 .map_or_else(Vec::new, |carried| self.classes(&carried).to_vec()),
         )
-    }
-
-    /// The entry's parameters, with the arguments' count and array made the
-    /// list of strings the program holds.
-    fn build_entry_arguments(&self, b: &mut super::Builder, params: &[ValueId]) -> Vec<ValueId> {
-        let Some(EntryArguments { at, input }) = self.arguments else {
-            return params.to_vec();
-        };
-        // When only the count is read, pruning removes argument-list
-        // construction.
-        let (list, arguments) = match input {
-            ArgumentInput::Array(constructor) => {
-                let list = b.call(constructor, &[params[at], params[at + 1]]);
-                ([list[0], list[1]], 2)
-            }
-            ArgumentInput::Count => {
-                let strings = b.shape(&SEQUENCE_LEAVES);
-                ([b.buffer_empty(strings), b.constant(Class::Word, 0)], 1)
-            }
-        };
-        let mut params = params.to_vec();
-        params.splice(at..at + arguments, [list[0], list[1], params[at]]);
-        params
-    }
-
-    /// Process arguments are zero-terminated strings in an array of addresses.
-    fn arguments(
-        b: &mut super::Builder,
-        count: ValueId,
-        array: ValueId,
-        word: u64,
-        bytes: Class,
-    ) -> [ValueId; 3] {
-        let strings = b.shape(&SEQUENCE_LEAVES);
-        let empty = b.buffer_empty(strings);
-        let none = b.constant(Class::Word, 0);
-        let built = b.loop_(&[empty, none, none], &SEQUENCE_LEAVES, |b, state| {
-            let (buffer, first, len) = (state[0], state[1], state[2]);
-            let done = b.compare(Relation::Equal, len, count);
-            b.exit_if(done, |b| b.break_(&[buffer, first, len]));
-            let one = b.constant(Class::Word, 1);
-            let rest = b.binary(Binary::Sub, count, len);
-            let index = b.binary(Binary::Sub, rest, one);
-            let width = b.constant(Class::Word, word);
-            let offset = b.binary(Binary::Mul, index, width);
-            let base = b.convert(Class::Word, array);
-            let slot = b.binary(Binary::Add, base, offset);
-            let slot = b.convert(Class::Address, slot);
-            let start = b.load(super::Width::Word, slot, super::Offset::Words(0));
-            let start = b.convert(Class::Address, start);
-            let length = Self::terminated(b, start);
-            let text = Self::pushed_bytes(b, start, length, bytes);
-            let [longer, earlier] =
-                b.buffer_push(BufferSlice::new(buffer, first, len), strings, &text);
-            let more = b.binary(Binary::Add, len, one);
-            b.continue_(&[longer, earlier, more]);
-        });
-        [built[0], built[1], built[2]]
-    }
-
-    fn terminated(b: &mut super::Builder, start: ValueId) -> ValueId {
-        let none = b.constant(Class::Word, 0);
-        b.loop_(&[none], &[Class::Word], |b, state| {
-            let len = state[0];
-            let base = b.convert(Class::Word, start);
-            let place = b.binary(Binary::Add, base, len);
-            let place = b.convert(Class::Address, place);
-            let byte = b.load(super::Width::Byte, place, super::Offset::Bytes(0));
-            let zero = b.constant(Class::Word, 0);
-            let ended = b.compare(Relation::Equal, byte, zero);
-            b.exit_if(ended, |b| b.break_(&[len]));
-            let one = b.constant(Class::Word, 1);
-            let more = b.binary(Binary::Add, len, one);
-            b.continue_(&[more]);
-        })[0]
     }
 
     /// The source parameters, as the machine ones hold them. Erased and

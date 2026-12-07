@@ -248,8 +248,7 @@ pub(super) fn extract(
             let entry_inputs = (entry == id).then(|| {
                 params
                     .iter()
-                    .enumerate()
-                    .map(|(at, &ty)| seeds.value(ty, assumed.entry_parameter(at), "the entry"))
+                    .map(|&ty| seeds.value(ty, &super::ExternalValueBounds::Anything, "the entry"))
                     .collect()
             });
             let evaluation = match program.function(id).body() {

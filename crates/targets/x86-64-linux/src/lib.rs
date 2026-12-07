@@ -11,8 +11,8 @@ mod vdso;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use faun_core::ir::{DataId, Program};
-use faun_core::targets::{Favour, SymbolTable, Target, startup_parameters, write_image};
+use faun_core::ir::Program;
+use faun_core::targets::{Favour, SymbolTable, Target, write_image};
 use faun_x86_64::{FramePointers, Options};
 use system::Linux;
 
@@ -62,10 +62,6 @@ impl Target for X86_64Linux {
         faun_x86_64::counts()
     }
 
-    fn limits(&self, program: &Program) -> Result<(), String> {
-        startup_parameters(program, "x86-64-linux")
-    }
-
     fn emit(&self, program: &Program) -> Vec<u8> {
         self.emit_with(program, Favour::Speed, SymbolTable::Omitted)
     }
@@ -78,15 +74,14 @@ impl Target for X86_64Linux {
         } else {
             FramePointers::Omitted
         };
-        let with_slot = vdso_slot(program);
-        let (program, vdso) = with_slot.as_ref().map_or((program, None), |extended| {
-            (&extended.program, Some(extended.slot))
-        });
+        let mut program = program.clone();
+        let mut linux = linux_for(&mut program);
+        let program = &program;
         let options = Options {
             favour,
             frame_pointers,
         };
-        let code = faun_x86_64::generate(program, options, &mut Linux { vdso })
+        let code = faun_x86_64::generate(program, options, &mut linux)
             .expect("accepted machine IR has a valid x86 selected allocation");
         elf::image(&code, program, symbols)
     }
@@ -96,25 +91,19 @@ impl Target for X86_64Linux {
     }
 }
 
-struct ProgramSlot {
-    program: Program,
-    slot: DataId,
+/// The start of a program that reads a clock writes the address of the vDSO's
+/// `clock_gettime` to a word of it, or zero where the kernel mapped none.
+fn linux_for(program: &mut Program) -> Linux {
+    Linux {
+        vdso: calls(program, &["clock!"]).then(|| program.global(&[0; 8])),
+        reads_arguments: calls(program, &["argument_count", "argument_array"]),
+    }
 }
 
-/// The program's start writes the address of the vDSO's `clock_gettime` to
-/// the slot, or zero where the kernel mapped no vDSO or it has none.
-fn vdso_slot(program: &Program) -> Option<ProgramSlot> {
-    let reads_a_clock = program
+fn calls(program: &Program, routines: &[&str]) -> bool {
+    program
         .functions()
         .iter()
         .filter_map(faun_core::ir::Function::external)
-        .any(|symbol| program.name(symbol) == "clock!");
-    reads_a_clock.then(|| {
-        let mut extended = program.clone();
-        let slot = extended.global(&[0; 8]);
-        ProgramSlot {
-            program: extended,
-            slot,
-        }
-    })
+        .any(|symbol| routines.contains(&program.name(symbol)))
 }

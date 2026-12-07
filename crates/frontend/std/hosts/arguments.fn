@@ -1,21 +1,24 @@
-# The arguments a target passes a program as separate strings of bytes.
+# The arguments a system passes as separate strings of bytes.
 
-import system {stop}
+import system {argument_count, argument, stop}
 
-export {Passed, argument_texts}
+export {argument_texts}
 
-Passed : [Passed(List(List(U8)))].(
-  # How many there are, which needs none of them to be text.
-  count : Passed -> Nat
-  count(Passed(arguments)) -> arguments.len()
-)
+# Each argument from `at` on as text, after `texts`. The program ends with an
+# error where one is not.
+argument_texts : (Nat, List(Str)) -> List(Str)
+argument_texts(at, texts) if at >= argument_count({}) -> texts
+argument_texts(at, texts) -> argument_texts(at + 1, texts.append(text(bytes_from(at, 0, []))))
 
-# Each argument as text. The program ends with an error where one is not.
-argument_texts : Passed -> List(Str)
-argument_texts(Passed(arguments)) -> arguments.map(argument_text)
-
-argument_text : List(U8) -> Str
-argument_text(argument) -> Str.from_utf8(argument) is (
+text : List(U8) -> Str
+text(argument) -> Str.from_utf8(argument) is (
   Ok(text) then text
   Err(_) then stop("error: this argument is not valid UTF-8: ".to_utf8().concat(argument).append(10))
+)
+
+# The bytes of an argument from `place` on, after `bytes`.
+bytes_from : (Nat, Nat, List(U8)) -> List(U8)
+bytes_from(at, place, bytes) -> argument(at, place) is (
+  0 then bytes
+  byte then bytes_from(at, place + 1, bytes.append(byte))
 )
