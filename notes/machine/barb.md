@@ -3,8 +3,7 @@
 Barb is Faun's main IR. It stands where GHC's Core does, between the
 frontend and machine lowering, and it is smaller: first-order, monomorphic
 and in A-normal form, with no lambdas, type abstraction or laziness. Its
-[README](../../crates/barb/README.md) is the contract, and the code is in
-`crates/barb/src`. This note owns the reasons for its shape that
+[README](../../crates/barb/README.md) is the contract. This note owns the reasons for its shape that
 [architecture](architecture.md#rationale) does not: architecture owns why
 the core is first-order ANF, why it is monomorphic, and why a definition is
 recognized by shape and never by name.
@@ -22,19 +21,19 @@ is an effect, and keeps its order, its count and its path.
 
 ## The schedule
 
-`optimize` runs a fixed list of stages once, with no switches. The stages
-shape the program, remove list work, fold what is known, tidy up, and then
-split counted walks for the target's word
-([ranges](ranges.md#why-copy-a-counted-walk)). The source lists them.
+The optimizer runs a fixed list of stages once, with no switches. The
+stages shape the program, remove list work, fold what is known, tidy up,
+and then split counted walks for the target's word
+([ranges](ranges.md#why-copy-a-counted-walk)).
 
 What a program gains from the list work:
 
-- A list built by one walk and read once by another is never built.
-  `List.range(n).fold(...)` is one loop that counts up, and so is
-  `xs.zip(ys).map(f).sum()`.
+- A list built by one walk and read once by another is never built. A
+  fold of a range is one loop that counts up, and so is a sum of a map of
+  a zip.
 - A list that a counting walk builds, read only by position and by length,
-  is never built. `xs.get(i)` of `List.range(n).map(f)` is `f` evaluated at
-  `i`.
+  is never built. Reading position `i` of a mapped range evaluates the
+  mapped function at `i`.
 - A list literal that is only compared is never built. `key == [grey]`
   compares the key's element.
 - A definition that takes nothing and does work is evaluated once
