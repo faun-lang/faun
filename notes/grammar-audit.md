@@ -1,106 +1,76 @@
 # Grammar audit
 
-As of 2026-10-09, after `is`, arms, leaving lines, loops and the prefix
-rule went in. The question: does the grammar stay simple, unambiguous and
-LL(1), with no edge cases a reader trips on? Since 2026-11-10 there are no
-loops ([iteration](iteration.md)): `do`, `continue` and
-`break` are gone, and with them the lines below that name them.
+An audit of 2026-10-09 asked whether the grammar stays simple, unambiguous
+and LL(1), with no edge case that a reader trips on. This is what it found
+that still holds, checked against the compiler on 2026-12-07. The grammar
+is `crates/syntax/src/grammar.ebnf`, and the rules on spacing are owned by
+[syntax](forms/syntax.md).
 
 ## What holds
 
-- **LL(1).** `grammar.ebnf` is checked LL(1), every rule used, by the
-  `ebnf` tests, which also check that it reads and rejects what the parser
-  does on each probe.
+- **The grammar is LL(1).** A test checks that, that every rule is used,
+  and that the grammar accepts and rejects what the parser does.
 - **Space never chooses between two readings.** It decides only whether a
-  spelling is valid: what binds touches what it binds, and infix stands
-  apart. A call's `(`, `.`, `..`, `.*`, `?`, a prefix `-` or `!`, a rest's
-  `*` and a pattern's `==` touch; `f (x)`, `x .y`, `x -3`, `! x`, `[a, *
-  rest]`, `a *b` and `a ==b` are rejected, each saying how to write it.
-- **Every construct puts a word between its head and its body:** `->` a
-  clause's and an arm's, `then` and `else` a branch's, `do` a loop's, and
-  the leave itself a leaving line's.
-- **A body leaves only by a leaving line,** `if c return x` or `c else
-  return x`, and `return`, `continue` and `break` stand nowhere else.
+  spelling is valid. `f (x)`, `x .y`, `x -3`, `! x`, `[a, * rest]`, `a *b`
+  and `a ==b` are each rejected with a message that says what to write.
+- **Every construct puts a word between its head and its body:** `->` for
+  a clause, `then` for a condition and for an arm, and `return` for a line
+  that returns early.
+- **A token with several readings is decided by its position or the next
+  token,** never by context that the parser cannot see. `(` is a call where
+  it touches an operand. `|` is a lambda's bar only where an argument
+  begins, and alternatives in a test are parenthesized. `-` and `*` are
+  prefixes only where they touch what they take.
+- **A line beginning with `if` after a condition's result is the next
+  condition.** A value is not finished before its `else`, and no pattern
+  begins with `if`.
 
-## Tokens read more than one way
+## What the grammar leaves to a later check
 
-Each is decided by position or the next token, never by context the parser
-cannot see.
+The grammar accepts each of these, and a check after parsing rejects it
+with a message of its own:
 
-- **`(`:** a call, a group, a tuple, a block, or arms. Touching an
-  operand, a call; otherwise the token after its first line says which.
-- **`if`:** a choice of values, a clause's guard, an arm's guard, each with
-  any number of conditions, or a leaving line. Where it stands, and for a
-  leaving line the `return` after a first condition with no `else`.
-- **`else`:** the ternary's, or a line's. A ternary takes its own, so the
-  next is the line's.
-- **`|`:** the `Bool` or, pattern alternatives, a lambda's bars. A lambda
-  only opens an argument, and alternatives in a test are parenthesized.
-- **`-`:** negation, or subtraction. Touching its operand, or with a value
-  before it.
-- **`*`:** multiplication, or a list's or record's rest. A rest only begins
-  an element, touching what it takes.
-- **`==`:** a comparison, or a pattern's `==name`, which only begins an
-  operand.
-- **`is`:** a test, or inside a pattern the whole and its parts.
-- **`->`:** a clause's or a function type's: where it stands.
+- What only a pattern may contain, such as `_`, a range or `==name`, where
+  a line is not a pattern.
+- Arms anywhere but after `is`.
+- A binding or a line that returns early as a tuple's member or an arm's
+  pattern.
+- An `is` tested again or compared, an `if` as an operand without
+  parentheses, `expect` in a body, and a one-member tuple.
 
-## Line breaks
+## Rationale
 
-A line break ends a line, at line level (outside brackets but a block's `(`
-and a method block's `.(`), where the token before can end a line and the
-one after cannot continue one. A line ending in an operator, `=`, `->`, a
-comma or an opening bracket runs on; so does one followed by a line
-beginning with a closing bracket, `.`, `?`, `->`, `then`, `else`, `where` or
-a spaced infix operator.
+### Why does `|` keep three readings?
 
-- **`if` at the start of a line** continues the clause above as its guard
-  where items are written, and begins an `if` in a block. The lexer reads
-  this from the bracket it is in. It is context, but a block holds no
-  clauses, so the two never meet. After a condition's result in a block or
-  among arms, a line beginning `if` is the next condition: a value is not
-  finished before its `else`, and no pattern begins with `if`.
+`|` is the `Bool` or, a pattern's alternatives and a lambda's bars. Each is
+decided by position, but a reader learns three. Word operators, `and` and
+`or`, would leave `|` to alternatives. They were declined because every
+`Bool` expression would change. The cost is that alternatives in a test
+need parentheses: `a is (True | False)`.
 
-## Told after parsing, not by the grammar
+### Why does a line beginning with a ternary take no `else`?
 
-- **What only a pattern holds,** `_`, a range, `==name`, a list's end: read
-  as expressions, rejected where a line says they are not a pattern.
-- **Arms only after `is`.**
-- **`continue` and `break` only in a loop's body.**
-- **A block's last line is its answer.** A block's lines and a loop's
-  body's are one rule; where the last is a binding, a leaving line or a
-  loop, a block returns `{}` where the round would go on (2026-10-18;
-  until then it was rejected).
-- **A tuple's member and an arm's pattern are values.** A parenthesis's
-  first line is any block line; a binding, a leaving line or a loop before
-  a `,` or `->` is rejected.
-- **The parser's own refusals** beyond the grammar: an `is` tested again or
-  compared, an `if` as an operand, `expect` in a body, a one-member tuple,
-  a block never closed.
+`if a then b else c else return 0` parsed, with two `else`s that meant two
+things. It is rejected, and the message says to write `(if a then b else c)
+else return 0`. The grammar got smaller for it.
 
-## Findings
+## History
 
-1. **`*` was not held to the prefix rule:** `[a, * rest]` was accepted,
-   and `[a *b]` read as `a * b`, though it looks like a rest. Resolved
-   2026-10-09: a rest touches what it takes, as a prefix `-` does, and `a
-   *b` is rejected.
-2. **`if a then b else c else return 0`** parsed, as a ternary on a line
-   whose `else` leaves, two `else`s meaning two things. Resolved
-   2026-10-10 in the grammar, which got smaller: a line beginning with a
-   ternary takes no `=` and no `else`, and `(if a then b else c) else
-   return 0` says it. A binding's `else`, `w = if x then y else z else
-   return 0`, is rejected with a message of its own.
-3. **Three readings of `|`.** Each is decided by position, but a reader
-   learns three. Word operators, `and` and `or`, would free `|` for
-   alternatives; the conditions draft considered and declined them, since
-   every `Bool` expression would change.
-4. **Paired rules.** `operand` and `untyped-operand`, `primary` and
-   `untyped-primary`, differed only in a type's name, which begins a type's
-   line at the top level. Resolved 2026-10-13: a line begins with the name
-   it defines and its arguments, as every program wrote it, so the copies
-   went and `(f) = 3`, read before as defining `f`, is rejected.
-5. **`clause` and `arm-tail`** were one rule written twice. Resolved
-   2026-10-10: an arm is an expression and a clause.
+- **2026-12-07:** conditions are written one way, so a guard no longer has
+  a `->` and a value no `else if`
+  ([pattern matching](forms/pattern-matching.md#conditions)).
+- **2026-11-10:** loops were removed, and with them `do`, `continue` and
+  `break` ([iteration](iteration.md)).
+- **2026-10-13:** a line begins with the name it defines, so `(f) = 3` is
+  rejected and the grammar's paired rules for a typed and an untyped
+  operand were merged.
+- **2026-10-10:** an arm is an expression and a clause, where it was a rule
+  written twice.
+- **2026-10-09:** a rest's `*` must touch what it takes. Before, `[a *b]`
+  was read as `a * b`.
 
-What reads but is better written another way, `!!c` or `((x))`, is a
-linter's to flag: see [lints](lints.md).
+## Related
+
+- [Syntax](forms/syntax.md): the grammar's goals, commas and spacing
+- [Lints](lints.md): what is accepted but better written another way, such
+  as `!!c` or `((x))`
