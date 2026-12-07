@@ -1,19 +1,20 @@
-//! Select ROL when the low and high parts of a shifted word are rejoined.
-//! Track uses across region boundaries so any separately read part survives.
+//! Selects ROL when the low and high parts of a shifted word are rejoined.
+//!
+//! Uses are tracked across region boundaries so that a part read separately
+//! survives.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use crate::WORD_BITS;
-use faun_core::ir::{Binary, Direction, Function, Op, Program, ValueId};
+use super::{Binary, Direction, Function, Op, Program, ValueId};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Count {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Count {
     Immediate(u8),
     Register(ValueId),
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct Rotate {
+#[derive(Clone, Copy, Debug)]
+pub struct Rotate {
     pub value: ValueId,
     pub bits: u16,
     pub count: Count,
@@ -46,14 +47,14 @@ struct Shifted {
     count: Count,
 }
 
-#[derive(Default)]
-pub(super) struct Plan {
+#[derive(Debug, Default)]
+pub struct Plan {
     pub roots: HashMap<ValueId, Rotate>,
     pub omitted: HashSet<ValueId>,
 }
 
 impl Plan {
-    pub(super) fn new(program: &Program) -> Self {
+    pub fn new(program: &Program, word_bits: u16) -> Self {
         let mut defs = vec![None; program.values_count()];
         let mut joins = Vec::new();
         for body in program.functions().iter().filter_map(Function::body) {
@@ -74,6 +75,7 @@ impl Plan {
         let shapes = Shapes {
             program,
             defs: &defs,
+            word_bits,
         };
         let mut plan = Self::default();
         for Join {
@@ -111,7 +113,7 @@ impl Plan {
             if uses[value.index()] == 0
                 && let Some(op) = defs[value.index()]
             {
-                // Only these ops can become newly dead in a matched expression.
+                // Only these intermediates of a match become newly dead.
                 if matches!(
                     op,
                     Op::Constant { .. }
@@ -133,6 +135,7 @@ impl Plan {
 struct Shapes<'a> {
     program: &'a Program,
     defs: &'a [Option<&'a Op>],
+    word_bits: u16,
 }
 
 impl Shapes<'_> {
@@ -141,13 +144,13 @@ impl Shapes<'_> {
     }
 
     fn bits(&self, value: ValueId) -> u16 {
-        self.program.class(value).bits(WORD_BITS)
+        self.program.class(value).bits(self.word_bits)
     }
 
     fn high_part(&self, high: ValueId) -> Option<HighPart> {
         let (high_shift, kept) = match self.op(high) {
             Some(Op::Convert { value }) => (value, self.bits(high)),
-            _ => (high, WORD_BITS),
+            _ => (high, self.word_bits),
         };
         let Op::Shift {
             direction: Direction::Down,
@@ -163,7 +166,9 @@ impl Shapes<'_> {
         })
     }
 
-    /// The low and high parts have disjoint bits, so XOR and OR agree.
+    /// Matches `low_w(x << n) + ((x << n) >> w)` or complementary shifts.
+    ///
+    /// The parts have disjoint bits, so XOR and OR agree.
     fn join(&self, low: ValueId, high: ValueId) -> Option<Rotate> {
         let HighPart {
             value: moved,
@@ -186,7 +191,7 @@ impl Shapes<'_> {
         if self.bits(value) > bits {
             return None;
         }
-        if by == bits && bits < WORD_BITS {
+        if by == bits && bits < self.word_bits {
             if self.shifted(moved)? != shift {
                 return None;
             }
@@ -195,8 +200,8 @@ impl Shapes<'_> {
         {
             return None;
         }
-        // A boundary may transmit any value fitting its class width, even
-        // where its inferred range has a tighter upper endpoint.
+        // A boundary may pass any value that fits its class width, even
+        // where its inferred range has a tighter upper bound.
         let bounded = match count {
             Count::Immediate(n) => u16::from(n) < bits,
             Count::Register(n) => self.bits(n) <= u16::try_from(bits.ilog2()).ok()?,
@@ -252,7 +257,7 @@ impl Shapes<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use faun_core::ir::Class;
+    use crate::ir::Class;
 
     /// The shared shift is not omitted because `main` also returns it.
     #[test]
@@ -294,7 +299,7 @@ mod tests {
             shared = Some(moved);
             b.ret(&[moved]);
         });
-        let plan = Plan::new(&p);
+        let plan = Plan::new(&p, 64);
         for (at, result) in joins.iter().enumerate() {
             assert_eq!(plan.roots.contains_key(result), at < 3);
         }

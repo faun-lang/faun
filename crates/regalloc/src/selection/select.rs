@@ -1,0 +1,1158 @@
+//! One selector for the targets with a register file: it flattens machine
+//! IR's regions into blocks and edges and selects an instruction for each
+//! operation. A target says what differs through [`Machine`]: its registers,
+//! its calling convention, the calls it makes outside the program and how it
+//! forms an address.
+
+use barb::index::{Pool, Range};
+use faun_core::ir::natural::Run;
+use faun_core::ir::{
+    Binary, Class, Direction, Exit, FunctionId, Offset, Op as SourceOp, Program, RegionId,
+    Relation, Terminator as SourceTerminator, ValueId, word_rotates as rotates,
+};
+
+use super::{BlockDraft, Draft, Function, Immediate, Inst, Opcode, append};
+use crate::FunctionId as Owner;
+use crate::registers::{
+    Block, BlockId, Constraint, InstId, OperandSpec, Role, Terminator, Timing, VReg,
+};
+use crate::{RegSet, Register};
+
+/// What a target tells the selector of itself.
+pub trait Machine: Sized {
+    type Reg: Register;
+    /// The opcodes only this target selects.
+    type Extra: Copy + Eq + core::fmt::Debug;
+
+    /// Starts each error the selector reports.
+    const NAME: &'static str;
+    const WORD_BITS: u16;
+    /// How many of a call's arguments travel in registers.
+    const ARG_COUNT: usize;
+    const RESULT_REGISTERS: &'static [Self::Reg];
+    /// Where the program's entry returns its exit status.
+    const EXIT_REGISTER: &'static [Self::Reg];
+    const GPRS: RegSet;
+    const SCALARS: RegSet;
+
+    fn abi_register(at: usize) -> Option<Self::Reg>;
+
+    /// Selects a call of the routine `name`, which the program does not
+    /// define.
+    ///
+    /// # Errors
+    /// Where the target has no instruction for the routine.
+    fn external(
+        selector: &mut Selector<'_, Self>,
+        block: BlockId,
+        name: &str,
+        result: Option<ValueId>,
+        args: &[ValueId],
+    ) -> Result<(), String>;
+
+    /// The base register and offset a load or store reads `base` and
+    /// `offset` as, `indexed` where it adds an index register too.
+    fn memory_base(
+        selector: &mut Selector<'_, Self>,
+        base: ValueId,
+        offset: Offset,
+        indexed: bool,
+    ) -> (VReg, Offset) {
+        let _ = indexed;
+        (selector.vreg(base), offset)
+    }
+
+    /// Called as each value is defined, by an instruction or as a block's
+    /// parameter.
+    fn defined(&mut self, value: VReg, block: BlockId, by: Option<InstId>) {
+        let _ = (value, block, by);
+    }
+
+    /// Called once every block is selected, before edges are threaded, which
+    /// renumbers the blocks, and constants rematerialized.
+    fn drafted(selector: &mut Selector<'_, Self>) {
+        let _ = selector;
+    }
+}
+
+/// What [`select`] returns: the selected program, and the target with
+/// whatever it noted of the program on the way.
+#[derive(Debug)]
+pub struct Selection<M: Machine> {
+    pub selected: Selected<M::Extra, M::Reg>,
+    pub machine: M,
+}
+
+#[derive(Debug)]
+pub struct Selector<'a, M: Machine> {
+    pub source: &'a Program,
+    pub machine: M,
+    pub draft: Draft<M::Extra, M::Reg>,
+    /// The block before the outermost loop each block is in, by block.
+    pub preheaders: Vec<Option<BlockId>>,
+    indexed: Indexed,
+    rotates: rotates::Plan,
+    /// An entry is true where an enclosing comparison has already bounded
+    /// the conversion.
+    whole: Vec<bool>,
+    /// A conversion that changes no bit reads as the value it converts, so
+    /// nothing is emitted for it.
+    forwarded: Vec<Option<ValueId>>,
+    passed_to_blocks: Vec<bool>,
+}
+
+/// The IR compares values stored at different widths as numbers, and the
+/// narrower one is zero above its width; at the narrower width, only the
+/// low bits of the wider would be compared.
+fn compared_bits(widths: &[u16], left: ValueId, right: ValueId) -> u16 {
+    widths[left.index()].max(widths[right.index()])
+}
+
+/// A comparison of a narrow value with a constant word that fits it then
+/// runs at the narrow width.
+fn narrow_constants(source: &Program, widths: &mut [u16]) {
+    for function in source.functions() {
+        let Some(body) = function.body() else {
+            continue;
+        };
+        for (op, results) in source.walk_within(body) {
+            if let (SourceOp::Constant { value }, [result]) = (op, results) {
+                let bits = u16::try_from(u64::BITS - value.leading_zeros())
+                    .expect("a word's bits fit sixteen");
+                widths[result.index()] = widths[result.index()].min(bits);
+            }
+        }
+    }
+}
+
+/// A block parameter is stored no wider than its class, so a value passed to
+/// it must be no wider either; there, a conversion that narrows a value that
+/// already fits still stores it at the narrower width.
+fn passed_to_blocks(source: &Program) -> Vec<bool> {
+    let mut passed = vec![false; source.values_count()];
+    let mut mark_passed = |values: &[ValueId]| {
+        for value in values {
+            passed[value.index()] = true;
+        }
+    };
+    let mut regions = Vec::new();
+    for function in source.functions() {
+        let Some(body) = function.body() else {
+            continue;
+        };
+        regions.push(body);
+        for (op, _) in source.walk_within(body) {
+            match *op {
+                SourceOp::If {
+                    then_region,
+                    else_region,
+                    ..
+                } => regions.extend([then_region, else_region]),
+                SourceOp::Loop { initial, body } => {
+                    mark_passed(source.values(initial));
+                    regions.push(body);
+                }
+                _ => {}
+            }
+        }
+    }
+    for region in regions {
+        if let Some(terminator) = source.region(region).terminator
+            && terminator.exit != Exit::Return
+        {
+            mark_passed(source.values(terminator.values));
+        }
+    }
+    passed
+}
+
+#[must_use]
+pub fn vreg(value: ValueId) -> VReg {
+    VReg::at(value.index())
+}
+
+#[must_use]
+pub fn owner_of(id: FunctionId) -> Owner {
+    Owner::at(id.index())
+}
+
+#[must_use]
+pub fn source_function(owner: Owner) -> FunctionId {
+    FunctionId::at(owner.index())
+}
+
+#[derive(Debug)]
+pub struct Selected<X, R: 'static> {
+    pub widths: Vec<u16>,
+    pub operands: Vec<VReg>,
+    pub instructions: Pool<InstId, Inst<X>>,
+    pub order: Vec<InstId>,
+    pub block_params: Vec<VReg>,
+    pub block_param_specs: Vec<OperandSpec<R>>,
+    pub blocks: Pool<BlockId, Block<R>>,
+    pub functions: Vec<Function>,
+}
+
+impl<X: Copy + Eq, R> Selected<X, R> {
+    /// Whether each block calls a function whose `cold` flag is set.
+    #[must_use]
+    pub fn rare_blocks(&self) -> Vec<bool> {
+        let cold: Vec<Owner> = self
+            .functions
+            .iter()
+            .filter(|function| function.cold)
+            .map(|function| function.source)
+            .collect();
+        self.blocks
+            .iter()
+            .map(|block| {
+                self.order[block.instructions.range()].iter().any(|&id| {
+                    let inst = self.instructions[id];
+                    matches!(
+                        (inst.opcode, inst.immediate),
+                        (Opcode::Call, Immediate::Function(callee)) if cold.contains(&owner_of(callee))
+                    )
+                })
+            })
+            .collect()
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Flow {
+    join: Option<BlockId>,
+    repeat: Option<BlockId>,
+    exit: Option<BlockId>,
+    /// The block before the outermost loop this is in.
+    preheader: Option<BlockId>,
+}
+
+/// Loads and stores add these address sums themselves, so none is computed.
+///
+/// An address scales its index by 1, 2, 4 or 8 before it adds it.
+#[derive(Debug)]
+struct Indexed {
+    addresses: rustc_hash::FxHashMap<ValueId, ScaledSum>,
+    absorbed: rustc_hash::FxHashSet<ValueId>,
+}
+
+/// An address that is `base` plus `index` shifted up by `scale`.
+#[derive(Clone, Copy, Debug)]
+struct ScaledSum {
+    base: ValueId,
+    index: ValueId,
+    scale: u8,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct AddressParts {
+    base: ValueId,
+    index: Option<ValueId>,
+    scale: u8,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SummedAddress {
+    address: ValueId,
+    sum: ValueId,
+    left: ValueId,
+    right: ValueId,
+}
+
+#[derive(Default)]
+struct Reads {
+    sums: rustc_hash::FxHashMap<ValueId, (ValueId, ValueId)>,
+    converted: rustc_hash::FxHashMap<ValueId, ValueId>,
+    /// Contains only shifts small enough for an address to scale by.
+    shifted: rustc_hash::FxHashMap<ValueId, (ValueId, u8)>,
+    addresses: Vec<ValueId>,
+}
+
+impl Indexed {
+    fn of(source: &Program) -> Self {
+        let uses = source.use_counts();
+        let read = Self::read(source);
+        let mut found = Self {
+            addresses: rustc_hash::FxHashMap::default(),
+            absorbed: rustc_hash::FxHashSet::default(),
+        };
+        let sums = found.sums(source, &read, &uses);
+        // A shift is folded only if every sum that reads it scales it in an
+        // address. Otherwise it is computed anyway, and the address adds it
+        // unscaled.
+        let scaled = Self::scaled(&read, &sums);
+        let folded = |value: ValueId| scaled.get(&value) == Some(&uses[value.index()]);
+        for SummedAddress {
+            address,
+            sum,
+            left,
+            right,
+        } in sums
+        {
+            let (base, shift) = match (folded(left), folded(right)) {
+                (_, true) => (left, right),
+                (true, false) => (right, left),
+                (false, false) => {
+                    found.addresses.insert(
+                        address,
+                        ScaledSum {
+                            base: left,
+                            index: right,
+                            scale: 0,
+                        },
+                    );
+                    found.absorbed.extend([sum, address]);
+                    continue;
+                }
+            };
+            let (index, scale) = read.shifted[&shift];
+            found
+                .addresses
+                .insert(address, ScaledSum { base, index, scale });
+            found.absorbed.extend([sum, address, shift]);
+        }
+        found
+    }
+
+    fn scaled(read: &Reads, sums: &[SummedAddress]) -> rustc_hash::FxHashMap<ValueId, usize> {
+        let shift = |left: ValueId, right: ValueId| {
+            [right, left]
+                .into_iter()
+                .find(|value| read.shifted.contains_key(value))
+        };
+        let mut scaled = rustc_hash::FxHashMap::<ValueId, usize>::default();
+        for summed in sums {
+            if let Some(value) = shift(summed.left, summed.right) {
+                *scaled.entry(value).or_default() += 1;
+            }
+        }
+        scaled
+    }
+
+    fn sums(&mut self, source: &Program, read: &Reads, uses: &[usize]) -> Vec<SummedAddress> {
+        let once = |value: ValueId| uses[value.index()] == 1;
+        // Each load or store computes a shared address itself, as long as
+        // nothing else reads it.
+        let mut times = rustc_hash::FxHashMap::<ValueId, usize>::default();
+        for &address in &read.addresses {
+            *times.entry(address).or_default() += 1;
+        }
+        let mut sums = Vec::new();
+        for (address, times) in times {
+            if uses[address.index()] != times {
+                continue;
+            }
+            let Some(&sum) = read.converted.get(&address) else {
+                continue;
+            };
+            let Some(&(left, right)) = read.sums.get(&sum).filter(|_| once(sum)) else {
+                continue;
+            };
+            let mut unconvert = |value: ValueId| match read.converted.get(&value) {
+                Some(&inner) if Self::is_free_conversion(source, value, inner) => {
+                    if once(value) {
+                        self.absorbed.insert(value);
+                    }
+                    inner
+                }
+                _ => value,
+            };
+            sums.push(SummedAddress {
+                address,
+                sum,
+                left: unconvert(left),
+                right: unconvert(right),
+            });
+        }
+        sums
+    }
+
+    fn address(&self, address: ValueId) -> AddressParts {
+        match self.addresses.get(&address) {
+            Some(&ScaledSum { base, index, scale }) => AddressParts {
+                base,
+                index: Some(index),
+                scale,
+            },
+            None => AddressParts {
+                base: address,
+                index: None,
+                scale: 0,
+            },
+        }
+    }
+
+    /// When the word is added to, the address can be read in its place. A
+    /// conversion of its own would need its own register, copied from the
+    /// address's register wherever the address stays live.
+    fn is_free_conversion(source: &Program, value: ValueId, inner: ValueId) -> bool {
+        source.class(value) == Class::Word && source.class(inner) == Class::Address
+    }
+
+    fn read(source: &Program) -> Reads {
+        let mut read = Reads::default();
+        for function in source.functions() {
+            let Some(body) = function.body() else {
+                continue;
+            };
+            for (op, results) in source.walk_within(body) {
+                match (op, results) {
+                    (
+                        &SourceOp::Binary {
+                            op: Binary::Add,
+                            left,
+                            right,
+                        },
+                        &[sum],
+                    ) => {
+                        read.sums.insert(sum, (left, right));
+                    }
+                    (&SourceOp::Convert { value }, &[result]) => {
+                        read.converted.insert(result, value);
+                    }
+                    (
+                        &SourceOp::Shift {
+                            direction: Direction::Up,
+                            value,
+                            by: by @ 0..=3,
+                        },
+                        &[result],
+                    ) => {
+                        read.shifted
+                            .insert(result, (value, u8::try_from(by).unwrap_or(0)));
+                    }
+                    (&(SourceOp::Load { address, .. } | SourceOp::Store { address, .. }), _) => {
+                        read.addresses.push(address);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        read
+    }
+}
+
+/// Selects every function of `source` for the machine `M`.
+///
+/// # Errors
+/// Where `source` holds what legalization should have removed, or calls a
+/// routine the target has no instruction for.
+pub fn select<M: Machine>(source: &Program, machine: M) -> Result<Selection<M>, String> {
+    let mut selector = Selector::new(source, machine)?;
+    let entry = source.entry();
+    let rest = (0..source.functions().len())
+        .map(FunctionId::at)
+        .filter(|&id| id != entry);
+    for source_id in std::iter::once(entry).chain(rest) {
+        let function = source.function(source_id);
+        let Some(body) = function.body() else {
+            continue;
+        };
+        let params = source.values(source.region(body).params);
+        let first = if source_id == entry {
+            selector.block(owner_of(source_id), &[])
+        } else {
+            selector.function_entry(owner_of(source_id), params)?
+        };
+        let result_registers = if source_id == entry {
+            M::EXIT_REGISTER
+        } else {
+            M::RESULT_REGISTERS
+        };
+        selector.draft.functions.push(Function {
+            source: owner_of(source_id),
+            entry: first,
+            stack_params: params.len().saturating_sub(M::ARG_COUNT),
+            stack_results: (function.returns.classes().len())
+                .saturating_sub(result_registers.len()),
+            cold: function.cold,
+        });
+        selector.region(owner_of(source_id), body, first, Flow::default())?;
+    }
+    selector.finish()
+}
+
+impl<'a, M: Machine> Selector<'a, M> {
+    fn new(source: &'a Program, machine: M) -> Result<Self, String> {
+        let mut widths = Vec::with_capacity(source.values_count());
+        for at in 0..source.values_count() {
+            let class = source.class(ValueId::at(at));
+            if class == Class::Natural {
+                return Err(format!(
+                    "{} selection received an arbitrary-precision value",
+                    M::NAME
+                ));
+            }
+            widths.push(class.bits(M::WORD_BITS));
+        }
+        narrow_constants(source, &mut widths);
+        Ok(Self {
+            source,
+            machine,
+            draft: Draft {
+                widths,
+                operands: Vec::new(),
+                instructions: Pool::default(),
+                blocks: Pool::default(),
+                functions: Vec::new(),
+            },
+            preheaders: Vec::new(),
+            indexed: Indexed::of(source),
+            whole: faun_core::ir::conversions_taking_nothing(source),
+            forwarded: vec![None; source.values_count()],
+            passed_to_blocks: passed_to_blocks(source),
+            rotates: rotates::Plan::new(source, M::WORD_BITS),
+        })
+    }
+}
+
+impl<M: Machine> Selector<'_, M> {
+    fn function_entry(&mut self, owner: Owner, params: &[ValueId]) -> Result<BlockId, String> {
+        let registers = params.len().min(M::ARG_COUNT);
+        let block = self.block(owner, &params[..registers]);
+        for (at, spec) in self.draft.blocks[block].param_specs.iter_mut().enumerate() {
+            spec.constraint = Constraint::Fixed(M::abi_register(at).ok_or_else(|| {
+                format!(
+                    "{} function has more parameters than argument registers",
+                    M::NAME
+                )
+            })?);
+        }
+        for (slot, &value) in params[registers..].iter().enumerate() {
+            self.emit(
+                block,
+                Opcode::LoadIncoming,
+                Some(value),
+                &[],
+                stack_slot::<M>(slot)?,
+            );
+        }
+        Ok(block)
+    }
+
+    fn finish(mut self) -> Result<Selection<M>, String> {
+        M::drafted(&mut self);
+        self.draft.thread();
+        self.draft.rematerialize();
+        self.draft.sink_conditions();
+        let mut order = Vec::new();
+        let mut block_params = Vec::new();
+        let mut block_param_specs = Vec::new();
+        let mut blocks = Pool::default();
+        for (at, block) in self.draft.blocks.into_iter().enumerate() {
+            let params = append(&mut block_params, &block.params);
+            let specs = append(&mut block_param_specs, &block.param_specs);
+            assert_eq!(
+                params, specs,
+                "block parameter values and specs stay parallel"
+            );
+            let instructions = append(&mut order, &block.instructions);
+            let terminator = block
+                .terminator
+                .ok_or_else(|| format!("{} block b{at} has no terminator", M::NAME))?;
+            blocks.push(Block {
+                owner: block.owner,
+                params,
+                instructions,
+                terminator,
+            });
+        }
+        let selected = Selected {
+            widths: self.draft.widths,
+            operands: self.draft.operands,
+            instructions: self.draft.instructions,
+            order,
+            block_params,
+            block_param_specs,
+            blocks,
+            functions: self.draft.functions,
+        };
+        Ok(Selection {
+            selected,
+            machine: self.machine,
+        })
+    }
+
+    fn block(&mut self, owner: Owner, params: &[ValueId]) -> BlockId {
+        let block = BlockId::at(self.draft.blocks.len());
+        for &param in params {
+            self.machine.defined(vreg(param), block, None);
+        }
+        self.draft.blocks.push(BlockDraft {
+            owner,
+            params: params.iter().copied().map(vreg).collect(),
+            param_specs: vec![
+                OperandSpec {
+                    role: Role::Def,
+                    timing: Timing::Late,
+                    constraint: Constraint::Any,
+                    allowed: M::SCALARS,
+                };
+                params.len()
+            ],
+            instructions: Vec::new(),
+            terminator: None,
+        })
+    }
+
+    fn result_block(&mut self, owner: Owner, results: &[ValueId]) -> BlockId {
+        self.block(owner, results)
+    }
+
+    #[must_use]
+    pub fn vreg(&self, value: ValueId) -> VReg {
+        vreg(self.read_as(value))
+    }
+
+    fn read_as(&self, value: ValueId) -> ValueId {
+        self.forwarded[value.index()].unwrap_or(value)
+    }
+
+    fn compared_bits(&self, left: ValueId, right: ValueId) -> u16 {
+        compared_bits(&self.draft.widths, self.read_as(left), self.read_as(right))
+    }
+
+    /// A forwarded conversion emits nothing and copies no register where the
+    /// converted value stays live past it.
+    fn forward(&mut self, result: ValueId, value: ValueId) -> bool {
+        let value = self.read_as(value);
+        let fits = self.draft.widths[value.index()] <= self.draft.widths[result.index()]
+            || (self.whole[result.index()] && !self.passed_to_blocks[result.index()]);
+        if fits {
+            self.forwarded[result.index()] = Some(value);
+        }
+        fits
+    }
+
+    pub fn emit(
+        &mut self,
+        block: BlockId,
+        opcode: Opcode<M::Extra>,
+        result: Option<ValueId>,
+        operands: &[ValueId],
+        immediate: Immediate,
+    ) {
+        let operands: Vec<_> = operands.iter().map(|&value| self.vreg(value)).collect();
+        self.emit_vregs(block, opcode, result.map(vreg), &operands, immediate);
+    }
+
+    fn emit_vregs(
+        &mut self,
+        block: BlockId,
+        opcode: Opcode<M::Extra>,
+        result: Option<VReg>,
+        operands: &[VReg],
+        immediate: Immediate,
+    ) {
+        let operands = append(&mut self.draft.operands, operands);
+        let id = self.draft.instructions.push(Inst {
+            opcode,
+            result,
+            operands,
+            immediate,
+        });
+        self.draft.blocks[block].instructions.push(id);
+        if let Some(result) = result {
+            self.machine.defined(result, block, Some(id));
+        }
+    }
+
+    fn set_preheader(&mut self, block: BlockId, preheader: Option<BlockId>) {
+        if self.preheaders.len() <= block.index() {
+            self.preheaders.resize(block.index() + 1, None);
+        }
+        self.preheaders[block.index()] = preheader;
+    }
+
+    fn emit_rotate(&mut self, block: BlockId, result: ValueId, rotate: rotates::Rotate) {
+        let bits = rotate.bits;
+        match rotate.count {
+            rotates::Count::Immediate(by) => self.emit(
+                block,
+                Opcode::RotateLeft,
+                Some(result),
+                &[rotate.value],
+                Immediate::Rotate { bits, by: Some(by) },
+            ),
+            rotates::Count::Register(count) => self.emit(
+                block,
+                Opcode::RotateLeft,
+                Some(result),
+                &[rotate.value, count],
+                Immediate::Rotate { bits, by: None },
+            ),
+        }
+    }
+
+    fn terminate(&mut self, block: BlockId, terminator: Terminator<M::Reg>) {
+        let slot = &mut self.draft.blocks[block].terminator;
+        assert!(slot.is_none(), "a block is terminated once");
+        *slot = Some(terminator);
+    }
+
+    /// A value returned twice is copied for its second register, because a
+    /// value is in one register at a time.
+    fn return_values(&mut self, block: BlockId, values: &[ValueId]) -> Range {
+        let mut returned: Vec<VReg> = Vec::with_capacity(values.len());
+        for &value in values {
+            let mut read = self.vreg(value);
+            if returned.contains(&read) {
+                let copy = VReg::at(self.draft.widths.len());
+                self.draft.widths.push(self.draft.widths[read.index()]);
+                let operands = append(&mut self.draft.operands, &[read]);
+                let id = self.draft.instructions.push(Inst {
+                    opcode: Opcode::Convert,
+                    result: Some(copy),
+                    operands,
+                    immediate: Immediate::None,
+                });
+                self.draft.blocks[block].instructions.push(id);
+                read = copy;
+            }
+            returned.push(read);
+        }
+        append(&mut self.draft.operands, &returned)
+    }
+
+    fn edge_args(&mut self, values: &[ValueId]) -> Range {
+        let values: Vec<_> = values.iter().map(|&value| self.vreg(value)).collect();
+        append(&mut self.draft.operands, &values)
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one selection arm per machine-IR operation"
+    )]
+    fn region(
+        &mut self,
+        owner: Owner,
+        region: RegionId,
+        mut block: BlockId,
+        flow: Flow,
+    ) -> Result<(), String> {
+        let source = self.source;
+        self.set_preheader(block, flow.preheader);
+        for (op, results) in source.walk(region) {
+            if let [result] = *results {
+                if self.rotates.omitted.contains(&result) || self.indexed.absorbed.contains(&result)
+                {
+                    continue;
+                }
+                if let Some(&rotate) = self.rotates.roots.get(&result) {
+                    self.emit_rotate(block, result, rotate);
+                    continue;
+                }
+            }
+            match *op {
+                SourceOp::NaturalConstant(_) => {
+                    return Err(format!(
+                        "{} selection received an arbitrary-precision constant",
+                        M::NAME
+                    ));
+                }
+                SourceOp::Cell { .. }
+                | SourceOp::CellTag { .. }
+                | SourceOp::CellField { .. }
+                | SourceOp::BufferEmpty { .. }
+                | SourceOp::Known(_)
+                | SourceOp::BufferPush { .. }
+                | SourceOp::BufferAppend { .. }
+                | SourceOp::BufferReplace { .. }
+                | SourceOp::BufferMove { .. }
+                | SourceOp::BufferPrepend { .. }
+                | SourceOp::BufferExtend { .. }
+                | SourceOp::BufferRoom { .. }
+                | SourceOp::BufferAt { .. }
+                | SourceOp::Keep { .. }
+                | SourceOp::Claim { .. }
+                | SourceOp::Release { .. }
+                | SourceOp::BufferField { .. } => {
+                    return Err(format!(
+                        "{} selection received an abstract cell operation",
+                        M::NAME
+                    ));
+                }
+                SourceOp::Constant { value } => self.emit(
+                    block,
+                    Opcode::Constant,
+                    results.first().copied(),
+                    &[],
+                    Immediate::Integer(value),
+                ),
+                SourceOp::AddressOf(data) => self.emit(
+                    block,
+                    Opcode::DataAddress,
+                    results.first().copied(),
+                    &[],
+                    Immediate::Data(data),
+                ),
+                SourceOp::Binary { op, left, right } => {
+                    // A monus whose left operand can be no less than its
+                    // right never borrows, so it equals the difference.
+                    let borrows = || {
+                        let least = source.class(left).facts().map_or(0, |facts| facts.low);
+                        source
+                            .class(right)
+                            .facts()
+                            .and_then(|facts| facts.high)
+                            .is_none_or(|most| most > least)
+                    };
+                    let opcode = match op {
+                        Binary::Add => Opcode::Add,
+                        Binary::Sub => Opcode::Subtract,
+                        Binary::Monus if !borrows() => Opcode::Subtract,
+                        Binary::Monus => Opcode::Monus,
+                        Binary::Mul => Opcode::Multiply,
+                        Binary::MulHigh => Opcode::MultiplyHigh,
+                        Binary::Div => Opcode::Divide,
+                        Binary::Mod => Opcode::Modulo,
+                        Binary::And => Opcode::And,
+                        Binary::Or => Opcode::Or,
+                        Binary::Xor => Opcode::Xor,
+                        Binary::ShiftUp => Opcode::ShiftUp,
+                        Binary::ShiftDown => Opcode::ShiftDown,
+                    };
+                    // A monus returns no more than its left operand, but it
+                    // borrows where its right is greater. At the left's width
+                    // it would subtract only the low bits of a wider right.
+                    let bits = if opcode == Opcode::Monus {
+                        self.compared_bits(left, right)
+                    } else {
+                        source.class(results[0]).bits(M::WORD_BITS)
+                    };
+                    self.emit(
+                        block,
+                        opcode,
+                        results.first().copied(),
+                        &[left, right],
+                        Immediate::Bits(bits),
+                    );
+                }
+                SourceOp::Compare {
+                    relation,
+                    left,
+                    right,
+                } => {
+                    let (opcode, bits) = match relation {
+                        Relation::FloatNotAbove(format) => (Opcode::FloatNotAbove, format.bits()),
+                        Relation::Equal => (Opcode::Equal, self.compared_bits(left, right)),
+                        Relation::Less => (Opcode::Below, self.compared_bits(left, right)),
+                    };
+                    self.emit(
+                        block,
+                        opcode,
+                        results.first().copied(),
+                        &[left, right],
+                        Immediate::Bits(bits),
+                    );
+                }
+                SourceOp::Load {
+                    width,
+                    address,
+                    offset,
+                } => {
+                    let AddressParts { base, index, scale } = self.indexed.address(address);
+                    let (base, offset) = M::memory_base(self, base, offset, index.is_some());
+                    let operands: Vec<VReg> = std::iter::once(base)
+                        .chain(index.map(|index| self.vreg(index)))
+                        .collect();
+                    self.emit_vregs(
+                        block,
+                        Opcode::Load,
+                        results.first().copied().map(vreg),
+                        &operands,
+                        Immediate::Memory {
+                            width,
+                            offset,
+                            scale,
+                        },
+                    );
+                }
+                SourceOp::Store {
+                    width,
+                    address,
+                    offset,
+                    value,
+                } => {
+                    // The value stays second, where a store's operand may be
+                    // a float register. An index goes after it.
+                    let AddressParts { base, index, scale } = self.indexed.address(address);
+                    let (base, offset) = M::memory_base(self, base, offset, index.is_some());
+                    let operands: Vec<VReg> = [base, self.vreg(value)]
+                        .into_iter()
+                        .chain(index.map(|index| self.vreg(index)))
+                        .collect();
+                    self.emit_vregs(
+                        block,
+                        Opcode::Store,
+                        None,
+                        &operands,
+                        Immediate::Memory {
+                            width,
+                            offset,
+                            scale,
+                        },
+                    );
+                }
+                SourceOp::Convert { value } if self.forward(results[0], value) => {}
+                SourceOp::Convert { value } => {
+                    // A value that an enclosing comparison has already put
+                    // below what the conversion keeps loses nothing to it, so
+                    // the conversion gives no width.
+                    let kept = if self.whole[results[0].index()] {
+                        Immediate::None
+                    } else {
+                        Immediate::Bits(source.class(results[0]).bits(M::WORD_BITS))
+                    };
+                    self.emit(
+                        block,
+                        Opcode::Convert,
+                        results.first().copied(),
+                        &[value],
+                        kept,
+                    );
+                }
+                SourceOp::Shift {
+                    direction,
+                    value,
+                    by,
+                } => self.emit(
+                    block,
+                    Opcode::Shift,
+                    results.first().copied(),
+                    &[value],
+                    Immediate::Shift {
+                        direction,
+                        by: u8::try_from(by)
+                            .map_err(|_| format!("{} shift distance exceeds 255", M::NAME))?,
+                        bits: source.class(results[0]).bits(M::WORD_BITS),
+                    },
+                ),
+                SourceOp::Count { count, value } => self.emit(
+                    block,
+                    Opcode::CountBits,
+                    results.first().copied(),
+                    &[value],
+                    Immediate::Count(count),
+                ),
+                SourceOp::Float { float, operands } => {
+                    let operands = source.values(operands).to_vec();
+                    self.emit(
+                        block,
+                        Opcode::Float,
+                        results.first().copied(),
+                        &operands,
+                        Immediate::Float(float),
+                    );
+                }
+                SourceOp::Call { function, args } => {
+                    let args = source.values(args);
+                    if let Some(symbol) = source.function(function).external() {
+                        let name = source.name(symbol);
+                        let result = results.first().copied();
+                        if let Some(run) = Run::ALL.into_iter().find(|run| run.name() == name) {
+                            self.emit(block, Opcode::Digits, result, args, Immediate::Run(run));
+                        } else {
+                            M::external(self, block, name, result, args)?;
+                        }
+                        continue;
+                    }
+                    {
+                        let registers = args.len().min(M::ARG_COUNT);
+                        for (slot, &value) in args[registers..].iter().enumerate() {
+                            self.emit(
+                                block,
+                                Opcode::StoreOutgoing,
+                                None,
+                                &[value],
+                                stack_slot::<M>(slot)?,
+                            );
+                        }
+                        self.emit(
+                            block,
+                            Opcode::Call,
+                            results.first().copied(),
+                            &args[..registers],
+                            Immediate::Function(function),
+                        );
+                        let register_results = results.len().min(M::RESULT_REGISTERS.len());
+                        for (at, &value) in
+                            results.iter().enumerate().take(register_results).skip(1)
+                        {
+                            self.emit(
+                                block,
+                                Opcode::CallResult,
+                                Some(value),
+                                &[],
+                                Immediate::Integer(u64::try_from(at).expect("a few results")),
+                            );
+                        }
+                        for (at, &value) in results.iter().skip(register_results).enumerate() {
+                            let slot = args.len() - registers + at;
+                            self.emit(
+                                block,
+                                Opcode::LoadOutgoing,
+                                Some(value),
+                                &[],
+                                stack_slot::<M>(slot)?,
+                            );
+                        }
+                    }
+                }
+                SourceOp::If {
+                    condition,
+                    then_region,
+                    else_region,
+                } => {
+                    let then_params = source.values(source.region(then_region).params);
+                    let else_params = source.values(source.region(else_region).params);
+                    if !then_params.is_empty() || !else_params.is_empty() {
+                        return Err(format!(
+                            "{} if-arm parameters have no incoming values",
+                            M::NAME
+                        ));
+                    }
+                    let then_target = self.block(owner, then_params);
+                    let else_target = self.block(owner, else_params);
+                    let join = self.result_block(owner, results);
+                    self.set_preheader(join, flow.preheader);
+                    self.terminate(
+                        block,
+                        Terminator::Branch {
+                            condition: self.vreg(condition),
+                            allowed: M::GPRS,
+                            then_target,
+                            then_args: Range::EMPTY,
+                            else_target,
+                            else_args: Range::EMPTY,
+                        },
+                    );
+                    self.region(
+                        owner,
+                        then_region,
+                        then_target,
+                        Flow {
+                            join: Some(join),
+                            ..flow
+                        },
+                    )?;
+                    self.region(
+                        owner,
+                        else_region,
+                        else_target,
+                        Flow {
+                            join: Some(join),
+                            ..flow
+                        },
+                    )?;
+                    block = join;
+                }
+                SourceOp::Loop { initial, body } => {
+                    let head = self.block(owner, source.values(source.region(body).params));
+                    let exit = self.result_block(owner, results);
+                    self.set_preheader(exit, flow.preheader);
+                    let args = self.edge_args(source.values(initial));
+                    self.terminate(block, Terminator::Jump { target: head, args });
+                    self.region(
+                        owner,
+                        body,
+                        head,
+                        Flow {
+                            join: None,
+                            repeat: Some(head),
+                            exit: Some(exit),
+                            preheader: flow.preheader.or(Some(block)),
+                        },
+                    )?;
+                    block = exit;
+                }
+            }
+        }
+        if let Some(terminator) = source.region(region).terminator {
+            self.source_terminator(block, terminator, flow)
+        } else {
+            self.terminate(block, Terminator::Halt);
+            Ok(())
+        }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one exhaustive selection of region transfers and stack results"
+    )]
+    fn source_terminator(
+        &mut self,
+        block: BlockId,
+        terminator: SourceTerminator,
+        flow: Flow,
+    ) -> Result<(), String> {
+        let values = self.source.values(terminator.values);
+        match terminator.exit {
+            Exit::Yield => {
+                let target = flow
+                    .join
+                    .ok_or_else(|| format!("{} yield has no selected join", M::NAME))?;
+                let args = self.edge_args(values);
+                self.terminate(block, Terminator::Jump { target, args });
+            }
+            Exit::Continue => {
+                let target = flow
+                    .repeat
+                    .ok_or_else(|| format!("{} continue has no selected loop", M::NAME))?;
+                let args = self.edge_args(values);
+                self.terminate(block, Terminator::Jump { target, args });
+            }
+            Exit::Break => {
+                let target = flow
+                    .exit
+                    .ok_or_else(|| format!("{} break has no selected loop", M::NAME))?;
+                let args = self.edge_args(values);
+                self.terminate(block, Terminator::Jump { target, args });
+            }
+            Exit::Return => {
+                let owner = self.draft.blocks[block].owner;
+                let arguments = self
+                    .source
+                    .function(source_function(owner))
+                    .params
+                    .len()
+                    .saturating_sub(M::ARG_COUNT);
+                let registers: &'static [M::Reg] = if source_function(owner) == self.source.entry()
+                {
+                    M::EXIT_REGISTER
+                } else {
+                    M::RESULT_REGISTERS
+                };
+                let register_results = values.len().min(registers.len());
+                let in_registers = self.return_values(block, &values[..register_results]);
+                for (at, &value) in values.iter().skip(register_results).enumerate() {
+                    self.emit(
+                        block,
+                        Opcode::StoreIncoming,
+                        None,
+                        &[value],
+                        stack_slot::<M>(arguments + at)?,
+                    );
+                }
+                self.terminate(
+                    block,
+                    Terminator::Return {
+                        values: in_registers,
+                        registers,
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Keep call areas within a signed 32-bit stack displacement. Frame layout
+/// checks the combined outgoing area, spills and saved registers later.
+fn stack_slot<M: Machine>(slot: usize) -> Result<Immediate, String> {
+    u32::try_from(slot)
+        .ok()
+        .filter(|&slot| slot < i32::MAX.cast_unsigned() / 8)
+        .map(Immediate::Slot)
+        .ok_or_else(|| format!("{} call area is too large", M::NAME))
+}

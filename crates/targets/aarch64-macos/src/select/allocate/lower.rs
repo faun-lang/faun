@@ -14,7 +14,7 @@ use crate::machine::{
     logical_immediate,
 };
 use crate::machine::{IndexScale, SelectOp, ZeroTest};
-use crate::select::{BlockId, Immediate, InstId, Opcode, Selected, Terminator, VReg};
+use crate::select::{BlockId, Extra, Immediate, InstId, Opcode, Selected, Terminator, VReg};
 use barb::float::Format;
 use barb::index::Range;
 use faun_core::ir::{Direction, Offset, Width};
@@ -1034,11 +1034,11 @@ impl<'a> Lowering<'a> {
                     self.asm.mov_imm(result()?, value);
                 }
             }
-            (Opcode::AddOffset, Immediate::Integer(value)) => {
+            (Opcode::Target(Extra::AddOffset), Immediate::Integer(value)) => {
                 self.asm
                     .add_imm(result()?, reg(0)?, value.cast_signed(), RegisterWidth::Word);
             }
-            (Opcode::FloatConstant, Immediate::Integer(value)) => {
+            (Opcode::Target(Extra::FloatConstant), Immediate::Integer(value)) => {
                 self.asm.mov_imm(result()?, value);
             }
             (Opcode::DataAddress, Immediate::Data(data)) => self.asm.data_address(result()?, data),
@@ -1430,13 +1430,13 @@ impl<'a> Lowering<'a> {
             }
             (Opcode::Digits, Immediate::Run(run)) => crate::runs::emit(&mut self.asm, run),
             (Opcode::Syscall, Immediate::Integer(number)) => self.syscall_with_errno(number),
-            (Opcode::SignalAction, _) => {
+            (Opcode::Target(Extra::SignalAction), _) => {
                 // The kernel takes where to write the old action in place of the
                 // length of the new one, and zero says not to write it.
                 self.asm.mov_imm(Reg::x(2), 0);
                 self.syscall_with_errno(SYS_SIGACTION);
             }
-            (Opcode::PollerChange, _) => {
+            (Opcode::Target(Extra::PollerChange), _) => {
                 // Linux's call reads an operation and a descriptor, which the
                 // changes carry here: kevent(kq, changes, changes / 32, NULL,
                 // 0, NULL).
@@ -1453,7 +1453,7 @@ impl<'a> Lowering<'a> {
                 }
                 self.syscall_with_errno(SYS_KEVENT);
             }
-            (Opcode::PollerWait, _) => self.poller_wait(),
+            (Opcode::Target(Extra::PollerWait), _) => self.poller_wait(),
             (Opcode::Exit, _) => self.syscall(SYS_EXIT),
             (Opcode::Clock, _) => self.clock_named(),
             (Opcode::Sleep, _) => self.sleep(),
@@ -1465,10 +1465,13 @@ impl<'a> Lowering<'a> {
                 self.asm.mov_imm(Reg::x(5), 0);
                 self.syscall_with_errno(SYS_MMAP);
             }
-            (Opcode::ArgumentCount | Opcode::ArgumentArray, Immediate::Data(slot)) => {
+            (
+                Opcode::Target(Extra::ArgumentCount | Extra::ArgumentArray),
+                Immediate::Data(slot),
+            ) => {
                 let dst = result()?;
                 self.asm.data_address(dst, slot);
-                let offset = if inst.opcode == Opcode::ArgumentCount {
+                let offset = if inst.opcode == Opcode::Target(Extra::ArgumentCount) {
                     0
                 } else {
                     8

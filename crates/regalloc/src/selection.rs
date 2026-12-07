@@ -1,0 +1,162 @@
+//! Instruction selection for the targets with a register file: one
+//! selector, entered at [`select`], which a target describes itself to
+//! through [`Machine`].
+
+mod constants;
+mod select;
+mod thread;
+
+pub use select::{Machine, Selected, Selection, Selector, owner_of, select, source_function, vreg};
+
+use barb::index::{Pool, Range};
+use faun_core::ir::natural::Run;
+use faun_core::ir::{DataId, Direction, FunctionId, Offset, Width};
+
+use crate::FunctionId as Owner;
+use crate::registers::{BlockId, InstId, OperandSpec, Terminator, VReg};
+
+/// What an instruction does. `Target` holds the opcodes one target alone
+/// selects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opcode<X> {
+    Constant,
+    DataAddress,
+    Add,
+    Subtract,
+    /// Saturating subtraction at the width of its operands.
+    Monus,
+    Multiply,
+    MultiplyHigh,
+    Divide,
+    Modulo,
+    And,
+    Or,
+    Xor,
+    /// This and `ShiftDown` shift by a distance smaller than the word.
+    ShiftUp,
+    ShiftDown,
+    RotateLeft,
+    CountBits,
+    Equal,
+    Below,
+    Load,
+    Store,
+    Convert,
+    Shift,
+    Call,
+    /// Reads a stack argument from the caller's outgoing area.
+    LoadIncoming,
+    /// Writes a stack result to the caller's outgoing area.
+    StoreIncoming,
+    /// Reads a stack result after a call.
+    LoadOutgoing,
+    /// A call result after the first, in the result register at the index
+    /// its immediate gives.
+    CallResult,
+    /// Writes a stack argument before a call.
+    StoreOutgoing,
+    WriteFd,
+    ReadFd,
+    OpenAt,
+    CloseFd,
+    Random,
+    Syscall,
+    Sleep,
+    Clock,
+    Exit,
+    Grow,
+    /// The natural runtime's loop over runs of digits.
+    Digits,
+    Float,
+    FloatNotAbove,
+    Target(X),
+}
+
+impl<X> Opcode<X> {
+    /// Whether it reads or writes a stack slot of a call's area.
+    #[must_use]
+    pub const fn is_call_area_access(self) -> bool
+    where
+        X: Copy,
+    {
+        matches!(
+            self,
+            Self::LoadOutgoing | Self::StoreOutgoing | Self::LoadIncoming | Self::StoreIncoming
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Immediate {
+    None,
+    Integer(u64),
+    Data(DataId),
+    Bits(u16),
+    /// A load or store's register operand after its base and value, if
+    /// present, is an index shifted left by `scale`.
+    Memory {
+        width: Width,
+        offset: Offset,
+        scale: u8,
+    },
+    Shift {
+        direction: Direction,
+        by: u8,
+        bits: u16,
+    },
+    Rotate {
+        bits: u16,
+        by: Option<u8>,
+    },
+    Function(FunctionId),
+    Run(Run),
+    Float(barb::float::Float),
+    Count(barb::BitCount),
+    /// A word slot in a call's area, where overflow arguments precede
+    /// overflow results.
+    Slot(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Inst<X> {
+    pub opcode: Opcode<X>,
+    pub result: Option<VReg>,
+    pub operands: Range,
+    pub immediate: Immediate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Function {
+    pub source: Owner,
+    pub entry: BlockId,
+    pub stack_params: usize,
+    pub stack_results: usize,
+    /// Whether a program reaches it only on a rarely taken path.
+    pub cold: bool,
+}
+
+#[derive(Debug)]
+pub struct BlockDraft<R: 'static> {
+    pub owner: Owner,
+    pub params: Vec<VReg>,
+    pub param_specs: Vec<OperandSpec<R>>,
+    pub instructions: Vec<InstId>,
+    pub terminator: Option<Terminator<R>>,
+}
+
+/// A program's selected instructions while its blocks are still open.
+#[derive(Debug)]
+pub struct Draft<X, R: 'static> {
+    /// The width in bits of each virtual register.
+    pub widths: Vec<u16>,
+    pub operands: Vec<VReg>,
+    pub instructions: Pool<InstId, Inst<X>>,
+    pub blocks: Pool<BlockId, BlockDraft<R>>,
+    pub functions: Vec<Function>,
+}
+
+pub fn append<T: Clone>(pool: &mut Vec<T>, values: &[T]) -> Range {
+    let range = Range::of(pool.len(), values.len());
+    pool.extend_from_slice(values);
+    range
+}
