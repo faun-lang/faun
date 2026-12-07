@@ -11,8 +11,6 @@ host.
 
 These areas have a note each:
 
-- [graphics.md](graphics.md): windows, input, pixels, GPUs and
-  target-specific graphics
 - [bindings.md](bindings.md): calling C libraries without exposing C
 - [roadmap.md](roadmap.md): what is built, and which effects to add next
 
@@ -732,6 +730,95 @@ on three counts:
 
 It remains a possible later contract, for a render function that the
 compiler proves bounded and free of allocation.
+
+## Graphics and input
+
+Only the Nintendo Entertainment System's picture and controller are built,
+in `crates/frontend/std/targets/mos6502-nes/host.fn`. Graphics is where
+portable and efficient pull hardest in opposite directions, so the design
+is layered. Each layer is its own optional contract, and a program that
+uses a lower layer runs in more places:
+
+1. **Display:** windows, input events and frame timing.
+2. **Surface:** present a pixel buffer the program computed.
+3. **GPU:** a portable contract modeled on WebGPU.
+4. **Native:** Metal, Vulkan, Direct3D 12, a console's picture chip. A
+   program that uses one compiles only for that target.
+
+### What is decided for windows and pixels?
+
+- **The host signals when to draw.** Every window system has a callback
+  that means "draw now, it will be shown at the next vblank". The program
+  never busy-loops or sleeps for pacing, and a hidden window draws nothing.
+- **Keys and text are separate events.** Physical keys are for games and
+  shortcuts, and composed text is for typing. Conflating them is the
+  classic cross-platform input bug.
+- **A request to close is only a request.** The host never destroys a
+  resource on the program's behalf.
+- **Presenting pixels costs one copy per frame,** into memory the
+  compositor can read. At 1920×1080 that is 8 MB, about a millisecond,
+  which suits everything except a demanding game.
+- **The pixel format is fixed at BGRA8,** which Wayland, Windows bitmaps
+  and most framebuffers take natively.
+- **A static Linux binary can open a Wayland window.** Wayland is a
+  documented binary protocol over a Unix socket, and its shared memory is
+  syscalls.
+- **Rendering is pure.** A function from a state to pixels is testable
+  without a display, and a software-rendered toolkit is library code.
+
+### Why a GPU contract shaped like WebGPU?
+
+- WebGPU was designed as the safe, validated intersection of Vulkan, Metal
+  and Direct3D 12. That is this note's method, already carried out by a
+  standards body.
+- It has no pointers in its API. Buffers are handles and data moves as
+  bytes, which matches Faun's rule that the host never stores an address
+  into Faun memory.
+
+A frame touches dozens of buffers, textures and pipelines. If each were a
+linear resource, programs would be miserable to write. So the device is the
+only linear resource, and objects created from it are unrestricted typed
+indices that are valid until the device is destroyed. Using a destroyed
+object is a validation error the device reports, as in WebGPU, not
+undefined behavior.
+
+A frame's commands are a Faun value built by pure code, and submitting them
+is the only effect.
+
+On Linux this layer needs Vulkan's loader, and so a dynamically linked
+variant.
+
+### What did the NES decide?
+
+- **The loop is the program's, and it blocks.** Waiting for a frame returns
+  once the frame has been shown, so a game is one effect that calls itself
+  last. The vblank interrupt is handled below Faun, by a routine the
+  cartridge carries, and never calls into the program.
+- **Effects write memory, not the picture.** The picture chip may be
+  written only in the two thousand cycles after a picture is drawn, and
+  compiled Faun cannot count cycles. So effects write shadows in the
+  console's memory, and the interrupt routine copies them in a fixed time
+  once the program says the frame is ready. A program that takes longer
+  than a frame shows the last frame it finished.
+- **Effects take scalars.** A frame described as a list and passed whole
+  would be the pure design. On this machine building the list costs more
+  than the frame has: three sprites moved by `map` take 44 thousand cycles
+  of a frame's 30 thousand. Bytes known before the program runs, the
+  pictures and the colours, are passed as lists, since those lie in the
+  cartridge and cost nothing to build.
+- **The rules stay pure.** A game's step names nothing of the console, and
+  `faun test` checks it on any machine.
+
+### What is left out?
+
+- **Drawing primitives in the host,** such as lines, text and rectangles.
+  That is a library over pixels or the GPU layer. In the host, every target
+  would implement a 2D renderer again.
+- **Native widgets.** A portable widget contract is a toolkit design
+  problem, and it cannot be O(1) per call.
+- **Callbacks that re-enter.** Win32's window procedure and macOS's run
+  loop call into the program while it is inside a host call. The target
+  queues what arrives and delivers one event at a time.
 
 ## Open questions
 
