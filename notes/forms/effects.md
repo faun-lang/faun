@@ -124,8 +124,8 @@ The README leaves two questions open:
   [host interface draft](../archive/rfcs/drafts/host-interface.md) and
   [bindings](../effects/bindings.md) sketch wrapping one behind a
   Faun-native host module, with no pointers in the language.
-- **Concurrency.** [Concurrency](../concurrency.md) proposes workers that
-  share nothing. Waiting for many things in one is the
+- **Concurrency.** [Concurrency](../concurrency.md) proposes pure work on
+  other cores, then workers that share nothing. Waiting for many things in one is the
   [poller](../effects/events.md)'s.
 
 ## Rationale

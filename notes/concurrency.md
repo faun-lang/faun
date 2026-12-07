@@ -16,32 +16,71 @@ to have. Everything below is this rule applied to a different pair of pieces.
 
 | Pieces                      | What they are | When one starts         |
 | --------------------------- | ------------- | ----------------------- |
+| the parts of a parallel map | threads       | a call, which waits     |
+| program and pure task       | threads       | the program starts it   |
+| worker and worker           | threads       | the program starts it   |
 | program and recorder        | one processor | the hardware interrupts |
 | program and interrupt step  | one processor | the hardware interrupts |
-| worker and worker           | threads       | the program starts it   |
-| the parts of a parallel map | threads       | a call, which waits     |
+
+## The loop in the middle
+
+Waiting for many things needs no second thread. One loop with a
+[poller](effects/events.md) watches every connection and timer, and is built
+on Linux and macOS. It has the program's state and does its effects. Work done
+elsewhere comes back to it as one more event, so everything below feeds that
+loop and nothing replaces it.
+
+Threads are for the other problem, which is computing on several cores.
+
+## Pure work on other cores
+
+A pure function gives the same answer wherever it runs, so this is the form
+that asks least of a program. It has no inbox, no state and nothing to stop.
+
+**A parallel map** applies a function to a list's elements on several cores:
+
+```ruby ignore
+thumbnails = images.parallel_map(shrink)
+```
+
+The answer is `map`'s, always, because the call waits for every part. It is not
+an effect. How many cores it uses, and how many elements go to each at a time,
+are the compiler's and the host's to choose.
+
+**A pure task** runs one function while the loop goes on, and its answer is an
+event:
+
+```ruby ignore
+poller.add!(Compute(shrink, image, Shrunk))
+```
+
+Tasks wait in one queue that any idle core takes from.
+
+Neither helps with input and output, which the poller does, nor with a call
+that blocks, such as a read of a file that `epoll` cannot wait for. `io_uring`
+can, and the poller's contract already suits it.
 
 ## Workers
 
-A worker has its own heap, its own state and an inbox. It takes one message
-at a time and returns its next state:
+A worker is another loop, on a thread of its own with a heap of its own, for
+effects or long-lived state that need a core. A server with a loop on each core
+is the clearest case. Each listens on the same port and keeps the connections
+it accepts, so **connections stay where they are and pure work moves.**
+
+It takes one message at a time and returns its next state:
 
 ```ruby ignore
-resize! : (State, Job) -> State
+serve! : (State, Message) -> State
 
 main!(host) -> (
-  worker = host.start!(resize!, first_state)
-  worker.send!(Job(image))
+  worker = host.start!(serve!, first_state)
+  worker.send!(Reload)
   ...
 )
 ```
 
 This is the actor model with few, large actors: about one to a core, where
-Erlang has one to a connection. Many small things at once, such as a server's
-connections, stay in one worker's [poller](effects/events.md). A message from
-a worker is one more source to wait for, beside a socket and a timer.
-
-`resize!` is named where `start!` is called, so no function value is stored.
+Erlang has one to a connection.
 
 - **The inbox is bounded.** `send!` never waits. Where the inbox is full it
   answers `Full` and gives the message back. A program that wants to wait for
@@ -54,7 +93,27 @@ a worker is one more source to wait for, beside a socket and a timer.
 - **A worker that ends is an event** to the worker that started it, with why:
   it finished, ran out of memory or ran out of stack.
 
-| Target   | A worker is                  | What it needs                  |
+Actors as such are a library. Many on one core need only the poller: a map of
+their states, a queue of messages, and one type that lists their kinds, since a
+function cannot be stored. They take turns, so a slow one holds up the rest.
+
+## What the compiler has to know
+
+A host routine takes numbers and bytes, so the poller is host routines and Faun
+code. Two things are more than that:
+
+- **Run this function elsewhere.** It is named where it is started, so no
+  function value is stored, but it is a second place a program is entered, and
+  Barb has [exactly one](../crates/barb/README.md#input-program-requirements).
+  A thread, a second core and an interrupt step all need this.
+- **Send it a value.** A message has any type, so the compiler writes the code
+  that copies it or marks it shared, from the layout it already frees it by.
+
+Below those, and out of a program's sight, each thread needs its own allocator
+and stack. The allocator's state is in the program's globals today. The host
+supplies the thread, and a way to wake another thread's poller.
+
+| Target   | A thread is                  | What it needs                  |
 | -------- | ---------------------------- | ------------------------------ |
 | Linux    | a thread                     | `clone` and `futex`, no libc   |
 | macOS    | a thread                     | calls into libSystem           |
@@ -62,21 +121,8 @@ a worker is one more source to wait for, beside a socket and a timer.
 | browser  | a Web Worker                 | a browser target               |
 | two-core | the other core, as on a Pico | a target for it, and its queue |
 
-Each needs an allocator whose state is the worker's. Today that state is in
-the program's globals.
-
-## A parallel map
-
-Workers suit things that happen independently. To make one calculation faster,
-a pure function can be applied to a list's elements on several cores:
-
-```ruby ignore
-thumbnails = images.parallel_map(shrink)
-```
-
-The answer is `map`'s, always, because `shrink` is pure and the call waits for
-every part. It is not an effect. How many cores it uses, and how many elements
-go to each at a time, are the compiler's and the host's to choose.
+Request and reply, time limits, restarting what failed and a loop for each core
+are libraries over the two.
 
 ## Interrupts
 
@@ -158,9 +204,6 @@ Copying is the first kind. An interrupt step that allocates is the second.
 - **What has to become a resource.** A pin or a serial port must have one
   owner for `react!` and recorders to be safe. Only a target's routine can
   make a type a resource today.
-- **More than one entry.** Barb has
-  [exactly one](../crates/barb/README.md#input-program-requirements), and a
-  worker or a step is another.
 - **How a worker is stopped,** by the worker that started it. It is a
   resource, so something must finish it.
 - **How large an inbox is,** and who says so.
@@ -172,15 +215,58 @@ Copying is the first kind. An interrupt step that allocates is the second.
 
 ## What to build first
 
+On an operating system:
+
+1. **An actor library on one core,** over the poller there is, to learn whether
+   actors read well in Faun and what they ask of a host. It needs nothing new.
+2. **A parallel map** on Linux, which needs threads and an allocator for each,
+   but no inbox. Its answer is checked against `map`'s.
+3. **Pure tasks,** which add a way to wake the poller.
+4. **Workers,** when a program needs effects on several cores.
+
+On a board, separately:
+
 1. **The serial recorder,** on the Arduino MKR WiFi 1010. With pins 13 and 14
    joined, the board sends to itself while the program calculates, and a lost
    byte shows.
 2. **Pins and ports as resources.**
-3. **A parallel map** on Linux, which needs threads and an allocator for each
-   but no inbox, and whose answer is checked against `map`'s.
-4. **Workers,** then `react!` when a program needs one.
+3. **`react!`,** when a program needs one.
 
 ## Rationale
+
+### Why pure work before workers?
+
+It asks less and covers more. Most programs that want a thread want a
+calculation out of the way, and a pure function can be moved without a program
+saying anything of messages, state or stopping. What it needs, threads and an
+allocator for each, a worker needs too.
+
+### Why a loop on each core, and not one queue of work that threads steal from?
+
+Tokio's threads take turns at one `epoll` and steal ready tasks from one
+another, which evens out uneven work. But a task then moves between threads at
+any pause, with all it holds. Faun's threads have separate heaps, so a
+connection would be copied or counted slowly each time. The cost is that one
+core can be swamped while another is idle, and the recourse is that pure work
+does move.
+
+### Why not threads so cheap that each connection has one?
+
+Go and Erlang have them, and "connect, send, read the reply" is then written
+straight down, where the poller splits it up. This is the strongest case against
+what is here. They need a scheduler in the runtime and a stack for each, which
+a board has no room for.
+
+### Why not channels?
+
+An inbox is a channel with one reader. Channels that anyone may read and write,
+as Go's are, make it harder to see who owns what, and to see that a program
+cannot stop itself.
+
+### Why not transactions on shared variables?
+
+They suit a shared table well, as in Haskell, but they would bring mutable
+variables to a language with none.
 
 ### Why not shared memory with locks?
 
@@ -221,8 +307,9 @@ it is a way to wait for many things in one thread, which the poller does.
 
 ### Why not processes?
 
-They work with nothing new in the language, and
-[processes](effects/processes.md#parallelism) keeps them as the coarse form.
+They need nothing new of the compiler, only a host that starts them and gives
+them pipes, and [processes](effects/processes.md#parallelism) keeps them as the
+coarse form. An actor library could run over them before there are threads.
 A board has none, starting one costs more than a thread, and nothing can be
 lent to one.
 
