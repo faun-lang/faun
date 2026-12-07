@@ -262,7 +262,8 @@ package {
   fetches to at most 100, and holds only files and directories, each inside
   it. A flag to raise the limits is planned.
 - A fetched package is kept in the user's cache, `$XDG_CACHE_HOME/faun/`
-  (`~/.cache/faun/` when that is unset, and `$FAUN_CACHE` where that is
+  (`~/.cache/faun/` when that is unset, `%LOCALAPPDATA%\\faun\\` on Windows,
+  and `$FAUN_CACHE` where that is
   set), under `packages/` and its hash, read-only and
   shared by every project on the computer. A bundle is unpacked into a
   staging directory and moved into place with a rename, so a directory
