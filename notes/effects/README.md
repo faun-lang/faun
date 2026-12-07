@@ -11,7 +11,6 @@ host.
 
 These areas have a note each:
 
-- [network.md](network.md): name resolution, TCP, UDP
 - [events.md](events.md): the poller, and why its events are completions
 - [processes.md](processes.md): spawning, pipes, waiting
 - [audio.md](audio.md): audio output and input
@@ -459,6 +458,74 @@ warn about such names everywhere ([lints](../lints.md)).
 - **Locks, permissions, ownership and extended attributes.** These are
   Unix-specific or Windows-specific contracts, if they are ever needed.
 
+## Networking
+
+TCP serving and a watcher are built on x86-64 Linux and Apple Silicon
+macOS, and the poller and http libraries are built over them. Connecting,
+name resolution, UDP and Unix sockets are not built.
+
+Decided while building TCP serving:
+
+- **`SO_REUSEADDR` is always set.** A server restarted at once can bind its
+  address while connections from before wind down.
+- **A connection reads and writes as a descriptor.** Receiving is the
+  stream read that files use, and sending is the write. The `sockaddr` is
+  bytes built in Faun and passed as a file name is.
+- **Deadlines are on the poller's operations,** not on the blocking calls,
+  which wait as long as it takes.
+- **A send to a reset peer is `Err(BrokenPipe)` and never a signal,** since
+  the Linux target ignores the signal in any program that writes
+  ([broken pipes](#why-are-broken-pipes-values)). Sending with
+  `MSG_NOSIGNAL` would keep a socket write safe even in a program that
+  never ignored it.
+
+### Why are resolution, connecting, listening and UDP separate capabilities?
+
+A launcher can reasonably grant any subset. A crawler needs to resolve and
+connect. A server needs to listen, and maybe nothing else. Each socket kind
+is its own linear resource. A narrower grant, such as connecting only to
+certain hosts or listening on one port, is carried as a value and not as a
+type: the type states the category of authority, and the value stores its
+scope, as with directory roots.
+
+Addresses are plain values, and parsing one is pure library code. Only
+resolution touches the host. It is its own capability because it is the
+operation with the most policy per platform: `/etc/hosts`, `nsswitch`,
+split DNS and search domains.
+
+### Why would Linux resolve names in Faun?
+
+Linux with no libc has no `getaddrinfo`. The target needs its own stub
+resolver, which reads `/etc/resolv.conf` and `/etc/hosts` and sends UDP to
+the nameserver. That is Faun code over the UDP contract, so UDP comes
+first. It will not honor `nsswitch`, which is the usual cost of a static
+binary. Go's pure resolver does the same.
+
+### What is decided for the rest?
+
+- **A connection has the same stream shape as a file.** A structural bound
+  lets one function copy from any source to any sink.
+- **Half-close is a type change.** After a shutdown the program can only
+  read, so the call returns a value that can only read. Linearity gives
+  this typestate for free.
+- **No socket options at first, except `TCP_NODELAY`.** Latency-sensitive
+  code needs it, and it means the same everywhere.
+- **A datagram goes whole or not at all,** so sending one returns no count.
+  Truncation on receipt is reported where the platform reports it.
+
+### What is left out?
+
+- **TLS and HTTP in the host.** These are libraries or separate host
+  contracts. Where the platform has a trusted TLS stack, a contract can use
+  it. On Linux with no libc, TLS is a Faun library, which is large but pure
+  apart from entropy and the clock.
+- **Unix domain sockets.** A separate Unix-only contract, rooted in a
+  directory as files are. It matters for Wayland and for local daemons.
+- **Raw sockets and ICMP.** Target-specific.
+- **TCP and UDP in a browser.** A browser has only `fetch`, WebSocket and
+  WebRTC, so a browser target would omit connecting, listening and UDP and
+  offer HTTP and WebSocket contracts.
+
 ## Open questions
 
 - How does a host module declare that one contract is split from another,
@@ -482,3 +549,8 @@ warn about such names everywhere ([lints](../lints.md)).
 - **Files.** Whether a subdirectory is a pure prefix on its root or a
   linear descriptor. The prefix costs a longer path per call, and it drops
   the obligation to close and a syscall. The lean is the prefix.
+- **Networking.** Whether the blocking calls take an optional deadline.
+  "Fetch this URL within 10 seconds" should not need a poller. As built,
+  only the poller's operations take one.
+- **Networking.** The peer's address from an accept, which is the first
+  routine that wants two results, and parsing IPv6 text.
