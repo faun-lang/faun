@@ -54,7 +54,7 @@ Ppu : [Ppu].(
   load_sprite_tiles!(_, tiles) -> (
     poke!(vram_address, 16)
     poke!(vram_address, 0)
-    tiles.each!({}, send!)
+    tiles.each!(|byte| poke!(vram_data, byte))
   )
 
   # The colours, from the first on, at the next frame: the background's
@@ -177,10 +177,6 @@ vram_address = 8198
 
 vram_data : U16
 vram_data = 8199
-
-# The next byte of the picture memory.
-send! : ({}, U8) -> {}
-send!(_, byte) -> poke!(vram_data, byte)
 
 # Each of `colours` where the cartridge keeps the palette, from place `at`
 # on, as far as the thirty-second.

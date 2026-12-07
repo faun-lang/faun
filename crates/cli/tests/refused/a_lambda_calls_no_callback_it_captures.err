@@ -1,8 +1,8 @@
-error: this lambda cannot call the effect `visit!`
- --> a_lambda_calls_no_callback_it_captures.fn:6:23
+error: `map` cannot take a lambda that uses the effect `visit!`
+ --> a_lambda_calls_no_callback_it_captures.fn:6:19
   |
 6 |   seen = rest.map(|y| visit!(y))
-  |                       ^^^^^^^^^
+  |                   ^^^^^^^^^^^^^
   |
-  = note: a lambda is pure
-  = help: move the call to a definition whose name ends in `!`
+  = note: only a parameter whose name ends in `!` takes an effect
+  = help: pass it to a definition with such a parameter, such as `List.each!`

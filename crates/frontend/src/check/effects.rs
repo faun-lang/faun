@@ -4,9 +4,10 @@
 //!
 //! An effect may be passed an effectful callback, a parameter named with a
 //! `!`, and calls it as it calls any effect. Only an effect hands one on: a
-//! named effect, or a callback it was itself passed, passed straight into a
-//! call. Whether the parameter it is passed for is a callback is checked once
-//! every call names its callee, in `second_class`.
+//! named effect, a callback it was itself passed, or a lambda that uses an
+//! effect, passed straight into a call. Whether the parameter it is passed for
+//! is a callback is checked once every call names its callee, in
+//! `second_class`.
 
 use crate::ast::Span;
 use crate::declarations as n;
@@ -16,6 +17,7 @@ use crate::{ModuleId, Symbol, Symbols};
 
 mod errors;
 
+pub(crate) use errors::{CALLBACK_HELP, CALLBACK_NOTE};
 use errors::{EffectError, EffectUse, Nesting, PureCode};
 
 /// Reject the first effect called where it may not be.
@@ -151,7 +153,7 @@ fn argument(
 }
 
 /// `owner` is the definition whose clause holds `expression`, or nothing
-/// inside a lambda, which is pure wherever it stands.
+/// inside a lambda a pure definition holds, which can only be pure.
 fn expr(
     scope: Scope<'_>,
     expression: &h::Expr,
@@ -219,7 +221,11 @@ fn expr(
             }
             expression.try_for_each_child(|inner| within(inner, Standing::Inside))
         }
-        h::ExprKind::Lambda(_, body) => expr(scope, body, None, Standing::Inside),
+        // A lambda's body runs where it is called, as a definition's does.
+        h::ExprKind::Lambda(_, body) => {
+            let owner = owner.filter(|clause| effect(clause.name));
+            expr(scope, body, owner, Standing::Alone)
+        }
         // An arm stands where the `is` does, as a branch does.
         h::ExprKind::Match(value, arms) => {
             within(value, standing)?;
@@ -242,7 +248,8 @@ struct Use {
     by: EffectUse,
 }
 
-/// Only a definition with a `!` in its name can use an effect.
+/// Only a definition with a `!` in its name, or a lambda in one, can use an
+/// effect.
 fn check_pure_code(
     scope: Scope<'_>,
     span: Span,

@@ -799,9 +799,9 @@ round; recurse on data that says what to call instead.
 
 An effect may take an effectful callback, a parameter named with a `!`,
 and calls it as an effect; only an effect hands one on, and only to such a
-parameter. `List.each!(list, context, visit!)` hands each element to
-`visit!` in order, with `context`, the capability or resource the callback
-needs: `words.each!(host.stdout, shout!)`. See
+parameter. `List.each!(list, visit!)` hands each element to `visit!` in
+order: `words.each!(|word| host.println!(word))`. The lambda reads `host`
+from around it, and may write to a file it captures but not close it. See
 [effects](../../../notes/forms/effects.md).
 
 ## Packages

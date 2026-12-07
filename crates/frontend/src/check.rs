@@ -23,6 +23,7 @@ use crate::declarations as n;
 use crate::diagnostic::ModuleSite;
 use crate::unimported::UnimportedConstructor;
 
+pub(crate) use effects::{CALLBACK_HELP, CALLBACK_NOTE};
 pub(crate) use equations::{Equations, Instance};
 pub use ty::{Ty, TypeVariable, View};
 

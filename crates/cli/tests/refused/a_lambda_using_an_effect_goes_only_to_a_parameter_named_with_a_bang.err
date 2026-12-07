@@ -1,0 +1,8 @@
+error: `map` cannot take a lambda that uses the effect `println!`
+ --> a_lambda_using_an_effect_goes_only_to_a_parameter_named_with_a_bang.fn:5:28
+  |
+5 |   printed = ["a", "b"].map(|line| host.println!(line))
+  |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: only a parameter whose name ends in `!` takes an effect
+  = help: pass it to a definition with such a parameter, such as `List.each!`

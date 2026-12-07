@@ -140,6 +140,7 @@ impl Specializer<'_> {
             }
         }
         Ok(Function {
+            captured: 0,
             key: key.clone(),
             site: at,
             definition: Definition::Body(clauses),
