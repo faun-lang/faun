@@ -1,0 +1,20 @@
+# `n` scattered keys put in a sorted map one at a time, and half of them
+# taken out again: each step rebuilds the way down to one key.
+package {}
+
+import std.host {Host}
+
+key : Nat -> Nat
+key(i) -> i * 7919 % 100003
+
+sum : List((Nat, Nat)) -> Nat
+sum(entries) -> entries.fold(0, |sum, (key, i)| (sum * 31 + key + i) % 1000000007)
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  full = List.range(n).fold(SortedMap.empty, |map, i| map.insert(key(i), i))
+  half = List.range(n / 2).fold(full, |map, i| map.remove(key(i * 2)))
+  host.println!("${half.len()} ${sum(half.to_list())}")
+  host.exit!(0)
+)

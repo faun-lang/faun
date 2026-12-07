@@ -14,11 +14,7 @@ use super::{Class, Exit, FunctionId, Op, Program, RegionId, Terminator, ValueId}
 #[must_use]
 pub fn place(source: &Program, word_bits: u16, heap: super::natural::Heap) -> Program {
     let packed = packed(source, word_bits);
-    let plan = if heap.is_requested() && word_bits == 64 {
-        Plan::of(source, &packed)
-    } else {
-        Plan::default()
-    };
+    let plan = Plan::for_heap(source, &packed, word_bits, heap);
     let owned = ownership::owned_parameters(source);
     let borrows = ownership::Borrows::of(source, &owned);
     let placing = Placing {

@@ -85,6 +85,7 @@ mod pretty;
 mod program;
 mod prune;
 mod region;
+mod reuse;
 mod rewrite;
 mod rotate;
 mod sequence;
@@ -159,6 +160,8 @@ mod optimize_tests;
 mod ownership_tests;
 #[cfg(test)]
 mod representation_tests;
+#[cfg(test)]
+mod reuse_tests;
 #[cfg(test)]
 mod rotate_tests;
 #[cfg(test)]

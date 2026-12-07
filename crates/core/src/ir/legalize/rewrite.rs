@@ -1,14 +1,17 @@
 use super::{
     Binary, Builder, CellLibrary, Chunks, Class, Exit, Helper, Inline, InputStorage, Known,
     Library, Offset, Op, Packed, Plan, Program, RegionId, SequenceLibrary, ShapeId, Shapes,
-    Terminator, ValueId, Width, Word, always_small, cell, constant_factor, helper_for, managed,
-    natural, region, representation, sequence, word,
+    Terminator, Unit, ValueId, Width, Word, always_small, cell, constant_factor, helper_for,
+    managed, natural, region, representation, sequence, word,
 };
-use crate::ir::{BufferMove, BufferPosition, BufferSlice};
+use crate::ir::reuse::{Reuse, Site};
+use crate::ir::{BufferMove, BufferPosition, BufferSlice, Relation};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
 };
+
+use rustc_hash::FxHashMap as HashMap;
 
 /// Where a value was read from: a cell, the shape it was read as, and the
 /// leaf.
@@ -78,6 +81,19 @@ pub(super) struct Pass<'a> {
     /// Which replacements write a buffer nothing else holds, and which
     /// loops make theirs one on entry.
     pub(super) unique: crate::ir::uniqueness::Unique,
+    /// Which cells are built in the block of one given up.
+    pub(super) reuse: Reuse,
+    /// The block kept at each place a cell is given up, as a word, which is
+    /// zero where something else still holds the cell.
+    pub(super) blocks: RefCell<HashMap<Site, Block>>,
+}
+
+/// A block kept: the cell it held, and a word, its address or zero.
+#[derive(Clone, Copy)]
+pub(super) struct Block {
+    cell: ValueId,
+    shape: ShapeId,
+    at: ValueId,
 }
 
 impl Pass<'_> {
@@ -207,23 +223,81 @@ impl Pass<'_> {
             let bytes = b.constant(Class::Word, region::node_bytes(packed));
             b.call_one(self.chunks.expect("region constructor").allocate, &[bytes])
         } else {
-            let bytes = b.constant(Class::Word, self.word_bytes + packed.size);
-            let library = self.cells.expect("cell helpers were requested");
-            b.call_one(library.allocate, &[bytes])
+            self.allocate_cell(b, shape)
         };
-        let tag = b.constant(Class::Word, u64::from(tag));
-        b.store(Width::Word, object, Offset::Words(cell::TAG), tag);
-        if !self.constructing.get() && !self.fixed_claims {
-            let descriptor = self.shapes.descriptor(b, shape);
-            b.store(
-                Width::Word,
-                object,
-                Offset::Words(cell::DESCRIPTOR),
-                descriptor,
-            );
+        Self::store_tag(b, object, tag);
+        if !self.constructing.get() {
+            self.store_descriptor(b, object, shape);
         }
         let fields = self.fields_at();
         Self::store_leaves(b, Payload::new(object, fields), packed, claimed);
+        object
+    }
+
+    fn allocate_cell(&self, b: &mut Builder, shape: ShapeId) -> ValueId {
+        let bytes = self.word_bytes + self.shapes.packed(shape).size;
+        let bytes = b.constant(Class::Word, bytes);
+        let library = self.cells.expect("cell helpers were requested");
+        b.call_one(library.allocate, &[bytes])
+    }
+
+    fn store_tag(b: &mut Builder, object: ValueId, tag: u32) {
+        let tag = b.constant(Class::Word, u64::from(tag));
+        b.store(Width::Word, object, Offset::Words(cell::TAG), tag);
+    }
+
+    fn store_descriptor(&self, b: &mut Builder, object: ValueId, shape: ShapeId) {
+        if !self.fixed_claims {
+            let descriptor = self.shapes.descriptor(b, shape);
+            let at = Offset::Words(cell::DESCRIPTOR);
+            b.store(Width::Word, object, at, descriptor);
+        }
+    }
+
+    /// Build a cell of `fields` in `block`, or in a new one where there is
+    /// none. What the cell given up there already held is only written to a
+    /// new one.
+    fn construct_in(
+        &self,
+        b: &mut Builder,
+        block: Block,
+        tag: u32,
+        shape: ShapeId,
+        fields: &[ValueId],
+    ) -> ValueId {
+        let claimed: Vec<_> = fields.iter().map(|&old| self.value(old)).collect();
+        let read = self.fields.borrow();
+        let lies = |index: usize| {
+            read.get(&fields[index]).is_some_and(|field| {
+                (field.cell, field.shape) == (block.cell, shape)
+                    && usize::try_from(field.index) == Ok(index)
+            })
+        };
+        let units = &self.shapes.packed(shape).units;
+        let (kept, written): (Vec<_>, Vec<_>) = units.iter().partition(|unit| unit.all(lies));
+        let alike = block.shape == shape;
+        let payload = self.fields_at();
+        let object = b.if_(
+            block.at,
+            &[Class::Address],
+            |b| {
+                let object = b.convert(Class::Address, block.at);
+                b.yield_(&[object]);
+            },
+            |b| {
+                let object = self.allocate_cell(b, shape);
+                if alike {
+                    self.store_descriptor(b, object, shape);
+                }
+                Self::store_units(b, Payload::new(object, payload), kept, &claimed);
+                b.yield_(&[object]);
+            },
+        )[0];
+        Self::store_tag(b, object, tag);
+        if !alike {
+            self.store_descriptor(b, object, shape);
+        }
+        Self::store_units(b, Payload::new(object, payload), written, &claimed);
         object
     }
 
@@ -253,13 +327,17 @@ impl Pass<'_> {
 
     /// Store each leaf of `packed` from `values`, the first `at` bytes past
     /// `object`.
-    fn store_leaves(
+    fn store_leaves(b: &mut Builder, payload: Payload, packed: &Packed, values: &[ValueId]) {
+        Self::store_units(b, payload, &packed.units, values);
+    }
+
+    fn store_units<'u>(
         b: &mut Builder,
         Payload { object, offset: at }: Payload,
-        packed: &Packed,
+        units: impl IntoIterator<Item = &'u Unit>,
         values: &[ValueId],
     ) {
-        for unit in &packed.units {
+        for unit in units {
             let offset = i32::try_from(at + unit.offset).expect("checked object layout");
             let value = unit.value(b, values);
             b.store(unit.width, object, Offset::Bytes(offset), value);
@@ -470,6 +548,7 @@ impl Pass<'_> {
         for (&old, &new) in self.source.values(old.params).iter().zip(params) {
             self.mapped(old, new);
         }
+        self.free_unused(b, region);
         let ops: Vec<_> = self.source.walk(region).collect();
         let mut deferred = BTreeSet::new();
         let mut fused = BTreeMap::new();
@@ -484,7 +563,12 @@ impl Pass<'_> {
                 continue;
             }
             if let (Some(claimed), Op::Release { value }) = (fused.remove(&at), *op) {
-                self.release_destructured_cell(b, value, &claimed);
+                self.release_destructured_cell(b, (region, at), value, &claimed);
+                continue;
+            }
+            if let (Some(&shape), Op::Release { value }) = (self.reuse.kept.get(&(region, at)), *op)
+            {
+                self.keep_block(b, (region, at), value, shape, &[]);
                 continue;
             }
             let fresh = self.op(b, *op, results);
@@ -548,40 +632,109 @@ impl Pass<'_> {
     /// fields pass to the values read, so neither is counted: the other
     /// fields it holds are given up and its block freed. Otherwise the
     /// fields are claimed and the cell's count taken down, as they were.
-    fn release_destructured_cell(&self, b: &mut Builder, cell: ValueId, claimed: &[ValueId]) {
-        let fields = self.fields.borrow();
-        let shape = fields[&claimed[0]].shape;
+    fn release_destructured_cell(
+        &self,
+        b: &mut Builder,
+        site: Site,
+        cell: ValueId,
+        claimed: &[ValueId],
+    ) {
+        let shape = self.fields.borrow()[&claimed[0]].shape;
+        if self.reuse.kept.contains_key(&site) {
+            self.keep_block(b, site, cell, shape, claimed);
+            return;
+        }
         let object = self.value(cell);
-        let refs = b.load(Width::Word, object, Offset::Words(1));
-        let one = b.constant(Class::Word, 1);
-        let unique = b.compare(crate::ir::Relation::Equal, refs, one);
+        let unique = Self::held_once(b, object);
         b.if_(
             unique,
             &[],
             |b| {
-                self.free_destructured_cell(b, object, shape, claimed, &fields);
+                self.empty_destructured_cell(b, object, shape, claimed);
+                b.call(self.library.release, &[object]);
                 b.yield_(&[]);
             },
             |b| {
-                for &value in claimed {
-                    self.retained(b, self.source.class(value), self.value(value));
-                }
-                self.release_value(b, cell);
+                self.share_destructured_cell(b, cell, claimed);
                 b.yield_(&[]);
             },
         );
     }
 
-    /// Free a cell of `shape` nothing else holds, whose claims to the
+    /// Give up a cell of `shape`, keeping its block for one built later
+    /// where nothing else holds it.
+    fn keep_block(
+        &self,
+        b: &mut Builder,
+        site: Site,
+        cell: ValueId,
+        shape: ShapeId,
+        claimed: &[ValueId],
+    ) {
+        let object = self.value(cell);
+        let unique = Self::held_once(b, object);
+        let at = b.if_(
+            unique,
+            &[Class::Word],
+            |b| {
+                self.empty_destructured_cell(b, object, shape, claimed);
+                let block = b.convert(Class::Word, object);
+                b.yield_(&[block]);
+            },
+            |b| {
+                self.share_destructured_cell(b, cell, claimed);
+                let none = b.constant(Class::Word, 0);
+                b.yield_(&[none]);
+            },
+        )[0];
+        let block = Block { cell, shape, at };
+        self.blocks.borrow_mut().insert(site, block);
+    }
+
+    /// Free the blocks kept for a cell this region turned out not to build.
+    fn free_unused(&self, b: &mut Builder, region: RegionId) {
+        for site in self.reuse.unused.get(&region).into_iter().flatten() {
+            let at = self.blocks.borrow()[site].at;
+            b.when(at, |b| {
+                let object = b.convert(Class::Address, at);
+                b.call(self.library.release, &[object]);
+            });
+        }
+    }
+
+    fn held_once(b: &mut Builder, object: ValueId) -> ValueId {
+        let refs = b.load(Width::Word, object, Offset::Words(1));
+        let one = b.constant(Class::Word, 1);
+        b.compare(Relation::Equal, refs, one)
+    }
+
+    /// Claim the fields read out of a cell something else still holds, and
+    /// give up one claim to it, which is never the last. Most cells taken
+    /// apart are held once, so this favours size.
+    fn share_destructured_cell(&self, b: &mut Builder, cell: ValueId, claimed: &[ValueId]) {
+        for &value in claimed {
+            match self.source.class(value) {
+                Class::Natural => {
+                    self.library.retain_value(b, self.value(value));
+                }
+                _ => {
+                    b.call(self.library.retain, &[self.value(value)]);
+                }
+            }
+        }
+        b.call(self.library.release, &[self.value(cell)]);
+    }
+
+    /// Empty a cell of `shape` nothing else holds, whose claims to the
     /// fields `claimed` pass to them, giving up the other fields it holds.
-    fn free_destructured_cell(
+    fn empty_destructured_cell(
         &self,
         b: &mut Builder,
         object: ValueId,
         shape: ShapeId,
         claimed: &[ValueId],
-        fields: &BTreeMap<ValueId, Field>,
     ) {
+        let fields = self.fields.borrow();
         let packed = self.shapes.packed(shape);
         for (index, &class) in self.source.shaped(shape).iter().enumerate() {
             if !managed(class) {
@@ -611,7 +764,6 @@ impl Pass<'_> {
                 self.release(b, class, value);
             }
         }
-        b.call(self.library.release, &[object]);
     }
 
     fn exit(&self, b: &mut Builder, terminator: Terminator) {
@@ -653,6 +805,12 @@ impl Pass<'_> {
             Op::Constant { value } => b.constant(self.source.class(results[0]), value),
             Op::NaturalConstant(data) => b.natural_constant_at(data),
             Op::AddressOf(data) => b.address_of(data),
+            Op::Cell { tag, fields, shape }
+                if let Some(site) = self.reuse.built.get(&results[0]) =>
+            {
+                let block = self.blocks.borrow()[site];
+                self.construct_in(b, block, tag, shape, self.source.values(fields))
+            }
             Op::Cell { tag, fields, shape } => {
                 let claimed: Vec<_> = self
                     .source

@@ -1,0 +1,18 @@
+# `n` scattered keys, half of them left out, sorted once.
+package {}
+
+import std.host {Host}
+
+key : Nat -> Nat
+key(i) -> i * 7919 % 100003
+
+sum : List((Nat, Nat)) -> Nat
+sum(entries) -> entries.fold(0, |sum, (key, i)| (sum * 31 + key + i) % 1000000007)
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  half = List.range(n).filter(|i| i % 2 == 1 | i / 2 >= n / 2).map(|i| (key(i), i)).sort()
+  host.println!("${half.len()} ${sum(half)}")
+  host.exit!(0)
+)

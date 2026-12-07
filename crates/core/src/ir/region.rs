@@ -9,7 +9,7 @@ mod nullable;
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use super::natural::{Helper, Library};
+use super::natural::{Heap, Helper, Library};
 use super::packing::Packed;
 use super::{
     Binary, Builder, Class, DataId, FunctionId, Offset, Op, Program, RegionId, Relation, Returns,
@@ -196,6 +196,9 @@ fn reader(p: &Program, id: FunctionId) -> bool {
                     ..
                 } => regions.extend([then_region, else_region]),
                 Op::Loop { body, .. } => regions.push(body),
+                // A reader building cells may own what it reads, to build
+                // them there.
+                Op::Cell { fields, .. } if !fields.is_empty() => return false,
                 _ => {}
             }
         }
@@ -278,6 +281,15 @@ impl Plan {
             Some(fixed)
         } else {
             None
+        }
+    }
+
+    /// The plan for a 64-bit heap that can grow, and an empty one for others.
+    pub(super) fn for_heap(p: &Program, packed: &[Packed], word_bits: u16, heap: Heap) -> Self {
+        if heap.is_requested() && word_bits == 64 {
+            Self::of(p, packed)
+        } else {
+            Self::default()
         }
     }
 

@@ -118,6 +118,11 @@ pub(super) struct Unit {
 }
 
 impl Unit {
+    /// Whether `test` holds of every leaf stored with this unit, by its index.
+    pub(super) fn all(&self, test: impl Fn(usize) -> bool) -> bool {
+        self.leaves.iter().all(|member| test(member.index))
+    }
+
     pub(super) fn value(&self, b: &mut Builder, values: &[ValueId]) -> ValueId {
         if let [Member { index, .. }] = self.leaves[..] {
             return values[index];

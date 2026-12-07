@@ -102,6 +102,7 @@ pub(super) fn owned_parameters(source: &Program) -> Vec<Vec<bool>> {
         .iter()
         .map(|function| vec![false; function.params.len()])
         .collect();
+    let wanted = super::reuse::wanted(source);
     loop {
         let mut changed = false;
         let borrows = Borrows::of(source, &owned);
@@ -122,7 +123,7 @@ pub(super) fn owned_parameters(source: &Program) -> Vec<Vec<bool>> {
             for (at, &param) in source.values(source.region(body).params).iter().enumerate() {
                 if managed(source.class(param))
                     && !owned[id.index()][at]
-                    && consumed.contains(&param)
+                    && (wanted[param.index()] || consumed.contains(&param))
                 {
                     owned[id.index()][at] = true;
                     changed = true;
