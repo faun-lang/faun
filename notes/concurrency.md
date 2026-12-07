@@ -308,7 +308,7 @@ it is a way to wait for many things in one thread, which the poller does.
 ### Why not processes?
 
 They need nothing new of the compiler, only a host that starts them and gives
-them pipes, and [processes](effects/processes.md#parallelism) keeps them as the
+them pipes, and [processes](effects/README.md#processes) keeps them as the
 coarse form. An actor library could run over them before there are threads.
 A board has none, starting one costs more than a thread, and nothing can be
 lent to one.
