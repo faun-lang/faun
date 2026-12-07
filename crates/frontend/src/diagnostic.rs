@@ -560,7 +560,7 @@ impl Diagnostic {
                     f,
                     "\n{gutter}{} {}:{}:{}",
                     paint.with(GUTTER, ":::"),
-                    path.display(),
+                    shown(path),
                     first.line,
                     first.column
                 )?;
@@ -637,7 +637,7 @@ impl Diagnostic {
                 f,
                 "\n{gutter}{} {}:{}:{}",
                 paint.with(GUTTER, "-->"),
-                at.path.display(),
+                shown(&at.path),
                 at.line,
                 at.column
             )?;
@@ -819,6 +819,19 @@ impl From<Diagnostic> for String {
     fn from(diagnostic: Diagnostic) -> Self {
         diagnostic.to_string()
     }
+}
+
+/// Windows makes a path absolute by a prefix, `\\?\`, that no reader wrote and
+/// many programs do not take.
+fn shown(path: &Path) -> String {
+    let path = path.display().to_string();
+    if !cfg!(windows) {
+        return path;
+    }
+    if let Some(server) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{server}");
+    }
+    path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned()
 }
 
 #[cfg(test)]
