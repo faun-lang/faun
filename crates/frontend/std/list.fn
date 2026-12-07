@@ -295,6 +295,19 @@ List(a) : [Nil, Cons(a, List(a))].(
   drop_while(values, _) -> values
   expect [1, 2, 5, 1].drop_while(|n| n < 3) == [5, 1]
 
+  # The first element and every `step`th after it: those at the places
+  # `step` divides. At zero that is the first alone, as `x % 0` is `x`.
+  step_by : (List(a), Nat) -> List(a)
+  step_by(values, 0) -> take(values, 1)
+  step_by([], _) -> []
+  step_by([head, *tail], step) -> [head, *step_by(drop(tail, step - 1), step)]
+  expect List.range(10).step_by(4) == [0, 4, 8]
+  expect ["a", "b", "c", "d"].drop(1).step_by(2) == ["b", "d"]
+  expect [1, 2, 3].step_by(1) == [1, 2, 3]
+  expect [1, 2, 3].step_by(5) == [1]
+  expect [1, 2, 3].step_by(0) == [1]
+  expect [].step_by(2) == [] & [].step_by(0) == []
+
   # `0 1 ... count - 1`, written `List.range(count)`. Built front to back,
   # an element for each step down what is left: so a walk reading it, as
   # `List.range(n).fold(...)` does, reads each element as it is made and

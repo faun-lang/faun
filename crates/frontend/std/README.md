@@ -115,7 +115,7 @@ whose body the compiler derives, which an `expect` cannot stand beneath.
 `any`, `all`, `fold`, `fold_until`, `try_fold`, `fold_right`, `trail`, `reverse`, `first`, `last`,
 `get`, `put`, `set`, `update`, `exchange`, `try_map`, `find`, `find_index`,
 `partition_point`, `equals`,
-`contains`, `sum`, `take`, `drop`, `take_while`, `drop_while`, `split_at`,
+`contains`, `sum`, `take`, `drop`, `take_while`, `drop_while`, `step_by`, `split_at`,
 `partition`, `zip`, `unzip`, `cross`, `enumerate`, `windows`, `min`, `max`,
 `sort`, `sort_on` and `to_str`, and the constructors `List.range(n)` and
 `List.repeat(x, n)`. `sort` is a stable merge sort by the element's `cmp`, and
