@@ -10,96 +10,49 @@ by [modules](modules.md).
 ## Type blocks
 
 A type declaration may end in a block, `.(` … `)`, of signatures, clauses
-and values, as the top level has:
+and values, as the top level has.
 
-```ruby
-Vec2 : {x: Int, y: Int}.(
-  zero = Vec2({x: 0, y: 0})
-
-  add : (Vec2, Vec2) -> Vec2
-  add(Vec2({x: a, y: b}), Vec2({x: c, y: d})) -> Vec2({x: a + c, y: b + d})
-
-  twice(v) -> add(v, v)
-
-  equals : (Vec2, Vec2) -> Bool
-)
-
-v : Vec2
-v = Vec2({x: 1, y: 2})
-
-expect v.add(v) == v.twice()
-expect Vec2.add(v, Vec2.zero) == v
-```
-
-Outside the block a method is called with a dot on a value, `v.add(w)`, or
-qualified by its type, `Vec2.add(v, w)`. A value of the block is named by
-its type, `Vec2.zero`. A bare `add(v, w)` outside the block is an unknown
-name. Inside it, a sibling is called by its bare name.
-
-`receiver.method(arguments)` calls the method with the receiver first. The
-method is chosen while type-checking, by the receiver's type: there is no
-runtime dispatch. A method of a value's type can be called whether or not
-the caller imported the type.
-
-A type has one block, in its declaration. No other module, and no second
-block, can add a method.
-
-### Forwarding from a sum
-
-A sum forwards a method to what it contains by one clause for each
-constructor. A constructor can be passed, so a helper can wrap the new
-value again, as the arena example does:
-
-```ruby ignore
-open : Bot -> (Throw, Bot)
-open(Rotate(bot)) -> rewrap(bot.open(), Rotate)
-open(Freq(bot)) -> rewrap(bot.open(), Freq)
-
-rewrap : ((Throw, a), (a -> Bot)) -> (Throw, Bot)
-rewrap((throw, next), wrap) -> (throw, wrap(next))
-```
+- **Outside the block** a method is called with a dot on a value,
+  `v.add(w)`, or qualified by its type, `Vec2.add(v, w)`. A value of the
+  block is named by its type, `Vec2.zero`. A bare `add(v, w)` is an unknown
+  name.
+- **Inside the block** a sibling is called by its bare name.
+- **`receiver.method(arguments)` calls the method with the receiver first.**
+  The method is chosen while type-checking, by the receiver's type. There is
+  no runtime dispatch.
+- **A method of a value's type can be called** whether or not the caller
+  imported the type.
+- **A type has one block, in its declaration.** No other module, and no
+  second block, can add a method.
+- **A sum forwards a method to what it contains** by one clause for each
+  constructor. A constructor can be passed, so a helper can wrap the new
+  value again.
 
 ## Derived members
 
 A type's block requests `equals`, `cmp`, `to_str` or `hash_into` by writing
 its signature with no clauses, and the compiler derives the member from
-what the type contains:
+what the type contains.
 
-```ruby
-Size : [Small, Medium, Large].(
-  cmp : (Size, Size) -> Order
-
-  to_str : Size -> Str
-)
-
-Box(a) : [Box(a)].(
-  equals : (Box(a), Box(a)) -> Bool where a.equals : (a, a) -> Bool
-)
-
-expect Small < Large & Large.to_str() == "Large"
-expect Box("a") != Box("b")
-```
-
-- A sum's values are equal where they are one constructor with equal
+- **A sum's values** are equal where they are one constructor with equal
   fields. They are ordered by which constructor the type declares first,
-  then by their fields in turn, and written as a tag is, `Filled(1, x)`.
-- A wrapper's member is that of what it wraps: `Vec2` above is equal where
-  its records are, and written as its record is, `{x: 1, y: 2}`. A record
-  has no order, so neither has a wrapper of one.
-- A field whose type is a variable is reached through a `where` bound that
-  the signature writes, as `Box(a)` does.
-- Only the four shapes are derived, each over the type itself. Any other
+  then by their fields in turn, and written as a tag is.
+- **A wrapper's member** is that of what it wraps. A record has no order, so
+  neither has a wrapper of one.
+- **A field whose type is a variable** is reached through a `where` bound
+  that the signature writes: `equals : (Box(a), Box(a)) -> Bool where
+  a.equals : (a, a) -> Bool`.
+- **Only the four shapes are derived,** each over the type itself. Any other
   signature without clauses is rejected.
-
-A type with `cmp`, written or derived, has `equals` from it: equal where
-`cmp` returns `Eq`. Declaring both is rejected.
-
-Structural types need no declaration. A closed record has `equals`,
-`to_str` and `hash_into`. A tuple has those and `cmp`, position by
-position. A closed tag row has `equals` and `to_str`. An open record, or a
-row that a caller may still add tags to, has none of them, since part of
-the value is the caller's. A nominal type has none until it requests one,
-and the error for a missing member gives the signature that derives it.
+- **A type with `cmp`,** written or derived, has `equals` from it: equal
+  where `cmp` returns `Eq`. Declaring both is rejected.
+- **Structural types need no declaration.** A closed record has `equals`,
+  `to_str` and `hash_into`. A tuple has those and `cmp`, position by
+  position. A closed tag row has `equals` and `to_str`. An open record, or a
+  row that a caller may still add tags to, has none of them, since part of
+  the value is the caller's.
+- **A nominal type has none until it requests one,** and the error for a
+  missing member gives the signature that derives it.
 
 ## Visibility
 
@@ -179,28 +132,15 @@ program here used it.
 Two definitions of one fact can disagree. Rust allows `PartialEq` and `Ord`
 to be written separately and documents that they must agree; nothing checks
 it. In Faun a type with an order has its equality from that order, so
-`a.cmp(b) == Eq` with `a != b` cannot be written:
-
-```ruby
-Version : {major: Nat, minor: Nat, build: Str}.(
-  cmp : (Version, Version) -> Order
-  cmp(Version(a), Version(b)) -> a.major.cmp(b.major) | a.minor.cmp(b.minor)
-)
-
-v : (Nat, Nat, Str) -> Version
-v(major, minor, build) -> Version({major, minor, build})
-
-expect v(1, 2, "x") == v(1, 2, "nightly")
-```
-
-The build tag takes part in neither the order nor the equality, and the
-two cannot disagree about it.
+`a.cmp(b) == Eq` with `a != b` cannot be written. A `Version` whose `cmp`
+reads its `major` and `minor` and not its `build` has two versions equal
+where they differ only in `build`. The build tag takes part in neither the
+order nor the equality, and the two cannot disagree about it.
 
 A type may still have equality without an order. `List` has `equals` and no
 `cmp`: an `equals` derived from a `cmp` requires what that `cmp` requires,
 so lists of records, which have no order, could not be compared at all. The
-cost is
-a type whose `==` should differ from its order's `Eq`. The floats are that
+cost is a type whose `==` should differ from its order's `Eq`. The floats are that
 case: their `cmp` is the standard's total order, so `==` follows it and a
 NaN equals itself, and IEEE 754's comparison is the named `numeric_equals`
 ([floats](../values/floats.md)).
