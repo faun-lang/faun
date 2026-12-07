@@ -134,7 +134,7 @@ fn wraps_u64_arithmetic() {
 
          main! : Host -> []
          main!(host) -> (
-           n = U64.of_nat(host.args.len())
+           n = U64.of_nat(host.passed.count())
            state = n * 0x5851f42d4c957f2d + 0x14057b7ef767814f
            below = n - 2
            mixed = (state ^ below) * 0x100000001b3 - state
@@ -166,7 +166,7 @@ fn truncates_nat_conversions_to_low_bits() {
 
          main! : Host -> []
          main!(host) -> (
-           n = (host.args.len() - 1) * 0x1000000000000000000 + 0xfedcba9876543210 + host.args.len()
+           n = (host.passed.count() - 1) * 0x1000000000000000000 + 0xfedcba9876543210 + host.passed.count()
            small = U8.of_nat(n).to_nat() + U16.of_nat(n).to_nat()
            word = U32.of_nat(n).shift_right(24).to_nat() + U64.of_nat(n).shift_right(56).to_nat()
            host.exit!(U8.of_nat(small + word).shift_right(1))
@@ -237,7 +237,7 @@ fn prints_factorial_beyond_machine_width() {
 
          main! : Host -> []
          main!(host) -> (
-           said = host.stdout.write_all!(\"${fact(host.args.len() + 29, 1)}\\n\".to_utf8())
+           said = host.stdout.write_all!(\"${fact(host.passed.count() + 29, 1)}\\n\".to_utf8())
            host.exit!(0)
          )",
     )
@@ -301,7 +301,7 @@ fn computes_wide_numbers_using_multiple_words() {
 
          main! : Host -> []
          main!(host) -> (
-           n = host.args.len() + 70000
+           n = host.passed.count() + 70000
            m = n + n
            p = n * 3
            d = p - n
@@ -372,7 +372,7 @@ const ZERO_WIDTH: &str = "import std.host {Host}
 
                           keep_zero! : (Host, Nat) -> Nat
                           keep_zero!(host, n) -> (
-                            observed = host.args.len()
+                            observed = host.passed.count()
                             n
                           )
 
@@ -386,7 +386,7 @@ const ZERO_WIDTH: &str = "import std.host {Host}
 
                           main! : Host -> []
                           main!(host) -> (
-                            count = host.args.len()
+                            count = host.passed.count()
                             first = count.equals(1)
                             z = select_zero!(host, first)
                             host.exit!(U8.of_nat(zero_or_one(first, z)))

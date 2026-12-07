@@ -46,7 +46,7 @@ fn preserves_values_across_list_layouts() {
 
              main! : Host -> []
              main!(host) -> (
-               n = host.args.len() % 4
+               n = host.passed.count() % 4
                host.exit!(U8.of_nat(held({first}(n)) + held({second}(n)) * 2))
              )
 
@@ -123,7 +123,7 @@ fn preserves_effect_order_in_recursive_walks() {
 
          main! : Host -> []
          main!(host) -> (
-           tried = counted!(host.stdout, host.args.len())
+           tried = counted!(host.stdout, host.passed.count())
            answer = tried.ok_or(99)
            host.exit!(U8.of_nat(answer))
          )",
@@ -148,7 +148,7 @@ fn reads_optional_greeting_argument() {
          main!(host) -> (
            name = host.args.get(1).ok_or(\"world\")
            host.println!(\"Hello, ${name}!\")
-           host.exit!(U8.of_nat(host.args.len()))
+           host.exit!(U8.of_nat(host.passed.count()))
          )",
     )
     .expect("a program reading its arguments");
@@ -213,7 +213,7 @@ fn keeps_argument_strings_distinct_from_number_lists() {
          main! : Host -> []
          main!(host) -> (
            name = host.args.get(1).ok_or(\"world\")
-           sizes = [name.len(), host.args.len()]
+           sizes = [name.len(), host.passed.count()]
            host.println!(\"Hello, ${name}!\")
            host.exit!(U8.of_nat((sizes.len() + sizes.sum()) % 8))
          )",
@@ -275,7 +275,7 @@ fn builds_recursive_lists_in_constant_stack() {
 
          main! : Host -> []
          main!(host) -> (
-           xs = List.range({length} + host.args.len() - 1)
+           xs = List.range({length} + host.passed.count() - 1)
            (last, totals) = running(odd(xs), 0)
            both = doubled(xs).len() + totals.len()
            host.exit!(U8.of_nat((both + last) % 100))
@@ -378,7 +378,7 @@ fn runs_nested_walks_in_constant_stack() {
 
          main! : Host -> []
          main!(host) -> (
-           count = {rounds} + host.args.len() - 1
+           count = {rounds} + host.passed.count() - 1
            two = marked(count) + first_past(count, count - 2)
            three = nested(count) + skipping(count)
            host.exit!(U8.of_nat((two + three) % 100))
@@ -423,7 +423,7 @@ fn preserves_sums_across_loop_specialization_threshold() {
 
          main! : Host -> []
          main!(host) -> (
-           n = {base} + host.args.len()
+           n = {base} + host.passed.count()
            down = summed(List.range(n).map(|i| i * 7919 % 251), 0)
            printed = host.println!(\"${{down}} ${{below(0, n, 0)}}\")
            host.exit!(0)
@@ -542,7 +542,7 @@ fn indexes_mapped_ranges_and_checks_bounds() {
 
              main! : Host -> []
              main!(host) -> (
-               n = 3 + host.args.len()
+               n = 3 + host.passed.count()
                printed = host.println!(\"{}\")
                host.exit!(0)
              )",
@@ -582,7 +582,7 @@ fn runs_animated_lights_example() {
     let kernel = text.replace(
         "main!(host) -> host.run_stdin!(app)",
         "main!(host) -> (
-           cell = U8.of_nat(host.args.len() % 2)
+           cell = U8.of_nat(host.passed.count() % 2)
            row = [cell, 1, cell]
            next = row.map2(row_sums(row), |current, total| next_light(current, total - current))
            ordinary = next.count(|light| light == 1)
@@ -640,7 +640,7 @@ fn replaces_overlapping_molecule_matches() {
     let kernel = text.replace(
         "main!(host) -> host.run_stdin!(app)",
         "main!(host) -> (
-           count = host.args.len()
+           count = host.passed.count()
            rule = Rule(\"AA\".to_utf8(), \"B\".to_utf8())
            made = replace_each(rule, [], List.repeat('A', count), [])
            valid = made.all(|molecule| molecule.len() == count - 1 & molecule.count(|byte| byte == 'B') == 1)
@@ -723,7 +723,7 @@ fn orders_molecule_search_by_estimated_cost() {
 
          main!(host) -> (
            queue = List.range(6).fold(Empty, |queue, at|
-             merge_work(Queued((at + host.args.len()) % 6, at, [], Empty, Empty), queue))
+             merge_work(Queued((at + host.passed.count()) % 6, at, [], Empty, Empty), queue))
            host.exit!(U8.of_nat(ordered(queue, 0, 6).select(0, 1)))
          )",
     );
@@ -781,7 +781,7 @@ fn preserves_distinct_generated_callbacks() {
                   show(x) -> "${x}"
 
                   main!(host) -> (
-                    n = host.args.len()
+                    n = host.passed.count()
                     r = built(n).ok_or({a: 0, b: 0, c: False})
                     host.println!("${show(r.a)} ${r.b.to_str()} ${r.c}")
                     host.exit!(0)

@@ -4,7 +4,7 @@
 use faun_core::ir::DataId;
 use faun_x86_64::{
     Alu, Condition, Emitter, MemoryWidth, Operation, ProgramUses, Reg, RegisterWidth,
-    ShiftDirection, Start, System,
+    ShiftDirection, System,
 };
 
 use crate::vdso;
@@ -65,8 +65,7 @@ impl System for Linux {
         syscall_number(routine)
     }
 
-    fn start(&mut self, start: &Start<'_>, out: &mut Emitter) -> u32 {
-        let uses = start.uses;
+    fn start(&mut self, uses: ProgramUses, out: &mut Emitter) -> u32 {
         if uses.clock
             && let Some(slot) = self.vdso
         {

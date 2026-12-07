@@ -61,8 +61,8 @@ to standard output, and nothing else. A definition with no clauses, whose
 answer the target supplies, may be written only in a host module.
 
 Effects run in the order written. Barb, the core every program is lowered
-to, keeps the order and number of calls to anything bodyless, and the path
-each is made on; there is no world value threaded beside them. Pure work
+to, keeps the order and number of calls to any bodyless definition whose name
+ends in `!`, and the path each is made on; there is no world value threaded beside them. Pure work
 may move across an effect, or be left out where nothing reads it.
 
 `exit! : (Host, U8) -> []` ends the program with a status. `[]`, the empty

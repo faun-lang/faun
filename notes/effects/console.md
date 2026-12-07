@@ -1,6 +1,6 @@
 # Console: args, environment, standard streams, exit
 
-**Status: brainstorm.** What exists today is `Host : {args: List(Str)}` with
+**Status: brainstorm.** What exists today is `args`,
 `exit!`, `stdin`, `stdout`, `stderr`, `print!`, `println!`, `run!` and
 `run_stdin!` (`crates/frontend/std/hosts/*.fn`).
 
@@ -10,21 +10,23 @@ Startup values are fields on `Host`. The target produces a field only if the
 program reads it, so an extra field costs nothing.
 
 ```faun
-Host : {args: List(Str), raw_args: List(List(U8))}.( ... )
+Host.args : Host -> List(Str)
 ```
 
 - **`args`.** Arguments as text, with the program's own name first. Unix
   arguments are bytes, Windows arguments are UTF-16, and WASI 0.2 and later
-  already requires UTF-8. If an argument is not valid text, the target rejects
-  to start and reports that on stderr, before `main!` runs. That is the one
-  place a startup failure is allowed, and it only happens to a program that
-  reads `args`.
-- **`raw_args`.** Unix bytes, unvalidated, for tools such as `ls` that must
-  handle any file name. A Windows target produces WTF-8 here. This field is
-  optional: a target without raw arguments leaves it out.
+  already requires UTF-8. The host module reads them in Faun. If one is not
+  valid text, the program says so on standard error and ends with status 1,
+  where it first needs `args`. A program that never does checks nothing, so
+  `run!` can pass `args` to an app that ignores it. This is pure: the routine
+  it ends with, `stop`, is what running out of memory is, work that does not
+  come back.
+- **`raw_args`,** the bytes of each argument, is not offered. It is for tools
+  such as `ls` that must handle any file name, and no file with such a name can
+  be opened yet. Windows has no separate arguments to give.
 - **Windows quoting.** Windows passes one command line, and each program
-  splits it itself. The Windows target splits it by the Microsoft C runtime's
-  rules (`CommandLineToArgvW`), which is what nearly every program uses.
+  splits it itself. `hosts/windows_arguments.fn` splits it by the Microsoft C
+  runtime's rules, which is what nearly every program uses.
   Document that, and don't invent another rule.
 
 ## Environment

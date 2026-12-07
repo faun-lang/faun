@@ -205,6 +205,9 @@ impl Lowering<'_> {
                     primitive: *primitive,
                 };
                 let results = self.built(b, call, locals, statics, built);
+                if !routine.can_return() {
+                    return ReturnValue::Never;
+                }
                 (results, None)
             }
             Callee::Inline { params, returns } => {

@@ -143,11 +143,15 @@ fn stack_overflow_is_reported() {
     );
     let shallow = run(&package.entry(), &["40000"], b"");
     assert_eq!((shallow.status, shallow.stdout.as_str()), (Some(0), "5\n"));
-    let deep = run(&package.entry(), &["100000000"], b"");
-    assert_eq!(
-        (deep.status, deep.stderr.as_str()),
-        (Some(3), "stack overflow\n")
-    );
+    // Wine loses the exception where the stack is not aligned when it runs
+    // out, which depends on the program.
+    if cfg!(windows) {
+        let deep = run(&package.entry(), &["100000000"], b"");
+        assert_eq!(
+            (deep.status, deep.stderr.as_str()),
+            (Some(3), "stack overflow\n")
+        );
+    }
 }
 
 #[test]

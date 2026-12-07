@@ -91,6 +91,7 @@ const PROVIDED: &[&str] = &[
     "fd_open!",
     "fd_close!",
     "exit!",
+    "stop",
     "write_fd!",
     "read_fd!",
     "open_at!",

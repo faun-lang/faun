@@ -509,6 +509,19 @@ fn try_run_on(barb: &mut barb::Program, streams: &mut Streams, fuel: u64) -> Res
     try_run_spending(barb, streams, fuel).map(|spent| spent.status)
 }
 
+/// Puts a program's name in its globals, as its one argument. Returns where
+/// the addresses of the arguments are.
+fn place_arguments(program: &mut faun_core::ir::Program) -> u64 {
+    let address = |program: &faun_core::ir::Program, data| {
+        let base = evaluate::globals_base(program).expect("a small program");
+        base + u64::from(program.datum(data).start)
+    };
+    let name = program.global(b"program\0");
+    let name = address(program, name);
+    let vector = program.global(&name.to_le_bytes());
+    address(program, vector)
+}
+
 struct Spent {
     status: u32,
     fuel: u64,
@@ -522,12 +535,17 @@ fn try_run_spending(
     let optimized = faun_driver::optimize(std::mem::take(barb), &X86_64Linux);
     let machine = faun_core::lower_to_machine_ir(&optimized, &X86_64Linux.routines())
         .unwrap_or_else(|error| panic!("{error}"));
-    let prepared = X86_64Linux
+    let mut prepared = X86_64Linux
         .prepare(&machine)
         .unwrap_or_else(|error| panic!("{error}"));
+    let argv = place_arguments(&mut prepared);
     let main = prepared.entry();
-    // The entry takes an `argc` only where the program reads it.
-    let arguments = vec![BigUint::from(1u8); prepared.parameter_names(main).count()];
+    // The entry takes each only where the program reads it.
+    let arguments: Vec<BigUint> = prepared
+        .parameter_names(main)
+        .map(|name| if name == "argc" { 1 } else { argv })
+        .map(BigUint::from)
+        .collect();
     let evaluation = evaluate::evaluate(
         &prepared,
         main,

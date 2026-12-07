@@ -359,7 +359,8 @@ a baseline that does not import `hosts.common` and offers only `args`,
 `exit!`, `stdout`, and a `print!` and `write!` that answer `{}`:
 
 ```
-Host : {args: List(Str)}.(
+Host : {passed: Passed}.(
+  args : Host -> List(Str)
   exit! : (Host, U8) -> []
   stdin : Host -> Stdin
   stdout : Host -> Stdout
@@ -879,12 +880,13 @@ An entry's `main!` is `Host -> []`, whether or not it says so: one written
 without a signature is given that one, so its `host` is a `Host` from the
 start and what it asks of it is found on `Host` without importing it.
 
-`Host` is authority carrying what its target hands the program: `host.args`,
-the arguments it was run with, its own name first, read like any record
-field. `host.args.len()` is how many there are, and
-`host.args.get(1).ok_or("world")` the first after its name. In Barb, `Host` holds
-its fields itself, `Host(args: List<Str>)`, and `main!` is the entry as
-written. A target hands the entry the arguments as C lays them out, a count
+`Host` is authority carrying what its target passes the program. `host.args` is
+the arguments it was run with as text, its own name first, so
+`host.args.get(1).ok_or("world")` is the first after its name. A program ends
+with an error where it reads `args` and one is not valid text. The arguments as
+the system passed them are `host.passed`, whose type the host module keeps to
+itself. In Barb, `Host` holds its fields itself, `Host(passed: Passed)`, and
+`main!` is the entry as written. A target hands the entry the arguments as C lays them out, a count
 and where their addresses lie, as its startup table says; machine lowering
 makes them the list of strings where the entry begins, once, and only for a
 program that reads them. One that reads only how many there are is handed the
@@ -898,7 +900,7 @@ whatever type it claimed and with no capability in hand, and is refused. `Host` 
 a program needs to ask for an effect, not what orders them: its effects
 happen in the order they are written. Barb calls each routine with the
 `Host` it was handed, as the source says, and keeps the order and number of
-calls to anything bodyless. A routine
+calls to any bodyless definition whose name ends in `!`. A routine
 asked with authority reads nothing of it, so machine lowering hands nothing
 for it, and passing `Host` along is not reading what it carries: a program
 that never reads `host.args` makes its target produce nothing.

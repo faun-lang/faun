@@ -1,0 +1,97 @@
+# Splits a Windows command line into arguments.
+#
+# Windows passes a program one string of UTF-16, and each program splits it.
+# These are the rules of Microsoft's C runtime, which a program that starts
+# another quotes for.
+
+export {arguments}
+
+# The arguments `command` holds, the program's own name first, unless it is
+# not valid UTF-16.
+arguments : List(U8) -> Result(List(Str), [InvalidUtf16])
+arguments(command) -> (
+  bytes = utf8(command, [])?
+  (name, rest) = program_name(bytes)
+  Ok(split(rest, [name]).map(|argument| Str.from_utf8(argument).ok_or("")))
+)
+expect arguments([112, 0, 32, 0, 0xe9, 0]) == Ok(["p", "é"])
+expect arguments([112, 0, 32, 0, 0x3d, 0xd8]) == Err(InvalidUtf16)
+
+# UTF-16 as UTF-8, after `text`. Each unit has its less significant byte first.
+utf8 : (List(U8), List(U8)) -> Result(List(U8), [InvalidUtf16])
+utf8([], text) -> Ok(text)
+utf8([low, high, *rest], text) if high < 0xd8 | high > 0xdf -> utf8(rest, encoded(text, unit(low, high)))
+utf8([a, high, b, low, *rest], text) if high < 0xdc & low >= 0xdc & low <= 0xdf -> (
+  point = 65536 + (unit(a, high) - 0xd800) * 1024 + (unit(b, low) - 0xdc00)
+  utf8(rest, encoded(text, point))
+)
+utf8(_, _) -> Err(InvalidUtf16)
+expect utf8([0xe9, 0, 0xac, 0x20, 0x3d, 0xd8, 0, 0xde], []) == Ok("é€😀".to_utf8())
+expect utf8([0, 0xdc], []) == Err(InvalidUtf16)
+expect utf8([0x3d, 0xd8, 97, 0], []) == Err(InvalidUtf16)
+
+unit : (U8, U8) -> Nat
+unit(low, high) -> low.to_nat() + high.to_nat() * 256
+
+encoded : (List(U8), Nat) -> List(U8)
+encoded(text, point) if point < 0x80 -> text.append(U8.of_nat(point))
+encoded(text, point) if point < 0x800 -> text.append(U8.of_nat(192 + point / 64)).append(last(point))
+encoded(text, point) if point < 0x10000 -> text.append(U8.of_nat(224 + point / 4096)).append(last(point / 64)).append(last(point))
+encoded(text, point) -> text.append(U8.of_nat(240 + point / 262144)).append(last(point / 4096)).append(last(point / 64)).append(last(point))
+
+last : Nat -> U8
+last(point) -> U8.of_nat(128 + point % 64)
+
+# The program's name, in which a backslash is always itself, and what is after
+# it.
+program_name : List(U8) -> (List(U8), List(U8))
+program_name(['"', *rest]) -> until(rest, [], |byte| byte == '"')
+program_name(bytes) -> until(bytes, [], is_blank)
+expect program_name("\"C:\\my dir\\\" x".to_utf8()) == ("C:\\my dir\\".to_utf8(), " x".to_utf8())
+expect program_name("C:\\p.exe x".to_utf8()) == ("C:\\p.exe".to_utf8(), "x".to_utf8())
+
+until : (List(U8), List(U8), U8 -> Bool) -> (List(U8), List(U8))
+until([], text, _) -> (text, [])
+until([byte, *rest], text, ends) -> if ends(byte) then (text, rest) else until(rest, text.append(byte), ends)
+
+is_blank : U8 -> Bool
+is_blank(byte) -> byte == 32 | byte == 9
+
+# The arguments in `bytes`, after those in `found`.
+split : (List(U8), List(List(U8))) -> List(List(U8))
+split([], found) -> found
+split([byte, *rest], found) if is_blank(byte) -> split(rest, found)
+split(bytes, found) -> argument(bytes, [], Plain, found)
+
+# The rest of an argument that is `text` so far, and the arguments after it.
+# Blanks end one, except between quotes, where two quotes are one.
+argument : (List(U8), List(U8), [Plain, Quoted], List(List(U8))) -> List(List(U8))
+argument([], text, _, found) -> found.append(text)
+argument(['"', '"', *rest], text, Quoted, found) -> argument(rest, text.append('"'), Quoted, found)
+argument(['"', *rest], text, Quoted, found) -> argument(rest, text, Plain, found)
+argument(['"', *rest], text, Plain, found) -> argument(rest, text, Quoted, found)
+argument(['\\', *rest], text, quotes, found) -> backslashes(rest, 1, text, quotes, found)
+argument([byte, *rest], text, Plain, found) if is_blank(byte) -> split(rest, found.append(text))
+argument([byte, *rest], text, quotes, found) -> argument(rest, text.append(byte), quotes, found)
+
+# The same, after `count` backslashes. They are themselves, except before a
+# quote. There, each pair is one, and one left over makes the quote a character.
+backslashes : (List(U8), Nat, List(U8), [Plain, Quoted], List(List(U8))) -> List(List(U8))
+backslashes(['\\', *rest], count, text, quotes, found) -> backslashes(rest, count + 1, text, quotes, found)
+backslashes(['"', *rest], count, text, quotes, found) if count % 2 == 1 -> argument(rest, text.concat(List.repeat(92, count / 2)).append('"'), quotes, found)
+backslashes(bytes is ['"', *_], count, text, quotes, found) -> argument(bytes, text.concat(List.repeat(92, count / 2)), quotes, found)
+backslashes(bytes, count, text, quotes, found) -> argument(bytes, text.concat(List.repeat(92, count)), quotes, found)
+
+# What `line` splits into, as text between bars.
+shown : Str -> Str
+shown(line) -> split(line.to_utf8(), []).map(|argument| Str.from_utf8(argument).ok_or("")).join("|")
+
+# The first four are Microsoft's own examples.
+expect shown("\"ab\\\"c\" \"\\\\\" d") == "ab\"c|\\|d"
+expect shown("a\\\\\\b d\"e f\"g h") == "a\\\\\\b|de fg|h"
+expect shown("a\\\\\\\"b c d") == "a\\\"b|c|d"
+expect shown("a\\\\\\\\\"b c\" d e") == "a\\\\b c|d|e"
+expect shown("a  b\\c\td ") == "a|b\\c|d"
+expect shown("\"a b\" \"\" x") == "a b||x"
+expect shown("\"a\"\"b\" c") == "a\"b|c"
+expect shown("end\\") == "end\\"

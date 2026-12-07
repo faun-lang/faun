@@ -5,13 +5,20 @@
 # Close each opened `File` exactly once on every path that continues.
 
 import nat {Succ}
-import hosts.common {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, Pending.*, Polling, Step.*, Watch.*, polling, watching, watch_handle, asked, readable, writable, registered, enrolled, pend, unpend, spent, fresh, reported, timed, busy_fds, poller_step, poller_due, nanos, sockaddr, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
+import hosts.common {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, Pending.*, Polling, Step.*, Watch.*, polling, watching, watch_handle, asked, readable, writable, registered, enrolled, pend, unpend, spent, fresh, reported, timed, busy_fds, poller_step, poller_due, nanos, sockaddr, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!, argument_texts, not_text}
 import bounds {Printable}
 
 export {Host, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, WallClock, Listen, Signals, TcpListener, TcpStream, Poller, Source.*, Event.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
 
-# The arguments the program was run with, its own name first.
-Host : {args: List(Str)}.(
+Host : {passed: Passed}.(
+  # The arguments the program was run with as text, its own name first. The
+  # program ends with an error where one is not UTF-8.
+  args : Host -> List(Str)
+  args(host) -> argument_texts(passed_arguments(host.passed)) is (
+    Ok(texts) then texts
+    Err(argument) then stop(not_text(argument))
+  )
+
   # Finish with `status`: zero is done, and anything else says what went
   # wrong. A status is a byte, which is all of one every target keeps.
   exit! : (Host, U8) -> []
@@ -100,6 +107,17 @@ Host : {args: List(Str)}.(
     host.exit!(status)
   )
 )
+
+# The arguments as the system passed them, as bytes. This module exports no
+# `Passed`, so only it can look inside one.
+Passed : [Passed(List(List(U8)))].(
+  # How many there are, which needs none of them to be text.
+  count : Passed -> Nat
+  count(Passed(arguments)) -> arguments.len()
+)
+
+passed_arguments : Passed -> List(List(U8))
+passed_arguments(Passed(arguments)) -> arguments
 
 Stdin : [Stdin].(
   # Up to `count` bytes, fewer where fewer are ready, or `End` where none
@@ -691,6 +709,12 @@ woke!(_, _, _) -> {}
 # What Linux names an open stream by. Only this module makes one, so no
 # number a program evaluated can be passed to a routine as one.
 Fd : [Fd(U32)]
+
+# These do nothing but answer, so their names have no `!`, and one whose
+# answer nothing reads is not asked. `stop` has no answer: it ends the program
+# with status one after writing its bytes on standard error, as running out of
+# memory would end it.
+stop : List(U8) -> []
 
 # These routines return a byte count, a descriptor, or an error decoded
 # by `outcome`. A read returns its own buffer. Names containing zero bytes

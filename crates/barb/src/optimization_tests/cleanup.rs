@@ -9,8 +9,8 @@ fn nested_capture_program() -> Program {
     program.define_type(pair, &[constructor("Pair", &[ty, ty])]);
     let pair = program.ctor_at(pair, 0);
     let succ = program.ctor_at(ty, 1);
-    let first = program.declare("first", &[], ty);
-    let second = program.declare("second", &[ty], ty);
+    let first = program.declare("first!", &[], ty);
+    let second = program.declare("second!", &[ty], ty);
     let zero = program.intern_number(ty, 0).unwrap();
     let test = program.declare("nested", &[ty, ty], ty);
     program.define(test, |b, args| {
@@ -60,7 +60,7 @@ fn cleanup_preserves_captures_and_eager_arguments() {
             assert_eq!(run(&cleaned, test, args, &mut trace), expected);
             assert_eq!(
                 trace,
-                [named(&original, "first"), named(&original, "second")]
+                [named(&original, "first!"), named(&original, "second!")]
             );
         }
     }
@@ -107,8 +107,8 @@ fn cleanup_substitutes_captured_aliases() {
 #[test]
 fn cleanup_keeps_effectful_terms_in_order() {
     let (mut program, ty, _, _) = crate::tests::types();
-    let first = program.declare("first", &[], ty);
-    let second = program.declare("second", &[], ty);
+    let first = program.declare("first!", &[], ty);
+    let second = program.declare("second!", &[], ty);
     let zero = program.intern_number(ty, 0).unwrap();
     let pure = program.declare("pure", &[], ty);
     program.define(pure, |b, _| b.known(zero));
@@ -292,7 +292,7 @@ fn sinks_pure_calls_without_moving_effects() {
     let (mut original, ty, _, _) = crate::tests::types();
     let zero_ctor = original.ctor_at(ty, 0);
     let succ = original.ctor_at(ty, 1);
-    let effect = original.declare("effect", &[], ty);
+    let effect = original.declare("effect!", &[], ty);
     let pure = original.declare("pure", &[ty], ty);
     original.define(pure, |b, args| b.con(succ, &[args[0]]));
     let wrapped = original.declare("wrapped", &[], ty);
@@ -348,7 +348,7 @@ fn keeps_work_shared_by_arms() {
 fn keeps_effectful_call_before_match() {
     let (mut program, ty, _, _) = crate::tests::types();
     let zero_ctor = program.ctor_at(ty, 0);
-    let first = program.declare("first", &[], ty);
+    let first = program.declare("first!", &[], ty);
     let zero = program.intern_number(ty, 0).unwrap();
     let test = program.declare("called", &[ty], ty);
     program.define(test, |b, args| {

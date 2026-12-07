@@ -75,7 +75,7 @@ fn hosts_in_tier_agree() {
 #[test]
 fn shared_host_modules_pass() {
     let standard = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/std");
-    for module in ["common.fn", "windows_path.fn"] {
+    for module in ["common.fn", "windows_arguments.fn", "windows_path.fn"] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
             .args(["test"])
             .arg(standard.join("hosts").join(module))

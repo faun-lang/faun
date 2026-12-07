@@ -7,9 +7,11 @@ target shares. This crate is what is Windows's own:
 - `src/system.rs` starts a program and makes its calls. Linux numbers its
   system calls for good and Windows does not, so a program calls the functions
   of Windows's libraries.
-- `src/arguments.rs` splits the command line, which Windows passes as one
-  string, by the rules of Microsoft's C runtime.
 - `src/pe.rs` writes the image.
+
+What can be Faun is. `std/hosts/windows_arguments.fn` splits the command line,
+which Windows passes as one string of UTF-16, and `std/hosts/windows_path.fn`
+turns a name into a path.
 
 ```sh
 nix develop -c cargo run -- build --target x86_64-windows \
@@ -28,7 +30,7 @@ always report that a stack ran out.
 - **Files** are opened beneath the working directory by `NtCreateFile`. A path
   through any link is `Escapes`, where Linux follows one that stays beneath.
 - **Names** Windows cannot give a file, such as `nul.txt` or `a:b`, are
-  rejected in `std/hosts/windows_path.fn`.
+  rejected.
 - **The console** is set to UTF-8 output while a program runs, and put back.
   What is typed into it arrives in the console's own code page, so only ASCII
   is safe. A file or a pipe carries any bytes either way.

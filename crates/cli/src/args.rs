@@ -30,7 +30,7 @@ pub(crate) enum Command {
         source: PathBuf,
         debug: DebugMode,
         /// The program's arguments, after its own name.
-        args: Vec<String>,
+        args: Vec<OsString>,
     },
     Test {
         target: &'static dyn Target,
@@ -303,7 +303,7 @@ fn run() -> impl Parser<Invocation> {
     let target = target();
     let debug = debug();
     let source = positional::<PathBuf>("PATH").help("The source file to compile and run");
-    let args = positional::<String>("ARGS")
+    let args = positional::<OsString>("ARGS")
         .help("The program's own arguments; write `--` before any that look like options")
         .many();
     with_reports(construct!(Command::Run {

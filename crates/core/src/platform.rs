@@ -85,6 +85,9 @@ pub enum Built {
     Put(String),
     /// Return the bytes read and the raw result, with no bytes on error.
     Read(String),
+    /// End the program after writing the byte string to standard error, as a
+    /// failed allocation ends it: for what a pure routine cannot answer.
+    Stop(String),
 }
 
 impl Routine {
@@ -301,6 +304,14 @@ impl Routines {
                 Returns::Filled,
                 Some(Built::Read("random!".into())),
             ),
+            // Windows passes every argument in one string of UTF-16.
+            define_routine(
+                "command_line",
+                Access::Public,
+                &[word],
+                Returns::Filled,
+                Some(Built::Read("command_line!".into())),
+            ),
             // Nanoseconds stay 64-bit on targets with narrower words.
             define_routine(
                 "clock_now!",
@@ -318,6 +329,13 @@ impl Routines {
                 None,
             ),
             offered("exit!", &[word], Returns::Never),
+            define_routine(
+                "stop",
+                Access::Public,
+                &[Parameter::Bytes],
+                Returns::Never,
+                Some(Built::Stop("write_fd!".into())),
+            ),
             offered("socket_open!", &[word, word, word], count),
             define_routine("socket_listen!", Access::Public, &[word, word], count, None),
             define_routine(
@@ -434,6 +452,16 @@ impl Routines {
                 count,
             ),
             primitive("random!", &[Parameter::Scalar(Class::Address), word], count),
+            primitive(
+                "rt_sigprocmask!",
+                &[word, Parameter::Scalar(Class::Address), word, word],
+                count,
+            ),
+            primitive(
+                "command_line!",
+                &[Parameter::Scalar(Class::Address), word],
+                count,
+            ),
             primitive(
                 "rt_sigprocmask!",
                 &[word, Parameter::Scalar(Class::Address), word, word],

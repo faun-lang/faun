@@ -68,11 +68,13 @@ rely on these; a pass that breaks one is wrong.
   holds structurally. Barb classifies its shape and derives facts about its
   values. Machine lowering chooses its representation using those facts and
   the target's capabilities, and a program cannot observe which it chose.
-- **Bodyless calls are observable.** Their order among themselves, how often
+- **Bodyless calls are observable** where the name ends in `!`. Their order among themselves, how often
   each is made and on which paths are kept as written. A function whose
   calls reach one is observable too. There is no world value threaded
   through them: this rule is what orders them.
-- **Pure work is only work.** A function reaching no bodyless call is pure.
+- **Pure work is only work.** A function reaching no observable call is pure.
+  So is a bodyless one whose name has no `!`, such as one that ends the
+  program because it has no answer.
   Its calls, and constructions, matches and recognized operations, may be
   left out where nothing reads them, moved to either side of an observable
   call, and moved onto only the paths that read them, even where they would
@@ -102,10 +104,10 @@ Barb has value semantics. A bodyless call is a value the target computes.
   not needed may be left out, so whether it would have stopped is not
   observable. Nothing is concluded from a call having answered.
 - **Bodyless functions are implemented by the target**, and represent
-  effects among other things. They are observable: optimization keeps their
-  calls in order among themselves, made as often and on the same paths,
+  effects among other things. One whose name ends in `!` is observable, and
+  any other is pure: optimization keeps the calls of observable ones in order among themselves, made as often and on the same paths,
   with no world state threaded through them. A function whose calls reach
-  one is observable too; one reaching none is pure.
+  an observable one is observable too; one reaching none is pure.
   Pure work may move to either side of an observable call, and be left out
   where nothing reads it, even where it would not have come back: a hang
   that moves past an effect lets that effect happen first.

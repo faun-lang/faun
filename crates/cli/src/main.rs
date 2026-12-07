@@ -232,7 +232,7 @@ fn run(
     source: &Path,
     target: &dyn Target,
     debug: DebugMode,
-    args: &[String],
+    args: &[std::ffi::OsString],
     reports: Reports,
 ) -> Result<ExitCode, Diagnostic> {
     let runner = find_runner(target)?;

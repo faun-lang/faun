@@ -48,6 +48,7 @@ pub const STREAMS: &[&str] = &[
     "fd_open!",
     "fd_close!",
     "exit!",
+    "stop",
     "write_fd!",
     "read_fd!",
     "open_at!",
@@ -67,6 +68,7 @@ pub const HOSTED: &[&str] = &[
     "fd_open!",
     "fd_close!",
     "exit!",
+    "stop",
     "write_fd!",
     "read_fd!",
     "open_at!",
@@ -81,6 +83,29 @@ pub const HOSTED: &[&str] = &[
     "clock_sleep!",
 ];
 
+/// What a hosted target provides, with the command line as Windows passes it
+/// in place of separate arguments.
+pub const WINDOWS: &[&str] = &[
+    "fd_put!",
+    "fd_read!",
+    "fd_open!",
+    "fd_close!",
+    "exit!",
+    "stop",
+    "write_fd!",
+    "read_fd!",
+    "open_at!",
+    "write!",
+    "read_byte!",
+    "grow",
+    "random_fill!",
+    "random!",
+    "clock_now!",
+    "clock_sleep!",
+    "command_line",
+    "command_line!",
+];
+
 /// What a hosted target provides, and Linux's sockets and poller.
 pub const LINUX: &[&str] = &[
     "fd_put!",
@@ -88,6 +113,7 @@ pub const LINUX: &[&str] = &[
     "fd_open!",
     "fd_close!",
     "exit!",
+    "stop",
     "write_fd!",
     "read_fd!",
     "open_at!",

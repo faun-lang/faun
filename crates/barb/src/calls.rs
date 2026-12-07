@@ -87,8 +87,9 @@ pub(super) fn callees_first(program: &Program) -> Vec<FnId> {
 /// that does not read it need not be called there. A definition is pure
 /// where it is answered as a recognized operation, or where it has a body
 /// and everything it calls is pure or in its own round. An external
-/// routine, and anything reaching one, is not. A pure call may still fail
-/// to come back; leaving it uncalled only ever means less is done.
+/// routine whose name ends in `!`, and anything reaching one, is not: the
+/// name of any other says that it does nothing but answer. A pure call may
+/// still fail to come back; leaving it uncalled only ever means less is done.
 pub(super) fn pure(program: &Program, recognised: &Recognised) -> Vec<bool> {
     let calls = graph(program);
     let mut pure = vec![false; calls.len()];
@@ -102,6 +103,7 @@ pub(super) fn pure(program: &Program, recognised: &Recognised) -> Vec<bool> {
             recognised.is_recognised(id)
                 // A number checked as a list's length does nothing else.
                 || super::split::as_length(program, id)
+                || is_pure_routine(program, id)
                 || (program.function(id).body().is_some()
                     && calls[id.index()]
                         .iter()
@@ -113,6 +115,13 @@ pub(super) fn pure(program: &Program, recognised: &Recognised) -> Vec<bool> {
         }
     }
     pure
+}
+
+fn is_pure_routine(program: &Program, id: FnId) -> bool {
+    program.function(id).provider().is_some_and(|provider| {
+        let name = program.name(provider);
+        !name.ends_with('!') && name != super::split::TOO_LONG
+    })
 }
 
 /// Which definitions can call themselves again before they answer: each in

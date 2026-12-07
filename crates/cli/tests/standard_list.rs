@@ -281,10 +281,14 @@ fn take_is_view() {
 fn join_builds_no_list() {
     let package = Package::new(
         "joined",
-        "main!(host) -> host.run_stdin!(app)
+        "main!(host) -> (
+           read = host.stdin.read_to_end!()
+           host.println!(sevens(read.ok_or([]).len()))
+           host.exit!(0)
+         )
 
-         app : {stdin: List(U8), *} -> Str
-         app(input) -> List.range(input.stdin.len()).map(|i| \"${i * 7}\").join(\", \")",
+         sevens : Nat -> Str
+         sevens(count) -> List.range(count).map(|i| \"${i * 7}\").join(\", \")",
     );
     for (input, said) in [("", ""), ("a", "0"), ("abcd", "0, 7, 14, 21")] {
         assert_eq!(

@@ -146,9 +146,12 @@ impl<'a> Field<'a> {
     }
 }
 
-/// A body or a host declaration, never both. External calls are observable:
-/// optimization may not discard, duplicate or reorder them. Defined functions
-/// may themselves call external routines.
+/// A body or a host declaration, never both.
+///
+/// A call of an external whose name
+/// ends in `!` is observable: optimization may not discard, duplicate or
+/// reorder it. Any other is pure. Defined functions may themselves call
+/// external routines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Definition {
     Body(Body),

@@ -6,21 +6,18 @@
 //! is a routine here that makes such a call with the registers [`System`]
 //! promises to keep.
 
-use faun_core::ir::{DataId, FunctionId};
+use faun_core::ir::DataId;
 use faun_core::targets::code::Label;
 use faun_x86_64::{
-    Alu, Condition, Emitter, MemoryWidth, Operation, Reg, RegisterWidth, ShiftDirection, Start,
-    System,
+    Alu, Condition, Emitter, MemoryWidth, Operation, ProgramUses, Reg, RegisterWidth,
+    ShiftDirection, System,
 };
 
 use crate::import::Import;
 
-/// The first four arguments of a call to Windows. The rest go on the stack,
-/// above room for these four.
-const ARGUMENTS: [Reg; 4] = [Reg::Rcx, Reg::Rdx, Reg::R8, Reg::R9];
-
-/// A routine's frame, as offsets from `rsp`. The most arguments any call takes
-/// is eleven.
+/// A routine's frame, as offsets from `rsp`. A call to Windows takes its first
+/// four arguments in `rcx`, `rdx`, `r8` and `r9`, and the rest, at most seven,
+/// above room for those four.
 const FIFTH_ARGUMENT: i32 = 32;
 const HANDLE: i32 = 96;
 const COUNT: i32 = HANDLE;
@@ -101,10 +98,8 @@ const STACK_OVERFLOW_MESSAGE: &[u8; 16] = b"stack overflow\n\0";
 const STACK_OVERFLOW_STATUS: u64 = 3;
 const CURRENT_PROCESS: i32 = -1;
 
-/// A command line has at most 32,767 units. Each makes at most three bytes of
-/// text, and every two make at most one argument.
-const ARGUMENT_BYTES: u64 = 0x40000;
-const ARGUMENT_TEXT: i32 = 0x20000;
+/// What [`System::number`] gives `command_line!`.
+const COMMAND_LINE: u64 = 0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Routine {
@@ -116,6 +111,7 @@ enum Routine {
     Clock,
     Sleep,
     Grow,
+    CommandLine,
     Exit,
 }
 
@@ -127,17 +123,15 @@ struct Used {
 pub(crate) struct Windows {
     /// A slot for each [`Import`], then the console's own code page.
     slots: DataId,
-    split_arguments: Option<FunctionId>,
     imports: Vec<Import>,
     routines: Vec<Used>,
     changes_console: bool,
 }
 
 impl Windows {
-    pub(crate) const fn new(slots: DataId, split_arguments: Option<FunctionId>) -> Self {
+    pub(crate) const fn new(slots: DataId) -> Self {
         Self {
             slots,
-            split_arguments,
             imports: Vec::new(),
             routines: Vec::new(),
             changes_console: false,
@@ -193,49 +187,6 @@ impl Windows {
         out.asm.store(MemoryWidth::Word, Reg::Rax, Reg::Rcx, slot);
         out.materialize(Reg::Rcx, UTF8_CODE_PAGE);
         self.call_import(Import::SetConsoleOutputCP, out);
-    }
-
-    /// Puts the argument count on the stack with the addresses above it, as
-    /// Linux does.
-    fn start_arguments(&mut self, split: Label, out: &mut Emitter) {
-        out.asm.open_frame(4);
-        self.call_import(Import::GetCommandLineW, out);
-        out.mov_reg(Reg::Rbx, Reg::Rax, RegisterWidth::Word);
-        let reserve = [0, ARGUMENT_BYTES, MEM_COMMIT_RESERVE, PAGE_READWRITE];
-        for (register, value) in ARGUMENTS.into_iter().zip(reserve) {
-            out.materialize(register, value);
-        }
-        self.call_import(Import::VirtualAlloc, out);
-        out.asm.close_frame(4);
-        out.mov_reg(Reg::Rdi, Reg::Rbx, RegisterWidth::Word);
-        out.mov_reg(Reg::Rbx, Reg::Rax, RegisterWidth::Word);
-        out.mov_reg(Reg::Rsi, Reg::Rax, RegisterWidth::Word);
-        out.asm.add3(Reg::Rdx, Reg::Rax, None, ARGUMENT_TEXT);
-        out.asm.call(split);
-        out.forget_all();
-        let push = out.asm.label();
-        let done = out.asm.label();
-        out.mov_reg(Reg::Rcx, Reg::Rax, RegisterWidth::Word);
-        // Linux starts a program with the stack aligned, so an even number of
-        // arguments and their count take one word more.
-        out.asm.alu_immediate(Alu::Add, Reg::Rcx, 1, 64);
-        out.asm.alu_immediate(Alu::And, Reg::Rcx, 1, 64);
-        out.asm.shift(ShiftDirection::Left, Reg::Rcx, 3, 64);
-        out.asm.alu(Alu::Subtract, Reg::Rsp, Reg::Rcx, 64);
-        out.mov_reg(Reg::Rcx, Reg::Rax, RegisterWidth::Word);
-        out.asm.bind(push);
-        out.asm.alu(Alu::Test, Reg::Rcx, Reg::Rcx, 64);
-        out.asm.jump_if(Condition::Equal, done);
-        out.asm.alu_immediate(Alu::Subtract, Reg::Rcx, 1, 64);
-        out.mov_reg(Reg::Rdx, Reg::Rcx, RegisterWidth::Word);
-        out.asm.shift(ShiftDirection::Left, Reg::Rdx, 3, 64);
-        out.asm.alu(Alu::Add, Reg::Rdx, Reg::Rbx, 64);
-        out.asm.load(MemoryWidth::Word, Reg::Rdx, Reg::Rdx, 0);
-        out.asm.push_reg(Reg::Rdx);
-        out.asm.jump(push);
-        out.asm.bind(done);
-        out.asm.push_reg(Reg::Rax);
-        out.forget_all();
     }
 
     /// Windows ends a program whose stack runs out without a word. Its handler
@@ -342,6 +293,7 @@ impl Windows {
                 out.asm.mov_sext_imm32(Reg::Rax, NO_MEMORY);
                 out.asm.bind(got);
             }
+            Routine::CommandLine => self.copy_command_line(out),
             Routine::Exit => self.end_process(out),
         }
     }
@@ -565,6 +517,29 @@ impl Windows {
         out.forget_all();
     }
 
+    /// Copies the command line to `rdi`, up to `rsi` bytes, without the zero
+    /// that ends it. Leaves in `rax` how many bytes it copied.
+    fn copy_command_line(&mut self, out: &mut Emitter) {
+        self.call_import(Import::GetCommandLineW, out);
+        out.mov_reg(Reg::R8, Reg::Rax, RegisterWidth::Word);
+        out.asm.xor_self(Reg::Rax);
+        out.forget_all();
+        let copy = out.asm.label();
+        let done = out.asm.label();
+        out.asm.bind(copy);
+        out.asm.alu(Alu::Compare, Reg::Rax, Reg::Rsi, 64);
+        out.asm.jump_if(Condition::NotBelow, done);
+        out.asm.add3(Reg::Rcx, Reg::R8, Some(Reg::Rax), 0);
+        out.asm.load(MemoryWidth::Bits16, Reg::Rdx, Reg::Rcx, 0);
+        out.asm.alu(Alu::Test, Reg::Rdx, Reg::Rdx, 64);
+        out.asm.jump_if(Condition::Equal, done);
+        out.asm.add3(Reg::Rcx, Reg::Rdi, Some(Reg::Rax), 0);
+        out.asm.store(MemoryWidth::Bits16, Reg::Rdx, Reg::Rcx, 0);
+        out.asm.alu_immediate(Alu::Add, Reg::Rax, 2, 64);
+        out.asm.jump(copy);
+        out.asm.bind(done);
+    }
+
     /// Linux keeps the low byte of a status, where Windows keeps 32 bits.
     fn end_process(&mut self, out: &mut Emitter) {
         out.asm.alu_immediate(Alu::And, Reg::Rdi, 0xFF, 64);
@@ -584,25 +559,19 @@ impl Windows {
 }
 
 impl System for Windows {
-    fn number(&self, _: &str) -> Option<u64> {
-        None
+    fn number(&self, routine: &str) -> Option<u64> {
+        (routine == "command_line!").then_some(COMMAND_LINE)
     }
 
-    fn start(&mut self, start: &Start<'_>, out: &mut Emitter) -> u32 {
+    fn start(&mut self, uses: ProgramUses, out: &mut Emitter) -> u32 {
         // Windows calls the program, so a return address leaves the stack
         // half aligned. The rest is the room every call needs.
         out.asm.open_frame(5);
-        if start.uses.recursion {
+        if uses.recursion {
             self.report_stack_overflow(out);
         }
-        if start.uses.writes {
+        if uses.writes {
             self.start_console(out);
-        }
-        if start.uses.arguments {
-            let split = self
-                .split_arguments
-                .expect("the program reads its arguments");
-            self.start_arguments(start.label(split), out);
         }
         out.forget_all();
         0
@@ -635,6 +604,7 @@ impl System for Windows {
             Operation::Sleep => self.call(Routine::Sleep, out),
             Operation::Grow => self.call(Routine::Grow, out),
             Operation::ReadByte => self.read_byte(out),
+            Operation::Numbered(COMMAND_LINE) => self.call(Routine::CommandLine, out),
             Operation::EpollWait | Operation::Numbered(_) => {
                 unreachable!("Windows provides no {operation:?}")
             }
