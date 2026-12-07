@@ -754,7 +754,7 @@ buffer, as a list of words does, rather than a cell an element.
 
 Fixed in memory, and a fifth of the instructions: a list built as the
 program runs packs each element's tag and small fields by their bits
-([memory](machine/memory.md#history)). The probe now takes 743 million
+([memory](machine/memory.md#why-pack-an-elements-small-numbers-by-their-bits)). The probe now takes 743 million
 instructions and 40 MB, against the workaround's 689 million and 40 MB,
 where it took 758 million and 60 MB.
 
