@@ -69,10 +69,10 @@ once.
 
 Barb recognizes `add`, `sub`, `mul`, `div` and `sqrt` at each float's type
 by a fingerprint of their code, checked against a table that `just bless`
-writes. `of_nat` below `2^52` (`2^23` for `F32`) is recognized too. x86-64
-and AArch64 emit one instruction for a recognized call, and constant
-folding uses the compiler's host arithmetic. wasm32, ARMv6-M and the 6502
-run the definitions, as does every unrecognized operation: `fma`, `of_decimal`, the other
+writes. `of_nat` below `2^52` (`2^23` for `F32`) is recognized too. x86-64,
+AArch64 and wasm32 emit the machine's instruction for a recognized call,
+and constant folding uses the compiler's host arithmetic. ARMv6-M and the
+6502 run the definitions, as does every unrecognized operation: `fma`, `of_decimal`, the other
 conversions and the text. Each of those costs thousands of instructions.
 
 A stale table recognizes nothing, and a program is only slower for it. The
@@ -149,7 +149,7 @@ hand. Matching the code means a frontend bug cannot make Barb treat
 anything else as a float operation.
 
 The cost is speed wherever recognition does not reach: an unrecognized
-operation costs thousands of instructions, and wasm32, ARMv6-M and the
+operation costs thousands of instructions, and ARMv6-M and the
 6502 emit an instruction for none. With every operation in its loop recognized, n-body's
 x86-64 code uses `addsd`, `mulsd`, `divsd` and `sqrtsd`.
 
