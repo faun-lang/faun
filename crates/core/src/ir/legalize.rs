@@ -216,14 +216,21 @@ fn managed_runtime(
     let has_buffers = has_class(source, Class::Buffer);
     let has_cells = has_class(source, Class::Cell) || has_buffers;
     let buffers = has_buffers.then(|| sequence::declare(output));
-    let cells =
-        has_cells.then(|| cell::append(output, library, buffers, config.word_bits, remaining));
+    let held = super::packing::HeldKinds::of(&shapes.packed);
+    let held = if has_buffers {
+        held
+    } else {
+        held.without_buffers()
+    };
+    let cells = has_cells
+        .then(|| cell::append(output, library, buffers, config.word_bits, held, remaining));
     let sequences = buffers.zip(cells).map(|(release, cells)| {
         sequence::append(
             output,
             release,
             library,
             cells,
+            held,
             growths(
                 source,
                 if config.join_routines {
