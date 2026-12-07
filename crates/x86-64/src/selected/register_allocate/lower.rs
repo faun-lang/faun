@@ -11,7 +11,7 @@ use crate::machine::{
 };
 use crate::parallel_copy::{self, Copy as ParallelCopy, CopySource, Move as CopyMove, Place};
 use crate::selected::{
-    BlockId, FramePointers, Immediate, InstId, Opcode, Selected, Terminator, VReg,
+    BlockId, EPOLL_WAIT, FramePointers, Immediate, InstId, Opcode, Selected, Terminator, VReg,
 };
 use crate::{Operation, Options, ProgramUses, System};
 use barb::index::Range;
@@ -1141,7 +1141,7 @@ impl<'a> Lowering<'a> {
                     (Opcode::Clock, Immediate::None) => Operation::Clock,
                     (Opcode::Sleep, Immediate::None) => Operation::Sleep,
                     (Opcode::Grow, Immediate::None) => Operation::Grow,
-                    (Opcode::EpollWait, Immediate::None) => Operation::EpollWait,
+                    (EPOLL_WAIT, Immediate::None) => Operation::EpollWait,
                     (Opcode::Syscall, Immediate::Integer(number)) => Operation::Numbered(number),
                     _ => {
                         return Err("x86 selected opcode has an invalid late expansion".to_owned());

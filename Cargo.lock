@@ -343,6 +343,7 @@ name = "faun-regalloc"
 version = "0.1.0"
 dependencies = [
  "faun-barb",
+ "faun-core",
  "rustc-hash",
 ]
 
