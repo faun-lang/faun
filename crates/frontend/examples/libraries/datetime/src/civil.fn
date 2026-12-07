@@ -21,12 +21,12 @@ import days {
   nanos_per_day,
   seconds_per_day,
 }
-import text {two, padded, year_text, fraction, digits, byte, sign, fraction_nanos, ascii}
+import text {two, year_text, fraction, digits, byte, sign, fraction_nanos, ascii}
 import span {Span, Unit.*, balanced, calendar_span, joined, unit_nanos}
 import offset {Offset, read_offset}
 import weekday {Weekday.*}
 import time_zone {TimeZone, AmbiguousOffset.*, toronto}
-import strftime {Fields, FormatError, strftime}
+import strftime {FormatError, strftime}
 
 export {
   Date,

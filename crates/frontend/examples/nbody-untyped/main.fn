@@ -13,7 +13,6 @@
 #
 # `benchmarks-game/n-body/main.fn` with every signature taken away, each type inferred.
 
-import std.host {Host}
 
 Vec3 : {x: F64, y: F64, z: F64}.(
   of(x, y, z) -> Vec3({x, y, z})

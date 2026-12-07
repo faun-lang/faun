@@ -6,9 +6,9 @@
 
 import int {Pos, NegSucc}
 import float.format {
-  add_unpacked, binary32, bits, div_unpacked, even, exponent, fixed, fma_unpacked,
-  from_decimal, integer, is_eq, mul_unpacked, normal, observe, overflow, parse_sign,
-  precision, rank, root, round_pack, rounded, Rounding.*, sqrt_unpacked, text, unpack,
+  add_unpacked, binary32, div_unpacked, exponent, fixed, fma_unpacked,
+  from_decimal, integer, is_eq, mul_unpacked, observe, parse_sign,
+  precision, rank, round_pack, rounded, Rounding.*, sqrt_unpacked, text, unpack,
   Unpacked.*,
 }
 
@@ -369,12 +369,3 @@ exact_int32(_, _) -> Err(Inexact)
 # The exponent thresholds work for all NaN payloads and signs.
 magnitude32 : F32 -> Nat
 magnitude32(F32(w)) -> U32.to_nat(w) % 0x80000000
-
-f : U32 -> F32
-f(bits) -> F32(bits)
-
-is_unordered : Result(Order, [Unordered]) -> Bool
-is_unordered(Err(Unordered)) -> True
-is_unordered(_) -> False
-
-

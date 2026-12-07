@@ -74,14 +74,8 @@ grid_sum(instructions, width, height, cell) -> List.range(height)
 lit_count : (Str, Nat, Nat) -> Result(Nat, [MalformedInstruction])
 lit_count(input, width, height) -> Ok(grid_sum(parse(input)?, width, height, lit_cell))
 
-part1 : Str -> Result(Nat, [MalformedInstruction])
-part1(input) -> lit_count(input, 1000, 1000)
-
 brightness_count : (Str, Nat, Nat) -> Result(Nat, [MalformedInstruction])
 brightness_count(input, width, height) -> Ok(grid_sum(parse(input)?, width, height, brightness_cell))
-
-part2 : Str -> Result(Nat, [MalformedInstruction])
-part2(input) -> brightness_count(input, 1000, 1000)
 
 app : {stdin: List(U8), *} -> Result({part1: Nat, part2: Nat}, _)
 app(input) -> (

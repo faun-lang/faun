@@ -7,7 +7,7 @@
 # other where a span is added to a date or a moment, which says how long
 # its months and days are. Every unit of a span has one sign, the span's.
 
-import text {padded, fraction, trimmed, digits, some_digits, sign, fraction_nanos}
+import text {fraction, some_digits, sign, fraction_nanos}
 import days {nanos_per_second, nanos_per_minute, nanos_per_hour, nanos_per_day}
 
 export {
