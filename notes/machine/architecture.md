@@ -13,32 +13,26 @@ source      → frontend   names, types, coverage, specialization, resources
             → target     registers, calling convention, encoding, image
 ```
 
-**The frontend** (`crates/frontend`) finds every error a programmer can
+**The frontend** finds every error a programmer can
 cause, desugars all syntax into calls, constructors and matches, and
 passes Barb a typed, monomorphized, first-order program. A library stops
 before Barb.
 
-**Barb** (`crates/barb`) is a first-order language in A-normal form (ANF),
-where every argument is a local and anything else is bound first:
-
-```text
-body ::= (x = expr)* expr
-expr ::= x | Ctor(x*) | value | name(x*) | match x { arm* }
-arm  ::= Ctor(x*) -> body
-```
-
-A type is a name with constructors. `if` is a match on `Bool`, records and
+**Barb** is a first-order language in A-normal form (ANF), where every
+argument is a local and anything else is bound first. An expression is one
+of five forms: a local, a constructor, a literal, a call of a named
+definition, or a match. A type is a name with constructors. `if` is a match on `Bool`, records and
 tuples are one-constructor types, and numbers are recursion over
 constructors. A definition with no body is one the target computes, an
 effect among them. [Barb](barb.md) has the reasons for its shape.
 
-**Machine IR** (`crates/core/src/ir`) decides how each value is stored: as
+**Machine IR** decides how each value is stored: as
 a word, a number known to fit some width, an arbitrary-precision natural, a
 counted cell, or a sequence buffer. It places reference counts, lays out
 data, and keeps control structured: regions take parameters, and a loop
 stays the tail call it was written as.
 
-**A target** (`crates/targets`) fits the program to its word and its call
+**A target** fits the program to its word and its call
 budget, legalizes it so that every count, allocation and buffer becomes
 loads, stores and calls to routines written in machine IR, and emits an
 image. The targets are x86-64 Linux and Windows, wasm32 WASI, the 6502
@@ -60,8 +54,8 @@ The fewer forms a core has, the less each pass has to handle. Barb has
 five; every optimization, the evaluator and the validator read only those.
 With no lambdas, every call names its callee, so inlining, recognition and
 range analysis see the whole call graph. With ANF, every intermediate value
-has a name to hang a fact on: its range, its length, whether it is the
-answer of a recognized operation.
+has a name to attach a fact to: its range, its length, whether it is the
+result of a recognized operation.
 
 The cost is that the frontend must destructure everything higher-level
 before Barb sees it: blocks, records, tags, callbacks and generic code.
@@ -75,7 +69,7 @@ needs no boxed uniform representation and no runtime dictionary of
 methods.
 
 Function values go the same way. A callback is passed straight into a call
-and never held, so the frontend makes a definition for each set of
+and never stored, so the frontend builds a definition for each set of
 callbacks it is passed, and calling the parameter is a direct call. Barb
 needs no closures, which would otherwise be allocated and called
 indirectly.
@@ -83,13 +77,13 @@ indirectly.
 The cost is code size and compile time, a copy for each type and each set
 of callbacks. Two kinds of program would need unboundedly many copies and
 are rejected: a recursive call at a larger type, and a recursive call
-wrapping its callback in a new lambda each time round.
+wrapping its callback in a new lambda in each recursive call.
 
 ### Why no LLVM or libc?
 
 Barb's goals are to compete with LLVM in a fraction of the code, to make
 better code on awkward targets such as the 6502, and to make a backend
-easy to add. LLVM fits none of the three targets well:
+easy to add. LLVM fits Faun's targets and its semantics badly:
 
 - **The 6502** has three 8-bit registers, each with its own job. A general
   register allocator sees them as a hard coloring problem and fills the
@@ -99,7 +93,7 @@ easy to add. LLVM fits none of the three targets well:
   flattens structure, and lowering it to jumps for x86 takes about fifteen
   lines.
 - **Faun's semantics** let pure work be left out even where it would not
-  have come back, and keep effects in order without a world value. Barb
+  have returned, and keep effects in order without a world value. Barb
   states those rules once and every pass keeps them; LLVM would need them
   expressed through its attributes.
 
@@ -133,11 +127,11 @@ only then moved into a shared crate.
 
 A program means the same on a 64-bit machine, in a 32-bit wasm module and
 on an 8-bit processor with 16-bit addresses. So the source and Barb name no
-width, layout, address or target intrinsic: a value is what it holds, never
-where, and Barb chooses each type's representation. Representation can
+width, layout, address or target intrinsic: a value is what it contains,
+never where, and Barb chooses each type's representation. Representation can
 then differ by target, as a file descriptor is a `U32` on Linux and WASI and
 a `U16` on sim65, without a program noticing. Much of the test suite runs
-the same programs on all three targets.
+the same programs on several targets.
 
 The cost is that a program cannot ask for a layout, an instruction or a
 calling convention. There is no inline assembly and no way to share a
@@ -160,9 +154,8 @@ no separate compilation.
 Lexing, parsing, resolving and checking the library was 172 million of
 the 176 million instructions an empty program took to compile, the same
 work in every compile. The frontend now checks the library alone, and a
-program against what that left. The command's build script
-(`crates/cli/build.rs`) writes the checked library as a snapshot built
-into the compiler, and a compile decodes it: 18 million instructions in
+program against what that left. The compiler's build writes the checked
+library as a snapshot built into the compiler, and a compile decodes it: 18 million instructions in
 place of 155. An empty program compiles in a fifth of the instructions
 and the suite's median program in 30% fewer.
 
@@ -197,8 +190,8 @@ specialization reaches them, is what would save most next.
 `Nat` is two constructors and a file of functions, `List` the same, and the
 standard library is ordinary Faun. Barb recognizes what a definition
 computes from its equations: addition over `Nat`'s constructors, a count of
-a list, a bitwise walk. So a program's own `count` above is returned from
-the length a list holds, as the library's `len` is, and a type of one's own
+a list, a bitwise walk. So a program's own `count` is returned from
+the length a list stores, as the library's `len` is, and a type of one's own
 with the same shape gets the same treatment. A recognition that misses
 costs speed, never meaning: the definition runs as written.
 
