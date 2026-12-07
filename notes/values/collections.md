@@ -39,6 +39,15 @@ expect [1, 2, 3].update(1, |x| x * 10) == [1, 20, 3]
 expect [1, 2, 3].update(5, |x| x * 10) == [1, 2, 3]
 ```
 
+`swap(index, value)` takes an element out and leaves `value` in its place.
+It uses everything it is passed once, so a list may hold open files or
+sockets and still be taken from:
+
+```ruby
+expect [1, 2, 3].swap(1, 9) == (2, [1, 9, 3])
+expect [1, 2, 3].swap(5, 9) == (9, [1, 2, 3])
+```
+
 Nothing about a list is recognized by its name. `len` is a walk in the
 source, and is returned from the length a list holds because Barb
 recognizes what the walk computes; how a list is laid out and when one is

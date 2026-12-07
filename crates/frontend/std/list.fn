@@ -219,6 +219,20 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [1, 2, 3].put(1, 9) == [1, 9, 3]
   expect [1].put(5, 9) == [1]
 
+  # The element at `index`, and the list with `value` in its place. Where
+  # there is none, `value` is passed back and the list is unchanged. Nothing
+  # is dropped or held twice, so a list of open files can be taken from this
+  # way; and like `put`, it writes a list nothing else holds where it lies.
+  swap : (List(a), Nat, a) -> (a, List(a))
+  swap([], _, value) -> (value, [])
+  swap([found, *tail], 0, value) -> (found, [value, *tail])
+  swap([head, *tail], Succ(index), value) -> (
+    (found, rest) = swap(tail, index, value)
+    (found, [head, *rest])
+  )
+  expect [1, 2, 3].swap(1, 9) == (2, [1, 9, 3])
+  expect [1].swap(5, 9) == (9, [1])
+
   # The list with the element at `index` replaced by `change` applied to
   # it; unchanged where there is none, as `put` leaves it and as
   # `Map.update` leaves a missing key. The element is read with `get` and

@@ -92,28 +92,29 @@ fn lowered(program: Program, target: &Target) -> Optimized {
 /// 2. Canonicalization: structural normalization of every body, before
 ///    anything is recognized, then again with what is. Float operations
 ///    are recognized by their code in between.
-/// 3. Forward list construction.
-/// 4. Descent over natural numbers.
-/// 5. Closed calls lifted to constants of their own.
-/// 6. Constants: each taking nothing and doing work is folded, left where
+/// 3. Elements swapped in a list read and replaced where they lie.
+/// 4. Forward list construction.
+/// 5. Descent over natural numbers.
+/// 6. Closed calls lifted to constants of their own.
+/// 7. Constants: each taking nothing and doing work is folded, left where
 ///    it runs at most once, or evaluated once in the entry and passed down.
-/// 7. Helper inlining with arithmetic identities.
-/// 8. Producer/consumer fusion.
-/// 9. First-element demand specialization.
-/// 10. List walks expressed through functional replacements.
-/// 11. Bindings a match's answer waits behind sunk into the arms of the
+/// 8. Helper inlining with arithmetic identities.
+/// 9. Producer/consumer fusion.
+/// 10. First-element demand specialization.
+/// 11. List walks expressed through functional replacements.
+/// 12. Bindings a match's answer waits behind sunk into the arms of the
 ///     match taking it apart.
-/// 12. Simplification, including constant evaluation and identities.
-/// 13. Lists read only by position and length never built.
-/// 14. Constructions passed only to a definition that takes them apart
+/// 13. Simplification, including constant evaluation and identities.
+/// 14. Lists read only by position and length never built.
+/// 15. Constructions passed only to a definition that takes them apart
 ///     passed as their fields.
-/// 15. Specialization for known arguments, resimplifying changed
+/// 16. Specialization for known arguments, resimplifying changed
 ///     definitions.
-/// 16. Joining recursive rounds through helper inlining.
-/// 17. Parameters nothing reads passed the caller's own in place of what
+/// 17. Joining recursive rounds through helper inlining.
+/// 18. Parameters nothing reads passed the caller's own in place of what
 ///     was evaluated for them.
-/// 18. Reachability sweep.
-/// 19. Effect-safe cleanup.
+/// 19. Reachability sweep.
+/// 20. Effect-safe cleanup.
 ///
 /// Recognized induction equations are left intact. Cleanup removes aliases
 /// and unused pure bindings while preserving observable calls. Inlining and
@@ -129,6 +130,7 @@ pub(crate) fn schedule(program: &mut Program) {
     super::canonical(program);
     super::floats::recognise(program);
     super::structural(program);
+    super::swap::swaps(program);
     super::forward::forward(program);
     super::descent::descend(program);
     super::lift::lift(program);

@@ -1,0 +1,19 @@
+# `n` numbers put in a list of 64, each taking out the one before it there,
+# read and then written over.
+package {}
+
+import std.host {Host}
+
+swapped : (List(Nat), Nat, Nat) -> (Nat, List(Nat))
+swapped(values, index, value) -> (values.get(index).ok_or(value), values.put(index, value))
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  (sum, left) = List.range(n).fold((0, List.repeat(0, 64)), |(sum, values), i| (
+    (was, now) = swapped(values, i * 7 % 64, i)
+    ((sum + was) % 1000003, now)
+  ))
+  host.println!("${sum} ${left.fold(0, |sum, value| sum + value)}")
+  host.exit!(0)
+)

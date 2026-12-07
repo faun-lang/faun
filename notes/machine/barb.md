@@ -128,11 +128,15 @@ Shape the program:
    take decided matches, in every body before recognition and again after
    it. Recognition sees code as it comes to, not as the frontend wrote it,
    and inlining prices helpers fairly.
-2. **Building forward.** A walk like `map` builds its list front to back,
+2. **Swapping.** A walk taking one element out of a list and leaving
+   another, as `List.swap` is written, becomes a read and a replacement of
+   it, which walk nothing. The walk uses each element once, so it may be
+   written over values that cannot be copied, such as open files.
+3. **Building forward.** A walk like `map` builds its list front to back,
    so its recursive calls are tail calls.
-3. **Descent.** A definition taking two numbers down together becomes its
+4. **Descent.** A definition taking two numbers down together becomes its
    base cases on their differences, so it stops recursing.
-4. **Constants.** A definition taking nothing that does work is folded
+5. **Constants.** A definition taking nothing that does work is folded
    where the budget allows, left alone where it is named once in a
    definition made at most once, so inlining can fuse it with its reader,
    and otherwise evaluated once in the entry and passed to every
@@ -147,13 +151,13 @@ Shape the program:
    a helper such arguments goes to a copy of it with them evaluated in
    its body, made only where reading the helper with them taken as known
    shows something to lift.
-5. **Inlining.** Copy helpers into their callers, keeping one loop breaker
+6. **Inlining.** Copy helpers into their callers, keeping one loop breaker
    per cycle. Mutual recursion becomes self-recursion. Arithmetic
    identities apply here too.
 
 Remove list work:
 
-6. **Fusion.** A list built by one walk and read once by another is never
+7. **Fusion.** A list built by one walk and read once by another is never
    built. The building walk may walk a number down rather than a list, as
    `List.range` does, and may push one value every round from either end,
    as `List.repeat` does, and building front to back may stop before its
@@ -165,51 +169,51 @@ Remove list work:
    a match taking the list apart reads it as a walk of its own does, so
    `[first, *rest] -> rest.fold(first, f)`, as `min` and `max` are
    written, reads what the list was made of with nothing built.
-7. **First element.** A list read only for its first element, such as a
+8. **First element.** A list read only for its first element, such as a
    search, stops once it has it.
-8. **In place.** A walk rebuilding a list element for element becomes
+9. **In place.** A walk rebuilding a list element for element becomes
    indexed replacements, which lowering can do in place on an unshared
    buffer.
 
 Fold what is known:
 
-9. **Simplification.** Callee-first constant folding, identities, and
-   sharing repeated calls, so a caller sees its callees' returns. What
-   follows a match of one arm continues inside it, however deep the match
-   is nested in others of one arm, so a call evaluated there is shared
-   with the rest of the body: a map lookup then an update hashes the key
-   once. A construction, a match, or a call of a pure definition the same
-   as one still in scope is shared too, so the update finds the key's
-   slot once, unless it builds a structure holding itself: two trees
-   written are two trees built.
-   Then a list a counting walk builds, `List.range(n).map(f)`, passed to a
-   definition reading it only by its length and by what dropping a
-   position leaves, goes to a copy taking what the walk was passed: the
-   length is the count, and position `i` holds `f` evaluated at `i` where
-   `i` is below it, and nothing where it is not, as the list built does.
-10. **Specialization.** A construction nothing but one call reads, passed
+10. **Simplification.** Callee-first constant folding, identities, and
+    sharing repeated calls, so a caller sees its callees' returns. What
+    follows a match of one arm continues inside it, however deep the match
+    is nested in others of one arm, so a call evaluated there is shared
+    with the rest of the body: a map lookup then an update hashes the key
+    once. A construction, a match, or a call of a pure definition the same
+    as one still in scope is shared too, so the update finds the key's
+    slot once, unless it builds a structure holding itself: two trees
+    written are two trees built.
+    Then a list a counting walk builds, `List.range(n).map(f)`, passed to a
+    definition reading it only by its length and by what dropping a
+    position leaves, goes to a copy taking what the walk was passed: the
+    length is the count, and position `i` holds `f` evaluated at `i` where
+    `i` is below it, and nothing where it is not, as the list built does.
+11. **Specialization.** A construction nothing but one call reads, passed
     to a definition that destructures it, goes to a copy of the definition
     taking its fields, where simplifying the copy decides a match: so
     `key == [grey]` compares without building `[grey]`. Then copy a loop
     for each known value its callers pass, where that decides a match,
     hold a value every caller hands alike however far down a chain of
     definitions it is passed, and simplify again.
-11. **Joining rounds.** Inline again where specializing left two
+12. **Joining rounds.** Inline again where specializing left two
     definitions calling each other, so the loop calls itself.
 
 Tidy up:
 
-12. **Unread parameters.** A parameter nothing reads is passed the
+13. **Unread parameters.** A parameter nothing reads is passed the
     caller's own in place of what was evaluated for it.
-13. **Sweep.** Drop definitions the entry doesn't reach.
-14. **Cleanup.** Drop unused pure work, move work into the one arm that
+14. **Sweep.** Drop definitions the entry doesn't reach.
+15. **Cleanup.** Drop unused pure work, move work into the one arm that
     reads it, work a pure read of a list out before an earlier write of it,
     and empty an element read out before it is written back changed, so
     each write can be in place, and compact the term arena.
 
 For the target:
 
-15. **Counted walks.** Where the target gives a word, a counted walk passed
+16. **Counted walks.** Where the target gives a word, a counted walk passed
     numbers no wider than half a word is split from a copy passed only
     those, so the copy's numbers are narrow; on a word of 32 bits or more a
     walk holding a list is split too, and a front a counted walk builds is
@@ -275,6 +279,9 @@ while building front to back fuses as `range` does, and its own
 comparison of a list it builds is destructured as `equals` is.
 
 ## History
+
+- **2026-12-07:** a walk swapping an element of a list goes straight to it,
+  so the poller library keeps its sockets in a list.
 
 - **2026-11-19:** a list a counting walk builds, read only by position
   and length, is never built. `walk-index` holds 32 KiB on x86-64 where

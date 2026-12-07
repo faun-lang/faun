@@ -66,8 +66,8 @@ representation is chosen:
 - A use that keeps a value, such as a field of a new cell, a loop's state
   or an owned parameter, takes the value's own claim where that use is its
   last, so nothing is retained only to be released.
-- A parameter nothing in its function keeps is borrowed: its caller still
-  holds it, and passing it costs nothing.
+- A parameter nothing in its function keeps or rebuilds is borrowed: its
+  caller still holds it, and passing it costs nothing.
 
 When the last claim on an object goes, its fields are released and its
 block returns to the heap. Releasing walks only the kinds of claim some
@@ -188,10 +188,21 @@ walks, as `map` does, into one that replaces each element where it lies.
 So in n-body, five bodies stepped five million times, a step builds no list
 at all.
 
-Cells are not written in place yet: building a cell as one of the same
-size dies, as a tree's insert does, frees one and allocates the other.
-Writing the new cell into the old one, touching only the fields that
-change, is planned. A cell whose fields are its only readers is not built
+A cell is built in the block of one of the same size given up before it,
+as each node on the way down a tree is when a key is inserted. Where
+nothing else holds the old cell its block is kept, and the new one written
+there, only its tag and the fields that changed; where something does, the
+old cell is left as it is and the new one allocated. Each cell given up is
+paired with the first that fits on every way through the function after it,
+and a branch that builds none frees the block as it is entered. It is done
+on every target that counts claims in place, so not on the 6502 and not for
+`faun build --small`.
+
+For that a function must hold the only claim to what it takes apart, so a
+parameter is owned, not borrowed, where it is taken apart and a cell like it
+then built, where it is passed on to become one, and where a part of it is.
+
+A cell whose fields are its only readers is not built
 at all: each field is read where it was made. Nor, above this tier, is a
 list made only to be walked once, read only by position, or only to be
 compared: `List.range(n).fold(...)` is one loop, `xs.get(i)` of
@@ -312,6 +323,12 @@ updated, which a loop that binds a name again does.
   [specializing by ownership](../ownership-specialization.md).
 
 ## History
+
+- **2026-12-07:** a cell is built in the block of one taken apart, and a
+  parameter taken apart and rebuilt is owned. 20,000 keys put in a
+  `SortedMap` and half taken out run 52% fewer instructions, and the
+  example web server, which kept its sockets in a tree, 10% fewer for each
+  request.
 
 - **2026-12-07:** the 6502's heap is owned rather than requested, and its
   frames are no longer measured against it as the program runs. With releases

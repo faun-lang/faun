@@ -6,7 +6,7 @@ package {}
 
 import std.host {Host, Monotonic, Instant, TcpListener, TcpStream, Signals, Watcher, Stops, Chunk, AcceptError, ReceiveError, SendError, CloseError, WatchError}
 import polling {Pending.*, Polling, Step.*, polling, watching, registered, enrolled, pend, unpend, spent, reported, timed, poller_step, poller_due, readable, writable}
-import held {Held, held, put, take, close_all!}
+import held {Held, take, put!, close_all!}
 
 export {Poller, Source.*, Event.*, Next.*}
 
@@ -80,7 +80,7 @@ Tools = {watcher: Watcher, stops: Hearing, clock: Clock}
 
 started : (Result(Watcher, WatchError), Clock) -> Result(Poller(c), WatchError)
 started(Err(error), _) -> Err(error)
-started(Ok(watcher), clock) -> Ok(Poller({watcher, stops: Deaf, clock}, held, polling))
+started(Ok(watcher), clock) -> Ok(Poller({watcher, stops: Deaf, clock}, [], polling))
 
 after! : (Poller(c), Duration) => U64
 after!(Poller(tools, _, _), within) -> tools.clock.after!(within)
@@ -159,12 +159,14 @@ Socket : [Listener(TcpListener), Stream(TcpStream)].(
 hold! : (Poller(c), Socket, Pending(c), U64) => Poller(c)
 hold!(Poller(tools, sockets, state), socket, pending, deadline) if socket.is_watched & registered(state, socket.id) -> (
   id = socket.id
-  Poller(tools, put(sockets, U32.wrap(id), socket), pend(state, id, pending, deadline))
+  kept = put!(sockets, id, socket)
+  Poller(tools, kept, pend(state, id, pending, deadline))
 )
 hold!(Poller(tools, sockets, state), socket, pending, deadline) -> (
   watched = socket.watched!(tools.watcher)
   id = watched.id
-  Poller(tools, put(sockets, U32.wrap(id), watched), pend(enrolled(state, id), id, pending, deadline))
+  kept = put!(sockets, id, watched)
+  Poller(tools, kept, pend(enrolled(state, id), id, pending, deadline))
 )
 
 # The next event, as the bookkeeping says to find it: a ready socket's operation,
@@ -173,11 +175,11 @@ hold!(Poller(tools, sockets, state), socket, pending, deadline) -> (
 stepped! : (Tools, Held(Socket), Step(c)) => Next(c)
 stepped!(tools, sockets, Perform(state, id, pending)) -> (
   (found, rest) = take(sockets, id)
-  performed!(Poller(tools, rest, state), id.to_nat(), found, pending)
+  performed!(Poller(tools, rest, state), id, found, pending)
 )
 stepped!(tools, sockets, Expire(state, id, pending)) -> (
   (found, rest) = take(sockets, id)
-  expired!(Poller(tools, rest, state), id.to_nat(), found, pending)
+  expired!(Poller(tools, rest, state), id, found, pending)
 )
 stepped!(tools, sockets, Fire(state, payload)) -> Fired(Poller(tools, sockets, state), Timer(payload))
 stepped!(tools, sockets, Wait(state, timeout)) -> (
@@ -243,10 +245,16 @@ finished(Poller(tools, sockets, state), id, spent) -> Poller(tools, sockets, unp
 
 # Own a socket again whose operation would have waited.
 waited! : (Poller(c), Nat, Socket, Nat) => Next(c)
-waited!(Poller(tools, sockets, state), id, socket, way) -> stepped!(tools, put(sockets, U32.wrap(id), socket), poller_step(spent(state, id, way)))
+waited!(Poller(tools, sockets, state), id, socket, way) -> (
+  kept = put!(sockets, id, socket)
+  stepped!(tools, kept, poller_step(spent(state, id, way)))
+)
 
 # The bookkeeping names only sockets the poller owns, each for what it can do, so
 # nothing comes here.
 passed_over! : (Poller(c), Nat, Result(Socket, [Missing])) => Next(c)
 passed_over!(Poller(tools, sockets, state), _, Err(_)) -> stepped!(tools, sockets, poller_step(state))
-passed_over!(Poller(tools, sockets, state), id, Ok(socket)) -> stepped!(tools, put(sockets, U32.wrap(id), socket), poller_step(state))
+passed_over!(Poller(tools, sockets, state), id, Ok(socket)) -> (
+  kept = put!(sockets, id, socket)
+  stepped!(tools, kept, poller_step(state))
+)

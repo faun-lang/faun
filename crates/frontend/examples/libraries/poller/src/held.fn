@@ -1,89 +1,40 @@
-# Values by number, each of which can be taken out whole. A poller keeps its sockets
-# here: a socket is used up exactly once, so it cannot be read out and left behind,
-# as `Map.get` would.
+# Values by small numbers, each of which can be taken out whole. A poller keeps its
+# sockets here: a socket is used up exactly once, so it cannot be read out and left
+# behind, as `List.get` would.
 
-export {Held, held, put, take, close_all!}
+export {Held, take, put!, close_all!}
 
-# The value put last is apart from the rest, since a poller most often takes it next.
-Held(a) : [Held(Tree(a)), Latest(U32, a, Tree(a))]
-
-# Forks part the numbers two bits at a time, the lowest first. Below one, the numbers
-# are what is left of them.
-Tree(a) : [Empty, Leaf(U32, a), Fork(Tree(a), Tree(a), Tree(a), Tree(a))]
-
-held : Held(a)
-held = Held(Empty)
-
-# `values` with `value` at `key`, which holds none yet.
-put : (Held(a), U32, a) -> Held(a)
-put(Held(rest), key, value) -> Latest(key, value, rest)
-put(Latest(other, earlier, rest), key, value) -> Latest(key, value, planted(rest, other, earlier))
-
-planted : (Tree(a), U32, a) -> Tree(a)
-planted(Empty, key, value) -> Leaf(key, value)
-planted(Leaf(other, earlier), key, value) -> planted(planted(Fork(Empty, Empty, Empty, Empty), other, earlier), key, value)
-planted(Fork(a, b, c, d), key, value) -> (key & 3) is (
-  0 then Fork(planted(a, key >> 2, value), b, c, d)
-  1 then Fork(a, planted(b, key >> 2, value), c, d)
-  2 then Fork(a, b, planted(c, key >> 2, value), d)
-  _ then Fork(a, b, c, planted(d, key >> 2, value))
-)
+Held(a) = List(Result(a, [Missing]))
 
 # The value at `key`, where there is one, and the rest.
-take : (Held(a), U32) -> (Result(a, [Missing]), Held(a))
-take(Latest(other, value, rest), key) if other == key -> (Ok(value), Held(rest))
-take(Latest(other, value, rest), key) -> (
-  (found, left) = dug(rest, key)
-  (found, Latest(other, value, left))
-)
-take(Held(rest), key) -> (
-  (found, left) = dug(rest, key)
-  (found, Held(left))
-)
-expect take(put(put(held, 1, "one"), 5, "five"), 5) is (Ok("five"), _)
-expect take(put(put(held, 1, "one"), 5, "five"), 1) is (Ok("one"), _)
-expect take(put(put(held, 1, "one"), 5, "five"), 9) is (Err(Missing), _)
-expect (
-  (_, rest) = take(put(put(put(held, 1, "one"), 5, "five"), 21, "more"), 1)
-  (_, left) = take(rest, 21)
-  take(left, 5) is (Ok("five"), _)
+take : (Held(a), Nat) -> (Result(a, [Missing]), Held(a))
+take(values, key) -> values.swap(key, Err(Missing))
+expect take([Ok("a"), Ok("b")], 1) == (Ok("b"), [Ok("a"), Err(Missing)])
+expect take([Ok("a")], 5) == (Err(Missing), [Ok("a")])
+
+# `values` with `value` at `key`. Anything there before it is closed.
+put! : (Held(a), Nat, a) => Held(a) where a.close! : a => {}
+put!(values, key, value) -> (
+  (earlier, kept) = with_room(values, key + 1).swap(key, Ok(value))
+  close_one!(earlier)
+  kept
 )
 
-dug : (Tree(a), U32) -> (Result(a, [Missing]), Tree(a))
-dug(Empty, _) -> (Err(Missing), Empty)
-dug(Leaf(other, value), key) if other == key -> (Ok(value), Empty)
-dug(Leaf(other, value), _) -> (Err(Missing), Leaf(other, value))
-dug(Fork(a, b, c, d), key) if (key & 3) == 0 -> (
-  (found, left) = dug(a, key >> 2)
-  (found, Fork(left, b, c, d))
-)
-dug(Fork(a, b, c, d), key) if (key & 3) == 1 -> (
-  (found, left) = dug(b, key >> 2)
-  (found, Fork(a, left, c, d))
-)
-dug(Fork(a, b, c, d), key) if (key & 3) == 2 -> (
-  (found, left) = dug(c, key >> 2)
-  (found, Fork(a, b, left, d))
-)
-dug(Fork(a, b, c, d), key) -> (
-  (found, left) = dug(d, key >> 2)
-  (found, Fork(a, b, c, left))
-)
+# `values` with room for `count`.
+with_room : (Held(a), Nat) -> Held(a)
+with_room(values, count) if count <= values.len() -> values
+with_room(values, count) -> values.concat(List.range(count - values.len()).map(|_| Err(Missing)))
+expect with_room([Ok("a")], 3) == [Ok("a"), Err(Missing), Err(Missing)]
+expect with_room([Ok("a"), Ok("b")], 1) == [Ok("a"), Ok("b")]
 
 # Close every value.
 close_all! : Held(a) => {} where a.close! : a => {}
-close_all!(Held(rest)) -> close_tree!(rest)
-close_all!(Latest(_, value, rest)) -> (
-  value.close!()
-  close_tree!(rest)
+close_all!([]) -> {}
+close_all!([value, *rest]) -> (
+  close_one!(value)
+  close_all!(rest)
 )
 
-close_tree! : Tree(a) => {} where a.close! : a => {}
-close_tree!(Empty) -> {}
-close_tree!(Leaf(_, value)) -> value.close!()
-close_tree!(Fork(a, b, c, d)) -> (
-  close_tree!(a)
-  close_tree!(b)
-  close_tree!(c)
-  close_tree!(d)
-)
+close_one! : Result(a, [Missing]) => {} where a.close! : a => {}
+close_one!(Ok(value)) -> value.close!()
+close_one!(Err(_)) -> {}
