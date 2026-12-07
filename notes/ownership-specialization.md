@@ -91,7 +91,7 @@ outside the loop, and a body that never asks.
 
 Ranges, the second axis, are also one fact per definition: a definition
 starts from what every call hands it, joined
-([ranges](machine/ranges.md#what-a-term-says)). The precedent for copying
+([ranges](machine/ranges.md#the-domain)). The precedent for copying
 per call is Barb's specialization by known values
 (`crates/barb/src/specialize.rs`): a recursive definition passed
 different constants by its callers gets a copy for each, at most four, of
