@@ -19,6 +19,12 @@ struct Update<'e> {
     shape: Ty,
 }
 
+struct WrittenElement<'e> {
+    expression: &'e h::Expr,
+    /// Its type before it is equated with the others'.
+    ty: Ty,
+}
+
 impl Checker<'_> {
     fn list(
         &mut self,
@@ -29,6 +35,7 @@ impl Checker<'_> {
         locals: &mut Vec<Option<Scheme>>,
     ) -> Result<Ty, PassError> {
         let element = self.infer.fresh();
+        let mut written = Vec::with_capacity(elements.len());
         let mut unknown = Vec::new();
         let mut decided_by = None;
         for expression in elements {
@@ -42,6 +49,10 @@ impl Checker<'_> {
                     ty,
                 });
             }
+            written.push(WrittenElement {
+                expression,
+                ty: self.infer.resolve(ty),
+            });
             self.expect_type(module, expression, &ty, &element, cause)?;
         }
         if let Some(decided_by) = decided_by {
@@ -56,9 +67,62 @@ impl Checker<'_> {
             let cause = decided_by
                 .filter(|_| is_list)
                 .map_or(Cause::Copied(Collection::List), Cause::Containing);
+            let copied = TypedSpan {
+                span: rest.span,
+                ty: actual,
+            };
+            if let Some(error) = self.odd_element(module, &written, copied) {
+                return Err(error);
+            }
             self.expect_type(module, rest, &actual, &list, cause)?;
         }
         Ok(list)
+    }
+
+    /// Report the written element that differs from the copied list, if another
+    /// element agrees with the list.
+    fn odd_element(
+        &mut self,
+        module: ModuleId,
+        written: &[WrittenElement<'_>],
+        copied: TypedSpan,
+    ) -> Option<PassError> {
+        let View::Named(_, &[expected]) = self.infer.resolve(copied.ty).view() else {
+            return None;
+        };
+        let expected = self.infer.resolve(expected);
+        let mut odd = None;
+        let mut agrees = false;
+        for element in written {
+            if matches!(element.ty.view(), View::Var(_)) {
+                agrees |= self.can_be(element.expression, expected);
+                continue;
+            }
+            match self.infer.probe(|trial| trial.unify(element.ty, expected)) {
+                Ok(()) => agrees = true,
+                Err(reason) => odd = odd.or(Some((element, reason))),
+            }
+        }
+        let (element, reason) = odd.filter(|_| agrees)?;
+        let error = self.mismatch_in(module, element.expression, &element.ty, &expected, &reason);
+        Some(self.explain(error, module, Cause::Containing(copied), None))
+    }
+
+    /// Whether a written numeral can have the type.
+    fn can_be(&self, expression: &h::Expr, ty: Ty) -> bool {
+        let View::Named(name, _) = ty.view() else {
+            return false;
+        };
+        let prelude = self.prelude;
+        match expression.kind {
+            h::ExprKind::Number(_) => {
+                name == prelude.nat
+                    || name == prelude.int
+                    || prelude.words.iter().any(|word| word.ty == name)
+            }
+            h::ExprKind::Decimal(..) => prelude.floats.iter().any(|float| float.ty == name),
+            _ => false,
+        }
     }
 
     /// Point at the field whose value has another type, or at a copied value
