@@ -10,7 +10,7 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::{Draft, Immediate, Inst, Kind, Opcode, append};
+use super::{Draft, Immediate, Inst, Opcode, append};
 use crate::Register;
 use crate::registers::{BlockId, InstId, Terminator, VReg};
 use barb::index::{Pool, Range};
@@ -23,14 +23,14 @@ struct LocalCopies {
     writes: Vec<InstId>,
 }
 
-impl<O: Opcode, R: Register> Draft<O, R> {
+impl<X: Copy + Eq, R: Register> Draft<X, R> {
     pub fn rematerialize(&mut self) {
         let mut written = Written::default();
         for (id, block) in self.blocks.iter_enumerated() {
             for &inst in &block.instructions {
                 let inst = self.instructions[inst];
-                if let (Kind::Constant, Immediate::Integer(number), Some(result)) =
-                    (inst.opcode.kind(), inst.immediate, inst.result)
+                if let (Opcode::Constant, Immediate::Integer(number), Some(result)) =
+                    (inst.opcode, inst.immediate, inst.result)
                 {
                     written.insert(result, (id, number));
                 }
@@ -101,7 +101,7 @@ impl<O: Opcode, R: Register> Draft<O, R> {
             .filter_map(|&inst| {
                 let written = self.instructions[inst];
                 let result = written.result?;
-                (written.opcode.kind() == Kind::Constant
+                (written.opcode == Opcode::Constant
                     && matches!(written.immediate, Immediate::Integer(_))
                     && reads[result.index()] == 1)
                     .then_some((result, inst))
@@ -137,8 +137,8 @@ impl<O: Opcode, R: Register> Draft<O, R> {
         let mut at = instructions.len();
         while at > 0
             && matches!(
-                self.instructions[instructions[at - 1]].opcode.kind(),
-                Kind::CallAreaStore
+                self.instructions[instructions[at - 1]].opcode,
+                Opcode::StoreOutgoing | Opcode::StoreIncoming
             )
         {
             at -= 1;
@@ -215,7 +215,7 @@ impl<O: Opcode, R: Register> Draft<O, R> {
             let mine = VReg::at(self.widths.len());
             self.widths.push(self.widths[value.index()]);
             copies.writes.push(self.instructions.push(Inst {
-                opcode: O::CONSTANT,
+                opcode: Opcode::Constant,
                 result: Some(mine),
                 operands: Range::EMPTY,
                 immediate: Immediate::Integer(number),
@@ -245,7 +245,7 @@ impl<O: Opcode, R: Register> Draft<O, R> {
         }
         // Every instruction belongs to a block.
         let old = std::mem::take(&mut self.instructions);
-        let mut instructions: Pool<InstId, Inst<O>> = Pool::default();
+        let mut instructions: Pool<InstId, Inst<X>> = Pool::default();
         for block in &mut self.blocks {
             block.instructions = block
                 .instructions

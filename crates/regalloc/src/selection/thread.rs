@@ -11,7 +11,7 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::{BlockDraft, Draft, Immediate, Inst, Kind, Opcode, append};
+use super::{BlockDraft, Draft, Immediate, Inst, Opcode, append};
 use crate::Register;
 use crate::registers::{Terminator, VReg};
 use barb::index::{Pool, Range};
@@ -49,7 +49,7 @@ struct Landing {
     values: Vec<Carried>,
 }
 
-impl<O: Opcode, R: Register> Draft<O, R> {
+impl<X: Copy + Eq, R: Register> Draft<X, R> {
     #[expect(clippy::too_many_lines, reason = "one rewrite per kind of edge")]
     pub fn thread(&mut self) {
         let numbers = self.numbers();
@@ -164,14 +164,12 @@ impl<O: Opcode, R: Register> Draft<O, R> {
     fn numbers(&self) -> HashMap<VReg, u64> {
         self.instructions
             .iter()
-            .filter_map(
-                |inst| match (inst.opcode.kind(), inst.immediate, inst.result) {
-                    (Kind::Constant, Immediate::Integer(number), Some(result)) => {
-                        Some((result, number))
-                    }
-                    _ => None,
-                },
-            )
+            .filter_map(|inst| match (inst.opcode, inst.immediate, inst.result) {
+                (Opcode::Constant, Immediate::Integer(number), Some(result)) => {
+                    Some((result, number))
+                }
+                _ => None,
+            })
             .collect()
     }
 
@@ -363,7 +361,7 @@ impl<O: Opcode, R: Register> Draft<O, R> {
         })
     }
 
-    fn evaluate(&self, inst: Inst<O>, known: &HashMap<VReg, Option<Carried>>) -> Evaluation {
+    fn evaluate(&self, inst: Inst<X>, known: &HashMap<VReg, Option<Carried>>) -> Evaluation {
         let operands = &self.operands[inst.operands.range()];
         let number = |at: usize| match known.get(&operands[at]) {
             Some(Some(Carried::Number { number, .. })) => Some(*number),
@@ -373,21 +371,23 @@ impl<O: Opcode, R: Register> Draft<O, R> {
             return Evaluation::Stops;
         };
         let width = self.widths[result.index()];
-        let computed = match (inst.opcode.kind(), inst.immediate) {
-            (Kind::Constant, Immediate::Integer(number)) => Some(number),
-            (Kind::Equal | Kind::Below, Immediate::Bits(bits)) => match (number(0), number(1)) {
-                (Some(left), Some(right)) => {
-                    let (left, right) = (masked(left, bits), masked(right, bits));
-                    Some(u64::from(if inst.opcode.kind() == Kind::Equal {
-                        left == right
-                    } else {
-                        left < right
-                    }))
+        let computed = match (inst.opcode, inst.immediate) {
+            (Opcode::Constant, Immediate::Integer(number)) => Some(number),
+            (Opcode::Equal | Opcode::Below, Immediate::Bits(bits)) => {
+                match (number(0), number(1)) {
+                    (Some(left), Some(right)) => {
+                        let (left, right) = (masked(left, bits), masked(right, bits));
+                        Some(u64::from(if inst.opcode == Opcode::Equal {
+                            left == right
+                        } else {
+                            left < right
+                        }))
+                    }
+                    _ => None,
                 }
-                _ => None,
-            },
-            (Kind::Convert, Immediate::None) => number(0),
-            (Kind::Convert, Immediate::Bits(bits)) => number(0).map(|value| masked(value, bits)),
+            }
+            (Opcode::Convert, Immediate::None) => number(0),
+            (Opcode::Convert, Immediate::Bits(bits)) => number(0).map(|value| masked(value, bits)),
             _ => return Evaluation::Stops,
         };
         computed.map_or(Evaluation::Unknown, |number| {
@@ -403,7 +403,7 @@ impl<O: Opcode, R: Register> Draft<O, R> {
         let result = VReg::at(self.widths.len());
         self.widths.push(width);
         let id = self.instructions.push(Inst {
-            opcode: O::CONSTANT,
+            opcode: Opcode::Constant,
             result: Some(result),
             operands: Range::EMPTY,
             immediate: Immediate::Integer(number),
@@ -451,7 +451,7 @@ impl<O: Opcode, R: Register> Draft<O, R> {
         let renumber = |block: BlockId| renumbered[block.index()].expect("a reached block");
         let drafts = std::mem::take(&mut self.blocks);
         let old_instructions = std::mem::take(&mut self.instructions);
-        let mut instructions: Pool<InstId, Inst<O>> = Pool::default();
+        let mut instructions: Pool<InstId, Inst<X>> = Pool::default();
         let mut blocks: Pool<BlockId, BlockDraft<R>> = Pool::default();
         for (at, mut draft) in drafts.into_iter().enumerate() {
             if !reached[at] {
@@ -494,7 +494,7 @@ impl<O: Opcode, R: Register> Draft<O, R> {
     }
 }
 
-impl<O: Opcode, R: Register> Draft<O, R> {
+impl<X: Copy + Eq, R: Register> Draft<X, R> {
     /// Moving a comparison next to the branch that alone reads it lets the
     /// branch read its flags rather than test a number written from them.
     #[expect(
@@ -547,7 +547,7 @@ impl<O: Opcode, R: Register> Draft<O, R> {
             let Some(at) = block.instructions.iter().position(|&inst| {
                 let inst = self.instructions[inst];
                 inst.result == Some(condition)
-                    && matches!(inst.opcode.kind(), Kind::Equal | Kind::Below)
+                    && matches!(inst.opcode, Opcode::Equal | Opcode::Below)
             }) else {
                 continue;
             };

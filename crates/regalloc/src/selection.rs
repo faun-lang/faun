@@ -1,9 +1,12 @@
-//! The instructions a target selects before its registers are allocated,
-//! and the rewrites of them that read no target: [`Draft::thread`],
-//! [`Draft::rematerialize`] and [`Draft::sink_conditions`].
+//! Instruction selection for the targets with a register file: one
+//! selector, entered at [`select`], which a target describes itself to
+//! through [`Machine`].
 
 mod constants;
+mod select;
 mod thread;
+
+pub use select::{Machine, Selected, Selection, Selector, owner_of, select, source_function, vreg};
 
 use barb::index::{Pool, Range};
 use faun_core::ir::natural::Run;
@@ -12,24 +15,75 @@ use faun_core::ir::{DataId, Direction, FunctionId, Offset, Width};
 use crate::FunctionId as Owner;
 use crate::registers::{BlockId, InstId, OperandSpec, Terminator, VReg};
 
-/// What the rewrites here read of a target's opcode.
+/// What an instruction does. `Target` holds the opcodes one target alone
+/// selects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
+pub enum Opcode<X> {
     Constant,
+    DataAddress,
+    Add,
+    Subtract,
+    /// Saturating subtraction at the width of its operands.
+    Monus,
+    Multiply,
+    MultiplyHigh,
+    Divide,
+    Modulo,
+    And,
+    Or,
+    Xor,
+    /// This and `ShiftDown` shift by a distance smaller than the word.
+    ShiftUp,
+    ShiftDown,
+    RotateLeft,
+    CountBits,
     Equal,
     Below,
+    Load,
+    Store,
     Convert,
-    /// Writes a call's stack argument or a return's stack result, and so
-    /// stays just before its call or return.
-    CallAreaStore,
-    Other,
+    Shift,
+    Call,
+    /// Reads a stack argument from the caller's outgoing area.
+    LoadIncoming,
+    /// Writes a stack result to the caller's outgoing area.
+    StoreIncoming,
+    /// Reads a stack result after a call.
+    LoadOutgoing,
+    /// A call result after the first, in the result register at the index
+    /// its immediate gives.
+    CallResult,
+    /// Writes a stack argument before a call.
+    StoreOutgoing,
+    WriteFd,
+    ReadFd,
+    OpenAt,
+    CloseFd,
+    Random,
+    Syscall,
+    Sleep,
+    Clock,
+    Exit,
+    Grow,
+    /// The natural runtime's loop over runs of digits.
+    Digits,
+    Float,
+    FloatNotAbove,
+    Target(X),
 }
 
-pub trait Opcode: Copy {
-    /// Writes its [`Immediate::Integer`] to its result.
-    const CONSTANT: Self;
-
-    fn kind(self) -> Kind;
+impl<X> Opcode<X> {
+    /// Whether it reads or writes a stack slot of a call's area.
+    #[must_use]
+    pub const fn is_call_area_access(self) -> bool
+    where
+        X: Copy,
+    {
+        matches!(
+            self,
+            Self::LoadOutgoing | Self::StoreOutgoing | Self::LoadIncoming | Self::StoreIncoming
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,8 +118,8 @@ pub enum Immediate {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Inst<O> {
-    pub opcode: O,
+pub struct Inst<X> {
+    pub opcode: Opcode<X>,
     pub result: Option<VReg>,
     pub operands: Range,
     pub immediate: Immediate,
@@ -92,11 +146,11 @@ pub struct BlockDraft<R: 'static> {
 
 /// A program's selected instructions while its blocks are still open.
 #[derive(Debug)]
-pub struct Draft<O, R: 'static> {
+pub struct Draft<X, R: 'static> {
     /// The width in bits of each virtual register.
     pub widths: Vec<u16>,
     pub operands: Vec<VReg>,
-    pub instructions: Pool<InstId, Inst<O>>,
+    pub instructions: Pool<InstId, Inst<X>>,
     pub blocks: Pool<BlockId, BlockDraft<R>>,
     pub functions: Vec<Function>,
 }
