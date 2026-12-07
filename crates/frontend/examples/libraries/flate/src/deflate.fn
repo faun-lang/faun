@@ -118,12 +118,11 @@ insert(context, head, prev, at) -> (
 # Every position from `at` below `end` put in the chains, where three bytes
 # start there.
 insert_until : (Context, List(Nat), List(Nat), Nat, Nat) -> (List(Nat), List(Nat))
-insert_until(context, head, prev, at, end)
-  if at < end & at + 2 < context.n then (
-    (head2, prev2, _) = insert(context, head, prev, at)
-    insert_until(context, head2, prev2, at + 1, end)
-  )
-  else (head, prev)
+insert_until(context, head, prev, at, end) -> (
+  at < end & at + 2 < context.n else return (head, prev)
+  (head2, prev2, _) = insert(context, head, prev, at)
+  insert_until(context, head2, prev2, at + 1, end)
+)
 
 # The longest match for `at` along its chain from `candidate`, longer than
 # `best`, as its length and distance; a distance of zero where there is
@@ -417,12 +416,11 @@ run_of(length, count, runs) -> repeats(length, count - 1, runs.append((length, 0
 
 # `count` more of `length` after one written, six at most to a 16.
 repeats : (Nat, Nat, List((Nat, Nat))) -> List((Nat, Nat))
-repeats(length, count, runs)
-  if count >= 3 then (
-    taken = count.min(6)
-    repeats(length, count - taken, runs.append((16, taken - 3)))
-  )
-  else runs.concat(List.repeat((length, 0), count))
+repeats(length, count, runs) -> (
+  if count < 3 return runs.concat(List.repeat((length, 0), count))
+  taken = count.min(6)
+  repeats(length, count - taken, runs.append((16, taken - 3)))
+)
 
 # The lengths of a Huffman code for symbols coming as often as `counts`
 # say, none longer than `limit`. At least two symbols are given lengths,
@@ -464,14 +462,13 @@ longest_first(per_length, length) ->
 # leaves, and the joined nodes, which are made in rising order too. Node
 # `m + k` is the `k`th joined; the result is each node's parent.
 tree : (List(Nat), Nat, Nat, Nat, Nat, List(Nat), List(Nat)) -> List(Nat)
-tree(weights, m, made, leaf, joined, joined_weights, parents)
-  if made + 1 < m then (
-    (a, weight_a, leaf2, joined2) = lightest(weights, m, made, leaf, joined, joined_weights)
-    (b, weight_b, leaf3, joined3) = lightest(weights, m, made, leaf2, joined2, joined_weights)
-    node = m + made
-    tree(weights, m, made + 1, leaf3, joined3, joined_weights.append(weight_a + weight_b), parents.put(a, node).put(b, node))
-  )
-  else parents
+tree(weights, m, made, leaf, joined, joined_weights, parents) -> (
+  if made + 1 >= m return parents
+  (a, weight_a, leaf2, joined2) = lightest(weights, m, made, leaf, joined, joined_weights)
+  (b, weight_b, leaf3, joined3) = lightest(weights, m, made, leaf2, joined2, joined_weights)
+  node = m + made
+  tree(weights, m, made + 1, leaf3, joined3, joined_weights.append(weight_a + weight_b), parents.put(a, node).put(b, node))
+)
 
 # The lighter of the next leaf and the next joined node, its weight, and
 # where each queue continues from.
