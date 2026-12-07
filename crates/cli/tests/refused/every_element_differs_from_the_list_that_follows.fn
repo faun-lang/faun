@@ -1,0 +1,2 @@
+f : List(Nat) -> List(Str)
+f(rest) -> ["one", "two", *rest]

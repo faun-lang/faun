@@ -1,0 +1,7 @@
+error: mismatched types
+ --> every_element_differs_from_the_list_that_follows.fn:2:28
+  |
+2 | f(rest) -> ["one", "two", *rest]
+  |             -----          ^^^^ expected `List(Str)`, found `List(Nat)`
+  |             |
+  |             expected because this is `Str`
