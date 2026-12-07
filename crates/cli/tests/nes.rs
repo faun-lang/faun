@@ -158,6 +158,35 @@ fn exits_with_computed_status() {
     assert_eq!(status, Some(29), "{said}");
 }
 
+/// Writes over all of the program's memory are ignored, so its list and its
+/// stack are as they were.
+#[test]
+#[ignore = "plays a cartridge in Mesen, which the flake's `nes` shell has"]
+fn bus_leaves_memory_alone() {
+    let package = Package::new(
+        "nes-memory",
+        "held(True) -> 1
+        held(False) -> 0
+
+        wipe!(_, 0x2000) -> {}
+        wipe!(bus, at) -> (
+          bus.write!(at, 0xFF)
+          wipe!(bus, at + 1)
+        )
+
+        main!(host) -> (
+          host.ppu.wait_frame!()
+          pad = host.pad.read!()
+          squares = List.range(10 + held(pad.a())).map(|n| n * n)
+          wipe!(host.bus, 0)
+          host.exit!(U8.wrap(squares.reverse().sum()))
+        )",
+    );
+    let cartridge = build_cartridge(&package, &package.entry());
+    let Played { status, said } = play_cartridge(&package, &cartridge, "status.lua");
+    assert_eq!(status, Some(29), "{said}");
+}
+
 #[test]
 #[ignore = "plays a cartridge in Mesen, which the flake's `nes` shell has"]
 fn brick_breaker_full_speed() {
