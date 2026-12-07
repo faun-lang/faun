@@ -8,7 +8,7 @@ that checks a move generator.
 The snippet assumes `chess` is declared in `package.uses`.
 
 ```ruby ignore
-import chess {Position, Move, Square, perft}
+import chess {Position, Move, Square.*, perft}
 
 expect Position.start.legal_moves().len() == 20
 expect perft(Position.start, 2) == 400
@@ -20,10 +20,10 @@ expect Move.from_uci("e2e4").map_ok(|move| Position.start.play(move).map_ok(Posi
 expect Move.from_uci("e2e5").map_ok(|move| Position.start.play(move) == Err(IllegalMove(move))) == Ok(True)
 
 expect Position.from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1") == Ok(Position.start)
-expect Square.from_coords(4, 3).map_ok(Square.to_str) == Ok("e4")
+expect Square.from_coords(4, 3) == Ok(E4)
 
 # The squares a piece attacks are a `Bitboard`, a set of squares.
-expect Square.from_str("g1").map_ok(|g1| Position.start.attacks_from(g1).squares().map(Square.to_str)) == Ok(["e2", "f3", "h3"])
+expect Position.start.attacks_from(G1).squares() == [E2, F3, H3]
 ```
 
 Every expectation above is one of the library's own, in [`src/`](src),
@@ -163,9 +163,10 @@ departs where Faun makes something simpler.
   square gives its file and rank as numbers from nought rather than as
   types of their own, and castling rights, the en passant square and
   the clocks are FEN's to show.
-- **Sealed values.** `Square` is a number no one outside the library
-  can make off the board; `Square.from_coords` and `from_str` check once.
-  Squares are numbered as both crates number them, `a1` 0 to `h8` 63.
+- **A square is one of 64 cases,** `A1` to `H8`, as both crates have it,
+  so none is off the board. `square.index()` is its number as both crates
+  number them, `a1` 0 to `h8` 63, and `Square.at(n)` the square of one;
+  each is held in a byte and neither costs anything to work out.
 - **No flags.** A side is a `Color`, never a `Bool`, and a `Piece` is
   `Piece(color, role)`, as shakmaty's is a color and a role. Like a
   `Bool`, a side flips with `!`: `!White` is `Black`, as `Not` gives in

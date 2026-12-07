@@ -1,48 +1,192 @@
-# The board's 64 squares. The library's root exports `Square` sealed, so
-# outside it a square is always on the board: one made from coordinates
-# or from text is checked once, where it is made, and never again.
+# The board's 64 squares, each a case of its own, so there is no square
+# off the board to check for.
 
 export {Square.*}
 
-# A square of the board: `a1` is 0, `b1` 1, and so on along each rank up
-# to `h8`, 63, as shakmaty and cozy-chess number them.
-Square : Nat.(
+# A square of the board: `A1` is numbered 0, `B1` 1, and so on along each
+# rank up to `H8`, 63, as shakmaty and cozy-chess number them.
+Square : [
+  A1, B1, C1, D1, E1, F1, G1, H1,
+  A2, B2, C2, D2, E2, F2, G2, H2,
+  A3, B3, C3, D3, E3, F3, G3, H3,
+  A4, B4, C4, D4, E4, F4, G4, H4,
+  A5, B5, C5, D5, E5, F5, G5, H5,
+  A6, B6, C6, D6, E6, F6, G6, H6,
+  A7, B7, C7, D7, E7, F7, G7, H7,
+  A8, B8, C8, D8, E8, F8, G8, H8,
+].(
+  # The square numbered `n`: `H8` for any number past the last.
+  at : Nat -> Square
+  at(0) -> A1
+  at(1) -> B1
+  at(2) -> C1
+  at(3) -> D1
+  at(4) -> E1
+  at(5) -> F1
+  at(6) -> G1
+  at(7) -> H1
+  at(8) -> A2
+  at(9) -> B2
+  at(10) -> C2
+  at(11) -> D2
+  at(12) -> E2
+  at(13) -> F2
+  at(14) -> G2
+  at(15) -> H2
+  at(16) -> A3
+  at(17) -> B3
+  at(18) -> C3
+  at(19) -> D3
+  at(20) -> E3
+  at(21) -> F3
+  at(22) -> G3
+  at(23) -> H3
+  at(24) -> A4
+  at(25) -> B4
+  at(26) -> C4
+  at(27) -> D4
+  at(28) -> E4
+  at(29) -> F4
+  at(30) -> G4
+  at(31) -> H4
+  at(32) -> A5
+  at(33) -> B5
+  at(34) -> C5
+  at(35) -> D5
+  at(36) -> E5
+  at(37) -> F5
+  at(38) -> G5
+  at(39) -> H5
+  at(40) -> A6
+  at(41) -> B6
+  at(42) -> C6
+  at(43) -> D6
+  at(44) -> E6
+  at(45) -> F6
+  at(46) -> G6
+  at(47) -> H6
+  at(48) -> A7
+  at(49) -> B7
+  at(50) -> C7
+  at(51) -> D7
+  at(52) -> E7
+  at(53) -> F7
+  at(54) -> G7
+  at(55) -> H7
+  at(56) -> A8
+  at(57) -> B8
+  at(58) -> C8
+  at(59) -> D8
+  at(60) -> E8
+  at(61) -> F8
+  at(62) -> G8
+  at(_) -> H8
+  expect Square.at(28) == E4
+
+  # The square's number.
+  index : Square -> Nat
+  index(A1) -> 0
+  index(B1) -> 1
+  index(C1) -> 2
+  index(D1) -> 3
+  index(E1) -> 4
+  index(F1) -> 5
+  index(G1) -> 6
+  index(H1) -> 7
+  index(A2) -> 8
+  index(B2) -> 9
+  index(C2) -> 10
+  index(D2) -> 11
+  index(E2) -> 12
+  index(F2) -> 13
+  index(G2) -> 14
+  index(H2) -> 15
+  index(A3) -> 16
+  index(B3) -> 17
+  index(C3) -> 18
+  index(D3) -> 19
+  index(E3) -> 20
+  index(F3) -> 21
+  index(G3) -> 22
+  index(H3) -> 23
+  index(A4) -> 24
+  index(B4) -> 25
+  index(C4) -> 26
+  index(D4) -> 27
+  index(E4) -> 28
+  index(F4) -> 29
+  index(G4) -> 30
+  index(H4) -> 31
+  index(A5) -> 32
+  index(B5) -> 33
+  index(C5) -> 34
+  index(D5) -> 35
+  index(E5) -> 36
+  index(F5) -> 37
+  index(G5) -> 38
+  index(H5) -> 39
+  index(A6) -> 40
+  index(B6) -> 41
+  index(C6) -> 42
+  index(D6) -> 43
+  index(E6) -> 44
+  index(F6) -> 45
+  index(G6) -> 46
+  index(H6) -> 47
+  index(A7) -> 48
+  index(B7) -> 49
+  index(C7) -> 50
+  index(D7) -> 51
+  index(E7) -> 52
+  index(F7) -> 53
+  index(G7) -> 54
+  index(H7) -> 55
+  index(A8) -> 56
+  index(B8) -> 57
+  index(C8) -> 58
+  index(D8) -> 59
+  index(E8) -> 60
+  index(F8) -> 61
+  index(G8) -> 62
+  index(H8) -> 63
+  expect List.range(64).all(|n| Square.at(n).index() == n)
+
   # The square on file `file` and rank `rank`, each counted from zero:
   # `a1` is `(0, 0)` and `h8` `(7, 7)`.
   from_coords : (Nat, Nat) -> Result(Square, [OutOfRange])
-  from_coords(file, rank) if file < 8 & rank < 8 -> Ok(Square(rank * 8 + file))
+  from_coords(file, rank) if file < 8 & rank < 8 -> Ok(Square.at(rank * 8 + file))
   from_coords(_, _) -> Err(OutOfRange)
-  expect Square.from_coords(4, 3).map_ok(Square.to_str) == Ok("e4")
+  expect Square.from_coords(4, 3) == Ok(E4)
   expect Square.from_coords(8, 0) == Err(OutOfRange)
 
   # The square's file, counted from zero: 0 for the `a` file, 7 for the
   # `h` file.
   file : Square -> Nat
-  file(Square(n)) -> n % 8
-  expect Square.from_str("e4").map_ok(Square.file) == Ok(4)
+  file(square) -> index(square) % 8
+  expect E4.file() == 4
 
   # The square's rank, counted from zero: 0 for the first rank, 7 for the
   # eighth.
   rank : Square -> Nat
-  rank(Square(n)) -> n / 8
-  expect Square.from_str("e4").map_ok(Square.rank) == Ok(3)
+  rank(square) -> index(square) / 8
+  expect E4.rank() == 3
 
   # The square a name such as `e4` gives: a file's letter, then a rank's
   # digit.
   from_str : Str -> Result(Square, [Malformed])
   from_str(text) -> text.to_utf8() is (
     [letter, digit] if letter >= 'a' & letter <= 'h' & digit >= '1' & digit <= '8' then
-      Ok(Square((digit - '1').to_nat() * 8 + (letter - 'a').to_nat()))
+      Ok(Square.at((digit - '1').to_nat() * 8 + (letter - 'a').to_nat()))
     _ then Err(Malformed)
   )
-  expect Square.from_str("h8") == Square.from_coords(7, 7).err_as(Malformed)
+  expect Square.from_str("h8") == Ok(H8)
   expect Square.from_str("i1") == Err(Malformed)
   expect Square.from_str("e44") == Err(Malformed)
 
   # The square's name, as `e4`.
   to_str : Square -> Str
-  to_str(Square(n)) -> Str.from_ascii(['a' + U8.of_nat(n % 8), '1' + U8.of_nat(n / 8)]).ok_or("")
-  expect Square.from_coords(0, 0).map_ok(Square.to_str) == Ok("a1")
+  to_str(square) -> Str.from_ascii(['a' + U8.of_nat(file(square)), '1' + U8.of_nat(rank(square))]).ok_or("")
+  expect A1.to_str() == "a1"
 
   equals : (Square, Square) -> Bool
 )

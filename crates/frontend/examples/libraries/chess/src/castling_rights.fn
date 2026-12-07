@@ -86,8 +86,8 @@ granted(_) -> Err(Malformed)
 # `rights` without the right whose rook starts on `square`: one moved from
 # there or taken there loses it.
 untouched : (CastlingRights, Square) -> CastlingRights
-untouched(rights, Square(0)) -> rights.without(White, QueenSide)
-untouched(rights, Square(7)) -> rights.without(White, KingSide)
-untouched(rights, Square(56)) -> rights.without(Black, QueenSide)
-untouched(rights, Square(63)) -> rights.without(Black, KingSide)
+untouched(rights, A1) -> rights.without(White, QueenSide)
+untouched(rights, H1) -> rights.without(White, KingSide)
+untouched(rights, A8) -> rights.without(Black, QueenSide)
+untouched(rights, H8) -> rights.without(Black, KingSide)
 untouched(rights, _) -> rights

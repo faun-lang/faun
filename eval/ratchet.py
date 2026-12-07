@@ -42,7 +42,7 @@ CACHE = Path(os.environ.get("RATCHET_CACHE", Path.home() / ".cache/faun-ratchet"
 TRUNK = os.environ.get("RATCHET_TRUNK", "origin/main")
 # The log's series: bumped where what is measured, or how it is scored,
 # changes, so that rows of one series compare.
-SERIES = 17
+SERIES = 18
 
 X86, WASM, MOS = "x86_64-linux", "wasm32-wasi", "mos6502-sim65"
 TARGETS = (X86, WASM, MOS)

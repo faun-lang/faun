@@ -8,7 +8,7 @@
 # squares and what a pawn becomes, read from UCI or one of a position's
 # `legal_moves`; `play` checks a move is legal before playing it, wherever
 # it came from, and `play_unchecked` plays a move `legal_moves` just gave
-# without asking again. A `Square` is always on the board, and a
+# without asking again. A `Square` is one of the board's 64, and a
 # `Position` always one a game can reach.
 #
 # Written in the most natural Faun spelling, a board of bitboards and
@@ -17,7 +17,7 @@
 
 package {}
 
-import square {Square}
+import square {Square.*}
 import bitboard {Bitboard}
 import color {Color.*}
 import role {Role.*}
@@ -26,7 +26,7 @@ import move {Move}
 import position {Position, FenError}
 
 export {
-  Square,
+  Square.*,
   Bitboard,
   Color.*,
   Role.*,

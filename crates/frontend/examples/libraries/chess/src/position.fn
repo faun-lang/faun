@@ -131,8 +131,8 @@ Position : {
   # What stands on `square`.
   piece_at : (Position, Square) -> Result(Piece, [Empty])
   piece_at(Position({board, *}), square) -> board.piece_at(square)
-  expect Square.from_str("e1").map_ok(|square| Position.start.piece_at(square)) == Ok(Ok(Piece(White, King)))
-  expect Square.from_str("e4").map_ok(|square| Position.start.piece_at(square)) == Ok(Err(Empty))
+  expect Position.start.piece_at(E1) == Ok(Piece(White, King))
+  expect Position.start.piece_at(E4) == Err(Empty)
 
   # The squares holding a piece, either side's.
   occupied : Position -> Bitboard
@@ -152,8 +152,8 @@ Position : {
   # attacks nothing, the empty set.
   attacks_from : (Position, Square) -> Bitboard
   attacks_from(Position({board, *}), square) -> board.attacks_from(square)
-  expect Square.from_str("g1").map_ok(|g1| Position.start.attacks_from(g1).squares().map(Square.to_str)) == Ok(["e2", "f3", "h3"])
-  expect Square.from_str("e4").map_ok(|e4| Position.start.attacks_from(e4).is_empty()) == Ok(True)
+  expect Position.start.attacks_from(G1).squares() == [E2, F3, H3]
+  expect Position.start.attacks_from(E4).is_empty()
   expect (
     knight = Position.from_fen("4k3/8/8/8/4N3/8/8/4K3 w - - 0 1")
     (knight, Square.from_str("e4")) is (Ok(position), Ok(e4))
@@ -376,7 +376,7 @@ played(position is Position(fields), move) -> (
       castle = castle_squares(turn, side)
       moved.remove(castle.rook_from).put(castle.rook_to, Piece(turn, Rook))
     )
-    Err(NoCastle) then if passing then moved.remove(Square(from.rank() * 8 + to.file())) else moved
+    Err(NoCastle) then if passing then moved.remove(Square.at(from.rank() * 8 + to.file())) else moved
   )
   kept = if role == King then fields.castling.without(turn, KingSide).without(turn, QueenSide) else fields.castling
   castling = untouched(untouched(kept, from), to)

@@ -20,23 +20,23 @@ Bitboard : U64.(
 
   # The set of `square` alone.
   of_square : Square -> Bitboard
-  of_square(Square(n)) -> Bitboard(U64.of_nat(1).shift_left(n))
-  expect Square.from_str("e4").map_ok(|e4| Bitboard.of_square(e4).squares().map(Square.to_str)) == Ok(["e4"])
+  of_square(square) -> Bitboard(U64.of_nat(1).shift_left(square.index()))
+  expect Bitboard.of_square(E4).squares() == [E4]
 
   # Whether `square` is in the set.
   contains : (Bitboard, Square) -> Bool
-  contains(Bitboard(bits), Square(n)) -> (bits.shift_right(n) & 1) == 1
-  expect Square.from_str("e4").map_ok(|e4| Bitboard.full.contains(e4) & !Bitboard.empty.contains(e4)) == Ok(True)
+  contains(Bitboard(bits), square) -> (bits.shift_right(square.index()) & 1) == 1
+  expect Bitboard.full.contains(E4) & !Bitboard.empty.contains(E4)
 
   # The set with `square` added.
   with : (Bitboard, Square) -> Bitboard
   with(board, square) -> board | of_square(square)
-  expect Square.from_str("e4").map_ok(|e4| Bitboard.empty.with(e4).contains(e4)) == Ok(True)
+  expect Bitboard.empty.with(E4).contains(E4)
 
   # The set with `square` taken out.
   without : (Bitboard, Square) -> Bitboard
   without(board, square) -> board & !of_square(square)
-  expect Square.from_str("e4").map_ok(|e4| Bitboard.full.without(e4).count()) == Ok(63)
+  expect Bitboard.full.without(E4).count() == 63
 
   # How many squares the set holds.
   count : Bitboard -> Nat
@@ -51,12 +51,12 @@ Bitboard : U64.(
   # The squares of the set, `a1` first and `h8` last.
   squares : Bitboard -> List(Square)
   squares(Bitboard(bits)) -> lowest_first(bits, [])
-  expect corners.squares().map(Square.to_str) == ["a1", "h1", "a8", "h8"]
+  expect corners.squares() == [A1, H1, A8, H8]
 
   # The squares in both sets: `a & b`.
   and : (Bitboard, Bitboard) -> Bitboard
   and(Bitboard(a), Bitboard(b)) -> Bitboard(a & b)
-  expect (corners & first_rank).squares().map(Square.to_str) == ["a1", "h1"]
+  expect (corners & first_rank).squares() == [A1, H1]
 
   # The squares in either set: `a | b`.
   or : (Bitboard, Bitboard) -> Bitboard
@@ -77,7 +77,7 @@ Bitboard : U64.(
   # `.` for one not, as a board is drawn from White's side.
   to_str : Bitboard -> Str
   to_str(board) -> List.range(8).reverse()
-    .map(|rank| List.range(8).map(|file| if board.contains(Square(rank * 8 + file)) then "x" else ".").join(""))
+    .map(|rank| List.range(8).map(|file| if board.contains(Square.at(rank * 8 + file)) then "x" else ".").join(""))
     .join("\n")
   expect corners.to_str() == "x......x\n........\n........\n........\n........\n........\n........\nx......x"
 
@@ -105,4 +105,4 @@ first_rank = Bitboard(U64.of_nat(0xff))
 # it, and `bits & (bits - 1)` is `bits` without it.
 lowest_first : (U64, List(Square)) -> List(Square)
 lowest_first(0, found) -> found
-lowest_first(bits, found) -> lowest_first(bits & (bits - 1), found.append(Square(bits.trailing_zeros())))
+lowest_first(bits, found) -> lowest_first(bits & (bits - 1), found.append(Square.at(bits.trailing_zeros())))
