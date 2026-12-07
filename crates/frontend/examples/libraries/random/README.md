@@ -3,22 +3,8 @@
 Draw repeatable pseudorandom numbers, choose from a list or shuffle it with
 PCG32.
 
-## Usage
-
-The snippet assumes `random` is declared in `package.uses`.
-
-```ruby ignore
-import random {Pcg32}
-
-expect (
-  (chosen, _) = Pcg32.seed(42).choice(["only"]).ok_or(("", Pcg32.seed(0)))
-  chosen == "only"
-)
-```
-
 Thread the returned generator into the next draw; reusing the old generator
-repeats the draw. `choice` returns `Err(Empty)` for an empty list. Choice and
-shuffle reduce 32-bit draws modulo the range rather than using rejection
+repeats the draw. Choice and shuffle reduce 32-bit draws modulo the range rather than using rejection
 sampling. This generator is not for cryptographic secrets.
 
 ## Examples
