@@ -167,7 +167,7 @@ patterns. Each pattern is written once, not once per API:
    the poller. CoreAudio, AAudio's callback mode and the browser's
    `AudioWorklet` all use this (see [audio.md](audio.md)).
 5. **Buffer kept during an operation:** io_uring, overlapped I/O. The buffer
-   and resource go into custody (see [events.md](events.md)).
+   and resource go into custody (see [events.md](README.md#events)).
 6. **Shared-memory region:** `mmap`, Wayland's `wl_shm`, a GPU upload buffer.
    Faun has no addresses, so the region is a handle with copy-in and copy-out
    operations, as WebGPU's `writeBuffer` does.

@@ -3,7 +3,7 @@
 An open question, with a direction proposed. Nothing here is built unless it
 says so. This note owns how pieces of one Faun program could run at the same
 time, or interrupt one another, on an operating system and on a board with
-none. Waiting for many things in one piece is [events](effects/events.md)'s.
+none. Waiting for many things in one piece is [events](effects/README.md#events)'s.
 
 ## The rule
 
@@ -25,7 +25,7 @@ to have. Everything below is this rule applied to a different pair of pieces.
 ## The loop in the middle
 
 Waiting for many things needs no second thread. One loop with a
-[poller](effects/events.md) watches every connection and timer, and is built
+[poller](effects/README.md#events) watches every connection and timer, and is built
 on Linux and macOS. It has the program's state and does its effects. Work done
 elsewhere comes back to it as one more event, so everything below feeds that
 loop and nothing replaces it.
