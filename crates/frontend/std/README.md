@@ -350,13 +350,14 @@ a float's division by zero answers an infinity, or NaN for `0.0 / 0.0`, as above
 The structural empty variant type `[]` is the uninhabited result used by
 applications; it needs no blessed standard-library name. `Never` remains an
 ordinary available constructor spelling. Each target has its own host module,
-`hosts/<target>.fn`, mounted at `std.host`, and what every target shares is
-`hosts/common.fn`, which each imports as `hosts.common`: the rows, `Mode`,
-and the walks that go on until a stream is done. What a host module keeps
-for itself is its target's: its descriptors, its flags and its error
-numbers. Each declares Ori's host streams, but for Apple Silicon macOS's,
-a baseline that does not import `hosts.common` and offers only `args`,
-`exit!`, `stdout`, and a `print!` and `write!` that answer `{}`:
+`hosts/<target>.fn`, mounted at `std.host`, over a system module,
+`systems/<target>.fn`, which only the host's modules import, as `system`.
+The system module holds everything that differs between systems: what the
+system provides, and what its flags and error numbers mean. What is built on
+that is shared: `hosts/streams.fn` has the streams and files,
+`hosts/clocks.fn` and `hosts/entropy.fn` theirs, `hosts/network.fn` sockets and
+the poller, and `hosts/common.fn` the types. Each of the targets with streams
+declares:
 
 ```
 Host : {passed: Passed}.(
@@ -366,10 +367,10 @@ Host : {passed: Passed}.(
   stdout : Host -> Stdout
   stderr : Host -> Stderr
   files : Host -> Files
-  entropy : Host -> Entropy      # x86-64 Linux and WASI
-  monotonic : Host -> Monotonic  # x86-64 Linux and WASI
-  listen : Host -> Listen        # x86-64 Linux
-  open_poller! : Host -> Result(Poller(c), PollError)   # x86-64 Linux
+  entropy : Host -> Entropy      # not sim65
+  monotonic : Host -> Monotonic  # not sim65
+  listen : Host -> Listen        # Linux and macOS
+  open_poller! : Host -> Result(Poller(c), PollError)   # Linux and macOS
 )
 
 Stdin    read! : (Stdin, Nat) -> Result(Chunk, ReadError)
@@ -892,15 +893,10 @@ makes them the list of strings where the entry begins, once, and only for a
 program that reads them. One that reads only how many there are is handed the
 count alone and makes no list, and one that reads neither is handed nothing.
 
-`Host`'s bodyless methods are the effects the target answers for, called as
-`host.stdout.write_all!(bytes)`. Only the host leaves a definition without
-clauses: a target answers one by its spelling alone, so one written in any
-other module, as a program's own `fd_put!`, would reach the routine at
-whatever type it claimed and with no capability in hand, and is refused. `Host` is the authority
-a program needs to ask for an effect, not what orders them: its effects
-happen in the order they are written. Barb calls each routine with the
-`Host` it was handed, as the source says, and keeps the order and number of
-calls to any bodyless definition whose name ends in `!`. A routine
-asked with authority reads nothing of it, so machine lowering hands nothing
-for it, and passing `Host` along is not reading what it carries: a program
-that never reads `host.args` makes its target produce nothing.
+A definition without clauses is one the target provides, by its spelling
+alone. Only the system module may leave one so: written in any other module, as
+a program's own `write!`, it would reach the routine at whatever type it
+claimed, and is refused. `Host` is the authority a program needs to ask for an
+effect, not what orders them: its effects happen in the order they are written.
+Barb keeps the order and number of calls to any bodyless definition whose name
+ends in `!`. A program that never reads `host.args` makes its target produce nothing.

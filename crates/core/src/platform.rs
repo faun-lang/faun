@@ -52,9 +52,6 @@ pub struct Routine {
     pub name: String,
     /// A private target primitive is unavailable to source programs.
     pub offered: bool,
-    /// The first argument grants authority without occupying a machine slot.
-    pub authority: bool,
-    /// Authority tokens have no parameter entry.
     pub parameters: Vec<Parameter>,
     pub returns: Returns,
     /// Only primitives are provided directly by the target.
@@ -69,7 +66,6 @@ impl std::fmt::Debug for Routine {
             .debug_struct("Routine")
             .field("name", &self.name)
             .field("offered", &self.offered)
-            .field("authority", &self.authority)
             .field("takes", &self.parameters)
             .field("returns", &self.returns)
             .field("built", &self.built)
@@ -231,273 +227,120 @@ impl Routines {
         reason = "one contract per line, in the order a reader looks for them"
     )]
     pub fn builtin() -> Self {
-        #[derive(Clone, Copy)]
-        enum Access {
-            PublicWithAuthority,
-            Public,
-            PrimitiveWithAuthority,
-            Internal,
-        }
-
-        let define_routine =
-            |name: &str, access, parameters: &[Parameter], returns, built| Routine {
-                name: name.to_owned(),
-                offered: matches!(access, Access::Public | Access::PublicWithAuthority),
-                authority: matches!(
-                    access,
-                    Access::PublicWithAuthority | Access::PrimitiveWithAuthority
-                ),
-                parameters: parameters.to_vec(),
-                returns,
-                built,
-                consumes: false,
-            };
+        let define = |name: &str, offered, parameters: &[Parameter], returns, built| Routine {
+            name: name.to_owned(),
+            offered,
+            parameters: parameters.to_vec(),
+            returns,
+            built,
+            consumes: false,
+        };
         let offered = |name: &str, parameters: &[Parameter], returns| {
-            define_routine(name, Access::PublicWithAuthority, parameters, returns, None)
+            define(name, true, parameters, returns, None)
         };
         let described = |name: &str, parameters: &[Parameter], returns, built: Built| {
-            define_routine(name, Access::Public, parameters, returns, Some(built))
+            define(name, true, parameters, returns, Some(built))
         };
         let primitive = |name: &str, parameters: &[Parameter], returns| {
-            define_routine(
-                name,
-                Access::PrimitiveWithAuthority,
-                parameters,
-                returns,
-                None,
-            )
-        };
-        let hidden = |name: &str, parameters: &[Parameter], returns| {
-            define_routine(name, Access::Internal, parameters, returns, None)
+            define(name, false, parameters, returns, None)
         };
         let word = Parameter::Scalar(Class::Word);
+        let address = Parameter::Scalar(Class::Address);
+        let nanoseconds = Class::fixed(64);
+        let bytes = Parameter::Bytes;
+        let fixed_bytes = Parameter::StaticBytes;
         let count = Returns::Value(Class::Word);
+        let filled = Returns::Filled;
+        let put = |primitive: &str| Built::Put(primitive.into());
+        let read = |primitive: &str| Built::Read(primitive.into());
         let contracts = vec![
-            described(
-                "fd_put!",
-                &[word, Parameter::Bytes],
-                count,
-                Built::Put("write_fd!".into()),
-            ),
-            described(
-                "fd_read!",
-                &[word, word],
-                Returns::Filled,
-                Built::Read("read_fd!".into()),
-            ),
-            described(
-                "console_read!",
-                &[word, word],
-                Returns::Filled,
-                Built::Read("read_console!".into()),
-            ),
-            // Host modules terminate paths with zero where required.
-            define_routine(
-                "fd_open!",
-                Access::PublicWithAuthority,
-                &[Parameter::Bytes, word, word],
-                count,
-                Some(Built::Put("open_at!".into())),
-            ),
+            described("read!", &[word, word], filled, read("read_fd!")),
+            described("write!", &[word, bytes], count, put("write_fd!")),
             Routine {
                 consumes: true,
-                ..define_routine("fd_close!", Access::Public, &[word], count, None)
+                ..offered("close!", &[word], count)
             },
-            define_routine(
-                "random_fill!",
-                Access::PublicWithAuthority,
-                &[word],
-                Returns::Filled,
-                Some(Built::Read("random!".into())),
-            ),
-            // Windows passes every argument in one string of UTF-16.
-            define_routine(
-                "command_line",
-                Access::Public,
-                &[word],
-                Returns::Filled,
-                Some(Built::Read("command_line!".into())),
-            ),
-            // Nanoseconds stay 64-bit on targets with narrower words.
-            define_routine(
-                "clock_now!",
-                Access::PublicWithAuthority,
-                &[word],
-                Returns::Value(Class::fixed(64)),
-                None,
-            ),
-            // Sleep uses the same nanosecond representation as `clock_now!`.
-            define_routine(
-                "clock_sleep!",
-                Access::PublicWithAuthority,
-                &[word, Parameter::Scalar(Class::fixed(64))],
-                count,
-                None,
-            ),
+            // System modules terminate paths with zero where required.
+            described("open!", &[bytes, word, word], count, put("open_at!")),
             offered("exit!", &[word], Returns::Never),
-            define_routine(
+            described(
                 "stop",
-                Access::Public,
-                &[Parameter::Bytes],
+                &[bytes],
                 Returns::Never,
-                Some(Built::Stop("write_fd!".into())),
+                Built::Stop("write_fd!".into()),
             ),
-            offered("socket_open!", &[word, word, word], count),
-            define_routine("socket_listen!", Access::Public, &[word, word], count, None),
-            define_routine(
-                "socket_accept!",
-                Access::Public,
-                &[word, word, word, word],
-                count,
-                None,
-            ),
-            define_routine(
-                "fd_control!",
-                Access::Public,
-                &[word, word, word],
-                count,
-                None,
-            ),
+            described("random!", &[word], filled, read("getrandom!")),
+            // Nanoseconds stay 64-bit on targets with narrower words.
+            offered("clock!", &[word], Returns::Value(nanoseconds)),
+            offered("sleep!", &[word, Parameter::Scalar(nanoseconds)], count),
+            // Windows passes every argument in one string of UTF-16.
+            described("command_line", &[word], filled, read("command_line!")),
             described(
-                "socket_option!",
-                &[word, word, word, Parameter::Bytes],
-                count,
-                Built::Put("setsockopt!".into()),
+                "read_console!",
+                &[word, word],
+                filled,
+                read("console_read!"),
             ),
+            offered("socket!", &[word, word, word], count),
+            offered("listen!", &[word, word], count),
+            offered("accept_from!", &[word, word, word, word], count),
+            offered("control!", &[word, word, word], count),
             described(
-                "socket_bind!",
-                &[word, Parameter::Bytes],
+                "option!",
+                &[word, word, word, bytes],
                 count,
-                Built::Put("bind!".into()),
+                put("setsockopt!"),
             ),
+            described("bind!", &[word, bytes], count, put("bind_at!")),
+            offered("poller!", &[word], count),
             described(
-                "socket_send!",
-                &[word, Parameter::Bytes, word, word, word],
+                "watch!",
+                &[word, word, word, bytes],
                 count,
-                Built::Put("sendto!".into()),
+                put("epoll_ctl!"),
             ),
-            offered("poller_open!", &[word], count),
-            described(
-                "poller_control!",
-                &[word, word, word, Parameter::Bytes],
-                count,
-                Built::Put("epoll_ctl!".into()),
-            ),
-            described(
-                "poller_wait!",
-                &[word, word, word],
-                Returns::Filled,
-                Built::Read("epoll_wait!".into()),
-            ),
+            described("events!", &[word, word, word], filled, read("epoll_wait!")),
             // The kernel receives the signal set and its size separately.
             described(
                 "signal_mask!",
                 &[word, Parameter::Address, word, word],
                 count,
-                Built::Put("rt_sigprocmask!".into()),
+                put("rt_sigprocmask!"),
             ),
-            described(
-                "signal_fd!",
-                &[word, Parameter::Bytes, word],
-                count,
-                Built::Put("signalfd4!".into()),
-            ),
+            described("signal_fd!", &[word, bytes, word], count, put("signalfd4!")),
             described(
                 "signal_action!",
                 &[word, Parameter::Address, word],
                 count,
-                Built::Put("sigaction!".into()),
+                put("sigaction!"),
             ),
-            Routine {
-                consumes: true,
-                ..define_routine("socket_close!", Access::Public, &[word], count, None)
-            },
-            Routine {
-                consumes: true,
-                ..define_routine("listener_close!", Access::Public, &[word], count, None)
-            },
-            Routine {
-                consumes: true,
-                ..define_routine("poller_close!", Access::Public, &[word], count, None)
-            },
-            // Poller custody transfers ownership without an external effect.
-            Routine {
-                consumes: true,
-                ..define_routine("stream_held!", Access::Public, &[word], count, None)
-            },
-            Routine {
-                consumes: true,
-                ..define_routine("listener_held!", Access::Public, &[word], count, None)
-            },
-            primitive("write_fd!", &[word, Parameter::StaticBytes], count),
-            primitive(
-                "read_fd!",
-                &[word, Parameter::Scalar(Class::Address), word],
-                count,
-            ),
-            primitive(
-                "read_console!",
-                &[word, Parameter::Scalar(Class::Address), word],
-                count,
-            ),
-            primitive("open_at!", &[Parameter::StaticBytes, word, word], count),
-            primitive(
-                "setsockopt!",
-                &[word, word, word, Parameter::StaticBytes],
-                count,
-            ),
-            primitive("bind!", &[word, Parameter::StaticBytes], count),
-            primitive(
-                "sendto!",
-                &[word, Parameter::StaticBytes, word, word, word],
-                count,
-            ),
-            primitive(
-                "epoll_ctl!",
-                &[word, word, word, Parameter::StaticBytes],
-                count,
-            ),
-            primitive(
-                "epoll_wait!",
-                &[word, word, Parameter::Scalar(Class::Address), word],
-                count,
-            ),
-            primitive("random!", &[Parameter::Scalar(Class::Address), word], count),
-            primitive(
-                "rt_sigprocmask!",
-                &[word, Parameter::Scalar(Class::Address), word, word],
-                count,
-            ),
-            primitive(
-                "command_line!",
-                &[Parameter::Scalar(Class::Address), word],
-                count,
-            ),
-            primitive(
-                "rt_sigprocmask!",
-                &[word, Parameter::Scalar(Class::Address), word, word],
-                count,
-            ),
-            primitive("signalfd4!", &[word, Parameter::StaticBytes, word], count),
-            primitive(
-                "sigaction!",
-                &[word, Parameter::Scalar(Class::Address), word],
-                count,
-            ),
-            primitive("write!", &[Parameter::StaticBytes], Returns::Unit),
+            primitive("write_fd!", &[word, fixed_bytes], count),
+            primitive("read_fd!", &[word, address, word], count),
+            primitive("console_read!", &[word, address, word], count),
+            primitive("open_at!", &[fixed_bytes, word, word], count),
+            primitive("setsockopt!", &[word, word, word, fixed_bytes], count),
+            primitive("bind_at!", &[word, fixed_bytes], count),
+            primitive("epoll_ctl!", &[word, word, word, fixed_bytes], count),
+            primitive("epoll_wait!", &[word, word, address, word], count),
+            primitive("getrandom!", &[address, word], count),
+            primitive("command_line!", &[address, word], count),
+            primitive("rt_sigprocmask!", &[word, address, word, word], count),
+            primitive("signalfd4!", &[word, fixed_bytes, word], count),
+            primitive("sigaction!", &[word, address, word], count),
+            primitive("write_out!", &[fixed_bytes], Returns::Unit),
             // Add one to every byte so zero can represent EOF.
             primitive("read_byte!", &[], Returns::Value(Class::fixed(9))),
-            hidden("grow", &[word], Returns::Value(Class::Address)),
+            primitive("grow", &[word], Returns::Value(Class::Address)),
             // A target that owns its memory answers these two in its place.
-            hidden("heap_start", &[], Returns::Value(Class::Address)),
-            hidden("heap_bytes", &[], Returns::Value(Class::Word)),
+            primitive("heap_start", &[], Returns::Value(Class::Address)),
+            primitive("heap_bytes", &[], Returns::Value(Class::Word)),
         ];
         // Digit routines return the carry from their last digit.
         let contracts = contracts
             .into_iter()
             .chain(crate::ir::natural::Run::ALL.map(|run| {
                 let parameters = run.params().map(Parameter::Scalar);
-                hidden(run.name(), &parameters, count)
+                primitive(run.name(), &parameters, count)
             }))
             .collect();
         let startup = vec![

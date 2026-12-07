@@ -34,13 +34,10 @@ pub fn device_routines() -> Vec<Routine> {
     .collect()
 }
 
-/// The first argument is the host module's own token, so no program can
-/// reach an address of its choosing.
 const fn device_routine(name: String, parameters: Vec<Parameter>, returns: Returns) -> Routine {
     Routine {
         name,
         offered: true,
-        authority: true,
         parameters,
         returns,
         built: None,

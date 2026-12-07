@@ -451,7 +451,7 @@ fn resolve_after(
         sites,
         module_sources: loaded.modules.iter().map(|module| module.source).collect(),
         package: loaded.package,
-        host_module: Some(loaded.host),
+        system_module: loaded.system,
         prelude,
         host: Some(host),
         warnings,
@@ -488,8 +488,7 @@ fn lower(
     linearity::check(&program, &typed, &cx, platform)?;
     let program = pattern_compile::compile(program, &cx).map_err(to_diagnostic)?;
     let output = if main.is_some() {
-        let barb =
-            barb_lower::lower_package_to_barb(program, &cx, platform).map_err(to_diagnostic)?;
+        let barb = barb_lower::lower_package_to_barb(program, &cx).map_err(to_diagnostic)?;
         Package::Application(Box::new(barb))
     } else {
         Package::Library
@@ -535,59 +534,8 @@ fn test_host() -> PathBuf {
 }
 
 #[cfg(test)]
-const TEST_ROUTINES: [&str; 30] = [
-    "fd_put!",
-    "fd_read!",
-    "fd_open!",
-    "fd_close!",
-    "exit!",
-    "write_fd!",
-    "read_fd!",
-    "open_at!",
-    "write!",
-    "read_byte!",
-    "grow",
-    "random_fill!",
-    "random!",
-    "clock_now!",
-    "clock_sleep!",
-    "socket_open!",
-    "socket_listen!",
-    "socket_accept!",
-    "fd_control!",
-    "socket_option!",
-    "socket_bind!",
-    "socket_send!",
-    "poller_open!",
-    "poller_control!",
-    "poller_wait!",
-    "socket_close!",
-    "listener_close!",
-    "poller_close!",
-    "stream_held!",
-    "listener_held!",
-];
-
-#[cfg(test)]
 fn test_platform() -> Platform {
-    let routine = |name: &str| platform::Routine {
-        name: name.to_owned(),
-        effect: if matches!(
-            name,
-            "fd_close!"
-                | "socket_close!"
-                | "listener_close!"
-                | "poller_close!"
-                | "stream_held!"
-                | "listener_held!"
-        ) {
-            platform::ResourceEffect::Consume
-        } else {
-            platform::ResourceEffect::Retain
-        },
-    };
-    let names = TEST_ROUTINES;
-    Platform::new("x86_64-linux", names.map(routine))
+    Platform::new("x86_64-linux", ["close!".to_owned()])
 }
 
 #[cfg(test)]

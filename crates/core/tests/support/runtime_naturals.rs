@@ -9,7 +9,7 @@ use faun_core::targets::Target;
 fn program() -> Program {
     let (mut p, main) = Program::new_with_params("main", &[("argc", Class::Word)]);
     let routines = faun_core::platform::Routines::builtin();
-    let write = routines.declare(&mut p, "write!");
+    let write = routines.declare(&mut p, "write_out!");
     let bytes = p.global(&[0; 80]);
     p.define(main, |b, params| {
         let count = params[0];

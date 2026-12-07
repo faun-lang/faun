@@ -169,7 +169,7 @@ fn reads_optional_greeting_argument() {
 /// side of it, give or take a few for a program run on another machine.
 #[test]
 fn reads_wall_clock_epoch_seconds() {
-    if !TARGET.provides().contains(&"clock_now!") {
+    if !TARGET.provides().contains(&"clock!") {
         return;
     }
     let program = read(

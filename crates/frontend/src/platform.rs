@@ -1,20 +1,14 @@
-//! [`Platform`] carries the selected host interface and debug mode.
+//! [`Platform`] carries the selected target's name and debug mode.
 //!
-//! The frontend needs routine names and consumption rules to check host
-//! calls. Target representation and image generation belong below Barb.
+//! The frontend needs to know which routines consume a resource to check the
+//! calls of them. Target representation and image generation belong below Barb.
 
 #[derive(Clone, Debug)]
 pub struct Platform {
     name: String,
-    routines: Vec<Routine>,
+    /// Each uses up its first argument, whose type is so a resource.
+    consuming: Vec<String>,
     debug: DebugMode,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Routine {
-    pub name: String,
-    /// A value of a resource type must be consumed exactly once.
-    pub effect: ResourceEffect,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,20 +27,14 @@ impl From<bool> for DebugMode {
     }
 }
 
-/// The effect applies to the routine's first argument.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ResourceEffect {
-    Retain,
-    Consume,
-}
-
 impl Platform {
-    /// The target's host module is `hosts/<name>.fn` in the standard package.
+    /// The target's host module is `hosts/<name>.fn` in the standard package,
+    /// and its system module `systems/<name>.fn`.
     #[must_use]
-    pub fn new(name: impl Into<String>, routines: impl IntoIterator<Item = Routine>) -> Self {
+    pub fn new(name: impl Into<String>, consuming: impl IntoIterator<Item = String>) -> Self {
         Self {
             name: name.into(),
-            routines: routines.into_iter().collect(),
+            consuming: consuming.into_iter().collect(),
             debug: DebugMode::Disabled,
         }
     }
@@ -69,7 +57,7 @@ impl Platform {
     }
 
     #[must_use]
-    pub fn routine(&self, name: &str) -> Option<&Routine> {
-        self.routines.iter().find(|routine| routine.name == name)
+    pub fn consumes(&self, routine: &str) -> bool {
+        self.consuming.iter().any(|name| name == routine)
     }
 }

@@ -307,7 +307,7 @@ A `Target` says four things, and nothing else of the target is read:
 An `ExternalValueBounds` follows the value's type. Use `Natural(bounds)`
 for numbers, `Fields` for records or wrappers, `Elements` for sequences,
 and `Anything` for unknown bounds. Bounds may apply through a wrapper.
-For example, `fd_read!` returns `(List(U8), Nat)`, which the target describes
+For example, `read!` returns `(List(U8), Nat)`, which the target describes
 as `Fields([Elements(Natural(0..=255)), Natural(word)])`. The entry receives
 a `Host` with `args: List(Str)`, described as
 `Fields([Elements(Elements(Natural(0..=255)))])`. Range analysis combines

@@ -6,6 +6,8 @@
 # in memory.
 
 import bounds {Printable}
+import hosts.common {dbg_hidden}
+import system {peek!, poke!, frame_shown!, exit!}
 
 export {Host, Ppu, Pad, Buttons, Bus}
 
@@ -15,6 +17,7 @@ Host : {}.(
   # reads it. A game never asks this; a test of one does, to say how it
   # went.
   exit! : (Host, U8) -> []
+  exit!(_, status) -> exit!(status)
 
   # The picture.
   ppu : Host -> Ppu
@@ -39,9 +42,9 @@ Ppu : [Ppu].(
   # being read sixty times a second, and writing them tears what is shown.
   load_sprite_tiles! : (Ppu, List(U8)) -> {}
   load_sprite_tiles!(_, tiles) -> (
-    poke!(Bus, vram_address, 16)
-    poke!(Bus, vram_address, 0)
-    tiles.each!(Bus, send!)
+    poke!(vram_address, 16)
+    poke!(vram_address, 0)
+    tiles.each!({}, send!)
   )
 
   # The colours, from the first on, at the next frame: the background's
@@ -51,8 +54,8 @@ Ppu : [Ppu].(
   # 64, by its number. Any past the thirty-second are left out.
   palette! : (Ppu, List(U8)) -> {}
   palette!(_, colours) -> (
-    colours!(Bus, colours, 0)
-    poke!(Bus, palette_changed, 1)
+    colours!(colours, 0)
+    poke!(palette_changed, 1)
   )
 
   # Sprite `slot`, of the 64 there are, at `x` across and `y` down from
@@ -62,27 +65,27 @@ Ppu : [Ppu].(
   sprite! : (Ppu, U8, U8, U8, U8) -> {}
   sprite!(_, slot, x, y, tile) -> (
     at = sprites + slot.and(63).to_nat() * 4
-    poke!(Bus, U16.wrap(at), y)
-    poke!(Bus, U16.wrap(at + 1), tile)
-    poke!(Bus, U16.wrap(at + 2), 0)
-    poke!(Bus, U16.wrap(at + 3), x)
+    poke!(U16.wrap(at), y)
+    poke!(U16.wrap(at + 1), tile)
+    poke!(U16.wrap(at + 2), 0)
+    poke!(U16.wrap(at + 3), x)
   )
 
   # Sprite `slot` off the screen, as every one starts.
   hide_sprite! : (Ppu, U8) -> {}
-  hide_sprite!(_, slot) -> poke!(Bus, U16.wrap(sprites + slot.and(63).to_nat() * 4), 255)
+  hide_sprite!(_, slot) -> poke!(U16.wrap(sprites + slot.and(63).to_nat() * 4), 255)
 
   # Draw the picture from the next frame on: the sprites, and the
   # background, which is blank until something draws on it.
   show! : Ppu -> {}
-  show!(_) -> poke!(Bus, mask, 30)
+  show!(_) -> poke!(mask, 30)
 
   # Say the frame is ready, and come back once it has been shown: the
   # sprites and colours as last set are then on the screen, and the
   # controllers have been read. A program that takes longer than a frame
   # to come back here shows the last one it finished meanwhile.
   wait_frame! : Ppu -> {}
-  wait_frame!(_) -> frame_shown!(Bus)
+  wait_frame!(_) -> frame_shown!({})
 )
 
 # The first controller.
@@ -90,7 +93,7 @@ Pad : [Pad].(
   # What was held when the last frame was shown.
   read! : Pad -> Buttons
   read!(_) -> (
-    held = peek!(Bus, pad_one)
+    held = peek!(pad_one)
     Buttons(held)
   )
 )
@@ -127,24 +130,17 @@ Buttons : [Buttons(U8)].(
 Bus : [Bus].(
   read! : (Bus, U16) -> U8
   read!(_, at) if at < registers -> 0
-  read!(bus, at) -> peek!(bus, at)
+  read!(_, at) -> peek!(at)
 
   # A write to an address not known until the program runs reads it first,
   # which some registers notice.
   write! : (Bus, U16, U8) -> {}
   write!(_, at, _) if at < registers -> {}
-  write!(bus, at, value) -> poke!(bus, at, value)
+  write!(_, at, value) -> poke!(at, value)
 )
 
 registers : U16
 registers = 0x2000
-
-# The target supports a byte written where an address names, the
-# byte read there, and the wait for a frame to be shown. The first two take
-# any address, so only this module calls them.
-poke! : (Bus, U16, U8) -> {}
-peek! : (Bus, U16) -> U8
-frame_shown! : Bus -> {}
 
 # Where the cartridge keeps what a program sets, which its routine at each
 # frame's end reads: the numbers `crates/targets/mos6502-sim65/src/nes.rs`
@@ -173,25 +169,20 @@ vram_data : U16
 vram_data = 8199
 
 # The next byte of the picture memory.
-send! : (Bus, U8) -> {}
-send!(bus, byte) -> poke!(bus, vram_data, byte)
+send! : ({}, U8) -> {}
+send!(_, byte) -> poke!(vram_data, byte)
 
 # Each of `colours` where the cartridge keeps the palette, from place `at`
 # on, as far as the thirty-second.
-colours! : (Bus, List(U8), Nat) -> {}
-colours!(_, [], _) -> {}
-colours!(_, _, 32) -> {}
-colours!(bus, [colour, *rest], at) -> (
-  poke!(bus, U16.wrap(palette + at), colour)
-  colours!(bus, rest, at + 1)
+colours! : (List(U8), Nat) -> {}
+colours!([], _) -> {}
+colours!(_, 32) -> {}
+colours!([colour, *rest], at) -> (
+  poke!(U16.wrap(palette + at), colour)
+  colours!(rest, at + 1)
 )
 
 # What `dbg(value)` is in a build asked for with `--debug`: `value`. A
 # console has nowhere to write it.
 dbg_shown : (Str, a) -> a where Printable(a)
 dbg_shown(_, value) -> value
-
-# What `dbg(value)` is in any other build: `value`, which must be one a
-# build with `--debug` could write.
-dbg_hidden : (Str, a) -> a where Printable(a)
-dbg_hidden(_, value) -> value

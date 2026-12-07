@@ -529,7 +529,6 @@ fn ignores_parameter_reads_after_nonreturning_call() {
     routines.push(Routine {
         name: "stop".to_owned(),
         offered: true,
-        authority: false,
         parameters: vec![],
         returns: Returns::Never,
         built: None,
@@ -563,7 +562,6 @@ fn preserves_external_parameter_names() {
     routines.push(Routine {
         name: "stop".to_owned(),
         offered: true,
-        authority: false,
         parameters: vec![Parameter::Scalar(Class::fixed(0))],
         returns: Returns::Never,
         built: None,
@@ -936,7 +934,7 @@ fn passes_wrapped_string_as_bytes() {
     let text = source.declare_type("Str");
     source.define_type(text, &[constructor("Str", &[list])]);
     let greeting = wrapped_bytes(&mut source, nat, list, text);
-    let write = source.declare("write!", &[host, text], unit);
+    let write = source.declare("write_out!", &[host, text], unit);
     let zero_constant = source.intern_number(nat, 0).unwrap();
     let main = source.declare_named("main!", &[parameter("host", host)], nat);
     source.define(main, |b, args| {
@@ -972,12 +970,10 @@ fn derives_entry_parameters_from_startup_fields() {
     );
     let never = p.declare_type("Never");
     p.define_type(never, &[]);
-    let exit = p.declare("exit!", &[host, nat], never);
+    let exit = p.declare("exit!", &[nat], never);
     let main = p.declare_named("main!", &[parameter("host", host)], never);
     p.define(main, |b, args| {
-        b.match_(args[0], host, |b, _, fields| {
-            b.call(exit, &[args[0], fields[0]])
-        })
+        b.match_(args[0], host, |b, _, fields| b.call(exit, &[fields[0]]))
     });
     p.set_entry(main);
     assert!(

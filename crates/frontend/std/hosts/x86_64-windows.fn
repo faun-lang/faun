@@ -1,17 +1,15 @@
 # This module provides `std.host` on x86-64 Windows.
-# The target initializes only the startup fields that the program reads.
-# The standard streams are descriptors 0, 1, and 2. Shared stream loops
-# live in `common.fn`. The access rights and errors here follow Windows.
-# Close each opened `File` exactly once on every path that continues.
 
-import nat {Succ}
-import hosts.common {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
-import hosts.windows {arguments, located, utf8_lossy}
 import bounds {Printable}
+import hosts.common {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant, dbg_hidden}
+import hosts.streams {Stdin.*, Stdout.*, Stderr.*, Files.*, File, finish!, serve_stdin!, dbg_shown}
+import hosts.windows {arguments}
+import hosts.entropy {Entropy.*}
+import hosts.clocks {WallClock.*, Monotonic.*}
+import system {command_line, stop, exit!}
 
 export {Host, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, WallClock, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
 
-# Windows passes no separate arguments, so a `Host` holds nothing to read.
 Host : {}.(
   # The arguments the program was run with as text, its own name first. The
   # program ends with an error where they are not valid UTF-16.
@@ -28,6 +26,7 @@ Host : {}.(
   # Finish with `status`: zero is done, and anything else says what went
   # wrong. A status is a byte, which is all of one every target keeps.
   exit! : (Host, U8) -> []
+  exit!(_, status) -> exit!(status)
 
   stdin : Host -> Stdin
   stdin(_) -> Stdin
@@ -59,8 +58,7 @@ Host : {}.(
   print! : (Host, Str) -> Result({}, WriteError)
   print!(host, text) -> (
     wrote = host.stdout.write_all!(text.to_utf8())
-    went = wrote?
-    Ok({})
+    wrote.map_ok(|_| {})
   )
 
   # `text` and a line's end on standard output.
@@ -73,14 +71,13 @@ Host : {}.(
 
   # Run `app` on the arguments the program was run with, its own name
   # first, and print what it returns and a line's end, finishing with
-  # status zero. It
-  # declares the fields it reads, `{args: List(Str), *}` or none at all.
-  # This is the quick way to a whole program: an app returning a `Result`
-  # prints `Ok(...)` or `Err(...)`, which says which it was, and one that
-  # must finish with another status writes its own `main!`.
+  # status zero. It declares the fields it reads, `{args: List(Str), *}` or
+  # none at all. This is the quick way to a whole program: an app returning a
+  # `Result` prints `Ok(...)` or `Err(...)`, which says which it was, and one
+  # that must finish with another status writes its own `main!`.
   run! : (Host, {args: List(Str)} -> a) -> [] where Printable(a)
   run!(host, app) -> (
-    status = finish!(host.stdout, app({args: host.args}))
+    status = finish!(app({args: host.args}))
     host.exit!(status)
   )
 
@@ -91,311 +88,7 @@ Host : {}.(
   run_stdin! : (Host, {args: List(Str), stdin: List(U8)} -> a) -> [] where Printable(a)
   run_stdin!(host, app) -> (
     input = host.stdin.read_to_end!()
-    status = serve_stdin!(host.stdout, host.stderr, input, host.args, app)
+    status = serve_stdin!(input, host.args, app)
     host.exit!(status)
   )
 )
-
-Stdin : [Stdin].(
-  # Up to `count` bytes, fewer where fewer are ready, or `End` where none
-  # are left. Asked for none, it returns none and asks the target nothing.
-  read! : (Stdin, Nat) -> Result(Chunk, ReadError)
-  read!(_, count) -> read_input!(count)
-
-  # Every byte to the end.
-  read_to_end! : Stdin -> Result(List(U8), ReadError)
-  read_to_end!(input) -> read_chunks!(input, [])
-
-  # Every byte to the end, as text.
-  read_to_str! : Stdin -> Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
-  read_to_str!(input) -> read_text!(input)
-
-  # Every line to the end, without its ending.
-  lines! : Stdin -> Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
-  lines!(input) -> read_lines!(input)
-)
-
-Stdout : [Stdout].(
-  # Some of `bytes`, from the first: how many went.
-  write! : (Stdout, List(U8)) -> Result(Nat, WriteError)
-  write!(_, bytes) -> put!(Fd(1), bytes)
-
-  # All of `bytes`: how many that is.
-  write_all! : (Stdout, List(U8)) -> Result(Nat, WriteError)
-  write_all!(output, bytes) -> write_everything!(output, bytes)
-)
-
-Stderr : [Stderr].(
-  # Some of `bytes`, from the first: how many went.
-  write! : (Stderr, List(U8)) -> Result(Nat, WriteError)
-  write!(_, bytes) -> put!(Fd(2), bytes)
-
-  # All of `bytes`: how many that is.
-  write_all! : (Stderr, List(U8)) -> Result(Nat, WriteError)
-  write_all!(output, bytes) -> write_everything!(output, bytes)
-)
-
-# Where a program opens files: beneath where it runs, and nowhere else.
-Files : [Files].(
-  # What `name` names, opened as `mode` says. A name reaching above where
-  # the program runs, by `..` or from the root, is rejected as `Escapes`, and
-  # so is one through any link, since Windows does not say where it leads.
-  # Parts of a name are separated by `/`, as everywhere. A name Windows
-  # cannot give a file, such as `CON` or `a:b`, is rejected as `Other(51)`.
-  open! : (Files, Str, Mode) -> Result(File, OpenError)
-  open!(files, name, mode) -> (
-    path = located(name)?
-    opening!(files, path, mode)
-  )
-)
-
-# An open file: what `Files.open!` returns, and the program's to close.
-File : [File(Fd)].(
-  # Up to `count` bytes, fewer where fewer are ready, or `End` where none
-  # are left. Asked for none, it returns none and asks the target nothing.
-  read! : (File, Nat) -> Result(Chunk, ReadError)
-  read!(File(fd), count) -> read_from!(fd, count)
-
-  # Some of `bytes`, from the first: how many went.
-  write! : (File, List(U8)) -> Result(Nat, WriteError)
-  write!(File(fd), bytes) -> put!(fd, bytes)
-
-  # Done with it, whether or not what was written got where it was going:
-  # the error closing it met, if any. Nothing may be asked of it after.
-  close! : File -> Result({}, CloseError)
-  close!(file) -> (
-    closed = fd_close!(file)
-    outcome(closed).map_ok(|_| {}).map_err(close_error)
-  )
-
-  # Every byte to the end.
-  read_to_end! : File -> Result(List(U8), ReadError)
-  read_to_end!(file) -> read_chunks!(file, [])
-
-  # Every byte to the end, as text.
-  read_to_str! : File -> Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
-  read_to_str!(file) -> read_text!(file)
-
-  # Every line to the end, without its ending.
-  lines! : File -> Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
-  lines!(file) -> read_lines!(file)
-
-  # All of `bytes`: how many that is.
-  write_all! : (File, List(U8)) -> Result(Nat, WriteError)
-  write_all!(file, bytes) -> write_everything!(file, bytes)
-)
-
-# Where a program asks for random bytes: the system's cryptographically secure
-# generator, asked afresh every time. A key, a nonce or a token is drawn
-# here, every time: nothing a program holds can be copied and repeat it.
-# Anything wanting many draws, or a run it can repeat, seeds a generator
-# once from here and draws from that, which is ordinary pure library code.
-Entropy : [Entropy].(
-  # Exactly `count` random bytes, or `EntropyUnavailable` where the
-  # generator has none to give.
-  bytes! : (Entropy, Nat) -> Result(List(U8), EntropyError)
-  bytes!(entropy, count) -> drawing!(entropy, count, [])
-)
-
-# Where a program reads the time of day: the moment it is now, after the
-# Unix epoch, to make a date and a time of day of. Its number for the
-# clock is 0, `CLOCK_REALTIME`. Whoever runs the machine may set it, and
-# a network may correct it, so it can go backwards between two reads: to
-# measure how long something took, read `Monotonic`.
-WallClock : [WallClock].(
-  now! : WallClock -> Timestamp
-  now!(_) -> (
-    nanoseconds = clock_now!(Monotonic, 0)
-    Timestamp.of_unix_nanos(Int.of_nat(nanoseconds.to_nat()))
-  )
-)
-
-# Where a program reads the monotonic clock, as moments to measure between.
-# Its number for the clock is 1, `CLOCK_MONOTONIC`, and the target returns
-# its time in nanoseconds.
-Monotonic : [Monotonic].(
-  # The moment it is now, never earlier than one read before it.
-  now! : Monotonic -> Instant
-  now!(clock) -> (
-    nanoseconds = clock_now!(clock, 1)
-    Instant(nanoseconds)
-  )
-
-  # Sleep until it is `deadline`: never waking before it, and at once
-  # where it is past. Waking later is the target's to say, as a kernel
-  # schedules; nothing here promises how much.
-  sleep_until! : (Monotonic, Instant) -> {}
-  sleep_until!(clock, Instant(deadline)) -> sleeping!(clock, deadline)
-
-  # Sleep for `duration`: until it is that long from now, as
-  # `sleep_until!` sleeps. None, or a negative one, asks the target
-  # nothing.
-  sleep! : (Monotonic, Duration) -> {}
-  sleep!(_, duration) if duration <= Duration.zero -> {}
-  sleep!(clock, duration) -> (
-    now = clock.now!()
-    clock.sleep_until!(now.plus(duration))
-  )
-)
-
-# Sleep until the monotonic clock reads `deadline`. The target asks again
-# where something woke the sleep sooner.
-sleeping! : (Monotonic, U64) -> {}
-sleeping!(clock, deadline) -> (
-  clock_sleep!(clock, 1, deadline)
-  {}
-)
-
-# What names an open stream: 0, 1 and 2 for the standard ones, and a handle
-# of Windows for any other. Only this module makes one, so no
-# number a program evaluated can be passed to a routine as one.
-Fd : [Fd(U32)]
-
-# These do nothing but answer, so their names have no `!`, and one whose
-# answer nothing reads is not asked. `stop` has no answer: it ends the program
-# with status one after writing its bytes on standard error, as running out of
-# memory would end it.
-stop : List(U8) -> []
-command_line : Nat -> (List(U8), Nat)
-
-# These routines return a byte count, a handle, or an error decoded by
-# `outcome`. A read returns its own buffer. A path is UTF-16, passed with its
-# length.
-fd_put! : (Fd, List(U8)) -> Nat
-fd_read! : (Fd, Nat) -> (List(U8), Nat)
-console_read! : (Fd, Nat) -> (List(U8), Nat)
-fd_open! : (Files, List(U8), Nat, Nat) -> Nat
-fd_close! : File -> Nat
-random_fill! : (Entropy, Nat) -> (List(U8), Nat)
-clock_now! : (Monotonic, Nat) -> U64
-clock_sleep! : (Monotonic, Nat, U64) -> Nat
-
-# Exactly `count` more random bytes after `got`, drawing no more than 65536
-# at once and however few each draw returns. A draw that returns none where
-# some were asked is the generator having none to give, rather than a
-# reason to ask forever.
-drawing! : (Entropy, Nat, List(U8)) -> Result(List(U8), EntropyError)
-drawing!(_, 0, got) -> Ok(got)
-drawing!(entropy, count, got) -> (
-  (bytes, answer) = random_fill!(entropy, 65536 - (65536 - count))
-  drew!(entropy, count, got, bytes, outcome(answer))
-)
-
-drew! : (Entropy, Nat, List(U8), List(U8), Result(Nat, Nat)) -> Result(List(U8), EntropyError)
-drew!(_, _, _, _, Err(_)) -> Err(EntropyUnavailable)
-drew!(_, _, _, [], Ok(_)) -> Err(EntropyUnavailable)
-drew!(entropy, count, got, bytes, Ok(_)) -> drawing!(entropy, count - bytes.len(), got.concat(bytes))
-
-# What may be done with what a mode opens: to read it, to write it, to write
-# only past its end, or to read and write it, as Windows's generic rights.
-access : Mode -> Nat
-access(Read) -> 0x120089
-access(Overwrite) -> 0x120116
-access(Append) -> 0x120114
-access(CreateNew) -> 0x120116
-access(_) -> 0x12019f
-
-# What opening does with a file that is there, or is not: open it, make it,
-# either, or empty or make it.
-disposition : Mode -> Nat
-disposition(Read) -> 1
-disposition(Edit) -> 1
-disposition(CreateNew) -> 2
-disposition(Append) -> 3
-disposition(Load) -> 3
-disposition(Overwrite) -> 5
-
-opening! : (Files, List(U8), Mode) -> Result(File, OpenError)
-opening!(files, path, mode) -> (
-  answer = fd_open!(files, path, access(mode), disposition(mode))
-  handle = outcome(answer).map_err(open_error)?
-  Ok(File(Fd(U32.of_nat(handle))))
-)
-
-# Up to `count` bytes of standard input. What is typed into a console is
-# UTF-16, which makes at most three bytes of each unit. Only fewer than four
-# bytes are read as the console's own code page has them, as a character may
-# take four. Anything but a console is read as it is.
-read_input! : Nat -> Result(Chunk, ReadError)
-read_input!(count) if count < 4 -> read_from!(Fd(0), count)
-read_input!(count) -> (
-  (units, answer) = console_read!(Fd(0), (65536 - (65536 - count)) / 3 * 2)
-  typed!(count, units, outcome(answer))
-)
-
-# What was typed. Control-Z at the start of a line ends it.
-typed! : (Nat, List(U8), Result(Nat, Nat)) -> Result(Chunk, ReadError)
-typed!(count, _, Err(_)) -> read_from!(Fd(0), count)
-typed!(_, [26, 0, *_], _) -> Ok(End)
-typed!(_, units, _) -> filled(utf8_lossy(units), Ok(0))
-
-# Up to `count` bytes from what `fd` names, and no more than 65536.
-read_from! : (Fd, Nat) -> Result(Chunk, ReadError)
-read_from!(_, 0) -> Ok(Data([]))
-read_from!(fd, count) -> (
-  (bytes, answer) = fd_read!(fd, 65536 - (65536 - count))
-  filled(bytes, outcome(answer).map_err(read_error))
-)
-
-# Some of `bytes` to what `fd` names: how many went.
-put! : (Fd, List(U8)) -> Result(Nat, WriteError)
-put!(fd, bytes) -> (
-  went = fd_put!(fd, bytes)
-  outcome(went).map_err(write_error)
-)
-
-# What the target returns: a number, or an error that far short of the top of
-# a word. No error is more than 65535, so a result that far from the top or
-# nearer is one.
-outcome : Nat -> Result(Nat, Nat)
-outcome(answer) -> answered(answer, answer - 18446744073709486080)
-
-answered : (Nat, Nat) -> Result(Nat, Nat)
-answered(answer, 0) -> Ok(answer)
-answered(answer, Succ(_)) -> Err(18446744073709551615 - (answer - 1))
-
-# An error opening a file is the low half of an `NTSTATUS`, as the lower layer
-# of Windows opens it. A file another program holds to itself is `Denied`.
-open_error : Nat -> OpenError
-open_error(34) -> Denied
-open_error(52) -> NotFound
-open_error(53) -> AlreadyExists
-open_error(58) -> NotFound
-open_error(67) -> Denied
-open_error(86) -> Denied
-open_error(127) -> NoSpace
-open_error(186) -> IsADirectory
-open_error(259) -> NotADirectory
-open_error(1291) -> Escapes
-open_error(code) -> Other(code)
-
-# Any other error is one of Windows's own numbers.
-read_error : Nat -> ReadError
-read_error(code) -> Other(code)
-
-write_error : Nat -> WriteError
-write_error(39) -> NoSpace
-write_error(109) -> BrokenPipe
-write_error(112) -> NoSpace
-write_error(232) -> BrokenPipe
-write_error(233) -> BrokenPipe
-write_error(code) -> Other(code)
-
-close_error : Nat -> CloseError
-close_error(112) -> NoSpace
-close_error(code) -> Other(code)
-
-# What `dbg(value)` is in a build asked for with `--debug`: `value`, after
-# writing it on standard error, behind `at`, which says where the `dbg` is
-# written. It writes though it is pure, which only it may, and only on a
-# best effort: see `notes/forms/debugging.md`.
-dbg_shown : (Str, a) -> a where Printable(a)
-dbg_shown(at, value) -> (
-  fd_put!(Fd(2), "${at}${value}\n".to_utf8())
-  value
-)
-
-# What `dbg(value)` is in any other build: `value`, which must be one a
-# build with `--debug` could write.
-dbg_hidden : (Str, a) -> a where Printable(a)
-dbg_hidden(_, value) -> value

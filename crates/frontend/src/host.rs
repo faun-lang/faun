@@ -4,7 +4,7 @@
 //! Entry validation and lowering use these identities to distinguish
 //! host authority from other definitions with the same spelling.
 
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::ast::{ImportDecl, Imported, Item, Span};
 use crate::check::Ty;
@@ -15,11 +15,14 @@ use crate::modules::LoadedProgram;
 use crate::typed;
 use crate::{ModuleId, Symbol};
 
-/// The `Host` value grants access to the target's bodyless methods.
+/// What the compiler asks of the selected host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostIds {
     pub host: Symbol,
-    pub exit: Symbol,
+    /// The pure definition that may write: `dbg`, in a build with `--debug`.
+    pub dbg_shown: Option<Symbol>,
+    /// The types the host exports without their constructors.
+    pub opaque: HashSet<Symbol>,
     /// What a program may call without looking at the `Result`: printing,
     /// which every small program does, and `dbg`, which returns its argument.
     pub ignorable: Vec<Symbol>,
@@ -29,7 +32,7 @@ impl HostIds {
     /// Finds the selected host's required public interface.
     ///
     /// # Errors
-    /// Rejects invalid `Host` visibility or an invalid `exit!` declaration.
+    /// Rejects a host without `Host`, or one exporting its constructor.
     pub fn find_in(program: &LoadedProgram) -> Result<Self, Diagnostic> {
         let host_name = symbol(program, "Host")?;
         let selected_host = program.module(program.host);
@@ -49,21 +52,16 @@ impl HostIds {
                     .help("remove the `.*`: `export {Host}`"),
             );
         }
-        let exit_name = symbol(program, "exit!")?;
-        let exit = binding
-            .methods
-            .get(&exit_name)
-            .copied()
-            .ok_or_else(|| Diagnostic::new("type `Host` needs a method `exit!`"))?;
-        if has_method_clause(program, program.host, "exit!")? {
-            return Err(
-                Diagnostic::new("method `exit!` of `Host` cannot have clauses")
-                    .note("the target supplies its body"),
-            );
-        }
         Ok(Self {
             host: binding.canonical,
-            exit,
+            opaque: selected_host
+                .public
+                .types
+                .values()
+                .filter(|exported| exported.constructors.is_empty())
+                .map(|exported| exported.canonical)
+                .collect(),
+            dbg_shown: find_value(program, "dbg_shown"),
             ignorable: find_ignorable(program, &binding.methods),
         })
     }
@@ -118,8 +116,8 @@ pub(crate) fn check_application_abi(
     main: &Main,
 ) -> Result<(), Diagnostic> {
     let host = cx.host();
-    let functions = &program.functions;
-    let span = functions
+    let span = program
+        .functions
         .iter()
         .find(|function| function.name == main.symbol)
         .map_or_else(Span::default, |function| function.span);
@@ -131,39 +129,25 @@ pub(crate) fn check_application_abi(
     if !wrapper.is_some_and(|wrapper| matches!(wrapper.field, h::Type::Record(..))) {
         return Err(diagnostic(NOT_STARTUP_RECORD.to_owned()));
     }
-    let named = |name| Ty::named(name, Vec::new());
-    let required = [
-        (
-            main.symbol,
-            effect(vec![named(host.host)]),
-            "main! : Host -> []",
-        ),
-        (
-            host.exit,
-            effect(vec![named(host.host), named(cx.prelude.u8_)]),
-            "exit! : (Host, U8) -> []",
-        ),
-    ];
-    for (name, expected, written) in required {
-        let meets = functions.iter().any(|function| {
-            function.name == name
-                && function.scheme.variables.is_empty()
-                && function.scheme.ty == expected
-        });
-        if !meets {
-            let spelled = cx.symbols.spelling(name);
-            let message = format!("`{spelled}` needs the signature `{written}`");
-            return Err(diagnostic(message));
-        }
+    let expected = Ty::function(
+        vec![Ty::named(host.host, Vec::new())],
+        Ty::variants(Vec::new(), None),
+    );
+    let meets = program.functions.iter().any(|function| {
+        function.name == main.symbol
+            && function.scheme.variables.is_empty()
+            && function.scheme.ty == expected
+    });
+    if meets {
+        Ok(())
+    } else {
+        Err(diagnostic(
+            "`main!` needs the signature `main! : Host -> []`".to_owned(),
+        ))
     }
-    Ok(())
 }
 
 const NOT_STARTUP_RECORD: &str = "type `Host` needs to be a record of startup values";
-
-fn effect(parameters: Vec<Ty>) -> Ty {
-    Ty::function(parameters, Ty::variants(Vec::new(), None))
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Main {
@@ -222,36 +206,21 @@ impl Main {
     }
 }
 
-fn has_method_clause(
-    program: &LoadedProgram,
-    module: ModuleId,
-    name: &str,
-) -> Result<bool, Diagnostic> {
-    let module = program.module(module);
-    let source = program
-        .sources
-        .get(module.source)
-        .ok_or_else(|| Diagnostic::compiler_bug("a loaded module has a source"))?
-        .text();
-    Ok(module.syntax.items.iter().any(|item| {
-        matches!(item, Item::Data(data) if module.syntax.tree[data.methods].iter().any(|method| {
-            matches!(method, crate::ast::MethodItem::Clause(clause)
-                if clause.name.text(source) == name)
-        }))
-    }))
-}
-
 /// A host that cannot print or write a `dbg` lacks those definitions.
 fn find_ignorable(program: &LoadedProgram, methods: &HashMap<Symbol, Symbol>) -> Vec<Symbol> {
-    let values = &program.module(program.host).scope.values;
-    let find = |name| program.symbols.find(name);
     let printing = ["print!", "println!", "print_lines!"].into_iter();
     let dbg = ["dbg_shown", "dbg_hidden"].into_iter();
     printing
-        .filter_map(|name| methods.get(&find(name)?))
-        .chain(dbg.filter_map(|name| values.get(&find(name)?)))
-        .copied()
+        .filter_map(|name| methods.get(&program.symbols.find(name)?).copied())
+        .chain(dbg.filter_map(|name| find_value(program, name)))
         .collect()
+}
+
+/// The definition the host's own module calls `name`.
+pub(crate) fn find_value(program: &LoadedProgram, name: &str) -> Option<Symbol> {
+    let name = program.symbols.find(name)?;
+    let host = program.module(program.host);
+    host.scope.values.get(&name).copied()
 }
 
 fn symbol(program: &LoadedProgram, name: &str) -> Result<Symbol, Diagnostic> {
@@ -279,7 +248,7 @@ mod tests {
 
     const ENTRY: &str =
         "import std.host {Host}\nmain! : Host -> []\nmain!(host) -> host.exit!(host.argc)\n";
-    const HOST: &str = "export {Host}\nHost : {argc: Nat}.(\n  exit! : (Host, Nat) -> []\n)\n";
+    const HOST: &str = "export {Host}\nHost : {argc: Nat}\n";
 
     #[test]
     fn requires_entry_clause() {
@@ -300,18 +269,9 @@ mod tests {
     #[test]
     fn protects_host_authority() {
         let fixture = Fixture::new("host");
-        let exported = HostIds::find_in(&fixture.load_hosted(
-            "export {Host.*}\nHost : {argc: Nat}.(\n  exit! : (Host, Nat) -> []\n)\n",
-            ENTRY,
-        ))
-        .unwrap_err();
+        let exported =
+            HostIds::find_in(&fixture.load_hosted("export {Host.*}\nHost : {argc: Nat}\n", ENTRY))
+                .unwrap_err();
         assert!(exported.message.contains("cannot export the constructor"));
-
-        let bodyful = HostIds::find_in(&fixture.load_hosted(
-                "export {Host}\nHost : {argc: Nat}.(\n  exit! : (Host, Nat) -> []\n  exit!(host, code) -> host.exit!(code)\n)\n",
-                ENTRY,
-            ))
-            .unwrap_err();
-        assert!(bodyful.message.contains("cannot have clauses"));
     }
 }

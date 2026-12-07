@@ -2374,17 +2374,14 @@ impl Selector<'_> {
                     } else if let Some(symbol) = callee.external() {
                         match source.name(symbol) {
                             "epoll_wait!" => Opcode::EpollWait,
-                            // A descriptor moves into a poller's custody
-                            // unchanged.
-                            "stream_held!" | "listener_held!" => Opcode::Convert,
-                            "write!" => Opcode::Write,
+                            "write_out!" => Opcode::Write,
                             "write_fd!" => Opcode::WriteFd,
                             "read_fd!" => Opcode::ReadFd,
                             "open_at!" => Opcode::OpenAt,
-                            "fd_close!" => Opcode::CloseFd,
-                            "random!" => Opcode::Random,
-                            "clock_sleep!" => Opcode::Sleep,
-                            "clock_now!" => Opcode::Clock,
+                            "close!" => Opcode::CloseFd,
+                            "getrandom!" => Opcode::Random,
+                            "sleep!" => Opcode::Sleep,
+                            "clock!" => Opcode::Clock,
                             "exit!" => Opcode::Exit,
                             "grow" => Opcode::Grow,
                             "read_byte!" => Opcode::ReadByte,

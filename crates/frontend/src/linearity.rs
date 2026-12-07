@@ -1,8 +1,10 @@
 //! Check that each resource is consumed exactly once.
 //!
 //! A target routine marks the type of its consumed argument as a resource, such
-//! as an open file. Types containing resources carry them too. Record fields
-//! are tracked separately. Calls and returns transfer ownership, and `?`
+//! as a handle of something open. Types containing resources carry them too, as
+//! a file does. Building a resource starts its life and taking it apart ends it,
+//! which only the module declaring it can do. Record fields are tracked
+//! separately. Calls and returns transfer ownership, and `?`
 //! performs no implicit cleanup.
 //!
 //! Infer parameter contracts over the first-order call graph. Every returning
@@ -104,13 +106,12 @@ fn resources(
             let crate::typed::Definition::External(provider) = function.definition else {
                 return None;
             };
-            let routine = platform.routine(symbols.text(provider))?;
             let crate::check::View::Function(parameters, _) = function.scheme.ty.view() else {
                 unreachable!("every definition has a function scheme")
             };
             match parameters.first().map(|ty| ty.view()) {
                 Some(crate::check::View::Named(resource, _))
-                    if routine.effect == crate::platform::ResourceEffect::Consume =>
+                    if platform.consumes(symbols.text(provider)) =>
                 {
                     Some(resource)
                 }
@@ -171,8 +172,7 @@ impl<'a> Facts<'a> {
                 let d::Definition::External(provider) = function.definition else {
                     return None;
                 };
-                let routine = platform.routine(cx.symbols.text(provider))?;
-                (routine.effect == crate::platform::ResourceEffect::Consume).then_some(0)
+                platform.consumes(cx.symbols.text(provider)).then_some(0)
             })
             .collect();
         let mut constructors = HashMap::default();
@@ -503,6 +503,8 @@ impl<'a> Facts<'a> {
         )
     }
 
+    /// What to call the resource a value of `ty` holds. A program knows the
+    /// host's own type around one, such as a file, and not what is inside.
     fn resource_in(&self, ty: Type) -> Option<Symbol> {
         let mut waiting = vec![ty];
         let mut seen = HashSet::default();
@@ -511,7 +513,11 @@ impl<'a> Facts<'a> {
                 continue;
             }
             match ty.kind() {
-                TypeKind::Named(name, _) if self.resources.contains(name) => return Some(*name),
+                TypeKind::Named(name, _)
+                    if self.resources.contains(name) || self.cx.host().opaque.contains(name) =>
+                {
+                    return Some(*name);
+                }
                 TypeKind::Named(..) => waiting.extend(self.fields_of_every(ty)),
                 TypeKind::Variants(tags) => {
                     waiting.extend(tags.iter().flat_map(|(_, f)| f.iter().copied()));
