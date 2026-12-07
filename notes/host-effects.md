@@ -150,4 +150,4 @@ cost is that every library needs a wrapper before a program can use it.
 - [Adding a target](machine/adding-a-target.md): the smallest package, and
   how a routine's signature is read
 - [The effects brainstorm](effects/README.md) and its
-  [roadmap](effects/roadmap.md): host modules to come
+  [roadmap](effects/README.md#order-of-work): host modules to come

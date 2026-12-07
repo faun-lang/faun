@@ -299,5 +299,5 @@ The cost is that a failed print is silent where nothing checks it.
   keeps their order
 - [Values and functions](../values/functions.md): second-class callbacks
 - [Host effects brainstorm](../effects/README.md) and
-  [roadmap](../effects/roadmap.md): host modules to come
+  [roadmap](../effects/README.md#order-of-work): host modules to come
 - [Lints](../lints.md): lines whose dropped result is a `Result`

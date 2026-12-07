@@ -7,12 +7,6 @@ The host modules in `crates/frontend/std/targets/` own what is built and
 its API. [Host effects](../host-effects.md) owns how a target supplies its
 host.
 
-## Notes
-
-These areas have a note each:
-
-- [roadmap.md](roadmap.md): what is built, and which effects to add next
-
 ## What the host API is for
 
 A host API decides four things for a program:
@@ -868,6 +862,15 @@ A binding is trusted code in a target, reviewed as a host module is.
 - **A protocol needs no binding.** Wayland, X11, PulseAudio and D-Bus are
   byte protocols over a Unix socket, so a window or an audio stream on
   Linux can be Faun library code over sockets.
+
+## Order of work
+
+Effects that fit the routine shapes that exist come first: the
+environment, the file namespace operations with positional reads, and then
+UDP, resolution and connecting. Processes need the target to emit the
+child side of a spawn, and come after. Audio, windows, graphics and
+anything behind a C library wait for routines that return several scalars
+and for calls to C symbols.
 
 ## Open questions
 
