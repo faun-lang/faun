@@ -66,11 +66,13 @@ impl Package {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        fs::write(
-            directory.join("main.fn"),
-            format!("import std.host {{Host}}\n\n{body}\n"),
-        )
-        .unwrap();
+        // An unused import is a warning. The line stays, as tests count them.
+        let import = if body.contains("Host") {
+            "import std.host {Host}"
+        } else {
+            ""
+        };
+        fs::write(directory.join("main.fn"), format!("{import}\n\n{body}\n")).unwrap();
         fs::write(directory.join("sealed.fn"), SEALED).unwrap();
         Self(directory)
     }

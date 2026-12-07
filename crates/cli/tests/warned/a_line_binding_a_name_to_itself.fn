@@ -1,0 +1,10 @@
+count : Nat -> Nat
+count(n) -> (
+  total = n
+  total = total
+  n = n
+  # Neither of these binds a name to itself.
+  kept = total
+  _other = kept
+  total + kept
+)

@@ -4,6 +4,7 @@ use super::{
     View, blessed, failure, free_variables, is_never, show,
 };
 use crate::check::{DECIMAL_NOTE, NEVER_RETURNS_HELP, NUMERAL_NOTE};
+use crate::warnings::VisibleOwner;
 
 fn without_point(numeral: &PendingNumeral, float: &str) -> PassError {
     if numeral.notation == Notation::Character {
@@ -253,9 +254,16 @@ impl Checker<'_> {
                 continue;
             };
             let visible = &self.visible_methods[&pending.module];
-            let shapes: Vec<_> = implementations
+            let in_scope = implementations
                 .iter()
-                .filter(|implementation| visible.contains(&implementation.target))
+                .filter(|implementation| visible.contains(&implementation.target));
+            self.checked
+                .visible_owners
+                .extend(in_scope.clone().map(|implementation| VisibleOwner {
+                    module: pending.module,
+                    owner: implementation.owner,
+                }));
+            let shapes: Vec<_> = in_scope
                 .filter_map(|implementation| {
                     self.infer.probe(|trial| {
                         match trial.instantiate(&implementation.scheme).view() {

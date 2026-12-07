@@ -8,6 +8,7 @@ use super::{
 use crate::check::calls::PassedArguments;
 use crate::check::{Callee, Cause, Mismatch, NUMERAL_NOTE, TypedSpan};
 use crate::spelling::closest;
+use crate::warnings::VisibleOwner;
 
 /// A member of a type that no value of the type can call.
 struct TypeMember {
@@ -96,6 +97,12 @@ impl Checker<'_> {
                         .cloned()
                         .collect()
                 };
+                if unknown && let [chosen] = candidates.as_slice() {
+                    self.checked.visible_owners.insert(VisibleOwner {
+                        module: pending.module,
+                        owner: chosen.owner,
+                    });
+                }
                 match candidates.as_slice() {
                     // A generic receiver's field access becomes a bound that a
                     // record or declared type can satisfy.

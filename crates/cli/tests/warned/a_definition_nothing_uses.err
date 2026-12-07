@@ -1,0 +1,24 @@
+warning: this definition of `is_even` is unused
+ --> a_definition_nothing_uses.fn:4:1
+  |
+4 | is_even : Nat -> Bool
+  | ^^^^^^^
+  |
+  = help: remove it, or name it `_is_even`
+
+warning: this definition of `is_odd` is unused
+ --> a_definition_nothing_uses.fn:8:1
+  |
+8 | is_odd(0) -> False
+  | ^^^^^^
+  |
+  = help: remove it, or name it `_is_odd`
+
+warning: this definition of `limit` is unused
+  --> a_definition_nothing_uses.fn:11:1
+   |
+11 | limit : Nat
+   | ^^^^^
+   |
+   = help: remove it, or name it `_limit`
+

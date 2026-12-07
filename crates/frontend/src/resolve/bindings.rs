@@ -191,6 +191,25 @@ impl ClauseResolver<'_> {
         }
     }
 
+    /// The binding just made is reported once, so not as unused too.
+    fn warn_of_self_binding(&mut self, local: h::LocalId, value: s::ExprId) {
+        let s::ExprKind::Name(read) = self.tree[self.tree.bare(value)].kind else {
+            return;
+        };
+        let name = read.text(self.source);
+        let itself = |binding: &mut WrittenBinding| {
+            binding.local == local && self.symbols.text(binding.name) == name
+        };
+        if let Some(binding) = self.bound.pop_if(itself) {
+            let at = ModuleSite {
+                module: self.module,
+                span: binding.span.through(read.0),
+            };
+            let name = name.to_owned();
+            self.warnings.add(at, Warning::SelfBinding { name });
+        }
+    }
+
     pub(super) fn warn_of_unused(&mut self) {
         for binding in &self.bound {
             if self.read.contains(&binding.local) {
@@ -328,6 +347,7 @@ impl ClauseResolver<'_> {
             self.shadowing = None;
             if let Ok(h::Pattern::Bind(local)) = pattern {
                 self.bound_whole(local, value);
+                self.warn_of_self_binding(local, value);
             }
             bindings.push(h::Binding {
                 pattern: pattern?,

@@ -33,6 +33,8 @@ pub(crate) struct Resolution {
 pub(crate) struct ResolutionInput<'a> {
     pub(crate) modules: &'a [LoadedModule],
     pub(crate) from: usize,
+    /// The entry package's modules.
+    pub(crate) package: &'a [ModuleId],
     pub(crate) prelude: ModuleId,
     pub(crate) dbg: Option<Symbol>,
     pub(crate) sources: &'a Sources,
@@ -49,7 +51,7 @@ struct ModuleSyntax<'a> {
 
 #[derive(Clone, Copy)]
 struct ModuleScope<'a> {
-    scope: &'a Interface,
+    scope: &'a Scope,
     values: &'a Values,
     /// Every loaded module, by ID.
     modules: &'a [LoadedModule],
@@ -99,6 +101,7 @@ impl Resolution {
         ResolutionInput {
             modules,
             from,
+            package,
             prelude,
             dbg,
             sources,
@@ -132,7 +135,7 @@ impl Resolution {
                     .expect("loaded module has source");
                 name_clash(clash, symbols, source, &module.syntax)
             })?;
-            scopes.push(scope);
+            scopes.push(Scope::new(scope));
         }
         values(part, &scopes, sources, symbols, &mut self.values);
         let mut errors = PassErrors::default();
@@ -141,7 +144,7 @@ impl Resolution {
                 .get(module.source)
                 .expect("loaded module has source")
                 .text();
-            let module = resolve_module(
+            let outcome = resolve_module(
                 module,
                 source,
                 ModuleScope {
@@ -159,7 +162,8 @@ impl Resolution {
                     constraint_aliases: &mut constraint_aliases,
                 },
             );
-            resolved.extend(errors.collect(module));
+            scope.warn_of_unused_imports(module, package, source, symbols, warnings);
+            resolved.extend(errors.collect(outcome));
         }
         errors.finish().map_err(to_diagnostic)?;
         let new_aliases: Vec<Symbol> = aliases.keys().copied().collect();
@@ -183,7 +187,7 @@ type Values = HashSet<Symbol>;
 
 fn values(
     modules: &[LoadedModule],
-    scopes: &[Interface],
+    scopes: &[Scope],
     sources: &Sources,
     symbols: &Symbols,
     values: &mut Values,
@@ -197,11 +201,13 @@ fn values(
         for item in &module.syntax.items {
             match item {
                 s::Item::Clause(clause) if clause.patterns.is_empty() => {
-                    let global = spelled(clause.name).and_then(|name| scope.values.get(&name));
+                    let global =
+                        spelled(clause.name).and_then(|name| scope.names.values.get(&name));
                     values.extend(global);
                 }
                 s::Item::Data(data) => {
-                    let Some(binding) = spelled(data.name).and_then(|name| scope.types.get(&name))
+                    let Some(binding) =
+                        spelled(data.name).and_then(|name| scope.names.types.get(&name))
                     else {
                         continue;
                     };
@@ -269,7 +275,7 @@ fn resolve_module(
     ids: ResolutionIds<'_>,
     aliases: NewAliases<'_>,
 ) -> Result<h::Module, PassErrors> {
-    let scope = names.scope;
+    let scope = &names.scope.names;
     let tree = &module.syntax.tree;
     let mut resolver = ModuleResolver {
         module,
@@ -404,7 +410,7 @@ impl ModuleResolver<'_> {
         ));
         let spelling = symbols.intern("expect");
         let boolean = symbols.intern("Bool");
-        let Some(boolean) = self.names.scope.types.get(&boolean) else {
+        let Some(boolean) = self.names.scope.names.types.get(&boolean) else {
             let problem = ResolveError::ExpectWithoutBool;
             return Err(error(self.module.id, clause.span, problem).into());
         };
@@ -430,7 +436,7 @@ impl ModuleResolver<'_> {
         let symbols = &mut *self.ids.symbols;
         let scope = self.names.scope;
         let local = symbols.intern(alias.name.text(self.syntax.source));
-        let canonical = scope.types[&local].canonical;
+        let canonical = scope.names.types[&local].canonical;
         let ty = written_type(self.module.id, alias.ty, self.syntax, scope, symbols)?;
         let parameters = alias_parameters(self.module.id, alias, &ty, self.syntax, symbols)?;
         self.aliases.aliases.insert(
@@ -450,7 +456,7 @@ impl ModuleResolver<'_> {
         let symbols = &mut *self.ids.symbols;
         let scope = self.names.scope;
         let local = symbols.intern(alias.name.text(source));
-        let canonical = scope.types[&local].canonical;
+        let canonical = scope.names.types[&local].canonical;
         let mut parameters = Vec::with_capacity(alias.parameters.len());
         for parameter in &tree[alias.parameters] {
             let parameter = symbols.intern(parameter.text(source));
@@ -1229,7 +1235,7 @@ struct ClauseResolver<'a> {
     module: ModuleId,
     source: &'a str,
     tree: &'a s::Tree,
-    scope: &'a Interface,
+    scope: &'a Scope,
     values: &'a Values,
     modules: &'a [LoadedModule],
     methods: Option<&'a TypeBinding>,
@@ -1270,6 +1276,8 @@ mod errors;
 use errors::{AliasKind, Comparison, HiddenPlace, MemberKind, NameKind, ResolveError};
 mod expressions;
 mod patterns;
+mod scope;
+use scope::Scope;
 
 fn capitalised(word: &str) -> bool {
     word.starts_with(|character: char| character.is_ascii_uppercase())
@@ -1279,11 +1287,11 @@ fn global_value(
     module: ModuleId,
     name: s::Name,
     source: &str,
-    scope: &Interface,
+    scope: &Scope,
     symbols: &mut Symbols,
 ) -> Result<Symbol, PassError> {
     let spelling = symbols.intern(name.text(source));
-    scope.values.get(&spelling).copied().ok_or_else(|| {
+    scope.names.values.get(&spelling).copied().ok_or_else(|| {
         error(
             module,
             name.0,

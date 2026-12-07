@@ -1,0 +1,16 @@
+export {Color.*, Shape, Size.*, area, perimeter, side}
+
+Color : [Red, Blue]
+
+Size : [Large, Small]
+
+Shape : [Square(Nat)]
+
+area : Nat -> Nat
+area(side) -> side * side
+
+perimeter : Nat -> Nat
+perimeter(side) -> side * 4
+
+side : Nat
+side = 1

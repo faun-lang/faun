@@ -56,6 +56,7 @@ pub mod symbol;
 mod test_uses;
 pub mod typed;
 mod unimported;
+mod unused_definitions;
 mod warnings;
 
 pub use diagnostic::Diagnostic;
@@ -133,11 +134,13 @@ fn check_package_from(
     } = load_after_library_from(source, platform, packages, snapshot)?;
     let main = Main::find_in(&loaded)?;
     let facts = test_uses::Facts::of(&loaded);
+    let entrances = unused_definitions::Entrances::of(&loaded);
     let ResolvedProgram {
         program,
-        context: cx,
+        context: mut cx,
     } = resolve_after(loaded, &mut earlier, platform.debug())?;
     test_uses::check(&program, &cx, &facts)?;
+    unused_definitions::warn(&program, &entrances, &mut cx);
     let program = host::sign_main(program, &cx, main.as_ref());
     lower(program, cx, earlier, main.as_ref(), platform)
 }
@@ -299,11 +302,13 @@ pub fn lower_tests_to_barb_using(
     let application = Main::find_in(&loaded)?;
     let main = expectations::main(&mut loaded);
     let facts = test_uses::Facts::of(&loaded);
+    let entrances = unused_definitions::Entrances::of(&loaded);
     let ResolvedProgram {
         program,
         context: mut cx,
     } = resolve_after(loaded, &mut earlier, platform.debug())?;
     test_uses::check(&program, &cx, &facts)?;
+    unused_definitions::warn(&program, &entrances, &mut cx);
     let program = host::sign_main(program, &cx, application.as_ref());
     let expectations::TestProgram {
         program,
@@ -431,6 +436,7 @@ fn resolve_after(
     let modules = earlier.resolution.resolve(resolve::ResolutionInput {
         modules: &loaded.modules,
         from: earlier.modules,
+        package: &loaded.package,
         prelude: loaded.prelude,
         dbg,
         sources: &loaded.sources,
@@ -452,7 +458,7 @@ fn resolve_after(
     };
     let mut program = hir::Program { modules };
     if let Some(dbg) = dbg {
-        debug::locate(&mut program, dbg, &mut cx);
+        debug::locate(&mut program, dbg, debug, &mut cx);
     }
     let program = builders::desugar(program, &mut cx, &mut earlier.pairings);
     Ok(ResolvedProgram {

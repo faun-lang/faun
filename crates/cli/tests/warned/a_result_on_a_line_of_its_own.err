@@ -1,3 +1,11 @@
+warning: this `dbg` writes nothing without `--debug`
+ --> a_result_on_a_line_of_its_own.fn:8:3
+  |
+8 |   dbg(bytes.get(0))
+  |   ^^^
+  |
+  = help: remove it, or pass `--debug`
+
 warning: this `Result` is ignored
  --> a_result_on_a_line_of_its_own.fn:9:3
   |

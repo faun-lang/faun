@@ -10,16 +10,16 @@
 //! call once names are resolved. See `notes/forms/debugging.md`.
 
 use crate::context::Context;
+use crate::diagnostic::ModuleSite;
 use crate::hir as h;
 use crate::modules::LoadedProgram;
+use crate::platform::DebugMode;
+use crate::warnings::Warning;
 use crate::{ModuleId, Symbol};
 
 /// The host's definition `dbg` is, as `shown` asks, where the host has one.
-pub(crate) fn written_as(
-    loaded: &LoadedProgram,
-    mode: crate::platform::DebugMode,
-) -> Option<Symbol> {
-    let name = if mode == crate::platform::DebugMode::Enabled {
+pub(crate) fn written_as(loaded: &LoadedProgram, mode: DebugMode) -> Option<Symbol> {
+    let name = if mode == DebugMode::Enabled {
         "dbg_shown"
     } else {
         "dbg_hidden"
@@ -28,9 +28,20 @@ pub(crate) fn written_as(
     loaded.module(loaded.host).scope.values.get(&name).copied()
 }
 
+#[derive(Clone, Copy)]
+struct WrittenDbg {
+    /// The host's definition that `dbg` resolved to.
+    name: Symbol,
+    mode: DebugMode,
+}
+
 /// Hand each call of `dbg`, which resolved to `written`, where it is
 /// written, as text before what it is passed: `[path:line] value = `.
-pub(crate) fn locate(program: &mut h::Program, written: Symbol, cx: &mut Context) {
+pub(crate) fn locate(program: &mut h::Program, written: Symbol, mode: DebugMode, cx: &mut Context) {
+    let written = WrittenDbg {
+        name: written,
+        mode,
+    };
     for module in &mut program.modules {
         let at = module.source;
         for item in &mut module.items {
@@ -49,7 +60,7 @@ pub(crate) fn locate(program: &mut h::Program, written: Symbol, cx: &mut Context
     }
 }
 
-fn in_clause(clause: &mut h::Clause, module: ModuleId, written: Symbol, cx: &mut Context) {
+fn in_clause(clause: &mut h::Clause, module: ModuleId, written: WrittenDbg, cx: &mut Context) {
     if let Some(guard) = &mut clause.guard {
         expr(guard, module, written, cx);
     }
@@ -58,13 +69,20 @@ fn in_clause(clause: &mut h::Clause, module: ModuleId, written: Symbol, cx: &mut
     }
 }
 
-fn expr(expression: &mut h::Expr, module: ModuleId, written: Symbol, cx: &mut Context) {
+fn expr(expression: &mut h::Expr, module: ModuleId, written: WrittenDbg, cx: &mut Context) {
     expression.for_each_child_mut(|inner| expr(inner, module, written, cx));
     let h::ExprKind::Call(head, arguments) = &mut expression.kind else {
         return;
     };
-    if !matches!(head.kind, h::ExprKind::Global(global) if global == written) {
+    if !matches!(head.kind, h::ExprKind::Global(global) if global == written.name) {
         return;
+    }
+    if written.mode == DebugMode::Disabled {
+        let at = ModuleSite {
+            module,
+            span: head.span,
+        };
+        cx.warnings.add(at, Warning::SilentDbg);
     }
     let [value] = arguments.as_slice() else {
         return;

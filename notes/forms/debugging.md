@@ -122,9 +122,6 @@ x86-64 Linux, under wasmtime and on the 6502.
 - Whether `dbg` should be a keyword, so that a module defining its own
   `dbg` is told that the name is taken, where it is written, rather than,
   with no place, that its scope binds `dbg` twice.
-- Whether a build without `--debug` should say how many `dbg`s it took out,
-  and that `--debug` writes them. A [warning](../lints.md) for each `dbg`
-  left in would say so.
 
 ## Rationale
 
@@ -169,8 +166,8 @@ programmer time only when it was expected to.
 ### Why stripped without `--debug`, and not refused in a build?
 
 A `dbg` left in a program costs nothing without `--debug`, so a build
-without it need not reject one. That a `dbg` should not be left in is a
-[warning's](../lints.md) to say.
+without it need not reject one. Each one left in gets a
+[warning](../lints.md), which says that `--debug` writes it.
 
 ## Related
 

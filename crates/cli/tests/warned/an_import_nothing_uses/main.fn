@@ -1,0 +1,20 @@
+import std.combinatorics
+import std.host {Host}
+import shapes {Color.*, Shape, Size.*, area, perimeter, side: edge}
+import boxes {Box}
+import checks
+
+export {area}
+
+# Only the import of `Box` says whose `lid` this is.
+lids : Nat
+lids = [].map(|box| box.lid()).sum()
+
+is_large : Nat -> Bool
+is_large(n) -> (if n > 9 then Large else Small) is Large
+
+main! : Host -> []
+main!(host) -> (
+  perimeter = lids
+  host.exit!(if is_large(perimeter) then 1 else 0)
+)

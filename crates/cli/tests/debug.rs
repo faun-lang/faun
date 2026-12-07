@@ -45,15 +45,21 @@ fn dbg_writes_location_and_value() {
     }
 }
 
+fn assert_only_warns(said: &str) {
+    assert!(said.starts_with("warning: this `dbg` writes nothing without `--debug`\n"));
+    assert!(!said.contains("[main.fn:"), "{said}");
+}
+
 #[test]
-fn dbg_without_debug_is_silent() {
+fn dbg_without_debug_only_warns() {
     let package = Package::new("dbg-hidden", WALK);
     let Ran {
         status,
         stdout: out,
         stderr: said,
     } = faun(&["run"], &package.entry(), &[], b"");
-    assert_eq!((status, out.as_str(), said.as_str()), (Some(0), "14\n", ""));
+    assert_eq!((status, out.as_str()), (Some(0), "14\n"));
+    assert_only_warns(&said);
 }
 
 #[test]
@@ -71,7 +77,8 @@ fn test_writes_expectation_dbg() {
         stderr: said,
         ..
     } = faun(&["test"], &package.entry(), &[], b"");
-    assert_eq!((status, said.as_str()), (Some(0), ""));
+    assert_eq!(status, Some(0));
+    assert_only_warns(&said);
 }
 
 #[test]
@@ -103,5 +110,6 @@ fn dbg_stands_on_own_line() {
         stdout: out,
         stderr: said,
     } = faun(&["run"], &package.entry(), &[], b"");
-    assert_eq!((status, out.as_str(), said.as_str()), (Some(0), "3\n", ""));
+    assert_eq!((status, out.as_str()), (Some(0), "3\n"));
+    assert_only_warns(&said);
 }

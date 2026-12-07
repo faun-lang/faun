@@ -1,0 +1,11 @@
+import std.host {Host}
+
+double : Nat -> Nat
+double(n) -> dbg(n * 2)
+
+main! : Host -> []
+main!(host) -> (
+  dbg("started")
+  host.println!("${double(4)}")
+  host.exit!(0)
+)
