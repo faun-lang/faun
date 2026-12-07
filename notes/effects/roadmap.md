@@ -116,7 +116,7 @@ structural steps below.
 1. **Routines that return several scalars.** A routine returns one number,
    or a filled list beside a number. Filling a buffer covers most other
    cases. Several scalars cover the rest cleanly, and the C binding layer
-   needs the same for out-parameters (see [bindings.md](bindings.md)).
+   needs the same for out-parameters (see [bindings.md](README.md#bindings-to-c-libraries)).
 2. **A conformance test per contract.** The same Faun program runs on every
    target that claims a contract, and the outputs must agree. The
    host-surface test checks types only.
