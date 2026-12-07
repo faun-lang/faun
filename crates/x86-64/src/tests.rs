@@ -1,4 +1,4 @@
-use crate::{Emitter, Operation, ProgramUses, System};
+use crate::{Emitter, Operation, Start, System};
 
 /// For programs that ask an operating system for nothing.
 pub(crate) struct NoSystem;
@@ -8,7 +8,7 @@ impl System for NoSystem {
         None
     }
 
-    fn start(&mut self, _: ProgramUses, _: &mut Emitter) -> u32 {
+    fn start(&mut self, _: &Start<'_>, _: &mut Emitter) -> u32 {
         0
     }
 

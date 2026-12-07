@@ -1,0 +1,20 @@
+[package]
+name = "faun-x86-64-windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The x86-64-windows target for Faun"
+
+[dependencies]
+faun-barb.workspace = true
+faun-core.workspace = true
+faun-x86-64.workspace = true
+
+[dev-dependencies]
+faun-barb = { workspace = true, features = ["test-support"] }
+faun-driver.workspace = true
+faun-frontend.workspace = true
+num-bigint = "0.4.8"
+
+[lints]
+workspace = true

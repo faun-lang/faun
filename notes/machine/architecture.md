@@ -58,8 +58,10 @@ follows lowering.
 `crates/targets/mos6502-sim65`) first fits the program to its word and its call
 budget, then legalizes it: every count, allocation and buffer becomes
 loads, stores and calls to routines generated in machine IR. Then it emits.
-x86-64 allocates registers and writes a static ELF that makes system calls
-itself; wasm32 writes a module importing WASI; the 6502 target holds a
+x86-64 allocates registers in a crate of its own, `crates/x86-64`, and its two
+targets write the image: Linux's is a static ELF that makes system calls
+itself, and [Windows's](../../crates/targets/x86-64-windows/README.md) a PE
+that calls the functions of Windows; wasm32 writes a module importing WASI; the 6502 target holds a
 16-bit word as two bytes and writes a sim65 image, or as `mos6502-nes` a
 cartridge: its [notes](../../crates/targets/mos6502-sim65/NOTES.md) say how
 the two machines differ.

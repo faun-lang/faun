@@ -25,6 +25,7 @@ use faun_frontend::{Comparison, Failure, Package, Reporting, Side, WithWarnings}
 use faun_mos6502_sim65::{Mos6502Nes, Mos6502Sim65};
 use faun_wasm32_wasi::Wasm32Wasi;
 use faun_x86_64_linux::X86_64Linux;
+use faun_x86_64_windows::X86_64Windows;
 use fetch::Fetcher;
 
 /// mimalloc takes a seventh fewer instructions than the system's allocator
@@ -33,8 +34,9 @@ use fetch::Fetcher;
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-const TARGETS: [&dyn Target; 6] = [
+const TARGETS: [&dyn Target; 7] = [
     &X86_64Linux,
+    &X86_64Windows,
     &Wasm32Wasi,
     &Mos6502Sim65,
     &Mos6502Nes,
@@ -46,6 +48,8 @@ const NATIVE: Option<&dyn Target> = if cfg!(all(target_arch = "x86_64", target_o
     Some(&X86_64Linux)
 } else if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
     Some(&Aarch64Macos)
+} else if cfg!(all(target_arch = "x86_64", target_os = "windows")) {
+    Some(&X86_64Windows)
 } else {
     None
 };
@@ -370,6 +374,7 @@ fn find_runner(target: &dyn Target) -> Result<&'static [&'static str], Diagnosti
         return Ok(&[]);
     }
     match target.name() {
+        "x86_64-windows" => Ok(&["wine"]),
         "wasm32-wasi" => Ok(&["wasmtime", "run", "--dir", "."]),
         "mos6502-sim65" => Ok(&["sim65"]),
         "mos6502-nes" => Ok(&["Mesen"]),

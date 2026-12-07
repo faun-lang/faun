@@ -13,8 +13,9 @@ mod support;
 use std::path::Path;
 use support::{Ran, faun};
 
-const TARGETS: [&str; 6] = [
+const TARGETS: [&str; 7] = [
     "x86_64-linux",
+    "x86_64-windows",
     "aarch64-macos",
     "wasm32-wasi",
     "mos6502-sim65",
@@ -30,12 +31,21 @@ const TIERS: [(&str, &[&str]); 3] = [
         "streams",
         &[
             "x86_64-linux",
+            "x86_64-windows",
             "aarch64-macos",
             "wasm32-wasi",
             "mos6502-sim65",
         ],
     ),
-    ("hosted", &["x86_64-linux", "aarch64-macos", "wasm32-wasi"]),
+    (
+        "hosted",
+        &[
+            "x86_64-linux",
+            "x86_64-windows",
+            "aarch64-macos",
+            "wasm32-wasi",
+        ],
+    ),
     ("network", &["x86_64-linux", "aarch64-macos"]),
 ];
 
@@ -60,21 +70,23 @@ fn hosts_in_tier_agree() {
     }
 }
 
-/// The standard package's tests do not reach the shared host module's
-/// expectations, such as the shared poller's bookkeeping.
+/// The standard package's tests do not reach the expectations of what hosts
+/// share, such as the poller's bookkeeping, or of how Windows names a file.
 #[test]
-fn shared_host_module_passes() {
+fn shared_host_modules_pass() {
     let standard = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/std");
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
-        .args(["test"])
-        .arg(standard.join("hosts/common.fn"))
-        .env("FAUN_STD", &standard)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    for module in ["common.fn", "windows_path.fn"] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
+            .args(["test"])
+            .arg(standard.join("hosts").join(module))
+            .env("FAUN_STD", &standard)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{module}: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
