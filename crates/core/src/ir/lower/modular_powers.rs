@@ -3,7 +3,7 @@
 //! puts them, even where the modulus is evaluated after the power was.
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{Callee, Lowering};
+use super::{Callee, Class, Lowering};
 use barb::{Atom, Body, Expr, ExprId, Operation, Program};
 
 #[derive(Default)]
@@ -34,7 +34,11 @@ pub(super) fn find(lowering: &Lowering<'_>, body: Body, start: usize) -> Plan {
         let Some(from) = power.0.index().checked_sub(start).filter(|&from| from < at) else {
             continue;
         };
-        if let Some([base, exponent]) = operands(lowering, bindings[from], Operation::Pow) {
+        // A power known to fit a word is worked out whole, which for one of
+        // two is a shift.
+        if lowering.width(bindings[from]) == Class::Natural
+            && let Some([base, exponent]) = operands(lowering, bindings[from], Operation::Pow)
+        {
             candidates.push((from, at, [base, exponent, modulus]));
         }
     }
