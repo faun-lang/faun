@@ -165,7 +165,7 @@ patterns. Each pattern is written once, not once per API:
 4. **Demanding callback:** "give me samples now". The adapter returns from a
    ring buffer the program filled in advance, or with a default, then wakes
    the poller. CoreAudio, AAudio's callback mode and the browser's
-   `AudioWorklet` all use this (see [audio.md](audio.md)).
+   `AudioWorklet` all use this (see [audio.md](README.md#audio)).
 5. **Buffer kept during an operation:** io_uring, overlapped I/O. The buffer
    and resource go into custody (see [events.md](README.md#events)).
 6. **Shared-memory region:** `mmap`, Wayland's `wl_shm`, a GPU upload buffer.

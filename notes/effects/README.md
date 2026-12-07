@@ -11,7 +11,6 @@ host.
 
 These areas have a note each:
 
-- [audio.md](audio.md): audio output and input
 - [graphics.md](graphics.md): windows, input, pixels, GPUs and
   target-specific graphics
 - [bindings.md](bindings.md): calling C libraries without exposing C
@@ -685,6 +684,55 @@ Processes give coarse parallelism with no new language semantics: each
 child has its own heap and `Host`, and talks through pipes.
 [Concurrency](../concurrency.md) owns the finer forms.
 
+## Audio
+
+Nothing is built. Audio is the hardest of these contracts for Faun. Most
+platforms call a function on a real-time thread to request frames, and
+Faun cannot pass a platform an effectful callback or let the host retain a
+function after a call returns.
+
+- **A batch program pushes frames to a stream,** as it writes bytes to
+  standard output. The write is partial and blocks while the device's
+  buffer is full.
+- **An interactive program learns from the poller that frames are wanted,**
+  renders them from its state and writes them without blocking. Every step
+  must then finish within the host's buffer depth, which is the latency.
+  That is the contract a game's audio thread already has, moved to the one
+  thread.
+- **A platform's callback never calls into Faun.** Trusted code below Faun
+  copies from a ring buffer that the program fills, writes silence and
+  counts an underrun where the ring runs dry, and wakes the poller below a
+  threshold. The same form fits a board, where the interrupt for a half
+  buffer is the event.
+- **The format is negotiated, not demanded.** Opening requests a rate and a
+  channel count, and the stream reports what the device runs. Resampling is
+  a Faun library.
+- **Samples are `F32`, interleaved.** Every modern mixer is float
+  internally, and a portable contract should pick one type.
+- **Time is counted in frames played.** That is the one clock that stays in
+  sync with what is heard.
+- **Underruns are counted, not returned as errors.** A glitch is a quality
+  problem, not a reason to abort a `?` chain.
+- **Opening an input can be denied,** since a platform prompts for the
+  microphone.
+
+### Why not a pure render callback?
+
+A pure function from a state and a frame count to a state and samples
+could run on the real-time thread with no effect-ordering problem. It fails
+on three counts:
+
+1. The host would have to retain the function value across returns, which
+   second-class functions forbid, and the state would have to live in the
+   audio thread.
+2. Faun's runtime allocates and counts references, and neither is real-time
+   safe unless the target proves the render path free of allocation.
+3. Changing the state from the program (a note on, a volume change) needs a
+   channel into the audio thread, which is shared-memory concurrency.
+
+It remains a possible later contract, for a render function that the
+compiler proves bounded and free of allocation.
+
 ## Open questions
 
 - How does a host module declare that one contract is split from another,
@@ -730,3 +778,7 @@ child has its own heap and `Host`, and talks through pipes.
 - **Processes.** How a spawn's result types the pipes it created. A record
   of optional pipes is awkward to match. A description whose type follows
   each choice would make an unpiped stream's field `{}`.
+- **Audio.** What a static Linux binary speaks: the ALSA kernel interface,
+  which works only when nothing else has the device open; the PulseAudio
+  protocol over a Unix socket, which PipeWire serves; or a dynamically
+  linked variant that loads a library.
