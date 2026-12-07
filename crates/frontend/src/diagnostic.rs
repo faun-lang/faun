@@ -350,26 +350,40 @@ pub struct Label {
     pub types: Option<Types>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Severity {
+    Error,
+    Warning,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
+    pub severity: Severity,
     pub message: String,
     /// The primary label precedes any secondary labels.
     pub labels: Vec<Label>,
     pub notes: Vec<String>,
     pub help: Vec<String>,
     /// Related diagnostics render after this one.
-    pub also: Vec<Self>,
+    pub also: Box<[Self]>,
 }
 
 impl Diagnostic {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
+            severity: Severity::Error,
             message: message.into(),
             labels: Vec::new(),
             notes: Vec::new(),
             help: Vec::new(),
-            also: Vec::new(),
+            also: Box::default(),
         }
+    }
+
+    #[must_use]
+    pub const fn into_warning(mut self) -> Self {
+        self.severity = Severity::Warning;
+        self
     }
 
     /// Reports a broken rule of a stage that has no source locations.
@@ -604,7 +618,11 @@ impl Diagnostic {
 
     fn render(&self, f: &mut fmt::Formatter<'_>, paint: Paint) -> fmt::Result {
         let message = paint.with(BOLD, format_args!(": {}", self.message));
-        write!(f, "{}{message}", paint.with(ERROR, "error"))?;
+        let severity = match self.severity {
+            Severity::Error => paint.with(ERROR, "error"),
+            Severity::Warning => paint.with(WARNING, "warning"),
+        };
+        write!(f, "{severity}{message}")?;
         let widest = self
             .labels
             .iter()
@@ -692,6 +710,7 @@ impl Paint {
 
 // These colors follow rustc's diagnostic palette.
 const ERROR: &str = "1;31";
+const WARNING: &str = "1;33";
 const BOLD: &str = "1";
 const GUTTER: &str = "1;34";
 const NOTE: &str = "1;92";

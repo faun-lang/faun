@@ -189,8 +189,8 @@ before it there, at any type, and the one before is seen again after the
 block. A branch's, an arm's and a lambda's bindings are their own, so none
 is seen after them, and no two ways meet holding a name. A test's or an
 arm's pattern binds a name in scope again the same way, where it matched. A
-binding that binds a name again, and that nothing reads, is rejected: it is
-what an assignment lost at the end of a branch would be.
+binding that nothing reads gets a [warning](../lints.md): one that binds a
+name again is what an assignment lost at the end of a branch would be.
 
 ```ruby
 tally(xs, strict) -> (
@@ -426,12 +426,12 @@ name each way bound again; with loops gone
 ([iteration](../iteration.md)), only `if c then (x = a)
 else {}` needed it, which `x = if c then a else x` says in one line.
 Shadowing alone would let a branch's `count = count + 1` vanish after the
-branch without a word, which is why a binding again that nothing reads is
-rejected.
+branch without a word, which is why a binding that nothing reads gets a
+warning.
 
 The cost is that a reader meeting a name must look above for every line
-binding it, and a typo, `totl = total + 1`, binds a new name. A name bound
-for the first time and never read is a [lint](../lints.md), not yet built.
+binding it, and a typo, `totl = total + 1`, binds a new name, which the same
+[warning](../lints.md) catches.
 Values have no identity, so `snapshot = order` stays what it was when
 `order` is bound again.
 
@@ -529,6 +529,8 @@ mismatch notes that such a block returns `{}`, and points at its last line.
   `==name` came to reach a name bound earlier in its own pattern.
 - **2026-12-06:** a clause or arm that cannot run came to be rejected. It
   had been left to a linter.
+- **2026-12-06:** a binding again that nothing reads came to be a warning,
+  where it had been rejected, and so did a first binding nothing reads.
 
 ## Related
 

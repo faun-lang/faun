@@ -386,13 +386,17 @@ fn evaluate_expectations(
     fuel: u64,
     reporting: faun_frontend::Reporting,
 ) -> Result<Checked<FailedExpectation>, String> {
-    let mut tests = faun_frontend::lower_tests_to_barb_using(
+    let faun_frontend::WithWarnings {
+        output: mut tests,
+        warnings,
+    } = faun_frontend::lower_tests_to_barb_using(
         entry,
         &faun_driver::platform(&X86_64Linux),
         &faun_frontend::packages::Packages::default(),
         reporting,
     )
     .unwrap_or_else(|error| panic!("{}", error.message));
+    assert_eq!(warnings, [], "{}", entry.display());
     if floats == Floats::ByDefinitions {
         barb::test_support::walk_floats(&mut tests.barb);
     }

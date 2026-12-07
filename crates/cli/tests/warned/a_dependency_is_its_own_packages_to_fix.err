@@ -1,0 +1,8 @@
+warning: this binding of `perimeter` is unused
+  --> a_dependency_is_its_own_packages_to_fix/main.fn:11:3
+   |
+11 |   perimeter = side * 4
+   |   ^^^^^^^^^
+   |
+   = help: remove the line, or name it `_perimeter`
+

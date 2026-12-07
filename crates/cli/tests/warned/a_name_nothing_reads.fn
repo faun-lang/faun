@@ -1,0 +1,17 @@
+import std.host {Host}
+
+sum : {x : Nat, y : Nat} -> Nat
+sum(point) -> (
+  {x, y} = point
+  (first, second) = (x, 2)
+  doubled = first * 2
+  _kept = 3
+  _ = 4
+  first
+)
+
+main! : Host -> []
+main!(host) -> (
+  written = host.println!("${sum({x: 1, y: 2})}")
+  host.exit!(0)
+)

@@ -683,8 +683,6 @@ fn statement(tree: &mut Tree, line: Written, source: &str) -> Result<Statement, 
     })
 }
 
-/// A block line may discard its value only if it is an effect call, with or
-/// without `?`, or a `dbg` call, which writes its output under `--debug`.
 fn reject_discarded_values(
     tree: &Tree,
     lines: &[Statement],
@@ -694,20 +692,7 @@ fn reject_discarded_values(
         let Statement::Value(value) = line else {
             continue;
         };
-        if tree.is_unit_valued(value) {
-            continue;
-        }
-        let mut called = tree.bare(value);
-        while let ExprKind::Try(tried) = tree[called].kind {
-            called = tree.bare(tried);
-        }
-        let effect = match tree[called].kind {
-            ExprKind::Call(head, _) => matches!(tree[tree.bare(head)].kind, ExprKind::Name(name)
-                if name.is_effect(source) || name.text(source) == "dbg"),
-            ExprKind::Method { name, .. } => name.is_effect(source),
-            _ => false,
-        };
-        if !effect {
+        if !tree.is_unit_valued(value) && !tree.is_effect_call(value, source) {
             let error = SyntaxError::new(tree[value].span, "this expression's result is discarded")
                 .label("unused");
             return Err(match tree[value].kind {

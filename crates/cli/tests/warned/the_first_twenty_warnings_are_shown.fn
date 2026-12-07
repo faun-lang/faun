@@ -1,0 +1,25 @@
+count : Nat -> Nat
+count(n) -> (
+  unread_1 = n
+  unread_2 = n
+  unread_3 = n
+  unread_4 = n
+  unread_5 = n
+  unread_6 = n
+  unread_7 = n
+  unread_8 = n
+  unread_9 = n
+  unread_10 = n
+  unread_11 = n
+  unread_12 = n
+  unread_13 = n
+  unread_14 = n
+  unread_15 = n
+  unread_16 = n
+  unread_17 = n
+  unread_18 = n
+  unread_19 = n
+  unread_20 = n
+  unread_21 = n
+  n
+)

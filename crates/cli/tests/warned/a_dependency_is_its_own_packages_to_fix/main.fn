@@ -1,0 +1,13 @@
+package {
+  uses: {
+    shapes: "vendor/shapes",
+  },
+}
+
+import shapes {square}
+
+area : Nat -> Nat
+area(side) -> (
+  perimeter = side * 4
+  square(side)
+)

@@ -1,33 +1,54 @@
-# Lints
+# Warnings and lints
 
-What a linter should flag, and the compiler leaves alone. The compiler
-rejects what has no meaning, or one a reader would misread; a lint flags
-what means one thing plainly but is likely a slip, or is better written
-another way. No linter is built yet. This list gathers what the design
-notes left to one, so none is lost.
+A fault in a program is an error, a warning or a lint, by what it says
+about the code:
 
-## Likely slips
+- **An error:** the program could never be what was meant. It does not
+  compile. A clause that cannot run is one.
+- **A warning:** a fact that is fine for the next five minutes, but not in
+  finished code. The program still compiles and runs.
+- **A lint:** one spelling is better than another. That is a matter of
+  taste, so the compiler says nothing, and a linter or a command that
+  rewrites the code can. No linter is built yet.
 
-- **An unused binding.** It catches a typo that makes a new name,
-  `totl = total + 1`, since binding again is a binding, and a body ending
-  in a binding by mistake, which returns `{}` where nothing declares what
-  it returns.
+## Warnings
+
+A warning is certain: it states a fact about the code, never a guess at
+what was meant. So there are few of them, and no levels, settings or
+comments that turn one off. Each has a spelling that says "I meant this" in
+the code itself, such as `_`.
+
+Warnings are shown only when there are no errors, and only for the
+package's own modules, as a reader cannot fix a dependency. `check`,
+`build`, `run` and `test` take `--deny-warnings`, which fails after showing
+them, for a build that checks finished code.
+
+Built:
+
+- **An unused binding,** a name a line binds with `=` and nothing reads. It
+  catches a typo that binds a new name, `totl = total + 1`, and a name bound
+  again in a branch, whose value is lost when the branch ends. A name
+  starting with `_` is exempt, and so are parameters and the names in a test
+  or an arm, which say what a shape contains.
+
+Not built:
+
+- **An unused import.**
+- **A private function nothing calls.**
 - **`x = x`,** a binding to itself.
 - **A test that always holds,** `n is _`, or `n is m` binding `m`.
-- **Lines no path reaches,** after an unconditional leave.
-- **An effect's answer dropped** where it is a `Result`: a `write!(…)` on
-  a line of its own, neither bound nor passed on with `?`. See
+- **An ignored `Result`:** a `write!(…)` on a line of its own, neither bound
+  nor passed on with `?`. Printing returns a `Result` too, so this needs a
+  rule that leaves hello world alone. See
   [effects](forms/effects.md#why-not-refuse-an-effects-answer-dropped-on-a-line-of-its-own).
-- **A file name some host cannot create,** `CON`, `aux.txt`, a trailing
-  dot, warned about on every host. See [files](effects/files.md).
-- **A `dbg` left in,** which writes nothing without `--debug` but was
-  likely meant to go once its question was returned. See
-  [debugging](forms/debugging.md).
+- **A `dbg` left in,** which writes nothing without `--debug` but was likely
+  meant to go. See [debugging](forms/debugging.md).
 - **An expectation that holds whatever the code does,** `expect f(x) ==
-  f(x)`, `expect … | True`, or a result compared with the same function
-  asked the same question.
+  f(x)` or `expect … | True`.
+- **A file name some host cannot create,** `CON`, `aux.txt`, a trailing
+  dot, on every host. See [files](effects/files.md).
 
-## Forms with a plainer spelling
+## Lints: forms with a plainer spelling
 
 - **`x is 3`,** written `x == 3`.
 - **A two-arm `is` ending in `_`,** written as an `if`.
@@ -63,7 +84,7 @@ notes left to one, so none is lost.
   as an order by a key, `sort_on(|r| (r.spent, r.boss))`, or a sorted map
   keyed by the one field that orders it.
 
-## Style
+## Lints: style
 
 - **Recursion nesting,** walks inside walks past a depth a style chooses.
   The compiler rejects no depth.

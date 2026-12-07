@@ -46,7 +46,7 @@ brief at the end (by Claude and by GPT-6 Astra, both of which arrived at
   reaches a name bound earlier in its own pattern, `[a, ==a, *_]`, where
   a name written twice used to ask for equality.
 - **`=` binds a name again as a shadow,** to the end of its block, at any
-  type; a binding again that nothing reads is rejected. Nothing changes in
+  type; a binding that nothing reads gets a warning. Nothing changes in
   place, so a step is `order = order.append(node)`. A pattern binds a name
   in scope again where it matched, as `=` does (2026-10-11). No-rebinding
   (built 2026-10-05) gave way on 2026-10-07 to binding from here on,
@@ -829,7 +829,7 @@ tried, in order, and what each cost:
   would vanish after the branch, silently; taken on 2026-11-10, when loops
   went and with them most of what binding from here on carried, together
   with rejecting a binding again that nothing reads, which catches that
-  case.
+  case, and has been a warning since 2026-12-06.
 
 ## Open questions
 
