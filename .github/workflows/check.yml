@@ -73,3 +73,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --locked -p faun-x86-64-windows
       - run: cargo test --locked -p faun --test windows
+      # Windows keeps where in a program it crashed.
+      - if: failure()
+        shell: pwsh
+        run: |
+          Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000} -MaxEvents 8 |
+            Format-List TimeCreated, Message

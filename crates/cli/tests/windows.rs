@@ -171,7 +171,7 @@ fn clock_sleeps_and_entropy_draws() {
     assert_eq!(run(&package.entry(), &[], b"").status, Some(0));
 }
 
-const FILES: &str = r#"import std.host {Host, Files, File, Mode.*, OpenError, IoError}
+const FILES: &str = r#"import std.host {Host, Files, File, Mode.*, OpenError}
 
 open! : (Files, Str, Mode) -> Str
 open!(files, name, mode) -> (
