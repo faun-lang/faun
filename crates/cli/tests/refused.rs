@@ -1,11 +1,13 @@
-//! Tests programs `faun check` must reject, against its exact standard error.
+//! Tests programs `faun check` must reject or warn of, against its exact
+//! standard error.
 //!
 //! Each case under `tests/refused/` is a file `<case>.fn`, or a directory
 //! `<case>/` with entry `main.fn` for a case that needs more than one module.
 //! `<case>.err` contains its whole standard error, verbatim, so a diagnostic
 //! that loses its place, its caret or its help fails. The cases that are not
 //! Faun's syntax are in `tests/refused_syntax/`, since the tree-sitter grammar
-//! must parse every other program in the repository.
+//! must parse every other program in the repository. Those in `tests/warned/`
+//! are accepted, with warnings.
 //!
 //! `just bless` rewrites every `.err` from the current output; review the
 //! diff, since that review is why they are kept. Each case is its own test,
@@ -34,9 +36,28 @@ fn main() {
     libtest_mimic::run(&arguments, trials).exit();
 }
 
-fn refused_directories() -> [PathBuf; 2] {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verdict {
+    Refused,
+    Warned,
+}
+
+struct CaseDirectory {
+    path: PathBuf,
+    verdict: Verdict,
+}
+
+fn case_directories() -> [CaseDirectory; 3] {
     let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    [tests.join("refused"), tests.join("refused_syntax")]
+    [
+        ("refused", Verdict::Refused),
+        ("refused_syntax", Verdict::Refused),
+        ("warned", Verdict::Warned),
+    ]
+    .map(|(name, verdict)| CaseDirectory {
+        path: tests.join(name),
+        verdict,
+    })
 }
 
 /// The rules of `notes/diagnostics.md` that need no judgement.
@@ -62,7 +83,7 @@ fn check_grammar() -> Result<(), Failed> {
 }
 
 fn sentence(line: &str) -> Option<&str> {
-    ["error: ", "= note: ", "= help: "]
+    ["error: ", "warning: ", "= note: ", "= help: "]
         .iter()
         .find_map(|part| line.trim_start().strip_prefix(part))
 }
@@ -116,18 +137,24 @@ struct Case {
     /// Relative to `directory`.
     entry: PathBuf,
     golden: PathBuf,
+    verdict: Verdict,
 }
 
 fn collect_cases() -> Vec<Case> {
-    let mut cases: Vec<Case> = refused_directories()
+    let mut cases: Vec<Case> = case_directories()
         .iter()
-        .flat_map(|directory| collect_cases_in(directory))
+        .flat_map(collect_cases_in)
         .collect();
     cases.sort_by(|a, b| a.name.cmp(&b.name));
     cases
 }
 
-fn collect_cases_in(directory: &Path) -> Vec<Case> {
+fn collect_cases_in(
+    CaseDirectory {
+        path: directory,
+        verdict,
+    }: &CaseDirectory,
+) -> Vec<Case> {
     let mut cases = Vec::new();
     for entry in fs::read_dir(directory).expect("the cases are readable") {
         let path = entry.expect("the cases are readable").path();
@@ -143,9 +170,10 @@ fn collect_cases_in(directory: &Path) -> Vec<Case> {
         let golden = directory.join(format!("{name}.err"));
         cases.push(Case {
             name,
-            directory: directory.to_path_buf(),
+            directory: directory.clone(),
             entry,
             golden,
+            verdict: *verdict,
         });
     }
     cases
@@ -162,8 +190,13 @@ fn check(case: &Case) -> Result<(), Failed> {
         .env_remove("FORCE_COLOR")
         .output()
         .map_err(|error| format!("cannot run faun: {error}"))?;
-    if output.status.success() {
-        return Err("faun check accepted this; a refused case must be refused".into());
+    let verdict = if output.status.success() {
+        Verdict::Warned
+    } else {
+        Verdict::Refused
+    };
+    if verdict != case.verdict {
+        return Err(format!("faun check says {verdict:?}, not {:?}", case.verdict).into());
     }
     let reported = String::from_utf8(output.stderr).map_err(|_| "faun wrote non-UTF-8")?;
     if is_blessing() {
@@ -193,7 +226,12 @@ fn check(case: &Case) -> Result<(), Failed> {
 
 fn check_colors() -> Result<(), Failed> {
     let case = "a_method_given_fewer_arguments_than_it_takes";
-    let [directory, _] = refused_directories();
+    let [
+        CaseDirectory {
+            path: directory, ..
+        },
+        ..,
+    ] = case_directories();
     let output = Command::new(env!("CARGO_BIN_EXE_faun"))
         .args(["check", "--color=always", "--target", "x86_64-linux"])
         .arg(format!("{case}.fn"))
@@ -240,8 +278,8 @@ fn strip_colors(text: &str) -> String {
 fn check_orphans() -> Result<(), Failed> {
     let cases = collect_cases();
     let mut orphans = Vec::new();
-    for directory in refused_directories() {
-        for entry in fs::read_dir(directory).expect("the cases are readable") {
+    for directory in case_directories() {
+        for entry in fs::read_dir(directory.path).expect("the cases are readable") {
             let path = entry.expect("the cases are readable").path();
             if path.extension().is_some_and(|extension| extension == "err")
                 && !cases.iter().any(|case| case.golden == path)

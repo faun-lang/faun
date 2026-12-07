@@ -14,14 +14,14 @@ use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, ExitCode};
 
-use args::{Color, Command, Invocation, Stage};
+use args::{Color, Command, Invocation, OnWarnings, Reports, Stage};
 use faun_aarch64_macos::Aarch64Macos;
 use faun_armv6m_mkr1010::Armv6mMkr1010;
 use faun_core::targets::{Favour, SymbolTable, Target};
 use faun_frontend::diagnostic::Diagnostic;
 use faun_frontend::packages::{DependencyScope, Packages};
 use faun_frontend::platform::DebugMode;
-use faun_frontend::{Comparison, Failure, Reporting, Side};
+use faun_frontend::{Comparison, Failure, Package, Reporting, Side, WithWarnings};
 use faun_mos6502_sim65::{Mos6502Nes, Mos6502Sim65};
 use faun_wasm32_wasi::Wasm32Wasi;
 use faun_x86_64_linux::X86_64Linux;
@@ -63,17 +63,22 @@ fn main() -> ExitCode {
         .name("faun".to_owned())
         .stack_size(STACK)
         .spawn(|| {
-            let Invocation { command, color } = args::parse();
-            run_command(command, color)
+            let Invocation { command, reports } = args::parse();
+            run_command(command, reports).unwrap_or_else(|diagnostic| {
+                report_diagnostic(diagnostic, reports.color);
+                ExitCode::FAILURE
+            })
         })
         .expect("the compiler's thread starts")
         .join()
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
-fn run_command(command: Command, color: Color) -> ExitCode {
-    let outcome = match command {
-        Command::Check { target, source } => check(&source, target).map(|()| ExitCode::SUCCESS),
+fn run_command(command: Command, reports: Reports) -> Result<ExitCode, Diagnostic> {
+    match command {
+        Command::Check { target, source } => {
+            check(&source, target, reports).map(|()| ExitCode::SUCCESS)
+        }
         Command::Build {
             target,
             source,
@@ -81,18 +86,20 @@ fn run_command(command: Command, color: Color) -> ExitCode {
             favour,
             symbols,
             debug,
-        } => build(&source, target, &output, favour, symbols, debug).map(|()| ExitCode::SUCCESS),
+        } => check_package(&source, target, debug, reports)
+            .and_then(|package| build(&source, package, target, &output, favour, symbols))
+            .map(|()| ExitCode::SUCCESS),
         Command::Run {
             target,
             source,
             debug,
             args,
-        } => run(&source, target, debug, &args),
+        } => run(&source, target, debug, &args, reports),
         Command::Test {
             target,
             source,
             debug,
-        } => test(&source, target, debug, color).map(|()| ExitCode::SUCCESS),
+        } => test(&source, target, debug, reports).map(|()| ExitCode::SUCCESS),
         Command::Emit {
             target,
             stage,
@@ -105,11 +112,7 @@ fn run_command(command: Command, color: Color) -> ExitCode {
         } => write_bundle(&source, &output, target).map(|()| ExitCode::SUCCESS),
         Command::Fetch { source } => fetch(&source).map(|()| ExitCode::SUCCESS),
         Command::Uses { source } => print_uses(&source).map(|()| ExitCode::SUCCESS),
-    };
-    outcome.unwrap_or_else(|diagnostic| {
-        report_diagnostic(diagnostic, color);
-        ExitCode::FAILURE
-    })
+    }
 }
 
 fn write_bundle(source: &Path, output: &Path, target: &dyn Target) -> Result<(), Diagnostic> {
@@ -163,30 +166,50 @@ enum Stderr {
     Elsewhere,
 }
 
-fn check(source: &Path, target: &dyn Target) -> Result<(), Diagnostic> {
-    faun_frontend::check_package_using(
+/// Reports the warnings before anything the output goes on to print.
+fn report_warnings<T>(checked: WithWarnings<T>, reports: Reports) -> Result<T, Diagnostic> {
+    let WithWarnings { output, warnings } = checked;
+    let denied = reports.on_warnings == OnWarnings::Fail && !warnings.is_empty();
+    for warning in warnings {
+        report_diagnostic(warning, reports.color);
+        eprintln!();
+    }
+    if denied {
+        return Err(Diagnostic::new("the package has warnings")
+            .note("`--deny-warnings` makes a warning a failure"));
+    }
+    Ok(output)
+}
+
+fn check_package(
+    source: &Path,
+    target: &dyn Target,
+    debug: DebugMode,
+    reports: Reports,
+) -> Result<Package, Diagnostic> {
+    let checked = faun_frontend::check_package_using(
         source,
-        &faun_driver::platform(target),
+        &faun_driver::platform(target).with_debug(debug),
         &resolve_packages(source)?,
     )?;
+    report_warnings(checked, reports)
+}
+
+fn check(source: &Path, target: &dyn Target, reports: Reports) -> Result<(), Diagnostic> {
+    check_package(source, target, DebugMode::Disabled, reports)?;
     println!("checked {}", source.display());
     Ok(())
 }
 
 fn build(
     source: &Path,
+    package: Package,
     target: &dyn Target,
     output: &Path,
     favour: Favour,
     symbols: SymbolTable,
-    debug: DebugMode,
 ) -> Result<(), Diagnostic> {
-    let faun_frontend::Package::Application(barb) = faun_frontend::check_package_using(
-        source,
-        &faun_driver::platform(target).with_debug(debug),
-        &resolve_packages(source)?,
-    )?
-    else {
+    let Package::Application(barb) = package else {
         println!(
             "checked {}, a library with no `main!` to build",
             source.display()
@@ -206,18 +229,16 @@ fn run(
     target: &dyn Target,
     debug: DebugMode,
     args: &[String],
+    reports: Reports,
 ) -> Result<ExitCode, Diagnostic> {
     let runner = find_runner(target)?;
-    let image = faun_driver::compile_barb(
-        faun_frontend::lower_to_barb_using(
-            source,
-            &faun_driver::platform(target).with_debug(debug),
-            &resolve_packages(source)?,
-        )?,
-        target,
-        Favour::Speed,
-        SymbolTable::Omitted,
+    let checked = faun_frontend::lower_to_barb_using(
+        source,
+        &faun_driver::platform(target).with_debug(debug),
+        &resolve_packages(source)?,
     )?;
+    let barb = report_warnings(checked, reports)?;
+    let image = faun_driver::compile_barb(barb, target, Favour::Speed, SymbolTable::Omitted)?;
     let status = execute(target, runner, &image, |program| {
         program.args(args).status()
     })?;
@@ -248,16 +269,17 @@ fn test(
     source: &Path,
     target: &dyn Target,
     debug: DebugMode,
-    color: Color,
+    reports: Reports,
 ) -> Result<(), Diagnostic> {
     let runner = find_runner(target)?;
     let packages = resolve_packages(source)?;
-    let mut tests = faun_frontend::lower_tests_to_barb_using(
+    let checked = faun_frontend::lower_tests_to_barb_using(
         source,
         &faun_driver::platform(target).with_debug(debug),
         &packages,
         Reporting::Each,
     )?;
+    let mut tests = report_warnings(checked, reports)?;
     let count = tests.expectations.len();
     if count == 0 {
         println!("no expectations");
@@ -273,7 +295,7 @@ fn test(
         .parse_output(&output.stdout)
         .map_err(Diagnostic::new)?;
     if !output.status.success() {
-        report_failures(&results.failed, color);
+        report_failures(&results.failed, reports.color);
         // Each record is printed as its expectation ends, so the one after the
         // last record is the one that stopped.
         let status = format!("the program ended with {}", output.status);
@@ -284,7 +306,7 @@ fn test(
             None => Diagnostic::new("the expectations stop the program").note(status),
         });
     }
-    report_summary(&results.failed, count, color)
+    report_summary(&results.failed, count, reports.color)
 }
 
 fn report_failures(failed: &[Failure<'_>], color: Color) {
@@ -399,7 +421,8 @@ fn emit(stage: Stage, source: &Path, target: &dyn Target) -> Result<(), Diagnost
         source,
         &faun_driver::platform(target),
         &resolve_packages(source)?,
-    )?;
+    )?
+    .output;
     let barb = faun_driver::optimize(barb, target);
     let machine = || faun_driver::lower_to_machine_ir(&barb, target);
     let text = match stage {

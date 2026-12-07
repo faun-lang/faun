@@ -1,0 +1,9 @@
+package {}
+
+export {square}
+
+square : Nat -> Nat
+square(side) -> (
+  perimeter = side * 4
+  side * side
+)

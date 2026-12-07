@@ -8,6 +8,7 @@ use crate::blessed::PreludeIds;
 use crate::diagnostic::{Diagnostic, Location, PassError};
 use crate::hir as h;
 use crate::host::HostIds;
+use crate::warnings::Warnings;
 use crate::{ModuleId, Source, SourceId, Sources, Symbols};
 
 #[derive(Debug)]
@@ -23,6 +24,7 @@ pub struct Context {
     pub prelude: PreludeIds,
     /// The host is absent while checking the standard package alone.
     pub host: Option<HostIds>,
+    pub(crate) warnings: Warnings,
 }
 
 impl Context {
@@ -42,6 +44,11 @@ impl Context {
     #[must_use]
     pub fn diagnostic(&self, module: ModuleId, span: Span, message: String) -> Diagnostic {
         Diagnostic::new(message).at(self.source(module), span)
+    }
+
+    pub(crate) fn take_warnings(&mut self) -> Vec<Diagnostic> {
+        std::mem::take(&mut self.warnings)
+            .into_diagnostics(&self.package, |module| self.source(module))
     }
 
     pub(crate) fn to_diagnostic(&self, error: PassError) -> Diagnostic {

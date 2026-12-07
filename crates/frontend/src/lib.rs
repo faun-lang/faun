@@ -12,6 +12,7 @@ use library::{Earlier, Library, LoadedWithLibrary};
 use modules::{LoadedProgram, Loader};
 use packages::Packages;
 use platform::DebugMode;
+use warnings::Warnings;
 
 pub mod ast;
 mod barb_lower;
@@ -53,6 +54,7 @@ pub mod symbol;
 mod test_uses;
 pub mod typed;
 mod unimported;
+mod warnings;
 
 pub use diagnostic::Diagnostic;
 pub use expectations::Reporting;
@@ -81,6 +83,13 @@ pub fn use_standard_snapshot(snapshot: &'static [u8]) {
     standard::set_snapshot(snapshot);
 }
 
+/// What compiling gives, with the warnings of the package's own modules.
+#[derive(Debug)]
+pub struct WithWarnings<T> {
+    pub output: T,
+    pub warnings: Vec<Diagnostic>,
+}
+
 #[derive(Debug)]
 pub enum Package {
     /// A library has no `main!`.
@@ -94,10 +103,11 @@ pub enum Package {
 /// # Errors
 /// Reports loading, resolution, checking or lowering errors.
 pub fn check_package(source: &Path, platform: &Platform) -> Result<Package, Diagnostic> {
-    check_package_using(source, platform, &Packages::default())
+    Ok(check_package_using(source, platform, &Packages::default())?.output)
 }
 
-/// Supplies [`check_package`] with resolved URL dependencies.
+/// Supplies [`check_package`] with resolved URL dependencies, and gives its
+/// warnings.
 ///
 /// # Errors
 /// Reports loading, resolution, checking or lowering errors.
@@ -105,7 +115,7 @@ pub fn check_package_using(
     source: &Path,
     platform: &Platform,
     packages: &Packages,
-) -> Result<Package, Diagnostic> {
+) -> Result<WithWarnings<Package>, Diagnostic> {
     check_package_from(source, platform, packages, standard::snapshot())
 }
 
@@ -114,7 +124,7 @@ fn check_package_from(
     platform: &Platform,
     packages: &Packages,
     snapshot: Option<&[u8]>,
-) -> Result<Package, Diagnostic> {
+) -> Result<WithWarnings<Package>, Diagnostic> {
     let LoadedWithLibrary {
         loaded,
         mut earlier,
@@ -135,10 +145,11 @@ fn check_package_from(
 /// # Errors
 /// Reports a missing `main!` or a frontend error.
 pub fn lower_to_barb(source: &Path, platform: &Platform) -> Result<barb::Program, Diagnostic> {
-    lower_to_barb_using(source, platform, &Packages::default())
+    Ok(lower_to_barb_using(source, platform, &Packages::default())?.output)
 }
 
-/// Supplies [`lower_to_barb`] with resolved URL dependencies.
+/// Supplies [`lower_to_barb`] with resolved URL dependencies, and gives its
+/// warnings.
 ///
 /// # Errors
 /// Reports a missing `main!` or a frontend error.
@@ -146,9 +157,13 @@ pub fn lower_to_barb_using(
     source: &Path,
     platform: &Platform,
     packages: &Packages,
-) -> Result<barb::Program, Diagnostic> {
-    match check_package_using(source, platform, packages)? {
-        Package::Application(barb) => Ok(*barb),
+) -> Result<WithWarnings<barb::Program>, Diagnostic> {
+    let WithWarnings { output, warnings } = check_package_using(source, platform, packages)?;
+    match output {
+        Package::Application(barb) => Ok(WithWarnings {
+            output: *barb,
+            warnings,
+        }),
         Package::Library => Err(Diagnostic::new("a library has no `main!` to build")
             .help("write `main! : Host -> []` and a clause `main!(host) -> ...`")),
     }
@@ -259,10 +274,13 @@ fn parse_comparison<'a>(units: &mut impl Iterator<Item = &'a str>) -> Option<Com
 /// # Errors
 /// Reports loading, resolution, checking or lowering errors.
 pub fn lower_tests_to_barb(source: &Path, platform: &Platform) -> Result<Tests, Diagnostic> {
-    lower_tests_to_barb_using(source, platform, &Packages::default(), Reporting::Failures)
+    let packages = Packages::default();
+    let reporting = Reporting::Failures;
+    Ok(lower_tests_to_barb_using(source, platform, &packages, reporting)?.output)
 }
 
-/// Builds the runner with resolved URL dependencies and a reporting mode.
+/// Builds the runner with resolved URL dependencies and a reporting mode, and
+/// gives the package's warnings.
 ///
 /// # Errors
 /// Reports loading, resolution, checking or lowering errors.
@@ -271,7 +289,7 @@ pub fn lower_tests_to_barb_using(
     platform: &Platform,
     packages: &Packages,
     reporting: Reporting,
-) -> Result<Tests, Diagnostic> {
+) -> Result<WithWarnings<Tests>, Diagnostic> {
     let LoadedWithLibrary {
         mut loaded,
         mut earlier,
@@ -289,12 +307,16 @@ pub fn lower_tests_to_barb_using(
         program,
         expectations,
     } = expectations::enter(program, &mut cx, &main, reporting);
-    let Package::Application(barb) = lower(program, cx, earlier, Some(&main), platform)? else {
+    let WithWarnings { output, warnings } = lower(program, cx, earlier, Some(&main), platform)?;
+    let Package::Application(barb) = output else {
         unreachable!("the expectations' runner is an application")
     };
-    Ok(Tests {
-        barb: *barb,
-        expectations,
+    Ok(WithWarnings {
+        output: Tests {
+            barb: *barb,
+            expectations,
+        },
+        warnings,
     })
 }
 
@@ -403,6 +425,7 @@ fn resolve_after(
     let host = host::HostIds::find_in(&loaded)?;
     let dbg = debug::written_as(&loaded, debug);
     let mut sites = std::mem::take(&mut earlier.sites);
+    let mut warnings = Warnings::default();
     let modules = earlier.resolution.resolve(resolve::ResolutionInput {
         modules: &loaded.modules,
         from: earlier.modules,
@@ -411,6 +434,7 @@ fn resolve_after(
         sources: &loaded.sources,
         symbols: &mut loaded.symbols,
         sites: &mut sites,
+        warnings: &mut warnings,
     })?;
     earlier.modules = loaded.modules.len();
     let mut cx = Context {
@@ -422,6 +446,7 @@ fn resolve_after(
         host_module: Some(loaded.host),
         prelude,
         host: Some(host),
+        warnings,
     };
     let mut program = hir::Program { modules };
     if let Some(dbg) = dbg {
@@ -440,7 +465,7 @@ fn lower(
     mut earlier: Earlier,
     main: Option<&Main>,
     platform: &Platform,
-) -> Result<Package, Diagnostic> {
+) -> Result<WithWarnings<Package>, Diagnostic> {
     checked_after(program, &mut cx, &mut earlier)?;
     let typed = earlier.typed;
     if let Some(main) = main {
@@ -452,12 +477,17 @@ fn lower(
     let program = callbacks::lower(program).map_err(to_diagnostic)?;
     linearity::check(&program, &typed, &cx, platform)?;
     let program = pattern_compile::compile(program, &cx).map_err(to_diagnostic)?;
-    if main.is_none() {
-        return Ok(Package::Library);
-    }
-    barb_lower::lower_package_to_barb(program, &cx, platform)
-        .map(|barb| Package::Application(Box::new(barb)))
-        .map_err(to_diagnostic)
+    let output = if main.is_some() {
+        let barb =
+            barb_lower::lower_package_to_barb(program, &cx, platform).map_err(to_diagnostic)?;
+        Package::Application(Box::new(barb))
+    } else {
+        Package::Library
+    };
+    Ok(WithWarnings {
+        output,
+        warnings: cx.take_warnings(),
+    })
 }
 
 /// Checks types and pattern coverage.

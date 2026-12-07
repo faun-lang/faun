@@ -1,7 +1,9 @@
+use crate::diagnostic::ModuleSite;
+
 use super::{
     Alternatives, BindingContext, ClauseResolver, HashMap, HashSet, ModuleSyntax, PassError,
-    PatternAlternatives, PatternContext, Rebinding, RebindingScope, ResolveError, Symbol,
-    equalities, error, h, names_bound, prepend_equalities, s,
+    PatternAlternatives, PatternContext, ResolveError, Symbol, UnusedBinding, Warning,
+    WrittenBinding, equalities, error, h, names_bound, prepend_equalities, s,
 };
 
 impl ClauseResolver<'_> {
@@ -155,40 +157,58 @@ impl ClauseResolver<'_> {
         }
         let local = self.fresh_local();
         self.locals.insert(spelling, local);
-        if self.binding_context == BindingContext::Binding {
-            self.rebound.push(Rebinding {
-                local,
-                span: name.0,
-                name: spelling,
-                scope: if self.nested > 0 {
-                    RebindingScope::Nested
-                } else {
-                    RebindingScope::Clause
-                },
-            });
-        }
+        let kind = if self.nested > 0 {
+            UnusedBinding::AgainInBranch
+        } else {
+            UnusedBinding::Again
+        };
+        self.record_binding(WrittenBinding {
+            local,
+            span: name.0,
+            name: spelling,
+            kind,
+        });
         h::Pattern::Bind(local)
     }
 
-    /// A branch's unused rebinding is lost when that branch ends.
-    pub(super) fn all_read(&self) -> Result<(), PassError> {
-        let Some(&Rebinding {
-            span, name, scope, ..
-        }) = self
-            .rebound
-            .iter()
-            .find(|binding| !self.read.contains(&binding.local))
-        else {
-            return Ok(());
-        };
-        Err(error(
-            self.module,
-            span,
-            ResolveError::UnreadBinding {
-                name: self.symbols.text(name).to_owned(),
-                scope,
-            },
-        ))
+    /// A parameter or a name in a test documents a shape, so only the names of
+    /// a line's `=` are recorded. A leading `_` marks a name as unused.
+    pub(super) fn record_binding(&mut self, binding: WrittenBinding) {
+        if self.binding_context == BindingContext::Binding
+            && !self.symbols.text(binding.name).starts_with('_')
+        {
+            self.bound.push(binding);
+        }
+    }
+
+    fn bound_whole(&mut self, local: h::LocalId, value: s::ExprId) {
+        if let Some(binding) = self.bound.last_mut()
+            && binding.local == local
+            && binding.kind == UnusedBinding::Part
+        {
+            binding.kind = if self.tree.is_effect_call(value, self.source) {
+                UnusedBinding::EffectResult
+            } else {
+                UnusedBinding::Whole
+            };
+        }
+    }
+
+    pub(super) fn warn_of_unused(&mut self) {
+        for binding in &self.bound {
+            if self.read.contains(&binding.local) {
+                continue;
+            }
+            let at = ModuleSite {
+                module: self.module,
+                span: binding.span,
+            };
+            let warning = Warning::UnusedBinding {
+                name: self.symbols.text(binding.name).to_owned(),
+                kind: binding.kind,
+            };
+            self.warnings.add(at, warning);
+        }
     }
 
     pub(super) const fn fresh_local(&mut self) -> h::LocalId {
@@ -309,6 +329,9 @@ impl ClauseResolver<'_> {
             };
             self.binding_context = BindingContext::Outside;
             self.shadowing = None;
+            if let Ok(h::Pattern::Bind(local)) = pattern {
+                self.bound_whole(local, value);
+            }
             bindings.push(h::Binding {
                 pattern: pattern?,
                 pattern_span,

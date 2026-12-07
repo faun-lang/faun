@@ -714,6 +714,22 @@ impl Tree {
         id
     }
 
+    /// Whether a line may discard this value: an effect call, with or without
+    /// `?`, or a `dbg` call, which writes its output under `--debug`.
+    #[must_use]
+    pub fn is_effect_call(&self, value: ExprId, source: &str) -> bool {
+        let mut called = self.bare(value);
+        while let ExprKind::Try(tried) = self[called].kind {
+            called = self.bare(tried);
+        }
+        match self[called].kind {
+            ExprKind::Call(head, _) => matches!(self[self.bare(head)].kind, ExprKind::Name(name)
+                if name.is_effect(source) || name.text(source) == "dbg"),
+            ExprKind::Method { name, .. } => name.is_effect(source),
+            _ => false,
+        }
+    }
+
     /// Whether a value on a line of its own continues with `{}` rather than
     /// being evaluated for its effect.
     #[must_use]

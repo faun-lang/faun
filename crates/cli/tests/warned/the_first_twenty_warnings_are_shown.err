@@ -1,0 +1,161 @@
+warning: this binding of `unread_1` is unused
+ --> the_first_twenty_warnings_are_shown.fn:3:3
+  |
+3 |   unread_1 = n
+  |   ^^^^^^^^
+  |
+  = help: remove the line, or name it `_unread_1`
+
+warning: this binding of `unread_2` is unused
+ --> the_first_twenty_warnings_are_shown.fn:4:3
+  |
+4 |   unread_2 = n
+  |   ^^^^^^^^
+  |
+  = help: remove the line, or name it `_unread_2`
+
+warning: this binding of `unread_3` is unused
+ --> the_first_twenty_warnings_are_shown.fn:5:3
+  |
+5 |   unread_3 = n
+  |   ^^^^^^^^
+  |
+  = help: remove the line, or name it `_unread_3`
+
+warning: this binding of `unread_4` is unused
+ --> the_first_twenty_warnings_are_shown.fn:6:3
+  |
+6 |   unread_4 = n
+  |   ^^^^^^^^
+  |
+  = help: remove the line, or name it `_unread_4`
+
+warning: this binding of `unread_5` is unused
+ --> the_first_twenty_warnings_are_shown.fn:7:3
+  |
+7 |   unread_5 = n
+  |   ^^^^^^^^
+  |
+  = help: remove the line, or name it `_unread_5`
+
+warning: this binding of `unread_6` is unused
+ --> the_first_twenty_warnings_are_shown.fn:8:3
+  |
+8 |   unread_6 = n
+  |   ^^^^^^^^
+  |
+  = help: remove the line, or name it `_unread_6`
+
+warning: this binding of `unread_7` is unused
+ --> the_first_twenty_warnings_are_shown.fn:9:3
+  |
+9 |   unread_7 = n
+  |   ^^^^^^^^
+  |
+  = help: remove the line, or name it `_unread_7`
+
+warning: this binding of `unread_8` is unused
+  --> the_first_twenty_warnings_are_shown.fn:10:3
+   |
+10 |   unread_8 = n
+   |   ^^^^^^^^
+   |
+   = help: remove the line, or name it `_unread_8`
+
+warning: this binding of `unread_9` is unused
+  --> the_first_twenty_warnings_are_shown.fn:11:3
+   |
+11 |   unread_9 = n
+   |   ^^^^^^^^
+   |
+   = help: remove the line, or name it `_unread_9`
+
+warning: this binding of `unread_10` is unused
+  --> the_first_twenty_warnings_are_shown.fn:12:3
+   |
+12 |   unread_10 = n
+   |   ^^^^^^^^^
+   |
+   = help: remove the line, or name it `_unread_10`
+
+warning: this binding of `unread_11` is unused
+  --> the_first_twenty_warnings_are_shown.fn:13:3
+   |
+13 |   unread_11 = n
+   |   ^^^^^^^^^
+   |
+   = help: remove the line, or name it `_unread_11`
+
+warning: this binding of `unread_12` is unused
+  --> the_first_twenty_warnings_are_shown.fn:14:3
+   |
+14 |   unread_12 = n
+   |   ^^^^^^^^^
+   |
+   = help: remove the line, or name it `_unread_12`
+
+warning: this binding of `unread_13` is unused
+  --> the_first_twenty_warnings_are_shown.fn:15:3
+   |
+15 |   unread_13 = n
+   |   ^^^^^^^^^
+   |
+   = help: remove the line, or name it `_unread_13`
+
+warning: this binding of `unread_14` is unused
+  --> the_first_twenty_warnings_are_shown.fn:16:3
+   |
+16 |   unread_14 = n
+   |   ^^^^^^^^^
+   |
+   = help: remove the line, or name it `_unread_14`
+
+warning: this binding of `unread_15` is unused
+  --> the_first_twenty_warnings_are_shown.fn:17:3
+   |
+17 |   unread_15 = n
+   |   ^^^^^^^^^
+   |
+   = help: remove the line, or name it `_unread_15`
+
+warning: this binding of `unread_16` is unused
+  --> the_first_twenty_warnings_are_shown.fn:18:3
+   |
+18 |   unread_16 = n
+   |   ^^^^^^^^^
+   |
+   = help: remove the line, or name it `_unread_16`
+
+warning: this binding of `unread_17` is unused
+  --> the_first_twenty_warnings_are_shown.fn:19:3
+   |
+19 |   unread_17 = n
+   |   ^^^^^^^^^
+   |
+   = help: remove the line, or name it `_unread_17`
+
+warning: this binding of `unread_18` is unused
+  --> the_first_twenty_warnings_are_shown.fn:20:3
+   |
+20 |   unread_18 = n
+   |   ^^^^^^^^^
+   |
+   = help: remove the line, or name it `_unread_18`
+
+warning: this binding of `unread_19` is unused
+  --> the_first_twenty_warnings_are_shown.fn:21:3
+   |
+21 |   unread_19 = n
+   |   ^^^^^^^^^
+   |
+   = help: remove the line, or name it `_unread_19`
+
+warning: this binding of `unread_20` is unused
+  --> the_first_twenty_warnings_are_shown.fn:22:3
+   |
+22 |   unread_20 = n
+   |   ^^^^^^^^^
+   |
+   = note: these are the first 20 of 21 warnings
+   = help: remove the line, or name it `_unread_20`
+

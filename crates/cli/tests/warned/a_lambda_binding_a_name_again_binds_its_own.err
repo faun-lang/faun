@@ -1,0 +1,16 @@
+warning: this binding of `doubled` is unused
+ --> a_lambda_binding_a_name_again_binds_its_own.fn:6:3
+  |
+6 |   doubled = xs.map(|x| (
+  |   ^^^^^^^
+  |
+  = help: remove the line, or name it `_doubled`
+
+warning: this binding of `total` is unused
+ --> a_lambda_binding_a_name_again_binds_its_own.fn:7:5
+  |
+7 |     total = total + x
+  |     ^^^^^ bound again here
+  |
+  = help: bind the branch result to keep the new value: `total = if … then … else total`
+

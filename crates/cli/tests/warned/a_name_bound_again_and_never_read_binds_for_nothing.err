@@ -1,7 +1,8 @@
-error: this binding of `total` is unused
+warning: this binding of `total` is unused
  --> a_name_bound_again_and_never_read_binds_for_nothing.fn:6:3
   |
 6 |   total = total + 1
   |   ^^^^^ bound again here
   |
   = help: read `total` after this line, or remove the binding
+

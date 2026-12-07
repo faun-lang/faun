@@ -232,7 +232,8 @@ standard words above.
   setup is a function with a name.
 - Many cases of one behaviour are a table, not many functions.
 - A program the compiler must reject goes in `crates/cli/tests/refused`,
-  with the message it must give beside it.
+  with the message it must give beside it. One it must warn of goes in
+  `crates/cli/tests/warned`.
 
 ## Error messages
 

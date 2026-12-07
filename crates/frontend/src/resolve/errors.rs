@@ -4,7 +4,7 @@
 //! [`Unplaced`] is the only place that writes sentences, so the wording of
 //! the whole stage is read and edited here, by `notes/diagnostics.md`.
 
-use super::{ALIAS_PARTS, Advised, RebindingScope, UnimportedMember, Unplaced, counted, given};
+use super::{ALIAS_PARTS, Advised, UnimportedMember, Unplaced, counted, given};
 
 pub(super) enum ResolveError {
     Unknown {
@@ -59,10 +59,6 @@ pub(super) enum ResolveError {
     },
     ConditionalAssignment {
         name: String,
-    },
-    UnreadBinding {
-        name: String,
-        scope: RebindingScope,
     },
     UnevenAlternatives {
         name: String,
@@ -294,19 +290,6 @@ impl From<ResolveError> for Unplaced {
                 Self::from(format!("this assignment to `{name}` might not execute"))
                     .label("this is in a condition, or the right of `&` or `|`")
                     .help(format!("assign `{name}` on its own line"))
-            }
-            E::UnreadBinding { name, scope } => {
-                let help = match scope {
-                    RebindingScope::Nested => format!(
-                        "bind the branch result to keep the new value: `{name} = if … then … else {name}`"
-                    ),
-                    RebindingScope::Clause => {
-                        format!("read `{name}` after this line, or remove the binding")
-                    }
-                };
-                Self::from(format!("this binding of `{name}` is unused"))
-                    .label("bound again here")
-                    .help(help)
             }
             E::UnevenAlternatives { name } => Self::from(uneven(&name)),
             E::UngroupedAlternatives {

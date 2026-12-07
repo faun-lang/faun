@@ -1,7 +1,8 @@
-error: this binding of `n` is unused
+warning: this binding of `n` is unused
  --> a_name_bound_again_in_a_branch_is_gone_after_it.fn:7:22
   |
 7 |   if n > limit then (n = limit) else {}
   |                      ^ bound again here
   |
   = help: bind the branch result to keep the new value: `n = if … then … else n`
+

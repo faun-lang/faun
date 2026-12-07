@@ -50,6 +50,11 @@ name (`` type `Color` ``), or `this` or `these` and a noun ("this
 binding"). It is never the language in general, so not "a binding
 cannot …".
 
+A warning is built from the same parts and sentences, and starts with
+`warning` in place of `error`. Its help gives the spelling that keeps the
+code as it is, such as a leading `_`. [Warnings and lints](lints.md) says
+what deserves one.
+
 ## Grammar
 
 1. **Present tense, third person.** Never "I", "we" or "you". The one
@@ -113,11 +118,12 @@ it the expression or the definition the pass was reading.
 
 A stage reports an enum of facts, and one file beside it turns them into
 sentences. `resolve/errors.rs` is the pattern to copy. Convert another
-stage when its messages are next reworded.
+stage when its messages are next reworded. Every stage's warnings are in
+`warnings.rs`: a stage adds one and goes on.
 
 Each rejected program in `crates/cli/tests/refused` has an `.err` file
 with its whole output. Those whose syntax is wrong are in
-`refused_syntax`. Run `just bless` to rewrite them, then read the diff
+`refused_syntax`, and those accepted with warnings in `warned`. Run `just bless` to rewrite them, then read the diff
 aloud. A test checks the rules a machine can: person, capitals, full stops
 and the words no message needs.
 

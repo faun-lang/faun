@@ -123,8 +123,8 @@ x86-64 Linux, under wasmtime and on the 6502.
   `dbg` is told that the name is taken, where it is written, rather than,
   with no place, that its scope binds `dbg` twice.
 - Whether a build without `--debug` should say how many `dbg`s it took out,
-  and that `--debug` writes them. The compiler has no warnings
-  ([lints](../lints.md)), so this would be its first.
+  and that `--debug` writes them. A [warning](../lints.md) for each `dbg`
+  left in would say so.
 
 ## Rationale
 
@@ -170,7 +170,7 @@ programmer time only when it was expected to.
 
 A `dbg` left in a program costs nothing without `--debug`, so a build
 without it need not reject one. That a `dbg` should not be left in is a
-lint's to say ([lints](../lints.md)).
+[warning's](../lints.md) to say.
 
 ## Related
 
