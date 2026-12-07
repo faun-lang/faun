@@ -132,6 +132,7 @@ pub(super) struct Recognised {
     pub rotations: Vec<Option<super::Rotation>>,
     /// The count of a word's bits a definition evaluates.
     pub counts: Vec<Option<super::BitCount>>,
+    pub tags: Vec<Option<super::TagConversion>>,
 }
 
 impl Recognised {
@@ -143,6 +144,7 @@ impl Recognised {
             floats: vec![None; functions],
             rotations: vec![None; functions],
             counts: vec![None; functions],
+            tags: vec![None; functions],
         }
     }
 
@@ -154,6 +156,7 @@ impl Recognised {
             || self.floats[id.index()].is_some()
             || self.rotations[id.index()].is_some()
             || self.counts[id.index()].is_some()
+            || self.tags[id.index()].is_some()
     }
 
     /// The first definition recognized as `operation` over `params`,
@@ -246,6 +249,13 @@ impl Facts {
         let count = self.recognised.counts.get(id.index()).copied().flatten()?;
         let high = self.parameter_bounds(id).first()?.high?;
         (count.bits == 64 || high < (1u64 << count.bits)).then_some(count)
+    }
+
+    /// How `id` turns an enumeration into numbers, or numbers into one,
+    /// where each constructor stands for its own place.
+    #[must_use]
+    pub fn tag_conversion(&self, id: FnId) -> Option<super::TagConversion> {
+        self.recognised.tags.get(id.index()).copied().flatten()
     }
 
     /// The IEEE 754 operation `id`'s code is recognized as: a result a

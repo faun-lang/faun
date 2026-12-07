@@ -521,3 +521,104 @@ fn recognizes_every_float_operation() {
         }
     }
 }
+
+/// The conversions of a program naming `cases` in turn, the last also what
+/// a number past them all becomes.
+fn tag_conversions(name: &str, cases: &[(&str, u32)]) -> Vec<barb::TagConversion> {
+    let (mut index, mut at) = (String::new(), String::new());
+    for (case, number) in cases {
+        writeln!(index, "index({case}) -> {number}").unwrap();
+        writeln!(at, "at({number}) -> {case}").unwrap();
+    }
+    let source = format!(
+        r"
+Note : [A, B, C, D, E, F, G, H]
+
+index : Note -> Nat
+{index}
+at : Nat -> Note
+{at}at(_) -> H
+
+main!(host) -> host.exit!(U8.of_nat(index(at(host.args.len())) + index(at(host.args.len() + 3))))
+"
+    );
+    let optimized = optimize_package(&Package::new(name, &source));
+    let (program, facts) = (optimized.program(), optimized.facts());
+    program
+        .function_ids()
+        .filter_map(|id| facts.tag_conversion(id))
+        .collect()
+}
+
+#[test]
+fn recognizes_cases_numbered_in_order() {
+    let mut cases: Vec<_> = ["A", "B", "C", "D", "E", "F", "G", "H"]
+        .into_iter()
+        .zip(0..)
+        .collect();
+    let found = tag_conversions("notes-in-order", &cases);
+    let (number, constructor) = (
+        barb::TagConversion::Number,
+        barb::TagConversion::Constructor { named: 8, past: 7 },
+    );
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(
+        found.contains(&number) && found.contains(&constructor),
+        "{found:?}"
+    );
+    (cases[2].1, cases[3].1) = (3, 2);
+    assert_eq!(tag_conversions("notes-out-of-order", &cases), []);
+}
+
+const WILDCARDS: &str = r#"
+Note : [A, B, C, D, E, F, G, H]
+
+at : Nat -> Note
+at(0) -> A
+at(1) -> B
+at(2) -> C
+at(3) -> D
+at(4) -> E
+at(5) -> F
+at(6) -> G
+at(_) -> H
+
+index : Note -> Nat
+index(A) -> 0
+index(B) -> 1
+index(C) -> 2
+index(D) -> 3
+index(E) -> 4
+index(F) -> 5
+index(G) -> 6
+index(H) -> 7
+
+named : Note -> Nat
+named(C) -> 100
+named(G) -> 200
+named(_) -> 300
+
+weighed : Note -> Nat
+weighed(C) -> 100
+weighed(G) -> 200
+weighed(other) -> index(other) * 3 + 1
+
+main!(host) -> (
+  from = host.args.len()
+  host.println!("${List.range(9).map(|n| named(at(from + n - 1)))} ${List.range(9).map(|n| weighed(at(from + n - 1)))}")
+  host.exit!(0)
+)
+"#;
+
+/// Arms a wildcard stands for are one, but not where they differ by which
+/// case each knows it is of.
+#[test]
+fn wildcard_arms_keep_their_cases() {
+    let package = Package::new("wildcard-arms", WILDCARDS);
+    let ran = support::faun(&["run"], &package.entry(), &[], b"");
+    assert_eq!(ran.status, Some(0), "{}", ran.stderr);
+    assert_eq!(
+        ran.stdout.trim(),
+        "[300, 300, 100, 300, 300, 300, 200, 300, 300] [1, 4, 100, 10, 13, 16, 200, 22, 22]"
+    );
+}
