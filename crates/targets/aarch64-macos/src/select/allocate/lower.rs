@@ -1463,7 +1463,7 @@ impl<'a> Lowering<'a> {
                 self.asm.mov_imm(Reg::x(5), 0);
                 self.syscall_with_errno(SYS_MMAP);
             }
-            (Opcode::ArgumentCount | Opcode::ArgumentVector, Immediate::Data(slot)) => {
+            (Opcode::ArgumentCount | Opcode::ArgumentArray, Immediate::Data(slot)) => {
                 let dst = result()?;
                 self.asm.data_address(dst, slot);
                 let offset = if inst.opcode == Opcode::ArgumentCount {

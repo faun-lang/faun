@@ -56,11 +56,11 @@ pub(super) fn provided(
     Ok(())
 }
 
-/// What Barb is told of the target `routines` describe, for `program`:
-/// what each routine it answers for answers, what it hands the entry, how
-/// wide its word is, and how long a list can be there.
+/// What Barb is told of the target `routines` describe:
+/// what each routine it answers for answers, how wide its word is, and how long
+/// a list can be there.
 #[must_use]
-pub fn barb_target(program: &barb::Program, routines: &Routines) -> barb::Target {
+pub fn barb_target(routines: &Routines) -> barb::Target {
     barb::Target {
         word: routines.word(),
         longest: routines.length().high.unwrap_or(u64::MAX),
@@ -73,7 +73,6 @@ pub fn barb_target(program: &barb::Program, routines: &Routines) -> barb::Target
                 })
             })
             .collect(),
-        entry: entry_parameter_bounds(program, routines, program.entry()),
     }
 }
 
@@ -101,89 +100,6 @@ const BYTE: barb::Bounds = barb::Bounds {
     low: 0,
     high: Some(255),
 };
-
-/// What the entry is passed, by parameter. A startup value is named, as a
-/// parameter of the entry or a field of a type the entry is passed, through
-/// wrappers and products, and holds what the target's startup table says;
-/// the arguments are strings of bytes the target passed over, so their
-/// bytes are bytes.
-fn entry_parameter_bounds(
-    program: &barb::Program,
-    routines: &Routines,
-    entry: barb::FnId,
-) -> Vec<barb::ExternalValueBounds> {
-    let mut seen = vec![false; program.types().len()];
-    program
-        .parameter_names(entry)
-        .zip(program.params(entry))
-        .map(|(name, &ty)| startup_value_bounds(program, routines, Some(name), ty, &mut seen))
-        .collect()
-}
-
-/// What a value of `ty` the target hands the entry holds, named `name`.
-fn startup_value_bounds(
-    program: &barb::Program,
-    routines: &Routines,
-    name: Option<&str>,
-    ty: barb::TypeId,
-    seen: &mut Vec<bool>,
-) -> barb::ExternalValueBounds {
-    if let Some(name) = name {
-        if let Some(bounds) = startup(program, routines, name, ty) {
-            return barb::ExternalValueBounds::Natural(bounds);
-        }
-        if name == "passed"
-            && let barb::TypeShape::Sequence { element, .. } = barb::type_shape(program, ty)
-            && byte_places(program, element).is_some()
-        {
-            let bytes = barb::ExternalValueBounds::Elements(Box::new(
-                barb::ExternalValueBounds::Natural(BYTE),
-            ));
-            return barb::ExternalValueBounds::Elements(Box::new(bytes));
-        }
-    }
-    // A wrapper whose field has no name is what the field around it is.
-    let (constructor, around) = match barb::type_shape(program, ty) {
-        barb::TypeShape::Wrapper { constructor, .. } => (constructor, name),
-        barb::TypeShape::Product { constructor } => (constructor, None),
-        _ => return barb::ExternalValueBounds::Anything,
-    };
-    // A record reaching itself through records alone holds nothing more
-    // the second time round.
-    if std::mem::replace(&mut seen[ty.index()], true) {
-        return barb::ExternalValueBounds::Anything;
-    }
-    let fields = program
-        .fields(constructor)
-        .to_vec()
-        .into_iter()
-        .enumerate()
-        .map(|(at, field)| {
-            let name = program.field_name(constructor, at).or(around);
-            startup_value_bounds(program, routines, name, field, seen)
-        })
-        .collect();
-    seen[ty.index()] = false;
-    barb::ExternalValueBounds::Fields(fields)
-}
-
-/// What the startup value named `name` holds, where the target produces one
-/// and `ty` is a number.
-fn startup(
-    program: &barb::Program,
-    routines: &Routines,
-    name: &str,
-    ty: barb::TypeId,
-) -> Option<barb::Bounds> {
-    let natural = matches!(
-        barb::type_shape(program, ty),
-        barb::TypeShape::Natural { .. }
-    );
-    routines
-        .startup(name)
-        .filter(|_| natural)
-        .map(crate::platform::Startup::bounds)
-}
 
 /// Each leaf's name, for a value of `ty` held as `carried`: the name of the
 /// field it is held in, reading through wrappers and flat products, where a
@@ -275,45 +191,6 @@ pub(super) fn byte_element(
         .unwrap_or(Class::fixed(8))
 }
 
-/// The class each byte of the strings the entry is passed as `args` is held
-/// at. They are the element of the sequence a field of that name holds,
-/// read through wrappers and records as the entry's parameters are named: a
-/// program may hold other sequences of numbers, so the strings are found by
-/// where they are passed, not by their shape. A byte, where it holds none.
-pub(super) fn argument_bytes(
-    program: &barb::Program,
-    facts: &barb::Facts,
-    entry: barb::FnId,
-    carries: &[Storage],
-) -> Class {
-    pub(super) fn within(
-        program: &barb::Program,
-        ty: barb::TypeId,
-        name: &str,
-    ) -> Option<barb::TypeId> {
-        let (ty, name) = unwrapped(program, ty, name);
-        match barb::type_shape(program, ty) {
-            barb::TypeShape::Sequence { element, .. } if name == "passed" => Some(element),
-            barb::TypeShape::Product { constructor } => (0..program.fields(constructor).len())
-                .find_map(|at| {
-                    let field = program.field_name(constructor, at)?;
-                    within(program, program.fields(constructor)[at], field)
-                }),
-            _ => None,
-        }
-    }
-    program
-        .params(entry)
-        .iter()
-        .find_map(|&ty| within(program, ty, ""))
-        .filter(|&strings| {
-            peeled(program, strings).is_some_and(|lowered| carries[lowered.index()] == Storage::Seq)
-        })
-        .map_or(Class::fixed(8), |strings| {
-            byte_element(program, facts, carries, strings)
-        })
-}
-
 pub(super) fn byte_shaped(program: &barb::Program, id: barb::TypeId) -> bool {
     let Some(id) = peeled(program, id) else {
         return false;
@@ -327,30 +204,6 @@ pub(super) fn byte_shaped(program: &barb::Program, id: barb::TypeId) -> bool {
             barb::TypeShape::Natural { .. }
         )
     })
-}
-
-/// Where a byte string's bytes are held, where its element is a type of its
-/// own around a number: that type's field, and the sequence's element field.
-/// A value of a byte type is a byte wherever it was built, so saying so of
-/// every one is saying nothing false.
-fn byte_places(program: &barb::Program, id: barb::TypeId) -> Option<[(barb::CtorId, usize); 2]> {
-    let barb::TypeShape::Sequence {
-        element,
-        push,
-        recursive,
-        ..
-    } = barb::type_shape(program, peeled(program, id)?)
-    else {
-        return None;
-    };
-    let barb::TypeShape::Wrapper { constructor, field } = barb::type_shape(program, element) else {
-        return None;
-    };
-    matches!(
-        barb::type_shape(program, peeled(program, field)?),
-        barb::TypeShape::Natural { .. }
-    )
-    .then_some([(constructor, 0), (push, usize::from(recursive == 0))])
 }
 
 /// Read through one-field products. Bounded by the declared types, so a

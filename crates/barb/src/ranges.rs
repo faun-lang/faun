@@ -96,7 +96,6 @@ const fn anything(bounds: Option<Bounds>) -> Bounds {
 pub(crate) struct Assumed {
     /// Routine bounds are indexed by routine name through the declaration.
     pub routines: Vec<super::RoutineBounds>,
-    pub entry: Vec<ExternalValueBounds>,
     pub length: Option<Bounds>,
     /// A target can bound forwarded lengths to retain headroom for arithmetic
     /// in a word.
@@ -125,10 +124,6 @@ impl Assumed {
             .find(|routine| routine.name == name)
             .map_or(&ExternalValueBounds::Anything, |routine| &routine.result);
         ExternalResult { bounds, name }
-    }
-
-    pub(super) fn entry_parameter(&self, at: usize) -> &ExternalValueBounds {
-        self.entry.get(at).unwrap_or(&ExternalValueBounds::Anything)
     }
 }
 

@@ -20,7 +20,7 @@ pub mod targets;
 /// mistake.
 #[must_use]
 pub fn optimize(program: barb::Program, routines: &platform::Routines) -> barb::Optimized {
-    let target = ir::barb_target(&program, routines);
+    let target = ir::barb_target(routines);
     barb::optimize(program, &target)
 }
 
@@ -35,25 +35,9 @@ pub fn lower_to_machine_ir(
     program: &barb::Optimized,
     routines: &platform::Routines,
 ) -> Result<ir::Program, String> {
-    let prepared = ir::Prepared::new(program, routines);
-    let lowered = spread(prepared.build_with_arguments()?, routines);
+    let lowered = spread(ir::lower(program, routines)?, routines);
     ir::validate(&lowered)?;
-    let optimized = ir::optimize(&lowered);
-    // A program that reads only how many arguments it has keeps no call
-    // making them a list, and is lowered again without one, so that what
-    // it holds is what it would have held counting them.
-    let argument_builder_index = optimized
-        .functions()
-        .iter()
-        .position(|function| optimized.name(function.name) == ir::BUILD_ARGUMENTS);
-    if let Some(argument_builder_index) = argument_builder_index
-        && !optimized.calls(ir::FunctionId::at(argument_builder_index))
-    {
-        let counted = spread(prepared.counted()?, routines);
-        ir::validate(&counted)?;
-        return Ok(ir::optimize(&counted));
-    }
-    Ok(optimized)
+    Ok(ir::optimize(&lowered))
 }
 
 /// [`lower_to_machine_ir`], for a Barb program built by hand and optimized

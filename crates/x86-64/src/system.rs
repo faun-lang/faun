@@ -3,8 +3,7 @@ use crate::machine::Reg;
 
 /// What the operating system does for a program, as code.
 ///
-/// A program starts as Linux starts one, with the argument count at `rsp` and
-/// the arguments' addresses above it. An operation finds its operands in the
+/// `rbx` is the system's, and no program changes it. An operation finds its operands in the
 /// registers Linux's system calls take and leaves its result in `rax`. It
 /// changes no other register but `rcx` and `r11`, unless its [`Operation`]
 /// says so.
@@ -13,9 +12,8 @@ pub trait System {
     /// returns a word, for [`Operation::Numbered`].
     fn number(&self, routine: &str) -> Option<u64>;
 
-    /// Writes what runs before the program. Returns how many bytes it leaves
-    /// on the stack below the argument count.
-    fn start(&mut self, uses: ProgramUses, out: &mut Emitter) -> u32;
+    /// Writes what runs before the program.
+    fn start(&mut self, uses: ProgramUses, out: &mut Emitter);
 
     fn perform(&mut self, operation: Operation, out: &mut Emitter);
 
@@ -27,12 +25,7 @@ pub trait System {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each says whether the program needs one thing at its start"
-)]
 pub struct ProgramUses {
-    pub arguments: bool,
     pub clock: bool,
     /// Only recursion can run out of stack.
     pub recursion: bool,

@@ -72,10 +72,7 @@ pub(crate) fn unoptimized(text: &str, target: &dyn Target) -> Result<Program, St
     fs::remove_dir_all(dir).expect("the scratch source to go");
     let barb = barb?;
     let routines = target.routines();
-    let built = barb::test_support::unoptimized(
-        barb.clone(),
-        &faun_core::ir::barb_target(&barb, &routines),
-    );
+    let built = barb::test_support::unoptimized(barb, &faun_core::ir::barb_target(&routines));
     faun_driver::lower_to_machine_ir(&built, target).map_err(String::from)
 }
 

@@ -102,13 +102,10 @@ struct Lowering<'a> {
     system: &'a mut dyn System,
     block_labels: Vec<Label>,
     function_labels: Vec<Option<Label>>,
-    argument_count_in_rbx: bool,
     /// Frame pointers let a profiler walk the stack. The entry pushes none:
     /// the system starts a program with `rbp` zero, which ends the chain, and
     /// the entry never holds anything else there.
     frame_pointers: FramePointers,
-    /// These bytes lie above the entry's frame and below the argument count.
-    start_stack_bytes: u32,
     pending_condition: Option<(VReg, Condition)>,
     exit_epilogue: Option<Label>,
     final_block: Option<BlockId>,
@@ -212,9 +209,7 @@ impl<'a> Lowering<'a> {
             system,
             block_labels,
             function_labels,
-            argument_count_in_rbx: false,
             frame_pointers: FramePointers::Omitted,
-            start_stack_bytes: 0,
             pending_condition: None,
             exit_epilogue: None,
             final_block: None,
@@ -241,7 +236,7 @@ impl<'a> Lowering<'a> {
             Favour::Size => vec![true; self.selected.blocks.len()],
         };
         let uses = self.program_uses();
-        self.start_stack_bytes = self.system.start(uses, &mut self.out);
+        self.system.start(uses, &mut self.out);
         let mut starts = vec![None; self.selected.blocks.len()];
         for function in self.selected.functions.iter().rev() {
             starts[function.entry.index()] = Some(*function);
@@ -292,7 +287,6 @@ impl<'a> Lowering<'a> {
             })
         };
         ProgramUses {
-            arguments: uses(&[Opcode::ArgumentCount, Opcode::ArgumentVector]),
             clock: uses(&[Opcode::Clock]),
             recursion: self.can_recurse(),
             writes: uses(&[Opcode::Write, Opcode::WriteFd]),
@@ -328,9 +322,6 @@ impl<'a> Lowering<'a> {
     }
 
     fn enter_function(&mut self, function: FunctionId, entry: FunctionId) {
-        if function == entry && self.argument_count_in_rbx {
-            self.out.asm.load_stack(Reg::Rbx, self.start_stack_bytes);
-        }
         if self.frame_pointers == FramePointers::Kept && function != entry {
             self.out.asm.push_reg(Reg::Rbp);
             self.out
@@ -349,12 +340,6 @@ impl<'a> Lowering<'a> {
     }
 
     fn configure_program(&mut self, entry: FunctionId) {
-        self.argument_count_in_rbx = self.liveness.blocks.iter().any(|layout| {
-            self.selected.blocks[layout.block].owner != entry
-                && layout.instructions.iter().any(|points| {
-                    self.selected.instructions[points.instruction].opcode == Opcode::ArgumentCount
-                })
-        });
         let exits = self
             .selected
             .instructions
@@ -1141,36 +1126,6 @@ impl<'a> Lowering<'a> {
             (Opcode::Digits, Immediate::Run(run)) => {
                 crate::runs::emit(&mut self.out.asm, run);
                 self.out.forget_all();
-            }
-            (Opcode::ArgumentCount, Immediate::None) => {
-                let dst = result()?;
-                if self.argument_count_in_rbx {
-                    self.out.mov_reg(dst, Reg::Rbx, RegisterWidth::Word);
-                } else {
-                    let owner = self.owner_at(points.late);
-                    let displacement = self
-                        .frame(owner)
-                        .checked_mul(8)
-                        .and_then(|bytes| bytes.checked_add(self.start_stack_bytes))
-                        .ok_or_else(|| "x86 entry frame displacement overflows".to_owned())?;
-                    self.out.asm.load_stack(dst, displacement);
-                    self.out.forget(dst);
-                }
-            }
-            (Opcode::ArgumentVector, Immediate::None) => {
-                // The count lies just above the entry's frame and what the
-                // start left, and the argument addresses lie just above it.
-                let dst = result()?;
-                let owner = self.owner_at(points.late);
-                let displacement = self
-                    .frame(owner)
-                    .checked_mul(8)
-                    .and_then(|bytes| bytes.checked_add(self.start_stack_bytes + 8))
-                    .ok_or_else(|| "x86 entry frame displacement overflows".to_owned())?;
-                self.out.mov_reg(dst, Reg::Rsp, RegisterWidth::Word);
-                self.out.materialize(Reg::Rcx, u64::from(displacement));
-                self.out.asm.alu(Alu::Add, dst, Reg::Rcx, 64);
-                self.out.forget(dst);
             }
             (opcode, immediate) => {
                 let operation = match (opcode, immediate) {

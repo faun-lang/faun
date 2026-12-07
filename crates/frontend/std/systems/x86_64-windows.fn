@@ -9,7 +9,7 @@
 import hosts.common {Mode.*, OpenError, ReadError, WriteError, CloseError}
 import hosts.windows {located, utf8_lossy}
 
-export {Handle, input, output, errors, longest_read, outcome, is_passing, open!, path, flags, rights, exit!, stop, command_line, random!, clock!, sleep!, open_error, read_error, write_error, close_error}
+export {Handle, input, output, errors, longest_read, outcome, is_passing, open!, path, flags, rights, exit!, stop, command_unit, random!, clock!, sleep!, open_error, read_error, write_error, close_error}
 
 # Something open, by Windows's number for it, until it is closed.
 Handle : [Handle(U32)].(
@@ -63,8 +63,9 @@ clock! : Nat -> U64
 sleep! : (Nat, U64) -> Nat
 exit! : U8 -> []
 
-# The program's whole command line, in UTF-16.
-command_line : Nat -> (List(U8), Nat)
+# The unit at a place in the program's command line, which is in UTF-16 and ends
+# with a zero. Nothing checks the place.
+command_unit : Nat -> U16
 
 # End the program with status one after writing these bytes on standard
 # error, as running out of memory would. It is pure, for code that is and has

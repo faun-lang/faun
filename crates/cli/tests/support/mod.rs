@@ -202,7 +202,7 @@ pub(crate) struct Exited {
     pub(crate) written: String,
 }
 
-/// The program at `entry` receives an `argc` of one.
+/// The program at `entry` is run with its name alone.
 pub(crate) fn run_file(entry: &std::path::Path, input: &[u8]) -> Exited {
     run_with_failing_writes(entry, input, None)
 }
@@ -538,18 +538,11 @@ fn try_run_spending(
     let mut prepared = X86_64Linux
         .prepare(&machine)
         .unwrap_or_else(|error| panic!("{error}"));
-    let argv = place_arguments(&mut prepared);
-    let main = prepared.entry();
-    // The entry takes each only where the program reads it.
-    let arguments: Vec<BigUint> = prepared
-        .parameter_names(main)
-        .map(|name| if name == "argc" { 1 } else { argv })
-        .map(BigUint::from)
-        .collect();
+    streams.arguments = place_arguments(&mut prepared);
     let evaluation = evaluate::evaluate(
         &prepared,
-        main,
-        &arguments,
+        prepared.entry(),
+        &[],
         evaluate::Config {
             fuel,
             ..evaluate::Config::default()
@@ -572,6 +565,8 @@ impl Drop for Package {
 /// A host that returns as Linux does: a count or a descriptor, or `-errno`.
 #[derive(Default)]
 struct Streams {
+    /// Where the address of the one argument is.
+    arguments: u64,
     input: std::collections::VecDeque<u8>,
     output: Vec<u8>,
     errno: Option<u64>,
@@ -721,6 +716,8 @@ impl Host for Streams {
                 self.open(&name, word(&args[2]))
             }
             "close!" => self.close(word(&args[0])),
+            "argument_count" => Ok(1),
+            "argument_array" => Ok(self.arguments),
             _ => return Err(Error::Host(name.to_owned())),
         };
         Ok(HostResult::Return(vec![BigUint::from(

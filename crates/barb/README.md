@@ -295,12 +295,11 @@ target, and optimizes it:
 4. `Optimized::render` shows the program with its facts; `faun emit barb`
    prints it from the command line.
 
-A `Target` says four things, and nothing else of the target is read:
+A `Target` says three things, and nothing else of the target is read:
 
 | Field      | Says                                                           |
 | ---------- | -------------------------------------------------------------- |
 | `routines` | a `RoutineBounds` per routine, with its name and result bounds |
-| `entry`    | one `ExternalValueBounds` per entry parameter                  |
 | `longest`  | the most elements any list can hold                            |
 | `word`     | how many bits a machine word holds                             |
 
@@ -308,9 +307,7 @@ An `ExternalValueBounds` follows the value's type. Use `Natural(bounds)`
 for numbers, `Fields` for records or wrappers, `Elements` for sequences,
 and `Anything` for unknown bounds. Bounds may apply through a wrapper.
 For example, `read!` returns `(List(U8), Nat)`, which the target describes
-as `Fields([Elements(Natural(0..=255)), Natural(word)])`. The entry receives
-a `Host` with `args: List(Str)`, described as
-`Fields([Elements(Elements(Natural(0..=255)))])`. Range analysis combines
+as `Fields([Elements(Natural(0..=255)), Natural(word)])`. Range analysis combines
 these external bounds with bounds from every use of a constructor in the
 program. If the declared type and the external bounds disagree, optimization
 panics with the routine's name.
@@ -324,9 +321,8 @@ written over what follows it. Every target has a word; a table of routines
 no target has given one, as a test's is, is a 64-bit machine's in the
 machine tier and in Barb alike.
 
-The machine tier builds a `Target` from its routine contracts and the
-startup values its targets hand the entry (`faun_core::ir::barb_target`),
-so no bound is written twice.
+The machine tier builds a `Target` from its routine contracts
+(`faun_core::ir::barb_target`), so no bound is written twice.
 
 Barb is its own crate, `faun-barb`, read as `barb`, so what crosses the
 boundary is exactly what is `pub` here. The frontend depends on it to build

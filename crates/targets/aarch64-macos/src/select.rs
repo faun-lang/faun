@@ -144,8 +144,9 @@ pub(crate) enum Opcode {
     Sleep,
     Exit,
     Grow,
+    /// These read what the start kept in the word its immediate names.
     ArgumentCount,
-    ArgumentVector,
+    ArgumentArray,
     ReadByte,
     /// Passes up to six words in x0 to x5 to the system call its immediate
     /// numbers, and returns the kernel's result or `-errno`.
@@ -763,7 +764,7 @@ pub(crate) fn select(source: &Program, arguments: Option<DataId>) -> Result<Sele
         };
         let params = source.values(source.region(body).params);
         let first = if source_id == entry {
-            selector.program_entry(owner_of(source_id), params)?
+            selector.block(owner_of(source_id), &[])
         } else {
             selector.function_entry(owner_of(source_id), params)?
         };
@@ -798,20 +799,6 @@ pub(crate) fn select(source: &Program, arguments: Option<DataId>) -> Result<Sele
 }
 
 impl Selector<'_> {
-    fn program_entry(&mut self, owner: Owner, params: &[ValueId]) -> Result<BlockId, String> {
-        let block = self.block(owner, &[]);
-        for (&value, opcode) in params
-            .iter()
-            .zip([Opcode::ArgumentCount, Opcode::ArgumentVector])
-        {
-            let slot = self
-                .arguments
-                .ok_or_else(|| "aarch64 entry reads arguments nothing kept".to_owned())?;
-            self.emit(block, opcode, Some(value), &[], Immediate::Data(slot));
-        }
-        Ok(block)
-    }
-
     fn function_entry(&mut self, owner: Owner, params: &[ValueId]) -> Result<BlockId, String> {
         let registers = params.len().min(ARG_COUNT);
         let block = self.block(owner, &params[..registers]);
@@ -1437,6 +1424,19 @@ impl Selector<'_> {
                             "read_byte!" => Opcode::ReadByte,
                             "epoll_ctl!" => Opcode::PollerChange,
                             "epoll_wait!" => Opcode::PollerWait,
+                            name @ ("argument_count" | "argument_array") => {
+                                let opcode = if name == "argument_count" {
+                                    Opcode::ArgumentCount
+                                } else {
+                                    Opcode::ArgumentArray
+                                };
+                                let slot = self
+                                    .arguments
+                                    .ok_or_else(|| "aarch64 kept no arguments".to_owned())?;
+                                let result = results.first().copied();
+                                self.emit(block, opcode, result, &[], Immediate::Data(slot));
+                                continue;
+                            }
                             other if let Some(number) = syscall_number(other) => {
                                 self.emit(
                                     block,

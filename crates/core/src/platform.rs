@@ -81,6 +81,11 @@ pub enum Built {
     Put(String),
     /// Return the bytes read and the raw result, with no bytes on error.
     Read(String),
+    /// The byte of an argument that its place in the arguments, and then a place
+    /// in it, name, in the array of addresses that the primitive returns.
+    Argument(String),
+    /// The 16-bit unit at a place in the string that the primitive returns.
+    Unit(String),
     /// End the program after writing the byte string to standard error, as a
     /// failed allocation ends it: for what a pure routine cannot answer.
     Stop(String),
@@ -161,20 +166,6 @@ impl Routine {
     }
 }
 
-/// Targets produce startup values only for retained entry parameters.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Startup {
-    pub name: String,
-    pub class: Class,
-}
-
-impl Startup {
-    #[must_use]
-    pub fn bounds(&self) -> barb::Bounds {
-        natural_bounds(self.class)
-    }
-}
-
 fn natural_bounds(class: Class) -> barb::Bounds {
     let high = match class {
         Class::Word => Some(u64::MAX),
@@ -195,7 +186,6 @@ fn natural_bounds(class: Class) -> barb::Bounds {
 #[derive(Clone, Debug)]
 pub struct Routines {
     contracts: Vec<Routine>,
-    startup: Vec<Startup>,
     /// Word results remain target-independent until the target sets a width.
     word: u16,
     address: Option<u16>,
@@ -210,7 +200,6 @@ impl Default for Routines {
     fn default() -> Self {
         Self {
             contracts: Vec::new(),
-            startup: Vec::new(),
             word: DEFAULT_WORD,
             address: None,
             floats: false,
@@ -273,8 +262,20 @@ impl Routines {
             // Nanoseconds stay 64-bit on targets with narrower words.
             offered("clock!", &[word], Returns::Value(nanoseconds)),
             offered("sleep!", &[word, Parameter::Scalar(nanoseconds)], count),
+            offered("argument_count", &[], count),
+            described(
+                "argument",
+                &[word, word],
+                Returns::Value(Class::fixed(8)),
+                Built::Argument("argument_array".into()),
+            ),
             // Windows passes every argument in one string of UTF-16.
-            described("command_line", &[word], filled, read("command_line!")),
+            described(
+                "command_unit",
+                &[word],
+                Returns::Value(Class::fixed(16)),
+                Built::Unit("command_line".into()),
+            ),
             described(
                 "read_console!",
                 &[word, word],
@@ -323,7 +324,8 @@ impl Routines {
             primitive("epoll_ctl!", &[word, word, word, fixed_bytes], count),
             primitive("epoll_wait!", &[word, word, address, word], count),
             primitive("getrandom!", &[address, word], count),
-            primitive("command_line!", &[address, word], count),
+            primitive("argument_array", &[], Returns::Value(Class::Address)),
+            primitive("command_line", &[], Returns::Value(Class::Address)),
             primitive("rt_sigprocmask!", &[word, address, word, word], count),
             primitive("signalfd4!", &[word, fixed_bytes, word], count),
             primitive("sigaction!", &[word, address, word], count),
@@ -343,20 +345,8 @@ impl Routines {
                 primitive(run.name(), &parameters, count)
             }))
             .collect();
-        let startup = vec![
-            Startup {
-                name: "argc".to_owned(),
-                class: Class::Word,
-            },
-            // Each argument is zero-terminated and has one word of address.
-            Startup {
-                name: "argv".to_owned(),
-                class: Class::Address,
-            },
-        ];
         Self {
             contracts,
-            startup,
             word: DEFAULT_WORD,
             address: None,
             floats: false,
@@ -370,11 +360,6 @@ impl Routines {
         for routine in &mut self.contracts {
             if routine.returns == Returns::Value(Class::Word) {
                 routine.returns = Returns::Value(Class::fixed(bits));
-            }
-        }
-        for value in &mut self.startup {
-            if value.class == Class::Word {
-                value.class = Class::fixed(bits);
             }
         }
         self.word = bits;
@@ -453,11 +438,6 @@ impl Routines {
         self.contracts.iter().find(|routine| routine.name == name)
     }
 
-    #[must_use]
-    pub fn startup(&self, name: &str) -> Option<&Startup> {
-        self.startup.iter().find(|value| value.name == name)
-    }
-
     /// Declare a routine with this environment’s contract.
     ///
     /// # Panics
@@ -475,12 +455,6 @@ impl Routines {
                 .contracts
                 .iter()
                 .filter(|routine| names.contains(&routine.name.as_str()))
-                .cloned()
-                .collect(),
-            startup: self
-                .startup
-                .iter()
-                .filter(|value| names.contains(&value.name.as_str()))
                 .cloned()
                 .collect(),
             word: self.word,

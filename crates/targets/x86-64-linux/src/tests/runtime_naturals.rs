@@ -120,7 +120,7 @@ fn bit_counts_use_scans_not_popcnt() {
             "import std.host {{Host}}
 
              main! : Host -> []
-             main!(host) -> host.exit!(U8.of_nat(U64.of_nat(host.passed.count()).{method}()))"
+             main!(host) -> host.exit!(U8.of_nat(U64.of_nat(host.argument_count).{method}()))"
         );
         let prepared = target
             .prepare(&faun::lower(&source, &target).unwrap())

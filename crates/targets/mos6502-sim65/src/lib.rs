@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 
 use faun_core::ir::natural::Heap;
 use faun_core::ir::{Budget, Program};
-use faun_core::targets::{Favour, Target, startup_parameters, write_image};
+use faun_core::targets::{Favour, Target, write_image};
 
 use machine::Machine;
 pub use nes::Mos6502Nes;
@@ -38,6 +38,8 @@ const LOAD: u16 = 0x0200;
 /// uses it.
 const CSP: u8 = 0x02;
 const CSTACK_TOP: u16 = 0xFE00;
+/// Opening a file takes three words there, and no other hook takes more.
+const HOOK_BYTES: u16 = 6;
 
 const FP: u8 = 0x04;
 
@@ -51,17 +53,18 @@ const R0: u8 = 0x0C;
 const RESULT_COUNT: u8 = 4;
 const ARGS: u8 = 0x0E;
 const ARG_COUNT: u8 = 4;
-const HEAP: u8 = 0x16;
 /// Each home costs a save and a restore around calls, so the count is
 /// modest.
-const HOMES: u8 = 0x18;
+const HOMES: u8 = 0x16;
 const HOME_COUNT: u8 = 16;
 
+/// How many arguments there are, and where their addresses are.
 const ARGC: u8 = HOMES + 2 * HOME_COUNT;
+const ARGV: u8 = ARGC + 2;
 
 /// A function whose frame passes 256 bytes sets this to `FP` plus 256 on
 /// entry and after each call, since a callee sets its own.
-const FQ: u8 = ARGC + 2;
+const FQ: u8 = ARGV + 2;
 
 /// The simulator handles a `jmp` or `jsr` to one of these addresses.
 const HOOK_OPEN: u16 = 0xFFF4;
@@ -99,8 +102,9 @@ const PROVIDED: &[&str] = &[
     "read_byte!",
     "heap_start",
     "heap_bytes",
-    "argc",
-    "argv",
+    "argument_count",
+    "argument",
+    "argument_array",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,7 +136,6 @@ impl Target for Mos6502Sim65 {
     }
 
     fn limits(&self, program: &Program) -> Result<(), String> {
-        startup_parameters(program, self.name())?;
         check_limits(program, Machine::Sim65)
     }
 
