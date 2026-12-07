@@ -1,0 +1,8 @@
+error: this lambda cannot call the effect `println!`
+ --> a_lambda_in_a_pure_function_calls_no_effect.fn:4:39
+  |
+4 | said(host, lines) -> lines.map(|line| host.println!(line)).len()
+  |                                       ^^^^^^^^^^^^^^^^^^^
+  |
+  = note: only a parameter whose name ends in `!` takes an effect
+  = help: pass it to a definition with such a parameter, such as `List.each!`

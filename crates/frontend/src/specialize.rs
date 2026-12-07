@@ -166,6 +166,8 @@ pub(crate) struct Function<F: Phase = Callable> {
     pub(crate) key: FunctionKey,
     /// Where it is written, or first needed if the compiler creates it.
     pub(crate) site: ModuleSite,
+    /// How many of its first parameters a lambda captured.
+    pub(crate) captured: usize,
     pub(crate) definition: Definition<F>,
 }
 

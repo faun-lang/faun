@@ -1,0 +1,15 @@
+# What `through!` is may be a pure function, free to call `say!` twice.
+
+import std.host {Host}
+
+hand! : ((Str, Str -> {}) -> {}, Str -> {}) -> {}
+hand!(through!, say!) -> through!("a", say!)
+
+main! : Host -> []
+main!(host) -> (
+  hand!(|word, say| say(word), |word| (
+    host.println!(word)
+    {}
+  ))
+  host.exit!(0)
+)

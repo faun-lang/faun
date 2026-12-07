@@ -1300,13 +1300,13 @@ fn effect_calls_callback_in_order() {
          twice! : (Stdout, Str, (Stdout, Str) -> {}) -> {}
          twice!(out, word, visit!) -> (
            first = visit!(out, word)
-           second = [word].each!(out, visit!)
+           second = [word].each!(|again| visit!(out, again))
            {}
          )
 
          main! : Host -> []
          main!(host) -> (
-           walked = [\"one\", \"two\"].each!(host.stdout, shout!)
+           walked = [\"one\", \"two\"].each!(|word| shout!(host.stdout, word))
            again = twice!(host.stdout, \"three\", shout!)
            host.exit!(0)
          )",
@@ -1384,6 +1384,44 @@ fn constant_division_and_equality() {
         assert_eq!(status, Some(0), "{target}: {error}");
         assert_eq!(printed, "True True 120 180\n", "{target}");
     }
+}
+
+#[test]
+fn effect_lambda_writes_to_captured_file() {
+    let package = support::Package::new(
+        "effect-lambdas",
+        "import std.host {Mode.*}
+
+         main! : Host -> []
+         main!(host) -> (
+           opened = host.files.open!(\"words.txt\", Overwrite)
+           opened is (
+             Ok(file) then (
+               [\"one\", \"two\"].each!(|word| (
+                 _ = file.write_all!(word.to_utf8())
+                 [1, 2].each!(|n| host.println!(\"${word} ${n}\"))
+               ))
+               _ = file.close!()
+               host.exit!(0)
+             )
+             Err(_) then host.exit!(1)
+           )
+         )",
+    );
+    let entry = package.entry();
+    let directory = entry.parent().unwrap();
+    // A program opens only files below where it runs.
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
+        .arg("run")
+        .arg(&entry)
+        .current_dir(directory)
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{error}");
+    assert_eq!(output.stdout, b"one 1\none 2\ntwo 1\ntwo 2\n");
+    let written = std::fs::read_to_string(directory.join("words.txt")).unwrap();
+    assert_eq!(written, "onetwo");
 }
 
 /// A read returns a count or `-errno` beside its bytes; cutting an error's

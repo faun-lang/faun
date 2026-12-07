@@ -8,4 +8,7 @@ each!([x, *rest], visit!) -> (
 )
 
 main! : Host -> []
-main!(host) -> host.exit!(0)
+main!(host) -> (
+  each!(["a"], |_| {})
+  host.exit!(0)
+)
