@@ -808,7 +808,14 @@ impl<'a> Lowering<'a> {
             (Opcode::Convert, Immediate::Bits(bits)) => {
                 let input = self.selected.operands[inst.operands.range()][0];
                 if bits < self.significant_bits(input) {
-                    self.out.asm.narrow(result()?, bits);
+                    let narrowed = inst.result.expect("a converted result");
+                    if self.code.is_branch_only_result(points, narrowed)
+                        && self.out.asm.test_low_bits_of_copied(result()?, bits)
+                    {
+                        self.pending_condition = Some((narrowed, Condition::NotEqual));
+                    } else {
+                        self.out.asm.narrow(result()?, bits);
+                    }
                 }
             }
             (

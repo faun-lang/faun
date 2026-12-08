@@ -100,6 +100,11 @@ pub fn encode(program: &Allocated) -> Code {
                 MemoryWidth::Word => asm.store_word(src, base, displacement),
             },
             Inst::Narrow { dst, bits } => asm.narrow(dst, bits),
+            Inst::TestLowBits { src, bits } => {
+                asm.step();
+                asm.rex_byte(None, src);
+                asm.emit(&[0xF6, 0xC0 | src.low(), (1u8 << bits) - 1]);
+            }
             Inst::Shift {
                 direction,
                 dst,
@@ -1492,5 +1497,18 @@ mod tests {
     fn high_registers_carry_rex_b() {
         assert_eq!(encoded(|a| a.pop(Reg::R11)), [0x41, 0x5B]);
         assert_eq!(encoded(|a| a.xor_self(Reg::R11)), [0x45, 0x31, 0xDB]);
+    }
+
+    #[test]
+    fn encodes_test_of_low_bits_as_byte_test() {
+        let tested = |src, bits| {
+            encoded(|a| {
+                a.mov_reg(Reg::Rax, src, RegisterWidth::Word);
+                assert!(a.test_low_bits_of_copied(Reg::Rax, bits));
+            })
+        };
+        assert_eq!(tested(Reg::Rdx, 1), [0xF6, 0xC2, 0x01]);
+        assert_eq!(tested(Reg::Rsi, 3), [0x40, 0xF6, 0xC6, 0x07]);
+        assert_eq!(tested(Reg::R9, 1), [0x41, 0xF6, 0xC1, 0x01]);
     }
 }

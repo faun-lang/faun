@@ -299,6 +299,12 @@ pub enum Inst {
         dst: Reg,
         bits: u16,
     },
+    /// Sets the flags as `Narrow` to at most seven bits would, writing no
+    /// register.
+    TestLowBits {
+        src: Reg,
+        bits: u16,
+    },
     Shift {
         direction: ShiftDirection,
         dst: Reg,
@@ -526,7 +532,9 @@ impl Inst {
             | Self::AluImmediate { dst, .. }
             | Self::SetIf { dst, .. }
             | Self::LoadDataAddress { dst, .. } => !dst.is_xmm(),
-            Self::PushRegister { src } | Self::CallRegister { target: src } => !src.is_xmm(),
+            Self::PushRegister { src }
+            | Self::TestLowBits { src, .. }
+            | Self::CallRegister { target: src } => !src.is_xmm(),
             Self::Multiply { dst, src }
             | Self::BitScan { dst, src, .. }
             | Self::PopCount { dst, src, .. }
@@ -816,6 +824,22 @@ impl Assembler {
             return;
         }
         self.push(Inst::Narrow { dst, bits });
+    }
+
+    /// Tests the low `bits` of what `dst` was just copied from, in place of
+    /// the copy, for a `dst` nothing reads but the flags. Whether it did:
+    /// the flags then say `NotEqual` where those bits are not all zero.
+    pub(crate) fn test_low_bits_of_copied(&mut self, dst: Reg, bits: u16) -> bool {
+        let len = self.code.insts().len();
+        let Some(&Inst::Move { dst: copy, src, .. }) = self.code.insts().last() else {
+            return false;
+        };
+        if copy != dst || !(1..=7).contains(&bits) || src.is_xmm() || self.code.labelled_from(len) {
+            return false;
+        }
+        self.code.remove(len - 1);
+        self.push(Inst::TestLowBits { src, bits });
+        true
     }
 
     pub fn shift(&mut self, direction: ShiftDirection, dst: Reg, by: u8, bits: u16) {
@@ -1612,5 +1636,35 @@ mod tests {
         builder.load_slot(Reg::Rax, FrameSlot::at(u32::MAX));
         let error = builder.finish().unwrap_err();
         assert!(error.contains("past the 4 GiB frame limit"), "{error}");
+    }
+
+    /// A copy that was not the last instruction, one of another register,
+    /// one a jump may land after, and a width `test` has no short form for
+    /// all stay.
+    #[test]
+    fn tests_low_bits_in_place_of_a_copy_only_narrowed() {
+        let mut builder = Assembler::default();
+        builder.mov_reg(Reg::R9, Reg::Rdx, RegisterWidth::Word);
+        assert!(builder.test_low_bits_of_copied(Reg::R9, 1));
+        builder.mov_reg(Reg::R9, Reg::Rdx, RegisterWidth::Word);
+        assert!(!builder.test_low_bits_of_copied(Reg::R8, 1));
+        assert!(!builder.test_low_bits_of_copied(Reg::R9, 8));
+        let after = builder.label();
+        builder.bind(after);
+        assert!(!builder.test_low_bits_of_copied(Reg::R9, 1));
+        assert_eq!(
+            builder.finish().unwrap().instructions(),
+            &[
+                Inst::TestLowBits {
+                    src: Reg::Rdx,
+                    bits: 1
+                },
+                Inst::Move {
+                    dst: Reg::R9,
+                    src: Reg::Rdx,
+                    width: RegisterWidth::Word
+                },
+            ]
+        );
     }
 }
