@@ -185,6 +185,7 @@ impl Program {
             return Some(match conversion {
                 TagConversion::Number => "number of case".to_owned(),
                 TagConversion::Constructor { named, .. } => format!("case below {named}"),
+                TagConversion::Natural => "same number".to_owned(),
             });
         }
         if let Some(operation) = facts.operation(id) {

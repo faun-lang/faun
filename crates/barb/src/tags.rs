@@ -26,6 +26,8 @@ pub enum TagConversion {
     /// The constructor at the place passed, below `named`, and the one at
     /// `past` from there on.
     Constructor { named: u32, past: u32 },
+    /// The natural passed, as the same number of another natural type.
+    Natural,
 }
 
 /// An enumeration of fewer constructors is better matched where it is read,
@@ -49,6 +51,9 @@ pub(super) fn recognize(
                 return None;
             };
             let body = program.function(id).body()?;
+            if super::arithmetic::is_conversion(program, id, operations) {
+                return Some(TagConversion::Natural);
+            }
             let enumerates = |ty| {
                 matches!(type_shape(program, ty), TypeShape::Enumeration)
                     && program.ctors(ty).len() >= FEWEST

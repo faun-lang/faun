@@ -138,7 +138,7 @@ fn read_only_list_parameter_is_borrowed() {
 /// The row is read from a list the function borrows, which outlives the
 /// read, so the row needs no count of its own.
 #[test]
-fn gap_row_read_from_borrowed_list_is_borrowed() {
+fn row_read_from_borrowed_list_is_borrowed() {
     let emitted = Emitted::of(
         Stage::Claims,
         "
@@ -154,7 +154,7 @@ fn gap_row_read_from_borrowed_list_is_borrowed() {
         ",
     );
     let sum = emitted.function("sum");
-    assert_gap(counts(sum) == 0, sum);
+    assert_eq!(counts(sum), 0, "{sum:?}");
 }
 
 /// The key is read from a cell the function borrows.

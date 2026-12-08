@@ -1,0 +1,29 @@
+# A natural number type of the program's own, filled from the library's
+# `Nat` and read back as one: each conversion a walk of one unit a step.
+package {}
+
+import std.host {Host}
+
+Count : [None, More(Count)].(
+  add : (Count, Count) -> Count
+  add(None, y) -> y
+  add(More(n), y) -> More(add(n, y))
+
+  of_nat : Nat -> Count
+  of_nat(0) -> None
+  of_nat(n) -> More(of_nat(n - 1))
+
+  to_nat : Count -> Nat
+  to_nat(None) -> 0
+  to_nat(More(n)) -> 1 + to_nat(n)
+)
+
+total : Nat -> Nat
+total(n) -> List.range(n).fold(0, |sum, i| sum + Count.add(Count.of_nat(i % 200), Count.of_nat(i % 7)).to_nat())
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  host.println!("${total(n)}")
+  host.exit!(0)
+)
