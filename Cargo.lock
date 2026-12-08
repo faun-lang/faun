@@ -328,6 +328,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "faun-fuzz"
+version = "0.1.0"
+dependencies = [
+ "faun-barb",
+ "faun-core",
+ "faun-driver",
+ "faun-frontend",
+ "faun-x86-64-linux",
+ "num-bigint",
+]
+
+[[package]]
 name = "faun-mos6502-sim65"
 version = "0.1.0"
 dependencies = [

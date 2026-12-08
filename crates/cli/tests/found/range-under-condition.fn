@@ -1,0 +1,13 @@
+# A range built only where its length is past what a 16-bit list holds: the
+# 6502 build was rejected with "follows control flow that does not come back".
+package {}
+
+import std.host {Host}
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  length = if n == 65535 then List.range(n).len() else 0
+  host.println!("${length}")
+  host.exit!(0)
+)

@@ -1,0 +1,248 @@
+//! The reference: a program lowered for x86-64 and evaluated by the machine
+//! tier's interpreter, with Barb's schedule run or skipped. Skipped, it is
+//! the nearest thing to what the source means; run, a difference between
+//! the two is the schedule's and one from a target is the backend's.
+
+use std::cell::Cell;
+use std::io::Write as _;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
+use std::time::Duration;
+
+use faun_core::ir::evaluate::{self, Error, Host, HostResult, Memory};
+use faun_core::targets::Target;
+use faun_x86_64_linux::X86_64Linux;
+use num_bigint::BigUint;
+
+use crate::oracle::{BUILD_MEMORY, NOT_LOWERED, Observation, finished, limited};
+
+static STANDARD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/standard.snapshot"));
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Schedule {
+    Skipped,
+    Run,
+}
+
+/// A program checked and lowered to Barb.
+pub(crate) struct Lowered(barb::Program);
+
+/// The interpreter's steps and the bytes a program may print: past either
+/// a run is over its limit, not wrong.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Limits {
+    pub(crate) fuel: u64,
+    pub(crate) output: usize,
+}
+
+impl Limits {
+    pub(crate) const OUTPUT: usize = 1 << 20;
+}
+
+thread_local! {
+    /// Whether a panic on this thread is one the reference catches.
+    static CAUGHT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Keeps the panics the reference catches off standard error, and loads
+/// the standard library's snapshot.
+pub(crate) fn prepare() {
+    faun_frontend::use_standard_snapshot(STANDARD);
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        if !CAUGHT.get() {
+            report(panic);
+        }
+    }));
+}
+
+fn catching<T>(work: impl FnOnce() -> T) -> std::thread::Result<T> {
+    CAUGHT.set(true);
+    let result = catch_unwind(AssertUnwindSafe(work));
+    CAUGHT.set(false);
+    result
+}
+
+/// # Errors
+/// What the frontend said of the source, or how it panicked.
+pub(crate) fn lower(source: &Path) -> Result<Lowered, Observation> {
+    let platform = faun_driver::platform(&X86_64Linux);
+    match catching(|| faun_frontend::lower_to_barb(source, &platform)) {
+        Ok(Ok(barb)) => Ok(Lowered(barb)),
+        Ok(Err(diagnostic)) => Err(Observation::Rejected(diagnostic.message)),
+        Err(panic) => Err(Observation::Crashed(panic_message(panic.as_ref()))),
+    }
+}
+
+/// What the program at `source` prints and exits with, given `size` as its
+/// argument: evaluated by this command run again, so that a compiler that
+/// never ends, or takes all the memory there is, is stopped and reported.
+pub(crate) fn observed(
+    source: &Path,
+    schedule: Schedule,
+    size: u64,
+    limits: Limits,
+    patience: Duration,
+) -> Observation {
+    let this = std::env::current_exe().expect("the command has a path");
+    let mut command = limited(&this, BUILD_MEMORY);
+    let schedule = match schedule {
+        Schedule::Skipped => "skipped",
+        Schedule::Run => "run",
+    };
+    command.arg("interpret").arg(source).arg(schedule);
+    command.args([size, limits.fuel].map(|number| number.to_string()));
+    let Some(done) = finished(&mut command, patience) else {
+        return Observation::TimedOut;
+    };
+    let (head, output) = match done.stdout.iter().position(|&byte| byte == b'\n') {
+        Some(end) => (&done.stdout[..end], done.stdout[end + 1..].to_vec()),
+        None => (&done.stdout[..], Vec::new()),
+    };
+    let head = String::from_utf8_lossy(head);
+    match head.split_once(' ').unwrap_or((&head, "")) {
+        ("ran", status) => Observation::Ran {
+            status: status.parse().unwrap_or(-1),
+            output,
+        },
+        ("rejected", message) => Observation::Rejected(message.to_owned()),
+        ("over", _) => Observation::OverLimit,
+        ("crashed", message) => Observation::Crashed(message.to_owned()),
+        _ => Observation::Crashed(format!("the interpreter stopped: {:?}", done.status)),
+    }
+}
+
+/// The `interpret` command: evaluates the program and writes what
+/// [`observed`] reads, a line saying how it ended and then what it printed.
+pub(crate) fn interpret(source: &Path, schedule: Schedule, size: u64, fuel: u64) {
+    prepare();
+    let limits = Limits {
+        fuel,
+        output: Limits::OUTPUT,
+    };
+    let observation = match lower(source) {
+        Ok(lowered) => run(&lowered, schedule, size, limits),
+        Err(observation) => observation,
+    };
+    let one_line = |message: &str| message.replace('\n', " | ");
+    let mut out = std::io::stdout().lock();
+    let _ = match &observation {
+        Observation::Ran { status, output } => {
+            writeln!(out, "ran {status}").and_then(|()| out.write_all(output))
+        }
+        Observation::Rejected(message) => writeln!(out, "rejected {}", one_line(message)),
+        Observation::Crashed(message) => writeln!(out, "crashed {}", one_line(message)),
+        _ => writeln!(out, "over"),
+    };
+}
+
+/// What the program prints and exits with, given `size` as its argument.
+fn run(lowered: &Lowered, schedule: Schedule, size: u64, limits: Limits) -> Observation {
+    let barb = lowered.0.clone();
+    catching(|| evaluated(barb, schedule, size, limits))
+        .unwrap_or_else(|panic| Observation::Crashed(panic_message(panic.as_ref())))
+}
+
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
+    let message = panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+        .unwrap_or("a panic without a message");
+    format!("panicked: {message}")
+}
+
+fn evaluated(barb: barb::Program, schedule: Schedule, size: u64, limits: Limits) -> Observation {
+    let routines = X86_64Linux.routines();
+    let optimized = match schedule {
+        Schedule::Run => faun_core::optimize(barb, &routines),
+        Schedule::Skipped => {
+            let target = faun_core::ir::barb_target(&barb, &routines);
+            barb::test_support::unoptimized(barb, &target)
+        }
+    };
+    let prepared = faun_core::lower_to_machine_ir(&optimized, &routines)
+        .and_then(|machine| X86_64Linux.prepare(&machine));
+    let mut prepared = match prepared {
+        Ok(prepared) => prepared,
+        Err(error) => return Observation::Crashed(format!("{NOT_LOWERED}: {error}")),
+    };
+    let mut streams = Streams {
+        arguments: place_arguments(&mut prepared, size),
+        output: Vec::new(),
+        limit: limits.output,
+    };
+    let config = evaluate::Config {
+        fuel: limits.fuel,
+        ..evaluate::Config::default()
+    };
+    match evaluate::evaluate(&prepared, prepared.entry(), &[], config, &mut streams) {
+        Ok(evaluation) => exited(&evaluation, streams.output),
+        Err(Error::FuelExhausted | Error::SizeLimit) => Observation::OverLimit,
+        Err(Error::Host(message)) if message == TOO_MUCH => Observation::OverLimit,
+        Err(error) => Observation::Crashed(format!("the interpreter stopped: {error:?}")),
+    }
+}
+
+fn exited(evaluation: &evaluate::Evaluation, output: Vec<u8>) -> Observation {
+    let status = evaluation
+        .halted()
+        .and_then(|halted| halted.first())
+        .and_then(|status| i32::try_from(status).ok());
+    status.map_or_else(
+        || Observation::Crashed("the program did not exit".to_owned()),
+        |status| Observation::Ran { status, output },
+    )
+}
+
+/// Puts the program's name and its size in its globals, as its arguments.
+/// Returns where their addresses are.
+fn place_arguments(program: &mut faun_core::ir::Program, size: u64) -> u64 {
+    let address = |program: &mut faun_core::ir::Program, bytes: &[u8]| {
+        let data = program.global(bytes);
+        let base = evaluate::globals_base(program).expect("a small program");
+        base + u64::from(program.datum(data).start)
+    };
+    let name = address(program, b"program\0");
+    let size = address(program, format!("{size}\0").as_bytes());
+    let vector = [name.to_le_bytes(), size.to_le_bytes()].concat();
+    address(program, &vector)
+}
+
+const TOO_MUCH: &str = "too much output";
+
+/// A host with the program's two arguments and its standard output.
+struct Streams {
+    arguments: u64,
+    output: Vec<u8>,
+    limit: usize,
+}
+
+impl Host for Streams {
+    fn call(
+        &mut self,
+        name: &str,
+        args: &[BigUint],
+        memory: &mut Memory<'_>,
+    ) -> Result<HostResult, Error> {
+        let word = |value: &BigUint| u64::try_from(value).map_err(|_| Error::InvalidMemory);
+        let result = match name {
+            "exit!" => return Ok(HostResult::Halt(args.to_vec())),
+            "write!" => {
+                let length = usize::try_from(word(&args[2])?).map_err(|_| Error::InvalidMemory)?;
+                let bytes = memory.read(word(&args[1])?, length)?;
+                if word(&args[0])? == 1 {
+                    self.output.extend_from_slice(bytes);
+                }
+                if self.output.len() > self.limit {
+                    return Err(Error::Host(TOO_MUCH.to_owned()));
+                }
+                word(&args[2])?
+            }
+            "argument_count" => 2,
+            "argument_array" => self.arguments,
+            _ => return Err(Error::Host(name.to_owned())),
+        };
+        Ok(HostResult::Return(vec![BigUint::from(result)]))
+    }
+}

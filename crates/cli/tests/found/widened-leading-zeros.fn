@@ -1,0 +1,14 @@
+# A `U64` widened from a narrower word had its leading zeros counted in one
+# 32-bit word on wasm32.
+package {}
+
+import std.host {Host}
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  byte = U64.of_u8(U8.of_nat(n)).leading_zeros()
+  short = U64.of_u16(U16.of_nat(n)).leading_zeros()
+  host.println!("${byte} ${short} ${U64.of_nat(n).leading_zeros()}")
+  host.exit!(0)
+)

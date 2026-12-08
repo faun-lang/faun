@@ -1,0 +1,16 @@
+# A list dropped past its end and then added to at the front: before
+# 1f9b4823 the push wrote outside the list's buffer.
+package {}
+
+import std.host {Host}
+
+dropped : Nat -> List(Nat)
+dropped(count) -> [0].fold(List.range(count % 2), |kept, _| kept.drop(count)).prepend(count)
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  lists = List.repeat(List.range(1), n).map(|list| dropped(67108864 - n).concat(list))
+  host.println!("${lists}")
+  host.exit!(0)
+)

@@ -1,0 +1,28 @@
+[package]
+name = "faun-fuzz"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "A differential fuzzer for the Faun compiler: random typed programs, run every way and compared"
+
+[[bin]]
+name = "faun-fuzz"
+path = "src/main.rs"
+doc = false
+
+# The reference interpreter is the machine tier's test support.
+[dependencies]
+faun-barb = { workspace = true, features = ["test-support"] }
+faun-core = { workspace = true, features = ["test-support"] }
+faun-driver.workspace = true
+faun-frontend.workspace = true
+faun-x86-64-linux.workspace = true
+num-bigint = "0.4.8"
+
+# The build checks the standard library once, as the command's does.
+[build-dependencies]
+faun-frontend.workspace = true
+
+[lints]
+workspace = true
