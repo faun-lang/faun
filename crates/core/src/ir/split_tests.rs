@@ -9,7 +9,7 @@ use super::{Binary, Builder, Class, Direction, FunctionId, Program, Relation, Va
 
 /// A program whose entry answers zero, and a function `test` taking and
 /// answering `params` and `results`, whose body `body` writes.
-fn program(
+pub(super) fn program(
     params: &[Class],
     results: &[Class],
     body: impl FnOnce(&mut Builder, &[ValueId]) -> Vec<ValueId>,
@@ -88,14 +88,14 @@ fn joined(words: &[BigUint], classes: &[Class], word_bits: u16) -> Vec<BigUint> 
         .collect()
 }
 
-struct Signature<'a> {
-    params: &'a [Class],
-    results: &'a [Class],
+pub(super) struct Signature<'a> {
+    pub(super) params: &'a [Class],
+    pub(super) results: &'a [Class],
 }
 
 /// That `test` answers the same for every one of `cases`, whole and split,
 /// at every narrow word.
-fn same(
+pub(super) fn same(
     p: &Program,
     test: FunctionId,
     Signature { params, results }: Signature<'_>,
@@ -151,7 +151,7 @@ fn numbers(bits: u16, seed: u64) -> Vec<BigUint> {
     picked
 }
 
-fn pairs(left: u16, right: u16) -> Vec<(BigUint, BigUint)> {
+pub(super) fn pairs(left: u16, right: u16) -> Vec<(BigUint, BigUint)> {
     let xs = numbers(left, 7);
     let ys = numbers(right, 11);
     xs.iter()

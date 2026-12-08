@@ -230,7 +230,8 @@ impl Lowering<'_> {
         };
         let one = b.constant(class, 1);
         let lowered = Self::scalar(locals, atom);
-        crate::ir::arithmetic::lower(b, barb::Operation::Add, class, lowered, one)
+        self.arithmetic()
+            .lower(b, barb::Operation::Add, class, lowered, one)
     }
 
     /// A constructor's fields, each as the values it is held in, at the
