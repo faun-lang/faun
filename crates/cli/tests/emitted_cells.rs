@@ -1,14 +1,11 @@
 //! Tests of what a counted cell costs: the words before its fields, and
 //! the code that gives it up, read from `faun emit target` for x86-64.
-//!
-//! A test named `gap_` checks a behaviour the compiler lacks, through
-//! `assert_gap`.
 
 mod support;
 
 use support::emitted::{Emitted, Stage};
+use support::faun;
 use support::step_cost::StepCost;
-use support::{assert_gap, faun};
 
 /// `simplify` returns a subtree it was given, so the tree is counted, not
 /// built in a region, and its cells are given up one by one.
@@ -36,15 +33,16 @@ const SHARED_TREE: &str = "
     )
 ";
 
-/// A cell's fields follow its size, its count, and a word holding its tag
-/// and where its descriptor lies. A header of the count alone would put
-/// the first field one word in.
+/// A cell's fields follow its count alone: an `Add` of two links takes
+/// three words from its size's run. The address the program holds is a
+/// word before the count, so its fields lie where they always have.
 #[test]
-fn gap_cell_fields_follow_one_header_word() {
+fn cell_fields_follow_one_header_word() {
     let emitted = Emitted::of(Stage::Target, SHARED_TREE);
     let build = emitted.function("build");
-    assert!(build.count(", Bytes(24), ") > 0, "{build:?}");
-    assert_gap(build.count(", Bytes(8), ") > 0, build);
+    assert!(build.count("call cell.take(") > 0, "{build:?}");
+    assert!(build.count(", 24)") > 0, "{build:?}");
+    assert_eq!(build.count(", 32)"), 0, "{build:?}");
 }
 
 /// A cell's tag is the low bits of its address: a match reads no memory
@@ -99,8 +97,8 @@ fn cell_release_walks_no_descriptor() {
 }
 
 /// Each step builds a tree, shares it, reads it and gives it up whole.
-/// Every cell built reaches the block's release, which frees it, and
-/// twice the steps grow the heap no further.
+/// Every cell built goes back to its size's run, so twice the steps take
+/// no more runs from the heap and grow it no further.
 #[test]
 fn shared_trees_given_up_free_every_cell() {
     let cost = StepCost::of(&format!(
@@ -123,7 +121,7 @@ fn shared_trees_given_up_free_every_cell() {
     ));
     assert_eq!(cost.printed(), "2000", "{cost:?}");
     assert!(cost.calls_to("cell.release") > 0, "{cost:?}");
-    assert_eq!(cost.calls_to("nat.release"), cost.allocations(), "{cost:?}");
+    assert_eq!(cost.calls_to("cell.run"), 0, "{cost:?}");
     assert_eq!(cost.calls_to("grow"), 0, "{cost:?}");
 }
 

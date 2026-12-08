@@ -91,7 +91,7 @@ fn test_program() -> TestProgram {
 
 /// The runtime of a program none of whose blocks is a cell's.
 fn append(p: &mut Program, config: Config, needs: Needs) -> Result<Library, String> {
-    natural::append(p, config, needs, None)
+    natural::append(p, config, needs, None, None)
 }
 
 fn program(config: Config, needs: Needs) -> RuntimeFixture {
@@ -1464,7 +1464,7 @@ fn shared_heap(config: Config) -> SharedHeap {
         size: size_bits(config.word_bits),
     };
     let needs = Needs::from([Helper::Allocate]);
-    let library = natural::append(&mut program, config, needs, Some(sizes)).unwrap();
+    let library = natural::append(&mut program, config, needs, Some(sizes), None).unwrap();
     let allocate = library.require(Helper::Allocate);
     SharedHeap {
         program,

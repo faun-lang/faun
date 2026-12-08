@@ -123,7 +123,10 @@ fn allocations_in(program: &Program, functions: &[FunctionId]) -> usize {
         .flat_map(|body| program.walk_within(body))
         .filter(|(op, _)| {
             matches!(op, Op::Call { function, .. }
-                if program.name(program.functions()[function.index()].name) == "nat.allocate")
+            if matches!(
+                program.name(program.functions()[function.index()].name),
+                "nat.allocate" | "cell.take"
+            ))
         })
         .count()
 }
@@ -1922,7 +1925,9 @@ fn frees_cells_holding_no_claim_without_a_routine() {
             .iter()
             .filter(|function| legalized.name(function.name).starts_with("cell.release"))
             .count();
-        assert_eq!(routines, 0, "{}", legalized.render());
+        // Kept in runs, a cell is freed by a routine knowing its size.
+        let in_runs = config.word_bits >= 32 && config.reference_counts == ReferenceCounts::Inline;
+        assert_eq!(routines, usize::from(in_runs), "{}", legalized.render());
         let evaluation = run(&legalized, main, &[BigUint::from(4u8)], config.word_bits);
         assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(8u8)]);
         no_live_objects(&legalized, &evaluation, config);

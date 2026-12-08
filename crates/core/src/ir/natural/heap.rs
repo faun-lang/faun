@@ -921,6 +921,7 @@ impl SizeClasses {
         max: u64,
         sizes: SizeWord,
         heap: Heap,
+        sweep: Option<FunctionId>,
     ) -> Self {
         let padding = (word - p.globals().len() % word) % word;
         if padding != 0 {
@@ -929,7 +930,7 @@ impl SizeClasses {
         let classes = usize::try_from(SIZE_CLASSES).expect("a few classes");
         let heads = p.global(&vec![0; classes * word]);
         let freed = heap.is_requested().then(|| Freed(p.global(&vec![0; word])));
-        let flush = Self::flushing(p, heads, word);
+        let flush = Self::flushing(p, heads, word, sweep);
         Self {
             heads,
             word,
@@ -944,8 +945,14 @@ impl SizeClasses {
         b.call_one(self.flush, &[])
     }
 
-    /// The routine giving every listed block back to the search.
-    fn flushing(p: &mut Program, heads: DataId, word: usize) -> FunctionId {
+    /// The routine giving every listed block back to the search, and
+    /// every run of cells `sweep` finds empty.
+    fn flushing(
+        p: &mut Program,
+        heads: DataId,
+        word: usize,
+        sweep: Option<FunctionId>,
+    ) -> FunctionId {
         let flush = declare(p, "nat.flush", &[], &[W]);
         p.define(flush, |b, _| {
             let nil = number(b, 0);
@@ -973,6 +980,10 @@ impl SizeClasses {
                 let class = add(b, class, one);
                 b.continue_(&[class, any]);
             })[0];
+            let given = sweep.map_or(given, |sweep| {
+                let swept = b.call_one(sweep, &[]);
+                b.binary(Binary::Or, given, swept)
+            });
             b.ret(&[given]);
         });
         flush
@@ -1168,9 +1179,64 @@ pub(in crate::ir) struct KeptHeap {
     immortal: u64,
     /// The count of a free block on a size list, where there are lists.
     listed: Option<u64>,
+    /// Where the program keeps cells in runs, the slots of their sizes.
+    runs: Option<KeptRuns>,
+}
+
+/// The slots of the sizes of cells kept in runs: where they lie, how many
+/// there are and how wide each is.
+#[cfg_attr(
+    not(any(test, feature = "test-support")),
+    expect(dead_code, reason = "only a test walks the runs")
+)]
+#[derive(Clone, Copy, Debug)]
+pub(in crate::ir) struct KeptRuns {
+    pub slots: DataId,
+    pub count: usize,
+    pub stride: u64,
+    /// Where the slots lie in the globals, once read.
+    slots_at: Option<u64>,
+}
+
+impl KeptRuns {
+    pub(in crate::ir) const fn new(slots: DataId, count: usize, stride: u64) -> Self {
+        Self {
+            slots,
+            count,
+            stride,
+            slots_at: None,
+        }
+    }
+}
+
+/// What runs of cells take from the heap: its allocator, the routine
+/// giving empty runs back that the heap calls before it grows, the count
+/// that marks a run, and the most bytes a run grows to.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::ir) struct RunsHeap {
+    pub allocate: FunctionId,
+    pub sweep: FunctionId,
+    pub run: u64,
+    pub most_run: u64,
+}
+
+impl RunsHeap {
+    /// The count that marks a block holding a run of cells: below a listed
+    /// block's, which is below an immortal's.
+    pub(in crate::ir) const fn run_count(max: u64) -> u64 {
+        max - 2
+    }
 }
 
 impl KeptHeap {
+    /// Note that cells are kept in runs, whose sizes' slots `runs` says.
+    pub(in crate::ir) const fn with_runs(self, runs: KeptRuns) -> Self {
+        Self {
+            runs: Some(runs),
+            ..self
+        }
+    }
+
     pub(super) fn new(place: Place, arena: Arena, classes: Option<SizeClasses>) -> Self {
         Self {
             place,
@@ -1178,6 +1244,7 @@ impl KeptHeap {
             word: arena.word,
             immortal: arena.max,
             listed: classes.map(|classes| classes.listed),
+            runs: None,
         }
     }
 
@@ -1212,9 +1279,12 @@ pub fn live_objects(
     program: &Program,
     evaluation: &crate::ir::evaluate::Evaluation,
 ) -> Option<usize> {
-    let Some(kept) = program.kept_heap else {
+    let Some(mut kept) = program.kept_heap else {
         return Some(0);
     };
+    if let Some(runs) = &mut kept.runs {
+        runs.slots_at = Some(u64::from(program.datum(runs.slots).start));
+    }
     let memory = Memory {
         globals: &evaluation.globals,
         base: crate::ir::evaluate::globals_base(program).ok()?,
@@ -1288,8 +1358,36 @@ impl Memory<'_> {
             if size == 0 || at + size > end {
                 return None;
             }
-            claimed += usize::from(kept.is_claimed(count));
+            claimed += match kept.runs {
+                Some(runs) if count == RunsHeap::run_count(kept.immortal) => {
+                    self.claimed_cells(at, size, runs, kept)?
+                }
+                _ => usize::from(kept.is_claimed(count)),
+            };
             at += size;
+        }
+        Some(claimed)
+    }
+
+    /// How many cells of the run at `at`, `size` bytes, hold a claim: the
+    /// newest run of its size is filled only to where its slot says.
+    fn claimed_cells(&self, at: u64, size: u64, runs: KeptRuns, kept: KeptHeap) -> Option<usize> {
+        let word = size64(self.word);
+        let cell = self.word(at + 2 * word)?;
+        let slots = runs.slots_at?;
+        let filled = (0..size64(runs.count))
+            .map(|index| slots + index * runs.stride)
+            .find(|&slot| self.word(slot + 3 * word) == Some(self.base + at))
+            .map(|slot| self.word(slot + word).map(|filled| filled - self.base));
+        let end = match filled {
+            Some(filled) => filled?,
+            None => at + size,
+        };
+        let (mut next, mut claimed) = (at + 4 * word, 0);
+        while cell > 0 && next + cell <= end {
+            let count = self.word(next)?;
+            claimed += usize::from(count != 0 && count != kept.immortal);
+            next += cell;
         }
         Some(claimed)
     }

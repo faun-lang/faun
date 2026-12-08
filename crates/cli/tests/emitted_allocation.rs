@@ -39,7 +39,7 @@ fn block_given_up_is_taken_back_from_its_list() {
         app(input) -> walk([1, 2, 3, 4, 5, 6], input.stdin.len(), 0).to_str()
         "
     ));
-    assert!(cost.calls_to("nat.cell") >= STEPS, "{cost:?}");
+    assert!(cost.calls_to("cell.take") >= STEPS, "{cost:?}");
     assert_eq!(cost.calls_to("nat.search"), 0, "{cost:?}");
     assert_eq!(cost.calls_to("nat.claim"), 0, "{cost:?}");
 }
@@ -58,19 +58,20 @@ fn block_of_a_growing_heap_is_taken_without_a_search() {
         app(input) -> kept([1, 2, 3, 4, 5, 6], input.stdin.len(), []).len().to_str()
         "
     ));
-    assert!(cost.calls_to("nat.cell") >= STEPS, "{cost:?}");
+    assert!(cost.calls_to("cell.take") >= STEPS, "{cost:?}");
     assert_eq!(cost.calls_to("nat.search"), 0, "{cost:?}");
     assert_eq!(cost.calls_to("nat.claim"), 0, "{cost:?}");
 }
 
 /// `simplify` returns a subtree it was given, so the nodes are counted.
-/// Their tags are in their addresses, and a block is asked of `nat.cell`
-/// by its size alone, which takes the heap's free end. Every tree is kept,
-/// so no list has a block.
+/// Their tags are in their addresses, so a cell is its count and fields,
+/// taken from a run of cells of its size: the heap is asked only for a
+/// run now and then, and never searched.
 #[test]
 fn cell_is_taken_without_a_search() {
     let cost = StepCost::of(&kept_trees("Number(U64), Add(Expr, Expr), Other(U64)"));
-    assert!(cost.calls_to("nat.cell") >= STEPS, "{cost:?}");
+    assert!(cost.calls_to("cell.take") >= STEPS, "{cost:?}");
+    assert!(cost.calls_to("nat.allocate") < STEPS / 10, "{cost:?}");
     assert_eq!(cost.calls_to("nat.search"), 0, "{cost:?}");
 }
 
@@ -116,4 +117,65 @@ fn kept_trees(cases: &str) -> String {
         app(input) -> kept(input.stdin.len(), []).map(evaluate).fold(U64.of_nat(0), |sum, value| sum + value).to_str()
         "
     )
+}
+
+/// Every `Two` is given up before any `Wide` is built, a cell twice as
+/// large. Before the heap grows for the `Wide`s, the runs of `Two`s go
+/// back to it, so it grows no more than for the `Wide`s alone.
+#[test]
+fn runs_given_up_serve_cells_of_another_size() {
+    let both = phases("count_two(swap_two(two(15))) + count_wide(swap_wide(wide(14)))");
+    let wide = phases("count_wide(swap_wide(wide(14)))");
+    assert_eq!(both.status, 0, "{}", both.written);
+    assert!(both.calls_to("cell.sweep") > 0);
+    assert!(
+        both.calls_to("grow") <= wide.calls_to("grow"),
+        "{} grown, {} for the wide cells alone",
+        both.calls_to("grow"),
+        wide.calls_to("grow")
+    );
+}
+
+/// A program building, swapping and counting trees, printing `sum`.
+fn phases(sum: &str) -> support::Called {
+    let package = support::Package::new(
+        "phases",
+        &format!(
+            "
+            Two : [Leaf, Node(Two, Two)]
+            Wide : [Stop, Wide(U64, U64, U64, Wide, Wide)]
+
+            two : Nat -> Two
+            two(0) -> Leaf
+            two(depth) -> Node(two(depth - 1), two(depth - 1))
+
+            swap_two : Two -> Two
+            swap_two(Leaf) -> Leaf
+            swap_two(Node(left, right)) -> Node(swap_two(right), swap_two(left))
+
+            count_two : Two -> Nat
+            count_two(Leaf) -> 0
+            count_two(Node(left, right)) -> 1 + count_two(left) + count_two(right)
+
+            wide : Nat -> Wide
+            wide(0) -> Stop
+            wide(depth) -> Wide(U64.of_nat(depth), U64.of_nat(1), U64.of_nat(2), wide(depth - 1), wide(depth - 1))
+
+            swap_wide : Wide -> Wide
+            swap_wide(Stop) -> Stop
+            swap_wide(Wide(a, b, c, left, right)) -> Wide(a, b, c, swap_wide(right), swap_wide(left))
+
+            count_wide : Wide -> Nat
+            count_wide(Stop) -> 0
+            count_wide(Wide(_, _, _, left, right)) -> 1 + count_wide(left) + count_wide(right)
+
+            main! : Host => []
+            main!(host) -> (
+              host.println!(\"${{{sum}}}\")
+              host.exit!(0)
+            )
+            "
+        ),
+    );
+    support::run_counting_calls(&package.entry(), b"")
 }
