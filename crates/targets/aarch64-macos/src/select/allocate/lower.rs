@@ -7,26 +7,25 @@
 //! carry flag and returning the error number. This module turns that into
 //! `-errno`, as Linux returns it.
 
-use super::{Allocation, BlockPoints, InstPoints, Liveness, Location, Point, Transition, place};
+use super::{Allocation, BlockPoints, InstPoints, Liveness, Location, Point};
 use crate::machine::{
     ADDRESS_SCRATCH, AddImmediate, AddOp, Address, Alu, BitfieldKind, Builder, COPY, Cond, FloatOp,
     Inst, Label, MemWidth, ProductOp, Reg, RegisterWidth, ShiftKind, add_immediate,
     logical_immediate,
 };
 use crate::machine::{IndexScale, SelectOp, ZeroTest};
-use crate::select::{BlockId, Extra, Immediate, InstId, Opcode, Selected, Terminator, VReg};
+use crate::select::{Arm64, BlockId, Extra, Immediate, InstId, Opcode, Selected, Terminator, VReg};
 use barb::float::Format;
 use barb::index::Range;
 use faun_core::ir::{Direction, Offset, Width};
 use faun_core::targets::Favour;
 use faun_regalloc::FrameSlot;
 use faun_regalloc::FunctionId;
-use faun_regalloc::parallel_copy::{
-    self, Copy as ParallelCopy, CopySource, Move as CopyMove, Place,
-};
+use faun_regalloc::lowering::{Assigned, Side};
+use faun_regalloc::parallel_copy::{CopySource, Move as CopyMove, MovePlan, Place};
 use faun_regalloc::registers::SpillSlot;
+use faun_regalloc::selection::Machine as _;
 
-type CopyPlace = Place<Reg>;
 type PlannedMove = CopyMove<Reg>;
 
 const SYS_EXIT: u64 = 1;
@@ -92,12 +91,6 @@ pub(super) fn lower(
     favour: Favour,
 ) -> Result<crate::machine::Allocated, String> {
     Lowering::new(selected, liveness, allocation).run(entry, favour)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Side {
-    Before,
-    After,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,6 +170,7 @@ struct Lowering<'a> {
     selected: &'a Selected,
     liveness: &'a Liveness,
     allocation: &'a Allocation,
+    code: Assigned<'a, Extra, Reg>,
     asm: Builder,
     block_labels: Vec<Label>,
     function_labels: Vec<Option<Label>>,
@@ -217,6 +211,14 @@ impl<'a> Lowering<'a> {
             selected,
             liveness,
             allocation,
+            code: Assigned {
+                target: Arm64::NAME,
+                selected,
+                liveness,
+                allocation,
+                copy_scratch: COPY,
+                callee_saved: &CALLEE_SAVED,
+            },
             asm,
             block_labels,
             function_labels,
@@ -247,7 +249,9 @@ impl<'a> Lowering<'a> {
         self.saved = self.kept_for_callers(entry);
         self.frames = self.layout_frames()?;
         self.opened = match favour {
-            Favour::Speed => self.open_blocks(entry),
+            Favour::Speed => self
+                .code
+                .open_blocks(entry, |layout| self.needs_frame(layout)),
             Favour::Size => vec![true; self.selected.blocks.len()],
         };
         if let Some(slot) = self.selected.arguments {
@@ -276,43 +280,16 @@ impl<'a> Lowering<'a> {
             }
             self.emit_stores(layout.entry);
             for points in &layout.instructions {
-                self.emit_instruction_setup(points)?;
-                self.emit_late_transitions(points, Side::Before)?;
+                self.emit_plan(&self.code.setup_moves(points)?, points.early);
+                self.emit_plan(&self.code.late_moves(points, Side::Before)?, points.late);
                 self.emit_instruction(points)?;
-                self.emit_late_transitions(points, Side::After)?;
+                self.emit_plan(&self.code.late_moves(points, Side::After)?, points.late);
                 self.emit_stores(points.late);
             }
-            self.emit_transitions(layout.terminator)?;
+            self.emit_plan(&self.code.moves_at(layout.terminator)?, layout.terminator);
             self.emit_terminator(layout, block.terminator, next, entry)?;
         }
         self.asm.finish()
-    }
-
-    fn can_recurse(&self) -> bool {
-        let count = self.function_labels.len();
-        let mut calls = vec![0usize; count];
-        let mut callers = vec![Vec::new(); count];
-        for block in &self.selected.blocks {
-            for &id in &self.selected.order[block.instructions.range()] {
-                let inst = self.selected.instructions[id];
-                if let (Opcode::Call, Immediate::Function(callee)) = (inst.opcode, inst.immediate) {
-                    calls[block.owner.index()] += 1;
-                    callers[callee.index()].push(block.owner.index());
-                }
-            }
-        }
-        let mut leaves: Vec<usize> = (0..count).filter(|&at| calls[at] == 0).collect();
-        let mut taken = 0;
-        while let Some(leaf) = leaves.pop() {
-            taken += 1;
-            for &caller in &callers[leaf] {
-                calls[caller] -= 1;
-                if calls[caller] == 0 {
-                    leaves.push(caller);
-                }
-            }
-        }
-        taken < count
     }
 
     fn has_any_opcode(&self, opcodes: &[Opcode]) -> bool {
@@ -348,7 +325,7 @@ impl<'a> Lowering<'a> {
         reason = "the handler's stack, its action, then the handler"
     )]
     fn report_stack_overflow(&mut self) {
-        if !self.can_recurse() {
+        if !self.code.can_recurse() {
             return;
         }
         let handler = self.asm.label();
@@ -613,70 +590,6 @@ impl<'a> Lowering<'a> {
         calls
     }
 
-    fn emit_instruction_setup(&mut self, points: &InstPoints) -> Result<(), String> {
-        let inst = self.selected.instructions[points.instruction];
-        let mut copies: Vec<_> = self
-            .allocation
-            .transitions_at(points.early)
-            .iter()
-            .map(|transition| ParallelCopy::between(place(transition.from), place(transition.to)))
-            .collect();
-        for at in inst.operands.range() {
-            let copy = ParallelCopy::between(
-                place(self.allocation.sources[at]),
-                place(self.allocation.operands[at]),
-            );
-            if !copies.contains(&copy) {
-                copies.push(copy);
-            }
-        }
-        let owner = self.owner_at(points.early);
-        let plan = parallel_copy::plan(&copies, self.copy_temporary(owner, &copies))?;
-        self.emit_moves(plan.moves(), owner);
-        Ok(())
-    }
-
-    fn emit_late_transitions(&mut self, points: &InstPoints, side: Side) -> Result<(), String> {
-        let transitions = self.allocation.transitions_at(points.late);
-        if transitions.is_empty() {
-            return Ok(());
-        }
-        let copies: Vec<_> = transitions
-            .iter()
-            .filter(|transition| {
-                is_transition_before_instruction(**transition) == (side == Side::Before)
-            })
-            .map(|transition| ParallelCopy::between(place(transition.from), place(transition.to)))
-            .collect();
-        let owner = self.owner_at(points.late);
-        let plan = parallel_copy::plan(&copies, self.copy_temporary(owner, &copies))?;
-        self.emit_moves(plan.moves(), owner);
-        Ok(())
-    }
-
-    fn emit_transitions(&mut self, point: Point) -> Result<(), String> {
-        let transitions = self.allocation.transitions_at(point);
-        if transitions.is_empty() {
-            return Ok(());
-        }
-        let copies: Vec<_> = transitions
-            .iter()
-            .map(|transition| ParallelCopy::between(place(transition.from), place(transition.to)))
-            .collect();
-        let owner = self.owner_at(point);
-        let plan = parallel_copy::plan(&copies, self.copy_temporary(owner, &copies))?;
-        self.emit_moves(plan.moves(), owner);
-        Ok(())
-    }
-
-    fn block_at(&self, point: Point) -> BlockId {
-        self.liveness.block_at(point)
-    }
-
-    fn owner_at(&self, point: Point) -> FunctionId {
-        self.selected.blocks[self.block_at(point)].owner
-    }
-
     fn significant_bits(&self, value: VReg) -> u16 {
         self.significant_bits_within(value, 8)
     }
@@ -721,7 +634,7 @@ impl<'a> Lowering<'a> {
     }
 
     fn is_branch_only_result(&self, points: &InstPoints, result: VReg) -> bool {
-        let block = self.selected.blocks[self.block_at(points.late)];
+        let block = self.selected.blocks[self.liveness.block_at(points.late)];
         let is_last = self.selected.order[block.instructions.range()]
             .last()
             .is_some_and(|&instruction| instruction == points.instruction);
@@ -731,38 +644,25 @@ impl<'a> Lowering<'a> {
     }
 
     fn layout_frames(&self) -> Result<Vec<Frame>, String> {
-        let mut frames = vec![Frame::default(); self.allocation.spill_slots.len()];
-        let mut incoming = vec![0u32; frames.len()];
-        for block in &self.selected.blocks {
-            for &id in &self.selected.order[block.instructions.range()] {
-                let inst = self.selected.instructions[id];
-                let Immediate::Slot(slot) = inst.immediate else {
-                    continue;
-                };
-                let count = slot
-                    .checked_add(1)
-                    .ok_or("aarch64 call area is too large")?;
-                let area = match inst.opcode {
-                    Opcode::LoadOutgoing | Opcode::StoreOutgoing => {
-                        &mut frames[block.owner.index()].outgoing
-                    }
-                    _ => &mut incoming[block.owner.index()],
-                };
-                *area = (*area).max(count);
-            }
-        }
-        for (owner, frame) in frames.iter_mut().enumerate() {
-            let words = u64::from(frame.outgoing)
-                + u64::from(self.allocation.spill_slots[owner])
-                + u64::try_from(self.saved[owner].len()).expect("a few registers");
-            let bytes = (words * 8).div_ceil(16) * 16;
-            if bytes >= 1 << 24 {
-                return Err("aarch64 stack frame is too large".to_owned());
-            }
-            frame.bytes = u32::try_from(bytes).expect("a checked frame");
-            frame.incoming = incoming[owner];
-        }
-        Ok(frames)
+        let areas = self.code.call_areas()?;
+        areas
+            .iter()
+            .enumerate()
+            .map(|(owner, area)| {
+                let words = u64::from(area.outgoing)
+                    + u64::from(self.allocation.spill_slots[owner])
+                    + u64::try_from(self.saved[owner].len()).expect("a few registers");
+                let bytes = (words * 8).div_ceil(16) * 16;
+                if bytes >= 1 << 24 {
+                    return Err("aarch64 stack frame is too large".to_owned());
+                }
+                Ok(Frame {
+                    outgoing: area.outgoing,
+                    bytes: u32::try_from(bytes).expect("a checked frame"),
+                    incoming: area.incoming,
+                })
+            })
+            .collect()
     }
 
     fn frame_bytes(&self, owner: FunctionId) -> u32 {
@@ -831,134 +731,28 @@ impl<'a> Lowering<'a> {
     }
 
     fn kept_for_callers(&self, entry: FunctionId) -> Vec<Vec<Reg>> {
-        let functions = self.allocation.spill_slots.len();
-        let mut used = vec![faun_regalloc::RegSet::EMPTY; functions];
-        for layout in &self.liveness.blocks {
-            let owner = self.selected.blocks[layout.block].owner.index();
-            for at in layout.entry.index()..=layout.terminator.index() {
-                let point = Point::at(at).expect("a point");
-                used[owner] = used[owner].union(self.allocation.occupied(point));
+        let mut kept = self.code.kept_for_callers(entry);
+        for (owner, kept) in kept.iter_mut().enumerate() {
+            if owner != entry.index() && self.calls.get(owner).copied().unwrap_or(false) {
+                kept.push(Reg::LR);
             }
         }
-        (0..functions)
-            .map(|owner| {
-                if owner == entry.index() {
-                    return Vec::new();
-                }
-                let mut kept: Vec<Reg> = CALLEE_SAVED
-                    .into_iter()
-                    .filter(|&reg| used[owner].contains(reg))
-                    .collect();
-                if self.calls.get(owner).copied().unwrap_or(false) {
-                    kept.push(Reg::LR);
-                }
-                kept
-            })
-            .collect()
+        kept
     }
 
-    /// This follows the x86-64 backend's rule, except that a call also needs
-    /// the frame, because the frame keeps the link register.
-    fn open_blocks(&self, entry: FunctionId) -> Vec<bool> {
-        let blocks = &self.liveness.blocks;
-        let needs = self.needing_frame(entry);
-        let mut free: Vec<bool> = needs.iter().map(|&needed| !needed).collect();
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for layout in blocks.iter().rev() {
-                let at = layout.block.index();
-                if free[at]
-                    && successors(self.selected.blocks[layout.block].terminator)
-                        .into_iter()
-                        .flatten()
-                        .any(|target| !free[target.index()])
-                {
-                    free[at] = false;
-                    changed = true;
-                }
-            }
-        }
-        let mut opened = needs;
-        let mut pending: Vec<_> = (0..opened.len()).filter(|&at| opened[at]).collect();
-        while let Some(at) = pending.pop() {
-            for target in successors(self.selected.blocks[BlockId::at(at)].terminator)
-                .into_iter()
-                .flatten()
-            {
-                if !opened[target.index()] && !free[target.index()] {
-                    opened[target.index()] = true;
-                    pending.push(target.index());
-                }
-            }
-        }
-        opened
-    }
-
-    fn needing_frame(&self, entry: FunctionId) -> Vec<bool> {
-        let touching = self.points_touching_frame();
-        let mut needs = vec![false; self.selected.blocks.len()];
-        for layout in &self.liveness.blocks {
-            let block = self.selected.blocks[layout.block];
-            let (first, last) = (layout.entry.index(), layout.terminator.index());
-            let order = &self.selected.order[block.instructions.range()];
-            let calls = order
-                .iter()
-                .filter(|&&id| self.selected.instructions[id].opcode == Opcode::Call)
-                .count()
-                > usize::from(self.tail_calls[layout.block.index()]);
-            needs[layout.block.index()] = block.owner == entry
-                || self.frame_bytes(block.owner) == 0
-                || calls
-                || touching[last + 1] > touching[first]
-                || order
-                    .iter()
-                    .any(|&id| self.selected.instructions[id].opcode.is_call_area_access())
-                || successors(block.terminator)
-                    .into_iter()
-                    .flatten()
-                    .any(|target| self.has_frame_moves(layout.block, target));
-        }
-        needs
-    }
-
-    fn points_touching_frame(&self) -> Vec<u32> {
-        let points = self
-            .liveness
-            .blocks
-            .last()
-            .map_or(0, |layout| layout.terminator.index() + 1);
-        let mut before = vec![0u32; points + 1];
-        for at in 0..points {
-            let point = Point::at(at).expect("a point");
-            let occupied = self.allocation.occupied(point);
-            let live = self.allocation.has_spill_at(point)
-                || CALLEE_SAVED.iter().any(|&reg| occupied.contains(reg));
-            let stored = self.allocation.stores_at(point).next().is_some();
-            before[at + 1] = before[at] + u32::from(live || stored);
-        }
-        before
-    }
-
-    fn has_frame_moves(&self, from: BlockId, target: BlockId) -> bool {
-        self.edge_moves(from, target).is_ok_and(|moves| {
-            moves.iter().any(|movement| {
-                let CopySource::Place(source) = movement.source();
-                matches!(source, Place::Frame(_))
-                    || matches!(movement.destination(), Place::Frame(_))
-            })
-        })
+    /// A call needs the frame, because the frame keeps the link register.
+    fn needs_frame(&self, layout: &BlockPoints) -> bool {
+        let block = self.selected.blocks[layout.block];
+        let calls = self.selected.order[block.instructions.range()]
+            .iter()
+            .filter(|&&id| self.selected.instructions[id].opcode == Opcode::Call)
+            .count();
+        self.frame_bytes(block.owner) == 0
+            || calls > usize::from(self.tail_calls[layout.block.index()])
     }
 
     fn spill_slots(&self, owner: FunctionId) -> u32 {
         self.allocation.spill_slots[owner.index()]
-    }
-
-    fn copy_temporary(&self, owner: FunctionId, copies: &[ParallelCopy<Reg>]) -> Option<CopyPlace> {
-        match parallel_copy::temporary(copies, Some(COPY)) {
-            Place::Frame(_) if self.spill_slots(owner) == 0 => None,
-            temporary => Some(temporary),
-        }
     }
 
     fn emit_stores(&mut self, point: Point) {
@@ -966,7 +760,7 @@ impl<'a> Lowering<'a> {
         if stores.is_empty() {
             return;
         }
-        let owner = self.owner_at(point);
+        let owner = self.code.owner_at(point);
         for (reg, SpillSlot(slot)) in stores {
             let offset = self.slot_offset(owner, slot);
             self.asm.store(MemWidth::B64, reg, Reg::SP, offset);
@@ -975,6 +769,12 @@ impl<'a> Lowering<'a> {
 
     fn frame_offset(&self, owner: FunctionId, slot: FrameSlot) -> i64 {
         self.slot_offset(owner, slot.number())
+    }
+
+    fn emit_plan(&mut self, plan: &MovePlan<Reg>, at: Point) {
+        if !plan.moves().is_empty() {
+            self.emit_moves(plan.moves(), self.code.owner_at(at));
+        }
     }
 
     fn emit_moves(&mut self, moves: &[PlannedMove], owner: FunctionId) {
@@ -1306,7 +1106,7 @@ impl<'a> Lowering<'a> {
                 | Opcode::StoreOutgoing,
                 Immediate::Slot(slot),
             ) => {
-                let owner = self.owner_at(points.late);
+                let owner = self.code.owner_at(points.late);
                 let incoming = matches!(inst.opcode, Opcode::LoadIncoming | Opcode::StoreIncoming);
                 let offset = i64::from(slot) * 8
                     + if incoming {
@@ -2123,24 +1923,8 @@ impl<'a> Lowering<'a> {
         Ok(())
     }
 
-    fn edge_moves(&self, from: BlockId, target: BlockId) -> Result<&[PlannedMove], String> {
-        let edges = &self.allocation.edge_moves;
-        edges[edges.partition_point(|edge| edge.from < from)..]
-            .iter()
-            .take_while(|edge| edge.from == from)
-            .find(|edge| edge.target == target)
-            .map(|edge| edge.moves.as_slice())
-            .ok_or_else(|| {
-                format!(
-                    "aarch64 b{} has no move plan to b{}",
-                    from.index(),
-                    target.index()
-                )
-            })
-    }
-
     fn edge_is_empty(&self, from: BlockId, target: BlockId) -> Result<bool, String> {
-        Ok(self.edge_moves(from, target)?.is_empty()
+        Ok(self.code.edge_moves(from, target)?.is_empty()
             && self.opened[from.index()] == self.opened[target.index()])
     }
 
@@ -2149,8 +1933,8 @@ impl<'a> Lowering<'a> {
         if !self.opened[from.index()] && self.opened[target.index()] {
             self.open_frame(owner);
         }
-        let moves = self.edge_moves(from, target)?.to_vec();
-        self.emit_moves(&moves, owner);
+        let moves = self.code.edge_moves(from, target)?;
+        self.emit_moves(moves, owner);
         if self.opened[from.index()] && !self.opened[target.index()] {
             self.close_frame(owner);
         }
@@ -2224,24 +2008,6 @@ enum BranchTest {
 enum Way {
     True,
     False,
-}
-
-const fn successors(terminator: Terminator) -> [Option<BlockId>; 2] {
-    match terminator {
-        Terminator::Jump { target, .. } => [Some(target), None],
-        Terminator::Branch {
-            then_target,
-            else_target,
-            ..
-        } => [Some(then_target), Some(else_target)],
-        Terminator::Return { .. } | Terminator::Halt => [None, None],
-    }
-}
-
-/// A value leaves a register before the instruction may write it, and
-/// comes back from memory only after.
-const fn is_transition_before_instruction(transition: Transition) -> bool {
-    matches!(transition.from, Location::Register(_))
 }
 
 const fn memory_width(width: Width) -> MemWidth {

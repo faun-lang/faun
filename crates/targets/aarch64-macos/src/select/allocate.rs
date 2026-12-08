@@ -10,11 +10,10 @@ use faun_regalloc as codegen;
 use faun_regalloc::FunctionId;
 use faun_regalloc::registers::{self, Code};
 
-pub(super) use registers::{BlockPoints, InstPoints, Liveness, Point, place};
+pub(super) use registers::{BlockPoints, InstPoints, Liveness, Point};
 
 type Allocation = registers::Allocation<Reg>;
 type Location = registers::Location<Reg>;
-type Transition = registers::Transition<Reg>;
 
 /// This excludes x16 and x17, which moves and far addresses pass through,
 /// x18, which the platform reserves, and the frame pointer and link register.
