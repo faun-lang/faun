@@ -100,6 +100,7 @@ mod split;
 mod statics;
 mod steady;
 mod steady_words;
+mod tail;
 mod types;
 mod uniqueness;
 mod validate;
@@ -195,6 +196,8 @@ mod rotate_tests;
 mod split_tests;
 #[cfg(test)]
 mod steady_tests;
+#[cfg(test)]
+mod tail_tests;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]

@@ -572,6 +572,18 @@ pub enum Exit {
     Continue,
     Break,
     Return,
+    /// Becomes the function: its values are the arguments, and what it
+    /// returns is returned. Nothing of the caller runs after it, so its
+    /// frame is gone by the time the function is entered.
+    TailCall(FunctionId),
+}
+
+impl Exit {
+    /// Whether it leaves the function.
+    #[must_use]
+    pub const fn is_leaving(self) -> bool {
+        matches!(self, Self::Return | Self::TailCall(_))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

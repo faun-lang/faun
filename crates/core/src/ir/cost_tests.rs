@@ -49,6 +49,7 @@ fn cost(source: &barb::Program) -> Cost {
         digit_runs: false,
         size_classes: false,
         word_access: natural::WordAccess::Anywhere,
+        tail_calls: natural::TailCalls::Called,
     };
     let scalar = legalize(&machine, config).unwrap();
     let result = evaluate::evaluate(
@@ -249,6 +250,7 @@ fn releases_last_use_in_each_branch() {
         digit_runs: false,
         size_classes: false,
         word_access: natural::WordAccess::Anywhere,
+        tail_calls: natural::TailCalls::Called,
     };
     let scalar = legalize(&p, config).unwrap();
     let release = scalar
@@ -380,20 +382,15 @@ pub(super) fn run_machine_counting(
     reference_counts: natural::ReferenceCounts,
 ) -> (Vec<BigUint>, Cost) {
     validate(machine).unwrap();
-    let expected = evaluate::evaluate(
-        machine,
-        machine.entry(),
-        &[],
-        evaluate::Config {
-            fuel: 100_000_000,
-            ..evaluate::Config::default()
-        },
-        &mut RejectHost,
-    )
-    .unwrap()
-    .returned()
-    .unwrap()
-    .to_vec();
+    let fuel = evaluate::Config {
+        fuel: 100_000_000,
+        ..evaluate::Config::default()
+    };
+    let expected = evaluate::evaluate(machine, machine.entry(), &[], fuel, &mut RejectHost)
+        .unwrap()
+        .returned()
+        .unwrap()
+        .to_vec();
     let config = natural::Config {
         word_bits: 64,
         heap: natural::Heap::Globals { bytes: HEAP_BYTES },
@@ -403,19 +400,10 @@ pub(super) fn run_machine_counting(
         digit_runs: false,
         size_classes: false,
         word_access: natural::WordAccess::Anywhere,
+        tail_calls: natural::TailCalls::Called,
     };
     let scalar = legalize(machine, config).unwrap();
-    let result = evaluate::evaluate(
-        &scalar,
-        scalar.entry(),
-        &[],
-        evaluate::Config {
-            fuel: 100_000_000,
-            ..evaluate::Config::default()
-        },
-        &mut RejectHost,
-    )
-    .unwrap();
+    let result = evaluate::evaluate(&scalar, scalar.entry(), &[], fuel, &mut RejectHost).unwrap();
     assert_eq!(result.returned().unwrap(), expected);
     no_live_objects(&scalar, &result, config);
     (expected, Cost::of(&scalar, &result.counts))

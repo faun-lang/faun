@@ -247,7 +247,7 @@ impl<'a> Count<'a> {
             return;
         };
         let into = match terminator.exit {
-            Exit::Return | Exit::Continue => None,
+            Exit::Return | Exit::Continue | Exit::TailCall(_) => None,
             Exit::Yield => Some(enclosing.yields),
             Exit::Break => Some(enclosing.breaks),
         };

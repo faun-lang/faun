@@ -748,7 +748,7 @@ impl<'p> Reads<'p, '_> {
                 Exit::Yield => Some(edges.yields),
                 Exit::Continue => Some(edges.params),
                 Exit::Break => Some(edges.breaks),
-                Exit::Return => None,
+                Exit::Return | Exit::TailCall(_) => None,
             };
             for (at, &value) in program.values(terminator.values).iter().enumerate() {
                 // A returned value is read in full, since its callers read it.
@@ -4980,19 +4980,22 @@ impl Lowering<'_> {
                 self.transfer(values, &results);
                 self.asm.jmp(end);
             }
-            Exit::Return => {
-                for (index, &value) in values.iter().enumerate() {
-                    let index = u8::try_from(index).expect("a few results");
-                    assert!(index < RESULT_COUNT, "at most four results");
-                    self.read(R0 + 2 * index, value);
-                }
-                if self.frame > 0 {
-                    let frame = self.frame;
-                    self.adjust_frame(frame, FrameAction::Exit);
-                }
-                self.asm.rts();
-            }
+            Exit::Return => self.return_values(values),
+            Exit::TailCall(_) => unreachable!("the 6502 is given no tail call yet"),
         }
+    }
+
+    fn return_values(&mut self, values: &[ValueId]) {
+        for (index, &value) in values.iter().enumerate() {
+            let index = u8::try_from(index).expect("a few results");
+            assert!(index < RESULT_COUNT, "at most four results");
+            self.read(R0 + 2 * index, value);
+        }
+        if self.frame > 0 {
+            let frame = self.frame;
+            self.adjust_frame(frame, FrameAction::Exit);
+        }
+        self.asm.rts();
     }
 
     fn constant(&self, value: ValueId) -> Option<u16> {

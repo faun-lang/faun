@@ -176,7 +176,7 @@ impl rewrite::Pass for Prune {
             Exit::Return => &self.read.returned[self.function.index()],
             Exit::Yield => self.yields.last().expect("a yield within an if"),
             Exit::Break => self.breaks.last().expect("a break within a loop"),
-            Exit::Continue => return false,
+            Exit::Continue | Exit::TailCall(_) => return false,
         };
         let values: Vec<_> = rebuild
             .source()
@@ -190,7 +190,7 @@ impl rewrite::Pass for Prune {
             Exit::Return => b.ret(&values),
             Exit::Yield => b.yield_(&values),
             Exit::Break => b.break_(&values),
-            Exit::Continue => unreachable!("a continue is copied"),
+            Exit::Continue | Exit::TailCall(_) => unreachable!("copied as it is"),
         }
         true
     }
@@ -326,13 +326,33 @@ impl Read {
                 vec![kept; self.returned[id].len()]
             })
             .collect();
-        for body in source.functions().iter().filter_map(super::Function::body) {
-            self.calls(source, body, &mut returned);
+        for (id, function) in source.functions.iter_enumerated() {
+            if let Some(body) = function.body() {
+                self.calls(source, id, body, &mut returned);
+            }
         }
         returned
     }
 
-    fn calls(&self, source: &Program, region: RegionId, returned: &mut [Vec<bool>]) {
+    /// A tail call's callee returns what its caller does, so the two keep
+    /// the same results.
+    fn calls(
+        &self,
+        source: &Program,
+        caller: FunctionId,
+        region: RegionId,
+        returned: &mut [Vec<bool>],
+    ) {
+        if let Some(Terminator {
+            exit: Exit::TailCall(callee),
+            ..
+        }) = source.region(region).terminator
+        {
+            for at in 0..returned[callee.index()].len() {
+                returned[callee.index()][at] |= self.returned[caller.index()][at];
+                returned[caller.index()][at] |= self.returned[callee.index()][at];
+            }
+        }
         for (op, results) in source.walk(region) {
             if !self.is_needed(source, op, results) {
                 continue;
@@ -349,10 +369,10 @@ impl Read {
                     else_region,
                     ..
                 } => {
-                    self.calls(source, then_region, returned);
-                    self.calls(source, else_region, returned);
+                    self.calls(source, caller, then_region, returned);
+                    self.calls(source, caller, else_region, returned);
                 }
-                Op::Loop { body, .. } => self.calls(source, body, returned),
+                Op::Loop { body, .. } => self.calls(source, caller, body, returned),
                 _ => {}
             }
         }
@@ -431,7 +451,7 @@ impl Read {
             Exit::Return => self.returned[function.index()].clone(),
             Exit::Yield => self.read_of(region_results.yields),
             Exit::Break => self.read_of(region_results.breaks),
-            Exit::Continue => vec![true; values.len()],
+            Exit::Continue | Exit::TailCall(_) => vec![true; values.len()],
         };
         for (&value, kept) in values.iter().zip(kept) {
             self.values[value.index()] |= kept;

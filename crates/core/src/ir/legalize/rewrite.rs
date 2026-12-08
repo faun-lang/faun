@@ -1176,12 +1176,7 @@ impl Pass<'_> {
         {
             outgoing.extend(self.yielded_heads(b, leaving, places));
         }
-        match terminator.exit {
-            Exit::Yield => b.yield_(&outgoing),
-            Exit::Return => b.ret(&outgoing),
-            Exit::Continue => b.continue_(&outgoing),
-            Exit::Break => b.break_(&outgoing),
-        }
+        b.leave(terminator.exit, &outgoing);
     }
 
     /// A call of `function`, which builds or reads the tree of any root

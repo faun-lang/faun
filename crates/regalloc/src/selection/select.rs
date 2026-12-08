@@ -1152,6 +1152,9 @@ impl<M: Machine> Selector<'_, M> {
                     },
                 );
             }
+            Exit::TailCall(_) => {
+                return Err(format!("{} does not select tail calls", M::NAME));
+            }
         }
         Ok(())
     }

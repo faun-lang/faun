@@ -1,0 +1,294 @@
+//! Calls in tail position, made exits that become the function called.
+//! Enter through [`made_exits`].
+//!
+//! A call is in tail position where it ends a region whose exit passes its
+//! results on unchanged, through each enclosing branch's or loop's result,
+//! to a return. As an exit nothing of the caller runs after it, so a target
+//! leaves the caller's frame before entering the function, and a chain of
+//! such calls holds one frame however long it runs.
+//!
+//! A call stays a call where its caller would still have work after it:
+//! giving up a claim to what it passes to a borrowed parameter, or a region
+//! the call reads. So too where the function returns other than its caller.
+
+use super::ownership::{Addresses, Borrows, managed};
+use super::region::Plan;
+use super::{
+    Exit, Function, FunctionId, Op, Program, Range, RegionId, Returns, Terminator, ValueId,
+};
+
+/// `source` with each call in tail position that leaves its caller nothing
+/// to do written as an exit, given which parameters each function owns.
+pub(super) fn made_exits(source: &Program, owned: &[Vec<bool>], plan: &Plan) -> Program {
+    let lent = Lent::of(source, owned);
+    let mut finder = Finder {
+        p: source,
+        caller: source.entry(),
+        owned,
+        plan,
+        lent: &lent,
+        addresses: &Addresses::of(source),
+        found: Vec::new(),
+    };
+    for (caller, function) in source.functions.iter_enumerated() {
+        if let Some(body) = function.body()
+            && caller != source.entry()
+            && !plan.is_region_function(caller)
+        {
+            finder.caller = caller;
+            finder.region(body, Onward::default());
+        }
+    }
+    rewritten(source, finder.found)
+}
+
+/// `source` with each call `found` written as the exit of its region.
+fn rewritten(source: &Program, found: Vec<Found>) -> Program {
+    let mut made = source.clone();
+    for Found {
+        region,
+        function,
+        args,
+    } in found
+    {
+        let ops = made.regions[region].ops;
+        made.regions[region].ops = Range::of(ops.range().start, ops.len() - 1);
+        made.regions[region].terminator = Some(Terminator {
+            exit: Exit::TailCall(function),
+            values: args,
+        });
+    }
+    let bodies: Vec<_> = made.functions().iter().filter_map(Function::body).collect();
+    for body in bodies {
+        settle(&mut made, body);
+    }
+    made
+}
+
+struct Found {
+    region: RegionId,
+    function: FunctionId,
+    args: Range,
+}
+
+/// Whether what a region's yield or break leaves with is what its function
+/// returns, in the same places.
+#[derive(Clone, Copy, Default)]
+struct Onward {
+    yields: bool,
+    breaks: bool,
+}
+
+impl Onward {
+    const fn passes_on(self, exit: Exit) -> bool {
+        match exit {
+            Exit::Return => true,
+            Exit::Yield => self.yields,
+            Exit::Break => self.breaks,
+            Exit::Continue | Exit::TailCall(_) => false,
+        }
+    }
+}
+
+struct Finder<'a> {
+    p: &'a Program,
+    caller: FunctionId,
+    owned: &'a [Vec<bool>],
+    plan: &'a Plan,
+    lent: &'a Lent,
+    addresses: &'a Addresses,
+    found: Vec<Found>,
+}
+
+impl Finder<'_> {
+    fn region(&mut self, region: RegionId, onward: Onward) {
+        let p = self.p;
+        let terminator = p.region(region).terminator;
+        let ends_with = |values: &[ValueId]| {
+            terminator.is_some_and(|t| onward.passes_on(t.exit) && p.values(t.values) == values)
+        };
+        let count = p.ops(region).len();
+        for (at, (op, results)) in p.walk(region).enumerate() {
+            let last = at + 1 == count;
+            match *op {
+                Op::If {
+                    then_region,
+                    else_region,
+                    ..
+                } => {
+                    let arms = Onward {
+                        yields: last && ends_with(results),
+                        breaks: onward.breaks,
+                    };
+                    self.region(then_region, arms);
+                    self.region(else_region, arms);
+                }
+                Op::Loop { body, .. } => {
+                    let rounds = Onward {
+                        yields: false,
+                        breaks: last && ends_with(results),
+                    };
+                    self.region(body, rounds);
+                }
+                Op::Call { function, args } if last => {
+                    let returned = match p.function(function).returns {
+                        Returns::Never => terminator.is_none(),
+                        Returns::Values(_) => ends_with(results),
+                    };
+                    if returned {
+                        self.call(region, function, args);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn call(&mut self, region: RegionId, function: FunctionId, args: Range) {
+        if self.can_become(function, args) {
+            self.found.push(Found {
+                region,
+                function,
+                args,
+            });
+        }
+    }
+
+    fn can_become(&self, function: FunctionId, args: Range) -> bool {
+        let p = self.p;
+        let callee = p.function(function);
+        let returns = match (callee.returns, p.function(self.caller).returns) {
+            (Returns::Never, _) => true,
+            (Returns::Values(theirs), Returns::Values(mine)) => {
+                p.signature(theirs) == p.signature(mine)
+            }
+            (Returns::Values(_), Returns::Never) => false,
+        };
+        let owned = &self.owned[function.index()];
+        returns
+            && callee.body().is_some()
+            && !self.plan.is_region_function(function)
+            && p.values(args).iter().zip(owned).all(|(&arg, &owned)| {
+                !self.plan.roots.contains(&arg)
+                    && !self.addresses.is_in_buffer(arg)
+                    && (owned || !managed(p.class(arg)) || self.lent.is(arg))
+            })
+    }
+}
+
+/// The values a function's caller keeps alive until the function returns:
+/// its borrowed parameters, what is read from them, what a loop borrowing
+/// one goes round with, and objects laid out before the program runs. A
+/// tail call may pass them to a borrowed parameter, since nothing is given
+/// up after it.
+struct Lent(Vec<bool>);
+
+impl Lent {
+    fn of(p: &Program, owned: &[Vec<bool>]) -> Self {
+        let borrows = Borrows::of(p, owned);
+        let mut lent = Self(vec![false; p.values_count()]);
+        for (id, function) in p.functions.iter_enumerated() {
+            let Some(body) = function.body() else {
+                continue;
+            };
+            for (&param, &owns) in p
+                .values(p.region(body).params)
+                .iter()
+                .zip(&owned[id.index()])
+            {
+                lent.0[param.index()] = !owns;
+            }
+            lent.region(p, &borrows, body);
+        }
+        lent
+    }
+
+    fn is(&self, value: ValueId) -> bool {
+        self.0[value.index()]
+    }
+
+    fn region(&mut self, p: &Program, borrows: &Borrows, region: RegionId) {
+        for (op, results) in p.walk(region) {
+            match *op {
+                Op::CellField { cell: holder, .. } | Op::BufferField { buffer: holder, .. } => {
+                    self.0[results[0].index()] = self.is(holder);
+                }
+                Op::BufferEmpty { .. } | Op::Known(_) => self.0[results[0].index()] = true,
+                Op::If {
+                    then_region,
+                    else_region,
+                    ..
+                } => {
+                    self.region(p, borrows, then_region);
+                    self.region(p, borrows, else_region);
+                    self.branch(p, [then_region, else_region], results);
+                }
+                Op::Loop { initial, body } => {
+                    let params = p.values(p.region(body).params);
+                    let initial = p.values(initial);
+                    for ((&param, &start), borrowed) in
+                        params.iter().zip(initial).zip(borrows.of_loop(body))
+                    {
+                        self.0[param.index()] = borrowed && self.is(start);
+                    }
+                    self.region(p, borrows, body);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// A branch's result is lent where every arm yielding one yields a lent
+    /// value in its place.
+    fn branch(&mut self, p: &Program, arms: [RegionId; 2], results: &[ValueId]) {
+        let yielded: Vec<&[ValueId]> = arms
+            .into_iter()
+            .filter_map(|arm| p.region(arm).terminator)
+            .filter(|t| t.exit == Exit::Yield)
+            .map(|t| p.values(t.values))
+            .collect();
+        for (place, &result) in results.iter().enumerate() {
+            self.0[result.index()] =
+                !yielded.is_empty() && yielded.iter().all(|values| self.is(values[place]));
+        }
+    }
+}
+
+/// Drop the exit of each region of `region` that no longer comes back to
+/// it, where every way out of a branch it ends with now leaves.
+fn settle(p: &mut Program, region: RegionId) -> Transfers {
+    let ops = p.regions[region].ops;
+    let mut next = true;
+    let mut breaks = false;
+    for at in ops.range() {
+        next = match p.ops[at] {
+            Op::If {
+                then_region,
+                else_region,
+                ..
+            } => {
+                let then = settle(p, then_region);
+                let otherwise = settle(p, else_region);
+                breaks |= then.breaks || otherwise.breaks;
+                then.yields || otherwise.yields
+            }
+            Op::Loop { body, .. } => settle(p, body).breaks,
+            Op::Call { function, .. } => p.functions[function].returns != Returns::Never,
+            _ => true,
+        };
+    }
+    if !next {
+        p.regions[region].terminator = None;
+    }
+    let exit = p.regions[region].terminator.map(|t| t.exit);
+    Transfers {
+        yields: exit == Some(Exit::Yield),
+        breaks: breaks || exit == Some(Exit::Break),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Transfers {
+    yields: bool,
+    breaks: bool,
+}

@@ -642,6 +642,7 @@ impl Selector<'_> {
             Exit::Continue => flow.repeat,
             Exit::Break => flow.exit,
             Exit::Return => return self.return_values(block, values),
+            Exit::TailCall(_) => unreachable!("Thumb is given no tail call yet"),
         };
         let target = target.expect("validated IR leaves only what encloses it");
         self.jump(block, target, values);

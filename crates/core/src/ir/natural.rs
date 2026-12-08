@@ -110,6 +110,16 @@ pub struct Config {
     /// growth.
     pub size_classes: bool,
     pub word_access: WordAccess,
+    pub tail_calls: TailCalls,
+}
+
+/// What a call in tail position becomes, until every target jumps to one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TailCalls {
+    /// The caller's frame is closed and the callee entered by a jump.
+    Jumped,
+    /// The call stays a call, followed by a return.
+    Called,
 }
 
 /// One inventory for helper requests, generated handles and omission tests.

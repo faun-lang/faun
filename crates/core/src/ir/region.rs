@@ -59,6 +59,14 @@ pub(super) struct Plan {
     pub(super) readers: HashSet<FunctionId>,
 }
 
+impl Plan {
+    /// Whether `function` builds a region's tree or reads one, which the
+    /// region's claims are placed around.
+    pub(super) fn is_region_function(&self, function: FunctionId) -> bool {
+        self.constructors.contains(&function) || self.readers.contains(&function)
+    }
+}
+
 fn returns_cell(p: &Program, id: FunctionId) -> bool {
     matches!(p.function(id).returns, Returns::Values(r) if matches!(p.signature(r), [class] if class.is_cell()))
 }
