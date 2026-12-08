@@ -6,10 +6,12 @@
 //! A store at the spill runs only there, but repeats on each iteration of a
 //! loop that contains the spill and not the definition. So a value is
 //! written where it is spilled when it is spilled in only one place, or
-//! only in rare blocks, and in no deeper a loop than its definition, and at
-//! its definition otherwise. Several stores in rare blocks are more code
-//! than one at the definition, and are kept off the path that runs. This
-//! follows how LLVM's spill placement and regalloc2 weigh where a store goes.
+//! only in heavy blocks (rare ones, or ones making a call that spills it),
+//! and in no deeper a loop than its definition, and at its definition
+//! otherwise. Several stores in heavy blocks are more code than one at the
+//! definition, but each runs beside a call or rarely, and the paths without
+//! one run none. This follows how LLVM's spill placement and regalloc2 weigh
+//! where a store goes.
 
 use super::{
     Allocator, BlockId, BlockPoints, Location, Predecessor, Register, Transition, VReg, edges,
@@ -79,15 +81,15 @@ impl Words {
 struct SpillSites {
     count: u32,
     deepest: u32,
-    /// Whether one of them is outside the rare blocks.
+    /// Whether one of them is outside the heavy blocks.
     often: bool,
 }
 
 impl SpillSites {
-    fn add(&mut self, loop_depth: u32, rare: bool) {
+    fn add(&mut self, loop_depth: u32, heavy: bool) {
         self.count = self.count.saturating_add(1);
         self.deepest = self.deepest.max(loop_depth);
-        self.often |= !rare;
+        self.often |= !heavy;
     }
 }
 
@@ -217,14 +219,14 @@ impl<R: Register> Allocator<'_, R> {
         for &transition in &self.transitions {
             if let Some(value) = self.written_into_slot(transition) {
                 let block = self.liveness.block_at(transition.at);
-                sites[value.index()].add(self.distances.loop_depth(block), self.is_rare(block));
+                sites[value.index()].add(self.distances.loop_depth(block), self.is_heavy(block));
             }
         }
         for layout in &self.liveness.blocks {
             for (target, _) in edges(self.code.blocks[layout.block].terminator) {
-                let rare = self.is_rare(layout.block) || self.is_rare(target);
+                let heavy = self.is_heavy(layout.block) || self.is_heavy(target);
                 for value in self.stored_on_edge(layout.block, target) {
-                    sites[value.index()].add(self.distances.loop_depth(layout.block), rare);
+                    sites[value.index()].add(self.distances.loop_depth(layout.block), heavy);
                 }
             }
         }
