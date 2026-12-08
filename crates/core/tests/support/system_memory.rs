@@ -9,7 +9,7 @@ const ADDRESS: Class = Class::Address;
 const WORD: Class = Class::Word;
 
 /// The status the program exits with where each routine did as it promises.
-pub(super) const KEPT_PROMISES: u64 = 9 + 30 + 1 + 16;
+pub(super) const KEPT_PROMISES: u64 = 9 + 30 + 1 + 16 + 5;
 
 struct Mappings {
     map: FunctionId,
@@ -17,7 +17,13 @@ struct Mappings {
     unmap: FunctionId,
 }
 
-/// The sum of what [`mapped`] and [`heap`] read.
+struct Reservations {
+    reserve: FunctionId,
+    commit: FunctionId,
+    decommit: FunctionId,
+}
+
+/// The sum of what [`mapped`], [`heap`] and [`reserved`] read.
 pub(super) fn every_memory_routine() -> Program {
     let (mut program, main) = Program::new("main");
     let mappings = Mappings {
@@ -26,10 +32,19 @@ pub(super) fn every_memory_routine() -> Program {
         unmap: program.external("unmap", &[ADDRESS, WORD], Returns::Values(&[])),
     };
     let heap_end = program.external("set_heap_end", &[ADDRESS], Returns::Values(&[ADDRESS]));
+    let reservations = Reservations {
+        reserve: program.external("reserve", &[WORD], Returns::Values(&[ADDRESS])),
+        commit: program.external("commit", &[ADDRESS, WORD], Returns::Values(&[WORD])),
+        decommit: program.external("decommit", &[ADDRESS, WORD], Returns::Values(&[])),
+    };
     program.define(main, |b, _| {
-        let read = [mapped(b, &mappings), heap(b, heap_end)];
+        let read = [
+            mapped(b, &mappings),
+            heap(b, heap_end),
+            reserved(b, &reservations),
+        ];
         let total = read.into_iter().reduce(|sum, value| add(b, sum, value));
-        b.ret(&[total.expect("two sums")]);
+        b.ret(&[total.expect("three sums")]);
     });
     program
 }
@@ -81,6 +96,30 @@ fn heap(b: &mut Builder<'_>, heap_end: FunctionId) -> ValueId {
     let shrank = difference(b, back, start_word);
     let sum = add(b, pages, fresh);
     add(b, sum, shrank)
+}
+
+/// Reserve a GiB, commit two pages past its first, write 5 to their last
+/// byte and read it, then decommit and commit them again and read a zero
+/// there: 5, with each commit's zero.
+fn reserved(b: &mut Builder<'_>, reservations: &Reservations) -> ValueId {
+    let gib = b.constant(WORD, 1 << 30);
+    let start = b.call_one(reservations.reserve, &[gib]);
+    let start = b.convert(WORD, start);
+    let page = b.constant(WORD, PAGE);
+    let at = add(b, start, page);
+    let at = b.convert(ADDRESS, at);
+    let bytes = b.constant(WORD, 2 * PAGE);
+    let first = b.call_one(reservations.commit, &[at, bytes]);
+    let last = offset(2 * PAGE - 1);
+    let five = b.constant(WORD, 5);
+    b.store(Width::Byte, at, last, five);
+    let written = byte(b, at, last);
+    b.call(reservations.decommit, &[at, bytes]);
+    let second = b.call_one(reservations.commit, &[at, bytes]);
+    let fresh = byte(b, at, last);
+    [first, second, fresh]
+        .into_iter()
+        .fold(written, |sum, value| add(b, sum, value))
 }
 
 fn offset(bytes: u64) -> Offset {

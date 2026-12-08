@@ -71,6 +71,9 @@ pub struct Evaluation {
     pub globals: Vec<u8>,
     /// What each mapping left at the end holds, by where it lies.
     pub mappings: BTreeMap<u64, Vec<u8>>,
+    /// What each reservation left at the end holds, its pages not
+    /// committed as zeros, by where it lies.
+    pub reservations: BTreeMap<u64, Vec<u8>>,
     pub fuel_remaining: u64,
     pub counts: Counts,
 }
@@ -692,10 +695,12 @@ impl<H: Host> Machine<'_, H> {
     }
 
     fn finish(self, outcome: Outcome) -> Evaluation {
+        let (mappings, reservations) = self.memory.system.into_contents();
         Evaluation {
             outcome,
             globals: self.memory.globals,
-            mappings: self.memory.system.into_mappings(),
+            mappings,
+            reservations,
             fuel_remaining: self.config.fuel,
             counts: self.counts,
         }

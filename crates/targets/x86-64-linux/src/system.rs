@@ -19,6 +19,14 @@ const SYS_FSTAT: u64 = 5;
 /// `struct stat` on x86-64, and where in it the size is.
 const STAT_BYTES: i32 = 144;
 const STAT_SIZE: i32 = 48;
+const RESERVE: u64 = u64::MAX - 5;
+const COMMIT: u64 = u64::MAX - 6;
+const DECOMMIT: u64 = u64::MAX - 7;
+const SYS_MPROTECT: u64 = 10;
+/// Pages reserved this way are charged to no limit until they are made
+/// writable, and given back by mapping them so again.
+const MAP_RESERVED: u64 = MAP_PRIVATE_ANONYMOUS | 0x4000;
+const MAP_FIXED: u64 = 0x10;
 const SYS_MUNMAP: u64 = 11;
 const SYS_BRK: u64 = 12;
 const SYS_MREMAP: u64 = 25;
@@ -217,6 +225,33 @@ impl System for Linux {
                 out.asm.pop(Reg::Rsi);
                 out.forget_all();
             }
+            Operation::Numbered(RESERVE) => {
+                keeping(
+                    out,
+                    &[Reg::Rsi, Reg::Rdx, Reg::R10, Reg::R8, Reg::R9],
+                    |out| {
+                        out.asm.mov_reg(Reg::Rsi, Reg::Rdi, RegisterWidth::Word);
+                        out.forget_all();
+                        out.materialize(Reg::Rdi, 0);
+                        map_none(out, MAP_RESERVED);
+                    },
+                );
+            }
+            Operation::Numbered(COMMIT) => {
+                out.asm.push_reg(Reg::Rdx);
+                out.materialize(Reg::Rdx, PROT_READ_WRITE);
+                out.materialize(Reg::Rax, SYS_MPROTECT);
+                out.asm.syscall();
+                out.asm.pop(Reg::Rdx);
+                out.forget_all();
+            }
+            Operation::Numbered(DECOMMIT) => {
+                // A fresh mapping in their place drops the pages and their
+                // charge at once, where `madvise` would keep the charge.
+                keeping(out, &[Reg::Rdx, Reg::R10, Reg::R8, Reg::R9], |out| {
+                    map_none(out, MAP_RESERVED | MAP_FIXED);
+                });
+            }
             Operation::Numbered(number) => {
                 // The arguments are already where the kernel reads them.
                 out.materialize(Reg::Rax, number);
@@ -298,6 +333,28 @@ impl System for Linux {
     }
 
     fn finish(&mut self, _: &mut Emitter) {}
+}
+
+/// Perform `operation` and leave the registers `kept` as they were.
+fn keeping(out: &mut Emitter, kept: &[Reg], operation: impl FnOnce(&mut Emitter)) {
+    for &reg in kept {
+        out.asm.push_reg(reg);
+    }
+    operation(out);
+    for &reg in kept.iter().rev() {
+        out.asm.pop(reg);
+    }
+    out.forget_all();
+}
+
+/// Map the `rsi` bytes at `rdi` with no access, with `flags`.
+fn map_none(out: &mut Emitter, flags: u64) {
+    out.materialize(Reg::Rdx, 0);
+    out.materialize(Reg::R10, flags);
+    out.materialize(Reg::R8, u64::MAX);
+    out.materialize(Reg::R9, 0);
+    out.materialize(Reg::Rax, SYS_MMAP);
+    out.asm.syscall();
 }
 
 /// Ignoring `SIGPIPE` makes a write to a pipe nobody reads return `EPIPE`.
@@ -411,6 +468,9 @@ pub(crate) fn number(routine: &str) -> Option<u64> {
         "size!" => Some(FILE_SIZE),
         "unmap" => Some(SYS_MUNMAP),
         "set_heap_end" => Some(SYS_BRK),
+        "reserve" => Some(RESERVE),
+        "commit" => Some(COMMIT),
+        "decommit" => Some(DECOMMIT),
         _ => syscall_number(routine),
     }
 }

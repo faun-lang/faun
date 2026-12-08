@@ -1,6 +1,6 @@
 //! What the runtime asks of the system's memory, beyond `grow`.
 //!
-//! Each target provides what its system can. `map` and `remap` report
+//! Each target provides what its system can. `map`, `remap` and `reserve` report
 //! failure by an address so near the top of the address space that no block
 //! fits above it, as `grow` does, and the runtime then does without them;
 //! a target without a routine does not provide it. Fresh bytes,
@@ -27,10 +27,29 @@ pub enum MemoryRoutine {
     /// it ended where the system could not. Zero only asks where it ends.
     /// Bytes added are zero, and bytes taken off are given back.
     SetHeapEnd,
+    /// `reserve(bytes)`: a range of at least `bytes` addresses of its own,
+    /// whole pages, anywhere, that nothing may read or write until it is
+    /// committed.
+    Reserve,
+    /// `commit(at, bytes)`: let the whole pages from `at`, inside a range
+    /// `reserve` returned, be read and written, as zeros, and return zero;
+    /// or return another word where the system has not the memory.
+    Commit,
+    /// `decommit(at, bytes)`: give back the whole committed pages from `at`
+    /// and keep their addresses reserved.
+    Decommit,
 }
 
 impl MemoryRoutine {
-    pub const ALL: [Self; 4] = [Self::Map, Self::Unmap, Self::Remap, Self::SetHeapEnd];
+    pub const ALL: [Self; 7] = [
+        Self::Map,
+        Self::Unmap,
+        Self::Remap,
+        Self::SetHeapEnd,
+        Self::Reserve,
+        Self::Commit,
+        Self::Decommit,
+    ];
 
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -39,6 +58,9 @@ impl MemoryRoutine {
             Self::Unmap => "unmap",
             Self::Remap => "remap",
             Self::SetHeapEnd => "set_heap_end",
+            Self::Reserve => "reserve",
+            Self::Commit => "commit",
+            Self::Decommit => "decommit",
         }
     }
 
@@ -52,10 +74,15 @@ impl MemoryRoutine {
         let address = Parameter::Scalar(Class::Address);
         let an_address = Returns::Value(Class::Address);
         match self {
-            Self::Map => Routine::new(self.name(), &[word], an_address),
-            Self::Unmap => Routine::new(self.name(), &[address, word], Returns::Unit),
+            Self::Map | Self::Reserve => Routine::new(self.name(), &[word], an_address),
+            Self::Unmap | Self::Decommit => {
+                Routine::new(self.name(), &[address, word], Returns::Unit)
+            }
             Self::Remap => Routine::new(self.name(), &[address, word, word], an_address),
             Self::SetHeapEnd => Routine::new(self.name(), &[address], an_address),
+            Self::Commit => {
+                Routine::new(self.name(), &[address, word], Returns::Value(Class::Word))
+            }
         }
     }
 }
