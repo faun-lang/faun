@@ -123,6 +123,13 @@ struct JoinContinuation {
     live: Vec<LiveLocal>,
 }
 
+/// What a column's patterns are specialized to.
+#[derive(Clone, Copy)]
+enum Head {
+    Product,
+    Constructor(Symbol),
+}
+
 #[derive(Clone, Debug)]
 struct Subject {
     value: Value,
@@ -785,42 +792,14 @@ impl Compiler<'_> {
             return self.split(rows, subjects, column, split.clone(), next);
         }
         if let Some(member_types) = subject.ty.members() {
-            let fields: Vec<_> = member_types
-                .iter()
-                .map(|_| {
-                    let value = Value(*next);
-                    *next = next.checked_add(1).expect("fewer than 2^32 plan values");
-                    value
-                })
-                .collect();
-            let mut specialized = Vec::with_capacity(rows.len());
-            for mut row in rows.iter().cloned() {
-                let normalized =
-                    self.normalize_pattern(row.patterns[column].clone(), subject.ty)?;
-                let replacement = match normalized {
-                    Pattern::Wild => vec![Pattern::Wild; fields.len()],
-                    Pattern::Bind(local) => {
-                        row.locals.insert(local, subject.value);
-                        vec![Pattern::Wild; fields.len()]
-                    }
-                    Pattern::Product(patterns) => patterns,
-                    _ => unreachable!("record and tuple patterns normalize to a product"),
-                };
-                if replacement.len() != fields.len() {
-                    return Err(defect("a product pattern has the wrong field count").into());
-                }
-                row.patterns.splice(column..=column, replacement);
-                specialized.push(row);
-            }
-            let mut nested_subjects = subjects.to_vec();
-            nested_subjects.splice(
-                column..=column,
-                fields
-                    .iter()
-                    .copied()
-                    .zip(member_types)
-                    .map(|(value, ty)| Subject { value, ty }),
-            );
+            let fields = fresh_values(next, member_types.len());
+            let specialized = self.specialized(
+                &PatternMatrix { rows, subjects },
+                column,
+                Head::Product,
+                fields.len(),
+            )?;
+            let nested_subjects = nested(subjects, column, &fields, member_types);
             return Ok(Decision::Record {
                 subject: subject.value,
                 owner: subject.ty,
@@ -868,43 +847,15 @@ impl Compiler<'_> {
         let constructors = subject.ty.constructors(self.data, self.symbols)?;
         let mut arms = Vec::with_capacity(constructors.len());
         for (constructor, field_types) in constructors {
-            let fields: Vec<_> = field_types
-                .iter()
-                .map(|_| {
-                    let value = Value(*next);
-                    *next = next.checked_add(1).expect("fewer than 2^32 plan values");
-                    value
-                })
-                .collect();
-            let mut specialized = Vec::new();
-            for mut row in rows.iter().cloned() {
-                let normalized =
-                    self.normalize_pattern(row.patterns[column].clone(), subject.ty)?;
-                let replacement = match normalized {
-                    Pattern::Wild => vec![Pattern::Wild; fields.len()],
-                    Pattern::Bind(local) => {
-                        row.locals.insert(local, subject.value);
-                        vec![Pattern::Wild; fields.len()]
-                    }
-                    Pattern::Constructor(found, patterns) if found == constructor => patterns,
-                    Pattern::Constructor(_, _) => continue,
-                    _ => unreachable!("patterns normalize to wildcard, bind, or constructor"),
-                };
-                if replacement.len() != fields.len() {
-                    return Err(defect("a constructor pattern has the wrong field count").into());
-                }
-                row.patterns.splice(column..=column, replacement);
-                specialized.push(row);
-            }
-            let mut arm_subjects = subjects.to_vec();
-            arm_subjects.splice(
-                column..=column,
-                fields
-                    .iter()
-                    .copied()
-                    .zip(field_types)
-                    .map(|(value, ty)| Subject { value, ty }),
-            );
+            let fields = fresh_values(next, field_types.len());
+            let head = Head::Constructor(constructor);
+            let specialized = self.specialized(
+                &PatternMatrix { rows, subjects },
+                column,
+                head,
+                fields.len(),
+            )?;
+            let arm_subjects = nested(subjects, column, &fields, field_types);
             arms.push(DecisionArm {
                 constructor,
                 fields,
@@ -916,6 +867,42 @@ impl Compiler<'_> {
             owner: subject.ty,
             arms,
         })
+    }
+
+    /// The rows whose pattern in `column` can match `head`, with that
+    /// pattern replaced by one for each of the head's `arity` fields.
+    fn specialized(
+        &self,
+        matrix: &PatternMatrix,
+        column: usize,
+        head: Head,
+        arity: usize,
+    ) -> Result<Vec<Row>, StepError> {
+        let subject = &matrix.subjects[column];
+        let mut specialized = Vec::with_capacity(matrix.rows.len());
+        for row in matrix.rows {
+            let pattern = self.normalize_pattern(row.patterns[column].clone(), subject.ty)?;
+            let (fields, bound) = match (pattern, head) {
+                (Pattern::Wild, _) => (vec![Pattern::Wild; arity], None),
+                (Pattern::Bind(local), _) => (vec![Pattern::Wild; arity], Some(local)),
+                (Pattern::Product(fields), Head::Product) => (fields, None),
+                (Pattern::Constructor(found, fields), Head::Constructor(constructor))
+                    if found == constructor =>
+                {
+                    (fields, None)
+                }
+                (Pattern::Constructor(..), Head::Constructor(_)) => continue,
+                _ => unreachable!("a pattern normalizes to its type's shape"),
+            };
+            if fields.len() != arity {
+                return Err(defect("a pattern has the wrong field count").into());
+            }
+            let mut row = row.clone();
+            row.locals.extend(bound.map(|local| (local, subject.value)));
+            row.patterns.splice(column..=column, fields);
+            specialized.push(row);
+        }
+        Ok(specialized)
     }
 
     fn let_test(
@@ -1273,6 +1260,26 @@ impl Compiler<'_> {
 
 mod scrutinees;
 use scrutinees::{binds, branches_leave, exported, guard_tests, hoisted, live_in, tested};
+
+fn fresh_values(next: &mut u32, count: usize) -> Vec<Value> {
+    let values = (0..count).map(|_| {
+        let value = Value(*next);
+        *next = next.checked_add(1).expect("fewer than 2^32 plan values");
+        value
+    });
+    values.collect()
+}
+
+/// `subjects` with the one in `column` replaced by its fields.
+fn nested(subjects: &[Subject], column: usize, fields: &[Value], types: Vec<Type>) -> Vec<Subject> {
+    let mut nested = subjects.to_vec();
+    let fields = fields.iter().copied().zip(types);
+    nested.splice(
+        column..=column,
+        fields.map(|(value, ty)| Subject { value, ty }),
+    );
+    nested
+}
 
 fn named_whole(row: &Row, subjects: &[Subject]) -> Row {
     let mut row = row.clone();
