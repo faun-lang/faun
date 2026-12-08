@@ -20,9 +20,10 @@ the C ABI, the Vulkan loader, or Rust from the development build.
 
 ## Keep policy out of the binding
 
-The binding resolves foreign symbols, checks matching scene buffers, records
-an explicit build or query, checks staging occupancy, and holds the download
-until its own fence completes. It returns the original scene and ticket;
+The binding resolves foreign symbols, checks matching scene buffers,
+executes the shared Faun GPU plan, reports staging occupancy, and holds
+the download until its own fence completes. Faun emits the explicit build
+and query/readback passes, and omits the query if staging is occupied. It returns the original scene and ticket;
 it does not decide whether the answer should change selection. The existing
 Faun controller owns that decision. A query for a missing build is rejected
 rather than silently inserting a build; an occupied slot returns busy.

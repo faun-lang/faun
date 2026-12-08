@@ -24,7 +24,7 @@ typedef struct {
     unsigned uploads;
 } Terrain;
 
-typedef enum { Resident, Uploaded, StagingBusy, SlotsBusy, QueueBusy, UploadFailed } Admission;
+typedef struct { View view; Uint8 retire, slot, chunk, draws; } Frame;
 
 static bool view_from(SDL_Process *controller, Uint8 key, View *view) {
     Uint8 p[4];
@@ -128,48 +128,74 @@ static Slot *resident(Terrain *terrain, unsigned chunk) {
     return NULL;
 }
 
-static void evict(Terrain *terrain, View view) {
-    for (unsigned i = 0; i < Slots; ++i) {
-        Slot *slot = &terrain->slots[i];
-        if (slot->chunk != (int)view.left && slot->chunk != (int)view.right)
-            slot->chunk = -1; // Stop offering the old mapping now; keep its storage until last use completes.
-    }
-}
-
-static Admission admit(Terrain *terrain, View view, const Uint8 *chunks) {
-    const unsigned chunk = !resident(terrain, view.left) ? view.left : view.right;
-    if (resident(terrain, chunk)) return Resident;
-    if (terrain->staging_use > terrain->completed) return StagingBusy;
-    Slot *slot = NULL;
-    for (unsigned i = 0; i < Slots; ++i)
-        if (terrain->slots[i].chunk < 0 && terrain->slots[i].last_use <= terrain->completed) {
-            slot = &terrain->slots[i];
-            break;
-        }
-    if (!slot) return SlotsBusy;
-    if (queue_full(terrain)) return QueueBusy;
+static bool upload(Terrain *terrain, Slot *slot, unsigned chunk, const Uint8 *chunks) {
+    if (terrain->staging_use > terrain->completed || slot->chunk >= 0 ||
+        slot->last_use > terrain->completed || queue_full(terrain))
+        return SDL_SetError("Faun scheduled an upload without available storage");
     void *mapped = SDL_MapGPUTransferBuffer(terrain->device, terrain->upload, false);
-    if (!mapped) return UploadFailed;
+    if (!mapped) return false;
     SDL_memcpy(mapped, chunks + chunk * ChunkBytes, ChunkBytes);
     SDL_UnmapGPUTransferBuffer(terrain->device, terrain->upload);
     SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(terrain->device);
-    if (!commands) return UploadFailed;
+    if (!commands) return false;
     SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(commands);
     SDL_UploadToGPUBuffer(copy, &(SDL_GPUTransferBufferLocation){.transfer_buffer = terrain->upload},
         &(SDL_GPUBufferRegion){.buffer = slot->buffer, .size = ChunkBytes}, false);
     SDL_EndGPUCopyPass(copy);
-    if (!submit(terrain, commands)) return UploadFailed;
+    if (!submit(terrain, commands)) return false;
     // The draw can consume this upload on the same queue without a CPU wait.
     slot->chunk = (int)chunk;
     slot->last_use = terrain->staging_use = terrain->submitted;
     ++terrain->uploads;
-    return Uploaded;
+    return true;
+}
+
+static bool frame_from(Terrain *terrain, SDL_Process *controller, Frame *frame) {
+    const bool staging = terrain->staging_use <= terrain->completed && !queue_full(terrain);
+    Uint8 ready = 0;
+    for (unsigned i = 0; i < Slots; ++i)
+        if (terrain->slots[i].last_use <= terrain->completed) ready |= (Uint8)(1u << i);
+    const Uint8 input[] = {'g', (Uint8)terrain->slots[0].chunk, (Uint8)terrain->slots[1].chunk, ready, staging};
+    SDL_IOStream *pipe = SDL_GetProcessInput(controller);
+    Uint8 head[7], passes[6];
+    if (!pipe || SDL_WriteIO(pipe, input, sizeof input) != sizeof input ||
+        !controller_read(controller, head, sizeof head)) return false;
+    if (head[1] >= Chunks || head[1] != head[0] + 1 || head[2] >= 16 || head[3] > 3 ||
+        !(head[6] == 1 || head[6] == 2))
+        return SDL_SetError("malformed terrain plan header");
+    if (!controller_read(controller, passes, head[6] * 3)) return false;
+    const bool uploads = head[6] == 2;
+    const Uint8 *draw = passes + (uploads ? 3 : 0);
+    if (draw[0] != 'D' || draw[1] & ~6u || draw[2] != 0)
+        return SDL_SetError("invalid terrain draw access");
+    if (uploads && (head[4] >= Slots || head[5] >= Chunks || passes[0] != 'U' ||
+        passes[1] != 1 || passes[2] != (2u << head[4]) || !(draw[1] & passes[2])))
+        return SDL_SetError("invalid terrain upload access");
+    if (!uploads && (head[4] != 255 || head[5] != 255))
+        return SDL_SetError("terrain plan names an upload that is not present");
+    *frame = (Frame){.view = {.left = head[0], .right = head[1], .offset = head[2]},
+                     .retire = head[3], .slot = head[4], .chunk = head[5], .draws = draw[1]};
+    return true;
+}
+
+static bool apply(Terrain *terrain, Frame frame, const Uint8 *chunks) {
+    for (unsigned i = 0; i < Slots; ++i)
+        if (frame.retire & (1u << i)) terrain->slots[i].chunk = -1;
+    if (frame.slot != 255 && !upload(terrain, &terrain->slots[frame.slot], frame.chunk, chunks)) return false;
+    for (unsigned i = 0; i < Slots; ++i) {
+        if (!(frame.draws & (2u << i))) continue;
+        const int chunk = terrain->slots[i].chunk;
+        if (chunk != (int)frame.view.left && chunk != (int)frame.view.right)
+            return SDL_SetError("Faun draw names an unbound terrain slot");
+    }
+    return true;
 }
 
 typedef enum { Drawn, Skipped, DrawFailed } Render;
 typedef struct { SDL_GPUTransferBuffer *readback; unsigned repeats; } Capture;
 
-static Render render(Terrain *terrain, SDL_Window *window, View view, Capture capture) {
+static Render render(Terrain *terrain, SDL_Window *window, Frame frame, Capture capture) {
+    const View view = frame.view;
     if (queue_full(terrain)) return Skipped;
     SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(terrain->device);
     if (!commands) return DrawFailed;
@@ -187,7 +213,13 @@ static Render render(Terrain *terrain, SDL_Window *window, View view, Capture ca
         .store_op = SDL_GPU_STOREOP_STORE, .clear_color = background,
     }, 1, NULL);
     SDL_BindGPUGraphicsPipeline(pass, terrain->draw);
-    Slot *drawn[2] = {resident(terrain, view.left), resident(terrain, view.right)};
+    Slot *drawn[2] = {0};
+    for (unsigned i = 0; i < Slots; ++i) {
+        if (frame.draws & (2u << i)) {
+            Slot *slot = &terrain->slots[i];
+            drawn[slot->chunk == (int)view.right] = slot;
+        }
+    }
     for (unsigned i = 0; i < 2; ++i) {
         if (!drawn[i]) continue;
         const struct { float pane, offset; Uint32 chunk, pad; } uniform = {
@@ -264,32 +296,35 @@ static bool image(SDL_GPUDevice *device, SDL_GPUTransferBuffer *capture, const U
     return ok;
 }
 
-static bool verify(Terrain *terrain, View old, View next, const Uint8 *chunks,
+static bool verify(Terrain *terrain, SDL_Process *controller, const Uint8 *chunks,
                    SDL_GPUTransferBuffer *captures[3], const char *path) {
-    if (admit(terrain, old, chunks) != Uploaded || admit(terrain, old, chunks) != StagingBusy)
-        return SDL_SetError("second upload did not defer with a free resident slot");
-    puts("staging backpressure: second upload deferred with a resident slot free");
-    if (!until(terrain, terrain->submitted)) return false;
-    if (admit(terrain, old, chunks) != Uploaded) return SDL_SetError("second initial chunk was not admitted");
-    if (render(terrain, NULL, old, (Capture){.readback = captures[0], .repeats = 96}) != Drawn)
+    Frame first, blocked, old, partial, settled;
+    if (!frame_from(terrain, controller, &first) || first.slot != 0 ||
+        !apply(terrain, first, chunks) || !frame_from(terrain, controller, &blocked) ||
+        blocked.slot != 255 || blocked.draws != 2)
+        return SDL_SetError("Faun did not defer a second upload while staging was occupied");
+    puts("Faun deferred a second upload with a resident slot free");
+    if (!until(terrain, terrain->submitted) ||
+        !frame_from(terrain, controller, &old) || old.slot != 1 || !apply(terrain, old, chunks) ||
+        render(terrain, NULL, old, (Capture){.readback = captures[0], .repeats = 96}) != Drawn)
         return false;
-    // Retire the first mapping while its last draw still holds the storage.
+
     const Uint64 old_draw = terrain->submitted;
     const bool pending = !SDL_QueryGPUFence(terrain->device, terrain->fences[(old_draw - 1) % Queue]);
-    evict(terrain, next);
-    // Collect only the upload here. The test also works on drivers that finish the draw immediately.
-    if (resident(terrain, old.left)) return SDL_SetError("retired mapping could still be drawn");
-    if (!until(terrain, terrain->staging_use)) return false;
-    if (terrain->completed >= old_draw || admit(terrain, next, chunks) != SlotsBusy)
-        return SDL_SetError("could not isolate retired-slot backpressure");
-    printf("eviction: old draw fence %s; staging free, retired slot not reusable\n",
-           pending ? "pending" : "not observed pending");
-    if (render(terrain, NULL, next, (Capture){.readback = captures[1]}) != Drawn)
-        return SDL_SetError("camera could not render a partial frame");
-    if (!until(terrain, old_draw)) return false;
-    if (admit(terrain, next, chunks) != Uploaded || terrain->uploads != 3)
-        return SDL_SetError("replacement chunk did not reuse the retired slot");
-    if (render(terrain, NULL, next, (Capture){.readback = captures[2]}) != Drawn ||
+    View stepped;
+    if (!view_from(controller, 'R', &stepped) || stepped.left != 1 ||
+        !until(terrain, terrain->staging_use) || !frame_from(terrain, controller, &partial) ||
+        partial.slot != 255 || partial.retire != 1 || partial.draws != 4 || !apply(terrain, partial, chunks))
+        return SDL_SetError("Faun did not retire and defer the slot whose draw was still in flight");
+    if (resident(terrain, old.view.left)) return SDL_SetError("retired mapping still present");
+    printf("Faun planned partial frame; old draw fence %s at camera move\n",
+           pending ? "observed pending" : "not observed pending");
+    if (render(terrain, NULL, partial, (Capture){.readback = captures[1]}) != Drawn)
+        return false;
+    if (!until(terrain, old_draw) ||
+        !frame_from(terrain, controller, &settled) || settled.slot != 0 || settled.chunk != 2 ||
+        !apply(terrain, settled, chunks) || terrain->uploads != 3 ||
+        render(terrain, NULL, settled, (Capture){.readback = captures[2]}) != Drawn ||
         !until(terrain, terrain->submitted)) return false;
     if (!image(terrain->device, captures[0], chunks, 0, 1, NULL) ||
         !image(terrain->device, captures[1], chunks, 1, -1, NULL) ||
@@ -299,8 +334,6 @@ static bool verify(Terrain *terrain, View old, View next, const Uint8 *chunks,
 }
 
 static bool scripted(Terrain *terrain, SDL_Process *controller, const Uint8 *chunks, const char *path) {
-    View old, next;
-    if (!view_from(controller, 't', &old) || !view_from(controller, 'R', &next)) return false;
     SDL_GPUTransferBuffer *captures[3] = {0};
     bool ok = true;
     for (unsigned i = 0; i < 3; ++i) {
@@ -309,7 +342,7 @@ static bool scripted(Terrain *terrain, SDL_Process *controller, const Uint8 *chu
         });
         if (!captures[i]) { ok = false; break; }
     }
-    if (ok) ok = verify(terrain, old, next, chunks, captures, path);
+    if (ok) ok = verify(terrain, controller, chunks, captures, path);
     for (unsigned i = 0; i < 3; ++i)
         if (captures[i]) SDL_ReleaseGPUTransferBuffer(terrain->device, captures[i]);
     return ok;
@@ -329,9 +362,9 @@ static bool interactive(Terrain *terrain, SDL_Window *window, SDL_Process *contr
             if (key && !view_from(controller, key, &view)) return false;
         }
         collect_through(terrain, terrain->submitted);
-        evict(terrain, view);
-        if (admit(terrain, view, chunks) == UploadFailed ||
-            render(terrain, window, view, (Capture){0}) == DrawFailed) return false;
+        Frame frame;
+        if (!frame_from(terrain, controller, &frame) || !apply(terrain, frame, chunks) ||
+            render(terrain, window, frame, (Capture){0}) == DrawFailed) return false;
         SDL_Delay(8);
     }
 }

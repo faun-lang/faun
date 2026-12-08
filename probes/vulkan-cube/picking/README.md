@@ -39,6 +39,11 @@ app's question. In this demo a newer click is not issued while the only
 readback slot is occupied. The pure controller also rejects results from a
 superseded ticket in the same revision.
 
+The [Rust host variant](../rust-host/README.md) also consumes the shared
+Faun GPU plan. The controller emits the compute and readback operations
+explicitly, and skips a query when the host reports an occupied slot. The
+original C windowed variant remains the reference fixture.
+
 ## What the test proves
 
 - The GPU answers 256 points across two revisions exactly like a CPU scan:

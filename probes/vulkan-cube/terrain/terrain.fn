@@ -1,6 +1,9 @@
-package {}
+package {uses: {gpu: "../gpu-plan"}}
 
 import std.host {Chunk.*}
+import gpu {Buffer, UploadSlot, Plan}
+
+View = {left: U8, right: U8, offset: U8}
 
 Camera : {position: Nat}.(
   start : Camera
@@ -13,12 +16,75 @@ Camera : {position: Nat}.(
   move(Camera({position}), 'L') -> Camera({position: position - 16})
   move(camera, _) -> camera
 
-  frame : Camera -> List(U8)
-  frame(Camera({position})) -> (
+  view : Camera -> View
+  view(Camera({position})) -> (
     left = position / 16
-    ['F', U8.wrap(left), U8.wrap(left + 1), U8.wrap(position % 16)]
+    {left: U8.wrap(left), right: U8.wrap(left + 1), offset: U8.wrap(position % 16)}
+  )
+
+  frame : Camera -> List(U8)
+  frame(camera) -> (
+    view = camera.view()
+    ['F', view.left, view.right, view.offset]
   )
 )
+
+Feedback = {a: U8, b: U8, reusable: U8, staging: U8}
+Admission = [Skip, Admit(U8, U8)]
+
+dead(chunk, view) -> chunk != view.left & chunk != view.right
+safe(reusable, bit) -> reusable.to_nat() / bit % 2 == 1
+
+reserve(f, _) if f.staging == 0 -> Skip
+reserve(f, view) if f.a == view.left & f.b == view.right | f.b == view.left & f.a == view.right -> Skip
+reserve(f, view) if dead(f.a, view) & safe(f.reusable, 1) -> Admit(0, missing(f, view))
+reserve(f, view) if dead(f.b, view) & safe(f.reusable, 2) -> Admit(1, missing(f, view))
+reserve(_, _) -> Skip
+
+missing(f, view) if f.a == view.left | f.b == view.left -> view.right
+missing(_, view) -> view.left
+
+admission_bytes(Skip) -> [255,255]
+admission_bytes(Admit(slot, chunk)) -> [slot, chunk]
+
+upload(Skip) -> []
+upload(Admit(slot, _)) -> [Upload(UploadSlot.at(0), Buffer.at(slot.to_nat() + 1))]
+
+buffers(f, view) -> (
+  a = dead(f.a, view).select([], [Buffer.at(1)])
+  b = dead(f.b, view).select([], [Buffer.at(2)])
+  a.concat(b)
+)
+
+new_buffer(Skip) -> []
+new_buffer(Admit(slot, _)) -> [Buffer.at(slot.to_nat() + 1)]
+
+encode_frame(camera, f) -> (
+  view = camera.view()
+  ready = buffers(f, view)
+  admission = reserve(f, view)
+  evict_a = (f.a != 255 & dead(f.a, view)).select(1, 0)
+  evict_b = (f.b != 255 & dead(f.b, view)).select(2, 0)
+  passes = upload(admission).concat([Draw(ready.concat(new_buffer(admission)))])
+  plan = Plan.build(ready, [UploadSlot.at(0)], passes)?
+  header = [view.left, view.right, view.offset, evict_a + evict_b]
+  Ok(header.concat(admission_bytes(admission)).concat(plan.packet()))
+)
+
+read_frame!(host, camera, [a,b,reusable,staging]) -> send_frame!(host, camera,
+  encode_frame(camera, {a, b, reusable, staging}))
+read_frame!(host, camera, data) -> (
+  chunk = host.stdin.read!(4 - data.len())
+  more_frame!(host, camera, data, chunk)
+)
+more_frame!(host, camera, data, Ok(Data(bytes))) -> read_frame!(host, camera, data.concat(bytes))
+more_frame!(host, _, _, _) -> host.exit!(1)
+
+send_frame!(host, camera, Ok(packet)) -> (
+  sent = host.stdout.write_all!(packet)
+  next!(host, camera, sent)
+)
+send_frame!(host, _, Err(_)) -> host.exit!(1)
 
 wave(i, length) -> (i % (length * 2)).min(length * 2 - i % (length * 2))
 
@@ -47,6 +113,7 @@ next!(host, camera, Ok(_)) -> (
 
 control!(host, _, Ok(End)) -> host.exit!(0)
 control!(host, _, Ok(Data(['q']))) -> host.exit!(0)
+control!(host, camera, Ok(Data(['g']))) -> read_frame!(host, camera, [])
 control!(host, camera, Ok(Data([key]))) if key == 't' | key == 'r' | key == 'l' | key == 'R' | key == 'L' -> (
   next = camera.move(key)
   sent = host.stdout.write_all!(next.frame())
@@ -62,3 +129,12 @@ expect Camera({position: 111}).move('R').frame() == ['F',6,7,15]
 expect tile(0) == [0,0,0,0]
 expect tile(1) == [12,0,0,0]
 expect seed.len() == 32772
+
+expect encode_frame(Camera.start, {a: 255, b: 255, reusable: 3, staging: 1}) ==
+  Ok([0,1,8,0,0,0,2,'U',1,2,'D',2,0])
+expect encode_frame(Camera.start, {a: 0, b: 255, reusable: 2, staging: 0}) ==
+  Ok([0,1,8,0,255,255,1,'D',2,0])
+expect encode_frame(Camera.start.move('R'), {a: 0, b: 1, reusable: 0, staging: 1}) ==
+  Ok([1,2,8,1,255,255,1,'D',4,0])
+expect encode_frame(Camera.start.move('R'), {a: 255, b: 1, reusable: 1, staging: 1}) ==
+  Ok([1,2,8,0,0,2,2,'U',1,2,'D',6,0])

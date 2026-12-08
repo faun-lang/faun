@@ -1,6 +1,7 @@
-package {}
+package {uses: {gpu: "../gpu-plan"}}
 
 import std.host {Chunk.*}
+import gpu {Buffer, DownloadSlot, Plan}
 
 Stamp = {scene: Nat, ticket: Nat}
 Selection = [Miss, Hit(Nat)]
@@ -46,8 +47,25 @@ result(stamp, id) if id < 64 -> Ok(Read(stamp, Hit(id)))
 result(stamp, 64) -> Ok(Read(stamp, Miss))
 result(_, _) -> Err(BadInput)
 
+tree = Buffer.at(1)
+answer = Buffer.at(2)
+download = DownloadSlot.at(7)
+build_plan = Plan.build([], [], [Compute([], tree)])
+query_plan(0) -> Plan.build([], [], [])
+query_plan(_) -> Plan.build([tree], [], [Compute([tree], answer), Readback(answer, download)])
+
+request!(host, ui, ['b', *_]) -> send_plan!(host, ui, build_plan)
+request!(host, ui, ['g', free, *_]) -> send_plan!(host, ui, query_plan(free))
+request!(host, ui, packet) -> respond!(host, ui, event(packet))
+
+send_plan!(host, _, Err(_)) -> host.exit!(1)
+send_plan!(host, ui, Ok(plan)) -> (
+  sent = host.stdout.write_all!(plan.packet())
+  sent!(host, ui, sent)
+)
+
 main!(host) -> next!(host, Ui.start, [])
-next!(host, ui, data) if data.len() == 13 -> respond!(host, ui, event(data))
+next!(host, ui, data) if data.len() == 13 -> request!(host, ui, data)
 next!(host, ui, data) -> (
   chunk = host.stdin.read!(13 - data.len())
   receive!(host, ui, data, chunk)
@@ -75,3 +93,7 @@ expect second.step(Read({scene: 1, ticket: 1}, Hit(3))) == second
 expect second.step(Read({scene: 2, ticket: 1}, Hit(3))) == second
 expect second.step(Read({scene: 2, ticket: 2}, Hit(9))).step(Read({scene: 2, ticket: 2}, Miss)) == second
 expect event(['d',1,0,0,0,1,0,0,0,65,0,0,0]) == Err(BadInput)
+
+expect build_plan.map_ok(Plan.packet) == Ok([1,'C',0,2])
+expect query_plan(1).map_ok(Plan.packet) == Ok([2,'C',2,4,'R',4,128])
+expect query_plan(0).map_ok(Plan.packet) == Ok([0])
