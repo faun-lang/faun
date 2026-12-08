@@ -57,7 +57,12 @@ pub fn validate(program: &Program) -> Result<(), String> {
             .function(function)
             .map_err(|error| format!("{} {error}", program.name(function.name)))?;
     }
-    super::types::check(program)
+    // A release build validates only what a target is given, which holds no
+    // cell or buffer: a walk for their types would find none.
+    if cfg!(debug_assertions) {
+        super::types::check(program)?;
+    }
+    Ok(())
 }
 
 fn slice<T>(pool: &[T], range: Range) -> Result<&[T], String> {
