@@ -258,13 +258,15 @@ fn prepared(
     target: &dyn Target,
 ) -> Result<faun_core::ir::Program, String> {
     let routines = target.routines();
+    let facts = faun_core::ir::barb_target(&barb, &routines);
     let optimized = match schedule {
         Schedule::Run | Schedule::RunAt32 => faun_core::optimize(barb, &routines),
-        Schedule::Skipped => {
-            let target = faun_core::ir::barb_target(&barb, &routines);
-            barb::test_support::unoptimized(barb, &target)
-        }
+        Schedule::Skipped => barb::test_support::unoptimized(barb, &facts),
     };
+    // A fact a call breaks is wrong for some run, which may not be this one.
+    if let Some(call) = barb::test_support::unheld_call(&optimized, &facts) {
+        panic!("a call breaks Barb's facts: {call}");
+    }
     faun_core::lower_to_machine_ir(&optimized, &routines)
         .and_then(|machine| target.prepare(&machine))
 }
