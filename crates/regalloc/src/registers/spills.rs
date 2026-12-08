@@ -5,8 +5,10 @@
 //! the value is defined, even if the value is spilled only on a cold path.
 //! A store at the spill runs only there, but repeats on each iteration of a
 //! loop that contains the spill and not the definition. So a value is
-//! written where it is spilled when it is spilled in only one place, in no
-//! deeper a loop than its definition, and at its definition otherwise. This
+//! written where it is spilled when it is spilled in only one place, or
+//! only in rare blocks, and in no deeper a loop than its definition, and at
+//! its definition otherwise. Several stores in rare blocks are more code
+//! than one at the definition, and are kept off the path that runs. This
 //! follows how LLVM's spill placement and regalloc2 weigh where a store goes.
 
 use super::{
@@ -56,6 +58,23 @@ impl Words {
         for (word, other) in self.0.iter_mut().zip(&other.0) {
             *word &= other;
         }
+    }
+}
+
+/// Where one value goes from a register into its slot.
+#[derive(Clone, Copy, Default)]
+struct SpillSites {
+    count: u32,
+    deepest: u32,
+    /// Whether one of them is outside the rare blocks.
+    often: bool,
+}
+
+impl SpillSites {
+    fn add(&mut self, loop_depth: u32, rare: bool) {
+        self.count = self.count.saturating_add(1);
+        self.deepest = self.deepest.max(loop_depth);
+        self.often |= !rare;
     }
 }
 
@@ -181,30 +200,28 @@ impl<R: Register> Allocator<'_, R> {
 
     fn stored_at_definition(&self) -> Vec<bool> {
         let definition_blocks = self.definition_blocks();
-        let mut places = vec![(0u32, 0u32); self.code.values];
-        let mut count_spill = |value: VReg, block: BlockId| {
-            let (count, deepest) = &mut places[value.index()];
-            *count = count.saturating_add(1);
-            *deepest = (*deepest).max(self.distances.loop_depth(block));
-        };
+        let mut sites = vec![SpillSites::default(); self.code.values];
         for &transition in &self.transitions {
             if let Some(value) = self.written_into_slot(transition) {
-                count_spill(value, self.liveness.block_at(transition.at));
+                let block = self.liveness.block_at(transition.at);
+                sites[value.index()].add(self.distances.loop_depth(block), self.is_rare(block));
             }
         }
         for layout in &self.liveness.blocks {
             for (target, _) in edges(self.code.blocks[layout.block].terminator) {
+                let rare = self.is_rare(layout.block) || self.is_rare(target);
                 for value in self.stored_on_edge(layout.block, target) {
-                    count_spill(value, layout.block);
+                    sites[value.index()].add(self.distances.loop_depth(layout.block), rare);
                 }
             }
         }
-        (0..self.code.values)
-            .map(|at| {
-                let (count, deepest) = places[at];
-                count > 1
-                    || definition_blocks[at]
-                        .is_none_or(|block| deepest > self.distances.loop_depth(block))
+        sites
+            .iter()
+            .zip(definition_blocks)
+            .map(|(sites, definition)| {
+                (sites.count > 1 && sites.often)
+                    || definition
+                        .is_none_or(|block| sites.deepest > self.distances.loop_depth(block))
             })
             .collect()
     }

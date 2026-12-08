@@ -1032,6 +1032,10 @@ impl<'a, R: Register> Allocator<'a, R> {
         Ok(())
     }
 
+    fn is_rare(&self, block: BlockId) -> bool {
+        self.code.rare.get(block.index()).copied().unwrap_or(false)
+    }
+
     fn stores(&self, spills: &spills::Spills) -> Vec<Store<R>> {
         let mut stores = Vec::new();
         let mut record_store = |point: Point, value: VReg| {
@@ -1400,7 +1404,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             });
         let Some((_, Incoming { state, args })) = allocated
             .clone()
-            .find(|&(from, _)| !self.code.rare.get(from.index()).copied().unwrap_or(false))
+            .find(|&(from, _)| !self.is_rare(from))
             .or_else(|| allocated.clone().next())
         else {
             return Vec::new();
@@ -3693,6 +3697,81 @@ mod tests {
         } = allocate_recording(&code).unwrap();
         let defined = liveness.blocks[0].instructions[0].late;
         assert!(allocation.stores.iter().any(|store| store.at == defined));
+    }
+
+    fn call(code: &mut Code<Two>) {
+        append(code, &[], None);
+        let id = *code.order.last().expect("the call");
+        code.instructions[id].clobbers = RegSet::of(&[Two::A, Two::B]);
+    }
+
+    /// `v0` and `v1` live across a call on one arm of each of two branches,
+    /// in blocks 1 and 4.
+    fn two_calls_on_arms(rare: &[usize]) -> Code<Two> {
+        let mut code = defines_then_reads(0, &[]);
+        code.values = 2;
+        code.blocks = Pool::default();
+        let jump = |target| Terminator::Jump {
+            target: BlockId::at(target),
+            args: Range::EMPTY,
+        };
+        append(&mut code, &[], Some(VReg::at(0)));
+        append(&mut code, &[], Some(VReg::at(1)));
+        close(&mut code, 0, branch_on_v1(1, 2));
+        for (calling, join) in [(1, 3), (4, 5)] {
+            let start = code.order.len();
+            call(&mut code);
+            close(&mut code, start, jump(join));
+            if calling == 1 {
+                let start = code.order.len();
+                close(&mut code, start, jump(join));
+                close(&mut code, start, branch_on_v1(4, 5));
+            }
+        }
+        let end = code.order.len();
+        append(&mut code, &[VReg::at(0), VReg::at(1)], None);
+        close(&mut code, end, Terminator::Halt);
+        code.rare = (0..code.blocks.len())
+            .map(|block| rare.contains(&block))
+            .collect();
+        code
+    }
+
+    /// The blocks in which `value` goes from a register into its slot.
+    fn blocks_spilling(recorded: &Recorded<Two>, value: usize) -> Vec<usize> {
+        recorded
+            .allocation
+            .transitions
+            .iter()
+            .filter(|transition| {
+                transition.value == VReg::at(value)
+                    && matches!(transition.from, Location::Register(_))
+                    && matches!(transition.to, Location::Spill(_))
+            })
+            .map(|transition| recorded.liveness.block_at(transition.at).index())
+            .collect()
+    }
+
+    #[test]
+    fn value_spilled_only_in_rare_blocks_is_stored_there() {
+        let recorded = allocate_recording(&two_calls_on_arms(&[1, 4])).unwrap();
+        assert!(recorded.allocation.stores.is_empty());
+        assert_eq!(blocks_spilling(&recorded, 0), [1, 4]);
+    }
+
+    #[test]
+    fn value_spilled_in_a_block_run_often_is_stored_where_defined() {
+        for rare in [&[][..], &[1]] {
+            let recorded = allocate_recording(&two_calls_on_arms(rare)).unwrap();
+            let stored: Vec<_> = recorded
+                .allocation
+                .stores
+                .iter()
+                .map(|store| recorded.liveness.block_at(store.at).index())
+                .collect();
+            assert_eq!(stored, [0, 0], "{rare:?}");
+            assert!(blocks_spilling(&recorded, 0).is_empty(), "{rare:?}");
+        }
     }
 
     fn exit_laid_out_first() -> Code<Two> {
