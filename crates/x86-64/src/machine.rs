@@ -1291,10 +1291,9 @@ impl Assembler {
         let at = self.flags_writer(reg, self.code.insts().len())?;
         match self.code.insts()[at] {
             Inst::SetIf { condition, .. } => Some(condition),
-            Inst::Narrow {
-                bits: 1..=7 | 9..=31,
-                ..
-            } => Some(Condition::NotEqual),
+            Inst::Narrow { bits, .. } if Narrowing::of(bits).sets_flags() => {
+                Some(Condition::NotEqual)
+            }
             Inst::Alu { op, bits, .. } | Inst::AluImmediate { op, bits, .. }
                 if can_skip_zero_test(op, bits, 64) =>
             {
@@ -1323,10 +1322,7 @@ impl Assembler {
         let redundant =
             self.flags_writer(reg, len - 1)
                 .is_some_and(|at| match self.code.insts()[at] {
-                    Inst::Narrow {
-                        bits: 1..=7 | 9..=31,
-                        ..
-                    } => true,
+                    Inst::Narrow { bits, .. } => Narrowing::of(bits).sets_flags(),
                     Inst::Alu {
                         op, bits: wrote, ..
                     }
@@ -1378,6 +1374,42 @@ impl Assembler {
             condition: Some(condition),
             target,
         });
+    }
+}
+
+/// How a register is narrowed to its low bits. The encoder writes what this
+/// says and a branch asks it whether the flags were set, so the two agree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Narrowing {
+    Clear,
+    ZeroExtendByte,
+    ZeroExtend16,
+    MoveLow32,
+    Nothing,
+    And(u32),
+    Shifts(u8),
+}
+
+impl Narrowing {
+    /// # Panics
+    /// If `bits` is wider than a register, which verification refuses.
+    pub(crate) fn of(bits: u16) -> Self {
+        match bits {
+            0 => Self::Clear,
+            8 => Self::ZeroExtendByte,
+            16 => Self::ZeroExtend16,
+            32 => Self::MoveLow32,
+            64 => Self::Nothing,
+            1..=31 => Self::And((1 << bits) - 1),
+            33..=63 => Self::Shifts(u8::try_from(64 - bits).expect("a register shift")),
+            other => panic!("no {other}-bit form on this target"),
+        }
+    }
+
+    /// Whether the flags then say `NotEqual` where what is left is not zero.
+    /// A zero extension and a move leave the flags as they were.
+    pub(crate) const fn sets_flags(self) -> bool {
+        matches!(self, Self::And(_))
     }
 }
 
@@ -1570,6 +1602,33 @@ mod tests {
         assert_eq!(program.instructions().len(), 6);
         assert_eq!(program.instructions()[3], test(Reg::Rdx, 32));
         assert_eq!(program.instructions()[5], test(Reg::Rsi, 64));
+    }
+
+    /// A zero extension to 8 or 16 bits and a move of the low 32 leave the
+    /// flags of whatever came before, so the test after one stays and a
+    /// branch tests the register; only a narrowing done by an `and` answers.
+    #[test]
+    fn keeps_test_after_narrowing_that_leaves_flags() {
+        for bits in 0..=64 {
+            let mut builder = Assembler::default();
+            builder.alu_immediate(Alu::Add, Reg::Rax, 1, 64);
+            builder.push(Inst::Narrow {
+                dst: Reg::Rax,
+                bits,
+            });
+            let masked = matches!(bits, 1..=7 | 9..=15 | 17..=31);
+            assert_eq!(
+                builder.nonzero_by_flags(Reg::Rax),
+                masked.then_some(Condition::NotEqual),
+                "a branch after narrowing to {bits} bits"
+            );
+            builder.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
+            assert_eq!(
+                builder.drop_zero_test(Reg::Rax, 64),
+                masked,
+                "a test after narrowing to {bits} bits"
+            );
+        }
     }
 
     #[test]

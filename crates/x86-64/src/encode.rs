@@ -4,8 +4,8 @@
 //! frame slots, and data references become bytes only here.
 
 use super::machine::{
-    Address, Allocated, Alu, Condition, IndexedAddress, Inst, MemoryWidth, Reg, RegisterWidth,
-    ScanDirection, ShiftDirection, SlotOffset,
+    Address, Allocated, Alu, Condition, IndexedAddress, Inst, MemoryWidth, Narrowing, Reg,
+    RegisterWidth, ScanDirection, ShiftDirection, SlotOffset,
 };
 use super::{Code, Reloc};
 use barb::index::Range;
@@ -693,43 +693,42 @@ impl RawEncoder {
 
     fn narrow(&mut self, dst: Reg, bits: u16) {
         self.step();
-        match bits {
-            0 => {
+        match Narrowing::of(bits) {
+            Narrowing::Clear => {
                 self.rex(RegisterWidth::Low32, Some(dst), dst);
                 self.emit(&[0x31, modrm(dst, dst)]);
             }
-            8 => {
+            Narrowing::ZeroExtendByte => {
                 self.rex_byte(Some(dst), dst);
                 self.emit(&[0x0F, 0xB6, modrm(dst, dst)]);
             }
-            16 => {
+            Narrowing::ZeroExtend16 => {
                 self.rex(RegisterWidth::Low32, Some(dst), dst);
                 self.emit(&[0x0F, 0xB7, modrm(dst, dst)]);
             }
-            32 => {
+            Narrowing::MoveLow32 => {
                 self.rex(RegisterWidth::Low32, Some(dst), dst);
                 self.emit(&[0x89, modrm(dst, dst)]);
             }
-            64 => {}
-            1..=7 => {
-                self.rex(RegisterWidth::Low32, None, dst);
-                self.emit(&[0x83, 0xE0 | dst.low(), (1u8 << bits) - 1]);
-            }
-            9..=31 => {
+            Narrowing::Nothing => {}
+            Narrowing::And(mask) => {
+                if let Ok(short) = i8::try_from(mask) {
+                    self.rex(RegisterWidth::Low32, None, dst);
+                    self.emit(&[0x83, 0xE0 | dst.low(), short.cast_unsigned()]);
+                    return;
+                }
                 if dst == Reg::Rax {
                     self.emit(&[0x25]);
                 } else {
                     self.rex(RegisterWidth::Low32, None, dst);
                     self.emit(&[0x81, 0xE0 | dst.low()]);
                 }
-                self.emit(&((1u32 << bits) - 1).to_le_bytes());
+                self.emit(&mask.to_le_bytes());
             }
-            33..=63 => {
-                let by = u8::try_from(64 - bits).expect("a register shift");
+            Narrowing::Shifts(by) => {
                 self.emit_shift(ShiftDirection::Left, dst, by, 64);
                 self.emit_shift(ShiftDirection::Right, dst, by, 64);
             }
-            other => panic!("no {other}-bit form on this target"),
         }
     }
 
@@ -1497,6 +1496,23 @@ mod tests {
     fn high_registers_carry_rex_b() {
         assert_eq!(encoded(|a| a.pop(Reg::R11)), [0x41, 0x5B]);
         assert_eq!(encoded(|a| a.xor_self(Reg::R11)), [0x45, 0x31, 0xDB]);
+    }
+
+    /// Of the instructions a narrowing is written as, only `and` sets the
+    /// flags by what it leaves.
+    #[test]
+    fn narrowing_sets_flags_exactly_where_it_is_an_and() {
+        for bits in 0..=64 {
+            for dst in [Reg::Rax, Reg::Rdx, Reg::R12] {
+                let bytes = encoded(|a| a.narrow(dst, bits));
+                let opcode = bytes.iter().find(|byte| **byte & 0xF0 != 0x40).copied();
+                assert_eq!(
+                    Narrowing::of(bits).sets_flags(),
+                    matches!(opcode, Some(0x25 | 0x81 | 0x83)),
+                    "narrowing {dst:?} to {bits} bits is {bytes:02X?}"
+                );
+            }
+        }
     }
 
     #[test]
