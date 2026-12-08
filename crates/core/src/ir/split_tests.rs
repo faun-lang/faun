@@ -5,11 +5,11 @@ use super::BufferSlice;
 use num_bigint::BigUint;
 
 use super::evaluate::{self, RejectHost};
-use super::{Binary, Builder, Class, Direction, FunctionId, Program, Relation, ValueId, split};
+use super::{Binary, Builder, Class, Direction, FunctionId, Op, Program, Relation, ValueId, split};
 
 /// A program whose entry answers zero, and a function `test` taking and
 /// answering `params` and `results`, whose body `body` writes.
-fn program(
+pub(super) fn program(
     params: &[Class],
     results: &[Class],
     body: impl FnOnce(&mut Builder, &[ValueId]) -> Vec<ValueId>,
@@ -88,14 +88,14 @@ fn joined(words: &[BigUint], classes: &[Class], word_bits: u16) -> Vec<BigUint> 
         .collect()
 }
 
-struct Signature<'a> {
-    params: &'a [Class],
-    results: &'a [Class],
+pub(super) struct Signature<'a> {
+    pub(super) params: &'a [Class],
+    pub(super) results: &'a [Class],
 }
 
 /// That `test` answers the same for every one of `cases`, whole and split,
 /// at every narrow word.
-fn same(
+pub(super) fn same(
     p: &Program,
     test: FunctionId,
     Signature { params, results }: Signature<'_>,
@@ -151,7 +151,7 @@ fn numbers(bits: u16, seed: u64) -> Vec<BigUint> {
     picked
 }
 
-fn pairs(left: u16, right: u16) -> Vec<(BigUint, BigUint)> {
+pub(super) fn pairs(left: u16, right: u16) -> Vec<(BigUint, BigUint)> {
     let xs = numbers(left, 7);
     let ys = numbers(right, 11);
     xs.iter()
@@ -191,31 +191,144 @@ fn preserves_arithmetic_after_word_splitting() {
     }
 }
 
-/// A quotient and a remainder, by divisors fitting half a word, which is
-/// short division, and by wider ones, which go through a natural; by zero
-/// as a word's quotient is.
+/// A quotient and a remainder of two, three and four words: by divisors
+/// fitting half a word, which is short division, by ones fitting a 16-bit
+/// word, which is long division, and by wider ones, which go through a
+/// natural; by zero as a word's quotient is.
 #[test]
 fn preserves_division_after_word_splitting() {
-    let a = Class::fixed(48);
-    for divisor in [Class::fixed(7), Class::fixed(8), Class::fixed(40)] {
+    let divisors = [7, 8, 12, 16, 24, 32, 40].map(Class::fixed);
+    for a in [24, 48, 64].map(Class::fixed) {
+        for divisor in divisors.into_iter().filter(|divisor| divisor.fits(a)) {
+            for op in [Binary::Div, Binary::Mod] {
+                let (p, test) = program(&[a, divisor], &[a], |b, args| {
+                    vec![b.binary_at(a, op, args[0], args[1])]
+                });
+                let cases: Vec<_> = pairs(a.width().unwrap(), divisor.width().unwrap())
+                    .into_iter()
+                    .map(|(x, y)| vec![x, y])
+                    .collect();
+                let signature = Signature {
+                    params: &[a, divisor],
+                    results: &[a],
+                };
+                same(&p, test, signature, &cases);
+            }
+        }
+    }
+}
+
+/// Every number within two of a word boundary, and of a divisor's multiple
+/// there, as `x` and `d` for each divisor.
+fn boundary_cases(divisors: &[u64]) -> Vec<Vec<BigUint>> {
+    let near =
+        |middle: u64| (middle.saturating_sub(2)..=middle.saturating_add(2)).map(BigUint::from);
+    let mut cases = Vec::new();
+    for &d in divisors {
+        for boundary in [1u64 << 16, 1 << 32, 1 << 48, u64::MAX] {
+            let multiple = boundary - boundary % d.max(1);
+            for x in near(boundary).chain(near(multiple)) {
+                cases.push(vec![x, BigUint::from(d)]);
+            }
+        }
+    }
+    cases
+}
+
+/// Divisors either side of half a word and of a word, 16 bits and 32, each
+/// held in as few bits as it fits.
+#[test]
+fn divides_across_word_boundaries_after_word_splitting() {
+    let a = Class::fixed(64);
+    for (bits, divisors) in [
+        (8, &[0, 1, 2, 3, 10, 255][..]),
+        (16, &[256, 257, 1000, 32768, 65521, 65535]),
+        (
+            32,
+            &[65536, 65537, 2_147_483_648, 4_294_967_291, 4_294_967_295],
+        ),
+        (33, &[4_294_967_296, 4_294_967_297]),
+    ] {
+        let divisor = Class::fixed(bits);
+        let cases = boundary_cases(divisors);
         for op in [Binary::Div, Binary::Mod] {
             let (p, test) = program(&[a, divisor], &[a], |b, args| {
                 vec![b.binary_at(a, op, args[0], args[1])]
             });
-            let bits = divisor.width().unwrap();
-            let cases: Vec<_> = pairs(48, bits)
+            let signature = Signature {
+                params: &[a, divisor],
+                results: &[a],
+            };
+            same(&p, test, signature, &cases);
+        }
+    }
+}
+
+/// A dividend whose top word is below every divisor is divided from the
+/// word under it, with no division of words.
+#[test]
+fn starts_below_top_word_smaller_than_divisor() {
+    let bounded = |low, high| {
+        Class::Bounded(barb::Bounds {
+            low,
+            high: Some(high),
+        })
+    };
+    let (a, divisor) = (bounded(0, 2_096_756), bounded(65521, 65535));
+    let cases: Vec<_> = [0u32, 1, 65520, 65521, 65535, 65536, 131_042, 2_096_756]
+        .into_iter()
+        .flat_map(|x| [65521u32, 65535].map(|d| vec![BigUint::from(x), BigUint::from(d)]))
+        .collect();
+    for op in [Binary::Div, Binary::Mod] {
+        let (p, test) = program(&[a, divisor], &[a], |b, args| {
+            vec![b.binary_at(a, op, args[0], args[1])]
+        });
+        let signature = Signature {
+            params: &[a, divisor],
+            results: &[a],
+        };
+        same(&p, test, signature, &cases);
+        let split = split(&p, 16);
+        let body = split.function(test).body().unwrap();
+        let divides = |op: &Op| {
+            matches!(
+                op,
+                Op::Binary {
+                    op: Binary::Div | Binary::Mod,
+                    ..
+                }
+            )
+        };
+        assert!(!split.every(body).any(divides));
+    }
+}
+
+/// A divisor held in a word, converted to the dividend's width as lowering
+/// does: the quotient at that width, and the remainder there and at a word,
+/// with no natural made on a 16-bit word.
+#[test]
+fn divides_by_converted_word_after_word_splitting() {
+    for a in [24, 40, 64].map(Class::fixed) {
+        for (op, result) in [
+            (Binary::Div, a),
+            (Binary::Mod, a),
+            (Binary::Mod, Class::Word),
+        ] {
+            let (p, test) = program(&[a, Class::Word], &[result], |b, args| {
+                let divisor = b.convert(a, args[1]);
+                vec![b.binary_at(result, op, args[0], divisor)]
+            });
+            let cases: Vec<_> = pairs(a.width().unwrap(), 16)
                 .into_iter()
                 .map(|(x, y)| vec![x, y])
                 .collect();
-            same(
-                &p,
-                test,
-                Signature {
-                    params: &[a, divisor],
-                    results: &[a],
-                },
-                &cases,
-            );
+            let signature = Signature {
+                params: &[a, Class::Word],
+                results: &[result],
+            };
+            same(&p, test, signature, &cases);
+            let natural = |class: &Class| *class == Class::Natural;
+            assert!(!split(&p, 16).classes.iter().any(natural));
         }
     }
 }

@@ -693,20 +693,25 @@ impl Lowering<'_> {
                 // Preserve the primitive operation already present in x+x.
                 // Machine simplification can make fixed-width doubling a
                 // shift, while runtime naturals retain their cheaper add.
-                2 => crate::ir::arithmetic::lower(b, barb::Operation::Add, class, value, value),
+                2 => self
+                    .arithmetic()
+                    .lower(b, barb::Operation::Add, class, value, value),
                 _ => {
                     let coefficient = b.constant(width(barb::Bounds::at(coefficient)), coefficient);
-                    crate::ir::arithmetic::lower(b, barb::Operation::Mul, class, value, coefficient)
+                    self.arithmetic()
+                        .lower(b, barb::Operation::Mul, class, value, coefficient)
                 }
             };
             result = Some(result.map_or(term, |lowered| {
-                crate::ir::arithmetic::lower(b, barb::Operation::Add, class, lowered, term)
+                self.arithmetic()
+                    .lower(b, barb::Operation::Add, class, lowered, term)
             }));
         }
         if affine.constant != 0 || result.is_none() {
             let constant = b.constant(width(barb::Bounds::at(affine.constant)), affine.constant);
             result = Some(result.map_or(constant, |lowered| {
-                crate::ir::arithmetic::lower(b, barb::Operation::Add, class, lowered, constant)
+                self.arithmetic()
+                    .lower(b, barb::Operation::Add, class, lowered, constant)
             }));
         }
         met(
@@ -760,7 +765,9 @@ impl Lowering<'_> {
                 )[0];
                 met(b, result, class)
             }
-            operation => crate::ir::arithmetic::lower(b, operation, class, args[0], args[1]),
+            operation => self
+                .arithmetic()
+                .lower(b, operation, class, args[0], args[1]),
         }
     }
 }
