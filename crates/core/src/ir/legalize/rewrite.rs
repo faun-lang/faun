@@ -7,6 +7,7 @@ use super::{
 use crate::ir::model::Comparison;
 use crate::ir::reserved::{Counted, End};
 use crate::ir::reuse::{Reuse, Site};
+use crate::ir::uniqueness::{Owned, Rewrite};
 use crate::ir::{BufferMove, BufferPosition, BufferSlice, Relation};
 use std::{
     cell::{Cell, RefCell},
@@ -508,6 +509,7 @@ impl Pass<'_> {
         &self,
         b: &mut Builder,
         sequence: BufferSlice,
+        ownership: BufferOwnership,
         shape: ShapeId,
         claimed: &[ValueId],
     ) -> [ValueId; 2] {
@@ -516,7 +518,11 @@ impl Pass<'_> {
             .sequences
             .as_ref()
             .expect("buffer helpers were requested");
-        let [room, start, element] = sequences.after(b, packed, sequence);
+        let [room, start, element] = if matches!(ownership, BufferOwnership::Unique) {
+            sequences.after_unique(b, packed, sequence)
+        } else {
+            sequences.after(b, packed, sequence)
+        };
         Self::store_leaves(b, Payload::new(element, 0), packed, claimed);
         [room, start]
     }
@@ -550,7 +556,8 @@ impl Pass<'_> {
 
     /// A loop's initial state, with each buffer it rewrites every time round
     /// made one nothing else holds, where it may not be: its start beside
-    /// it moves with it where it is copied.
+    /// it moves with it where it is copied. A buffer the loop reserves room
+    /// in on entry is made one then.
     fn owned_on_entry(
         &self,
         b: &mut Builder,
@@ -564,11 +571,22 @@ impl Pass<'_> {
             .sequences
             .as_ref()
             .expect("buffer helpers were requested");
-        for &(at, shape) in owning {
+        let reserved = self
+            .reserved
+            .loops
+            .get(&body)
+            .map(|counted| counted.sequence);
+        for &Owned { at, shape, by } in owning {
+            if reserved == Some(at) {
+                continue;
+            }
             let packed = self.shapes.packed(shape);
             let (start, len) = (word(b, initial[at + 1]), word(b, initial[at + 2]));
-            let [owned, front] =
-                sequences.own(b, packed, BufferSlice::new(initial[at], start, len));
+            let sequence = BufferSlice::new(initial[at], start, len);
+            let [owned, front] = match by {
+                Rewrite::Replacing => sequences.own(b, packed, sequence),
+                Rewrite::Appending => sequences.own_to_append(b, packed, sequence),
+            };
             initial[at] = owned;
             initial[at + 1] = if b.class(initial[at + 1]) == Class::Word {
                 front
@@ -1127,8 +1145,14 @@ impl Pass<'_> {
                     let sequence = BufferSlice::new(buffer, start, len);
                     return self.write_reserved(b, sequence, End::Back, shape, &claimed);
                 }
+                let ownership = if self.unique.appended.contains(&results[0]) {
+                    BufferOwnership::Unique
+                } else {
+                    BufferOwnership::Unknown
+                };
+                let sequence = BufferSlice::new(buffer, start, len);
                 return self
-                    .append(b, BufferSlice::new(buffer, start, len), shape, &claimed)
+                    .append(b, sequence, ownership, shape, &claimed)
                     .to_vec();
             }
             Op::BufferReplace { operands, shape } => {

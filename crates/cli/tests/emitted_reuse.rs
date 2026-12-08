@@ -374,7 +374,7 @@ fn loop_replacing_elements_reads_the_count_once() {
 }
 
 #[test]
-fn gap_loop_appending_reads_the_count_once() {
+fn loop_appending_reads_the_count_once() {
     let emitted = emitted_loop(
         "walk : (List(U32), Nat, U32) -> List(U32)
         walk(marks, at, value) ->
@@ -382,7 +382,25 @@ fn gap_loop_appending_reads_the_count_once() {
           else walk(marks.append(value + marks.get(at).ok_or(0)), at + 3, value * 5 + 1)",
     );
     let walk = emitted.function("walk");
-    assert_gap(walk.count_in_loops(COUNT) == 0, walk);
+    assert!(walk.count(COUNT) > 0, "{walk:?}");
+    assert_eq!(walk.count_in_loops(COUNT), 0, "{walk:?}");
+}
+
+/// The list is handed on before it is appended to, so another may hold it
+/// every time round.
+#[test]
+fn loop_appending_to_a_list_it_hands_on_reads_the_count_each_time() {
+    let emitted = emitted_loop(
+        "walk : (List(U32), Nat, U32) -> List(U32)
+        walk(marks, at, value) ->
+          if value % 1000 == 999 then marks
+          else walk(keep(marks).append(value + marks.get(at).ok_or(0)), at + 3, value * 5 + 1)
+
+        keep : List(U32) -> List(U32)
+        keep(marks) -> if marks.len() > 1000000 then [] else marks",
+    );
+    let walk = emitted.function("walk");
+    assert!(walk.count_in_loops(COUNT) > 0, "{walk:?}");
 }
 
 /// `stamp` calls itself twice, so it stays a function, and every caller
