@@ -446,6 +446,9 @@ impl<'a> Printer<'a> {
                 format!("{float} {}", self.arguments(program.values(operands)))
             }
             Op::Count { count, value } => format!("{count} {}", self.value(value)),
+            Op::Block { block, operands } => {
+                format!("{} {}", block, self.arguments(program.values(operands)))
+            }
             Op::Shift {
                 direction,
                 value,

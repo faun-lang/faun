@@ -365,6 +365,7 @@ impl Read {
             }
             Op::Store { address, .. } => !self.unread.written_through(address),
             Op::Call { .. } | Op::Keep { .. } | Op::Claim { .. } | Op::Release { .. } => true,
+            Op::Block { block, .. } if block.writes() => true,
             Op::If { then_region, .. } => self.regions[then_region.index()],
             Op::Loop { body, .. } => self.regions[body.index()],
             _ => results.iter().any(|value| self.values[value.index()]),
@@ -453,6 +454,7 @@ impl Read {
             Op::Call { function, .. } if source.function(function).inert => returned(),
             Op::Store { address, .. } => !self.unread.written_through(address),
             Op::Call { .. } | Op::Keep { .. } | Op::Claim { .. } | Op::Release { .. } => true,
+            Op::Block { block, .. } if block.writes() => true,
             Op::If {
                 then_region,
                 else_region,
@@ -480,6 +482,7 @@ impl Read {
         source.every(region).any(|op| match *op {
             Op::Store { address, .. } => !self.unread.written_through(address),
             Op::Call { .. } | Op::Keep { .. } | Op::Claim { .. } | Op::Release { .. } => true,
+            Op::Block { block, .. } if block.writes() => true,
             _ => false,
         })
     }

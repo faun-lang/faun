@@ -14,6 +14,8 @@
 pub mod abi;
 #[path = "programs/arithmetic.rs"]
 pub mod arithmetic;
+#[path = "programs/blocks.rs"]
+pub mod blocks;
 #[path = "programs/comparisons.rs"]
 pub mod comparisons;
 #[path = "programs/control.rs"]
