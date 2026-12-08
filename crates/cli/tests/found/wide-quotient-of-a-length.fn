@@ -1,0 +1,16 @@
+# A constant past 32 bits divided by a list's length, where the length is
+# not zero: the quotient's least is past what a 16-bit length can be, the
+# divisor was converted into the quotient's class, and the 6502 printed
+# 4294967295.
+package {}
+
+import std.host {Host}
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  z = List.range(n).len()
+  v = if z == 0 then 1 else 140737488355333 / z
+  host.println!("${v}")
+  host.exit!(0)
+)

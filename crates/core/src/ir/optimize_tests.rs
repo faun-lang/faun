@@ -1186,3 +1186,28 @@ fn uses_subtraction_when_branch_proves_no_saturation() {
     assert_eq!(count(&held, monus), 0, "the difference is plain");
     assert_eq!(returns(&held), BigUint::from(7u8));
 }
+
+/// A shift and a sum of numbers no bits wide are the constant zero, which
+/// a target can hold at that width; a byte's shift beside them stays.
+#[test]
+fn folds_zero_width_arithmetic() {
+    let zero = Class::fixed(0);
+    let byte = Class::fixed(8);
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let nothing = unknown(b, zero, 0);
+        let count = unknown(b, byte, 6);
+        let shifted = b.binary_at(zero, Binary::ShiftDown, nothing, count);
+        let down = b.shift(zero, super::Direction::Down, nothing, 1);
+        let sum = b.binary_at(zero, Binary::Add, shifted, down);
+        let kept = b.shift(byte, super::Direction::Down, count, 1);
+        let answer = b.binary_at(Class::Word, Binary::Add, sum, kept);
+        b.ret(&[answer]);
+    });
+    let held = settled(&p);
+    let zero_width =
+        |op: &Op, class: Class| matches!(op, Op::Binary { .. } | Op::Shift { .. }) && class == zero;
+    assert_eq!(count_at(&held, zero_width), 0);
+    assert_eq!(count(&held, is_shift), 1, "the byte's shift");
+    assert_eq!(returns(&held), BigUint::from(3u8));
+}
