@@ -171,6 +171,7 @@ impl Kind {
                 | Self::Question
                 | Self::Error
                 | Self::MissingExponentDigits
+                | Self::Nested
         )
     }
 
@@ -319,6 +320,9 @@ impl Lexer<'_> {
                 b'"' | b'{' | b'#' if self.in_splice => {
                     self.at += 1;
                     self.plain(Kind::Nested, start);
+                    if byte == b'"' {
+                        self.abandon_string();
+                    }
                 }
                 b'"' => {
                     self.at += 1;
@@ -399,6 +403,9 @@ impl Lexer<'_> {
             kind => kind,
         };
         match kind {
+            // No line ends in a splice, so its brackets are not kept, and
+            // one left open by an error cannot join the lines after it.
+            _ if self.in_splice => {}
             // A plain `(` may contain a block's lines, where a call's cannot.
             Kind::DotParen => self.brackets.push(Bracket::Items),
             Kind::LParen => self.brackets.push(Bracket::Lines(Choice::Finished)),
@@ -413,7 +420,23 @@ impl Lexer<'_> {
         self.put(kind, start);
     }
 
+    /// Where the inner string ends cannot be known, so the rest of the line
+    /// is skipped and the next line is read as code.
+    fn abandon_string(&mut self) {
+        self.in_splice = false;
+        while self
+            .bytes
+            .get(self.at)
+            .is_some_and(|byte| !matches!(byte, b'\n' | b'\r'))
+        {
+            self.at += 1;
+        }
+    }
+
     fn set_choice(&mut self, choice: Choice) {
+        if self.in_splice {
+            return;
+        }
         if let Some(Bracket::Lines(current)) = self.brackets.last_mut() {
             *current = choice;
         }
@@ -898,7 +921,6 @@ mod tests {
         );
         for (source, nested) in [
             (r#""${{x: 1}.x} z""#, 2),
-            (r#""${f("a")} z""#, 4),
             (r#""${x # y} z""#, 3),
             (r#""${'"'} z""#, 2),
             (r#""${'\u{e9}'} z""#, 2),
@@ -913,6 +935,22 @@ mod tests {
             );
         }
         assert_eq!(kinds(r#""${'#'}""#)[2], Kind::Char);
+        assert_eq!(
+            kinds("\"<${f(\"<${n}>\")}>\"\ng")[5..],
+            [Kind::Nested, Kind::Newline, Kind::Ident, Kind::Eof]
+        );
+        assert_eq!(
+            kinds("(\"${f({a})}\"\ng)")[7..],
+            [
+                Kind::SpliceEnd,
+                Kind::StrText,
+                Kind::StrEnd,
+                Kind::Newline,
+                Kind::Ident,
+                Kind::RParen,
+                Kind::Eof
+            ]
+        );
         assert_eq!(
             kinds(r#""\"\${""#),
             [Kind::StrStart, Kind::StrText, Kind::StrEnd, Kind::Eof]
@@ -990,6 +1028,10 @@ mod tests {
             ("(x = a\nif c return d\nx)", 2),
             ("(p then a\nif c then d)", 1),
             ("(if a then (b\nif c return d\ne)\nif f then g\nelse h)", 2),
+            (
+                "(if a then \"${if b then c else d}\"\nif e then f\nelse g)",
+                0,
+            ),
         ];
         for (source, expected) in cases {
             assert_eq!(newlines(source), expected, "{source}");
