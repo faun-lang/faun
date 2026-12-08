@@ -22,7 +22,9 @@ pub use heap::live_objects;
 use heap::{
     Arena, CountRoutines, Rover, SizeClasses, cell_blocks, counting, growing, marked_cell_blocks,
 };
-pub(super) use heap::{CellBlocks, KeptHeap, SizeWord, block_bytes, most_block_bytes};
+pub(super) use heap::{
+    CellBlocks, KeptHeap, KeptRuns, RunsHeap, SizeWord, block_bytes, most_block_bytes,
+};
 mod owned;
 use owned::allocator;
 mod operations;
@@ -868,12 +870,14 @@ fn declare(p: &mut Program, name: &str, params: &[Class], result: &[Class]) -> F
     reason = "the library is generated in the order its routines depend on one another"
 )]
 /// `cells` is what word 0 of a counted cell holds, where a program builds
-/// any.
+/// any that the allocator gives a block of its own. `sweep` gives back
+/// the runs of cells found empty, where cells are kept in runs.
 pub(super) fn append(
     program: &mut Program,
     config: Config,
     needs: Needs,
     cells: Option<SizeWord>,
+    sweep: Option<FunctionId>,
 ) -> Result<Library, String> {
     let sizes = cells.unwrap_or_default();
     let (word, max) = config.checked()?;
@@ -884,7 +888,7 @@ pub(super) fn append(
     });
     let classes = config
         .size_classes
-        .then(|| SizeClasses::append(program, word, max, sizes, config.heap));
+        .then(|| SizeClasses::append(program, word, max, sizes, config.heap, sweep));
     let CountRoutines {
         retain,
         release,

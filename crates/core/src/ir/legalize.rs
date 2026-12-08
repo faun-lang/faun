@@ -75,8 +75,13 @@ pub fn legalize(source: &Program, config: Config) -> Result<Program, String> {
     output.runtime_cells |= has_cells;
     output.runtime_naturals |= has_naturals;
     let cells = CellPlan::of(source, config);
-    let library = natural::append(&mut output, config, needs, cells.size_word())?;
-    let planned = cells.lay_out(source, &mut output, config.word_bits)?;
+    let sweep = cells
+        .run_sizes
+        .as_ref()
+        .map(|_| output.declare("cell.sweep", &[], &[Class::Word]));
+    let library = natural::append(&mut output, config, needs, cells.size_word(), sweep)?;
+    let runs = sweep.map(|sweep| cells.runs(&mut output, &library, sweep, config.word_bits));
+    let planned = cells.lay_out(source, &mut output, config.word_bits, runs)?;
     let pass = prepare_pass(source, &mut output, config, library, divisors, planned)?;
     pass.define_bodies(&mut output);
     validate_between_passes(&output)
@@ -247,14 +252,10 @@ fn managed_runtime(
     } else {
         held.without_buffers()
     };
-    let described = cell::Cells {
-        header: shapes.header,
-        families,
-        codes: &shapes.codes,
-        packed: &shapes.packed,
-    };
-    let cells = has_cells
-        .then(|| cell::append(output, library, buffers, config.word_bits, held, described));
+    let cells = has_cells.then(|| {
+        let described = shapes.cells(families);
+        cell::append(output, library, buffers, config.word_bits, held, described)
+    });
     let held_cells = cells
         .as_ref()
         .map(|cells| element_claims(cells, source, &shapes.packed));
@@ -451,6 +452,39 @@ pub(super) fn packed(source: &Program, word_bits: u16) -> Vec<Packed> {
         .collect()
 }
 
+/// The greatest tag of any cell a program builds or lays out.
+fn greatest_tag(source: &Program) -> u64 {
+    let built = shapes_of(source, |op| match op {
+        Op::Cell { tag, .. } => Some(tag),
+        _ => None,
+    });
+    let known = source.known.pool.iter().filter_map(|known| known.tag);
+    u64::from(built.into_iter().chain(known).max().unwrap_or(0))
+}
+
+/// The bytes of each size of counted cell, where they are kept in runs:
+/// where a cell's address holds its tag, so its header is its count alone,
+/// and claims are counted in place.
+fn run_sizes(
+    header: cell::Header,
+    config: Config,
+    counted: &BTreeSet<ShapeId>,
+    packed: &[Packed],
+) -> Option<Vec<u64>> {
+    let in_runs = header.is_in_address()
+        && config.word_bits >= 32
+        && config.reference_counts == natural::ReferenceCounts::Inline
+        && !counted.is_empty();
+    let word = u64::from(config.word_bits / 8);
+    in_runs.then(|| {
+        let sizes: BTreeSet<u64> = counted
+            .iter()
+            .map(|shape| cell::Runs::cell_bytes(packed[shape.index()].size, word))
+            .collect();
+        sizes.into_iter().collect()
+    })
+}
+
 /// What is decided of a program's cells before any routine is written,
 /// since the allocator's depend on the header.
 struct CellPlan {
@@ -462,6 +496,10 @@ struct CellPlan {
     /// Whether any cell is built with a count, in a block of the heap.
     counted: bool,
     codes: cell::Codes,
+    /// The bytes of each size of counted cell, where the program keeps
+    /// them in runs: where a cell's address holds its tag, so its header
+    /// is its count alone, and claims are counted in place.
+    run_sizes: Option<Vec<u64>>,
 }
 
 impl CellPlan {
@@ -478,16 +516,9 @@ impl CellPlan {
         let fields = counted.iter().map(|shape| packed[shape.index()].size).max();
         let families = cell::Families::of(source, &|id| plan.constructors.contains(&id));
         let codes = cell::Codes::of(source, &families);
-        let greatest_tag = shapes_of(source, |op| match op {
-            Op::Cell { tag, .. } => Some(tag),
-            _ => None,
-        })
-        .into_iter()
-        .chain(source.known.pool.iter().filter_map(|known| known.tag))
-        .max();
         let needs = cell::Needs {
             fields: fields.unwrap_or(0),
-            greatest_tag: u64::from(greatest_tag.unwrap_or(0)),
+            greatest_tag: greatest_tag(source),
             greatest_variant: families.greatest_variant(),
             nested: counted
                 .iter()
@@ -495,14 +526,17 @@ impl CellPlan {
             region_nodes: plan.has_headed_nodes(),
             flip: codes.flip,
         };
+        let header = cell::Header::of(config.word_bits, needs);
+        let run_sizes = run_sizes(header, config, &counted, &packed);
         Self {
             packed,
             owned,
             plan,
-            header: cell::Header::of(config.word_bits, needs),
+            header,
             codes,
             families,
             counted: fields.is_some(),
+            run_sizes,
         }
     }
 
@@ -512,6 +546,7 @@ impl CellPlan {
         source: &Program,
         output: &mut Program,
         word_bits: u16,
+        runs: Option<cell::Runs>,
     ) -> Result<Planned, String> {
         let Self {
             packed,
@@ -527,6 +562,7 @@ impl CellPlan {
             packed,
             header,
             codes,
+            runs,
         };
         Ok(Planned {
             shapes: Shapes::of(source, output, word_bits, laid)?,
@@ -536,13 +572,38 @@ impl CellPlan {
         })
     }
 
-    /// What word 0 of a counted cell holds, where any cell is counted.
+    /// What word 0 of a counted cell holds, where any cell is counted and
+    /// takes a block of the heap of its own.
     const fn size_word(&self) -> Option<natural::SizeWord> {
-        if self.counted {
+        if self.counted && self.run_sizes.is_none() {
             Some(self.header.size_word())
         } else {
             None
         }
+    }
+
+    /// Lay out the runs of cells, whose empty ones `sweep` gives back.
+    fn runs(
+        &self,
+        output: &mut Program,
+        library: &Library,
+        sweep: crate::ir::FunctionId,
+        word_bits: u16,
+    ) -> cell::Runs {
+        let sizes = self.run_sizes.clone().expect("cells are kept in runs");
+        let max = u64::MAX >> (64 - word_bits);
+        let heap = natural::RunsHeap {
+            allocate: library.require(Helper::Allocate),
+            sweep,
+            run: natural::RunsHeap::run_count(max),
+            most_run: 1 << 16,
+        };
+        let runs = cell::Runs::append(output, sizes, word_bits, heap);
+        let (slots, count, stride) = runs.table();
+        output.kept_heap = output
+            .kept_heap
+            .map(|kept| kept.with_runs(natural::KeptRuns::new(slots, count, stride)));
+        runs
     }
 }
 
@@ -558,6 +619,7 @@ struct Laid {
     packed: Vec<Packed>,
     header: cell::Header,
     codes: cell::Codes,
+    runs: Option<cell::Runs>,
 }
 
 /// Every shape a program holds laid out, and the descriptor of each whose
@@ -568,6 +630,8 @@ struct Shapes {
     descriptors: Vec<Option<DataId>>,
     header: cell::Header,
     codes: cell::Codes,
+    /// Where counted cells are kept in runs of one size.
+    runs: Option<cell::Runs>,
     /// An empty buffer of each shape a program makes one of, in the data:
     /// immortal, so nothing ever writes it or frees it, and whatever is
     /// first put in it makes a buffer of its own.
@@ -588,6 +652,7 @@ impl Shapes {
             packed,
             header,
             codes,
+            runs,
         }: Laid,
     ) -> Result<Self, String> {
         // What any object holds lies past a header of six words at most,
@@ -616,10 +681,22 @@ impl Shapes {
             descriptors,
             header,
             codes,
+            runs,
             empties,
             bare,
             statics,
         })
+    }
+
+    /// What the program's cells are, for writing their release routines.
+    fn cells<'a>(&'a self, families: &'a cell::Families) -> cell::Cells<'a> {
+        cell::Cells {
+            header: self.header,
+            families,
+            codes: &self.codes,
+            runs: self.runs.as_ref(),
+            packed: &self.packed,
+        }
     }
 
     /// Where the empty buffer of `shape` lies.

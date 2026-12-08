@@ -37,9 +37,13 @@ impl StepCost {
     /// large for a word. A short buffer of numbers asks `seq.small` first,
     /// and counts twice where that has no free slot, as a cell sharing its
     /// size's word asks `nat.cell` first, and counts twice where no block
-    /// of its size is free.
+    /// of its size is free. A run of cells is a block no cell asks for.
     pub(crate) fn allocations(&self) -> u64 {
-        self.calls_to("nat.allocate") + self.calls_to("seq.small") + self.calls_to("nat.cell")
+        self.calls_to("nat.allocate")
+            + self.calls_to("seq.small")
+            + self.calls_to("nat.cell")
+            + self.calls_to("cell.take")
+            - self.calls_to("cell.run")
     }
 
     /// Calls in 100 steps of every function named `name`, or `name.` and
