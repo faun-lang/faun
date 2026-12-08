@@ -1,0 +1,13 @@
+# Two steps of a sum were read as one past the 6502's word, 65536, which
+# no 16-bit word holds, so the build stopped.
+package {}
+
+import std.host {Host}
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  t = 65535 + List.range(n).take(1).append(0).len()
+  host.println!("${t}")
+  host.exit!(0)
+)
