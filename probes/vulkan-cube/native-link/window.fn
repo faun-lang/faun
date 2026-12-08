@@ -1,0 +1,110 @@
+package {}
+
+import std.host {Host}
+
+export {Event, Frame, PixelSize, Mesh, Pipeline, Upload, open!, event!, pixels!, frame_pixels!, present!, collect!, close!, abort!, mesh!, pipeline!, draw!, retire!}
+
+Event = [Quiet, Closed, Resized, Key(U32)]
+Frame = [Deferred, Presented(U64)]
+PixelSize = {width: U32, height: U32}
+Mesh : U32
+Pipeline : U32
+Upload = [UploadDeferred, Uploaded(Mesh, U64)]
+
+send! : (Host, List(U8)) -> Result(U64, Str)
+send!(host, packet) -> (
+  value = host.nogfx_probe!(['W', *packet])
+  checked(value)
+)
+checked(0xffffffffffffffff) -> Err("window adapter failed")
+checked(value) -> Ok(value)
+
+open! : (Host, U16, U16) -> Result({}, Str)
+open!(host, width, height) -> (
+  (a,b) = width.le_bytes()
+  (c,d) = height.le_bytes()
+  _ = send!(host, ['o',a,b,c,d])?
+  Ok({})
+)
+
+event! : Host -> Result(Event, Str)
+event!(host) -> (
+  value = send!(host, ['e'])?
+  decode_event(value)
+)
+decode_event(0) -> Ok(Quiet)
+decode_event(1) -> Ok(Closed)
+decode_event(2) -> Ok(Resized)
+decode_event(value) -> (
+  (tag,a,b,c,d,_,_,_) = value.le_bytes()
+  (tag == 3).select(Ok(Key(U32.of_le_bytes(a,b,c,d))), Err("unknown window event"))
+)
+
+size(value) -> (
+  (a,b,c,d,e,f,g,h) = value.le_bytes()
+  {width: U32.of_le_bytes(a,b,c,d), height: U32.of_le_bytes(e,f,g,h)}
+)
+
+pixels! : Host -> Result(PixelSize, Str)
+pixels!(host) -> (
+  value = send!(host, ['z'])?
+  Ok(size(value))
+)
+
+frame_pixels! : Host -> Result(PixelSize, Str)
+frame_pixels!(host) -> (
+  value = send!(host, ['x'])?
+  Ok(size(value))
+)
+
+present! : (Host, U8, U8, U8) -> Result(Frame, Str)
+present!(host, r, g, b) -> (
+  value = send!(host, ['f',r,g,b])?
+  Ok((value == 0).select(Deferred, Presented(value)))
+)
+
+collect! : Host -> Result(U64, Str)
+collect!(host) -> send!(host, ['p'])
+
+close! : Host -> Result(Bool, Str)
+close!(host) -> (
+  value = send!(host, ['q'])?
+  Ok(value != 0)
+)
+
+abort! : Host -> Result(U64, Str)
+abort!(host) -> send!(host, ['a'])
+
+mesh! : (Host, List(U8)) -> Result(Upload, Str)
+mesh!(host, bytes) -> (
+  value = send!(host, ['v', *bytes])?
+  decode_mesh(value)
+)
+decode_mesh(0) -> Ok(UploadDeferred)
+decode_mesh(value) -> (
+  (i,j,k,l,a,b,c,d) = value.le_bytes()
+  Ok(Uploaded(Mesh(U32.of_le_bytes(i,j,k,l)), U64.of_le_bytes(a,b,c,d,0,0,0,0)))
+)
+
+pipeline! : (Host, List(U8), List(U8)) -> Result(Pipeline, Str)
+pipeline!(_, vs, fs) if vs.len() + fs.len() > 32764 -> Err("shader pair is too large")
+pipeline!(host, vs, fs) -> (
+  (a,b) = U16.wrap(vs.len()).le_bytes()
+  number = send!(host, ['l',a,b, *vs].concat(fs))?
+  Ok(Pipeline(U32.wrap(number.to_nat())))
+)
+
+draw! : (Host, Pipeline, Mesh, U8, U8, U8) -> Result(Frame, Str)
+draw!(host, Pipeline(pipeline), Mesh(mesh), r, g, b) -> (
+  (p0,p1,p2,p3) = pipeline.le_bytes()
+  (m0,m1,m2,m3) = mesh.le_bytes()
+  value = send!(host, ['m',r,g,b,p0,p1,p2,p3,m0,m1,m2,m3])?
+  Ok((value == 0).select(Deferred, Presented(value)))
+)
+
+retire! : (Host, Mesh) -> Result(Bool, Str)
+retire!(host, Mesh(mesh)) -> (
+  (a,b,c,d) = mesh.le_bytes()
+  value = send!(host, ['r',a,b,c,d])?
+  Ok(value == 1)
+)
