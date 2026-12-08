@@ -217,6 +217,7 @@ impl Generator {
             let scene = match self.rng.below(10) {
                 0..=2 => self.shared_trees(&scope),
                 3 => Some(self.kept_element(&scope)),
+                4 => Some(self.appended_while_held(&scope)),
                 _ => None,
             };
             let scene = scene.unwrap_or_else(|| {
@@ -755,6 +756,7 @@ mod tests {
             ("a deep tree", "(n * 300)"),
             ("a shared tree", "  s"),
             ("a kept element", "  l"),
+            ("a held list grown", ").fold(l"),
             ("a record taken apart", "{a: c"),
         ];
         for (shape, text) in shapes {

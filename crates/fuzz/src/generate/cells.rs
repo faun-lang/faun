@@ -396,28 +396,75 @@ impl Generator {
                 let repeated = self.expr(element, scope, 2);
                 Expr::apply(list, "List.repeat({0}, {1})", vec![repeated, length])
             }
-            (_, 2) => self.appended(&list, range, scope),
+            (_, 2) => {
+                let empty = Expr::least(&list, &self.types);
+                self.appended(empty, range, scope)
+            }
             _ => self.expr(&list, scope, 3),
         }
     }
 
     /// A list of type `list` grown by an element for each of `range`.
-    fn appended(&mut self, list: &Ty, range: Expr, scope: &Scope) -> Expr {
-        let Ty::List(element) = list else {
+    /// `start`, a list, grown by an element for each of `range`: at its
+    /// end as often as not.
+    fn appended(&mut self, start: Expr, range: Expr, scope: &Scope) -> Expr {
+        let list = start.ty.clone();
+        let Ty::List(element) = &list else {
             unreachable!("only a list has elements")
         };
         let (carried, each) = (self.name("a"), self.name("x"));
         let inner = self.enter_loop(scope).with(&each, &Ty::Nat);
         let added = self.expr(element, &inner, 1);
+        let template = *self.rng.pick(&[
+            "{0}.append({1})",
+            "{0}.append({1})",
+            "{0}.prepend({1})",
+            "[{1}, *{0}]",
+            "{0}.concat([{1}])",
+        ]);
         let grown = Expr::apply(
             list.clone(),
-            "{0}.append({1})",
+            template,
             vec![Expr::var(&carried, list.clone()), added],
         );
         let parameters = vec![Pattern::Bind(carried), Pattern::Bind(each)];
         let step = Expr::new(list.clone(), Kind::Lambda(parameters, Box::new(grown)));
-        let empty = Expr::least(list, &self.types);
-        Expr::apply(list.clone(), "{0}.fold({1}, {2})", vec![range, empty, step])
+        Expr::apply(list, "{0}.fold({1}, {2})", vec![range, start, step])
+    }
+
+    /// A list grown in a loop while something else holds it too: the list
+    /// read again after the loop, a tuple holding it, or a second loop
+    /// growing it as well.
+    pub(super) fn appended_while_held(&mut self, scope: &Scope) -> Scene {
+        let element = if self.rng.chance(30) {
+            Ty::Str
+        } else {
+            self.types().element()
+        };
+        let list = Ty::list(element);
+        let mut scene = Scene::default();
+        let held = self.name("l");
+        let built = self.expr(&list, scope, 2);
+        scene.bind(held.clone(), built, Shown::No);
+        let held = Expr::var(&held, list);
+        if self.rng.chance(30) {
+            let pair = Expr::new(
+                Ty::Tuple(vec![held.ty.clone(), Ty::Nat]),
+                Kind::Tuple(vec![held.clone(), size()]),
+            );
+            scene.bind(self.name("l"), pair, Shown::Yes);
+        }
+        for _ in 0..=usize::from(self.rng.chance(30)) {
+            // A length a buffer grows at, but no more than a few a unit
+            // of size, so that the 6502 holds the copies at size 0.
+            let most = Expr::apply(Ty::Nat, "({0} * 9)", vec![size()]);
+            let length = Expr::apply(Ty::Nat, "{0}.min({1})", vec![self.grown_length(), most]);
+            let range = Expr::apply(Ty::list(Ty::Nat), "List.range({0})", vec![length]);
+            let grown = self.appended(held.clone(), range, scope);
+            scene.bind(self.name("l"), grown, Shown::Yes);
+        }
+        scene.bind(self.name("l"), held, Shown::Yes);
+        scene
     }
 }
 

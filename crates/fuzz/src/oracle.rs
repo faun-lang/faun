@@ -52,6 +52,7 @@ impl fmt::Display for Configuration {
         match self {
             Self::Interpreted(Schedule::Skipped) => write!(f, "interpreter, schedule skipped"),
             Self::Interpreted(Schedule::Run) => write!(f, "interpreter"),
+            Self::Interpreted(Schedule::RunAt32) => write!(f, "interpreter at 32 bits"),
             Self::Built(machine) => write!(f, "{}", machine.name()),
         }
     }
@@ -154,6 +155,7 @@ impl Disagreement {
     /// kind of difference, the machine, and what was said.
     pub(crate) fn way(&self) -> String {
         let place = match self.configuration {
+            Configuration::Interpreted(Schedule::RunAt32) => "interpreter at 32 bits",
             Configuration::Interpreted(_) => "interpreter",
             Configuration::Built(machine) => machine.name(),
         };
@@ -303,9 +305,11 @@ impl Oracle {
         report
     }
 
-    /// How the heap blocks claimed at exit differ from what they should be:
-    /// those the program holds, and with the schedule run as many as
-    /// skipped, where the two printed the same.
+    /// How the heap blocks claimed at exit differ from what they should be,
+    /// where the interpreters printed the same: those the program holds,
+    /// and with the schedule run as many as skipped. At 32 bits the count
+    /// is compared only with what the program holds, since another word
+    /// lays out other blocks.
     fn live_difference(
         &self,
         subject: &Subject,
@@ -330,12 +334,18 @@ impl Oracle {
         {
             return Some(disagreement(reference, held, live));
         }
-        let scheduled = Configuration::Interpreted(Schedule::Run);
-        if !agreed.contains(&scheduled) {
-            return None;
-        }
-        let other = *subject.live.get(&(Schedule::Run, size))?;
-        (other != live).then(|| disagreement(scheduled, live, other))
+        [Schedule::Run, Schedule::RunAt32]
+            .into_iter()
+            .filter(|&other| agreed.contains(&Configuration::Interpreted(other)))
+            .find_map(|other| {
+                let count = *subject.live.get(&(other, size))?;
+                let expected = match other {
+                    Schedule::RunAt32 => self.held_at_exit?,
+                    _ => live,
+                };
+                (count != expected)
+                    .then(|| disagreement(Configuration::Interpreted(other), expected, count))
+            })
     }
 
     /// What the program must print at `size` and the configuration that
@@ -390,7 +400,9 @@ impl Oracle {
             .iter()
             .filter(|&&machine| machine != Machine::Mos || size == sizes.small)
             .map(|&machine| Configuration::Built(machine));
-        std::iter::once(Configuration::Interpreted(Schedule::Run))
+        [Schedule::Run, Schedule::RunAt32]
+            .map(Configuration::Interpreted)
+            .into_iter()
             .chain(built)
             .filter(|&configuration| configuration != reference)
             .collect()
@@ -695,17 +707,20 @@ mod tests {
             held_at_exit: Some(0),
         };
         let scheduled = Configuration::Interpreted(Schedule::Run);
-        let mut found = |skipped, run, agreed: &[Configuration]| {
+        let narrow = Configuration::Interpreted(Schedule::RunAt32);
+        let mut found = |skipped, run, at32, agreed: &[Configuration]| {
             subject.live.insert((Schedule::Skipped, 1), skipped);
             subject.live.insert((Schedule::Run, 1), run);
+            subject.live.insert((Schedule::RunAt32, 1), at32);
             oracle
                 .live_difference(&subject, Configuration::REFERENCE, 1, agreed)
                 .map(|found| found.configuration)
         };
-        assert_eq!(found(0, 0, &[scheduled]), None);
-        assert_eq!(found(0, 2, &[scheduled]), Some(scheduled));
-        assert_eq!(found(0, 2, &[]), None);
-        assert_eq!(found(1, 1, &[scheduled]), Some(Configuration::REFERENCE));
+        assert_eq!(found(0, 0, 0, &[scheduled, narrow]), None);
+        assert_eq!(found(0, 2, 0, &[scheduled]), Some(scheduled));
+        assert_eq!(found(0, 2, 0, &[]), None);
+        assert_eq!(found(1, 1, 1, &[scheduled]), Some(Configuration::REFERENCE));
+        assert_eq!(found(0, 0, 3, &[narrow]), Some(narrow));
         drop(subject);
         let _ = std::fs::remove_dir_all(&work);
     }
