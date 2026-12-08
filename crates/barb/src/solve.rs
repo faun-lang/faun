@@ -77,8 +77,29 @@ pub(super) struct Solution {
 
 #[must_use]
 pub(super) fn solve<D: Domain>(numeric: &Numeric) -> Solution {
+    settled::<D>(numeric, Effort::Tightest)
+}
+
+/// [`solve`], stopping once climbing settles. What climbing finds is sound
+/// but coarser than narrowing gives: enough to choose a field's width,
+/// which only needs to land in the right word. Narrowing and walking
+/// small countdowns apart took a third of the interval solve's time on
+/// png, and changed no width in the programs measured.
+#[must_use]
+pub(super) fn climbed<D: Domain>(numeric: &Numeric) -> Solution {
+    settled::<D>(numeric, Effort::Climbed)
+}
+
+/// How far a solve goes past climbing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Effort {
+    Climbed,
+    Tightest,
+}
+
+fn settled<D: Domain>(numeric: &Numeric, effort: Effort) -> Solution {
     let walks = numeric.functions.len() * WALKS_PER_FUNCTION + WALKS;
-    solve_within::<D>(numeric, walks).unwrap_or_else(|NotSettled| {
+    solve_within::<D>(numeric, walks, effort).unwrap_or_else(|NotSettled| {
         panic!("bounds did not settle: a stored bound was replaced by one not containing it")
     })
 }
@@ -88,11 +109,18 @@ struct NotSettled;
 
 /// [`solve`], widening every bound that grows after `walks` walks, and
 /// stopping [`WIDENED_WALKS`] times as many after that.
-fn solve_within<D: Domain>(numeric: &Numeric, walks: usize) -> Result<Solution, NotSettled> {
+fn solve_within<D: Domain>(
+    numeric: &Numeric,
+    walks: usize,
+    effort: Effort,
+) -> Result<Solution, NotSettled> {
     let plan = Plan::<D>::new(numeric);
     let mut stored = Propagation::<D>::start(numeric, &plan);
     stored.grown.patience = walks;
     climb(numeric, &plan, &mut stored)?;
+    if effort == Effort::Climbed {
+        return Ok(trusted(numeric, &plan, stored));
+    }
 
     // Narrowing can recover bounds lost to widening, such as a divisor's
     // upper bound on the remainder.
@@ -117,7 +145,11 @@ fn solve_within<D: Domain>(numeric: &Numeric, walks: usize) -> Result<Solution, 
     // Climbing on from it holds that again and keeps the rest it narrowed.
     stored.phase = Phase::Widening;
     let resumed = climb(numeric, &plan, &mut stored).map_or(climbed, |()| stored);
-    Ok(finished(numeric, &plan, resumed, LastWalk::Trusted).expect("a trusted walk is kept"))
+    Ok(trusted(numeric, &plan, resumed))
+}
+
+fn trusted<D: Domain>(numeric: &Numeric, plan: &Plan<D>, stored: Propagation<D>) -> Solution {
+    finished(numeric, plan, stored, LastWalk::Trusted).expect("a trusted walk is kept")
 }
 
 /// Whether [`finished`] checks the last walk against what it read.
