@@ -57,6 +57,8 @@ not needed.
 - [Ratchet findings](../ratchet/FINDINGS.md): what the measurements
   taught, and the experiments not to repeat
 - [Faun and AI](ai-future.md)
+- [Tutorial plan](tutorial-plan.md): the chapters to write, in what
+  format, and why
 
 ## Maintenance
 
