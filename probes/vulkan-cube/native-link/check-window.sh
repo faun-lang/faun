@@ -69,9 +69,21 @@ if [[ $mode == --test ]]; then
 fi
 if [[ -n $asset ]]; then
   cp "$asset" "$build/scene.glb"
-  args+=(scene.glb)
+  for stage in vert frag; do
+    "$GLSLANG" -V -I../gltf "geometry.$stage" -o "$build/geometry.$stage.spv"
+    if [[ $backend == metal ]]; then
+      "${SPIRV_CROSS:-spirv-cross}" "$build/geometry.$stage.spv" --msl --output "$build/geometry.$stage.bin"
+    else
+      mv "$build/geometry.$stage.spv" "$build/geometry.$stage.bin"
+    fi
+  done
 fi
-FAUN_NOGFX_SHADER_DIR="$build" "$rustc" --edition=2021 -O --crate-type cdylib --crate-name faun_nogfx \
-  "${cfg[@]}" -D warnings -A dead_code "${link[@]}" ../rust-host/main.rs -o "$build/$lib"
-PATH=/nonexistent "$faun" build "${target_flags[@]}" viewer-window.fn -o "$build/viewer"
-(cd "$build" && PATH=/nonexistent ./viewer "${args[@]}")
+FAUN_NOGFX_SHADER_DIR="$build" "$rustc" --edition=2021 -O --crate-type cdylib --crate-name faun_nogfx   "${cfg[@]}" -D warnings -A dead_code "${link[@]}" ../rust-host/main.rs -o "$build/$lib"
+if [[ $mode == --test || -z $asset ]]; then
+  PATH=/nonexistent "$faun" build "${target_flags[@]}" viewer-window.fn -o "$build/viewer"
+  (cd "$build" && PATH=/nonexistent ./viewer "${args[@]}")
+fi
+if [[ -n $asset ]]; then
+  PATH=/nonexistent "$faun" build "${target_flags[@]}" viewer-geometry.fn -o "$build/geometry"
+  (cd "$build" && PATH=/nonexistent ./geometry "${args[@]}" scene.glb)
+fi
