@@ -665,6 +665,37 @@ fn copies_a_held_buffer_on_entry_from_its_own_start_and_length() {
     }
 }
 
+/// A remainder by zero is the dividend. A natural too large for a word,
+/// taken the remainder of by a divisor of two bits that is zero, is still
+/// that large, and is given up: what is left of it is the remainder by
+/// three, which takes nothing.
+#[test]
+fn gives_up_a_large_remainder_by_a_narrow_divisor_of_zero() {
+    let (mut p, main) = test_support::program_with_params("main", &[("divisor", Class::fixed(2))]);
+    p.define(main, |b, params| {
+        let max = b.constant(Class::Natural, u64::MAX);
+        let large = b.binary(Binary::Mul, max, max);
+        let divisor = b.convert(Class::Natural, params[0]);
+        let remainder = b.binary(Binary::Mod, large, divisor);
+        let three = b.constant(Class::Natural, 3);
+        let last = b.binary(Binary::Mod, remainder, three);
+        let word = b.convert(Class::fixed(8), last);
+        b.ret(&[word]);
+    });
+    let config = fixed_heap(64, 512);
+    let legalized = legalize(&p, config).unwrap();
+    // (2^64 - 1)^2 is 0 modulo 3, and 1 modulo 2 and so modulo 3.
+    for (divisor, expected) in [(0u8, 0u8), (2, 1)] {
+        let evaluation = run(&legalized, main, &[divisor.into()], 64);
+        assert_eq!(
+            evaluation.returned(),
+            Some(&[expected.into()][..]),
+            "{divisor}"
+        );
+        no_live_objects(&legalized, &evaluation, config);
+    }
+}
+
 /// A heap of `heap_bytes` that exits when it is full.
 const fn fixed_heap(word_bits: u16, heap_bytes: usize) -> Config {
     Config {

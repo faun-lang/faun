@@ -313,3 +313,30 @@ fn stopped_with_a_message() -> (Program, super::FunctionId) {
     });
     (p, stop)
 }
+
+/// A remainder by a divisor above zero is no wider than the divisor, so a
+/// remainder of a large natural by three is held in a word and counted by
+/// no claim; by a divisor that may be zero it may be the dividend, and is.
+#[test]
+fn counts_a_remainder_by_a_divisor_that_may_be_zero() {
+    let releases = |divisor: Option<u64>| {
+        let (mut p, main) =
+            test_support::program_with_params("main", &[("divisor", Class::fixed(2))]);
+        p.define(main, |b, params| {
+            let max = b.constant(Class::Natural, u64::MAX);
+            let large = b.binary(Binary::Mul, max, max);
+            let narrow = divisor.map_or(params[0], |value| b.constant(Class::fixed(2), value));
+            let divisor = b.convert(Class::Natural, narrow);
+            let remainder = b.binary(Binary::Mod, large, divisor);
+            let word = b.convert(Class::Word, remainder);
+            b.ret(&[word]);
+        });
+        let placed = place(
+            &p,
+            64,
+            super::natural::Heap::Requested { first_bytes: 1024 },
+        );
+        counted(&super::claims::elide(&placed, 64)).1
+    };
+    assert_eq!(releases(None), releases(Some(3)) + 1);
+}
