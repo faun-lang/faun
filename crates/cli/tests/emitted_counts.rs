@@ -9,7 +9,6 @@
 
 mod support;
 
-use support::assert_gap;
 use support::emitted::{Emitted, Function, Stage};
 
 fn counts(function: &Function) -> usize {
@@ -159,7 +158,7 @@ fn row_read_from_borrowed_list_is_borrowed() {
 
 /// The key is read from a cell the function borrows.
 #[test]
-fn gap_nat_read_from_borrowed_cell_is_borrowed() {
+fn nat_read_from_borrowed_cell_is_borrowed() {
     let emitted = Emitted::of(
         Stage::Claims,
         "
@@ -177,7 +176,9 @@ fn gap_nat_read_from_borrowed_cell_is_borrowed() {
         ",
     );
     let deepest = emitted.function("deepest");
-    assert_gap(deepest.count("claim ") == 0, deepest);
+    // The key takes a claim only in the arm that yields it as the maximum so far.
+    assert_eq!(deepest.count("claim "), 1, "{deepest:?}");
+    assert!(deepest.has_before("Less ", "claim "), "{deepest:?}");
 }
 
 #[test]
