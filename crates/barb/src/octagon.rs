@@ -178,17 +178,6 @@ impl Octagon {
         self.entries[from * self.side + to] = bound;
     }
 
-    fn rows(&mut self, from: usize, via: usize) -> (&mut [Bound], &[Bound]) {
-        let side = self.side;
-        if from < via {
-            let (before, after) = self.entries.split_at_mut(via * side);
-            (&mut before[from * side..][..side], &after[..side])
-        } else {
-            let (before, after) = self.entries.split_at_mut(from * side);
-            (&mut after[..side], &before[via * side..][..side])
-        }
-    }
-
     /// The matrix must be closed after adding these constraints.
     pub(super) fn assume(&mut self, constraint: Constraint) {
         for Constraint { from, to, bound } in [constraint, constraint.turned()] {
@@ -370,11 +359,19 @@ impl Octagon {
     }
 
     /// Only paths whose two endpoints reach and are reached by `via` can
-    /// shorten. Passing through `via` cannot change which nodes it reaches.
-    fn shorten_through(&mut self, via: usize, reach: &mut Vec<usize>) {
+    /// shorten. Passing through `via` cannot change which nodes it reaches,
+    /// so `reach` keeps each with its bound, read once.
+    fn shorten_through(&mut self, via: usize, reach: &mut Vec<(usize, Bound)>) {
         let side = self.side;
         reach.clear();
-        reach.extend((0..side).filter(|&to| self.get(via, to) < INFINITE));
+        let along = &self.entries[via * side..][..side];
+        reach.extend(
+            along
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|&(_, bound)| bound < INFINITE),
+        );
         if reach.is_empty() {
             return;
         }
@@ -383,20 +380,17 @@ impl Octagon {
             if first >= INFINITE {
                 continue;
             }
-            if from == via {
-                for &to in reach.iter() {
-                    let through = plus(first, self.get(via, to));
-                    if through < self.get(from, to) {
-                        self.put(from, to, through);
-                    }
-                }
-                continue;
-            }
-            let (row, along) = self.rows(from, via);
-            for &to in reach.iter() {
-                let through = first + along[to];
+            let row = &mut self.entries[from * side..][..side];
+            for &(to, along) in reach.iter() {
+                let through = first + along;
                 if through < row[to] {
                     row[to] = through;
+                }
+            }
+            // Only an infeasible system shortens the row the rest read.
+            if from == via && first < 0 {
+                for (to, along) in reach.iter_mut() {
+                    *along = row[*to];
                 }
             }
         }
