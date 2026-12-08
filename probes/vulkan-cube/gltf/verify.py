@@ -12,11 +12,31 @@ ROOT = Path(__file__).resolve().parent
 DIGEST = "44013a0602cbbdcaf703905ed47cc6b6fb49f067d7de0e1a0a568a5bbfa9d769"
 
 
-def variant(source, reverse):
+def variant(source, mode):
     size = struct.unpack_from("<I", source, 12)[0]
     scene = json.loads(source[20 : 20 + size])
-    if reverse:
+    if mode == "reverse":
         scene["nodes"][0]["children"].reverse()
+    elif mode == "overfull":
+        for i in range(7):
+            original = scene["materials"][0]
+            material_id = len(scene["materials"])
+            scene["materials"].append(
+                {
+                    **original,
+                    "pbrMetallicRoughness": {
+                        **original["pbrMetallicRoughness"],
+                        "baseColorFactor": [1, (i + 1) / 8, 1, 1],
+                    },
+                }
+            )
+            primitive = {**scene["meshes"][0]["primitives"][0], "material": material_id}
+            mesh_id = len(scene["meshes"])
+            scene["meshes"].append({"primitives": [primitive]})
+            scene["nodes"][0]["children"].append(len(scene["nodes"]))
+            scene["nodes"].append(
+                {"mesh": mesh_id, "translation": [i * 0.03, -0.02 * (i + 1), 0]}
+            )
     else:
         for material in scene["materials"]:
             if "doubleSided" in material:
@@ -69,8 +89,8 @@ def verify(path):
         directory = Path(temp)
         for name, data in (
             ("normal", source),
-            ("wrong", variant(source, False)),
-            ("reverse", variant(source, True)),
+            ("wrong", variant(source, "wrong")),
+            ("reverse", variant(source, "reverse")),
         ):
             asset = directory / (name + ".glb")
             asset.write_bytes(data)
@@ -87,6 +107,41 @@ def verify(path):
         assert all(altered[i][1] > 300 for i in (0, 1, 2, 3, 6, 7)), altered
         print(
             "8 green test panels; 6 turn red under wrong wrap/culling; reversed draw order matches"
+        )
+
+        gpu = subprocess.run(
+            [ROOT / "run.sh", directory / "normal.glb", directory / "gpu", "gpu"],
+            check=True,
+            text=True,
+            capture_output=True,
+        )
+        print(gpu.stdout, end="")
+        for view in ("front", "orbit", "zoom"):
+            assert (directory / f"normal-{view}.bmp").read_bytes() == (
+                directory / f"gpu-{view}.bmp"
+            ).read_bytes(), view
+        assert "zoom.bmp: 9/10 commands visible" in gpu.stdout, gpu.stdout
+        assert "zoom: 2 SDL indexed draw calls" in gpu.stdout, gpu.stdout
+
+        overfull = directory / "overfull.glb"
+        overfull.write_bytes(variant(source, "overfull"))
+        subprocess.run(
+            [ROOT / "run.sh", overfull, directory / "overfull-direct"], check=True
+        )
+        paged = subprocess.run(
+            [ROOT / "run.sh", overfull, directory / "overfull-gpu", "gpu"],
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        print(paged.stdout, end="")
+        assert "front: 3 SDL indexed draw calls" in paged.stdout, paged.stdout
+        for view in ("front", "orbit", "zoom"):
+            assert (directory / f"overfull-direct-{view}.bmp").read_bytes() == (
+                directory / f"overfull-gpu-{view}.bmp"
+            ).read_bytes(), view
+        print(
+            "both material budgets match direct at three views; crossing 16 adds a table/raster group"
         )
 
 

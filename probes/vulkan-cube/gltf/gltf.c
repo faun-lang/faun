@@ -8,7 +8,7 @@ static const SDL_GPUTextureFormat depth_format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT
 typedef struct { Uint8 yaw, pitch, zoom; } View;
 
 static SDL_GPUShader *load_shader(SDL_GPUDevice *device, const char *dir, const char *name,
-                                  bool metal, bool vertex) {
+                                  bool metal, bool vertex, Uint32 samplers) {
     char path[4096];
     if (SDL_snprintf(path, sizeof path, "%s/%s.%s", dir, name, metal ? "msl" : "spv") >= (int)sizeof path) {
         SDL_SetError("shader path is too long");
@@ -21,24 +21,50 @@ static SDL_GPUShader *load_shader(SDL_GPUDevice *device, const char *dir, const 
         .code = bytes, .code_size = size, .entrypoint = metal ? "main0" : "main",
         .format = metal ? SDL_GPU_SHADERFORMAT_MSL : SDL_GPU_SHADERFORMAT_SPIRV,
         .stage = vertex ? SDL_GPU_SHADERSTAGE_VERTEX : SDL_GPU_SHADERSTAGE_FRAGMENT,
-        .num_samplers = vertex ? 0 : 1, .num_uniform_buffers = 1,
+        .num_samplers = samplers, .num_uniform_buffers = samplers == MaterialSlots ? 0 : 1,
+        .num_storage_buffers = samplers == MaterialSlots ? 1 : 0,
     });
     SDL_free(bytes);
     return shader;
 }
 
-static bool setup_pipeline(SDL_GPUDevice *device, Scene *scene, const char *dir, bool metal) {
-    SDL_GPUShader *vertex = load_shader(device, dir, "scene.vert", metal, true);
+static SDL_GPUComputePipeline *load_cull(SDL_GPUDevice *device, const char *dir, bool metal) {
+    char path[4096];
+    if (SDL_snprintf(path, sizeof path, "%s/scene.comp.%s", dir, metal ? "msl" : "spv") >= (int)sizeof path) {
+        SDL_SetError("shader path is too long");
+        return NULL;
+    }
+    size_t size;
+    void *bytes = SDL_LoadFile(path, &size);
+    if (!bytes) return NULL;
+    SDL_GPUComputePipeline *pipeline = SDL_CreateGPUComputePipeline(device, &(SDL_GPUComputePipelineCreateInfo){
+        .code = bytes, .code_size = size, .entrypoint = metal ? "main0" : "main",
+        .format = metal ? SDL_GPU_SHADERFORMAT_MSL : SDL_GPU_SHADERFORMAT_SPIRV,
+        .num_readonly_storage_buffers = 1, .num_readwrite_storage_buffers = 1,
+        .num_uniform_buffers = 1, .threadcount_x = 64, .threadcount_y = 1, .threadcount_z = 1,
+    });
+    SDL_free(bytes);
+    return pipeline;
+}
+
+static bool setup_pipeline(SDL_GPUDevice *device, Scene *scene, const char *dir, bool metal, bool indirect) {
+    if (indirect) {
+        scene->cull = load_cull(device, dir, metal);
+        if (!scene->cull) return false;
+    }
+    SDL_GPUShader *vertex = load_shader(device, dir, indirect ? "indirect.vert" : "scene.vert", metal, true, 0);
     if (!vertex) return false;
-    SDL_GPUShader *fragment = load_shader(device, dir, "scene.frag", metal, false);
+    SDL_GPUShader *fragment = load_shader(device, dir, indirect ? "indirect.frag" : "scene.frag", metal, false,
+                                         indirect ? MaterialSlots : 1);
     if (!fragment) {
         SDL_ReleaseGPUShader(device, vertex);
         return false;
     }
-    const SDL_GPUVertexBufferDescription vertices = {.slot = 0, .pitch = VertexSize};
+    const SDL_GPUVertexBufferDescription vertices = {.slot = 0, .pitch = indirect ? PackedSize : VertexSize};
     const SDL_GPUVertexAttribute attributes[] = {
         {.location = 0, .buffer_slot = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3},
         {.location = 1, .buffer_slot = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, .offset = 12},
+        {.location = 2, .buffer_slot = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_UINT, .offset = 20},
     };
     const SDL_GPUColorTargetDescription color = {.format = format};
     for (unsigned two_sided = 0; two_sided < 2; ++two_sided) {
@@ -46,7 +72,7 @@ static bool setup_pipeline(SDL_GPUDevice *device, Scene *scene, const char *dir,
             .vertex_shader = vertex, .fragment_shader = fragment,
             .vertex_input_state = {
                 .vertex_buffer_descriptions = &vertices, .num_vertex_buffers = 1,
-                .vertex_attributes = attributes, .num_vertex_attributes = 2,
+                .vertex_attributes = attributes, .num_vertex_attributes = indirect ? 3 : 2,
             },
             .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
             .rasterizer_state = {
@@ -87,6 +113,50 @@ static bool get_view(SDL_Process *controller, Uint8 key, View *view) {
     return view->pitch >= 64 && view->pitch <= 192 && view->zoom >= 32 && view->zoom <= 240;
 }
 
+static void cull(SDL_GPUCommandBuffer *commands, const Scene *scene, const float camera[8]) {
+    SDL_PushGPUComputeUniformData(commands, 0, camera, sizeof(float) * 8);
+    const SDL_GPUStorageBufferReadWriteBinding output = {.buffer = scene->commands, .cycle = true};
+    SDL_GPUComputePass *pass = SDL_BeginGPUComputePass(commands, NULL, 0, &output, 1);
+    SDL_BindGPUComputePipeline(pass, scene->cull);
+    SDL_BindGPUComputeStorageBuffers(pass, 0, &scene->jobs, 1);
+    SDL_DispatchGPUCompute(pass, 1, 1, 1);
+    SDL_EndGPUComputePass(pass);
+}
+
+static Uint32 group_count(const Scene *scene) {
+    Uint32 total = 0;
+    for (unsigned page = 0; page < MaterialPages; ++page)
+        for (unsigned sided = 0; sided < 2; ++sided)
+            total += scene->groups[page][sided] != 0;
+    return total;
+}
+
+static void draw_groups(SDL_GPURenderPass *pass, const Scene *scene) {
+    SDL_BindGPUVertexBuffers(pass, 0, &(SDL_GPUBufferBinding){.buffer = scene->vertex_pool}, 1);
+    SDL_BindGPUIndexBuffer(pass, &(SDL_GPUBufferBinding){.buffer = scene->index_pool},
+                           SDL_GPU_INDEXELEMENTSIZE_16BIT);
+    Uint32 first = 0;
+    for (Uint32 page = 0; page < MaterialPages; ++page) {
+        if (!scene->factors[page]) continue;
+        SDL_GPUTextureSamplerBinding materials[MaterialSlots];
+        for (unsigned i = 0; i < MaterialSlots; ++i) {
+            const Uint32 id = SDL_min(page * MaterialSlots + i, scene->material_count - 1);
+            const Material *m = &scene->materials[id];
+            materials[i] = (SDL_GPUTextureSamplerBinding){.texture = scene->images[m->image], .sampler = m->sampler};
+        }
+        SDL_BindGPUFragmentSamplers(pass, 0, materials, MaterialSlots);
+        SDL_BindGPUFragmentStorageBuffers(pass, 0, &scene->factors[page], 1);
+        for (unsigned sided = 0; sided < 2; ++sided) {
+            const Uint32 count = scene->groups[page][sided];
+            if (!count) continue;
+            SDL_BindGPUGraphicsPipeline(pass, scene->pipelines[sided]);
+            SDL_DrawGPUIndexedPrimitivesIndirect(pass, scene->commands,
+                first * sizeof(SDL_GPUIndexedIndirectDrawCommand), count);
+            first += count;
+        }
+    }
+}
+
 static void draw(SDL_GPUCommandBuffer *commands, const Scene *scene, const View *view) {
     const float aspect = (float)Width / Height;
     const float x = (scene->hi[0] - scene->lo[0]) / aspect;
@@ -98,8 +168,9 @@ static void draw(SDL_GPUCommandBuffer *commands, const Scene *scene, const View 
         (scene->hi[2] + scene->lo[2]) * 0.5f,
         (1.8f / width) * ((float)view->zoom / 128.0f),
         ((float)view->yaw - 128.0f) * 0.024543693f,
-        ((float)view->pitch - 128.0f) * 0.012271846f, aspect, 0,
+        ((float)view->pitch - 128.0f) * 0.012271846f, aspect, (float)scene->draw_count,
     };
+    if (scene->cull) cull(commands, scene, camera);
     SDL_PushGPUVertexUniformData(commands, 0, camera, sizeof camera);
     SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &(SDL_GPUColorTargetInfo){
         .texture = scene->target, .load_op = SDL_GPU_LOADOP_CLEAR,
@@ -109,6 +180,11 @@ static void draw(SDL_GPUCommandBuffer *commands, const Scene *scene, const View 
         .store_op = SDL_GPU_STOREOP_DONT_CARE, .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE,
         .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE,
     });
+    if (scene->cull) {
+        draw_groups(pass, scene);
+        SDL_EndGPURenderPass(pass);
+        return;
+    }
     SDL_GPUGraphicsPipeline *previous = NULL;
     for (Uint32 i = 0; i < scene->draw_count; ++i) {
         const Batch *batch = &scene->batches[i];
@@ -130,8 +206,10 @@ static void draw(SDL_GPUCommandBuffer *commands, const Scene *scene, const View 
 }
 
 static bool capture(SDL_GPUDevice *device, const Scene *scene, const View *view, const char *path) {
+    const Uint32 pixels_size = Width * Height * 4;
+    const Uint32 stats_size = scene->cull ? scene->draw_count * sizeof(SDL_GPUIndexedIndirectDrawCommand) : 0;
     SDL_GPUTransferBuffer *buffer = SDL_CreateGPUTransferBuffer(device, &(SDL_GPUTransferBufferCreateInfo){
-        .usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, .size = Width * Height * 4,
+        .usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, .size = pixels_size + stats_size,
     });
     if (!buffer) return false;
     bool ok = false;
@@ -142,12 +220,23 @@ static bool capture(SDL_GPUDevice *device, const Scene *scene, const View *view,
         SDL_DownloadFromGPUTexture(copy, &(SDL_GPUTextureRegion){
             .texture = scene->target, .w = Width, .h = Height, .d = 1,
         }, &(SDL_GPUTextureTransferInfo){.transfer_buffer = buffer});
+        if (stats_size) {
+            SDL_DownloadFromGPUBuffer(copy, &(SDL_GPUBufferRegion){.buffer = scene->commands, .size = stats_size},
+                &(SDL_GPUTransferBufferLocation){.transfer_buffer = buffer, .offset = pixels_size});
+        }
         SDL_EndGPUCopyPass(copy);
         SDL_GPUFence *fence = SDL_SubmitGPUCommandBufferAndAcquireFence(commands);
         if (fence) {
             if (SDL_WaitForGPUFences(device, true, &fence, 1)) {
                 void *pixels = SDL_MapGPUTransferBuffer(device, buffer, false);
                 if (pixels) {
+                    if (stats_size) {
+                        const Uint8 *records = (const Uint8 *)pixels + pixels_size;
+                        unsigned visible = 0;
+                        for (Uint32 i = 0; i < scene->draw_count; ++i)
+                            visible += word(records + i * sizeof(SDL_GPUIndexedIndirectDrawCommand) + 4) != 0;
+                        printf("%s: %u/%u commands visible\n", path, visible, scene->draw_count);
+                    }
                     SDL_Surface *surface = SDL_CreateSurfaceFrom(Width, Height, SDL_PIXELFORMAT_RGBA32,
                                                                  pixels, Width * 4);
                     if (surface) {
@@ -165,8 +254,8 @@ static bool capture(SDL_GPUDevice *device, const Scene *scene, const View *view,
 }
 
 static bool scripted(SDL_GPUDevice *device, const Scene *scene, SDL_Process *controller, const char *prefix) {
-    const char *events[] = {"?", "RRU"};
-    const char *names[] = {"front", "orbit"};
+    const char *events[] = {"?", "RRU", "0++++++++++"};
+    const char *names[] = {"front", "orbit", "zoom"};
     View view;
     for (unsigned i = 0; i < SDL_arraysize(events); ++i) {
         for (const char *event = events[i]; *event; ++event)
@@ -175,7 +264,8 @@ static bool scripted(SDL_GPUDevice *device, const Scene *scene, SDL_Process *con
         if (SDL_snprintf(path, sizeof path, "%s-%s.bmp", prefix, names[i]) >= (int)sizeof path)
             return SDL_SetError("capture path is too long");
         if (!capture(device, scene, &view, path)) return false;
-        printf("%s: %u indexed draws\n", names[i], scene->draw_count);
+        const Uint32 draws = scene->cull ? group_count(scene) : scene->draw_count;
+        printf("%s: %u SDL indexed draw calls\n", names[i], draws);
     }
     return true;
 }
@@ -240,11 +330,13 @@ static bool interactive(SDL_GPUDevice *device, SDL_Window *window, const Scene *
 }
 
 int main(int argc, char **argv) {
-    if (argc != 6 || (strcmp(argv[1], "vulkan") && strcmp(argv[1], "metal"))) {
-        fprintf(stderr, "Usage: gltf (vulkan|metal) SHADERS CONTROLLER SCENE (window|CAPTURE_PREFIX)\n");
+    if (argc != 7 || (strcmp(argv[1], "vulkan") && strcmp(argv[1], "metal")) ||
+        (strcmp(argv[6], "direct") && strcmp(argv[6], "gpu"))) {
+        fprintf(stderr, "Usage: gltf (vulkan|metal) SHADERS CONTROLLER SCENE (window|CAPTURE_PREFIX) (direct|gpu)\n");
         return 2;
     }
     const bool metal = strcmp(argv[1], "metal") == 0, windowed = strcmp(argv[5], "window") == 0;
+    const bool indirect = strcmp(argv[6], "gpu") == 0;
     if (!metal && !windowed) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         fprintf(stderr, "SDL: %s\n", SDL_GetError());
@@ -256,7 +348,9 @@ int main(int argc, char **argv) {
     SDL_Process *controller = NULL;
     Scene scene = {0};
     bool claimed = false, ok = false;
-    if (device && load_scene(&scene, device, argv[4]) && setup_pipeline(device, &scene, argv[2], metal)) {
+    if (device && load_scene(&scene, device, argv[4], indirect) && setup_pipeline(device, &scene, argv[2], metal, indirect)) {
+        if (indirect) printf("%u indirect slots across %u table/raster groups\n",
+                             scene.draw_count, group_count(&scene));
         const char *args[] = {argv[3], NULL};
         controller = SDL_CreateProcess(args, true);
         if (controller) {

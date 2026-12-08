@@ -6,7 +6,10 @@
 #include <stdio.h>
 #include <string.h>
 
-enum { MaxImages = 17, MaxMaterials = 32, MaxDraws = 64, VertexSize = 20 };
+enum {
+    MaxImages = 17, MaxMaterials = 32, MaxDraws = 64, VertexSize = 20, PackedSize = 24,
+    MaterialSlots = 16, MaterialPages = (MaxMaterials + MaterialSlots - 1) / MaterialSlots,
+};
 
 typedef struct {
     Uint32 image, wrap_s, wrap_t, mag, min, sided;
@@ -20,11 +23,25 @@ typedef struct {
 } Batch;
 
 typedef struct {
+    float lo[4], hi[4];
+    Uint32 draw[4];
+} CullJob;
+
+typedef struct {
+    const Uint8 *positions, *indices;
+    Uint32 vertices;
+    CullJob job;
+} MeshData;
+
+typedef struct {
     SDL_GPUTexture *images[MaxImages];
     Material materials[MaxMaterials];
     Batch batches[MaxDraws];
     SDL_GPUGraphicsPipeline *pipelines[2];
     SDL_GPUTexture *target, *depth;
+    SDL_GPUBuffer *vertex_pool, *index_pool, *jobs, *commands, *factors[MaterialPages];
+    SDL_GPUComputePipeline *cull;
+    Uint32 groups[MaterialPages][2];
     Uint32 image_count, material_count, draw_count;
     float lo[3], hi[3];
 } Scene;
@@ -165,11 +182,86 @@ static bool load_materials(Scene *scene, SDL_GPUDevice *device, Packet *packet) 
     return true;
 }
 
-static bool load_batches(Scene *scene, SDL_GPUDevice *device, Packet *packet) {
+static void little_word(Uint8 *bytes, Uint32 n) {
+    for (unsigned i = 0; i < 4; ++i) bytes[i] = (Uint8)(n >> (i * 8));
+}
+
+static bool pack_batches(Scene *scene, SDL_GPUDevice *device, MeshData meshes[MaxDraws]) {
+    size_t vertices = 0, indices = 0;
+    for (Uint32 i = 0; i < scene->draw_count; ++i) {
+        vertices += meshes[i].vertices;
+        indices += scene->batches[i].count;
+    }
+    if (vertices > 1000000 || indices > 2000000) return SDL_SetError("packed mesh budget exceeded");
+    Uint8 *vertex_bytes = SDL_malloc(vertices * PackedSize);
+    Uint8 *index_bytes = SDL_malloc(indices * 2);
+    if (!vertex_bytes || !index_bytes) {
+        SDL_free(vertex_bytes);
+        SDL_free(index_bytes);
+        return SDL_SetError("could not allocate packed mesh storage");
+    }
+
+    CullJob jobs[MaxDraws];
+    Uint32 vertex_at = 0, index_at = 0, next = 0;
+    for (Uint32 page = 0; page < MaterialPages; ++page) {
+        for (Uint32 sided = 0; sided < 2; ++sided) {
+            for (Uint32 i = 0; i < scene->draw_count; ++i) {
+                const Batch *b = &scene->batches[i];
+                if (scene->materials[b->material].sided != sided || b->material / MaterialSlots != page)
+                    continue;
+                const MeshData *m = &meshes[i];
+                for (Uint32 v = 0; v < m->vertices; ++v) {
+                    Uint8 *out = vertex_bytes + (vertex_at + v) * PackedSize;
+                    memcpy(out, m->positions + v * VertexSize, VertexSize);
+                    little_word(out + VertexSize, b->material % MaterialSlots);
+                }
+                memcpy(index_bytes + index_at * 2, m->indices, b->count * 2);
+                CullJob *job = &jobs[next++];
+                *job = m->job;
+                job->draw[0] = b->count;
+                job->draw[1] = index_at;
+                job->draw[2] = vertex_at;
+                vertex_at += m->vertices;
+                index_at += b->count;
+                ++scene->groups[page][sided];
+            }
+        }
+    }
+
+    _Static_assert(sizeof(CullJob) == 48, "compute input layout");
+    _Static_assert(sizeof(SDL_GPUIndexedIndirectDrawCommand) == 20, "compute output layout");
+    scene->vertex_pool = buffer(device, vertex_bytes, vertex_at * PackedSize, SDL_GPU_BUFFERUSAGE_VERTEX);
+    scene->index_pool = buffer(device, index_bytes, index_at * 2, SDL_GPU_BUFFERUSAGE_INDEX);
+    SDL_free(vertex_bytes);
+    SDL_free(index_bytes);
+    if (!scene->vertex_pool || !scene->index_pool) return false;
+    scene->jobs = buffer(device, (const Uint8 *)jobs, next * sizeof(CullJob),
+                         SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ);
+    scene->commands = SDL_CreateGPUBuffer(device, &(SDL_GPUBufferCreateInfo){
+        .usage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE | SDL_GPU_BUFFERUSAGE_INDIRECT,
+        .size = next * sizeof(SDL_GPUIndexedIndirectDrawCommand),
+    });
+    if (!scene->jobs || !scene->commands) return false;
+    for (Uint32 page = 0; page < MaterialPages; ++page) {
+        if (!scene->groups[page][0] && !scene->groups[page][1]) continue;
+        float factors[MaterialSlots][4];
+        for (unsigned i = 0; i < MaterialSlots; ++i) {
+            const Uint32 id = SDL_min(page * MaterialSlots + i, scene->material_count - 1);
+            memcpy(factors[i], scene->materials[id].factor, sizeof factors[i]);
+        }
+        scene->factors[page] = buffer(device, (const Uint8 *)factors, sizeof factors,
+                                      SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ);
+        if (!scene->factors[page]) return false;
+    }
+    return true;
+}
+
+static bool load_batches(Scene *scene, SDL_GPUDevice *device, Packet *packet, bool indirect) {
     for (int axis = 0; axis < 3; ++axis) {
         scene->lo[axis] = INFINITY;
         scene->hi[axis] = -INFINITY;
     }
+    MeshData meshes[MaxDraws] = {0};
     for (Uint32 i = 0; i < scene->draw_count; ++i) {
         const Uint8 *p = take(packet, 12);
         if (!p) return SDL_SetError("missing batch");
@@ -182,11 +274,21 @@ static bool load_batches(Scene *scene, SDL_GPUDevice *device, Packet *packet) {
         const Uint8 *positions = take(packet, vertices * VertexSize);
         const Uint8 *indices = take(packet, b->count * 2);
         if (!positions || !indices) return SDL_SetError("truncated mesh");
+        MeshData *m = &meshes[i];
+        m->positions = positions;
+        m->indices = indices;
+        m->vertices = vertices;
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            m->job.lo[axis] = INFINITY;
+            m->job.hi[axis] = -INFINITY;
+        }
         for (Uint32 v = 0; v < vertices; ++v)
             for (unsigned axis = 0; axis < 5; ++axis) {
                 const float x = value(positions + v * VertexSize + axis * 4);
                 if (!isfinite(x)) return SDL_SetError("invalid vertex");
                 if (axis < 3) {
+                    m->job.lo[axis] = SDL_min(m->job.lo[axis], x);
+                    m->job.hi[axis] = SDL_max(m->job.hi[axis], x);
                     scene->lo[axis] = SDL_min(scene->lo[axis], x);
                     scene->hi[axis] = SDL_max(scene->hi[axis], x);
                 }
@@ -194,14 +296,16 @@ static bool load_batches(Scene *scene, SDL_GPUDevice *device, Packet *packet) {
         for (Uint32 j = 0; j < b->count; ++j)
             if (indices[j * 2] + 256u * indices[j * 2 + 1] >= vertices)
                 return SDL_SetError("index out of bounds");
-        b->vertices = buffer(device, positions, vertices * VertexSize, SDL_GPU_BUFFERUSAGE_VERTEX);
-        b->indices = buffer(device, indices, b->count * 2, SDL_GPU_BUFFERUSAGE_INDEX);
-        if (!b->vertices || !b->indices) return false;
+        if (!indirect) {
+            b->vertices = buffer(device, positions, vertices * VertexSize, SDL_GPU_BUFFERUSAGE_VERTEX);
+            b->indices = buffer(device, indices, b->count * 2, SDL_GPU_BUFFERUSAGE_INDEX);
+            if (!b->vertices || !b->indices) return false;
+        }
     }
-    return true;
+    return !indirect || pack_batches(scene, device, meshes);
 }
 
-static bool load_scene(Scene *scene, SDL_GPUDevice *device, const char *path) {
+static bool load_scene(Scene *scene, SDL_GPUDevice *device, const char *path, bool indirect) {
     size_t size;
     void *data = SDL_LoadFile(path, &size);
     if (!data) return false;
@@ -216,7 +320,7 @@ static bool load_scene(Scene *scene, SDL_GPUDevice *device, const char *path) {
         if (scene->image_count >= MaxImages || scene->material_count > MaxMaterials ||
             scene->draw_count > MaxDraws || !scene->draw_count) SDL_SetError("scene budget exceeded");
         else if (load_images(scene, device, &packet) && load_materials(scene, device, &packet) &&
-                 load_batches(scene, device, &packet)) {
+                 load_batches(scene, device, &packet, indirect)) {
             ok = packet.size == 0;
             if (!ok) SDL_SetError("trailing scene packet bytes");
         }
@@ -237,6 +341,12 @@ static void release_scene(Scene *scene, SDL_GPUDevice *device) {
     for (unsigned i = 0; i < 2; ++i) SDL_ReleaseGPUGraphicsPipeline(device, scene->pipelines[i]);
     SDL_ReleaseGPUTexture(device, scene->target);
     SDL_ReleaseGPUTexture(device, scene->depth);
+    SDL_ReleaseGPUBuffer(device, scene->vertex_pool);
+    SDL_ReleaseGPUBuffer(device, scene->index_pool);
+    SDL_ReleaseGPUBuffer(device, scene->jobs);
+    SDL_ReleaseGPUBuffer(device, scene->commands);
+    for (unsigned page = 0; page < MaterialPages; ++page) SDL_ReleaseGPUBuffer(device, scene->factors[page]);
+    if (scene->cull) SDL_ReleaseGPUComputePipeline(device, scene->cull);
 }
 
 #endif

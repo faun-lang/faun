@@ -147,4 +147,5 @@ materials and produce the same pixels with one instanced scene draw.
 The [glTF viewer](gltf/README.md) imports a Khronos test asset in Faun and
 checks that the renderer gets depth, winding, and texture wrap right. Its
 verification deliberately makes the wrong sampler and sidedness choices
-and checks that the fixture detects them.
+and checks that the fixture detects them. The GPU-driven variant compares
+fixed material-table pages and indirect draws against the direct renderer.
