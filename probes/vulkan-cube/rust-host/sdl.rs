@@ -82,9 +82,9 @@ pub struct TransferLocation {
 }
 
 macro_rules! symbols {
-    ($($field:ident: ($($arg:ty),*) $(-> $out:ty)? = $name:literal;)*) => {
+    ($( $(#[$meta:meta])* $field:ident: ($($arg:ty),*) $(-> $out:ty)? = $name:literal;)*) => {
         pub struct Sdl {
-            $(pub $field: unsafe extern "C" fn($($arg),*) $(-> $out)?,)*
+            $($(#[$meta])* pub $field: unsafe extern "C" fn($($arg),*) $(-> $out)?,)*
             _library: Library,
         }
 
@@ -102,16 +102,19 @@ macro_rules! symbols {
                 }
                 let library = Library(raw);
                 $(
-                    let address = unsafe { dlsym(library.0, concat!($name, "\0").as_ptr().cast()) };
-                    if address.is_null() {
-                        return Err(format!("SDL is missing {}", $name));
-                    }
-                    // The declaration below is transcribed from the SDL 3.2 headers.
-                    let $field = unsafe {
-                        std::mem::transmute::<Handle, unsafe extern "C" fn($($arg),*) $(-> $out)?>(address)
+                    $(#[$meta])*
+                    let $field = {
+                        let address = unsafe { dlsym(library.0, concat!($name, "\0").as_ptr().cast()) };
+                        if address.is_null() {
+                            return Err(format!("SDL is missing {}", $name));
+                        }
+                        // This declaration is transcribed from the SDL 3.2 headers.
+                        unsafe {
+                            std::mem::transmute::<Handle, unsafe extern "C" fn($($arg),*) $(-> $out)?>(address)
+                        }
                     };
                 )*
-                Ok(Self { $($field,)* _library: library })
+                Ok(Self { $($(#[$meta])* $field,)* _library: library })
             }
         }
     };
@@ -160,6 +163,44 @@ symbols! {
     map: (Handle, Handle, bool) -> Handle = "SDL_MapGPUTransferBuffer";
     unmap: (Handle, Handle) = "SDL_UnmapGPUTransferBuffer";
     idle: (Handle) -> bool = "SDL_WaitForGPUIdle";
+    #[cfg(faun_native_window)]
+    reset_hint: (*const c_char) -> bool = "SDL_ResetHint";
+    #[cfg(faun_native_window)]
+    swapchain_format: (Handle, Handle) -> i32 = "SDL_GetGPUSwapchainTextureFormat";
+    #[cfg(faun_native_window)]
+    bind_vertex_buffer: (Handle, u32, *const crate::render_abi::BufferBinding, u32) = "SDL_BindGPUVertexBuffers";
+    #[cfg(faun_native_window)]
+    create_window: (*const c_char, c_int, c_int, u64) -> Handle = "SDL_CreateWindow";
+    #[cfg(faun_native_window)]
+    destroy_window: (Handle) = "SDL_DestroyWindow";
+    #[cfg(faun_native_window)]
+    window_id: (Handle) -> u32 = "SDL_GetWindowID";
+    #[cfg(faun_native_window)]
+    window_flags: (Handle) -> u64 = "SDL_GetWindowFlags";
+    #[cfg(faun_native_window)]
+    window_pixels: (Handle, *mut c_int, *mut c_int) -> bool = "SDL_GetWindowSizeInPixels";
+    #[cfg(faun_native_window)]
+    window_resize: (Handle, c_int, c_int) -> bool = "SDL_SetWindowSize";
+    #[cfg(faun_native_window)]
+    window_sync: (Handle) -> bool = "SDL_SyncWindow";
+    #[cfg(faun_native_window)]
+    window_hide: (Handle) -> bool = "SDL_HideWindow";
+    #[cfg(faun_native_window)]
+    window_show: (Handle) -> bool = "SDL_ShowWindow";
+    #[cfg(faun_native_window)]
+    window_claim: (Handle, Handle) -> bool = "SDL_ClaimWindowForGPUDevice";
+    #[cfg(faun_native_window)]
+    window_release: (Handle, Handle) = "SDL_ReleaseWindowFromGPUDevice";
+    #[cfg(faun_native_window)]
+    frames_in_flight: (Handle, u32) -> bool = "SDL_SetGPUAllowedFramesInFlight";
+    #[cfg(faun_native_window)]
+    acquire_swapchain: (Handle, Handle, *mut Handle, *mut u32, *mut u32) -> bool = "SDL_AcquireGPUSwapchainTexture";
+    #[cfg(faun_native_window)]
+    cancel_commands: (Handle) -> bool = "SDL_CancelGPUCommandBuffer";
+    #[cfg(faun_native_window)]
+    poll_event: (*mut c_void) -> bool = "SDL_PollEvent";
+    #[cfg(faun_native_window)]
+    push_event: (*mut c_void) -> bool = "SDL_PushEvent";
 }
 
 unsafe fn message(pointer: *const c_char) -> String {

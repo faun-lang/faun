@@ -1,0 +1,237 @@
+package {uses: {window: "window", orbit: "../gltf/orbit", asset: "../gltf/asset"}}
+
+import std.host {Host, Mode.*}
+import window {open!, event!, pixels!, frame_pixels!, present!, collect!, close!, abort!, pipeline!, mesh!, draw!, retire!}
+import orbit {initial, move, angles}
+import asset {import_glb}
+
+main!(host) -> (
+  result = launch!(host, host.args.drop(1))
+  finish!(host, result)
+)
+
+finish!(host, Ok(_)) -> host.exit!(0)
+finish!(host, Err(reason)) -> (
+  _ = abort!(host)
+  _ = host.println!("native window failed: ${reason}")
+  host.exit!(1)
+)
+
+verify(True, _) -> Ok({})
+verify(False, label) -> Err(label)
+
+launch!(host, []) -> run!(host, False)
+launch!(host, ["--test"]) -> run!(host, True)
+launch!(host, ["--test", path]) -> with_asset!(host, path, True)
+launch!(host, [path]) -> with_asset!(host, path, False)
+launch!(_, _) -> Err("expected [--test] [scene.glb]")
+
+with_asset!(host, path, test) -> (
+  opened = host.files.open!(path, Read)
+  data = read_asset!(opened)?
+  packet = import_glb(data).err_as("GLB import failed")?
+  _ = verify(packet.take(4) == ['N','G','S','1'] & packet.len() > 16, "invalid scene packet")?
+  _ = host.println!("Imported GLB directly in Faun: ${packet.len()} scene bytes (rendering not wired yet).")
+  run!(host, test)
+)
+read_asset!(Err(_)) -> Err("open GLB")
+read_asset!(Ok(file)) -> (
+  loaded = file.read_to_end!()
+  closed = file.close!()
+  _ = closed.err_as("close GLB")?
+  loaded.err_as("read GLB")
+)
+
+run!(host, test) -> (
+  _ = open!(host, 320, 200)?
+  mode!(host, test)
+)
+
+mode!(host, True) -> (
+  _ = scripted!(host)?
+  mesh_scripted!(host)
+)
+mode!(host, False) -> loop!(host, initial, True)
+
+control(80) -> 'L'
+control(79) -> 'R'
+control(82) -> 'U'
+control(81) -> 'D'
+control(46) -> '+'
+control(45) -> '-'
+control(74) -> '0'
+control(_) -> 0
+
+paint!(host, view) -> (
+  colors = angles(view)
+  r = colors.get(0).ok_or(0)
+  g = colors.get(1).ok_or(0)
+  b = colors.get(2).ok_or(0)
+  present!(host, r, g, b)
+)
+
+loop!(host, view, dirty) -> (
+  event = event!(host)?
+  act!(host, view, dirty, event)
+)
+
+act!(host, _, _, Closed) -> stop!(host, 5000)
+act!(host, _, _, Key(41)) -> stop!(host, 5000)
+act!(host, view, _, Key(code)) -> loop!(host, move(view, control(code)), True)
+act!(host, view, _, Resized) -> loop!(host, view, True)
+act!(host, view, dirty, Quiet) -> (
+  _ = collect!(host)?
+  redraw!(host, view, dirty)
+)
+
+redraw!(host, view, False) -> (
+  _ = host.monotonic.sleep!(Duration.of_millis(8))
+  loop!(host, view, False)
+)
+redraw!(host, view, True) -> (
+  result = paint!(host, view)?
+  _ = host.monotonic.sleep!(Duration.of_millis(8))
+  loop!(host, view, result == Deferred)
+)
+
+stop!(_, 0) -> Err("close timeout")
+stop!(host, budget) -> (
+  _ = collect!(host)?
+  closed = close!(host)?
+  stop_more!(host, budget, closed)
+)
+stop_more!(_, _, True) -> Ok({})
+stop_more!(host, budget, False) -> (
+  _ = host.monotonic.sleep!(Duration.of_millis(1))
+  stop!(host, budget - 1)
+)
+
+test_control! : (Host, U8, U8, U8) -> Result({}, Str)
+test_control!(host, key, a, b) -> (
+  status = host.nogfx_probe!(['W','t',key,a,b])
+  verify(status == 1, "test control")
+)
+
+await_done!(_, _, 0) -> Err("frame fence timeout")
+await_done!(host, serial, budget) -> (
+  done = collect!(host)?
+  await_done_more!(host, serial, budget, done >= serial)
+)
+await_done_more!(_, _, _, True) -> Ok({})
+await_done_more!(host, serial, budget, False) -> (
+  _ = host.monotonic.sleep!(Duration.of_millis(1))
+  await_done!(host, serial, budget - 1)
+)
+
+await_key!(_, 0) -> Err("key did not reach Faun")
+await_key!(host, budget) -> (
+  event = event!(host)?
+  await_key_more!(host, budget, event)
+)
+await_key_more!(_, _, Key(code)) -> Ok(control(code))
+await_key_more!(host, budget, _) -> (
+  _ = host.monotonic.sleep!(Duration.of_millis(1))
+  await_key!(host, budget - 1)
+)
+
+await_frame!(_, _, 0) -> Err("swapchain stayed unavailable")
+await_frame!(host, view, budget) -> (
+  _ = collect!(host)?
+  frame = paint!(host, view)?
+  await_frame_more!(host, view, budget, frame)
+)
+await_frame_more!(_, _, _, Presented(serial)) -> Ok(serial)
+await_frame_more!(host, view, budget, Deferred) -> (
+  _ = host.monotonic.sleep!(Duration.of_millis(1))
+  await_frame!(host, view, budget - 1)
+)
+
+# Let the compositor make a surface available without collecting frame one.
+await_second!(_, 0) -> Err("second swapchain frame stayed unavailable")
+await_second!(host, budget) -> (
+  frame = paint!(host, initial)?
+  second_more!(host, budget, frame)
+)
+second_more!(_, _, Presented(serial)) -> Ok(serial)
+second_more!(host, budget, Deferred) -> (
+  _ = host.monotonic.sleep!(Duration.of_millis(1))
+  await_second!(host, budget - 1)
+)
+
+scripted!(host) -> (
+  first = await_frame!(host, initial, 5000)?
+  second = await_second!(host, 5000)?
+  _ = verify(first == 1 & second == 2, "two consecutive frames")?
+  deferred = paint!(host, initial)?
+  _ = verify(deferred == Deferred, "third frame did not defer")?
+  closed_busy = close!(host)?
+  _ = verify(!closed_busy, "window quit with live frame ownership")?
+  _ = await_done!(host, 2, 5000)?
+  _ = test_control!(host, 'h', 0, 0)?
+  hidden = paint!(host, initial)?
+  _ = verify(hidden == Deferred, "hidden window submitted a frame")?
+  _ = test_control!(host, 'r', 100, 60)?
+  _ = test_control!(host, 's', 0, 0)?
+  _ = test_control!(host, 'k', 79, 0)?
+  key = await_key!(host, 5000)?
+  next = move(initial, key)
+  _ = verify(angles(next) == [136,128,128], "orbit key did not change the Faun camera")?
+  resumed = await_frame!(host, next, 5000)?
+  extent = pixels!(host)?
+  output = frame_pixels!(host)?
+  _ = verify(resumed == 3 & extent.width >= 400 & extent.height >= 240 &
+    output.width == extent.width & output.height == extent.height, "resized swapchain extent")?
+  _ = await_done!(host, resumed, 5000)?
+  closed = close!(host)?
+  _ = verify(closed, "completed frames prevented close")?
+  _ = host.println!("Native window passed: 2 in flight, backpressure, hide/show, resize, glTF orbit input, safe close.")
+  Ok({})
+)
+
+float_bytes(value) -> (
+  (a,b,c,d) = F32.to_bits(value).le_bytes()
+  [a,b,c,d]
+)
+
+fixture_vertices = [-0.8,-0.7,0.5, 0.8,-0.7,0.5, 0.0,0.8,0.5].flat_map(float_bytes)
+
+mesh_scripted!(host) -> (
+  _ = open!(host, 320, 200)?
+  vertex_file = host.files.open!("mesh.vert.bin", Read)
+  vertex = read_asset!(vertex_file)?
+  fragment_file = host.files.open!("mesh.frag.bin", Read)
+  fragment = read_asset!(fragment_file)?
+  pipeline = pipeline!(host, vertex, fragment)?
+  uploaded = mesh!(host, fixture_vertices)?
+  mesh_frame!(host, pipeline, uploaded)
+)
+
+mesh_frame!(_, _, UploadDeferred) -> Err("new window deferred its first mesh upload")
+mesh_frame!(host, pipeline, Uploaded(mesh, uploaded)) -> (
+  _ = verify(uploaded == 1, "first GPU submission must be the mesh upload")?
+  _ = await_done!(host, uploaded, 5000)?
+  serial = await_mesh!(host, pipeline, mesh, 5000)?
+  _ = verify(serial == 2, "payload did not submit a mesh")?
+  busy = retire!(host, mesh)?
+  _ = verify(!busy, "mesh retired while referenced by in-flight draw")?
+  _ = await_done!(host, 2, 5000)?
+  released = retire!(host, mesh)?
+  _ = verify(released, "completed mesh could not retire")?
+  stale = draw!(host, pipeline, mesh, 15, 18, 22)
+  _ = verify(stale.is_err(), "retired handle accepted again")?
+  done = close!(host)?
+  _ = verify(done, "mesh session could not close")?
+  _ = host.println!("Native mesh passed: caller shaders, uploaded vertices, GPU draw, fence-safe retirement.")
+  Ok({})
+)
+
+await_mesh!(_, _, _, 0) -> Err("mesh swapchain frame stayed unavailable")
+await_mesh!(host, pipeline, mesh, budget) -> (
+  frame = draw!(host, pipeline, mesh, 15, 18, 22)?
+  mesh_more!(host, pipeline, mesh, budget, frame)
+)
+mesh_more!(_, _, _, _, Presented(serial)) -> Ok(serial)
+mesh_more!(host, pipeline, mesh, budget, Deferred) -> (
+  _ = host.monotonic.sleep!(Duration.of_millis(1))
+  await_mesh!(host, pipeline, mesh, budget - 1)
+)

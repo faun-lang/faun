@@ -73,7 +73,9 @@ fn submit(mut bytes: &[u8]) -> Result<u64, String> {
 pub unsafe extern "C" fn faun_nogfx_submit_probe(packet: *const u8, len: usize) -> u64 {
     #[cfg(faun_native_terrain)]
     const MAX_PACKET: usize = 6 + crate::terrain::CHUNK * crate::terrain::CHUNKS as usize;
-    #[cfg(not(faun_native_terrain))]
+    #[cfg(all(not(faun_native_terrain), faun_native_window))]
+    const MAX_PACKET: usize = 32768;
+    #[cfg(not(any(faun_native_terrain, faun_native_window)))]
     const MAX_PACKET: usize = 128;
     if packet.is_null() || len == 0 || len > MAX_PACKET {
         return u64::MAX;
@@ -81,9 +83,25 @@ pub unsafe extern "C" fn faun_nogfx_submit_probe(packet: *const u8, len: usize) 
     // The trusted host contract in the compiler supplies this borrow.
     let bytes = unsafe { std::slice::from_raw_parts(packet, len) };
     match std::panic::catch_unwind(|| {
+        #[cfg(faun_native_window)]
+        if let [b'W', rest @ ..] = bytes {
+            #[cfg(faun_native_terrain)]
+            if crate::native_terrain::active() {
+                return Ok(u64::MAX);
+            }
+            return crate::window::call(rest);
+        }
+        #[cfg(faun_native_window)]
+        if crate::window::active() {
+            return Ok(u64::MAX);
+        }
         #[cfg(faun_native_terrain)]
         if let [b'T', rest @ ..] = bytes {
             return crate::native_terrain::call(rest);
+        }
+        #[cfg(faun_native_terrain)]
+        if crate::native_terrain::active() {
+            return Ok(u64::MAX);
         }
         if len > 128 {
             return Ok(u64::MAX);

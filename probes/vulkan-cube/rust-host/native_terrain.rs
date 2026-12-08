@@ -14,6 +14,10 @@ struct Session {
     captures: [Option<u64>; 3],
 }
 
+pub(crate) fn active() -> bool {
+    SESSION.with(|cell| cell.try_borrow().map_or(true, |s| s.is_some()))
+}
+
 pub(crate) fn call(packet: &[u8]) -> Result<u64, String> {
     SESSION.with(|cell| {
         let mut state = cell

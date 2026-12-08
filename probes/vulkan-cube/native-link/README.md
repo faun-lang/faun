@@ -93,7 +93,8 @@ stale/current decisions as the direct reference. It uses eight
 submissions, eight copies, seven input buffer bindings, and six scoped
 fence gates, with no device-wide wait before teardown.
 
-Verified on software Vulkan. The Apple Silicon target and adapter can
-be built from the same fixture; its persistent session still needs a
-physical Metal run. The script is headless and intentionally uses a
+Verified on software Vulkan and physical Apple Silicon Metal with API
+validation enabled; both sessions matched their direct reference. The script is headless and intentionally uses a
 scripted one-session protocol, not a public resource or scheduling API.
+
+The next milestone is the [windowed glTF API test](VIEWER.md).

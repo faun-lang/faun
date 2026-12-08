@@ -34,6 +34,31 @@ pub struct TextureInfo {
     pub props: u32,
 }
 
+#[cfg(faun_native_window)]
+#[repr(C)]
+pub struct VertexBufferDesc {
+    pub slot: u32,
+    pub pitch: u32,
+    pub rate: i32,
+    pub step: u32,
+}
+
+#[cfg(faun_native_window)]
+#[repr(C)]
+pub struct VertexAttribute {
+    pub location: u32,
+    pub slot: u32,
+    pub format: i32,
+    pub offset: u32,
+}
+
+#[cfg(faun_native_window)]
+#[repr(C)]
+pub struct BufferBinding {
+    pub buffer: Handle,
+    pub offset: u32,
+}
+
 #[repr(C)]
 struct VertexInput {
     descriptions: *const c_void,
@@ -99,6 +124,14 @@ pub struct ColorDescription {
 }
 
 impl ColorDescription {
+    #[cfg(faun_native_window)]
+    pub fn with_format(format: i32) -> Self {
+        Self {
+            format,
+            blend: Blend::default(),
+        }
+    }
+
     pub fn rgba() -> Self {
         Self {
             format: RGBA8,
@@ -129,6 +162,17 @@ pub struct GraphicsInfo {
 }
 
 impl GraphicsInfo {
+    #[cfg(faun_native_window)]
+    pub fn with_vertices(mut self, binding: &VertexBufferDesc, attr: &VertexAttribute) -> Self {
+        self.input = VertexInput {
+            descriptions: ptr::from_ref(binding).cast(),
+            buffers: 1,
+            attributes: ptr::from_ref(attr).cast(),
+            count: 1,
+        };
+        self
+    }
+
     pub fn triangles(vertex: Handle, fragment: Handle, color: &ColorDescription) -> Self {
         Self {
             vertex,

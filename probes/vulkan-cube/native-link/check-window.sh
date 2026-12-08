@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+set -euo pipefail
+die() { printf '%s\n' "$*" >&2; exit 1; }
+[[ $# -le 2 ]] || die "Usage: $0 [--window|--test] [FILE.glb]"
+mode=${1:---test}
+[[ $mode == --window || $mode == --test ]] || die "Expected --window or --test."
+asset=${2:-}
+[[ -z $asset || $asset == /* ]] || asset="$PWD/$asset"
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+repo=$(cd ../../.. && pwd)
+build=$(mktemp -d)
+trap 'rm -rf "$build"' EXIT
+if [[ -z ${FAUN:-} ]]; then
+  (cd "$repo" && cargo build --locked -p faun --target-dir "$repo/target")
+  FAUN="$repo/target/debug/faun"
+fi
+faun=$(command -v "$FAUN")
+rustc=$(command -v "${RUSTC:-rustc}")
+target_flags=()
+if [[ -z ${GLSLANG:-} ]]; then
+  GLSLANG=$(command -v glslangValidator || command -v glslang) || die "Install glslang."
+fi
+case "$(uname -s)/$(uname -m)" in
+  Linux/x86_64)
+    backend=vulkan
+    lib=libfaun_nogfx.so
+    ld=$(command -v "${LD:-ld}")
+    system=${SYSTEM_LIBDIR:-/usr/lib/x86_64-linux-gnu}
+    unwind=${UNWIND_LIBDIR:-}
+    if [[ -z $unwind ]]; then
+      for candidate in /usr/lib/gcc/x86_64-linux-gnu/*/libgcc_s.so; do
+        if [[ -f $candidate ]]; then unwind=${candidate%/*}; break; fi
+      done
+    fi
+    [[ -f $unwind/libgcc_s.so ]] || die "Set UNWIND_LIBDIR to the directory containing libgcc_s.so."
+    for shader in fill mix; do
+      "$GLSLANG" -V "../rust-host/$shader.comp" -o "$build/$shader.spv"
+    done
+    link=(-C linker="$ld" -C linker-flavor=ld -L "$system" -L "$unwind" -C link-arg=-soname="$lib")
+    ;;
+  Darwin/arm64)
+    backend=metal
+    lib=libfaun_nogfx.dylib
+    target_flags=(--small)
+    xcode-select -p >/dev/null 2>&1 || die "Install Xcode Command Line Tools."
+    local_sdl=${FAUN_NOGFX_SDL_DYLIB:-}
+    if [[ -z $local_sdl ]]; then
+      local_sdl="$(pkg-config --variable=libdir sdl3)/libSDL3.dylib"
+    fi
+    [[ $local_sdl == /* && -f $local_sdl ]] || die "SDL3/pkgconf required (brew install sdl3 pkgconf)."
+    export FAUN_NOGFX_SDL_DYLIB="$local_sdl"
+    link=(-C link-arg=-Wl,-install_name,@executable_path/libfaun_nogfx.dylib,-compatibility_version,1.0,-current_version,1.0)
+    ;;
+  *) die "This fixture supports x86-64 Linux or Apple Silicon macOS." ;;
+esac
+cfg=(--cfg faun_native_import --cfg faun_native_window)
+args=()
+if [[ $mode == --test ]]; then
+  cfg+=(--cfg faun_window_test)
+  args+=(--test)
+  for stage in vert frag; do
+    "$GLSLANG" -V "mesh.$stage" -o "$build/mesh.$stage.spv"
+    if [[ $backend == metal ]]; then
+      "${SPIRV_CROSS:-spirv-cross}" "$build/mesh.$stage.spv" --msl --output "$build/mesh.$stage.bin"
+    else
+      mv "$build/mesh.$stage.spv" "$build/mesh.$stage.bin"
+    fi
+  done
+fi
+if [[ -n $asset ]]; then
+  cp "$asset" "$build/scene.glb"
+  args+=(scene.glb)
+fi
+FAUN_NOGFX_SHADER_DIR="$build" "$rustc" --edition=2021 -O --crate-type cdylib --crate-name faun_nogfx \
+  "${cfg[@]}" -D warnings -A dead_code "${link[@]}" ../rust-host/main.rs -o "$build/$lib"
+PATH=/nonexistent "$faun" build "${target_flags[@]}" viewer-window.fn -o "$build/viewer"
+(cd "$build" && PATH=/nonexistent ./viewer "${args[@]}")

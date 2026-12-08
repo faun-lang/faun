@@ -8,6 +8,8 @@ package {
 import json {Json.*}
 import png {decode, read_info}
 
+export {import_glb, Problem}
+
 Problem = [Invalid(Str)]
 Asset = {root: Json, bytes: List(U8)}
 Span = {offset: Nat, count: Nat, stride: Nat}
@@ -330,10 +332,13 @@ scene(asset) -> (
     .concat(mats.append(empty).flat_map(|a| a)).concat(draws.flat_map(|a| a)))
 )
 
+import_glb : List(U8) -> Result(List(U8), Problem)
+import_glb(bytes) -> chunks(bytes).and_then(scene)
+
 main!(host) -> (
   input = host.stdin.read_to_end!()
   checked = input.err_as(Invalid("read failed"))
-    .and_then(chunks).and_then(scene)
+    .and_then(import_glb)
   delivered!(host, checked)
 )
 
