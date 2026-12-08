@@ -43,7 +43,9 @@ fn named(program: &Program, class: Class) -> Result<(), String> {
     let (ty, holds) = match class {
         Class::Cell(ty) => (ty, Holds::Cells),
         Class::Buffer(ty) => (ty, Holds::Elements),
-        Class::Natural | Class::Word | Class::Bounded(_) | Class::Address => return Ok(()),
+        Class::Natural | Class::Word | Class::Bounded(_) | Class::Address | Class::Frame(_) => {
+            return Ok(());
+        }
     };
     match program.types.get(ty) {
         Some(declared) if declared.holds == holds => Ok(()),

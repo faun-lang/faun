@@ -9,12 +9,14 @@ const TYPE: u8 = 1;
 const IMPORT: u8 = 2;
 const FUNCTION: u8 = 3;
 const MEMORY: u8 = 5;
+const GLOBAL: u8 = 6;
 const EXPORT: u8 = 7;
 const CODE: u8 = 10;
 const DATA: u8 = 11;
 
 const KIND_FUNC: u8 = 0x00;
 const KIND_MEMORY: u8 = 0x02;
+const MUTABLE: u8 = 0x01;
 
 const WASI: &str = "wasi_snapshot_preview1";
 const PAGE_SIZE: u32 = 65536;
@@ -54,6 +56,7 @@ pub(crate) fn encode(code: &Code) -> Vec<u8> {
             s.uleb(pages(code));
         });
     }
+    globals(&mut out, code);
     exports(&mut out, code, imports);
     bodies(&mut out, code);
     data(&mut out, code);
@@ -88,6 +91,21 @@ fn types(out: &mut Bytes, code: &Code) {
         for body in &code.bodies {
             signature(s, &body.params, &body.returns);
         }
+    });
+}
+
+/// The stack pointer of frame slots, where a body has them.
+fn globals(out: &mut Bytes, code: &Code) {
+    let Some(top) = code.stack_top else {
+        return;
+    };
+    out.section(GLOBAL, |s| {
+        s.uleb(1);
+        s.byte(I32);
+        s.byte(MUTABLE);
+        s.byte(I32_CONST);
+        s.sleb(top.cast_signed());
+        s.byte(END);
     });
 }
 

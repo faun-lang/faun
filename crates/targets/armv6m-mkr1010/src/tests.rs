@@ -110,6 +110,20 @@ fn computes_arithmetic_at_boundaries() {
     assert_statuses(cases);
 }
 
+/// Frame slots, as written and as preparation leaves them.
+#[test]
+fn runs_frame_programs() {
+    let mut cases = Vec::new();
+    for (name, program, status) in programs::frames::all() {
+        let prepared = Armv6mMkr1010
+            .prepare(&program)
+            .expect("a program with frame slots");
+        cases.push((format!("{name} as written"), program, u32::from(status)));
+        cases.push((format!("{name} prepared"), prepared, u32::from(status)));
+    }
+    assert_statuses(cases);
+}
+
 #[test]
 fn shifts_by_runtime_distances() {
     let mut cases = Vec::new();

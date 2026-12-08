@@ -514,7 +514,7 @@ const fn counted(class: Class) -> Option<usize> {
         Class::Natural => Some(0),
         Class::Buffer(_) => Some(1),
         Class::Cell(_) => Some(2),
-        Class::Word | Class::Bounded(_) | Class::Address => None,
+        Class::Word | Class::Bounded(_) | Class::Address | Class::Frame(_) => None,
     }
 }
 

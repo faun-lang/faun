@@ -4739,6 +4739,7 @@ impl Lowering<'_> {
             Op::NaturalConstant(_) => unreachable!("target acceptance rejects arbitrary precision"),
             Op::Float { .. } => unreachable!("this target says it computes no floats"),
             Op::Count { .. } => unreachable!("this target says it counts no bits itself"),
+            Op::Frame { .. } => unreachable!("target acceptance rejects frame slots"),
             Op::Cell { .. }
             | Op::CellTag { .. }
             | Op::CellField { .. }

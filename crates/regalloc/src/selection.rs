@@ -22,6 +22,9 @@ use crate::registers::{BlockId, InstId, OperandSpec, Rounds, Terminator, VReg};
 pub enum Opcode<X> {
     Constant,
     DataAddress,
+    /// The address of a frame slot, whose offset in the function's locals
+    /// its immediate gives in bytes.
+    FrameAddress,
     Add,
     Subtract,
     /// Saturating subtraction at the width of its operands.
@@ -109,13 +112,39 @@ pub enum Immediate {
         bits: u16,
         by: Option<u8>,
     },
-    Function(FunctionId),
+    Function(Callee),
     Run(Run),
     Float(barb::float::Float),
     Count(barb::BitCount),
     /// A word slot in a call's area, where overflow arguments precede
     /// overflow results.
     Slot(u32),
+}
+
+/// A function a call enters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Callee {
+    pub function: FunctionId,
+    pub lends: Lends,
+}
+
+/// What of its caller's frame a call passes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lends {
+    Nothing,
+    /// The address of a frame slot: a jump in place of the call would pop
+    /// the frame the callee reads, so the call stays a call.
+    Frame,
+}
+
+impl Callee {
+    #[must_use]
+    pub const fn new(function: FunctionId) -> Self {
+        Self {
+            function,
+            lends: Lends::Nothing,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,6 +161,8 @@ pub struct Function {
     pub entry: BlockId,
     pub stack_params: usize,
     pub stack_results: usize,
+    /// How many bytes its locals take: the slots of its frame operations.
+    pub locals: u32,
     /// Whether a program reaches it only on a rarely taken path.
     pub cold: bool,
 }
