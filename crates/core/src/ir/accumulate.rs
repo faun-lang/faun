@@ -392,7 +392,12 @@ impl<'a> Writer<'a> {
             }
             Tail::Step { call, with } => self.step(b, region, call, &with),
             Tail::Base => {
-                self.copy(b, region, 0..source.ops(region).len());
+                let unread = self.unread_answer(region);
+                for (at, (op, results)) in source.walk(region).enumerate() {
+                    if !unread[at] && !self.op(self.rebuild, b, *op, results) {
+                        self.rebuild.copy(b, *op, results, self);
+                    }
+                }
                 let Some(leaving) = source.region(region).terminator else {
                     return;
                 };
@@ -406,6 +411,29 @@ impl<'a> Writer<'a> {
                 self.exit(self.rebuild, b, as_return);
             }
         }
+    }
+
+    /// Which instructions of `region` only compute an answer that leaves
+    /// the total as it was, which [`Self::exit`] therefore never reads.
+    fn unread_answer(&self, region: RegionId) -> Vec<bool> {
+        let source = self.rebuild.source();
+        let mut unread = vec![false; source.ops(region).len()];
+        let Some(&answer) = source.outgoing(region).first() else {
+            return unread;
+        };
+        if self.numbers[answer.index()] != Some(self.plan.nothing()) {
+            return unread;
+        }
+        let mut read_once_here = vec![answer];
+        for (at, (op, results)) in (0..unread.len()).rev().zip(source.walk(region).rev()) {
+            if pure(op) && matches!(results, [result] if read_once_here.contains(result)) {
+                unread[at] = self.uses[results[0].index()] == 1;
+            }
+            if unread[at] {
+                read_once_here.extend(source.operands(op));
+            }
+        }
+        unread
     }
 
     /// Another time round: what the call was passed, and the total with

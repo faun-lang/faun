@@ -129,23 +129,31 @@ impl Function {
     }
 }
 
-/// Each region's instructions, by its name, `r12`.
+/// Each region's instructions, by its name, `r12`. A region held by an
+/// instruction is printed beneath it, indented, and the instructions after
+/// it at the outer indentation are the outer region's again.
 fn regions_of(text: &str) -> BTreeMap<&str, Vec<&str>> {
     let mut regions: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    let mut current = None;
+    // The regions a line lies in, each with how far its header is indented.
+    let mut open: Vec<(&str, usize)> = Vec::new();
     for line in text.lines() {
-        if let Some(instruction) = line.strip_prefix("  ") {
-            if let Some(region) = current {
-                regions.entry(region).or_default().push(instruction);
-            }
+        let content = line.trim_start();
+        let indent = line.len() - content.len();
+        let header = content
+            .strip_suffix("):")
+            .and_then(|header| header.split_once('('))
+            .map(|(name, _)| name)
+            .filter(|name| is_region(name));
+        if let Some(region) = header {
+            open.retain(|&(_, outer)| outer < indent);
+            open.push((region, indent));
+            regions.entry(region).or_default();
+        } else if indent == 0 {
+            open.clear();
         } else {
-            current = line
-                .strip_suffix("):")
-                .and_then(|header| header.split_once('('))
-                .map(|(name, _)| name)
-                .filter(|name| is_region(name));
-            if let Some(region) = current {
-                regions.entry(region).or_default();
+            open.retain(|&(_, outer)| outer < indent);
+            if let Some(&(region, _)) = open.last() {
+                regions.entry(region).or_default().push(content);
             }
         }
     }

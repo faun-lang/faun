@@ -284,7 +284,10 @@ fn guards_immediate_natural_decoding() {
     {
         let (mut p, main) = Program::new_with_params("main", &[("n", Class::Word)]);
         p.define(main, |b, args| {
+            // Added to, so that reading it as a word is not reading `n`.
             let n = b.convert(Class::Natural, args[0]);
+            let nothing = b.natural(&BigUint::ZERO);
+            let n = b.binary_at(Class::Natural, Binary::Add, n, nothing);
             let bound = b.constant(Class::fixed(bits), limit);
             let bound = b.convert(Class::Natural, bound);
             let below = b.compare(Relation::Less, n, bound);

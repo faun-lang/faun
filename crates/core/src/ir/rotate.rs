@@ -463,6 +463,7 @@ fn shape(source: &Program, body: RegionId) -> Option<Shape> {
     }
     let arms = arms(source, then_region, else_region)?;
     let constants = constants(source, header, arms.step)?;
+    let header = without_step_constants(source, header, condition, arms.exit);
     let leaves = source
         .region(arms.step)
         .terminator
@@ -474,7 +475,7 @@ fn shape(source: &Program, body: RegionId) -> Option<Shape> {
     }
     Some(Shape {
         params: source.values(region.params).to_vec(),
-        header: header.to_vec(),
+        header,
         condition,
         arms,
         leaves,
@@ -566,6 +567,31 @@ fn continues(source: &Program, step: RegionId) -> bool {
         }
     }
     false
+}
+
+/// `header` without the constants only the step reads: the step begins
+/// with its own, so the header written before the loop and where it
+/// iterates would write them for nothing to read.
+fn without_step_constants(
+    source: &Program,
+    header: &[(Op, Vec<ValueId>)],
+    condition: ValueId,
+    exit: RegionId,
+) -> Vec<(Op, Vec<ValueId>)> {
+    let read: Vec<ValueId> = header
+        .iter()
+        .flat_map(|(op, _)| source.operands(op).collect::<Vec<_>>())
+        .chain(source.walk(exit).flat_map(|(op, _)| source.operands(op)))
+        .chain(source.outgoing(exit).iter().copied())
+        .chain([condition])
+        .collect();
+    header
+        .iter()
+        .filter(|(op, results)| {
+            !matches!(op, Op::Constant { .. }) || results.iter().any(|value| read.contains(value))
+        })
+        .cloned()
+        .collect()
 }
 
 /// What every region within `region`, and it, leaves with.
