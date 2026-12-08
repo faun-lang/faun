@@ -92,6 +92,7 @@ fn prepare_pass<'a>(
     divisors: BTreeMap<ValueId, Word>,
 ) -> Result<Pass<'a>, String> {
     let (shapes, plan) = Shapes::planned(source, output, config)?;
+    plan.assert_uncounted(source);
     let remaining = plan.remaining_claims(source, &shapes.packed);
     let ManagedRuntime { cells, sequences } = managed_runtime(
         output,
@@ -139,11 +140,19 @@ fn reuse(source: &Program, library: &Library, shapes: &Shapes, plan: &Plan) -> R
     if library.counting.is_none() {
         return Reuse::default();
     }
-    Reuse::of(
+    let reuse = Reuse::of(
         source,
         &|given, built| shapes.words(given) == shapes.words(built),
         &|function| plan.constructors.contains(&function),
-    )
+    );
+    for &(region, at) in reuse.kept.keys() {
+        let released = source.walk(region).nth(at).map(|(op, _)| *op);
+        assert!(
+            !matches!(released, Some(Op::Release { value }) if plan.roots.contains(&value)),
+            "a region root's block is its chunk's, but a cell is built in it"
+        );
+    }
+    reuse
 }
 
 /// Which values are buffers laid out before the program runs: immortal, so a

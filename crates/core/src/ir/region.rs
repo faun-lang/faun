@@ -380,6 +380,53 @@ impl Plan {
         .then_some(fixed)
     }
 
+    /// Check that claims placement counted no node of a region. A node has
+    /// no count and no block of its own, so a claim or a release of one
+    /// would write into its neighbour or free part of a chunk.
+    ///
+    /// # Panics
+    /// Where a constructor or a reader of a root claims or releases a node,
+    /// or anything claims a root.
+    pub(super) fn assert_uncounted(&self, p: &Program) {
+        let readers: HashSet<_> = p
+            .ops
+            .iter()
+            .filter_map(|op| match *op {
+                Op::Call { function, args } => p
+                    .values(args)
+                    .iter()
+                    .any(|arg| self.roots.contains(arg))
+                    .then_some(function),
+                _ => None,
+            })
+            .collect();
+        for (id, f) in p.functions.iter_enumerated() {
+            let Some(body) = f.body() else { continue };
+            let mut nodes: HashSet<ValueId> = HashSet::default();
+            if readers.contains(&id) {
+                nodes.extend(p.values(p.region(body).params));
+            }
+            let constructs = self.constructors.contains(&id);
+            for (op, results) in p.walk_within(body) {
+                if matches!(op, Op::CellField { cell, .. } if nodes.contains(cell)) {
+                    nodes.extend(results);
+                }
+                let (Op::Claim { value } | Op::Release { value }) = *op else {
+                    continue;
+                };
+                let name = p.name(f.name);
+                assert!(
+                    p.class(value) != Class::Cell || !(constructs || nodes.contains(&value)),
+                    "a region node has no count, but `{name}` counts one"
+                );
+                assert!(
+                    !matches!(op, Op::Claim { .. }) || !self.roots.contains(&value),
+                    "a region root has one holder, but `{name}` claims it"
+                );
+            }
+        }
+    }
+
     /// The plan for a 64-bit heap that can grow, and an empty one for others.
     pub(super) fn for_heap(p: &Program, packed: &[Packed], word_bits: u16, heap: Heap) -> Self {
         if heap.is_requested() && word_bits == 64 {
