@@ -225,3 +225,44 @@ fn walk_counts_once_where_one_count_says_when_to_stop() {
     let kept = emitted.function("kept.counted.asked");
     assert_eq!(kept.count_in_loops("4294967295 = Sub "), 1, "{kept:?}");
 }
+
+/// `walk` adds the `term` of each step's elements to its sum, the elements
+/// of a list of `element`.
+fn summed_terms(element: &str, term: &str) -> Emitted {
+    Emitted::of(
+        Stage::Target,
+        &format!(
+            "
+        walk : (List({element}), Nat) -> Nat
+        walk([a, b, c, d, *rest], sum) -> walk(rest, sum + {term})
+        walk(_, sum) -> sum
+
+        main!(host) -> (
+          elements = List.range(host.args.len() * 4 + 40).map(|i| {element}.wrap(i * 7919))
+          host.exit!(U8.wrap(walk(elements, 0)))
+        )
+        "
+        ),
+    )
+}
+
+/// A byte times 256 is below a word, and so is the sum of four such terms,
+/// so the four are added as words and the total to the sum once.
+#[test]
+fn bounded_products_are_summed_as_words_before_the_natural() {
+    let emitted = summed_terms(
+        "U8",
+        "a.to_nat() + b.to_nat() * 256 + c.to_nat() * 65536 + d.to_nat() * 16777216",
+    );
+    let main = emitted.function("main!");
+    assert_eq!(main.count("call nat.mul"), 0, "{main:?}");
+    assert_eq!(main.count_in_loops("call nat.add"), 2, "{main:?}");
+}
+
+/// The product of two 64-bit numbers can be wider than a word.
+#[test]
+fn product_wider_than_a_word_is_a_natural_product() {
+    let emitted = summed_terms("U64", "a.to_nat() * b.to_nat() + c.to_nat() + d.to_nat()");
+    let main = emitted.function("main!");
+    assert_eq!(main.count_in_loops("call nat.mul"), 1, "{main:?}");
+}
