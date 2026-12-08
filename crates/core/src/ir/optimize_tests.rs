@@ -170,7 +170,7 @@ fn emits_constant_at_read_width() {
     );
     assert_eq!(
         count_at(&held, |op, class| {
-            *op == Op::Constant { value: 5 } && class == Class::fixed(3)
+            *op == Op::Constant { value: 5 } && class == wide
         }),
         1
     );

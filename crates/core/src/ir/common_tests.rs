@@ -137,8 +137,11 @@ fn keeps_identical_calls_distinct() {
 #[test]
 fn distinguishes_expressions_by_width() {
     let (mut p, main) = Program::new("main");
+    let opaque = p.declare("opaque", &[Class::Word], &[Class::Word]);
+    p.define(opaque, |b, args| b.ret(&[args[0]]));
     p.define(main, |b, _| {
         let value = b.constant(Class::Word, 300);
+        let value = b.call_one(opaque, &[value]);
         let byte = b.convert(Class::fixed(8), value);
         let short = b.convert(Class::fixed(16), value);
         let byte = b.convert(Class::Word, byte);

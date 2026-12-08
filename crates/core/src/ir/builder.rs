@@ -5,7 +5,7 @@ use super::model::{
     Binary, BufferMove, BufferPosition, BufferSlice, Class, DataId, Direction, Exit, FunctionId,
     Offset, Op, Range, Region, RegionId, Relation, ShapeId, Terminator, ValueId, Width, wrap,
 };
-use super::program::Program;
+use super::program::{Convertible, Program};
 
 /// Regions append their instructions only when complete.
 #[derive(Debug)]
@@ -49,7 +49,11 @@ impl Builder<'_> {
 
     pub fn constant(&mut self, class: Class, value: u64) -> ValueId {
         let value = wrap(class, value);
-        self.push_one(Op::Constant { value }, class)
+        let result = self.push_one(Op::Constant { value }, class);
+        self.program
+            .convertible
+            .insert(result, Convertible::Constant(value));
+        result
     }
 
     pub fn natural(&mut self, value: &num_bigint::BigUint) -> ValueId {
@@ -442,25 +446,35 @@ impl Builder<'_> {
         )
     }
 
-    /// `value` at `class`: `value` itself where it has the class, and
-    /// otherwise a conversion, of what `value` was converted from where
-    /// that conversion kept every bit.
+    /// `value` at `class`: `value` itself where it has the class, a
+    /// constant where it is one the class holds, and otherwise a conversion,
+    /// of what `value` was converted from where that conversion kept every
+    /// bit.
     pub fn convert(&mut self, class: Class, value: ValueId) -> ValueId {
         let mut from = value;
-        while self.program.class(from) != class
-            && let Some(&original) = self.program.converted.get(&from)
-            && self
-                .program
-                .class(original)
-                .converts_through(self.program.class(from), class)
-        {
-            from = original;
-        }
-        if self.program.class(from) == class {
-            return from;
+        loop {
+            if self.program.class(from) == class {
+                return from;
+            }
+            match self.program.convertible.get(&from) {
+                Some(&Convertible::Constant(number)) if holds(class, number) => {
+                    return self.constant(class, number);
+                }
+                Some(&Convertible::Converted(original))
+                    if self
+                        .program
+                        .class(original)
+                        .converts_through(self.program.class(from), class) =>
+                {
+                    from = original;
+                }
+                _ => break,
+            }
         }
         let result = self.push_one(Op::Convert { value: from }, class);
-        self.program.converted.insert(result, from);
+        self.program
+            .convertible
+            .insert(result, Convertible::Converted(from));
         result
     }
 
@@ -676,5 +690,19 @@ impl Builder<'_> {
             ops: Range::of(start, len),
             terminator: self.terminator,
         }
+    }
+}
+
+/// Whether `number` is the same number as a constant of `class`. A word is
+/// at least sixteen bits on every target.
+fn holds(class: Class, number: u64) -> bool {
+    match class {
+        Class::Bounded(bounds) => {
+            class.width().is_some()
+                && number >= bounds.low
+                && bounds.high.is_none_or(|high| number <= high)
+        }
+        Class::Word => number < 1 << 16,
+        Class::Cell | Class::Buffer | Class::Natural | Class::Address => false,
     }
 }
