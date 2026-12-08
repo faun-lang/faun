@@ -111,12 +111,17 @@ impl Bounds {
     /// The intersection is what a branch establishes in addition to its input.
     #[must_use]
     pub fn and(self, other: Self) -> Self {
-        Self {
+        let both = Self {
             low: self.low.max(other.low),
             high: match (self.high, other.high) {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
             },
+        };
+        if both.is_nothing() {
+            Self::NOTHING
+        } else {
+            both
         }
     }
 
@@ -269,5 +274,22 @@ impl Bounds {
                 (None, Some(_)) => false,
                 (Some(bounds), Some(other)) => bounds <= other,
             }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Bounds;
+
+    #[test]
+    fn spells_empty_intersection_one_way() {
+        let above = Bounds::at(9);
+        let below = Bounds {
+            low: 0,
+            high: Some(3),
+        };
+        assert_eq!(above.and(below), Bounds::NOTHING);
+        assert_eq!(below.and(above), Bounds::NOTHING);
+        assert_eq!(below.and(Bounds::at(3)), Bounds::at(3));
     }
 }
