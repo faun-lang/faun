@@ -1265,3 +1265,69 @@ fn folds_zero_width_arithmetic() {
     assert_eq!(count(&held, is_shift), 1, "the byte's shift");
     assert_eq!(returns(&held), BigUint::from(3u8));
 }
+
+/// A conversion to fewer bits keeps only the low ones: two is zero as one
+/// bit, and a branch finding that bit zero says nothing of whether two is.
+#[test]
+fn reads_no_guard_through_a_conversion_that_drops_bits() {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let two = opaque(b, 2);
+        let bit = b.convert(BIT, two);
+        let zero = b.constant(BIT, 0);
+        let low_clear = b.compare(Relation::Equal, bit, zero);
+        let answer = b.if_(
+            low_clear,
+            &[Class::Word],
+            |b| {
+                let none = b.compare(Relation::Equal, two, zero);
+                b.yield_(&[none]);
+            },
+            |b| {
+                let three = b.constant(Class::Word, 3);
+                b.yield_(&[three]);
+            },
+        )[0];
+        b.ret(&[answer]);
+    });
+    let simplified = super::simplify::simplify(&p, None);
+    validate(&simplified).expect("a sound program");
+    assert_eq!(returns(&simplified), BigUint::ZERO);
+}
+
+/// An address read as a word is the same number, so a branch comparing it
+/// answers the same comparison of it read again.
+#[test]
+fn reads_a_guard_through_an_address_read_as_a_word() {
+    let (mut p, main) = Program::new("main");
+    let datum = p.intern(&[7; 4]);
+    p.define(main, |b, _| {
+        let at = b.address_of(datum);
+        let at = b.loop_(&[at], &[Class::Address], |b, state| b.break_(&[state[0]]))[0];
+        let limit = opaque(b, 1 << 40);
+        let word = b.convert(Class::Word, at);
+        let below = b.compare(Relation::Less, word, limit);
+        let answer = b.if_(
+            below,
+            &[Class::Word],
+            |b| {
+                let again = b.convert(Class::Word, at);
+                let still = b.compare(Relation::Less, again, limit);
+                b.yield_(&[still]);
+            },
+            |b| {
+                let zero = b.constant(Class::Word, 0);
+                b.yield_(&[zero]);
+            },
+        )[0];
+        b.ret(&[answer]);
+    });
+    let simplified = super::simplify::simplify(&p, None);
+    validate(&simplified).expect("a sound program");
+    assert_eq!(
+        count(&simplified, |op| matches!(*op, Op::Compare { .. })),
+        1,
+        "the second comparison is the first's answer"
+    );
+    assert_eq!(returns(&simplified), BigUint::from(1u8));
+}
