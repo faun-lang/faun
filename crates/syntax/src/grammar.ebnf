@@ -7,8 +7,10 @@
    Terminals are token kinds: quoted, as spelled, or named in capitals. The
    lexer decides what adjacency means, so the grammar never sees a space:
      NEWLINE     the end of a line of items or of a block; a line beginning
-                 `if` goes on with the line before where items are written,
-                 as a guard, and begins a block's next line
+                 `if` continues the line before where items are written, as
+                 a guard, and in a block where that line has an `if` with no
+                 `else` yet, as its next condition; any other line of a
+                 block beginning `if` begins an `if`
      CALL_PAREN  `(` straight after an operand: a call's, or a type's
    and `.`, `..`, `.*` and `?` are written against what they join. A prefix
    `-` or `!`, a rest's `*`, or a pattern's `==`, touches what it takes, and
@@ -48,12 +50,13 @@ clause            = "->" expr
 (* Conditions are written alike for a value, a clause and an arm: each with
    its result, tried in order, and `else` before what is left. An `if` is
    neither a condition nor a result without parentheses, so each `if` after
-   the first belongs to the same choice. *)
+   the first belongs to the same choice. A value needs its `else`; a clause
+   or an arm without one continues with the next. *)
 condition         = "if" plain ;
 result            = "then" plain | leave ;
 otherwise         = "else" ( plain | leave ) ;
-choice            = condition result choice-rest ;
-choice-rest       = [ NEWLINE ] choice | otherwise ;
+guards            = condition result { condition result } ;
+choice            = guards otherwise ;
 
 directive         = "package" "{" [ header-fields ] "}"
                   | "import" NAME { "." NAME } [ "{" [ exposures ] "}" ]
@@ -157,28 +160,25 @@ exprs             = expr [ "," [ exprs ] ] ;
    `,` a tuple, `if`, `then` or a leave arms, a line's end a block's next
    line, and `)` one value grouped, where the line is one. That a tuple's
    member and an arm's pattern are values is told after parsing. *)
-parenthesized     = block-line [ "," [ exprs ] | arm-tail | NEWLINE lines ] ;
-(* Arms a line apiece, which an `is` takes: `x is (P then a` … `)`. An
-   arm's guards may go on over the lines below it, as no pattern begins
-   `if`. Arms no `is` takes are refused after parsing, and so is an arm
-   leaving where its `is` is not a line's value or a body's answer. *)
+parenthesized     = if-line [ "," [ exprs ] | NEWLINE lines ]
+                  | plain [ line-tail ] [ "," [ exprs ] | arm-tail | NEWLINE lines ] ;
+(* Arms a line apiece, which an `is` takes: `x is (P then a` … `)`. Arms no
+   `is` takes are refused after parsing, and so is an arm leaving where its
+   `is` is not a line's value or a body's answer. *)
 arms              = plain arm-tail ;
-arm-tail          = result next-arm
-                  | guards ;
-guards            = condition result [ guards | otherwise next-arm | NEWLINE ( guards | arms ) ] ;
-next-arm          = [ NEWLINE arms ] ;
+arm-tail          = ( result | guards [ otherwise ] ) [ NEWLINE arms ] ;
 (* A block's lines: bindings, leaving lines and values. A line beginning
-   `if` is a choice, or, where a leave follows its first condition, a line
-   leaving where the condition holds and going on where it does not, if no
-   `else` follows; a choice beginning a line takes no
+   `if` is a choice, or, where a leave follows each condition and no `else`
+   follows the last, lines leaving where a condition holds and continuing
+   with the line below where none does; a choice beginning a line takes no
    `=` and no second `else`, which `(if a then b else c) else return x` puts
    in parentheses. A choice leaving where it is not a line's value or a
    body's answer is refused after parsing. A block answers its last line
    where that is a value, and `{}` where it is a binding or a leaving line;
    that is told after parsing. *)
 lines             = block-line { NEWLINE block-line } ;
-block-line        = condition ( "then" plain choice-rest | leave [ otherwise ] )
-                  | plain [ line-tail ] ;
+block-line        = if-line | plain [ line-tail ] ;
+if-line           = condition ( leave [ otherwise | if-line ] | "then" plain [ guards ] otherwise ) ;
 (* A binding, or a line going on where its condition holds and leaving by
    its `else` where it fails. *)
 line-tail         = "=" expr | "else" leave ;

@@ -217,8 +217,15 @@ enum Mode {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Bracket {
     Items,
-    Lines,
+    Lines(Choice),
     Joined,
+}
+
+/// Whether the line being read has an `if` whose `else` is not yet written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Choice {
+    Unfinished,
+    Finished,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -295,6 +302,11 @@ impl Lexer<'_> {
                 b'a'..=b'z' | b'_' => {
                     let kind = self.word();
                     self.plain(kind, start);
+                    match kind {
+                        Kind::KwIf => self.set_choice(Choice::Unfinished),
+                        Kind::KwElse => self.set_choice(Choice::Finished),
+                        _ => {}
+                    }
                 }
                 b'A'..=b'Z' => {
                     self.at += 1;
@@ -359,7 +371,7 @@ impl Lexer<'_> {
         match kind {
             // A plain `(` may contain a block's lines, where a call's cannot.
             Kind::DotParen => self.brackets.push(Bracket::Items),
-            Kind::LParen => self.brackets.push(Bracket::Lines),
+            Kind::LParen => self.brackets.push(Bracket::Lines(Choice::Finished)),
             Kind::CallParen | Kind::LBracket | Kind::LBrace => {
                 self.brackets.push(Bracket::Joined);
             }
@@ -371,6 +383,12 @@ impl Lexer<'_> {
         self.put(kind, start);
     }
 
+    fn set_choice(&mut self, choice: Choice) {
+        if let Some(Bracket::Lines(current)) = self.brackets.last_mut() {
+            *current = choice;
+        }
+    }
+
     fn break_line(&mut self, kind: Kind) {
         if self.newline_before && self.is_line_end_before(kind) {
             let at = self.out.last().expect("a token before a line break").end;
@@ -380,6 +398,7 @@ impl Lexer<'_> {
                 end: at,
             });
             self.last = Some(Kind::Newline);
+            self.set_choice(Choice::Finished);
         }
     }
 
@@ -421,14 +440,17 @@ impl Lexer<'_> {
             .is_none_or(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | b'#'))
     }
 
-    /// A line beginning `if` is a guard where items are written, but begins
-    /// an `if` in a block, because a block contains no clauses.
+    /// A line beginning `if` continues the line before where items are
+    /// written, as a guard, and where that line has an `if` with no `else`
+    /// yet, as its next condition. So the parser never looks past a line end
+    /// to find a choice's next condition.
     fn is_line_end_before(&self, kind: Kind) -> bool {
         let bracket = self.brackets.last().copied();
         let items = bracket.is_none_or(|bracket| bracket == Bracket::Items);
-        let lines = self.modes.is_empty() && (items || bracket == Some(Bracket::Lines));
+        let lines = self.modes.is_empty() && (items || matches!(bracket, Some(Bracket::Lines(_))));
         let touching_minus = kind == Kind::Minus && !self.space_after();
-        let guard = kind == Kind::KwIf && items;
+        let unfinished = bracket == Some(Bracket::Lines(Choice::Unfinished));
+        let guard = kind == Kind::KwIf && (items || unfinished);
         lines
             && kind != Kind::Eof
             && self.last.is_some_and(Kind::can_end_line)
@@ -837,6 +859,29 @@ mod tests {
         );
         assert_eq!(kinds(r"'\n'"), [Kind::Char, Kind::Eof]);
         assert_eq!(kinds(r"'\u{}'")[0], Kind::Error);
+    }
+
+    #[test]
+    fn line_beginning_if_continues_unfinished_choice() {
+        let newlines = |source: &str| {
+            kinds(source)
+                .iter()
+                .filter(|&&kind| kind == Kind::Newline)
+                .count()
+        };
+        let cases = [
+            ("f(n)\nif a then b\nif c then d", 0),
+            ("(x = if a then b\nif c then d\nelse e\nx)", 1),
+            ("(if a return b\nif c return d\ne)", 1),
+            ("(p if a then b\nif c then d\nq then e)", 1),
+            ("(if a then b else c\nif d return e\nf)", 2),
+            ("(x = a\nif c return d\nx)", 2),
+            ("(p then a\nif c then d)", 1),
+            ("(if a then (b\nif c return d\ne)\nif f then g\nelse h)", 2),
+        ];
+        for (source, expected) in cases {
+            assert_eq!(newlines(source), expected, "{source}");
+        }
     }
 
     #[test]
