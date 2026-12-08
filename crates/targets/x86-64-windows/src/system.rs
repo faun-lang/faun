@@ -368,19 +368,16 @@ impl Windows {
         out.asm.bind(done);
     }
 
-    /// Fills the eight bytes at `rsi` with the size of the file `rdi` is, and
-    /// returns how many bytes it was given room for, as a filling routine
-    /// does.
+    /// Returns the size of the file `rdi` is, or the error, negated.
     fn file_size(&mut self, out: &mut Emitter) {
         self.load_handle(out);
-        out.mov_reg(Reg::Rdx, Reg::Rsi, RegisterWidth::Word);
+        out.asm.add3(Reg::Rdx, Reg::Rsp, None, HANDLE);
         self.call_import(Import::GetFileSizeEx, out);
         let failed = out.asm.label();
         let done = out.asm.label();
         out.asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 32);
         out.asm.jump_if(Condition::Equal, failed);
-        out.asm
-            .load(MemoryWidth::Word, Reg::Rax, Reg::Rsp, KEPT_RDX);
+        out.asm.load(MemoryWidth::Word, Reg::Rax, Reg::Rsp, HANDLE);
         out.asm.jump(done);
         out.asm.bind(failed);
         self.load_error(out);
@@ -577,7 +574,7 @@ pub(crate) fn number(routine: &str) -> Option<u64> {
     match routine {
         "command_line" => Some(COMMAND_LINE),
         "read_console!" => Some(READ_CONSOLE),
-        "status!" => Some(FILE_SIZE),
+        "size!" => Some(FILE_SIZE),
         _ => None,
     }
 }
