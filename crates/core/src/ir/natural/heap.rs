@@ -1,4 +1,5 @@
 use super::large::Mapped;
+use super::reserved::Reserved;
 use super::{
     A, Binary, Builder, DataId, FunctionId, Heap, Offset, Program, ValueId, W, Width, add, address,
     declare, eq, header, lt, number, set_length, size64, sub,
@@ -177,6 +178,7 @@ pub(super) fn growing(
     arena: Arena,
     classes: Option<SizeClasses>,
     mapped: Option<Mapped>,
+    reserved: Option<Reserved>,
 ) -> Allocator {
     let Arena {
         word, max, fail, ..
@@ -340,13 +342,17 @@ pub(super) fn growing(
             let from = b.convert(W, page);
             lt(b, room, from)
         };
-        let page = b.call_one(grow, &[chunk]);
+        let obtain = |b: &mut Builder<'_>, bytes: ValueId| match reserved {
+            Some(reserved) => reserved.more(b, bytes),
+            None => b.call_one(grow, &[bytes]),
+        };
+        let page = obtain(b, chunk);
         let initial_growth_failed = growth_failed(b, page, chunk);
         let got = b.if_(
             initial_growth_failed,
             &[A, W],
             |b| {
-                let page = b.call_one(grow, &[least]);
+                let page = obtain(b, least);
                 b.yield_(&[page, least]);
             },
             |b| b.yield_(&[page, chunk]),
@@ -1321,20 +1327,24 @@ pub fn live_objects(
         return Some(0);
     };
     if let Some(runs) = &mut kept.runs {
-        runs.slots_at = Some(u64::from(program.datum(runs.slots).start));
+        let base = crate::ir::evaluate::globals_base(program).ok()?;
+        runs.slots_at = Some(base + u64::from(program.datum(runs.slots).start));
     }
+    let base = crate::ir::evaluate::globals_base(program).ok()?;
     let memory = Memory {
         globals: &evaluation.globals,
-        base: crate::ir::evaluate::globals_base(program).ok()?,
+        base,
+        reserved: &evaluation.reservations,
         word: kept.word,
     };
     let runs = match kept.place {
         Place::Run { blocks, state } => {
-            let start = u64::from(program.datum(blocks).start);
-            let used = memory.word(u64::from(program.datum(state).start) + size64(kept.word))?;
+            let start = base + u64::from(program.datum(blocks).start);
+            let used =
+                memory.word(base + u64::from(program.datum(state).start) + size64(kept.word))?;
             vec![(start, start + used)]
         }
-        Place::Arenas { first } => memory.arenas(u64::from(program.datum(first).start))?,
+        Place::Arenas { first } => memory.arenas(base + u64::from(program.datum(first).start))?,
         Place::Target => return None,
     };
     let mapped = evaluation
@@ -1355,21 +1365,28 @@ pub fn live_objects(
         .map(|claimed| claimed + mapped)
 }
 
-/// The globals at the end of a run, read a word at a time.
+/// The globals and reservations at the end of a run, read a word at a time.
 #[cfg(any(test, feature = "test-support"))]
 struct Memory<'a> {
     globals: &'a [u8],
-    /// The address of the first byte.
+    /// The address of the globals' first byte.
     base: u64,
+    reserved: &'a std::collections::BTreeMap<u64, Vec<u8>>,
     word: usize,
 }
 
 #[cfg(any(test, feature = "test-support"))]
 impl Memory<'_> {
-    /// The word `at` bytes into the globals.
-    fn word(&self, at: u64) -> Option<u64> {
-        let at = usize::try_from(at).ok()?;
-        let bytes = self.globals.get(at..at.checked_add(self.word)?)?;
+    /// The word at `address`.
+    fn word(&self, address: u64) -> Option<u64> {
+        let (start, bytes) = match self.reserved.range(..=address).next_back() {
+            Some((&start, bytes)) if address - start < size64(bytes.len()) => {
+                (start, bytes.as_slice())
+            }
+            _ => (self.base, self.globals),
+        };
+        let at = usize::try_from(address.checked_sub(start)?).ok()?;
+        let bytes = bytes.get(at..at.checked_add(self.word)?)?;
         let mut value = [0; 8];
         value[..self.word].copy_from_slice(bytes);
         Some(u64::from_le_bytes(value))
@@ -1382,7 +1399,7 @@ impl Memory<'_> {
         let mut runs = Vec::new();
         let mut next = self.word(first)?;
         while next != 0 {
-            let at = next.checked_sub(self.base)?;
+            let at = next;
             let end = self.word(at + word)?;
             runs.push((at + size64(ARENA_WORDS) * word, at + end));
             next = self.word(at)?;
@@ -1428,8 +1445,8 @@ impl Memory<'_> {
         let slots = runs.slots_at?;
         let filled = (0..size64(runs.count))
             .map(|index| slots + index * runs.stride)
-            .find(|&slot| self.word(slot + 3 * word) == Some(self.base + at))
-            .map(|slot| self.word(slot + word).map(|filled| filled - self.base));
+            .find(|&slot| self.word(slot + 3 * word) == Some(at))
+            .map(|slot| self.word(slot + word));
         let end = match filled {
             Some(filled) => filled?,
             None => at + size,

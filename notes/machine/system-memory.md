@@ -48,11 +48,20 @@ the fuzzer's comparison.
   where an `mmap` at the address past the mapping is given that address.
 - **x86-64 Windows:** `VirtualAlloc` and `VirtualFree`. A mapping will
   reserve more than it commits, so it can grow in place, and the heap will
-  be one large reservation, committed as it grows.
+  be one reservation, committed as it grows.
 - **wasm32:** linear memory only grows, and is one range. `memory.grow`
   will be `set_heap_end` growing; nothing else exists.
 - **The 6502 and the MKR WiFi 1010** own a fixed heap and provide none of
   these.
+
+## The heap
+
+On x86-64 Linux the heap of smaller blocks is one run of addresses. Its
+first growth reserves 32 GiB, and each growth commits the pages it needs
+at the end of what is committed. Where the system will not reserve that
+much, as under an address-space limit (`ulimit -v`), the heap's end moves
+by `set_heap_end` instead, which takes no addresses ahead. Either way the
+heap is one run, and the ring of arenas holds a single arena.
 
 ## Large blocks
 
@@ -86,16 +95,25 @@ the middle. A mapping's pages are faulted in afresh each time, where the
 heap would reuse warm ones, which the ratchet's count of instructions does
 not see.
 
-### Why these routines and not reserve and commit?
+### Why reserve the heap's addresses?
 
-Reserving address space and committing it later is how Windows works, and
-macOS can do the same with `PROT_NONE` and `mprotect`. On Linux memory is
-committed only when touched, so a reservation buys a range of addresses
-that no other mapping can take, and it counts against an address-space
-limit (`ulimit -v`). Moving the end of a heap and resizing a mapping say
-what the runtime needs, and each target does them in its own way. Whether
-Linux's heap should grow by `brk` or within a reservation, as Windows and
-macOS will, is still open.
+A heap in one run has no seams: free blocks either side of where two
+growths met are one block, and the last block can grow where it lies.
+Committing pages as the heap grows charges nothing ahead. Windows and
+macOS have no `brk`, and reserve and commit there too, so every system
+grows its heap the same way.
+
+Linux charges a reservation to an address-space limit. So the ratchet
+limits what a program writes (`RLIMIT_DATA`), which a reservation without
+access does not count, and under an address-space limit the heap falls
+back to `brk`. 32 GiB is the most Valgrind lets a program reserve.
+
+### Why does the heap still double?
+
+It commits as much again as it holds when nothing has room, as the arenas
+did. Committing a quarter as much was measured on the Goose set: scene
+held 21 MiB rather than 33, but graph ran 17% more instructions and sexp
+8%, since each growth follows a search through the whole heap.
 
 ### Why no routine to drop a block's pages and keep its addresses?
 

@@ -1,8 +1,11 @@
-//! Tests of where a large block lies: a buffer of 128 KiB or more is a
-//! mapping of its own, which grows by `remap` rather than by a copy, and a
-//! program with no buffer has no mapped blocks at all.
+//! Tests of where a block lies: a buffer of 128 KiB or more is a mapping of
+//! its own, which grows by `remap` rather than by a copy, a program with no
+//! buffer has no mapped blocks at all, and the heap of smaller blocks is one
+//! run in a reservation, or past the image where none can be made.
 
 mod support;
+
+use std::process::Command;
 
 use support::emitted::{Emitted, Stage};
 use support::{Package, run_counting_calls};
@@ -55,4 +58,54 @@ fn program_without_buffers_maps_nothing() {
     );
     assert!(!emitted.has("nat.map"));
     assert!(emitted.has("nat.release"));
+}
+
+/// Run the program built from `package`, what it writes limited to 2 GiB
+/// and its address space to `kib` where that is given, and return what it
+/// printed.
+fn printed_within(package: &Package, kib: Option<u32>) -> String {
+    let image = package.entry().with_extension("bin");
+    let built = Command::new(env!("CARGO_BIN_EXE_faun"))
+        .arg("build")
+        .arg(format!("--output={}", image.display()))
+        .arg(package.entry())
+        .status()
+        .unwrap();
+    assert!(built.success());
+    let limit = kib.map_or(String::new(), |kib| format!("ulimit -v {kib}; "));
+    let output = Command::new("sh")
+        .args([
+            "-c",
+            &format!("ulimit -d 2097152; {limit}exec \"$0\""),
+            &image.display().to_string(),
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn heap_grows_where_no_addresses_can_be_reserved() {
+    let package = Package::new(
+        "limited",
+        "
+        Tree : [Leaf, Node(Tree, Tree)]
+
+        made : Nat -> Tree
+        made(0) -> Leaf
+        made(depth) -> Node(made(depth - 1), made(depth - 1))
+
+        counted : Tree -> Nat
+        counted(Leaf) -> 1
+        counted(Node(left, right)) -> 1 + counted(left) + counted(right)
+
+        main!(host) -> (
+          host.println!(\"${counted(made(host.argument_count + 19))}\")
+          host.exit!(0)
+        )
+        ",
+    );
+    assert_eq!(printed_within(&package, None), "2097151\n");
+    assert_eq!(printed_within(&package, Some(64 * 1024)), "2097151\n");
 }

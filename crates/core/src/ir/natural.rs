@@ -18,6 +18,7 @@ mod runs;
 
 mod heap;
 mod large;
+mod reserved;
 #[cfg(any(test, feature = "test-support"))]
 pub use heap::live_objects;
 use heap::{
@@ -55,6 +56,7 @@ use super::{
     Width,
 };
 use large::Mapped;
+use reserved::Reserved;
 use runs::Runs;
 pub use runs::{DIGIT_RUNS, Run};
 
@@ -954,7 +956,9 @@ pub(super) fn append(
         };
         let allocator =
             if let Heap::Requested { first_bytes } | Heap::Mapped { first_bytes } = config.heap {
-                growing(program, first_bytes, arena, classes, mapped)
+                let reserved = matches!(config.heap, Heap::Mapped { .. })
+                    .then(|| Reserved::append(program, word, max));
+                growing(program, first_bytes, arena, classes, mapped, reserved)
             } else {
                 allocator(program, config.heap, arena, classes)?
             };
