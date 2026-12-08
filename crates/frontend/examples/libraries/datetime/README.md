@@ -3,249 +3,89 @@
 Dates, times and time zones, after Rust's [Jiff](https://docs.rs/jiff):
 civil dates and times with no zone, spans of mixed calendar and clock
 units, time zones from UTC to the IANA database, and an exact moment read
-in a zone. It builds on the standard library's `Timestamp`, an exact
-moment, and `Duration`, an exact length, which play Jiff's `Timestamp` and
-`SignedDuration`. The IANA time zone database is bundled, every zone a
-value a program names, such as `america_toronto`, holding the zones it
-names and no others; zones can also be read from the system's files, with
-the `Files` capability. Everything else is pure.
+in a zone. It builds on the standard library's `Timestamp` and `Duration`,
+which take the place of Jiff's `Timestamp` and `SignedDuration`. Reading
+zones from the system's files needs the `Files` capability. Everything
+else is pure, so code that takes a zone as a parameter is tested with any
+zone.
 
-The snippet assumes `datetime` is declared in `package.uses`.
+The definitions and their `expect` examples are in [`src/`](src), one
+module for each type. The programs in [`examples/`](examples) show a
+meeting moved between zones, the bundled zones, and the system's database.
 
-```ruby ignore
-import datetime {TimeZone, Zoned, Span, america_toronto}
-import std.host {Host}
+## Decisions
 
-main! : Host => []
-main!(host) -> (
-  now = host.wall_clock.now!()
-  told = host.println!("${next_week(now, america_toronto)}")
-  host.exit!(0)
-)
-
-# This time next week in `tz`, and how long that is: across a change of
-# the clocks, a week is 167 or 169 hours.
-next_week : (Timestamp, TimeZone) -> Result(Str, _)
-next_week(now, tz) -> (
-  here = Zoned.new(now, tz)?
-  later = here.plus(Span.zero.weeks(1))?
-  Ok("${later}, ${here.until(later)} from now")
-)
-```
-
-Reading the clock is the only effect; `next_week` is pure, and is tested
-with any zone handed in.
-
-- [`examples/basic.fn`](examples/basic.fn) sets a meeting in New York,
-  reads it in Paris, moves it, counts the time to it and writes it as
-  text, with zones from POSIX TZ strings so it needs no files.
-- [`examples/zones.fn`](examples/zones.fn) prints the time now in four
-  bundled zones, and checks fixed moments in them.
-- [`examples/now.fn`](examples/now.fn) prints the time now in the zones
-  named on its command line, read from the system's database:
-  `cd / && faun run .../now.fn -- America/Toronto Asia/Kolkata`.
-
-## Civil dates and times
-
-`Date`, `Time` and `DateTime` are what a calendar and a clock read, with no
-zone, on the proleptic Gregorian calendar. Years run from -9999 to 9999,
-Jiff's range; year 0 is 1 BCE.
-
-| Make                                       | Answers               |
-| ------------------------------------------ | --------------------- |
-| `Date.new(2024, 2, 29)`                    | `Result(Date, _)`     |
-| `Time.new(15, 22, 45, 0)`                  | nanoseconds last      |
-| `DateTime.new(2024, 6, 19, 15, 22, 45, 0)` | both at once          |
-| `date.at(15, 22, 45, 0)`                   | the date at a time    |
-| `DateTime.of_parts(date, time)`            | never refused         |
-| `Date.from_iso_week_date(week_date)`       | from an ISO week date |
-
-A date answers `year()`, `month()`, `day()`, `weekday()` (a `Weekday`,
-`Monday` to `Sunday`), `day_of_year()`, `days_in_month()`,
-`days_in_year()`, `in_leap_year()`, `iso_week_date()`, `first_of_month()`,
-`last_of_month()`, `first_of_year()`, `last_of_year()`, `tomorrow()`,
-`yesterday()` and `nth_weekday_of_month(n, weekday)`, where a negative `n`
-counts from the month's end. A time answers `hour()` to `second()`,
-`millisecond()`, `microsecond()`, `nanosecond()` and
-`subsec_nanosecond()`. A date and time answers both. All three compare
-with `<` and `==`.
-
-## Spans
-
-A `Span` is a length in mixed units, as people count: years, months, weeks
-and days, whose lengths the calendar decides, beside hours to nanoseconds.
-It keeps each unit as given, so 36 hours stay 36 hours. Build one from
-`Span.zero` with a setter for each unit, and read a unit with its getter:
-
-```ruby ignore
-span = Span.zero.years(1).months(2).hours(-3)   # -P1Y2MT3H: one sign throughout
-span.get_months()                               # -2
-```
-
-A negative count makes the whole span negative, as in Jiff. A span
-answers `signum()`, `negate()`, `abs()`, `times(n)`, `is_zero()`,
-`largest_unit()`, and, where it has no calendar units, `to_duration()`;
-`Span.of_duration(d)` makes seconds and nanoseconds of a `Duration`.
-
-Adding a span, `plus` or `minus`, follows Jiff:
-
-- On a `Date`, years and months move the month first, and a day the new
-  month lacks becomes its last: 2024-01-31 plus a month is 2024-02-29.
-  Then weeks and days. Hours and below count as whole 24-hour days, the
-  rest left out.
-- On a `DateTime`, the calendar units move the date the same way, and the
-  clock units move the clock, carrying whole days into the date.
-- On a `Time`, days are 24 hours and the result must stay in the day;
-  `wrapping_plus` goes round the clock instead.
-- On a `Zoned`, calendar units move the civil date, so a day across a
-  change of the clocks keeps the time of day, and the hours and below are
-  then added to the moment exactly.
-
-`a.until(b)` is the span from `a` to `b`, and `a.since(b)` the span from
-`b` to `a`, `until` negated. By default a date counts days, a date and
-time days down, and a time or a `Zoned` hours down, as in Jiff.
-`until_in(largest, other)` and `since_in(largest, other)` choose the
-largest unit, one of `Year`, `Month`, `Week`, `Day`, `Hour`, `Minute`,
-`Second`, `Millisecond`, `Microsecond`, `Nanosecond`. Months are counted as
-Temporal counts them: the most whole months that do not pass the end, so
-from the 31st of January a month is not reached on the 29th of February:
-
-```ruby ignore
-Date.new(2024, 1, 15)?.until_in(Year, Date.new(2025, 3, 20)?)   # P1Y2M5D
-Date.new(2024, 1, 31)?.until_in(Month, Date.new(2024, 2, 29)?)  # P29D
-```
-
-`round(unit, increment)` rounds a `Time`, `DateTime` or `Zoned` to the
-nearest increment of a unit, half way rounding up, as Jiff's default
-`HalfExpand` does; the increment must divide the unit above, as 15
-minutes divide an hour. `round_timestamp(timestamp, unit, increment)`
-rounds a `Timestamp`. A `Zoned` rounded to a day uses the zone's day,
-which may be 23 or 25 hours long.
+- **Jiff's model and names.** The types, the method names and the results
+  are Jiff's wherever Faun allows it. [Where it differs from Jiff](#where-it-differs-from-jiff) lists the rest.
+- **Jiff's range.** Dates are on the proleptic Gregorian calendar, with
+  years from -9999 to 9999. Year 0 is 1 BCE.
+- **A span keeps each unit as given.** 36 hours stay 36 hours. A span has
+  one sign throughout, as in Jiff.
+- **Adding a span to a `Zoned` moves the civil date by the calendar units,
+  then the moment by the clock units.** A day across a change of the
+  clocks keeps the time of day, and the hours are exact.
+- **Months are counted as Temporal counts them.** A difference is the most
+  whole months that do not pass the end. From the 31st of January, a month
+  has not passed on the 29th of February.
+- **Rounding is half up,** as Jiff's default `HalfExpand`. A `Zoned`
+  rounded to a day uses the zone's day, which may be 23 or 25 hours long.
+- **Gaps and folds resolve as Jiff's `Compatible`,** which is RFC 5545's
+  rule. A time in a gap becomes the later time on the new clock. A time in
+  a fold becomes the earlier of the two. A caller can choose another rule.
+- **Two `Zoned` values compare by their moments,** whatever their zones.
+- **A civil type rejects text ending in `Z`.** `Z` says the text was a
+  moment, not a calendar reading. A civil type does read past an offset
+  and a zone.
+- **A `Zoned` read from text must agree with its zone.** An offset the
+  zone does not have at that civil time is rejected, which is Jiff's
+  default. The later hour of a fold reads back as itself.
 
 ## Time zones
 
-A `TimeZone` is `TimeZone.utc`, `TimeZone.fixed(offset)`,
-`TimeZone.posix("EST5EDT,M3.2.0,M11.1.0")`, or a zone of the IANA database
-from the bytes of its TZif file, `TimeZone.of_tzif("America/Toronto",
-bytes)`. TZif versions 1 to 4 are read (RFC 8536): the 64-bit data where
-there is some, and the POSIX TZ footer that carries a zone past its last
-transition. A zone answers `to_offset(timestamp)`,
-`to_offset_info(timestamp)` (the offset, whether it is daylight saving
-time, and the abbreviation), `next_transition(timestamp)`, `name()` and
-`iana_name()`.
-
-An `Offset` is seconds east of UTC, within 25:59:59 either way:
-`Offset.from_hours(-5)`, `Offset.from_seconds(19800)`,
-`Offset.from_str("+05:30")`.
-
 ### The bundled database
 
-Every zone of the IANA database, release 2026f, is a value of the library:
-`america_toronto`, `asia_kolkata`, `etc_gmt_plus_5` (the zone `Etc/GMT+5`),
-598 in all, an alias such as `america_montreal` holding its zone's rules
-under its own name. A program imports the zones it names, and holds those
-alone: one naming two zones builds in under half a second and is some
-125 KB. `bundled_zone("America/Toronto")` finds one by a name known only as
-the program runs, an alias under its own name, and `bundled_zones` lists
-every zone but the aliases, which `bundled_aliases` pairs with the zones
-they name. Either holds every zone: for now such a program takes some two
-seconds to build and is some 3.5 MB, since the compiler writes a table of
-records as code that builds it, not yet as data laid out in the image.
+Every zone of the IANA database is a value of the library, such as
+`america_toronto`. A program imports the zones it names, and its image
+contains those alone. Nothing is read or parsed as a program runs.
 
-A bundled zone is the zone `TimeZone.of_tzif` reads from its file, read
-when the module was written and held as the values it reads to, so nothing
-is read or parsed as a program runs. The module, `src/tzdb.fn`, is written
-by [`tools/tzdb.fn`](tools/tzdb.fn) from the database Jiff bundles in its
-`jiff-tzdb` crate, and the IANA release it was built from, whose links say
-which names are aliases. It is written again for each release, never by
-hand; the tool's comment says how.
+A zone can also be found by a name known only at run time. A program that
+does this contains every zone, so it is much larger and slower to build.
+The compiler writes a table of records as code that builds it, not yet as
+data in the image.
+
+[`tools/tzdb.fn`](tools/tzdb.fn) writes `src/tzdb.fn` from the database
+Jiff bundles in its `jiff-tzdb` crate and from the IANA release, whose
+links say which names are aliases. The module is generated for each
+release and never edited by hand. The tool's comment says how to run it.
 
 ### The system's database
 
-Zones can be read from a `TimeZoneDatabase`, Jiff's name: a value a program
-makes once, with `Files`, and hands to whatever needs zones, so pure code
-never touches the filesystem.
+A `TimeZoneDatabase` is a value a program builds once, with `Files`, and
+passes to whatever needs zones. Pure code never touches the filesystem.
 
-```ruby ignore
-db = TimeZoneDatabase.system!(host.files)?       # or from_dir!(files, "zoneinfo")
-toronto = db.get!("America/Toronto")?
-```
+The database looks where Jiff looks, in order: `/usr/share/zoneinfo`,
+`/usr/share/lib/zoneinfo`, `/usr/lib/zoneinfo` and `/etc/zoneinfo`. A zone
+is read when it is requested. Loading all 600 zones first would read
+megabytes that most programs never need. TZif versions 1 to 4 are read
+(RFC 8536), with the POSIX TZ footer that carries a zone past its last
+transition. A zone name is checked before any
+file is opened: it has no empty, `.` or `..` part, does not begin with
+`/`, and contains only letters, digits and `_-+/`.
 
-`system!` looks where Jiff looks, in order: `/usr/share/zoneinfo`,
-`/usr/share/lib/zoneinfo`, `/usr/lib/zoneinfo` and `/etc/zoneinfo`,
-keeping each that holds a `UTC` zone. `get!` reads a zone from the first
-that has it, when it is asked for: making a database reads one small file,
-and a program asking for two zones reads two, where loading all 600 up
-front would read megabytes most programs never ask for. A name is refused
-as `InvalidName` before any file is opened where it is empty, begins with
-`/`, or has an empty, `.` or `..` part, or anything but letters, digits
-and `_-+/`.
+`Files` opens nothing above the directory the program runs in, and rejects
+an absolute name and a link that leads out. So each system directory is
+also tried beneath the working directory, without its leading `/`. This
+finds the database for a program run from `/` on a system whose zone files
+are plain files, as Debian's are. On NixOS, `/etc/zoneinfo` is a link into
+the Nix store, which `Files` rejects. There the program must name a copy,
+or a directory it runs above. `TZDIR` is not read, since Faun has no
+environment variables yet.
 
-`Files` today opens nothing above where the program runs, and refuses a
-name from the root and a link reaching out, as `Escapes`. So each system
-directory is also tried beneath where the program runs, its leading `/`
-left off: the database is found by a program run from `/` on a system
-whose zone files are plain files, as Debian's are. On NixOS,
-`/etc/zoneinfo` is a link into the Nix store, which `Files` refuses, so
-there `from_dir!` must name a copy, or a directory the program runs above.
-`TZDIR` is not read, since Faun has no environment variables yet.
+## Patterns
 
-### Gaps and folds
-
-A civil time may be skipped where the clocks go forward, a gap, or come
-twice where they go back, a fold. `datetime.to_zoned(tz)` settles both as
-Jiff's `Compatible` does, RFC 5545's rule: in a gap, the time as though
-the clocks had not yet changed, which is later on the new clock; in a
-fold, the earlier. `to_zoned_with(tz, disambiguation)` takes `Compatible`,
-`Earlier`, `Later` or `Reject`, which refuses either as `Ambiguous`, and
-`to_ambiguous_offset(tz)` answers `Unambiguous(offset)`, `Gap(before,
-after)` or `Fold(before, after)`.
-
-## Zoned
-
-A `Zoned` is a `Timestamp` and the `TimeZone` it is read in:
-`Zoned.new(timestamp, tz)`, `datetime.to_zoned(tz)` or
-`date.to_zoned(tz)`, its first moment. It answers `timestamp()`,
-`time_zone()`, `offset()`, `datetime()`, `date()`, `time()` and the parts
-of each, `with_time_zone(tz)` for the same moment elsewhere, and
-`start_of_day()`. Two are equal and ordered by their moments, whatever
-their zones.
-
-## Text
-
-Every type writes itself as Jiff does with `to_str`, and reads the same
-forms with `from_str`:
-
-| Type       | Writes                                       |
-| ---------- | -------------------------------------------- |
-| `Date`     | `2024-06-19`, `-000005-01-01`                |
-| `Time`     | `15:22:45`, `15:22:45.123`                   |
-| `DateTime` | `2024-06-19T15:22:45`                        |
-| `Zoned`    | `2024-03-10T03:00:00-04:00[America/Toronto]` |
-| `Span`     | `P1Y2M3DT4H5M6.5S`, `-P2W`, `PT0S`           |
-| `Offset`   | `-05:00`, `+05:30`                           |
-
-Reading takes ISO 8601's basic forms too, `20240619T152245`, a space for
-the `T`, and decimals with a comma. A civil type reads past an offset and
-a zone, but refuses `Z`, which says the text was a moment.
-`parse_timestamp` reads an RFC 3339 moment, which needs an offset or `Z`.
-
-A `Zoned` is read with `Zoned.from_str_in(text, zones)`, its bracketed
-zone found by name among `zones`, or as `UTC` or an offset;
-`Zoned.from_str(text)` knows only those two. Without an offset the civil
-time is settled as `Compatible` settles it. With one, it must be one the
-zone has at that civil time, so the later hour of a fold reads back as
-itself, and anything else is refused as `OffsetConflict`, Jiff's default.
-
-`to_rfc2822(zoned)` and `parse_rfc2822(text)` write and read email's
-dates, `Thu, 04 Jul 2024 09:05:07 -0400`, and `to_rfc9110(timestamp)`
-writes an HTTP `Date` header, `Sun, 06 Nov 1994 08:49:37 GMT`.
-
-### Patterns
-
-`format(pattern)` writes a value by strftime directives, and refuses one
-it does not know, or one asking for what the value lacks, such as `%z` of
-a `Date`. `format_timestamp(timestamp, pattern)` writes a moment in UTC.
+`format(pattern)` writes a value by strftime directives. It rejects a
+directive it does not know, and one that needs a field the value lacks,
+such as `%z` of a `Date`.
 
 | Directive      | Writes                                          |
 | -------------- | ----------------------------------------------- |
@@ -271,13 +111,13 @@ a `Date`. `format_timestamp(timestamp, pattern)` writes a moment in UTC.
 | `%%` `%n` `%t` | `%`, a newline, a tab                           |
 
 A flag after the `%` changes padding: `%-d` none, `%_H` spaces, `%0e`
-zeros, and `%^a` writes a name in capitals.
+zeros. `%^a` writes a name in capitals.
 
 ## Where it differs from Jiff
 
 - Faun has no panics, so every operation Jiff offers as `checked_add` or
-  as a panicking `+` is `plus` answering a `Result`, and so is
-  `Zoned.new`: the standard `Timestamp` holds any `Int`, so a moment may
+  as a panicking `+` is `plus` returning a `Result`, and so is
+  `Zoned.new`. The standard `Timestamp` stores any `Int`, so a moment may
   have no civil time in range. Jiff limits its `Timestamp` instead.
 - Errors are tags named for their cause, `OutOfRange`, `Malformed`,
   `OffsetConflict`, rather than one error type with a message.
@@ -289,9 +129,9 @@ zeros, and `%^a` writes a name in capitals.
 - Differences take only the largest unit, `until_in(Year, other)`; Jiff's
   smallest unit, rounding mode and increment on a difference are left out.
 - `Date.plus` counts hours and below as whole days, truncating the rest.
-- Strings of the forms above are read; Jiff's "friendly" span format
-  (`1 day 2 hours`) and its `strptime` are not.
-- A zone in a string is found among the zones handed to `from_str_in`,
+- Text is ISO 8601, RFC 3339, RFC 2822 and RFC 9110. Jiff's "friendly"
+  span format (`1 day 2 hours`) and its `strptime` are not read.
+- A zone in a string is found among the zones passed to `from_str_in`,
   rather than in a global database, so parsing stays pure.
 - An `Offset` alone writes its minutes always, `-05:00`, as RFC 3339
   does, whatever Jiff's `Display` of an offset shortens.

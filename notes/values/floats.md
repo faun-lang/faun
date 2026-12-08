@@ -10,12 +10,7 @@ why they are defined in Faun source. The standard library's
 A numeral with a point is a float, and only a float: `1.5`, `0.1`,
 `1.0e-12`, `2.5E2`. Its position makes it an `F32` or an `F64`, and where
 nothing decides it is an `F64`. Its value is the decimal correctly rounded.
-A numeral without a point is never a float:
-
-```
-error: this numeral needs a decimal point to be an `F64`
-  = help: write a decimal point: `3.0`
-```
+A numeral without a point is never a float.
 
 A decimal is rejected at a `Nat` or a word, and it cannot be a pattern: a
 clause tests a float in a guard. Integers become floats through explicit,
@@ -49,15 +44,6 @@ of them at both widths, with expected values from the host FPU.
   the two compose to the identity. `to_fixed`, `to_exponent` and
   `to_precision` round the exact value once at the chosen digit.
 
-```ruby
-expect 0.1 + 0.2 != 0.3
-expect 0.1.add(0.2).to_str() == "0.30000000000000004"
-expect F32.add(0.1, 0.2) == 0.3
-expect 0.1.fma(10.0, -1.0) != 0.1 * 10.0 - 1.0
-expect 1.0 / 0.0 == F64.infinity & (0.0 / 0.0).is_nan()
-expect 1234.5678.to_fixed(2) == "1234.57"
-```
-
 The standard library has no transcendental functions: no `exp`, `log` or
 `sin`.
 
@@ -66,17 +52,9 @@ The standard library has no transcendental functions: no `exp`, `log` or
 `cmp` is the standard's total order (IEEE 754 clause 5.10) over values with
 one NaN: `-Infinity`, the negatives, `-0.0`, `0.0`, the positives,
 `Infinity`, then NaN. As for every ordered type, `equals` and `<` read
-`cmp` ([operators](../forms/operators.md)). The hardware's comparisons have
-their own names:
-
-```ruby
-expect F64.nan == F64.nan & -0.0 != 0.0 & -0.0 < 0.0
-expect F64.numeric_equals(-0.0, 0.0) & !F64.numeric_equals(F64.nan, F64.nan)
-expect F64.partial_cmp(F64.nan, 1.0) == Err(Unordered)
-expect [F64.nan, 1.0, 0.0, -0.0].sort() == [-0.0, 0.0, 1.0, F64.nan]
-expect Map.of_list([(F64.nan, 1)]).get(F64.nan).ok_or(0) == 1
-expect Set.of_list([0.0, -0.0, 0.0]).len() == 2
-```
+`cmp` ([operators](../forms/operators.md)). So a NaN equals itself and can
+be a `Map` key, `-0.0 != 0.0`, and `-0.0 < 0.0`. The hardware's comparisons
+have their own names, `numeric_equals` and `partial_cmp`.
 
 `partial_cmp` agrees with `cmp` except on a NaN, which is `Err(Unordered)`,
 and on the two zeros, which are `Ok(Eq)`. `min` and `max` follow the total
@@ -91,18 +69,17 @@ once.
 
 Barb recognizes `add`, `sub`, `mul`, `div` and `sqrt` at each float's type
 by a fingerprint of their code, checked against a table that `just bless`
-writes. `of_nat` below `2^52` (`2^23` for `F32`) is recognized too. x86-64
-emits one SSE2 instruction for a recognized call, and constant folding uses
-the compiler's host arithmetic. wasm32 and the 6502 run the definitions, as
-does every unrecognized operation: `fma`, `of_decimal`, the other
+writes. `of_nat` below `2^52` (`2^23` for `F32`) is recognized too. x86-64,
+AArch64 and wasm32 emit the machine's instruction for a recognized call,
+and constant folding uses the compiler's host arithmetic. ARMv6-M and the
+6502 run the definitions, as does every unrecognized operation: `fma`, `of_decimal`, the other
 conversions and the text. Each of those costs thousands of instructions.
 
 A stale table recognizes nothing, and a program is only slower for it. The
 expectations in `examples/floats/` run twice, once compiled for the machine
-and once on the definitions alone, and must agree. The suite is also built
-with every float operation run from its definition
-(`crates/cli/tests/walked_floats.rs`), since x86-64 otherwise never runs
-that code.
+and once on the definitions alone, and must agree. The test suite also runs
+them with every float operation run from its definition, since a target
+with float instructions otherwise never runs that code.
 
 ## Rationale
 
@@ -172,8 +149,8 @@ hand. Matching the code means a frontend bug cannot make Barb treat
 anything else as a float operation.
 
 The cost is speed wherever recognition does not reach: an unrecognized
-operation costs thousands of instructions, and wasm32 and the 6502
-recognize none. With every operation in its loop recognized, n-body's
+operation costs thousands of instructions, and ARMv6-M and the
+6502 emit an instruction for none. With every operation in its loop recognized, n-body's
 x86-64 code uses `addsd`, `mulsd`, `divsd` and `sqrtsd`.
 
 ### Why not contract `a * b + c` into an `fma`?

@@ -7,61 +7,24 @@ from records.
 
 ## Tuples and their types
 
-A tuple and its type are written the same way, members between parentheses
-and separated by commas: `(1, "a")` is a `(Nat, Str)`. A tuple has two
-members or more. One expression in parentheses is that expression grouped,
-so `(x)` is `x` and `(Nat)` is `Nat`. A trailing comma does not create a
-tuple: `(1,)` is rejected.
-
-There is no unit tuple. The unit value is the empty record `{}`. A tuple is
-structural, like a record: it has no declaration, no `Tuple2` family, and no
-limit on the number of members.
-
-A function type's parameters are parenthesized too, so `(Nat, Nat) -> Nat`
-takes two values. A function taking one tuple writes the tuple inside the
-parameter list:
-
-```ruby ignore
-swap : ((Nat, Bool)) -> (Bool, Nat)
-divmod : (Nat, Nat) -> (Nat, Nat)
-```
-
-## Building and destructuring
-
-A tuple is built by its literal and destructured by a pattern, and by
-nothing else. There is no `pair.0`. A pattern destructures one wherever a
-value can be named: in a binding, a clause's head, a lambda's parameters, a
-test or a `for`:
-
-```ruby ignore
-(q, r) = divmod(7, 2)
-swap((n, b)) -> (b, n)
-keys(map) -> to_list(map).map(|(key, _)| key)
-gap(a, b) -> if (a, b) is (Ok(x), Ok(y)) & x <= y then y - x else 0
-```
-
-A definition matches on a tuple to case on two values at once, and coverage
-is judged over the tuple: clauses for `(True, True)` and `(False, _)` leave
-`(True, False)` uncovered, which is rejected
-([pattern matching](../forms/pattern-matching.md)).
-
-A tuple never unifies with a record. `{_0: Nat, _1: Str}` is an ordinary
-record with odd field names, and passing `(1, "a")` for it is rejected.
-
-## Equality, order, text and hashing
-
-A tuple has `equals`, `cmp`, `to_str` and `hash_into` without declaring
-them. Each uses its members' own, in position order. `cmp` compares the
-first members and continues to the next only on a tie, so `(1, 2) < (1, 3)`
-and `(2, 0) > (1, 9)`. `to_str` writes a tuple as it is written,
-`(1, True)`. So a tuple is a sort key and a compound map key with nothing
-declared:
-
-```ruby
-expect [(2, "b"), (1, "z"), (1, "a")].sort() == [(1, "a"), (1, "z"), (2, "b")]
-by_pair = SortedMap.of_list([((2, 1), "b"), ((1, 9), "a")])
-expect by_pair.keys() == [(1, 9), (2, 1)]
-```
+- **A tuple and its type** are written the same way, members between
+  parentheses: `(1, "a")` is a `(Nat, Str)`.
+- **A tuple has two members or more.** One expression in parentheses is
+  that expression grouped, and `(1,)` is rejected. There is no unit tuple:
+  the unit value is the empty record `{}`.
+- **A tuple is structural**, like a record. It has no declaration, no
+  `Tuple2` family, and no limit on the number of members.
+- **A tuple is built by its literal and destructured by a pattern**, and
+  by nothing else. There is no `pair.0`.
+- **A tuple never unifies with a record.** `{_0: Nat, _1: Str}` is an
+  ordinary record with odd field names.
+- **A tuple has `equals`, `cmp`, `to_str` and `hash_into`** without
+  declaring them. Each uses its members' own, in position order. `cmp`
+  compares the first members and continues to the next only on a tie. So a
+  tuple is a sort key and a compound map key with nothing declared.
+- **A function taking one tuple** writes the tuple inside the parameter
+  list, `((Nat, Bool)) -> (Bool, Nat)`, since a function type's parameters
+  are parenthesized too.
 
 ## Rationale
 

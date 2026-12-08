@@ -1,9 +1,10 @@
 # Example libraries
 
-These Faun packages live alongside the compiler. Each README shows how to
-use its API and links to runnable programs in the checkout. The snippets
-assume the dependency is already named in `package.uses`. See
-[packages and imports](../../../../notes/forms/modules.md) for dependency setup.
+These Faun packages live alongside the compiler. Each README says what the
+library is for and why it is shaped as it is. The API and its examples are
+the `expect` lines in the library's source, which the tests run. See
+[packages and imports](../../../../notes/forms/modules.md) for dependency
+setup.
 
 - [ansi](ansi/README.md): Build ANSI terminal styling and cursor controls
   without assembling escape sequences by hand.
@@ -61,5 +62,5 @@ assume the dependency is already named in `package.uses`. See
 
 Public API comments start with what the function returns or does. Put
 ordering, units, errors, and other caller-visible details next. Use a nearby
-`expect` for behavior that benefits from an executable example. Keep the
-README focused on the first use and leave implementation details in the source.
+`expect` for behavior that benefits from an executable example. Keep API
+listings, usage examples and measurements out of the README.

@@ -3,72 +3,44 @@
 This note owns how a Faun program touches the world: effects marked by `!`
 in a name, `Host` as the authority every effect needs, the order effects run
 in, the rule that an effect stands on a line of its own, and linear
-resources such as `File`, which must be consumed exactly once. The host's
-streams and error rows are in the standard README. Host modules to add next
-are in [effects](../effects/README.md).
+resources such as `File`, which must be consumed exactly once. The host's streams and error rows are in each
+target's host module, under `crates/frontend/std/targets/`. Host modules to
+add next are in [effects](../effects/README.md).
 
 ## Effects
 
-An effect is a call of a name ending `!`. A definition that calls one is
-named with `!` too; one without `!` is pure, and calling an effect from it,
-or from a lambda passed to it, is rejected:
-
-```text
-error: `greet` cannot call the effect `println!`
- --> greet.fn:3:16
-  |
-3 | greet(host) -> host.println!("hi")
-  |                ^^^^^^^^^^^^^^^^^^^
-  |
-  = note: `greet` is pure, since its name does not end in `!`
-  = help: rename it to `greet!`, here and where it is called
-```
-
-Its signature says so too: an effect's type has `=>`, and a pure function's
-`->`. The two must agree, so `greet! : Host -> {}` is rejected.
-
-An effect stands at the top of a line: as a binding's value, as a body, as
-what a line's `if` or `is` tests, or on a line of its own, where its result
-is discarded. It never stands inside an argument, an operand, a guard or
-the right of `&`, nor on a line of a block inside one. So effects run in
-the order of the lines, and `&` or `|` never skips one. A line `call!()?`
-passes a failure on. Only an effect may stand alone on a line.
-
-```ruby ignore
-main! : Host => []
-main!(host) -> (
-  host.println!("Hello, world!")
-  host.exit!(0)
-)
-```
+- **An effect is a call of a name ending `!`.** A definition that calls one
+  is named with `!` too. One without `!` is pure, and calling an effect from
+  it, or from a lambda passed to it, is rejected.
+- **An effect's type has `=>`,** and a pure function's `->`. The name and
+  the arrow must agree, so `greet! : Host -> {}` is rejected.
+- **An effect stands at the top of a line:** as a binding's value, as a
+  body, as what a line's `if` or `is` tests, or on a line of its own, where
+  its result is discarded. It never stands inside an argument, an operand, a
+  guard or the right of `&`, nor on a line of a block inside one.
+- **Effects run in the order of the lines,** each as many times as written,
+  and `&` or `|` never skips one. Pure work may move across an effect, or be
+  omitted where nothing reads it.
+- **Only an effect may stand alone on a line.** A line `call!()?` passes a
+  failure on.
 
 ## Host
 
-`main!` is passed the program's one `Host`, and is `Host => []` whether or
-not it says so. `Host`'s constructor is private to the target's package,
-which is imported as `std.host`, so no program can build one. Every effect
-is a method of `Host` or of something reached from it: `host.stdout`,
-`host.stdin`, `host.stderr` and `host.files`, each a value of its own type
-that can be passed alone. `host.args` is read as a field is.
-
-```ruby ignore
-main!(host) -> (
-  copied = copy!(host.files, host.stdout)
-  host.exit!(status(copied))
-)
-```
-
-`copy!` can open files and write to standard output, and nothing else. A
-definition with no clauses, which the target implements, may be written
-only in the target's own package.
-
-Effects run in the order written, and each runs as many times as written.
-Pure work may move across an effect, or be omitted where nothing reads it.
-
-`exit! : (Host, U8) => []` ends the program with a status. `[]`, the empty
-tag row, has no values, so `exit!` never returns. Since `main!` returns
-`[]`, every path through it ends in a call that never returns: `exit!`, or
-one of the runners, `run!` and `run_stdin!`.
+- **`main!` is passed the program's one `Host`,** and is `Host => []`
+  whether or not it says so.
+- **No program can build a `Host`.** Its constructor is private to the
+  target's package, which is imported as `std.host`.
+- **Every effect is a method of `Host` or of something reached from it:**
+  `host.stdout`, `host.stdin`, `host.stderr` and `host.files`, each a value
+  of its own type that can be passed alone. `host.args` is read as a field
+  is. A `copy!(host.files, host.stdout)` can open files and write to
+  standard output, and nothing else.
+- **A definition with no clauses,** which the target implements, may be
+  written only in the target's own package.
+- **`exit! : (Host, U8) => []` ends the program with a status.** `[]`, the
+  empty tag row, has no values, so `exit!` never returns. Since `main!`
+  returns `[]`, every path through it ends in a call that never returns:
+  `exit!`, or one of the runners, `run!` and `run_stdin!`.
 
 ### Effectful callbacks
 
@@ -87,54 +59,32 @@ number of times.
 ## Resources
 
 A `File` is a resource: whatever opens one must consume it exactly once on
-every path, by closing it or by returning it. Dropping one, using one after
-it is closed, and returning by `?` while one is open are each rejected.
+every path, by closing it or by returning it.
 
-`?` closes nothing, so a file is closed before `?` is applied to what
-reading it returned:
-
-```ruby ignore
-measure! : Files => Result(Nat, IoError)
-measure!(files) -> (
-  source = files.open!("input.txt", Read)?
-  counted = size!(source)
-  closing = source.close!()
-  n = counted?
-  closed = closing?
-  Ok(n)
-)
-```
-
-No syntax says what a function does with a file it is passed. A function
-that only reads it, writes it, or passes it to another that does the same
-borrows it. It may return by `?`, since its caller still owns the file:
-
-```ruby ignore
-size! : File => Result(Nat, IoError)
-size!(file) -> (
-  bytes = file.read_to_end!()?
-  Ok(bytes.len())
-)
-```
-
-A function that closes or returns the file on every path takes it. One
-that borrows on some paths and takes on others is rejected. A type that
-contains a file, such as `List(File)` or `Result(File, OpenError)`, is a
-resource too. The standard README says how records and failed tests treat
-one.
-
-`File` is a resource because the target declares that closing a descriptor
-consumes its argument. `Host`, `Stdout` and `Files` have no such routine
-and may be copied and passed freely.
+- **Rejected:** dropping a file, using one after it is closed, and
+  returning by `?` while one is open.
+- **`?` closes nothing.** A file is closed before `?` is applied to what
+  reading it returned: `counted = size!(source)`, then `closing =
+  source.close!()`, then `counted?` and `closing?`.
+- **No syntax says what a function does with a file it is passed.** A
+  function that only reads it, writes it, or passes it to another that does
+  the same borrows it. It may return by `?`, since its caller still owns the
+  file. A function that closes or returns the file on every path takes it.
+  One that borrows on some paths and takes on others is rejected.
+- **A type that contains a file,** such as `List(File)` or `Result(File,
+  OpenError)`, is a resource too.
+- **`File` is a resource because the target declares that closing a
+  descriptor consumes its argument.** `Host`, `Stdout` and `Files` have no
+  such routine and may be copied and passed freely.
 
 ## Open questions
 
 - **FFI.** How a program reaches a C library.
-  [Bindings](../effects/bindings.md) sketches wrapping one behind a
+  [Bindings](../effects/README.md#bindings-to-c-libraries) sketches wrapping one behind a
   Faun-native host module, with no pointers in the language.
 - **Concurrency.** [Concurrency](../concurrency.md) proposes pure work on
   other cores, then workers that share nothing. Waiting for many things at
-  once is the [poller](../effects/events.md)'s.
+  once is the [poller](../effects/README.md#events)'s.
 
 ## Rationale
 
@@ -236,7 +186,7 @@ written in its signature.
 files, a visible early return would hide effects, and their errors would
 have nowhere to go. It would also be unclear which way to close and which
 error wins. So returning by `?` while a file is open is rejected, and the
-error says to close first and apply `?` after, as `measure!` does. A helper
+error says to close first and apply `?` after. A helper
 that only borrows a file uses `?` freely.
 
 ### Why is exit `exit!`?
@@ -249,7 +199,7 @@ The status is a `U8` because a byte is all that every target keeps: Linux
 reports only the low eight bits. A status computed from a `Nat` says how it
 is reduced, `U8.of_nat(n)`.
 
-### Why not refuse an effect's answer dropped on a line of its own?
+### Why not reject an effect's result dropped on a line of its own?
 
 An effect alone on a line discards its result, so
 `host.stdin.read_to_end!()` there drops a `Result`, and a failed read is
@@ -298,6 +248,6 @@ The cost is that a failed print is silent where nothing checks it.
 - [Architecture](../machine/architecture.md): bodyless calls, and how Barb
   keeps their order
 - [Values and functions](../values/functions.md): second-class callbacks
-- [Host effects brainstorm](../effects/README.md) and
-  [roadmap](../effects/roadmap.md): host modules to come
+- [Host API design](../effects/README.md): why each host contract has
+  its shape, and the order of work
 - [Lints](../lints.md): lines whose dropped result is a `Result`

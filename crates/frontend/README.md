@@ -5,7 +5,7 @@ application to [Barb](../barb/README.md).
 
 Every error a programmer can cause is found here. What comes out is plain
 Barb: typed, monomorphized, first-order, with no syntax sugar left. Below
-the frontend, a program is only refused for what its target cannot do.
+the frontend, a program is only rejected for what its target cannot do.
 
 ## Applications and libraries
 
@@ -22,15 +22,10 @@ sequence, and `faun_driver::platform` reads a `Platform` off a target.
 
 ## What it checks
 
-- **Names.** Every name is declared once and resolves.
-- **Types.** Hindley–Milner inference, with rows, and methods resolved by
-  their receiver.
-- **Coverage.** Clauses and arms cover what they take apart.
-- **Functions are second class.** Functions can be passed as callbacks.
-- **Resources.** A resource is used up exactly once.
-- **Effects.** An effect is a name ending in `!`, and effects stand one to a
-  line.
-- **The entry.** `main!` and the host meet the application's ABI.
+Names, types, the coverage of clauses and arms, that functions stay second
+class, that each resource is consumed exactly once, effects, and that
+`main!` and the host meet the application's ABI. The
+[notes](../../notes/README.md) own the rules.
 
 ## What it lowers to Barb
 
@@ -42,60 +37,21 @@ sequence, and `faun_driver::platform` reads a `Platform` off a target.
 
 ## What's blessed
 
-Some syntax has to turn into something, and the language says what. A
-blessing chooses that target and nothing more: it never says what a
-function means or makes one fast. All of them live in `blessed.rs`, and
-the rest of the frontend uses the symbols it resolves, never a spelling.
+Some syntax must become something, and the language says what: a literal
+becomes a value of a standard type, and an operator or other sugar becomes
+a call of a standard method. A blessing chooses that target and nothing
+more. It never says what a function means or makes one fast. All blessed
+names are resolved in one module, and the rest of the frontend uses the
+symbols it resolves, never a spelling.
 
-### Literals to standard types
+One blessing is more than a rewrite. A numeral at an `Int` or a word is
+the value its type's `from_nat` returns, and it is rejected where
+`from_nat` returns an error. That result must be known where the numeral
+is compiled, so `from_nat` is lowered to Barb and evaluated there, by the
+evaluator Barb folds constants with. The blessing still says nothing of
+what `from_nat` means, which is whatever its code returns.
 
-| Literal                    | May be                                   |
-| -------------------------- | ---------------------------------------- |
-| `3`, `0xff`, `0b11`, `'a'` | `Nat`, `Int`, `U8`, `U16`, `U32`, `U64`  |
-| `-3`                       | `Int`, through its `neg`; no `Nat`, word |
-| `1.5`                      | `F64` or `F32`                           |
-| `"text"`                   | `Str`                                    |
-| `[a, b]`                   | `List`                                   |
-
-A numeral's position decides its type. Where nothing does, it's a `Nat`, a
-negated one an `Int`, and a decimal an `F64`.
-
-A numeral is a `Nat`. At an `Int` or a word it is shorthand for the type's
-constructor from a natural, `from_nat`, which answers a `Result`: the
-numeral is the value it answers `Ok` with, and where it answers `Err` the
-numeral is refused. That one blessing is more than a rewrite, as the answer
-has to be known where the numeral is compiled: `from_nat` is lowered to
-Barb and asked there, by the evaluator Barb folds constants with
-(`narrow.rs`). It still says nothing of what `from_nat` means, which is
-whatever its code answers. Only these types take a numeral, whatever
-another type defines.
-
-### Sugar to standard calls
-
-Sugar is desugared as soon as the frontend knows enough, which for most of
-it means once types are known.
-
-| Syntax                  | Becomes                                | Stage |
-| ----------------------- | -------------------------------------- | ----- |
-| a numeral off `Nat`     | what its `from_nat` answers; `neg`     | 4     |
-| a decimal               | its float's `of_decimal`; `neg`        | 3     |
-| `a + b`, `-`, `*`, …    | `a.add(b)`, `sub`, `mul`, `div`, `mod` | 3     |
-| `a & b`, `\|`, `^`      | `a.and(b)`, `or`, `xor`, off `Bool`    | 3     |
-| `a == b`, `a != b`      | `a.equals(b)`, then `Bool.not`         | 3     |
-| `a < b`, `<=`, …        | `a.cmp(b)`, then `Order.lt`, `le`, …   | 3     |
-| `-a`, `!a`              | `a.neg()`, `a.not()`                   | 3     |
-| `"${x}"`                | `x.to_str()`, joined by `Str.concat`   | 2     |
-| `a & b`, `\|` on `Bool` | a match on `a`, `b` only if needed     | 4     |
-| `[*front, last]`        | `List.len`, `take` and `drop`          | 4     |
-| `"text"` as a pattern   | `Str.equals`                           | 4     |
-| `lo..hi` as a pattern   | the type's `cmp`, then `Order.le`      | 4     |
-| `x?`                    | a match on `Result`'s `Ok` and `Err`   | 7     |
-
-The stage that desugars each is numbered as under [Stages](#stages).
-
-Closed records get `equals`, `to_str` and `hash_into` without declaring
-them, built from their parts; tuples get those and `cmp`, position by
-position; closed tag rows get `equals` and `to_str`. A record has no
-`cmp`, since nothing in it says which field comes first, and neither has a
-type over one unless it writes its own. A type that declares `cmp` gets an
-`equals` from it.
+The notes own the rules themselves: [numbers](../../notes/values/numbers.md)
+for numerals, [operators](../../notes/forms/operators.md) for operators,
+and [methods](../../notes/forms/methods.md) for the members a type gets
+without declaring them.
