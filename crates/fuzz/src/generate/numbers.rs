@@ -1,0 +1,131 @@
+//! Numerals at the edges where bugs have lived, and the small numbers a
+//! program builds and indexes its lists by.
+
+use super::{Generator, Scope};
+use crate::program::{Expr, Kind, Ty};
+
+/// The powers of two a representation changes at.
+const EDGES: [u32; 9] = [8, 16, 31, 32, 47, 48, 63, 64, 100];
+
+const LENGTHS: [u128; 11] = [0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17];
+
+const MODULI: [u128; 12] = [
+    251,
+    256,
+    65521,
+    65536,
+    1_000_000_007,
+    4_294_967_291,
+    1 << 32,
+    (1 << 47) - 115,
+    1 << 47,
+    (1 << 64) - 1,
+    1 << 64,
+    (1 << 64) + 13,
+];
+
+impl Generator {
+    /// A numeral of a `Nat` or a word, as often at an edge as not.
+    pub(super) fn number(&mut self, ty: &Ty) -> u128 {
+        let value = match self.rng.below(10) {
+            0..=3 => u128::try_from(self.rng.below(20)).expect("a small number"),
+            4..=7 => {
+                let edge = 1_u128 << *self.rng.pick(&EDGES);
+                let near = [edge - 1, edge, edge + 1, edge - 2, edge / 2 * 3];
+                *self.rng.pick(&near)
+            }
+            8 => u128::from(self.rng.next() >> self.rng.below(64)),
+            _ => *self.rng.pick(&MODULI),
+        };
+        match ty {
+            Ty::Word(word) => value & ((1 << word.bits()) - 1),
+            _ => value,
+        }
+    }
+
+    fn small_variable(&mut self, scope: &Scope) -> Option<Expr> {
+        if scope.small.is_empty() {
+            return None;
+        }
+        let name: &String = self.rng.pick(&scope.small);
+        Some(Expr::var(name, Ty::Nat))
+    }
+
+    /// Any number, reduced below one of `bounds`.
+    fn reduced(&mut self, bounds: &[u128], scope: &Scope, depth: usize) -> Expr {
+        let any = self.expr(&Ty::Nat, scope, depth.min(2));
+        let bound = Expr::number(Ty::Nat, *self.rng.pick(bounds));
+        Expr::apply(Ty::Nat, "({0} % {1})", vec![any, bound])
+    }
+
+    /// A length to build: the program's size or near it outside a loop, and
+    /// a few inside one.
+    pub(super) fn count(&mut self, scope: &Scope, depth: usize) -> Expr {
+        let few = Expr::number(Ty::Nat, LENGTHS[self.rng.below(5 - scope.loops.min(2))]);
+        if scope.loops > 1 || (scope.loops == 1 && self.rng.chance(70)) {
+            return if self.rng.chance(60) {
+                few
+            } else {
+                self.reduced(&[2, 3, 5], scope, depth)
+            };
+        }
+        let Some(size) = self.small_variable(scope) else {
+            return self.reduced(&[2, 9, 17, 33], scope, depth);
+        };
+        let other = Expr::number(Ty::Nat, 1 + u128::from(self.rng.next() % 3));
+        match self.rng.below(8) {
+            0 | 1 => size,
+            2 => Expr::apply(Ty::Nat, "({0} + {1})", vec![size, other]),
+            3 => Expr::apply(Ty::Nat, "({0} / {1})", vec![size, other]),
+            4 => Expr::apply(Ty::Nat, "({0} * {1})", vec![size, other]),
+            5 => Expr::number(Ty::Nat, *self.rng.pick(&LENGTHS)),
+            _ => self.reduced(&[2, 9, 17, 33], scope, depth),
+        }
+    }
+
+    /// A position in a list: often at its end or past it.
+    pub(super) fn index(&mut self, scope: &Scope, depth: usize) -> Expr {
+        match (self.rng.below(4), self.small_variable(scope)) {
+            (0, Some(small)) => small,
+            (0 | 1, _) => Expr::number(Ty::Nat, *self.rng.pick(&LENGTHS)),
+            (2, _) => self.reduced(&[2, 5, 9, 17, 33], scope, depth),
+            _ => self.expr(&Ty::Nat, scope, depth.min(1)),
+        }
+    }
+
+    /// How far to shift: at a word's width, a bit short of it, or past it.
+    pub(super) fn amount(&mut self, scope: &Scope, depth: usize) -> Expr {
+        const AMOUNTS: [u128; 14] = [0, 1, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64];
+        if self.rng.chance(70) {
+            Expr::number(Ty::Nat, *self.rng.pick(&AMOUNTS))
+        } else {
+            self.reduced(&[9, 17, 33, 66], scope, depth)
+        }
+    }
+
+    /// A `Nat` that could be far larger than its operands is usually
+    /// reduced, so that numbers stay a few words long.
+    pub(super) fn kept_small(&mut self, made: Expr) -> Expr {
+        let Kind::Apply(template, _) = &made.kind else {
+            return made;
+        };
+        let multiplies = ["({0} * {1})", "{0}.shift_left({1})", "{0}.pow({1} % 4)"];
+        let chance = if multiplies.contains(template) { 60 } else { 5 };
+        if made.ty == Ty::Nat && self.rng.chance(chance) {
+            self.bounded(made)
+        } else {
+            made
+        }
+    }
+
+    /// `value`, a `Nat`, held below a bound.
+    pub(super) fn bounded(&mut self, value: Expr) -> Expr {
+        let bound = Expr::number(Ty::Nat, *self.rng.pick(&MODULI));
+        let template = if self.rng.chance(85) {
+            "({0} % {1})"
+        } else {
+            "{0}.min({1})"
+        };
+        Expr::apply(Ty::Nat, template, vec![value, bound])
+    }
+}
