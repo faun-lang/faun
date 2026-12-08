@@ -1,0 +1,22 @@
+# The words of a text of `n` words, split at its spaces: their number and a
+# sum over their lengths and first letters.
+package {}
+
+import std.host {Host}
+
+lettered : (List(U8), Nat, Nat) -> List(U8)
+lettered(text, _, 0) -> text.append(' ')
+lettered(text, seed, left) -> lettered(text.append('a' + U8.wrap(seed % 26)), seed * 7 + 3, left - 1)
+
+written : (List(U8), Nat) -> List(U8)
+written(text, 0) -> text
+written(text, left) -> written(lettered(text, left, 3 + left % 7), left - 1)
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  words = Str.from_ascii(written([], n)).ok_or("").split(" ")
+  mixed = words.fold(0, |sum, word| (sum * 31 + word.len() + word.to_utf8().first().ok_or(0).to_nat()) % 65521)
+  host.println!("${mixed} ${words.len()}")
+  host.exit!(0)
+)
