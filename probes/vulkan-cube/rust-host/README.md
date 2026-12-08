@@ -1,13 +1,12 @@
 # Rust host binding probe
 
-Run the same Faun picking controller and the same two GPU compute shaders
-through a Rust host instead of the C scaffold. The Rust host loads
-`libSDL3.so.0` at runtime and calls its GPU interface. SDL uses Vulkan for
-this test. This is a headless Linux x86-64 probe, not a new Faun host target
-or a replacement for the windowed example.
+One Rust host runs the Faun picking controller and the streamed terrain
+with picking. It loads `libSDL3.so.0` at runtime and calls its GPU
+interface. SDL uses Vulkan for this test. This is a headless Linux x86-64
+probe, not a new Faun host target or a replacement for the windowed examples.
 
 ```sh
-RUSTC=/path/to/rustc FAUN=/path/to/faun ./run.sh
+RUSTC=/path/to/rustc FAUN=/path/to/faun ./run.sh both
 ```
 
 The harness needs Rust, a native ELF linker, glibc development startup
@@ -61,4 +60,32 @@ The 256 picking checks still run against the original CPU reference.
 
 This probe has a small fixed shader registry. It does not yet specify
 shader reflection, typed uniform layouts, texture bindings, a fully
-general dispatch, or a common host executor for both graphics and compute.
+general dispatch, or an arbitrary render-pipeline or attachment layout.
+
+## One host for both workloads
+
+`./run.sh both` builds one Rust executable and runs both unmodified Faun
+controllers. They use the same dynamic SDL loader, plan decoder, registered
+compute dispatch, fence queue and download custody. Terrain adds a fixed
+color target and graphics pipeline to that executor. The adapter rejects
+uploading into a terrain slot still retained by a pick, even after its last
+draw completed. Faun still chooses uploads, evictions, draw inputs, and
+whether a readback result is stale.
+
+```sh
+RUSTC=/path/to/rustc FAUN=/path/to/faun ./check-host.sh
+```
+
+The comparison script also runs the direct C reference, so **that script**
+needs a C compiler. The Rust host build and run do not. The two backends
+matched all three terrain image signatures and the same 3,072 sampled
+colors, stale/current pick decisions, eight submissions, eight copies,
+seven input buffer bindings, and six scripted fence checkpoints. No
+device-wide wait occurs before teardown. The standalone Rust picking path
+still matches all 256 reference queries and the binding-order test.
+
+This migrates the host, not linking: the Faun controller still sends a
+process protocol, and parts of the terrain scene are fixture-specific
+rather than a general executor for arbitrary render targets. Headless
+software Vulkan proves those semantics, not hardware performance or a
+second backend.
