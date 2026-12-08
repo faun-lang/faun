@@ -10,7 +10,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use faun_core::ir::Program;
-use faun_core::ir::natural::TailCalls;
 use faun_core::targets::{Target, write_image};
 
 const I32: u8 = 0x7F;
@@ -44,10 +43,6 @@ impl Target for Wasm32Wasi {
         // Widening multiplies are cheap, but a reciprocal costs at least
         // as much fuel as native division at every width tested.
         0
-    }
-
-    fn tail_calls(&self) -> TailCalls {
-        TailCalls::Jumped
     }
 
     fn word(&self) -> u16 {

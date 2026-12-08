@@ -3,9 +3,8 @@
 //! step, and calls each function from two places at least, so that none is
 //! moved into the one calling it and made a loop.
 
-use super::faun_core::ir::natural::TailCalls;
 use super::faun_core::targets::Target as _;
-use super::{TARGET, read, status};
+use super::{TARGET, programs, read, status};
 
 /// More steps than the stack has frames for: x86-64's eight megabytes,
 /// wasmtime's half megabyte, the 6502's page.
@@ -17,16 +16,11 @@ fn steps(small: u64) -> u64 {
     }
 }
 
-/// That `text`'s `main!`, run `steps` deep, exits with `expected`; a target
-/// that does not yet jump to tail calls overflows its stack instead.
+/// That `text`'s `main!`, run `steps` deep, exits with `expected`.
 fn ends_with(text: &str, steps: u64, expected: u64) {
     let program = read(&text.replace("STEPS", &steps.to_string())).unwrap();
     let program = TARGET.prepare(&program).unwrap();
-    let found = status(&program);
-    match TARGET.tail_calls() {
-        TailCalls::Jumped => assert_eq!(u64::try_from(found).unwrap(), expected % 97),
-        TailCalls::Called => assert_ne!(found, 0, "a gap: this target keeps every call"),
-    }
+    assert_eq!(u64::try_from(status(&program)).unwrap(), expected % 97);
 }
 
 /// Where each of `count` walks is after a step from `at` with `total`: on
@@ -169,4 +163,22 @@ fn two_functions_walk_a_tree_releasing_before_each_call() {
         steps,
         walk(0, 0) + walk(1, 1),
     );
+}
+
+/// Functions written in machine IR handing each other more words than the
+/// registers hold, and returning more than they return. A target that
+/// packs the results past its budget into a cell unpacks them after the
+/// call and packs them again to return them, so there the call stays a
+/// call and the stack overflows: a gap.
+#[test]
+fn machine_functions_hand_each_other_their_words() {
+    for (name, program, expected) in programs::tails::all(steps(3_000)) {
+        let program = TARGET.prepare(&program).unwrap();
+        let found = status(&program);
+        if name == "passes many by turns" && !TARGET.budget().carries(10, 7) {
+            assert_ne!(found, 0, "{name}: a gap");
+            continue;
+        }
+        assert_eq!(u64::try_from(found).unwrap(), expected, "{name}");
+    }
 }

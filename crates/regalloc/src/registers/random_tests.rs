@@ -192,6 +192,7 @@ impl Builder {
         self.code.blocks[end].terminator = Terminator::Return {
             values: values_range,
             registers: &RETURNED[..values.len()],
+            becomes: None,
         };
     }
 
@@ -513,13 +514,9 @@ impl Machine<'_> {
                     self.trace.push(u64::from(taken));
                     [else_target, then_target][usize::from(taken)]
                 }
-                Terminator::Return { values, registers } => {
-                    for &reg in &registers[..values.len()] {
-                        let value = self.read(Place::Register(reg))?;
-                        self.trace.push(value);
-                    }
-                    return Ok(std::mem::take(&mut self.trace));
-                }
+                Terminator::Return {
+                    values, registers, ..
+                } => return self.returned(&registers[..values.len()]),
                 Terminator::Halt => return Ok(std::mem::take(&mut self.trace)),
             };
             let edge = (self.allocation.edge_moves.iter())
@@ -531,6 +528,14 @@ impl Machine<'_> {
             block = target;
         }
         Err("the allocated program runs too long".to_owned())
+    }
+
+    fn returned(&mut self, registers: &[Small]) -> Result<Vec<u64>, String> {
+        for &reg in registers {
+            let value = self.read(Place::Register(reg))?;
+            self.trace.push(value);
+        }
+        Ok(std::mem::take(&mut self.trace))
     }
 
     fn instruction(&mut self, points: &InstPoints, owner: FunctionId) -> Result<(), String> {

@@ -117,7 +117,6 @@ fn config(bits: u16) -> Config {
         digit_runs: false,
         size_classes: false,
         word_access: natural::WordAccess::Anywhere,
-        tail_calls: natural::TailCalls::Called,
         blocks: crate::ir::block::Native::Nothing,
     }
 }
@@ -243,7 +242,6 @@ fn rejects_invalid_runtime_configurations() {
         digit_runs: false,
         size_classes: false,
         word_access: natural::WordAccess::Anywhere,
-        tail_calls: natural::TailCalls::Called,
         blocks: crate::ir::block::Native::Nothing,
     };
     for conf in [bad(8, 64), bad(16, 7), bad(16, 65536), bad(32, 17)] {
@@ -720,7 +718,6 @@ fn halts_on_exhaustion_without_heap_corruption() {
             digit_runs: false,
             size_classes: false,
             word_access: natural::WordAccess::Anywhere,
-            tail_calls: natural::TailCalls::Called,
             blocks: crate::ir::block::Native::Nothing,
         };
         let fixture = program(conf, Needs::from([Helper::FromWord, Helper::Mul]));
@@ -766,7 +763,6 @@ fn rejects_oversized_results_before_allocation() {
             digit_runs: false,
             size_classes: false,
             word_access: natural::WordAccess::Anywhere,
-            tail_calls: natural::TailCalls::Called,
             blocks: crate::ir::block::Native::Nothing,
         };
         let RuntimeFixture {
@@ -905,7 +901,6 @@ fn preserves_preexisting_and_unaligned_pool_sentinels() {
             digit_runs: false,
             size_classes: false,
             word_access: natural::WordAccess::Anywhere,
-            tail_calls: natural::TailCalls::Called,
             blocks: crate::ir::block::Native::Nothing,
         };
         let TestProgram {
@@ -1035,7 +1030,6 @@ fn reuses_and_coalesces_blocks_before_growth() {
             heap: natural::Heap::Requested { first_bytes: 1024 },
             size_classes: true,
             word_access: natural::WordAccess::Anywhere,
-            tail_calls: natural::TailCalls::Called,
             blocks: crate::ir::block::Native::Nothing,
             ..config(bits)
         };
@@ -1084,7 +1078,6 @@ fn splits_blocks_from_where_the_search_starts() {
             heap: natural::Heap::Requested { first_bytes: 1024 },
             size_classes: true,
             word_access: natural::WordAccess::Anywhere,
-            tail_calls: natural::TailCalls::Called,
             blocks: crate::ir::block::Native::Nothing,
             ..config(bits)
         };
@@ -1117,7 +1110,6 @@ fn growing_heap(bits: u16) -> Config {
         heap: natural::Heap::Requested { first_bytes: 4096 },
         size_classes: true,
         word_access: natural::WordAccess::Anywhere,
-        tail_calls: natural::TailCalls::Called,
         blocks: crate::ir::block::Native::Nothing,
         ..config(bits)
     }
@@ -1432,7 +1424,6 @@ fn resumes_free_list_search_after_coalescing() {
             heap: natural::Heap::Requested { first_bytes: 4096 },
             size_classes: true,
             word_access: natural::WordAccess::Anywhere,
-            tail_calls: natural::TailCalls::Called,
             blocks: crate::ir::block::Native::Nothing,
             ..config(bits)
         };

@@ -13,6 +13,7 @@ use faun_core::ir::{
     Relation, Terminator as SourceTerminator, ValueId, Width,
 };
 use faun_regalloc::registers::{self, BlockId, Constraint, InstId, Role, Timing, VReg};
+use faun_regalloc::selection::stack_argument_room;
 use faun_regalloc::{FunctionId as Owner, RegSet};
 
 type OperandSpec = registers::OperandSpec<Reg>;
@@ -189,6 +190,8 @@ struct Selector<'a> {
     functions: Vec<registers::Function>,
     /// The locals of the function being selected.
     locals: FrameLayout,
+    /// The words of stack arguments each function's caller reserves.
+    room: Vec<usize>,
 }
 
 fn push_block(code: &mut registers::Code<Reg>, draft: &BlockDraft) {
@@ -242,6 +245,7 @@ pub(crate) fn select(source: &Program) -> Selected {
         blocks: Pool::default(),
         functions: Vec::new(),
         locals: FrameLayout::default(),
+        room: stack_argument_room(source, CALL_REGISTERS.len()),
     };
     for at in 0..source.functions().len() {
         selector.function(FunctionId::at(at));
@@ -662,7 +666,7 @@ impl Selector<'_> {
             let operation = at
                 .checked_sub(CALL_REGISTERS.len())
                 .map_or(Operation::CallResult(at), |past| {
-                    Operation::LoadOutgoing(slot_number(stacked.len() + past))
+                    Operation::LoadOutgoing(slot_number(self.room[function.index()] + past))
                 });
             self.emit(block, operation, Some(result), &[]);
         }
@@ -675,7 +679,7 @@ impl Selector<'_> {
             Exit::Continue => flow.repeat,
             Exit::Break => flow.exit,
             Exit::Return => return self.return_values(block, values),
-            Exit::TailCall(_) => unreachable!("Thumb is given no tail call yet"),
+            Exit::TailCall(function) => return self.tail_call(block, function, values),
         };
         let target = target.expect("validated IR leaves only what encloses it");
         self.jump(block, target, values);
@@ -689,13 +693,34 @@ impl Selector<'_> {
         } else {
             &CALL_REGISTERS
         };
-        let params = self.source.function(FunctionId::at(owner.index())).params;
-        let stacked_params = params.len().saturating_sub(CALL_REGISTERS.len());
+        let room = self.room[owner.index()];
         let (in_registers, stacked) = values.split_at(values.len().min(registers.len()));
         for (at, &value) in stacked.iter().enumerate() {
-            let slot = slot_number(stacked_params + at);
+            let slot = slot_number(room + at);
             self.emit(block, Operation::StoreIncoming(slot), None, &[value]);
         }
+        self.leave_with(block, in_registers, registers, None);
+    }
+
+    /// The arguments past the registers go where the caller's own came, in
+    /// the room its caller reserved for any function it becomes.
+    fn tail_call(&mut self, block: BlockId, function: FunctionId, args: &[ValueId]) {
+        let (in_registers, stacked) = args.split_at(args.len().min(CALL_REGISTERS.len()));
+        for (slot, &value) in stacked.iter().enumerate() {
+            let slot = slot_number(slot);
+            self.emit(block, Operation::StoreIncoming(slot), None, &[value]);
+        }
+        let becomes = Some(owner_of(function));
+        self.leave_with(block, in_registers, &CALL_REGISTERS, becomes);
+    }
+
+    fn leave_with(
+        &mut self,
+        block: BlockId,
+        in_registers: &[ValueId],
+        registers: &'static [Reg],
+        becomes: Option<Owner>,
+    ) {
         let mut returned: Vec<VReg> = Vec::with_capacity(in_registers.len());
         for &value in in_registers {
             let mut read = self.read(block, value);
@@ -708,7 +733,14 @@ impl Selector<'_> {
             returned.push(read);
         }
         let values = append(&mut self.operands, &returned);
-        self.terminate(block, Terminator::Return { values, registers });
+        self.terminate(
+            block,
+            Terminator::Return {
+                values,
+                registers,
+                becomes,
+            },
+        );
     }
 
     fn finish(self) -> Selected {

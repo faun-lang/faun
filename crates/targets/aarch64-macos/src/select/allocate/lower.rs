@@ -490,7 +490,12 @@ impl<'a> Lowering<'a> {
             .blocks
             .iter()
             .map(|block| {
-                let Terminator::Return { values, registers } = block.terminator else {
+                let Terminator::Return {
+                    values,
+                    registers,
+                    becomes: None,
+                } = block.terminator
+                else {
                     return false;
                 };
                 if registers.len() == 1 || results[block.owner.index()] {
@@ -1866,9 +1871,18 @@ impl<'a> Lowering<'a> {
                     }
                 }
             }
-            Terminator::Return { values, .. } => {
+            Terminator::Return {
+                values, becomes, ..
+            } => {
                 let owner = self.selected.blocks[layout.block].owner;
-                if owner == entry {
+                if let Some(function) = becomes {
+                    let target = self.function_labels[function.index()]
+                        .ok_or_else(|| format!("aarch64 tail call has no body for {function:?}"))?;
+                    if self.opened[layout.block.index()] {
+                        self.close_frame(owner);
+                    }
+                    self.asm.jump(target);
+                } else if owner == entry {
                     if values.is_empty() {
                         self.asm.mov_imm(Reg::x(0), 0);
                     }

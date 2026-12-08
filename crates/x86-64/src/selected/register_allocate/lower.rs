@@ -1126,9 +1126,16 @@ impl<'a> Lowering<'a> {
                     self.out.asm.jump(self.block_labels[else_target.index()]);
                 }
             }
-            Terminator::Return { values, .. } => {
+            Terminator::Return {
+                values, becomes, ..
+            } => {
                 let owner = self.selected.blocks[layout.block].owner;
-                if owner == entry {
+                if let Some(function) = becomes {
+                    let target = self.function_labels[function.index()]
+                        .ok_or_else(|| format!("x86 tail call has no body for {function:?}"))?;
+                    self.leave_frame(layout.block, owner);
+                    self.out.asm.jump(target);
+                } else if owner == entry {
                     if values.is_empty() {
                         self.out.materialize(Reg::Rdi, 0);
                     } else {
@@ -1153,12 +1160,7 @@ impl<'a> Lowering<'a> {
                     if tail.is_some() {
                         self.out.asm.remove_last_call();
                     }
-                    if self.opened[layout.block.index()] {
-                        self.close_frame(owner);
-                    }
-                    if self.frame_pointers == FramePointers::Kept {
-                        self.out.asm.pop(Reg::Rbp);
-                    }
+                    self.leave_frame(layout.block, owner);
                     match tail {
                         Some(callee) => self.out.asm.jump(callee),
                         None => self.out.asm.ret(),
@@ -1168,6 +1170,17 @@ impl<'a> Lowering<'a> {
             Terminator::Halt => {}
         }
         Ok(())
+    }
+
+    /// Close the frame, if `block` has it open, and give back the caller's
+    /// `rbp`, so that the return address is on top.
+    fn leave_frame(&mut self, block: BlockId, owner: FunctionId) {
+        if self.opened[block.index()] {
+            self.close_frame(owner);
+        }
+        if self.frame_pointers == FramePointers::Kept {
+            self.out.asm.pop(Reg::Rbp);
+        }
     }
 
     fn edge_is_empty(&self, from: BlockId, target: BlockId) -> Result<bool, String> {

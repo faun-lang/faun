@@ -216,7 +216,6 @@ fn preserves_branch_break_before_terminal_tail() {
                     digit_runs: false,
                     size_classes: false,
                     word_access: natural::WordAccess::Anywhere,
-                    tail_calls: natural::TailCalls::Called,
                     blocks: block::Native::Nothing,
                 },
             )

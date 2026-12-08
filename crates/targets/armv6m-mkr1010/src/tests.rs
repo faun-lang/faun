@@ -143,6 +143,22 @@ fn runs_select_programs() {
     assert_statuses(cases);
 }
 
+/// Far more calls in tail position than the board's stack has frames for.
+#[test]
+fn runs_tail_calls_in_constant_stack() {
+    let cases = programs::tails::all(100_000)
+        .into_iter()
+        .map(|(name, program, status)| {
+            let prepared = Armv6mMkr1010
+                .prepare(&program)
+                .expect("a program that calls");
+            let status = u32::try_from(status).expect("a status below 97");
+            (name.to_owned(), prepared, status)
+        })
+        .collect();
+    assert_statuses(cases);
+}
+
 #[test]
 fn shifts_by_runtime_distances() {
     let mut cases = Vec::new();
