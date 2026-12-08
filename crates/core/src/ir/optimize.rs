@@ -83,7 +83,7 @@ pub(crate) fn optimize_watched(
         }
         None => shared,
     };
-    let pruned = prune::prune(&shared);
+    let pruned = prune(&shared);
     watch(names[3], &pruned);
     report_unused(&pruned);
     pruned

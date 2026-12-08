@@ -13,7 +13,7 @@ use super::{
 };
 
 #[must_use]
-pub(super) fn prune(source: &Program) -> Program {
+pub(crate) fn prune(source: &Program) -> Program {
     let read = Read::of(source);
     let declared = declarations(source, &read.returned);
     let mut pass = Prune {

@@ -36,16 +36,22 @@ struct Line {
 
 impl Emitted {
     pub(crate) fn of(stage: Stage, source: &str) -> Self {
+        Self::of_target(stage, "x86_64-linux", source)
+    }
+
+    /// [`Emitted::of`], for the target named as `faun emit --target` takes it.
+    pub(crate) fn of_target(stage: Stage, target: &str, source: &str) -> Self {
         let package = Package::new("emitted", source);
         let stage = match stage {
             Stage::Claims => "claims",
             Stage::Target => "target",
         };
+        let target = format!("--target={target}");
         let Ran {
             status,
             stdout: text,
             stderr,
-        } = faun(&["emit", stage], &package.entry(), &[], b"");
+        } = faun(&["emit", &target, stage], &package.entry(), &[], b"");
         assert_eq!(status, Some(0), "{stderr}");
         let regions = regions_of(&text);
         let functions = text

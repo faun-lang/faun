@@ -161,3 +161,38 @@ fn natural_sum_overflowing_takes_back_what_was_added() {
         "{total:?}"
     );
 }
+
+/// The 6502 holds a natural in 16-bit words. Splitting `bits` into them
+/// leaves divisions nothing reads, which are dropped before they become
+/// calls: what is left divides by 256 alone.
+#[test]
+fn natural_split_into_words_leaves_no_division_unread() {
+    let emitted = Emitted::of_target(
+        Stage::Target,
+        "mos6502-sim65",
+        "
+        Writer = {out: List(U8), bits: Nat, count: Nat}
+
+        put : (Writer, Nat, Nat) -> Writer
+        put({out, bits, count}, value, width) ->
+          whole_bytes(out, bits + value.shift_left(count), count + width)
+
+        whole_bytes : (List(U8), Nat, Nat) -> Writer
+        whole_bytes(out, bits, count)
+          if count >= 8 then whole_bytes(out.append(U8.of_nat(bits % 256)), bits / 256, count - 8)
+          else {out, bits, count}
+
+        walk : (Nat, Nat, Writer) -> Writer
+        walk(0, _, written) -> written
+        walk(left, x, written) -> walk(left - 1, (x * 5 + 1) % 512, put(written, x, 9))
+
+        main!(host) -> (
+          out = walk(host.args.len() * 100, 1, {out: [], bits: 0, count: 0}).out
+          host.exit!(U8.wrap(out.len()))
+        )
+        ",
+    );
+    let main = emitted.function("main!");
+    assert_eq!(main.count("call nat.div_word"), 1, "{main:?}");
+    assert_eq!(main.count(", 256)"), 1, "{main:?}");
+}

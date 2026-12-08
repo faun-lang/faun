@@ -229,11 +229,12 @@ fn runtime_config(target: &(impl Target + ?Sized)) -> crate::ir::natural::Config
 }
 
 /// The passes [`Target::prepare`] runs, in order.
-pub const PREPARATION_PASSES: [&str; 16] = [
+pub const PREPARATION_PASSES: [&str; 17] = [
     "shifts",
     "split",
     "fit",
     "merge-ifs",
+    "fit-prune",
     "comparisons",
     "legalize",
     "high-products",
@@ -253,7 +254,7 @@ fn prepare_watching<T: Target + ?Sized>(
     program: &Program,
     watch: Watch<'_>,
 ) -> Result<Program, String> {
-    let [_, _, _, _, _, legal, products, digits, ..] = PREPARATION_PASSES;
+    let [_, _, _, _, _, _, legal, products, digits, ..] = PREPARATION_PASSES;
     let [.., remainders, steady, rotate] = PREPARATION_PASSES;
     let program = &fitted(target, program, watch)?;
     let mut prepared = crate::ir::legalize(program, runtime_config(target))?;
@@ -313,7 +314,7 @@ fn fitted<T: Target + ?Sized>(
     program: &Program,
     watch: Watch<'_>,
 ) -> Result<Program, String> {
-    let [shifts, split, fit, merge, comparisons, ..] = PREPARATION_PASSES;
+    let [shifts, split, fit, merge, pruned, comparisons, ..] = PREPARATION_PASSES;
     crate::ir::validate_between_passes(program)?;
     let layout = Layout {
         word_bits: target.word(),
@@ -329,6 +330,10 @@ fn fitted<T: Target + ?Sized>(
     watch(fit, &program);
     let program = crate::ir::merge_ifs(&program, target.budget().transfers(), target.word());
     watch(merge, &program);
+    // Splitting and fitting leave work on naturals that nothing reads, which
+    // legalizing would write as calls that stay.
+    let program = crate::ir::prune(&program);
+    watch(pruned, &program);
     let program = crate::ir::lower_word_comparisons(&program, target.word()).unwrap_or(program);
     watch(comparisons, &program);
     Ok(program)

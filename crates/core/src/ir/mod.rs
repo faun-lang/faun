@@ -125,6 +125,7 @@ pub(crate) use optimize::{Merging, STEADY_WORDS, optimize_watched};
 pub use optimize::{optimize, optimize_lowered};
 pub use pretty::{Detail, Rendering};
 pub use program::Program;
+pub(crate) use prune::prune;
 pub use remainders::remainders;
 pub use residue::Residue;
 pub use rotate::rotate;
