@@ -24,7 +24,7 @@ use crate::context::Context;
 use crate::diagnostic::{Diagnostic, ModuleSite as Place, PassError};
 use crate::first_order::{self as d, ExprKind};
 use crate::hir::LocalId;
-use crate::specialize::{Connective, FunctionKey, Pattern, Type, TypeKind, surface_type};
+use crate::specialize::{Connective, FunctionKey, Pattern, Type, TypeKind};
 use crate::{Symbol, Symbols};
 
 /// The one routine that uses up its first argument.
@@ -148,7 +148,6 @@ struct Facts<'a> {
     cx: &'a Context,
     resources: HashSet<Symbol>,
     functions: HashMap<&'a FunctionKey, usize>,
-    constructors: HashMap<Symbol, (Symbol, Vec<crate::hir::Type>)>,
     /// The consumed parameter of each target routine.
     uses_up: Vec<Option<usize>>,
     carries: RefCell<HashMap<Type, bool>>,
@@ -169,15 +168,6 @@ impl<'a> Facts<'a> {
                 (cx.symbols.text(provider) == CLOSE).then_some(0)
             })
             .collect();
-        let mut constructors = HashMap::default();
-        for (owner, data) in &program.data {
-            for constructor in &data.constructors {
-                constructors.insert(constructor.name, (*owner, constructor.fields.clone()));
-            }
-            if let Some(wrapper) = &data.wrapper {
-                constructors.insert(wrapper.constructor, (*owner, vec![wrapper.field.clone()]));
-            }
-        }
         Self {
             program,
             cx,
@@ -188,7 +178,6 @@ impl<'a> Facts<'a> {
                 .enumerate()
                 .map(|(at, function)| (&function.key, at))
                 .collect(),
-            constructors,
             uses_up,
             carries: RefCell::default(),
             list_nil: prelude.list_nil,
@@ -460,27 +449,8 @@ impl<'a> Facts<'a> {
     }
 
     fn fields(&self, constructor: Symbol, ty: Type) -> Option<Vec<Type>> {
-        match ty.kind() {
-            TypeKind::Variants(tags) => tags
-                .iter()
-                .find(|(tag, _)| *tag == constructor)
-                .map(|(_, fields)| fields.clone()),
-            TypeKind::Named(name, arguments) => {
-                let (owner, fields) = self.constructors.get(&constructor)?;
-                let data = self.program.data.get(name).filter(|_| owner == name)?;
-                let variables: HashMap<_, _> = data
-                    .parameters
-                    .iter()
-                    .copied()
-                    .zip(arguments.iter().copied())
-                    .collect();
-                fields
-                    .iter()
-                    .map(|field| surface_type(field, &variables, &self.cx.symbols).ok())
-                    .collect()
-            }
-            _ => None,
-        }
+        let fields = ty.fields_of(constructor, &self.program.data, &self.cx.symbols);
+        fields.ok().flatten()
     }
 
     fn name(&self, function: usize) -> &str {

@@ -2,7 +2,7 @@ use super::{
     Advised, Conversion, Defect, Expr, ExprKind, FunctionKey, HashMap, Instance, IntegerLiteral,
     LiteralExpr, LocateDefect, ModuleId, ModuleSite, Narrowed, Notation, NumeralType, PassError,
     Signature, Specializer, Symbol, Type, TypeKind, View, defect, located, match_signature,
-    match_type, scheme_result, substitute_type, surface_type, t,
+    match_type, scheme_result, substitute_type, t,
 };
 
 use crate::check::{DECIMAL_NOTE, NUMERAL_NOTE};
@@ -318,29 +318,8 @@ impl Specializer<'_> {
         constructor: Symbol,
         result: Type,
     ) -> Result<Vec<Type>, Defect> {
-        let (declared_owner, fields) = self
-            .constructors
-            .get(&constructor)
-            .ok_or_else(|| defect("a constructor has no declaration"))?;
-        let TypeKind::Named(owner, arguments) = result.kind() else {
-            return Err(defect("a constructor's result is not a named type"));
-        };
-        if owner != declared_owner {
-            return Err(defect("a constructor's result has another owner"));
-        }
-        let data = &self.data[owner];
-        if data.parameters.len() != arguments.len() {
-            return Err(defect("a type has the wrong number of arguments"));
-        }
-        let variables: HashMap<_, _> = data
-            .parameters
-            .iter()
-            .copied()
-            .zip(arguments.iter().copied())
-            .collect();
-        fields
-            .iter()
-            .map(|field| surface_type(field, &variables, self.symbols))
-            .collect()
+        result
+            .fields_of(constructor, &self.data, self.symbols)?
+            .ok_or_else(|| defect("a constructor's result has another owner"))
     }
 }
