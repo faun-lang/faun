@@ -985,3 +985,49 @@ fn tree_sitter_declares_one_conflict() {
     assert!(rules <= 82, "{rules} tree-sitter rules: {INVARIANT}");
     assert!(rules > 40, "the rules of `grammar.json` are found");
 }
+
+/// Commas, operators and words stand between operands everywhere, so the
+/// lexer can read a `(`, `-` or `*` by whether an operand ends before it.
+#[test]
+fn operands_stand_side_by_side_only_in_an_import() {
+    let grammar = Grammar::read(GRAMMAR);
+    let begins_operand = |kind: Kind| {
+        super::grammar::can_begin_expr(kind)
+            && !matches!(kind, Kind::Minus | Kind::Bang | Kind::EqEq | Kind::KwIf)
+    };
+    let mut pairs = Vec::new();
+    for (body, &follow) in grammar.rules.iter().zip(&grammar.follow) {
+        grammar.visit(body, follow, &mut |node, after| {
+            let Node::Token(terminal) = node else {
+                return;
+            };
+            let ends = grammar.terminals[*terminal];
+            if !ends.can_end_line() {
+                return;
+            }
+            for (next, &begins) in grammar.terminals.iter().enumerate() {
+                if after.has(Some(next)) && begins_operand(begins) {
+                    pairs.push(format!("{ends:?} {begins:?}"));
+                }
+            }
+        });
+    }
+    pairs.sort_unstable();
+    pairs.dedup();
+    assert_eq!(pairs, ["Ident LBrace"], "{INVARIANT}");
+}
+
+#[test]
+fn indentation_changes_no_token() {
+    for SourceFile { path, source } in repository_programs() {
+        let flush: String = source
+            .lines()
+            .flat_map(|line| [line.trim_start_matches([' ', '\t']), "\n"])
+            .collect();
+        let kinds = |text: &str| -> Vec<Kind> {
+            let tokens = lex::lex(text).expect("a small source");
+            tokens.into_iter().map(|token| token.kind).collect()
+        };
+        assert_eq!(kinds(&source), kinds(&flush), "{path}: {INVARIANT}");
+    }
+}
