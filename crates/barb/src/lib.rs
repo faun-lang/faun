@@ -105,6 +105,7 @@ pub(crate) use normalize::canonical;
 pub(crate) use normalize::fold;
 #[cfg(test)]
 pub(crate) use normalize::normalize_with_limits;
+#[cfg(test)]
 pub(crate) use normalize::structural;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use optimize::schedule;
