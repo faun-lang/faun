@@ -5,6 +5,14 @@ use super::{
 use crate::ir::Builder;
 
 impl Lowering<'_> {
+    fn widest(
+        &self,
+        lowered: ReturnValue<Carried>,
+        other: ReturnValue<Carried>,
+    ) -> ReturnValue<Carried> {
+        widest(self.arithmetic(), lowered, other)
+    }
+
     /// Matching a number asks whether it is zero; the other arm counts the
     /// scrutinee back down to what it wraps.
     #[expect(
@@ -55,7 +63,7 @@ impl Lowering<'_> {
                     .collect();
                 let mut suffix = ReturnValue::Never;
                 for arm in planned.iter_mut().rev() {
-                    suffix = widest(arm.suffix, suffix);
+                    suffix = self.widest(arm.suffix, suffix);
                     arm.suffix = suffix;
                 }
                 planned
@@ -90,7 +98,7 @@ impl Lowering<'_> {
                 .map(|value| value.as_ref().map(|value| value.carried(b)))
                 .collect();
             let arms = self.with_default([first, second].into_iter().chain(arms).collect());
-            tag_plan(arms.into_iter(), |body| {
+            tag_plan(self.arithmetic(), arms.into_iter(), |body| {
                 self.body_result(body, &mut carried)
             })
         };
@@ -117,7 +125,7 @@ impl Lowering<'_> {
             let mut result = ReturnValue::Never;
             for arm in arms {
                 carried.extend(self.fields_carried(arm.ctor));
-                result = widest(result, self.body_result(arm.body, &mut carried));
+                result = self.widest(result, self.body_result(arm.body, &mut carried));
                 carried.truncate(base);
             }
             result
@@ -171,7 +179,7 @@ impl Lowering<'_> {
                 .collect();
             let result = self.body_result(empty.body, &mut carried);
             carried.push(Some(Carried::One(class)));
-            widest(result, self.body_result(counted.body, &mut carried))
+            self.widest(result, self.body_result(counted.body, &mut carried))
         };
         let join = self.join(result);
         let zero = b.constant(class, 0);
@@ -596,7 +604,7 @@ impl Lowering<'_> {
                 let mut result = ReturnValue::Never;
                 for arm in reachable(self.barb, arms, self.facts.scrutinee_bounds(expr)) {
                     carried.extend(self.fields_carried(arm.ctor));
-                    result = widest(result, self.body_result(arm.body, carried));
+                    result = self.widest(result, self.body_result(arm.body, carried));
                     carried.truncate(base);
                 }
                 result

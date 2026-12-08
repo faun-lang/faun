@@ -230,3 +230,73 @@ fn evaluates_word_with_wider_number_at_the_wider() {
         }
     }
 }
+
+#[test]
+fn joins_word_with_wider_number_at_the_wider() {
+    let zero = Class::Bounded(barb::Bounds::at(0));
+    for word_bits in [16, 32] {
+        let word = arithmetic::WordWidth::new(word_bits);
+        let below = Class::fixed(word_bits - 1);
+        let above = Class::fixed(word_bits + 1);
+        for (a, b, joined) in [
+            (Class::Word, below, Class::Word),
+            (Class::Word, Class::fixed(word_bits), Class::Word),
+            (Class::Word, above, above),
+            (Class::Word, Class::fixed(64), Class::fixed(64)),
+            (Class::Word, Class::Natural, Class::Natural),
+            (Class::Word, Class::Address, Class::Word),
+            (Class::Word, zero, Class::Word),
+            (below, above, above),
+            (above, Class::Natural, Class::Natural),
+        ] {
+            assert_eq!(word.widest(a, b), joined, "{word_bits}: {a:?}, {b:?}");
+            assert_eq!(word.widest(b, a), joined, "{word_bits}: {b:?}, {a:?}");
+        }
+    }
+    let word = arithmetic::WordWidth::new(64);
+    assert_eq!(word.widest(Class::Word, Class::fixed(64)), Class::Word);
+}
+
+/// A word and a number wider than one reach a join, a comparison and a
+/// monus, at each narrow word: none loses what the word does not hold.
+#[test]
+fn keeps_wider_number_joined_or_compared_with_word() {
+    use super::split_tests::{Signature, pairs, program, same};
+    let wide = Class::fixed(40);
+    for word_bits in [16, 32] {
+        let arithmetic = arithmetic::WordWidth::new(word_bits);
+        let joined = arithmetic.widest(Class::Word, wide);
+        for params in [[wide, Class::Word], [Class::Word, wide]] {
+            let results = [joined, joined, wide];
+            let (p, test) = program(&params, &results, |b, args| {
+                let less = arithmetic.compare(b, Relation::Less, args[0], args[1]);
+                let least = b.if_(
+                    less,
+                    &[joined],
+                    |b| {
+                        let left = arithmetic.at(b, args[0], joined);
+                        b.yield_(&[left]);
+                    },
+                    |b| {
+                        let right = arithmetic.at(b, args[1], joined);
+                        b.yield_(&[right]);
+                    },
+                )[0];
+                let equal = arithmetic.compare(b, Relation::Equal, args[0], args[1]);
+                let equal = arithmetic.at(b, equal, joined);
+                let monus = arithmetic.lower(b, barb::Operation::Monus, wide, args[0], args[1]);
+                vec![least, equal, monus]
+            });
+            let widths = params.map(|class| class.width().unwrap_or(16));
+            let cases: Vec<_> = pairs(widths[0], widths[1])
+                .into_iter()
+                .map(|(x, y)| vec![x, y])
+                .collect();
+            let signature = Signature {
+                params: &params,
+                results: &results,
+            };
+            same(&p, test, signature, &cases);
+        }
+    }
+}
