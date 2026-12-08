@@ -645,6 +645,8 @@ pub enum Definition {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Parameter {
     pub name: Symbol,
+    /// None until claims are placed.
+    pub passing: Option<super::contract::Passing>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -659,9 +661,7 @@ pub struct Function {
     pub(super) parameters: Range,
     pub returns: Returns<Range>,
     pub definition: Definition,
-    /// An unused call can be removed only when its body is known to be inert.
-    pub inert: bool,
-    pub cold: bool,
+    pub contract: super::contract::Contract,
 }
 
 impl Function {

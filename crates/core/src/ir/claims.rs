@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 use rustc_hash::FxHashSet as HashSet;
 
 use super::Builder;
+use super::contract;
 use super::legalize::{immortal, packed};
 use super::natural::TailCalls;
 use super::ownership::{self, Liveness, managed};
@@ -21,8 +22,9 @@ pub fn place(
     heap: super::natural::Heap,
     tail_calls: TailCalls,
 ) -> Program {
+    let source = &contract::decide_passing(source);
     let packed = packed(source, word_bits);
-    let owned = ownership::owned_parameters(source);
+    let owned = contract::owned_parameters(source);
     let mut allowed: Option<HashSet<FunctionId>> = None;
     // A claim placed on a root turns its region off, which the plan only
     // sees afterwards: place again with what is left of it.
@@ -68,11 +70,6 @@ fn place_planned(
         owned,
     };
     let mut output = skeleton(source, Declarations::of(source));
-    // A call given a claim releases it, so a call nothing reads still does
-    // work and stays.
-    for (function, owned) in output.functions.iter_mut().zip(&placing.owned) {
-        function.inert &= !owned.contains(&true);
-    }
     for (id, function) in source.functions.iter_enumerated() {
         let Some(body) = function.body() else {
             continue;

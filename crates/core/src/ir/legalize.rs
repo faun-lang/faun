@@ -23,7 +23,7 @@ use num_bigint::BigUint;
 
 use super::cell::{self, Library as CellLibrary};
 use super::natural::{self, Config, Helper, Inline, Library, Needs};
-use super::ownership::{self, managed};
+use super::ownership::managed;
 use super::packing::{Packed, Unit};
 use super::region::{self, Chunks, Plan};
 use super::reuse::Reuse;
@@ -462,7 +462,7 @@ struct CellPlan {
 impl CellPlan {
     fn of(source: &Program, config: Config) -> Self {
         let packed = packed(source, config.word_bits);
-        let owned = ownership::owned_parameters(source);
+        let owned = super::contract::owned_parameters(source);
         let candidates = region::Candidates {
             packed: &packed,
             owned: &owned,
