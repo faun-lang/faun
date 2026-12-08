@@ -2,8 +2,9 @@
 # that reads or writes some.
 
 import types {Chunk, Appended, ReadError, WriteError, SendError}
+import reader {Unread, line_of!}
 
-export {filled, appended, read_chunks!, read_text!, read_lines!, write_everything!, write_every_piece!, send_everything!, finish!, serve_stdin!}
+export {filled, appended, read_all!, read_text!, read_lines!, write_everything!, write_every_piece!, send_everything!, finish!, serve_stdin!}
 
 # What a read returns, from the bytes the target filled and what it said:
 # none is the end, since a read asked for none never reaches the target.
@@ -19,40 +20,50 @@ appended(Err(error)) -> Err(error)
 appended(Ok(0)) -> Ok(End)
 appended(Ok(count)) -> Ok(More(count))
 
-# Every byte to the end, after `read`. Each chunk continues the end of what
-# came before, in place where there is room. A stream that never ends is
-# read for as long as it continues.
-read_chunks! : (r, List(U8)) => Result(List(U8), ReadError) where
-  r.read! : (r, Nat) => Result(Chunk, ReadError)
-read_chunks!(input, read) -> (
-  got = input.read!(65536)
-  read_on!(input, read, got)
-)
+# Every byte to the end of a stream that says it holds `size` bytes, which
+# may be wrong, or nothing, reading `chunk` at a time past that. Each read
+# lands after what came before, so each byte is copied out of the system
+# once, and again only where the room runs out. The first read asks for all
+# of `size` and a byte more, which finds the end without making room for
+# more. A stream that never ends is read for as long as it continues.
+read_all! : (r, Nat, Nat) => Result(List(U8), ReadError) where
+  r.read_onto! : (r, List(U8), Nat) => (List(U8), Result(Appended, ReadError))
+read_all!(input, size, chunk) -> read_into!(input, [], if size > 0 then size + 1 else chunk, chunk)
 
-read_on! : (r, List(U8), Result(Chunk, ReadError)) => Result(List(U8), ReadError) where
-  r.read! : (r, Nat) => Result(Chunk, ReadError)
-read_on!(_, _, Err(error)) -> Err(error)
-read_on!(_, read, Ok(End)) -> Ok(read)
-read_on!(input, read, Ok(Data(chunk))) -> read_chunks!(input, read.concat(chunk))
+# What is left to read after `read`, where `room` bytes of room are after
+# it: nothing more is made until those fill, and then room for `chunk`.
+read_into! : (r, List(U8), Nat, Nat) => Result(List(U8), ReadError) where
+  r.read_onto! : (r, List(U8), Nat) => (List(U8), Result(Appended, ReadError))
+read_into!(input, read, room, chunk) -> (
+  (more, got) = input.read_onto!(read, room)
+  got? is More(count) else return Ok(more)
+  read_into!(input, more, if count < room then room - count else chunk, chunk)
+)
 
 # Every byte to the end of what `input` reads, as text.
 read_text! : r => Result(Str, [IsADirectory, Other(Nat), InvalidUtf8]) where
-  r.read! : (r, Nat) => Result(Chunk, ReadError)
+  r.read_to_end! : r => Result(List(U8), ReadError)
 read_text!(input) -> (
-  read = read_chunks!(input, [])
+  read = input.read_to_end!()
   bytes = read?
   text = Str.from_utf8(bytes)?
   Ok(text)
 )
 
 # Every line of what `input` reads, without its ending, as `Str.lines`
-# parts text.
+# parts text. Each is read a chunk at a time and checked as text, so a line
+# is a view of the chunk it was read in.
 read_lines! : r => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8]) where
-  r.read! : (r, Nat) => Result(Chunk, ReadError)
-read_lines!(input) -> (
-  read = read_text!(input)
-  text = read?
-  Ok(text.lines())
+  r.read_onto! : (r, List(U8), Nat) => (List(U8), Result(Appended, ReadError))
+read_lines!(input) -> lines_after!(input, {bytes: [], ended: False}, [])
+
+lines_after! : (r, Unread, List(Str)) => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8]) where
+  r.read_onto! : (r, List(U8), Nat) => (List(U8), Result(Appended, ReadError))
+lines_after!(input, unread, texts) -> (
+  (rest, read) = line_of!(input, unread)
+  read? is Line(line) else return Ok(texts)
+  text = Str.from_utf8(line)?
+  lines_after!(input, rest, texts.append(text))
 )
 
 # All of `bytes`: how many that is.
