@@ -5,8 +5,8 @@
 //! defaulting, constrain remaining unknowns to the join type.
 
 use super::render::rests_tags;
-use super::unify::{Mismatch, OTHER_REST};
-use super::{Cause, Checker, Marks, ModuleSite};
+use super::unify::{Mismatch, OTHER_REST, Subsumption};
+use super::{Cause, Checker, Marks, ModuleSite, RestFlow, TypedSite};
 use super::{Ty, View};
 use crate::ModuleId;
 use crate::ast::Span;
@@ -205,17 +205,21 @@ impl Checker<'_> {
             JoinConstraint::Subsumed(site) => self
                 .infer
                 .subsume(ty, result_ty)
-                .map(|widened| widened.then_some(site)),
+                .map(|subsumption| Some((site, subsumption))),
         };
-        let widened = joined.map_err(|reason| {
+        let subsumed = joined.map_err(|reason| {
             let error = mismatch(self, &result_ty, &reason);
             self.input_mismatch(input, error, &reason)
         })?;
-        if let Some(site) = widened {
-            self.widenings.push(super::TypedSite {
+        if let Some((site, subsumption)) = subsumed {
+            let flow = RestFlow {
                 site,
-                ty: result_ty,
-            });
+                module: input.module,
+                span,
+                actual: ty,
+                expected: result_ty,
+            };
+            self.record_subsumption(subsumption, flow);
         }
         if is_known && self.joins[join].decided_by.is_none() {
             self.joins[join].decided_by = Some(span);
@@ -274,6 +278,41 @@ impl Checker<'_> {
         } else {
             error
         }
+    }
+
+    /// Widen a value at its result site now, or once its row's rest is
+    /// decided.
+    pub(super) fn record_subsumption(&mut self, subsumption: Subsumption, flow: RestFlow) {
+        match subsumption {
+            Subsumption::Exact => {}
+            Subsumption::Widened => self.widenings.push(TypedSite {
+                site: flow.site,
+                ty: flow.expected,
+            }),
+            Subsumption::Undecided => self.rest_flows.push(flow),
+        }
+    }
+
+    /// Decide each body's rest, and widen each value whose rest closed.
+    pub(super) fn settle_rest_flows(&mut self) -> Result<(), PassError> {
+        self.infer.settle_body_rests();
+        for flow in std::mem::take(&mut self.rest_flows) {
+            let RestFlow {
+                site,
+                module,
+                span,
+                actual,
+                expected,
+            } = flow;
+            let widened = self
+                .infer
+                .widens(actual, expected)
+                .map_err(|reason| self.mismatch(module, span, &actual, &expected, &reason))?;
+            if widened {
+                self.widenings.push(TypedSite { site, ty: expected });
+            }
+        }
+        Ok(())
     }
 
     /// The expression whose own cause explains a join that no input decided.

@@ -169,9 +169,51 @@ pub(super) struct Infer {
     /// Row tails that only callers could fill: each ends a row that some
     /// expression built, so the value has none but the tags already there.
     produced: HashSet<u32>,
+    /// Row tails standing for a signature's implied rest in a value the body
+    /// built, each with that rest. The body's values hold none of the
+    /// caller's tags, so each tail becomes the rest, or closes where the
+    /// body needs the row closed and the value is widened where returned.
+    body_rests: HashMap<u32, Ty>,
+    /// Whether a variable bound now takes a body's rest for an implied one.
+    subsuming: bool,
     /// Roll back bindings made during the outermost probe.
     trail: Vec<u32>,
     mode: BindingMode,
+}
+
+/// How a value meets the type a result expects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Subsumption {
+    Exact,
+    /// Its closed row is rebuilt in the expected one.
+    Widened,
+    /// Its row has a body's rest, so whether it is widened is known only
+    /// once the body is checked.
+    Undecided,
+}
+
+#[derive(Clone, Copy)]
+struct BodyRest {
+    tail: u32,
+    rest: Ty,
+}
+
+/// One side of two rows being unified.
+struct Side<'a> {
+    entries: &'a [Tag],
+    tail: Option<Ty>,
+    /// The entries the other row lacks.
+    extra: Tags,
+}
+
+impl<'a> Side<'a> {
+    const fn new(entries: &'a [Tag], tail: Option<Ty>, extra: Tags) -> Self {
+        Self {
+            entries,
+            tail,
+            extra,
+        }
+    }
 }
 
 impl Infer {
@@ -187,6 +229,7 @@ impl Infer {
         self.links.get_mut().truncate(variables);
         // A later variable reuses a probe's number.
         self.produced.retain(|id| index(*id) < variables);
+        self.body_rests.retain(|id, _| index(*id) < variables);
         self.mode = outer;
         result
     }
@@ -340,6 +383,11 @@ impl Infer {
     }
 
     fn bind_checked(&mut self, id: u32, ty: Ty) -> Result<(), Mismatch> {
+        let ty = if self.subsuming {
+            self.with_body_rests(ty)
+        } else {
+            ty
+        };
         if contains(ty, id) {
             Err(Mismatch::Reason(CONTAINS_ITSELF))
         } else {
@@ -351,8 +399,31 @@ impl Infer {
     /// Check a result and report any widening its value needs.
     ///
     /// For `f : [A] -> [A]`, `f(x) -> x` widens the closed parameter into the
-    /// caller's result row.
+    /// caller's result row. A row this gives the signature's implied rest
+    /// takes a body's rest instead, which [`Self::settle_body_rests`]
+    /// decides.
     pub(super) fn subsume(
+        &mut self,
+        actual: impl Into<Ty>,
+        expected: impl Into<Ty>,
+    ) -> Result<Subsumption, Mismatch> {
+        let (rests, outer) = (self.body_rests.len(), self.subsuming);
+        self.subsuming = true;
+        let widened = self.widens(actual, expected);
+        self.subsuming = outer;
+        let widened = widened?;
+        Ok(if self.body_rests.len() > rests {
+            Subsumption::Undecided
+        } else if widened {
+            Subsumption::Widened
+        } else {
+            Subsumption::Exact
+        })
+    }
+
+    /// [`Self::subsume`] with each row's rest decided: whether the value
+    /// must be widened.
+    pub(super) fn widens(
         &mut self,
         actual: impl Into<Ty>,
         expected: impl Into<Ty>,
@@ -368,7 +439,7 @@ impl Infer {
                 let mut widened = false;
                 for (name, field) in a {
                     if let Some((_, other)) = b.iter().find(|(found, _)| found == name) {
-                        widened |= self.subsume(*field, *other)?;
+                        widened |= self.widens(*field, *other)?;
                     }
                 }
                 // Take the expected types for fields already unified.
@@ -396,7 +467,7 @@ impl Infer {
     fn subsume_all(&mut self, actual: &[Ty], expected: &[Ty]) -> Result<bool, Mismatch> {
         let mut widened = false;
         for (&a, &b) in actual.iter().zip(expected) {
-            widened |= self.subsume(a, b)?;
+            widened |= self.widens(a, b)?;
         }
         Ok(widened)
     }
@@ -503,6 +574,23 @@ impl Infer {
                 .collect()
         };
         let (only_left, only_right) = (only(left, right), only(right, left));
+        match (self.body_rest(left_tail), self.body_rest(right_tail)) {
+            (None, None) => {}
+            (Some(body), _) => {
+                let (this, other) = (
+                    Side::new(left, left_tail, only_left),
+                    Side::new(right, right_tail, only_right),
+                );
+                return self.unify_body_rest(former, body, &this, &other);
+            }
+            (None, Some(body)) => {
+                let (this, other) = (
+                    Side::new(right, right_tail, only_right),
+                    Side::new(left, left_tail, only_left),
+                );
+                return self.unify_body_rest(former, body, &this, &other);
+            }
+        }
         let not_among = |extra: &Tags, tags: &[Tag], tail: Option<Ty>| Mismatch::NotAmong {
             tags: extra.iter().map(|(name, _)| *name).collect(),
             row: former.build(tags, tail),
@@ -562,6 +650,99 @@ impl Infer {
             _ => Err(Mismatch::Reason(
                 "the caller chooses what `*` stands for, and the other type has none",
             )),
+        }
+    }
+
+    fn body_rest(&self, tail: Option<Ty>) -> Option<BodyRest> {
+        if self.body_rests.is_empty() {
+            return None;
+        }
+        let View::Var(tail) = tail?.view() else {
+            return None;
+        };
+        let rest = *self.body_rests.get(&tail)?;
+        Some(BodyRest { tail, rest })
+    }
+
+    pub(super) fn is_body_rest(&self, tail: u32) -> bool {
+        self.body_rests.contains_key(&tail)
+    }
+
+    /// A body's rest takes no tags: it is the signature's rest or none.
+    fn unify_body_rest(
+        &mut self,
+        former: Former,
+        body: BodyRest,
+        this: &Side<'_>,
+        other: &Side<'_>,
+    ) -> Result<(), Mismatch> {
+        let not_among = |extra: &Tags, tags: &[Tag], tail: Option<Ty>| Mismatch::NotAmong {
+            tags: extra.iter().map(|(name, _)| *name).collect(),
+            row: former.build(tags, tail),
+        };
+        if !other.extra.is_empty() {
+            return Err(not_among(&other.extra, this.entries, Some(body.rest)));
+        }
+        if let Some(that) = self.body_rest(other.tail) {
+            if !this.extra.is_empty() {
+                return Err(not_among(&this.extra, other.entries, Some(that.rest)));
+            }
+            if that.tail == body.tail {
+                return Ok(());
+            }
+            if that.rest != body.rest {
+                return Err(Mismatch::Reason(OTHER_REST));
+            }
+            self.bind(body.tail, Ty::var(that.tail));
+            return Ok(());
+        }
+        match other.tail.map(Ty::view) {
+            Some(View::Var(open)) => self.unify(
+                Ty::var(open),
+                former.build(&this.extra, Some(Ty::var(body.tail))),
+            ),
+            _ if !this.extra.is_empty() => Err(not_among(&this.extra, other.entries, other.tail)),
+            None => {
+                self.bind(body.tail, former.build(&[], None));
+                Ok(())
+            }
+            Some(_) if other.tail == Some(body.rest) => {
+                self.bind(body.tail, body.rest);
+                Ok(())
+            }
+            Some(_) => Err(Mismatch::Reason(OTHER_REST)),
+        }
+    }
+
+    /// `ty` with each implied rest replaced by a new body's rest.
+    fn with_body_rests(&mut self, ty: Ty) -> Ty {
+        let mut implied = Vec::new();
+        implied_rests(ty, &mut implied);
+        if implied.is_empty() {
+            return ty;
+        }
+        let replacements: HashMap<u32, Ty> = implied
+            .into_iter()
+            .map(|rest| {
+                let tail = self.fresh();
+                if let View::Var(id) = tail.view() {
+                    self.body_rests.insert(id, Ty::rigid(rest));
+                }
+                (rest, tail)
+            })
+            .collect();
+        replaced(ty, &|leaf| match leaf.view() {
+            View::Rigid(rest) => replacements.get(&rest).copied(),
+            _ => None,
+        })
+    }
+
+    /// Make each body's rest that nothing closed the signature's rest.
+    pub(super) fn settle_body_rests(&mut self) {
+        for (tail, rest) in std::mem::take(&mut self.body_rests) {
+            if let View::Var(open) = self.resolve(Ty::var(tail)).view() {
+                self.bind(open, rest);
+            }
         }
     }
 
@@ -644,6 +825,20 @@ fn given_rests(ty: Ty, variance: Variance, rests: &mut Vec<u32>) {
     }
 }
 
+fn implied_rests(ty: Ty, rests: &mut Vec<u32>) {
+    if !ty.has_variables() {
+        return;
+    }
+    match ty.view() {
+        View::Rigid(rest) if rest & IMPLIED != 0 && !rests.contains(&rest) => rests.push(rest),
+        _ => {
+            for part in ty.parts() {
+                implied_rests(part, rests);
+            }
+        }
+    }
+}
+
 /// Collect the tails of rows a definition returns that its parameters do not
 /// share.
 fn returned_rests(ty: Ty) -> Vec<u32> {
@@ -719,6 +914,8 @@ impl<'de> Deserialize<'de> for Infer {
             trail: Vec::new(),
             mode: BindingMode::Commit,
             produced: HashSet::default(),
+            body_rests: HashMap::default(),
+            subsuming: false,
         })
     }
 }

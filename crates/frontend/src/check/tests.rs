@@ -577,3 +577,85 @@ fn rejects_negative_nat() {
     let failure = crate::checked(program, &mut cx).unwrap_err();
     assert!(failure.message.contains("negative numeral"));
 }
+
+/// Whether the checker accepts `source`, with its message where not.
+fn checked_message(source: &str) -> Result<(), String> {
+    let fixture = Fixture::new("check");
+    let crate::ResolvedProgram {
+        program,
+        context: mut cx,
+    } = fixture.load(source);
+    crate::checked(program, &mut cx)
+        .map(drop)
+        .map_err(|failure| failure.message)
+}
+
+const PAYLOAD: &str = "T1 : [A1(Nat), C1([Bad, Worse])]\n";
+
+/// A payload is the closed row its constructor declares, even where the
+/// body returns it before the constructor is chosen: the value is widened
+/// into the caller's row where it is returned.
+#[test]
+fn returns_a_closed_payload_matched_before_its_constructor_is_chosen() {
+    for body in [
+        "h0 : Nat -> [Bad, Worse]\nh0(k) -> (A1(k) is (\n  C1(f) then f\n  A1(n) then Bad\n))\n",
+        "chain : (Result(a, e), a -> Result(b, e)) -> Result(b, e)\nchain(Ok(a), next) -> next(a)\nchain(Err(e), _) -> Err(e)\nh0 : Nat -> Result(Nat, [Bad, Worse])\nh0(k) -> chain(Ok(k), |x| C1(Bad) is (\n  C1(f) then Err(f)\n  A1(n) then Ok(n)\n))\n",
+    ] {
+        assert_eq!(checked_message(&format!("{PAYLOAD}{body}")), Ok(()));
+    }
+}
+
+/// The row such a body returns still takes no tag its signature lacks, and
+/// a payload's closed row still takes no row a caller may widen.
+#[test]
+fn returns_no_payload_row_its_signature_or_constructor_lacks() {
+    for (body, message) in [
+        (
+            "h0 : Nat -> [Bad, Worse]\nh0(k) -> (A1(k) is (\n  C1(f) then f\n  A1(n) then Awful\n))\n",
+            "`[Bad, Worse]` has no tag `Awful`",
+        ),
+        (
+            "h0 : Nat -> [Bad, Worse]\nh0(k) -> (\n  r = A1(k) is (\n    C1(f) then f\n    A1(n) then Bad\n  )\n  r is (\n    Bad then Awful\n    _ then r\n  )\n)\n",
+            "`[Bad, Worse]` has no tag `Awful`",
+        ),
+        (
+            "h0 : [Bad, Worse, *] -> [Bad, Worse]\nh0(x) -> (C1(x) is (\n  C1(f) then f\n  A1(n) then Bad\n))\n",
+            "mismatched types",
+        ),
+    ] {
+        assert_eq!(
+            checked_message(&format!("{PAYLOAD}{body}")),
+            Err(message.to_owned())
+        );
+    }
+}
+
+/// A closed row has `equals`, including one the body returns, which the
+/// comparison keeps closed: the value is widened where it is returned.
+#[test]
+fn compares_a_row_its_body_returns() {
+    let source = "h0 : (Bool, Str) -> [Bad, Worse(Str)]\nh0(flag, s) -> (\n  b = if flag then Bad else Worse(s)\n  if b == Bad then Worse(s) else b\n)\n";
+    assert_eq!(checked_message(source), Ok(()));
+}
+
+/// A row whose rest the caller chooses has no `equals`, nor does a row
+/// holding a type without one, and a comparison names only the row's tags.
+#[test]
+fn compares_no_returned_row_without_equals() {
+    for (source, message) in [
+        (
+            "h0 : [Bad, *] -> Bool\nh0(x) -> x == Bad\n",
+            "`[Bad, *]` has no method `equals`",
+        ),
+        (
+            "Level : Str\nh0 : (Bool, Str) -> [Bad, Worse(Level)]\nh0(flag, s) -> (\n  b = if flag then Bad else Worse(Level(s))\n  if b == Bad then Worse(Level(s)) else b\n)\n",
+            "`Level` has no method `equals`",
+        ),
+        (
+            "h0 : (Bool, Str) -> [Bad, Worse(Str)]\nh0(flag, s) -> (\n  b = if flag then Bad else Worse(s)\n  if b == Awful then Worse(s) else b\n)\n",
+            "`[Bad, Worse(Str)]` has no tag `Awful`",
+        ),
+    ] {
+        assert_eq!(checked_message(source), Err(message.to_owned()));
+    }
+}
