@@ -1,0 +1,64 @@
+# `n` events, each a tick, a key or a message with a sender and a text, stored
+# as a list of tags and a list for each case that has fields, folded four
+# times, each case's list read in step with the tags.
+package {}
+
+import std.host {Host}
+
+letter : (Nat, Nat) -> U8
+letter(seed, at) -> 'a' + U8.wrap((seed * 31 + at * 17) % 26)
+
+size : Nat -> Nat
+size(i) -> 3 + i * 7 % 10
+
+# `end` is where a message's text ends among the letters of every message.
+Message = {from: U32, end: U32}
+
+# Each event's case in `tags`: 0 a tick, 1 a key, 2 a message. A list for
+# each case that has fields, in the order the events came.
+Events = {tags: List(U8), keys: List(U8), messages: List(Message), letters: List(U8)}
+
+none : Events
+none = {tags: [], keys: [], messages: [], letters: []}
+
+# `bytes` with a text of `length` letters after it.
+spelled : (List(U8), Nat, Nat) -> List(U8)
+spelled(bytes, length, seed) -> List.range(length).fold(bytes, |bytes, at| bytes.append(letter(seed, at)))
+
+# Half are ticks, three in eight keys and one in eight a message.
+pushed : (Events, Nat) -> Events
+pushed({tags, keys, messages, letters}, i) -> i % 8 is (
+  0..3 then {tags: tags.append(0), keys, messages, letters}
+  4..6 then {tags: tags.append(1), keys: keys.append(letter(i, 1)), messages, letters}
+  _ then (
+    letters = spelled(letters, size(i), i)
+    message = {from: U32.of_nat(i * 7919 % 100000), end: U32.of_nat(letters.len())}
+    {tags: tags.append(2), keys, messages: messages.append(message), letters}
+  )
+)
+
+built : Nat -> Events
+built(n) -> List.range(n).fold(none, pushed)
+
+mixed : (Events, Nat) -> Nat
+mixed({tags, keys, messages, letters}, sum) -> walked(tags, keys, messages, letters, 0, sum)
+
+# `start` is where the next message's text starts.
+walked : (List(U8), List(U8), List(Message), List(U8), Nat, Nat) -> Nat
+walked([0, *tags], keys, messages, letters, start, sum) -> walked(tags, keys, messages, letters, start, (sum * 31 + 1) % 65521)
+walked([1, *tags], [key, *keys], messages, letters, start, sum) ->
+  walked(tags, keys, messages, letters, start, (sum * 31 + key.to_nat()) % 65521)
+walked([2, *tags], keys, [{from, end}, *messages], letters, start, sum) -> (
+  weight = from.to_nat() + end.to_nat() - start + letters.get(start).ok_or(0).to_nat()
+  walked(tags, keys, messages, letters, end.to_nat(), (sum * 31 + weight) % 65521)
+)
+walked(_, _, _, _, _, sum) -> sum
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  events = built(n)
+  total = List.range(4).fold(0, |sum, _| mixed(events, sum))
+  host.println!("${events.tags.len()} ${total}")
+  host.exit!(0)
+)

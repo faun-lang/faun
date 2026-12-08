@@ -1,0 +1,28 @@
+# `n` bodies, each two coordinates, a mass and a kind, in a list of records,
+# folded eight times over every field.
+package {}
+
+import std.host {Host}
+
+Body = {x: Nat, y: Nat, mass: Nat, kind: Nat}
+
+body : Nat -> Body
+body(i) -> {x: i * 7919 % 10000, y: i * 31 % 10000, mass: 1 + i * 7 % 100, kind: i % 4}
+
+built : Nat -> List(Body)
+built(n) -> List.range(n).fold([], |bodies, i| bodies.append(body(i)))
+
+weight : Body -> Nat
+weight({x, y, mass, kind}) -> x + y * mass + kind
+
+mixed : (List(Body), Nat) -> Nat
+mixed(bodies, sum) -> bodies.fold(sum, |sum, body| (sum * 31 + weight(body)) % 65521)
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  bodies = built(n)
+  total = List.range(8).fold(0, |sum, _| mixed(bodies, sum))
+  host.println!("${bodies.len()} ${total}")
+  host.exit!(0)
+)

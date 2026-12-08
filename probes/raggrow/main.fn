@@ -1,0 +1,20 @@
+# A graph of `n` vertices and eight edges for each, the edges arriving in no
+# order: a list of each vertex's edges, each edge appended to its vertex's
+# list.
+package {}
+
+import std.host {Host}
+
+weight : List(Nat) -> Nat
+weight(row) -> row.fold(row.len(), |sum, value| (sum * 7 + value) % 65521)
+
+mixed : (List(List(Nat)), Nat) -> Nat
+mixed(rows, sum) -> rows.fold(sum, |sum, row| (sum * 31 + weight(row)) % 65521)
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  rows = List.range(n * 8).fold(List.repeat([], n), |rows, edge| rows.update(edge * 7919 % n, |row| row.append(edge * 31 % n)))
+  host.println!("${rows.len()} ${mixed(rows, 0)}")
+  host.exit!(0)
+)

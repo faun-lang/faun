@@ -1,0 +1,58 @@
+# `n` sales, each an id, a name of 3 to 12 letters, a quantity and a price,
+# stored as a list for each field, the names as one block of bytes and where
+# each ends, folded four times over every field.
+package {}
+
+import std.host {Host}
+
+letter : (Nat, Nat) -> U8
+letter(seed, at) -> 'a' + U8.wrap((seed * 31 + at * 17) % 26)
+
+size : Nat -> Nat
+size(i) -> 3 + i * 7 % 10
+
+# A list for each field of a sale. The names are their bytes end to end
+# and where each ends.
+Sales = {ids: List(U32), letters: List(U8), ends: List(U32), quantities: List(U8), prices: List(U16)}
+
+none : Sales
+none = {ids: [], letters: [], ends: [], quantities: [], prices: []}
+
+# `bytes` with a name of `length` letters after it.
+spelled : (List(U8), Nat, Nat) -> List(U8)
+spelled(bytes, length, seed) -> List.range(length).fold(bytes, |bytes, at| bytes.append(letter(seed, at)))
+
+pushed : (Sales, Nat) -> Sales
+pushed({ids, letters, ends, quantities, prices}, i) -> (
+  letters = spelled(letters, size(i), i)
+  {
+    ids: ids.append(U32.of_nat(i * 7919 % 100000)),
+    letters,
+    ends: ends.append(U32.of_nat(letters.len())),
+    quantities: quantities.append(U8.of_nat(1 + i % 5)),
+    prices: prices.append(U16.of_nat(100 + i * 31 % 9900)),
+  }
+)
+
+built : Nat -> Sales
+built(n) -> List.range(n).fold(none, pushed)
+
+mixed : (Sales, Nat) -> Nat
+mixed({ids, letters, ends, quantities, prices}, sum) -> walked(ids, ends, quantities, prices, letters, 0, sum)
+
+walked : (List(U32), List(U32), List(U8), List(U16), List(U8), Nat, Nat) -> Nat
+walked([id, *ids], [mark, *ends], [quantity, *quantities], [price, *prices], letters, start, sum) -> (
+  end = mark.to_nat()
+  weight = id.to_nat() + end - start + letters.get(start).ok_or(0).to_nat() + quantity.to_nat() * price.to_nat()
+  walked(ids, ends, quantities, prices, letters, end, (sum * 31 + weight) % 65521)
+)
+walked(_, _, _, _, _, _, sum) -> sum
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  sales = built(n)
+  total = List.range(4).fold(0, |sum, _| mixed(sales, sum))
+  host.println!("${sales.ids.len()} ${total}")
+  host.exit!(0)
+)
