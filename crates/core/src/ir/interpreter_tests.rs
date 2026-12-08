@@ -102,6 +102,25 @@ fn wraps_at_configured_word_width() {
     }
 }
 
+#[test]
+fn shift_count_can_be_wider_than_the_result() {
+    let (mut program, entry) = Program::new("main");
+    program.define(entry, |b, _| {
+        let zero = b.constant(Class::fixed(0), 0);
+        let count = b.constant(Class::fixed(1), 1);
+        let down = b.binary(Binary::ShiftDown, zero, count);
+        let up = b.binary(Binary::ShiftUp, down, count);
+        let result = b.convert(Class::Word, up);
+        b.ret(&[result]);
+    });
+
+    validate(&program).unwrap();
+    assert_eq!(
+        run(&program, entry, &[], 64).unwrap().returned().unwrap(),
+        vec![BigUint::default()]
+    );
+}
+
 fn binary_program(class: Class, op: Binary) -> (Program, FunctionId) {
     let (mut p, _) = Program::new("main");
     let f = p.declare("binary", &[class, class], &[class]);
