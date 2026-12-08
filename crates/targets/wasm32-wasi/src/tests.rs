@@ -234,6 +234,16 @@ fn computes_binary64_by_routines() {
     }
 }
 
+/// A pattern only float routines read is held as a float, so a routine
+/// takes it as it stands; one the program also reads as a number is not.
+#[test]
+fn holds_pattern_read_only_by_floats_as_a_float() {
+    let code = crate::lower::lower(&binary64_checks());
+    assert!(code.bodies.iter().any(|body| body.doubles > 0));
+    let code = crate::lower::lower(&programs::empty());
+    assert!(code.bodies.iter().all(|body| body.doubles == 0));
+}
+
 /// The loop in `steps` adds to a pattern each time round, so it carries
 /// the pattern as one 64-bit number, not as two words.
 #[test]

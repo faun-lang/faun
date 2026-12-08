@@ -9,7 +9,7 @@
 //!   ever exits with zero imports nothing, and the imports would be most of
 //!   a small module.
 
-use super::{Body, CALL, Code, DROP, END, I32, I32_CONST, I64, Segment};
+use super::{Body, CALL, Code, DROP, END, F64, I32, I32_CONST, I64, Segment};
 use crate::WORD_BITS;
 use barb::float::{Float, Format, Operation};
 use faun_core::ir::word_rotates::{self as rotates, Rotate};
@@ -80,6 +80,7 @@ const I32_ROTL: u8 = 0x77;
 const I64_EXTEND_I32_U: u8 = 0xAD;
 const I32_EQZ: u8 = 0x45;
 const I64_CONST: u8 = 0x42;
+const F64_CONST: u8 = 0x44;
 const I64_NE: u8 = 0x52;
 const I32_WRAP_I64: u8 = 0xA7;
 const F32_GT: u8 = 0x5E;
@@ -132,6 +133,8 @@ const ALL_BITS: u16 = 64;
 enum ValueType {
     I32,
     I64,
+    /// A binary64 pattern only float routines read.
+    F64,
 }
 
 impl ValueType {
@@ -147,6 +150,7 @@ impl ValueType {
         match self {
             Self::I32 => I32,
             Self::I64 => I64,
+            Self::F64 => F64,
         }
     }
 
@@ -158,7 +162,7 @@ impl ValueType {
             (Self::I32, _) => i32_opcode,
             (Self::I64, 0x45..=0x4F) => i32_opcode + 0x0B,
             (Self::I64, 0x67..=0x78) => i32_opcode + 0x12,
-            (Self::I64, _) => panic!("no i64 form of this instruction"),
+            (Self::I64 | Self::F64, _) => panic!("no such instruction at this type"),
         }
     }
 }
@@ -213,6 +217,8 @@ enum Source {
     Local(u32),
     /// The body's `i64` local `local`, numbered after every `i32` local.
     Wide(u32),
+    /// The body's `f64` local `local`, numbered after every `i64` local.
+    Double(u32),
 }
 
 #[expect(
@@ -301,6 +307,49 @@ pub(crate) fn lower(program: &Program) -> Code {
         imports: state.imports,
         bodies,
     }
+}
+
+/// A number wider than a word is held in an `i64` where more than its low
+/// word is read, in an `f64` where only float routines read it, and
+/// otherwise in an `i32`.
+fn local_types(program: &Program, bits_read: &[u16]) -> Vec<ValueType> {
+    let floats_only = read_by_floats_only(program);
+    (0..program.values_count())
+        .map(|at| match ValueType::of(program.class(ValueId::at(at))) {
+            ValueType::I64 if bits_read[at] <= WORD_BITS => ValueType::I32,
+            ValueType::I64 if floats_only[at] => ValueType::F64,
+            held => held,
+        })
+        .collect()
+}
+
+/// Which values only float routines read, each a binary64 pattern a float
+/// instruction can take from an `f64` local as it stands.
+fn read_by_floats_only(program: &Program) -> Vec<bool> {
+    let mut by_floats = vec![0; program.values_count()];
+    for function in program.functions() {
+        let Some(body) = function.body() else {
+            continue;
+        };
+        for op in program.every(body) {
+            if let Op::Call { function, args } = *op
+                && let Some(symbol) = program.function(function).external()
+                && matches!(
+                    Performed::named(program.name(symbol)),
+                    Some(Performed::Float(_))
+                )
+            {
+                for &arg in program.values(args) {
+                    by_floats[arg.index()] += 1;
+                }
+            }
+        }
+    }
+    let uses = program.use_counts();
+    uses.iter()
+        .zip(by_floats)
+        .map(|(&uses, by_floats)| uses > 0 && uses == by_floats)
+        .collect()
 }
 
 fn tally(counts: &mut Vec<u32>, local: u32) {
@@ -451,17 +500,19 @@ struct Frame {
     index: u32,
     /// How many `i32` locals the body was planned, its parameters among them.
     words: u32,
-    /// How many `i64` locals follow them.
+    /// How many `i64` locals follow them, and how many `f64` locals follow
+    /// those.
     wides: u32,
+    doubles: u32,
 }
 
 struct Plan {
     source: Vec<Source>,
-    /// A number wider than a word is held in an `i64` where more than its
-    /// low word is read, and otherwise in an `i32`.
+    /// See [`local_types`].
     types: Vec<ValueType>,
     locals: u32,
     wides: u32,
+    doubles: u32,
     iovec_count: usize,
     required_imports: Vec<&'static str>,
     functions: Vec<Option<Frame>>,
@@ -470,17 +521,12 @@ struct Plan {
 impl Plan {
     /// Local numbering restarts in each body, with parameters first.
     fn new(program: &Program, bits_read: &[u16]) -> Self {
-        let types = (0..program.values_count())
-            .map(|at| match ValueType::of(program.class(ValueId::at(at))) {
-                ValueType::I64 if bits_read[at] <= WORD_BITS => ValueType::I32,
-                held => held,
-            })
-            .collect();
         let mut plan = Self {
             source: vec![Source::Local(0); program.values_count()],
-            types,
+            types: local_types(program, bits_read),
             locals: 0,
             wides: 0,
+            doubles: 0,
             iovec_count: 0,
             required_imports: Vec::new(),
             functions: Vec::new(),
@@ -490,6 +536,7 @@ impl Plan {
             let frame = function.body().map(|body| {
                 plan.locals = 0;
                 plan.wides = 0;
+                plan.doubles = 0;
                 // Parameters are the first locals, whatever their types.
                 for &param in program.values(program.region(body).params) {
                     plan.source[param.index()] = Source::Local(plan.locals);
@@ -501,6 +548,7 @@ impl Plan {
                     index,
                     words: plan.locals,
                     wides: plan.wides,
+                    doubles: plan.doubles,
                 };
                 index += 1;
                 frame
@@ -590,6 +638,10 @@ impl Plan {
             ValueType::I64 => {
                 self.wides += 1;
                 Source::Wide(self.wides - 1)
+            }
+            ValueType::F64 => {
+                self.doubles += 1;
+                Source::Double(self.doubles - 1)
             }
         };
     }
@@ -780,6 +832,7 @@ impl Lowering<'_> {
                 params,
                 locals: named.max(count) - count,
                 wides: self.frame.wides,
+                doubles: self.frame.doubles,
                 returns,
                 code,
             });
@@ -1356,8 +1409,7 @@ impl Lowering<'_> {
 
     fn wide_float(&mut self, float: WideFloat, args: &[ValueId], results: &[ValueId]) {
         for &pattern in args {
-            self.push_as(pattern, ValueType::I64);
-            self.body.byte(F64_REINTERPRET_I64);
+            self.push_as(pattern, ValueType::F64);
         }
         match float {
             WideFloat::Operation(operation) => {
@@ -1365,8 +1417,7 @@ impl Lowering<'_> {
                     operation,
                     format: Format::Binary64,
                 }));
-                self.body.byte(I64_REINTERPRET_F64);
-                self.set_from(ValueType::I64, results[0]);
+                self.set_from(ValueType::F64, results[0]);
             }
             // Not above is true of an unordered pair, as greater is not.
             WideFloat::NotAbove => {
@@ -1562,13 +1613,13 @@ impl Lowering<'_> {
     }
 
     /// The type an instruction on `values` computes at: `i64` where any is
-    /// held in one.
+    /// held in one, or in an `f64`.
     fn widest(&self, values: &[ValueId]) -> ValueType {
-        values
-            .iter()
-            .map(|&value| self.type_of(value))
-            .max()
-            .unwrap_or(ValueType::I32)
+        let types = values.iter().map(|&value| match self.type_of(value) {
+            ValueType::F64 => ValueType::I64,
+            held => held,
+        });
+        types.max().unwrap_or(ValueType::I32)
     }
 
     /// `value` as `at`: a word read at 64 bits is zero-extended, and a wider
@@ -1578,21 +1629,34 @@ impl Lowering<'_> {
             return self.constant(at, number);
         }
         self.push(value);
-        match (self.type_of(value), at) {
-            (ValueType::I32, ValueType::I64) => self.body.byte(I64_EXTEND_I32_U),
-            (ValueType::I64, ValueType::I32) => self.body.byte(I32_WRAP_I64),
-            _ => {}
-        }
+        self.reinterpret(self.type_of(value), at);
     }
 
     /// Set `value` from what an instruction computed at `at`, which fits it.
     fn set_from(&mut self, at: ValueType, value: ValueId) {
-        match (at, self.type_of(value)) {
-            (ValueType::I64, ValueType::I32) => self.body.byte(I32_WRAP_I64),
+        self.reinterpret(at, self.type_of(value));
+        self.set(value);
+    }
+
+    /// The value on the stack, of type `from`, as `to`: a word read at 64
+    /// bits is zero-extended, a wider number read at 32 bits is its low
+    /// word, and a pattern is the same bits.
+    fn reinterpret(&mut self, from: ValueType, to: ValueType) {
+        let mut from = from;
+        if from == ValueType::F64 && to != ValueType::F64 {
+            self.body.byte(I64_REINTERPRET_F64);
+            from = ValueType::I64;
+        }
+        match (from, to) {
             (ValueType::I32, ValueType::I64) => self.body.byte(I64_EXTEND_I32_U),
+            (ValueType::I64, ValueType::I32) => self.body.byte(I32_WRAP_I64),
+            (ValueType::I32, ValueType::F64) => {
+                self.body.byte(I64_EXTEND_I32_U);
+                self.body.byte(F64_REINTERPRET_I64);
+            }
+            (ValueType::I64, ValueType::F64) => self.body.byte(F64_REINTERPRET_I64),
             _ => {}
         }
-        self.set(value);
     }
 
     fn push(&mut self, value: ValueId) {
@@ -1604,6 +1668,7 @@ impl Lowering<'_> {
             }
             Source::Local(index) => index,
             Source::Wide(local) => self.frame.words + local,
+            Source::Double(local) => self.frame.words + self.frame.wides + local,
         };
         // The value set by the instruction just written would still be on
         // the stack if the set had left it there.
@@ -1624,6 +1689,7 @@ impl Lowering<'_> {
         let index = match self.plan.source[value.index()] {
             Source::Local(index) => index,
             Source::Wide(local) => self.frame.words + local,
+            Source::Double(local) => self.frame.words + self.frame.wides + local,
             Source::Const(_) | Source::Addr(_) => panic!("a computed value needs a local"),
         };
         let start = self.body.len();
@@ -1663,7 +1729,7 @@ impl Lowering<'_> {
             })
             .map_or(0, |at| len32(at + 1));
         // The `i64` locals are numbered after every planned `i32` one.
-        let named = if self.frame.wides > 0 {
+        let named = if self.frame.wides + self.frame.doubles > 0 {
             self.frame.words
         } else {
             named
@@ -1689,7 +1755,7 @@ impl Lowering<'_> {
                 Some(u32::try_from(value).expect("the value must fit in a target word"))
             }
             Source::Addr(data) => Some(self.address(data)),
-            Source::Local(_) | Source::Wide(_) => None,
+            Source::Local(_) | Source::Wide(_) | Source::Double(_) => None,
         }
     }
 
@@ -1754,6 +1820,10 @@ impl Lowering<'_> {
             ValueType::I64 => {
                 self.body.byte(I64_CONST);
                 self.body.sleb64(number.cast_signed());
+            }
+            ValueType::F64 => {
+                self.body.byte(F64_CONST);
+                self.body.le64(number);
             }
         }
     }

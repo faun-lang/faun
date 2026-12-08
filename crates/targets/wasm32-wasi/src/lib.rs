@@ -14,6 +14,7 @@ use faun_core::targets::{Target, write_image};
 
 const I32: u8 = 0x7F;
 const I64: u8 = 0x7E;
+const F64: u8 = 0x7C;
 const FUNC_TYPE: u8 = 0x60;
 const I32_CONST: u8 = 0x41;
 const CALL: u8 = 0x10;
@@ -85,7 +86,9 @@ struct Body {
     params: Vec<u8>,
     returns: Vec<u8>,
     locals: u32,
-    /// `i64` locals, numbered after the `i32` ones.
+    /// `i64` locals, numbered after the `i32` ones, and `f64` locals after
+    /// those.
     wides: u32,
+    doubles: u32,
     code: Vec<u8>,
 }
