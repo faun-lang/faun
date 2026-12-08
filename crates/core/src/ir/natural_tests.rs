@@ -1214,7 +1214,7 @@ fn block_grows_over_the_whole_free_block_after_it() {
             let front = block_of(b, allocate, half, word);
             let grown = [2 * half + 1, 2 * half - 1].map(|words| {
                 let bytes = b.constant(WORD, (words - 3) * word);
-                b.call_one(extend, &[front, bytes])
+                extended(b, extend, front, bytes)
             });
             let one = b.constant(WORD, 1);
             let past = b.binary(Binary::Sub, one, grown[0]);
@@ -1242,9 +1242,9 @@ fn block_held_twice_is_not_grown() {
             let block = block_of(b, allocate, 40, word);
             let bytes = b.constant(WORD, (50 - 3) * word);
             b.call(lib.retain, &[block]);
-            let shared = b.call_one(extend, &[block, bytes]);
+            let shared = extended(b, extend, block, bytes);
             b.call(lib.release, &[block]);
-            let alone = b.call_one(extend, &[block, bytes]);
+            let alone = extended(b, extend, block, bytes);
             b.call(lib.release, &[block]);
             let one = b.constant(WORD, 1);
             let not_shared = b.binary(Binary::Sub, one, shared);
@@ -1524,6 +1524,14 @@ fn share_word_0(b: &mut Builder<'_>, block: ValueId, beside: u64) {
     b.store(super::Width::Word, block, super::Offset::Words(0), shared);
 }
 
+/// One where `nat.extend` grew `block` to hold `bytes`, and zero where not.
+fn extended(b: &mut Builder<'_>, extend: FunctionId, block: ValueId, bytes: ValueId) -> ValueId {
+    let at = b.call_one(extend, &[block, bytes]);
+    let block = b.convert(WORD, block);
+    let same = b.compare(Relation::Equal, at, block);
+    b.convert(WORD, same)
+}
+
 fn all(b: &mut Builder<'_>, facts: &[ValueId]) -> ValueId {
     let mut every = b.constant(WORD, 1);
     for &fact in facts {
@@ -1750,4 +1758,50 @@ fn claimed_at_the_end(conf: Config, kept: usize) -> Option<usize> {
     });
     let ObservedRun { evaluation, .. } = run(&p, fixture.entry, &[], conf.word_bits);
     natural::live_objects(&p, &evaluation)
+}
+
+fn mapped_heap() -> Config {
+    Config {
+        heap: natural::Heap::Mapped { first_bytes: 4096 },
+        ..growing_heap(64)
+    }
+}
+
+/// A block too large for the heap is a mapping of its own: grown, it keeps
+/// what it holds wherever it moves, and its last release unmaps it.
+#[test]
+fn large_block_is_mapped_grown_and_unmapped() {
+    let (mut p, lib, allocate) = allocating(mapped_heap());
+    let extend = lib.define_extend(&mut p).unwrap();
+    let check = p.declare("check", &[], &[WORD]);
+    p.define(check, |b, _| {
+        let bytes = b.constant(WORD, 200_000);
+        let block = b.call_one(allocate, &[bytes]);
+        let seven = b.constant(WORD, 7);
+        b.store(super::Width::Word, block, super::Offset::Words(3), seven);
+        let more = b.constant(WORD, 1 << 20);
+        let grown = b.call_one(extend, &[block, more]);
+        let moved = b.convert(Class::Address, grown);
+        let kept = b.load(super::Width::Word, moved, super::Offset::Words(3));
+        b.call(lib.release, &[moved]);
+        b.ret(&[kept]);
+    });
+    let ObservedRun { evaluation, .. } = run(&p, check, &[], 64);
+    assert_eq!(evaluation.returned().unwrap(), [BigUint::from(7u8)]);
+    assert!(evaluation.mappings.is_empty());
+}
+
+/// A block a page short of a mapping's least size lies in the heap.
+#[test]
+fn block_below_a_mapping_lies_in_the_heap() {
+    let (mut p, _, allocate) = allocating(mapped_heap());
+    let check = p.declare("check", &[], &[WORD]);
+    p.define(check, |b, _| {
+        let bytes = b.constant(WORD, 124 * 1024);
+        b.call_one(allocate, &[bytes]);
+        let one = b.constant(WORD, 1);
+        b.ret(&[one]);
+    });
+    let ObservedRun { evaluation, .. } = run(&p, check, &[], 64);
+    assert!(evaluation.mappings.is_empty());
 }

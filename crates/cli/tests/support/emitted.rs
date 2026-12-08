@@ -77,6 +77,13 @@ impl Emitted {
         Self { functions }
     }
 
+    /// Whether a function named `name` is emitted.
+    pub(crate) fn has(&self, name: &str) -> bool {
+        self.functions
+            .iter()
+            .any(|function| function.name() == name)
+    }
+
     /// The one function named `name`.
     ///
     /// # Panics
