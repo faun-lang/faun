@@ -354,3 +354,4 @@ series	idea	score	speed	memory	size	small	compile	worst	verdict	report
 18	Share a costly calculation past a branch and with the region around	0.99952	0.99981	0.99996	0.99886	0.99931	1.00000	1.00325	better	20261208T051102Z-eval-3e2f1ced-vs-6527a802.json
 18	Merge branches on one condition past calculations between them	1.00000	0.99992	1.00000	1.00008	0.99996	1.00000	1.00792	better	20261208T051927Z-eval-34f39260-vs-3e2f1ced.json
 18	Compute a remainder from the quotient beside it	0.99999	0.99994	1.00000	1.00000	1.00000	1.00000	0.99854	better	20261208T053052Z-eval-b3376767-vs-34f39260.json
+18	Test a tag where it is on x86-64, without a copy	0.99868	0.99556	0.99999	0.99878	0.99987	1.00000	0.99999	better	20261208T060322Z-eval-73932bee-vs-f3a027ab.json
