@@ -235,6 +235,31 @@ pub fn zero_conversion() -> Program {
     program
 }
 
+/// A division and a remainder by zero, the divisor a call's second result.
+///
+/// A target that marks a call's later results by their place must not read
+/// that place as the number, or it divides with no guard for zero.
+#[must_use]
+pub fn divides_by_a_later_call_result() -> Program {
+    let (mut program, main) = Program::new("main");
+    let pair = program.declare("pair", &[Class::Word], &[Class::Word, Class::Word]);
+    program.define(pair, |b, args| b.ret(&[args[0], args[0]]));
+    program.define(main, |b, _| {
+        let zero = b.constant(Class::Word, 0);
+        let divisor = b.call(pair, &[zero])[1];
+        let seven = b.constant(Class::Word, 7);
+        let remainder = b.binary(Binary::Mod, seven, divisor);
+        let quotient = b.binary(Binary::Div, seven, divisor);
+        let kept = b.compare(Relation::Equal, remainder, seven);
+        let zeroed = b.compare(Relation::Equal, quotient, zero);
+        let passed = b.binary(Binary::Add, kept, zeroed);
+        let count = b.constant(Class::Word, 2);
+        let failures = b.binary(Binary::Sub, count, passed);
+        b.ret(&[failures]);
+    });
+    program
+}
+
 /// Sums of two constants, one of them zero, each read after it is computed.
 ///
 /// A target may give such a sum no instruction of its own, and must still

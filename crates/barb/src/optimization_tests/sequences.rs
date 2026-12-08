@@ -1066,6 +1066,74 @@ fn stops_joined_list_search_at_match() {
     assert_eq!(run(&p, some, args, &mut vec![]), Value(w.true_, vec![]));
 }
 
+/// `grown(n)`: at zero `[0]`; past it what `grown` answers one lower,
+/// followed by its own first element, so the join's first half is also
+/// matched on.
+fn declare_grown(p: &mut Program, w: &Walks) -> FnId {
+    let join = crate::sequence::write_prepend(p, w.list, w.reverse);
+    let grown = p.declare("grown", &[w.nat], w.list);
+    p.define(grown, |b, args| {
+        b.match_(args[0], w.nat, |b, ctor, fields| {
+            let empty = b.con(w.nil, &[]);
+            if ctor == w.zero {
+                let zero = b.con(w.zero, &[]);
+                b.con(w.cons, &[zero, empty])
+            } else {
+                let lower = b.call(grown, &[fields[0]]);
+                let first = b.match_(lower, w.list, |b, ctor, fields| {
+                    if ctor == w.nil {
+                        b.con(w.zero, &[])
+                    } else {
+                        fields[0]
+                    }
+                });
+                let after = b.con(w.cons, &[first, empty]);
+                b.call(join, &[lower, after])
+            }
+        })
+    });
+    grown
+}
+
+/// A search of `grown` is still pushed into the join, and the copy searches
+/// the first half's list where the match reads it, not the search's answer.
+#[test]
+fn searches_joined_half_read_elsewhere_as_list() {
+    let (mut p, w) = walks();
+    let grown = declare_grown(&mut p, &w);
+    let any = any_from(&mut p, &w);
+    let some = p.declare("some_grown", &[w.nat, w.nat], w.bool_);
+    p.define(some, |b, args| {
+        let all = b.call(grown, &[args[0]]);
+        b.call(any, &[all, args[1]])
+    });
+    crate::fixture::enter(&mut p, &[some]);
+    validate(&p).unwrap();
+    let original = p.clone();
+    crate::head::heads(&mut p);
+    validate(&p).unwrap();
+    assert!(
+        callees(&p, some)
+            .iter()
+            .any(|&id| p.name(p.function(id).name) == "grown+any_from"),
+        "{}",
+        p.render()
+    );
+    let nat = |program: &Program, n| crate::tests::nat(program, w.nat, n);
+    for depth in 0..4 {
+        for bound in [0, 1] {
+            let args = vec![nat(&original, depth), nat(&original, bound)];
+            let expected = run(&original, some, args.clone(), &mut vec![]);
+            assert_eq!(
+                run(&p, some, args, &mut vec![]),
+                expected,
+                "{depth} {bound}\n{}",
+                p.render()
+            );
+        }
+    }
+}
+
 #[test]
 fn short_reversal_preserves_sharing_and_effects() {
     let (mut p, w) = walks();

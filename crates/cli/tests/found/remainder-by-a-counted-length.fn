@@ -1,0 +1,16 @@
+# A remainder by a list's length, zero at size 0, read in a fold: the length
+# came back as a call's second result, x86-64 read its place as the number,
+# took it as nonzero and divided with no guard, and the program died of SIGFPE.
+package {}
+
+import std.host {Host}
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  v105 = (n % List.range(n).len())
+  v147 = List.range(n).fold_right(Ok(U32.wrap(0)), |x159, a158| Ok(List.range(v105).map(|x163| U32.wrap(0)).find(|x164| True).ok_or(U32.wrap(0))))
+  p2 = v147
+  host.println!("${p2}")
+  host.exit!(0)
+)

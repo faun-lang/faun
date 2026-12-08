@@ -1,0 +1,27 @@
+# A list both matched on and joined, read by `all`: the copy that stops
+# at the first half's answer read that answer where the match wanted the
+# list, so every build panicked "sequence representation must be a buffer,
+# start offset and length", and Barb's evaluator "an exhaustive match" where
+# the tree was a constant. Seed 447.
+package {}
+
+import std.host {Host}
+
+T1 : [A1, D1(T1)]
+
+h2 : (T1) -> List(Nat)
+h2(A1) -> []
+h2(D1(f)) -> (
+    r = h2(f)
+    r.concat([(r is (
+      [h, *t] if False then 0
+      _ then 0
+    ))])
+  )
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  host.println!("${h2(if n > 3 then D1(A1) else A1).all(|x| False)}")
+  host.exit!(0)
+)

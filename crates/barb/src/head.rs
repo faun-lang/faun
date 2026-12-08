@@ -751,18 +751,14 @@ impl Rewrite<'_> {
             let level = base + at;
             let value = if !firsts.contains(&level) {
                 UNREAD
-            } else if level == first.0.index() {
-                self.rewrite_result(program, head, binding, &locals, first_once, scope)
+            } else if level == first.0.index() && matches!(first_once, UseCount::Once) {
+                self.headed_expr(program, head, binding, &locals, scope)
             } else {
                 self.copied(program, binding, &locals, scope)
             };
             locals.push(value);
         }
-        let tried = if first.0.index() < base {
-            leaf(program, head, locals[first.0.index()], scope)
-        } else {
-            locals[first.0.index()]
-        };
+        let tried = read(program, head, locals[first.0.index()], first_once, scope);
         let after = scope.level + program.fields(head.nothing).len();
         let otherwise = self.otherwise(
             program,
@@ -805,35 +801,14 @@ impl Rewrite<'_> {
             // An arm can bind levels that belong to later locals in the
             // enclosing body.
             let before = &locals[..level];
-            locals[level] = if level == then.0.index() {
-                self.rewrite_result(program, head, binding, before, use_count, &mut scope)
+            locals[level] = if level == then.0.index() && matches!(use_count, UseCount::Once) {
+                self.headed_expr(program, head, binding, before, &mut scope)
             } else {
                 self.copied(program, binding, before, &mut scope)
             };
         }
-        let result = if then.0.index() < base {
-            leaf(program, head, locals[then.0.index()], &mut scope)
-        } else {
-            locals[then.0.index()]
-        };
+        let result = read(program, head, locals[then.0.index()], use_count, &mut scope);
         copy::close(program, scope, result)
-    }
-
-    fn rewrite_result(
-        &self,
-        program: &mut Program,
-        head: &Head,
-        id: ExprId,
-        locals: &[Atom],
-        use_count: UseCount,
-        scope: &mut Scope,
-    ) -> Atom {
-        if matches!(use_count, UseCount::Once) {
-            self.headed_expr(program, head, id, locals, scope)
-        } else {
-            let value = self.copied(program, id, locals, scope);
-            leaf(program, head, value, scope)
-        }
     }
 
     fn headed_expr(
@@ -878,6 +853,22 @@ impl Rewrite<'_> {
     ) -> Atom {
         let mut redirect = self.redirect();
         copy::expr(program, id, locals, scope, Some(&mut redirect))
+    }
+}
+
+/// What the reader makes of one half of a join. A half read only by the
+/// join is already the reader's result; one read elsewhere too stays the
+/// list those reads take, and the reader walks it here.
+fn read(
+    program: &mut Program,
+    head: &Head,
+    half: Atom,
+    reads: UseCount,
+    scope: &mut Scope,
+) -> Atom {
+    match reads {
+        UseCount::Once => half,
+        UseCount::Other => leaf(program, head, half, scope),
     }
 }
 
