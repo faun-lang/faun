@@ -301,12 +301,11 @@ fn fitted<T: Target + ?Sized>(
 ) -> Result<Program, String> {
     let [shifts, split, fit, merge, comparisons, ..] = PREPARATION_PASSES;
     crate::ir::validate_between_passes(program)?;
-    let register_shifts = if target.shifts_by_register() {
-        RegisterShifts::Supported
-    } else {
-        RegisterShifts::Unavailable
+    let layout = Layout {
+        word_bits: target.word(),
     };
-    let program = crate::ir::expand_shifts(program, target.word(), register_shifts);
+    accepts_layout(target.name(), layout, program)?;
+    let program = crate::ir::expand_shifts(program, target.word(), register_shifts(target));
     watch(shifts, &program);
     let program = crate::ir::split(&program, target.word());
     watch(split, &program);
@@ -319,6 +318,14 @@ fn fitted<T: Target + ?Sized>(
     let program = crate::ir::lower_word_comparisons(&program, target.word()).unwrap_or(program);
     watch(comparisons, &program);
     Ok(program)
+}
+
+fn register_shifts(target: &(impl Target + ?Sized)) -> RegisterShifts {
+    if target.shifts_by_register() {
+        RegisterShifts::Supported
+    } else {
+        RegisterShifts::Unavailable
+    }
 }
 
 fn accepts_op<T: Target + ?Sized>(

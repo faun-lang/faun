@@ -783,7 +783,7 @@ impl Lowering<'_> {
 /// A constructor is held as its place, so only a number past those named
 /// is anything but what was passed.
 fn converted_tag(
-    word: crate::ir::arithmetic::WordWidth,
+    word: crate::ir::WordWidth,
     b: &mut Builder,
     conversion: barb::TagConversion,
     passed: ValueId,

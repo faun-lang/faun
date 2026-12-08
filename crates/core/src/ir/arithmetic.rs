@@ -1,25 +1,11 @@
 //! Preserve arithmetic and its range-selected classes until target selection.
 
-use super::{Binary, Builder, Class, Relation, ValueId};
+use super::{Binary, Builder, Class, Relation, ValueId, WordWidth};
 use barb::Operation;
 
-/// The width of a target's word, which decides where arithmetic is evaluated.
-///
-/// A class is chosen before anything is split into words, and a bounded
-/// number may be wider than a word. Evaluated at a word, a sum of one and a
-/// word would lose what the word does not hold.
-#[derive(Clone, Copy)]
-pub(super) struct WordWidth {
-    bits: u16,
-}
-
 impl WordWidth {
-    pub(super) const fn new(bits: u16) -> Self {
-        Self { bits }
-    }
-
     fn is_wider(self, bounds: barb::Bounds) -> bool {
-        bounds.width().is_some_and(|bits| bits > self.bits)
+        bounds.width().is_some_and(|bits| bits > self.bits())
     }
 
     /// The class of a slot or a join that receives either of two values.

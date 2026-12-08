@@ -39,7 +39,7 @@ fn plans_tag_suffix_joins_in_one_visit() {
             },
         });
         let mut visits = 0;
-        let word = crate::ir::arithmetic::WordWidth::new(64);
+        let word = crate::ir::WordWidth::new(64);
         let plan = tag_plan(word, arms, |body| {
             visits += 1;
             expected[body.tail.index()]

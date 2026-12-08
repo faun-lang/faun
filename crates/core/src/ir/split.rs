@@ -43,8 +43,19 @@ const LONGEST_DIVIDED_BY_BITS: u16 = 16;
 
 /// Rebuild `source` so that nothing is held wider than a word of
 /// `word_bits`. A program with nothing that wide is returned as it stands.
+///
+/// # Panics
+/// If `source` was lowered for another word.
 #[must_use]
 pub fn split(source: &Program, word_bits: u16) -> Program {
+    let mut split = words_of(source, word_bits);
+    split
+        .bind_word(super::WordWidth::new(word_bits))
+        .unwrap_or_else(|error| panic!("split for another target: {error}"));
+    split
+}
+
+fn words_of(source: &Program, word_bits: u16) -> Program {
     let widths = Widths { word_bits };
     let wide = |class: &Class| widths.words(*class) > 1;
     if !source.classes.iter().any(wide) && !source.signature.iter().any(wide) {

@@ -68,10 +68,7 @@ pub fn lower(optimized: &barb::Optimized, routines: &Routines) -> Result<Program
     let facts = optimized.facts();
     let entry = program.entry();
     let demand = Demand::discover(program, facts, routines, entry)?;
-    let params = demand.named_params(entry);
-    let borrowed = borrow_parameters(&params);
-    let (mut machine, main) =
-        Program::new_with_params(program.name(program.function(entry).name), &borrowed);
+    let (mut machine, main) = entry_program(program, &demand, routines)?;
     let entry_ids = FunctionIds {
         source: entry,
         machine: main,
@@ -105,6 +102,21 @@ pub fn lower(optimized: &barb::Optimized, routines: &Routines) -> Result<Program
     }
     validate_between_passes(&machine)?;
     Ok(constant_calls::replace_constant_calls(&machine))
+}
+
+/// A machine program holding the entry, for the target `routines` are of.
+fn entry_program(
+    program: &barb::Program,
+    demand: &Demand,
+    routines: &Routines,
+) -> Result<(Program, FunctionId), String> {
+    let entry = program.entry();
+    let params = demand.named_params(entry);
+    let borrowed = borrow_parameters(&params);
+    let (mut machine, main) =
+        Program::new_with_params(program.name(program.function(entry).name), &borrowed);
+    machine.bind_word(super::WordWidth::new(routines.word()))?;
+    Ok((machine, main))
 }
 
 /// A routine that only computes, so a call nothing reads can go.
@@ -696,7 +708,7 @@ fn met(b: &mut super::Builder, arg: ValueId, required: Class) -> ValueId {
 
 /// Arms that return a value agree on its type.
 fn widest(
-    word: super::arithmetic::WordWidth,
+    word: super::WordWidth,
     lowered: ReturnValue<Carried>,
     other: ReturnValue<Carried>,
 ) -> ReturnValue<Carried> {
@@ -719,7 +731,7 @@ struct TagArm {
 // Returning arms of a well-typed match agree on whether they carry a value.
 // Keeping each suffix width preserves narrower joins.
 fn tag_plan(
-    word: super::arithmetic::WordWidth,
+    word: super::WordWidth,
     arms: impl Iterator<Item = barb::Arm>,
     mut result: impl FnMut(barb::Body) -> ReturnValue<Carried>,
 ) -> Vec<TagArm> {
@@ -859,9 +871,9 @@ struct Lowering<'a> {
 type Locals = [Option<LoweredValue>];
 
 impl Lowering<'_> {
-    fn arithmetic(&self) -> super::arithmetic::WordWidth {
+    fn arithmetic(&self) -> super::WordWidth {
         let bits = u16::try_from(self.word_bytes * 8).expect("a word's width");
-        super::arithmetic::WordWidth::new(bits)
+        super::WordWidth::new(bits)
     }
 
     /// Two scalar values with the same type may use different widths.

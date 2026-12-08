@@ -12,6 +12,9 @@ use barb::index::{Pool, append_range};
 #[derive(Clone, Debug, Default)]
 pub struct Program {
     pub(super) layout: Option<super::Layout>,
+    /// The target's word, from lowering for one target on; none for a
+    /// program built for every target.
+    pub(super) word: Option<super::WordWidth>,
     /// Narrow targets may support cells without the natural runtime.
     pub(super) runtime_cells: bool,
     pub(super) runtime_naturals: bool,
@@ -58,18 +61,49 @@ impl Program {
         self.layout
     }
 
+    /// The word of the target this program was lowered for, or for one built
+    /// for every target the narrowest any target has.
+    #[must_use]
+    pub fn word(&self) -> super::WordWidth {
+        self.word.unwrap_or(super::WordWidth::NARROWEST)
+    }
+
+    /// Say that the program's classes were chosen for a word of `word`.
+    ///
+    /// # Errors
+    /// If they were chosen for another.
+    pub(crate) fn bind_word(&mut self, word: super::WordWidth) -> Result<(), String> {
+        if let Some(expected) = self.word
+            && expected != word
+        {
+            return Err(format!(
+                "program was lowered for a {} bit word, not {}",
+                expected.bits(),
+                word.bits()
+            ));
+        }
+        self.word = Some(word);
+        Ok(())
+    }
+
     /// Targets may need to distinguish natural object addresses from scalars.
     #[must_use]
     pub const fn has_runtime_naturals(&self) -> bool {
         self.runtime_naturals
     }
 
-    /// Check that the target can read serialized data.
+    /// Check that the target can read serialized data, and holds numbers in
+    /// the word the program was lowered for.
     ///
     /// # Errors
-    /// If the target layout differs from the layout already bound.
+    /// If the target layout differs from the layout or the word already bound.
     pub fn check_layout(&self, actual: super::Layout) -> Result<(), String> {
-        if let Some(expected) = self.layout
+        let expected = self.layout.or_else(|| {
+            self.word.map(|word| super::Layout {
+                word_bits: word.bits(),
+            })
+        });
+        if let Some(expected) = expected
             && expected != actual
         {
             return Err(format!(
@@ -81,6 +115,7 @@ impl Program {
 
     pub(crate) fn bind_layout(&mut self, layout: super::Layout) -> Result<(), String> {
         self.check_layout(layout)?;
+        self.bind_word(super::WordWidth::new(layout.word_bits))?;
         self.layout = Some(layout);
         Ok(())
     }

@@ -624,6 +624,32 @@ impl Class {
     }
 }
 
+/// The width of a target's word, which decides where arithmetic is evaluated.
+///
+/// A class is chosen before anything is split into words, and a bounded
+/// number may be wider than a word. Evaluated at a word, a sum of one and a
+/// word would lose what the word does not hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WordWidth {
+    bits: u16,
+}
+
+impl WordWidth {
+    /// The narrowest word of any target, at which a program built for every
+    /// target is read.
+    pub const NARROWEST: Self = Self { bits: 16 };
+
+    #[must_use]
+    pub const fn new(bits: u16) -> Self {
+        Self { bits }
+    }
+
+    #[must_use]
+    pub const fn bits(self) -> u16 {
+        self.bits
+    }
+}
+
 /// Builders can specify constants outside their class’s range.
 #[must_use]
 pub(super) fn wrap(class: Class, value: u64) -> u64 {

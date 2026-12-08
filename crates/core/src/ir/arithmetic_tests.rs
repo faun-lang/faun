@@ -202,7 +202,7 @@ fn evaluates_word_with_wider_number_at_the_wider() {
     use super::split_tests::{Signature, pairs, program, same};
     let wide = Class::fixed(40);
     for word_bits in [16, 32] {
-        let arithmetic = arithmetic::WordWidth::new(word_bits);
+        let arithmetic = WordWidth::new(word_bits);
         for (op, result) in [
             (barb::Operation::Add, Class::fixed(41)),
             (barb::Operation::Mul, Class::fixed(56)),
@@ -235,7 +235,7 @@ fn evaluates_word_with_wider_number_at_the_wider() {
 fn joins_word_with_wider_number_at_the_wider() {
     let zero = Class::Bounded(barb::Bounds::at(0));
     for word_bits in [16, 32] {
-        let word = arithmetic::WordWidth::new(word_bits);
+        let word = WordWidth::new(word_bits);
         let below = Class::fixed(word_bits - 1);
         let above = Class::fixed(word_bits + 1);
         for (a, b, joined) in [
@@ -253,7 +253,7 @@ fn joins_word_with_wider_number_at_the_wider() {
             assert_eq!(word.widest(b, a), joined, "{word_bits}: {b:?}, {a:?}");
         }
     }
-    let word = arithmetic::WordWidth::new(64);
+    let word = WordWidth::new(64);
     assert_eq!(word.widest(Class::Word, Class::fixed(64)), Class::Word);
 }
 
@@ -264,7 +264,7 @@ fn keeps_wider_number_joined_or_compared_with_word() {
     use super::split_tests::{Signature, pairs, program, same};
     let wide = Class::fixed(40);
     for word_bits in [16, 32] {
-        let arithmetic = arithmetic::WordWidth::new(word_bits);
+        let arithmetic = WordWidth::new(word_bits);
         let joined = arithmetic.widest(Class::Word, wide);
         for params in [[wide, Class::Word], [Class::Word, wide]] {
             let results = [joined, joined, wide];
