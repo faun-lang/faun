@@ -1,0 +1,14 @@
+# `1 >> n` was given the class of its dividend, one, so a remainder by it
+# was taken to be by one: at size 1, x86-64, wasm32 and the scheduled
+# interpreter printed 0 for `1 % 0`, which is 1.
+package {}
+
+import std.host {Host}
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  t = n % (1 >> n)
+  host.println!("${t}")
+  host.exit!(0)
+)
