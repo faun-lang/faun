@@ -9,19 +9,21 @@ use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
 use super::numeric::{
-    Block, Call, CallRecognition, Evaluation, Field, FieldBinding, Kind, Numeric, ParameterTest,
-    SlotBounds, Term, Test,
+    Block, Call, CallRecognition, Evaluation, Field, FieldBinding, Function, Kind, Numeric,
+    ParameterTest, SlotBounds, Term, Test,
 };
 use super::octagon::{Bound, Constraint, Domain, INFINITE, Sign, node};
 use super::packs::{Layout, LayoutContext, PackPosition, Recursion};
 use crate::Bounds;
 
 mod state;
+mod steps;
 #[cfg(test)]
 pub(super) mod tests;
 mod walk;
 
 use state::{Record, Shape, State};
+use steps::{Loop, Passed};
 use walk::walk;
 
 const WIDEN: usize = 8;
@@ -88,7 +90,7 @@ struct NotSettled;
 /// stopping [`WIDENED_WALKS`] times as many after that.
 fn solve_within<D: Domain>(numeric: &Numeric, walks: usize) -> Result<Solution, NotSettled> {
     let plan = Plan::<D>::new(numeric);
-    let mut stored = Propagation::<D>::start(numeric);
+    let mut stored = Propagation::<D>::start(numeric, &plan);
     stored.grown.patience = walks;
     climb(numeric, &plan, &mut stored)?;
 
@@ -385,6 +387,8 @@ struct Plan<D> {
     /// See `walk::FunctionWalk::try_specialize_call`.
     counts_down: Vec<Vec<usize>>,
     reads: Vec<Reads>,
+    /// Where a definition steps its parameters, their closed forms.
+    loops: Vec<Option<Loop>>,
     /// Cached narrowing results require unchanged dependencies.
     walked: RefCell<Vec<Option<CachedWalk<D>>>>,
     specialized_sites: RefCell<Vec<bool>>,
@@ -527,6 +531,24 @@ impl<D: Domain> Plan<D> {
             each.sort_unstable();
             each.dedup();
         }
+        let caps = steps::Caps {
+            pushed: numeric.pushed,
+            length: numeric.length,
+        };
+        // The interval solve only picks field widths. There the closed forms'
+        // tighter bounds made callers climb longer than they saved: png took
+        // 0.7% longer to build, for images 0.4% smaller.
+        let loops = numeric
+            .functions
+            .iter()
+            .enumerate()
+            .map(|(at, function)| match &function.evaluation {
+                Evaluation::Body(body) if relates => {
+                    steps::stepped(body, at, function.counts.len(), caps)
+                }
+                _ => None,
+            })
+            .collect();
         let goes_round = rounds
             .iter()
             .map(|members| members.iter().any(|id| recursive[id.index()]))
@@ -539,6 +561,7 @@ impl<D: Domain> Plan<D> {
             readers,
             counts_down,
             reads,
+            loops,
             walked: RefCell::new(vec![None; count]),
             specialized_sites: RefCell::new(vec![false; numeric.terms]),
             kept: RefCell::new(vec![Vec::new(); count]),
@@ -920,6 +943,18 @@ impl Entry {
         grew
     }
 
+    /// What a definition is passed before any call, where it is the entry.
+    fn start(function: &Function, stepping: Option<&Loop>) -> Self {
+        let mut stored = Self::new(function.counts.len());
+        if let Some(inputs) = &function.entry_inputs {
+            let passed = Passed::new(stepping, false, inputs);
+            for (at, &bounds) in inputs.iter().enumerate() {
+                stored.values[at] = Some(passed.value(at, bounds));
+            }
+        }
+        stored
+    }
+
     fn relation(&self, from: usize, to: usize) -> Bound {
         self.relations[from * self.side + to]
     }
@@ -928,21 +963,30 @@ impl Entry {
         &mut self,
         inputs: &CallInputs<D>,
         widen: Option<&Thresholds>,
+        stepping: Option<&Loop>,
     ) -> bool {
-        self.merge_inputs_with_limits(inputs, widen, &[])
+        self.merge_inputs_with_limits(inputs, widen, &[], stepping)
     }
 
     /// Widening uses the smallest threshold that the bound has not passed.
+    /// Into a definition that steps its parameters, a call from outside
+    /// passes the closed form of what it passes, and a call to itself
+    /// passes nothing of what the closed form bounds.
     fn merge_inputs_with_limits<D: Domain>(
         &mut self,
         inputs: &CallInputs<D>,
         widen: Option<&Thresholds>,
         stops: &[Vec<Bound>],
+        stepping: Option<&Loop>,
     ) -> bool {
+        let passed = Passed::new(stepping, inputs.from_itself, &inputs.values);
         let mut grew = false;
         for (at, (stored, &found)) in self.values.iter_mut().zip(&inputs.values).enumerate() {
+            if passed.skips(at) {
+                continue;
+            }
             let stops = stops.get(at).map_or(&[][..], Vec::as_slice);
-            grew |= settle_stopping(stored, found, widen, stops);
+            grew |= settle_stopping(stored, passed.value(at, found), widen, stops);
         }
         for ((stored, found), value) in self
             .records
@@ -954,19 +998,33 @@ impl Entry {
                 grew |= stored.take(found.as_ref(), widen);
             }
         }
+        grew | self.merge_relations(inputs, widen, &passed)
+    }
+
+    fn merge_relations<D: Domain>(
+        &mut self,
+        inputs: &CallInputs<D>,
+        widen: Option<&Thresholds>,
+        passed: &Passed<'_>,
+    ) -> bool {
         let Some(relations) = &inputs.relations else {
-            return grew;
+            return false;
         };
         if self.side == 0 {
-            return grew;
+            return false;
         }
+        let mut grew = false;
         for from in 0..self.side {
             for to in 0..self.side {
                 let (x, y) = (from / 2, to / 2);
-                if x == y || inputs.unknown[x] || inputs.unknown[y] {
+                if x == y
+                    || inputs.unknown[x]
+                    || inputs.unknown[y]
+                    || passed.skips(x) && passed.skips(y)
+                {
                     continue;
                 }
-                let found = relations.get(from, to);
+                let found = passed.relation(from, to, relations.get(from, to));
                 let stored = &mut self.relations[from * self.side + to];
                 if *stored == UNSAID {
                     grew |= found != UNSAID;
@@ -989,6 +1047,8 @@ struct CallInputs<D> {
     relations: Option<D>,
     /// Unknown arguments contribute no relations.
     unknown: Vec<bool>,
+    /// A call a definition walked from its entry makes to itself.
+    from_itself: bool,
 }
 
 /// What the walk has evaluated so far.
@@ -1180,20 +1240,13 @@ const fn count(grown: &mut Grown, sweep: usize, round: Option<Round>) {
 }
 
 impl<D: Domain> Propagation<D> {
-    fn start(numeric: &Numeric) -> Self {
+    fn start(numeric: &Numeric, plan: &Plan<D>) -> Self {
         let count = numeric.functions.len();
         let entries = numeric
             .functions
             .iter()
-            .map(|function| {
-                let mut stored = Entry::new(function.counts.len());
-                if let Some(inputs) = &function.entry_inputs {
-                    for (at, &bounds) in inputs.iter().enumerate() {
-                        stored.values[at] = Some(bounds);
-                    }
-                }
-                stored
-            })
+            .zip(&plan.loops)
+            .map(|(function, stepping)| Entry::start(function, stepping.as_ref()))
             .collect();
         let mut fields = vec![None; numeric.slots];
         for &SlotBounds { slot, bounds } in &numeric.outside {
@@ -1264,7 +1317,7 @@ impl<D: Domain> Propagation<D> {
         let passed = found.calls.iter().all(|call| {
             let entry = &self.entries[call.callee];
             let mut merged = entry.clone();
-            !merged.merge_inputs(&call.inputs, None)
+            !merged.merge_inputs(&call.inputs, None, plan.loops[call.callee].as_ref())
                 || starts_alike::<D>(&plan.layouts[call.callee], entry, &merged)
         });
         let built = found.built.iter().all(|built| {
@@ -1307,7 +1360,12 @@ impl<D: Domain> Propagation<D> {
             let wide = (phase == Phase::Widening && self.grown.wide(GrowthKey::Entry(called)))
                 .then_some(&plan.thresholds);
             let stops = plan.thresholds.tested(called);
-            if self.entries[called].merge_inputs_with_limits(&inputs, wide, stops) {
+            if self.entries[called].merge_inputs_with_limits(
+                &inputs,
+                wide,
+                stops,
+                plan.loops[called].as_ref(),
+            ) {
                 self.grown.grew(plan, GrowthKey::Entry(called));
                 again.push(called);
             }
@@ -1373,7 +1431,7 @@ fn narrowed<D: Domain>(
     plan: &Plan<D>,
     stored: &Propagation<D>,
 ) -> Propagation<D> {
-    let mut next = Propagation::start(numeric);
+    let mut next = Propagation::start(numeric, plan);
     next.phase = stored.phase;
     for at in 0..numeric.functions.len() {
         let Some(WalkResult { computed, found }) =
