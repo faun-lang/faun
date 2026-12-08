@@ -52,6 +52,15 @@ impl SizeWord {
         )[0]
     }
 
+    /// The size of a block in use whose word 0 is `word`, read after a run.
+    #[cfg(any(test, feature = "test-support"))]
+    const fn size_of(self, word: u64) -> u64 {
+        match self {
+            Self::Shared { size } if word & 1 == 1 => word & size,
+            _ => word,
+        }
+    }
+
     /// Leave the block at `block`, which is being freed, its size alone.
     fn free(self, b: &mut Builder<'_>, block: ValueId) {
         let Self::Shared { size } = self else {
@@ -190,6 +199,7 @@ pub(super) fn growing(
     header(&mut state, 2, 1, word);
     header(&mut state, 3, size64(first_bytes), word);
     let kept_at = p.global(&state);
+    p.kept_heap = Some(KeptHeap::new(Place::Arenas { first: heap }, arena, classes));
     let grow = p.external("grow", &[W], crate::ir::Returns::Values(&[A]));
     let coalesce = coalescing(p);
     let claim = claiming(p, word);
@@ -902,4 +912,146 @@ pub(super) fn claiming(p: &mut Program, word: usize) -> FunctionId {
         b.ret(&[]);
     });
     f
+}
+
+/// Where a program's heap keeps its blocks, so that a test can count those
+/// still claimed after a run.
+#[cfg_attr(
+    not(any(test, feature = "test-support")),
+    expect(dead_code, reason = "only a test reads where the blocks are")
+)]
+#[derive(Clone, Copy, Debug)]
+pub(in crate::ir) struct KeptHeap {
+    place: Place,
+    sizes: SizeWord,
+    word: usize,
+    /// The count of an object no release frees.
+    immortal: u64,
+    /// The count of a free block on a size list, where there are lists.
+    listed: Option<u64>,
+}
+
+impl KeptHeap {
+    pub(super) fn new(place: Place, arena: Arena, classes: Option<SizeClasses>) -> Self {
+        Self {
+            place,
+            sizes: arena.sizes,
+            word: arena.word,
+            immortal: arena.max,
+            listed: classes.map(|classes| classes.listed),
+        }
+    }
+
+    /// Whether a block whose count is `count` holds a claim a release may
+    /// give up.
+    #[cfg(any(test, feature = "test-support"))]
+    fn is_claimed(self, count: u64) -> bool {
+        count != 0 && count != self.immortal && Some(count) != self.listed
+    }
+}
+
+#[cfg_attr(
+    not(any(test, feature = "test-support")),
+    expect(dead_code, reason = "only a test reads where the blocks are")
+)]
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Place {
+    /// One run in the globals, and the global whose second word is how
+    /// many bytes of it are in use.
+    Run { blocks: DataId, state: DataId },
+    /// A ring of arenas whose first, in the globals, holds no blocks.
+    Arenas { first: DataId },
+    /// Memory the target hands over, which a run does not show.
+    Target,
+}
+
+/// How many blocks of `program`'s heap hold a claim when `evaluation`
+/// ended; `None` where the heap is the target's, or reads as no heap could.
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub fn live_objects(
+    program: &Program,
+    evaluation: &crate::ir::evaluate::Evaluation,
+) -> Option<usize> {
+    let Some(kept) = program.kept_heap else {
+        return Some(0);
+    };
+    let memory = Memory {
+        globals: &evaluation.globals,
+        base: crate::ir::evaluate::globals_base(program).ok()?,
+        word: kept.word,
+    };
+    let runs = match kept.place {
+        Place::Run { blocks, state } => {
+            let start = u64::from(program.datum(blocks).start);
+            let used = memory.word(u64::from(program.datum(state).start) + size64(kept.word))?;
+            vec![(start, start + used)]
+        }
+        Place::Arenas { first } => memory.arenas(u64::from(program.datum(first).start))?,
+        Place::Target => return None,
+    };
+    runs.into_iter()
+        .map(|(start, end)| memory.claimed_blocks(start, end, kept))
+        .sum()
+}
+
+/// The globals at the end of a run, read a word at a time.
+#[cfg(any(test, feature = "test-support"))]
+struct Memory<'a> {
+    globals: &'a [u8],
+    /// The address of the first byte.
+    base: u64,
+    word: usize,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Memory<'_> {
+    /// The word `at` bytes into the globals.
+    fn word(&self, at: u64) -> Option<u64> {
+        let at = usize::try_from(at).ok()?;
+        let bytes = self.globals.get(at..at.checked_add(self.word)?)?;
+        let mut value = [0; 8];
+        value[..self.word].copy_from_slice(bytes);
+        Some(u64::from_le_bytes(value))
+    }
+
+    /// Where each arena's blocks begin and end, following the ring from
+    /// the first arena, at `first`, back to it.
+    fn arenas(&self, first: u64) -> Option<Vec<(u64, u64)>> {
+        let word = size64(self.word);
+        let mut runs = Vec::new();
+        let mut next = self.word(first)?;
+        while next != 0 {
+            let at = next.checked_sub(self.base)?;
+            let end = self.word(at + word)?;
+            runs.push((at + size64(ARENA_WORDS) * word, at + end));
+            next = self.word(at)?;
+            if runs.len() > 1 << 16 {
+                return None;
+            }
+        }
+        Some(runs)
+    }
+
+    /// How many blocks from `start` to `end` hold a claim a release may
+    /// give up: word 1 of a block is its count, zero where it is free.
+    fn claimed_blocks(&self, start: u64, end: u64, kept: KeptHeap) -> Option<usize> {
+        let word = size64(self.word);
+        let (mut at, mut claimed) = (start, 0);
+        while at < end {
+            let count = self.word(at + word)?;
+            let first = self.word(at)?;
+            let size = if count == 0 {
+                first
+            } else {
+                kept.sizes.size_of(first)
+            };
+            if size == 0 || at + size > end {
+                return None;
+            }
+            claimed += usize::from(kept.is_claimed(count));
+            at += size;
+        }
+        Some(claimed)
+    }
 }

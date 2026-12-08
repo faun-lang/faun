@@ -1455,3 +1455,57 @@ fn cell_in_a_block_left_larger_keeps_the_blocks_size() {
         returns_one(&program, check, config);
     }
 }
+
+/// Blocks given back, whether to the heap or to a size list, are not
+/// counted, and those still claimed when the program ends are.
+#[test]
+fn counts_blocks_claimed_at_the_end() {
+    let heaps = [
+        natural::Heap::Globals { bytes: 4096 },
+        natural::Heap::Requested { first_bytes: 256 },
+    ];
+    for bits in [32, 64] {
+        for heap in heaps {
+            for size_classes in [false, true] {
+                for kept in [0, 3] {
+                    let conf = Config {
+                        heap,
+                        size_classes,
+                        ..config(bits)
+                    };
+                    assert_eq!(
+                        claimed_at_the_end(conf, kept),
+                        Some(kept),
+                        "{bits} bits, {heap:?}, size lists {size_classes}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The blocks claimed when a program ends that makes 20 products and
+/// releases them, then makes `kept` more.
+fn claimed_at_the_end(conf: Config, kept: usize) -> Option<usize> {
+    let fixture = program(conf, Needs::from([Helper::Mul]));
+    let (mut p, lib) = (fixture.program, fixture.library);
+    let large = (BigUint::from(1u8) << 128usize) + BigUint::from(257u32);
+    let large = natural::constant(&mut p, conf, &large).unwrap();
+    p.define(fixture.entry, |b, _| {
+        let multiply = |b: &mut Builder<'_>| {
+            let large = Library::constant_handle(b, large);
+            b.call_one(lib.require(Helper::Mul), &[large, large])
+        };
+        repeat(b, 20, |b| {
+            let product = multiply(b);
+            lib.release_value(b, product);
+        });
+        for _ in 0..kept {
+            multiply(b);
+        }
+        let zero = b.constant(WORD, 0);
+        b.ret(&[zero]);
+    });
+    let ObservedRun { evaluation, .. } = run(&p, fixture.entry, &[], conf.word_bits);
+    natural::live_objects(&p, &evaluation)
+}
