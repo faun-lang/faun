@@ -578,6 +578,54 @@ pub(super) fn write_drop(program: &mut Program, list: TypeId, count: TypeId) -> 
     drop
 }
 
+/// The generated bodies must match the take recognizer.
+pub(super) fn write_take(
+    program: &mut Program,
+    list: TypeId,
+    count: TypeId,
+    reverse: FnId,
+) -> FnId {
+    let SequenceConstructors {
+        empty,
+        push,
+        recursive,
+    } = sequence(program, list).expect("a take is of a sequence");
+    let TypeShape::Natural { empty: zero, .. } = type_shape(program, count) else {
+        unreachable!("a take counts in a natural");
+    };
+    let onto = program.declare("take_onto", &[list, count, list], list);
+    program.define(onto, |b, args| {
+        let (from, n, taken) = (args[0], args[1], args[2]);
+        let finished = |b: &mut Builder| {
+            let nothing = b.con(empty, &[]);
+            b.call(reverse, &[taken, nothing])
+        };
+        b.match_(from, list, |b, ctor, fields| {
+            if ctor == empty {
+                return finished(b);
+            }
+            let (element, rest) = (fields[1 - recursive], fields[recursive]);
+            b.match_(n, count, |b, ctor, fewer| {
+                if ctor == zero {
+                    return finished(b);
+                }
+                let mut pushed = [element, taken];
+                if recursive == 0 {
+                    pushed.reverse();
+                }
+                let pushed = b.con(push, &pushed);
+                b.call(onto, &[rest, fewer[0], pushed])
+            })
+        })
+    });
+    let take = program.declare("take", &[list, count], list);
+    program.define(take, |b, args| {
+        let nothing = b.con(empty, &[]);
+        b.call(onto, &[args[0], args[1], nothing])
+    });
+    take
+}
+
 /// The generated body must match the replacement recognizer.
 pub(super) fn write_replace(program: &mut Program, list: TypeId, count: TypeId) -> FnId {
     let SequenceConstructors {

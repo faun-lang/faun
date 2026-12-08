@@ -114,7 +114,9 @@ fn lowered(program: Program, target: &Target) -> Optimized {
 /// 18. Parameters nothing reads passed the caller's own in place of what
 ///     was evaluated for them.
 /// 19. Reachability sweep.
-/// 20. Effect-safe cleanup.
+/// 20. Runs a walk copies from a list onto an accumulator counted as
+///     parts of the list, with a sweep of the walks that replaces.
+/// 21. Effect-safe cleanup.
 ///
 /// Recognized induction equations are left intact. Cleanup removes aliases
 /// and unused pure bindings while preserving observable calls. Inlining and
@@ -146,5 +148,9 @@ pub(crate) fn schedule(program: &mut Program) {
     super::specialize::specialize(program);
     super::unread::unread(program);
     super::sweep::sweep(program);
+    // After the sweep, so a definition nothing reaches is no caller.
+    if super::slice::slices(program) == super::slice::Slices::Written {
+        super::sweep::sweep(program);
+    }
     super::cleanup::cleanup(program);
 }
