@@ -503,6 +503,25 @@ impl<D: Domain> FunctionWalk<'_, D> {
         said
     }
 
+    /// What a term passes as `param`, holding `value`. A call to itself
+    /// from the entry passes a stepped parameter only what the closed form
+    /// in its entry holds, however much more the walk says it can hold.
+    fn passed(&self, kind: &Kind, param: usize, value: Bounds) -> Bounds {
+        let Kind::Call(Call { callee, .. }) = kind else {
+            return value;
+        };
+        if *callee != self.id || self.context.is_some() {
+            return value;
+        }
+        let stepped = self.plan.loops[self.id]
+            .as_ref()
+            .is_some_and(|stepping| stepping.is_stepped(param));
+        if !stepped {
+            return value;
+        }
+        self.entries[self.id].values[param].map_or(value, |held| value.and(held))
+    }
+
     fn record(&mut self, expr: usize, stored: Bounds) {
         self.found.written.push(RecordedBounds::Term {
             expr,
@@ -515,14 +534,21 @@ impl<D: Domain> FunctionWalk<'_, D> {
     fn term(&mut self, term: &Term) -> Bounds {
         // A term passed a value that holds nothing is never evaluated, so
         // it is passed nothing: what its other arguments hold says nothing.
-        if let Some(arguments) = &mut self.arguments
+        if self.arguments.is_some()
             && let Kind::Call(Call { args, .. }) | Kind::Build { args, .. } = &term.kind
             && args.iter().all(|&arg| !self.state.values[arg].is_nothing())
         {
-            let found = &mut arguments[term.expr];
-            found.resize(args.len(), Bounds::NOTHING);
-            for (bound, &arg) in found.iter_mut().zip(args) {
-                *bound = bound.or(self.state.values[arg]);
+            let passed: Vec<Bounds> = args
+                .iter()
+                .enumerate()
+                .map(|(param, &arg)| self.passed(&term.kind, param, self.state.values[arg]))
+                .collect();
+            if let Some(arguments) = &mut self.arguments {
+                let found = &mut arguments[term.expr];
+                found.resize(args.len(), Bounds::NOTHING);
+                for (bound, passed) in found.iter_mut().zip(passed) {
+                    *bound = bound.or(passed);
+                }
             }
         }
         self.result_implications = None;
@@ -725,6 +751,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             records,
             relations,
             unknown,
+            from_itself: called == self.id && self.context.is_none(),
         }
     }
 
@@ -795,7 +822,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
     ) -> Option<(Bounds, Option<Rc<Record>>)> {
         let inputs = self.unmodified_inputs(callee, args, stored.to_vec());
         let mut entry = Entry::new(args.len());
-        entry.merge_inputs(&inputs, None);
+        entry.merge_inputs(&inputs, None, None);
         let read = self.plan.read(
             callee,
             Known {
@@ -879,7 +906,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         }
         let inputs = self.build_call_inputs(callee, args, stored.to_vec());
         let mut entry = self.entries[callee].clone();
-        !entry.merge_inputs(&inputs, None)
+        !entry.merge_inputs(&inputs, None, self.plan.loops[callee].as_ref())
     }
 
     fn unmodified_inputs(
@@ -897,6 +924,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             records,
             relations,
             unknown,
+            from_itself: false,
         }
     }
 

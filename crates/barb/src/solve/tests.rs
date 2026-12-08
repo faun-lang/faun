@@ -186,7 +186,8 @@ fn counting(most: u64) -> Numeric {
 
 /// A count beside the list it walks is never more than the list was
 /// long: `count + rest` holds round the recursion, an octagon's sum.
-/// Neither intervals nor differences alone keep it.
+/// Intervals alone do not keep it. Differences keep it only through the
+/// closed form of the steps, which the interval solve does not use.
 #[test]
 fn bounds_count_by_traversed_length() {
     let program = counting(1000);
@@ -209,7 +210,47 @@ fn bounds_count_by_traversed_length() {
         parameter_bounds(solve::<Intervals>(&program)).high,
         Some(1000)
     );
-    assert_ne!(parameter_bounds(solve::<Zone>(&program)).high, Some(1000));
+    assert_eq!(parameter_bounds(solve::<Zone>(&program)).high, Some(1000));
+}
+
+/// The count beside the list goes up by one as the list goes down by
+/// one, so both are bounded from what the walk is first passed, with no
+/// climb one step at a time.
+#[test]
+fn bounds_count_beside_list_without_climbing() {
+    let solution = solve::<Octagon>(&counting(1000));
+    assert!(solution.walks[0] <= 3, "{:?}", solution.walks);
+    let parameters = solution.parameter_bounds[0]
+        .clone()
+        .expect("parameter bounds must be available");
+    assert_eq!(
+        parameters,
+        [Bounds {
+            low: 0,
+            high: Some(1000)
+        }; 2]
+    );
+}
+
+/// The walk from the entry says the call to itself can pass the count
+/// one more than the entry holds, at the end of the list; no run does,
+/// and the facts say what the closed form says.
+#[test]
+fn passes_itself_what_closed_form_holds() {
+    let program = counting(1000);
+    for solution in [solve::<Octagon>(&program), solve::<Zone>(&program)] {
+        let held = solution.parameter_bounds[0]
+            .clone()
+            .expect("parameter bounds must be available");
+        let passed = &solution.arguments[again_expr(&program)];
+        assert!(
+            passed
+                .iter()
+                .zip(&held)
+                .all(|(passed, held)| passed.within(*held)),
+            "{passed:?} {held:?}"
+        );
+    }
 }
 
 /// `walk(bit, total)`: while `bit + 9 < total`, the walk of `bit + 9`;

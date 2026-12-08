@@ -1,0 +1,535 @@
+//! [`stepped`] finds the parameters a recursive definition steps by a
+//! constant each time it calls itself, and bounds them in closed form.
+//!
+//! A count passed on as the rest of its own match goes down by one; a value
+//! built one larger, appended to, or added a constant goes up by that much.
+//! A count that goes down at every call bounds how many times the
+//! definition calls itself in a row, so each stepped parameter is bounded
+//! by what the first call passes, its steps and that count. The solver
+//! takes those bounds for a call from outside, and does not climb to them
+//! one call to itself at a time.
+//!
+//! Why the bounds hold, for a definition entered with values `v`:
+//! - Each call to itself passes each stepped parameter exactly as it was,
+//!   moved by a constant. A count moves down only as the rest of a match
+//!   that found it nonzero, and every natural is at least zero, so a
+//!   counter `q` moved down by at least `d` at every call allows at most
+//!   `K = v[q] / d` calls in a row.
+//! - After `k <= K` calls, parameter `p` moved by `least <= by <= most`
+//!   each time is within `v[p] + k * least ..= v[p] + k * most`.
+//! - A relation `u - w <= b` between two stepped parameters moves by
+//!   `D`, the most any one call moves `u - w`, at each call, so it
+//!   holds with `b + K * D` where `D > 0`, and as it was otherwise.
+//! - A length built one larger is capped as building caps it.
+
+use crate::Bounds;
+use crate::facts::{Operation, SequenceOperation};
+use crate::numeric::{
+    ArithmeticRecognition, Block, Built, Call, CallRecognition, Field, Kind, Term, Test,
+};
+use crate::octagon::{Bound, INFINITE, Sign};
+
+/// How a definition that calls itself steps its parameters, for those it
+/// steps by a constant at every call to itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Loop {
+    /// Each call to itself: how far it moves each parameter. Only those
+    /// of stepped parameters are read.
+    calls: Vec<Vec<Bound>>,
+    stepped: Vec<Option<Step>>,
+    counters: Vec<Counter>,
+}
+
+/// How far the calls to itself move one parameter, and where a call
+/// moving it up caps it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Step {
+    least: Bound,
+    most: Bound,
+    cap: Option<Bound>,
+}
+
+/// A parameter every call to itself moves down, by at least `by`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Counter {
+    param: usize,
+    by: Bound,
+}
+
+/// The greatest lengths building and appending give.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Caps {
+    pub pushed: Option<Bounds>,
+    pub length: Option<Bounds>,
+}
+
+/// How `body`, the body of definition `at` with `params` parameters, steps
+/// them; nothing where it never calls itself, or steps nothing it can
+/// bound.
+pub(super) fn stepped(body: &Block, at: usize, params: usize, caps: Caps) -> Option<Loop> {
+    let mut scan = Scan {
+        at,
+        moved: (0..params)
+            .map(|param| {
+                Some(Moved {
+                    param,
+                    by: 0,
+                    cap: None,
+                })
+            })
+            .collect(),
+        exact: vec![None; params],
+        calls: Vec::new(),
+    };
+    scan.block(body);
+    Loop::new(&scan.calls, params, caps)
+}
+
+impl Loop {
+    fn new(calls: &[Vec<Option<Moved>>], params: usize, caps: Caps) -> Option<Self> {
+        let moves =
+            |param: usize| -> Option<Vec<Moved>> { calls.iter().map(|call| call[param]).collect() };
+        let counters: Vec<Counter> = (0..params)
+            .filter_map(|param| {
+                let most = moves(param)?.iter().map(|moved| moved.by).max()?;
+                (most < 0).then_some(Counter { param, by: -most })
+            })
+            .collect();
+        let stepped: Vec<Option<Step>> = (0..params)
+            .map(|param| Step::of(&moves(param)?, caps))
+            .map(|step| {
+                step.filter(|step| step.most <= 0 || !counters.is_empty() || step.cap.is_some())
+            })
+            .collect();
+        if stepped
+            .iter()
+            .flatten()
+            .all(|step| step.least == 0 && step.most == 0)
+        {
+            return None;
+        }
+        let calls = calls
+            .iter()
+            .map(|call| {
+                call.iter()
+                    .map(|moved| moved.map_or(0, |moved| moved.by))
+                    .collect()
+            })
+            .collect();
+        Some(Self {
+            calls,
+            stepped,
+            counters,
+        })
+    }
+
+    /// Whether the closed form bounds `param`.
+    pub(super) fn is_stepped(&self, param: usize) -> bool {
+        self.stepped[param].is_some()
+    }
+
+    /// How many times in a row a definition first passed `values` can
+    /// call itself; nothing where no counter bounds it.
+    pub(super) fn calls(&self, values: &[Bounds]) -> Option<Bound> {
+        self.counters
+            .iter()
+            .filter_map(|counter| {
+                let passed = values[counter.param];
+                if passed.is_nothing() {
+                    return Some(0);
+                }
+                passed.high.map(|high| Bound::from(high) / counter.by)
+            })
+            .min()
+    }
+
+    /// What `param` can be, from a first call passing `found` and calling
+    /// itself at most `calls` times.
+    pub(super) fn value(&self, param: usize, found: Bounds, calls: Option<Bound>) -> Bounds {
+        let Some(step) = self.stepped[param] else {
+            return found;
+        };
+        if found.is_nothing() {
+            return found;
+        }
+        let low = if step.least < 0 {
+            calls.map_or(0, |calls| {
+                natural(Bound::from(found.low) + calls * step.least).unwrap_or(0)
+            })
+        } else {
+            found.low
+        };
+        let high = if step.most > 0 {
+            let moved = calls
+                .zip(found.high)
+                .map(|(calls, high)| Bound::from(high) + calls * step.most);
+            let up = match (moved, step.cap) {
+                (Some(moved), Some(cap)) => Some(moved.min(cap)),
+                (moved, cap) => moved.or(cap),
+            };
+            up.zip(found.high)
+                .and_then(|(up, high)| natural(up.max(Bound::from(high))))
+        } else {
+            found.high
+        };
+        Bounds { low, high }
+    }
+
+    /// What bounds a relation `from - to <= bound` between two parameters
+    /// once the definition has called itself at most `calls` times.
+    pub(super) fn relation(
+        &self,
+        from: usize,
+        to: usize,
+        bound: Bound,
+        calls: Option<Bound>,
+    ) -> Bound {
+        let (x, y) = (from / 2, to / 2);
+        if !self.is_stepped(x) || !self.is_stepped(y) || bound >= INFINITE {
+            return bound;
+        }
+        let signed = |node: usize, by: Bound| match Sign::of_node(node) {
+            Sign::Positive => by,
+            Sign::Negative => -by,
+        };
+        let most = self
+            .calls
+            .iter()
+            .map(|call| signed(from, call[x]) - signed(to, call[y]))
+            .max()
+            .unwrap_or(0);
+        if most <= 0 {
+            return bound;
+        }
+        calls.map_or(INFINITE, |calls| (bound + calls * most).min(INFINITE))
+    }
+}
+
+impl Step {
+    fn of(moves: &[Moved], caps: Caps) -> Option<Self> {
+        let least = moves.iter().map(|moved| moved.by).min()?;
+        let most = moves.iter().map(|moved| moved.by).max()?;
+        let cap = moves
+            .iter()
+            .filter(|moved| moved.by > 0)
+            .map(|moved| caps.high(moved.cap?))
+            .try_fold(0, |most: Bound, high| Some(most.max(high?)));
+        Some(Self { least, most, cap })
+    }
+}
+
+/// How a call passes its values into a definition that steps its
+/// parameters: from outside, the closed form of each; from the
+/// definition's own walk, nothing the closed form bounds.
+pub(super) enum Passed<'a> {
+    Exactly,
+    FromItself(&'a Loop),
+    FromOutside {
+        stepping: &'a Loop,
+        calls: Option<Bound>,
+    },
+}
+
+impl<'a> Passed<'a> {
+    pub(super) fn new(stepping: Option<&'a Loop>, from_itself: bool, values: &[Bounds]) -> Self {
+        match stepping {
+            None => Self::Exactly,
+            Some(stepping) if from_itself => Self::FromItself(stepping),
+            Some(stepping) => Self::FromOutside {
+                stepping,
+                calls: stepping.calls(values),
+            },
+        }
+    }
+
+    pub(super) fn skips(&self, param: usize) -> bool {
+        matches!(self, Self::FromItself(stepping) if stepping.is_stepped(param))
+    }
+
+    pub(super) fn value(&self, param: usize, found: Bounds) -> Bounds {
+        match *self {
+            Self::FromOutside { stepping, calls } => stepping.value(param, found, calls),
+            _ => found,
+        }
+    }
+
+    pub(super) fn relation(&self, from: usize, to: usize, bound: Bound) -> Bound {
+        match *self {
+            Self::FromOutside { stepping, calls } => stepping.relation(from, to, bound, calls),
+            _ => bound,
+        }
+    }
+}
+
+impl Caps {
+    fn high(self, cap: Cap) -> Option<Bound> {
+        let bounds = match cap {
+            Cap::Pushed => self.pushed,
+            Cap::Length => self.length,
+        };
+        bounds?.high.map(Bound::from)
+    }
+}
+
+/// The natural `value` is, where a `u64` holds it.
+fn natural(value: Bound) -> Option<u64> {
+    u64::try_from(value.max(0)).ok()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cap {
+    Pushed,
+    Length,
+}
+
+/// Where a value is one parameter moved by a constant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Moved {
+    param: usize,
+    by: Bound,
+    /// Where the last move up was building or appending, which caps it.
+    cap: Option<Cap>,
+}
+
+struct Scan {
+    at: usize,
+    moved: Vec<Option<Moved>>,
+    exact: Vec<Option<u128>>,
+    calls: Vec<Vec<Option<Moved>>>,
+}
+
+impl Scan {
+    fn block(&mut self, block: &Block) {
+        let level = self.moved.len();
+        for statement in &block.statements {
+            let moved = self.term(&statement.term);
+            let exact = match statement.term.kind {
+                Kind::Const { exact, .. } => exact,
+                Kind::Copy(from) => self.exact[from],
+                _ => None,
+            };
+            self.moved.push(moved);
+            self.exact.push(exact);
+        }
+        self.term(&block.tail);
+        self.moved.truncate(level);
+        self.exact.truncate(level);
+    }
+
+    /// A value moved down keeps its cap; one moved up has the cap of what
+    /// moved it, if any.
+    fn shifted(&self, var: usize, by: Bound, cap: Option<Cap>) -> Option<Moved> {
+        self.moved[var].map(|moved| Moved {
+            by: moved.by + by,
+            cap: if by < 0 { moved.cap } else { cap },
+            ..moved
+        })
+    }
+
+    fn term(&mut self, term: &Term) -> Option<Moved> {
+        match &term.kind {
+            Kind::Copy(from) => self.moved[*from],
+            Kind::Build { args, built, .. } => match *built {
+                Built::Wrap => args.first().and_then(|&arg| self.moved[arg]),
+                Built::Step(rest) => self.shifted(args[rest], 1, None),
+                Built::Push(rest) => self.shifted(args[rest], 1, Some(Cap::Pushed)),
+                Built::Empty | Built::Tag(_) => None,
+            },
+            Kind::Call(call) => self.call(call),
+            Kind::Match { on, arms, .. } => {
+                for arm in arms {
+                    self.arm(*on, arm);
+                }
+                None
+            }
+            Kind::Const { .. } => None,
+        }
+    }
+
+    fn arm(&mut self, on: usize, arm: &crate::numeric::Arm) {
+        let level = self.moved.len();
+        for binding in &arm.fields {
+            let moved = match (arm.test, binding.field) {
+                (Test::Step(_), Field::Rest) => self.shifted(on, -1, None),
+                (_, Field::Whole) => self.moved[on],
+                _ => None,
+            };
+            self.moved.push(moved);
+            self.exact.push(None);
+        }
+        self.block(&arm.body);
+        self.moved.truncate(level);
+        self.exact.truncate(level);
+    }
+
+    /// A call to itself is recorded whatever it is recognized as: the
+    /// solver passes it what it passes all the same.
+    fn call(&mut self, call: &Call) -> Option<Moved> {
+        let Call {
+            callee,
+            args,
+            recognition,
+            ..
+        } = call;
+        if *callee == self.at {
+            let moves = args
+                .iter()
+                .enumerate()
+                .map(|(param, &arg)| self.moved[arg].filter(|moved| moved.param == param))
+                .collect();
+            self.calls.push(moves);
+            return None;
+        }
+        match recognition {
+            CallRecognition {
+                arithmetic:
+                    Some(ArithmeticRecognition {
+                        operation: Operation::Add,
+                        ..
+                    }),
+                ..
+            } if args.len() == 2 => {
+                let constant =
+                    |var: usize| self.exact[var].and_then(|exact| Bound::try_from(exact).ok());
+                match (constant(args[0]), constant(args[1])) {
+                    (_, Some(by)) => self.shifted(args[0], by, None),
+                    (Some(by), _) => self.shifted(args[1], by, None),
+                    _ => None,
+                }
+            }
+            CallRecognition {
+                arithmetic: None,
+                sequence: Some(SequenceOperation::Append),
+            } => self.shifted(args[0], 1, Some(Cap::Length)),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cap, Caps, Loop, Moved};
+    use crate::Bounds;
+    use crate::octagon::{Bound, INFINITE, Sign, node};
+
+    fn moves(calls: &[&[Option<Bound>]], cap: Option<Cap>) -> Vec<Vec<Option<Moved>>> {
+        calls
+            .iter()
+            .map(|call| {
+                call.iter()
+                    .enumerate()
+                    .map(|(param, by)| by.map(|by| Moved { param, by, cap }))
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn bounds(low: u64, high: u64) -> Bounds {
+        Bounds {
+            low,
+            high: Some(high),
+        }
+    }
+
+    /// How each call to itself moves each parameter, and each parameter's
+    /// closed form from the first call's values.
+    struct Case<'a> {
+        calls: &'a [&'a [Option<Bound>]],
+        cap: Option<Cap>,
+        first: &'a [Bounds],
+        expected: &'a [Bounds],
+    }
+
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "a table of cases")]
+    fn bounds_stepped_parameters_from_first_call() {
+        let caps = Caps {
+            pushed: Some(bounds(0, 100)),
+            length: None,
+        };
+        let cases = [
+            // A countdown reaches zero.
+            Case {
+                calls: &[&[Some(-1)]],
+                cap: None,
+                first: &[bounds(3, 10)],
+                expected: &[bounds(0, 10)],
+            },
+            // A count up beside it goes up as far as the countdown goes down.
+            Case {
+                calls: &[&[Some(-1), Some(1)]],
+                cap: None,
+                first: &[bounds(3, 10), bounds(2, 5)],
+                expected: &[bounds(0, 10), bounds(2, 15)],
+            },
+            // Two steps down at a time allow half as many calls.
+            Case {
+                calls: &[&[Some(-2), Some(3)]],
+                cap: None,
+                first: &[bounds(0, 10), bounds(0, 0)],
+                expected: &[bounds(0, 10), bounds(0, 15)],
+            },
+            // A list built one longer at each call, with nothing counting down,
+            // is capped as building caps it.
+            Case {
+                calls: &[&[Some(1)]],
+                cap: Some(Cap::Pushed),
+                first: &[bounds(0, 3)],
+                expected: &[bounds(0, 100)],
+            },
+            // A parameter one call passes something else is not bounded.
+            Case {
+                calls: &[&[Some(-1), Some(1)], &[Some(-1), None]],
+                cap: None,
+                first: &[bounds(0, 10), bounds(4, 5)],
+                expected: &[bounds(0, 10), bounds(4, 5)],
+            },
+        ];
+        for Case {
+            calls,
+            cap,
+            first,
+            expected,
+        } in cases
+        {
+            let stepping =
+                Loop::new(&moves(calls, cap), first.len(), caps).expect("something is stepped");
+            let count = stepping.calls(first);
+            let found: Vec<Bounds> = (0..first.len())
+                .map(|param| stepping.value(param, first[param], count))
+                .collect();
+            assert_eq!(found, expected, "{calls:?}");
+        }
+    }
+
+    /// A count up beside a countdown keeps their sum and moves their
+    /// difference by two at each call.
+    #[test]
+    fn bounds_relations_of_stepped_parameters() {
+        let stepping = Loop::new(&moves(&[&[Some(-1), Some(1)]], None), 2, Caps::default())
+            .expect("something is stepped");
+        let count = stepping.calls(&[bounds(0, 10), bounds(0, 5)]);
+        let sum = (node(0, Sign::Positive), node(1, Sign::Negative));
+        let difference = (node(1, Sign::Positive), node(0, Sign::Positive));
+        assert_eq!(stepping.relation(sum.0, sum.1, 15, count), 15);
+        assert_eq!(stepping.relation(difference.0, difference.1, 5, count), 25);
+        assert_eq!(
+            stepping.relation(difference.0, difference.1, 5, None),
+            INFINITE
+        );
+    }
+
+    /// Nothing counting down and nothing capping a parameter that goes up
+    /// leaves it to climbing.
+    #[test]
+    fn leaves_unbounded_count_up_to_climbing() {
+        assert_eq!(
+            Loop::new(&moves(&[&[Some(1)]], None), 1, Caps::default()),
+            None
+        );
+        assert_eq!(
+            Loop::new(&moves(&[&[Some(0)]], None), 1, Caps::default()),
+            None
+        );
+    }
+}
