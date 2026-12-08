@@ -276,7 +276,8 @@ fn managed_runtime(
                     shapes.packed[shape.index()].clone(),
                     shapes.descriptors[shape.index()],
                 )
-            }),
+            })
+            .collect(),
             config,
         )
     });

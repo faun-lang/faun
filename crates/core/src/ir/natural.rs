@@ -19,7 +19,9 @@ mod runs;
 mod heap;
 #[cfg(any(test, feature = "test-support"))]
 pub use heap::live_objects;
-use heap::{Arena, CountRoutines, SizeClasses, cell_blocks, counting, growing, marked_cell_blocks};
+use heap::{
+    Arena, CountRoutines, Rover, SizeClasses, cell_blocks, counting, growing, marked_cell_blocks,
+};
 pub(super) use heap::{CellBlocks, KeptHeap, SizeWord, block_bytes, most_block_bytes};
 mod owned;
 use owned::allocator;
@@ -301,10 +303,18 @@ pub(super) struct Library {
     pub half: u64,
     /// The allocator of cells that share word 0, where the program's do.
     pub shared_cell: Option<CellBlocks>,
+    /// Where the search starts, on a heap that grows.
+    rover: Option<Rover>,
     helpers: [Option<FunctionId>; Helper::ALL.len()],
 }
 
 impl Library {
+    /// Define `nat.extend(block, cap)`, which makes a block in use larger
+    /// where it lies, where the heap grows.
+    pub(super) fn define_extend(&self, program: &mut Program) -> Option<FunctionId> {
+        self.rover.map(|rover| rover.extending(program))
+    }
+
     pub(super) fn small(&self, b: &mut Builder<'_>, n: u64) -> Option<ValueId> {
         (n < self.half).then(|| small(b, n))
     }
@@ -838,6 +848,7 @@ pub(super) fn append(
             .then_some(Counting { immortal: max }),
         half,
         shared_cell: None,
+        rover: None,
         helpers: [None; Helper::ALL.len()],
     };
     let narrow = (arithmetic || needs.contains(Helper::ToWord)).then(|| narrowing(program, word));
@@ -869,6 +880,7 @@ pub(super) fn append(
         } else {
             allocator(program, config.heap, arena, classes)?
         };
+        library.rover = allocator.rover;
         let alloc = allocator.allocate;
         if needs.contains(Helper::Allocate) {
             library.insert(Helper::Allocate, alloc);
