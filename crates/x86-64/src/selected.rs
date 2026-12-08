@@ -5,6 +5,7 @@ mod register_allocate;
 
 use super::machine::Reg;
 use crate::{ARG_COUNT, Options, System, WORD_BITS};
+use faun_core::ir::block::BlockKind;
 use faun_core::ir::{Program, ValueId, Width};
 
 use faun_regalloc::RegSet;
@@ -24,6 +25,33 @@ const DIGIT_CLOBBERS: [Reg; 8] = [
     Reg::R9,
     Reg::R10,
 ];
+
+/// A copy or a fill overwrites the registers of its string instruction and
+/// its four scratch registers.
+const BLOCK_CLOBBERS: [Reg; 8] = [
+    Reg::Rax,
+    Reg::Rcx,
+    Reg::Rsi,
+    Reg::Rdi,
+    Reg::R8,
+    Reg::R9,
+    Reg::R10,
+    Reg::R11,
+];
+
+/// Where a copy or a fill takes each operand, as `rep movsb` and `rep
+/// stosb` read them.
+fn block_operand(immediate: Immediate, use_at: usize) -> Option<Reg> {
+    let Immediate::Block(block) = immediate else {
+        return None;
+    };
+    let registers = match block.kind {
+        BlockKind::Copy(_) => [Reg::Rsi, Reg::Rdi, Reg::Rcx],
+        BlockKind::Fill => [Reg::Rdi, Reg::Rcx, Reg::Rax],
+        BlockKind::Difference | BlockKind::Find(_) => return None,
+    };
+    registers.get(use_at).copied()
+}
 
 /// The one opcode only x86-64 selects: waiting for events on an epoll.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,6 +236,7 @@ impl Described for Opcode {
             Self::Divide | Self::Modulo => RegSet::of(&[Reg::Rdx]),
             Self::MultiplyHigh => RegSet::of(&[Reg::Rax]),
             Self::Digits => RegSet::of(&DIGIT_CLOBBERS),
+            Self::Block => RegSet::of(&BLOCK_CLOBBERS),
             // A clock read may call the vDSO's `clock_gettime`, which follows
             // the C calling convention like any call.
             Self::Call | Self::Clock => RegSet::of(&CALL_CLOBBERS),
@@ -228,6 +257,7 @@ impl Described for Opcode {
             Self::Exit => RegSet::of(&[Reg::Rax]),
             Self::Grow => RegSet::of(&[Reg::Rdi, Reg::Rdx, Reg::R10, Reg::R8, Reg::R9]),
             Self::Digits => RegSet::of(&[Reg::R8, Reg::R9, Reg::R10]),
+            Self::Block => RegSet::of(&[Reg::R8, Reg::R9, Reg::R10, Reg::R11]),
             _ => RegSet::EMPTY,
         }
     }
@@ -310,6 +340,7 @@ impl Placed for Inst {
             }
             op if let Some(reg) = op.arithmetic_operand(use_at) => Constraint::Fixed(reg),
             Opcode::Call | Opcode::Digits => abi_register(use_at).map(Constraint::Fixed)?,
+            Opcode::Block => Constraint::Fixed(block_operand(self.immediate, use_at)?),
             Opcode::Grow if use_at == 0 => Constraint::Fixed(Reg::Rsi),
             op if let Some(reg) = op.syscall_operand(use_at) => Constraint::Fixed(reg),
             Opcode::Exit if use_at == 0 => Constraint::Fixed(Reg::Rdi),

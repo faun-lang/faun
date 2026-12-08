@@ -5,7 +5,7 @@
 
 use super::machine::{
     Address, Allocated, Alu, Condition, IndexedAddress, Inst, MemoryWidth, Narrowing, Reg,
-    RegisterWidth, ScanDirection, ShiftDirection, SlotOffset,
+    RegisterWidth, ScanDirection, ShiftDirection, SlotOffset, StringMove,
 };
 use super::{Code, Reloc};
 use barb::index::Range;
@@ -164,6 +164,8 @@ pub fn encode(program: &Allocated) -> Code {
                 asm.emit(&[0xFF, 0xC0 | dst.low()]);
             }
             Inst::Syscall => asm.fixed(&[0x0F, 0x05]),
+            Inst::RepeatString(StringMove::Copy) => asm.fixed(&[0xF3, 0xA4]),
+            Inst::RepeatString(StringMove::Fill) => asm.fixed(&[0xF3, 0xAA]),
             Inst::Halt => asm.fixed(&[0xF4]),
             Inst::LoadStack { dst, displacement } => asm.slot(0x8B, dst, displacement),
             Inst::LoadStackNarrow {
