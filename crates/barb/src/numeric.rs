@@ -50,7 +50,8 @@ pub(super) struct Function {
 pub(super) enum Evaluation {
     Body(Block),
     Known(Bounds),
-    /// A forwarded list length is capped at the given bounds.
+    /// The first argument, capped at the given bounds: a forwarded list
+    /// length, or a natural converted to another natural type.
     Capped(Bounds),
     /// The comparison's true tag comes first.
     Operation(Operation, ComparisonTags),
@@ -269,6 +270,9 @@ pub(super) fn extract(
                 }
                 Some(_) if recognised.sequences[at] == Some(SequenceOperation::Length) => {
                     Evaluation::Known(assumed.length.unwrap_or(Bounds::ANY))
+                }
+                Some(_) if recognised.tags[at] == Some(super::TagConversion::Natural) => {
+                    Evaluation::Capped(Bounds::ANY)
                 }
                 Some(body) => {
                     let mut reading = Reading {

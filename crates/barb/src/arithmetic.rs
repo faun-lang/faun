@@ -430,17 +430,43 @@ fn length(program: &Program, id: FnId, facts: &[Option<Operation>]) -> bool {
     let (element, rest) = (Term::Variable(1), Term::Variable(0));
     let mut fields = vec![element.clone(), element];
     fields[recursive] = rest.clone();
-    let counted = Term::Recursive(vec![rest]);
-    let one = Term::Number(BigUint::one());
-    let counts = [
-        succ(counted.clone()),
-        known(Operation::Add, one.clone(), counted.clone()),
-        known(Operation::Add, counted, one),
-    ];
+    let counts = one_more(Term::Recursive(vec![rest]));
     normal.run(vec![Term::Constructor(empty, vec![])]) == Some(zero())
         && normal
             .run(vec![Term::Constructor(push, fields)])
             .is_some_and(|step| counts.contains(&step))
+}
+
+/// Whether `id` rebuilds a natural as the same number of another natural
+/// type, one unit for each of its own.
+pub(super) fn is_conversion(program: &Program, id: FnId, facts: &[Option<Operation>]) -> bool {
+    let (&[from], to) = (program.params(id), program.function(id).result) else {
+        return false;
+    };
+    let (Some(normal), Some(result)) = (
+        Normal::new(program, id, facts, from),
+        natural(program, to).filter(|_| from != to),
+    ) else {
+        return false;
+    };
+    let normal = Normal {
+        result: Some(result),
+        ..normal
+    };
+    let converted = Term::Recursive(vec![Term::Variable(0)]);
+    normal.run(vec![zero()]) == Some(zero())
+        && normal
+            .run(vec![succ(Term::Variable(0))])
+            .is_some_and(|step| one_more(converted).contains(&step))
+}
+
+fn one_more(than: Term) -> [Term; 3] {
+    let one = Term::Number(BigUint::one());
+    [
+        succ(than.clone()),
+        known(Operation::Add, one.clone(), than.clone()),
+        known(Operation::Add, than, one),
+    ]
 }
 
 // Failure to normalize a single-column equation does not rule out a two-column
@@ -536,6 +562,9 @@ struct Normal<'a> {
     walks: &'a [Option<Operation>],
     nil: CtorId,
     cons: CtorId,
+    /// The zero and successor of a second natural type, where a definition
+    /// answers one type's numbers in another's.
+    result: Option<(CtorId, CtorId)>,
 }
 impl<'a> Normal<'a> {
     fn new(
@@ -552,7 +581,16 @@ impl<'a> Normal<'a> {
             walks: &[],
             nil,
             cons,
+            result: None,
         })
+    }
+
+    fn is_zero(&self, ctor: CtorId) -> bool {
+        ctor == self.nil || self.result.is_some_and(|(nil, _)| ctor == nil)
+    }
+
+    fn is_successor(&self, ctor: CtorId) -> bool {
+        ctor == self.cons || self.result.is_some_and(|(_, cons)| ctor == cons)
     }
 
     const fn walking(self, walks: &'a [Option<Operation>]) -> Self {
@@ -590,9 +628,9 @@ impl<'a> Normal<'a> {
             Expr::Static(value) => self.constant(value),
             Expr::Con(ctor, fields) => {
                 let mut fields = args(fields)?;
-                Some(if ctor == self.nil {
+                Some(if self.is_zero(ctor) {
                     zero()
-                } else if ctor == self.cons {
+                } else if self.is_successor(ctor) {
                     succ(fields.remove(0))
                 } else {
                     Term::Constructor(ctor, fields)
@@ -639,26 +677,33 @@ impl<'a> Normal<'a> {
         locals: &mut Vec<Term>,
         fuel: &mut u32,
     ) -> Option<Term> {
-        let parts = match &locals[value] {
-            Term::Number(n) if n.is_zero() => Some((self.nil, vec![])),
-            Term::Number(n) => Some((self.cons, vec![Term::Number(n - BigUint::one())])),
-            Term::Succ(n) => Some((self.cons, vec![*n.clone()])),
-            Term::Constructor(ctor, fields) => Some((*ctor, fields.clone())),
-            _ => None,
+        let (case, fields) = match &locals[value] {
+            Term::Number(n) if n.is_zero() => (Case::Zero, vec![]),
+            Term::Number(n) => (Case::Successor, vec![Term::Number(n - BigUint::one())]),
+            Term::Succ(n) => (Case::Successor, vec![*n.clone()]),
+            Term::Constructor(ctor, fields) => (Case::Constructor(*ctor), fields.clone()),
+            _ => return self.choices(value, arms, locals, fuel),
         };
-        if let Some((ctor, fields)) = parts {
-            let arm = self
-                .program
-                .arms(arms)
-                .iter()
-                .find(|arm| arm.ctor == ctor)?;
-            let mark = locals.len();
-            locals.extend(fields);
-            let result = self.body(arm.body, locals, fuel);
-            locals.truncate(mark);
-            return result;
-        }
-        // Only enums can be normalized without a known scrutinee.
+        let arm = self.program.arms(arms).iter().find(|arm| match case {
+            Case::Zero => self.is_zero(arm.ctor),
+            Case::Successor => self.is_successor(arm.ctor),
+            Case::Constructor(ctor) => arm.ctor == ctor,
+        })?;
+        let mark = locals.len();
+        locals.extend(fields);
+        let result = self.body(arm.body, locals, fuel);
+        locals.truncate(mark);
+        result
+    }
+
+    /// Only enums can be normalized without a known scrutinee.
+    fn choices(
+        &self,
+        value: usize,
+        arms: super::Range,
+        locals: &mut Vec<Term>,
+        fuel: &mut u32,
+    ) -> Option<Term> {
         let mut choices = Vec::new();
         for arm in self.program.arms(arms) {
             if !self.program.fields(arm.ctor).is_empty() {
@@ -668,6 +713,12 @@ impl<'a> Normal<'a> {
         }
         Some(Term::Match(Box::new(locals[value].clone()), choices))
     }
+}
+
+enum Case {
+    Zero,
+    Successor,
+    Constructor(CtorId),
 }
 
 fn copied(term: &Term, fuel: &mut u32) -> Option<Term> {

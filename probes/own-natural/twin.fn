@@ -1,0 +1,14 @@
+# The same sums in the library's `Nat`, which needs no conversion.
+package {}
+
+import std.host {Host}
+
+total : Nat -> Nat
+total(n) -> List.range(n).fold(0, |sum, i| sum + (i % 200 + i % 7))
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  host.println!("${total(n)}")
+  host.exit!(0)
+)
