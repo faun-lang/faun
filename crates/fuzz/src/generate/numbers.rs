@@ -7,6 +7,26 @@ use crate::program::{Expr, Kind, Ty};
 /// The powers of two a representation changes at.
 const EDGES: [u32; 9] = [8, 16, 31, 32, 47, 48, 63, 64, 100];
 
+/// Strings of lengths a buffer grows at, and one of two-byte letters.
+const TEXTS: [&str; 16] = [
+    "",
+    "a",
+    "ab",
+    "b a",
+    "\u{e9}t\u{e9}",
+    "abcdefg",
+    "abcdefgh",
+    "abcdefghi",
+    "abcdefghijklmno",
+    "abcdefghijklmnop",
+    "abcdefghijklmnopq",
+    "abcdefghijklmnopqrstuvw",
+    "abcdefghijklmnopqrstuvwx",
+    "abcdefghijklmnopqrstuvwxyz abcd",
+    "abcdefghijklmnopqrstuvwxyz abcde",
+    "abcdefghijklmnopqrstuvwxyz abcdef",
+];
+
 const LENGTHS: [u128; 11] = [0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17];
 
 const MODULI: [u128; 12] = [
@@ -41,6 +61,10 @@ impl Generator {
             Ty::Word(word) => value & ((1 << word.bits()) - 1),
             _ => value,
         }
+    }
+
+    pub(super) fn text(&mut self) -> &'static str {
+        TEXTS[self.rng.below(TEXTS.len())]
     }
 
     fn small_variable(&mut self, scope: &Scope) -> Option<Expr> {
