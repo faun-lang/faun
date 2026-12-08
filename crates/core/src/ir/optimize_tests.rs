@@ -291,6 +291,18 @@ fn skips_out_of_range_offset_combination() {
     assert_eq!(count(&held, is_add), 2, "eight would not fit three bits");
 }
 
+/// A 16-bit word wraps one past 65535, so the two steps are not one of
+/// 65536, which no word of that width holds.
+#[test]
+fn skips_offset_combination_past_the_word() {
+    let mut p = stepped(Class::Word, &[1, 65535]);
+    p.bind_layout(super::Layout { word_bits: 16 })
+        .expect("a layout the program allows");
+    let held = optimize(&p);
+    validate(&held).expect("a sound program");
+    assert_eq!(count(&held, is_add), 2, "65536 would not fit the word");
+}
+
 #[test]
 fn combines_offsets_only_at_same_width() {
     let (mut p, main) = Program::new("main");

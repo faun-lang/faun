@@ -512,8 +512,13 @@ impl Simplify {
             },
         };
         // Combining steps is valid only within the width where the run was
-        // evaluated.
-        (wrap(class, bounded.by) == bounded.by).then_some(bounded)
+        // evaluated. A word's is the target's, and no target's is narrower
+        // than 16 bits.
+        let bits = match class {
+            Class::Word => self.immediate_bits.unwrap_or(16),
+            _ => class.width().unwrap_or(64),
+        };
+        (bits >= 64 || bounded.by >> bits == 0).then_some(bounded)
     }
 }
 
