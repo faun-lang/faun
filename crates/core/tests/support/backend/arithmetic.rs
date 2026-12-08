@@ -473,6 +473,14 @@ fn divides_by_zero_a_call_returned() {
     );
 }
 
+#[test]
+fn narrows_before_a_conversion_that_keeps() {
+    assert_eq!(
+        status(&programs::arithmetic::narrows_before_a_conversion_that_keeps()),
+        0
+    );
+}
+
 /// Shifts by a distance the program is passed: one instruction where a
 /// target has one and the distance is known to be below its word, and a
 /// loop of one-place shifts otherwise, wider than a word among them.
