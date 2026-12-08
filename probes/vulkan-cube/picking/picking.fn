@@ -16,7 +16,7 @@ Ui : {stamp: Stamp, selected: Selection}.(
   step : (Ui, Input) -> Ui
   step(Ui({stamp, selected}), Pick) -> Ui({stamp: {scene: stamp.scene, ticket: stamp.ticket + 1}, selected})
   step(Ui({stamp, selected: _}), Move) -> Ui({stamp: {scene: stamp.scene + 1, ticket: stamp.ticket}, selected: Miss})
-  step(Ui({stamp, selected: _}), Read(result, hit)) if stamp == result -> Ui({stamp, selected: hit})
+  step(Ui({stamp, selected: _}), Read(result, hit)) if stamp == result then Ui({stamp, selected: hit})
   step(ui, _) -> ui
 
   packet : Ui -> List(U8)
@@ -35,7 +35,7 @@ word(a, b, c, d) -> a.to_nat() + b.to_nat() * 256 + c.to_nat() * 65536 + d.to_na
 
 event(['t', *_]) -> Ok(Show)
 event(['m', *_]) -> Ok(Move)
-event(['p', x, y, *_]) if x < 128 & y < 128 -> Ok(Pick)
+event(['p', x, y, *_]) if x < 128 & y < 128 then Ok(Pick)
 event(['d', a,b,c,d, e,f,g,h, i,j,k,l]) -> (
   id = word(i,j,k,l)
   stamp = {scene: word(a,b,c,d), ticket: word(e,f,g,h)}
@@ -43,7 +43,7 @@ event(['d', a,b,c,d, e,f,g,h, i,j,k,l]) -> (
 )
 event(_) -> Err(BadInput)
 
-result(stamp, id) if id < 64 -> Ok(Read(stamp, Hit(id)))
+result(stamp, id) if id < 64 then Ok(Read(stamp, Hit(id)))
 result(stamp, 64) -> Ok(Read(stamp, Miss))
 result(_, _) -> Err(BadInput)
 
@@ -80,7 +80,7 @@ send_plan!(host, ui, Ok(plan)) -> (
 )
 
 main!(host) -> next!(host, Ui.start, [])
-next!(host, ui, data) if data.len() == 13 -> request!(host, ui, data)
+next!(host, ui, data) if data.len() == 13 then request!(host, ui, data)
 next!(host, ui, data) -> (
   chunk = host.stdin.read!(13 - data.len())
   receive!(host, ui, data, chunk)
@@ -92,7 +92,7 @@ receive!(host, _, _, _) -> host.exit!(1)
 respond!(host, _, Err(_)) -> host.exit!(1)
 respond!(host, ui, Ok(input)) -> send!(host, ui.step(input))
 
-send!(host, Ui({stamp, selected: _})) if stamp.scene > 0xffffffff | stamp.ticket > 0xffffffff -> host.exit!(1)
+send!(host, Ui({stamp, selected: _})) if stamp.scene > 0xffffffff | stamp.ticket > 0xffffffff then host.exit!(1)
 send!(host, ui) -> (
   sent = host.stdout.write_all!(ui.packet())
   sent!(host, ui, sent)

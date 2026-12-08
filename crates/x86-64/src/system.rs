@@ -13,7 +13,7 @@ pub trait System {
     /// returns a word, for [`Operation::Numbered`].
     fn number(&self, routine: &str) -> Option<u64>;
 
-    /// The loader-filled address slot for a target-owned SysV routine.
+    /// The loader-filled address slot for a target-owned `SysV` routine.
     fn import(&self, _routine: &str) -> Option<DataId> {
         None
     }

@@ -127,7 +127,7 @@ await_one!(host, serial, budget) -> (
   done = test_reply(value)?
   wait_one!(host, done, serial, budget)
 )
-wait_one!(_, done, serial, _) if done >= serial -> check(done == serial, "collected past gated fence")
+wait_one!(_, done, serial, _) if done >= serial then check(done == serial, "collected past gated fence")
 wait_one!(host, _, serial, budget) -> (
   _ = host.monotonic.sleep!(Duration.of_millis(1))
   await_one!(host, serial, budget - 1)

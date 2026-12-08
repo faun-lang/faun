@@ -8,11 +8,8 @@ draw_mode=${3:-direct}
 if [[ $mode == --window ]]; then mode=window; elif [[ $mode != /* ]]; then mode="$PWD/$mode"; fi
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 backend=${NOGFX_BACKEND:-vulkan}
-asset_flags=()
 if [[ $(uname -s) == Darwin ]]; then
   backend=${NOGFX_BACKEND:-metal}
-  # The normal AArch64 importer build hits the short test-bit branch range.
-  asset_flags=(--small)
 fi
 build=$(mktemp -d)
 trap 'rm -rf -- "$build"' EXIT
@@ -36,7 +33,7 @@ fi
 sdl_flags=${SDL_FLAGS:-$(pkg-config --cflags --libs sdl3)}
 read -r -a flags <<< "$sdl_flags"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror gltf.c -o "$build/gltf" "${flags[@]}"
-"${FAUN:-faun}" build "${asset_flags[@]}" asset.fn -o "$build/asset"
+"${FAUN:-faun}" build asset.fn -o "$build/asset"
 "${FAUN:-faun}" build orbit.fn -o "$build/orbit"
 "$build/asset" < "$asset" > "$build/scene"
 "$build/gltf" "$backend" "$build" "$build/orbit" "$build/scene" "$mode" "$draw_mode"

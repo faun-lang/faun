@@ -26,7 +26,7 @@ run!(host, [_, frames, count]) -> (
 )
 run!(host, _) -> host.exit!(2)
 
-run_counts!(host, Ok(n), Ok(d)) if d <= 64 -> (
+run_counts!(host, Ok(n), Ok(d)) if d <= 64 then (
   submitted = frames!(host.stdout, n, d)
   host.exit!(status(submitted))
 )

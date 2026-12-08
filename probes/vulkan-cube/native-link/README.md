@@ -1,10 +1,12 @@
 # Native Faun GPU effect
 
-This experiment removes the process pipe for one GPU operation. The x86-64
-Linux compiler lowers a single Linux host effect, `nogfx_probe!`, to an
-in-process System V call. The ELF loader resolves the symbol from a Rust
-runtime next to the application. The effect is not a general foreign
-function interface and is not intended as a public standard-library API.
+This experiment removes the process pipe for GPU operations. On Linux and
+macOS, `Host.nogfx_probe!` is an ordinary effectful Faun wrapper over the
+primitive declared by that target's `system.fn`. A program needs a `Host`
+and an effectful calling context. The target lowers the byte span and its
+length to one native adapter call; the loader resolves a fixed symbol
+from a Rust runtime next to the application. This does not add user FFI
+or propose a stable standard-library API.
 
 ```sh
 FAUN=/path/to/this/checkout/target/debug/faun ./check.sh
@@ -30,8 +32,10 @@ graphics API.
 
 The harness checks the dynamic dependency and symbol relocation, then
 runs the Faun executable itself with no runner. Removing the companion
-library must cause a loader error. A normal program retains the old
-loader-free ELF path. This demonstrates native linking on Linux software Vulkan. The
+library must cause a loader error. A normal program retains the
+loader-free ELF path, and a pure Faun definition cannot call the effect.
+The probe also reads both clocks in the same process as the GPU calls.
+This demonstrates native linking on Linux software Vulkan. The
 Apple Silicon variant below shares the plan but not the loader. Neither
 probe adds native Faun resource handles.
 

@@ -104,8 +104,8 @@ wrap(1) -> Clamp
 wrap(_) -> Mirror
 filter(True) -> Linear
 filter(False) -> Nearest
-mipmap(n) if n < 9984 -> NoMip
-mipmap(n) if n < 9986 -> NearestMip
+mipmap(n) if n < 9984 then NoMip
+mipmap(n) if n < 9986 then NearestMip
 mipmap(_) -> LinearMip
 make_materials!(_, _, _, _, [], materials) -> Ok(materials.reverse())
 make_materials!(host, culled, two_sided, textures, [mat,*tail], materials) -> (
@@ -415,7 +415,7 @@ shadow_test!(host, {draws, casters, producer, bounds}) -> (
 presented(Presented(serial)) -> Ok(serial)
 presented(Deferred) -> Err("expected shadow submission")
 
-sample_red! : (Host, U8, U8, U8) -> Nat
+sample_red! : (Host, U8, U8, U8) => Nat
 sample_red!(host, id, x, y) -> (
   packed = host.nogfx_probe!(['W','t','v',id,x,y])
   (r,_,_,_,_,_,_,_) = packed.le_bytes()

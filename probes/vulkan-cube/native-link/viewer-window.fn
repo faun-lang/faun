@@ -107,7 +107,7 @@ stop_more!(host, budget, False) -> (
   stop!(host, budget - 1)
 )
 
-test_control! : (Host, U8, U8, U8) -> Result({}, Str)
+test_control! : (Host, U8, U8, U8) => Result({}, Str)
 test_control!(host, key, a, b) -> (
   status = host.nogfx_probe!(['W','t',key,a,b])
   verify(status == 1, "test control")

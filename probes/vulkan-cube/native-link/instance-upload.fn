@@ -4,7 +4,7 @@ import window {begin_instances!, append_instances!, finish_instances!, cancel_in
 
 export {upload_instances!}
 
-upload_instances!(_, rows) if rows.is_empty() | rows.len() > 16384 -> Err("invalid instance count")
+upload_instances!(_, rows) if rows.is_empty() | rows.len() > 16384 then Err("invalid instance count")
 upload_instances!(host, rows) -> (
   upload = begin_instances!(host, U16.wrap(rows.len()))?
   sent = stream!(host, upload, rows)

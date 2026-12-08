@@ -288,6 +288,10 @@ impl Placed for Inst {
         self.opcode == Opcode::Add && matches!(self.immediate, Immediate::Bits(bits) if bits > 32)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one operand contract for each opcode"
+    )]
     fn operand_spec(self, at: usize) -> Option<OperandSpec> {
         let def = usize::from(self.result.is_some());
         if at < def {
@@ -316,7 +320,9 @@ impl Placed for Inst {
                 Constraint::Tied(0)
             }
             op if let Some(reg) = op.arithmetic_operand(use_at) => Constraint::Fixed(reg),
-            Opcode::Call | CALL_IMPORTED | Opcode::Digits => abi_register(use_at).map(Constraint::Fixed)?,
+            Opcode::Call | CALL_IMPORTED | Opcode::Digits => {
+                abi_register(use_at).map(Constraint::Fixed)?
+            }
             Opcode::Grow if use_at == 0 => Constraint::Fixed(Reg::Rsi),
             op if let Some(reg) = op.syscall_operand(use_at) => Constraint::Fixed(reg),
             Opcode::Exit if use_at == 0 => Constraint::Fixed(Reg::Rdi),

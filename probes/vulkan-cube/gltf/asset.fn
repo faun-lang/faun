@@ -23,7 +23,7 @@ items(Array(xs)) -> Ok(xs)
 items(_) -> Err(Invalid("expected array"))
 array(root, key) -> member(root, key).and_then(items)
 optional_array(root, key) -> root.get(key).map_ok(items).ok_or(Ok([]))
-number(Int(Pos(n))) -> Ok(n)
+number(Int(n)) if n >= 0 then Ok(n.abs())
 number(_) -> Err(Invalid("expected nonnegative integer"))
 nat(root, key) -> member(root, key).and_then(number)
 opt_nat(root, key, default) -> root.get(key).map_ok(number).ok_or(Ok(default))
@@ -204,8 +204,8 @@ mirrored(m) -> (
 )
 
 winding(False, i) -> i
-winding(True, i) if i % 3 == 1 -> i + 1
-winding(True, i) if i % 3 == 2 -> i - 1
+winding(True, i) if i % 3 == 1 then i + 1
+winding(True, i) if i % 3 == 2 then i - 1
 winding(True, i) -> i
 
 vertex(asset, pos, uv, matrix, i) -> (
@@ -258,8 +258,8 @@ selected_material(Ok(member), count) -> (
   Ok(id)
 )
 
-check_uv(_, _, _, stride) if stride != 0 -> Ok({})
-check_uv(_, mat, count, _) if mat == count -> Ok({})
+check_uv(_, _, _, stride) if stride != 0 then Ok({})
+check_uv(_, mat, count, _) if mat == count then Ok({})
 check_uv(asset, mat, _, _) -> (
   materials = array(asset.root, "materials")?
   entry = at(materials, mat)?

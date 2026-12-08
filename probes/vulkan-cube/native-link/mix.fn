@@ -14,11 +14,15 @@ submit!(_, Err(_)) -> 0xffffffffffffffff
 
 main!(host) -> (
   swap = host.args.len() > 1
+  started = host.monotonic.now!()
   a = submit!(host, mix([left,right]))
   b = submit!(host, mix(swap.select([right,left], [left,right])))
   invalid = host.nogfx_probe!([])
+  finished = host.monotonic.now!()
+  wall = host.wall_clock.now!()
+  clocks_work = started <= finished & wall.unix_secs() > 0
   printed = host.println!("${a} ${b}")
-  finish!(host, a == 17 & b == swap.select(13,17) & invalid == 0xffffffffffffffff, printed)
+  finish!(host, clocks_work & a == 17 & b == swap.select(13,17) & invalid == 0xffffffffffffffff, printed)
 )
 
 finish!(host, True, Ok(_)) -> host.exit!(0)

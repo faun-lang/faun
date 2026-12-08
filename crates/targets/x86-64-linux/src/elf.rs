@@ -38,6 +38,19 @@ struct Segment {
     vaddr: u32,
 }
 
+impl Segment {
+    fn load(flags: u32, start: usize, vaddr: usize, file_len: usize, memory_len: usize) -> Self {
+        Self {
+            kind: 1, // PT_LOAD
+            flags,
+            start: len32(start),
+            file_len: len32(file_len),
+            memory_len: len32(memory_len),
+            vaddr: len32(vaddr),
+        }
+    }
+}
+
 pub(crate) fn image(
     code: &Code,
     program: &Program,
@@ -331,24 +344,23 @@ impl Layout {
         let globals = (data + program.data().len()).next_multiple_of(PAGE);
         let initialized = initialized_bytes(program.globals());
         let segments = vec![
-            Segment {
-                kind: 1,
-                flags: READ | EXECUTE,
-                start: 0,
-                file_len: len32(globals),
-                memory_len: len32(globals),
-                vaddr: 0,
-            },
-            Segment {
-                kind: 1,
-                flags: READ | WRITE,
-                start: len32(globals),
-                file_len: len32(initialized),
-                memory_len: len32(program.globals().len()),
-                vaddr: len32(globals),
-            },
+            Segment::load(READ | EXECUTE, 0, 0, globals, globals),
+            Segment::load(
+                READ | WRITE,
+                globals,
+                globals,
+                initialized,
+                program.globals().len(),
+            ),
         ];
-        Self { text, data, globals, initialized, globals_at: globals, segments }
+        Self {
+            text,
+            data,
+            globals,
+            initialized,
+            globals_at: globals,
+            segments,
+        }
     }
 
     fn new(code: &Code, program: &Program) -> Self {
@@ -375,23 +387,15 @@ impl Layout {
         // supply the zeros past the file only to the last.
         let globals_at = end.next_multiple_of(PAGE) + globals;
 
-        let mut segments = vec![Segment {
-            kind: 1,
-            flags: READ | EXECUTE,
-            start: 0,
-            file_len: len32(end),
-            memory_len: len32(end),
-            vaddr: 0,
-        }];
+        let mut segments = vec![Segment::load(READ | EXECUTE, 0, 0, end, end)];
         if writable {
-            segments.push(Segment {
-                kind: 1,
-                flags: READ | WRITE,
-                start: len32(globals),
-                file_len: len32(initialized),
-                memory_len: len32(program.globals().len()),
-                vaddr: len32(globals_at),
-            });
+            segments.push(Segment::load(
+                READ | WRITE,
+                globals,
+                globals_at,
+                initialized,
+                program.globals().len(),
+            ));
         }
         debug_assert_eq!(segments.len(), count);
 
