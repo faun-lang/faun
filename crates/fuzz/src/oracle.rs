@@ -510,6 +510,14 @@ pub(crate) fn finished(command: &mut Command, patience: Duration) -> Option<Done
         }
     };
     let (stdout, stderr) = (stdout.join().ok()?, stderr.join().ok()?);
+    // The statuses of a shell that could not run what it was given: every
+    // later run would fail alike, so the run stops rather than record them.
+    if let Some(code @ (126 | 127)) = status.and_then(|status| status.code()) {
+        panic!(
+            "{command:?} could not be run (status {code}): {}",
+            String::from_utf8_lossy(&stderr).trim()
+        );
+    }
     status.map(|status| Done {
         status: status.code(),
         stdout,

@@ -22,7 +22,10 @@ machine is best run under a cap on real memory as well:
 `systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=0 -- just fuzz …`.
 It prints how many programs it compared, what it skipped and each way a
 program failed with the seeds that failed so, and exits with a failure if
-any did.
+any did. A run uses a copy of the compiler it started with, so the
+checkout can be rebuilt while it runs; a tool it cannot start, such as a
+simulator not on the `PATH`, stops it; and it writes down at most 300
+findings.
 
 ## What a program is
 
