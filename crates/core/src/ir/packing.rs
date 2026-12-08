@@ -17,35 +17,6 @@ pub(super) const fn kind(class: Class) -> u64 {
     }
 }
 
-/// The kinds of claim that some object of a program holds.
-///
-/// Releasing an object releases only these, so a program whose lists hold
-/// numbers has no release that could call itself.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct HeldKinds(u64);
-
-impl HeldKinds {
-    pub(super) fn of(shapes: &[Packed]) -> Self {
-        let kinds = shapes.iter().flat_map(Packed::managed);
-        Self(kinds.fold(0, |held, (_, kind)| held | 1 << kind))
-    }
-
-    /// A program can name the shape of a list it never makes.
-    pub(super) const fn without_buffers(self) -> Self {
-        Self(self.0 & !(1 << BUFFER))
-    }
-
-    pub(super) const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-
-    pub(super) fn iter(self) -> impl Iterator<Item = u64> {
-        [NATURAL, CELL, BUFFER]
-            .into_iter()
-            .filter(move |kind| self.0 & 1 << kind != 0)
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Leaf {
     pub offset: u64,
@@ -249,33 +220,6 @@ impl Packed {
             .iter()
             .filter(|leaf| leaf.kind != SCALAR)
             .map(|leaf| (leaf.offset, leaf.kind))
-    }
-
-    /// Only shapes with managed leaves need a descriptor.
-    pub(super) fn descriptor(&self, word_bits: u16) -> Option<Vec<u8>> {
-        let managed: Vec<_> = self.managed().collect();
-        if managed.is_empty() {
-            return None;
-        }
-        let word = usize::from(word_bits / 8);
-        let mut bytes = Vec::with_capacity((1 + 2 * managed.len()) * word);
-        let mut push = |value: u64| bytes.extend_from_slice(&value.to_le_bytes()[..word]);
-        push(u64::try_from(managed.len()).expect("a count fits 64 bits"));
-        for (offset, kind) in managed {
-            push(offset);
-            push(kind);
-        }
-        Some(bytes)
-    }
-
-    /// What a buffer of these elements names: how far apart they lie, then
-    /// their descriptor.
-    pub(super) fn buffer_descriptor(&self, word_bits: u16) -> Option<Vec<u8>> {
-        let described = self.descriptor(word_bits)?;
-        let word = usize::from(word_bits / 8);
-        let mut bytes = self.size.to_le_bytes()[..word].to_vec();
-        bytes.extend(described);
-        Some(bytes)
     }
 
     /// Values follow the original leaf order.
@@ -505,30 +449,6 @@ mod tests {
         let packed = Packed::of(&[Class::fixed(0), Class::fixed(8)], 64);
         assert_eq!(packed.leaves[0].width, None);
         assert_eq!(packed.size, 1);
-    }
-
-    /// The descriptor records only managed leaf locations.
-    #[test]
-    fn records_claim_locations_in_descriptor() {
-        assert_eq!(Packed::of(&[Class::fixed(8)], 16).descriptor(16), None);
-        let packed = Packed::of(
-            &[Class::fixed(8), Class::Cell(crate::ir::TypeId::ERASED)],
-            16,
-        );
-        assert_eq!(packed.descriptor(16), Some(vec![1, 0, 0, 0, 2, 0]));
-        let packed = Packed::of(
-            &[
-                Class::Cell(crate::ir::TypeId::ERASED),
-                Class::fixed(16),
-                Class::Buffer(crate::ir::TypeId::ERASED),
-            ],
-            64,
-        );
-        let mut expected = Vec::new();
-        for word in [2u64, 0, CELL, 8, BUFFER] {
-            expected.extend_from_slice(&word.to_le_bytes());
-        }
-        assert_eq!(packed.descriptor(64), Some(expected));
     }
 
     #[test]

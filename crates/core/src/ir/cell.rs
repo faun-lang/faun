@@ -25,7 +25,7 @@ use super::natural::{
     CellBlocks, Counted, Counting, Helper, Library as NaturalLibrary, SizeWord, block_bytes,
     most_block_bytes,
 };
-use super::packing::{BUFFER, CELL, HeldKinds, NATURAL, Packed};
+use super::packing::{BUFFER, CELL, NATURAL, Packed};
 use super::{
     Binary, Builder, Class, Direction, FunctionId, Offset, Program, Relation, ValueId, Width,
 };
@@ -256,23 +256,6 @@ impl Header {
             count: located.offset(self.word_bytes()),
             passed,
         }
-    }
-
-    /// The address `at`, a word, with the code a cell's holds cleared
-    /// where `kind`, read while the program runs, is a cell's. A buffer's
-    /// address may have any bits set.
-    fn untagged_where(self, b: &mut Builder<'_>, at: ValueId, kind: ValueId) -> ValueId {
-        if !matches!(self.layout, Layout::Address { .. }) {
-            return at;
-        }
-        let cell = number(b, CELL);
-        let is_cell = b.compare(Relation::Equal, kind, cell);
-        let zero = number(b, 0);
-        let all = b.binary(Binary::Sub, zero, is_cell);
-        let low = number(b, (1 << address_bits(self.word_bits)) - 1);
-        let code = b.binary(Binary::And, all, low);
-        let code = b.binary(Binary::And, at, code);
-        b.binary(Binary::Sub, at, code)
     }
 
     /// The low bits of the cell `value`'s address: its tag and variant
@@ -631,65 +614,50 @@ pub(super) struct Library {
 const A: Class = Class::Address;
 const W: Class = Class::Word;
 
-/// What takes and gives up a claim of each kind, for walking what an object
-/// holds.
+/// What gives up an object where its claim may be the last: a routine of
+/// its family, or the release of its block; and for a cell, the code its
+/// address holds, where that is known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Last {
+    pub routine: FunctionId,
+    pub code: Option<u64>,
+}
+
+/// What takes and gives up a claim, for walking what an object holds.
 #[derive(Clone, Copy)]
 pub(super) struct Claims {
-    pub word_bits: u16,
     pub header: Header,
     pub retain: FunctionId,
+    /// The release of a block, which holds nothing.
     pub naturals: FunctionId,
-    pub cells: FunctionId,
-    /// Only a program holding sequences has buffers to release.
-    pub buffers: Option<FunctionId>,
     /// How a claim is counted where it is taken or given up, where it is.
     pub counting: Option<Counting>,
-    pub held: HeldKinds,
 }
 
 impl Claims {
-    /// Give up a claim of `kind`, known before the program runs.
-    pub(super) fn release(self, b: &mut Builder<'_>, kind: u64, value: ValueId) {
+    /// Give up the claim of `kind` a leaf holds, `value`, which `last`
+    /// gives up where it is a cell's or a buffer's.
+    pub(super) fn release(self, b: &mut Builder<'_>, kind: u64, value: ValueId, last: Last) {
         match kind {
             NATURAL => {
                 let small = Self::small(b, value);
                 b.unless(small, |b| {
-                    // A handle names its object one past it.
-                    let claim = b.convert(W, value);
-                    let one = number(b, 1);
-                    let at = b.binary(Binary::Sub, claim, one);
-                    let at = b.convert(A, at);
+                    let at = Self::natural(b, value);
                     self.give(b, Counted::block(at), self.naturals);
                 });
             }
             CELL => {
                 let value = b.convert(A, value);
-                self.release_cell(b, value, self.cells, None);
+                let to_block = last.routine == self.naturals;
+                let object = self.header.counted(b, value, last.code, to_block);
+                self.give(b, object, last.routine);
             }
             BUFFER => {
-                let buffers = self
-                    .buffers
-                    .expect("a buffer is released only where there are any");
                 let value = b.convert(A, value);
-                self.give(b, Counted::block(value), buffers);
+                self.give(b, Counted::block(value), last.routine);
             }
             _ => {}
         }
-    }
-
-    /// Give up a claim to the cell `value`, whose address holds `code`
-    /// where that is known, which `last` gives up where it may be the
-    /// last: a routine of its family, passed the cell, or the release of
-    /// its block, passed the block.
-    pub(super) fn release_cell(
-        self,
-        b: &mut Builder<'_>,
-        value: ValueId,
-        last: FunctionId,
-        code: Option<u64>,
-    ) {
-        let object = self.header.counted(b, value, code, last == self.naturals);
-        self.give(b, object, last);
     }
 
     /// Give up a claim to `object`, which `last` gives up where it may be
@@ -703,62 +671,47 @@ impl Claims {
         }
     }
 
-    /// Give up a claim of a kind read while the program runs, which a
-    /// descriptor lists and so is never a scalar's.
-    pub(super) fn release_by_kind(self, b: &mut Builder<'_>, kind: ValueId, value: ValueId) {
-        let kinds: Vec<u64> = self.held.iter().collect();
-        self.choose(b, kind, value, &kinds);
-    }
-
-    fn choose(self, b: &mut Builder<'_>, kind: ValueId, value: ValueId, kinds: &[u64]) {
-        let Some((&expected, rest)) = kinds.split_first() else {
-            return;
-        };
-        if rest.is_empty() {
-            self.release(b, expected, value);
-            return;
-        }
-        let tag = number(b, expected);
-        let this = b.compare(Relation::Equal, kind, tag);
-        b.if_(
-            this,
-            &[],
-            |b| {
-                self.release(b, expected, value);
-                b.yield_(&[]);
-            },
-            |b| {
-                self.choose(b, kind, value, rest);
-                b.yield_(&[]);
-            },
-        );
-    }
-
-    /// Take another claim to what a leaf of `kind` holds, known or read
-    /// while the program runs: none for an immediate natural.
-    pub(super) fn claim(self, b: &mut Builder<'_>, kind: ValueId, value: ValueId) {
-        let natural = number(b, NATURAL);
-        let is_natural = b.compare(Relation::Equal, kind, natural);
-        let immediate = b.both(is_natural, |b| Self::small(b, value));
-        b.unless(immediate, |b| {
-            // A natural's handle names its object one past it; any
-            // other claim is the object's address itself.
-            let claim = b.convert(W, value);
-            let at = b.binary(Binary::Sub, claim, is_natural);
-            let at = if self.held.iter().any(|held| held == CELL) {
-                self.header.untagged_where(b, at, kind)
-            } else {
-                at
-            };
-            let at = b.convert(A, at);
-            let object = Counted::block(at);
-            match self.counting {
-                Some(counting) => counting.take(b, object, self.retain),
-                None => {
-                    b.call(self.retain, &[object.passed]);
-                }
+    /// Take another claim of `kind` to what a leaf holds, `value`: none
+    /// for an immediate natural. A cell's address holds `code` where that
+    /// is known.
+    pub(super) fn retain(self, b: &mut Builder<'_>, kind: u64, value: ValueId, code: Option<u64>) {
+        match kind {
+            NATURAL => {
+                let small = Self::small(b, value);
+                b.unless(small, |b| {
+                    let at = Self::natural(b, value);
+                    self.take(b, Counted::block(at));
+                });
             }
-        });
+            CELL => {
+                let value = b.convert(A, value);
+                let object = self.header.counted(b, value, code, true);
+                self.take(b, object);
+            }
+            BUFFER => {
+                let value = b.convert(A, value);
+                self.take(b, Counted::block(value));
+            }
+            _ => {}
+        }
+    }
+
+    fn take(self, b: &mut Builder<'_>, object: Counted) {
+        match self.counting {
+            Some(counting) => counting.take(b, object, self.retain),
+            None => {
+                b.call(self.retain, &[object.passed]);
+            }
+        }
+    }
+
+    /// The object of the natural whose handle is `value`, which names it
+    /// one past it.
+    fn natural(b: &mut Builder<'_>, value: ValueId) -> ValueId {
+        let claim = b.convert(W, value);
+        let one = number(b, 1);
+        let at = b.binary(Binary::Sub, claim, one);
+        b.convert(A, at)
     }
 
     /// One where a word holds an immediate natural rather than a handle:
@@ -768,37 +721,6 @@ impl Claims {
         let bit = b.convert(Class::fixed(1), claim);
         let zero = number(b, 0);
         b.compare(Relation::Equal, bit, zero)
-    }
-
-    /// Do `each` for every claim the descriptor at `descriptor` lists, of
-    /// the object or element whose leaves begin at `at`: with the claim's
-    /// kind and what the leaf holds.
-    pub(super) fn each(
-        self,
-        b: &mut Builder<'_>,
-        descriptor: ValueId,
-        at: ValueId,
-        each: &mut dyn FnMut(&mut Builder<'_>, ValueId, ValueId),
-    ) {
-        let bytes = u64::from(self.word_bits / 8);
-        let count = b.load(Width::Word, descriptor, Offset::Words(0));
-        let zero = number(b, 0);
-        b.loop_(&[zero], &[], |b, state| {
-            let claim = state[0];
-            let done = b.compare(Relation::Equal, claim, count);
-            b.exit_if(done, |b| b.break_(&[]));
-            let two = number(b, 2);
-            let pair = b.binary(Binary::Mul, claim, two);
-            let entry = offset(b, descriptor, pair, bytes);
-            let leaf = b.load(Width::Word, entry, Offset::Words(1));
-            let kind = b.load(Width::Word, entry, Offset::Words(2));
-            let place = byte_offset(b, at, leaf);
-            let value = b.load(Width::Word, place, Offset::Words(0));
-            each(b, kind, value);
-            let one = number(b, 1);
-            let next = b.binary(Binary::Add, claim, one);
-            b.continue_(&[next]);
-        });
     }
 }
 
@@ -813,25 +735,18 @@ pub(super) struct Cells<'a> {
     pub packed: &'a [Packed],
 }
 
-/// Append the cell routines. `buffers` releases a sequence buffer held in a
-/// field, and may be declared but not yet defined.
+/// Append the routines that give up cells, and declare those that give up
+/// buffers, which [`super::sequence::append`] defines.
 pub(super) fn append(
     program: &mut Program,
     naturals: &NaturalLibrary,
-    buffers: Option<FunctionId>,
-    word_bits: u16,
-    held: HeldKinds,
     cells: Cells<'_>,
 ) -> Library {
     let claims = Claims {
-        word_bits,
         header: cells.header,
         retain: naturals.retain,
         naturals: naturals.release,
-        cells: naturals.release,
-        buffers,
         counting: naturals.counting,
-        held,
     };
     Library {
         allocate: naturals.require(Helper::Allocate),
@@ -842,14 +757,6 @@ pub(super) fn append(
 
 pub(super) fn number(b: &mut Builder<'_>, value: u64) -> ValueId {
     b.constant(W, value)
-}
-
-/// The address `words` words past `object`, the count evaluated while the
-/// program runs.
-pub(super) fn offset(b: &mut Builder<'_>, object: ValueId, words: ValueId, bytes: u64) -> ValueId {
-    let bytes = number(b, bytes);
-    let distance = b.binary(Binary::Mul, words, bytes);
-    byte_offset(b, object, distance)
 }
 
 /// The address `bytes` bytes past `object`.
