@@ -81,6 +81,22 @@ enum Case {
     Value,
 }
 
+impl Case {
+    /// What to write where a condition's result would be a `return`.
+    const fn early_return_help(self) -> &'static str {
+        match self {
+            Self::Clause => "write `then`: a clause's result is the function's",
+            Self::Arm => {
+                "write a block after `then`, and return early on a line of it: \
+                 `if condition return …`"
+            }
+            Self::Value => {
+                "return early on a line of its own, above this one: `if condition return …`"
+            }
+        }
+    }
+}
+
 struct Spanned<T> {
     value: T,
     span: Span,
@@ -655,21 +671,17 @@ impl Parser<'_> {
 
     fn guarded_result(&mut self, case: Case) -> Parsed<ExprId> {
         match self.peek() {
-            Kind::KwReturn if case == Case::Clause => Err(SyntaxError::new(
+            Kind::KwReturn => Err(SyntaxError::new(
                 self.current.span(),
                 "this condition needs `then`, not `return`",
             )
-            .help("write `then`: a clause's result is the function's")),
-            Kind::KwReturn => self.return_expr(),
+            .help(case.early_return_help())),
             Kind::Arrow => Err(SyntaxError::new(
                 self.current.span(),
                 "this condition needs `then`, not `->`",
             )
             .help("write `then` before its result: `if condition then …`")),
             _ => {
-                if case != Case::Clause {
-                    self.note("`return`");
-                }
                 self.expect(Kind::KwThen, "`then`")?;
                 self.not_if("then (if a then b else c)")?;
                 self.expr()
@@ -679,12 +691,14 @@ impl Parser<'_> {
 
     fn last_result(&mut self, otherwise: Token, case: Case) -> Parsed<ExprId> {
         match self.peek() {
-            Kind::KwReturn if case == Case::Clause => Err(SyntaxError::new(
+            Kind::KwReturn => Err(SyntaxError::new(
                 self.current.span(),
                 "this `else` cannot have a `return`",
             )
-            .help("remove `return`: a clause's result is the function's")),
-            Kind::KwReturn => self.return_expr(),
+            .help(match case {
+                Case::Clause => "remove `return`: a clause's result is the function's",
+                Case::Arm | Case::Value => case.early_return_help(),
+            })),
             Kind::KwIf => Err(SyntaxError::new(
                 otherwise.span().through(self.current.span()),
                 "this `if` cannot follow `else`",
@@ -707,7 +721,7 @@ impl Parser<'_> {
     }
 
     /// After a leading `if` and its condition, `return` makes the line an
-    /// early return, and any other token makes it a ternary.
+    /// early return, and any other token makes it a choice.
     fn statement(&mut self) -> Parsed<Written> {
         self.no_expect_in_a_block()?;
         if self.peek() != Kind::KwIf {
@@ -717,16 +731,18 @@ impl Parser<'_> {
         let keyword = self.bump();
         let condition = self.condition()?;
         if self.peek() != Kind::KwReturn {
+            self.note("`return`");
             let ternary = self.if_after(keyword, condition)?;
             self.after_ternary(ternary)?;
             return Ok(Written::Value(ternary));
         }
         let early_return = self.return_expr()?;
-        if let Some(otherwise) = self.eat(Kind::KwElse) {
-            let no = self.last_result(otherwise, Case::Value)?;
-            let choice = self.choice(keyword, condition, early_return, no);
-            self.after_ternary(choice)?;
-            return Ok(Written::Value(choice));
+        if self.peek() == Kind::KwElse {
+            return Err(SyntaxError::new(
+                self.current.span(),
+                "this early return cannot have an `else`",
+            )
+            .help("remove the `else`: the lines below run where the condition is false"));
         }
         Ok(Written::If {
             span: keyword.span().through(self.tree[early_return].span),
@@ -1690,6 +1706,12 @@ impl Parser<'_> {
 
     /// Each further condition is an `if` in the place of the `else` before it.
     fn choice_from(&mut self, first: Token, keyword: Token, condition: ExprId) -> Parsed<ExprId> {
+        // A line `if … return …` below an `if` with no `else` reads as that
+        // `if`'s next condition, whichever of the two the writer meant.
+        if first != keyword && self.peek() == Kind::KwReturn {
+            return Err(needs_else(first)
+                .help("to return early, write `if condition return …` on a line above this `if`"));
+        }
         let yes = self.guarded_result(Case::Value)?;
         if let Some(next) = self.eat(Kind::KwIf) {
             let next_condition = self.condition()?;
@@ -1698,8 +1720,7 @@ impl Parser<'_> {
         }
         let next = self.peek();
         if next.is_closing() || matches!(next, Kind::Newline | Kind::Eof | Kind::Comma) {
-            return Err(SyntaxError::new(first.span(), "this `if` needs an `else`")
-                .help("write the value for a false condition: `if a then b else c`"));
+            return Err(needs_else(first));
         }
         let otherwise = self.expect(Kind::KwElse, "`else`")?;
         let no = self.last_result(otherwise, Case::Value)?;
@@ -1763,7 +1784,6 @@ impl Parser<'_> {
         let open = self.bump();
         let first = self.statement()?;
         match self.peek() {
-            Kind::KwIf if matches!(first, Written::If { .. }) => self.lines_from(open, first),
             Kind::Comma => {
                 let first = value_of(&self.tree, first, "this tuple")
                     .map_err(|error| error.help("write it on its own line, above the tuple"))?;
@@ -1881,10 +1901,9 @@ impl Parser<'_> {
     fn lines_from(&mut self, open: Token, first: Written) -> Parsed<ExprId> {
         let mark = self.stacks.statements.len();
         self.stacks.statements.push(first);
-        let mut last = first;
-        while self.begins_line(last) {
-            last = self.statement()?;
-            self.stacks.statements.push(last);
+        while self.eat(Kind::Newline).is_some() {
+            let statement = self.statement()?;
+            self.stacks.statements.push(statement);
         }
         // A clause's `->` and a signature's `:` never appear inside a block,
         // so this block was never closed and ran into the next item.
@@ -1897,13 +1916,6 @@ impl Parser<'_> {
             lines::statements(&mut self.tree, &self.stacks.statements[mark..], self.source)?;
         self.stacks.statements.truncate(mark);
         Ok(self.add(open.span().through(close.span()), ExprKind::Block(lines)))
-    }
-
-    /// The lexer writes no line end before a line beginning `if` that follows
-    /// an `if` with no `else`.
-    fn begins_line(&mut self, before: Written) -> bool {
-        self.eat(Kind::Newline).is_some()
-            || matches!(before, Written::If { .. }) && self.peek() == Kind::KwIf
     }
 
     fn string(&mut self) -> Parsed<ExprId> {
@@ -2219,6 +2231,11 @@ fn value_of(tree: &Tree, line: Written, what: &str) -> Parsed<ExprId> {
         span,
         format!("{what} cannot contain {found}"),
     ))
+}
+
+fn needs_else(first: Token) -> SyntaxError {
+    SyntaxError::new(first.span(), "this `if` needs an `else`")
+        .help("write the value for a false condition: `if a then b else c`")
 }
 
 fn one_tuple(span: Span) -> SyntaxError {
