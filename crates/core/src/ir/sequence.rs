@@ -2,10 +2,9 @@
 //! A slice shares its buffer and can change its start and length without
 //! copying.
 //! The buffer shares the natural allocator header, and word 2 is capacity.
-//! Where elements hold claims, words 3 and 4 bound the slots counted as
-//! holding them, and word 5 says which of its family's elements a buffer
-//! holds, where the family has several.
-//! Elements follow in [`super::packing`] layout: see [`Header`].
+//! Where elements hold claims, word 3 says which slots are counted as
+//! holding them: see [`Header`] and [`Slots`]. Elements follow in
+//! [`super::packing`] layout.
 //! Only an unshared buffer permits writes in place.
 //! Growth at the front copies the sequence to the end of the new buffer.
 //! At least [`MINIMUM_CAPACITY`] elements keep copying bounded over repeated
@@ -27,7 +26,7 @@ use runtime::element_at;
 use runtime::in_place;
 use runtime::scalar_width;
 use runtime::scalar_workspace;
-use runtime::{CopyOrder, Destination, ElementLayout, Runtime, Walkers, room_for};
+use runtime::{CopyOrder, Counted, Destination, ElementLayout, Runtime, Walkers, room_for};
 pub(super) use runtime::{acquire_input, allocate, input_storage};
 
 use std::collections::BTreeMap;
@@ -44,9 +43,7 @@ const A: Class = Class::Address;
 const W: Class = Class::Word;
 
 const CAPACITY: i32 = 2;
-const LOW: i32 = 3;
-const HIGH: i32 = 4;
-const VARIANT: i32 = 5;
+const SLOTS: i32 = 3;
 
 /// What lies before a buffer's elements. The release knows no layout, so the
 /// top bit of the capacity says which header a buffer has. No buffer is half
@@ -55,7 +52,7 @@ const VARIANT: i32 = 5;
 pub(super) enum Header {
     /// The allocator's size and count, and the capacity.
     Scalar,
-    /// Those, the slots counted as holding claims, and the variant.
+    /// Those, and the [`Slots`] counted as holding claims.
     Described,
 }
 
@@ -71,7 +68,7 @@ impl Header {
     pub(super) const fn words(self) -> u64 {
         match self {
             Self::Scalar => 3,
-            Self::Described => 6,
+            Self::Described => 4,
         }
     }
 
@@ -84,7 +81,7 @@ impl Header {
             Self::Scalar => vec![0, immortal, count],
             Self::Described => {
                 let capacity = count | 1 << (word_bits - 1);
-                vec![0, immortal, capacity, 0, count, 0]
+                vec![0, immortal, capacity, count]
             }
         }
     }
@@ -123,6 +120,153 @@ impl Header {
     }
 }
 
+/// Word 3 of a buffer whose elements hold claims: which of its slots are
+/// counted as holding them, and which of its family's elements it holds.
+///
+/// A buffer is made with its elements at its start or at its end, and the
+/// slots counted then only spread toward the other, so they always reach
+/// one end: the word holds where they stop, and a bit says they run from
+/// there to the buffer's end rather than from its start to there. The
+/// bits below that one hold the buffer's variant, where its family has
+/// several, so in a family of one element the word of a buffer counting
+/// from its start is where the count stops.
+#[derive(Clone, Copy)]
+pub(super) struct Slots {
+    word_bits: u16,
+    variant: u64,
+    variant_bits: u16,
+}
+
+impl Slots {
+    fn of(held: &Held, word_bits: u16) -> Self {
+        Self {
+            word_bits,
+            variant: held.variant.unwrap_or(0),
+            variant_bits: held.variant_bits,
+        }
+    }
+
+    const fn bound_bits(self) -> u16 {
+        self.word_bits - 1 - self.variant_bits
+    }
+
+    /// The most elements a buffer can count.
+    const fn most(self) -> u64 {
+        (1 << self.bound_bits()) - 1
+    }
+
+    const fn to_end(self) -> u64 {
+        1 << (self.word_bits - 1)
+    }
+
+    const fn fixed(self) -> u64 {
+        self.variant << self.bound_bits()
+    }
+
+    /// The word of a buffer counting its slots from its start up to `high`.
+    fn counting_to(self, b: &mut Builder<'_>, high: ValueId) -> ValueId {
+        if self.fixed() == 0 {
+            return high;
+        }
+        let fixed = number(b, self.fixed());
+        b.binary(Binary::Or, high, fixed)
+    }
+
+    /// The word of a buffer counting its slots from `low` to its end.
+    fn counting_from(self, b: &mut Builder<'_>, low: ValueId) -> ValueId {
+        let fixed = number(b, self.fixed() | self.to_end());
+        b.binary(Binary::Or, low, fixed)
+    }
+
+    fn load(b: &mut Builder<'_>, buffer: ValueId) -> ValueId {
+        b.load(Width::Word, buffer, Offset::Words(SLOTS))
+    }
+
+    fn store(b: &mut Builder<'_>, buffer: ValueId, word: ValueId) {
+        b.store(Width::Word, buffer, Offset::Words(SLOTS), word);
+    }
+
+    /// `word` counting no slot.
+    fn counting_none(self, b: &mut Builder<'_>, word: ValueId) -> ValueId {
+        let word_mask = u64::MAX >> (64 - self.word_bits);
+        let kept = number(b, word_mask & !(self.most() | self.to_end()));
+        b.binary(Binary::And, word, kept)
+    }
+
+    /// `bytes`, the bytes to ask the allocator for, for a buffer of
+    /// `capacity` elements `size` bytes each: more than it can meet where
+    /// the word could not count so many, which only a word that also holds
+    /// a variant, or a narrow one, can fall short of.
+    fn countable(
+        self,
+        b: &mut Builder<'_>,
+        bytes: ValueId,
+        capacity: ValueId,
+        size: u64,
+    ) -> ValueId {
+        let word_mask = u64::MAX >> (64 - self.word_bits);
+        if self.most().saturating_mul(size) >= word_mask / 2 {
+            return bytes;
+        }
+        let most = number(b, self.most());
+        let over = b.compare(Relation::Less, most, capacity);
+        b.if_(
+            over,
+            &[W],
+            |b| {
+                let all = number(b, word_mask);
+                b.yield_(&[all]);
+            },
+            |b| b.yield_(&[bytes]),
+        )[0]
+    }
+
+    /// Where the slots `word` counts stop.
+    fn bound(self, b: &mut Builder<'_>, word: ValueId) -> ValueId {
+        let mask = number(b, self.most());
+        b.binary(Binary::And, word, mask)
+    }
+
+    /// Not zero where `word` counts slots up to the buffer's end.
+    fn reaches_end(self, b: &mut Builder<'_>, word: ValueId) -> ValueId {
+        let bit = number(b, self.to_end());
+        b.binary(Binary::And, word, bit)
+    }
+
+    /// The variant `word` holds.
+    fn variant_of(self, b: &mut Builder<'_>, word: ValueId) -> ValueId {
+        let low = b.shift(W, super::Direction::Down, word, self.bound_bits());
+        let mask = number(b, (1 << self.variant_bits) - 1);
+        b.binary(Binary::And, low, mask)
+    }
+
+    /// The first and the last slot counted, one past it, of `buffer`,
+    /// whose word is `word` and whose elements are `element`.
+    fn counted(
+        self,
+        b: &mut Builder<'_>,
+        buffer: ValueId,
+        word: ValueId,
+        element: &Packed,
+    ) -> [ValueId; 2] {
+        let bound = self.bound(b, word);
+        let to_end = self.reaches_end(b, word);
+        let span = b.if_(
+            to_end,
+            &[W, W],
+            |b| {
+                let end = Header::of(element).capacity(b, buffer, self.word_bits);
+                b.yield_(&[bound, end]);
+            },
+            |b| {
+                let zero = number(b, 0);
+                b.yield_(&[zero, bound]);
+            },
+        );
+        [span[0], span[1]]
+    }
+}
+
 /// A minimum capacity avoids repeated copies of very short sequences.
 const MINIMUM_CAPACITY: u64 = 8;
 
@@ -155,6 +299,8 @@ pub(super) struct Held {
     /// Which of its family's elements holding claims these are, where
     /// the family has several.
     variant: Option<u64>,
+    /// How many bits say which, the same for every element of a family.
+    variant_bits: u16,
 }
 
 impl Held {
@@ -245,12 +391,26 @@ impl Placed {
     }
 }
 
+/// What taking a claim to what an element holds depends on.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Taken {
+    size: u64,
+    variant_bits: u16,
+    leaves: Vec<(u64, u64)>,
+    codes: Vec<Option<u64>>,
+}
+
 impl Element<'_> {
     /// What taking a claim to what an element holds depends on: how it is
     /// laid out, and the code the address of each cell it holds has.
-    fn taken(self) -> (u64, Vec<(u64, u64)>, Vec<Option<u64>>) {
+    fn taken(self) -> Taken {
         let codes = self.held.leaves.iter().map(|last| last.code).collect();
-        (self.packed.size, self.packed.managed().collect(), codes)
+        Taken {
+            size: self.packed.size,
+            variant_bits: self.held.variant_bits,
+            leaves: self.packed.managed().collect(),
+            codes,
+        }
     }
 }
 
@@ -616,6 +776,7 @@ impl Library {
             ElementLayout {
                 element,
                 walkers: None,
+                word_bits: self.word_bits,
             },
         );
         let front = b.binary(Binary::Sub, capacity, total);
@@ -1045,9 +1206,8 @@ impl Library {
         let first_alone = b.compare(Relation::Equal, refs, one);
         let end = b.binary(Binary::Add, first.start, first.len);
         let after = b.both(first_alone, |b| {
-            let capacity = Header::of(element.packed).capacity(b, first.buffer, self.word_bits);
             let past = b.binary(Binary::Add, end, then.len);
-            let short = b.compare(Relation::Less, capacity, past);
+            let short = self.is_short(b, first.buffer, element.packed, past);
             b.binary(Binary::Sub, one, short)
         });
         let joined = b.if_(
@@ -1212,12 +1372,46 @@ impl Library {
                 b.yield_(&[front]);
             },
             |b| {
-                let capacity = Header::of(element.packed).capacity(b, room, self.word_bits);
-                let longer = b.binary(Binary::Add, len, added);
-                let front = b.binary(Binary::Sub, capacity, longer);
+                let front = self.fresh_front(b, element, room, (len, added));
                 b.yield_(&[front]);
             },
         )[0]
+    }
+
+    /// Whether `buffer` has no room for `past` elements of `element`.
+    fn is_short(
+        &self,
+        b: &mut Builder<'_>,
+        buffer: ValueId,
+        element: &Packed,
+        past: ValueId,
+    ) -> ValueId {
+        let capacity = Header::of(element).capacity(b, buffer, self.word_bits);
+        b.compare(Relation::Less, capacity, past)
+    }
+
+    /// Where a sequence of `len` with `added` before it starts in `room`,
+    /// a buffer just made with the sequence at its end: as far from the end
+    /// as the two are long, which a buffer whose elements hold claims
+    /// counts its slots from.
+    fn fresh_front(
+        &self,
+        b: &mut Builder<'_>,
+        element: Element<'_>,
+        room: ValueId,
+        (len, added): (ValueId, ValueId),
+    ) -> ValueId {
+        match Header::of(element.packed) {
+            Header::Scalar => {
+                let capacity = b.load(Width::Word, room, Offset::Words(CAPACITY));
+                let longer = b.binary(Binary::Add, len, added);
+                b.binary(Binary::Sub, capacity, longer)
+            }
+            Header::Described => {
+                let word = Slots::load(b, room);
+                Slots::of(element.held, self.word_bits).bound(b, word)
+            }
+        }
     }
 
     pub(super) fn element(
@@ -1355,11 +1549,19 @@ impl Objects<'_> {
             .collect();
         // A buffer known to hold elements holding nothing is given up as
         // its block, whatever else its family's buffers hold.
+        let of = family;
         let family = self.holds_claims(shape).then_some(family);
+        let variant_bits = if several {
+            let most = self.claimed(of).count() - 1;
+            u16::try_from(usize::BITS - most.leading_zeros()).expect("a few bits")
+        } else {
+            0
+        };
         Held {
             buffer: self.releases.of(family).routine,
             leaves,
             variant,
+            variant_bits,
         }
     }
 }
@@ -1419,11 +1621,12 @@ fn define_releases(
     (held, walkers): (&HeldElements, &BTreeMap<Key, Walkers>),
 ) {
     for &(release, family) in objects.releases.buffers() {
-        let elements: Vec<(Option<u64>, Walkers)> = objects
+        let elements: Vec<Counted<'_>> = objects
             .claimed(family)
             .map(|shape| {
                 let element = objects.element(held, family, shape);
-                (element.held.variant, walkers[&key(element)])
+                let walkers = walkers[&key(element)];
+                Counted { element, walkers }
             })
             .collect();
         let scalars = objects
@@ -1530,6 +1733,7 @@ fn define_growths<'a>(
             let layout = ElementLayout {
                 element,
                 walkers: walkers.get(&key.1).copied(),
+                word_bits: runtime.word_bits(),
             };
             let n = routines.len();
             let grow = *grows

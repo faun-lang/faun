@@ -3,8 +3,8 @@ use crate::ir::natural::WordAccess;
 
 use super::{
     A, Binary, BufferMove, BufferSlice, Builder, CAPACITY, Claims, Copies, Element, FunctionId,
-    HIGH, Header, LOW, Offset, Packed, Placed, Program, Relation, VARIANT, ValueId, W, Width,
-    byte_offset, minimum_capacity, number,
+    Header, Offset, Packed, Placed, Program, Relation, Slots, ValueId, W, Width, byte_offset,
+    minimum_capacity, number,
 };
 
 #[derive(Clone, Copy)]
@@ -43,6 +43,13 @@ pub(super) struct ElementLayout<'a> {
     pub(super) element: Element<'a>,
     /// What walks the claims the elements hold, where they hold any.
     pub(super) walkers: Option<Walkers>,
+    pub(super) word_bits: u16,
+}
+
+impl ElementLayout<'_> {
+    fn slots(self) -> Slots {
+        Slots::of(self.element.held, self.word_bits)
+    }
 }
 
 /// How many elements a grown buffer holds, and how many it has room for.
@@ -116,19 +123,31 @@ impl Runtime {
     ///
     /// Slots beside those counted held nothing, so growing a sequence at
     /// the `grown` end it was last grown at, which is nearly every time,
-    /// only moves that end.
-    fn claim_slots(b: &mut Builder<'_>, walkers: Walkers, object: ValueId, span: Span, grown: End) {
-        let (counted, beside, to) = match grown {
-            End::Last => (HIGH, span.from, span.to),
-            End::First => (LOW, span.to, span.from),
+    /// only moves where the counted slots stop.
+    fn claim_slots(
+        b: &mut Builder<'_>,
+        (walkers, slots): (Walkers, Slots),
+        object: ValueId,
+        span: Span,
+        grown: End,
+    ) {
+        let (beside, to) = match grown {
+            End::Last => (
+                slots.counting_to(b, span.from),
+                slots.counting_to(b, span.to),
+            ),
+            End::First => (
+                slots.counting_from(b, span.to),
+                slots.counting_from(b, span.from),
+            ),
         };
-        let end = b.load(Width::Word, object, Offset::Words(counted));
-        let adjoining = b.compare(Relation::Equal, beside, end);
+        let word = Slots::load(b, object);
+        let adjoining = b.compare(Relation::Equal, beside, word);
         b.if_(
             adjoining,
             &[],
             |b| {
-                b.store(Width::Word, object, Offset::Words(counted), to);
+                Slots::store(b, object, to);
                 b.yield_(&[]);
             },
             |b| {
@@ -144,16 +163,20 @@ impl Runtime {
         self,
         b: &mut Builder,
         capacity: ValueId,
-        ElementLayout { element, walkers }: ElementLayout<'_>,
+        ElementLayout {
+            element, walkers, ..
+        }: ElementLayout<'_>,
     ) -> Destination {
-        let Element {
-            packed: element,
-            held,
-        } = element;
+        let slots = Slots::of(element.held, self.word_bits());
+        let element = element.packed;
         let stride = number(b, element.size);
-        let word_bytes = u64::from(self.word_bits() / 8);
         let header = Header::of(element);
+        let word_bytes = u64::from(self.word_bits() / 8);
         let bytes = buffer_bytes(b, capacity, stride, header, word_bytes);
+        let bytes = match walkers {
+            Some(_) => slots.countable(b, bytes, capacity, element.size),
+            None => bytes,
+        };
         let (fresh, capacity) = if let Some(small) = self.small
             && walkers.is_none()
             && matches!(element.size, 1 | 2 | 4 | 8)
@@ -165,10 +188,6 @@ impl Runtime {
             (b.call_one(self.allocate, &[bytes]), capacity)
         };
         header.store_capacity(b, fresh, capacity, self.word_bits());
-        if let Some(variant) = held.variant {
-            let variant = number(b, variant);
-            b.store(Width::Word, fresh, Offset::Words(VARIANT), variant);
-        }
         Destination { fresh, capacity }
     }
 
@@ -186,19 +205,32 @@ impl Runtime {
             len,
         }: BufferSlice,
         Room { total, capacity }: Room,
-        ElementLayout { element, walkers }: ElementLayout<'_>,
+        ElementLayout {
+            element, walkers, ..
+        }: ElementLayout<'_>,
         extend: FunctionId,
     ) {
+        let slots = Slots::of(element.held, self.word_bits());
         let element = element.packed;
+        let stride = number(b, element.size);
         let header = Header::of(element);
         let word_bits = self.word_bits();
-        let stride = number(b, element.size);
         let bytes = buffer_bytes(b, capacity, stride, header, u64::from(word_bits / 8));
         let fewer = number(b, IN_PLACE_BYTES.div_ceil(element.size.max(1)) - 1);
         let large = b.compare(Relation::Less, fewer, total);
         let first = b.both(large, |b| {
             let zero = number(b, 0);
-            b.compare(Relation::Equal, start, zero)
+            let first = b.compare(Relation::Equal, start, zero);
+            if walkers.is_none() {
+                return first;
+            }
+            // Slots counted up to the buffer's end would count the room
+            // it gains, which holds nothing.
+            b.both(first, |b| {
+                let word = Slots::load(b, object);
+                let to_end = slots.reaches_end(b, word);
+                b.compare(Relation::Equal, to_end, zero)
+            })
         });
         b.when(first, |b| {
             let grown = b.call_one(extend, &[object, bytes]);
@@ -206,7 +238,8 @@ impl Runtime {
                 let object = b.convert(A, grown);
                 header.store_capacity(b, object, capacity, word_bits);
                 if let Some(walkers) = walkers {
-                    Self::claim_slots(b, walkers, object, Span::new(len, total), End::Last);
+                    let counted = (walkers, slots);
+                    Self::claim_slots(b, counted, object, Span::new(len, total), End::Last);
                 }
                 b.ret(&[object]);
             });
@@ -236,23 +269,25 @@ impl Runtime {
         let Destination { fresh, capacity } = self.destination(b, room, layout);
         let element = layout.element.packed;
         let stride = number(b, element.size);
-        // Use the buffer end or element count directly to avoid recomputing the
-        // end.
-        let (first, at, high) = match placed {
+        let header = Header::of(element);
+        let slots = Slots::of(layout.element.held, self.word_bits());
+        let at = match placed {
             Placed::AtEnd => {
-                let first = b.binary(Binary::Sub, capacity, total);
-                (first, b.binary(Binary::Sub, capacity, len), capacity)
+                if header == Header::Described {
+                    let first = b.binary(Binary::Sub, capacity, total);
+                    let word = slots.counting_from(b, first);
+                    Slots::store(b, fresh, word);
+                }
+                b.binary(Binary::Sub, capacity, len)
             }
             Placed::AtStart => {
-                let zero = number(b, 0);
-                (zero, zero, total)
+                if header == Header::Described {
+                    let word = slots.counting_to(b, total);
+                    Slots::store(b, fresh, word);
+                }
+                number(b, 0)
             }
         };
-        if layout.walkers.is_some() {
-            b.store(Width::Word, fresh, Offset::Words(LOW), first);
-            b.store(Width::Word, fresh, Offset::Words(HIGH), high);
-        }
-        let header = Header::of(element);
         let from = element_at(b, object, header, stride, start, self.word_bits());
         let to = element_at(b, fresh, header, stride, at, self.word_bits());
         let bytes = b.binary(Binary::Mul, len, stride);
@@ -575,6 +610,13 @@ fn are_aligned(b: &mut Builder<'_>, addresses: [ValueId; 2], word: u64) -> Value
     b.compare(Relation::Equal, past, zero)
 }
 
+/// An element a buffer may hold, and what walks the claims it holds.
+#[derive(Clone, Copy)]
+pub(super) struct Counted<'a> {
+    pub(super) element: Element<'a>,
+    pub(super) walkers: Walkers,
+}
+
 /// Define `release`, which gives up a buffer that is one of `elements`,
 /// each with what gives up the claims it holds: where this is the last
 /// claim, every element the buffer holds claims for, then the block. A
@@ -583,7 +625,7 @@ pub(super) fn define_release(
     program: &mut Program,
     runtime: Runtime,
     release: FunctionId,
-    (elements, scalars): (&[(Option<u64>, Walkers)], bool),
+    (elements, scalars): (&[Counted<'_>], bool),
 ) {
     program.define(release, |b, args| {
         let object = args[0];
@@ -591,11 +633,8 @@ pub(super) fn define_release(
         let one = number(b, 1);
         let last = b.compare(Relation::Equal, refs, one);
         let give = |b: &mut Builder<'_>| {
-            let low = b.load(Width::Word, object, Offset::Words(LOW));
-            let high = b.load(Width::Word, object, Offset::Words(HIGH));
-            let variant =
-                (elements.len() > 1).then(|| b.load(Width::Word, object, Offset::Words(VARIANT)));
-            give_one_of(b, elements, variant, &[object, low, high]);
+            let word = Slots::load(b, object);
+            give_one_of(b, elements, (object, word), runtime.word_bits());
         };
         b.when(last, |b| {
             if scalars {
@@ -610,33 +649,40 @@ pub(super) fn define_release(
     });
 }
 
-/// Call the routine of the first of `elements` whose variant the buffer
-/// holds. It holds one of them, so the last is not tested.
+/// Give up what the slots `word` counts of `object` hold, as the first of
+/// `elements` whose variant the word holds. It holds one of them, so the
+/// last is not tested.
 fn give_one_of(
     b: &mut Builder<'_>,
-    elements: &[(Option<u64>, Walkers)],
-    variant: Option<ValueId>,
-    args: &[ValueId],
+    elements: &[Counted<'_>],
+    (object, word): (ValueId, ValueId),
+    word_bits: u16,
 ) {
-    let Some((&(expected, walkers), rest)) = elements.split_first() else {
+    let Some((&Counted { element, walkers }, rest)) = elements.split_first() else {
         return;
     };
+    let slots = Slots::of(element.held, word_bits);
+    let give = |b: &mut Builder<'_>| {
+        let [from, to] = slots.counted(b, object, word, element.packed);
+        b.call(walkers.give, &[object, from, to]);
+    };
     if rest.is_empty() {
-        b.call(walkers.give, args);
+        give(b);
         return;
     }
-    let read = variant.expect("a buffer of several elements says which");
-    let expected = number(b, expected.expect("each of several elements has a variant"));
+    let read = slots.variant_of(b, word);
+    let variant = element.held.variant;
+    let expected = number(b, variant.expect("each of several elements has a variant"));
     let is = b.compare(Relation::Equal, read, expected);
     b.if_(
         is,
         &[],
         |b| {
-            b.call(walkers.give, args);
+            give(b);
             b.yield_(&[]);
         },
         |b| {
-            give_one_of(b, rest, variant, args);
+            give_one_of(b, rest, (object, word), word_bits);
             b.yield_(&[]);
         },
     );
@@ -666,7 +712,13 @@ pub(super) fn define_reserve(
                 // sequence.
                 if let Some(walkers) = layout.walkers {
                     let slot = b.binary(Binary::Sub, start, one);
-                    Runtime::claim_slots(b, walkers, object, Span::new(slot, start), End::First);
+                    Runtime::claim_slots(
+                        b,
+                        (walkers, layout.slots()),
+                        object,
+                        Span::new(slot, start),
+                        End::First,
+                    );
                 }
                 b.yield_(&[object]);
             },
@@ -718,7 +770,13 @@ pub(super) fn define_room(
             b.exit_unless(short, |b| {
                 let first = b.binary(Binary::Sub, start, count);
                 if let Some(walkers) = layout.walkers {
-                    Runtime::claim_slots(b, walkers, target, Span::new(first, start), End::First);
+                    Runtime::claim_slots(
+                        b,
+                        (walkers, layout.slots()),
+                        target,
+                        Span::new(first, start),
+                        End::First,
+                    );
                 }
                 b.ret(&[target]);
             });
@@ -761,7 +819,13 @@ pub(super) fn define_after(
             let short = b.compare(Relation::Less, capacity, past);
             b.exit_unless(short, |b| {
                 if let Some(walkers) = layout.walkers {
-                    Runtime::claim_slots(b, walkers, object, Span::new(end, past), End::Last);
+                    Runtime::claim_slots(
+                        b,
+                        (walkers, layout.slots()),
+                        object,
+                        Span::new(end, past),
+                        End::Last,
+                    );
                 }
                 b.ret(&[object]);
             });
@@ -1042,7 +1106,7 @@ pub(super) fn define_takers(
         each_claim(b, runtime.claims, action, element, span, &place);
         b.ret(&[]);
     });
-    define_carry(program, takers);
+    define_carry(program, takers, element, runtime.word_bits());
     takers
 }
 
@@ -1073,7 +1137,7 @@ pub(super) fn define_walkers(
         each_claim(b, runtime.claims, action, element, span, &place);
         b.ret(&[]);
     });
-    define_stale(program, walkers);
+    define_stale(program, walkers, Slots::of(element.held, word_bits));
     walkers
 }
 
@@ -1084,21 +1148,23 @@ pub(super) fn define_walkers(
 /// Where nothing else holds the buffer and it counts no other slot, the
 /// elements take their claims with them: the buffer is left counting none,
 /// so giving it up gives up no element. Otherwise each copy takes a claim.
-fn define_carry(program: &mut Program, takers: Takers) {
+fn define_carry(program: &mut Program, takers: Takers, element: Element<'_>, word_bits: u16) {
+    let slots = Slots::of(element.held, word_bits);
     program.define(takers.carry, |b, args| {
         let (buffer, start, dest, count) = (args[0], args[1], args[2], args[3]);
         let one = number(b, 1);
         let refs = b.load(Width::Word, buffer, Offset::Words(1));
         let alone = b.compare(Relation::Equal, refs, one);
         b.exit_if(alone, |b| {
-            let low = b.load(Width::Word, buffer, Offset::Words(LOW));
+            let word = Slots::load(b, buffer);
+            let [low, high] = slots.counted(b, buffer, word, element.packed);
             let first = b.compare(Relation::Equal, low, start);
             b.exit_if(first, |b| {
-                let high = b.load(Width::Word, buffer, Offset::Words(HIGH));
                 let end = b.binary(Binary::Add, start, count);
                 let last = b.compare(Relation::Equal, high, end);
                 b.exit_if(last, |b| {
-                    b.store(Width::Word, buffer, Offset::Words(HIGH), low);
+                    let none = slots.counting_none(b, word);
+                    Slots::store(b, buffer, none);
                     b.ret(&[]);
                 });
                 b.yield_(&[]);
@@ -1112,22 +1178,37 @@ fn define_carry(program: &mut Program, takers: Takers) {
 
 /// `seq.stale.n(object, from, to)`: count the slots `from` up to `to` of
 /// `object` as holding claims, giving up what any of them held before.
-fn define_stale(program: &mut Program, walkers: Walkers) {
+fn define_stale(program: &mut Program, walkers: Walkers, slots: Slots) {
     program.define(walkers.stale, |b, args| {
         let (object, from, to) = (args[0], args[1], args[2]);
-        let low = b.load(Width::Word, object, Offset::Words(LOW));
-        let high = b.load(Width::Word, object, Offset::Words(HIGH));
-        // How far the slots counted start past the new ones, and end
-        // short of them: either is zero where they do not.
-        let later = b.binary(Binary::Monus, low, from);
-        let shorter = b.binary(Binary::Monus, to, high);
-        let stale_from = b.binary(Binary::Add, from, later);
-        let stale_to = b.binary(Binary::Sub, to, shorter);
-        b.call(walkers.give, &[object, stale_from, stale_to]);
-        let low = b.binary(Binary::Sub, low, later);
-        let high = b.binary(Binary::Add, high, shorter);
-        b.store(Width::Word, object, Offset::Words(LOW), low);
-        b.store(Width::Word, object, Offset::Words(HIGH), high);
+        let word = Slots::load(b, object);
+        let bound = slots.bound(b, word);
+        let to_end = slots.reaches_end(b, word);
+        b.if_(
+            to_end,
+            &[],
+            |b| {
+                // How far the slots counted start past the new ones:
+                // zero where they do not.
+                let later = b.binary(Binary::Monus, bound, from);
+                let stale_from = b.binary(Binary::Add, from, later);
+                b.call(walkers.give, &[object, stale_from, to]);
+                let low = b.binary(Binary::Sub, bound, later);
+                let word = slots.counting_from(b, low);
+                Slots::store(b, object, word);
+                b.yield_(&[]);
+            },
+            |b| {
+                // How far they end short of the new ones.
+                let shorter = b.binary(Binary::Monus, to, bound);
+                let stale_to = b.binary(Binary::Sub, to, shorter);
+                b.call(walkers.give, &[object, from, stale_to]);
+                let high = b.binary(Binary::Add, bound, shorter);
+                let word = slots.counting_to(b, high);
+                Slots::store(b, object, word);
+                b.yield_(&[]);
+            },
+        );
         b.ret(&[]);
     });
 }
