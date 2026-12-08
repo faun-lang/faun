@@ -40,7 +40,7 @@ class Lab(unittest.TestCase):
         self.assertEqual(verdict_for(compare(base, mixed).values()), "inconclusive")
 
     def test_hash_inside_a_literal_is_program_source(self):
-        literal = 'f -> "${x.or("#one")}"'
+        literal = 'f -> "#one ${x.or(\'#\')} \\"#two"'
         self.assertEqual(stripped(literal + " # comment", "faun"), literal)
         self.assertEqual(stripped("f -> '#' #comment", "faun"), "f -> '#'")
 

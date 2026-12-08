@@ -90,7 +90,10 @@ content_type(name)
 
 # A greeting for `name`, "Hello" unless the query gives another.
 greeted : (Request, Str) -> Response
-greeted(request, name) -> text(200, "${param(request, "greeting").ok_or("Hello")}, ${name}!\n")
+greeted(request, name) -> (
+  greeting = param(request, "greeting").ok_or("Hello")
+  text(200, "${greeting}, ${name}!\n")
+)
 
 # `counts` with `request` counted, by its path.
 counted : (Counts, Request) -> Counts

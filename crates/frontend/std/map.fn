@@ -139,7 +139,7 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
     Printable(k),
     Printable(v)
   to_str(map) -> "Map.of_list(${to_list(map)})"
-  expect "${Map.of_list([("b", [1]), ("a", [])])}" == "Map.of_list([(\"b\", [1]), (\"a\", [])])"
+  expect Map.of_list([("b", [1]), ("a", [])]).to_str() == "Map.of_list([(\"b\", [1]), (\"a\", [])])"
   expect Map.counted([0].drop(1)).to_str() == "Map.of_list([])"
 
   # The keys of `map` in insertion order.

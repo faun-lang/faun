@@ -124,7 +124,8 @@ fn helper_takes_stream_or_fake() {
            write_all! : (Marked, List(U8)) => Result(Nat, [Full])
            write_all!(Marked(_, room), bytes) if bytes.len() > room then Err(Full)
            write_all!(Marked(host, _), bytes) -> (
-             printed = host.print!(\"<${Str.from_utf8(bytes).ok_or(\"\")}>\")
+             text = Str.from_utf8(bytes).ok_or(\"\")
+             printed = host.print!(\"<${text}>\")
              Ok(bytes.len())
            )
          )

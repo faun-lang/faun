@@ -6,20 +6,24 @@ expect "a\tb\nc".len() == 5
 expect "quote \" and backslash \\".len() == 23
 expect "Faun 🦌".len() == 9
 
-# A splice is its value's `to_str`, and may hold any expression.
+# A splice is its value's `to_str`. It may hold any expression that writes
+# no string and no brace, so it ends at its first `}`.
 name : Str
 name = "Faun"
 
 expect "hi ${name}!" == "hi Faun!"
 expect "${1 + 2} and ${[1, 2]}" == "3 and [1, 2]"
-expect "${"inner ${name}"}" == "inner Faun"
+inner : Str
+inner = "inner ${name}"
+
+expect "${inner}" == "inner Faun"
 expect "${True}${False}" == "TrueFalse"
 
 # A width pads the splice's text with spaces: `<` keeps it left and `>`
 # right. Text wider than that is left whole.
-expect "[${"ab":<4}]" == "[ab  ]"
+expect "[${name:<6}]" == "[Faun  ]"
 expect "[${42:>5}]" == "[   42]"
-expect "[${"toolong":>3}]" == "[toolong]"
+expect "[${name:>3}]" == "[Faun]"
 expect "${1 + 2:>3}|${[1]:<4}|" == "  3|[1] |"
 
 # A character is its byte.

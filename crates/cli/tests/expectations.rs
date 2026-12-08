@@ -289,7 +289,10 @@ fn unknown_read_defaults_to_empty_row() {
         "stub(_) -> Ok(\"\")
 
          expect [] == [].reverse()
-         expect \"finished: ${Ok(\"done\")}\" == \"finished: Ok(\\\"done\\\")\"
+         expect (
+           done = Ok(\"done\")
+           \"finished: ${done}\" == \"finished: Ok(\\\"done\\\")\"
+         )
          expect stub(1).to_str() == \"Ok(\\\"\\\")\"",
     );
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
