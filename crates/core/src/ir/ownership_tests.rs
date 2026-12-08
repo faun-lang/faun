@@ -119,6 +119,7 @@ fn preserves_loop_parameter_classes_during_rebuild() {
                 size_classes: false,
                 word_access: natural::WordAccess::Anywhere,
                 tail_calls: natural::TailCalls::Called,
+                blocks: block::Native::Nothing,
             };
             let scalar = legalize(&original, config).unwrap();
             let params = scalar.values(scalar.region(loop_body(&scalar)).params);
@@ -165,6 +166,7 @@ fn balances_claims_across_packed_boundaries() {
                 size_classes: false,
                 word_access: natural::WordAccess::Anywhere,
                 tail_calls: natural::TailCalls::Called,
+                blocks: block::Native::Nothing,
             };
             let scalar = legalize(&fitted, config).unwrap();
             for argc in [1, 3] {

@@ -1,4 +1,5 @@
 use crate::ir::DataId;
+use crate::ir::block::{Block, BlockKind, Native, Overlap, Placement, is_short};
 use crate::ir::natural::WordAccess;
 
 use super::{
@@ -15,8 +16,7 @@ pub(super) struct Runtime {
     pub(super) small: Option<FunctionId>,
     /// `nat.extend(block, cap)`, where the heap grows.
     pub(super) extend: Option<FunctionId>,
-    /// `seq.move(source, dest, bytes)`.
-    pub(super) moving: FunctionId,
+    pub(super) moving: Mover,
     pub(super) word_bits: u16,
 }
 
@@ -256,7 +256,8 @@ impl Runtime {
         let from = element_at(b, object, header, stride, start, self.word_bits());
         let to = element_at(b, fresh, header, stride, at, self.word_bits());
         let bytes = b.binary(Binary::Mul, len, stride);
-        b.call(self.moving, &[from, to, bytes]);
+        self.moving
+            .copy(b, BufferMove::new(from, bytes, to), Overlap::Disjoint);
         if let Some(walkers) = layout.walkers {
             b.call(walkers.carry, &[object, start, to, len]);
         }
@@ -525,11 +526,77 @@ pub(in crate::ir) fn allocate(
     object
 }
 
+/// How the runtime copies a run of bytes: a block copy where the target
+/// selects one, in place or in a routine of one block copy for each way
+/// the runs may lie, and otherwise a call to `seq.move`'s loops.
+#[derive(Clone, Copy)]
+pub(super) enum Mover {
+    Block,
+    Shared {
+        disjoint: FunctionId,
+        downward: FunctionId,
+        word_bits: u16,
+    },
+    Routine(FunctionId),
+}
+
+impl Mover {
+    pub(super) fn of(program: &mut Program, config: crate::ir::natural::Config) -> Self {
+        match config.blocks {
+            Native::Moves(Placement::Inline) => Self::Block,
+            Native::Moves(Placement::Shared) => Self::Shared {
+                disjoint: define_block_move(program, "seq.move", Overlap::Disjoint),
+                downward: define_block_move(program, "seq.move_down", Overlap::Downward),
+                word_bits: config.word_bits,
+            },
+            Native::Nothing => {
+                Self::Routine(define_move(program, config.word_bits, config.word_access))
+            }
+        }
+    }
+
+    /// Copy the `count` bytes from `from` to `to`.
+    pub(super) fn copy(self, b: &mut Builder<'_>, run: BufferMove, overlap: Overlap) {
+        let BufferMove { from, count, to } = run;
+        let routine = match self {
+            Self::Shared { word_bits, .. }
+                if b.constant_value(count)
+                    .is_some_and(|bytes| is_short(bytes, word_bits)) =>
+            {
+                None
+            }
+            Self::Block => None,
+            Self::Shared { disjoint, .. } if overlap == Overlap::Disjoint => Some(disjoint),
+            Self::Shared { downward, .. } => Some(downward),
+            Self::Routine(routine) => Some(routine),
+        };
+        match routine {
+            Some(routine) => {
+                b.call(routine, &[from, to, count]);
+            }
+            None => {
+                b.block(Block::new(BlockKind::Copy(overlap)), &[from, to, count]);
+            }
+        }
+    }
+}
+
+/// `name(source, dest, bytes)`: one block copy whose runs lie as `overlap`
+/// says.
+fn define_block_move(program: &mut Program, name: &str, overlap: Overlap) -> FunctionId {
+    let id = program.declare(name, &[A, A, W], &[]);
+    program.define(id, |b, args| {
+        b.block(Block::new(BlockKind::Copy(overlap)), args);
+        b.ret(&[]);
+    });
+    id
+}
+
 /// `seq.move(source, dest, bytes)`: copy a run of bytes, a word at a time
 /// while a word is left and a byte at a time after. A sequence of bytes can
 /// start anywhere, so a processor that loads only aligned words copies one
 /// by bytes.
-pub(super) fn define_move(program: &mut Program, word_bits: u16, access: WordAccess) -> FunctionId {
+fn define_move(program: &mut Program, word_bits: u16, access: WordAccess) -> FunctionId {
     let word = u64::from(word_bits / 8);
     let id = program.declare("seq.move", &[A, A, W], &[]);
     program.define(id, |b, args| {
@@ -892,7 +959,8 @@ fn each(b: &mut Builder<'_>, runtime: Runtime, copy: ElementCopy, widths: &[Chun
         stride,
     } = copy;
     let Some((&Chunk { bytes, width }, rest)) = widths.split_last() else {
-        b.call(runtime.moving, &[read, write, stride]);
+        let run = BufferMove::new(read, stride, write);
+        runtime.moving.copy(b, run, Overlap::Disjoint);
         return;
     };
     let wide = number(b, bytes);

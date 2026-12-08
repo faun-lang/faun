@@ -54,6 +54,7 @@ impl<H: Host> Machine<'_, H> {
             Overlap::Disjoint | Overlap::Downward => {}
         }
         let read = self.memory.read(from, length(bytes)?)?.to_vec();
+        self.counts.copies += 1;
         self.write_counted(to, &read)
     }
 

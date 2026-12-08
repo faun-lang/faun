@@ -235,7 +235,7 @@ fn text_appended_alone_grows_where_it_lies() {
         ",
     );
     assert_eq!(cost.printed(), "66204");
-    assert_eq!(cost.calls_to("seq.move"), 0, "{cost:?}");
+    assert_eq!(cost.copies(), 0, "{cost:?}");
     assert!(cost.calls_to("nat.extend") > 0, "{cost:?}");
 }
 
@@ -279,8 +279,7 @@ fn list_joined_and_read_again_is_built_apart() {
         app(input) -> join([], input.stdin.len()).fold(0, |sum, byte| sum + byte.to_nat()).to_str()
         ",
     );
-    let copied =
-        cost.calls_to("seq.move") + cost.calls_to("nat.extend") - cost.calls_to("seq.grow");
+    let copied = cost.copies() + cost.calls_to("nat.extend") - cost.calls_to("seq.grow");
     assert!(copied >= STEPS, "{cost:?}");
 }
 

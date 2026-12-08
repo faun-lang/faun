@@ -54,6 +54,11 @@ impl StepCost {
             .saturating_sub(self.few.calls_to(name))
     }
 
+    /// Block copies run in 100 steps.
+    pub(crate) const fn copies(&self) -> u64 {
+        self.many.copies - self.few.copies
+    }
+
     pub(crate) const fn stored_bytes(&self) -> u64 {
         self.many.stored_bytes - self.few.stored_bytes
     }
@@ -78,6 +83,11 @@ impl std::fmt::Debug for StepCost {
             })
             .filter(|&(_, calls)| calls > 0)
             .collect();
-        write!(f, "{} bytes stored, calls {calls:?}", self.stored_bytes())
+        write!(
+            f,
+            "{} bytes stored, {} copies, calls {calls:?}",
+            self.stored_bytes(),
+            self.copies()
+        )
     }
 }

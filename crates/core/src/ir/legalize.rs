@@ -953,6 +953,7 @@ mod tests {
                 size_classes: false,
                 word_access: natural::WordAccess::Anywhere,
                 tail_calls: natural::TailCalls::Called,
+                blocks: crate::ir::block::Native::Nothing,
             }
             .layout(),
         )

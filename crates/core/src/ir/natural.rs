@@ -128,6 +128,9 @@ pub struct Config {
     pub size_classes: bool,
     pub word_access: WordAccess,
     pub tail_calls: TailCalls,
+    /// Whether the runtime copies runs as block operations or calls
+    /// `seq.move`.
+    pub blocks: super::block::Native,
 }
 
 /// What a call in tail position becomes, until every target jumps to one.
