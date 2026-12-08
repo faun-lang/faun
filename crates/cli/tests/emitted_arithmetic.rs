@@ -108,3 +108,42 @@ fn natural_is_compared_with_a_natural_by_a_call() {
     let walk = emitted.function("walk");
     assert_eq!(walk.count("call nat.compare"), 1, "{walk:?}");
 }
+
+/// `total` adds each natural of a list, which nothing bounds, to its sum.
+fn summed() -> Emitted {
+    Emitted::of(
+        Stage::Target,
+        "
+        total : (List(Nat), Nat, Nat) -> Nat
+        total(xs, at, sum) ->
+          if xs.get(at) is Ok(x) then total(xs, at + 1, sum + x)
+          else sum
+
+        main!(host) -> (
+          xs = List.range(host.args.len() + 40).map(|n| n * n)
+          host.exit!(U8.wrap(total(xs, 0, 0) + total(xs, 1, 2)))
+        )
+        ",
+    )
+}
+
+/// The sum consumes both naturals, and neither needs releasing where both
+/// are small: each release is in the branch the sum takes where one is not,
+/// and tests no tag where both are small. The claim taken on the number
+/// read from the list is before the sum and stays where it was.
+#[test]
+fn natural_sum_releases_what_it_consumed_only_where_it_called() {
+    let emitted = summed();
+    let total = emitted.function("total");
+    assert_eq!(total.count_in_loops("call nat.release"), 2, "{total:?}");
+    assert_eq!(
+        total.count_within("call nat.release", "call nat.add("),
+        2,
+        "{total:?}"
+    );
+    assert_eq!(
+        total.count_within("call nat.retain", "call nat.add("),
+        0,
+        "{total:?}"
+    );
+}

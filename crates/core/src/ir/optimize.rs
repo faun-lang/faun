@@ -37,12 +37,23 @@ pub fn optimize_lowered(program: &Program, word_bits: u16) -> Program {
 /// The name `watch` is given for the stage only a lowered program has.
 pub(crate) const STEADY_WORDS: &str = "steady-words";
 
+/// Merging runs of branches on one condition, for a target, after sharing
+/// and before pruning: pruning then drops the tests merged away.
+#[derive(Clone, Copy)]
+pub(crate) struct Merging {
+    pub name: &'static str,
+    pub transfers: usize,
+    pub word_bits: u16,
+}
+
 /// [`optimize`], passing each stage's name and result to `watch`: the four
-/// stages as `names` has them, and [`STEADY_WORDS`] where it runs.
+/// stages as `names` has them, [`STEADY_WORDS`] where it runs, and the
+/// merging where one is asked for.
 #[must_use]
 pub(crate) fn optimize_watched(
     program: &Program,
     lowered_for: Option<u16>,
+    merging: Option<Merging>,
     names: [&'static str; 4],
     watch: Watch<'_>,
 ) -> Program {
@@ -60,6 +71,18 @@ pub(crate) fn optimize_watched(
     };
     let shared = common::common(&simplified);
     watch(names[2], &shared);
+    let shared = match merging {
+        Some(Merging {
+            name,
+            transfers,
+            word_bits,
+        }) => {
+            let merged = super::merge_ifs(&shared, transfers, word_bits);
+            watch(name, &merged);
+            merged
+        }
+        None => shared,
+    };
     let pruned = prune::prune(&shared);
     watch(names[3], &pruned);
     report_unused(&pruned);
@@ -82,5 +105,5 @@ fn report_unused(pruned: &Program) {
 }
 
 fn scheduled(program: &Program, lowered_for: Option<u16>) -> Program {
-    optimize_watched(program, lowered_for, [""; 4], &mut |_, _| {})
+    optimize_watched(program, lowered_for, None, [""; 4], &mut |_, _| {})
 }

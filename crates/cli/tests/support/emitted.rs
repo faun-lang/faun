@@ -30,6 +30,8 @@ pub(crate) struct Function {
 struct Line {
     text: String,
     in_loop: bool,
+    /// The regions it lies in, outermost first.
+    within: Vec<String>,
 }
 
 impl Emitted {
@@ -51,7 +53,15 @@ impl Emitted {
             .filter_map(|line| {
                 let (signature, entry) = line.strip_prefix("fn ")?.rsplit_once(" = ")?;
                 let mut lines = Vec::new();
-                collect(&regions, entry, false, &mut BTreeSet::new(), &mut lines);
+                let mut within = Vec::new();
+                let mut seen = BTreeSet::new();
+                let walk = Walk {
+                    regions: &regions,
+                    seen: &mut seen,
+                    within: &mut within,
+                    lines: &mut lines,
+                };
+                walk.collect(entry, false);
                 Some(Function {
                     signature: signature.to_owned(),
                     lines,
@@ -112,6 +122,22 @@ impl Function {
             .count()
     }
 
+    /// Lines containing `pattern` that lie in a region holding, itself, a
+    /// line containing `beside`, or inside such a region.
+    pub(crate) fn count_within(&self, pattern: &str, beside: &str) -> usize {
+        let holding: BTreeSet<&str> = self
+            .lines
+            .iter()
+            .filter(|line| line.text.contains(beside))
+            .filter_map(|line| line.within.last().map(String::as_str))
+            .collect();
+        self.lines
+            .iter()
+            .filter(|line| line.text.contains(pattern))
+            .filter(|line| line.within.iter().any(|region| holding.contains(&**region)))
+            .count()
+    }
+
     /// Whether a line containing `first` comes before one containing
     /// `second`.
     pub(crate) fn has_before(&self, first: &str, second: &str) -> bool {
@@ -165,35 +191,56 @@ fn is_region(word: &str) -> bool {
         .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// The instructions of `region` and of every region it names, in the order
-/// they are named: a loop's body, and all inside it, marked as in a loop.
-fn collect(
-    regions: &BTreeMap<&str, Vec<&str>>,
-    region: &str,
-    in_loop: bool,
-    seen: &mut BTreeSet<String>,
-    lines: &mut Vec<Line>,
-) {
-    let Some(instructions) = regions.get(region) else {
-        return;
-    };
-    if !seen.insert(region.to_owned()) {
-        return;
-    }
-    for instruction in instructions {
-        lines.push(Line {
-            text: (*instruction).to_owned(),
-            in_loop,
-        });
-    }
-    for instruction in instructions {
-        let loops = instruction.contains("loop r");
-        let named = instruction
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .filter(|word| is_region(word));
-        for inner in named {
-            collect(regions, inner, in_loop || loops, seen, lines);
+/// What [`Walk::collect`] reads and writes as it walks a function's regions.
+struct Walk<'a, 'b> {
+    regions: &'a BTreeMap<&'b str, Vec<&'b str>>,
+    seen: &'a mut BTreeSet<String>,
+    /// The regions the walk is in, outermost first.
+    within: &'a mut Vec<String>,
+    lines: &'a mut Vec<Line>,
+}
+
+impl Walk<'_, '_> {
+    /// The instructions of `region` and of every region it names, in the
+    /// order they are named: a loop's body, and all inside it, marked as in
+    /// a loop.
+    fn collect(self, region: &str, in_loop: bool) {
+        let Walk {
+            regions,
+            seen,
+            within,
+            lines,
+        } = self;
+        let Some(instructions) = regions.get(region) else {
+            return;
+        };
+        if !seen.insert(region.to_owned()) {
+            return;
         }
+        within.push(region.to_owned());
+        for instruction in instructions {
+            lines.push(Line {
+                text: (*instruction).to_owned(),
+                in_loop,
+                within: within.clone(),
+            });
+        }
+        for instruction in instructions {
+            let loops = instruction.contains("loop r");
+            let named = instruction
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|word| is_region(word));
+            for inner in named {
+                let walk = Walk {
+                    regions,
+                    seen: &mut *seen,
+                    within: &mut *within,
+                    lines: &mut *lines,
+                };
+                walk.collect(inner, in_loop || loops);
+            }
+        }
+        within.pop();
     }
 }
 

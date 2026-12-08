@@ -66,7 +66,7 @@ pub fn lower_to_machine_ir_watched(
     let [lower, fronts, simplify, _, common, prune, accumulate] = MACHINE_PASSES;
     watch(lower, &lowered);
     let names = [fronts, simplify, common, prune];
-    let optimized = ir::optimize_watched(&lowered, Some(routines.word()), names, watch);
+    let optimized = ir::optimize_watched(&lowered, Some(routines.word()), None, names, watch);
     let accumulated = ir::accumulate(&optimized);
     watch(accumulate, &accumulated);
     Ok(accumulated)

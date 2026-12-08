@@ -110,7 +110,7 @@ fn counts_after_every_pass() {
     let passes: Vec<&str> = counted.0.iter().map(|(pass, _)| *pass).collect();
     assert_eq!(passes.first(), Some(&"lower"));
     assert_eq!(passes.last(), Some(&"rotate"));
-    assert_eq!(passes.len(), 22);
+    assert_eq!(passes.len(), 23);
     assert!(counted.after("lower", "instructions") > 0);
 }
 

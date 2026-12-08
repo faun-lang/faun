@@ -121,7 +121,7 @@ pub use model::{
     Function, FunctionId, Known, KnownId, KnownLeaf, KnownLeaves, Offset, Op, Origin, Range,
     Region, RegionId, Relation, Returns, ShapeId, Span, Terminator, ValueId, Width, WordWidth,
 };
-pub(crate) use optimize::{STEADY_WORDS, optimize_watched};
+pub(crate) use optimize::{Merging, STEADY_WORDS, optimize_watched};
 pub use optimize::{optimize, optimize_lowered};
 pub use pretty::{Detail, Rendering};
 pub use program::Program;
