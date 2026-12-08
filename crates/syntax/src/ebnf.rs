@@ -896,3 +896,92 @@ fn only_late_checks_reject_what_the_grammar_reads() {
         );
     }
 }
+
+const TREE_SITTER: &str = include_str!("../../../editors/tree-sitter-faun/src/grammar.json");
+
+/// The grammar's spellings between quotes, each once, without the quotes.
+fn spellings() -> Vec<&'static str> {
+    let mut spellings: Vec<&str> = words(GRAMMAR)
+        .into_iter()
+        .filter_map(|word| word.strip_prefix('"')?.strip_suffix('"'))
+        .collect();
+    spellings.sort_unstable();
+    spellings.dedup();
+    spellings
+}
+
+#[test]
+fn keywords_are_the_listed_ten() {
+    let keywords: Vec<&str> = spellings()
+        .into_iter()
+        .filter(|spelling| spelling.starts_with(|c: char| c.is_ascii_lowercase()))
+        .collect();
+    assert_eq!(
+        keywords,
+        [
+            "else", "expect", "export", "if", "import", "is", "package", "return", "then", "where"
+        ],
+        "{INVARIANT}"
+    );
+    for keyword in keywords {
+        let kind = lex::lex(keyword).expect("a small source")[0].kind;
+        assert_ne!(
+            kind,
+            Kind::Ident,
+            "the lexer reads `{keyword}` as a keyword"
+        );
+    }
+}
+
+#[test]
+fn operators_and_their_levels_are_counted() {
+    let spellings = spellings();
+    let punctuation = spellings
+        .iter()
+        .filter(|spelling| !spelling.starts_with(|c: char| c.is_ascii_lowercase() || c == '_'));
+    assert_eq!(punctuation.count(), 33, "{INVARIANT}");
+    let mut levels: Vec<u8> = spellings
+        .iter()
+        .filter_map(|spelling| super::grammar::precedence(terminal(&format!("\"{spelling}\""))))
+        .collect();
+    assert_eq!(levels.len(), 17, "infix operators: {INVARIANT}");
+    levels.sort_unstable();
+    levels.dedup();
+    assert_eq!(levels.len(), 7, "precedence levels: {INVARIANT}");
+}
+
+/// A rule ends with `;`, and an alternative is a rule or a `|` at any depth.
+/// The grammar may shrink without a word, but it grows only on purpose.
+#[test]
+fn grammar_is_no_larger_than_pinned() {
+    let words = words(GRAMMAR);
+    let count = |word: &str| words.iter().filter(|&&found| found == word).count();
+    let productions = count(";");
+    let alternatives = productions + count("|");
+    assert!(productions <= 59, "{productions} productions: {INVARIANT}");
+    assert!(
+        alternatives <= 137,
+        "{alternatives} alternatives: {INVARIANT}"
+    );
+}
+
+/// Lines of `grammar.json` between the line `"key": open` and the next line
+/// at that depth.
+fn tree_sitter_section(key: &str) -> impl Iterator<Item = &'static str> {
+    TREE_SITTER
+        .lines()
+        .skip_while(move |line| !line.starts_with(&format!("  \"{key}\": ")))
+        .skip(1)
+        .take_while(|line| line.starts_with("   "))
+}
+
+#[test]
+fn tree_sitter_declares_one_conflict() {
+    let conflicts = tree_sitter_section("conflicts").filter(|line| *line == "    [");
+    assert_eq!(conflicts.count(), 1, "{INVARIANT}");
+    let rules = tree_sitter_section("rules")
+        .filter(|line| line.starts_with("    \"") && line.ends_with(": {"))
+        .count();
+    assert!(rules <= 82, "{rules} tree-sitter rules: {INVARIANT}");
+    assert!(rules > 40, "the rules of `grammar.json` are found");
+}
