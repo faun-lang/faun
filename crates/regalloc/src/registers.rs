@@ -3607,6 +3607,94 @@ mod tests {
         ));
     }
 
+    /// `v0` is defined before a loop and read after it, where two more values
+    /// leave it no register. `exit` says where the block after the loop is
+    /// laid out.
+    fn spilled_after_loop(exit: Exit) -> Code<Two> {
+        let mut code = defines_then_reads(0, &[]);
+        code.values = 4;
+        code.blocks = Pool::default();
+        let (after, end) = match exit {
+            Exit::WithinLoop => (2, 3),
+            Exit::PastLoop => (3, 2),
+        };
+        append(&mut code, &[], Some(VReg::at(0)));
+        append(&mut code, &[], Some(VReg::at(1)));
+        let jump = |target| Terminator::Jump {
+            target: BlockId::at(target),
+            args: Range::EMPTY,
+        };
+        close(&mut code, 0, jump(1));
+        let head = code.order.len();
+        close(&mut code, head, branch_on_v1(after, end));
+        for block in [2, 3] {
+            let start = code.order.len();
+            if block == after {
+                append(&mut code, &[], Some(VReg::at(2)));
+                append(&mut code, &[], Some(VReg::at(3)));
+                append(&mut code, &[VReg::at(2)], None);
+                append(&mut code, &[VReg::at(3)], None);
+                append(&mut code, &[VReg::at(0)], None);
+                close(&mut code, start, Terminator::Halt);
+            } else {
+                append(&mut code, &[VReg::at(1)], None);
+                close(&mut code, start, jump(1));
+            }
+        }
+        code
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Exit {
+        WithinLoop,
+        PastLoop,
+    }
+
+    #[test]
+    fn value_spilled_after_a_loop_is_stored_where_spilled() {
+        for exit in [Exit::WithinLoop, Exit::PastLoop] {
+            let Recorded {
+                liveness,
+                allocation,
+                states,
+            } = allocate_recording(&spilled_after_loop(exit)).unwrap();
+            assert!(spilled(&liveness, &states, 0), "{exit:?}");
+            assert!(allocation.stores.is_empty(), "{exit:?}");
+        }
+    }
+
+    /// `v0` is read in a loop that has no register for it, and after.
+    #[test]
+    fn value_spilled_in_a_loop_is_stored_where_defined() {
+        let mut code = defines_then_reads(0, &[]);
+        code.values = 4;
+        code.blocks = Pool::default();
+        append(&mut code, &[], Some(VReg::at(0)));
+        append(&mut code, &[], Some(VReg::at(1)));
+        let jump = Terminator::Jump {
+            target: BlockId::at(1),
+            args: Range::EMPTY,
+        };
+        close(&mut code, 0, jump);
+        let body = code.order.len();
+        append(&mut code, &[VReg::at(0)], None);
+        append(&mut code, &[], Some(VReg::at(2)));
+        append(&mut code, &[], Some(VReg::at(3)));
+        append(&mut code, &[VReg::at(2)], None);
+        append(&mut code, &[VReg::at(3)], None);
+        close(&mut code, body, branch_on_v1(1, 2));
+        let after = code.order.len();
+        append(&mut code, &[VReg::at(0)], None);
+        close(&mut code, after, Terminator::Halt);
+        let Recorded {
+            liveness,
+            allocation,
+            ..
+        } = allocate_recording(&code).unwrap();
+        let defined = liveness.blocks[0].instructions[0].late;
+        assert!(allocation.stores.iter().any(|store| store.at == defined));
+    }
+
     fn exit_laid_out_first() -> Code<Two> {
         let mut code = defines_then_reads(0, &[]);
         code.values = 3;
