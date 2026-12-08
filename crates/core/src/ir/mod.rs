@@ -87,6 +87,7 @@ mod prune;
 mod region;
 mod remainders;
 mod reserved;
+mod residue;
 mod reuse;
 mod rewrite;
 mod rotate;
@@ -120,9 +121,11 @@ pub use model::{
     Function, FunctionId, Known, KnownId, KnownLeaf, KnownLeaves, Offset, Op, Origin, Range,
     Region, RegionId, Relation, Returns, ShapeId, Span, Terminator, ValueId, Width,
 };
+pub(crate) use optimize::{STEADY_WORDS, optimize_watched};
 pub use optimize::{optimize, optimize_lowered};
 pub use program::Program;
 pub use remainders::remainders;
+pub use residue::Residue;
 pub use rotate::rotate;
 pub(crate) use shifts::{RegisterShifts, expand_shifts};
 pub use split::split;
@@ -130,6 +133,9 @@ pub use steady::steady;
 pub use validate::validate;
 pub(crate) use validate::validate_between_passes;
 pub(crate) use word_comparisons::lower as lower_word_comparisons;
+
+/// Receives the name of each pass and the program it produced.
+pub type Watch<'a> = &'a mut dyn FnMut(&'static str, &Program);
 
 #[cfg(test)]
 mod arithmetic_tests;
@@ -163,6 +169,8 @@ mod ownership_tests;
 mod remainders_tests;
 #[cfg(test)]
 mod representation_tests;
+#[cfg(test)]
+mod residue_tests;
 #[cfg(test)]
 mod reuse_tests;
 #[cfg(test)]

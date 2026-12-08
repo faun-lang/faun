@@ -143,7 +143,7 @@ fn missing_argument_shows_usage() {
         (&["test"], "faun test needs a source file"),
         (
             &["emit"],
-            "faun emit needs a stage to print: barb, machine, claims or target",
+            "faun emit needs a stage to print: barb, machine, claims, target or residue",
         ),
         (&["emit", "barb"], "faun emit needs a source file"),
         (&["fetch"], "faun fetch needs a package's root module"),

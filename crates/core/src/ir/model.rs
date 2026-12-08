@@ -606,6 +606,24 @@ impl Class {
     }
 }
 
+impl Class {
+    /// Whether converting a value of this class to `through` and then to
+    /// `to` is converting it to `to`: the first conversion keeps every bit,
+    /// and the second is one this class may be given.
+    #[must_use]
+    pub fn converts_through(self, through: Self, to: Self) -> bool {
+        let word = |class| matches!(class, Self::Word | Self::Address);
+        let number = |class| matches!(class, Self::Word | Self::Bounded(_));
+        let kept = (word(self) && word(through))
+            || (number(self) && through == Self::Natural)
+            || (number(self) && number(through) && self.fits(through));
+        let allowed = self == to
+            || (word(self) && word(to))
+            || (number(self) && (number(to) || to == Self::Natural));
+        kept && allowed
+    }
+}
+
 /// Builders can specify constants outside their class’s range.
 #[must_use]
 pub(super) fn wrap(class: Class, value: u64) -> u64 {

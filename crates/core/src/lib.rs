@@ -36,10 +36,40 @@ pub fn lower_to_machine_ir(
     program: &barb::Optimized,
     routines: &platform::Routines,
 ) -> Result<ir::Program, String> {
+    lower_to_machine_ir_watched(program, routines, &mut |_, _| {})
+}
+
+/// The passes [`lower_to_machine_ir`] runs, in order.
+pub const MACHINE_PASSES: [&str; 7] = [
+    "lower",
+    "fronts",
+    "simplify",
+    ir::STEADY_WORDS,
+    "common",
+    "prune",
+    "accumulate",
+];
+
+/// [`lower_to_machine_ir`], passing each of [`MACHINE_PASSES`] and the
+/// program it produced to `watch`.
+///
+/// # Errors
+///
+/// Names what the machine tier cannot represent.
+pub fn lower_to_machine_ir_watched(
+    program: &barb::Optimized,
+    routines: &platform::Routines,
+    watch: ir::Watch<'_>,
+) -> Result<ir::Program, String> {
     let lowered = ir::lower(program, routines)?;
     ir::validate_between_passes(&lowered)?;
-    let optimized = ir::optimize_lowered(&lowered, routines.word());
-    Ok(ir::accumulate(&optimized))
+    let [lower, fronts, simplify, _, common, prune, accumulate] = MACHINE_PASSES;
+    watch(lower, &lowered);
+    let names = [fronts, simplify, common, prune];
+    let optimized = ir::optimize_watched(&lowered, Some(routines.word()), names, watch);
+    let accumulated = ir::accumulate(&optimized);
+    watch(accumulate, &accumulated);
+    Ok(accumulated)
 }
 
 /// [`lower_to_machine_ir`], for a Barb program built by hand and optimized

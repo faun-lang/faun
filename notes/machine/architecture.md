@@ -44,7 +44,9 @@ the target. Barb is a crate of its own so that its interface is only what
 is `pub`, and a change below Barb rebuilds neither it nor the frontend.
 
 `faun emit barb FILE`, `faun emit machine FILE` and `faun emit target FILE`
-print each stage.
+print each stage. `faun emit residue FILE` counts what each machine IR pass
+left behind, such as values nothing reads and conversions that change
+nothing, and `just residue` adds those counts up over the suite.
 
 ## Rationale
 
