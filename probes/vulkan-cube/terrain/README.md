@@ -1,0 +1,57 @@
+# Streamed terrain
+
+Move with the arrow keys. Page Up and Page Down move a full chunk; Escape
+quits. The terrain is a strip of eight predecoded heightfields. Faun generates
+the heights once and then sends the two visible chunk IDs and the camera
+offset. There is no I/O worker or reactor in this probe.
+
+```sh
+FAUN=/path/to/faun ./run.sh --window
+FAUN=/path/to/faun ./run.sh --test /tmp/terrain.bmp
+faun test terrain.fn
+```
+
+Requires Faun, SDL 3.2+ development files, a C compiler, `pkg-config`, and
+`glslangValidator`. The Metal path uses `spirv-cross`. Linux software Vulkan
+was tested in a window and offscreen. The Apple Silicon and WASI controllers
+build, and the shaders translate to MSL. Metal and browser graphics were not
+run.
+
+## Two lifetimes, one upload budget
+
+The SDL adapter has two 4 KiB GPU slots and one 4 KiB CPU-visible staging
+buffer. It attempts at most one upload per tick and draws whatever is
+resident. If a slot is busy, missing terrain shows the background; moving
+the camera does not wait. Each tick uses the latest view, so obsolete missing
+chunks do not build up in a queue.
+
+- **Staging** is writable again after the copy finishes. A draw submitted
+  after the copy on the same GPU queue can already use the new data without
+  a CPU fence wait.
+- **Resident storage** is reusable after its last GPU use finishes. Evicting
+  a chunk takes it out of lookup immediately, but does not clear or
+  overwrite its storage. The adapter records that dependency when it
+  submits the draw, so the caller need not collect every draw's fence.
+
+A prospective API can return busy on upload and retain storage on eviction;
+it needn't make chunk owners reason about raw fences. This probe makes the
+conservative choice to wait for the old draw before queuing an overwrite.
+On a single queue, ordered GPU reuse could instead avoid that delay if the
+API guarantees the required ordering and has no remaining users of the old
+mapping. CPU-visible staging still needs its own completion rule. Multiple
+queues, GPU pointers, and device loss are out of scope.
+
+## Regression
+
+First, a second upload defers even though a GPU slot is free. Then the
+camera crosses a chunk boundary while the old frame holds a resident slot.
+The test collects only the upload fence, observes the freed staging buffer,
+and confirms that it still cannot replace the evicted chunk. It submits
+the scrolled frame anyway, then reuses the old slot once its last draw is
+collected. There is no device-wide wait until teardown.
+
+The test checks 3,072 tile centers over three captures: chunks 0/1, chunks
+1/missing, and chunks 1/2. The old frame remains intact and the final image
+uses the replacement data. Extra raster work makes actual overlap observable
+on software Vulkan. The check also works if the old fence has already
+signaled, since collection and the decision to reuse are explicit.
