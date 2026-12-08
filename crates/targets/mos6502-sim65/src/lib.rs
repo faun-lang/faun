@@ -167,7 +167,6 @@ fn check_limits(program: &Program, machine: Machine) -> Result<(), String> {
             ));
         }
     }
-    lower::check_frames(program, machine)?;
     // Only laying the code out tells how large it is.
     lower::lower(program, machine).map(|_| ())
 }
