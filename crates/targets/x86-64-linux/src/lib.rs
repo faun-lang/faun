@@ -11,10 +11,12 @@ mod vdso;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use faun_core::ir::Program;
+use faun_core::ir::{DataId, Program};
 use faun_core::targets::{SymbolTable, Target, write_image};
 use faun_x86_64::{FramePointers, Options};
 use system::{Linux, SignalStack};
+
+const NOGFX: &str = "nogfx_submit_probe!";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct X86_64Linux;
@@ -29,7 +31,7 @@ impl Target for X86_64Linux {
     }
 
     fn provides(&self, routine: &str) -> bool {
-        faun_x86_64::performs(routine) || system::number(routine).is_some()
+        routine == NOGFX || faun_x86_64::performs(routine) || system::number(routine).is_some()
     }
 
     /// A process is given the low 47 bits of address.
@@ -80,7 +82,7 @@ impl Target for X86_64Linux {
         let options = Options { frame_pointers };
         let code = faun_x86_64::generate(program, options, &mut linux)
             .expect("accepted machine IR has a valid x86 selected allocation");
-        elf::image(&code, program, symbols)
+        elf::image(&code, program, symbols, linux.nogfx)
     }
 
     fn write(&self, image: &[u8], output: &Path) -> io::Result<PathBuf> {
@@ -92,9 +94,17 @@ impl Target for X86_64Linux {
 /// `clock_gettime` to a word of it, or zero where the kernel mapped none.
 fn linux_for(program: &mut Program) -> Linux {
     let vdso = calls(program, &["clock!"]).then(|| program.global(&[0; 8]));
+    let nogfx: Option<DataId> = calls(program, &[NOGFX]).then(|| {
+        let used = program.globals().len();
+        if !used.is_multiple_of(8) {
+            program.global(&[0; 8][..8 - used % 8]);
+        }
+        program.global(&[0; 8])
+    });
     let signal_stack = SignalStack::in_program(program);
     Linux {
         vdso,
+        nogfx,
         reads_arguments: calls(program, &["argument_count", "argument_array"]),
         signal_stack,
     }

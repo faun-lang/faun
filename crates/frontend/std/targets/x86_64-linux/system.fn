@@ -7,7 +7,7 @@
 
 import shared.types {Mode.*, Ip.*, Address, Change.*, OpenError, ReadError, WriteError, CloseError, BindError, AcceptError, ReceiveError, SendError, sockaddr}
 
-export {Handle, Stream, Stops, input, output, errors, longest_read, outcome, opened, is_passing, open!, path, flags, rights, exit!, stop, argument_count, argument, random!, clock!, sleep!, open_socket!, reuse!, sockaddr, accept!, open_watcher!, register!, changes!, catch_stops!, accepts_again, open_error, read_error, write_error, close_error, bind_error, accept_error, receive_error, send_error}
+export {Handle, Stream, Stops, input, output, errors, longest_read, outcome, opened, is_passing, open!, path, flags, rights, exit!, stop, argument_count, argument, nogfx_submit_probe!, random!, clock!, sleep!, open_socket!, reuse!, sockaddr, accept!, open_watcher!, register!, changes!, catch_stops!, accepts_again, open_error, read_error, write_error, close_error, bind_error, accept_error, receive_error, send_error}
 
 # Something open, by Linux's number for it, until it is closed.
 Handle : [Handle(U32)].(
@@ -36,6 +36,10 @@ output = Stream(1)
 
 errors : Stream
 errors = Stream(2)
+
+# Submit a packet to the target's experimental graphics adapter. The adapter
+# reads the bytes during this call and never holds the Faun buffer after it.
+nogfx_submit_probe! : List(U8) => U64
 
 open! : (List(U8), Nat, Nat) => Nat
 random! : Nat => (List(U8), Nat)

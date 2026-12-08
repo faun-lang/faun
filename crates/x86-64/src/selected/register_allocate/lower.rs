@@ -11,7 +11,7 @@ use crate::machine::{
 };
 use crate::parallel_copy::{CopySource, Move as CopyMove, MovePlan, Place};
 use crate::selected::{
-    BlockId, EPOLL_WAIT, Extra, FramePointers, Immediate, Opcode, Selected, Terminator, VReg, X86,
+    BlockId, CALL_IMPORTED, EPOLL_WAIT, Extra, FramePointers, Immediate, Opcode, Selected, Terminator, VReg, X86,
 };
 use crate::{Operation, Options, ProgramUses, System};
 use faun_core::ir::{Direction, Offset, Width};
@@ -848,6 +848,20 @@ impl<'a> Lowering<'a> {
                     .and_then(|label| *label)
                     .ok_or_else(|| format!("x86 call has no body for {function:?}"))?;
                 self.out.asm.call(target);
+                self.out.forget_all();
+            }
+            (CALL_IMPORTED, Immediate::Data(slot)) => {
+                debug_assert_eq!(result()?, Reg::Rax);
+                self.out.load_data_address(Reg::Rax, slot);
+                self.out.asm.load(MemoryWidth::Word, Reg::Rax, Reg::Rax, 0);
+                // SysV requires a 16-byte-aligned stack before the call.
+                // The callee preserves rbp, which holds the exact Faun stack.
+                self.out.asm.push_reg(Reg::Rbp);
+                self.out.asm.mov_reg(Reg::Rbp, Reg::Rsp, RegisterWidth::Word);
+                self.out.asm.alu_immediate(Alu::And, Reg::Rsp, -16, 64);
+                self.out.asm.call_register(Reg::Rax);
+                self.out.asm.mov_reg(Reg::Rsp, Reg::Rbp, RegisterWidth::Word);
+                self.out.asm.pop(Reg::Rbp);
                 self.out.forget_all();
             }
             (Opcode::Exit, Immediate::None) => {

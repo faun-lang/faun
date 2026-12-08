@@ -246,3 +246,10 @@ uses the unchanged native terrain controller compiled to Wasm. The
 scripted workload matches the Rust/SDL reference's three image signatures
 and pick decisions. The interactive path also exercises canvas rendering
 and input-driven selection without a frame loop polling for GPU work.
+
+## Native dynamic effect
+
+The [native-link probe](native-link/README.md) calls a Rust GPU runtime
+directly from an x86-64 Linux Faun executable. Faun emits a loader import
+only for programs that use the probe effect. The compiler hands a real
+plan across the boundary without a process pipe or general FFI.

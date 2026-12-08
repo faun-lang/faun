@@ -61,6 +61,8 @@ const MAP_PRIVATE_ANONYMOUS: u64 = 0x22;
 pub(crate) struct Linux {
     /// Where the start writes the address of the vDSO's `clock_gettime`.
     pub(crate) vdso: Option<DataId>,
+    /// Written by the ELF interpreter before the entry runs.
+    pub(crate) nogfx: Option<DataId>,
     /// The start keeps what `rsp` was in `rbx`: the address of the argument
     /// count, with the arguments' addresses above it.
     pub(crate) reads_arguments: bool,
@@ -90,6 +92,10 @@ impl SignalStack {
 impl System for Linux {
     fn number(&self, routine: &str) -> Option<u64> {
         number(routine)
+    }
+
+    fn import(&self, routine: &str) -> Option<DataId> {
+        if routine == crate::NOGFX { self.nogfx } else { None }
     }
 
     fn start(&mut self, uses: ProgramUses, out: &mut Emitter) {

@@ -1,4 +1,6 @@
 mod graph;
+#[cfg(faun_native_import)]
+mod native;
 mod render_abi;
 mod sdl;
 mod terrain;
@@ -149,12 +151,22 @@ impl<'a> Gpu<'a> {
         threads: u32,
         layout: [u32; 3],
     ) -> Result<(), String> {
+        self.register_words(id, &shader_words(shader)?, threads, layout)
+    }
+
+    fn register_words(
+        &mut self,
+        id: usize,
+        code: &[u32],
+        threads: u32,
+        layout: [u32; 3],
+    ) -> Result<(), String> {
         if id == 0 || id >= self.kernels.len() || self.kernels[id].is_some() {
             return Err("invalid or registered pipeline".into());
         }
         let [arity, read_bytes, write_bytes] = layout;
         self.kernels[id] = Some(Kernel {
-            handle: self.pipeline(shader, threads, arity)?,
+            handle: self.pipeline(code, threads, arity)?,
             arity: arity as usize,
             read_bytes,
             write_bytes,
@@ -254,8 +266,7 @@ impl<'a> Gpu<'a> {
         Ok(())
     }
 
-    fn pipeline(&self, path: &Path, threads: u32, reads: u32) -> Result<Handle, String> {
-        let code = shader_words(path)?;
+    fn pipeline(&self, code: &[u32], threads: u32, reads: u32) -> Result<Handle, String> {
         let info = sdl::PipelineInfo {
             code_size: code.len() * 4,
             code: code.as_ptr().cast(),
@@ -479,8 +490,12 @@ impl Drop for Gpu<'_> {
 
 fn shader_words(path: &Path) -> Result<Vec<u32>, String> {
     let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    spirv_words(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn spirv_words(bytes: &[u8]) -> Result<Vec<u32>, String> {
     if bytes.len() < 20 || bytes.len() % 4 != 0 {
-        return Err(format!("bad SPIR-V in {}", path.display()));
+        return Err("invalid SPIR-V length".into());
     }
     Ok(bytes
         .chunks_exact(4)
