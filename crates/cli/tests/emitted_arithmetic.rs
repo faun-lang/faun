@@ -108,3 +108,91 @@ fn natural_is_compared_with_a_natural_by_a_call() {
     let walk = emitted.function("walk");
     assert_eq!(walk.count("call nat.compare"), 1, "{walk:?}");
 }
+
+/// `total` adds each natural of a list, which nothing bounds, to its sum.
+fn summed() -> Emitted {
+    Emitted::of(
+        Stage::Target,
+        "
+        total : (List(Nat), Nat, Nat) -> Nat
+        total(xs, at, sum) ->
+          if xs.get(at) is Ok(x) then total(xs, at + 1, sum + x)
+          else sum
+
+        main!(host) -> (
+          xs = List.range(host.args.len() + 40).map(|n| n * n)
+          host.exit!(U8.wrap(total(xs, 0, 0) + total(xs, 1, 2)))
+        )
+        ",
+    )
+}
+
+/// The sum consumes both naturals, and neither needs releasing where both
+/// are small: each release is in the branch the sum takes where one is not,
+/// and tests no tag where both are small. The claim taken on the number
+/// read from the list is before the sum and stays where it was.
+#[test]
+fn natural_sum_releases_what_it_consumed_only_where_it_called() {
+    let emitted = summed();
+    let total = emitted.function("total");
+    assert_eq!(total.count_in_loops("call nat.release"), 2, "{total:?}");
+    assert_eq!(
+        total.count_within("call nat.release", "call nat.add("),
+        2,
+        "{total:?}"
+    );
+    assert_eq!(
+        total.count_within("call nat.retain", "call nat.add("),
+        0,
+        "{total:?}"
+    );
+}
+
+/// Where a sum of small naturals overflows, the number added is taken back
+/// from the sum, so nothing reads it past the sum, which a target can then
+/// write in its place.
+#[test]
+fn natural_sum_overflowing_takes_back_what_was_added() {
+    let emitted = summed();
+    let total = emitted.function("total");
+    assert_eq!(
+        total.count_within("call nat.add(", " = Sub "),
+        1,
+        "{total:?}"
+    );
+}
+
+/// The 6502 holds a natural in 16-bit words. Splitting `bits` into them
+/// leaves divisions nothing reads, which are dropped before they become
+/// calls: what is left divides by 256 alone.
+#[test]
+fn natural_split_into_words_leaves_no_division_unread() {
+    let emitted = Emitted::of_target(
+        Stage::Target,
+        "mos6502-sim65",
+        "
+        Writer = {out: List(U8), bits: Nat, count: Nat}
+
+        put : (Writer, Nat, Nat) -> Writer
+        put({out, bits, count}, value, width) ->
+          whole_bytes(out, bits + value.shift_left(count), count + width)
+
+        whole_bytes : (List(U8), Nat, Nat) -> Writer
+        whole_bytes(out, bits, count)
+          if count >= 8 then whole_bytes(out.append(U8.of_nat(bits % 256)), bits / 256, count - 8)
+          else {out, bits, count}
+
+        walk : (Nat, Nat, Writer) -> Writer
+        walk(0, _, written) -> written
+        walk(left, x, written) -> walk(left - 1, (x * 5 + 1) % 512, put(written, x, 9))
+
+        main!(host) -> (
+          out = walk(host.args.len() * 100, 1, {out: [], bits: 0, count: 0}).out
+          host.exit!(U8.wrap(out.len()))
+        )
+        ",
+    );
+    let main = emitted.function("main!");
+    assert_eq!(main.count("call nat.div_word"), 1, "{main:?}");
+    assert_eq!(main.count(", 256)"), 1, "{main:?}");
+}

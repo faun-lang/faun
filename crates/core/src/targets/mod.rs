@@ -229,11 +229,12 @@ fn runtime_config(target: &(impl Target + ?Sized)) -> crate::ir::natural::Config
 }
 
 /// The passes [`Target::prepare`] runs, in order.
-pub const PREPARATION_PASSES: [&str; 15] = [
+pub const PREPARATION_PASSES: [&str; 17] = [
     "shifts",
     "split",
     "fit",
     "merge-ifs",
+    "fit-prune",
     "comparisons",
     "legalize",
     "high-products",
@@ -241,6 +242,7 @@ pub const PREPARATION_PASSES: [&str; 15] = [
     "final-fronts",
     "final-simplify",
     "final-common",
+    "final-merge-ifs",
     "final-prune",
     "remainders",
     "steady",
@@ -252,8 +254,8 @@ fn prepare_watching<T: Target + ?Sized>(
     program: &Program,
     watch: Watch<'_>,
 ) -> Result<Program, String> {
-    let [_, _, _, _, _, legal, products, digits, schedule @ ..] = PREPARATION_PASSES;
-    let [fronts, simplify, common, prune, remainders, steady, rotate] = schedule;
+    let [_, _, _, _, _, _, legal, products, digits, ..] = PREPARATION_PASSES;
+    let [.., remainders, steady, rotate] = PREPARATION_PASSES;
     let program = &fitted(target, program, watch)?;
     let mut prepared = crate::ir::legalize(program, runtime_config(target))?;
     // Known word constants need the target width even without layout-dependent
@@ -275,8 +277,7 @@ fn prepare_watching<T: Target + ?Sized>(
         crate::ir::expand_shifts(&prepared, target.word(), RegisterShifts::Unavailable)
     };
     watch(digits, &prepared);
-    let names = [fronts, simplify, common, prune];
-    let prepared = crate::ir::optimize_watched(&prepared, None, names, watch);
+    let prepared = optimized(target, &prepared, watch);
     let prepared = if target.multiplies_faster_than_it_divides() {
         crate::ir::remainders(&prepared, target.word())
     } else {
@@ -292,6 +293,20 @@ fn prepare_watching<T: Target + ?Sized>(
     Ok(prepared)
 }
 
+/// The machine tier's schedule run again over a legalized `program`.
+fn optimized<T: Target + ?Sized>(target: &T, program: &Program, watch: Watch<'_>) -> Program {
+    let [.., fronts, simplify, common, merge, prune, _, _, _] = PREPARATION_PASSES;
+    // Legalizing tests a natural's tag for each operation on it, so a sum and
+    // the release of what it consumed test one tag twice.
+    let merging = crate::ir::Merging {
+        name: merge,
+        transfers: target.budget().transfers(),
+        word_bits: target.word(),
+    };
+    let names = [fronts, simplify, common, prune];
+    crate::ir::optimize_watched(program, None, Some(merging), names, watch)
+}
+
 /// `program` with what `target` cannot hold in a word or pass at a boundary
 /// rewritten, ready to legalize.
 fn fitted<T: Target + ?Sized>(
@@ -299,7 +314,7 @@ fn fitted<T: Target + ?Sized>(
     program: &Program,
     watch: Watch<'_>,
 ) -> Result<Program, String> {
-    let [shifts, split, fit, merge, comparisons, ..] = PREPARATION_PASSES;
+    let [shifts, split, fit, merge, pruned, comparisons, ..] = PREPARATION_PASSES;
     crate::ir::validate_between_passes(program)?;
     let layout = Layout {
         word_bits: target.word(),
@@ -315,6 +330,10 @@ fn fitted<T: Target + ?Sized>(
     watch(fit, &program);
     let program = crate::ir::merge_ifs(&program, target.budget().transfers(), target.word());
     watch(merge, &program);
+    // Splitting and fitting leave work on naturals that nothing reads, which
+    // legalizing would write as calls that stay.
+    let program = crate::ir::prune(&program);
+    watch(pruned, &program);
     let program = crate::ir::lower_word_comparisons(&program, target.word()).unwrap_or(program);
     watch(comparisons, &program);
     Ok(program)

@@ -843,12 +843,35 @@ impl Assembler {
     }
 
     pub fn shift(&mut self, direction: ShiftDirection, dst: Reg, by: u8, bits: u16) {
+        if direction == ShiftDirection::Left && by == 1 && bits > 32 && self.double_copied(dst) {
+            return;
+        }
         self.push(Inst::Shift {
             direction,
             dst,
             by,
             bits,
         });
+    }
+
+    /// Doubles what `dst` was just copied from into `dst`, in place of the
+    /// copy, as one `lea`. Whether it did.
+    fn double_copied(&mut self, dst: Reg) -> bool {
+        let len = self.code.insts().len();
+        let Some(&Inst::Move {
+            dst: copy,
+            src,
+            width: RegisterWidth::Word,
+        }) = self.code.insts().last()
+        else {
+            return false;
+        };
+        if copy != dst || src.is_xmm() || self.code.labelled_from(len) {
+            return false;
+        }
+        self.code.remove(len - 1);
+        self.add3(dst, src, Some(src), 0);
+        true
     }
 
     pub fn rotate_left(&mut self, dst: Reg, bits: u16, by: Option<u8>) {
@@ -1021,6 +1044,17 @@ impl Assembler {
             }
             _ => false,
         }
+    }
+
+    /// Whether the instruction just written added `addend` into `sum`, so
+    /// the carry says `sum` is below `addend`, as a comparison would.
+    pub(crate) fn is_carry_of_sum(&self, sum: Reg, addend: Reg, bits: u16) -> bool {
+        let len = self.code.insts().len();
+        matches!(
+            self.code.insts().last(),
+            Some(&Inst::Alu { op: Alu::Add, dst, src, bits: width })
+                if dst == sum && src == addend && dst != src && width == bits
+        ) && !self.code.labelled_from(len)
     }
 
     /// An unsigned word is below its high bit alone when its sign bit is clear.
@@ -1725,5 +1759,45 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// A copy then a doubling is one `lea`; a doubling of another register,
+    /// by more than one place, or after a label stays a shift.
+    #[test]
+    fn doubles_a_copy_as_one_address_sum() {
+        let mut builder = Assembler::default();
+        builder.mov_reg(Reg::Rdi, Reg::R13, RegisterWidth::Word);
+        builder.shift(ShiftDirection::Left, Reg::Rdi, 1, 64);
+        builder.mov_reg(Reg::Rdi, Reg::R13, RegisterWidth::Word);
+        builder.shift(ShiftDirection::Left, Reg::Rsi, 1, 64);
+        builder.mov_reg(Reg::Rdi, Reg::R13, RegisterWidth::Word);
+        builder.shift(ShiftDirection::Left, Reg::Rdi, 2, 64);
+        builder.mov_reg(Reg::Rdi, Reg::R13, RegisterWidth::Word);
+        let after = builder.label();
+        builder.bind(after);
+        builder.shift(ShiftDirection::Left, Reg::Rdi, 1, 64);
+        let shifts = builder
+            .finish()
+            .unwrap()
+            .instructions()
+            .iter()
+            .filter(|inst| matches!(inst, Inst::Shift { .. }))
+            .count();
+        assert_eq!(shifts, 3);
+    }
+
+    /// After `add` the carry says whether the sum is below what was added;
+    /// a comparison with anything else, or after a label, is still written.
+    #[test]
+    fn reads_the_carry_of_a_sum_as_a_comparison() {
+        let mut builder = Assembler::default();
+        builder.alu(Alu::Add, Reg::R14, Reg::Rdi, 64);
+        assert!(builder.is_carry_of_sum(Reg::R14, Reg::Rdi, 64));
+        assert!(!builder.is_carry_of_sum(Reg::Rdi, Reg::R14, 64));
+        assert!(!builder.is_carry_of_sum(Reg::R14, Reg::Rsi, 64));
+        assert!(!builder.is_carry_of_sum(Reg::R14, Reg::Rdi, 32));
+        let after = builder.label();
+        builder.bind(after);
+        assert!(!builder.is_carry_of_sum(Reg::R14, Reg::Rdi, 64));
     }
 }
