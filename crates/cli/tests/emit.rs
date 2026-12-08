@@ -1,5 +1,5 @@
-//! Tests of the parts of a stage `faun emit` prints: one definition, what
-//! it calls, a pass's result, and what a pass changed.
+//! Tests of what `faun emit` prints of a stage: machine IR as it is read,
+//! and one definition in place of the whole program.
 
 mod support;
 
@@ -46,11 +46,6 @@ fn functions(text: &str) -> Vec<&str> {
         .collect()
 }
 
-/// How many lines of `text` are instructions or how a region leaves.
-fn instructions(text: &str) -> usize {
-    text.lines().filter(|line| line.starts_with("  ")).count()
-}
-
 #[test]
 fn prints_one_definition_of_each_stage() {
     for stage in ["machine", "claims", "target"] {
@@ -61,22 +56,6 @@ fn prints_one_definition_of_each_stage() {
     let barb = printed(&["barb", "--only", "squares"]);
     assert!(barb.starts_with("squares(v0: Nat) -> Nat =\n"), "{barb}");
     assert_eq!(barb.matches(" =\n").count(), 1, "{barb}");
-}
-
-#[test]
-fn prints_definition_with_what_it_calls() {
-    let alone = printed(&["target", "--only", "squares"]);
-    let reached = printed(&["target", "--only", "squares", "--callees"]);
-    let names = functions(&reached);
-    assert!(names.len() > 1, "{names:?}");
-    assert!(names.contains(&"squares"));
-    assert!(!names.contains(&"start main!"));
-    assert!(reached.len() > alone.len());
-    let barb = printed(&["barb", "--only", "squares", "--callees"]);
-    assert!(
-        barb.contains("\nNat.mul(v0: Nat, v1: Nat) -> Nat = <mul>\n"),
-        "{barb}"
-    );
 }
 
 #[test]
@@ -101,53 +80,8 @@ fn nests_regions_and_ends_them_where_they_leave() {
 }
 
 #[test]
-fn compact_leaves_out_constants() {
-    let full = printed(&["machine", "--only", "squares"]);
-    let compact = printed(&["machine", "--only", "squares", "--compact"]);
-    assert!(full.contains("= const "));
-    assert!(!compact.contains("= const "), "{compact}");
-    assert!(instructions(&compact) < instructions(&full));
-}
-
-#[test]
-fn prints_pass_result_and_what_it_changed() {
-    let lowered = printed(&["machine", "--after", "lower"]);
-    let pruned = printed(&["machine", "--after", "prune"]);
-    assert!(instructions(&pruned) < instructions(&lowered));
-    let pruned = printed(&["machine", "--after", "prune", "--only", "squares"]);
-    // The function is a loop only once the last machine pass has run.
-    assert!(
-        !pruned.contains("= loop r") && !pruned.contains("  loop r"),
-        "{pruned}"
-    );
-    let changes = printed(&["machine", "--after", "accumulate", "--changes"]);
-    assert!(changes.starts_with("# accumulate changed "), "{changes}");
-    assert!(changes.contains(" lines of squares\n"), "{changes}");
-    assert!(
-        changes
-            .lines()
-            .any(|line| line.starts_with("+ ") && line.contains("loop r"))
-    );
-    assert!(
-        changes
-            .lines()
-            .any(|line| line.starts_with("- ") && line.contains("call squares"))
-    );
-    assert_eq!(functions(&changes.replace("\n  # f", "\n# f")), ["squares"]);
-    let nothing = printed(&["machine", "--after", "fronts", "--changes"]);
-    assert_eq!(nothing, "# fronts changed nothing\n");
-}
-
-#[test]
-fn rejects_pass_it_does_not_have() {
-    let Ran { status, stderr, .. } = emitted(&["machine", "--after", "polish"]);
-    assert_ne!(status, Some(0));
-    assert!(
-        stderr.contains("no machine IR pass is named `polish`"),
-        "{stderr}"
-    );
-    assert!(stderr.contains("lower, fronts, simplify"), "{stderr}");
-    let Ran { status, stderr, .. } = emitted(&["machine", "--changes"]);
-    assert_ne!(status, Some(0));
-    assert!(stderr.contains("--after PASS"), "{stderr}");
+fn writes_constants_where_they_are_read() {
+    let text = printed(&["machine", "--only", "squares"]);
+    assert!(!text.contains("= const "), "{text}");
+    assert!(text.contains("= Sub v") && text.contains(", 1\n"), "{text}");
 }

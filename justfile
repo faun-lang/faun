@@ -96,11 +96,6 @@ standings:
     just noise
     python3 eval/ratchet.py standings > ratchet/standings.md
 
-# Count what each machine IR pass leaves behind, over the suite and the probes; a folder of programs adds a group, `--passes` shows every pass
-residue *args:
-    cargo build --release -q -p faun
-    python3 tools/residue/audit.py {{ args }}
-
 # Write every refused program's .err, and Barb's table of the standard's float code, from what the compiler says now; read the diff
 bless:
     FAUN_BLESS=1 cargo nextest run -p faun --test refused

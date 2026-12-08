@@ -119,14 +119,3 @@ fn prints_chosen_functions_without_data() {
     assert!(!rendered.contains("main"), "{rendered}");
     assert!(!rendered.contains("data ="), "{rendered}");
 }
-
-#[test]
-fn reaches_callees_through_callers() {
-    let program = program();
-    let named = |name: &str| program.functions_named(name)[0];
-    assert_eq!(
-        program.reached_from(&[named("main")]),
-        [named("main"), named("double"), named("stop")]
-    );
-    assert_eq!(program.reached_from(&[named("double")]), [named("double")]);
-}

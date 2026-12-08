@@ -101,18 +101,6 @@ impl Program {
         out
     }
 
-    /// Each function's body as [`Self::render_with`] prints it, by function
-    /// ID, for comparing one program with another function by function. A
-    /// function without a body has none.
-    #[must_use]
-    pub fn render_bodies(&self, detail: Detail) -> Vec<Option<String>> {
-        let printer = Printer::new(self, detail);
-        self.functions
-            .ids()
-            .map(|id| printer.function(id))
-            .collect()
-    }
-
     /// The functions called `name`, with or without the words before it
     /// that mark an entry.
     #[must_use]
@@ -124,31 +112,6 @@ impl Program {
                 own == name || own.rsplit(' ').next() == Some(name)
             })
             .map(|(id, _)| id)
-            .collect()
-    }
-
-    /// `functions` and every function they call, directly or through
-    /// another, in ID order.
-    #[must_use]
-    pub fn reached_from(&self, functions: &[FunctionId]) -> Vec<FunctionId> {
-        let mut reached = vec![false; self.functions.len()];
-        let mut pending = functions.to_vec();
-        while let Some(id) = pending.pop() {
-            if std::mem::replace(&mut reached[id.index()], true) {
-                continue;
-            }
-            let Some(body) = self.function(id).body() else {
-                continue;
-            };
-            for op in self.every(body) {
-                if let Op::Call { function, .. } = *op {
-                    pending.push(function);
-                }
-            }
-        }
-        self.functions
-            .ids()
-            .filter(|id| reached[id.index()])
             .collect()
     }
 
