@@ -337,6 +337,34 @@ fn divides_by_converted_word_after_word_splitting() {
     }
 }
 
+/// A number wider than a word reaches a word only through a conversion,
+/// which says the bits above it go: splitting does not pass a low word for
+/// one that validation would have rejected.
+#[test]
+#[should_panic(expected = "a number wider than a word goes where one word does")]
+fn passes_no_low_word_unconverted() {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let wide = b.constant(Class::fixed(33), 1 << 32);
+        b.ret(&[wide]);
+    });
+    let _ = split(&p, 16);
+}
+
+/// The same number converted to a word is its low word.
+#[test]
+fn passes_low_word_converted() {
+    let (p, test) = program(&[Class::fixed(33)], &[Class::Word], |b, args| {
+        vec![b.convert(Class::Word, args[0])]
+    });
+    let cases: Vec<_> = pairs(33, 1).into_iter().map(|(x, _)| vec![x]).collect();
+    let signature = Signature {
+        params: &[Class::fixed(33)],
+        results: &[Class::Word],
+    };
+    same(&p, test, signature, &cases);
+}
+
 #[test]
 fn preserves_ordering_after_word_splitting() {
     let (a, c) = (Class::fixed(40), Class::fixed(36));
