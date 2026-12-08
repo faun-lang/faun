@@ -125,6 +125,7 @@ pub(crate) use shifts::{RegisterShifts, expand_shifts};
 pub use split::split;
 pub use steady::steady;
 pub use validate::validate;
+pub(crate) use validate::validate_between_passes;
 pub(crate) use word_comparisons::lower as lower_word_comparisons;
 
 #[cfg(test)]

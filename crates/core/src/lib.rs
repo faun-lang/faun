@@ -37,7 +37,7 @@ pub fn lower_to_machine_ir(
     routines: &platform::Routines,
 ) -> Result<ir::Program, String> {
     let lowered = ir::lower(program, routines)?;
-    ir::validate(&lowered)?;
+    ir::validate_between_passes(&lowered)?;
     Ok(ir::accumulate(&ir::optimize(&lowered)))
 }
 

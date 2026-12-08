@@ -7,6 +7,21 @@ use super::model::{
 use super::program::Program;
 use barb::index::{Id, Pool};
 
+/// [`validate`] between two passes, where a failure names the pass that
+/// broke the program. A release build skips it: what a target is given is
+/// validated whole, and that is the check that keeps wrong code out of an image.
+///
+/// # Errors
+///
+/// As [`validate`], in a build with debug assertions.
+pub(crate) fn validate_between_passes(program: &Program) -> Result<(), String> {
+    if cfg!(debug_assertions) {
+        validate(program)
+    } else {
+        Ok(())
+    }
+}
+
 /// Check pool references, lexical SSA scope, and operation/control-flow
 /// classes.
 ///

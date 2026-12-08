@@ -260,7 +260,7 @@ fn prepare_counting<T: Target + ?Sized>(
     favour: Favour,
     reference_counts: ReferenceCounts,
 ) -> Result<Program, String> {
-    crate::ir::validate(program)?;
+    crate::ir::validate_between_passes(program)?;
     let register_shifts = if target.shifts_by_register() {
         RegisterShifts::Supported
     } else {
@@ -268,7 +268,8 @@ fn prepare_counting<T: Target + ?Sized>(
     };
     let program = &crate::ir::expand_shifts(program, target.word(), register_shifts);
     let program = &crate::ir::split(program, target.word());
-    crate::ir::validate(program).map_err(|error| format!("after splitting: {error}"))?;
+    crate::ir::validate_between_passes(program)
+        .map_err(|error| format!("after splitting: {error}"))?;
     let program = &crate::ir::fit(program, target.budget());
     let program = &crate::ir::merge_ifs(program, target.budget().transfers());
     let compared = crate::ir::lower_word_comparisons(program, target.word());
