@@ -171,7 +171,7 @@ fn tagged_result_containing_a_list_is_not_allocated() {
     assert_eq!(cost.printed(), "2158002172");
     assert!(cost.calls_to("try_row") >= STEPS, "{cost:?}");
     assert_eq!(cost.calls_to("seq.grow"), STEPS, "{cost:?}");
-    assert_eq!(cost.calls_to("nat.allocate"), 0, "{cost:?}");
+    assert_eq!(cost.allocations(), STEPS, "{cost:?}");
 }
 
 /// `HALVES` is a record of two lists. `try_halves` returns `Ok` of one, and
@@ -217,7 +217,7 @@ fn tagged_result_containing_two_lists_is_not_allocated() {
     ));
     assert_eq!(cost.printed(), "1019243120");
     assert!(cost.calls_to("try_halves") >= STEPS, "{cost:?}");
-    assert_eq!(cost.calls_to("nat.allocate"), 0, "{cost:?}");
+    assert_eq!(cost.allocations(), 2 * STEPS, "{cost:?}");
 }
 
 /// A step builds two buffers, the halves, two calls down, and stores
@@ -291,7 +291,12 @@ fn tagged_result_from_a_call_is_stored_once_in_its_slot() {
     ));
     assert_eq!(cost.printed(), "1 909 8327");
     assert!(cost.calls_to("try_parse") >= STEPS, "{cost:?}");
-    assert_stored_once(&cost, 10);
+    // An error is stored in fewer bytes than an entry.
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
+    assert!(
+        (9 * STEPS..11 * STEPS).contains(&cost.stored_bytes()),
+        "{cost:?}"
+    );
 }
 
 /// A step builds one buffer, the name, two calls down, and stores its

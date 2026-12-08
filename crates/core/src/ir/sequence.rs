@@ -24,7 +24,6 @@ use runtime::define_room;
 use runtime::element_at;
 use runtime::in_place;
 use runtime::scalar_width;
-use runtime::scalar_workspace;
 use runtime::{CopyOrder, Destination, ElementLayout, Runtime, room_for};
 pub(super) use runtime::{acquire_input, allocate, input_storage};
 
@@ -1253,8 +1252,6 @@ pub(super) fn append(
         block: naturals.release,
         allocate: naturals.require(Helper::Allocate),
         extend: extend_where_appended(program, naturals, &needed),
-        small: (config.heap.is_requested() && word_bits == 64)
-            .then(|| scalar_workspace(program, naturals.require(Helper::Allocate))),
         moving: define_move(program, word_bits, config.word_access),
         giving: program.declare("seq.give", &[A, W, W, W], &[]),
         claiming: program.declare("seq.claim", &[A, W, W], &[]),
