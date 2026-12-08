@@ -152,7 +152,7 @@ Str : List(U8).(
   # more piece than separators. An empty separator leaves the text whole.
   split : (Str, Str) -> List(Str)
   split(text, Str([])) -> [text]
-  split(Str(bytes), Str([first, *more])) -> split_into(bytes, (first, more), [], [])
+  split(Str(bytes), Str([first, *more])) -> split_into(bytes, (first, more), bytes, 0, [])
   expect "a,b,c".split(",") == ["a", "b", "c"]
   expect "a,,b".split(",") == ["a", "", "b"]
   expect "abc".split("") == ["abc"]
@@ -199,16 +199,17 @@ strip_prefix(bytes, []) -> Ok(bytes)
 strip_prefix([byte, *rest], [==byte, *prefix]) -> strip_prefix(rest, prefix)
 strip_prefix(_, _) -> Err(Mismatch)
 
-# Both accumulators are reversed. A separator match always consumes
-# at least its first byte.
-split_into : (List(U8), (U8, List(U8)), List(U8), List(Str)) -> List(Str)
-split_into([byte, *rest], (first, more), piece, pieces) if byte == first then (
+# The pieces of `piece` between separators, after `pieces`: `rest` is what
+# follows the first `taken` bytes of `piece`, which hold no separator. A
+# separator match always consumes at least its first byte.
+split_into : (List(U8), (U8, List(U8)), List(U8), Nat, List(Str)) -> List(Str)
+split_into([byte, *rest], (first, more), piece, taken, pieces) if byte == first then (
   if strip_prefix(rest, more) is Ok(after)
-    then split_into(after, (first, more), [], [Str(piece.reverse()), *pieces])
-    else split_into(rest, (first, more), [byte, *piece], pieces)
+    then split_into(after, (first, more), after, 0, pieces.append(Str(piece.take(taken))))
+    else split_into(rest, (first, more), piece, taken + 1, pieces)
 )
-split_into([byte, *rest], separator, piece, pieces) -> split_into(rest, separator, [byte, *piece], pieces)
-split_into([], _, piece, pieces) -> [Str(piece.reverse()), *pieces].reverse()
+split_into([_, *rest], separator, piece, taken, pieces) -> split_into(rest, separator, piece, taken + 1, pieces)
+split_into([], _, piece, _, pieces) -> pieces.append(Str(piece))
 
 # The current line and completed lines are stored in reverse order.
 lines_into : (List(U8), List(U8), List(Str)) -> List(Str)

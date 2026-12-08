@@ -221,6 +221,28 @@ fn list_joined_and_read_again_is_built_apart() {
     assert!(cost.calls_to("seq.copy") >= STEPS, "{cost:?}");
 }
 
+/// A step adds one word to the text, and a word split from the text is a
+/// part of it: no buffer is built for a word.
+#[test]
+fn word_split_from_a_text_is_a_part_of_it() {
+    let cost = StepCost::of(
+        "
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          text = Str.from_ascii(input.stdin.flat_map(|_| ['o', 'n', 'e', ' '])).ok_or(\"\")
+          text.split(\" \").fold(0, |sum, word| sum + word.len()).to_str()
+        )
+        ",
+    );
+    assert_eq!(cost.printed(), "600");
+    assert_eq!(
+        cost.calls_to("seq.copy") + cost.calls_to("seq.own"),
+        0,
+        "{cost:?}"
+    );
+    assert!(cost.allocations() < STEPS / 4, "{cost:?}");
+}
+
 /// The four steps are the same every time round, so the list of them
 /// could be built once before the loop.
 #[test]
