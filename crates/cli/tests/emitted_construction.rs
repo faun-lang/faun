@@ -1,0 +1,224 @@
+//! Tests that a value is built where it ends up: a record returned as its
+//! fields, an element stored once in its list, a list returned without a
+//! copy, and nothing built only to be destructured.
+//!
+//! A case is one test. Most measure what 100 more steps of a small program
+//! cost, through `StepCost`; the rest read a function of `faun emit target`.
+//! A test named `gap_` checks a behaviour the compiler lacks, through
+//! `assert_gap`.
+
+mod support;
+
+use support::assert_gap;
+use support::emitted::{Emitted, Stage};
+use support::step_cost::{STEPS, StepCost};
+
+/// x86-64 returns six results in registers, so a record of three numbers
+/// is returned in three of them and never built in memory.
+#[test]
+fn record_is_returned_as_its_fields() {
+    let emitted = Emitted::of(
+        Stage::Target,
+        "
+        Tree : [Leaf, Node(Tree, U32, Tree)]
+
+        Span = {least: U32, most: U32, count: U32}
+
+        build : (Nat, U32) -> Tree
+        build(0, _) -> Leaf
+        build(depth, key) -> Node(build(depth - 1, key * 2), key, build(depth - 1, key * 2 + 1))
+
+        span : Tree -> Span
+        span(Leaf) -> {least: 4294967295, most: 0, count: 0}
+        span(Node(left, key, right)) -> (
+          below = span(left)
+          above = span(right)
+          {
+            least: below.least.min(key).min(above.least),
+            most: below.most.max(key).max(above.most),
+            count: below.count + above.count + 1,
+          }
+        )
+
+        main!(host) -> (
+          found = span(build(host.args.len() + 3, 1))
+          host.exit!(U8.wrap(found.least + found.most + found.count))
+        )
+        ",
+    );
+    let span = emitted.function("span");
+    assert_eq!(
+        span.signature(),
+        "span(v0: address) -> (0..4294967295, 0..4294967295, 0..4294967295)"
+    );
+    assert_eq!(span.count("call nat.allocate"), 0, "{span:?}");
+}
+
+/// An entry is two numbers of four bytes and one of one.
+#[test]
+fn record_appended_is_stored_once() {
+    let cost = StepCost::of(
+        "
+        Entry = {id: U32, score: U32, flags: U8}
+
+        parse : Nat -> Entry
+        parse(at) -> {id: U32.wrap(at), score: U32.wrap(at * 7), flags: U8.wrap(at)}
+
+        entries : (List(Entry), Nat) -> List(Entry)
+        entries(items, 0) -> items
+        entries(items, left) -> entries(items.append(parse(left)), left - 1)
+
+        score : (List(Entry), Nat) -> U32
+        score(items, at) ->
+          if items.get(at) is Ok(entry) then entry.score + entry.id + U32.wrap(entry.flags) else 0
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          items = entries([], input.stdin.len())
+          \"${score(items, items.len() / 3)} ${score(items, items.len() / 2)} ${score(items, 7)}\"
+        )
+        ",
+    );
+    assert_eq!(cost.printed(), "1206 900 1737");
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
+    assert!(
+        (9 * STEPS..10 * STEPS).contains(&cost.stored_bytes()),
+        "{cost:?}"
+    );
+}
+
+#[test]
+fn tagged_value_appended_is_stored_in_the_list() {
+    let cost = StepCost::of(
+        "
+        Shape : [Dot, Circle(U32), Box(U32, U32)]
+
+        shape : U32 -> Shape
+        shape(at) -> if at % 3 == 0 then Dot if at % 3 == 1 then Circle(at) else Box(at, at + 1)
+
+        shapes : (List(Shape), Nat) -> List(Shape)
+        shapes(items, 0) -> items
+        shapes(items, left) -> shapes(items.append(shape(U32.wrap(left))), left - 1)
+
+        area : (List(Shape), Nat) -> U32
+        area(items, at) -> items.get(at) is (
+          Ok(Circle(radius)) then radius * 3
+          Ok(Box(width, height)) then width * height
+          _ then 0
+        )
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          items = shapes([], input.stdin.len())
+          \"${area(items, items.len() / 3)} ${area(items, items.len() / 2)} ${area(items, 7)}\"
+        )
+        ",
+    );
+    assert_eq!(cost.printed(), "18090 300 579");
+    assert!(cost.allocations() < 3, "{cost:?}");
+}
+
+/// Each `row` builds one list of six bytes and returns it through as many
+/// as three calls.
+#[test]
+fn list_returned_is_not_copied() {
+    let cost = StepCost::of(
+        "
+        row : (U8, Nat) -> List(U8)
+        row(seed, 0) -> [seed, seed + 1, seed + 2, seed + 3, seed + 4, seed + 5]
+        row(seed, depth) ->
+          if seed % 2 == 0 then row(seed + 3, depth - 1)
+          else row(row(seed * 5, depth - 1).get(depth).ok_or(1), depth - 1)
+
+        step : (List(U8), Nat) -> List(U8)
+        step(last, 0) -> last
+        step(last, left) -> step(row(last.get(left % 6).ok_or(0) + U8.wrap(left), 3), left - 1)
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) ->
+          step([], input.stdin.len()).reverse().fold(0, |sum, byte| sum * 3 + byte.to_nat()).to_str()
+        ",
+    );
+    assert_eq!(cost.printed(), "40953");
+    let built = cost.calls_to("seq.grow");
+    assert!(built >= STEPS, "{cost:?}");
+    assert_eq!(cost.allocations(), built, "{cost:?}");
+    assert_eq!(
+        cost.calls_to("seq.own") + cost.calls_to("seq.copy"),
+        0,
+        "{cost:?}"
+    );
+}
+
+/// `squares` builds its list by appending, so joined to `out` it could
+/// append to `out` and build no list of its own.
+#[test]
+fn gap_list_joined_to_another_is_built_at_its_end() {
+    let cost = StepCost::of(
+        "
+        squares : (U8, Nat) -> List(U8)
+        squares(_, 0) -> []
+        squares(from, left) -> [from * from, *squares(from + 1, left - 1)]
+
+        join : (List(U8), Nat) -> List(U8)
+        join(out, 0) -> out
+        join(out, left) -> join(out.concat(squares(U8.wrap(left), 6)), left - 1)
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> join([], input.stdin.len()).fold(0, |sum, byte| sum + byte.to_nat()).to_str()
+        ",
+    );
+    assert_eq!(cost.printed(), "128248");
+    assert_gap(cost.calls_to("seq.copy") == 0, &cost);
+}
+
+/// The four steps are the same every time round, so the list of them
+/// could be built once before the loop.
+#[test]
+fn gap_list_of_unchanging_values_is_built_once() {
+    let cost = StepCost::of(
+        "
+        walk : (Nat, Nat, Nat) -> Nat
+        walk(0, at, _) -> at
+        walk(left, at, width) -> (
+          steps = [1, width, width + 1, width * 2]
+          walk(left - 1, (at + steps.get(left % 4).ok_or(0)) % 10007, width)
+        )
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> walk(input.stdin.len(), 0, input.stdin.len() + 97).to_str()
+        ",
+    );
+    assert_eq!(cost.printed(), "9465");
+    assert_gap(cost.allocations() == 0, &cost);
+}
+
+/// `following` returns `Ok` of three values from a loop, and `walk`
+/// destructures it at once, so the three could be returned as they are.
+#[test]
+fn gap_tagged_result_destructured_at_once_is_not_built() {
+    let cost = StepCost::of(
+        "
+        following : (List(U8), List(U8), Nat) -> Result((List(U8), List(U8), Nat), [Done])
+        following(perm, _, r) if r == perm.len() then Err(Done)
+        following(perm, count, r) -> (
+          left = count.get(r).ok_or(1) - 1
+          perm = perm.put(r, perm.get(r).ok_or(0) + 1)
+          if left > 0 then Ok((perm, count.put(r, left), r))
+          else following(perm, count.put(r, 3), r + 1)
+        )
+
+        walk : (List(U8), List(U8), Nat, Nat) -> Nat
+        walk(_, _, 0, sum) -> sum
+        walk(perm, count, left, sum) ->
+          if following(perm, count, 0) is Ok((perm, count, r))
+          then walk(perm, count, left - 1, sum + r + perm.get(r).ok_or(0).to_nat())
+          else sum
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> walk(List.repeat(0, 200), List.repeat(3, 200), input.stdin.len(), 0).to_str()
+        ",
+    );
+    assert_eq!(cost.printed(), "15207");
+    assert_gap(cost.allocations() == 0, &cost);
+}

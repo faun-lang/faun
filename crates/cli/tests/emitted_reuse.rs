@@ -1,0 +1,407 @@
+//! Tests that an unshared value is written in place: a cell built in the
+//! block of the one destructured, a list, map or set updated without a
+//! copy, and a loop that reads a buffer's count once.
+//!
+//! A case is one test. Most measure what 100 more steps of a small program
+//! cost, through `StepCost`; the rest read a function of `faun emit target`.
+//! A test named `gap_` checks a behaviour the compiler lacks, through
+//! `assert_gap`.
+
+mod support;
+
+use support::assert_gap;
+use support::emitted::{Emitted, Stage};
+use support::step_cost::{STEPS, StepCost};
+
+/// A tree of 15 nodes, and `rounds`, which maps it with `bump` once a step.
+const TREE: &str = "
+    Tree : [Leaf, Node(Tree, U32, Tree)]
+
+    build : (Nat, U32) -> Tree
+    build(0, _) -> Leaf
+    build(depth, key) -> Node(build(depth - 1, key * 2), key, build(depth - 1, key * 2 + 1))
+
+    total : Tree -> U32
+    total(Leaf) -> 0
+    total(Node(left, key, right)) -> total(left) + key + total(right)
+
+    rounds : (Tree, Nat) -> Tree
+    rounds(tree, 0) -> tree
+    rounds(tree, left) -> rounds(bump(tree), left - 1)
+
+    app : {stdin: List(U8), *} -> Str
+    app(input) -> total(rounds(build(4, 1), input.stdin.len())).to_str()
+";
+const NODES: u64 = 15;
+
+#[test]
+fn rebuilt_node_reuses_its_block() {
+    let cost = StepCost::of(&format!(
+        "{TREE}
+        bump : Tree -> Tree
+        bump(Leaf) -> Leaf
+        bump(Node(left, key, right)) -> Node(bump(left), key + 1, bump(right))
+        "
+    ));
+    assert_eq!(cost.printed(), "3120");
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
+}
+
+#[test]
+fn shared_node_is_copied() {
+    let cost = StepCost::of(
+        "
+        Tree : [Leaf, Node(Tree, U32, Tree)]
+
+        build : (Nat, U32) -> Tree
+        build(0, _) -> Leaf
+        build(depth, key) -> Node(build(depth - 1, key * 2), key, build(depth - 1, key * 2 + 1))
+
+        total : Tree -> U32
+        total(Leaf) -> 0
+        total(Node(left, key, right)) -> total(left) + key + total(right)
+
+        bump : Tree -> Tree
+        bump(Leaf) -> Leaf
+        bump(Node(left, key, right)) -> Node(bump(left), key + 1, bump(right))
+
+        rounds : (Tree, Nat, U32) -> U32
+        rounds(tree, 0, sum) -> sum + total(tree)
+        rounds(tree, left, sum) -> (
+          next = bump(tree)
+          rounds(next, left - 1, sum + total(tree))
+        )
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> rounds(build(4, 1), input.stdin.len(), 0).to_str()
+        ",
+    );
+    assert_eq!(cost.printed(), "325620");
+    assert_eq!(cost.allocations(), NODES * STEPS, "{cost:?}");
+}
+
+/// `node` iterates before it builds, so once it is inlined the node is
+/// built inside a loop.
+#[test]
+fn gap_node_built_in_a_loop_reuses_its_block() {
+    let cost = StepCost::of(&format!(
+        "{TREE}
+        node : (Tree, U32, Tree, Nat) -> Tree
+        node(left, key, right, 0) -> Node(left, key, right)
+        node(left, key, right, wait) -> node(left, key + 1, right, wait - 1)
+
+        bump : Tree -> Tree
+        bump(Leaf) -> Leaf
+        bump(Node(left, key, right)) -> node(bump(left), key, bump(right), 1)
+        "
+    ));
+    assert_eq!(cost.printed(), "3120");
+    assert_gap(cost.allocations() == 0, &cost);
+}
+
+/// A block fits only a cell as large, so a cell of another size is
+/// allocated.
+#[test]
+fn node_of_another_size_is_allocated() {
+    let cost = StepCost::of(
+        "
+        Chain : [End, One(U32, Chain), Two(U32, U32, Chain)]
+
+        chain : (Nat, Chain) -> Chain
+        chain(0, rest) -> rest
+        chain(left, rest) -> chain(left - 1, One(U32.wrap(left), Two(1, 2, rest)))
+
+        flip : Chain -> Chain
+        flip(End) -> End
+        flip(One(x, rest)) -> Two(x, x + 1, flip(rest))
+        flip(Two(x, _, rest)) -> One(x + 1, flip(rest))
+
+        weigh : (Chain, U32) -> U32
+        weigh(End, sum) -> sum
+        weigh(One(x, rest), sum) -> weigh(rest, sum + x)
+        weigh(Two(x, y, rest), sum) -> weigh(rest, sum + x + y)
+
+        rounds : (Chain, Nat) -> Chain
+        rounds(links, 0) -> links
+        rounds(links, left) -> rounds(flip(links), left - 1)
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> weigh(rounds(chain(8, End), input.stdin.len()), 0).to_str()
+        ",
+    );
+    assert_eq!(cost.printed(), "2460");
+    assert_eq!(cost.allocations(), 16 * STEPS, "{cost:?}");
+}
+
+/// Changing a node's count stores the count, 4 bytes, and the tag, 8,
+/// and neither link nor the key.
+#[test]
+fn changed_field_of_node_is_the_only_one_stored() {
+    let cost = StepCost::of(
+        "
+        Tree : [Leaf, Node(Tree, U32, U32, Tree)]
+
+        seen : Tree -> Tree
+        seen(Leaf) -> Leaf
+        seen(Node(left, key, count, right)) -> Node(left, key, count + 1, right)
+
+        count : Tree -> U32
+        count(Leaf) -> 0
+        count(Node(_, _, count, _)) -> count
+
+        rounds : (Tree, Nat) -> Tree
+        rounds(tree, 0) -> tree
+        rounds(tree, left) -> rounds(seen(tree), left - 1)
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          steps = input.stdin.len()
+          count(rounds(Node(Leaf, U32.wrap(steps), 0, Leaf), steps)).to_str()
+        )
+        ",
+    );
+    assert_eq!(cost.printed(), "200");
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
+    assert_eq!(cost.stored_bytes(), (8 + 4) * STEPS, "{cost:?}");
+}
+
+/// A body is stored as its four numbers, 16 bytes. Changing `x` stores 4.
+#[test]
+fn gap_changed_field_of_list_element_is_the_only_one_stored() {
+    let cost = StepCost::of(
+        "
+        Body = {x: U32, y: U32, vx: U32, vy: U32}
+
+        drift : (List(Body), Nat) -> List(Body)
+        drift(bodies, 0) -> bodies
+        drift(bodies, left) -> (
+          at = left % 8
+          if bodies.get(at) is Ok(body) then drift(bodies.put(at, {x: body.x + body.vx, *body}), left - 1) else bodies
+        )
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          n = U32.wrap(input.stdin.len())
+          bodies = List.range(8).map(|i| {x: n, y: n + 1, vx: U32.wrap(i) + n, vy: n * 3})
+          drift(bodies, input.stdin.len()).fold(0, |sum, body| sum + body.x + body.y + body.vy).to_str()
+        )
+        ",
+    );
+    assert_eq!(cost.printed(), "48708");
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
+    assert_gap(cost.stored_bytes() == 4 * STEPS, &cost);
+}
+
+/// `tally` replaces one of 1000 counts a step. `signature` and `step` say
+/// what else it is passed.
+fn tally(signature: &str, step: &str, start: &str) -> String {
+    format!(
+        "
+        tally : {signature}
+        {step}
+
+        app : {{stdin: List(U8), *}} -> Str
+        app(input) -> (
+          zeros = List.repeat(0, 1000)
+          {start}.to_str()
+        )
+        "
+    )
+}
+
+#[test]
+fn unshared_list_is_replaced_in_place() {
+    let cost = StepCost::of(&tally(
+        "(List(U32), Nat) -> U32",
+        "tally(counts, 0) -> counts.sum()
+        tally(counts, left) -> (
+          key = left * left % 1000
+          tally(counts.put(key, counts.get(key).ok_or(0) + 1), left - 1)
+        )",
+        "tally(zeros, input.stdin.len())",
+    ));
+    assert_eq!(cost.printed(), "200");
+    assert_eq!(cost.calls_to("seq.own"), 0, "{cost:?}");
+    assert_eq!(cost.stored_bytes(), 4 * STEPS, "{cost:?}");
+}
+
+#[test]
+fn previous_list_never_read_is_dropped() {
+    let cost = StepCost::of(&tally(
+        "(List(U32), List(U32), Nat) -> U32",
+        "tally(counts, _, 0) -> counts.sum()
+        tally(counts, before, left) -> (
+          key = left * left % 1000
+          tally(counts.put(key, counts.get(key).ok_or(0) + 1), counts, left - 1)
+        )",
+        "tally(zeros, zeros, input.stdin.len())",
+    ));
+    assert_eq!(cost.printed(), "200");
+    assert_eq!(cost.calls_to("seq.own"), 0, "{cost:?}");
+}
+
+/// The next step reads one element of the list as it was before this
+/// step, which could be read before the list is written.
+#[test]
+fn gap_previous_list_read_next_step_is_not_copied() {
+    let cost = StepCost::of(&tally(
+        "(List(U32), List(U32), Nat, U32) -> U32",
+        "tally(counts, _, 0, drift) -> counts.sum() + drift
+        tally(counts, before, left, drift) -> (
+          key = left * left % 1000
+          tally(counts.put(key, counts.get(key).ok_or(0) + 1), counts, left - 1, drift + before.get(key).ok_or(0))
+        )",
+        "tally(zeros, zeros, input.stdin.len(), 0)",
+    ));
+    assert_eq!(cost.printed(), "318");
+    assert_gap(cost.calls_to("seq.own") == 0, &cost);
+}
+
+#[test]
+fn unshared_map_is_updated_in_place() {
+    let cost = StepCost::of(
+        "
+        fill : (Map(U32, U32), Nat) -> Map(U32, U32)
+        fill(map, 0) -> map
+        fill(map, left) -> fill(map.insert(U32.wrap(left % 8), U32.wrap(left)), left - 1)
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          start = List.range(8).fold(Map.empty, |map, key| map.insert(U32.wrap(key), 0))
+          fill(start, input.stdin.len()).fold(0, |sum, _, value| sum + value).to_str()
+        )
+        ",
+    );
+    assert_eq!(cost.printed(), "36");
+    assert_eq!(
+        cost.calls_to("seq.own") + cost.calls_to("seq.grow"),
+        0,
+        "{cost:?}"
+    );
+}
+
+#[test]
+fn gap_previous_map_read_next_step_is_not_copied() {
+    let cost = StepCost::of(
+        "
+        fill : (Map(U32, U32), Map(U32, U32), Nat, Nat) -> Nat
+        fill(map, before, 0, sum) -> sum + map.len() + before.len()
+        fill(map, before, left, sum) ->
+          fill(map.insert(U32.wrap(left % 8), U32.wrap(left)), map, left - 1, sum + before.len())
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          start = List.range(8).fold(Map.empty, |map, key| map.insert(U32.wrap(key), 0))
+          fill(start, start, input.stdin.len(), 0).to_str()
+        )
+        ",
+    );
+    assert_eq!(cost.printed(), "1616");
+    assert_gap(cost.calls_to("seq.own") == 0, &cost);
+}
+
+/// The set's removed entries are compacted as it fills, which copies it
+/// now and then, but never once a step.
+#[test]
+fn unshared_set_is_updated_in_place() {
+    let cost = StepCost::of(
+        "
+        churn : (Set(U32), Nat) -> Set(U32)
+        churn(set, 0) -> set
+        churn(set, left) ->
+          churn(set.insert(U32.wrap(left % 8)).remove(U32.wrap((left + 4) % 8)), left - 1)
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> churn(Set.empty, input.stdin.len()).len().to_str()
+        ",
+    );
+    assert_eq!(cost.printed(), "4");
+    assert_eq!(cost.calls_to("seq.own"), 0, "{cost:?}");
+    assert!(cost.calls_to("seq.grow") < STEPS / 2, "{cost:?}");
+}
+
+#[test]
+fn unshared_sorted_map_is_updated_in_place() {
+    let cost = StepCost::of(
+        "
+        fill : (SortedMap(U32, U32), Nat) -> SortedMap(U32, U32)
+        fill(map, 0) -> map
+        fill(map, left) -> fill(map.insert(U32.wrap(left % 8), U32.wrap(left)), left - 1)
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          start = List.range(8).fold(SortedMap.empty, |map, key| map.insert(U32.wrap(key), 0))
+          fill(start, input.stdin.len()).to_list().fold(0, |sum, (_, value)| sum + value).to_str()
+        )
+        ",
+    );
+    assert_eq!(cost.printed(), "36");
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
+}
+
+/// A count is the second word of a buffer, `Words(1)`.
+const COUNT: &str = "Words(1)";
+
+/// `walk` is called twice, so it stays a function.
+fn emitted_loop(step: &str) -> Emitted {
+    Emitted::of(
+        Stage::Target,
+        &format!(
+            "
+            {step}
+
+            main!(host) -> (
+              n = host.args.len()
+              host.exit!(U8.wrap(walk(walk(List.repeat(U32.wrap(n), n + 40), 0, 1), 1, 2).sum()))
+            )
+            "
+        ),
+    )
+}
+
+#[test]
+fn loop_replacing_elements_reads_the_count_once() {
+    let emitted = emitted_loop(
+        "walk : (List(U32), Nat, U32) -> List(U32)
+        walk(marks, at, value) ->
+          if at >= marks.len() then marks
+          else walk(marks.put(at, value + marks.get(at).ok_or(0)), at + 3, value * 5)",
+    );
+    let walk = emitted.function("walk");
+    assert!(walk.count(COUNT) > 0, "{walk:?}");
+    assert_eq!(walk.count_in_loops("call seq.own"), 0, "{walk:?}");
+    assert_eq!(walk.count_in_loops(COUNT), 0, "{walk:?}");
+}
+
+#[test]
+fn gap_loop_appending_reads_the_count_once() {
+    let emitted = emitted_loop(
+        "walk : (List(U32), Nat, U32) -> List(U32)
+        walk(marks, at, value) ->
+          if value % 1000 == 999 then marks
+          else walk(marks.append(value + marks.get(at).ok_or(0)), at + 3, value * 5 + 1)",
+    );
+    let walk = emitted.function("walk");
+    assert_gap(walk.count_in_loops(COUNT) == 0, walk);
+}
+
+/// `stamp` calls itself twice, so it stays a function, and every caller
+/// passes it an unshared list.
+#[test]
+fn gap_function_replacing_elements_reads_no_count() {
+    let emitted = Emitted::of(
+        Stage::Target,
+        "
+        stamp : (List(U32), Nat, Nat) -> List(U32)
+        stamp(marks, at, 0) -> marks.put(at, U32.wrap(at))
+        stamp(marks, at, depth) -> stamp(stamp(marks, at, depth - 1), at + depth, depth - 1)
+
+        main!(host) -> (
+          n = host.args.len()
+          host.exit!(U8.wrap(stamp(List.repeat(U32.wrap(n), n + 40), 0, 4).sum()))
+        )
+        ",
+    );
+    let stamp = emitted.function("stamp");
+    assert_gap(stamp.count(COUNT) == 0, stamp);
+}

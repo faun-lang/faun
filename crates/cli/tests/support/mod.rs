@@ -20,6 +20,9 @@ use faun_core::targets::Target;
 use faun_x86_64_linux::X86_64Linux;
 use num_bigint::BigUint;
 
+pub(crate) mod emitted;
+pub(crate) mod step_cost;
+
 pub(crate) const SEALED: &str = "export {Failure, accept, Sized}
 
 Failure : [NotFound, SomethingElse]
@@ -237,12 +240,67 @@ pub(crate) fn run_counting_fuel(entry: &std::path::Path, input: &[u8]) -> Counte
         input: input.iter().copied().collect(),
         ..Streams::default()
     };
-    let Spent { status, fuel } = try_run_spending(&mut barb, &mut streams, 100_000_000)
+    let Spent { status, fuel, .. } = try_run_spending(&mut barb, &mut streams, 100_000_000)
         .unwrap_or_else(|error| panic!("{error:?}"));
     Counted {
         status,
         written: String::from_utf8(streams.output).expect("text written"),
         fuel,
+    }
+}
+
+/// Checks a behaviour the compiler does not have yet, named by a test whose
+/// name begins `gap_`. It fails once `closed` is true: whoever closes the
+/// gap then asserts the behaviour and drops the prefix.
+pub(crate) fn assert_gap(closed: bool, emitted: &dyn std::fmt::Debug) {
+    assert!(!closed, "this gap is closed: assert it\n{emitted:?}");
+}
+
+/// How often the program called each function, a runtime routine such as
+/// `nat.allocate` among them.
+#[derive(Debug)]
+pub(crate) struct Called {
+    pub(crate) status: u32,
+    pub(crate) written: String,
+    pub(crate) stored_bytes: u64,
+    calls: BTreeMap<String, u64>,
+}
+
+impl Called {
+    /// Calls of every function named `name` or `name.` and more, as each
+    /// element layout's copy of a routine is.
+    pub(crate) fn calls_to(&self, name: &str) -> u64 {
+        self.calls
+            .iter()
+            .filter(|(called, _)| {
+                called
+                    .strip_prefix(name)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+            })
+            .map(|(_, count)| count)
+            .sum()
+    }
+}
+
+pub(crate) fn run_counting_calls(entry: &std::path::Path, input: &[u8]) -> Called {
+    let mut barb = faun_frontend::lower_to_barb(entry, &faun_driver::platform(&X86_64Linux))
+        .unwrap_or_else(|error| panic!("{}", error.message));
+    let mut streams = Streams {
+        input: input.iter().copied().collect(),
+        ..Streams::default()
+    };
+    let Spent {
+        status,
+        calls,
+        stored_bytes,
+        ..
+    } = try_run_spending(&mut barb, &mut streams, 100_000_000)
+        .unwrap_or_else(|error| panic!("{error:?}"));
+    Called {
+        status,
+        written: String::from_utf8(streams.output).expect("text written"),
+        stored_bytes,
+        calls,
     }
 }
 
@@ -528,6 +586,8 @@ fn place_arguments(program: &mut faun_core::ir::Program) -> u64 {
 struct Spent {
     status: u32,
     fuel: u64,
+    calls: BTreeMap<String, u64>,
+    stored_bytes: u64,
 }
 
 fn try_run_spending(
@@ -553,9 +613,17 @@ fn try_run_spending(
         streams,
     )?;
     let halted = evaluation.halted().expect("a program that exits");
+    let mut calls = BTreeMap::new();
+    for (function, &count) in prepared.functions().iter().zip(&evaluation.counts.calls) {
+        *calls
+            .entry(prepared.name(function.name).to_owned())
+            .or_default() += count;
+    }
     Ok(Spent {
         status: u32::try_from(&halted[0]).expect("a status"),
         fuel: fuel - evaluation.fuel_remaining,
+        calls,
+        stored_bytes: evaluation.counts.stored_bytes,
     })
 }
 
