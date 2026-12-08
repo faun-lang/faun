@@ -227,3 +227,8 @@ ordered shader inputs separately from access masks. The
 [Rust host check](rust-host/README.md#pipeline-and-binding-selection) runs an
 asymmetric two-buffer shader twice to verify that reversing bindings changes
 the result even with an identical dependency mask.
+
+The [shared Rust host](rust-host/README.md#one-host-for-both-workloads) runs
+both the standalone picker and the combined terrain fixture. It uses the
+same decoder, compute dispatch, fence queue, and readback handling for both,
+without a C build. The direct C terrain fixture stays as a comparison.

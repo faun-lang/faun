@@ -1,9 +1,12 @@
 mod graph;
+mod render_abi;
 mod sdl;
+mod terrain;
 
 use graph::Pass;
 
 use sdl::{Handle, Sdl};
+use std::collections::VecDeque;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -41,7 +44,7 @@ struct Answer {
 
 struct Pending {
     stamp: Stamp,
-    fence: Handle,
+    serial: u64,
 }
 
 enum Issue {
@@ -73,10 +76,13 @@ struct Gpu<'a> {
     kernels: [Option<Kernel>; 6],
     scene: Option<u32>,
     pending: Option<Pending>,
+    submitted: u64,
+    completed: u64,
+    fences: VecDeque<Handle>,
 }
 
 impl<'a> Gpu<'a> {
-    fn new(sdl: &'a Sdl, dir: &Path) -> Result<Self, String> {
+    fn open(sdl: &'a Sdl) -> Result<Self, String> {
         unsafe {
             (sdl.hint)(c"SDL_VIDEO_DRIVER".as_ptr(), c"offscreen".as_ptr());
             if !(sdl.init)(sdl::VIDEO) {
@@ -93,43 +99,83 @@ impl<'a> Gpu<'a> {
             kernels: [None; 6],
             scene: None,
             pending: None,
+            submitted: 0,
+            completed: 0,
+            fences: VecDeque::new(),
         };
         gpu.device = sdl.handle(
             unsafe { (sdl.create)(sdl::SPIRV, true, c"vulkan".as_ptr()) },
             "open Vulkan",
         )?;
+        Ok(gpu)
+    }
+
+    fn new(sdl: &'a Sdl, dir: &Path) -> Result<Self, String> {
+        let mut gpu = Self::open(sdl)?;
         let tree_bytes = OBJECTS * 2 * 16;
         for (slot, size) in [(1, tree_bytes), (2, ANSWER_BYTES), (3, 16), (4, 16)] {
-            gpu.buffers[slot] = gpu.buffer(sdl::COMPUTE_READ | sdl::COMPUTE_WRITE, size)?;
-            gpu.capacity[slot] = size;
+            gpu.install_buffer(slot, sdl::COMPUTE_READ | sdl::COMPUTE_WRITE, size)?;
         }
-        gpu.staging = sdl.handle(
-            unsafe {
-                (sdl.create_transfer)(
-                    gpu.device,
-                    &sdl::TransferInfo {
-                        usage: sdl::DOWNLOAD,
-                        size: ANSWER_BYTES,
-                        props: 0,
-                    },
-                )
-            },
-            "create staging buffer",
-        )?;
+        gpu.staging = gpu.transfer(sdl::DOWNLOAD, ANSWER_BYTES)?;
         for (id, path, threads, arity, read_bytes, write_bytes) in [
             (1, "build.comp.spv", 64, 0, 0, tree_bytes),
             (2, "query.comp.spv", 1, 1, tree_bytes, ANSWER_BYTES),
             (4, "mix.comp.spv", 1, 2, 16, ANSWER_BYTES),
             (5, "fill.comp.spv", 1, 0, 0, 16),
         ] {
-            gpu.kernels[id] = Some(Kernel {
-                handle: gpu.pipeline(&dir.join(path), threads, arity as u32)?,
-                arity,
-                read_bytes,
-                write_bytes,
-            });
+            gpu.register(
+                id,
+                &dir.join(path),
+                threads,
+                [arity as u32, read_bytes, write_bytes],
+            )?;
         }
         Ok(gpu)
+    }
+
+    fn install_buffer(&mut self, slot: usize, usage: u32, size: u32) -> Result<(), String> {
+        if slot == 0 || slot >= self.buffers.len() || !self.buffers[slot].is_null() {
+            return Err("invalid or live buffer slot".into());
+        }
+        self.buffers[slot] = self.buffer(usage, size)?;
+        self.capacity[slot] = size;
+        Ok(())
+    }
+
+    fn register(
+        &mut self,
+        id: usize,
+        shader: &Path,
+        threads: u32,
+        layout: [u32; 3],
+    ) -> Result<(), String> {
+        if id == 0 || id >= self.kernels.len() || self.kernels[id].is_some() {
+            return Err("invalid or registered pipeline".into());
+        }
+        let [arity, read_bytes, write_bytes] = layout;
+        self.kernels[id] = Some(Kernel {
+            handle: self.pipeline(shader, threads, arity)?,
+            arity: arity as usize,
+            read_bytes,
+            write_bytes,
+        });
+        Ok(())
+    }
+
+    fn transfer(&self, usage: i32, size: u32) -> Result<Handle, String> {
+        self.sdl.handle(
+            unsafe {
+                (self.sdl.create_transfer)(
+                    self.device,
+                    &sdl::TransferInfo {
+                        usage,
+                        size,
+                        props: 0,
+                    },
+                )
+            },
+            "create transfer buffer",
+        )
     }
 
     fn buffer(&self, usage: u32, size: u32) -> Result<Handle, String> {
@@ -149,17 +195,69 @@ impl<'a> Gpu<'a> {
         )
     }
 
-    fn pipeline(&self, path: &Path, threads: u32, reads: u32) -> Result<Handle, String> {
-        let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
-        if bytes.len() < 20 || bytes.len() % 4 != 0 {
-            return Err(format!("bad SPIR-V in {}", path.display()));
+    fn commands(&self) -> Result<Handle, String> {
+        self.sdl
+            .handle(unsafe { (self.sdl.commands)(self.device) }, "get commands")
+    }
+
+    fn enqueue(&mut self, commands: Handle) -> Result<u64, String> {
+        let fence = self.sdl.handle(
+            unsafe { (self.sdl.submit_fenced)(commands) },
+            "submit GPU commands",
+        )?;
+        self.fences.push_back(fence);
+        self.submitted += 1;
+        Ok(self.submitted)
+    }
+
+    fn poll_through(&mut self, limit: u64) {
+        while self.completed < limit {
+            let Some(&fence) = self.fences.front() else {
+                break;
+            };
+            unsafe {
+                if !(self.sdl.ready)(self.device, fence) {
+                    break;
+                }
+                (self.sdl.release_fence)(self.device, fence);
+            }
+            self.fences.pop_front();
+            self.completed += 1;
         }
-        let code: Vec<u32> = bytes
-            .chunks_exact(4)
-            .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
-            .collect();
+    }
+
+    fn wait_test(&mut self, until: u64) -> Result<(), String> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.completed < until {
+            self.poll_through(until);
+            if self.completed >= until {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err("GPU test submission did not complete".into());
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    }
+
+    fn read_bytes(&self, transfer: Handle, output: &mut [u8]) -> Result<(), String> {
+        let sdl = self.sdl;
+        let data = sdl.handle(
+            unsafe { (sdl.map)(self.device, transfer, false) },
+            "map readback",
+        )?;
+        unsafe {
+            ptr::copy_nonoverlapping(data.cast::<u8>(), output.as_mut_ptr(), output.len());
+            (sdl.unmap)(self.device, transfer);
+        }
+        Ok(())
+    }
+
+    fn pipeline(&self, path: &Path, threads: u32, reads: u32) -> Result<Handle, String> {
+        let code = shader_words(path)?;
         let info = sdl::PipelineInfo {
-            code_size: bytes.len(),
+            code_size: code.len() * 4,
             code: code.as_ptr().cast(),
             entrypoint: c"main".as_ptr(),
             format: sdl::SPIRV,
@@ -181,19 +279,35 @@ impl<'a> Gpu<'a> {
     }
 
     fn resolve<'p>(&self, pass: &'p Pass) -> Result<Compute<'p>, String> {
-        let Pass::Compute { pipeline, ordered_inputs, output } = pass else {
+        let Pass::Compute {
+            pipeline,
+            ordered_inputs,
+            output,
+        } = pass
+        else {
             return Err("expected compute operation".into());
         };
         let Some(kernel) = self.kernels.get(usize::from(*pipeline)).copied().flatten() else {
             return Err("unregistered compute pipeline".into());
         };
         if ordered_inputs.len() != kernel.arity
-            || self.capacity.get(usize::from(*output)).copied().unwrap_or(0) < kernel.write_bytes
+            || self
+                .capacity
+                .get(usize::from(*output))
+                .copied()
+                .unwrap_or(0)
+                < kernel.write_bytes
         {
-            return Err("compute binding count or output capacity disagrees with registration".into());
+            return Err(
+                "compute binding count or output capacity disagrees with registration".into(),
+            );
         }
         for &slot in ordered_inputs {
-            let ready = self.initialized.get(usize::from(slot)).copied().unwrap_or(0);
+            let ready = self
+                .initialized
+                .get(usize::from(slot))
+                .copied()
+                .unwrap_or(0);
             if slot == *output || ready < kernel.read_bytes {
                 return Err("uninitialized input, undersized input, or output alias".into());
             }
@@ -206,24 +320,31 @@ impl<'a> Gpu<'a> {
     }
 
     fn dispatch(&self, commands: Handle, pass: &Compute<'_>, uniform: [u32; 4]) {
-        let bindings: Vec<_> = pass.inputs.iter().map(|&slot| self.buffers[usize::from(slot)]).collect();
+        let bindings: Vec<_> = pass
+            .inputs
+            .iter()
+            .map(|&slot| self.buffers[usize::from(slot)])
+            .collect();
         unsafe {
             sdl::compute(
-                self.sdl, commands, pass.kernel.handle, &bindings,
-                self.buffers[usize::from(pass.output)], uniform,
+                self.sdl,
+                commands,
+                pass.kernel.handle,
+                &bindings,
+                self.buffers[usize::from(pass.output)],
+                uniform,
             );
         }
     }
 
     fn produce(&mut self, graph: &[Pass], uniform: [u32; 4]) -> Result<(), String> {
-        let [compute] = graph else { return Err("expected one compute pass".into()) };
+        let [compute] = graph else {
+            return Err("expected one compute pass".into());
+        };
         let pass = self.resolve(compute)?;
-        let sdl = self.sdl;
-        let commands = sdl.handle(unsafe { (sdl.commands)(self.device) }, "get commands")?;
+        let commands = self.commands()?;
         self.dispatch(commands, &pass, uniform);
-        if !unsafe { (sdl.submit)(commands) } {
-            return Err(sdl.fail("submit producer"));
-        }
+        self.enqueue(commands)?;
         self.initialized[usize::from(pass.output)] = pass.kernel.write_bytes;
         Ok(())
     }
@@ -238,10 +359,19 @@ impl<'a> Gpu<'a> {
         if !graph.is_empty() && self.scene != Some(stamp.scene) {
             return Err("query does not name the built scene".into());
         }
-        self.run_readback(stamp, [stamp.scene, stamp.ticket, point.x.into(), point.y.into()], graph)
+        self.run_readback(
+            stamp,
+            [stamp.scene, stamp.ticket, point.x.into(), point.y.into()],
+            graph,
+        )
     }
 
-    fn run_readback(&mut self, stamp: Stamp, uniform: [u32; 4], graph: &[Pass]) -> Result<Issue, String> {
+    fn run_readback(
+        &mut self,
+        stamp: Stamp,
+        uniform: [u32; 4],
+        graph: &[Pass],
+    ) -> Result<Issue, String> {
         if graph.is_empty() {
             return Ok(Issue::Busy);
         }
@@ -256,7 +386,7 @@ impl<'a> Gpu<'a> {
             return Err("readback does not name this pass's result".into());
         }
         let sdl = self.sdl;
-        let commands = sdl.handle(unsafe { (sdl.commands)(self.device) }, "get commands")?;
+        let commands = self.commands()?;
         self.dispatch(commands, &pass, uniform);
         unsafe {
             let copy = (sdl.begin_copy)(commands);
@@ -274,32 +404,25 @@ impl<'a> Gpu<'a> {
             );
             (sdl.end_copy)(copy);
         }
-        let fence = sdl.handle(unsafe { (sdl.submit_fenced)(commands) }, "submit readback")?;
+        let serial = self.enqueue(commands)?;
         self.initialized[usize::from(pass.output)] = pass.kernel.write_bytes;
-        self.pending = Some(Pending { stamp, fence });
+        self.pending = Some(Pending { stamp, serial });
         Ok(Issue::Submitted)
     }
 
     fn collect(&mut self) -> Result<Option<Answer>, String> {
-        let Some(pending) = self.pending.as_ref() else {
+        let Some((stamp, serial)) = self
+            .pending
+            .as_ref()
+            .map(|pending| (pending.stamp, pending.serial))
+        else {
             return Ok(None);
         };
-        let sdl = self.sdl;
-        if !unsafe { (sdl.ready)(self.device, pending.fence) } {
+        self.poll_through(serial);
+        if self.completed < serial {
             return Ok(None);
         }
-        let data = sdl.handle(
-            unsafe { (sdl.map)(self.device, self.staging, false) },
-            "map readback",
-        )?;
-        let mut bytes = [0; ANSWER_BYTES as usize];
-        unsafe {
-            ptr::copy_nonoverlapping(data.cast(), bytes.as_mut_ptr(), bytes.len());
-            (sdl.unmap)(self.device, self.staging);
-            (sdl.release_fence)(self.device, pending.fence);
-        }
-        let expected = pending.stamp;
-        self.pending = None;
+        let bytes = self.take_readback(serial)?;
         let result = Answer {
             stamp: Stamp {
                 scene: word(&bytes, 0),
@@ -308,10 +431,22 @@ impl<'a> Gpu<'a> {
             hit: word(&bytes, 8),
             visited: word(&bytes, 12),
         };
-        if result.stamp != expected || result.hit > OBJECTS || !(1..OBJECTS * 2).contains(&result.visited) {
+        if result.stamp != stamp
+            || result.hit > OBJECTS
+            || !(1..OBJECTS * 2).contains(&result.visited)
+        {
             return Err("invalid GPU readback envelope".into());
         }
         Ok(Some(result))
+    }
+    fn take_readback(&mut self, serial: u64) -> Result<[u8; ANSWER_BYTES as usize], String> {
+        if self.pending.as_ref().map(|p| p.serial) != Some(serial) || self.completed < serial {
+            return Err("readback is not complete or is not the slot's current ticket".into());
+        }
+        let mut bytes = [0; ANSWER_BYTES as usize];
+        self.read_bytes(self.staging, &mut bytes)?;
+        self.pending = None;
+        Ok(bytes)
     }
 }
 
@@ -321,8 +456,8 @@ impl Drop for Gpu<'_> {
         unsafe {
             if !self.device.is_null() {
                 (sdl.idle)(self.device); // Teardown only.
-                if let Some(pending) = self.pending.take() {
-                    (sdl.release_fence)(self.device, pending.fence);
+                for fence in self.fences.drain(..) {
+                    (sdl.release_fence)(self.device, fence);
                 }
                 for pipeline in self.kernels.iter().flatten() {
                     (sdl.release_pipeline)(self.device, pipeline.handle);
@@ -342,6 +477,17 @@ impl Drop for Gpu<'_> {
     }
 }
 
+fn shader_words(path: &Path) -> Result<Vec<u32>, String> {
+    let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    if bytes.len() < 20 || bytes.len() % 4 != 0 {
+        return Err(format!("bad SPIR-V in {}", path.display()));
+    }
+    Ok(bytes
+        .chunks_exact(4)
+        .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
+        .collect())
+}
+
 fn word(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
 }
@@ -358,10 +504,32 @@ impl Controller {
             .map_err(|error| format!("start Faun controller: {error}"))
     }
 
+    fn send(&mut self, message: &[u8]) -> Result<(), String> {
+        self.0
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(message)
+            .map_err(|e| e.to_string())
+    }
+
+    fn receive(&mut self, output: &mut [u8]) -> Result<(), String> {
+        self.0
+            .stdout
+            .as_mut()
+            .unwrap()
+            .read_exact(output)
+            .map_err(|e| e.to_string())
+    }
+
+    fn receive_graph(&mut self) -> Result<Vec<Pass>, String> {
+        graph::decode(self.0.stdout.as_mut().unwrap())
+    }
+
     fn exchange(&mut self, input: [u8; 13]) -> Result<Plan, String> {
-        self.0.stdin.as_mut().unwrap().write_all(&input).map_err(|e| e.to_string())?;
+        self.send(&input)?;
         let mut output = [0; 12];
-        self.0.stdout.as_mut().unwrap().read_exact(&mut output).map_err(|e| e.to_string())?;
+        self.receive(&mut output)?;
         let plan = Plan {
             stamp: Stamp {
                 scene: word(&output, 0),
@@ -378,8 +546,8 @@ impl Controller {
     fn graph(&mut self, kind: u8, parameter: u8) -> Result<Vec<Pass>, String> {
         let mut message = [0; 13];
         message[..2].copy_from_slice(&[kind, parameter]);
-        self.0.stdin.as_mut().unwrap().write_all(&message).map_err(|e| e.to_string())?;
-        graph::decode(self.0.stdout.as_mut().unwrap())
+        self.send(&message)?;
+        self.receive_graph()
     }
 
     fn move_scene(&mut self) -> Result<Plan, String> {
@@ -397,7 +565,10 @@ impl Controller {
     fn complete(&mut self, answer: &Answer) -> Result<Plan, String> {
         let mut message = [0; 13];
         message[0] = b'd';
-        for (i, word) in [answer.stamp.scene, answer.stamp.ticket, answer.hit].into_iter().enumerate() {
+        for (i, word) in [answer.stamp.scene, answer.stamp.ticket, answer.hit]
+            .into_iter()
+            .enumerate()
+        {
             message[1 + i * 4..5 + i * 4].copy_from_slice(&word.to_le_bytes());
         }
         self.exchange(message)
@@ -450,7 +621,8 @@ fn verify(gpu: &mut Gpu<'_>, controller: &mut Controller) -> Result<(), String> 
         return Err("available readback slot did not accept request".into());
     }
     let skipped = controller.graph(b'g', u8::from(gpu.pending.is_none()))?;
-    if !skipped.is_empty() || !matches!(gpu.submit(old.stamp, point, &skipped)?, Issue::Busy)
+    if !skipped.is_empty()
+        || !matches!(gpu.submit(old.stamp, point, &skipped)?, Issue::Busy)
         || gpu.submit(old.stamp, point, &query).is_ok()
     {
         return Err("readback slot admitted two requests".into());
@@ -486,7 +658,10 @@ fn verify(gpu: &mut Gpu<'_>, controller: &mut Controller) -> Result<(), String> 
         let answer = await_test_result(gpu)?;
         let expected = reference(scene, point);
         if answer.hit != expected || controller.complete(&answer)?.selected != expected {
-            return Err(format!("query {i}: got {}, expected {expected}", answer.hit));
+            return Err(format!(
+                "query {i}: got {}, expected {expected}",
+                answer.hit
+            ));
         }
         hits += usize::from(expected < OBJECTS);
         visits += answer.visited;
@@ -503,7 +678,10 @@ fn verify(gpu: &mut Gpu<'_>, controller: &mut Controller) -> Result<(), String> 
 }
 
 fn verify_order(gpu: &mut Gpu<'_>, controller: &mut Controller) -> Result<(), String> {
-    let stamp = Stamp { scene: 1, ticket: 10 };
+    let stamp = Stamp {
+        scene: 1,
+        ticket: 10,
+    };
     let uniform = [stamp.scene, stamp.ticket, 0, 0];
     let forward = controller.graph(b'o', 0)?;
     if gpu.run_readback(stamp, uniform, &forward).is_ok() {
@@ -513,12 +691,20 @@ fn verify_order(gpu: &mut Gpu<'_>, controller: &mut Controller) -> Result<(), St
         let seed = controller.graph(b's', slot)?;
         gpu.produce(&seed, [value, 0, 0, 0])?;
     }
-    let undersized = [Pass::Compute { pipeline: 1, ordered_inputs: vec![], output: 2 }];
+    let undersized = [Pass::Compute {
+        pipeline: 1,
+        ordered_inputs: vec![],
+        output: 2,
+    }];
     if gpu.produce(&undersized, uniform).is_ok() {
         return Err("executor accepted an undersized destination".into());
     }
     let unknown = [
-        Pass::Compute { pipeline: 9, ordered_inputs: vec![3, 4], output: 2 },
+        Pass::Compute {
+            pipeline: 9,
+            ordered_inputs: vec![3, 4],
+            output: 2,
+        },
         Pass::Download { input: 2 },
     ];
     if gpu.run_readback(stamp, uniform, &unknown).is_ok() {
@@ -538,14 +724,21 @@ fn verify_order(gpu: &mut Gpu<'_>, controller: &mut Controller) -> Result<(), St
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().collect();
-    if args.len() != 3 {
-        return Err("usage: rust-host SHADER_DIR FAUN_CONTROLLER".into());
+    if args.len() != 4 {
+        return Err("usage: rust-host (picking|terrain) SHADER_DIR FAUN_CONTROLLER".into());
     }
     let sdl = Sdl::load()?;
-    let mut gpu = Gpu::new(&sdl, Path::new(&args[1]))?;
-    let mut controller = Controller::start(Path::new(&args[2]))?;
-    verify_order(&mut gpu, &mut controller)?;
-    verify(&mut gpu, &mut controller)
+    let dir = Path::new(&args[2]);
+    let mut controller = Controller::start(Path::new(&args[3]))?;
+    if args[1] == "terrain" {
+        terrain::verify(&sdl, dir, &mut controller)
+    } else if args[1] == "picking" {
+        let mut gpu = Gpu::new(&sdl, dir)?;
+        verify_order(&mut gpu, &mut controller)?;
+        verify(&mut gpu, &mut controller)
+    } else {
+        Err("unknown NoGFX fixture".into())
+    }
 }
 
 fn main() {
