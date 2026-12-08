@@ -1022,3 +1022,123 @@ fn reads_contract_off_signature() {
         assert!(error.contains(expected), "{error}");
     }
 }
+
+/// A known value of a type whose step holds two fields beside its rest is
+/// a chain of cells, each step holding the one after it; a step of one
+/// field is still a sequence, held in a buffer.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture declares both spines, their known values and readers, and checks evaluation"
+)]
+fn lays_out_known_spine_of_wide_steps_as_cells() {
+    let mut source = barb::Program::default();
+    let nat = declare_natural(&mut source);
+    let (zero, succ) = (source.ctor_at(nat, 0), source.ctor_at(nat, 1));
+    let number = |n: u64| {
+        (0..n).fold(barb::Value(zero, vec![]), |tail, _| {
+            barb::Value(succ, vec![tail])
+        })
+    };
+    let wide = source.declare_type("Wide");
+    source.define_type(
+        wide,
+        &[
+            constructor("End", &[]),
+            constructor("Step", &[nat, wide, nat]),
+        ],
+    );
+    let (end, step) = (source.ctor_at(wide, 0), source.ctor_at(wide, 1));
+    let narrow = source.declare_type("Narrow");
+    source.define_type(
+        narrow,
+        &[
+            constructor("Empty", &[]),
+            constructor("Push", &[nat, narrow]),
+        ],
+    );
+    let (empty, push) = (source.ctor_at(narrow, 0), source.ctor_at(narrow, 1));
+    let steps = barb::Value(
+        step,
+        vec![
+            number(3),
+            barb::Value(step, vec![number(5), barb::Value(end, vec![]), number(6)]),
+            number(4),
+        ],
+    );
+    let steps = source.intern(wide, &steps).unwrap();
+    let ended = source.intern(wide, &barb::Value(end, vec![])).unwrap();
+    let pushed = barb::Value(push, vec![number(9), barb::Value(empty, vec![])]);
+    let pushed = source.intern(narrow, &pushed).unwrap();
+    let nothing = source.intern_number(nat, 0).unwrap();
+
+    let last = source.declare_named("last", &[parameter("steps", wide)], nat);
+    source.define(last, |b, args| {
+        b.match_(args[0], wide, |b, ctor, fields| {
+            if ctor == end {
+                return b.known(nothing);
+            }
+            let after = b.call(last, &[fields[1]]);
+            b.match_(
+                after,
+                nat,
+                |_, ctor, _| {
+                    if ctor == zero { fields[2] } else { after }
+                },
+            )
+        })
+    });
+    let first = source.declare_named("first", &[parameter("pushed", narrow)], nat);
+    source.define(first, |b, args| {
+        b.match_(args[0], narrow, |b, ctor, fields| {
+            if ctor == empty {
+                b.known(nothing)
+            } else {
+                fields[0]
+            }
+        })
+    });
+    let of_steps = source.declare("of_steps", &[], nat);
+    source.define(of_steps, |b, _| {
+        let steps = b.known(steps);
+        b.call(last, &[steps])
+    });
+    let of_end = source.declare("of_end", &[], nat);
+    source.define(of_end, |b, _| {
+        let ended = b.known(ended);
+        b.call(last, &[ended])
+    });
+    let of_pushed = source.declare("of_pushed", &[], nat);
+    source.define(of_pushed, |b, _| {
+        let pushed = b.known(pushed);
+        b.call(first, &[pushed])
+    });
+    let main = source.declare("main", &[], nat);
+    source.define(main, |b, _| {
+        b.call(of_steps, &[]);
+        b.call(of_end, &[]);
+        b.call(of_pushed, &[])
+    });
+    source.set_entry(main);
+    barb::test_support::validate(&source).unwrap();
+
+    let machine = lower_built(&source, &Routines::builtin().with_word(64)).unwrap();
+    let held = |name| {
+        let function = machine.function(named(&machine, name));
+        machine.signature(function.params).to_vec()
+    };
+    assert_eq!(held("last"), [Class::Cell]);
+    assert_eq!(held("first")[0], Class::Buffer);
+    assert_eq!(
+        run(&machine, named(&machine, "of_steps")),
+        [BigUint::from(6u8)]
+    );
+    assert_eq!(
+        run(&machine, named(&machine, "of_end")),
+        [BigUint::from(0u8)]
+    );
+    assert_eq!(
+        run(&machine, named(&machine, "of_pushed")),
+        [BigUint::from(9u8)]
+    );
+}

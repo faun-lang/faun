@@ -624,15 +624,97 @@ impl Lowering<'_> {
                 Ok(lowered) => b.constant(class, lowered),
                 Err(barb::TooWide) => b.natural(&number.to_biguint()),
             },
-            // A scalar leaf cannot contain a sequence.
-            barb::ConstantView::Spine(_) => {
-                self.record_error(format!(
-                    "`{}` is a known spine of wide steps, which this tier cannot lay out yet",
-                    self.barb.name(self.barb.type_(value.owner()).name)
-                ));
-                b.constant(Class::Word, 0)
-            }
+            barb::ConstantView::Spine(spine) => self.static_spine(b, value.owner(), spine),
         }
+    }
+
+    /// A spine whose step holds several fields is a chain of cells, the
+    /// last step made first so each holds the rest already built.
+    fn static_spine(
+        &self,
+        b: &mut Builder,
+        owner: barb::TypeId,
+        spine: barb::SpineView<'_>,
+    ) -> ValueId {
+        if let Some(id) = self.known_spine(b, owner, spine) {
+            return known_object(b, id, Class::Cell);
+        }
+        let barb::TypeShape::Spine {
+            empty,
+            push,
+            recursive,
+        } = barb::type_shape(self.barb, owner)
+        else {
+            unreachable!("a spine constant held as one value has a wide step");
+        };
+        let shape = self.cell_shape(b, empty);
+        let mut rest = b.cell(self.barb.tag(empty), shape, &[]);
+        let shape = self.cell_shape(b, push);
+        for fields in spine.elements().iter().rev() {
+            let mut values = Vec::new();
+            for at in 0..=fields.len() {
+                if at == recursive {
+                    values.push(rest);
+                    continue;
+                }
+                let field = fields[at - usize::from(at > recursive)];
+                match self.field_carried(push, at) {
+                    Some(Carried::One(class)) => values.push(self.static_value(b, class, field)),
+                    Some(Carried::Flat(_)) => self.static_leaves(b, field, &mut values),
+                    None => {}
+                }
+            }
+            rest = b.cell(self.barb.tag(push), shape, &values);
+        }
+        rest
+    }
+
+    /// The same chain as image objects, where every field of every step
+    /// has a static layout.
+    fn known_spine(
+        &self,
+        b: &mut Builder,
+        owner: barb::TypeId,
+        spine: barb::SpineView<'_>,
+    ) -> Option<crate::ir::KnownId> {
+        let barb::TypeShape::Spine {
+            empty,
+            push,
+            recursive,
+        } = barb::type_shape(self.barb, owner)
+        else {
+            unreachable!("a spine constant held as one value has a wide step");
+        };
+        let shape = self.cell_shape(b, empty);
+        let mut rest = b.known_object(crate::ir::Known {
+            tag: Some(self.barb.tag(empty)),
+            shape,
+            count: 1,
+            leaves: KnownLeaves::new(Vec::new()),
+        });
+        let shape = self.cell_shape(b, push);
+        for fields in spine.elements().iter().rev() {
+            let mut leaves = Vec::new();
+            for at in 0..=fields.len() {
+                if at == recursive {
+                    leaves.push(KnownLeaf::Object(rest));
+                    continue;
+                }
+                let field = fields[at - usize::from(at > recursive)];
+                match self.field_carried(push, at) {
+                    Some(Carried::One(class)) => leaves.push(self.known_value(b, class, field)?),
+                    Some(Carried::Flat(_)) => self.known_leaves(b, field, &mut leaves)?,
+                    None => {}
+                }
+            }
+            rest = b.known_object(crate::ir::Known {
+                tag: Some(self.barb.tag(push)),
+                shape,
+                count: 1,
+                leaves: KnownLeaves::new(leaves),
+            });
+        }
+        Some(rest)
     }
 
     fn static_fields(
@@ -717,7 +799,9 @@ impl Lowering<'_> {
                 Ok(lowered) => KnownLeaf::Number(lowered),
                 Err(barb::TooWide) => KnownLeaf::Natural(number.to_biguint().to_bytes_le().into()),
             },
-            barb::ConstantView::Spine(_) => return None,
+            barb::ConstantView::Spine(spine) => {
+                KnownLeaf::Object(self.known_spine(b, value.owner(), spine)?)
+            }
         })
     }
 
