@@ -1046,6 +1046,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             self.inherit(layout, &predecessors[layout.block.index()]);
             self.spill_across_loop(layout, &predecessors[layout.block.index()])?;
             self.settle_for_loop(layout, &predecessors[layout.block.index()]);
+            self.load_for_loop(layout, &predecessors[layout.block.index()]);
             self.allocate_entry(layout)?;
             for points in &layout.instructions {
                 self.allocate_instruction(layout.block, points)?;
@@ -1248,6 +1249,40 @@ impl<'a, R: Register> Allocator<'a, R> {
             Some(Location::Register(reg)) => bank.contains(reg),
             Some(Location::Spill(_)) => home & !bank.0 == 0,
             None => home & bank.0 != 0,
+        }
+    }
+
+    /// A loop expected to run many rounds loads on entry what it reads soon,
+    /// rather than on every round. Loading for a loop that runs about once
+    /// saves nothing, and the registers taken move what follows the loop.
+    fn load_for_loop(&mut self, layout: &BlockPoints, predecessors: &[Predecessor]) {
+        if self.code.rounds.get(layout.block.index()) != Some(&Rounds::Many) {
+            return;
+        }
+        let Some(last) = self.loop_end(predecessors) else {
+            return;
+        };
+        let next = |value| {
+            self.distances
+                .next(self.liveness, layout.block, layout.entry, value)
+        };
+        let mut read: Vec<_> = self
+            .liveness
+            .live(layout.entry)
+            .iter()
+            .filter(|&value| matches!(self.placement.get(value), Some(Location::Spill(_))))
+            .filter(|&value| next(value) < ENTRY_RELOAD_DISTANCE)
+            .collect();
+        if read.is_empty() {
+            return;
+        }
+        read.sort_by_cached_key(|&value| next(value));
+        let disturbed = self.disturbed_in_loop(layout, last).disturbed;
+        for value in read {
+            let reserved = RegSet(!self.homes[value.index()].0 | disturbed.0);
+            if let Some(free) = self.free_register(reserved) {
+                self.placement.set(value, Location::Register(free));
+            }
         }
     }
 
@@ -3850,6 +3885,52 @@ mod tests {
             transition.value == VReg::at(0) && liveness.block_at(transition.at).index() == 1
         });
         assert!(!reloaded_in_loop, "{:?}", allocation.transitions);
+    }
+
+    /// `v0` waits in memory past a call, and the loop, block 1, reads it
+    /// first every round with a register to spare.
+    fn loop_reading_spilled(rounds: Rounds) -> Code<Two> {
+        let mut code = defines_then_reads(0, &[]);
+        code.values = 2;
+        code.blocks = Pool::default();
+        append(&mut code, &[], Some(VReg::at(0)));
+        call(&mut code);
+        let jump = Terminator::Jump {
+            target: BlockId::at(1),
+            args: Range::EMPTY,
+        };
+        close(&mut code, 0, jump);
+        let body = code.order.len();
+        append(&mut code, &[VReg::at(0)], Some(VReg::at(1)));
+        let loop_back = Terminator::Branch {
+            condition: VReg::at(1),
+            allowed: RegSet(u64::MAX),
+            then_target: BlockId::at(1),
+            then_args: Range::EMPTY,
+            else_target: BlockId::at(2),
+            else_args: Range::EMPTY,
+        };
+        close(&mut code, body, loop_back);
+        let after = code.order.len();
+        close(&mut code, after, Terminator::Halt);
+        code.rounds = vec![Rounds::Few, rounds, Rounds::Few];
+        code
+    }
+
+    #[test]
+    fn loop_of_many_rounds_loads_on_entry() {
+        for (rounds, loaded) in [(Rounds::Many, true), (Rounds::Few, false)] {
+            let Recorded {
+                liveness, states, ..
+            } = allocate_recording(&loop_reading_spilled(rounds)).unwrap();
+            let head = liveness.blocks[1].entry;
+            let at_head = states.location(&liveness, head, VReg::at(0));
+            assert_eq!(
+                matches!(at_head, Some(Location::Register(_))),
+                loaded,
+                "{rounds:?}"
+            );
+        }
     }
 
     /// A join, block 2, is reached from block 1 and from block 3, laid out
