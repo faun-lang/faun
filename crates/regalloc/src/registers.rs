@@ -14,6 +14,7 @@ mod banks_tests;
 mod distance;
 #[cfg(test)]
 mod random_tests;
+mod slots;
 mod spills;
 mod written;
 
@@ -974,6 +975,7 @@ impl<'a, R: Register> Allocator<'a, R> {
     fn run(mut self) -> Result<PlacedAllocation<R>, String> {
         self.allocate_blocks()?;
         let spills = self.place_spills(&predecessors(self.code, self.liveness));
+        self.share_slots();
         self.plan_edges(&spills)?;
         // The allocation's own `verify` checks what leaves; this checks every point.
         if cfg!(debug_assertions) {
@@ -983,15 +985,7 @@ impl<'a, R: Register> Allocator<'a, R> {
         let placed = self.placed()?;
         let operand_moves =
             collect_instruction_data(std::mem::take(&mut self.operand_moves), "operand move plan")?;
-        let mut spill_slots = function_spill_slots(
-            self.code,
-            self.liveness,
-            &self.states,
-            &self.transitions,
-            &operand_moves,
-            &self.edge_moves,
-        )?;
-        widen_for_stores(self.code, self.liveness, &stores, &mut spill_slots)?;
+        let spill_slots = self.frame_sizes(&stores, &operand_moves)?;
         let mut allocation = Allocation {
             index: Index::default(),
             operands: placed.operands,
@@ -1013,6 +1007,23 @@ impl<'a, R: Register> Allocator<'a, R> {
             allocation,
             states: self.states,
         })
+    }
+
+    fn frame_sizes(
+        &self,
+        stores: &[Store<R>],
+        operand_moves: &[Vec<CopyMove<R>>],
+    ) -> Result<Vec<u32>, String> {
+        let mut spill_slots = function_spill_slots(
+            self.code,
+            self.liveness,
+            &self.states,
+            &self.transitions,
+            operand_moves,
+            &self.edge_moves,
+        )?;
+        widen_for_stores(self.code, self.liveness, stores, &mut spill_slots)?;
+        Ok(spill_slots)
     }
 
     fn allocate_blocks(&mut self) -> Result<(), String> {
@@ -3587,6 +3598,36 @@ mod tests {
         });
     }
 
+    /// Two rounds each define three values and read them back in turn, so
+    /// each spills its first. `again` reads the first round's value at the end.
+    fn two_rounds(again: bool) -> Code<Two> {
+        let mut code = defines_then_reads(0, &[]);
+        code.values = 6;
+        code.blocks = Pool::default();
+        for round in [0, 3] {
+            for at in round..round + 3 {
+                append(&mut code, &[], Some(VReg::at(at)));
+            }
+            for at in (round..round + 3).rev() {
+                append(&mut code, &[VReg::at(at)], None);
+            }
+        }
+        if again {
+            append(&mut code, &[VReg::at(0)], None);
+        }
+        close(&mut code, 0, Terminator::Halt);
+        code
+    }
+
+    #[test]
+    fn values_spilled_apart_share_a_slot() {
+        // One slot breaks cycles of copies.
+        for (again, slots) in [(false, 2), (true, 3)] {
+            let (_, allocation) = allocate(&two_rounds(again)).unwrap();
+            assert_eq!(allocation.spill_slots, [slots], "{again}");
+        }
+    }
+
     fn value_live_across_loop() -> Code<Two> {
         let mut code = defines_then_reads(0, &[]);
         code.values = 4;
@@ -3807,7 +3848,7 @@ mod tests {
         allocator.plan_edges(&spills).unwrap();
         allocator.stores(&spills).unwrap();
         let error = allocator.verify_slots_written(&[]).unwrap_err();
-        assert!(error.contains("did not write"), "{error}");
+        assert!(error.contains("did not leave it in"), "{error}");
     }
 
     fn exit_laid_out_first() -> Code<Two> {

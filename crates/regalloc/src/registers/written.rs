@@ -1,58 +1,67 @@
-//! Checks that a value in its slot was written there on every path.
+//! Checks that a value in its slot was the last written there on every path.
 //!
 //! [`spills`](super::spills) leaves out each store another one makes
-//! redundant, and nothing else in an allocation says that a slot contains
-//! its value. This follows the stores, the moves into slots at each point
-//! and on each edge, and the values defined in their slots, and fails where
-//! a value is in its slot at a point that some path reaches without writing
-//! it.
+//! redundant, and [`slots`](super::slots) gives values never live at once
+//! one slot. Nothing else in an allocation says that a slot contains its
+//! value. This follows what each slot contains through the stores, the moves
+//! into slots at each point and on each edge, the values defined in their
+//! slots and the parameters that share their argument's slot, and fails
+//! where a value is in its slot at a point that some path reaches with
+//! something else there.
 
-use rustc_hash::FxHashMap as HashMap;
-
-use super::spills::Words;
 use super::{
-    Allocator, BlockId, BlockPoints, EdgeMoves, FunctionId, Location, Place, Register, Store, VReg,
-    function_count,
+    Allocator, BlockPoints, CopyMove, Location, Place, PointState, Range, Register, SpillSlot,
+    Store, VReg, edges,
 };
 
-/// A write of the slot numbered `slot` within its function, at a point.
+/// What a slot contains where paths meet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Content {
+    Unreached,
+    Value(VReg),
+    Unknown,
+}
+
+impl Content {
+    fn meet(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Unreached, content) | (content, Self::Unreached) => content,
+            (left, right) if left == right => left,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Write {
     at: usize,
     slot: usize,
+    value: VReg,
 }
 
-struct Slots {
-    /// Each spilled value's number within its function.
-    numbers: Vec<Option<usize>>,
-    by_slot: HashMap<(FunctionId, u32), usize>,
-    /// How many each function has.
-    counts: Vec<usize>,
+struct Incoming<'a, R> {
+    from: usize,
+    args: Range,
+    moves: &'a [CopyMove<R>],
 }
 
 impl<R: Register> Allocator<'_, R> {
     pub(super) fn verify_slots_written(&self, stores: &[Store<R>]) -> Result<(), String> {
-        let slots = self.numbered_slots();
-        let writes = self.slot_writes(&slots, stores);
-        let entering = self.written_entering(&slots, &writes);
+        let writes = self.slot_writes(stores);
+        let entering = self.contents_entering(&writes);
         for layout in &self.liveness.blocks {
-            let mut written = entering[layout.block.index()].clone();
+            let mut contents = entering[layout.block.index()].clone();
             let mut writes = writes_in(&writes, layout).iter().peekable();
             for at in layout.entry.index()..=layout.terminator.index() {
                 while let Some(write) = writes.next_if(|write| write.at == at) {
-                    written.add(write.slot);
+                    contents[write.slot] = Content::Value(write.value);
                 }
-                let state = self
-                    .states
-                    .at(self.liveness, at)
-                    .ok_or_else(|| format!("allocation has no state at p{at}"))?;
-                for (value, location) in state.values() {
-                    if let (Location::Spill(_), Some(slot)) =
-                        (location, slots.numbers[value.index()])
-                        && !written.has(slot)
+                for (value, location) in self.state_at(at)?.values() {
+                    if let Location::Spill(SpillSlot(slot)) = location
+                        && contents[slot_index(slot)] != Content::Value(value)
                     {
                         return Err(format!(
-                            "v{} is in a slot that a path to p{at} did not write",
+                            "v{} is in a slot that a path to p{at} did not leave it in",
                             value.index()
                         ));
                     }
@@ -62,87 +71,74 @@ impl<R: Register> Allocator<'_, R> {
         Ok(())
     }
 
-    fn numbered_slots(&self) -> Slots {
-        let mut slots = Slots {
-            numbers: vec![None; self.code.values],
-            by_slot: HashMap::default(),
-            counts: vec![0; function_count(self.code)],
-        };
-        for layout in &self.liveness.blocks {
-            let block = self.code.blocks[layout.block];
-            let results = layout
-                .instructions
-                .iter()
-                .filter_map(|points| self.code.instructions[points.instruction].result);
-            let params = &self.code.block_params[block.params.range()];
-            for value in params.iter().copied().chain(results) {
-                if let Some(slot) = self.value_spills[value.index()] {
-                    let count = &mut slots.counts[block.owner.index()];
-                    slots.numbers[value.index()] = Some(*count);
-                    slots.by_slot.insert((block.owner, slot.0), *count);
-                    *count += 1;
-                }
-            }
-        }
-        slots
+    fn state_at(&self, at: usize) -> Result<PointState<'_, R>, String> {
+        self.states
+            .at(self.liveness, at)
+            .ok_or_else(|| format!("allocation has no state at p{at}"))
     }
 
     /// The writes at points, ordered by point.
-    fn slot_writes(&self, slots: &Slots, stores: &[Store<R>]) -> Vec<Write> {
-        let mut writes = Vec::new();
-        let mut write = |at: super::Point, value: VReg| {
-            if let Some(slot) = slots.numbers[value.index()] {
+    fn slot_writes(&self, stores: &[Store<R>]) -> Vec<Write> {
+        let mut writes = self.writes_at_definitions(stores);
+        for transition in &self.transitions {
+            if let Location::Spill(SpillSlot(slot)) = transition.to {
                 writes.push(Write {
-                    at: at.index(),
-                    slot,
+                    at: transition.at.index(),
+                    slot: slot_index(slot),
+                    value: transition.value,
                 });
-            }
-        };
-        for &transition in &self.transitions {
-            if matches!(transition.to, Location::Spill(_)) {
-                write(transition.at, transition.value);
-            }
-        }
-        for layout in &self.liveness.blocks {
-            let block = self.code.blocks[layout.block];
-            let kept = |at| {
-                stores[stores.partition_point(|store| store.at.0 < at)..]
-                    .iter()
-                    .take_while(move |store| store.at.0 == at)
-            };
-            let mut define = |at: super::Point, value: VReg| {
-                let in_slot = matches!(self.location(at, value), Ok(Location::Spill(_)));
-                let slot = self.value_spills[value.index()];
-                if in_slot || kept(at.0).any(|store| Some(store.slot) == slot) {
-                    write(at, value);
-                }
-            };
-            for &param in &self.code.block_params[block.params.range()] {
-                define(layout.entry, param);
-            }
-            for points in &layout.instructions {
-                if let Some(result) = self.code.instructions[points.instruction].result {
-                    define(points.late, result);
-                }
             }
         }
         writes.sort_unstable();
         writes
     }
 
-    /// The slots written on every path to each block's entry. Each set
-    /// starts full and only shrinks, as in [`super::spills`].
-    fn written_entering(&self, slots: &Slots, writes: &[Write]) -> Vec<Words> {
-        let count = |block: BlockId| slots.counts[self.code.blocks[block].owner.index()];
-        let mut incoming: Vec<Vec<&EdgeMoves<R>>> = vec![Vec::new(); self.code.blocks.len()];
-        for edge in &self.edge_moves {
-            incoming[edge.target.index()].push(edge);
+    /// A parameter in its slot was written there on the edges into its block.
+    fn writes_at_definitions(&self, stores: &[Store<R>]) -> Vec<Write> {
+        let mut writes = Vec::new();
+        for layout in &self.liveness.blocks {
+            let params = &self.code.block_params[self.code.blocks[layout.block].params.range()];
+            let results = (layout.instructions.iter()).filter_map(|points| {
+                let result = self.code.instructions[points.instruction].result?;
+                Some((points.late, result))
+            });
+            let defined = params
+                .iter()
+                .map(|&param| (layout.entry, param))
+                .chain(results);
+            for (at, value) in defined {
+                let Some(slot) = self.value_spills[value.index()] else {
+                    continue;
+                };
+                let is_result = at != layout.entry;
+                let first = stores.partition_point(|store| store.at.0 < at.0);
+                let is_stored = (stores[first..].iter())
+                    .take_while(|store| store.at == at)
+                    .any(|store| store.slot == slot);
+                if is_stored || (is_result && self.location(at, value) == Ok(Location::Spill(slot)))
+                {
+                    writes.push(Write {
+                        at: at.index(),
+                        slot: slot_index(slot.0),
+                        value,
+                    });
+                }
+            }
         }
-        let mut leaving: Vec<_> = self
-            .code
-            .blocks
-            .ids()
-            .map(|block| Words::full(count(block)))
+        writes
+    }
+
+    /// What each slot contains on entry to each block. Paths not yet
+    /// followed are left out of the meet, so a loop's head contains what
+    /// both its entry and the path around the loop leave.
+    fn contents_entering(&self, writes: &[Write]) -> Vec<Vec<Content>> {
+        let slots = |block: usize| {
+            let owner = self.code.blocks[super::BlockId::at(block)].owner.index();
+            slot_index(self.next_spill[owner])
+        };
+        let incoming = self.incoming();
+        let mut leaving: Vec<_> = (0..self.code.blocks.len())
+            .map(|block| vec![Content::Unreached; slots(block)])
             .collect();
         let mut entering = leaving.clone();
         let mut changed = true;
@@ -150,42 +146,83 @@ impl<R: Register> Allocator<'_, R> {
             changed = false;
             for layout in &self.liveness.blocks {
                 let at = layout.block.index();
-                let mut written: Option<Words> = None;
-                for edge in &incoming[at] {
-                    let from = self.written_along(slots, edge, &leaving[edge.from.index()]);
-                    match &mut written {
-                        None => written = Some(from),
-                        Some(written) => written.meet(&from),
+                let mut contents = vec![Content::Unknown; slots(at)];
+                for (edge, first) in incoming[at].iter().zip(0..) {
+                    let along = self.along(edge, layout, &leaving[edge.from]);
+                    for (content, along) in contents.iter_mut().zip(along) {
+                        *content = if first == 0 {
+                            along
+                        } else {
+                            content.meet(along)
+                        };
                     }
                 }
-                let mut written = written.unwrap_or_else(|| Words::empty(count(layout.block)));
-                entering[at] = written.clone();
+                entering[at].clone_from(&contents);
                 for write in writes_in(writes, layout) {
-                    written.add(write.slot);
+                    contents[write.slot] = Content::Value(write.value);
                 }
-                if written != leaving[at] {
-                    leaving[at] = written;
+                if contents != leaving[at] {
+                    leaving[at] = contents;
                     changed = true;
                 }
             }
         }
         entering
     }
-}
 
-impl<R: Register> Allocator<'_, R> {
-    fn written_along(&self, slots: &Slots, edge: &EdgeMoves<R>, leaving: &Words) -> Words {
-        let mut written = leaving.clone();
-        let owner = self.code.blocks[edge.from].owner;
-        for movement in &edge.moves {
-            if let Place::Frame(slot) = movement.destination()
-                && let Some(&slot) = slots.by_slot.get(&(owner, slot.number()))
-            {
-                written.add(slot);
+    fn incoming(&self) -> Vec<Vec<Incoming<'_, R>>> {
+        let mut incoming: Vec<Vec<Incoming<'_, R>>> =
+            (0..self.code.blocks.len()).map(|_| Vec::new()).collect();
+        let mut planned = self.edge_moves.iter();
+        for layout in &self.liveness.blocks {
+            for (target, args) in edges(self.code.blocks[layout.block].terminator) {
+                let moves = planned.next().map_or(&[][..], |edge| &edge.moves);
+                incoming[target.index()].push(Incoming {
+                    from: layout.block.index(),
+                    args,
+                    moves,
+                });
             }
         }
-        written
+        incoming
     }
+
+    /// A parameter in its argument's slot takes it over with no move, and
+    /// each move into a slot writes what the target expects there.
+    fn along(
+        &self,
+        edge: &Incoming<'_, R>,
+        target: &BlockPoints,
+        leaving: &[Content],
+    ) -> Vec<Content> {
+        let mut contents = leaving.to_vec();
+        let end = self.liveness.blocks[edge.from].terminator;
+        let params = self.code.blocks[target.block].params;
+        let args = &self.code.operands[edge.args.range()];
+        for (&arg, &param) in args.iter().zip(&self.code.block_params[params.range()]) {
+            if let Ok(Location::Spill(SpillSlot(slot))) = self.location(target.entry, param)
+                && self.location(end, arg) == Ok(Location::Spill(SpillSlot(slot)))
+                && contents[slot_index(slot)] == Content::Value(arg)
+            {
+                contents[slot_index(slot)] = Content::Value(param);
+            }
+        }
+        let expected = self.state(target.entry);
+        for movement in edge.moves {
+            if let Place::Frame(slot) = movement.destination() {
+                let written = Location::Spill(SpillSlot(slot.number()));
+                let found = expected
+                    .and_then(|state| state.values().find(|&(_, location)| location == written));
+                contents[slot_index(slot.number())] =
+                    found.map_or(Content::Unknown, |(value, _)| Content::Value(value));
+            }
+        }
+        contents
+    }
+}
+
+fn slot_index(slot: u32) -> usize {
+    usize::try_from(slot).expect("u32 fits usize")
 }
 
 fn writes_in<'a>(writes: &'a [Write], layout: &BlockPoints) -> &'a [Write] {
