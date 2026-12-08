@@ -257,3 +257,58 @@ fn borrows_element_of_borrowed_buffer() {
         assert_eq!(returned(&placed, placed.entry()), returned(&p, p.entry()));
     }
 }
+
+/// A call that never returns reads the message through its address, so the
+/// message is not released before the call; a buffer read before it is.
+#[test]
+fn keeps_buffer_whose_address_a_nonreturning_call_reads() {
+    let (p, stop) = stopped_with_a_message();
+    validate(&p).unwrap();
+    let placed = place(
+        &p,
+        64,
+        super::natural::Heap::Requested { first_bytes: 1024 },
+    );
+    validate(&placed).unwrap();
+    let body = placed.function(placed.entry()).body().unwrap();
+    let ops = placed.ops(body);
+    let pushed: Vec<_> = placed
+        .walk(body)
+        .filter(|(op, _)| matches!(op, Op::BufferPush { .. }))
+        .map(|(_, results)| results[0])
+        .collect();
+    let released: Vec<_> = ops
+        .iter()
+        .filter_map(|op| match *op {
+            Op::Release { value } => Some(value),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(released, [pushed[0]]);
+    assert!(matches!(ops.last(), Some(Op::Call { function, .. }) if *function == stop));
+}
+
+/// A program that reads one buffer, then passes another's address to `stop`,
+/// which never returns.
+fn stopped_with_a_message() -> (Program, super::FunctionId) {
+    let (mut p, main) = Program::new("main");
+    let stop = p.external(
+        "stop",
+        &[Class::Address, Class::Word],
+        super::Returns::Never,
+    );
+    p.define(main, |b, _| {
+        let byte = b.shape(&[Class::fixed(8)]);
+        let [zero, letter] = [0, 65].map(|n| b.constant(Class::Word, n));
+        let letter = b.convert(Class::fixed(8), letter);
+        let empty = b.buffer_empty(byte);
+        let read = b.buffer_push(BufferSlice::new(empty, zero, zero), byte, &[letter]);
+        let length = b.buffer_field(Class::fixed(8), byte, read.into(), 0);
+        let length = b.convert(Class::Word, length);
+        let empty = b.buffer_empty(byte);
+        let message = b.buffer_push(BufferSlice::new(empty, zero, zero), byte, &[letter]);
+        let at = b.buffer_at(message.into(), byte);
+        b.call(stop, &[at, length]);
+    });
+    (p, stop)
+}
