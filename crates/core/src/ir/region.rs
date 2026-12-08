@@ -1,8 +1,9 @@
 //! A region for a closed recursive constructor. Every non-static cell in
 //! the result is made by this invocation or one of its recursive calls.
 //! Outside the constructor the root may only be passed to readers that
-//! neither publish it nor return any descendant. Its last use can therefore
-//! release all the storage without walking the nodes.
+//! neither publish it nor return any descendant, and carried unchanged by
+//! a loop. Its last use can therefore release all the storage without
+//! walking the nodes.
 
 #[path = "region/nullable.rs"]
 mod nullable;
@@ -25,8 +26,13 @@ const WORD: u64 = 8;
 /// so its virtual base precedes it by the two omitted heap header words.
 const PREFIX: u64 = 2 * WORD;
 
-pub(super) const fn node_bytes(packed: &Packed) -> u64 {
-    (PREFIX + packed.size).next_multiple_of(WORD)
+/// The most a node of `packed` takes, whatever the program's cell header.
+const fn most_node_bytes(packed: &Packed) -> u64 {
+    (2 * WORD + packed.size).next_multiple_of(WORD)
+}
+
+pub(super) fn node_bytes(packed: &Packed, header: super::cell::Header) -> u64 {
+    (header.fields() - PREFIX + packed.size).next_multiple_of(WORD)
 }
 
 #[derive(Default)]
@@ -67,7 +73,7 @@ fn constructor(p: &Program, id: FunctionId, packed: &[Packed]) -> bool {
                 if p.shaped(shape)
                     .iter()
                     .all(|c| matches!(c, Class::Bounded(_) | Class::Word | Class::Cell))
-                    && node_bytes(&packed[shape.index()]) <= CAPACITY =>
+                    && most_node_bytes(&packed[shape.index()]) <= CAPACITY =>
             {
                 builds |= !fields.is_empty();
             }
@@ -79,7 +85,7 @@ fn constructor(p: &Program, id: FunctionId, packed: &[Packed]) -> bool {
             _ => return false,
         }
     }
-    recursive && builds && connected(p, body, super::Exit::Return)
+    recursive && builds && connected(p, body)
 }
 
 /// Whether a constructor may hold an instruction without leaving its
@@ -116,17 +122,29 @@ const fn op_returns_cell(op: &Op) -> bool {
     )
 }
 
-/// Every cell created here becomes a field or an outgoing value in the
-/// same region. This rules out accumulating discarded intermediate trees,
+/// Every cell created in the body becomes a field or the result on every
+/// path. This rules out accumulating discarded intermediate trees,
 /// including paths that return early while another subtree is live.
-fn connected(p: &Program, region: RegionId, exit: super::Exit) -> bool {
+fn connected(p: &Program, body: RegionId) -> bool {
+    consumed(p, body, super::Exit::Return, HashSet::default()).is_some_and(|live| live.is_empty())
+}
+
+/// The cells of `live`, those built and not yet stored on entry, that
+/// `region` leaves so, where it stores or yields every cell it builds
+/// itself. A branch may store a cell built before it where both arms do.
+fn consumed(
+    p: &Program,
+    region: RegionId,
+    exit: super::Exit,
+    mut live: HashSet<ValueId>,
+) -> Option<HashSet<ValueId>> {
     if p.region(region)
         .terminator
         .is_none_or(|term| term.exit != exit)
     {
-        return false;
+        return None;
     }
-    let mut live = HashSet::default();
+    let mut built = Vec::new();
     for (op, results) in p.walk(region) {
         // Counting a claim neither builds nor forwards a cell.
         if counts(op) {
@@ -134,32 +152,40 @@ fn connected(p: &Program, region: RegionId, exit: super::Exit) -> bool {
         }
         for v in p.operands(op).filter(|&v| p.class(v) == Class::Cell) {
             if !matches!(op, Op::Cell { .. }) || !live.remove(&v) {
-                return false;
+                return None;
             }
         }
+        live = after_branch(p, op, live)?;
         for &v in results.iter().filter(|&&v| p.class(v) == Class::Cell) {
             if !op_returns_cell(op) {
-                return false;
+                return None;
             }
             live.insert(v);
-        }
-        if let Op::If {
-            then_region,
-            else_region,
-            ..
-        } = *op
-            && ![then_region, else_region]
-                .iter()
-                .all(|&r| connected(p, r, super::Exit::Yield))
-        {
-            return false;
+            built.push(v);
         }
     }
-    p.outgoing(region)
-        .iter()
+    let leaves = p.outgoing(region).iter();
+    (leaves
         .filter(|&&v| p.class(v) == Class::Cell)
         .all(|v| live.remove(v))
-        && live.is_empty()
+        && !built.iter().any(|v| live.contains(v)))
+    .then_some(live)
+}
+
+/// What is left of `live` after `op`, where it is a branch: each arm must
+/// leave the same cells.
+fn after_branch(p: &Program, op: &Op, live: HashSet<ValueId>) -> Option<HashSet<ValueId>> {
+    let Op::If {
+        then_region,
+        else_region,
+        ..
+    } = *op
+    else {
+        return Some(live);
+    };
+    let then = consumed(p, then_region, super::Exit::Yield, live.clone())?;
+    let otherwise = consumed(p, else_region, super::Exit::Yield, live)?;
+    (then == otherwise).then_some(then)
 }
 
 /// A reader may recurse with a projected child. No cell can leave through
@@ -206,7 +232,11 @@ fn reader(p: &Program, id: FunctionId) -> bool {
     true
 }
 
-fn caller_roots(p: &Program, constructors: &HashSet<FunctionId>) -> HashMap<ValueId, FunctionId> {
+/// The constructor each root came from: a constructor's result where
+/// another function calls it, and each loop parameter that carries one.
+type Roots = HashMap<ValueId, FunctionId>;
+
+fn caller_roots(p: &Program, constructors: &HashSet<FunctionId>) -> Roots {
     let mut roots = HashMap::default();
     for (caller, f) in p.functions.iter_enumerated() {
         if let Some(body) = f.body() {
@@ -221,6 +251,68 @@ fn caller_roots(p: &Program, constructors: &HashSet<FunctionId>) -> HashMap<Valu
         }
     }
     roots
+}
+
+/// Finds the constructors whose roots escape. A root may be counted,
+/// passed to a reader, and carried by a loop whose every `continue` passes
+/// it on in its own place: that parameter is then a root too. Any other
+/// use could keep a node past the root's release.
+struct Escapes<'a> {
+    p: &'a Program,
+    readers: &'a HashSet<FunctionId>,
+    roots: Roots,
+    escaped: HashSet<FunctionId>,
+}
+
+impl Escapes<'_> {
+    fn escape(&mut self, value: ValueId) {
+        if let Some(&constructor) = self.roots.get(&value) {
+            self.escaped.insert(constructor);
+        }
+    }
+
+    /// `carried` is the parameters of the innermost loop around `region`.
+    fn region(&mut self, region: RegionId, carried: &[ValueId]) {
+        let p = self.p;
+        for op in p.ops(region) {
+            match *op {
+                Op::If {
+                    then_region,
+                    else_region,
+                    ..
+                } => {
+                    self.region(then_region, carried);
+                    self.region(else_region, carried);
+                }
+                Op::Loop { initial, body } => {
+                    let params = p.values(p.region(body).params);
+                    for (initial, &param) in p.values(initial).iter().zip(params) {
+                        if let Some(&constructor) = self.roots.get(initial) {
+                            self.roots.insert(param, constructor);
+                        }
+                    }
+                    self.region(body, params);
+                }
+                Op::Call { function, .. } if self.readers.contains(&function) => {}
+                ref op if counts(op) => {}
+                ref op => p.operands(op).for_each(|value| self.escape(value)),
+            }
+        }
+        let Some(terminator) = p.region(region).terminator else {
+            return;
+        };
+        for (place, &value) in p.values(terminator.values).iter().enumerate() {
+            let slot = carried
+                .get(place)
+                .filter(|_| terminator.exit == super::Exit::Continue);
+            if slot != Some(&value) {
+                self.escape(value);
+                if let Some(&param) = slot {
+                    self.escape(param);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -247,6 +339,14 @@ impl Plan {
                 Op::Cell { shape, fields, .. } if !fields.is_empty() => Some(shape),
                 _ => None,
             })
+    }
+
+    /// The shapes of the cells built outside a region, each with a count.
+    pub(super) fn counted_shapes<'a>(
+        &'a self,
+        p: &'a Program,
+    ) -> impl Iterator<Item = super::ShapeId> + 'a {
+        self.shapes(p, AllocationSites::Ordinary)
     }
 
     /// If removing region nodes leaves a single layout of owned fields
@@ -299,22 +399,19 @@ impl Plan {
             return Self::default();
         }
         let readers: HashSet<_> = p.functions.ids().filter(|&id| reader(p, id)).collect();
-        let mut roots = caller_roots(p, &constructors);
-        for r in p.regions.ids() {
-            let uses = p.ops(r).iter().filter(|op| {
-                !counts(op)
-                    && !matches!(op, Op::Call { function, .. } if readers.contains(function))
-            });
-            for value in uses
-                .flat_map(|op| p.operands(op))
-                .chain(p.outgoing(r).iter().copied())
-            {
-                if let Some(producer) = roots.get(&value) {
-                    constructors.remove(producer);
-                }
-            }
+        let mut escapes = Escapes {
+            p,
+            readers: &readers,
+            roots: caller_roots(p, &constructors),
+            escaped: HashSet::default(),
+        };
+        for body in p.functions().iter().filter_map(super::Function::body) {
+            escapes.region(body, &[]);
         }
-        constructors.retain(|id| roots.values().any(|f| f == id));
+        let Escapes {
+            mut roots, escaped, ..
+        } = escapes;
+        constructors.retain(|id| !escaped.contains(id) && roots.values().any(|f| f == id));
         roots.retain(|_, f| constructors.contains(f));
         let nullable = nullable::Layout::of(p, &roots);
         Self {

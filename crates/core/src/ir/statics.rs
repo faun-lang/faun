@@ -85,8 +85,9 @@ impl Statics {
         source: &Program,
         output: &mut Program,
         packed: &[Packed],
-        word_bits: u16,
+        header: super::cell::Header,
     ) -> Result<Self, String> {
+        let word_bits = header.word_bits();
         let order = reached(source);
         if order.is_empty() {
             return Ok(Self::default());
@@ -99,7 +100,7 @@ impl Statics {
             .collect();
         let mut places = HashMap::new();
         if !plain.is_empty() {
-            let ObjectLayout { bytes, offsets, .. } = lay(source, packed, word_bits, &plain);
+            let ObjectLayout { bytes, offsets, .. } = lay(source, packed, header, &plain);
             pad(output, Origin::Data, word_bits);
             let datum = output.intern(&bytes);
             places.extend(locations(datum, offsets));
@@ -110,7 +111,7 @@ impl Statics {
                 ..Self::default()
             });
         }
-        let layout = lay(source, packed, word_bits, &arena_objects.order);
+        let layout = lay(source, packed, header, &arena_objects.order);
         if u32::try_from(layout.bytes.len()).is_err() {
             return Err("the known objects do not fit the target".into());
         }
@@ -237,11 +238,18 @@ fn pad(output: &mut Program, origin: Origin, word_bits: u16) {
 
 /// The objects of `order` laid out end to end: their bytes, where each
 /// lies in them, and where each address one holds lies.
-fn lay(source: &Program, packed: &[Packed], word_bits: u16, order: &[KnownId]) -> ObjectLayout {
+fn lay(
+    source: &Program,
+    packed: &[Packed],
+    header: super::cell::Header,
+    order: &[KnownId],
+) -> ObjectLayout {
+    let word_bits = header.word_bits();
     let word = u64::from(word_bits / 8);
     let mut laying = Laying {
         source,
         packed,
+        header,
         word_bits,
         word,
         bytes: Vec::new(),
@@ -320,6 +328,7 @@ impl Reached {
 struct Laying<'a> {
     source: &'a Program,
     packed: &'a [Packed],
+    header: super::cell::Header,
     word_bits: u16,
     word: u64,
     bytes: Vec<u8>,
@@ -335,7 +344,7 @@ impl Laying<'_> {
     fn size(&self, known: &Known) -> u64 {
         let packed = &self.packed[known.shape.index()];
         let laid = match known.tag {
-            Some(_) => u64::from(super::cell::FIELDS.unsigned_abs()) * self.word + packed.size,
+            Some(_) => self.header.fields() + packed.size,
             None => super::sequence::ELEMENTS * self.word + u64::from(known.count) * packed.size,
         };
         laid.next_multiple_of(self.word)
@@ -350,15 +359,20 @@ impl Laying<'_> {
         }
     }
 
+    fn cell_header(&mut self, at: u64, tag: u32) {
+        let laid = self.header.known(tag);
+        let from = usize::try_from(at).expect("an offset fits");
+        self.bytes[from..from + laid.len()].copy_from_slice(&laid);
+    }
+
     /// Lay `known` out at `at`, each object it names where `offsets` says.
     fn object(&mut self, known: &Known, at: u64, offsets: &HashMap<KnownId, u64>) {
         let immortal = u64::MAX >> (64 - self.word_bits);
         let all = self.packed;
         let packed = &all[known.shape.index()];
         let (payload, stride) = if let Some(tag) = known.tag {
-            self.words(at, &[0, immortal, u64::from(tag), 0]);
-            let fields = u64::from(super::cell::FIELDS.unsigned_abs());
-            (at + fields * self.word, 0)
+            self.cell_header(at, tag);
+            (at + self.header.fields(), 0)
         } else {
             let count = u64::from(known.count);
             // A buffer held in the image names no descriptor: nothing reads
