@@ -4741,6 +4741,7 @@ impl Lowering<'_> {
             Op::Count { .. } => unreachable!("this target says it counts no bits itself"),
             Op::Frame { .. } => unreachable!("target acceptance rejects frame slots"),
             Op::Block { .. } => unreachable!("preparation writes out block operations here"),
+            Op::Select { .. } => unreachable!("target preparation writes a select as a branch"),
             Op::Cell { .. }
             | Op::CellTag { .. }
             | Op::CellField { .. }

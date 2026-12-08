@@ -790,6 +790,18 @@ impl<'a> Lowering<'a> {
                 self.asm.mov_imm(result()?, value);
             }
             (Opcode::DataAddress, Immediate::Data(data)) => self.asm.data_address(result()?, data),
+            (Opcode::Select, Immediate::None) => {
+                let condition = reg(0)?;
+                self.asm.compare_imm(condition, 0, RegisterWidth::Word);
+                self.asm.push(Inst::Select {
+                    dst: result()?,
+                    left: reg(1)?,
+                    right: reg(2)?,
+                    cond: Cond::Ne,
+                    op: SelectOp::Copy,
+                    width: RegisterWidth::Word,
+                });
+            }
             (Opcode::FrameAddress, Immediate::Integer(offset)) => {
                 let owner = self.code.owner_at(points.late);
                 let outgoing = u64::from(self.frames[owner.index()].outgoing) * 8;

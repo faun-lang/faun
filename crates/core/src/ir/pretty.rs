@@ -373,6 +373,16 @@ impl<'a> Printer<'a> {
             Op::NaturalConstant(data) => format!("natural d{}", data.index()),
             Op::AddressOf(data) => format!("address d{}", data.index()),
             Op::Frame { bytes, align } => format!("frame {bytes} align {}", align.bytes()),
+            Op::Select {
+                condition,
+                then,
+                otherwise,
+            } => format!(
+                "select {}, {}, {}",
+                self.value(condition),
+                self.value(then),
+                self.value(otherwise)
+            ),
             Op::Cell { tag, fields, shape } => {
                 format!(
                     "cell {tag}({}) as s{}",

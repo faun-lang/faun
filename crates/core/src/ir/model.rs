@@ -543,6 +543,15 @@ pub enum Op {
         bytes: u32,
         align: super::Alignment,
     },
+    /// `then` where `condition` is one and `otherwise` where it is zero,
+    /// chosen without a branch. Both are of the result's class, a number, an
+    /// address or a frame address, never an object, whose choice would need
+    /// claims.
+    Select {
+        condition: ValueId,
+        then: ValueId,
+        otherwise: ValueId,
+    },
     /// Native IEEE 754 operations may produce any NaN representation.
     Float {
         float: barb::float::Float,
