@@ -1,7 +1,7 @@
 //! What Linux does for a program: how it starts, its system calls and how it
 //! ends.
 
-use faun_core::ir::DataId;
+use faun_core::ir::{DataId, Program};
 use faun_x86_64::{
     Alu, Condition, Emitter, MemoryWidth, Operation, ProgramUses, Reg, RegisterWidth,
     ShiftDirection, System,
@@ -64,6 +64,27 @@ pub(crate) struct Linux {
     /// The start keeps what `rsp` was in `rbx`: the address of the argument
     /// count, with the arguments' addresses above it.
     pub(crate) reads_arguments: bool,
+    /// Where the handler of a stack overflow runs. In the globals its pages
+    /// are touched only by an overflow; in the start's frame they would push
+    /// every other frame a page further from the top of the stack.
+    pub(crate) signal_stack: SignalStack,
+}
+
+pub(crate) enum SignalStack {
+    Global(DataId),
+    /// A program without globals is not given a writable mapping for it.
+    Frame,
+}
+
+impl SignalStack {
+    pub(crate) fn in_program(program: &mut Program) -> Self {
+        if program.globals().is_empty() {
+            Self::Frame
+        } else {
+            let bytes = usize::try_from(SIGNAL_STACK_BYTES).expect("a small stack");
+            Self::Global(program.global(&vec![0; bytes]))
+        }
+    }
 }
 
 impl System for Linux {
@@ -81,7 +102,7 @@ impl System for Linux {
             vdso::find_vdso_clock(out, slot);
         }
         if uses.recursion {
-            report_stack_overflow(out);
+            report_stack_overflow(out, &self.signal_stack);
         }
         if uses.writes {
             ignore_broken_pipes(out);
@@ -259,16 +280,27 @@ fn ignore_broken_pipes(out: &mut Emitter) {
 }
 
 /// This reports a stack overflow rather than end with a bare `SIGSEGV`.
-///
-/// The handler runs on the stack's top, which deep calls reach last.
-fn report_stack_overflow(out: &mut Emitter) {
-    out.asm.open_frame(SIGNAL_STACK_BYTES / 8 - 1);
-    out.materialize(Reg::Rax, u64::from(SIGNAL_STACK_BYTES));
-    out.asm.push_reg(Reg::Rax);
+fn report_stack_overflow(out: &mut Emitter, stack: &SignalStack) {
     // Zero is the flags, and also says no old stack is to be written.
     out.materialize(Reg::Rsi, 0);
-    out.asm.push_reg(Reg::Rsi);
-    out.asm.push_reg(Reg::Rsp);
+    match *stack {
+        SignalStack::Global(data) => {
+            // The eight words pushed here keep the stack aligned.
+            out.asm.push_reg(Reg::Rsi);
+            out.materialize(Reg::Rax, u64::from(SIGNAL_STACK_BYTES));
+            out.asm.push_reg(Reg::Rax);
+            out.asm.push_reg(Reg::Rsi);
+            out.load_data_address(Reg::Rax, data);
+            out.asm.push_reg(Reg::Rax);
+        }
+        SignalStack::Frame => {
+            out.asm.open_frame(SIGNAL_STACK_BYTES / 8 - 1);
+            out.materialize(Reg::Rax, u64::from(SIGNAL_STACK_BYTES));
+            out.asm.push_reg(Reg::Rax);
+            out.asm.push_reg(Reg::Rsi);
+            out.asm.push_reg(Reg::Rsp);
+        }
+    }
     out.asm.mov_reg(Reg::Rdi, Reg::Rsp, RegisterWidth::Word);
     out.materialize(Reg::Rax, SYS_SIGALTSTACK);
     out.asm.syscall();
