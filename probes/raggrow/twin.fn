@@ -1,0 +1,50 @@
+# A graph of `n` vertices and eight edges for each, the edges arriving in no
+# order, stored as one list of the edges and a list of where each vertex's
+# start: the edges are counted for each vertex first, and then each is put in
+# its place.
+package {}
+
+import std.host {Host}
+
+# Every row's numbers end to end, and where each row starts: one more
+# offset than rows, the last being where the numbers end.
+Table = {cells: List(U32), offsets: List(U32)}
+
+count : Table -> Nat
+count(table) -> table.offsets.len() - 1
+
+# The numbers from `start` up to `end`, folded as a row's are.
+weight : (List(U32), Nat, Nat) -> Nat
+weight(cells, start, end) -> cells.drop(start).take(end - start).fold(end - start, |sum, value| (sum * 7 + value.to_nat()) % 65521)
+
+mixed : (Table, Nat) -> Nat
+mixed({cells, offsets}, sum) -> (
+  (_, sum) = offsets.drop(1).fold((0, sum), |(start, sum), offset| (
+    end = offset.to_nat()
+    (end, (sum * 31 + weight(cells, start, end)) % 65521)
+  ))
+  sum
+)
+
+# The table of `n * 8` edges, edge `e` leading from `e * 7919 % n` to
+# `e * 31 % n`: the place each vertex's next edge goes starts at its
+# first and moves up as edges are put.
+graph : Nat -> Table
+graph(n) -> (
+  degrees = List.range(n * 8).fold(List.repeat(0, n), |degrees, edge| degrees.update(edge * 7919 % n, |degree| degree + 1))
+  offsets = [0, *degrees.trail(0, |total, degree| total + degree)]
+  (cells, _) = List.range(n * 8).fold((List.repeat(0, n * 8), offsets), |(cells, next), edge| (
+    from = edge * 7919 % n
+    at = next.get(from).ok_or(0)
+    (cells.put(at.to_nat(), U32.of_nat(edge * 31 % n)), next.put(from, at + 1))
+  ))
+  {cells, offsets}
+)
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  table = graph(n)
+  host.println!("${count(table)} ${mixed(table, 0)}")
+  host.exit!(0)
+)
