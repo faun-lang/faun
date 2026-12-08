@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 die() { printf '%s\n' "$*" >&2; exit 1; }
-[[ $# -le 3 ]] || die "Usage: $0 [--window|--test|--capture] [FILE.glb] [REPLACEMENT.png]"
+[[ $# -le 3 ]] || die "Usage: $0 [--window|--test|--capture|--instances|--grid] [FILE.glb] [REPLACEMENT.png]"
 mode=${1:---test}
-[[ $mode == --window || $mode == --test || $mode == --capture ]] || die "Expected --window, --test or --capture."
+case "$mode" in
+  --window|--test|--capture|--instances|--capture-instances|--grid) ;;
+  *) die "Unknown viewer mode: $mode";;
+esac
 asset=${2:-}
 reload=${3:-}
 [[ -z $reload || ( $mode == --window && -n $asset ) ]] || die "A replacement PNG requires --window FILE.glb."
 [[ -z $reload || $reload == /* ]] || reload="$PWD/$reload"
-[[ $mode != --capture || -n $asset ]] || die "--capture needs a GLB fixture."
+[[ ( $mode != --capture && $mode != --grid ) || -n $asset ]] || die "$mode needs a GLB fixture."
+[[ ( $mode != --instances && $mode != --capture-instances ) || -z $asset ]] || die "$mode does not take an asset."
 [[ -z $asset || $asset == /* ]] || asset="$PWD/$asset"
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 repo=$(cd ../../.. && pwd)
@@ -95,7 +99,24 @@ if [[ -n $asset || $mode == --test ]]; then
     fi
   done
 fi
+case "$mode" in
+  --test|--instances|--capture-instances|--grid)
+    for stage in vert frag; do
+      "$GLSLANG" -V -DINSTANCED -I../gltf "../gltf/scene.$stage" -o "$build/instance.$stage.spv"
+      if [[ $backend == metal ]]; then
+        "${SPIRV_CROSS:-spirv-cross}" "$build/instance.$stage.spv" --msl --output "$build/instance.$stage.bin"
+      else
+        mv "$build/instance.$stage.spv" "$build/instance.$stage.bin"
+      fi
+    done
+    ;;
+esac
 FAUN_NOGFX_SHADER_DIR="$build" "$rustc" --edition=2021 -O --crate-type cdylib --crate-name faun_nogfx   "${cfg[@]}" -D warnings -A dead_code "${link[@]}" ../rust-host/main.rs -o "$build/$lib"
+if [[ $mode == --test || $mode == --instances || $mode == --capture-instances ]]; then
+  PATH=/nonexistent "$faun" build "${target_flags[@]}" instance-viewer.fn -o "$build/instances"
+  (cd "$build" && PATH=/nonexistent ./instances "$mode")
+  if [[ $mode != --test ]]; then exit 0; fi
+fi
 if [[ $mode == --test || -z $asset ]]; then
   PATH=/nonexistent "$faun" build "${target_flags[@]}" viewer-window.fn -o "$build/viewer"
   (cd "$build" && PATH=/nonexistent ./viewer "${args[@]}")
@@ -110,7 +131,9 @@ if [[ -n $asset ]]; then
     (cd "$build" && PATH=/nonexistent ./geometry "${args[@]}" scene.glb)
   fi
   PATH=/nonexistent "$faun" build "${target_flags[@]}" viewer-textured.fn -o "$build/textured"
-  if [[ -n $reload ]]; then
+  if [[ $mode == --grid ]]; then
+    (cd "$build" && PATH=/nonexistent ./textured --grid scene.glb)
+  elif [[ -n $reload ]]; then
     # Faun file access is scoped to the working directory. Run in the
     # texture's directory so R observes an atomic rename as well as writes.
     # Keep shaders and GLB in a private subdirectory and never copy the PNG.
@@ -122,5 +145,8 @@ if [[ -n $asset ]]; then
     (cd "$reload_dir" && PATH=/nonexistent "$build/textured" --live "${prefix}scene.glb" "$prefix" "$reload_name")
   else
     (cd "$build" && PATH=/nonexistent ./textured "${args[@]}" scene.glb)
+    if [[ $mode == --test ]]; then
+      (cd "$build" && PATH=/nonexistent ./textured --test-grid scene.glb)
+    fi
   fi
 fi

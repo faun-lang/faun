@@ -1,0 +1,194 @@
+package {uses: {window: "window", buffers: "instance-upload", upload: "texture-upload", common: "viewer-common"}}
+
+import window {open!, abort!, event!, collect!, textured_mesh!, instanced_pipeline!,
+  sampler!, begin_instances!, append_instances!, finish_instances!, cancel_instances!, retire_instances!, draw_instanced!,
+  draw_textured!}
+import buffers {upload_instances!}
+import upload {stage!, finish_upload!}
+import common {check, read!, await_done!, float_bytes, stop!, test_control!}
+
+main!(host) -> (
+  result = launch!(host, host.args.drop(1))
+  finish!(host, result)
+)
+finish!(host, Ok(_)) -> host.exit!(0)
+finish!(host, Err(why)) -> (
+  _ = abort!(host)
+  _ = host.println!("Native indexed instancing failed: ${why}")
+  host.exit!(1)
+)
+
+launch!(host, ["--test"]) -> run!(host, 0)
+launch!(host, ["--instances"]) -> run!(host, 1)
+launch!(host, ["--capture-instances"]) -> run!(host, 2)
+launch!(_, _) -> Err("expected --test, --instances, or --capture-instances")
+
+run!(host, mode) -> (
+  _ = open!(host, 800, 800)?
+  vertex = read!(host, "instance.vert.bin")?
+  fragment = read!(host, "instance.frag.bin")?
+  pipeline = instanced_pipeline!(host, vertex, fragment, False)?
+  vertices = [-0.8,-0.8,0.0,0.0,0.0, 0.8,-0.8,0.0,1.0,0.0,
+    0.8,0.8,0.0,1.0,1.0, -0.8,0.8,0.0,0.0,1.0].flat_map(float_bytes)
+  uploaded = textured_mesh!(host, vertices, [0,0,1,0,2,0,0,0,2,0,3,0])?
+  mesh = mesh_handle!(host, uploaded)?
+  pending = stage!(host, {width: 1, height: 1, pixels: [255,255,255,255]})?
+  texture = finish_upload!(host, pending, 5000)?
+  sampler = sampler!(host, Clamp, Clamp, Nearest, Nearest, NoMip)?
+  draw = {pipeline, mesh, texture, sampler, factor: [1.0,1.0,1.0,1.0]}
+  uniform = [0.0,0.0,0.0,1.0,0.0,0.0,1.0,0.0].flat_map(float_bytes)
+  go!(host, draw, uniform, mode)
+)
+
+mesh_handle!(_, UploadDeferred) -> Err("quad upload deferred")
+mesh_handle!(host, Uploaded(mesh, serial)) -> (
+  _ = await_done!(host, serial, 5000)?
+  Ok(mesh)
+)
+
+instance(i, side) -> (
+  step = 1.0 / F32.of_nat(side)
+  x = F32.of_nat(2 * (i % side) + 1) * step - 1.0
+  y = F32.of_nat(2 * (i / side) + 1) * step - 1.0
+  tint = ((i % side + i / side) % 2 == 0).select((1.0,0.0,0.0,1.0), (0.0,1.0,0.0,1.0))
+  {x: (step,0.0,0.0,x), y: (0.0,step,0.0,y), z: (0.0,0.0,1.0,0.0), tint}
+)
+
+go!(host, draw, uniform, 0) -> (
+  _ = invalid_upload!(host)?
+  (instances, uploaded) = upload_instances!(host, List.range(16).map(|i| instance(i, 4)))?
+  _ = await_done!(host, uploaded, 5000)?
+  one = {draw, instances, first: 0, count: 16}
+  draws = List.range(16).map(|i| {draw, instances, first: U32.wrap(i), count: 1})
+  _ = reject_ranges!(host, draw, instances, uniform)?
+  first = offscreen!(host, 0, [one], uniform)?
+  _ = expect_stats!(host, 1, 16)?
+  second = offscreen!(host, 1, draws, uniform)?
+  _ = expect_stats!(host, 16, 16)?
+  _ = check(first + 1 == second, "expected two uncollected frames reading the stream")?
+  retiring = retire_instances!(host, instances)?
+  _ = check(!retiring, "retired an instance stream still in use")?
+  _ = await_done!(host, second, 5000)?
+  matched = host.nogfx_probe!(['W','t','m',0,1])
+  _ = check(matched == 1, "batched and individual draws produced different pixels")?
+  a = digest!(host, 0)?
+  retired = retire_instances!(host, instances)?
+  _ = check(retired, "completed instance stream did not retire")?
+  (fresh, next) = upload_instances!(host, [instance(1, 4)])?
+  _ = await_done!(host, next, 5000)?
+  stale = draw_instanced!(host, [one], uniform, 0, 0, 0)
+  _ = check(stale.is_err(), "stale instance handle resolved to a new stream")?
+  valid = offscreen!(host, 2, [{draw, instances: fresh, first: 0, count: 1}], uniform)?
+  _ = await_done!(host, valid, 5000)?
+  different = digest!(host, 2)?
+  _ = check(different != 0 & different != a, "single-instance control matched the full grid")?
+  _ = host.println!("Indexed instancing: one 16-instance draw matched 16 separate draws. Range guards and fenced retirement passed.")
+  render_large!(host, draw, uniform, 0)
+)
+go!(host, draw, uniform, mode) -> render_large!(host, draw, uniform, mode)
+
+invalid_upload!(host) -> (
+  empty = begin_instances!(host, 0)
+  _ = check(empty.is_err(), "accepted zero-length stream")?
+  pending = begin_instances!(host, 1)?
+  early = finish_instances!(host, pending)
+  _ = check(early.is_err(), "accepted incomplete instance upload")?
+  n = F32.of_bits(0x7fc00000)
+  malformed = {x: (n,0.0,0.0,0.0), y: (0.0,1.0,0.0,0.0), z: (0.0,0.0,1.0,0.0), tint: (1.0,1.0,1.0,1.0)}
+  bad = append_instances!(host, pending, [malformed])
+  _ = check(bad.is_err(), "accepted nonfinite instance transform")?
+  _ = append_instances!(host, pending, [instance(0, 4)])?
+  overflow = append_instances!(host, pending, [instance(0, 4)])
+  _ = check(overflow.is_err(), "accepted an oversized upload")?
+  cancelled = cancel_instances!(host, pending)?
+  _ = check(cancelled, "failed to cancel staged instance buffer")?
+  abandoned = finish_instances!(host, pending)
+  check(abandoned.is_err(), "finished a cancelled stream")
+)
+
+reject_ranges!(host, draw, instances, uniform) -> (
+  zero = draw_instanced!(host, [{draw, instances, first: 0, count: 0}], uniform, 0, 0, 0)
+  end = draw_instanced!(host, [{draw, instances, first: 16, count: 1}], uniform, 0, 0, 0)
+  overflow = draw_instanced!(host, [{draw, instances, first: 0xffffffff, count: 2}], uniform, 0, 0, 0)
+  wrong = draw_textured!(host, [draw], uniform, 0, 0, 0)
+  check(zero.is_err() & end.is_err() & overflow.is_err() & wrong.is_err(), "instance range or pipeline validation")
+)
+
+offscreen!(host, id, draws, uniform) -> (
+  _ = test_control!(host, 'c', id, 0)?
+  frame = draw_instanced!(host, draws, uniform, 0, 0, 0)?
+  serial(frame)
+)
+serial(Presented(value)) -> Ok(value)
+serial(_) -> Err("expected a submitted frame")
+
+response(0xffffffffffffffff) -> Err("instance fixture control failed")
+response(value) -> Ok(value)
+digest!(host, id) -> (
+  value = host.nogfx_probe!(['W','t','j',id,0])
+  response(value)
+)
+expect_stats!(host, calls, instances) -> (
+  value = host.nogfx_probe!(['W','t','d',0,0])
+  _ = response(value)?
+  (a,b,c,d,e,f,g,h) = value.le_bytes()
+  check(U32.of_le_bytes(a,b,c,d) == calls & U32.of_le_bytes(e,f,g,h) == instances,
+    "unexpected draw or instance count")
+)
+
+render_large!(host, draw, uniform, mode) -> (
+  (instances, uploaded) = upload_instances!(host, List.range(10000).map(|i| instance(i, 100)))?
+  _ = await_done!(host, uploaded, 5000)?
+  draws = [{draw, instances, first: 0, count: 10000}]
+  frame = show!(host, draws, uniform, 5000)?
+  _ = await_done!(host, frame, 5000)?
+  large_done!(host, draws, uniform, mode)
+)
+large_done!(host, _, _, 0) -> (
+  _ = expect_stats!(host, 1, 10000)?
+  _ = host.println!("10,000 transformed and tinted instances in one SDL indexed draw.")
+  stop!(host, 5000)
+)
+large_done!(host, _, _, 2) -> (
+  _ = expect_stats!(host, 1, 10000)?
+  _ = host.println!("10,000-instance window ready.")
+  ack = host.stdin.read!(1)
+  _ = read_ack(ack)?
+  stop!(host, 5000)
+)
+large_done!(host, draws, uniform, _) -> loop!(host, draws, uniform, False)
+
+read_ack(Ok(Data(['y']))) -> Ok({})
+read_ack(_) -> Err("missing pixel capture acknowledgement")
+
+show!(_, _, _, 0) -> Err("instance window timed out")
+show!(host, draws, uniform, budget) -> (
+  frame = draw_instanced!(host, draws, uniform, 0, 0, 0)?
+  next!(host, draws, uniform, budget, frame)
+)
+next!(_, _, _, _, Presented(value)) -> Ok(value)
+next!(host, draws, uniform, budget, Deferred) -> (
+  _ = collect!(host)?
+  _ = host.monotonic.sleep!(Duration.of_millis(1))
+  show!(host, draws, uniform, budget - 1)
+)
+
+loop!(host, draws, uniform, dirty) -> (
+  event = event!(host)?
+  step!(host, draws, uniform, dirty, event)
+)
+step!(host, _, _, _, Closed) -> stop!(host, 5000)
+step!(host, _, _, _, Key(41)) -> stop!(host, 5000)
+step!(host, draws, uniform, _, Resized) -> loop!(host, draws, uniform, True)
+step!(host, draws, uniform, _, Redraw) -> loop!(host, draws, uniform, True)
+step!(host, draws, uniform, False, _) -> (
+  _ = collect!(host)?
+  _ = host.monotonic.sleep!(Duration.of_millis(8))
+  loop!(host, draws, uniform, False)
+)
+step!(host, draws, uniform, True, _) -> (
+  _ = collect!(host)?
+  result = draw_instanced!(host, draws, uniform, 0, 0, 0)?
+  _ = host.monotonic.sleep!(Duration.of_millis(8))
+  loop!(host, draws, uniform, result == Deferred)
+)

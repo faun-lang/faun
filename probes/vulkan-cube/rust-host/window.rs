@@ -13,6 +13,7 @@ use std::{
 
 #[cfg(faun_window_test)]
 mod capture;
+mod instances;
 mod texture;
 use texture::{Texture, TextureEntry};
 
@@ -100,12 +101,14 @@ struct Pipeline {
     handle: Handle,
     depth: bool,
     textured: bool,
+    instanced: bool,
 }
 
 struct DrawItem {
     pipeline: Pipeline,
     mesh: usize,
     sample: Option<Sample>,
+    instances: Option<instances::Range>,
 }
 struct Sample {
     texture: usize,
@@ -133,6 +136,9 @@ struct Window {
     meshes: Vec<Option<Mesh>>,
     pipelines: Vec<Pipeline>,
     textures: Vec<Option<TextureEntry>>,
+    streams: Vec<Option<instances::Stream>>,
+    #[cfg(faun_window_test)]
+    frame_draws: u64,
     samplers: Vec<Handle>,
     depth: [DepthSlot; FRAME_LIMIT as usize],
     #[cfg(faun_window_test)]
@@ -187,6 +193,9 @@ impl Window {
             meshes: Vec::new(),
             pipelines: Vec::new(),
             textures: Vec::new(),
+            streams: Vec::new(),
+            #[cfg(faun_window_test)]
+            frame_draws: 0,
             samplers: Vec::new(),
             depth: Default::default(),
             #[cfg(faun_window_test)]
@@ -230,6 +239,7 @@ impl Window {
                             pipeline,
                             mesh: index,
                             sample: None,
+                            instances: None,
                         }],
                         uniform: None,
                     }),
@@ -238,7 +248,13 @@ impl Window {
             [b'd', r, g, b, p0, p1, p2, p3, data @ ..] => {
                 self.draw_indexed([*r, *g, *b], [*p0, *p1, *p2, *p3], data)
             }
-            [b'D', r, g, b, data @ ..] => self.draw_textured([*r, *g, *b], data),
+            [kind @ (b'D' | b'Y'), r, g, b, data @ ..] => {
+                self.draw_textured([*r, *g, *b], data, *kind == b'Y')
+            }
+            [b'n', a, b] => self.new_stream(u16::from_le_bytes([*a, *b])),
+            [b'N', a, b, c, d, bytes @ ..] => self.append_stream([*a, *b, *c, *d], bytes),
+            [b'F', a, b, c, d] => self.seal_stream([*a, *b, *c, *d]),
+            [kind @ (b'g' | b'G'), a, b, c, d] => self.drop_stream([*a, *b, *c, *d], *kind == b'G'),
             [b'T', wa, wb, ha, hb, mips @ (0 | 1)] => self.new_texture(
                 u16::from_le_bytes([*wa, *wb]).into(),
                 u16::from_le_bytes([*ha, *hb]).into(),
@@ -260,7 +276,7 @@ impl Window {
                     _ => Ok(ERROR),
                 }
             }
-            [kind @ (b'l' | b'L' | b'C' | b'B'), lo, hi, shaders @ ..] => {
+            [kind @ (b'l' | b'L' | b'C' | b'B' | b'H' | b'A'), lo, hi, shaders @ ..] => {
                 let len = usize::from(u16::from_le_bytes([*lo, *hi]));
                 let Some((vertex, fragment)) = shaders.split_at_checked(len) else {
                     return Ok(ERROR);
@@ -269,8 +285,9 @@ impl Window {
                     vertex,
                     fragment,
                     *kind != b'l',
-                    matches!(kind, b'C' | b'B'),
-                    *kind == b'C',
+                    matches!(kind, b'C' | b'B' | b'H' | b'A'),
+                    matches!(kind, b'C' | b'A'),
+                    matches!(kind, b'H' | b'A'),
                 )
             }
             [b'r', a, b, c, d] => match self.slot([*a, *b, *c, *d]) {
@@ -283,7 +300,11 @@ impl Window {
             }
             // A separate build-time fixture control, never part of the Faun window API.
             #[cfg(faun_window_test)]
-            [b't', command @ (b'c' | b'g' | b'p'), id, 0] => {
+            [b't', b'd', 0, 0] => Ok(self.frame_draws),
+            #[cfg(faun_window_test)]
+            [b't', b'm', a, b] => self.compare_captures(usize::from(*a), usize::from(*b)),
+            #[cfg(faun_window_test)]
+            [b't', command @ (b'c' | b'g' | b'p' | b'j'), id, 0] => {
                 self.capture_control(*command, usize::from(*id))
             }
             #[cfg(faun_window_test)]
@@ -373,6 +394,7 @@ impl Window {
                 pipeline,
                 mesh: index,
                 sample: None,
+                instances: None,
             });
         }
         self.present(
@@ -384,19 +406,25 @@ impl Window {
         )
     }
 
-    fn draw_textured(&mut self, color: [u8; 3], data: &[u8]) -> Result<u64, String> {
+    fn draw_textured(
+        &mut self,
+        color: [u8; 3],
+        data: &[u8],
+        instanced: bool,
+    ) -> Result<u64, String> {
         let Some((uniform, draws)) = data.split_at_checked(32) else {
             return Ok(ERROR);
         };
+        let stride = if instanced { 44 } else { 32 };
         if draws.is_empty()
-            || draws.len() % 32 != 0
-            || draws.len() > RESOURCE_LIMIT * 32
+            || draws.len() % stride != 0
+            || draws.len() > RESOURCE_LIMIT * stride
             || !finite_floats(uniform)
         {
             return Ok(ERROR);
         }
-        let mut items = Vec::with_capacity(draws.len() / 32);
-        for entry in draws.chunks_exact(32) {
+        let mut items = Vec::with_capacity(draws.len() / stride);
+        for entry in draws.chunks_exact(stride) {
             let [Some(pipeline), Some(mesh), Some(sampler)] =
                 [0, 4, 12].map(|i| self.slot(entry[i..i + 4].try_into().unwrap()))
             else {
@@ -405,7 +433,11 @@ impl Window {
             let Some(texture) = self.texture_slot(entry[8..12].try_into().unwrap()) else {
                 return Ok(ERROR);
             };
-            let Some(&pipeline) = self.pipelines.get(pipeline).filter(|p| p.textured) else {
+            let Some(&pipeline) = self
+                .pipelines
+                .get(pipeline)
+                .filter(|p| p.textured && p.instanced == instanced)
+            else {
                 return Ok(ERROR);
             };
             if !self
@@ -418,17 +450,30 @@ impl Window {
                     Some(Texture::Resident { .. })
                 )
                 || sampler >= self.samplers.len()
-                || !finite_floats(&entry[16..])
+                || !finite_floats(&entry[16..32])
             {
                 return Ok(ERROR);
             }
+            let instances = if instanced {
+                let Some(range) = self.stream_range(
+                    entry[32..36].try_into().unwrap(),
+                    u32::from_le_bytes(entry[36..40].try_into().unwrap()),
+                    u32::from_le_bytes(entry[40..44].try_into().unwrap()),
+                ) else {
+                    return Ok(ERROR);
+                };
+                Some(range)
+            } else {
+                None
+            };
             items.push(DrawItem {
+                instances,
                 pipeline,
                 mesh,
                 sample: Some(Sample {
                     texture,
                     sampler,
-                    factor: entry[16..].try_into().unwrap(),
+                    factor: entry[16..32].try_into().unwrap(),
                 }),
             });
         }
@@ -564,6 +609,8 @@ impl Window {
             self.gpu.enqueue(commands)?;
             return Err(error);
         }
+        #[cfg(faun_window_test)]
+        let mut draws_and_instances = (0u32, 0u32);
         if let Some(draw) = &draw {
             let mut previous = ptr::null_mut();
             for item in &draw.items {
@@ -588,6 +635,27 @@ impl Window {
                         (sdl.bind_fragment_samples)(pass, 0, &binding, 1);
                     }
                 }
+                let count = if let Some(range) = item.instances {
+                    unsafe {
+                        (sdl.bind_vertex_buffer)(
+                            pass,
+                            1,
+                            &BufferBinding {
+                                buffer: range.buffer,
+                                offset: range.offset,
+                            },
+                            1,
+                        );
+                    }
+                    range.count
+                } else {
+                    1
+                };
+                #[cfg(faun_window_test)]
+                {
+                    draws_and_instances.0 += 1;
+                    draws_and_instances.1 += count;
+                }
                 unsafe {
                     (sdl.bind_vertex_buffer)(
                         pass,
@@ -599,9 +667,9 @@ impl Window {
                         1,
                     );
                     match mesh.index {
-                        Some((buffer, count)) => {
+                        Some((buffer, index_count)) => {
                             (sdl.bind_index_buffer)(pass, &BufferBinding { buffer, offset: 0 }, 0);
-                            (sdl.draw_indexed)(pass, count, 1, 0, 0, 0);
+                            (sdl.draw_indexed)(pass, index_count, count, 0, 0, 0);
                         }
                         None => (sdl.draw)(pass, mesh.vertices, 1, 0, 0),
                     }
@@ -619,12 +687,24 @@ impl Window {
         }
         let serial = self.gpu.enqueue(commands)?;
         #[cfg(faun_window_test)]
-        self.submitted_capture(serial);
+        {
+            self.submitted_capture(serial);
+            self.frame_draws =
+                u64::from(draws_and_instances.0) | (u64::from(draws_and_instances.1) << 32);
+        }
         if depth.is_some() {
             self.depth[depth_index].last_use = serial;
         }
         if let Some(draw) = draw {
             for item in draw.items {
+                if let Some(range) = item.instances {
+                    let stream = self.streams[range.slot]
+                        .as_mut()
+                        .expect("submitted instance stream");
+                    if let instances::Storage::Gpu { last_use, .. } = &mut stream.state {
+                        *last_use = serial;
+                    }
+                }
                 if let Some(sample) = item.sample {
                     if let Some(Texture::Resident { last_use, .. }) = self.textures[sample.texture]
                         .as_mut()
@@ -796,6 +876,7 @@ impl Window {
         depth: bool,
         textured: bool,
         cull: bool,
+        instanced: bool,
     ) -> Result<u64, String> {
         if self.pipelines.len() == RESOURCE_LIMIT || vertex.is_empty() || fragment.is_empty() {
             return Ok(ERROR);
@@ -818,7 +899,16 @@ impl Window {
                     rate: 0,
                     step: 0,
                 };
-                let attrs = [
+                let bindings = [
+                    binding,
+                    VertexBufferDesc {
+                        slot: 1,
+                        pitch: instances::STRIDE,
+                        rate: 1,
+                        step: 0,
+                    },
+                ];
+                let mut attrs = vec![
                     VertexAttribute {
                         location: 0,
                         slot: 0,
@@ -832,8 +922,20 @@ impl Window {
                         offset: 12,
                     },
                 ]; // FLOAT3, FLOAT2
-                let info = GraphicsInfo::triangles(vertex, fragment, &color)
-                    .with_vertices(&binding, &attrs[..if textured { 2 } else { 1 }]);
+                if instanced {
+                    for i in 0..4 {
+                        attrs.push(VertexAttribute {
+                            location: i + 2,
+                            slot: 1,
+                            format: 12,
+                            offset: 16 * i, // FLOAT4
+                        });
+                    }
+                }
+                let info = GraphicsInfo::triangles(vertex, fragment, &color).with_vertices(
+                    &bindings[..if instanced { 2 } else { 1 }],
+                    &attrs[..if textured { attrs.len() } else { 1 }],
+                );
                 let info = if depth { info.with_depth() } else { info };
                 let info = if cull { info.cull_back() } else { info };
                 let result = sdl.handle(
@@ -853,6 +955,7 @@ impl Window {
             handle: pipeline?,
             depth,
             textured,
+            instanced,
         });
         Ok(index)
     }
@@ -940,6 +1043,11 @@ impl Drop for Window {
             for texture in self.textures.iter().flatten() {
                 if let Texture::Resident { handle, .. } = &texture.state {
                     (sdl.release_texture)(self.gpu.device, *handle);
+                }
+            }
+            for stream in self.streams.iter().flatten() {
+                if let instances::Storage::Gpu { buffer, .. } = stream.state {
+                    (sdl.release_buffer)(self.gpu.device, buffer);
                 }
             }
             for &sampler in &self.samplers {

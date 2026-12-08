@@ -59,12 +59,12 @@ impl Window {
                 }
                 let snapshot = &mut self.capture.snapshots[id];
                 if snapshot.transfer.is_null() {
-                    snapshot.transfer = self.gpu.transfer(DOWNLOAD, SIZE * 4)?;
+                    snapshot.transfer = self.gpu.transfer(DOWNLOAD, SIZE * SIZE * 4)?;
                 }
                 self.capture.armed = Some(id);
                 Ok(1)
             }
-            b'g' => self.take_capture(id),
+            b'g' | b'j' => self.take_capture(id, mode == b'j'),
             b'p' => {
                 self.gpu
                     .poll_through((self.gpu.completed + 1).min(self.gpu.submitted));
@@ -74,7 +74,7 @@ impl Window {
         }
     }
 
-    fn take_capture(&mut self, id: usize) -> Result<u64, String> {
+    fn take_capture(&mut self, id: usize, digest: bool) -> Result<u64, String> {
         let Some(slot) = self.capture.snapshots.get_mut(id) else {
             return Ok(ERROR);
         };
@@ -86,13 +86,62 @@ impl Window {
             unsafe { (sdl.map)(self.gpu.device, slot.transfer, false) },
             "map completed texture snapshot",
         )?;
-        let mut rgba: [u8; 4] = unsafe { *mapped.cast::<[u8; 4]>().add((SIZE / 2) as usize) };
+        let value = unsafe {
+            if digest {
+                let bytes =
+                    std::slice::from_raw_parts(mapped.cast::<u8>(), (SIZE * SIZE * 4) as usize);
+                // A whole-image parity check, independent of swapchain channel order.
+                bytes.iter().fold(0xcbf29ce484222325u64, |hash, b| {
+                    (hash ^ u64::from(*b)).wrapping_mul(0x100000001b3)
+                }) & 0x7fff_ffff_ffff_ffff
+            } else {
+                let mut rgba = *mapped
+                    .cast::<[u8; 4]>()
+                    .add((SIZE * (SIZE / 2) + SIZE / 2) as usize);
+                if self.capture.format == BGRA8 {
+                    rgba.swap(0, 2);
+                }
+                u32::from_le_bytes(rgba).into()
+            }
+        };
         unsafe { (sdl.unmap)(self.gpu.device, slot.transfer) };
-        if self.capture.format == BGRA8 {
-            rgba.swap(0, 2);
-        }
         slot.serial = 0;
-        Ok(u32::from_le_bytes(rgba).into())
+        Ok(value)
+    }
+
+    pub(super) fn compare_captures(&self, left: usize, right: usize) -> Result<u64, String> {
+        let available = |i: usize| {
+            self.capture
+                .snapshots
+                .get(i)
+                .filter(|slot| slot.serial != 0 && slot.serial <= self.gpu.completed)
+        };
+        let (Some(left), Some(right)) = (available(left), available(right)) else {
+            return Ok(ERROR);
+        };
+        if left.transfer == right.transfer {
+            return Ok(ERROR);
+        }
+        let sdl = &self.gpu.sdl;
+        let device = self.gpu.device;
+        let a = sdl.handle(
+            unsafe { (sdl.map)(device, left.transfer, false) },
+            "map left snapshot",
+        )?;
+        let result = sdl
+            .handle(
+                unsafe { (sdl.map)(device, right.transfer, false) },
+                "map right snapshot",
+            )
+            .map(|b| unsafe {
+                let size = (SIZE * SIZE * 4) as usize;
+                let equal = std::slice::from_raw_parts(a.cast::<u8>(), size)
+                    == std::slice::from_raw_parts(b.cast::<u8>(), size);
+                (sdl.unmap)(device, right.transfer);
+                u64::from(equal)
+            });
+        unsafe { (sdl.unmap)(device, left.transfer) };
+        result
     }
 
     pub(super) fn capture_target(&self) -> Option<(Handle, u32, u32)> {
@@ -116,17 +165,17 @@ impl Window {
                     level: 0,
                     layer: 0,
                     x: 0,
-                    y: SIZE / 2,
+                    y: 0,
                     z: 0,
                     width: SIZE,
-                    height: 1,
+                    height: SIZE,
                     depth: 1,
                 },
                 &TextureTransfer {
                     transfer: self.capture.snapshots[id].transfer,
                     offset: 0,
                     pixels_per_row: SIZE,
-                    rows_per_layer: 1,
+                    rows_per_layer: SIZE,
                 },
             );
             (sdl.end_copy)(pass);

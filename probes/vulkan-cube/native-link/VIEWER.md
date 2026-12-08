@@ -143,12 +143,51 @@ requests rejected after slots are reused. No device-wide wait is used
 to replace or retire a texture. This test runs with `--test` even
 without a GLB fixture.
 
+## Fifth slice: indexed instancing
+
+```sh
+./probes/vulkan-cube/native-link/check-window.sh --grid /path/to/TextureSettingsTest.glb
+./probes/vulkan-cube/native-link/check-window.sh --instances
+```
+
+`--grid` renders a 4×4 grid of the loaded glTF, with the normal orbit,
+zoom, and reset controls. Each indexed mesh/material batch gets one draw
+and shares the same instance stream. The fixture has ten such batches,
+so 16 copies submit ten indexed draws for 160 mesh instances. This is
+viewer-generated instancing, not support for importing
+`EXT_mesh_gpu_instancing` or automatic batching of glTF nodes.
+
+The reusable API uploads an immutable stream of three affine transform
+rows and a linear RGBA tint per instance (64 bytes). Uploads are chunked
+across the existing native effect limit but submitted as one GPU copy.
+Each draw selects a checked first/count range; the host binds the offset
+in a separate per-instance vertex stream, retaining it through the
+last referencing fence. Retired handles cannot address reused slots.
+The current bounds are 16 streams, 16,384 instances per stream and
+2 MiB of concurrent CPU staging. The viewer uses positive transforms;
+callers using mirrored transforms must account for reversed winding
+when selecting a culling pipeline.
+
+On software Vulkan, one 16-instance draw matched 16 separate
+single-instance draws byte for byte. The test rejects out-of-range
+draws and incomplete or invalid uploads, and confirms retirement cannot
+invalidate either of two uncollected frames. The standalone window
+presents a 100×100 grid in one SDL indexed draw; the X11 verifier checks
+all 10,000 tile centers for their expected position and tint. These are
+draw counts and correctness tests, not GPU timing.
+
+```sh
+python3 -B probes/vulkan-cube/native-link/verify-instances.py
+```
+
+Use X11 or Xvfb (at least 800×800) with ImageMagick's `import` for this
+pixel verifier. Physical Metal testing remains postponed.
+
 ## Next renderer slices
 
-1. Exercise instancing, then a shadow pass and a post-process through
-   this same API. Measure CPU preparation and GPU work separately.
-2. Batch the hardware checks, including the window and reload paths,
-   on physical Vulkan and Metal.
+1. Exercise a shadow pass and a post-process through the same native API.
+2. Batch physical Vulkan and Metal checks and measure CPU preparation
+   and GPU work separately.
 
 The design keeps SDL, the C ABI and raw GPU handles on the host side.
 Faun owns the scene, validates asset data, chooses passes, and decides when
