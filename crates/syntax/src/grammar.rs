@@ -151,6 +151,16 @@ const fn infix(kind: Kind) -> Option<Infix> {
     })
 }
 
+/// How tightly an infix operator binds, `is` among them.
+#[cfg(test)]
+pub(super) const fn precedence(kind: Kind) -> Option<u8> {
+    match (kind, infix(kind)) {
+        (Kind::KwIs, _) => Some(IS),
+        (_, Some(infix)) => Some(infix.level),
+        (_, None) => None,
+    }
+}
+
 /// `^` binds at this strength on its left.
 const OR: u8 = 1;
 
