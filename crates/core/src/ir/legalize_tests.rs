@@ -403,6 +403,44 @@ fn keeps_unused_call_given_a_claim() {
     }
 }
 
+/// A loop that only reads a buffer borrows it, so the buffer is not made
+/// one nothing else holds on entry: that would take a claim the loop does
+/// not have, leaving the copy claimed and the buffer, which a cell also
+/// holds, with one claim too few for the replacement after the loop.
+#[test]
+fn reads_a_borrowed_buffer_in_place() {
+    let (mut p, main) = Program::new("main");
+    let word = p.shape(&[Class::Word]);
+    let holder = p.shape(&[Class::Buffer, Class::Word, Class::Word]);
+    p.define(main, |b, _| {
+        let [zero, one, five, six] = [0, 1, 5, 6].map(|n| b.constant(Class::Word, n));
+        let empty = b.buffer_empty(word);
+        let [first, start] = b.buffer_push(BufferSlice::new(empty, zero, zero), word, &[five]);
+        let cell = b.cell(0, holder, &[first, start, one]);
+        let read = b.loop_(&[first, start, one], &[Class::Word], |b, state| {
+            let element = b.buffer_field(Class::Word, word, [state[0], state[1]].into(), 0);
+            b.break_(&[element]);
+        });
+        let slice = BufferSlice::new(first, start, one);
+        let replaced = b.buffer_replace(slice, zero, word, &[six]);
+        let written = b.buffer_field(Class::Word, word, replaced.into(), 0);
+        let held = b.cell_field(Class::Buffer, holder, cell, 0);
+        let held_start = b.cell_field(Class::Word, holder, cell, 1);
+        let kept = b.buffer_field(Class::Word, word, [held, held_start].into(), 0);
+        let sum = b.binary(Binary::Add, read[0], written);
+        let sum = b.binary(Binary::Add, sum, kept);
+        b.ret(&[sum]);
+    });
+    for bits in [16, 32, 64] {
+        let config = fixed_heap(bits, 512);
+        let legalized = legalize(&p, config).unwrap();
+        let evaluation = run(&legalized, main, &[], bits);
+        let returned = evaluation.returned();
+        assert_eq!(returned, Some(&[BigUint::from(16u8)][..]));
+        no_live_objects(&legalized, &evaluation, config);
+    }
+}
+
 /// A heap of `heap_bytes` that exits when it is full.
 const fn fixed_heap(word_bits: u16, heap_bytes: usize) -> Config {
     Config {

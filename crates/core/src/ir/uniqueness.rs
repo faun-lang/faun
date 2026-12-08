@@ -513,7 +513,13 @@ impl<'a> Walk<'a> {
         let mut shapes = HashMap::default();
         for &body in self.loops.keys() {
             let params = source.values(source.region(body).params);
+            // Making a buffer one nothing else holds takes its claim, which a
+            // loop borrowing it does not have.
+            let borrowed: Vec<bool> = self.borrows.of_loop(body).take(params.len()).collect();
             for (index, &param) in params.iter().enumerate() {
+                if borrowed[index] {
+                    continue;
+                }
                 let sequence = params.get(index..index + 3).is_some_and(|run| {
                     source.class(run[0]) == Class::Buffer
                         && run[1..]
