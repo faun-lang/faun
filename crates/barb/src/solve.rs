@@ -199,7 +199,7 @@ struct CachedWalk<D> {
 
 struct DependencyGraph<'a> {
     result_dependencies: &'a [Vec<usize>],
-    readers: &'a [Vec<usize>],
+    slots_read: &'a [Vec<usize>],
     counts_down: &'a [Vec<usize>],
 }
 
@@ -371,9 +371,15 @@ impl<D: Domain> Plan<D> {
             each.sort_unstable();
             each.dedup();
         }
+        let mut slots_read = vec![Vec::new(); count];
+        for (slot, each) in readers.iter().enumerate() {
+            for &reader in each {
+                slots_read[reader].push(slot);
+            }
+        }
         let dependencies = DependencyGraph {
             result_dependencies: &result_dependencies,
-            readers: &readers,
+            slots_read: &slots_read,
             counts_down: &counts_down,
         };
         let reads = (0..count)
@@ -529,7 +535,7 @@ impl Reads {
         at: usize,
         DependencyGraph {
             result_dependencies,
-            readers,
+            slots_read,
             counts_down,
         }: &DependencyGraph<'_>,
     ) -> Self {
@@ -552,9 +558,12 @@ impl Reads {
                 }
             }
         }
-        let mut slots: Vec<usize> = (0..readers.len())
-            .filter(|&slot| walked.iter().any(|id| readers[slot].contains(id)))
+        let mut slots: Vec<usize> = walked
+            .iter()
+            .flat_map(|&id| &slots_read[id])
+            .copied()
             .collect();
+        slots.sort_unstable();
         slots.dedup();
         let entries = walked
             .into_iter()
