@@ -59,9 +59,13 @@ impl Bytes {
         self.byte(value.to_le_bytes()[0]);
     }
 
+    pub fn sleb(&mut self, value: i32) {
+        self.sleb64(i64::from(value));
+    }
+
     /// A byte is the last only once the bits left over agree with the sign
     /// bit it just wrote.
-    pub fn sleb(&mut self, mut value: i32) {
+    pub fn sleb64(&mut self, mut value: i64) {
         loop {
             let byte = value.to_le_bytes()[0] & 0x7F;
             value >>= 7;

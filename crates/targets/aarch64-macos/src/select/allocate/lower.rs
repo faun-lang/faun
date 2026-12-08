@@ -553,7 +553,7 @@ impl<'a> Lowering<'a> {
                 Width::Byte => 8,
                 Width::Bits16 => 16,
                 Width::Bits32 => 32,
-                Width::Word => 64,
+                Width::Bits64 | Width::Word => 64,
             },
             (Opcode::And | Opcode::Modulo, _) => operand_bits(0).min(operand_bits(1)),
             (Opcode::Or | Opcode::Xor, _) => operand_bits(0).max(operand_bits(1)),
@@ -1941,6 +1941,6 @@ const fn memory_width(width: Width) -> MemWidth {
         Width::Byte => MemWidth::B8,
         Width::Bits16 => MemWidth::B16,
         Width::Bits32 => MemWidth::B32,
-        Width::Word => MemWidth::B64,
+        Width::Bits64 | Width::Word => MemWidth::B64,
     }
 }

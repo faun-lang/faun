@@ -33,6 +33,11 @@ pub trait Target: fmt::Debug {
     /// Unbounded naturals are legalized separately from fixed widths.
     fn word(&self) -> u16;
 
+    /// The widest number held as one value; a wider one is split into words.
+    fn widest(&self) -> u16 {
+        self.word()
+    }
+
     /// The address width defaults to a word. See
     /// [`crate::platform::Routines::with_address`].
     fn address(&self) -> u16 {
@@ -184,12 +189,13 @@ pub trait Target: fmt::Debug {
         let (name, word) = (self.name(), self.word());
         let layout = Layout { word_bits: word };
         accepts_layout(name, layout, program)?;
+        let widest = self.widest();
         for at in 0..program.values_count() {
             let class = program.class(ValueId::at(at));
-            accepts_class(name, word, class)?;
+            accepts_class(name, widest, class)?;
         }
         for &class in signature_classes(program) {
-            accepts_class(name, word, class)?;
+            accepts_class(name, widest, class)?;
         }
         accepts_externals(self, program)?;
         if let Some(parameter) = program.parameter_names(program.entry()).next() {
@@ -274,7 +280,8 @@ fn prepare_watching<T: Target + ?Sized>(
     let prepared = if target.shifts_by_register() {
         prepared
     } else {
-        crate::ir::expand_shifts(&prepared, target.word(), RegisterShifts::Unavailable)
+        let word = target.word();
+        crate::ir::expand_shifts(&prepared, word, word, RegisterShifts::Unavailable)
     };
     watch(digits, &prepared);
     let prepared = optimized(target, &prepared, watch);
@@ -320,9 +327,10 @@ fn fitted<T: Target + ?Sized>(
         word_bits: target.word(),
     };
     accepts_layout(target.name(), layout, program)?;
-    let program = crate::ir::expand_shifts(program, target.word(), register_shifts(target));
+    let (word, widest) = (target.word(), target.widest());
+    let program = crate::ir::expand_shifts(program, word, widest, register_shifts(target));
     watch(shifts, &program);
-    let program = crate::ir::split(&program, target.word());
+    let program = crate::ir::split(&program, word, widest);
     watch(split, &program);
     crate::ir::validate_between_passes(&program)
         .map_err(|error| format!("after splitting: {error}"))?;
@@ -391,28 +399,39 @@ fn supports_external<T: Target + ?Sized>(target: &T, symbol_name: &str) -> bool 
         || (target.runs_digits() && crate::ir::natural::DIGIT_RUNS.contains(&symbol_name))
 }
 
+/// A target's word, and the widest number it holds as one value.
+#[derive(Clone, Copy)]
+struct Widths {
+    word: u16,
+    widest: u16,
+}
+
 fn is_declared_as(
     program: &Program,
     function: &crate::ir::Function,
     routine: &crate::platform::Routine,
-    word: u16,
+    widths: Widths,
 ) -> bool {
     let classes_agree = |left: &[Class], right: &[Class]| {
         left.iter()
-            .map(|&c| abi_class(c, word))
-            .eq(right.iter().map(|&c| abi_class(c, word)))
+            .map(|&c| abi_class(c, widths.word))
+            .eq(right.iter().map(|&c| abi_class(c, widths.word)))
     };
     classes_agree(
         program.signature(function.params),
-        &in_words(&routine.parameter_classes(), word),
+        &in_words(&routine.parameter_classes(), widths),
     ) && classes_agree(
         program.signature(function.returns.classes()),
-        &in_words(routine.returned_class().as_slice(), word),
+        &in_words(routine.returned_class().as_slice(), widths),
     ) && matches!(function.returns, Returns::Never) != routine.can_return()
 }
 
 fn accepts_externals<T: Target + ?Sized>(target: &T, program: &Program) -> Result<(), String> {
-    let (name, word) = (target.name(), target.word());
+    let name = target.name();
+    let widths = Widths {
+        word: target.word(),
+        widest: target.widest(),
+    };
     let routines = target.routines();
     // Only reachable calls need providers. Unused declarations are metadata.
     for op in program
@@ -436,7 +455,7 @@ fn accepts_externals<T: Target + ?Sized>(target: &T, program: &Program) -> Resul
         }
         // The target's own package says what the rest are passed.
         if let Some(routine) = routines.get(symbol_name)
-            && !is_declared_as(program, function, routine, word)
+            && !is_declared_as(program, function, routine, widths)
         {
             return Err(format!(
                 "{name}: external `{symbol_name}` disagrees with its provider contract"
@@ -461,11 +480,11 @@ fn signature_classes(program: &Program) -> impl Iterator<Item = &Class> {
     })
 }
 
-fn in_words(classes: &[Class], word: u16) -> Vec<Class> {
+fn in_words(classes: &[Class], Widths { word, widest }: Widths) -> Vec<Class> {
     classes
         .iter()
         .flat_map(|&class| match class.width() {
-            Some(bits) if bits > word => vec![Class::Word; usize::from(bits.div_ceil(word))],
+            Some(bits) if bits > widest => vec![Class::Word; usize::from(bits.div_ceil(word))],
             _ => vec![class],
         })
         .collect()
@@ -480,7 +499,7 @@ fn abi_class(class: Class, word: u16) -> Class {
     }
 }
 
-fn accepts_class(name: &str, word: u16, class: Class) -> Result<(), String> {
+fn accepts_class(name: &str, widest: u16, class: Class) -> Result<(), String> {
     if matches!(class, Class::Cell | Class::Buffer) {
         return Err(format!(
             "{name} raw emission requires legalization of algebraic cells"
@@ -492,10 +511,10 @@ fn accepts_class(name: &str, word: u16, class: Class) -> Result<(), String> {
         ));
     }
     if let Some(bits) = class.width()
-        && bits > word
+        && bits > widest
     {
         return Err(format!(
-            "{name} requires a single {word}-bit word here, but this value needs {bits} bits"
+            "{name} holds numbers of up to {widest} bits, but this value needs {bits} bits"
         ));
     }
     Ok(())

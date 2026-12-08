@@ -218,8 +218,10 @@ impl Packed {
         let mut offset: u64 = 0;
         let mut align: u64 = 1;
         for Item { bytes, members } in items {
-            offset = offset.next_multiple_of(bytes);
-            align = align.max(bytes);
+            // A number wider than a word is aligned as a word is.
+            let aligned = bytes.min(u64::from(word_bits / 8));
+            offset = offset.next_multiple_of(aligned);
+            align = align.max(aligned);
             let storage = Storage {
                 offset,
                 bytes,
@@ -390,6 +392,7 @@ fn bytes_of(class: Class, word_bits: u16) -> u64 {
         Class::Cell | Class::Buffer | Class::Natural | Class::Word | Class::Address => word,
         Class::Bounded(_) => match class.width() {
             Some(0) => 0,
+            Some(bits) if bits > word_bits => 8,
             Some(bits) => u64::from(bits.div_ceil(8)).next_power_of_two().min(word),
             None => word,
         },
@@ -401,6 +404,7 @@ const fn width(bytes: u64, word_bits: u16) -> Width {
         1 => Width::Byte,
         2 if word_bits > 16 => Width::Bits16,
         4 if word_bits > 32 => Width::Bits32,
+        8 if word_bits < 64 => Width::Bits64,
         _ => Width::Word,
     }
 }
@@ -478,11 +482,14 @@ mod tests {
         assert_eq!(packed.leaves[0].width, Some(Width::Byte));
     }
 
-    /// The target word bounds the widest scalar leaf.
+    /// A leaf wider than the word is a number the target holds whole: eight
+    /// bytes, aligned as a word is.
     #[test]
-    fn limits_leaf_to_word_width() {
-        let wide = Packed::of(&[Class::fixed(20)], 16);
-        assert_eq!((wide.size, wide.leaves[0].width), (2, Some(Width::Word)));
+    fn lays_wide_leaf_at_word_alignment() {
+        let wide = Packed::of(&[Class::Word, Class::fixed(40)], 32);
+        assert_eq!((wide.size, wide.align), (12, 4));
+        assert_eq!(wide.leaves[1].width, Some(Width::Bits64));
+        assert_eq!((wide.leaves[0].offset, wide.leaves[1].offset), (8, 0));
         let float = Packed::of(&[Class::fixed(64), Class::fixed(16)], 64);
         assert_eq!(float.size, 16);
         assert_eq!(float.leaves[1].width, Some(Width::Bits16));

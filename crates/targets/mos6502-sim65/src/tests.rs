@@ -190,7 +190,7 @@ fn rejects_values_wider_than_16_bits() {
     );
     let refused = TARGET.accepts(&narrow(32)).unwrap_err();
     assert!(
-        refused.contains("requires a single 16-bit word here, but this value needs 32 bits"),
+        refused.contains("holds numbers of up to 16 bits, but this value needs 32 bits"),
         "{refused}"
     );
 }

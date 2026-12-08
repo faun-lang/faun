@@ -390,10 +390,8 @@ impl<H: Host> Machine<'_, H> {
             Class::Cell | Class::Buffer | Class::Word | Class::Address => {
                 Ok(Some(self.config.word_bits))
             }
-            Class::Bounded(_) => match class.width() {
-                Some(bits) if bits <= self.config.word_bits => Ok(Some(bits)),
-                _ => Err(Error::DoesNotFit(class)),
-            },
+            // A target may hold a number wider than its word whole.
+            Class::Bounded(_) => class.width().map(Some).ok_or(Error::DoesNotFit(class)),
         }
     }
 
@@ -1197,7 +1195,12 @@ impl<H: Host> Machine<'_, H> {
     ) -> Result<(), Error> {
         let address = self.address(address, offset)?;
         let value = self.value(value)?;
-        self.fit(Class::Word, &value)?;
+        let class = if width == Width::Bits64 {
+            Class::fixed(64)
+        } else {
+            Class::Word
+        };
+        self.fit(class, &value)?;
         let mut bytes = value.to_bytes_le();
         bytes.resize(self.bytes(width), 0);
         self.counts.stores += 1;

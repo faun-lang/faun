@@ -1157,7 +1157,7 @@ const fn memory_width(width: Width) -> MemoryWidth {
         Width::Byte => MemoryWidth::Byte,
         Width::Bits16 => MemoryWidth::Bits16,
         Width::Bits32 => MemoryWidth::Bits32,
-        Width::Word => MemoryWidth::Word,
+        Width::Bits64 | Width::Word => MemoryWidth::Word,
     }
 }
 

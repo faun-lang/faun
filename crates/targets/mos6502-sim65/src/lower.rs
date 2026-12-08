@@ -122,7 +122,7 @@ fn byte_reads(program: &Program, ops: &[(&Op, &[ValueId])], address: ValueId) ->
         match width {
             Width::Byte => {}
             Width::Bits16 | Width::Word => offsets.push(first.checked_add(1)?),
-            Width::Bits32 => return None,
+            Width::Bits32 | Width::Bits64 => return None,
         }
         Some(())
     };
@@ -4993,7 +4993,9 @@ fn machine_width(width: Width) -> Width {
     match width {
         Width::Byte => Width::Byte,
         Width::Bits16 | Width::Word => Width::Word,
-        Width::Bits32 => unreachable!("nothing is wider than a word, which validation checks"),
+        Width::Bits32 | Width::Bits64 => {
+            unreachable!("nothing is wider than a word, which validation checks")
+        }
     }
 }
 

@@ -1,7 +1,7 @@
 //! Lowers machine IR to a WebAssembly module for WASI. Enter through `lower`.
 //!
 //! Wasm already has `if` and `loop`, so nothing is reconstructed. A word is
-//! an `i32`.
+//! an `i32`, and a number wider than a word is held whole in an `i64`.
 //!
 //! - A transfer pushes every source before it sets any destination, so
 //!   wasm's operand stack performs the parallel move.
@@ -9,9 +9,8 @@
 //!   ever exits with zero imports nothing, and the imports would be most of
 //!   a small module.
 
-use super::{Body, CALL, Code, DROP, END, I32, I32_CONST, Segment};
+use super::{Body, CALL, Code, DROP, END, I32, I32_CONST, I64, Segment};
 use crate::WORD_BITS;
-use crate::doubles::{Doubles, Half};
 use barb::float::{Float, Format, Operation};
 use faun_core::ir::{
     Binary, Class, DataId, Direction, Exit, FunctionId, Offset, Op, Origin, Program, Range,
@@ -56,6 +55,7 @@ const I32_STORE: u8 = 0x36;
 const I32_STORE8: u8 = 0x3A;
 const I32_LOAD16_U: u8 = 0x2F;
 const I32_STORE16: u8 = 0x3B;
+const I64_LOAD: u8 = 0x29;
 const I64_STORE: u8 = 0x37;
 const LOADS: WidthOpcodes = WidthOpcodes {
     byte: I32_LOAD8_U,
@@ -78,10 +78,7 @@ const I32_SHR_U: u8 = 0x76;
 const I64_EXTEND_I32_U: u8 = 0xAD;
 const I32_EQZ: u8 = 0x45;
 const I64_CONST: u8 = 0x42;
-const F64_CONST: u8 = 0x44;
-const I64_OR: u8 = 0x84;
-const I64_SHL: u8 = 0x86;
-const I64_SHR_U: u8 = 0x88;
+const I64_NE: u8 = 0x52;
 const I32_WRAP_I64: u8 = 0xA7;
 const F32_GT: u8 = 0x5E;
 const F64_GT: u8 = 0x64;
@@ -123,6 +120,45 @@ const fn float_opcode(float: Float) -> u8 {
 
 fn bits(class: Class) -> u16 {
     class.bits(WORD_BITS)
+}
+
+/// Every bit of a value, whichever type holds it.
+const ALL_BITS: u16 = 64;
+
+/// The type of local holding a value of a class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum ValueType {
+    I32,
+    I64,
+}
+
+impl ValueType {
+    fn of(class: Class) -> Self {
+        if class.width().is_some_and(|bits| bits > WORD_BITS) {
+            Self::I64
+        } else {
+            Self::I32
+        }
+    }
+
+    const fn code(self) -> u8 {
+        match self {
+            Self::I32 => I32,
+            Self::I64 => I64,
+        }
+    }
+
+    /// The instruction of this type for an `i32` one: the specification
+    /// numbers each `i64` comparison eleven after its `i32` one, and each
+    /// `i64` count or arithmetic instruction eighteen after.
+    const fn opcode(self, i32_opcode: u8) -> u8 {
+        match (self, i32_opcode) {
+            (Self::I32, _) => i32_opcode,
+            (Self::I64, 0x45..=0x4F) => i32_opcode + 0x0B,
+            (Self::I64, 0x67..=0x78) => i32_opcode + 0x12,
+            (Self::I64, _) => panic!("no i64 form of this instruction"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -173,18 +209,8 @@ enum Source {
     Const(u64),
     Addr(DataId),
     Local(u32),
-    /// A word of a binary64 pattern held in the body's `f64` local `local`,
-    /// which is numbered after every `i32` local.
-    Double {
-        local: u32,
-        half: PatternHalf,
-    },
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PatternHalf {
-    Low,
-    High,
+    /// The body's `i64` local `local`, numbered after every `i32` local.
+    Wide(u32),
 }
 
 #[expect(
@@ -234,6 +260,7 @@ pub(crate) fn lower(program: &Program) -> Code {
         reads: Vec::new(),
         sets: Vec::new(),
         returned: None,
+        result_types: Vec::new(),
         is_read: read_anywhere(program),
         bits_read,
         stored_bits: stored_bits(program),
@@ -296,7 +323,7 @@ fn stored(class: Class) -> u16 {
     }
 }
 
-/// Every transfer reads the whole word, because a comparison sees bits that a
+/// Every transfer reads every bit, because a comparison sees bits that a
 /// conversion would have removed. Every reader comes after what it reads,
 /// except a loop's transfer, so one backward pass sees all the others.
 fn low_bits_read(program: &Program, is_bounded: &[bool]) -> Vec<u16> {
@@ -309,7 +336,7 @@ fn low_bits_read(program: &Program, is_bounded: &[bool]) -> Vec<u16> {
         for region in regions_within(program, body) {
             if let Some(terminator) = program.region(region).terminator {
                 for &value in program.values(terminator.values) {
-                    low[value.index()] = WORD_BITS;
+                    low[value.index()] = ALL_BITS;
                 }
             }
         }
@@ -318,7 +345,7 @@ fn low_bits_read(program: &Program, is_bounded: &[bool]) -> Vec<u16> {
     for (op, results) in ops.into_iter().rev() {
         let result_bits_read = results
             .first()
-            .map_or(WORD_BITS, |result| low[result.index()]);
+            .map_or(ALL_BITS, |result| low[result.index()]);
         for OperandRead { value, bits } in
             low_bits_of_operands(program, is_bounded, op, results, result_bits_read)
         {
@@ -362,7 +389,7 @@ fn low_bits_of_operands(
         } => vec![read(value, result_bits_read)],
         _ => program
             .operands(op)
-            .map(|value| read(value, WORD_BITS))
+            .map(|value| read(value, ALL_BITS))
             .collect(),
     }
 }
@@ -421,15 +448,14 @@ struct Frame {
     index: u32,
     /// How many `i32` locals the body was planned, its parameters among them.
     words: u32,
-    /// How many `f64` locals follow them.
-    doubles: u32,
+    /// How many `i64` locals follow them.
+    wides: u32,
 }
 
 struct Plan {
     source: Vec<Source>,
-    held: Doubles,
     locals: u32,
-    doubles: u32,
+    wides: u32,
     iovec_count: usize,
     required_imports: Vec<&'static str>,
     functions: Vec<Option<Frame>>,
@@ -440,9 +466,8 @@ impl Plan {
     fn new(program: &Program) -> Self {
         let mut plan = Self {
             source: vec![Source::Local(0); program.values_count()],
-            held: Doubles::of(program),
             locals: 0,
-            doubles: 0,
+            wides: 0,
             iovec_count: 0,
             required_imports: Vec::new(),
             functions: Vec::new(),
@@ -451,12 +476,17 @@ impl Plan {
         for function in program.functions() {
             let frame = function.body().map(|body| {
                 plan.locals = 0;
-                plan.doubles = 0;
-                plan.plan_region(program, body);
+                plan.wides = 0;
+                // Parameters are the first locals, whatever their types.
+                for &param in program.values(program.region(body).params) {
+                    plan.source[param.index()] = Source::Local(plan.locals);
+                    plan.locals += 1;
+                }
+                plan.plan_ops(program, body);
                 let frame = Frame {
                     index,
                     words: plan.locals,
-                    doubles: plan.doubles,
+                    wides: plan.wides,
                 };
                 index += 1;
                 frame
@@ -499,8 +529,12 @@ impl Plan {
 
     fn plan_region(&mut self, program: &Program, region: RegionId) {
         for &param in program.values(program.region(region).params) {
-            self.give_local(param);
+            self.give_local(program, param);
         }
+        self.plan_ops(program, region);
+    }
+
+    fn plan_ops(&mut self, program: &Program, region: RegionId) {
         for (op, results) in program.walk(region) {
             match *op {
                 Op::Constant { value, .. } => {
@@ -509,7 +543,7 @@ impl Plan {
                 Op::AddressOf(data) => self.source[results[0].index()] = Source::Addr(data),
                 _ => {
                     for &result in results {
-                        self.give_local(result);
+                        self.give_local(program, result);
                     }
                 }
             }
@@ -533,28 +567,15 @@ impl Plan {
         }
     }
 
-    /// The low word of a held pair is defined just before its high word.
-    fn give_local(&mut self, value: ValueId) {
-        self.source[value.index()] = match self.held.half(value) {
-            None => {
+    fn give_local(&mut self, program: &Program, value: ValueId) {
+        self.source[value.index()] = match ValueType::of(program.class(value)) {
+            ValueType::I32 => {
                 self.locals += 1;
                 Source::Local(self.locals - 1)
             }
-            Some(Half::Low { .. }) => {
-                self.doubles += 1;
-                Source::Double {
-                    local: self.doubles - 1,
-                    half: PatternHalf::Low,
-                }
-            }
-            Some(Half::High { low }) => {
-                let Source::Double { local, .. } = self.source[low.index()] else {
-                    panic!("a pair's low word is planned first");
-                };
-                Source::Double {
-                    local,
-                    half: PatternHalf::High,
-                }
+            ValueType::I64 => {
+                self.wides += 1;
+                Source::Wide(self.wides - 1)
             }
         };
     }
@@ -641,6 +662,8 @@ struct Lowering<'a> {
     sets: Vec<u32>,
     /// Nothing after this position is reached.
     returned: Option<usize>,
+    /// What the body being written returns.
+    result_types: Vec<ValueType>,
     is_read: Vec<bool>,
     bits_read: Vec<u16>,
     /// The bits above this count are zero.
@@ -672,7 +695,7 @@ impl Lowering<'_> {
                 .program
                 .outgoing(region)
                 .first()
-                .is_some_and(|&value| self.constant(value) != Some(0));
+                .is_some_and(|&value| self.known(value) != Some(0));
         returns_nonzero_status
             || self.program.ops(region).iter().any(|op| match *op {
                 Op::Call { function, args } => {
@@ -699,7 +722,7 @@ impl Lowering<'_> {
         self.program
             .values(args)
             .first()
-            .is_some_and(|&value| self.constant(value) == Some(0))
+            .is_some_and(|&value| self.known(value) == Some(0))
     }
 
     /// `_start` returns nothing, whatever the signature of the entry says.
@@ -712,6 +735,7 @@ impl Lowering<'_> {
             };
             self.role = FunctionRole::at(id, self.entry);
             self.frame = self.plan.functions[id].expect("a body has a frame");
+            self.result_types = self.types(function.returns.classes());
             self.body = Bytes::default();
             if self.role == FunctionRole::Entry
                 && let Some(cell) = self.arguments
@@ -728,22 +752,29 @@ impl Lowering<'_> {
                 self.body.byte(UNREACHABLE);
             }
 
+            let codes = |types: Vec<ValueType>| types.into_iter().map(ValueType::code).collect();
             let (params, returns) = if self.role == FunctionRole::Entry {
-                (0, 0)
+                (Vec::new(), Vec::new())
             } else {
-                let params = len32(function.params.len());
-                (params, len32(function.returns.classes().len()))
+                let params = self.types(function.params);
+                (codes(params), codes(self.result_types.clone()))
             };
             let FinishedBody { code, named } = self.finish_body();
+            let count = len32(params.len());
             bodies.push(Body {
                 params,
-                locals: named.max(params) - params,
-                doubles: self.frame.doubles,
+                locals: named.max(count) - count,
+                wides: self.frame.wides,
                 returns,
                 code,
             });
         }
         bodies
+    }
+
+    fn types(&self, classes: Range) -> Vec<ValueType> {
+        let classes = self.program.signature(classes).iter();
+        classes.map(|&class| ValueType::of(class)).collect()
     }
 
     fn segments(&self, data_start: u32) -> Vec<Segment> {
@@ -836,48 +867,47 @@ impl Lowering<'_> {
             }
             Op::Constant { .. } | Op::AddressOf(_) => {}
             Op::Binary { op, left, right } => {
+                let at = self.widest(&[*left, *right, results[0]]);
                 let opcode = match op {
                     Binary::Add => I32_ADD,
                     Binary::Sub => I32_SUB,
+                    Binary::Mul => I32_MUL,
                     Binary::And => I32_AND,
                     Binary::Or => I32_OR,
                     Binary::Xor => I32_XOR,
-                    // Preparation passes only distances below the word width.
+                    // Preparation passes only distances below the width.
                     Binary::ShiftUp => I32_SHL,
                     Binary::ShiftDown => I32_SHR_U,
                     Binary::Monus => {
-                        self.monus(*left, *right, results[0]);
+                        self.monus(at, *left, *right, results[0]);
                         return;
                     }
                     Binary::MulHigh => {
                         unreachable!("high-half multiplication requires target support")
                     }
-                    Binary::Mul => {
-                        self.push(*left);
-                        self.push(*right);
-                        self.body.byte(I32_MUL);
-                        self.set(results[0]);
-                        return;
-                    }
                     Binary::Div | Binary::Mod => {
-                        self.divide(*op, *left, *right, results[0]);
+                        self.divide(at, *op, [*left, *right], results[0]);
                         return;
                     }
                 };
-                self.binary(opcode, *left, *right, results[0]);
+                self.push_as(*left, at);
+                self.push_as(*right, at);
+                self.body.byte(at.opcode(opcode));
+                self.set_from(at, results[0]);
             }
             Op::Shift {
                 direction,
                 value,
                 by,
             } => {
-                self.push(*value);
-                self.constant_i32(i32::from(*by));
-                self.body.byte(match direction {
+                let at = self.widest(&[*value, results[0]]);
+                self.push_as(*value, at);
+                self.constant(at, u64::from(*by));
+                self.body.byte(at.opcode(match direction {
                     Direction::Up => I32_SHL,
                     Direction::Down => I32_SHR_U,
-                });
-                self.set(results[0]);
+                }));
+                self.set_from(at, results[0]);
             }
             Op::Count { count, value } => self.bit_count(*count, *value, results[0]),
             Op::Compare {
@@ -885,6 +915,7 @@ impl Lowering<'_> {
                 left,
                 right,
             } => {
+                let at = self.widest(&[*left, *right]);
                 let opcode = match relation {
                     Relation::Equal => I32_EQ,
                     Relation::Less => I32_LT_U,
@@ -900,7 +931,10 @@ impl Lowering<'_> {
                         return;
                     }
                 };
-                self.binary(opcode, *left, *right, results[0]);
+                self.push_as(*left, at);
+                self.push_as(*right, at);
+                self.body.byte(at.opcode(opcode));
+                self.set(results[0]);
             }
             Op::Load {
                 width,
@@ -914,13 +948,14 @@ impl Lowering<'_> {
                 value,
             } => self.store_at(*width, *address, *offset, *value),
             Op::Convert { value } => {
-                self.push(*value);
+                let to = self.type_of(results[0]);
+                self.push_as(*value, to);
                 let kept = bits(self.program.class(results[0]));
                 if kept < self.stored_bits[value.index()]
                     && !self.is_bounded[results[0].index()]
                     && self.bits_read[results[0].index()] > kept
                 {
-                    self.narrow(kept);
+                    self.narrow(to, kept);
                 }
                 self.set(results[0]);
             }
@@ -934,8 +969,13 @@ impl Lowering<'_> {
                     );
                     return;
                 }
-                for &arg in program.values(*args) {
-                    self.push(arg);
+                let callee = program.function(*function);
+                for (&arg, &class) in program
+                    .values(*args)
+                    .iter()
+                    .zip(program.signature(callee.params))
+                {
+                    self.push_as(arg, ValueType::of(class));
                 }
                 let imports = len32(self.imports.len());
                 self.call(
@@ -944,8 +984,9 @@ impl Lowering<'_> {
                             .expect("an internal callee")
                             .index,
                 );
-                for &result in results.iter().rev() {
-                    self.set(result);
+                let returned = program.signature(callee.returns.classes());
+                for (&result, &class) in results.iter().zip(returned).rev() {
+                    self.set_from(ValueType::of(class), result);
                 }
             }
             Op::If {
@@ -961,68 +1002,74 @@ impl Lowering<'_> {
 
     fn load_at(&mut self, width: Width, address: ValueId, offset: Offset, result: ValueId) {
         self.push(address);
-        self.access(width, offset, LOADS);
-        self.set(result);
+        if width == Width::Bits64 {
+            self.access_wide(I64_LOAD, offset);
+            self.set(result);
+        } else {
+            self.access(width, offset, LOADS);
+            self.set_from(ValueType::I32, result);
+        }
     }
 
     fn store_at(&mut self, width: Width, address: ValueId, offset: Offset, value: ValueId) {
         self.push(address);
-        self.push(value);
-        self.access(width, offset, STORES);
-    }
-
-    fn narrow(&mut self, kept: u16) {
-        assert!(kept <= WORD_BITS, "no {kept}-bit form on this target");
-        if kept < WORD_BITS {
-            let mask = (1u32 << kept) - 1;
-            self.constant_i32(mask.cast_signed());
-            self.body.byte(I32_AND);
+        if width == Width::Bits64 {
+            self.push_as(value, ValueType::I64);
+            self.access_wide(I64_STORE, offset);
+        } else {
+            self.push_as(value, ValueType::I32);
+            self.access(width, offset, STORES);
         }
     }
 
-    /// Fixed widths are requirements that a value fits, so arithmetic never
-    /// masks a result.
-    fn binary(&mut self, opcode: u8, left: ValueId, right: ValueId, result: ValueId) {
-        self.push(left);
-        self.push(right);
-        self.body.byte(opcode);
-        self.set(result);
+    fn narrow(&mut self, at: ValueType, kept: u16) {
+        let mask = match at {
+            ValueType::I32 if kept < WORD_BITS => u64::from((1u32 << kept) - 1),
+            ValueType::I64 if kept < 64 => (1u64 << kept) - 1,
+            _ => return,
+        };
+        self.constant(at, mask);
+        self.body.byte(at.opcode(I32_AND));
     }
 
-    fn monus(&mut self, left: ValueId, right: ValueId, result: ValueId) {
-        self.push(left);
-        self.push(right);
-        self.body.byte(I32_SUB);
-        self.constant_i32(0);
-        self.push(left);
-        self.push(right);
-        self.body.byte(I32_GE_U);
+    fn monus(&mut self, at: ValueType, left: ValueId, right: ValueId, result: ValueId) {
+        self.push_as(left, at);
+        self.push_as(right, at);
+        self.body.byte(at.opcode(I32_SUB));
+        self.constant(at, 0);
+        self.push_as(left, at);
+        self.push_as(right, at);
+        self.body.byte(at.opcode(I32_GE_U));
         self.body.byte(SELECT);
-        self.set(result);
+        self.set_from(at, result);
     }
 
     /// WebAssembly traps on a zero divisor. The machine IR's operations are
     /// total.
-    fn divide(&mut self, op: Binary, left: ValueId, right: ValueId, result: ValueId) {
-        self.push(right);
+    fn divide(&mut self, at: ValueType, op: Binary, [left, right]: [ValueId; 2], result: ValueId) {
+        self.push_as(right, at);
+        if at == ValueType::I64 {
+            self.constant(at, 0);
+            self.body.byte(I64_NE);
+        }
         self.body.byte(IF);
-        self.body.byte(0x7F); // The if has one i32 result.
+        self.body.byte(at.code());
         self.open();
-        self.push(left);
-        self.push(right);
-        self.body.byte(if op == Binary::Div {
+        self.push_as(left, at);
+        self.push_as(right, at);
+        self.body.byte(at.opcode(if op == Binary::Div {
             I32_DIV_U
         } else {
             I32_REM_U
-        });
+        }));
         self.body.byte(ELSE);
         if op == Binary::Div {
-            self.constant_i32(0);
+            self.constant(at, 0);
         } else {
-            self.push(left);
+            self.push_as(left, at);
         }
         self.close();
-        self.set(result);
+        self.set_from(at, result);
     }
 
     fn conditional(
@@ -1108,8 +1155,8 @@ impl Lowering<'_> {
                         self.ret();
                     }
                 } else {
-                    for &value in values {
-                        self.push(value);
+                    for (at, &value) in values.iter().enumerate() {
+                        self.push_as(value, self.result_types[at]);
                     }
                     self.ret();
                 }
@@ -1120,7 +1167,7 @@ impl Lowering<'_> {
     /// Exiting `_start` with zero is the same as returning from it. A return
     /// at the end of a body would repeat the `end` that the body ends with.
     fn exit(&mut self, status: ValueId, position: Position) {
-        if self.role == FunctionRole::Entry && self.constant(status) == Some(0) {
+        if self.role == FunctionRole::Entry && self.known(status) == Some(0) {
             if position != Position::EntryEnd {
                 self.ret();
             }
@@ -1155,6 +1202,7 @@ impl Lowering<'_> {
             Width::Byte => 8,
             Width::Bits16 => 16,
             Width::Bits32 | Width::Word => WORD_BITS,
+            Width::Bits64 => unreachable!("a count of arguments is read at a word or less"),
         };
         self.set(result);
     }
@@ -1212,9 +1260,22 @@ impl Lowering<'_> {
             Width::Byte => (opcodes.byte, 0),
             Width::Bits16 => (opcodes.half, 1),
             Width::Bits32 | Width::Word => (opcodes.word, 2),
+            Width::Bits64 => unreachable!("a 64-bit number is loaded and stored apart"),
         };
         self.body.byte(opcode);
         self.body.uleb(align);
+        self.body
+            .uleb(u32::try_from(bytes).expect("a non-negative offset in range"));
+    }
+
+    /// A 64-bit number at four-byte alignment, as a field is laid out.
+    fn access_wide(&mut self, opcode: u8, offset: Offset) {
+        let bytes = match offset {
+            Offset::Bytes(bytes) => bytes,
+            Offset::Words(words) => words * WORD,
+        };
+        self.body.byte(opcode);
+        self.body.uleb(2);
         self.body
             .uleb(u32::try_from(bytes).expect("a non-negative offset in range"));
     }
@@ -1252,8 +1313,9 @@ impl Lowering<'_> {
     }
 
     fn wide_float(&mut self, float: WideFloat, args: &[ValueId], results: &[ValueId]) {
-        for pattern in args.chunks_exact(2) {
-            self.push_double(pattern[0], pattern[1]);
+        for &pattern in args {
+            self.push_as(pattern, ValueType::I64);
+            self.body.byte(F64_REINTERPRET_I64);
         }
         match float {
             WideFloat::Operation(operation) => {
@@ -1261,7 +1323,8 @@ impl Lowering<'_> {
                     operation,
                     format: Format::Binary64,
                 }));
-                self.set_double(results[0]);
+                self.body.byte(I64_REINTERPRET_F64);
+                self.set(results[0]);
             }
             // Not above is true of an unordered pair, as greater is not.
             WideFloat::NotAbove => {
@@ -1272,59 +1335,13 @@ impl Lowering<'_> {
         }
     }
 
-    /// A binary64 pattern from its words, the low one first.
-    fn push_double(&mut self, low: ValueId, high: ValueId) {
-        let sources = (
-            self.plan.source[low.index()],
-            self.plan.source[high.index()],
-        );
-        if let (
-            Source::Double {
-                local,
-                half: PatternHalf::Low,
-            },
-            Source::Double {
-                local: of_high,
-                half: PatternHalf::High,
-            },
-        ) = sources
-            && local == of_high
-        {
-            self.body.byte(LOCAL_GET);
-            self.body.uleb(self.frame.words + local);
-        } else if let (Some(low), Some(high)) = (self.constant(low), self.constant(high)) {
-            self.body.byte(F64_CONST);
-            self.body.bytes(&low.to_le_bytes());
-            self.body.bytes(&high.to_le_bytes());
-        } else {
-            self.push(low);
-            self.body.byte(I64_EXTEND_I32_U);
-            self.push(high);
-            self.body.byte(I64_EXTEND_I32_U);
-            self.body.byte(I64_CONST);
-            self.body.sleb(32);
-            self.body.byte(I64_SHL);
-            self.body.byte(I64_OR);
-            self.body.byte(F64_REINTERPRET_I64);
-        }
-    }
-
-    /// Set the pattern whose low word is `low` from the `f64` on the stack.
-    fn set_double(&mut self, low: ValueId) {
-        let Source::Double { local, .. } = self.plan.source[low.index()] else {
-            panic!("a float routine's result is held whole");
-        };
-        self.body.byte(LOCAL_SET);
-        self.body.uleb(self.frame.words + local);
-    }
-
     /// The result is how many bytes moved, or `-errno`, as a kernel would
     /// return.
     fn stream(&mut self, import: &str, args: &[ValueId], result: ValueId) {
         let index = self.next_iovec;
         self.next_iovec += 1;
         let iovec = IOVECS + IOVEC_LEN * len32(index);
-        if let (Some(base), Some(length)) = (self.constant(args[1]), self.constant(args[2])) {
+        if let (Some(base), Some(length)) = (self.known(args[1]), self.known(args[2])) {
             self.iovecs[index] = Some(Iovec { base, length });
         } else {
             self.store(iovec, args[1]);
@@ -1419,19 +1436,13 @@ impl Lowering<'_> {
             .expect("a clock read imports clock_time_get");
         self.call(clock_time_get);
         self.body.byte(DROP); // The zeros already report the error.
-        for (at, &result) in results.iter().enumerate() {
-            self.constant_i32(NWRITTEN);
-            self.access(
-                Width::Word,
-                Offset::Bytes(4 * len32(at).cast_signed()),
-                LOADS,
-            );
-            self.set(result);
-        }
+        self.constant_i32(NWRITTEN);
+        self.access_wide(I64_LOAD, Offset::Bytes(0));
+        self.set(results[0]);
     }
 
-    /// The deadline is in `args[1]` and `args[2]`, less significant word
-    /// first. Of the one event `poll_oneoff` returns, only its arrival matters.
+    /// The deadline is `args[1]`. Of the one event `poll_oneoff` returns,
+    /// only its arrival matters.
     fn sleep(&mut self, args: &[ValueId], result: ValueId) {
         let at = self.sleep_scratch.expect("a sleep reserves its scratch");
         // The subscription contains no user data, the clock's tag and id,
@@ -1444,8 +1455,9 @@ impl Lowering<'_> {
             self.body.uleb(0);
         }
         self.store(at + 16, args[0]);
-        self.store(at + 24, args[1]);
-        self.store(at + 28, args[2]);
+        self.constant_i32((at + 24).cast_signed());
+        self.push_as(args[1], ValueType::I64);
+        self.access_wide(I64_STORE, Offset::Bytes(0));
         self.constant_i32((at + 40).cast_signed());
         self.constant_i32(SUBSCRIPTION_CLOCK_ABSTIME);
         self.body.byte(I32_STORE);
@@ -1487,71 +1499,83 @@ impl Lowering<'_> {
     /// Every source is pushed before any destination is set, so the wasm
     /// operand stack does the swapping.
     fn transfer(&mut self, sources: &[ValueId], destinations: &[ValueId]) {
-        let half = |lowering: &Self, value: ValueId| match lowering.plan.source[value.index()] {
-            Source::Double { half, .. } => Some(half),
-            _ => None,
-        };
-        let mut at = 0;
-        while at < sources.len() {
-            if half(self, destinations[at]) == Some(PatternHalf::Low) {
-                self.push_double(sources[at], sources[at + 1]);
-                at += 2;
-            } else {
-                self.push(sources[at]);
-                at += 1;
-            }
+        for (&source, &destination) in sources.iter().zip(destinations) {
+            let at = self.type_of(destination);
+            self.push_as(source, at);
         }
         for &destination in destinations.iter().rev() {
-            match half(self, destination) {
-                None => self.set(destination),
-                Some(PatternHalf::Low) => self.set_double(destination),
-                Some(PatternHalf::High) => {}
-            }
+            self.set(destination);
         }
+    }
+
+    fn type_of(&self, value: ValueId) -> ValueType {
+        ValueType::of(self.program.class(value))
+    }
+
+    /// The type an instruction on `values` computes at: `i64` where any is
+    /// held in one.
+    fn widest(&self, values: &[ValueId]) -> ValueType {
+        values
+            .iter()
+            .map(|&value| self.type_of(value))
+            .max()
+            .unwrap_or(ValueType::I32)
+    }
+
+    /// `value` as `at`: a word read at 64 bits is zero-extended, and a wider
+    /// number read at 32 bits is its low word.
+    fn push_as(&mut self, value: ValueId, at: ValueType) {
+        if let Source::Const(number) = self.plan.source[value.index()] {
+            return self.constant(at, number);
+        }
+        self.push(value);
+        match (self.type_of(value), at) {
+            (ValueType::I32, ValueType::I64) => self.body.byte(I64_EXTEND_I32_U),
+            (ValueType::I64, ValueType::I32) => self.body.byte(I32_WRAP_I64),
+            _ => {}
+        }
+    }
+
+    /// Set `value` from what an instruction computed at `at`, which fits it.
+    fn set_from(&mut self, at: ValueType, value: ValueId) {
+        match (at, self.type_of(value)) {
+            (ValueType::I64, ValueType::I32) => self.body.byte(I32_WRAP_I64),
+            (ValueType::I32, ValueType::I64) => self.body.byte(I64_EXTEND_I32_U),
+            _ => {}
+        }
+        self.set(value);
     }
 
     fn push(&mut self, value: ValueId) {
-        match self.plan.source[value.index()] {
-            Source::Const(value) => {
-                let narrow = u32::try_from(value).expect("the value must fit in a target word");
-                self.constant_i32(narrow.cast_signed());
-            }
+        let index = match self.plan.source[value.index()] {
+            Source::Const(number) => return self.constant(self.type_of(value), number),
             Source::Addr(data) => {
                 let address = self.address(data);
-                self.constant_i32(address.cast_signed());
+                return self.constant_i32(address.cast_signed());
             }
-            Source::Double { local, half } => {
-                self.body.byte(LOCAL_GET);
-                self.body.uleb(self.frame.words + local);
-                self.body.byte(I64_REINTERPRET_F64);
-                if half == PatternHalf::High {
-                    self.body.byte(I64_CONST);
-                    self.body.sleb(32);
-                    self.body.byte(I64_SHR_U);
-                }
-                self.body.byte(I32_WRAP_I64);
-            }
-            Source::Local(index) => {
-                // The value set by the instruction just written would still
-                // be on the stack if the set had left it there.
-                if let Some(set) = self.last_set
-                    && set.end == self.body.len()
-                    && set.local == index
-                {
-                    self.last_set = None;
-                    self.kept.push(set);
-                    return;
-                }
-                tally(&mut self.reads, index);
-                self.body.byte(LOCAL_GET);
-                self.body.uleb(index);
-            }
+            Source::Local(index) => index,
+            Source::Wide(local) => self.frame.words + local,
+        };
+        // The value set by the instruction just written would still be on
+        // the stack if the set had left it there.
+        if let Some(set) = self.last_set
+            && set.end == self.body.len()
+            && set.local == index
+        {
+            self.last_set = None;
+            self.kept.push(set);
+            return;
         }
+        tally(&mut self.reads, index);
+        self.body.byte(LOCAL_GET);
+        self.body.uleb(index);
     }
 
     fn set(&mut self, value: ValueId) {
-        let Source::Local(index) = self.plan.source[value.index()] else {
-            panic!("a computed value needs a local");
+        let index = match self.plan.source[value.index()] {
+            Source::Local(index) => index,
+            Source::Wide(local) => self.frame.words + local,
+            Source::Const(_) | Source::Addr(_) => panic!("a computed value needs a local"),
         };
         let start = self.body.len();
         tally(&mut self.sets, index);
@@ -1589,8 +1613,8 @@ impl Lowering<'_> {
                     || self.sets.get(at).copied().unwrap_or(0) > 0
             })
             .map_or(0, |at| len32(at + 1));
-        // The `f64` locals are numbered after every planned `i32` one.
-        let named = if self.frame.doubles > 0 {
+        // The `i64` locals are numbered after every planned `i32` one.
+        let named = if self.frame.wides > 0 {
             self.frame.words
         } else {
             named
@@ -1610,13 +1634,13 @@ impl Lowering<'_> {
         self.body.uleb(0);
     }
 
-    fn constant(&self, value: ValueId) -> Option<u32> {
+    fn known(&self, value: ValueId) -> Option<u32> {
         match self.plan.source[value.index()] {
             Source::Const(value) => {
                 Some(u32::try_from(value).expect("the value must fit in a target word"))
             }
             Source::Addr(data) => Some(self.address(data)),
-            Source::Local(_) | Source::Double { .. } => None,
+            Source::Local(_) | Source::Wide(_) => None,
         }
     }
 
@@ -1669,6 +1693,20 @@ impl Lowering<'_> {
     fn constant_i32(&mut self, value: i32) {
         self.body.byte(I32_CONST);
         self.body.sleb(value);
+    }
+
+    /// `number` at `at`: at 32 bits, its low word.
+    fn constant(&mut self, at: ValueType, number: u64) {
+        match at {
+            ValueType::I32 => {
+                let low = u32::try_from(number & 0xFFFF_FFFF).expect("a low word");
+                self.constant_i32(low.cast_signed());
+            }
+            ValueType::I64 => {
+                self.body.byte(I64_CONST);
+                self.body.sleb64(number.cast_signed());
+            }
+        }
     }
 
     fn import(&self, name: &str) -> Option<u32> {

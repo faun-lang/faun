@@ -17,10 +17,13 @@
 //!
 //! A routine passed or answering a number wider than a word is passed or
 //! answers it as words, the least significant first, as anything else here
-//! holds one: a 64-bit clock reading on a 32-bit machine is two words,
-//! which its target fills, and a deadline to sleep until is two, which its
-//! target reads. The logical entry is passed what fits its word, so what a
-//! target hands it is never split.
+//! holds one: a 64-bit clock reading on the 32-bit Thumb is two words,
+//! which its target fills. The logical entry is passed what fits its word,
+//! so what a target hands it is never split.
+//!
+//! A target may hold a number wider than its word whole, as wasm32 holds
+//! 64 bits in an `i64`. Such a number is split nowhere, but is converted to
+//! and from a natural as its words, since a natural is made of words.
 
 use super::{BufferMove, BufferPosition, BufferSlice};
 use num_bigint::BigUint;
@@ -41,23 +44,27 @@ const W: Class = Class::Word;
 /// `sort` probes than it does through a natural.
 const LONGEST_DIVIDED_BY_BITS: u16 = 16;
 
-/// Rebuild `source` so that nothing is held wider than a word of
-/// `word_bits`. A program with nothing that wide is returned as it stands.
+/// Rebuild `source` so that nothing is held wider than `widest_bits`, as
+/// words of `word_bits`. A program with nothing wider than a word is
+/// returned as it stands.
 ///
 /// # Panics
 /// If `source` was lowered for another word.
 #[must_use]
-pub fn split(source: &Program, word_bits: u16) -> Program {
-    let mut split = words_of(source, word_bits);
+pub fn split(source: &Program, word_bits: u16, widest_bits: u16) -> Program {
+    let mut split = words_of(source, word_bits, widest_bits);
     split
         .bind_word(super::WordWidth::new(word_bits))
         .unwrap_or_else(|error| panic!("split for another target: {error}"));
     split
 }
 
-fn words_of(source: &Program, word_bits: u16) -> Program {
-    let widths = Widths { word_bits };
-    let wide = |class: &Class| widths.words(*class) > 1;
+fn words_of(source: &Program, word_bits: u16, widest_bits: u16) -> Program {
+    let widths = Widths {
+        word_bits,
+        widest_bits,
+    };
+    let wide = |class: &Class| widths.pieces(*class) > 1;
     // A list can be of a shape wider than a word while every value put in
     // it is one word.
     let wide_shape = || {
@@ -80,16 +87,27 @@ fn words_of(source: &Program, word_bits: u16) -> Program {
     rewrite::rebuild_declared(source, declared, &mut pass)
 }
 
-/// How many words a target of `word_bits` holds each class in.
+/// How many words a target of `word_bits`, holding numbers of up to
+/// `widest_bits` whole, holds each class in.
 #[derive(Clone, Copy)]
 struct Widths {
     word_bits: u16,
+    widest_bits: u16,
 }
 
 impl Widths {
-    /// One, but for a fixed width wider than a word: as many words as it
-    /// needs.
+    /// One, but for a fixed width wider than the widest held whole: as
+    /// many words as it needs.
     fn words(self, class: Class) -> usize {
+        if self.is_held_whole(class) {
+            1
+        } else {
+            self.pieces(class)
+        }
+    }
+
+    /// How many words a number of `class` is made of, held whole or not.
+    fn pieces(self, class: Class) -> usize {
         match class {
             Class::Bounded(_) => class
                 .width()
@@ -97,6 +115,14 @@ impl Widths {
                 .map_or(1, |bits| usize::from(bits.div_ceil(self.word_bits))),
             _ => 1,
         }
+    }
+
+    /// Whether `class` is wider than a word and held whole all the same.
+    fn is_held_whole(self, class: Class) -> bool {
+        matches!(class, Class::Bounded(_))
+            && class
+                .width()
+                .is_some_and(|bits| bits > self.word_bits && bits <= self.widest_bits)
     }
 
     /// `classes`, each wide one as its words.
@@ -289,7 +315,11 @@ impl Split {
     ) -> Vec<ValueId> {
         let mut words = self.wide[old.index()].clone().unwrap_or_else(|| {
             let value = rebuild.value(old);
-            let word = if b.class(value) == W {
+            let class = b.class(value);
+            if self.widths.is_held_whole(class) {
+                return self.taken_apart(b, value);
+            }
+            let word = if class == W {
                 value
             } else {
                 b.convert(W, value)
@@ -379,14 +409,49 @@ impl Split {
         words
     }
 
-    /// Words, as a value of `class`: its words where it is wide, and
-    /// otherwise the lowest, which is all of it.
+    /// Words, as a value of `class`: its words where it is wide, them put
+    /// together where it is held whole, and otherwise the lowest, which is
+    /// all of it.
     fn result(&self, b: &mut Builder, words: &[ValueId], class: Class) -> Vec<ValueId> {
+        if self.widths.is_held_whole(class) {
+            return vec![self.put_together(b, words, class)];
+        }
         match self.widths.words(class) {
             1 if class == W => vec![words[0]],
             1 => vec![b.convert(class, words[0])],
             n => words[..n].to_vec(),
         }
+    }
+
+    /// The words of a number held whole, least significant first. Each is
+    /// read at a word's width first, which says that the bits above go.
+    fn taken_apart(&self, b: &mut Builder, value: ValueId) -> Vec<ValueId> {
+        let class = b.class(value);
+        (0..self.widths.pieces(class))
+            .map(|at| {
+                let by = self.word_bits() * u16::try_from(at).expect("few words");
+                let moved = if by == 0 {
+                    value
+                } else {
+                    b.shift(class, Direction::Down, value, by)
+                };
+                let word = b.convert(Class::fixed(self.word_bits()), moved);
+                b.convert(W, word)
+            })
+            .collect()
+    }
+
+    /// `words`, least significant first, as one number of `class`.
+    fn put_together(&self, b: &mut Builder, words: &[ValueId], class: Class) -> ValueId {
+        let pieces = &words[..self.widths.pieces(class)];
+        let mut whole = b.convert(class, pieces[0]);
+        for (at, &word) in pieces.iter().enumerate().skip(1) {
+            let by = self.word_bits() * u16::try_from(at).expect("few words");
+            let word = b.convert(class, word);
+            let moved = b.shift(class, Direction::Up, word, by);
+            whole = b.binary_at(class, Binary::Or, whole, moved);
+        }
+        whole
     }
 
     fn binary(
@@ -746,9 +811,9 @@ impl Split {
         class: Class,
     ) -> Vec<ValueId> {
         let from = rebuild.source().class(value);
-        let own = self.widths.words(class);
+        let own = self.widths.pieces(class);
         if class == Class::Natural {
-            let n = self.widths.words(from);
+            let n = self.widths.pieces(from);
             let words = self.words(rebuild, b, value, n);
             return vec![self.natural(b, &words)];
         }
@@ -1023,7 +1088,11 @@ impl Split {
                 let n = self.widths.words(source.class(results[0]));
                 self.constant(b, value, n)
             }
-            Op::Convert { value } if wide_result || self.wide(rebuild, value) => {
+            Op::Convert { value }
+                if wide_result
+                    || self.wide(rebuild, value)
+                    || self.converts_held_natural(source.class(value), result_class) =>
+            {
                 let class = result_class.expect("a conversion must have a result class");
                 self.convert(rebuild, b, value, class)
             }
@@ -1050,6 +1119,16 @@ impl Split {
             }
             _ => return None,
         })
+    }
+
+    /// Whether a conversion is between a natural and a number held whole
+    /// wider than a word, which a natural's runtime cannot read or answer.
+    fn converts_held_natural(&self, from: Class, to: Option<Class>) -> bool {
+        let to = to.expect("a conversion must have a result class");
+        match (from, to) {
+            (Class::Natural, other) | (other, Class::Natural) => self.widths.is_held_whole(other),
+            _ => false,
+        }
     }
 
     /// Whether a call is rebuilt in words: every call to a defined

@@ -1,7 +1,6 @@
 //! `lower` decides what `_start` does and how linear memory is laid out.
 //! `module` wraps that in the sections that make up a wasm file.
 
-mod doubles;
 mod lower;
 mod module;
 #[cfg(test)]
@@ -15,7 +14,6 @@ use faun_core::targets::{Target, write_image};
 
 const I32: u8 = 0x7F;
 const I64: u8 = 0x7E;
-const F64: u8 = 0x7C;
 const FUNC_TYPE: u8 = 0x60;
 const I32_CONST: u8 = 0x41;
 const CALL: u8 = 0x10;
@@ -38,6 +36,11 @@ impl Target for Wasm32Wasi {
 
     fn word(&self) -> u16 {
         WORD_BITS
+    }
+
+    /// WebAssembly has 64-bit locals and arithmetic beside 32-bit addresses.
+    fn widest(&self) -> u16 {
+        64
     }
 
     fn provides(&self, routine: &str) -> bool {
@@ -78,10 +81,11 @@ struct Segment {
 
 /// The instructions exclude the local declarations and the trailing `end`.
 struct Body {
-    params: u32,
+    /// The type of each parameter, and of each result.
+    params: Vec<u8>,
+    returns: Vec<u8>,
     locals: u32,
-    /// `f64` locals, numbered after the `i32` ones.
-    doubles: u32,
-    returns: u32,
+    /// `i64` locals, numbered after the `i32` ones.
+    wides: u32,
     code: Vec<u8>,
 }
