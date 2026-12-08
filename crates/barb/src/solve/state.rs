@@ -124,6 +124,16 @@ impl Shape {
         *self = next;
         grew
     }
+
+    /// Take in every way `other` says the value is made. Answers whether
+    /// anything grew.
+    pub(super) fn join(&mut self, other: &Self) -> bool {
+        match other {
+            Self::Unseen => false,
+            Self::Seen(record) => self.take(Some(record), None),
+            Self::Unknown => self.take(None, None),
+        }
+    }
 }
 
 /// What a value was built as, every way it is made: each constructor, with

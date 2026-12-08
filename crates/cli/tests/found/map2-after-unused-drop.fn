@@ -1,0 +1,29 @@
+# With Barb's schedule skipped, the sum of a map2 of one element was
+# printed as 0: the range analysis lost what main passed map2, as in
+# map2-of-a-helper-list.
+package {}
+
+import std.host {Host}
+import std {Succ}
+
+Fault = [Bad, Worse(Nat)]
+
+h0 : (List(Result(U16, Fault)), Nat) -> Nat
+h0([], a13) -> a13
+h0([h1, *t2], a3) -> h0(t2, (a3 is (
+    19 then List.range(1).map(|x5| 0)
+    m4 then List.range(2)
+  )).get(0).ok_or(a3))
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  v66 = [List.repeat(0, 0), *(
+    b79 = U8.of_nat(h0(List.repeat(Ok(U16.wrap(0)), 8), 0))
+    List.repeat(List.repeat(0, 0), 0)
+  ).drop(h0(List.repeat(Ok(U16.wrap(0)), 0), n))]
+  v124 = List.range(1).map(|x126| U32.wrap(1)).map2(List.repeat(A0, n), |x127, x128| x127).sum()
+  p2 = v124
+  host.println!("${p2}")
+  host.exit!(0)
+)
