@@ -27,7 +27,10 @@ pub(super) struct Cost {
 impl Cost {
     fn of(program: &Program, counts: &Counts) -> Self {
         Self {
-            allocations: counts.calls_to(program, "nat.allocate"),
+            // A run of cells is a block, but not one a cell asks for.
+            allocations: counts.calls_to(program, "nat.allocate")
+                + counts.calls_to(program, "cell.take")
+                - counts.calls_to(program, "cell.run"),
             retains: counts.calls_to(program, "nat.retain"),
             releases: counts.calls_to(program, "cell.release")
                 + counts.calls_to(program, "nat.release"),

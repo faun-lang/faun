@@ -44,10 +44,10 @@ pub(super) fn live_objects(p: &Program, result: &Evaluation, config: Config) -> 
         result.returned().is_some(),
         "unexpected runtime exhaustion: {result:?}"
     );
-    heap_blocks(p, &result.globals, config)
-        .iter()
-        .filter(|block| block.references != 0)
-        .count()
+    let Heap::Globals { .. } = config.heap else {
+        panic!("only a heap in the globals can be read");
+    };
+    super::natural::live_objects(p, result).expect("a heap whose blocks can be walked")
 }
 
 pub(super) struct HeapBlock {

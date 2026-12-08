@@ -438,6 +438,13 @@ impl Pass<'_> {
         let header = self.shapes.header;
         let Built { tag, shape } = constructor.built;
         let fields = self.shapes.packed(shape).size;
+        if let Some(runs) = &self.shapes.runs {
+            let size = runs.size_of(self.shapes.packed(shape));
+            return NewBlock {
+                at: runs.allocate(b, size),
+                header: Written::Yes,
+            };
+        }
         if let Some(shared) = header.shared(fields, tag, constructor.variant)
             && let Some(blocks) = self.library.shared_cell.or_else(|| {
                 assert!(
@@ -967,7 +974,7 @@ impl Pass<'_> {
             &[],
             |b| {
                 self.empty_destructured_cell(b, cell, shape, claimed);
-                b.call(self.library.release, &[object]);
+                self.free_block(b, object, cell);
                 b.yield_(&[]);
             },
             |b| {
@@ -1088,12 +1095,82 @@ impl Pass<'_> {
     /// Free the blocks kept for a cell this region turned out not to build.
     fn free_unused(&self, b: &mut Builder, region: RegionId) {
         for site in self.reuse.unused.get(&region).into_iter().flatten() {
-            let at = self.blocks.borrow()[site].at;
+            let Block { cell, at } = self.blocks.borrow()[site];
             b.when(at, |b| {
                 let object = b.convert(Class::Address, at);
-                b.call(self.library.release, &[object]);
+                self.free_block(b, object, cell);
             });
         }
+    }
+
+    /// Free the block at `object` of `cell`, held once, whose fields'
+    /// claims are gone. Kept in runs, it goes back to its size's: the size
+    /// of the shapes its family builds it as, with its tag where that is
+    /// known, and otherwise as its tag says.
+    fn free_block(&self, b: &mut Builder, object: ValueId, cell: ValueId) {
+        let Some(runs) = &self.shapes.runs else {
+            b.call(self.library.release, &[object]);
+            return;
+        };
+        let Some(family) = self.families.find(cell) else {
+            return;
+        };
+        let known = self.tags.borrow().of_cell.get(&cell).copied();
+        let mut sizes: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        for built in self.families.built(family) {
+            if known.is_some_and(|tag| tag != built.tag) {
+                continue;
+            }
+            let size = runs.size_of(self.shapes.packed(built.shape));
+            let variant = self.families.variant(family, built);
+            let code = self.shapes.header.code(built.tag, variant);
+            sizes
+                .entry(size)
+                .or_default()
+                .push(code.expect("cells in runs hold their tags in their addresses"));
+        }
+        let value = self.value(cell);
+        let sizes: Vec<(u64, Vec<u64>)> = sizes.into_iter().collect();
+        Self::free_by_code(b, runs, (object, value), &sizes, self.shapes.header);
+    }
+
+    /// Free the block at `object` of the cell `value` to the first size
+    /// of `sizes` whose codes hold the cell's; the last is not tested.
+    fn free_by_code(
+        b: &mut Builder,
+        runs: &crate::ir::cell::Runs,
+        (object, value): (ValueId, ValueId),
+        sizes: &[(u64, Vec<u64>)],
+        header: crate::ir::cell::Header,
+    ) {
+        let Some(((size, codes), rest)) = sizes.split_first() else {
+            return;
+        };
+        if rest.is_empty() {
+            return runs.free(b, object, *size);
+        }
+        let code = header.code_of_value(b, value);
+        let mut each = codes.iter().map(|&expected| {
+            let expected = b.constant(Class::Word, expected);
+            b.compare(Relation::Equal, code, expected)
+        });
+        let first = each.next().expect("a size has a shape");
+        let rest_tests: Vec<ValueId> = each.collect();
+        let is = rest_tests
+            .into_iter()
+            .fold(first, |either, is| b.binary(Binary::Or, either, is));
+        b.if_(
+            is,
+            &[],
+            |b| {
+                runs.free(b, object, *size);
+                b.yield_(&[]);
+            },
+            |b| {
+                Self::free_by_code(b, runs, (object, value), rest, header);
+                b.yield_(&[]);
+            },
+        );
     }
 
     fn held_once(b: &mut Builder, object: ValueId) -> ValueId {

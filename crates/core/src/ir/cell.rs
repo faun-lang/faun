@@ -15,9 +15,11 @@ mod family;
 #[cfg(test)]
 mod family_tests;
 mod release;
+mod runs;
 pub(super) use codes::Codes;
 pub(super) use family::{Built, Families, Family};
 pub(super) use release::Releases;
+pub(super) use runs::Runs;
 
 use super::natural::{
     CellBlocks, Counted, Counting, Helper, Library as NaturalLibrary, SizeWord, block_bytes,
@@ -271,6 +273,14 @@ impl Header {
         let code = b.binary(Binary::And, all, low);
         let code = b.binary(Binary::And, at, code);
         b.binary(Binary::Sub, at, code)
+    }
+
+    /// The low bits of the cell `value`'s address: its tag and variant
+    /// where the address holds them.
+    pub(super) fn code_of_value(self, b: &mut Builder<'_>, value: ValueId) -> ValueId {
+        let at = b.convert(W, value);
+        let mask = number(b, (1 << address_bits(self.word_bits)) - 1);
+        b.binary(Binary::And, at, mask)
     }
 
     /// The code in the address of a cell of `tag` and `variant`, where
@@ -798,6 +808,8 @@ pub(super) struct Cells<'a> {
     pub header: Header,
     pub families: &'a Families,
     pub codes: &'a Codes,
+    /// Where the program keeps its counted cells in runs of one size.
+    pub runs: Option<&'a Runs>,
     pub packed: &'a [Packed],
 }
 
