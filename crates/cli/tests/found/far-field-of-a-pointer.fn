@@ -1,0 +1,14 @@
+# The last of 64 strings lies further into its list than the 255 bytes
+# the 6502's index register reaches past a pointer, and the build
+# panicked (fuzzer seeds 5509, 6424, 9039, 22837, 23064 and 26955).
+package {}
+
+import std.host {Host}
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  t = List.repeat("abcdefghijklmnopqrstuvwxyz abcdef", 64).last().ok_or("ab")
+  host.println!("${t}")
+  host.exit!(0)
+)
