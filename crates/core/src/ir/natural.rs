@@ -421,7 +421,15 @@ impl Library {
                 Inline::Add => {
                     let sum = add(b, x, y);
                     let outside = lt(b, sum, x);
-                    let out = b.if_(outside, &[A], called, |b| {
+                    // Taking `c` back from the sum frees its register at the
+                    // sum, where a target can then add in place.
+                    let carried = |b: &mut Builder<'_>| {
+                        let c = sub(b, sum, x);
+                        let c = b.convert(A, c);
+                        let out = b.call_one(helper, &[a, c]);
+                        b.yield_(&[out]);
+                    };
+                    let out = b.if_(outside, &[A], carried, |b| {
                         let encoded = b.convert(A, sum);
                         b.yield_(&[encoded]);
                     })[0];

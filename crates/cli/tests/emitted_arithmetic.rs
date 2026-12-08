@@ -147,3 +147,17 @@ fn natural_sum_releases_what_it_consumed_only_where_it_called() {
         "{total:?}"
     );
 }
+
+/// Where a sum of small naturals overflows, the number added is taken back
+/// from the sum, so nothing reads it past the sum, which a target can then
+/// write in its place.
+#[test]
+fn natural_sum_overflowing_takes_back_what_was_added() {
+    let emitted = summed();
+    let total = emitted.function("total");
+    assert_eq!(
+        total.count_within("call nat.add(", " = Sub "),
+        1,
+        "{total:?}"
+    );
+}
