@@ -128,3 +128,24 @@ fn computes_remainder_of_narrow_numbers_from_a_quotient_held_as_a_word() {
     let result = checked(&p);
     assert_eq!(divisions(&result), 1);
 }
+
+/// The product of the quotient and the divisor is zero where the divisor
+/// is above the dividend, below the dividend's least.
+#[test]
+fn takes_a_product_below_the_dividends_least() {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let at_least_one = Class::Bounded(barb::Bounds {
+            low: 1,
+            high: Some(1000),
+        });
+        let dividend = b.constant(at_least_one, 1);
+        let divisor = b.constant(at_least_one.down_to_zero(), 10);
+        let quotient = b.binary_at(at_least_one.down_to_zero(), Binary::Div, dividend, divisor);
+        let remainder = b.binary_at(at_least_one, Binary::Mod, dividend, divisor);
+        let sum = b.binary_at(Class::fixed(16), Binary::Add, quotient, remainder);
+        b.ret(&[sum]);
+    });
+    let result = checked(&p);
+    assert_eq!(divisions(&result), 1);
+}

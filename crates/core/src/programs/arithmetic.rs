@@ -59,22 +59,7 @@ pub fn cases(bits: u16, op: Binary, pairs: &[(u64, u64)]) -> Program {
     program.define(main, |b, _| {
         let mut passed = b.constant(Class::Word, 0);
         for &(left, right) in pairs {
-            let expected = match op {
-                Binary::Mul => left.checked_mul(right).expect("a fitting product"),
-                Binary::MulHigh => {
-                    u64::try_from((u128::from(left) * u128::from(right)) >> 64).expect("a word")
-                }
-                Binary::Div => left.checked_div(right).unwrap_or(0),
-                Binary::Mod => left.checked_rem(right).unwrap_or(left),
-                Binary::Add => left.checked_add(right).expect("a fitting sum"),
-                Binary::Sub => left.checked_sub(right).expect("a guarded subtraction"),
-                Binary::Monus => left.saturating_sub(right),
-                Binary::And => left & right,
-                Binary::Or => left | right,
-                Binary::Xor => left ^ right,
-                Binary::ShiftUp => left << right,
-                Binary::ShiftDown => left.checked_shr(u32::try_from(right).unwrap()).unwrap_or(0),
-            };
+            let expected = expected(op, left, right);
             let args = [left, right, expected].map(|value| b.constant(class, value));
             let result = b.call_one(check, &args);
             passed = b.binary(Binary::Add, passed, result);
@@ -87,6 +72,29 @@ pub fn cases(bits: u16, op: Binary, pairs: &[(u64, u64)]) -> Program {
         b.ret(&[failures]);
     });
     program
+}
+
+/// What `op` answers for `left` and `right`.
+fn expected(op: Binary, left: u64, right: u64) -> u64 {
+    match op {
+        Binary::Mul => left.checked_mul(right).expect("a fitting product"),
+        Binary::MulHigh => {
+            u64::try_from((u128::from(left) * u128::from(right)) >> 64).expect("a word")
+        }
+        Binary::Div => left.checked_div(right).unwrap_or(0),
+        Binary::Mod => left.checked_rem(right).unwrap_or(left),
+        Binary::Add => left.checked_add(right).expect("a fitting sum"),
+        Binary::Sub => left.checked_sub(right).expect("a guarded subtraction"),
+        Binary::Monus => left.saturating_sub(right),
+        Binary::And => left & right,
+        Binary::Or => left | right,
+        Binary::Xor => left ^ right,
+        Binary::ShiftUp => left << right,
+        Binary::ShiftDown => u32::try_from(right)
+            .ok()
+            .and_then(|by| left.checked_shr(by))
+            .unwrap_or(0),
+    }
 }
 
 /// Runtime byte products observed only after reduction modulo 256.

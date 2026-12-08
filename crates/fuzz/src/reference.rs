@@ -235,7 +235,6 @@ fn evaluated(barb: barb::Program, schedule: Schedule, size: u64, limits: Limits)
     let config = evaluate::Config {
         word_bits: target.word(),
         fuel: limits.fuel,
-        fit: evaluate::Fit::Width,
         ..evaluate::Config::default()
     };
     match evaluate::evaluate(&prepared, prepared.entry(), &[], config, &mut streams) {
@@ -332,5 +331,48 @@ impl Host for Streams {
             _ => return Err(Error::Host(name.to_owned())),
         };
         Ok(HostResult::Return(vec![BigUint::from(result)]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Evaluated, Limits, Schedule, lower, prepare, run};
+    use crate::oracle::Observation;
+
+    /// Every interpreter reads a value only within its class, and packing
+    /// reads the field a known `Err(Bad)` lacks beside an `Ok(True)`.
+    #[test]
+    fn reads_a_field_a_known_constructor_lacks() {
+        prepare();
+        let source = std::env::temp_dir().join(format!("faun-lacks-{}.fn", std::process::id()));
+        std::fs::write(
+            &source,
+            "package {}
+
+             import std.host {Host}
+
+             Fault = [Bad, Worse(Nat)]
+
+             main! : Host => []
+             main!(host) -> (
+               all = [Ok(True), *List.repeat(Err(Bad), host.args.len())]
+               host.exit!(U8.wrap(all.fold(0, |count, x| count + 1)))
+             )",
+        )
+        .unwrap();
+        let lowered = lower(&source);
+        let _ = std::fs::remove_file(&source);
+        let lowered = lowered.unwrap_or_else(|observation| panic!("{observation}"));
+        let limits = Limits {
+            fuel: 10_000_000,
+            output: Limits::OUTPUT,
+        };
+        for schedule in [Schedule::Skipped, Schedule::Run, Schedule::RunAt32] {
+            let Evaluated { observation, .. } = run(&lowered, schedule, 1, limits);
+            assert!(
+                matches!(observation, Observation::Ran { status: 3, .. }),
+                "{schedule:?}: {observation}"
+            );
+        }
     }
 }

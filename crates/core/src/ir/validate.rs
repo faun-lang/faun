@@ -635,10 +635,15 @@ impl Checker<'_> {
             } => self.monus(left, right, results)?,
             // The shift count need not have the value's class.
             Op::Binary {
-                op: Binary::ShiftUp | Binary::ShiftDown,
+                op: op @ (Binary::ShiftUp | Binary::ShiftDown),
                 left,
                 right,
-            } => self.shifted(left, right, results)?,
+            } => {
+                self.shifted(left, right, results)?;
+                if op == Binary::ShiftDown {
+                    self.shifted_down_within(right, results)?;
+                }
+            }
             Op::Binary {
                 op: Binary::Div | Binary::Mod,
                 left,
@@ -810,6 +815,29 @@ impl Checker<'_> {
             return Err("a shift is of a number, by a number".into());
         }
         self.require(value, result_class)
+    }
+
+    /// A machine shifts down by a count modulo the width it holds the value
+    /// in, where the IR answers zero, so once a program is laid out for one,
+    /// a count read at run time is below that width; `expand_shifts` makes it
+    /// so.
+    fn shifted_down_within(&self, by: ValueId, results: &[ValueId]) -> Result<(), String> {
+        let class = self.program.class(results[0]);
+        let Some(layout) = self.program.layout else {
+            return Ok(());
+        };
+        if class == Class::Natural {
+            return Ok(());
+        }
+        let word = layout.word_bits;
+        let held = class.width().unwrap_or(word).div_ceil(word).max(1) * word;
+        let most = self.read(by)?.facts().and_then(|facts| facts.high);
+        if most.is_none_or(|most| most >= u64::from(held)) {
+            return Err(format!(
+                "a shift down by a count that may reach the {held} bits it is held in"
+            ));
+        }
+        Ok(())
     }
 
     fn binary(&self, left: ValueId, right: ValueId, results: &[ValueId]) -> Result<(), String> {
