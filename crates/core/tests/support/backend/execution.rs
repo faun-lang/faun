@@ -1,6 +1,6 @@
 use super::faun_core::targets::Target as _;
 use super::{
-    Binary, Class, Directory, Op, Program, TARGET, ValueId, execute_among, execute_counts,
+    Binary, Class, Directory, Op, Program, TARGET, ValueId, execute, execute_among, execute_counts,
     execute_with_input, faun, programs, read, status,
 };
 
@@ -417,7 +417,11 @@ fn reads_list_length_without_traversal() {
 #[test]
 fn packs_values_across_wide_boundaries() {
     use programs::abi::{self, Transfer};
-    let mut programs = vec![abi::function(7, 3), abi::function(5, 2)];
+    let mut programs = vec![
+        abi::function(7, 3),
+        abi::function(5, 2),
+        abi::zero_width_arguments(),
+    ];
     for kind in [Transfer::If, Transfer::LoopState, Transfer::LoopResults] {
         programs.push(abi::region(kind, 3));
     }
@@ -449,6 +453,74 @@ fn preserves_managed_aliases_across_wide_calls() {
     });
     let prepared = TARGET.prepare(&program).unwrap();
     assert_eq!(status(&prepared), 42);
+}
+
+/// A program reading its first argument as `n`, seven when it is no number,
+/// then `body`, after the definitions in `above`.
+fn sized(above: &str, body: &str) -> String {
+    format!(
+        "import std.host {{Host}}\n\n{above}\nmain! : Host => []\nmain!(host) -> (\n  \
+         n = Nat.from_str(host.args.get(1).ok_or(\"7\")).ok_or(7)\n{body}\n  host.exit!(0)\n)\n"
+    )
+}
+
+const RETURNS_ZERO: &str =
+    "nothing : (Nat, Bool) -> Nat\nnothing(0, flag) -> 0\nnothing(k, flag) -> 0\n";
+
+/// A length, a position or a function's result that is always zero is a
+/// value of no bits. Each is alone in its program, because what else reads
+/// one changes where a target keeps it.
+#[test]
+fn prints_zero_width_values() {
+    let cases = [
+        ("", "  host.println!(\"${[n].drop(1).len()}\")", "0\n"),
+        (
+            "",
+            "  host.println!(\"${[].find_index(|x| n == 3).ok_or(0)}\")",
+            "0\n",
+        ),
+        (
+            "",
+            "  host.println!(\"${[n].drop(1).find_index(|x| x == 3).ok_or(0)}\")",
+            "0\n",
+        ),
+        (
+            RETURNS_ZERO,
+            "  host.println!(\"${[nothing(List.range(n).get(0).ok_or(0), False)]}\")",
+            "[0]\n",
+        ),
+    ];
+    for (above, body, expected) in cases {
+        let program = read(&sized(above, body)).expect("a program printing a zero-width value");
+        let program = TARGET
+            .prepare(&program)
+            .expect("this target must support the test program");
+        assert_eq!(execute(&program), (0, expected.to_owned()), "{body}");
+    }
+}
+
+/// The natural is a word still needed after the calls that narrow it, and
+/// the branch's result is needed after the calls that print it.
+#[test]
+fn narrows_natural_in_one_arm() {
+    let body = "  low = (List.repeat(0, n) is (\n    [] then U8.wrap(3)\n    \
+                [first, *rest] then U8.of_nat(n)\n  ))\n  host.println!(\"${low}\")";
+    let program = read(&sized("", body)).expect("a program narrowing a natural");
+    let program = TARGET
+        .prepare(&program)
+        .expect("this target must support the test program");
+    assert_eq!(execute(&program), (0, "7\n".to_owned()));
+}
+
+#[test]
+fn reads_zero_width_values() {
+    let program = read(include_str!("../zero_width.fn")).expect("a program of zero-width values");
+    let program = TARGET
+        .prepare(&program)
+        .expect("this target must support the test program");
+    let expected = "0\n1 0 7 0\nzero\nbelow\n0 7\n322\n7\n0 0\n[0, 7, 0] 3 0 True\n\
+                    [0] 1 0 True\n0 7 True\n0 0 True\n0 0\n";
+    assert_eq!(execute(&program), (0, expected.to_owned()));
 }
 
 #[test]

@@ -3977,7 +3977,13 @@ impl Lowering<'_> {
             // Fixed0 has exactly one inhabitant: reduction modulo one.
             self.asm.lda_imm(0);
         } else {
-            if kept >= stored_bits && matches!(from, Operand::Zp { at, .. } if at == dest) {
+            // A result kept in the frame is not yet there: `dest` is then
+            // the pair it passes through, where a framed operand is read too.
+            let lives_at_dest = matches!(self.source[result.index()], Source::Home(_));
+            if kept >= stored_bits
+                && lives_at_dest
+                && matches!(from, Operand::Zp { at, .. } if at == dest)
+            {
                 return;
             }
             self.load(from.byte(0));
@@ -4742,8 +4748,11 @@ impl Lowering<'_> {
                 if self.halved_sums[results[0].index()].is_some() {
                     return;
                 }
-                // A sum that equals one of its operands lives in its home.
-                if self.alias[results[0].index()].is_some() {
+                // A sum equal to an operand whose place it shares is
+                // already there. One with a place of its own is written.
+                if self.alias[results[0].index()]
+                    .is_some_and(|from| self.same_place(from, results[0]))
+                {
                     return;
                 }
                 if *op == Binary::Mul {
