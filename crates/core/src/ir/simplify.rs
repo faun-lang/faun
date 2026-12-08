@@ -79,6 +79,16 @@ impl rewrite::Pass for Simplify {
         op: Op,
         results: &[ValueId],
     ) -> bool {
+        // A number no bits wide is zero whatever made it, and no target has
+        // an instruction that width.
+        if matches!(op, Op::Binary { .. } | Op::Shift { .. })
+            && rebuild.source().class(results[0]).width() == Some(0)
+        {
+            let zero = b.constant(rebuild.source().class(results[0]), 0);
+            self.folded[results[0].index()] = Some(0);
+            rebuild.stands_for(results[0], zero);
+            return true;
+        }
         if let Op::Binary { op, left, right } = op
             && self.folding(rebuild, b, op, [left, right], results[0])
         {
