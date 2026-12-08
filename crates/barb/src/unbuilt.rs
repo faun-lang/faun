@@ -36,7 +36,10 @@ pub(crate) fn constructions(program: &mut Program) {
     }
     // A kept copy can expose another constructor to specialize.
     let mut read = count;
-    while read < unbuilt.program.functions().len() {
+    // A copy of a copy past this is left as it was made, so that copies
+    // cannot multiply without end. Programs here make a few in a hundred.
+    let last = count.saturating_mul(2).saturating_add(256);
+    while read < unbuilt.program.functions().len().min(last) {
         let id = FnId::at(read);
         read += 1;
         if unbuilt.origins.contains_key(&id) {
