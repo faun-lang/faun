@@ -111,6 +111,7 @@ fn code(selected: &Selected, frame_pointers: FramePointers) -> Code<Reg> {
             .collect(),
         copy_scratch: Some(COPY_SCRATCH),
         rare: selected.rare_blocks(),
+        rounds: selected.rounds.clone(),
     }
 }
 

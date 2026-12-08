@@ -127,6 +127,16 @@ pub struct Code<R: 'static> {
     pub copy_scratch: Option<R>,
     /// This list is indexed by block.
     pub rare: Vec<bool>,
+    /// This list is indexed by block and read at loop heads. A block past
+    /// its end heads a loop expected to run few rounds.
+    pub rounds: Vec<Rounds>,
+}
+
+/// How many rounds a loop is expected to run each time it is entered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rounds {
+    Few,
+    Many,
 }
 
 impl<R: Register> Code<R> {
@@ -3489,6 +3499,7 @@ mod tests {
             registers: vec![Two::A, Two::B],
             copy_scratch: None,
             rare: Vec::new(),
+            rounds: Vec::new(),
         };
         let push_instruction = |code: &mut Code<Two>, operands: &[VReg], result: Option<VReg>| {
             let start = code.operands.len();

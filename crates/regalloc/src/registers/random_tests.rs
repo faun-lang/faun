@@ -134,6 +134,7 @@ fn program(seed: u64, size: usize) -> Program {
             registers: (0..registers).map(Small).collect(),
             copy_scratch: Some(Small(registers)),
             rare: Vec::new(),
+            rounds: Vec::new(),
         },
         ops: Vec::new(),
         blocks: Vec::new(),
