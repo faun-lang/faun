@@ -67,27 +67,26 @@ fn types(out: &mut Bytes, code: &Code) {
     out.section(TYPE, |s| {
         s.uleb(len32(code.imports.len() + code.bodies.len()));
         for name in &code.imports {
-            let (params, returns): (&[u8], u32) = match *name {
+            let (params, returns): (&[u8], &[u8]) = match *name {
                 // fd_write and fd_read: (fd, iovs, iovs_len, transferred)
                 // poll_oneoff: (subscriptions, events, count, count happened)
-                "fd_write" | "fd_read" | "poll_oneoff" => (&[I32; 4], 1),
-                "proc_exit" => (&[I32], 0), // (status)
+                "fd_write" | "fd_read" | "poll_oneoff" => (&[I32; 4], &[I32]),
+                "proc_exit" => (&[I32], &[]), // (status)
                 // args_sizes_get: (argc_out, argv_size_out)
                 // args_get: (argv, argv_buf)
                 // random_get: (buf, buf_len)
-                "args_sizes_get" | "args_get" | "random_get" => (&[I32; 2], 1),
+                "args_sizes_get" | "args_get" | "random_get" => (&[I32; 2], &[I32]),
                 // (dir, lookup flags, path, path_len, open flags, rights,
                 // rights inherited, descriptor flags, opened)
-                "path_open" => (&[I32, I32, I32, I32, I32, I64, I64, I32, I32], 1),
-                "fd_close" => (&[I32], 1),                 // (fd)
-                "clock_time_get" => (&[I32, I64, I32], 1), // (id, precision, time)
+                "path_open" => (&[I32, I32, I32, I32, I32, I64, I64, I32, I32], &[I32]),
+                "fd_close" => (&[I32], &[I32]), // (fd)
+                "clock_time_get" => (&[I32, I64, I32], &[I32]), // (id, precision, time)
                 other => panic!("no signature for `{other}`"),
             };
             signature(s, params, returns);
         }
         for body in &code.bodies {
-            let params = vec![I32; usize::try_from(body.params).expect("a few parameters")];
-            signature(s, &params, body.returns);
+            signature(s, &body.params, &body.returns);
         }
     });
 }
@@ -112,7 +111,7 @@ fn bodies(out: &mut Bytes, code: &Code) {
         s.uleb(len32(code.bodies.len()));
         for body in &code.bodies {
             s.sized(|f| {
-                let groups = [(body.locals, I32), (body.doubles, F64)];
+                let groups = [(body.locals, I32), (body.wides, I64), (body.doubles, F64)];
                 let declared = groups.iter().filter(|(count, _)| *count > 0);
                 f.uleb(len32(declared.clone().count()));
                 for &(count, ty) in declared {
@@ -143,12 +142,12 @@ fn data(out: &mut Bytes, code: &Code) {
     });
 }
 
-fn signature(out: &mut Bytes, params: &[u8], returns: u32) {
+fn signature(out: &mut Bytes, params: &[u8], returns: &[u8]) {
     out.byte(FUNC_TYPE);
     out.uleb(len32(params.len()));
     out.bytes(params);
-    out.uleb(returns);
-    out.bytes(&vec![I32; usize::try_from(returns).expect("a few results")]);
+    out.uleb(len32(returns.len()));
+    out.bytes(returns);
 }
 
 fn pages(code: &Code) -> u32 {

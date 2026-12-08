@@ -69,7 +69,7 @@ impl Guards {
                             Width::Byte => Some(0xff),
                             Width::Bits16 => Some(0xffff),
                             Width::Bits32 => Some(0xffff_ffff),
-                            Width::Word => None,
+                            Width::Bits64 | Width::Word => None,
                         };
                     }
                     _ => {}

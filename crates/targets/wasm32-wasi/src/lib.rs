@@ -1,7 +1,6 @@
 //! `lower` decides what `_start` does and how linear memory is laid out.
 //! `module` wraps that in the sections that make up a wasm file.
 
-mod doubles;
 mod lower;
 mod module;
 #[cfg(test)]
@@ -38,6 +37,11 @@ impl Target for Wasm32Wasi {
 
     fn word(&self) -> u16 {
         WORD_BITS
+    }
+
+    /// WebAssembly has 64-bit locals and arithmetic beside 32-bit addresses.
+    fn widest(&self) -> u16 {
+        64
     }
 
     fn provides(&self, routine: &str) -> bool {
@@ -78,10 +82,13 @@ struct Segment {
 
 /// The instructions exclude the local declarations and the trailing `end`.
 struct Body {
-    params: u32,
+    /// The type of each parameter, and of each result.
+    params: Vec<u8>,
+    returns: Vec<u8>,
     locals: u32,
-    /// `f64` locals, numbered after the `i32` ones.
+    /// `i64` locals, numbered after the `i32` ones, and `f64` locals after
+    /// those.
+    wides: u32,
     doubles: u32,
-    returns: u32,
     code: Vec<u8>,
 }

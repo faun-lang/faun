@@ -17,18 +17,21 @@ pub(crate) enum RegisterShifts {
 }
 
 /// `program` with every shift by a worked-out distance a target on words of
-/// `word_bits` cannot do in one instruction -- all of them, where the target has
-/// no register shifts -- written as a loop.
+/// `word_bits`, holding numbers of up to `widest_bits` whole, cannot do in
+/// one instruction -- all of them, where the target has no register shifts
+/// -- written as a loop.
 #[must_use]
 pub(crate) fn expand_shifts(
     program: &Program,
     word_bits: u16,
+    widest_bits: u16,
     register_shifts: RegisterShifts,
 ) -> Program {
     rewrite::rebuild(
         program,
         &mut Expand {
             word_bits,
+            widest_bits,
             register_shifts,
         },
     )
@@ -36,6 +39,7 @@ pub(crate) fn expand_shifts(
 
 struct Expand {
     word_bits: u16,
+    widest_bits: u16,
     register_shifts: RegisterShifts,
 }
 
@@ -74,7 +78,7 @@ impl Pass for Expand {
         }
         let shift = Shift { op, class };
         let bits = class.width().unwrap_or(self.word_bits);
-        let wide = bits > self.word_bits;
+        let wide = bits > self.widest_bits;
         let most = rebuild
             .source()
             .class(right)
@@ -84,7 +88,7 @@ impl Pass for Expand {
         // distance itself where it is below the word. Up, a value moved a
         // word or more fits only where it is zero, which that answers too,
         // once the distance is read at a word.
-        let below = most.is_some_and(|most| most < u64::from(self.word_bits));
+        let below = most.is_some_and(|most| most < u64::from(self.instruction_bits(bits)));
         if self.register_shifts == RegisterShifts::Supported
             && !wide
             && (op == Binary::ShiftUp || below)
@@ -105,6 +109,16 @@ impl Pass for Expand {
 }
 
 impl Expand {
+    /// The width of the instruction shifting a number of `bits`, which
+    /// takes a distance modulo that width.
+    const fn instruction_bits(&self, bits: u16) -> u16 {
+        if bits > self.word_bits {
+            self.widest_bits
+        } else {
+            self.word_bits
+        }
+    }
+
     /// A natural's shift, which is the natural runtime's and legalization
     /// writes, passed a distance a word holds or a natural: one wider than
     /// the target's word is read as a natural, which it is exactly.
@@ -204,13 +218,13 @@ impl Expand {
         value: ValueId,
         count: ValueId,
     ) -> ValueId {
-        let wide = class.width().unwrap_or(self.word_bits) > self.word_bits;
+        let bits = class.width().unwrap_or(self.word_bits);
         if self.register_shifts == RegisterShifts::Supported
-            && !wide
+            && bits <= self.widest_bits
             && b.class(count)
                 .facts()
                 .and_then(|facts| facts.high)
-                .is_some_and(|most| most < u64::from(self.word_bits))
+                .is_some_and(|most| most < u64::from(self.instruction_bits(bits)))
         {
             b.binary_at(class, op, value, count)
         } else {

@@ -17,15 +17,12 @@ const TARGET: Wasm32Wasi = Wasm32Wasi;
 const RUNNER: Option<&str> = Some("wasmtime");
 
 #[test]
-fn accepts_fixed_widths_up_to_32_bits() {
+fn accepts_fixed_widths_up_to_64_bits() {
     assert!(TARGET.accepts(&wide(70_000)).is_ok());
     assert!(TARGET.accepts(&wide(4)).is_ok());
     assert!(TARGET.accepts(&narrow(32)).is_ok());
-    let error = TARGET.accepts(&narrow(33)).unwrap_err();
-    assert!(
-        error.contains("requires a single 32-bit word here, but this value needs 33 bits"),
-        "{error}"
-    );
+    assert!(TARGET.accepts(&narrow(33)).is_ok());
+    assert!(TARGET.accepts(&narrow(64)).is_ok());
 }
 
 /// `proc_exit(0)` at the end of the entry needs no import, memory or data.
@@ -78,6 +75,63 @@ fn counts_bits_one_word_at_a_time() {
             assert_eq!(widths, vec![bits; halves], "{word}.{method}");
         }
     }
+}
+
+/// A program leaving with the last two digits of a fold over a list of
+/// `number`, and its reverse after it.
+fn folded_list(number: &str) -> String {
+    format!(
+        "import std.host {{Host}}
+
+         main! : Host => []
+         main!(host) -> (
+           list = List.range(host.argument_count + 9).map(|n| {number}.of_nat(n * 4000000000))
+           doubled = list.concat(list.reverse())
+           total = doubled.fold({number}.of_nat(1), |sum, x| sum * 31 + x)
+           host.exit!(U8.wrap(total.to_nat() % 100))
+         )"
+    )
+}
+
+/// What [`folded_list`] leaves with, whether a value is 64 bits wide, and
+/// whether one is loaded or stored eight bytes at once.
+fn held(number: &str) -> (i32, bool, bool) {
+    use faun_core::ir::{Op, ValueId, Width};
+    let prepared = TARGET
+        .prepare(&faun::lower(&folded_list(number), &TARGET).unwrap())
+        .unwrap();
+    let wide =
+        (0..prepared.values_count()).any(|at| prepared.class(ValueId::at(at)).width() == Some(64));
+    let accessed_wide = prepared_ops(&prepared).any(|op| {
+        matches!(
+            op,
+            Op::Load {
+                width: Width::Bits64,
+                ..
+            } | Op::Store {
+                width: Width::Bits64,
+                ..
+            }
+        )
+    });
+    (status(&prepared), wide, accessed_wide)
+}
+
+/// A `U64` is one value here, and a list holds it in eight bytes read and
+/// written at once. A list of `U32` holds words.
+#[test]
+fn holds_u64_whole() {
+    let numbers: Vec<u64> = (0..10).map(|n| n * 4_000_000_000).collect();
+    let both = || numbers.iter().chain(numbers.iter().rev());
+    let total = both().fold(1u64, |sum, &x| sum.wrapping_mul(31).wrapping_add(x));
+    let narrow = both().fold(1u32, |sum, &x| {
+        let low = u32::try_from(x & 0xFFFF_FFFF).expect("a low word");
+        sum.wrapping_mul(31).wrapping_add(low)
+    });
+    let status_of = |total: u64| i32::try_from(total % 100).unwrap();
+    assert_eq!(held("U64"), (status_of(total), true, true));
+    let (status, _, accessed_wide) = held("U32");
+    assert_eq!((status, accessed_wide), (status_of(narrow.into()), false));
 }
 
 /// A program leaving with how many checks of `float` hold of three, seven
@@ -157,8 +211,8 @@ fn binary64_checks() -> faun_core::ir::Program {
     TARGET.prepare(&lowered).unwrap()
 }
 
-/// A binary64 pattern is two words, so each operation is a routine the
-/// target writes where it is called.
+/// A binary64 pattern is wider than a word, so each operation is a routine
+/// the target writes where it is called.
 #[test]
 fn computes_binary64_by_routines() {
     use faun_core::ir::Op;
@@ -180,19 +234,30 @@ fn computes_binary64_by_routines() {
     }
 }
 
+/// A pattern only float routines read is held as a float, so a routine
+/// takes it as it stands; one the program also reads as a number is not.
+#[test]
+fn holds_pattern_read_only_by_floats_as_a_float() {
+    let code = crate::lower::lower(&binary64_checks());
+    assert!(code.bodies.iter().any(|body| body.doubles > 0));
+    let code = crate::lower::lower(&programs::empty());
+    assert!(code.bodies.iter().all(|body| body.doubles == 0));
+}
+
 /// The loop in `steps` adds to a pattern each time round, so it carries
-/// the pattern in one `f64` local, not as two words.
+/// the pattern as one 64-bit number, not as two words.
 #[test]
 fn loop_carries_binary64_whole() {
     use faun_core::ir::Op;
     let prepared = binary64_checks();
-    let held = crate::doubles::Doubles::of(&prepared);
     let carries_whole = |op: &Op| {
         let Op::Loop { body, .. } = *op else {
             return false;
         };
         let params = prepared.values(prepared.region(body).params);
-        params.iter().any(|&param| held.half(param).is_some())
+        params
+            .iter()
+            .any(|&param| prepared.class(param).width() == Some(64))
     };
     assert!(prepared_ops(&prepared).any(carries_whole));
 }

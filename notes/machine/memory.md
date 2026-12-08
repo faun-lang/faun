@@ -292,7 +292,9 @@ which binding the name again does.
 
 A cell's fields and a sequence's elements are ordered by width: a word
 before a four-byte number, then two bytes, then one. Every leaf is a power
-of two no wider than a word, so no leaf needs padding before it. In the
+of two no wider than a word, so no leaf needs padding before it. The one
+leaf wider than a word, a 64-bit number on wasm32, is aligned as a word
+is, so it needs none either and takes the bytes its two words did. In the
 order the type names them, a byte before a word took eight bytes.
 
 Leaves of one width keep the order of the type: a record's fields by name,

@@ -387,19 +387,21 @@ fn rejects_unsupported_representations() {
         assert!(legalize(&p, fixed_heap(64, 256)).is_err());
     }
     let (mut p, main) = Program::new("main");
-    // Wider than the machine's word, which splitting holds as words first;
-    // legalizing it as it stands would read it as one.
+    // Wider than the machine's word, which splitting converts as words
+    // first; legalizing it as it stands would read one word of it.
     p.define(main, |b, _| {
-        b.constant(Class::fixed(17), 1);
+        let one = b.constant(Class::fixed(17), 1);
+        let two = b.binary(Binary::Add, one, one);
+        b.convert(Class::Natural, two);
         let zero = b.constant(Class::Word, 0);
         b.ret(&[zero]);
     });
     assert!(
         legalize(&p, fixed_heap(16, 256))
             .unwrap_err()
-            .contains("held as words")
+            .contains("by splitting")
     );
-    assert!(legalize(&split(&p, 16), fixed_heap(16, 256)).is_ok());
+    assert!(legalize(&split(&p, 16, 16), fixed_heap(16, 256)).is_ok());
 }
 
 #[test]
