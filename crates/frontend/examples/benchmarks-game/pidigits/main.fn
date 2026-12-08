@@ -47,7 +47,10 @@ lines : List(Int) -> List(Str)
 lines(all) -> (
   blocks = all.blocks(10)
   rows = if blocks.remainder.is_empty() then blocks.complete else blocks.complete.append(blocks.remainder)
-  rows.enumerate().map(|(at, row)| "${row.map(|d| "${d}").join("").pad_end(10)}\t:${at * 10 + row.len()}")
+  rows.enumerate().map(|(at, row)| (
+    digits = row.map(.to_str()).join("").pad_end(10)
+    "${digits}\t:${at * 10 + row.len()}"
+  ))
 )
 
 pi : Nat -> List(Str)

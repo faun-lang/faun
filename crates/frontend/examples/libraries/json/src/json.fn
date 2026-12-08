@@ -51,8 +51,14 @@ Json : [
   to_str(Int(n)) -> n.to_str()
   to_str(Float(x)) -> if x.is_finite() then x.to_str() else "null"
   to_str(String(text)) -> render_string(text)
-  to_str(Array(values)) -> "[${values.map(.to_str()).join(",")}]"
-  to_str(Object(members)) -> "{${members.map(render_member).join(",")}}"
+  to_str(Array(values)) -> (
+    elements = values.map(.to_str()).join(",")
+    "[${elements}]"
+  )
+  to_str(Object(members)) -> (
+    rendered = members.map(render_member).join(",")
+    "{${rendered}}"
+  )
 
   # The tree as text for people: each element and member on a line of its
   # own, indented two spaces a level. An empty array or object stays `[]`
@@ -739,7 +745,7 @@ expect stops("", UnexpectedEnd, 1, 1) & stops("[", UnexpectedEnd, 1, 2) & stops(
 # A position counts lines and characters, so an error far into a document
 # is found where it is.
 expect stops("{\n  \"name\": \"é\",\n  \"age\": 3x\n}", ExpectedCommaOrEnd, 3, 11)
-expect "${Json.from_str("[1,]")}" == "Err(unexpected JSON token at line 1, column 4)"
+expect Json.from_str("[1,]").to_str() == "Err(unexpected JSON token at line 1, column 4)"
 
 # Escapes, a surrogate pair among them, decode to UTF-8; a lone surrogate
 # and a control character do not.

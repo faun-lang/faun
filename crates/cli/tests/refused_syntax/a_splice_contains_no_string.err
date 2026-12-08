@@ -1,0 +1,47 @@
+error: this splice cannot contain a string
+ --> a_splice_contains_no_string.fn:6:18
+  |
+6 | nested(n) -> "<${"<${n}>"}>"
+  |                  ^
+  |
+  = help: bind the value on the line above, and splice its name: `${name}`
+
+error: this splice cannot contain `{`
+ --> a_splice_contains_no_string.fn:8:20
+  |
+8 | total(n) -> "${sum({first: n, second: 1})}"
+  |                    ^
+  |
+  = help: bind the value on the line above, and splice its name: `${name}`
+
+error: this splice cannot contain a string
+  --> a_splice_contains_no_string.fn:10:37
+   |
+10 | route(names, cost) -> "${names.join(" -> ")} (${cost})"
+   |                                     ^
+   |
+   = help: bind the value on the line above, and splice its name: `${name}`
+
+error: this splice cannot contain `'"'`
+  --> a_splice_contains_no_string.fn:12:21
+   |
+12 | quoted(n) -> "${[n, '"']}"
+   |                     ^^^
+   |
+   = help: bind the value on the line above, and splice its name: `${name}`
+
+error: this splice cannot contain `'}'`
+  --> a_splice_contains_no_string.fn:14:21
+   |
+14 | closed(n) -> "${[n, '}']}"
+   |                     ^^^
+   |
+   = help: bind the value on the line above, and splice its name: `${name}`
+
+error: this splice cannot contain a comment
+  --> a_splice_contains_no_string.fn:16:18
+   |
+16 | noted(n) -> "${n # the count}"
+   |                  ^
+   |
+   = help: write the comment on the line above

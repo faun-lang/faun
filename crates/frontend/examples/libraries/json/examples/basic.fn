@@ -132,13 +132,13 @@ expect read_log("{\"owner\":{\"name\":\"A\",\"age\":1}}")
 
 # A member nothing reads, and a member written twice, are rejected, and a
 # failure inside says where it is.
-expect "${read_log("{\"owner\":{\"name\":\"A\",\"age\":1},\"extra\":1}")}"
+expect read_log("{\"owner\":{\"name\":\"A\",\"age\":1},\"extra\":1}").to_str()
   == "Err(Undecoded(unknown JSON field `extra`))"
-expect "${read_log("{\"owner\":{\"name\":\"A\",\"name\":\"B\",\"age\":1}}")}"
+expect read_log("{\"owner\":{\"name\":\"A\",\"name\":\"B\",\"age\":1}}").to_str()
   == "Err(Undecoded(at field `owner`: JSON field `name` appears more than once))"
-expect "${read_log("{\"owner\":{\"name\":\"A\",\"age\":1},\"events\":[{\"type\":\"quit\"},{\"type\":\"click\",\"x\":70000,\"y\":9}]}")}"
+expect read_log("{\"owner\":{\"name\":\"A\",\"age\":1},\"events\":[{\"type\":\"quit\"},{\"type\":\"click\",\"x\":70000,\"y\":9}]}").to_str()
   == "Err(Undecoded(at field `events`: at array index 1: at field `x`: expected u16))"
-expect "${read_log("{\"owner\":{\"name\":\"A\",\"age\":1,}}")}"
+expect read_log("{\"owner\":{\"name\":\"A\",\"age\":1,}}").to_str()
   == "Err(Unparsed(unexpected JSON token at line 1, column 30))"
 
 # A tag spelled as a string is read by the tag's own reader.
@@ -154,7 +154,7 @@ Level : [Low, High].(
 )
 
 expect String("high").string_as(Level.from_str).result() == Ok(High)
-expect "${String("warm").string_as(Level.from_str).result()}" == "Err(unknown level `warm`)"
+expect String("warm").string_as(Level.from_str).result().to_str() == "Err(unknown level `warm`)"
 
 # An object used as a map, and a member that may be `null`.
 Prices : {currency: Str, prices: Map(Str, F64), discount: Result(F64, [Missing])}.(

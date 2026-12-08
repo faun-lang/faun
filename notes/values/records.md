@@ -40,7 +40,7 @@ builders.
 
 A closed record has `equals`, `to_str` and `hash_into` without declaring
 them. Each uses its fields' own, in the order of their names and never the
-order written, so `"${{y: 2, x: 1}}"` is `"{x: 1, y: 2}"`. So a record's
+order written, so `{y: 2, x: 1}.to_str()` is `"{x: 1, y: 2}"`. So a record's
 hash, layout and printed type do not change with code elsewhere in the
 program or its libraries.
 

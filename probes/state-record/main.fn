@@ -11,6 +11,7 @@ fib(k, {a, b}) -> fib(k - 1, {a: b, b: (a + b) % 1000003})
 main! : Host => []
 main!(host) -> (
   n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
-  host.println!("${fib(n, {a: 0, b: 1})}")
+  result = fib(n, {a: 0, b: 1})
+  host.println!("${result}")
   host.exit!(0)
 )

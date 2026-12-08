@@ -252,7 +252,8 @@ Span : {
     time = [(u.hours, "H"), (u.minutes, "M")]
     second = (secs == 0 & rest == 0).select("", "${secs}${fraction(rest)}S")
     clock = written(time).concat(second)
-    "P${written(date)}${clock.is_empty().select("", "T")}${clock}"
+    mark = clock.is_empty().select("", "T")
+    "P${written(date)}${mark}${clock}"
   )
   expect Span.zero.years(1).months(2).days(3).hours(4).minutes(5).seconds(6).milliseconds(500).to_str()
     == "P1Y2M3DT4H5M6.5S"

@@ -92,7 +92,7 @@ SortedSet(k) : SortedMap(k, Bool).(
   # order: `SortedSet.of_list([1, 2, 3])`.
   to_str : SortedSet(k) -> Str where Printable(k)
   to_str(set) -> "SortedSet.of_list(${to_list(set)})"
-  expect "${SortedSet.of_list(["b", "a", "b"])}" == "SortedSet.of_list([\"a\", \"b\"])"
+  expect SortedSet.of_list(["b", "a", "b"]).to_str() == "SortedSet.of_list([\"a\", \"b\"])"
 
   # The set whose members are the items of `list`, later duplicates winning as
   # repeated `insert` calls would.

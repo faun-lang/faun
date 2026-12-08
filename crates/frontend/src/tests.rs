@@ -626,7 +626,6 @@ fn validates_literals_in_all_positions() {
         "value = (\n  x = '\\q'\n  x\n)",
         r"value = map(|'\q'| 0)",
         r#"value = "${'\q'}""#,
-        r#"value = "${"\q"}""#,
         "T : Nat.(\n  value = \"\\q\"\n)",
         r#"expect "\q" == """#,
         r#"package {uses: {dep: "\q"}}"#,
