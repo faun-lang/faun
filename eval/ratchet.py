@@ -34,6 +34,8 @@ import tempfile
 import time
 from typing import NamedTuple
 
+import cycles
+
 ROOT = Path(__file__).resolve().parents[1]
 # The repository being evaluated: this checkout, whose evaluator runs.
 REPO = Path(os.environ.get("RATCHET_REPO", ROOT))
@@ -1013,6 +1015,56 @@ def machine():
     }
 
 
+def cycle_estimates(cells, oracle, workloads, jobs, mode):
+    if mode == "off":
+        return {"mode": mode}
+    valgrind = shutil.which("valgrind")
+    try:
+        if not valgrind or not shutil.which("prlimit"):
+            raise ValueError("cycle estimates require valgrind and prlimit on PATH")
+        version = subprocess.check_output(
+            [valgrind, "--version"], text=True, timeout=10
+        )
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        warning = str(error)
+        print(warning, file=sys.stderr)
+        return {"mode": mode, "error": warning}
+    started = time.monotonic()
+    with ThreadPoolExecutor(jobs) as pool:
+        pending = [
+            pool.submit(estimate_cell, valgrind, workloads[name], sides, oracle)
+            for (target, name), sides in cells.items()
+            if target == X86 and (mode == "all" or not workloads[name].probe)
+        ]
+        for task in pending:
+            task.result()
+    return {
+        "mode": mode,
+        "tool": version.strip(),
+        "model": cycles.MODEL,
+        "seconds": round(time.monotonic() - started, 1),
+    }
+
+
+def estimate_cell(valgrind, workload, sides, oracle):
+    arguments, stdin, expected = oracle.case(workload, workload.sizes[X86])
+    estimates = {}
+    for label, side in sides.items():
+        if side["status"] != "ok" or (label == "c" and not workload.probe):
+            continue
+        image = Path(side["image"])
+        digest = sha(image)
+        if digest not in estimates:
+            try:
+                counts = cycles.estimate(
+                    valgrind, image, arguments, stdin, expected["stdout"], SECONDS
+                )
+                estimates[digest] = {"estimated_cycles": counts}
+            except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+                estimates[digest] = {"cycle_error": str(error)}
+        side.update(estimates[digest])
+
+
 def measure(sides, seed, jobs, only, work):
     """Every cell of the suite and the probes for each side, and the twins
     beside them."""
@@ -1327,6 +1379,9 @@ def evaluate(args):
         measure_again(cells, oracle, chosen, args.jobs)
         if args.time is not None:
             timed(args.time, cells, oracle, chosen)
+        report["cycle_estimate"] = cycle_estimates(
+            cells, oracle, chosen, args.jobs, args.cycles
+        )
     scored = score(cells)
     slowed, steady = [], []
     for (t, w), sides in sorted(cells.items()):
@@ -1473,6 +1528,12 @@ def parser():
         s.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
         s.add_argument("--seed", type=int, help="default a fresh one")
         s.add_argument("--only", default="", help="workloads whose names hold this")
+        s.add_argument(
+            "--cycles",
+            choices=("all", "suite", "off"),
+            default="all",
+            help="estimate x86-64 cycles for all programs, for suite workloads only, or for none",
+        )
         s.add_argument(
             "--time",
             type=int,

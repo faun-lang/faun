@@ -3,6 +3,7 @@
 import math
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,7 @@ import unittest
 from unittest import mock
 
 import ratchet
+from cycles import divide_width, from_profile
 from ratchet import (
     LOG,
     MOS,
@@ -73,6 +75,43 @@ def flagged(cells, **guards):
 
 
 class Ratchet(unittest.TestCase):
+    def test_cycle_estimate_uses_exclusive_instruction_counts(self):
+        code = bytes.fromhex("48 f7 f1 66 f7 f9 90")
+        image = bytearray(120)
+        image[:6] = b"\x7fELF\x02\x01"
+        struct.pack_into("<QQ", image, 24, 120, 64)
+        struct.pack_into("<HH", image, 54, 56, 1)
+        struct.pack_into("<IIQQQQ", image, 64, 1, 5, 0, 0, 0, len(image) + len(code))
+        profile = """
+positions: instr line
+events: Ir Dr Dw I1mr D1mr D1mw ILmr DLmr DLmw Bc Bcm Bi Bim
+0x4000078 0 2
+calls=1 0x400007b 0
+0x4000078 0 4
+0x400007b 0 3
+jcnd=1/3 0x400007b 0
+0x400007b 0
+jump=2 0x400007e 0
+0x400007d 0
+0x400007e 0 1
+totals: 6 4 5 1 2 3 1 1 0 3 2
+"""
+        expected = 6 + 9 + 60 + 200 + 3 + 30 + 2 * 31 + 3 * 11
+        self.assertEqual(from_profile(image + code, profile.splitlines()), expected)
+
+    def test_divide_width_uses_the_opcode_and_operand_prefixes(self):
+        for encoded, width in {
+            "f6 f9": 8,
+            "66 f7 f1": 16,
+            "41 f7 31": 32,
+            "66 49 f7 f9": 64,
+            "f7 e1": None,
+            "b8 48 f7 f9 00": None,
+            "f2 0f 5e c1": None,
+        }.items():
+            with self.subTest(encoded=encoded):
+                self.assertEqual(divide_width(bytes.fromhex(encoded)), width)
+
     def test_the_same_measures_are_no_change(self):
         self.assertEqual(verdict(suite([cell(), cell()])), "no change")
 

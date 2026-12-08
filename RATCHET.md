@@ -23,6 +23,23 @@ The ratchet is a benchmark suite for the compiler: the frontend, Barb, the backe
 
 A 6502 program too large for the machine counts by where its image would end. Each target measures at its own input size, in `eval/ratchet.py`'s table or a probe's `sizes`. `just eval --time CPU` also times the x86-64 images, pinned to that CPU, since instructions are not seconds.
 
+With Valgrind and `prlimit` on PATH, the JSON report also gives
+`estimated_cycles` for x86-64 Faun images, including the reference probe
+twins. Use `just eval --cycles suite` to skip estimating probes or
+`--cycles off` to skip simulation. The estimate is outside the score,
+verdict and flags. A failed simulation records a `cycle_error` on the
+affected result.
+
+[Callgrind](https://valgrind.org/docs/manual/cl-manual.html) simulates
+32 KiB, 8-way instruction and data caches and an 8 MiB, 16-way last-level
+cache, all with 64-byte lines. The estimate adds one cycle per instruction,
+data access and taken jump, 10 per L1 miss, 100 more per last-level miss and
+15 per branch misprediction. Integer `div` and `idiv` count as 8, 12, 18
+or 32 cycles by operand width, rounded allowances informed by
+[uops.info's latency measurements](https://uops.info/table.html).
+The report records the simulator version and weights. The estimate omits
+overlap between instructions and uses Callgrind's branch predictor.
+
 ## Reading the report
 
 Every image must print exactly what its twin prints, at a size drawn from the run's seed and at the size measured, and leave with status zero. One that does not is **broken**: that is the only thing that fails `just eval`.
