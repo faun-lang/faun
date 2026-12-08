@@ -35,20 +35,11 @@ impl Machine {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Favour {
-    Speed,
-    Small,
-}
-
-/// The ways each machine's image is built: dropping one is dropping it here.
-const FAVOURS: [Favour; 2] = [Favour::Speed, Favour::Small];
-
 /// One way of running a program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Configuration {
     Interpreted(Schedule),
-    Built(Machine, Favour),
+    Built(Machine),
 }
 
 impl Configuration {
@@ -60,8 +51,7 @@ impl fmt::Display for Configuration {
         match self {
             Self::Interpreted(Schedule::Skipped) => write!(f, "interpreter, schedule skipped"),
             Self::Interpreted(Schedule::Run) => write!(f, "interpreter"),
-            Self::Built(machine, Favour::Speed) => write!(f, "{}", machine.name()),
-            Self::Built(machine, Favour::Small) => write!(f, "{} --small", machine.name()),
+            Self::Built(machine) => write!(f, "{}", machine.name()),
         }
     }
 }
@@ -150,7 +140,7 @@ impl Disagreement {
     pub(crate) fn way(&self) -> String {
         let place = match self.configuration {
             Configuration::Interpreted(_) => "interpreter",
-            Configuration::Built(machine, _) => machine.name(),
+            Configuration::Built(machine) => machine.name(),
         };
         format!("{:?} on {place}: {}", self.difference, self.observed.kind())
     }
@@ -330,7 +320,7 @@ impl Oracle {
             .machines
             .iter()
             .filter(|&&machine| machine != Machine::Mos || size == sizes.small)
-            .flat_map(|&machine| FAVOURS.map(|favour| Configuration::Built(machine, favour)));
+            .map(|&machine| Configuration::Built(machine));
         std::iter::once(Configuration::Interpreted(Schedule::Run))
             .chain(built)
             .filter(|&configuration| configuration != reference)
@@ -366,11 +356,11 @@ impl Oracle {
                 self.limits,
                 self.patience,
             ),
-            Configuration::Built(machine, favour) => {
+            Configuration::Built(machine) => {
                 let image = subject
                     .images
                     .entry(configuration)
-                    .or_insert_with(|| self.build(&subject.directory, machine, favour));
+                    .or_insert_with(|| self.build(&subject.directory, machine));
                 match image {
                     Ok(image) => self.run(machine, image, size),
                     Err(observation) => observation.clone(),
@@ -379,21 +369,10 @@ impl Oracle {
         }
     }
 
-    fn build(
-        &self,
-        directory: &Path,
-        machine: Machine,
-        favour: Favour,
-    ) -> Result<PathBuf, Observation> {
-        let small = favour == Favour::Small;
-        let output = directory.join(format!(
-            "{}{}",
-            machine.name(),
-            if small { "-small" } else { "" }
-        ));
+    fn build(&self, directory: &Path, machine: Machine) -> Result<PathBuf, Observation> {
         let mut command = limited(&self.faun, BUILD_MEMORY);
         command.args(["build", "--color=never", "--target", machine.name(), "-o"]);
-        command.arg(&output).args(small.then_some("--small"));
+        command.arg(directory.join(machine.name()));
         command.arg(directory.join("main.fn"));
         let Some(done) = finished(&mut command, self.patience) else {
             return Err(Observation::TimedOut);

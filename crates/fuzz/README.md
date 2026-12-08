@@ -46,8 +46,8 @@ thing to what the source means. Each of these must print the same bytes
 and exit with the same status:
 
 - the interpreter with the schedule run,
-- x86-64 Linux, wasm32 under `wasmtime` and the 6502 under `sim65`, each
-  built for speed and with `--small`.
+- the images built for x86-64 Linux, wasm32 under `wasmtime` and the 6502
+  under `sim65`.
 
 Each program runs at two sizes, a small one every machine holds and a
 larger one the 6502 is not given. A difference is one of:

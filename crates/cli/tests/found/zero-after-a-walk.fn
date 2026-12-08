@@ -1,5 +1,5 @@
 # A word compared with zero after a walk over an empty list and a print: the
-# x86-64 build for speed read flags the walk had left (#340).
+# x86-64 build read flags the walk had left (#340).
 package {}
 
 import std.host {Host}
