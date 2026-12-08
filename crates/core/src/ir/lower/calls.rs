@@ -308,7 +308,10 @@ impl Lowering<'_> {
                     self.lower_nested_loop(b, function, &args, enclosing_loop);
                     return ReturnValue::Never;
                 }
-                (self.inlined(b, function, &args, returns), None)
+                let Some(left) = self.inlined(b, function, &args, returns) else {
+                    return ReturnValue::Never;
+                };
+                (left, None)
             }
             Callee::Function(callee) => {
                 let callee = *callee;
