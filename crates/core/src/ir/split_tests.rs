@@ -738,3 +738,32 @@ fn passes_wide_external_argument_as_words() {
         assert_eq!(captured.0, expected, "{word_bits} bits");
     }
 }
+
+/// A list whose elements are wider than a word is split though every value
+/// put in it fits a word, so no layout holds a leaf wider than its word.
+#[test]
+fn splits_shape_wider_than_a_word_of_narrow_values() {
+    let (p, _) = program(&[], &[Class::Word], |b, _| {
+        let elements = b.shape(&[Class::fixed(31)]);
+        let empty = b.buffer_empty(elements);
+        let none = b.constant(Class::Word, 0);
+        let thirteen = b.constant(Class::fixed(4), 13);
+        let [_, len] = b.buffer_push(BufferSlice::new(empty, none, none), elements, &[thirteen]);
+        vec![len]
+    });
+    let leaves = |p: &Program| {
+        let pushed = p
+            .functions()
+            .iter()
+            .filter_map(super::Function::body)
+            .flat_map(|body| p.every(body))
+            .find_map(|op| match *op {
+                Op::BufferPush { shape, .. } => Some(shape),
+                _ => None,
+            })
+            .expect("a push");
+        p.shaped(pushed).to_vec()
+    };
+    assert_eq!(leaves(&split(&p, 16)), [Class::Word; 2]);
+    assert_eq!(leaves(&split(&p, 32)), [Class::fixed(31)]);
+}

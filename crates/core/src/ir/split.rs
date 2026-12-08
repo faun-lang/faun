@@ -58,7 +58,14 @@ pub fn split(source: &Program, word_bits: u16) -> Program {
 fn words_of(source: &Program, word_bits: u16) -> Program {
     let widths = Widths { word_bits };
     let wide = |class: &Class| widths.words(*class) > 1;
-    if !source.classes.iter().any(wide) && !source.signature.iter().any(wide) {
+    // A list can be of a shape wider than a word while every value put in
+    // it is one word.
+    let wide_shape = || {
+        source
+            .shape_ids()
+            .any(|shape| source.shaped(shape).iter().any(wide))
+    };
+    if !source.classes.iter().any(wide) && !source.signature.iter().any(wide) && !wide_shape() {
         return source.clone();
     }
     let declared = declarations(source, widths);
