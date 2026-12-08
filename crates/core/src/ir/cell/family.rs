@@ -13,9 +13,11 @@
 //!
 //! A family usually holds one type's cells, but a by-value union can carry
 //! two types' cells in one value, so one tag can be built of two shapes.
-//! Such cells say which in their header: their variant. The cells held in
-//! buffers are one family, since a buffer's descriptor serves every buffer
-//! of its element's shape.
+//! Such cells say which in their header: their variant.
+//!
+//! A buffer's family lists the shapes of the elements written to its
+//! buffers, so that a buffer too is given up by code that knows what its
+//! elements hold.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -44,7 +46,7 @@ pub(in crate::ir) struct Families {
     /// Ordered by tag, then shape, which numbers the variants.
     built: Vec<BTreeSet<Built>>,
     children: Vec<BTreeMap<(ShapeId, u32), Family>>,
-    held: Option<Family>,
+    elements: Vec<BTreeSet<ShapeId>>,
 }
 
 impl Families {
@@ -67,8 +69,7 @@ impl Families {
                 walk.region(body, exits);
             }
         }
-        let held = walk.join.hold_elements(p);
-        walk.join.finish(p, held)
+        walk.join.finish(p)
     }
 
     /// The family of `value`, a cell or a buffer.
@@ -95,9 +96,9 @@ impl Families {
         self.children[family.0].get(&(shape, index)).copied()
     }
 
-    /// The family of every cell a buffer holds, where any does.
-    pub(in crate::ir) const fn held(&self) -> Option<Family> {
-        self.held
+    /// The shapes of the elements written to a family's buffers, in order.
+    pub(in crate::ir) fn elements(&self, family: Family) -> impl Iterator<Item = ShapeId> + '_ {
+        self.elements[family.0].iter().copied()
     }
 
     /// The cells a family's own cells are built as, holding fields.
@@ -220,10 +221,12 @@ impl<'a> Walk<'a> {
                 self.write(operands, 3, shape, results);
             }
             Op::BufferReplace { operands, shape } => self.write(operands, 4, shape, results),
-            Op::BufferMove { operands, .. }
-            | Op::BufferPrepend { operands, .. }
-            | Op::BufferExtend { operands, .. } => {
+            Op::BufferRoom { shape, .. } => self.join.store(results[0].index(), shape),
+            Op::BufferMove { operands, shape }
+            | Op::BufferPrepend { operands, shape }
+            | Op::BufferExtend { operands, shape } => {
                 let operands = p.values(operands);
+                self.join.store(operands[0].index(), shape);
                 for &value in operands.iter().chain(results) {
                     self.join_value(value, operands[0].index());
                 }
@@ -278,6 +281,7 @@ impl<'a> Walk<'a> {
         let operands = self.p.values(operands);
         let buffer = operands[0].index();
         self.join_value(results[0], buffer);
+        self.join.store(buffer, shape);
         self.leaves(buffer, shape, &operands[skip..]);
     }
 
@@ -316,7 +320,7 @@ impl<'a> Walk<'a> {
         let join = &mut self.join;
         self.results
             .entry(function)
-            .or_insert_with(|| classes.iter().map(|&class| join.node(class)).collect())
+            .or_insert_with(|| classes.iter().map(|_| join.node()).collect())
             .clone()
     }
 
@@ -333,21 +337,17 @@ impl<'a> Walk<'a> {
     }
 }
 
-fn is_cell_leaf(p: &Program, shape: ShapeId, index: u32) -> bool {
-    let index = usize::try_from(index).expect("a leaf index fits the host");
-    p.shaped(shape)[index].is_cell()
-}
-
 const fn is_object(class: Class) -> bool {
     matches!(class, Class::Cell(_) | Class::Buffer(_))
 }
 
-/// A union-find whose classes each record the cells built in them and a
-/// class per leaf of what they hold. Joining two joins their leaves.
+/// A union-find whose classes each record the cells built in them, the
+/// shapes of the elements written to them, and a class per leaf of what
+/// they hold. Joining two joins their leaves.
 struct Join {
     parent: Vec<usize>,
-    buffer: Vec<bool>,
     built: Vec<BTreeSet<Built>>,
+    elements: Vec<BTreeSet<ShapeId>>,
     children: Vec<BTreeMap<(ShapeId, u32), usize>>,
 }
 
@@ -356,21 +356,21 @@ impl Join {
     fn with_values(p: &Program) -> Self {
         let mut join = Self {
             parent: Vec::new(),
-            buffer: Vec::new(),
             built: Vec::new(),
+            elements: Vec::new(),
             children: Vec::new(),
         };
-        for at in 0..p.values_count() {
-            join.node(p.class(ValueId::at(at)));
+        for _ in 0..p.values_count() {
+            join.node();
         }
         join
     }
 
-    fn node(&mut self, class: Class) -> usize {
+    fn node(&mut self) -> usize {
         let node = self.parent.len();
         self.parent.push(node);
-        self.buffer.push(class.is_buffer());
         self.built.push(BTreeSet::new());
+        self.elements.push(BTreeSet::new());
         self.children.push(BTreeMap::new());
         node
     }
@@ -388,13 +388,18 @@ impl Join {
         self.built[root].insert(built);
     }
 
+    /// That elements of `shape` are written to the buffers of `node`.
+    fn store(&mut self, node: usize, shape: ShapeId) {
+        let root = self.find(node);
+        self.elements[root].insert(shape);
+    }
+
     fn child(&mut self, node: usize, shape: ShapeId, index: u32) -> usize {
         let root = self.find(node);
         if let Some(&child) = self.children[root].get(&(shape, index)) {
             return child;
         }
-        // Its class is joined in from the values that reach it.
-        let child = self.node(Class::Cell(super::super::TypeId::ERASED));
+        let child = self.node();
         self.children[root].insert((shape, index), child);
         child
     }
@@ -407,9 +412,10 @@ impl Join {
                 continue;
             }
             self.parent[b] = a;
-            self.buffer[a] |= self.buffer[b];
             let built = std::mem::take(&mut self.built[b]);
             self.built[a].extend(built);
+            let elements = std::mem::take(&mut self.elements[b]);
+            self.elements[a].extend(elements);
             for (key, child) in std::mem::take(&mut self.children[b]) {
                 match self.children[a].get(&key) {
                     Some(&existing) => pending.push((existing, child)),
@@ -421,36 +427,8 @@ impl Join {
         }
     }
 
-    /// Join every cell a buffer holds into one family, returning its node.
-    fn hold_elements(&mut self, p: &Program) -> Option<usize> {
-        let mut held = None;
-        loop {
-            let mut joined = false;
-            for node in 0..self.parent.len() {
-                if self.find(node) != node || !self.buffer[node] {
-                    continue;
-                }
-                let cells: Vec<usize> = self.children[node]
-                    .iter()
-                    .filter(|&(&(shape, index), _)| is_cell_leaf(p, shape, index))
-                    .map(|(_, &child)| child)
-                    .collect();
-                for cell in cells {
-                    let into = *held.get_or_insert(cell);
-                    if self.find(into) != self.find(cell) {
-                        self.union(into, cell);
-                        joined = true;
-                    }
-                }
-            }
-            if !joined {
-                return held;
-            }
-        }
-    }
-
     /// Number the classes that hold any object, in the order first met.
-    fn finish(mut self, p: &Program, held: Option<usize>) -> Families {
+    fn finish(mut self, p: &Program) -> Families {
         let mut number = BTreeMap::new();
         let mut order = Vec::new();
         let of_value = (0..p.values_count())
@@ -459,7 +437,6 @@ impl Join {
                     .then(|| self.number(&mut number, &mut order, at))
             })
             .collect();
-        let held = held.map(|node| self.number(&mut number, &mut order, node));
         let mut next = 0;
         while let Some(&root) = order.get(next) {
             next += 1;
@@ -470,8 +447,10 @@ impl Join {
         }
         let mut built = Vec::with_capacity(order.len());
         let mut children = Vec::with_capacity(order.len());
+        let mut elements = Vec::with_capacity(order.len());
         for &root in &order {
             built.push(std::mem::take(&mut self.built[root]));
+            elements.push(std::mem::take(&mut self.elements[root]));
             let leaves = std::mem::take(&mut self.children[root]);
             let leaves = leaves
                 .into_iter()
@@ -483,7 +462,7 @@ impl Join {
             of_value,
             built,
             children,
-            held,
+            elements,
         }
     }
 

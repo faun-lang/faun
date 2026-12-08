@@ -277,8 +277,9 @@ fn keeps_only_the_stack_calls_need() {
         u32::from_le_bytes(image[..4].try_into().unwrap()) - 0x2000_0000
     };
     assert!(stack_bytes("lists") < 256);
-    // Releasing a list of lists can recur, so a quarter is kept for it.
-    assert_eq!(stack_bytes("churn") / 1024, 7);
+    // A list of lists is given up by its own routine, which calls no
+    // routine that calls it, so its stack is as deep as its calls.
+    assert!(stack_bytes("churn") < 256, "{}", stack_bytes("churn"));
 }
 
 /// An address in the program's own memory is taken as a device's, here those
