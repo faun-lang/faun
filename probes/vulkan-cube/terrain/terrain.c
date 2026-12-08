@@ -380,27 +380,28 @@ static bool verify(Terrain *terrain, SDL_Process *controller, const Uint8 *chunk
     return true;
 }
 
-typedef struct { Uint8 kind, slot, pipeline, chunk, revision, ticket; Uint32 tile; } Pick;
+typedef struct { Uint8 kind, slot, pipeline, chunk, ticket; Uint32 tile, revision; } Pick;
+static Uint32 word(const Uint8 *p);
 typedef struct { Uint32 chunk, revision, ticket, height; } Answer;
 
 static bool pick_from(Terrain *terrain, SDL_Process *controller, Uint8 x, Uint8 ticket, Pick *pick) {
     const Uint8 input[] = {'p', x, 5, (Uint8)terrain->slots[0].chunk, (Uint8)terrain->slots[1].chunk,
                            terrain->pick_serial == 0 && !queue_full(terrain), ticket};
     SDL_IOStream *pipe = SDL_GetProcessInput(controller);
-    Uint8 bytes[17] = {0};
+    Uint8 bytes[20] = {0};
     if (!pipe || SDL_WriteIO(pipe, input, sizeof input) != sizeof input ||
         !controller_read(controller, bytes, 1)) return false;
     terrain->wire_bytes += sizeof input + 1;
     if (bytes[0] == 0) { *pick = (Pick){0}; return true; }
     if (bytes[0] != 1 || !controller_read(controller, bytes + 1, sizeof bytes - 1)) return false;
     terrain->wire_bytes += sizeof bytes - 1;
-    if (bytes[1] >= Slots || bytes[2] >= Chunks || bytes[6] != ticket || bytes[7] != 2 ||
-        bytes[8] != 'C' || bytes[9] != (2u << bytes[1]) || bytes[10] != 8 ||
-        bytes[12] != 1 || bytes[13] != bytes[1] + 1 ||
-        bytes[14] != 'R' || bytes[15] != 8 || bytes[16] != 128)
+    if (bytes[1] >= Slots || bytes[2] >= Chunks || bytes[9] != ticket || bytes[10] != 2 ||
+        bytes[11] != 'C' || bytes[12] != (2u << bytes[1]) || bytes[13] != 8 ||
+        bytes[15] != 1 || bytes[16] != bytes[1] + 1 ||
+        bytes[17] != 'R' || bytes[18] != 8 || bytes[19] != 128)
         return SDL_SetError("bad picking access");
-    *pick = (Pick){.kind = bytes[0], .slot = (Uint8)(bytes[13] - 1), .pipeline = bytes[11], .chunk = bytes[2],
-                   .tile = (Uint32)bytes[3] + 256u * bytes[4], .revision = bytes[5], .ticket = bytes[6]};
+    *pick = (Pick){.kind = bytes[0], .slot = (Uint8)(bytes[16] - 1), .pipeline = bytes[14], .chunk = bytes[2],
+                   .tile = (Uint32)bytes[3] + 256u * bytes[4], .revision = word(bytes + 5), .ticket = bytes[9]};
     return true;
 }
 
@@ -452,7 +453,8 @@ static bool read_pick(Terrain *terrain, Pick pick, const Uint8 *chunks, Answer *
 }
 
 static bool respond_pick(Terrain *terrain, SDL_Process *controller, Answer answer, bool accept) {
-    const Uint8 input[] = {'d', (Uint8)answer.revision, (Uint8)answer.height};
+    const Uint8 input[] = {'d', (Uint8)answer.revision, (Uint8)(answer.revision >> 8),
+                           (Uint8)(answer.revision >> 16), (Uint8)(answer.revision >> 24), (Uint8)answer.height};
     SDL_IOStream *pipe = SDL_GetProcessInput(controller);
     Uint8 bytes[2];
     if (!pipe || SDL_WriteIO(pipe, input, sizeof input) != sizeof input ||
