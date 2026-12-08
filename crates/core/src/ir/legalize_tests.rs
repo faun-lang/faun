@@ -958,9 +958,9 @@ fn builds_tree_carried_unchanged_by_a_loop_in_a_region() {
     }
 }
 
+/// A second holder of a root would release its chunks a second time.
 #[test]
-#[should_panic(expected = "a region root has one holder, but `main` claims it")]
-fn rejects_claim_of_region_root() {
+fn builds_claimed_tree_in_cells() {
     let (mut source, main) = Program::new("main");
     let (build_tree, sum) = define_tree(&mut source);
     source.define(main, |b, _| {
@@ -968,9 +968,13 @@ fn rejects_claim_of_region_root() {
         let root = b.call_one(build_tree, &[depth]);
         b.claim(root);
         let total = b.call_one(sum, &[root]);
+        b.release(root);
         b.ret(&[total]);
     });
-    let _ = legalize(&source, GROWING_HEAP);
+    let legalized = legalize(&source, GROWING_HEAP).unwrap();
+    assert!(!builds_in_a_region(&legalized));
+    let evaluation = run(&legalized, main, &[], 64);
+    assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(56_u32)]);
 }
 
 #[test]

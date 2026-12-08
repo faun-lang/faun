@@ -1,0 +1,339 @@
+//! Functions that build one tree between them, as a parser's do: each
+//! returns a node beside by-value leaves, may take the tree built so far,
+//! and may read anything that is not a cell. Enter through [`Groups::of`].
+//!
+//! A member never reads a cell, so every cell it sees is a node of the tree
+//! being built or an object laid out before the program runs, and every
+//! node it builds is stored in the tree, passed to a member, returned or
+//! dropped. A dropped node stays in the region until it is freed, so
+//! [`Linear`] lets only a path that gives no node back drop one: a parse
+//! that fails.
+
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+
+use super::super::packing::Packed;
+use super::super::{Class, Exit, FunctionId, Op, Program, RegionId, Returns, ValueId};
+
+/// Which functions may be considered, and what is known of the program.
+#[derive(Clone, Copy)]
+pub(in crate::ir) struct Candidates<'a> {
+    pub(in crate::ir) packed: &'a [Packed],
+    /// Which parameters each function owns, by function and position.
+    pub(in crate::ir) owned: &'a [Vec<bool>],
+    /// The constructors a plan may hold, where an earlier plan narrowed it.
+    pub(in crate::ir) allowed: Option<&'a HashSet<FunctionId>>,
+}
+
+impl Candidates<'_> {
+    pub(super) fn allows(&self, id: FunctionId) -> bool {
+        self.allowed.is_none_or(|allowed| allowed.contains(&id))
+    }
+}
+
+/// Each member with the least member of its group.
+#[derive(Default)]
+pub(super) struct Groups(HashMap<FunctionId, FunctionId>);
+
+impl Groups {
+    /// The groups of `p` among functions that are not `closed` constructors.
+    pub(super) fn of(p: &Program, candidates: Candidates, closed: &HashSet<FunctionId>) -> Self {
+        let mut members: HashSet<_> = p
+            .functions
+            .ids()
+            .filter(|&id| {
+                !closed.contains(&id) && candidates.allows(id) && returns_tree(p, id, candidates)
+            })
+            .collect();
+        if members.is_empty() {
+            return Self::default();
+        }
+        let calls = Calls::of(p);
+        loop {
+            let starting = calls.reaching_a_start(p, &members, closed);
+            let kept: HashSet<_> = members
+                .iter()
+                .copied()
+                .filter(|&id| builds_only_its_tree(p, id, &members, candidates.packed))
+                .filter(|&id| Linear::of(p, id).is_some())
+                .filter(|id| {
+                    calls.from[id]
+                        .iter()
+                        .all(|callee| members.contains(callee) || !starting.contains(callee))
+                })
+                .collect();
+            if kept.len() == members.len() {
+                return Self::joined(&calls, &members);
+            }
+            members = kept;
+        }
+    }
+
+    /// Members that call each other share a group.
+    fn joined(calls: &Calls, members: &HashSet<FunctionId>) -> Self {
+        let mut groups = HashMap::default();
+        let mut ordered: Vec<_> = members.iter().copied().collect();
+        ordered.sort_unstable();
+        for &least in &ordered {
+            let mut reached = vec![least];
+            while let Some(member) = reached.pop() {
+                if groups.contains_key(&member) {
+                    continue;
+                }
+                groups.insert(member, least);
+                let callees = calls.from[&member].iter();
+                let calling = calls.to.get(&member).into_iter().flatten();
+                reached.extend(callees.chain(calling).filter(|id| members.contains(id)));
+            }
+        }
+        Self(groups)
+    }
+
+    pub(super) fn members(&self) -> impl Iterator<Item = FunctionId> + '_ {
+        self.0.keys().copied()
+    }
+
+    /// The group of `member`, or `member` itself where it is in none.
+    pub(super) fn of_member(&self, member: FunctionId) -> FunctionId {
+        self.0.get(&member).copied().unwrap_or(member)
+    }
+
+    /// Whether a call of `function` in `caller` stays inside one tree's
+    /// construction.
+    pub(super) fn is_within(&self, caller: FunctionId, function: FunctionId) -> bool {
+        caller == function || self.0.contains_key(&caller) && self.0.contains_key(&function)
+    }
+}
+
+/// Whether `id` returns one cell and owns every cell it is passed.
+fn returns_tree(p: &Program, id: FunctionId, candidates: Candidates) -> bool {
+    let f = p.function(id);
+    let Returns::Values(results) = f.returns else {
+        return false;
+    };
+    let cells = |classes: &[Class]| classes.iter().filter(|&&c| c == Class::Cell).count();
+    f.body().is_some()
+        && id != p.entry()
+        && cells(p.signature(results)) == 1
+        && p.signature(f.params)
+            .iter()
+            .zip(&candidates.owned[id.index()])
+            .all(|(&class, &owned)| class != Class::Cell || owned)
+}
+
+/// Whether a node's fields are numbers and nodes, and it fits a chunk.
+pub(super) fn is_node(p: &Program, shape: super::super::ShapeId, packed: &[Packed]) -> bool {
+    p.shaped(shape)
+        .iter()
+        .all(|c| matches!(c, Class::Bounded(_) | Class::Word | Class::Cell))
+        && super::most_node_bytes(&packed[shape.index()]) <= super::CAPACITY
+}
+
+/// Whether every instruction of `id` that takes or produces a cell builds
+/// a node, calls a member, or only passes cells on.
+fn builds_only_its_tree(
+    p: &Program,
+    id: FunctionId,
+    members: &HashSet<FunctionId>,
+    packed: &[Packed],
+) -> bool {
+    let Some(body) = p.function(id).body() else {
+        return false;
+    };
+    let is_cell = |value: &ValueId| p.class(*value) == Class::Cell;
+    p.walk_within(body).all(|(op, results)| match *op {
+        Op::Cell { shape, .. } => is_node(p, shape, packed),
+        Op::If { .. } | Op::Loop { .. } | Op::Known(_) | Op::Claim { .. } | Op::Release { .. } => {
+            true
+        }
+        Op::Call { function, .. } if members.contains(&function) => true,
+        _ => !results.iter().any(is_cell) && !p.operands(op).any(|value| is_cell(&value)),
+    })
+}
+
+/// How a region ends: at its branch's result, holding the cells not yet
+/// stored, or by leaving the loop or the function.
+enum End {
+    Yields(HashSet<ValueId>),
+    Leaves,
+}
+
+/// A proof that every cell a function holds is stored, passed on or
+/// returned once on each path, except on a path that gives back only
+/// objects laid out before the program runs, which may drop what it holds.
+struct Linear<'a> {
+    p: &'a Program,
+    statics: HashSet<ValueId>,
+}
+
+impl<'a> Linear<'a> {
+    fn of(p: &'a Program, id: FunctionId) -> Option<Self> {
+        let body = p.function(id).body()?;
+        let mut statics = HashSet::default();
+        for (op, results) in p.walk_within(body) {
+            if matches!(op, Op::Known(_))
+                || matches!(op, Op::Cell { fields, .. } if fields.is_empty())
+            {
+                statics.extend(results);
+            }
+        }
+        let mut linear = Self { p, statics };
+        let params = p.values(p.region(body).params).iter().copied();
+        let held = params.filter(|&param| linear.is_node(param)).collect();
+        linear.region(body, held, Outside::Empty)?;
+        Some(linear)
+    }
+
+    fn is_node(&self, value: ValueId) -> bool {
+        self.p.class(value) == Class::Cell && !self.statics.contains(&value)
+    }
+
+    /// Store, pass on or return every node of `taken` out of `held`.
+    fn take(&self, held: &mut HashSet<ValueId>, taken: &[ValueId]) -> Option<()> {
+        let mut nodes = taken.iter().filter(|&&value| self.is_node(value));
+        nodes.all(|node| held.remove(node)).then_some(())
+    }
+
+    fn gives_no_node(&self, region: RegionId) -> bool {
+        !self
+            .p
+            .outgoing(region)
+            .iter()
+            .any(|&value| self.is_node(value))
+    }
+
+    fn region(
+        &mut self,
+        region: RegionId,
+        mut held: HashSet<ValueId>,
+        outside: Outside,
+    ) -> Option<End> {
+        let p = self.p;
+        for (op, results) in p.walk(region) {
+            match *op {
+                Op::Claim { .. } | Op::Release { .. } => {}
+                Op::If {
+                    then_region,
+                    else_region,
+                    ..
+                } => held = self.branch([then_region, else_region], results, &held, outside)?,
+                Op::Loop { initial, body } => {
+                    self.take(&mut held, p.values(initial))?;
+                    let params = p.values(p.region(body).params).iter().copied();
+                    let carried = params.filter(|&param| self.is_node(param)).collect();
+                    let outside = if held.is_empty() {
+                        outside
+                    } else {
+                        Outside::Held
+                    };
+                    self.region(body, carried, outside)?;
+                }
+                _ => {
+                    let taken: Vec<_> = p.operands(op).collect();
+                    self.take(&mut held, &taken)?;
+                }
+            }
+            held.extend(results.iter().filter(|&&built| self.is_node(built)));
+        }
+        let Some(terminator) = p.region(region).terminator else {
+            return Some(End::Leaves);
+        };
+        self.take(&mut held, p.outgoing(region))?;
+        let drops = match terminator.exit {
+            Exit::Yield => return Some(End::Yields(held)),
+            Exit::Return => !held.is_empty() || outside == Outside::Held,
+            Exit::Continue | Exit::Break => !held.is_empty(),
+        };
+        (!drops || self.gives_no_node(region)).then_some(End::Leaves)
+    }
+
+    /// The cells of `held` left after a branch: those no arm stored. An
+    /// arm that leaves more than that drops them. A result no arm yields
+    /// a node for is itself no node.
+    fn branch(
+        &mut self,
+        arms: [RegionId; 2],
+        results: &[ValueId],
+        held: &HashSet<ValueId>,
+        outside: Outside,
+    ) -> Option<HashSet<ValueId>> {
+        let mut yielding = Vec::new();
+        for arm in arms {
+            if let End::Yields(left) = self.region(arm, held.clone(), outside)? {
+                yielding.push((arm, left));
+            }
+        }
+        let left = |cell: &&ValueId| yielding.iter().all(|(_, left)| left.contains(cell));
+        let after: HashSet<_> = held.iter().filter(left).copied().collect();
+        for (place, &result) in results.iter().enumerate() {
+            let yielded = |(arm, _): &(RegionId, _)| self.p.outgoing(*arm)[place];
+            if !yielding.iter().any(|arm| self.is_node(yielded(arm))) {
+                self.statics.insert(result);
+            }
+        }
+        yielding
+            .iter()
+            .all(|(arm, left)| left.len() == after.len() || self.gives_no_node(*arm))
+            .then_some(after)
+    }
+}
+
+/// Whether a cell is held outside the loops around a region.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Outside {
+    Empty,
+    Held,
+}
+
+/// Who calls whom, among the functions with a body.
+struct Calls {
+    from: HashMap<FunctionId, Vec<FunctionId>>,
+    to: HashMap<FunctionId, Vec<FunctionId>>,
+}
+
+impl Calls {
+    fn of(p: &Program) -> Self {
+        let mut calls = Self {
+            from: HashMap::default(),
+            to: HashMap::default(),
+        };
+        for (caller, f) in p.functions.iter_enumerated() {
+            let Some(body) = f.body() else { continue };
+            let callees = calls.from.entry(caller).or_default();
+            for op in p.every(body) {
+                if let Op::Call { function, .. } = *op {
+                    callees.push(function);
+                    calls.to.entry(function).or_default().push(caller);
+                }
+            }
+        }
+        calls
+    }
+
+    /// The functions from which a call that starts a tree can be reached:
+    /// one of a member or a closed constructor from outside its group. A
+    /// member calling one would have two trees built in one list of chunks.
+    fn reaching_a_start(
+        &self,
+        p: &Program,
+        members: &HashSet<FunctionId>,
+        closed: &HashSet<FunctionId>,
+    ) -> HashSet<FunctionId> {
+        let starts = |caller: &FunctionId, callee: &FunctionId| {
+            members.contains(callee) && !members.contains(caller)
+                || closed.contains(callee) && caller != callee
+        };
+        let mut reaching: Vec<_> = self
+            .from
+            .iter()
+            .filter(|(caller, callees)| callees.iter().any(|callee| starts(caller, callee)))
+            .map(|(&caller, _)| caller)
+            .collect();
+        let mut found = HashSet::default();
+        while let Some(function) = reaching.pop() {
+            if found.insert(function) && p.function(function).body().is_some() {
+                reaching.extend(self.to.get(&function).into_iter().flatten());
+            }
+        }
+        found
+    }
+}

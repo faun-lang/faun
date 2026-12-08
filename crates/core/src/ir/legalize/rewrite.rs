@@ -62,7 +62,13 @@ pub(super) struct Pass<'a> {
     pub(super) chunks: Option<Chunks>,
     pub(super) constructing: Cell<bool>,
     pub(super) nullable_builder: Cell<bool>,
+    /// The chunks of each root's tree, as the word that heads their list.
     pub(super) root_heads: RefCell<BTreeMap<ValueId, ValueId>>,
+    /// For each arm of a branch whose results are roots, the places of
+    /// those it yields: it yields their chunks after everything else.
+    pub(super) merging: RefCell<HashMap<RegionId, Vec<usize>>>,
+    /// Which parameters each function owns, by function and position.
+    pub(super) owned: Vec<Vec<bool>>,
     /// Each value read out of a cell's field so far: the cell, its shape
     /// and the leaf, for a release that takes a cell apart.
     pub(super) fields: RefCell<BTreeMap<ValueId, Field>>,
@@ -644,7 +650,7 @@ impl Pass<'_> {
             }
         }
         if let Some(terminator) = old.terminator {
-            self.exit(b, terminator);
+            self.exit(b, region, terminator);
         }
     }
 
@@ -833,19 +839,101 @@ impl Pass<'_> {
         }
     }
 
-    fn exit(&self, b: &mut Builder, terminator: Terminator) {
-        let outgoing: Vec<_> = self
-            .source
-            .values(terminator.values)
-            .iter()
-            .map(|&old| self.value(old))
-            .collect();
+    fn exit(&self, b: &mut Builder, region: RegionId, terminator: Terminator) {
+        let leaving = self.source.values(terminator.values);
+        let mut outgoing: Vec<_> = leaving.iter().map(|&old| self.value(old)).collect();
+        if terminator.exit == Exit::Yield
+            && let Some(places) = self.merging.borrow().get(&region)
+        {
+            outgoing.extend(self.yielded_heads(b, leaving, places));
+        }
         match terminator.exit {
             Exit::Yield => b.yield_(&outgoing),
             Exit::Return => b.ret(&outgoing),
             Exit::Continue => b.continue_(&outgoing),
             Exit::Break => b.break_(&outgoing),
         }
+    }
+
+    /// A call of `function`, which builds or reads the tree of any root
+    /// among `olds`. A constructor adds to the root's chunks, and its
+    /// result takes them all. A reader owning the root is its last use.
+    fn call(
+        &self,
+        b: &mut Builder,
+        function: crate::ir::FunctionId,
+        olds: &[ValueId],
+        results: &[ValueId],
+    ) -> Vec<ValueId> {
+        let args: Vec<_> = olds.iter().map(|&old| self.value(old)).collect();
+        let passed = |old: &ValueId| self.root_heads.borrow().get(old).copied();
+        let Some(&root) = results.iter().find(|root| self.plan.roots.contains(root)) else {
+            let fresh = b.call(function, &args);
+            let owned = olds.iter().zip(&self.owned[function.index()]);
+            for (old, _) in owned.filter(|&(_, &owned)| owned) {
+                if let Some(head) = passed(old) {
+                    b.call(self.chunks.expect("region root").release, &[head]);
+                }
+            }
+            return fresh;
+        };
+        let chunks = self.chunks.expect("region root");
+        if let Some(head) = olds.iter().find_map(passed) {
+            chunks.attach(b, head);
+        }
+        let fresh = b.call(function, &args);
+        let head = chunks.detach(b);
+        self.root_heads.borrow_mut().insert(root, head);
+        fresh
+    }
+
+    /// A branch, which yields the chunks of each root among its results.
+    fn branch(
+        &self,
+        b: &mut Builder,
+        condition: ValueId,
+        arms: [RegionId; 2],
+        results: &[ValueId],
+    ) -> Vec<ValueId> {
+        let mut classes: Vec<_> = results
+            .iter()
+            .map(|&old| representation(self.source.class(old)))
+            .collect();
+        let is_root = |&(_, root): &(usize, &ValueId)| self.plan.roots.contains(root);
+        let roots: Vec<_> = results.iter().enumerate().filter(is_root).collect();
+        if !roots.is_empty() {
+            classes.resize(classes.len() + roots.len(), Class::Word);
+            let places: Vec<_> = roots.iter().map(|&(place, _)| place).collect();
+            let mut merging = self.merging.borrow_mut();
+            merging.insert(arms[0], places.clone());
+            merging.insert(arms[1], places);
+        }
+        let mut fresh = b.if_(
+            condition,
+            &classes,
+            |b| self.region(b, arms[0], &[]),
+            |b| self.region(b, arms[1], &[]),
+        );
+        let heads = fresh.split_off(results.len());
+        let mut root_heads = self.root_heads.borrow_mut();
+        root_heads.extend(roots.iter().map(|&(_, &root)| root).zip(heads));
+        fresh
+    }
+
+    /// The chunks of each root `yielded` holds at `places`, which are
+    /// none for an object laid out before the program runs.
+    fn yielded_heads(
+        &self,
+        b: &mut Builder,
+        yielded: &[ValueId],
+        places: &[usize],
+    ) -> Vec<ValueId> {
+        let heads = self.root_heads.borrow();
+        let head = |&place: &usize| {
+            let known = heads.get(&yielded[place]).copied();
+            known.unwrap_or_else(|| b.constant(Class::Word, 0))
+        };
+        places.iter().map(head).collect()
     }
 
     #[expect(
@@ -1219,33 +1307,13 @@ impl Pass<'_> {
             Op::Call {
                 function,
                 args: operands,
-            } => {
-                let args: Vec<_> = self
-                    .source
-                    .values(operands)
-                    .iter()
-                    .map(|&old| v(old))
-                    .collect();
-                let fresh = b.call(function, &args);
-                if let [root] = results
-                    && self.plan.roots.contains(root)
-                {
-                    let chunks = self.chunks.expect("region root").detach(b);
-                    self.root_heads.borrow_mut().insert(*root, chunks);
-                }
-                return fresh;
-            }
+            } => return self.call(b, function, self.source.values(operands), results),
             Op::If {
                 condition,
                 then_region,
                 else_region,
             } => {
-                return b.if_(
-                    v(condition),
-                    &classes(),
-                    |b| self.region(b, then_region, &[]),
-                    |b| self.region(b, else_region, &[]),
-                );
+                return self.branch(b, v(condition), [then_region, else_region], results);
             }
             Op::Loop { initial, body } => {
                 let initial_roots = initial;

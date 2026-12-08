@@ -91,8 +91,8 @@ fn prepare_pass<'a>(
     library: Library,
     divisors: BTreeMap<ValueId, Word>,
 ) -> Result<Pass<'a>, String> {
-    let (shapes, plan) = Shapes::planned(source, output, config)?;
-    plan.assert_uncounted(source);
+    let owned = ownership::owned_parameters(source);
+    let (shapes, plan) = Shapes::planned(source, output, config, &owned)?;
     let remaining = plan.remaining_claims(source, &shapes.packed);
     let ManagedRuntime { cells, sequences } = managed_runtime(
         output,
@@ -103,11 +103,10 @@ fn prepare_pass<'a>(
         remaining.as_deref(),
     );
     let constants = constants(source, output, config)?;
-    let owned = ownership::owned_parameters(source);
     let chunks = (!plan.constructors.is_empty()).then(|| Chunks::append(output, &library, &plan));
-    let unique = super::uniqueness::unique(source, &owned, &|shape| shapes.plain(shape));
     let reserved = super::reserved::reserved(source, &|shape| shapes.plain(shape));
     Ok(Pass {
+        unique: super::uniqueness::unique(source, &owned, &|shape| shapes.plain(shape)),
         reuse: reuse(source, &library, &shapes, &plan),
         blocks: RefCell::default(),
         read_room: input_storage(source, output, config, &shapes),
@@ -118,6 +117,8 @@ fn prepare_pass<'a>(
         constructing: Cell::new(false),
         nullable_builder: Cell::new(false),
         root_heads: RefCell::default(),
+        merging: RefCell::default(),
+        owned,
         fields: RefCell::default(),
         source,
         library,
@@ -128,7 +129,6 @@ fn prepare_pass<'a>(
         constants,
         divisors,
         values: vec![Cell::new(None); source.values_count()],
-        unique,
         reserved,
     })
 }
@@ -464,9 +464,16 @@ impl Shapes {
         source: &Program,
         output: &mut Program,
         config: Config,
+        owned: &[Vec<bool>],
     ) -> Result<(Self, Plan), String> {
         let packed = packed(source, config.word_bits);
-        let plan = Plan::for_heap(source, &packed, config.word_bits, config.heap);
+        let candidates = region::Candidates {
+            packed: &packed,
+            owned,
+            allowed: None,
+        };
+        let plan = Plan::for_heap(source, candidates, config.word_bits, config.heap);
+        plan.assert_uncounted(source);
         let shapes = Self::of(source, output, config.word_bits, packed, &plan)?;
         Ok((shapes, plan))
     }

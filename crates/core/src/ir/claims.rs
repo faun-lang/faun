@@ -8,7 +8,7 @@ use rustc_hash::FxHashSet as HashSet;
 use super::Builder;
 use super::legalize::{immortal, packed};
 use super::ownership::{self, Liveness, managed};
-use super::region::Plan;
+use super::region::{Candidates, Plan};
 use super::rewrite::{Declarations, Rebuild, skeleton};
 use super::{Class, Exit, FunctionId, Op, Program, RegionId, Terminator, ValueId};
 
@@ -16,8 +16,36 @@ use super::{Class, Exit, FunctionId, Op, Program, RegionId, Terminator, ValueId}
 #[must_use]
 pub fn place(source: &Program, word_bits: u16, heap: super::natural::Heap) -> Program {
     let packed = packed(source, word_bits);
-    let plan = Plan::for_heap(source, &packed, word_bits, heap);
     let owned = ownership::owned_parameters(source);
+    let mut allowed: Option<HashSet<FunctionId>> = None;
+    // A claim placed on a root turns its region off, which the plan only
+    // sees afterwards: place again with what is left of it.
+    loop {
+        let candidates = Candidates {
+            packed: &packed,
+            owned: &owned,
+            allowed: allowed.as_ref(),
+        };
+        let plan = Plan::for_heap(source, candidates, word_bits, heap);
+        let (placed, planned) = place_planned(source, &owned, plan);
+        if planned.is_empty() {
+            return placed;
+        }
+        let after = Plan::for_heap(&placed, candidates, word_bits, heap);
+        if after.constructors == planned {
+            return placed;
+        }
+        allowed = Some(planned.intersection(&after.constructors).copied().collect());
+    }
+}
+
+/// `source` with its claims placed for `plan`, and the plan's constructors.
+fn place_planned(
+    source: &Program,
+    owned: &[Vec<bool>],
+    plan: Plan,
+) -> (Program, HashSet<FunctionId>) {
+    let owned = owned.to_vec();
     let borrows = ownership::Borrows::of(source, &owned);
     let placing = Placing {
         unclaimed: ownership::Unclaimed::of(source, &owned, &borrows, immortal(source)),
@@ -35,13 +63,13 @@ pub fn place(source: &Program, word_bits: u16, heap: super::natural::Heap) -> Pr
         };
         placing
             .constructing
-            .set(placing.plan.constructors.contains(&id));
+            .set(placing.plan.constructors.contains(&id) || placing.plan.readers.contains(&id));
         let claim = placing.owned_parameters(id, body);
         output.define(id, |b, params| {
             placing.region(b, body, &mut Vec::new(), ScopeKind::Ordinary, params, claim);
         });
     }
-    output
+    (output, placing.plan.constructors)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -124,7 +152,7 @@ impl Placing<'_> {
             .values(self.source().region(body).params)
             .iter()
             .zip(ownership::taken(&self.owned, id))
-            .filter(|&(_, &owned)| owned)
+            .filter(|&(&param, &owned)| owned && !self.region_cell(param))
             .map(|(&param, _)| param)
             .collect()
     }
@@ -416,6 +444,7 @@ impl Placing<'_> {
                 if matches!(op, Op::BufferField { .. } | Op::CellField { .. })
                     && managed(source.class(results[0]))
                     && !self.is_borrowed(results[0])
+                    && !self.region_cell(results[0])
                 {
                     b.claim(fresh[0]);
                 }
@@ -525,7 +554,9 @@ impl Placing<'_> {
         let carried: Vec<_> = params
             .iter()
             .zip(&borrowed)
-            .filter(|&(&param, &borrowed)| managed(source.class(param)) && !borrowed)
+            .filter(|&(&param, &borrowed)| {
+                managed(source.class(param)) && !borrowed && !self.region_cell(param)
+            })
             .map(|(&param, _)| param)
             .collect();
         let mut start = Vec::new();
