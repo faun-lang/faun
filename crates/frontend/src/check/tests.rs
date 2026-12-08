@@ -629,3 +629,33 @@ fn returns_no_payload_row_its_signature_or_constructor_lacks() {
         );
     }
 }
+
+/// A closed row has `equals`, including one the body returns, which the
+/// comparison keeps closed: the value is widened where it is returned.
+#[test]
+fn compares_a_row_its_body_returns() {
+    let source = "h0 : (Bool, Str) -> [Bad, Worse(Str)]\nh0(flag, s) -> (\n  b = if flag then Bad else Worse(s)\n  if b == Bad then Worse(s) else b\n)\n";
+    assert_eq!(checked_message(source), Ok(()));
+}
+
+/// A row whose rest the caller chooses has no `equals`, nor does a row
+/// holding a type without one, and a comparison names only the row's tags.
+#[test]
+fn compares_no_returned_row_without_equals() {
+    for (source, message) in [
+        (
+            "h0 : [Bad, *] -> Bool\nh0(x) -> x == Bad\n",
+            "`[Bad, *]` has no method `equals`",
+        ),
+        (
+            "Level : Str\nh0 : (Bool, Str) -> [Bad, Worse(Level)]\nh0(flag, s) -> (\n  b = if flag then Bad else Worse(Level(s))\n  if b == Bad then Worse(Level(s)) else b\n)\n",
+            "`Level` has no method `equals`",
+        ),
+        (
+            "h0 : (Bool, Str) -> [Bad, Worse(Str)]\nh0(flag, s) -> (\n  b = if flag then Bad else Worse(s)\n  if b == Awful then Worse(s) else b\n)\n",
+            "`[Bad, Worse(Str)]` has no tag `Awful`",
+        ),
+    ] {
+        assert_eq!(checked_message(source), Err(message.to_owned()));
+    }
+}

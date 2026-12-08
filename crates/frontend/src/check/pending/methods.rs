@@ -811,11 +811,15 @@ impl Checker<'_> {
             .note("the caller chooses the fields that `*` stands for"));
         }
         // Close row tails only after inference has finished filling them.
-        // A body's rest may become the caller's.
+        // A body's rest closes here, as the caller's has no such member.
         if let View::Variants(_, Some(tail)) = receiver.view() {
             match tail.view() {
                 View::Var(_) if pass != Pass::Final => return Ok(None),
-                View::Var(rest) if !self.infer.is_body_rest(rest) => {}
+                View::Var(rest) if self.infer.is_body_rest(rest) => {
+                    let closed = Ty::variants(Vec::new(), None);
+                    self.unify_at(pending.module, pending.span, &tail, &closed)?;
+                }
+                View::Var(_) => {}
                 _ => {
                     return Err(failure(
                         pending.module,
