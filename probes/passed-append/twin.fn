@@ -1,0 +1,21 @@
+# The same list with each call's six appends written out.
+package {}
+
+import std.host {Host}
+
+square : (Nat, Nat) -> U8
+square(left, at) -> (
+  from = U8.wrap(left) + U8.wrap(at)
+  from * from
+)
+
+join : (List(U8), Nat) -> List(U8)
+join(out, 0) -> out
+join(out, left) -> join(out.append(square(left, 0)).append(square(left, 1)).append(square(left, 2)).append(square(left, 3)).append(square(left, 4)).append(square(left, 5)), left - 1)
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  host.println!("${join([], n).fold(0, |sum, byte| sum + byte.to_nat())}")
+  host.exit!(0)
+)

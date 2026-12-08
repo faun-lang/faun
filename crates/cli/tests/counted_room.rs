@@ -4,7 +4,7 @@
 
 mod support;
 
-use support::{MACHINES, Package, Ran, faun};
+use support::{Counted, MACHINES, Package, Ran, faun, run_counting_fuel};
 
 #[test]
 fn counted_loops_write_their_own_lists() {
@@ -49,6 +49,54 @@ fn counted_loops_write_their_own_lists() {
             (status, stdout.trim()),
             (Some(0), expected),
             "{target}: {stderr}"
+        );
+    }
+}
+
+/// What the program prints given `calls` bytes of input, and the fuel it
+/// burned.
+fn joined(package: &Package, calls: usize) -> (String, u64) {
+    let Counted {
+        status,
+        written,
+        fuel,
+    } = run_counting_fuel(&package.entry(), &vec![0; calls]);
+    assert_eq!(status, 0);
+    (written.trim().to_owned(), fuel)
+}
+
+/// A list handed to a counted loop call after call keeps as much room
+/// again as it holds, at either end, so a call writes its few elements and
+/// does not copy the list.
+#[test]
+fn list_passed_to_counted_loop_keeps_doubling() {
+    for (end, write) in [
+        ("back", "out.append(from * from)"),
+        ("front", "[from * from, *out]"),
+    ] {
+        let source = format!(
+            "
+            squares : (U8, Nat, List(U8)) -> List(U8)
+            squares(_, 0, out) -> out
+            squares(from, left, out) -> squares(from + 1, left - 1, {write})
+
+            join : (List(U8), Nat) -> List(U8)
+            join(out, 0) -> out
+            join(out, left) -> join(squares(U8.wrap(left), 6, out), left - 1)
+
+            app : {{stdin: List(U8), *}} -> Str
+            app(input) -> join([], input.stdin.len()).fold(0, |sum, byte| sum + byte.to_nat()).to_str()
+
+            main!(host) -> host.run_stdin!(app)
+            "
+        );
+        let package = Package::new(&format!("counted-room-passed-{end}"), &source);
+        let [few, some, many] = [1000, 2000, 4000].map(|calls| joined(&package, calls));
+        assert_eq!(some.0, "1268400", "{end}");
+        let (first, second) = (some.1 - few.1, many.1 - some.1);
+        assert!(
+            second < first * 5 / 2,
+            "{end}: 2000 more calls burned {second} fuel after 1000 more burned {first}"
         );
     }
 }
