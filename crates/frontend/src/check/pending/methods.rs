@@ -811,10 +811,11 @@ impl Checker<'_> {
             .note("the caller chooses the fields that `*` stands for"));
         }
         // Close row tails only after inference has finished filling them.
+        // A body's rest may become the caller's.
         if let View::Variants(_, Some(tail)) = receiver.view() {
             match tail.view() {
                 View::Var(_) if pass != Pass::Final => return Ok(None),
-                View::Var(_) => {}
+                View::Var(rest) if !self.infer.is_body_rest(rest) => {}
                 _ => {
                     return Err(failure(
                         pending.module,

@@ -435,6 +435,16 @@ struct TypedSite {
     ty: Ty,
 }
 
+/// A value returned at `site` whose row has a body's rest: it is widened
+/// to `expected` if that rest closes.
+struct RestFlow {
+    site: h::SiteId,
+    module: ModuleId,
+    span: super::ast::Span,
+    actual: Ty,
+    expected: Ty,
+}
+
 struct ClauseType {
     site: h::SiteId,
     ty: Ty,
@@ -764,6 +774,7 @@ struct Checker<'a> {
     untyped: Untyped,
     clause_types: Vec<ClauseType>,
     widenings: Vec<TypedSite>,
+    rest_flows: Vec<RestFlow>,
     checked: Facts,
 }
 

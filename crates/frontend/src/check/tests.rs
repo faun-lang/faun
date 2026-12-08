@@ -577,3 +577,55 @@ fn rejects_negative_nat() {
     let failure = crate::checked(program, &mut cx).unwrap_err();
     assert!(failure.message.contains("negative numeral"));
 }
+
+/// Whether the checker accepts `source`, with its message where not.
+fn checked_message(source: &str) -> Result<(), String> {
+    let fixture = Fixture::new("check");
+    let crate::ResolvedProgram {
+        program,
+        context: mut cx,
+    } = fixture.load(source);
+    crate::checked(program, &mut cx)
+        .map(drop)
+        .map_err(|failure| failure.message)
+}
+
+const PAYLOAD: &str = "T1 : [A1(Nat), C1([Bad, Worse])]\n";
+
+/// A payload is the closed row its constructor declares, even where the
+/// body returns it before the constructor is chosen: the value is widened
+/// into the caller's row where it is returned.
+#[test]
+fn returns_a_closed_payload_matched_before_its_constructor_is_chosen() {
+    for body in [
+        "h0 : Nat -> [Bad, Worse]\nh0(k) -> (A1(k) is (\n  C1(f) then f\n  A1(n) then Bad\n))\n",
+        "chain : (Result(a, e), a -> Result(b, e)) -> Result(b, e)\nchain(Ok(a), next) -> next(a)\nchain(Err(e), _) -> Err(e)\nh0 : Nat -> Result(Nat, [Bad, Worse])\nh0(k) -> chain(Ok(k), |x| C1(Bad) is (\n  C1(f) then Err(f)\n  A1(n) then Ok(n)\n))\n",
+    ] {
+        assert_eq!(checked_message(&format!("{PAYLOAD}{body}")), Ok(()));
+    }
+}
+
+/// The row such a body returns still takes no tag its signature lacks, and
+/// a payload's closed row still takes no row a caller may widen.
+#[test]
+fn returns_no_payload_row_its_signature_or_constructor_lacks() {
+    for (body, message) in [
+        (
+            "h0 : Nat -> [Bad, Worse]\nh0(k) -> (A1(k) is (\n  C1(f) then f\n  A1(n) then Awful\n))\n",
+            "`[Bad, Worse]` has no tag `Awful`",
+        ),
+        (
+            "h0 : Nat -> [Bad, Worse]\nh0(k) -> (\n  r = A1(k) is (\n    C1(f) then f\n    A1(n) then Bad\n  )\n  r is (\n    Bad then Awful\n    _ then r\n  )\n)\n",
+            "`[Bad, Worse]` has no tag `Awful`",
+        ),
+        (
+            "h0 : [Bad, Worse, *] -> [Bad, Worse]\nh0(x) -> (C1(x) is (\n  C1(f) then f\n  A1(n) then Bad\n))\n",
+            "mismatched types",
+        ),
+    ] {
+        assert_eq!(
+            checked_message(&format!("{PAYLOAD}{body}")),
+            Err(message.to_owned())
+        );
+    }
+}
