@@ -18,12 +18,12 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use campaign::{Campaign, Seeds, Summary};
-use compare::Comparison;
+use compare::{Comparison, Measurer};
 use oracle::{Machine, Oracle};
 
 const USAGE: &str = "usage:
   faun-fuzz run [--targets x86_64-linux,wasm32-wasi,mos6502-sim65] [--faun PATH] [SEEDS]
-  faun-fuzz compare --candidate FAUN --incumbent FAUN [--size N] [--factor N] [SEEDS]
+  faun-fuzz run --incumbent FAUN [--faun PATH] [--size N] [--factor N] [SEEDS]
   faun-fuzz show SEED
 SEEDS: [--seed N] [--count N] [--seconds N] [--jobs N] [--findings DIR] [--work DIR]
        [--shrink-seconds N] [--memory-mb N]";
@@ -36,9 +36,6 @@ fn main() -> ExitCode {
             interpret(source, schedule, size, fuel)
         }
         Some((command, options)) if command == "run" => Options::read(options).and_then(run),
-        Some((command, options)) if command == "compare" => {
-            Options::read(options).and_then(compare)
-        }
         _ => Err(USAGE.to_owned()),
     };
     outcome.unwrap_or_else(|message| {
@@ -130,14 +127,24 @@ impl Options {
     }
 }
 
+/// Checks the compiler's targets against each other, or, given an
+/// incumbent, the compiler against the incumbent.
 fn run(mut options: Options) -> Result<ExitCode, String> {
     let beside = std::env::current_exe().map_err(|error| error.to_string())?;
+    let faun = options
+        .path("--faun")
+        .unwrap_or_else(|| beside.with_file_name("faun"));
+    match options.path("--incumbent") {
+        Some(incumbent) => compare(options, faun, incumbent),
+        None => check(options, faun),
+    }
+}
+
+fn check(mut options: Options, faun: PathBuf) -> Result<ExitCode, String> {
     let machines = options.take("--targets");
     let campaign = Campaign {
         oracle: Oracle {
-            faun: options
-                .path("--faun")
-                .unwrap_or_else(|| beside.with_file_name("faun")),
+            faun,
             machines: machines.map_or_else(|| Ok(Machine::ALL.to_vec()), |names| named(&names))?,
             limits: reference::Limits {
                 fuel: 20_000_000,
@@ -160,13 +167,15 @@ fn run(mut options: Options) -> Result<ExitCode, String> {
     Ok(ExitCode::FAILURE)
 }
 
-fn compare(mut options: Options) -> Result<ExitCode, String> {
-    let needed =
-        |path: Option<PathBuf>, name| path.ok_or_else(|| format!("{name} is needed\n{USAGE}"));
+fn compare(
+    mut options: Options,
+    candidate: PathBuf,
+    incumbent: PathBuf,
+) -> Result<ExitCode, String> {
     let comparison = Comparison {
-        candidate: needed(options.path("--candidate"), "--candidate")?,
-        incumbent: needed(options.path("--incumbent"), "--incumbent")?,
-        measurer: PathBuf::from("eval/wasm.py"),
+        candidate,
+        incumbent,
+        measurer: Measurer::find()?,
         size: options.number("--size", 200)?,
         factor: options.number("--factor", 2)?,
         memory: options.memory()?,

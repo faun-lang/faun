@@ -3,7 +3,8 @@
 //! benchmark suite sees only in the programs someone wrote.
 //!
 //! Each program is built for wasm32 by both and run under the ratchet's
-//! `eval/wasm.py`, which counts fuel and the memory touched exactly.
+//! `eval/wasm.py`, which counts fuel and the memory touched exactly, with
+//! the Python of the evaluator's shell.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -22,14 +23,45 @@ pub(crate) struct Comparison {
     pub(crate) seeds: Seeds,
     pub(crate) candidate: PathBuf,
     pub(crate) incumbent: PathBuf,
-    /// The ratchet's `eval/wasm.py`.
-    pub(crate) measurer: PathBuf,
+    pub(crate) measurer: Measurer,
     /// The size every program runs at.
     pub(crate) size: u64,
     /// How many times the incumbent's cost is too much.
     pub(crate) factor: u64,
     /// The bytes of linear memory a module may grow to.
     pub(crate) memory: u64,
+}
+
+/// The ratchet's `eval/wasm.py` and a Python that has its `wasmtime`.
+pub(crate) struct Measurer {
+    python: PathBuf,
+    script: PathBuf,
+}
+
+impl Measurer {
+    /// The evaluator's shell's Python, asked for once, so that a run need
+    /// not be started inside that shell.
+    ///
+    /// # Errors
+    /// Where the shell does not start or its Python lacks `wasmtime`.
+    pub(crate) fn find() -> Result<Self, String> {
+        let asked = "import sys, wasmtime; print(sys.executable)";
+        let found = Command::new("nix")
+            .args(["develop", ".#eval", "--command", "python3", "-c", asked])
+            .output()
+            .map_err(|error| format!("nix does not start: {error}"))?;
+        let python = String::from_utf8_lossy(&found.stdout).trim().to_owned();
+        if !found.status.success() || python.is_empty() {
+            let said = String::from_utf8_lossy(&found.stderr);
+            return Err(format!(
+                "the evaluator's shell has no Python with wasmtime: {said}"
+            ));
+        }
+        Ok(Self {
+            python: python.into(),
+            script: "eval/wasm.py".into(),
+        })
+    }
 }
 
 /// What one run of a module took.
@@ -100,8 +132,8 @@ impl Comparison {
         let written = String::from_utf8_lossy(&done.stdout);
         let image = written.trim().strip_prefix("wrote ")?;
         let printed = directory.join(format!("{name}.out"));
-        let mut run = Command::new("python3");
-        run.arg(&self.measurer)
+        let mut run = Command::new(&self.measurer.python);
+        run.arg(&self.measurer.script)
             .args([image, "/dev/null"])
             .arg(&printed);
         run.args([FUEL, self.memory, self.size].map(|number| number.to_string()));

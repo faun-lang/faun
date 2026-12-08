@@ -9,6 +9,7 @@ just fuzz --seconds 300                 # five minutes from seed 0
 just fuzz --seed 5000 --count 2000      # a range of seeds
 just fuzz --seed 3094 --count 1         # replay one seed
 just fuzz --targets x86_64-linux,wasm32-wasi --jobs 12
+just fuzz --incumbent ~/.cache/faun-ratchet/compilers/COMMIT/faun
 cargo run --release -p faun-fuzz -- show 3094   # print a seed's program
 ```
 
@@ -77,12 +78,14 @@ the argument on its first line and the output after it.
 
 ## Two compilers
 
-`just fuzz-compare --candidate FAUN --incumbent FAUN` builds the same
-programs for wasm32 with both and runs them at `--size` (200) under
-`eval/wasm.py`: a program whose output differs, or that takes over
-`--factor` (2) times the fuel or the memory with the candidate, is
-written down and shrunk. It finds a cliff such as #306's, which no
-single compiler's runs disagree about.
+`just fuzz --incumbent FAUN` compares the checkout's compiler (or
+`--faun`) with another, such as one `just eval` has cached in
+`~/.cache/faun-ratchet/compilers`: it builds the same programs for wasm32
+with both and runs them at `--size` (200) under `eval/wasm.py`, with the
+Python of the evaluator's shell (`nix develop .#eval`). A program whose
+output differs, or that takes over `--factor` (2) times the fuel or the
+memory with the checkout's compiler, is written down and shrunk. It finds
+a cliff such as #306's, which no single compiler's runs disagree about.
 
 `known` holds programs that still fail, each with a comment saying how;
 one moves to `crates/cli/tests/found` when it is fixed.

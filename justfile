@@ -105,19 +105,13 @@ bless:
 test-std:
     FAUN_STD=crates/frontend/std cargo run -q -- test crates/frontend/std/std.fn
 
-# Generate random programs and run each on the interpreter and every target; a disagreement is shrunk and written to fuzz-findings. `--seed N --count 1` replays a seed, and `--seconds`, `--jobs`, `--targets` bound the run; see crates/fuzz/README.md
+# Generate random programs and run each on the interpreter and every target; a disagreement is shrunk and written to fuzz-findings. `--seed N --count 1` replays a seed, `--seconds`, `--jobs`, `--targets` bound the run, and `--incumbent FAUN` instead compares this compiler's wasm32 fuel and memory with another's; see crates/fuzz/README.md
 [positional-arguments]
 fuzz *args:
     cargo build --release -q -p faun
     cargo build --release -q -p faun-fuzz
     @echo "compiler: $(git rev-parse --short HEAD)$(git diff --quiet HEAD -- crates || echo ', with changes not committed')"
     target/release/faun-fuzz run "$@"
-
-# Build the same random programs for wasm32 with two compilers and flag each the candidate gives over `--factor` times the fuel or memory: `--candidate FAUN --incumbent FAUN`, compilers as `just eval` caches them
-[positional-arguments]
-fuzz-compare *args:
-    cargo build --release -q -p faun-fuzz
-    nix develop .#eval --command target/release/faun-fuzz compare "$@"
 
 # Build the release binary
 build:
