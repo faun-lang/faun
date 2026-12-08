@@ -69,3 +69,42 @@ fn natural_a_loop_changes_is_converted_in_it() {
     let cells = emitted.function("cells");
     assert!(cells.count_in_loops("nat.to_word") > 0, "{cells:?}");
 }
+
+/// `walk` compares `limit`, which nothing bounds, with `compared`.
+fn compared_with_limit(compared: &str) -> Emitted {
+    Emitted::of(
+        Stage::Target,
+        &format!(
+            "
+        walk : (Nat, Nat, Nat, Nat) -> Nat
+        walk(limit, other, left, sum) ->
+          if left == 0 then sum
+          else walk(limit * 3, other, left - 1, if limit < {compared} then sum + 1 else sum * 2 % 251)
+
+        main!(host) -> (
+          limit = Nat.from_str(host.args.get(1).ok_or(\"\")).ok_or(3)
+          once = walk(limit, limit * limit, host.args.len() + 40, 0)
+          host.exit!(U8.wrap(once + walk(limit + 1, limit * limit, host.args.len() + 30, 1)))
+        )
+        "
+        ),
+    )
+}
+
+/// A natural held as an object is more than any number of half a word, so
+/// comparing with one asks which the natural is and calls nothing.
+#[test]
+fn natural_is_compared_with_a_small_number_without_a_call() {
+    let emitted = compared_with_limit("1000");
+    let walk = emitted.function("walk");
+    assert_eq!(walk.count("call nat.compare"), 0, "{walk:?}");
+}
+
+/// Two naturals nothing bounds may both be objects, whose digits a routine
+/// compares.
+#[test]
+fn natural_is_compared_with_a_natural_by_a_call() {
+    let emitted = compared_with_limit("other");
+    let walk = emitted.function("walk");
+    assert_eq!(walk.count("call nat.compare"), 1, "{walk:?}");
+}

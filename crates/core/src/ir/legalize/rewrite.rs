@@ -4,6 +4,7 @@ use super::{
     Terminator, Unit, ValueId, Width, Word, always_small, constant_factor, helper_for, managed,
     natural, region, representation, sequence, word,
 };
+use crate::ir::model::Comparison;
 use crate::ir::reserved::{Counted, End};
 use crate::ir::reuse::{Reuse, Site};
 use crate::ir::{BufferMove, BufferPosition, BufferSlice, Relation};
@@ -100,6 +101,45 @@ pub(super) struct Block {
 impl Pass<'_> {
     pub(super) fn word_bits(&self) -> u16 {
         u16::try_from(self.word_bytes * 8).expect("a word's bits fit u16")
+    }
+
+    /// A comparison of two naturals, which writes `result`.
+    fn natural_comparison(
+        &self,
+        b: &mut Builder,
+        compared: Comparison,
+        result: ValueId,
+    ) -> ValueId {
+        let Comparison {
+            relation,
+            left,
+            right,
+        } = compared;
+        let (x, y) = (self.value(left), self.value(right));
+        if let Some(&limit) = self.checked_words.limits.get(&result) {
+            natural::below_power_of_two(b, x, limit, self.word_bits())
+        } else if let Some(immediate) = self.immediate(left, right) {
+            self.library
+                .compare_with_immediate(b, relation, x, y, immediate)
+        } else {
+            self.library.compare(b, relation, x, y)
+        }
+    }
+
+    /// Which of two naturals are known never to be objects: a constant
+    /// below half a word, or a number of a class that is.
+    fn immediate(&self, left: ValueId, right: ValueId) -> Option<natural::Immediate> {
+        let is_immediate = |value: ValueId| match self.divisors.get(&value) {
+            Some(&Word::Constant(n)) => n < self.library.half,
+            Some(&Word::Scalar(from)) => always_small(self.source.class(from), self.word_bits()),
+            None => false,
+        };
+        match (is_immediate(left), is_immediate(right)) {
+            (true, true) => Some(natural::Immediate::Both),
+            (true, false) => Some(natural::Immediate::Left),
+            (false, true) => Some(natural::Immediate::Right),
+            (false, false) => None,
+        }
     }
 
     /// Rebuild every function body into `output`.
@@ -1160,13 +1200,15 @@ impl Pass<'_> {
                 relation,
                 left,
                 right,
-            } if self.source.class(left) == Class::Natural => {
-                if let Some(&limit) = self.checked_words.limits.get(&results[0]) {
-                    natural::below_power_of_two(b, v(left), limit, self.word_bits())
-                } else {
-                    self.library.compare(b, relation, v(left), v(right))
-                }
-            }
+            } if self.source.class(left) == Class::Natural => self.natural_comparison(
+                b,
+                Comparison {
+                    relation,
+                    left,
+                    right,
+                },
+                results[0],
+            ),
             Op::Compare {
                 relation,
                 left,

@@ -505,6 +505,44 @@ impl Library {
         )[0]
     }
 
+    /// `relation` of `a` and `c`, of which those `immediate` names are never
+    /// objects. An object is more than every immediate and equal to none,
+    /// so nothing is called.
+    pub(super) fn compare_with_immediate(
+        &self,
+        b: &mut Builder<'_>,
+        relation: Relation,
+        a: ValueId,
+        c: ValueId,
+        immediate: Immediate,
+    ) -> ValueId {
+        let words = |b: &mut Builder<'_>| {
+            let x = b.convert(W, a);
+            let y = b.convert(W, c);
+            b.compare(relation, x, y)
+        };
+        let (other, beyond) = match immediate {
+            _ if relation == Relation::Equal => return words(b),
+            Immediate::Both => return words(b),
+            _ if self.small_paths == SmallPaths::Call => return self.compare(b, relation, a, c),
+            Immediate::Left => (c, 1),
+            Immediate::Right => (a, 0),
+        };
+        let small = is_small(b, other);
+        b.if_(
+            small,
+            &[W],
+            |b| {
+                let result = words(b);
+                b.yield_(&[result]);
+            },
+            |b| {
+                let result = number(b, beyond);
+                b.yield_(&[result]);
+            },
+        )[0]
+    }
+
     /// Division by zero gives a zero quotient and the original dividend as
     /// remainder.
     /// A remainder below half a word can rejoin as an immediate.
@@ -588,6 +626,14 @@ impl Library {
     const fn insert(&mut self, helper: Helper, function: FunctionId) {
         self.helpers[helper.index()] = Some(function);
     }
+}
+
+/// Which operands of a comparison are known never to be objects.
+#[derive(Clone, Copy)]
+pub(super) enum Immediate {
+    Left,
+    Right,
+    Both,
 }
 
 const A: Class = Class::Address;
