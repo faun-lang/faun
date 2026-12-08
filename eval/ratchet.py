@@ -436,8 +436,10 @@ def run(target, image, arguments, stdin, out, *, bulk=False):
 
 
 def held_to_memory():
-    """Limit what a program and its measurer may map to MEMORY."""
-    resource.setrlimit(resource.RLIMIT_AS, (MEMORY, MEMORY))
+    """Limit what a program and its measurer may write to MEMORY. The limit
+    counts the heap and every private writable mapping, but not address
+    space reserved without access, which a heap may reserve far ahead."""
+    resource.setrlimit(resource.RLIMIT_DATA, (MEMORY, MEMORY))
 
 
 def c_command(target, workload, source, out):
