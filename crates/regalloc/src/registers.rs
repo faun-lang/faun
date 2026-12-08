@@ -965,7 +965,10 @@ impl<'a, R: Register> Allocator<'a, R> {
         self.allocate_blocks()?;
         let spills = self.place_spills(&predecessors(self.code, self.liveness));
         self.plan_edges(&spills)?;
-        self.verify_states()?;
+        // The allocation's own `verify` checks what leaves; this checks every point.
+        if cfg!(debug_assertions) {
+            self.verify_states()?;
+        }
         let stores = self.stores(&spills);
         let placed = self.placed()?;
         let operand_moves =

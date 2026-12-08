@@ -42,7 +42,7 @@ use barb::index::append_range;
 
 use super::model::{Binary, Class, FunctionId, Relation, ShapeId, ValueId};
 use super::program::Program;
-use super::validate::validate;
+use super::validate::validate_between_passes;
 use crate::platform::{
     Parameter, Returns, Routine, Routines, WideFloat, describe_classes, describe_parameters,
 };
@@ -102,7 +102,7 @@ pub fn lower(optimized: &barb::Optimized, routines: &Routines) -> Result<Program
             lowering.function(&mut machine, id)?;
         }
     }
-    validate(&machine)?;
+    validate_between_passes(&machine)?;
     Ok(constant_calls::replace_constant_calls(&machine))
 }
 
