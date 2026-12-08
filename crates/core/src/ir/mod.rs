@@ -95,6 +95,7 @@ mod simplify;
 mod split;
 mod statics;
 mod steady;
+mod steady_words;
 mod uniqueness;
 mod validate;
 mod word_comparisons;

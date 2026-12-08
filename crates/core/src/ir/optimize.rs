@@ -36,5 +36,9 @@ pub fn optimize_lowered(program: &Program, word_bits: u16) -> Program {
 
 fn scheduled(program: &Program, lowered_for: Option<u16>) -> Program {
     let simplified = simplify::simplify(&super::fronts::fronts(program), lowered_for);
+    let simplified = match lowered_for {
+        Some(word_bits) => super::steady_words::steady_words(&simplified, word_bits),
+        None => simplified,
+    };
     prune::prune(&common::common(&simplified))
 }
