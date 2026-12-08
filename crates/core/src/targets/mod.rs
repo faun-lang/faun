@@ -167,6 +167,13 @@ pub trait Target: fmt::Debug {
         false
     }
 
+    /// Whether a branch on loaded data is better written as a choice: where
+    /// a mispredicted branch costs more than running both cheap arms. Only
+    /// where the count of what runs and the estimate of cycles agree.
+    fn chooses_over_branches(&self) -> bool {
+        false
+    }
+
     /// Prepare once, then accept and emit that same scalar program.
     ///
     /// # Errors
@@ -263,7 +270,7 @@ fn runtime_config(target: &(impl Target + ?Sized)) -> crate::ir::natural::Config
 }
 
 /// The passes [`Target::prepare`] runs, in order.
-pub const PREPARATION_PASSES: [&str; 19] = [
+pub const PREPARATION_PASSES: [&str; 20] = [
     "shifts",
     "split",
     "fit",
@@ -279,6 +286,7 @@ pub const PREPARATION_PASSES: [&str; 19] = [
     "final-common",
     "final-merge-ifs",
     "final-prune",
+    "choices",
     "remainders",
     "steady",
     "counters",
@@ -291,7 +299,7 @@ fn prepare_watching<T: Target + ?Sized>(
     watch: Watch<'_>,
 ) -> Result<Program, String> {
     let [_, _, _, _, _, _, legal, ..] = PREPARATION_PASSES;
-    let [.., remainders, steady, counters, rotate] = PREPARATION_PASSES;
+    let [.., choices, remainders, steady, counters, rotate] = PREPARATION_PASSES;
     let program = &fitted(target, program, watch)?;
     let mut prepared = crate::ir::legalize(program, runtime_config(target))?;
     // Known word constants need the target width even without layout-dependent
@@ -301,6 +309,12 @@ fn prepare_watching<T: Target + ?Sized>(
     watch(legal, &prepared);
     let prepared = expanded(target, prepared, watch);
     let prepared = optimized(target, &prepared, watch);
+    let prepared = if target.chooses_over_branches() {
+        crate::ir::choose(&prepared)
+    } else {
+        prepared
+    };
+    watch(choices, &prepared);
     // Sharing a variable quotient in the digit runtime raises wasm32 fuel.
     let prepared = if target.multiplies_faster_than_it_divides() {
         crate::ir::remainders(&prepared, target.word())
@@ -328,7 +342,7 @@ fn prepare_watching<T: Target + ?Sized>(
 
 /// The machine tier's schedule run again over a legalized `program`.
 fn optimized<T: Target + ?Sized>(target: &T, program: &Program, watch: Watch<'_>) -> Program {
-    let [.., fronts, simplify, common, merge, prune, _, _, _, _] = PREPARATION_PASSES;
+    let [.., fronts, simplify, common, merge, prune, _, _, _, _, _] = PREPARATION_PASSES;
     // Legalizing tests a natural's tag for each operation on it, so a sum and
     // the release of what it consumed test one tag twice.
     let merging = crate::ir::Merging {
