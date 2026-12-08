@@ -1,0 +1,32 @@
+# A payload's closed row, bound by a pattern on a constructor written in
+# place and returned: the result's row took the signature's rest before the
+# constructor was chosen, and the frontend rejected the payload with
+# "expected `[Bad, Worse]`, found `[Bad, Worse, *]`". The same came through
+# a lambda's parameter (`Ok(A0(f16)).and_then(...)`). Seeds 1421 and 4170.
+# The callers here join their own tags, so each row is widened.
+package {}
+
+import std.host {Host}
+
+T1 : [A1(Nat), C1([Bad, Worse])]
+
+h0 : (Nat) -> [Bad, Worse]
+h0(k) -> (A1(k) is (
+    C1(f9) then f9
+    A1(3) then Worse
+    A1(n) then Bad
+  ))
+
+h1 : (Nat) -> Result(Nat, [Bad, Worse])
+h1(k) -> Ok(k).and_then(|x18| (C1(Worse) is (
+    C1(f24) then (if x18 == 3 then Err(f24) else Ok(x18))
+    A1(n) then Ok(n)
+  )))
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  host.println!("${if n == 5 then Awful else h0(n)} ${h0(n) == Bad}")
+  host.println!("${if n == 5 then Err(Other(n)) else h1(n)} ${h1(3)}")
+  host.exit!(0)
+)

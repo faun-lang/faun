@@ -103,6 +103,7 @@ impl<'a> Checker<'a> {
             untyped: Untyped::default(),
             clause_types: Vec::new(),
             widenings: Vec::new(),
+            rest_flows: Vec::new(),
             checked: Facts::default(),
         }
     }

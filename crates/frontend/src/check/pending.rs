@@ -20,7 +20,7 @@ use super::{
 };
 use super::{
     BoundMember, BoundSite, Defaulted, ExpressionSite, MethodCall, MethodName, ModuleSite,
-    Requirement, SuppliedArguments, Ty, TypedSite, View,
+    Requirement, RestFlow, SuppliedArguments, Ty, View,
 };
 use crate::blessed::{self, NumeralType};
 use crate::declarations as n;
@@ -95,16 +95,18 @@ impl Checker<'_> {
                 .unify_at(module, pending.span, field, expected_type)
                 .map_err(|error| self.explain_recorded(error, pending.at(), None));
         };
-        let widened = self.infer.subsume(field, expected_type).map_err(|reason| {
+        let subsumption = self.infer.subsume(field, expected_type).map_err(|reason| {
             let error = self.mismatch(module, span, field, expected_type, &reason);
             self.explain_recorded(error, ModuleSite { module, span }, None)
         })?;
-        if widened {
-            self.widenings.push(TypedSite {
-                site,
-                ty: *expected_type,
-            });
-        }
+        let flow = RestFlow {
+            site,
+            module,
+            span,
+            actual: *field,
+            expected: *expected_type,
+        };
+        self.record_subsumption(subsumption, flow);
         Ok(())
     }
 
@@ -554,7 +556,7 @@ impl Checker<'_> {
             self.close_rows(&closing.ty, closing.rows)
                 .map_err(|message| failure(closing.module, closing.span, message))?;
         }
-        Ok(())
+        self.settle_rest_flows()
     }
 }
 

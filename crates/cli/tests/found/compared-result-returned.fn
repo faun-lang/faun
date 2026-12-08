@@ -1,0 +1,42 @@
+# A comparison of a value the body returns, in a function whose written
+# result row is closed: `b == Ok(1)` with `b : Result(Nat, [Bad,
+# Worse(Nat)])` was rejected, "`[Bad, Worse(Nat)]` has no method `equals`",
+# since `b` had taken the caller's rest. So was `.contains(Err(x))` on a
+# list of them. The callers here join their own tags, one holding a type
+# with no `equals`, so each row is widened.
+package {}
+
+import std.host {Host}
+
+Fault = [Bad, Worse(Nat)]
+
+Level : Nat
+
+h1 : (Nat) -> Result(Nat, Fault)
+h1(k) -> (
+    b = if k == 3 then Err(Worse(k)) else Ok(k)
+    same = b == Ok(1)
+    if same then Ok(2) else b
+  )
+
+h2 : (Nat) -> List(Result(Nat, Fault))
+h2(k) -> (
+    rs = [Ok(k), Err(Worse(k))]
+    if rs.contains(Err(Worse(3))) then [Err(Bad)] else rs
+  )
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  r = if n == 5 then Err(Low(Level(n))) else h1(n)
+  shown = r is (
+    Ok(v) then "${v}"
+    Err(Low(Level(v))) then "low ${v}"
+    Err(Bad) then "bad"
+    Err(Worse(v)) then "worse ${v}"
+  )
+  host.println!("${shown} ${h1(1)} ${h1(n)}")
+  rs = if n == 5 then [Err(Other)] else h2(n)
+  host.println!("${rs} ${h2(3)}")
+  host.exit!(0)
+)
