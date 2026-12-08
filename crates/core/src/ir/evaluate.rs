@@ -4,7 +4,7 @@
 use super::natural::Run;
 use super::{
     Binary, Class, Definition, Direction, Exit, FunctionId, Offset, Op, Origin, Program, Range,
-    RegionId, Relation, Returns, ValueId, Width,
+    RegionId, Relation, Returns, Terminator, ValueId, Width,
 };
 use crate::platform::memory::MemoryRoutine;
 use num_bigint::BigUint;
@@ -714,10 +714,8 @@ impl<H: Host> Machine<'_, H> {
                 let terminator = region
                     .terminator
                     .ok_or_else(|| invalid("missing region terminator"))?;
-                let values = self.values(terminator.values)?;
-                if let Some(values) = self.apply_exit(terminator.exit, values)? {
-                    let values = values.iter().map(Number::to_big).collect();
-                    return Ok(self.finish(Outcome::Returned(values)));
+                if let Some(outcome) = self.leave(terminator)? {
+                    return Ok(self.finish(outcome));
                 }
                 continue;
             }
@@ -747,6 +745,33 @@ impl<H: Host> Machine<'_, H> {
             .get(index)
             .ok_or_else(|| invalid("results range"))?;
         Ok((*op, *results))
+    }
+
+    fn leave(&mut self, terminator: Terminator) -> Result<Option<Outcome>, Error> {
+        let values = self.values(terminator.values)?;
+        if let Exit::TailCall(function) = terminator.exit {
+            return self.tail_call(function, &values);
+        }
+        let returned = self.apply_exit(terminator.exit, values)?;
+        Ok(returned.map(|values| Outcome::Returned(values.iter().map(Number::to_big).collect())))
+    }
+
+    /// Leaves the caller's frame before entering `function`, so a chain of
+    /// tail calls holds one frame.
+    fn tail_call(
+        &mut self,
+        function: FunctionId,
+        args: &[Number],
+    ) -> Result<Option<Outcome>, Error> {
+        while let Some(task) = self.tasks.pop() {
+            if let Task::Call { results, .. } = task {
+                if let Some(frame) = self.frames.pop() {
+                    self.slots.truncate(frame.base);
+                }
+                return self.call(function, args, results);
+            }
+        }
+        Err(invalid("tail call has no enclosing call"))
     }
 
     fn apply_exit(

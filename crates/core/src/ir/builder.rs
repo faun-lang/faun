@@ -652,6 +652,15 @@ impl Builder<'_> {
         self.exit(Exit::Return, values);
     }
 
+    pub fn tail_call(&mut self, function: FunctionId, args: &[ValueId]) {
+        self.exit(Exit::TailCall(function), args);
+    }
+
+    /// Close the region the way `exit` names.
+    pub fn leave(&mut self, exit: Exit, values: &[ValueId]) {
+        self.exit(exit, values);
+    }
+
     pub fn yield_(&mut self, values: &[ValueId]) {
         self.exit(Exit::Yield, values);
     }

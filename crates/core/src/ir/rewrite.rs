@@ -24,8 +24,8 @@ use barb::index::Pool;
 
 use super::model::Parameter;
 use super::{
-    Builder, Class, Definition, Exit, Function, FunctionId, Op, Program, Range, RegionId,
-    Terminator, ValueId,
+    Builder, Class, Definition, Function, FunctionId, Op, Program, Range, RegionId, Terminator,
+    ValueId,
 };
 
 /// One decision, made instruction by instruction.
@@ -511,12 +511,6 @@ impl<'a> Rebuild<'a> {
 
     /// How a region leaves, with what it carries renamed.
     fn exit(&self, b: &mut Builder, terminator: Terminator) {
-        let values = self.args(terminator.values);
-        match terminator.exit {
-            Exit::Return => b.ret(&values),
-            Exit::Yield => b.yield_(&values),
-            Exit::Continue => b.continue_(&values),
-            Exit::Break => b.break_(&values),
-        }
+        b.leave(terminator.exit, &self.args(terminator.values));
     }
 }

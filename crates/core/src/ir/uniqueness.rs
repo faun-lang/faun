@@ -400,7 +400,7 @@ impl<'a> Walk<'a> {
                     self.breaks.entry(body).or_default().push(exit);
                 }
             }
-            Exit::Return => {}
+            Exit::Return | Exit::TailCall(_) => {}
         }
     }
 

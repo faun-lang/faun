@@ -1342,6 +1342,7 @@ impl Lowering<'_> {
                     self.ret();
                 }
             }
+            Exit::TailCall(_) => unreachable!("wasm32 is given no tail call yet"),
         }
     }
 

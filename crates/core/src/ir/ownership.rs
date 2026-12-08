@@ -65,6 +65,11 @@ impl Addresses {
         }
         Self(buffers)
     }
+
+    /// Whether `value` is an address taken in a buffer.
+    pub(super) fn is_in_buffer(&self, value: ValueId) -> bool {
+        self.0.contains_key(&value)
+    }
 }
 
 /// Where each value is read in one region: by which instruction last, with
@@ -372,7 +377,31 @@ fn consumed_in(
             _ => {}
         }
     }
-    out.extend_from_slice(source.outgoing(region));
+    if let Some(terminator) = source.region(region).terminator {
+        leaving_taken(source, terminator, ownership.owned, out);
+    }
+}
+
+/// What an exit takes a claim to: everything it leaves with, but what a
+/// tail call passes to a borrowed parameter, which the caller's caller
+/// keeps alive.
+pub(super) fn leaving_taken(
+    source: &Program,
+    terminator: super::Terminator,
+    owned: &[Vec<bool>],
+    out: &mut Vec<ValueId>,
+) {
+    let leaving = source.values(terminator.values);
+    match terminator.exit {
+        super::Exit::TailCall(function) => out.extend(
+            leaving
+                .iter()
+                .zip(taken(owned, function))
+                .filter(|&(_, &owned)| owned)
+                .map(|(&arg, _)| arg),
+        ),
+        _ => out.extend_from_slice(leaving),
+    }
 }
 
 /// The values one instruction takes a claim to itself, not counting what
@@ -484,7 +513,7 @@ fn loop_reads(
         }
     }
     if let Some(terminator) = source.region(region).terminator {
-        leaving_reads(source, terminator, params, continuation, reads);
+        leaving_reads(source, terminator, params, continuation, ownership, reads);
     }
 }
 
@@ -496,11 +525,12 @@ fn leaving_reads(
     terminator: super::Terminator,
     params: &[ValueId],
     continuation: Continuation,
+    ownership: Ownership<'_>,
     reads: &mut Reads<'_>,
 ) {
     let leaving = source.values(terminator.values);
     if matches!(continuation, Continuation::Nested) || terminator.exit != super::Exit::Continue {
-        reads.consumed.extend_from_slice(leaving);
+        leaving_taken(source, terminator, ownership.owned, reads.consumed);
         return;
     }
     for (at, &value) in leaving.iter().enumerate() {

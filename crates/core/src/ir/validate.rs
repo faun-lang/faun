@@ -1,8 +1,8 @@
 //! Invariants checked before a target consumes machine IR.
 
 use super::model::{
-    Binary, Class, Definition, Exit, Function, Op, Origin, Range, RegionId, Returns, ShapeId,
-    Symbol, Terminator, ValueId, Width,
+    Binary, Class, Definition, Exit, Function, FunctionId, Op, Origin, Range, RegionId, Returns,
+    ShapeId, Symbol, Terminator, ValueId, Width,
 };
 use super::program::Program;
 use super::{Alignment, Slot};
@@ -53,9 +53,9 @@ pub fn validate(program: &Program) -> Result<(), String> {
         regions: vec![false; program.regions.len()],
         ops: vec![false; program.ops.len()],
     };
-    for function in program.functions() {
+    for (id, function) in program.functions.iter_enumerated() {
         checker
-            .function(function)
+            .function(function, id == program.entry())
             .map_err(|error| format!("{} {error}", program.name(function.name)))?;
     }
     // A release build validates only what a target is given, which holds no
@@ -339,6 +339,8 @@ struct Context<'a> {
     yields: Option<&'a [Class]>,
     // These classes belong to the nearest enclosing loop.
     loops: Option<LoopSignature<'a>>,
+    /// The entry's return ends the program, so it has no caller to become.
+    entry: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -387,7 +389,7 @@ struct Checker<'a> {
 }
 
 impl Checker<'_> {
-    fn function(&mut self, function: &Function) -> Result<(), String> {
+    fn function(&mut self, function: &Function, entry: bool) -> Result<(), String> {
         let Some(body) = function.body() else {
             return Ok(());
         };
@@ -414,6 +416,7 @@ impl Checker<'_> {
             },
             yields: None,
             loops: None,
+            entry,
         };
         self.region(body, &context).map(|_| ())
     }
@@ -537,11 +540,15 @@ impl Checker<'_> {
     }
 
     fn terminator(&self, terminator: Terminator, context: &Context<'_>) -> Result<(), String> {
+        if let Exit::TailCall(function) = terminator.exit {
+            return self.tail_call(function, terminator.values, context);
+        }
         let expected = match terminator.exit {
             Exit::Return => context.returns,
             Exit::Yield => context.yields,
             Exit::Continue => context.loops.map(|signature| signature.carried),
             Exit::Break => context.loops.map(|signature| signature.results),
+            Exit::TailCall(_) => unreachable!("checked above"),
         }
         .ok_or_else(|| format!("{:?} has no enclosing receiver", terminator.exit))?;
         self.check_arguments(
@@ -820,6 +827,7 @@ impl Checker<'_> {
                 let result_classes = self.classes(results);
                 let inner = Context {
                     returns: context.returns,
+                    entry: context.entry,
                     yields: None,
                     loops: Some(LoopSignature {
                         carried: &carried,
@@ -858,6 +866,40 @@ impl Checker<'_> {
             .collect();
         self.check_arguments(args, &lent, &what)?;
         self.results(results, p.signature(callee.returns.classes()))
+    }
+
+    /// The callee returns to the caller's caller, so it must return what the
+    /// caller does, or never return.
+    fn tail_call(
+        &self,
+        function: FunctionId,
+        args: Range,
+        context: &Context<'_>,
+    ) -> Result<(), String> {
+        let p = self.program;
+        reference(&p.functions, function, "function")?;
+        let callee = &p.functions[function];
+        let what = format!("tail-calls `{}`", p.name(callee.name));
+        if context.entry || function == p.entry() {
+            return Err(format!("{what} from or to the logical entry"));
+        }
+        if callee.definition == Definition::External {
+            return Err(format!("{what}, which is external"));
+        }
+        let returns = match callee.returns {
+            Returns::Never => true,
+            Returns::Values(classes) => context.returns == Some(p.signature(classes)),
+        };
+        if !returns {
+            return Err(format!("{what}, which returns other than its caller"));
+        }
+        if p.values(args)
+            .iter()
+            .any(|&arg| p.class(arg) == Class::Frame(Slot::Own))
+        {
+            return Err(format!("{what}, lending a slot of the frame it leaves"));
+        }
+        self.check_arguments(p.values(args), p.signature(callee.params), &what)
     }
 
     fn length(&self, len: ValueId) -> Result<(), String> {
