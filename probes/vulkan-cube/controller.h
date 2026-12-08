@@ -15,8 +15,9 @@ static bool controller_read(SDL_Process *controller, void *data, size_t size) {
     size_t ready = 0;
     const Uint64 deadline = SDL_GetTicks() + 1000;
     while (ready < size) {
-        ready += SDL_ReadIO(output, bytes + ready, size - ready);
-        if (ready == size) break;
+        const size_t received = SDL_ReadIO(output, bytes + ready, size - ready);
+        ready += received;
+        if (received) continue;
         if (SDL_GetIOStatus(output) != SDL_IO_STATUS_NOT_READY || SDL_GetTicks() >= deadline)
             return SDL_SetError("Faun controller response was incomplete");
         SDL_Delay(1);
