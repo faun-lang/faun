@@ -91,9 +91,6 @@ pub(super) fn counting(
         let immortal = number(b, max);
         let static_ = eq(b, refs, immortal);
         b.unless(static_, |b| {
-            let limit = number(b, max - 1);
-            let full = eq(b, refs, limit);
-            b.fail_if(full, fail);
             let one = number(b, 1);
             let next = add(b, refs, one);
             b.store(Width::Word, a, Offset::Words(1), next);

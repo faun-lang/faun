@@ -28,6 +28,10 @@ program has cells that hold cells, those two share the first word with the
 size, and the cell's fields follow the count: a tree node of two links is
 four words, not five ([why](#why-does-a-cell-share-its-sizes-word)).
 
+A count that reaches the greatest a word holds stays there, as a static's
+does: its object is never freed. Nothing a program can do is refused for
+the size of a count.
+
 Nothing else is counted: a word, a number known to fit a width, a type
 whose constructors have no fields, and a one-constructor wrapper, which is
 stored as what it wraps.

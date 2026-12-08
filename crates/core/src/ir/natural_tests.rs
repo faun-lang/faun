@@ -740,31 +740,63 @@ fn rejects_oversized_results_before_allocation() {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Count {
+    Retain,
+    Release,
+}
+
+/// The count of an object after `steps`, having begun `below` under the
+/// greatest a word holds.
+fn count_after(bits: u16, below: u64, steps: &[Count]) -> u64 {
+    let conf = config(bits);
+    let RuntimeFixture {
+        program: mut p,
+        library: lib,
+        ..
+    } = program(conf, Needs::from([Helper::FromWord]));
+    let check = p.declare("count", &[], &[WORD]);
+    let max = u64::MAX >> (64 - bits);
+    p.define(check, |b, _| {
+        let one = b.constant(WORD, 1);
+        let object = object(b, &lib, 1);
+        let object = address(b, object);
+        // No test can hold this many claims, so the count is written.
+        let count = b.constant(WORD, max - below);
+        b.store(super::Width::Word, object, super::Offset::Words(1), count);
+        for step in steps {
+            let routine = match step {
+                Count::Retain => lib.retain,
+                Count::Release => lib.release,
+            };
+            b.call(routine, &[object]);
+        }
+        b.ret(&[one]);
+    });
+    let ObservedRun { evaluation, .. } = run(&p, check, &[], bits);
+    assert!(evaluation.returned().is_some(), "{evaluation:?}");
+    let word = usize::from(bits / 8);
+    max - read_word(&evaluation.globals[word..2 * word])
+}
+
+/// A count that reaches the greatest a word holds stays there, through
+/// every later retain and release, so its object is never freed. Below
+/// that a count goes up and down by one.
 #[test]
-fn rejects_reference_count_overflow() {
+fn count_at_the_ceiling_stays_there() {
+    use Count::{Release, Retain};
+    let cases: [(u64, &[Count], u64); 6] = [
+        (1, &[Retain], 0),
+        (1, &[Retain, Retain], 0),
+        (1, &[Retain, Release, Release, Release], 0),
+        (1, &[Release], 2),
+        (2, &[Retain], 1),
+        (2, &[Retain, Release, Release], 3),
+    ];
     for bits in [16, 32, 64] {
-        let conf = config(bits);
-        let RuntimeFixture {
-            program: mut p,
-            library: lib,
-            ..
-        } = program(conf, Needs::from([Helper::FromWord]));
-        let check = p.declare("count_overflow", &[], &[WORD]);
-        let max = u64::MAX >> (64 - bits);
-        p.define(check, |b, _| {
-            let one = b.constant(WORD, 1);
-            let object = object(b, &lib, 1);
-            let object = address(b, object);
-            // Test-only injection: no feasible test needs MAX-1 live aliases.
-            let count = b.constant(WORD, max - 1);
-            b.store(super::Width::Word, object, super::Offset::Words(1), count);
-            b.call(lib.retain, &[object]);
-            b.ret(&[one]);
-        });
-        let ObservedRun { evaluation, .. } = run(&p, check, &[], bits);
-        assert_eq!(evaluation.halted().unwrap(), [BigUint::from(2u8)]);
-        let word = usize::from(bits / 8);
-        assert_eq!(read_word(&evaluation.globals[word..2 * word]), max - 1);
+        for (below, steps, expected) in cases {
+            assert_eq!(count_after(bits, below, steps), expected, "{bits} {below}");
+        }
     }
 }
 
