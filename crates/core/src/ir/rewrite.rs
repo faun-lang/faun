@@ -320,6 +320,7 @@ impl<'a> Rebuild<'a> {
             Op::Constant { value } => vec![b.constant(self.source.class(results[0]), value)],
             Op::NaturalConstant(data) => vec![b.natural_constant_at(data)],
             Op::AddressOf(data) => vec![b.address_of(data)],
+            Op::Frame { bytes, align } => vec![b.frame(bytes, align)],
             Op::Cell { tag, fields, shape } => {
                 let ty = self.object_type(results[0]);
                 vec![b.cell(ty, tag, shape, &self.args(fields))]

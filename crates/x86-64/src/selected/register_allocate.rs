@@ -282,6 +282,27 @@ mod tests {
         assert_eq!(calls, 1);
     }
 
+    /// A call that lends its caller's slot stays a call; one that passes on
+    /// a slot it borrowed may still be a jump.
+    #[test]
+    fn call_lending_a_slot_stays_a_call() {
+        use faun_core::programs::frames;
+        for (program, expected) in [
+            // `main` calls `outer`, which calls `read`.
+            (frames::returns_what_a_borrower_returns(), 2),
+            // `main` calls `outer`, which calls `forward`, which jumps.
+            (frames::passes_on_a_borrowed_slot(), 2),
+        ] {
+            let allocated = crate::selected::select_and_allocate(&program).unwrap();
+            let calls = allocated
+                .instructions()
+                .iter()
+                .filter(|inst| matches!(inst, crate::machine::Inst::Call { .. }))
+                .count();
+            assert_eq!(calls, expected);
+        }
+    }
+
     #[test]
     fn returns_pair_in_registers() {
         let (mut program, main) = Program::new("main");

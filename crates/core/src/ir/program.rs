@@ -289,6 +289,7 @@ impl Program {
             Op::Constant { .. }
             | Op::NaturalConstant(_)
             | Op::AddressOf(_)
+            | Op::Frame { .. }
             | Op::BufferEmpty { .. }
             | Op::Known(_) => (None, &[]),
             Op::Cell { fields, .. }

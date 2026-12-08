@@ -1,7 +1,7 @@
 //! Lowering an allocation to `AArch64` instructions.
 //!
-//! A function's frame holds its outgoing call area, the allocator's slots
-//! and its callee-saved registers. The link register is among them when the
+//! A function's frame holds its outgoing call area, its locals, the
+//! allocator's slots and its callee-saved registers. The link register is among them when the
 //! function makes calls. As on x86-64, a function opens its frame only on
 //! the paths that need it. The kernel reports a failed `svc` by setting the
 //! carry flag and returning the error number. This module turns that into
@@ -21,7 +21,7 @@ use faun_regalloc::FunctionId;
 use faun_regalloc::lowering::{Assigned, Side, Uses};
 use faun_regalloc::parallel_copy::{CopySource, Move as CopyMove, MovePlan, Place};
 use faun_regalloc::registers::SpillSlot;
-use faun_regalloc::selection::Machine as _;
+use faun_regalloc::selection::{Lends, Machine as _};
 use faun_regalloc::{FrameOrder, FrameSlot};
 
 type PlannedMove = CopyMove<Reg>;
@@ -101,6 +101,8 @@ enum Keeping {
 struct Frame {
     /// This counts words and lies at the bottom of the frame.
     outgoing: u32,
+    /// This counts words and lies above the outgoing area.
+    locals: u32,
     order: FrameOrder,
     /// This is a multiple of sixteen.
     bytes: u32,
@@ -505,7 +507,7 @@ impl<'a> Lowering<'a> {
                 let Immediate::Function(callee) = call.immediate else {
                     return false;
                 };
-                if incoming[callee.index()] {
+                if incoming[callee.function.index()] || callee.lends == Lends::Frame {
                     return false;
                 }
                 let mut call_results: Vec<VReg> = call.result.into_iter().collect();
@@ -585,17 +587,21 @@ impl<'a> Lowering<'a> {
     fn layout_frames(&self) -> Result<Vec<Frame>, String> {
         let areas = self.code.call_areas()?;
         let orders = self.code.frame_orders(&self.saved);
+        let locals = self.code.locals();
         areas
             .iter()
             .zip(orders)
-            .map(|(area, order)| {
-                let words = u64::from(area.outgoing) + u64::from(order.words());
+            .zip(locals)
+            .map(|((area, order), locals)| {
+                let locals = locals.div_ceil(8);
+                let words = u64::from(area.outgoing) + u64::from(locals) + u64::from(order.words());
                 let bytes = (words * 8).div_ceil(16) * 16;
                 if bytes >= 1 << 24 {
                     return Err("aarch64 stack frame is too large".to_owned());
                 }
                 Ok(Frame {
                     outgoing: area.outgoing,
+                    locals,
                     order,
                     bytes: u32::try_from(bytes).expect("a checked frame"),
                     incoming: area.incoming,
@@ -615,8 +621,11 @@ impl<'a> Lowering<'a> {
             .is_some_and(|function| self.frames[function].incoming == 0)
     }
 
+    /// The offset of a word of the slots and saved registers above the
+    /// locals.
     fn word_offset(&self, owner: FunctionId, word: u32) -> i64 {
-        i64::from(self.frames[owner.index()].outgoing + word) * 8
+        let frame = self.frames[owner.index()];
+        i64::from(frame.outgoing + frame.locals + word) * 8
     }
 
     fn open_frame(&mut self, owner: FunctionId) {
@@ -781,6 +790,14 @@ impl<'a> Lowering<'a> {
                 self.asm.mov_imm(result()?, value);
             }
             (Opcode::DataAddress, Immediate::Data(data)) => self.asm.data_address(result()?, data),
+            (Opcode::FrameAddress, Immediate::Integer(offset)) => {
+                let owner = self.code.owner_at(points.late);
+                let outgoing = u64::from(self.frames[owner.index()].outgoing) * 8;
+                let offset = i64::try_from(outgoing + offset)
+                    .map_err(|_| "aarch64 local is out of reach")?;
+                self.asm
+                    .add_imm(result()?, Reg::SP, offset, RegisterWidth::Word);
+            }
             (Opcode::Add | Opcode::Subtract, Immediate::Bits(bits)) => {
                 let width = RegisterWidth::for_bits(bits);
                 let sub = inst.opcode == Opcode::Subtract;
@@ -1120,12 +1137,12 @@ impl<'a> Lowering<'a> {
                     right,
                 });
             }
-            (Opcode::Call, Immediate::Function(function)) => {
+            (Opcode::Call, Immediate::Function(callee)) => {
                 let target = self
                     .function_labels
-                    .get(function.index())
+                    .get(callee.function.index())
                     .and_then(|label| *label)
-                    .ok_or_else(|| format!("aarch64 call has no body for {function:?}"))?;
+                    .ok_or_else(|| format!("aarch64 call has no body for {callee:?}"))?;
                 self.asm.push(Inst::Call { target });
             }
             (Opcode::WriteFd | Opcode::ReadFd | Opcode::CloseFd, _) => {

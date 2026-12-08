@@ -20,6 +20,8 @@ pub mod comparisons;
 pub mod control;
 #[path = "programs/external.rs"]
 pub mod external;
+#[path = "programs/frames.rs"]
+pub mod frames;
 
 use crate::ir::Class::Word;
 use crate::ir::{

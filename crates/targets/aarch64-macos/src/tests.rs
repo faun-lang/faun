@@ -13,3 +13,18 @@ const RUNNER: Option<&str> = option_env!("FAUN_AARCH64_RUNNER");
 
 mod runtime_lifetimes;
 mod runtime_naturals;
+
+/// Frame slots, as written and as preparation leaves them.
+#[test]
+fn runs_frame_programs() {
+    use faun_core::targets::Target as _;
+    for (name, program, status) in faun_core::programs::frames::all() {
+        let prepared = TARGET
+            .prepare(&program)
+            .expect("a program with frame slots");
+        for program in [program, prepared] {
+            let expected = (i32::from(status), String::new());
+            assert_eq!(shared::execute(&program), expected, "{name}");
+        }
+    }
+}

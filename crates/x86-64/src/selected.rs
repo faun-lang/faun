@@ -423,7 +423,7 @@ mod tests {
     use crate::tests::NoSystem;
     use barb::index::Range;
     use faun_core::ir::{Binary, Class, FunctionId, Offset, validate};
-    use faun_regalloc::selection::vreg;
+    use faun_regalloc::selection::{Callee, vreg};
 
     #[test]
     fn allocated_code_encodes() {
@@ -544,7 +544,7 @@ mod tests {
             opcode: Opcode::Call,
             result: Some(VReg::at(2)),
             operands: Range::of(0, 2),
-            immediate: Immediate::Function(FunctionId::at(0)),
+            immediate: Immediate::Function(Callee::new(FunctionId::at(0))),
         };
         assert_eq!(
             inst.operand_spec(0).unwrap().constraint,

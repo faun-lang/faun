@@ -8,8 +8,10 @@ use super::{
 };
 use num_bigint::BigUint;
 use number::Number;
+use stack::Stack;
 
 mod number;
+mod stack;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
@@ -133,13 +135,15 @@ impl Host for RejectHost {
     }
 }
 
-/// Data starts above zero, with at least a byte before globals.
+/// Data starts above zero, with at least a byte before globals, and frame
+/// slots lie at the top of the address space.
 #[derive(Debug)]
 pub struct Memory<'a> {
     data: &'a [u8],
     globals: Vec<u8>,
     globals_base: u64,
     fuel: u64,
+    stack: Stack,
 }
 impl Memory<'_> {
     /// Hosts that count work read the shared fuel budget.
@@ -166,8 +170,13 @@ impl Memory<'_> {
     }
 
     /// # Errors
-    /// Rejects addresses outside the two pools or accesses crossing their ends.
+    /// Rejects addresses outside the two pools and the frame slots of
+    /// activations that have not returned, accesses crossing their ends, and
+    /// reads of slots nothing wrote.
     pub fn read(&self, address: u64, len: usize) -> Result<&[u8], Error> {
+        if address >= self.stack.lowest() {
+            return self.stack.read(address, len);
+        }
         let (origin, range) = self.locate(address, len)?;
         Ok(match origin {
             Origin::Data => &self.data[range],
@@ -179,6 +188,9 @@ impl Memory<'_> {
     fn grow(&mut self, bytes: usize) -> Result<u64, Error> {
         let start = self.globals.len().next_multiple_of(8);
         let end = start.checked_add(bytes).ok_or(Error::InvalidMemory)?;
+        if self.globals_end(end)? > self.stack.lowest() {
+            return Err(Error::InvalidMemory);
+        }
         self.globals.resize(end, 0);
         self.globals_base
             .checked_add(u64::try_from(start).map_err(|_| Error::InvalidMemory)?)
@@ -188,12 +200,28 @@ impl Memory<'_> {
     /// # Errors
     /// Rejects out-of-bounds accesses and writes to read-only Data.
     pub fn write(&mut self, address: u64, bytes: &[u8]) -> Result<(), Error> {
+        if address >= self.stack.lowest() {
+            return self.stack.write(address, bytes);
+        }
         let (origin, range) = self.locate(address, bytes.len())?;
         if origin == Origin::Data {
             return Err(Error::ReadOnlyMemory);
         }
         self.globals[range].copy_from_slice(bytes);
         Ok(())
+    }
+
+    fn globals_end(&self, len: usize) -> Result<u64, Error> {
+        u64::try_from(len)
+            .ok()
+            .and_then(|len| self.globals_base.checked_add(len))
+            .ok_or(Error::InvalidMemory)
+    }
+
+    /// The base of `bytes` of frame slots for an activation being entered.
+    fn enter(&mut self, bytes: u32) -> Result<u64, Error> {
+        let floor = self.globals_end(self.globals.len())?;
+        self.stack.push(bytes, floor)
     }
 }
 
@@ -234,6 +262,8 @@ type BufferValue = Vec<Vec<Number>>;
 struct Frame {
     function: FunctionId,
     base: usize,
+    /// Where the activation's frame slots begin in memory.
+    slots: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -253,6 +283,7 @@ struct Machine<'a, H> {
     /// Frame slots are assigned to their defining function.
     places: Vec<Option<FrameSlot>>,
     sizes: Vec<Option<u32>>,
+    layouts: Vec<Option<super::FrameLayout>>,
     regions: Vec<Option<FunctionId>>,
     cells: Vec<CellValue>,
     buffers: Vec<BufferValue>,
@@ -292,6 +323,7 @@ pub fn evaluate(
         frames: Vec::new(),
         places: vec![None; program.classes.len()],
         sizes: vec![None; program.functions.len()],
+        layouts: vec![None; program.functions.len()],
         regions: vec![None; program.regions.len()],
         cells: Vec::new(),
         buffers: Vec::new(),
@@ -332,11 +364,17 @@ fn memory(program: &Program, config: Config) -> Result<Memory<'_>, Error> {
     if config.word_bits < 64 && end > (1u64 << config.word_bits) {
         return Err(Error::InvalidMemory);
     }
+    let top = if config.word_bits == 64 {
+        1 << 63
+    } else {
+        1 << config.word_bits
+    };
     Ok(Memory {
         data: &program.data,
         globals: program.globals.clone(),
         globals_base,
         fuel: config.fuel,
+        stack: Stack::new(top),
     })
 }
 
@@ -387,7 +425,7 @@ impl<H: Host> Machine<'_, H> {
     fn width(&self, class: Class) -> Result<Option<u16>, Error> {
         match class {
             Class::Natural => Ok(None),
-            Class::Cell(_) | Class::Buffer(_) | Class::Word | Class::Address => {
+            Class::Cell(_) | Class::Buffer(_) | Class::Word | Class::Address | Class::Frame(_) => {
                 Ok(Some(self.config.word_bits))
             }
             // A target may hold a number wider than its word whole.
@@ -472,6 +510,31 @@ impl<H: Host> Machine<'_, H> {
 
     fn values(&self, range: Range) -> Result<Vec<Number>, Error> {
         self.ids(range)?.iter().map(|&id| self.value(id)).collect()
+    }
+
+    fn layout(&mut self, function: FunctionId, body: RegionId) -> &super::FrameLayout {
+        let program = self.program;
+        self.layouts[function.index()].get_or_insert_with(|| super::FrameLayout::of(program, body))
+    }
+
+    /// The address of the slot `results` names, which holds nothing until
+    /// something writes it.
+    fn frame(&mut self, bytes: u32, results: Range) -> Result<Number, Error> {
+        let [slot] = *self.ids(results)? else {
+            return Err(invalid("frame slot result arity"));
+        };
+        let frame = *self
+            .frames
+            .last()
+            .ok_or_else(|| invalid("a slot outside a call"))?;
+        let offset = self.layouts[frame.function.index()]
+            .as_ref()
+            .ok_or_else(|| invalid("a slot of a function not entered"))?
+            .offset(slot);
+        let address = frame.slots + u64::from(offset);
+        let len = usize::try_from(bytes).map_err(|_| Error::SizeLimit)?;
+        self.memory.stack.forget(address, len)?;
+        Ok(Number::from(address))
     }
 
     fn bind(&mut self, range: Range, values: &[Number]) -> Result<(), Error> {
@@ -565,7 +628,13 @@ impl<H: Host> Machine<'_, H> {
                 let base = self.slots.len();
                 let size = self.size(id, body)?;
                 self.slots.resize(base + size, None);
-                self.frames.push(Frame { function: id, base });
+                let bytes = self.layout(id, body).bytes();
+                let slots = self.memory.enter(bytes)?;
+                self.frames.push(Frame {
+                    function: id,
+                    base,
+                    slots,
+                });
                 self.tasks.push(Task::Call {
                     results,
                     returns: function.returns,
@@ -694,6 +763,7 @@ impl<H: Host> Machine<'_, H> {
                     self.signature(returns, &values)?;
                     if let Some(frame) = self.frames.pop() {
                         self.slots.truncate(frame.base);
+                        self.memory.stack.pop();
                     }
                     if let Some(results) = results {
                         self.bind(results, &values)?;
@@ -953,6 +1023,7 @@ impl<H: Host> Machine<'_, H> {
             Op::Constant { value } => self.constant(self.result_class(results)?, value)?,
             Op::NaturalConstant(id) => self.natural(id)?,
             Op::AddressOf(id) => Number::from(self.datum_address(id)?),
+            Op::Frame { bytes, .. } => self.frame(bytes, results)?,
             Op::Cell { tag, fields, .. } => {
                 let fields = self.values(fields)?;
                 self.cells.push(CellValue { tag, fields });

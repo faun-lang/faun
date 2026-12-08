@@ -1,7 +1,7 @@
 //! Lowering of allocated operations to Thumb instructions.
 //!
 //! A frame holds, from its lowest address, the words its calls pass on the
-//! stack, the allocator's slots and the saved registers. Nothing between a
+//! stack, its locals, the allocator's slots and the saved registers. Nothing between a
 //! comparison and its branch changes the flags: moves, loads and stores are
 //! written with instructions that leave them alone.
 
@@ -10,7 +10,7 @@ use crate::assembler::{
     Sum,
 };
 use crate::select::{Operation, Selected, Terminator, owner_of};
-use faun_core::ir::{Direction, FunctionId, Program, Width};
+use faun_core::ir::{Direction, FrameLayout, FunctionId, Program, Width};
 use faun_core::targets::code::Label;
 use faun_regalloc::layout;
 use faun_regalloc::parallel_copy::{self, Copy as ParallelCopy, CopySource, Move, Place};
@@ -53,6 +53,8 @@ pub enum StackUse {
 #[derive(Clone, Debug, Default)]
 struct Frame {
     outgoing: u32,
+    /// Words.
+    locals: u32,
     slots: u32,
     order: FrameOrder,
     saved: Vec<Reg>,
@@ -62,7 +64,7 @@ struct Frame {
 
 impl Frame {
     const fn opened_bytes(&self) -> u32 {
-        (self.outgoing + self.slots) * WORD_BYTES
+        (self.outgoing + self.locals + self.slots) * WORD_BYTES
     }
 
     fn bytes(&self) -> u32 {
@@ -155,6 +157,9 @@ fn frames(
     }
     for (at, frame) in frames.iter_mut().enumerate() {
         frame.is_entry = at == program.entry().index();
+        frame.locals = (program.functions()[at].body()).map_or(0, |body| {
+            FrameLayout::of(program, body).bytes().div_ceil(WORD_BYTES)
+        });
         frame.slots = allocation.spill_slots.get(at).copied().unwrap_or(0);
         frame.order = allocation.frame_order(Owner::at(at), 0, 0);
         if !frame.is_entry {
@@ -354,7 +359,7 @@ impl Lowering<'_> {
 
     fn slot_offset(&self, owner: Owner, slot: u32) -> u32 {
         let frame = &self.frames[owner.index()];
-        (frame.outgoing + frame.order.slot(FrameSlot::at(slot))) * WORD_BYTES
+        (frame.outgoing + frame.locals + frame.order.slot(FrameSlot::at(slot))) * WORD_BYTES
     }
 
     fn incoming_offset(&self, owner: Owner, slot: u32) -> u32 {
@@ -495,6 +500,7 @@ impl Lowering<'_> {
         Ok(cond)
     }
 
+    #[expect(clippy::too_many_lines, reason = "one arm per operation")]
     fn operation(
         &mut self,
         operation: Operation,
@@ -516,6 +522,14 @@ impl Lowering<'_> {
                 self.asm.push(Inst::Jump { target });
             }
             (Operation::CallResult(_), _, _) => {}
+            (Operation::FrameAddress(offset), _, Some(dst)) => {
+                let offset = self.frames[owner.index()].outgoing * WORD_BYTES + offset;
+                if offset <= STACK_REACH && offset.is_multiple_of(WORD_BYTES) {
+                    self.asm.push(Inst::StackAddress { dst, offset });
+                } else {
+                    self.stack_address(dst, offset);
+                }
+            }
             (Operation::WaitForInterrupt, _, _) => {
                 // A store that arms an interrupt must land before the wait.
                 self.asm.push(Inst::SyncBarrier);

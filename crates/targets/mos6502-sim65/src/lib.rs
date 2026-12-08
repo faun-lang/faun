@@ -25,7 +25,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use faun_core::ir::natural::Heap;
-use faun_core::ir::{Budget, Program};
+use faun_core::ir::{Budget, Op, Program};
 use faun_core::targets::{CodeSpace, Target, write_image};
 
 use machine::Machine;
@@ -164,6 +164,16 @@ fn check_limits(program: &Program, machine: Machine) -> Result<(), String> {
             return Err(format!(
                 "{target} function `{name}` has {} results; at most {RESULT_COUNT} are supported",
                 function.returns.classes().len()
+            ));
+        }
+        let reserves = function.body().is_some_and(|body| {
+            program
+                .walk_within(body)
+                .any(|(op, _)| matches!(op, Op::Frame { .. }))
+        });
+        if reserves {
+            return Err(format!(
+                "{target} function `{name}` reserves a frame slot (`Op::Frame`), and this target has no stack for one"
             ));
         }
     }

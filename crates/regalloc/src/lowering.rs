@@ -69,7 +69,7 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
                 let inst = self.selected.instructions[id];
                 if let (Opcode::Call, Immediate::Function(callee)) = (inst.opcode, inst.immediate) {
                     calls[block.owner.index()] += 1;
-                    callers[callee.index()].push(block.owner.index());
+                    callers[callee.function.index()].push(block.owner.index());
                 }
             }
         }
@@ -161,6 +161,16 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
             }
         }
         Ok(areas)
+    }
+
+    /// How many bytes each function's locals take, by function.
+    #[must_use]
+    pub fn locals(&self) -> Vec<u32> {
+        let mut locals = vec![0; self.allocation.spill_slots.len()];
+        for function in &self.selected.functions {
+            locals[function.source.index()] = function.locals;
+        }
+        locals
     }
 
     /// Whether `result`, which the last instruction of a block writes, is
@@ -310,11 +320,14 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
         needs_frame: impl Fn(&BlockPoints) -> bool,
     ) -> Vec<bool> {
         let touching = self.points_touching_frame();
+        let locals = self.locals();
         let mut needs = vec![false; self.selected.blocks.len()];
         for layout in &self.liveness.blocks {
             let block = self.selected.blocks[layout.block];
             let (first, last) = (layout.entry.index(), layout.terminator.index());
+            // The address of a local may be read anywhere in its function.
             needs[layout.block.index()] = block.owner == entry
+                || locals[block.owner.index()] > 0
                 || needs_frame(layout)
                 || touching[last + 1] > touching[first]
                 || self.selected.order[block.instructions.range()]

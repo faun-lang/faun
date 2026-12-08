@@ -5,6 +5,7 @@ use super::model::{
     Symbol, Terminator, ValueId, Width,
 };
 use super::program::Program;
+use super::{Alignment, Slot};
 use barb::index::{Id, Pool};
 
 /// [`validate`] between two passes, where a failure names the pass that
@@ -65,6 +66,20 @@ pub fn validate(program: &Program) -> Result<(), String> {
     Ok(())
 }
 
+/// That only a frame operation, a frame address moved by a number of bytes,
+/// or a construct passing one on makes a frame address.
+fn frame_from(program: &Program, op: &Op, results: &[ValueId]) -> Result<(), String> {
+    let makes = match *op {
+        Op::Frame { .. } | Op::If { .. } | Op::Loop { .. } => true,
+        Op::Binary { op, .. } => matches!(op, Binary::Add | Binary::Sub),
+        _ => false,
+    };
+    if !makes && results.iter().any(|&value| program.class(value).is_frame()) {
+        return Err(format!("{op:?} makes a frame address"));
+    }
+    Ok(())
+}
+
 fn slice<T>(pool: &[T], range: Range) -> Result<&[T], String> {
     let start = usize::try_from(range.start()).map_err(|_| "pool offset overflow")?;
     let end = start
@@ -79,6 +94,7 @@ fn slice<T>(pool: &[T], range: Range) -> Result<&[T], String> {
 fn pools(p: &Program) -> Result<(), String> {
     let refs = References(p);
     refs.declarations()?;
+    refs.shapes()?;
     for span in &p.spans {
         let blob = match span.origin {
             Origin::Data => &p.data,
@@ -173,6 +189,11 @@ impl References<'_> {
                 return Err(format!("function `{name}` has not been defined"));
             }
             let params = slice(&p.signature, function.params)?;
+            if params.contains(&Class::Frame(Slot::Own)) {
+                return Err(format!(
+                    "function `{name}` takes its own frame slot, where a parameter borrows one"
+                ));
+            }
             let names = slice(&p.parameters, function.parameters)?;
             if params.len() != names.len() {
                 return Err(format!(
@@ -182,9 +203,29 @@ impl References<'_> {
             for parameter in names {
                 self.symbol(parameter.name)?;
             }
-            slice(&p.signature, function.returns.classes())?;
+            if slice(&p.signature, function.returns.classes())?
+                .iter()
+                .any(|class| class.is_frame())
+            {
+                return Err(format!(
+                    "function `{name}` returns a frame address, which outlives its frame"
+                ));
+            }
             if let Some(body) = function.body() {
                 self.region(body)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn shapes(&self) -> Result<(), String> {
+        let p = self.0;
+        for shape in &p.shapes {
+            if slice(&p.shaped, *shape)?
+                .iter()
+                .any(|class| class.is_frame())
+            {
+                return Err("a cell or buffer holds a frame address".into());
             }
         }
         Ok(())
@@ -211,7 +252,7 @@ impl References<'_> {
     fn op(&self, op: Op) -> Result<(), String> {
         let p = self.0;
         match op {
-            Op::Constant { .. } => {}
+            Op::Constant { .. } | Op::Frame { .. } => {}
             Op::BufferEmpty { shape } => reference(&p.shapes, shape, "shape")?,
             Op::Known(id) => self.known(id)?,
             Op::NaturalConstant(id) => self.natural_datum(id)?,
@@ -359,6 +400,13 @@ impl Checker<'_> {
         {
             return Err("function and body parameters disagree".into());
         }
+        let slots = super::FrameLayout::of(p, body).bytes();
+        if slots > super::FRAME_LIMIT {
+            return Err(format!(
+                "has {slots} bytes of frame slots, more than the {} a frame may have",
+                super::FRAME_LIMIT
+            ));
+        }
         let context = Context {
             returns: match function.returns {
                 Returns::Never => None,
@@ -477,6 +525,7 @@ impl Checker<'_> {
                 return Err("instruction follows control flow that does not come back".into());
             }
             let results = p.values(p.results[at]);
+            frame_from(p, &p.ops[at], results)?;
             let next = self.instruction(&p.ops[at], results, context)?;
             flow.next = next.next;
             flow.transfers.merge(next.transfers);
@@ -615,7 +664,9 @@ impl Checker<'_> {
                 self.results(results, &[Class::Address])?;
             }
             Op::Keep { value } => {
-                self.read(value)?;
+                if self.read(value)?.is_frame() {
+                    return Err("a frame address is kept by its frame, not by a keep".into());
+                }
                 self.results(results, &[])?;
             }
             Op::Claim { value } | Op::Release { value } => {
@@ -633,6 +684,10 @@ impl Checker<'_> {
             }
             Op::NaturalConstant(_) => self.results(results, &[Class::Natural])?,
             Op::AddressOf(_) => self.results(results, &[Class::Address])?,
+            Op::Frame { bytes, align } => self.frame(bytes, align, results)?,
+            Op::Binary { left, right, .. } if self.is_frame(results) => {
+                self.frame_offset(left, right, results)?;
+            }
             Op::Binary {
                 op: Binary::Monus,
                 left,
@@ -673,7 +728,7 @@ impl Checker<'_> {
             }
             Op::Load { width, address, .. } => {
                 self.width(width)?;
-                self.require(address, Class::Address)?;
+                self.address(address)?;
                 // Even a byte load zero-extends to the width of a word.
                 let class = self.program.class(results[0]);
                 let loaded = if width == Width::Bits64 {
@@ -782,7 +837,16 @@ impl Checker<'_> {
         }
         let callee = &p.functions[function];
         let what = format!("calls `{}`", p.name(callee.name));
-        self.check_arguments(p.values(args), p.signature(callee.params), &what)?;
+        let (args, params) = (p.values(args), p.signature(callee.params));
+        // The callee borrows the caller's own slots.
+        let lent: Vec<Class> = (args.iter().zip(params))
+            .map(|(&arg, &param)| match (p.class(arg), param) {
+                (Class::Frame(Slot::Own), Class::Frame(Slot::Borrowed)) => Class::Frame(Slot::Own),
+                _ => param,
+            })
+            .chain(params.iter().skip(args.len()).copied())
+            .collect();
+        self.check_arguments(args, &lent, &what)?;
         self.results(results, p.signature(callee.returns.classes()))
     }
 
@@ -797,8 +861,12 @@ impl Checker<'_> {
 
     fn conversion(&self, value: ValueId, class: Class) -> Result<(), String> {
         let from = self.read(value)?;
-        let numeric = |c: Class| !c.is_object() && c != Class::Address;
-        if !(numeric(from) && numeric(class)
+        if from.is_frame() || class.is_frame() {
+            return Err(format!(
+                "a conversion from {from:?} to {class:?}: a frame address is never converted"
+            ));
+        }
+        if !(from.is_number() && class.is_number()
             || from == class
             || matches!(
                 (from, class),
@@ -815,8 +883,7 @@ impl Checker<'_> {
             return Err("a shift must have one result".into());
         };
         let result_class = self.program.class(*result);
-        let numeric = |class: Class| !class.is_object() && class != Class::Address;
-        if !numeric(result_class) || !numeric(self.read(by)?) {
+        if !result_class.is_number() || !self.read(by)?.is_number() {
             return Err("a shift is of a number, by a number".into());
         }
         self.require(value, result_class)
@@ -850,7 +917,7 @@ impl Checker<'_> {
             return Err("binary operation must have one result".into());
         };
         let result_class = self.program.class(*result);
-        if result_class.is_object() || result_class == Class::Address {
+        if !result_class.is_number() {
             return Err("arithmetic result must be numeric".into());
         }
         self.require(left, result_class)?;
@@ -888,7 +955,7 @@ impl Checker<'_> {
         let result_class = self.program.class(*result);
         let natural = operands == Class::Natural;
         match result_class {
-            Class::Address | Class::Cell(_) | Class::Buffer(_) => {
+            Class::Address | Class::Frame(_) | Class::Cell(_) | Class::Buffer(_) => {
                 Err("arithmetic result must be numeric".into())
             }
             Class::Natural if !natural => Err("a monus of machine values answers one".into()),
@@ -1062,6 +1129,46 @@ impl Checker<'_> {
         Ok(())
     }
 
+    /// That `address` is one a load or store reads through: of data, a
+    /// global or the heap, or of a slot in this function's frame.
+    fn address(&self, address: ValueId) -> Result<(), String> {
+        match self.read(address)? {
+            Class::Address | Class::Frame(_) => Ok(()),
+            class => Err(format!("{class:?} read as an address")),
+        }
+    }
+
+    fn frame(&self, bytes: u32, align: Alignment, results: &[ValueId]) -> Result<(), String> {
+        self.results(results, &[Class::Frame(Slot::Own)])?;
+        if bytes == 0 {
+            return Err("a frame slot of no bytes".into());
+        }
+        let word = self.program.layout.map_or(8, |layout| layout.word_bits / 8);
+        if align.bytes() > u32::from(word) {
+            return Err(format!(
+                "a frame slot aligned to {} bytes, more than a word of {word}",
+                align.bytes()
+            ));
+        }
+        Ok(())
+    }
+
+    fn is_frame(&self, results: &[ValueId]) -> bool {
+        matches!(results, &[result] if self.program.class(result).is_frame())
+    }
+
+    /// A frame address moved by a number of bytes stays one, of the same
+    /// frame.
+    fn frame_offset(
+        &self,
+        left: ValueId,
+        right: ValueId,
+        results: &[ValueId],
+    ) -> Result<(), String> {
+        self.require(left, self.one(results)?)?;
+        self.require(right, Class::Word)
+    }
+
     /// A memory access cannot exceed the program's word width, but for a
     /// number held whole wider than one.
     fn width(&self, width: Width) -> Result<(), String> {
@@ -1080,8 +1187,11 @@ impl Checker<'_> {
     }
 
     fn store(&self, width: Width, address: ValueId, value: ValueId) -> Result<(), String> {
-        self.require(address, Class::Address)?;
+        self.address(address)?;
         let actual = self.read(value)?;
+        if actual.is_frame() {
+            return Err("a frame address is stored, where it could outlive its frame".into());
+        }
         // Byte stores deliberately truncate words.
         let word = self.program.word();
         let fits = match width {

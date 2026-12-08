@@ -7,11 +7,11 @@
 use barb::index::{Pool, Range};
 use faun_core::ir::natural::Run;
 use faun_core::ir::{
-    Binary, Class, Direction, Exit, FunctionId, Offset, Op as SourceOp, Program, RegionId,
-    Relation, Terminator as SourceTerminator, ValueId, word_rotates as rotates,
+    Binary, Class, Direction, Exit, FrameLayout, FunctionId, Offset, Op as SourceOp, Program,
+    RegionId, Relation, Slot, Terminator as SourceTerminator, ValueId, word_rotates as rotates,
 };
 
-use super::{BlockDraft, Draft, Function, Immediate, Inst, Opcode, append, rounds};
+use super::{BlockDraft, Callee, Draft, Function, Immediate, Inst, Lends, Opcode, append, rounds};
 use crate::FunctionId as Owner;
 use crate::registers::{
     Block, BlockId, Constraint, InstId, OperandSpec, Role, Rounds, Terminator, Timing, VReg,
@@ -99,6 +99,8 @@ pub struct Selector<'a, M: Machine> {
     /// nothing is emitted for it.
     forwarded: Vec<Option<ValueId>>,
     passed_to_blocks: Vec<bool>,
+    /// The locals of the function being selected.
+    locals: FrameLayout,
 }
 
 /// The IR compares values stored at different widths as numbers, and the
@@ -212,7 +214,7 @@ impl<X: Copy + Eq, R> Selected<X, R> {
                     let inst = self.instructions[id];
                     matches!(
                         (inst.opcode, inst.immediate),
-                        (Opcode::Call, Immediate::Function(callee)) if cold.contains(&owner_of(callee))
+                        (Opcode::Call, Immediate::Function(callee)) if cold.contains(&owner_of(callee.function))
                     )
                 })
             })
@@ -461,12 +463,14 @@ pub fn select<M: Machine>(source: &Program, machine: M) -> Result<Selection<M>, 
         } else {
             M::RESULT_REGISTERS
         };
+        selector.locals = FrameLayout::of(source, body);
         selector.draft.functions.push(Function {
             source: owner_of(source_id),
             entry: first,
             stack_params: params.len().saturating_sub(M::ARG_COUNT),
             stack_results: (function.returns.classes().len())
                 .saturating_sub(result_registers.len()),
+            locals: selector.locals.bytes(),
             cold: function.cold,
         });
         selector.region(owner_of(source_id), body, first, Flow::default())?;
@@ -503,6 +507,7 @@ impl<'a, M: Machine> Selector<'a, M> {
             whole: faun_core::ir::conversions_taking_nothing(source),
             forwarded: vec![None; source.values_count()],
             passed_to_blocks: passed_to_blocks(source),
+            locals: FrameLayout::default(),
             rotates: rotates::Plan::new(source, M::WORD_BITS),
         })
     }
@@ -775,6 +780,13 @@ impl<M: Machine> Selector<'_, M> {
                     &[],
                     Immediate::Data(data),
                 ),
+                SourceOp::Frame { .. } => self.emit(
+                    block,
+                    Opcode::FrameAddress,
+                    results.first().copied(),
+                    &[],
+                    Immediate::Integer(self.locals.offset(results[0]).into()),
+                ),
                 SourceOp::Binary { op, left, right } => {
                     // A monus whose left operand can be no less than its
                     // right never borrows, so it equals the difference.
@@ -957,12 +969,20 @@ impl<M: Machine> Selector<'_, M> {
                                 stack_slot::<M>(slot)?,
                             );
                         }
+                        let lends = if args
+                            .iter()
+                            .any(|&arg| source.class(arg) == Class::Frame(Slot::Own))
+                        {
+                            Lends::Frame
+                        } else {
+                            Lends::Nothing
+                        };
                         self.emit(
                             block,
                             Opcode::Call,
                             results.first().copied(),
                             &args[..registers],
-                            Immediate::Function(function),
+                            Immediate::Function(Callee { function, lends }),
                         );
                         let register_results = results.len().min(M::RESULT_REGISTERS.len());
                         for (at, &value) in

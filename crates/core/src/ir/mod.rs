@@ -71,6 +71,7 @@ mod digits;
 #[cfg(any(test, feature = "test-support"))]
 pub mod evaluate;
 mod fit;
+mod frame;
 mod fronts;
 mod high_products;
 mod layout;
@@ -111,6 +112,7 @@ pub use builder::Builder;
 pub use claims::{elide as elide_claims, place as place_claims};
 pub use counters::counters;
 pub use fit::{Budget, fit};
+pub use frame::{Alignment, FRAME_LIMIT, FrameLayout, Slot};
 pub use high_products::expand_high_products;
 pub use layout::Layout;
 pub use legalize::legalize;
@@ -163,6 +165,8 @@ mod external_tests;
 mod fit_tests;
 #[cfg(test)]
 mod flow_tests;
+#[cfg(test)]
+mod frame_tests;
 #[cfg(test)]
 mod interpreter_tests;
 #[cfg(test)]

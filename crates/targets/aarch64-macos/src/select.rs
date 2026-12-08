@@ -615,3 +615,32 @@ mod division_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod frame_tests {
+    use crate::machine::{Inst, Reg};
+    use faun_core::programs::frames;
+
+    /// A call that lends its caller's slot stays a call; one that passes on
+    /// a slot it borrowed may still be a jump. The slot's address is an
+    /// addition to the stack pointer.
+    #[test]
+    fn call_lending_a_slot_stays_a_call() {
+        for program in [
+            frames::returns_what_a_borrower_returns(),
+            frames::passes_on_a_borrowed_slot(),
+        ] {
+            let allocated = super::select_and_allocate(&program, None).unwrap();
+            let insts = allocated.instructions();
+            let calls = insts
+                .iter()
+                .filter(|inst| matches!(inst, Inst::Call { .. }))
+                .count();
+            assert_eq!(calls, 2);
+            assert!(insts.iter().any(|inst| matches!(
+                inst,
+                Inst::AddImm { dst, left: Reg::SP, .. } if *dst != Reg::SP
+            )));
+        }
+    }
+}
