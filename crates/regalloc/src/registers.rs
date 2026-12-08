@@ -854,6 +854,10 @@ struct Allocator<'a, R: 'static> {
     distances: Distances,
     now: Position,
     pressure: Vec<usize>,
+    /// Whether each block is rare or makes a call that overwrites most
+    /// registers. A move placed there costs little beside the call, and the
+    /// values live across the call are in memory there anyway.
+    heavy: Vec<bool>,
     /// Every entry is zero between loops.
     value_banks: Vec<u64>,
 }
@@ -899,7 +903,7 @@ struct Incoming<'a, R> {
 #[derive(Clone, Copy, Debug)]
 struct Leaving<'a, R> {
     state: PointState<'a, R>,
-    rare: bool,
+    heavy: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -960,17 +964,8 @@ impl<'a, R: Register> Allocator<'a, R> {
             hazards: hazards(code, liveness),
             distances: Distances::new(code, liveness),
             now: Position::START,
-            pressure: liveness
-                .blocks
-                .iter()
-                .map(|points| {
-                    let (start, end) = (points.entry.index(), points.terminator.index());
-                    (start..=end)
-                        .map(|at| liveness.live_at(at).len())
-                        .max()
-                        .unwrap_or(0)
-                })
-                .collect(),
+            pressure: pressures(liveness),
+            heavy: heavy_blocks(code),
             value_banks: vec![0; code.values],
         })
     }
@@ -1034,7 +1029,7 @@ impl<'a, R: Register> Allocator<'a, R> {
     fn allocate_blocks(&mut self) -> Result<(), String> {
         let predecessors = predecessors(self.code, self.liveness);
         let successors = successor_lists(self.code, self.liveness);
-        for at in allocation_order(self.liveness, &predecessors, &successors, &self.code.rare) {
+        for at in allocation_order(self.liveness, &predecessors, &successors, &self.heavy) {
             let layout = &self.liveness.blocks[at];
             self.owner = self.code.blocks[layout.block].owner;
             self.placement.keep(|_| false);
@@ -1058,8 +1053,8 @@ impl<'a, R: Register> Allocator<'a, R> {
         Ok(())
     }
 
-    fn is_rare(&self, block: BlockId) -> bool {
-        self.code.rare.get(block.index()).copied().unwrap_or(false)
+    fn is_heavy(&self, block: BlockId) -> bool {
+        self.heavy[block.index()]
     }
 
     fn stores(&self, spills: &spills::Spills) -> Result<Vec<Store<R>>, String> {
@@ -1415,8 +1410,9 @@ impl<'a, R: Register> Allocator<'a, R> {
         layout: &BlockPoints,
         predecessors: &[Predecessor],
     ) -> Vec<EntryLocation<R>> {
-        // A frequently run predecessor comes first, so that a value that lived
-        // across a rarely made call is brought back on the rare path.
+        // A predecessor that is neither rare nor makes a call comes first, so
+        // that a value that lived across a call is brought back on the call's
+        // path, where the call costs far more than the reload.
         let allocated = predecessors
             .iter()
             .filter_map(|&Predecessor { from, args }| {
@@ -1426,7 +1422,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             });
         let Some((_, Incoming { state, args })) = allocated
             .clone()
-            .find(|&(from, _)| !self.is_rare(from))
+            .find(|&(from, _)| !self.is_heavy(from))
             .or_else(|| allocated.clone().next())
         else {
             return Vec::new();
@@ -1436,7 +1432,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             .clone()
             .map(|(from, incoming)| Leaving {
                 state: incoming.state,
-                rare: self.is_rare(from),
+                heavy: self.is_heavy(from),
             })
             .collect();
         let incoming: Vec<_> = allocated.map(|(_, incoming)| incoming).collect();
@@ -1522,7 +1518,7 @@ impl<'a, R: Register> Allocator<'a, R> {
 
     /// A value another edge left in memory starts there unless the block reads
     /// it soon. Reloading it on that edge only to wait would be for nothing.
-    /// A rare edge into a loop with a register to spare reloads it all the
+    /// A heavy edge into a loop with a register to spare reloads it all the
     /// same, or the loop would reload it on every iteration for its head.
     fn entry_location(
         &self,
@@ -1542,7 +1538,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             && self.pressure[layout.block.index()] < self.registers_for(value);
         leaving
             .iter()
-            .filter(|leaving| !(leaving.rare && spare))
+            .filter(|leaving| !(leaving.heavy && spare))
             .find_map(|leaving| match leaving.state.location(value) {
                 Some(slot @ Location::Spill(_)) => Some(slot),
                 _ => None,
@@ -2473,6 +2469,37 @@ impl<'a, R: Register> Allocator<'a, R> {
     }
 }
 
+fn pressures(liveness: &Liveness) -> Vec<usize> {
+    let most_live = |points: &BlockPoints| {
+        let (start, end) = (points.entry.index(), points.terminator.index());
+        (start..=end)
+            .map(|at| liveness.live_at(at).len())
+            .max()
+            .unwrap_or(0)
+    };
+    liveness.blocks.iter().map(most_live).collect()
+}
+
+fn heavy_blocks<R: Register>(code: &Code<R>) -> Vec<bool> {
+    let half = code.registers.len() / 2;
+    let overwrites_most = |id: &InstId| {
+        let clobbers = code.instructions[*id].clobbers;
+        code.registers
+            .iter()
+            .filter(|&&reg| clobbers.contains(reg))
+            .count()
+            > half
+    };
+    (code.blocks.iter_enumerated())
+        .map(|(id, block)| {
+            code.rare.get(id.index()).copied().unwrap_or(false)
+                || code.order[block.instructions.range()]
+                    .iter()
+                    .any(overwrites_most)
+        })
+        .collect()
+}
+
 fn occupied_registers<R: Register>(locations: &[Location<R>]) -> RegSet {
     locations
         .iter()
@@ -3044,13 +3071,13 @@ fn verify_constraint<R: Register>(
 }
 
 /// A block allocated before all its predecessors makes each of them move
-/// values to match it. One allocated after only rare predecessors makes the
-/// frequent edge move back what they moved out around their calls.
+/// values to match it. One allocated after only heavy predecessors makes the
+/// light edge move back what they moved out around their calls.
 fn allocation_order(
     liveness: &Liveness,
     predecessors: &[Vec<Predecessor>],
     successors: &[Vec<BlockId>],
-    rare: &[bool],
+    heavy: &[bool],
 ) -> Vec<usize> {
     let count = liveness.blocks.len();
     let mut position = vec![usize::MAX; predecessors.len()];
@@ -3061,11 +3088,11 @@ fn allocation_order(
         liveness,
         predecessors,
         successors,
-        rare,
+        heavy,
         position,
         done: vec![false; count],
         deferred: vec![Vec::new(); count],
-        deferred_for_frequent: vec![false; count],
+        deferred_for_light: vec![false; count],
         released: vec![false; count],
         marks: Marks {
             seen: vec![0; successors.len()],
@@ -3091,12 +3118,12 @@ struct Ordering<'a> {
     liveness: &'a Liveness,
     predecessors: &'a [Vec<Predecessor>],
     successors: &'a [Vec<BlockId>],
-    rare: &'a [bool],
+    heavy: &'a [bool],
     /// Indexed by block.
     position: Vec<usize>,
     done: Vec<bool>,
     deferred: Vec<Vec<usize>>,
-    deferred_for_frequent: Vec<bool>,
+    deferred_for_light: Vec<bool>,
     released: Vec<bool>,
     marks: Marks,
     order: Vec<usize>,
@@ -3117,7 +3144,7 @@ impl Ordering<'_> {
             }
             let pending = self.pending_predecessors(at);
             if !pending.is_empty() {
-                self.deferred_for_frequent[at] |= self.has_done_predecessor(at);
+                self.deferred_for_light[at] |= self.has_done_predecessor(at);
                 for from in pending {
                     self.deferred[from].push(at);
                 }
@@ -3141,8 +3168,8 @@ impl Ordering<'_> {
         self.done[self.position[block.index()]]
     }
 
-    fn is_rare(&self, block: BlockId) -> bool {
-        self.rare.get(block.index()).copied().unwrap_or(false)
+    fn is_heavy(&self, block: BlockId) -> bool {
+        self.heavy.get(block.index()).copied().unwrap_or(false)
     }
 
     fn has_done_predecessor(&self, at: usize) -> bool {
@@ -3162,7 +3189,7 @@ impl Ordering<'_> {
         let predecessors = self.predecessors_of(at);
         if self.released[at]
             || predecessors.iter().any(|predecessor| {
-                self.is_done(predecessor.from) && !self.is_rare(predecessor.from)
+                self.is_done(predecessor.from) && !self.is_heavy(predecessor.from)
             })
         {
             return Vec::new();
@@ -3170,7 +3197,7 @@ impl Ordering<'_> {
         let often: Vec<_> = predecessors
             .iter()
             .filter(|predecessor| {
-                !self.is_rare(predecessor.from) && !self.is_done(predecessor.from)
+                !self.is_heavy(predecessor.from) && !self.is_done(predecessor.from)
             })
             .map(|predecessor| predecessor.from)
             .collect();
@@ -3193,7 +3220,7 @@ impl Ordering<'_> {
     fn release_next(&mut self) -> Option<usize> {
         let at = (0..self.done.len()).find(|&at| {
             !self.done[at]
-                && self.deferred_for_frequent[at]
+                && self.deferred_for_light[at]
                 && !self.released[at]
                 && self.has_done_predecessor(at)
         })?;
@@ -3836,10 +3863,11 @@ mod tests {
     }
 
     /// `v0` and `v1` live across a call on one arm of each of two branches,
-    /// in blocks 1 and 4.
-    fn two_calls_on_arms(rare: &[usize]) -> Code<Two> {
+    /// in blocks 1 and 4. With `crowded`, block 4 defines and reads `v2`
+    /// instead of calling.
+    fn two_calls_on_arms(rare: &[usize], crowded: bool) -> Code<Two> {
         let mut code = defines_then_reads(0, &[]);
-        code.values = 2;
+        code.values = 3;
         code.blocks = Pool::default();
         let jump = |target| Terminator::Jump {
             target: BlockId::at(target),
@@ -3850,7 +3878,12 @@ mod tests {
         close(&mut code, 0, branch_on_v1(1, 2));
         for (calling, join) in [(1, 3), (4, 5)] {
             let start = code.order.len();
-            call(&mut code);
+            if crowded && calling == 4 {
+                append(&mut code, &[], Some(VReg::at(2)));
+                append(&mut code, &[VReg::at(2)], None);
+            } else {
+                call(&mut code);
+            }
             close(&mut code, start, jump(join));
             if calling == 1 {
                 let start = code.order.len();
@@ -3883,30 +3916,32 @@ mod tests {
     }
 
     #[test]
-    fn value_spilled_only_in_rare_blocks_is_stored_there() {
-        let recorded = allocate_recording(&two_calls_on_arms(&[1, 4])).unwrap();
-        assert!(recorded.allocation.stores.is_empty());
-        assert_eq!(blocks_spilling(&recorded, 0), [1, 4]);
+    fn value_spilled_only_beside_calls_or_in_rare_blocks_is_stored_there() {
+        for rare in [&[][..], &[1, 4]] {
+            let recorded = allocate_recording(&two_calls_on_arms(rare, false)).unwrap();
+            assert!(recorded.allocation.stores.is_empty());
+            assert_eq!(blocks_spilling(&recorded, 0), [1, 4]);
+        }
     }
 
     #[test]
-    fn value_spilled_in_a_block_run_often_is_stored_where_defined() {
+    fn value_spilled_in_a_light_block_is_stored_where_defined() {
         for rare in [&[][..], &[1]] {
-            let recorded = allocate_recording(&two_calls_on_arms(rare)).unwrap();
+            let recorded = allocate_recording(&two_calls_on_arms(rare, true)).unwrap();
             let stored: Vec<_> = recorded
                 .allocation
                 .stores
                 .iter()
                 .map(|store| recorded.liveness.block_at(store.at).index())
                 .collect();
-            assert_eq!(stored, [0, 0], "{rare:?}");
-            assert!(blocks_spilling(&recorded, 0).is_empty(), "{rare:?}");
+            assert_eq!(stored, [0], "{rare:?}");
+            assert!(blocks_spilling(&recorded, 1).is_empty(), "{rare:?}");
         }
     }
 
     #[test]
     fn slot_read_without_its_store_is_rejected() {
-        let code = two_calls_on_arms(&[]);
+        let code = two_calls_on_arms(&[], true);
         let liveness = Liveness::build(&code).unwrap();
         let mut allocator = Allocator::new(&code, &liveness).unwrap();
         allocator.allocate_blocks().unwrap();
