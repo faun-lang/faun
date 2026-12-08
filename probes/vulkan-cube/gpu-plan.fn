@@ -70,7 +70,7 @@ Plan : List(Pass).(
   build(available, uploads, passes) -> (
     steps = passes.map(access)
     ready = available.map(buffer_id).concat(uploads.map(|UploadSlot(i)| i))
-    checked = check(ready, steps)?
+    _checked = check(ready, steps)?
     Ok(Plan(passes))
   )
 

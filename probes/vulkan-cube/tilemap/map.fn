@@ -1,7 +1,5 @@
 package {}
 
-import std.host {Chunk.*}
-
 View = {x: Nat, y: Nat, layer: U8}
 initial : View
 initial = {x: 400, y: 375, layer: 0}

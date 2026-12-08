@@ -23,7 +23,7 @@ Frame : {clear: {red: U8, green: U8, blue: U8}, draws: List(Draw)}.(
   submit!(frame, output) -> (
     packet = encode(frame)?
     writing = output.write_all!(packet)
-    wrote = writing.map_err(|error| Write(error))?
+    _wrote = writing.map_err(|error| Write(error))?
     Ok({})
   )
 )
@@ -55,7 +55,7 @@ Plan : List(U8).(
 
   submit! : (Plan, Stdout) => Result({}, IoError)
   submit!(Plan(packet), output) -> (
-    wrote = output.write_all!(packet)?
+    _wrote = output.write_all!(packet)?
     Ok({})
   )
 )

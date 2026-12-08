@@ -1,6 +1,5 @@
 package {uses: {gpu: "../gpu-plan"}}
 
-import std.host {Chunk.*}
 import gpu {Buffer, UploadSlot, DownloadSlot, Pipeline, Plan, PlanError}
 export {Camera, encode_frame, pick_plan, accept_pick, seed}
 

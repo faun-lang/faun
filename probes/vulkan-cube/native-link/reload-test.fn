@@ -1,6 +1,6 @@
 package {uses: {window: "window", upload: "texture-upload", common: "viewer-common"}}
 
-import window {open!, abort!, collect!, begin_texture!, append_texture!, cancel_texture!, finish_texture!,
+import window {open!, abort!, collect!, begin_texture!, cancel_texture!, finish_texture!,
   retire_texture!, textured_pipeline!, textured_mesh!, sampler!, draw_textured!}
 import upload {stage!, finish_upload!, replace_texture}
 import common {check, read!, await_done!, float_bytes, stop!, test_control!}
