@@ -349,3 +349,5 @@ series	idea	score	speed	memory	size	small	compile	worst	verdict	report
 18	Borrow what is read from a borrowed list	0.99582	0.98326	0.99955	0.99881	0.99930	1.00000	1.00263	better	20261208T011437Z-eval-94c3a7d6-vs-c072d291.json
 18	Read a run copied from a list as a part of it	0.99924	0.99891	0.99919	0.99945	0.99903	1.00013	1.03941	better	20261208T035617Z-eval-ba6919e1-vs-e23887fe.json
 18	Compare a natural with a small number without a call	0.99464	0.98861	0.99773	0.99294	0.99760	0.99964	1.00901	better	20261208T042404Z-eval-9f992133-vs-7a1b5d8e.json
+18	Build forwards a list reversed where it is returned	0.99857	0.99944	0.99995	0.99746	0.99730	0.99981	1.00431	better	20261208T045526Z-eval-487272ec-vs-6527a802.json
+18	Restore the original spelling of Str.split	1.00001	1.00001	1.00000	1.00001	1.00002	1.00000	1.00927	worse	20261208T045656Z-eval-91356af6-vs-487272ec.json
