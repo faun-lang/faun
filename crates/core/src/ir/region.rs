@@ -25,19 +25,28 @@ use super::{
 const W: Class = Class::Word;
 const A: Class = Class::Address;
 const CAPACITY: u64 = 4096;
-const WORD: u64 = 8;
+
+/// A chunk is a block: its size and count, as every block's, then the
+/// bytes left to reserve and the next chunk. Reservations follow, taken
+/// from the end down.
+const ROOM: Offset = Offset::Words(2);
+const NEXT: Offset = Offset::Words(3);
+const CHUNK_WORDS: u64 = 4;
 
 /// Each region node starts at its tag. Readers use ordinary cell offsets,
 /// so its virtual base precedes it by the two omitted heap header words.
-const PREFIX: u64 = 2 * WORD;
+const fn prefix(word: u64) -> u64 {
+    2 * word
+}
 
-/// The most a node of `packed` takes, whatever the program's cell header.
+/// The most a node of `packed` takes, whatever the word and the header.
 const fn most_node_bytes(packed: &Packed) -> u64 {
-    (2 * WORD + packed.size).next_multiple_of(WORD)
+    (prefix(8) + packed.size).next_multiple_of(8)
 }
 
 pub(super) fn node_bytes(packed: &Packed, header: super::cell::Header) -> u64 {
-    (header.fields() - PREFIX + packed.size).next_multiple_of(WORD)
+    let word = u64::from(header.word_bits() / 8);
+    (header.fields() - prefix(word) + packed.size).next_multiple_of(word)
 }
 
 #[derive(Default)]
@@ -631,14 +640,15 @@ impl Plan {
         }
     }
 
-    /// The plan for a 64-bit heap that can grow, and an empty one for others.
+    /// The plan for a heap that can grow, and an empty one for others. On
+    /// the 6502 a chunk would be a sixteenth of the machine.
     pub(super) fn for_heap(
         p: &Program,
         candidates: Candidates,
         word_bits: u16,
         heap: Heap,
     ) -> Self {
-        if heap.is_requested() && word_bits == 64 {
+        if heap.is_requested() && word_bits >= 32 {
             Self::of(p, candidates)
         } else {
             Self::default()
@@ -698,18 +708,32 @@ pub(super) struct Chunks {
 }
 
 impl Chunks {
-    pub(super) fn append(p: &mut Program, library: &Library, plan: &Plan) -> Self {
-        let head = p.global(&[0; 8]);
+    pub(super) fn append(p: &mut Program, library: &Library, plan: &Plan, word_bits: u16) -> Self {
+        let word = u64::from(word_bits / 8);
+        let head = p.global(&vec![0; usize::from(word_bits / 8)]);
         let allocate = p.declare("region.bump", &[W], &[A]);
         let release = p.declare("region.release", &[W], &[]);
-        let payload_offset = if plan.has_headed_nodes() { PREFIX } else { 0 };
-        define_allocate(p, allocate, head, library, payload_offset);
+        let payload_offset = if plan.has_headed_nodes() {
+            prefix(word)
+        } else {
+            0
+        };
+        define_allocate(
+            p,
+            allocate,
+            head,
+            library,
+            Bump {
+                word,
+                payload_offset,
+            },
+        );
         p.define(release, |b, args| {
             let freed = park_one(b, head, args[0]);
             b.loop_(&[freed], &[], |b, state| {
                 b.exit_unless(state[0], |b| b.ret(&[]));
                 let block = b.convert(A, state[0]);
-                let next = b.load(Width::Word, block, Offset::Words(3));
+                let next = b.load(Width::Word, block, NEXT);
                 // A chunk is exclusively owned from allocation to here.
                 let free = b.constant(W, 0);
                 b.store(Width::Word, block, Offset::Words(1), free);
@@ -762,10 +786,10 @@ fn park_one(b: &mut Builder, head: DataId, chunks: ValueId) -> ValueId {
         &[W],
         |b| {
             let block = b.convert(A, chunks);
-            let next = b.load(Width::Word, block, Offset::Words(3));
+            let next = b.load(Width::Word, block, NEXT);
             let room = b.constant(W, CAPACITY);
-            b.store(Width::Word, block, Offset::Words(2), room);
-            b.store(Width::Word, block, Offset::Words(3), none);
+            b.store(Width::Word, block, ROOM, room);
+            b.store(Width::Word, block, NEXT, none);
             b.store(Width::Word, head_at, Offset::Words(0), chunks);
             b.yield_(&[next]);
         },
@@ -773,12 +797,18 @@ fn park_one(b: &mut Builder, head: DataId, chunks: ValueId) -> ValueId {
     )[0]
 }
 
+#[derive(Clone, Copy)]
+struct Bump {
+    word: u64,
+    payload_offset: u64,
+}
+
 fn define_allocate(
     p: &mut Program,
     allocate: FunctionId,
     head: DataId,
     library: &Library,
-    payload_offset: u64,
+    bump: Bump,
 ) {
     p.define(allocate, |b, args| {
         let head_at = b.address_of(head);
@@ -788,7 +818,7 @@ fn define_allocate(
             head,
             &[W],
             |b| {
-                let room = b.load(Width::Word, current, Offset::Words(2));
+                let room = b.load(Width::Word, current, ROOM);
                 b.yield_(&[room]);
             },
             |b| b.yield_(&[head]),
@@ -798,9 +828,10 @@ fn define_allocate(
             short,
             &[A, W],
             |b| {
-                let bytes = b.constant(W, CAPACITY + WORD);
+                // The allocator counts a block's first three words itself.
+                let bytes = b.constant(W, CAPACITY + (CHUNK_WORDS - 3) * bump.word);
                 let block = b.call_one(library.require(Helper::Allocate), &[bytes]);
-                b.store(Width::Word, block, Offset::Words(3), head);
+                b.store(Width::Word, block, NEXT, head);
                 let address = b.convert(W, block);
                 b.store(Width::Word, head_at, Offset::Words(0), address);
                 let room = b.constant(W, CAPACITY);
@@ -808,15 +839,14 @@ fn define_allocate(
             },
             |b| b.yield_(&[current, room]),
         );
-        bump(b, chunk[0], chunk[1], args[0], payload_offset);
+        reserve(b, chunk[0], chunk[1], args[0], bump);
     });
 }
 
-fn bump(b: &mut Builder, block: ValueId, room: ValueId, bytes: ValueId, payload_offset: u64) {
+fn reserve(b: &mut Builder, block: ValueId, room: ValueId, bytes: ValueId, bump: Bump) {
     let left = b.binary(Binary::Sub, room, bytes);
-    b.store(Width::Word, block, Offset::Words(2), left);
-    // The first reservation begins after the four chunk header words.
-    let prefix = b.constant(W, 4 * WORD - payload_offset);
+    b.store(Width::Word, block, ROOM, left);
+    let prefix = b.constant(W, CHUNK_WORDS * bump.word - bump.payload_offset);
     let offset = b.binary(Binary::Add, prefix, left);
     let result = super::cell::byte_offset(b, block, offset);
     b.ret(&[result]);
