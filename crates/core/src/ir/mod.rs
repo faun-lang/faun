@@ -85,6 +85,7 @@ mod pretty;
 mod program;
 mod prune;
 mod region;
+mod remainders;
 mod reserved;
 mod reuse;
 mod rewrite;
@@ -121,6 +122,7 @@ pub use model::{
 };
 pub use optimize::{optimize, optimize_lowered};
 pub use program::Program;
+pub use remainders::remainders;
 pub use rotate::rotate;
 pub(crate) use shifts::{RegisterShifts, expand_shifts};
 pub use split::split;
@@ -157,6 +159,8 @@ mod natural_tests;
 mod optimize_tests;
 #[cfg(test)]
 mod ownership_tests;
+#[cfg(test)]
+mod remainders_tests;
 #[cfg(test)]
 mod representation_tests;
 #[cfg(test)]
