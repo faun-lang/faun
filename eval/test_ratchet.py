@@ -74,6 +74,13 @@ def flagged(cells, **guards):
     return decide(score(cells), **guards)[1]
 
 
+def measured(speed, estimate, image="measured"):
+    result = cell(speed=speed, image=image)
+    if estimate is not None:
+        result["estimated_cycles"] = estimate
+    return result
+
+
 class Ratchet(unittest.TestCase):
     def test_cycle_estimate_uses_exclusive_instruction_counts(self):
         code = bytes.fromhex("48 f7 f1 66 f7 f9 90")
@@ -114,6 +121,76 @@ totals: 6 4 5 1 2 3 1 1 0 3 2
 
     def test_the_same_measures_are_no_change(self):
         self.assertEqual(verdict(suite([cell(), cell()])), "no change")
+
+    def test_cycles_default_to_the_suite(self):
+        self.assertEqual(parser().parse_args(["eval"]).cycles, "suite")
+
+    def test_opposing_speed_measures_dispute_both_directions(self):
+        old = measured(1000, 2000, "before")
+        for speed, estimate in [(1120, 800), (900, 2400)]:
+            with self.subTest(speed=speed, estimate=estimate):
+                cells = suite([measured(speed, estimate)], [old], X86)
+                scored = score(cells)
+                self.assertEqual(decide(scored), ("no change", []))
+                self.assertEqual((scored["better"], scored["worse"]), (0, 0))
+                self.assertEqual(scored["changed"], [])
+                self.assertAlmostEqual(scored["score"], (speed / 1000) ** (1 / 3))
+                (disputed,) = scored["disputed"]
+                self.assertEqual((disputed["old"], disputed["new"]), (1000, speed))
+                self.assertEqual(
+                    disputed["estimated_cycles"],
+                    {"old": 2000, "new": estimate, "ratio": estimate / 2000},
+                )
+
+    def test_agreement_missing_estimates_and_cycle_noise_keep_instruction_verdict(self):
+        old = measured(1000, 2000, "before")
+        for estimate in (2200, None, 1998):
+            with self.subTest(estimate=estimate):
+                scored = score(suite([measured(1120, estimate)], [old], X86))
+                result, flags = decide(scored)
+                self.assertEqual(result, "worse")
+                self.assertEqual(scored["disputed"], [])
+                self.assertEqual(scored["worse"], 1)
+                self.assertEqual(len(flags), 1)
+                if estimate is not None:
+                    self.assertIn("estimated cycles", flags[0])
+
+    def test_cycles_alone_are_noted_and_averaged_over_measured_pairs(self):
+        old = measured(1_000_000, 2000, "before")
+        cells = suite(
+            [measured(1_000_005, 1000), measured(1_000_000, 1600), cell()],
+            [old, old, cell()],
+            X86,
+        )
+        for sides in cells.values():
+            sides["c"] = cell()
+        scored = score(cells)
+        self.assertEqual(decide(scored), ("no change", []))
+        self.assertEqual(scored["disputed"], [])
+        self.assertEqual(
+            noted(scored),
+            [
+                f"{X86} program-0 speed instructions +0.00% (estimated cycles -50.00%)",
+                f"{X86} program-1 speed instructions +0.00% (estimated cycles -20.00%)",
+            ],
+        )
+        self.assertAlmostEqual(scored["estimated_cycles"], math.sqrt(0.5 * 0.8))
+        self.assertIn("-36.75%", table(cells, scored))
+
+    def test_a_disputed_spelling_does_not_move_its_family_in_the_verdict(self):
+        old = measured(1000, 2000, "before")
+        cells = {
+            (X86, "probe-walk-fold"): {
+                "incumbent": old,
+                "candidate": measured(1500, 800),
+            },
+            (X86, "probe-walk-loop"): {"incumbent": old, "candidate": old},
+        }
+        scored = score(cells)
+        self.assertEqual(scored["spread"]["speed"], 1.5)
+        self.assertGreater(scored["score"], 1)
+        self.assertEqual(decide(scored), ("no change", []))
+        self.assertEqual(len(scored["disputed"]), 1)
 
     def test_a_gain_with_no_loss_is_better(self):
         smaller = cell(size=4900, image="two")
@@ -377,6 +454,13 @@ totals: 6 4 5 1 2 3 1 1 0 3 2
         summary |= {"noted": ["one", "two"], "verdict": "worse"}
         noting = dict(zip(LOG, log_row(summary, "x").split("\t")))
         self.assertEqual(noting["verdict"], "worse: noted: one; two")
+        summary["disputed"] = ["probe speed instructions +12% (estimated cycles -50%)"]
+        disputed = dict(zip(LOG, log_row(summary, "x").split("\t")))
+        self.assertEqual(
+            disputed["verdict"],
+            "worse: disputed: probe speed instructions +12% (estimated cycles -50%); "
+            "noted: one; two",
+        )
 
     def test_a_row_records_the_measured_commits_subject(self):
         args = parser().parse_args(["eval", "--log"])
