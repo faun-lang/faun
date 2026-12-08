@@ -177,3 +177,10 @@ The [mesh-page probe](mesh-pages/README.md) compares repacking, adding a page,
 and reserving room in one page when a mesh grows past its old allocation.
 All three preserve the old in-flight image. The test counts unchanged data
 copied, geometry capacity, and indirect groups separately.
+
+## Rust host binding
+
+The [Rust host probe](rust-host/README.md) runs the same Faun picking program
+and compute shaders through a dynamically loaded SDL interface without a C
+build. Rust owns resource and fence handling; the controller still decides
+whether a hit is current.
