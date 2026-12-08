@@ -31,7 +31,7 @@ impl Generator {
             }
             Ty::Word(_) | Ty::Bool | Ty::Fault => self.expr(ty, &seeing, depth),
             Ty::Str => self.step_text(&unchanged, scope, depth),
-            Ty::Tuple(parts) => self.step_parts(parts, unchanged, scope, depth),
+            Ty::Tuple(_) | Ty::Record(_) => self.step_parts(unchanged, scope, depth),
             Ty::Result(value) => self.step_value(value, unchanged, scope, depth),
             Ty::List(element) => self.step_list(element, &unchanged, scope, depth),
             Ty::Named(declared) => self.step_tree(*declared, &unchanged, scope, depth),
@@ -71,19 +71,28 @@ impl Generator {
         Some(Expr::new(carried.ty.clone(), Kind::Call(name, operands)))
     }
 
-    fn step_parts(&mut self, parts: &[Ty], carried: Expr, scope: &Scope, depth: usize) -> Expr {
+    /// A tuple or a record carried round, each of its parts stepped.
+    fn step_parts(&mut self, carried: Expr, scope: &Scope, depth: usize) -> Expr {
+        let ty = carried.ty.clone();
+        let (Ty::Tuple(parts) | Ty::Record(parts)) = &ty else {
+            unreachable!("only a tuple or a record has parts")
+        };
         let names: Vec<String> = parts.iter().map(|_| self.name("a")).collect();
         let next = names
             .iter()
             .zip(parts)
             .map(|(name, part)| self.step(part, name, scope, depth.saturating_sub(1)))
             .collect();
+        let names = names.into_iter().map(Pattern::Bind).collect();
+        let (pattern, next) = match ty {
+            Ty::Tuple(_) => (Pattern::Tuple(names), Kind::Tuple(next)),
+            _ => (Pattern::Record(names), Kind::Record(next)),
+        };
         let taken = Binding {
-            pattern: Pattern::Tuple(names.into_iter().map(Pattern::Bind).collect()),
+            pattern,
             value: carried,
         };
-        let ty = Ty::Tuple(parts.to_vec());
-        let next = Expr::new(ty.clone(), Kind::Tuple(next));
+        let next = Expr::new(ty.clone(), next);
         Expr::new(ty, Kind::Block(vec![taken], Box::new(next)))
     }
 
@@ -134,14 +143,14 @@ impl Generator {
                 vec![self.element(element, carried, scope, inner)],
             ),
             4 => ("{0}.reverse()", Vec::new()),
-            5 => {
+            5 if self.may_overwrite(&ty) => {
                 let at = self.index(scope, inner);
                 (
                     "{0}.put({1}, {2})",
                     vec![at, self.element(element, carried, scope, inner)],
                 )
             }
-            6 => ("{0}.drop({1})", vec![self.index(scope, inner)]),
+            5 | 6 => ("{0}.drop({1})", vec![self.index(scope, inner)]),
             7 => ("{0}.take({1})", vec![self.index(scope, inner)]),
             8 => {
                 let added: Vec<Expr> = (0..self.rng.below(3))
@@ -252,22 +261,22 @@ impl Generator {
             })
             .collect();
         let name = constructor_name(declared, variant);
-        let other = self.name("o");
-        let arms = vec![
-            Arm {
-                pattern: Pattern::Construct(
-                    name.clone(),
-                    names.into_iter().map(Pattern::Bind).collect(),
-                ),
-                guard: None,
-                body: Expr::new(ty.clone(), Kind::Construct(name, fields)),
-            },
-            Arm {
+        let mut arms = vec![Arm {
+            pattern: Pattern::Construct(
+                name.clone(),
+                names.into_iter().map(Pattern::Bind).collect(),
+            ),
+            guard: None,
+            body: Expr::new(ty.clone(), Kind::Construct(name, fields)),
+        }];
+        if variants.len() > 1 {
+            let other = self.name("o");
+            arms.push(Arm {
                 pattern: Pattern::Bind(other.clone()),
                 guard: None,
                 body: Expr::var(&other, ty.clone()),
-            },
-        ];
+            });
+        }
         Expr::new(ty, Kind::Match(Box::new(carried.clone()), arms))
     }
 

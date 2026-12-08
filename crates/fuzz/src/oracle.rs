@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::program::FIRST_STATUS;
 use crate::reference::{self, Limits, Schedule};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -75,6 +76,12 @@ pub(crate) enum Observation {
 }
 
 impl Observation {
+    /// Whether the program ran to its own end: a status below the first a
+    /// program gives itself is the runtime's, such as a full heap's.
+    const fn is_normal(&self) -> bool {
+        matches!(self, Self::Ran { status, .. } if *status == 0 || *status >= FIRST_STATUS)
+    }
+
     /// What two observations of one failure share: how the run ended, and
     /// its message without the names and numbers in it.
     fn kind(&self) -> String {
@@ -295,7 +302,7 @@ impl Oracle {
             expected = self.observe(subject, reference, size);
         }
         match &expected {
-            Observation::Ran { status: 0, .. } => return Some((reference, expected)),
+            _ if expected.is_normal() => return Some((reference, expected)),
             Observation::Rejected(message) if message.contains("cannot infer") => {
                 report.skips.push(Skip::NotInferred);
             }
@@ -343,7 +350,7 @@ impl Oracle {
         if found.difference == Difference::Unchecked {
             return expected.kind() == found.observed.kind();
         }
-        if !matches!(expected, Observation::Ran { status: 0, .. }) {
+        if !expected.is_normal() {
             return false;
         }
         let observed = self.observe(subject, found.configuration, size);
@@ -425,16 +432,28 @@ impl Oracle {
         let Some(done) = finished(&mut command, self.patience) else {
             return Observation::TimedOut;
         };
+        let errors = String::from_utf8_lossy(&done.stderr);
+        if machine == Machine::Wasm && errors.contains(WASM_STACK_FULL) {
+            return Observation::Ran {
+                status: STACK_FULL,
+                output: done.stdout,
+            };
+        }
         if let Some(status) = done.status {
             return Observation::Ran {
                 status,
                 output: done.stdout,
             };
         }
-        let errors = String::from_utf8_lossy(&done.stderr);
         Observation::Crashed(format!("a signal stopped it: {}", first_error(&errors)))
     }
 }
+
+/// The status of a full stack, as the other machines' runtimes exit.
+const STACK_FULL: i32 = 3;
+
+/// What `wasmtime` says of a module whose stack is full.
+const WASM_STACK_FULL: &str = "call stack exhausted";
 
 /// Whether a full heap or stack seen in `configuration` at `size` is the
 /// 6502's limit: past size 0, after x86-64 and wasm32 agreed with the
@@ -582,6 +601,26 @@ mod tests {
         assert!(!is_small_machine_full(mos, 0, &[x86, wasm]));
         assert!(!is_small_machine_full(mos, 3, &[x86]));
         assert!(!is_small_machine_full(x86, 3, &[x86, wasm]));
+    }
+
+    /// A program's own status is a normal end; the runtime's are not.
+    #[test]
+    fn only_program_statuses_are_normal() {
+        let ran = |status| Observation::Ran {
+            status,
+            output: Vec::new(),
+        };
+        for (status, normal) in [
+            (0, true),
+            (16, true),
+            (255, true),
+            (1, false),
+            (2, false),
+            (3, false),
+        ] {
+            assert_eq!(ran(status).is_normal(), normal, "status {status}");
+        }
+        assert!(!Observation::TimedOut.is_normal());
     }
 
     /// A program the frontend rejects is the generator's mistake.

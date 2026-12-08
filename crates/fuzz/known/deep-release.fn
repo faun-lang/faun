@@ -1,0 +1,29 @@
+# Known failure, found by the fuzzer and not yet fixed: releasing a tree
+# whose type has a variant of two fields of its own type recurses once a
+# level, so a deep tree fills the stack. With 20000 the wasm32 module
+# traps "call stack exhausted" (some thousands deep suffice); the 6502
+# stops with status 3 from about 150; x86-64 holds a million. The program
+# never recurses itself: the fold builds the tree, a match reads its top.
+# Seeds 3, 75, 143, 157 and 195 build such trees hundreds of nodes deep a
+# unit of size.
+# fails: Exhausted on wasm32-wasi: status 3
+package {}
+
+import std.host {Host}
+
+T0 : [A0, B0(Nat, T0), C0(T0, T0)].(
+  equals : (T0, T0) -> Bool
+  to_str : T0 -> Str
+)
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  t = List.range(n).fold(A0, |a, x| B0(x, a))
+  top = (t is (
+    B0(k, _) then k
+    _ then 0
+  ))
+  host.println!("${top}")
+  host.exit!(0)
+)

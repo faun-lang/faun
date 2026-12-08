@@ -197,6 +197,7 @@ fn children(expr: &Expr) -> Vec<&Expr> {
         Kind::Apply(_, parts)
         | Kind::Call(_, parts)
         | Kind::Tuple(parts)
+        | Kind::Record(parts)
         | Kind::List(parts)
         | Kind::Construct(_, parts) => parts.iter().collect(),
         Kind::If(test, yes, no) => vec![test, yes, no],
@@ -221,6 +222,7 @@ fn children_mut(expr: &mut Expr) -> Vec<&mut Expr> {
         Kind::Apply(_, parts)
         | Kind::Call(_, parts)
         | Kind::Tuple(parts)
+        | Kind::Record(parts)
         | Kind::List(parts)
         | Kind::Construct(_, parts) => parts.iter_mut().collect(),
         Kind::If(test, yes, no) => vec![test, yes, no],
@@ -248,7 +250,7 @@ fn visit_all(program: &mut Program, visit: &mut dyn FnMut(&mut Expr)) {
         .flat_map(|helper| &mut helper.clauses);
     let statements = program.main.iter_mut().map(|statement| match statement {
         Statement::Bind(binding) => &mut binding.value,
-        Statement::Print(value) => value,
+        Statement::Print(value) | Statement::Exit(value) => value,
     });
     for root in clauses.map(|clause| &mut clause.body).chain(statements) {
         visit_within(root, visit);

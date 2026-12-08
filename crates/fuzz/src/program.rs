@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 /// The error row every generated `Result` carries, declared in each program.
 pub(crate) const FAULT: &str = "Fault";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Word {
     U8,
     U16,
@@ -36,7 +36,7 @@ impl Word {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Ty {
     Nat,
     Int,
@@ -45,6 +45,8 @@ pub(crate) enum Ty {
     Str,
     List(Box<Self>),
     Tuple(Vec<Self>),
+    /// A closed record, its fields named by [`field_name`] in order.
+    Record(Vec<Self>),
     /// `Result` of the type and the program's `Fault` row.
     Result(Box<Self>),
     Fault,
@@ -66,7 +68,7 @@ impl Ty {
         match self {
             Self::Nat | Self::Int | Self::Word(_) | Self::Bool | Self::Fault => true,
             Self::List(_) | Self::Named(_) | Self::Str => false,
-            Self::Tuple(parts) => parts.iter().all(Self::is_flat),
+            Self::Tuple(parts) | Self::Record(parts) => parts.iter().all(Self::is_flat),
             Self::Result(value) => value.is_flat(),
         }
     }
@@ -84,6 +86,7 @@ impl Ty {
             Self::Str => "Str".to_owned(),
             Self::List(element) => format!("List({})", element.render()),
             Self::Tuple(parts) => format!("({})", joined(parts.iter().map(Self::render))),
+            Self::Record(fields) => format!("{{{}}}", labelled(fields.iter().map(Self::render))),
             Self::Result(value) => format!("Result({}, {FAULT})", value.render()),
             Self::Fault => FAULT.to_owned(),
             Self::Named(index) => type_name(*index),
@@ -104,6 +107,21 @@ pub(crate) fn constructor_name(declared: usize, variant: usize) -> String {
 
 fn joined(parts: impl Iterator<Item = String>) -> String {
     parts.collect::<Vec<_>>().join(", ")
+}
+
+/// The name of a record's field at `at`: the names sort as the positions
+/// do, so a record prints its fields in the order they are generated.
+pub(crate) fn field_name(at: usize) -> char {
+    char::from(b'a' + u8::try_from(at).expect("a few fields"))
+}
+
+/// A record's fields written out, each after its name.
+fn labelled(fields: impl Iterator<Item = String>) -> String {
+    joined(
+        fields
+            .enumerate()
+            .map(|(at, field)| format!("{}: {field}", field_name(at))),
+    )
 }
 
 /// A declared type: each variant's fields. The first variant has no field
@@ -134,6 +152,7 @@ pub(crate) enum Kind {
     Match(Box<Expr>, Vec<Arm>),
     Block(Vec<Binding>, Box<Expr>),
     Tuple(Vec<Expr>),
+    Record(Vec<Expr>),
     List(Vec<Expr>),
     Construct(String, Vec<Expr>),
     /// Stands only as an operand of an `Apply`; its type is its body's.
@@ -159,6 +178,7 @@ pub(crate) enum Pattern {
     Bind(String),
     Number(u128),
     Tuple(Vec<Self>),
+    Record(Vec<Self>),
     Construct(String, Vec<Self>),
     Empty,
     /// A list's first element and the rest.
@@ -183,6 +203,8 @@ pub(crate) struct Clause {
 pub(crate) enum Statement {
     Bind(Binding),
     Print(Expr),
+    /// Ends the program with a status computed from a `Nat`.
+    Exit(Expr),
 }
 
 /// The size a program reads is its one argument, bound to this name.
@@ -229,6 +251,12 @@ impl Expr {
             Ty::Tuple(parts) => {
                 Kind::Tuple(parts.iter().map(|part| Self::least(part, types)).collect())
             }
+            Ty::Record(fields) => Kind::Record(
+                fields
+                    .iter()
+                    .map(|field| Self::least(field, types))
+                    .collect(),
+            ),
             Ty::Result(value) => construct("Ok", vec![Self::least(value, types)]),
             Ty::Fault => construct("Bad", Vec::new()),
             Ty::Named(declared) => {
@@ -267,7 +295,14 @@ impl Program {
         for (index, statement) in self.main.iter().enumerate() {
             out.push_str(&render_statement(index, statement));
         }
-        out.push_str("  host.exit!(0)\n)\n");
+        if !self
+            .main
+            .iter()
+            .any(|statement| matches!(statement, Statement::Exit(_)))
+        {
+            out.push_str("  host.exit!(0)\n");
+        }
+        out.push_str(")\n");
         out
     }
 }
@@ -312,8 +347,22 @@ fn render_statement(index: usize, statement: &Statement) -> String {
             "  p{index} = {}\n  host.println!(\"${{p{index}}}\")\n",
             render(value, 1)
         ),
+        Statement::Exit(value) => format!(
+            "  host.exit!(U8.wrap({} + ({} % {})))\n",
+            FIRST_STATUS,
+            render(value, 1),
+            STATUSES
+        ),
     }
 }
+
+/// The least status a program's own exit takes: those below are the
+/// runtime's, such as a full heap's.
+pub(crate) const FIRST_STATUS: i32 = 16;
+
+/// How many statuses a program's own exit takes: `wasmtime` reports any
+/// from 126 up as 1, and a shell's 126 and 127 say it could not run one.
+const STATUSES: i32 = 100;
 
 fn render_binding(binding: &Binding, depth: usize) -> String {
     let value = render(&binding.value, depth);
@@ -326,6 +375,7 @@ pub(crate) fn render_pattern(pattern: &Pattern) -> String {
         Pattern::Bind(name) => name.clone(),
         Pattern::Number(value) => value.to_string(),
         Pattern::Tuple(parts) => format!("({})", joined(parts.iter().map(render_pattern))),
+        Pattern::Record(fields) => format!("{{{}}}", labelled(fields.iter().map(render_pattern))),
         Pattern::Construct(name, fields) if fields.is_empty() => name.clone(),
         Pattern::Construct(name, fields) => {
             format!("{name}({})", joined(fields.iter().map(render_pattern)))
@@ -362,6 +412,10 @@ pub(crate) fn render(expr: &Expr, depth: usize) -> String {
         Kind::Match(value, arms) => render_match(value, arms, depth),
         Kind::Block(bindings, result) => render_block(bindings, result, depth),
         Kind::Tuple(parts) => format!("({})", render_all(parts, depth)),
+        Kind::Record(fields) => format!(
+            "{{{}}}",
+            labelled(fields.iter().map(|field| render(field, depth)))
+        ),
         Kind::List(elements) => format!("[{}]", render_all(elements, depth)),
         Kind::Construct(name, fields) if fields.is_empty() => name.clone(),
         Kind::Construct(name, fields) => format!("{name}({})", render_all(fields, depth)),

@@ -30,11 +30,27 @@ findings.
 ## What a program is
 
 A seed names a program, the same on every machine: a few declared tagged
-types, some of them recursive; helpers, plain or recursing down a list, a
-tree or a count; and a `main!` that reads a size from its argument, binds
-values and prints them. Expressions are built for a type wanted, from
-what is in scope, the helpers and the table of library functions in
-`src/library.rs`. A new library function is one entry there.
+types of one to five variants, some of them recursive; helpers, plain or
+recursing down a list, a tree or a count; and a `main!` that reads a size
+from its argument, binds values and prints them. Expressions are built for
+a type wanted, from what is in scope, the helpers and the table of library
+functions in `src/library.rs`. A new library function is one entry there;
+one that replaces an element of a list says so, and each program rules
+that out for some of its list types.
+
+Values are numbers, strings, lists, tuples, records, `Result`s and the
+declared types. Now and then `main!` binds a scene that shares cells and
+drops them in an order chosen (`src/generate/cells.rs`): a tree built by a
+fold, held by one parent or two, or twice by one, then a child kept after
+its parent is dropped, or a spine walked down and dropped as it goes. A
+deep tree, hundreds of nodes for each unit of size, is never printed or
+passed to a helper, only matched at its top, so that what can run out of
+stack is its release alone. Another scene keeps an element of a list,
+often a string, after the list is dropped, and adds to it.
+
+About one program in eight is small enough for the 6502 to hold and
+prints nothing: it exits with a status from 16 to 115 computed from
+every value it binds.
 
 Every program ends. A helper recurses only on something that shrinks, and
 what a loop carries round cannot grow without bound: a `Nat` is reduced
@@ -60,6 +76,9 @@ larger one the 6502 is not given. A difference is one of:
 | Wrong      | other output or status, a failed build, a crash or a hang  |
 | Exhausted  | a full heap or stack (status 2 or 3) on one machine only   |
 | Unchecked  | the frontend or the reference itself failed on the program |
+
+A wasm32 module whose stack is full traps; it is taken as status 3, as
+the other machines' runtimes exit.
 
 A run is skipped, and counted, where the 6502 has no room for the image,
 where the 6502 runs out of heap or stack past size 0 and x86-64 and
