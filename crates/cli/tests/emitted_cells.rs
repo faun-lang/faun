@@ -8,6 +8,7 @@ mod support;
 
 use support::assert_gap;
 use support::emitted::{Emitted, Stage};
+use support::step_cost::StepCost;
 
 /// `simplify` returns a subtree it was given, so the tree is counted, not
 /// built in a region, and its cells are given up one by one.
@@ -46,12 +47,41 @@ fn gap_cell_fields_follow_one_header_word() {
     assert_gap(build.count(", Bytes(8), ") > 0, build);
 }
 
-/// One routine gives up every cell, finding its fields through a table of
-/// descriptors and walking them in a loop, though `Number` holds nothing
-/// counted and `Add` holds two cells at known places.
+/// `Expr`'s release routine knows where `Add` holds its two cells, and
+/// that `Number` holds nothing counted: it walks no descriptor.
 #[test]
-fn gap_cell_release_walks_no_descriptor() {
+fn cell_release_walks_no_descriptor() {
     let emitted = Emitted::of(Stage::Target, SHARED_TREE);
     let release = emitted.function("cell.release");
-    assert_gap(release.count("loop ") == 0, release);
+    assert_eq!(release.count("loop "), 0, "{release:?}");
+    assert_eq!(release.count("call cell.release("), 2, "{release:?}");
+}
+
+/// Each step builds a tree, shares it, reads it and gives it up whole.
+/// Every cell built reaches the block's release, which frees it, and
+/// twice the steps grow the heap no further.
+#[test]
+fn shared_trees_given_up_free_every_cell() {
+    let cost = StepCost::of(&format!(
+        "{}
+        rooted : Expr -> U64
+        rooted(Number(value)) -> value
+        rooted(Add(_, _)) -> 1
+
+        weigh : (Nat, U64) -> U64
+        weigh(0, sum) -> sum
+        weigh(left, sum) -> (
+          tree = simplify(build(4, U64.of_nat(left)))
+          weigh(left - 1, sum + evaluate(tree) + rooted(tree))
+        )
+
+        app : {{stdin: List(U8), *}} -> Str
+        app(input) -> weigh(input.stdin.len(), 0).to_str()
+        ",
+        SHARED_TREE.split("main!").next().unwrap()
+    ));
+    assert_eq!(cost.printed(), "2000", "{cost:?}");
+    assert!(cost.calls_to("cell.release") > 0, "{cost:?}");
+    assert_eq!(cost.calls_to("nat.release"), cost.allocations(), "{cost:?}");
+    assert_eq!(cost.calls_to("grow"), 0, "{cost:?}");
 }

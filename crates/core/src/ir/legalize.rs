@@ -96,17 +96,11 @@ fn prepare_pass<'a>(
         shapes,
         plan,
         owned,
+        families,
     }: Planned,
 ) -> Result<Pass<'a>, String> {
-    let remaining = plan.remaining_claims(source, &shapes.packed);
-    let ManagedRuntime { cells, sequences } = managed_runtime(
-        output,
-        source,
-        &library,
-        config,
-        &shapes,
-        remaining.as_deref(),
-    );
+    let ManagedRuntime { cells, sequences } =
+        managed_runtime(output, source, &library, config, &shapes, &families);
     let constants = constants(source, output, config)?;
     let chunks = (!plan.constructors.is_empty())
         .then(|| Chunks::append(output, &library, &plan, config.word_bits));
@@ -116,7 +110,6 @@ fn prepare_pass<'a>(
         reuse: reuse(source, &library, &shapes, &plan),
         blocks: RefCell::default(),
         read_room: input_storage(source, output, config, &shapes),
-        fixed_claims: remaining.is_some(),
         checked_words: super::bounds::CheckedWords::of(source, config.word_bits),
         plan,
         chunks,
@@ -130,6 +123,7 @@ fn prepare_pass<'a>(
         library,
         cells,
         shapes,
+        families,
         word_bytes: u64::from(config.word_bits / 8),
         sequences,
         constants,
@@ -241,7 +235,7 @@ fn managed_runtime(
     library: &Library,
     config: Config,
     shapes: &Shapes,
-    remaining: Option<&[(u64, u64)]>,
+    families: &cell::Families,
 ) -> ManagedRuntime {
     let has_buffers = has_class(source, Class::Buffer);
     let has_cells = has_class(source, Class::Cell) || has_buffers;
@@ -252,33 +246,31 @@ fn managed_runtime(
     } else {
         held.without_buffers()
     };
-    let release = shapes.cell_release(remaining);
-    let cells =
-        has_cells.then(|| cell::append(output, library, buffers, config.word_bits, held, release));
-    let sequences = buffers.zip(cells).map(|(release, cells)| {
+    let described = cell::Cells {
+        header: shapes.header,
+        families,
+        packed: &shapes.packed,
+    };
+    let cells = has_cells
+        .then(|| cell::append(output, library, buffers, config.word_bits, held, described));
+    let held_cells = cells.as_ref().map(|cells| cells.releases.held());
+    let sequences = buffers.zip(held_cells).map(|(release, cells)| {
         sequence::append(
             output,
             release,
             library,
             cells,
             held,
-            growths(
-                source,
-                if config.join_routines {
-                    JoinRoutines::Include
-                } else {
-                    JoinRoutines::Omit
-                },
-            )
-            .into_iter()
-            .map(|(growth, shape)| {
-                (
-                    growth,
-                    shapes.packed[shape.index()].clone(),
-                    shapes.descriptors[shape.index()],
-                )
-            })
-            .collect(),
+            growths(source, JoinRoutines::of(config))
+                .into_iter()
+                .map(|(growth, shape)| {
+                    (
+                        growth,
+                        shapes.packed[shape.index()].clone(),
+                        shapes.descriptors[shape.index()],
+                    )
+                })
+                .collect(),
             config,
         )
     });
@@ -321,6 +313,16 @@ fn word(b: &mut Builder, value: ValueId) -> ValueId {
 enum JoinRoutines {
     Include,
     Omit,
+}
+
+impl JoinRoutines {
+    const fn of(config: Config) -> Self {
+        if config.join_routines {
+            Self::Include
+        } else {
+            Self::Omit
+        }
+    }
 }
 
 /// Each way a program grows a sequence, and the shape of its elements, each
@@ -403,35 +405,13 @@ pub(super) fn packed(source: &Program, word_bits: u16) -> Vec<Packed> {
         .collect()
 }
 
-/// The descriptors of the shapes cells are built of, for a cell to name
-/// its own by how far in it lies.
-struct CellDescriptors {
-    bytes: Vec<u8>,
-    distances: Vec<u64>,
-}
-
-impl CellDescriptors {
-    /// `built` is the shapes of the cells a release can free.
-    fn of(built: BTreeSet<ShapeId>, packed: &[Packed], word_bits: u16) -> Self {
-        let mut bytes = vec![0; usize::from(word_bits / 8)];
-        let mut distances = vec![0; packed.len()];
-        for shape in built {
-            if let Some(descriptor) = packed[shape.index()].descriptor(word_bits) {
-                distances[shape.index()] = size64(bytes.len());
-                bytes.extend(descriptor);
-            }
-        }
-        Self { bytes, distances }
-    }
-}
-
 /// What is decided of a program's cells before any routine is written,
 /// since the allocator's depend on the header.
 struct CellPlan {
     packed: Vec<Packed>,
     owned: Vec<Vec<bool>>,
     plan: Plan,
-    described: CellDescriptors,
+    families: cell::Families,
     header: cell::Header,
     /// Whether any cell is built with a count, in a block of the heap.
     counted: bool,
@@ -449,7 +429,7 @@ impl CellPlan {
         let plan = Plan::for_heap(source, candidates, config.word_bits, config.heap);
         let counted: BTreeSet<ShapeId> = plan.counted_shapes(source).collect();
         let fields = counted.iter().map(|shape| packed[shape.index()].size).max();
-        let described = CellDescriptors::of(counted.clone(), &packed, config.word_bits);
+        let families = cell::Families::of(source, &|id| plan.constructors.contains(&id));
         let greatest_tag = shapes_of(source, |op| match op {
             Op::Cell { tag, .. } => Some(tag),
             _ => None,
@@ -460,7 +440,7 @@ impl CellPlan {
         let needs = cell::Needs {
             fields: fields.unwrap_or(0),
             greatest_tag: u64::from(greatest_tag.unwrap_or(0)),
-            greatest_distance: described.distances.iter().copied().max().unwrap_or(0),
+            greatest_variant: families.greatest_variant(),
             nested: counted
                 .iter()
                 .any(|&shape| source.shaped(shape).contains(&Class::Cell)),
@@ -471,7 +451,7 @@ impl CellPlan {
             owned,
             plan,
             header: cell::Header::of(config.word_bits, needs),
-            described,
+            families,
             counted: fields.is_some(),
         }
     }
@@ -487,16 +467,16 @@ impl CellPlan {
             packed,
             plan,
             owned,
-            described,
+            families,
             header,
             ..
         } = self;
         plan.assert_uncounted(source);
-        let cells = Cells { described, header };
         Ok(Planned {
-            shapes: Shapes::of(source, output, word_bits, packed, cells)?,
+            shapes: Shapes::of(source, output, word_bits, packed, header)?,
             plan,
             owned,
+            families,
         })
     }
 
@@ -515,11 +495,7 @@ struct Planned {
     shapes: Shapes,
     plan: Plan,
     owned: Vec<Vec<bool>>,
-}
-
-struct Cells {
-    described: CellDescriptors,
-    header: cell::Header,
+    families: cell::Families,
 }
 
 /// Every shape a program holds laid out, and the descriptor of each whose
@@ -529,12 +505,6 @@ struct Shapes {
     packed: Vec<Packed>,
     descriptors: Vec<Option<DataId>>,
     header: cell::Header,
-    /// The descriptor of every shape a cell is built of, end to end, after
-    /// a word no cell's distance names: none where no cell built holds a
-    /// claim.
-    cell_descriptors: Option<DataId>,
-    /// How far into them each shape's lies, or zero.
-    descriptor_distances: Vec<u64>,
     /// An empty buffer of each shape a program makes one of, in the data:
     /// immortal, so nothing ever writes it or frees it, and whatever is
     /// first put in it makes a buffer of its own.
@@ -547,26 +517,12 @@ struct Shapes {
 }
 
 impl Shapes {
-    /// How the generic release finds the claims a cell holds, where every
-    /// cell the program allocates holds `remaining` or each its own.
-    const fn cell_release<'a>(&self, remaining: Option<&'a [(u64, u64)]>) -> cell::Release<'a> {
-        let header = self.header;
-        match (remaining, self.cell_descriptors) {
-            (Some(fields), _) => cell::Release::Fixed(cell::Fixed { header, fields }),
-            (None, Some(data)) => cell::Release::Described(cell::Descriptors { header, data }),
-            (None, None) => cell::Release::Fixed(cell::Fixed {
-                header,
-                fields: &[],
-            }),
-        }
-    }
-
     fn of(
         source: &Program,
         output: &mut Program,
         word_bits: u16,
         packed: Vec<Packed>,
-        Cells { described, header }: Cells,
+        header: cell::Header,
     ) -> Result<Self, String> {
         // What any object holds lies past a header of six words at most,
         // and what a target reaches from an address is an `i32` away.
@@ -586,11 +542,6 @@ impl Shapes {
             })
             .collect();
         let empties = empties(source, output, &packed, word_bits);
-        let CellDescriptors { bytes, distances } = described;
-        let cell_descriptors = distances
-            .iter()
-            .any(|&distance| distance != 0)
-            .then(|| output.intern(&bytes));
         let bare = bare(source, output, header);
         let statics = super::statics::Statics::lay_out(source, output, &packed, header)?;
         Ok(Self {
@@ -598,8 +549,6 @@ impl Shapes {
             packed,
             descriptors,
             header,
-            cell_descriptors,
-            descriptor_distances: distances,
             empties,
             bare,
             statics,
@@ -637,10 +586,6 @@ fn bare(source: &Program, output: &mut Program, header: cell::Header) -> BTreeMa
     .into_iter()
     .map(|tag| (tag, output.intern(&header.known(tag))))
     .collect()
-}
-
-fn size64(bytes: usize) -> u64 {
-    u64::try_from(bytes).expect("a size fits 64 bits")
 }
 
 const fn representation(class: Class) -> Class {

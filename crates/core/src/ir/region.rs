@@ -534,32 +534,7 @@ impl Uses {
     }
 }
 
-#[derive(Clone, Copy)]
-enum AllocationSites {
-    Ordinary,
-    Regional,
-}
-
 impl Plan {
-    fn shapes<'a>(
-        &'a self,
-        p: &'a Program,
-        sites: AllocationSites,
-    ) -> impl Iterator<Item = super::ShapeId> + 'a {
-        p.functions
-            .iter_enumerated()
-            .filter(move |(id, _)| match sites {
-                AllocationSites::Ordinary => !self.constructors.contains(id),
-                AllocationSites::Regional => self.constructors.contains(id),
-            })
-            .filter_map(|(_, f)| f.body())
-            .flat_map(|body| p.every(body))
-            .filter_map(|op| match *op {
-                Op::Cell { shape, fields, .. } if !fields.is_empty() => Some(shape),
-                _ => None,
-            })
-    }
-
     /// Whether any region's nodes keep a tag, and so a cell's layout but
     /// for its size and count.
     pub(super) fn has_headed_nodes(&self) -> bool {
@@ -571,38 +546,15 @@ impl Plan {
         &'a self,
         p: &'a Program,
     ) -> impl Iterator<Item = super::ShapeId> + 'a {
-        self.shapes(p, AllocationSites::Ordinary)
-    }
-
-    /// If removing region nodes leaves a single layout of owned fields
-    /// among ordinary allocations, its destructor can release them directly.
-    /// A foreign cell or buffer could carry a layout absent from our sites.
-    pub(super) fn remaining_claims(
-        &self,
-        p: &Program,
-        packed: &[Packed],
-    ) -> Option<Vec<(u64, u64)>> {
-        if self.constructors.is_empty() {
-            return None;
-        }
-        for (id, f) in p.functions.iter_enumerated() {
-            if (f.body().is_none() || id == p.entry())
-                && p.signature(f.params)
-                    .iter()
-                    .chain(p.signature(f.returns.classes()))
-                    .any(|c| matches!(c, Class::Cell | Class::Buffer))
-            {
-                return None;
-            }
-        }
-        let mut shapes = self.shapes(p, AllocationSites::Ordinary);
-        let fixed: Vec<_> = packed[shapes.next()?.index()].managed().collect();
-        (fixed.len() <= 1
-            && shapes.all(|s| packed[s.index()].managed().eq(fixed.iter().copied()))
-            && self
-                .shapes(p, AllocationSites::Regional)
-                .any(|s| !packed[s.index()].managed().eq(fixed.iter().copied())))
-        .then_some(fixed)
+        p.functions
+            .iter_enumerated()
+            .filter(|(id, _)| !self.constructors.contains(id))
+            .filter_map(|(_, f)| f.body())
+            .flat_map(|body| p.every(body))
+            .filter_map(|op| match *op {
+                Op::Cell { shape, fields, .. } if !fields.is_empty() => Some(shape),
+                _ => None,
+            })
     }
 
     /// Check that claims placement counted no node of a region. A node has

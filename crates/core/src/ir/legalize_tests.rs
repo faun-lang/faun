@@ -1381,7 +1381,7 @@ fn builds_tree_of_a_group_in_a_region() {
     }
 }
 
-/// A cell's tag and its descriptor's distance share word 0 with its size
+/// A cell's tag and its variant share word 0 with its size
 /// where they fit, and otherwise lie after the count: a tag of 300 fits
 /// no shared layout of a 16-bit or a 32-bit word, nor one of 70,000 a
 /// 64-bit word's. Either way the cell is read, and frees what it holds
@@ -1417,5 +1417,293 @@ fn reads_and_frees_cells_whatever_their_header() {
         let evaluation = run(&legalized, main, &[], word_bits);
         assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(tag + 10)]);
         no_live_objects(&legalized, &evaluation, config);
+    }
+}
+
+/// Two types whose nodes share a shape: `Number(U64)` or `Add(Expr, Expr)`,
+/// and `Leaf(Nat)` or `Pair(Named, Named)`. Both leaves have tag 0.
+#[derive(Clone, Copy)]
+struct TwoTypes {
+    number: ShapeId,
+    leaf: ShapeId,
+    node: ShapeId,
+}
+
+impl TwoTypes {
+    fn of(b: &mut Builder<'_>) -> Self {
+        Self {
+            number: b.shape(&[Class::Word]),
+            leaf: b.shape(&[Class::Natural]),
+            node: b.shape(&[Class::Cell, Class::Cell]),
+        }
+    }
+
+    fn number(self, b: &mut Builder<'_>) -> ValueId {
+        let three = b.constant(Class::Word, 3);
+        b.cell(0, self.number, &[three])
+    }
+
+    /// A leaf holding a natural too large to be an immediate.
+    fn leaf(self, b: &mut Builder<'_>) -> ValueId {
+        self.leaf_tagged(b, 0)
+    }
+
+    fn leaf_tagged(self, b: &mut Builder<'_>, tag: u32) -> ValueId {
+        let max = b.constant(Class::Natural, u64::MAX);
+        let large = b.binary(Binary::Add, max, max);
+        b.cell(tag, self.leaf, &[large])
+    }
+}
+
+/// `name(depth)`: a perfect tree `depth` deep of one of [`TwoTypes`].
+fn define_two_type_tree(
+    source: &mut Program,
+    name: &str,
+    leaf: fn(TwoTypes, &mut Builder<'_>) -> ValueId,
+) -> FunctionId {
+    let tree = source.declare(name, &[Class::Word], &[Class::Cell]);
+    source.define(tree, |b, args| {
+        let types = TwoTypes::of(b);
+        let zero = b.constant(Class::Word, 0);
+        let done = b.compare(Relation::Equal, args[0], zero);
+        let built = b.if_(
+            done,
+            &[Class::Cell],
+            |b| {
+                let leaf = leaf(types, b);
+                b.yield_(&[leaf]);
+            },
+            |b| {
+                let one = b.constant(Class::Word, 1);
+                let less = b.binary(Binary::Sub, args[0], one);
+                let left = b.call_one(tree, &[less]);
+                let right = b.call_one(tree, &[less]);
+                let node = b.cell(1, types.node, &[left, right]);
+                b.yield_(&[node]);
+            },
+        )[0];
+        b.ret(&[built]);
+    });
+    tree
+}
+
+/// `name(tree)`: how many leaves a tree of [`TwoTypes`] has.
+fn define_leaf_count(source: &mut Program, name: &str) -> FunctionId {
+    let count = source.declare(name, &[Class::Cell], &[Class::Word]);
+    source.define(count, |b, args| {
+        let types = TwoTypes::of(b);
+        let tag = b.cell_tag(args[0]);
+        let zero = b.constant(Class::Word, 0);
+        let leaf = b.compare(Relation::Equal, tag, zero);
+        let total = b.if_(
+            leaf,
+            &[Class::Word],
+            |b| {
+                let one = b.constant(Class::Word, 1);
+                b.yield_(&[one]);
+            },
+            |b| {
+                let left = b.cell_field(Class::Cell, types.node, args[0], 0);
+                let right = b.cell_field(Class::Cell, types.node, args[0], 1);
+                let left = b.call_one(count, &[left]);
+                let right = b.call_one(count, &[right]);
+                let total = b.binary(Binary::Add, left, right);
+                b.yield_(&[total]);
+            },
+        )[0];
+        b.ret(&[total]);
+    });
+    count
+}
+
+fn releasing_configs() -> impl Iterator<Item = Config> {
+    [
+        (64, ReferenceCounts::Inline),
+        (64, ReferenceCounts::Calls),
+        (32, ReferenceCounts::Inline),
+        (16, ReferenceCounts::Calls),
+    ]
+    .into_iter()
+    .map(|(word_bits, reference_counts)| Config {
+        reference_counts,
+        ..fixed_heap(word_bits, 8192)
+    })
+}
+
+/// Each tree is read twice, so shared, then given up whole by a read of
+/// its root alone. A tree of each type is given up by its own family's
+/// routine, which gives up a natural in one and nothing in the other, and
+/// nothing is left.
+#[test]
+fn frees_shared_trees_of_two_types_alike_in_shape() {
+    let (mut source, main) = Program::new_with_params("main", &[("depth", Class::Word)]);
+    let expr = define_two_type_tree(&mut source, "expr", TwoTypes::number);
+    let named = define_two_type_tree(&mut source, "named", TwoTypes::leaf);
+    let count_expr = define_leaf_count(&mut source, "count_expr");
+    let count_named = define_leaf_count(&mut source, "count_named");
+    source.define(main, |b, args| {
+        let expr = b.call_one(expr, &[args[0]]);
+        let named = b.call_one(named, &[args[0]]);
+        let leaves = b.call_one(count_expr, &[expr]);
+        let more = b.call_one(count_named, &[named]);
+        let leaves = b.binary(Binary::Add, leaves, more);
+        let root = b.cell_tag(expr);
+        let leaves = b.binary(Binary::Add, leaves, root);
+        let root = b.cell_tag(named);
+        let total = b.binary(Binary::Add, leaves, root);
+        b.ret(&[total]);
+    });
+    for config in releasing_configs() {
+        let legalized = legalize(&source, config).unwrap();
+        let routines = legalized
+            .functions()
+            .iter()
+            .filter(|function| legalized.name(function.name).starts_with("cell.release"))
+            .count();
+        assert_eq!(routines, 2, "{}", legalized.render());
+        let evaluation = run(&legalized, main, &[BigUint::from(3u8)], config.word_bits);
+        assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(18u8)]);
+        no_live_objects(&legalized, &evaluation, config);
+    }
+}
+
+/// A value that is a `Number` on one path and a `Leaf` on the other: one
+/// family whose tag 0 is built of two shapes, which a cell's variant tells
+/// apart. A `Number`'s word is odd, so taken for a natural it would be
+/// given up as one.
+#[test]
+fn frees_cells_whose_tag_is_built_of_two_shapes() {
+    let (mut source, main) = Program::new_with_params("main", &[("number", Class::Word)]);
+    source.define(main, |b, args| {
+        let types = TwoTypes::of(b);
+        let either = b.if_(
+            args[0],
+            &[Class::Cell],
+            |b| {
+                let number = types.number(b);
+                b.yield_(&[number]);
+            },
+            |b| {
+                let leaf = types.leaf(b);
+                b.yield_(&[leaf]);
+            },
+        )[0];
+        let tag = b.cell_tag(either);
+        b.ret(&[tag]);
+    });
+    for config in releasing_configs() {
+        let legalized = legalize(&source, config).unwrap();
+        for number in [0u8, 1] {
+            let evaluation = run(&legalized, main, &[BigUint::from(number)], config.word_bits);
+            assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(0u8)]);
+            no_live_objects(&legalized, &evaluation, config);
+        }
+    }
+}
+
+/// Trees of both types held in one list are one family, given up by the
+/// list as their variants say.
+#[test]
+fn frees_cells_a_buffer_holds() {
+    let (mut source, main) = Program::new_with_params("main", &[("depth", Class::Word)]);
+    let expr = define_two_type_tree(&mut source, "expr", TwoTypes::number);
+    let named = define_two_type_tree(&mut source, "named", TwoTypes::leaf);
+    source.define(main, |b, args| {
+        let element = b.shape(&[Class::Cell]);
+        let expr = b.call_one(expr, &[args[0]]);
+        let named = b.call_one(named, &[args[0]]);
+        let empty = b.buffer_empty(element);
+        let zero = b.constant(Class::Word, 0);
+        let [list, start] = b.buffer_push(BufferSlice::new(empty, zero, zero), element, &[expr]);
+        let one = b.constant(Class::Word, 1);
+        let [list, start] = b.buffer_push(BufferSlice::new(list, start, one), element, &[named]);
+        let first = b.buffer_field(Class::Cell, element, BufferPosition::new(list, start), 0);
+        let tag = b.cell_tag(first);
+        b.ret(&[tag]);
+    });
+    for config in releasing_configs() {
+        let legalized = legalize(&source, config).unwrap();
+        let evaluation = run(&legalized, main, &[BigUint::from(2u8)], config.word_bits);
+        assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(1u8)]);
+        no_live_objects(&legalized, &evaluation, config);
+    }
+}
+
+/// A cell holding no claim has no release routine: where its last claim
+/// goes, its block is freed.
+#[test]
+fn frees_cells_holding_no_claim_without_a_routine() {
+    let (mut source, main) = Program::new_with_params("main", &[("value", Class::Word)]);
+    let read = source.declare("read", &[Class::Cell], &[Class::Word]);
+    source.define(read, |b, args| {
+        let number = b.shape(&[Class::Word]);
+        let value = b.cell_field(Class::Word, number, args[0], 0);
+        b.ret(&[value]);
+    });
+    source.define(main, |b, args| {
+        let number = b.shape(&[Class::Word]);
+        let cell = b.cell(0, number, &[args[0]]);
+        let first = b.call_one(read, &[cell]);
+        let second = b.call_one(read, &[cell]);
+        let total = b.binary(Binary::Add, first, second);
+        b.ret(&[total]);
+    });
+    for config in releasing_configs() {
+        let legalized = legalize(&source, config).unwrap();
+        let routines = legalized
+            .functions()
+            .iter()
+            .filter(|function| legalized.name(function.name).starts_with("cell.release"))
+            .count();
+        assert_eq!(routines, 0, "{}", legalized.render());
+        let evaluation = run(&legalized, main, &[BigUint::from(4u8)], config.word_bits);
+        assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(8u8)]);
+        no_live_objects(&legalized, &evaluation, config);
+    }
+}
+
+/// Two families whose cells holding claims are alike, but only one of
+/// which also builds a `Number`: they are given up by routines of their
+/// own, as only the second must read a cell's tag.
+#[test]
+fn frees_families_alike_but_for_a_case_holding_nothing() {
+    let (mut source, main) = Program::new_with_params("main", &[("number", Class::Word)]);
+    let leaf = source.declare("leaf", &[], &[Class::Cell]);
+    source.define(leaf, |b, _| {
+        let cell = TwoTypes::of(b).leaf_tagged(b, 1);
+        b.ret(&[cell]);
+    });
+    let either = source.declare("either", &[Class::Word], &[Class::Cell]);
+    source.define(either, |b, args| {
+        let types = TwoTypes::of(b);
+        let either = b.if_(
+            args[0],
+            &[Class::Cell],
+            |b| {
+                let number = types.number(b);
+                b.yield_(&[number]);
+            },
+            |b| {
+                let cell = types.leaf_tagged(b, 1);
+                b.yield_(&[cell]);
+            },
+        )[0];
+        b.ret(&[either]);
+    });
+    source.define(main, |b, args| {
+        let alone = b.call_one(leaf, &[]);
+        let either = b.call_one(either, &[args[0]]);
+        let first = b.cell_tag(alone);
+        let second = b.cell_tag(either);
+        let total = b.binary(Binary::Add, first, second);
+        b.ret(&[total]);
+    });
+    for config in releasing_configs() {
+        let legalized = legalize(&source, config).unwrap();
+        for number in [0u8, 1] {
+            let evaluation = run(&legalized, main, &[BigUint::from(number)], config.word_bits);
+            assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(2 - number)]);
+            no_live_objects(&legalized, &evaluation, config);
+        }
     }
 }
