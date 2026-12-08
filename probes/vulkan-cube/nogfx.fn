@@ -1,0 +1,62 @@
+package {}
+
+import std.host {Stdout, IoError}
+export {Draw, Frame}
+
+Draw : {shape: [Triangle, Cube], yaw: F32, pitch: F32, x: F32, y: F32, scale: F32}.(
+  triangle : {x: F32, y: F32, scale: F32} -> Draw
+  triangle({x, y, scale}) -> Draw({shape: Triangle, yaw: 0.0, pitch: 0.0, x, y, scale})
+
+  cube : {yaw: F32, pitch: F32, x: F32, y: F32, scale: F32} -> Draw
+  cube({yaw, pitch, x, y, scale}) -> Draw({shape: Cube, yaw, pitch, x, y, scale})
+)
+
+Frame : {clear: {red: U8, green: U8, blue: U8}, draws: List(Draw)}.(
+  empty : {red: U8, green: U8, blue: U8} -> Frame
+  empty(clear) -> Frame({clear, draws: []})
+
+  draw : (Frame, Draw) -> Frame
+  draw(Frame({clear, draws}), command) -> Frame({clear, draws: [command, *draws]})
+
+  # Submit the frame as one value. The runner owns the actual GPU resources.
+  submit! : (Frame, Stdout) -> Result({}, [TooManyDraws, Write(IoError)])
+  submit!(frame, output) -> (
+    packet = encode(frame)?
+    writing = output.write_all!(packet)
+    wrote = writing.map_err(|error| Write(error))?
+    Ok({})
+  )
+)
+
+encode : Frame -> Result(List(U8), [TooManyDraws])
+encode(Frame({clear, draws})) if draws.len() <= 64 ->
+  Ok(['N', 'G', 'F', '1', clear.red, clear.green, clear.blue, U8.wrap(draws.len()),
+      *draws.reverse().flat_map(draw_bytes)])
+encode(_) -> Err(TooManyDraws)
+
+shape_byte(Triangle) -> 0
+shape_byte(Cube) -> 1
+
+draw_bytes(Draw(command)) -> [
+  shape_byte(command.shape),
+  *[command.yaw, command.pitch, command.x, command.y, command.scale].flat_map(f32_bytes)
+]
+
+f32_bytes(value) -> (
+  (a, b, c, d) = F32.to_bits(value).le_bytes()
+  [a, b, c, d]
+)
+
+black : {red: U8, green: U8, blue: U8}
+black = {red: 0, green: 0, blue: 0}
+
+test_draw : [Triangle, Cube] -> Draw
+test_draw(shape) -> Draw({shape, yaw: 1.0, pitch: 0.0, x: 0.0, y: 0.0, scale: 1.0})
+
+expect encode(Frame.empty(black)) == Ok(['N', 'G', 'F', '1', 0, 0, 0, 0])
+expect draw_bytes(test_draw(Cube)).take(5) == [1, 0, 0, 128, 63]
+expect (
+  frame = Frame.empty(black).draw(test_draw(Triangle)).draw(test_draw(Cube))
+  encode(frame).map_ok(|bytes| bytes.take(9)) == Ok(['N', 'G', 'F', '1', 0, 0, 0, 2, 0])
+)
+expect encode(Frame({clear: black, draws: List.range(65).map(|_| test_draw(Cube))})) == Err(TooManyDraws)

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+example=${1:-cubes}
+case "$example" in triangle|cubes) ;; *) echo "Use triangle or cubes" >&2; exit 2;; esac
+mode=${2:---offscreen}
+output=${3:-"$example.bmp"}
+[[ $output == /* ]] || output="$PWD/$output"
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+backend=${NOGFX_BACKEND:-vulkan}
+if [[ $(uname -s) == Darwin ]]; then backend=${NOGFX_BACKEND:-metal}; fi
+case "$backend" in vulkan|metal) ;; *) echo "Use vulkan or metal" >&2; exit 2;; esac
+build=$(mktemp -d)
+trap 'rm -rf -- "$build"' EXIT
+"${GLSLANG:-glslangValidator}" -V cube.vert -o "$build/cube.vert.spv"
+"${GLSLANG:-glslangValidator}" -V cube.frag -o "$build/cube.frag.spv"
+if [[ $backend == metal ]]; then
+  for stage in vert frag; do
+    "${SPIRV_CROSS:-spirv-cross}" "$build/cube.$stage.spv" --msl --output "$build/cube.$stage.msl"
+  done
+fi
+sdl_flags=${SDL_FLAGS:-$(pkg-config --cflags --libs sdl3)}
+read -r -a flags <<< "$sdl_flags"
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror screen.c -o "$build/screen" "${flags[@]}"
+if [[ -n ${WASI_RUNNER:-} ]]; then
+  "${FAUN:-faun}" build --target wasm32-wasi "examples/$example.fn" -o "$build/scene"
+  "$WASI_RUNNER" "$build/scene.wasm" > "$build/frames"
+else
+  "${FAUN:-faun}" build "examples/$example.fn" -o "$build/scene"
+  "$build/scene" > "$build/frames"
+fi
+"$build/screen" "$mode" "$build" "$output" "$backend" < "$build/frames"
