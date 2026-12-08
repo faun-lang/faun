@@ -976,3 +976,86 @@ fn serializes_region_constructor_objects_statically() {
     let evaluation = run(&legalized, main, &[], 64);
     assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(7u32 << 6)]);
 }
+
+/// Whether the constructor's last branch stores both children it is
+/// passed in each arm, or drops the second in one.
+#[derive(Clone, Copy)]
+enum Arms {
+    StoreBoth,
+    DropOne,
+}
+
+/// `made(n)`: a tree `n` deep whose every node builds its two children and
+/// then branches on its depth to choose what to build of them.
+fn define_branching_builder(source: &mut Program, build_tree: FunctionId, arms: Arms) {
+    source.define(build_tree, |b, args| {
+        let zero = b.constant(Class::Word, 0);
+        let done = b.compare(Relation::Equal, args[0], zero);
+        let tree = b.if_(
+            done,
+            &[Class::Cell],
+            |b| {
+                let leaf = b.shape(&[Class::fixed(8)]);
+                let seven = b.constant(Class::fixed(8), 7);
+                let tree = b.cell(0, leaf, &[seven]);
+                b.yield_(&[tree]);
+            },
+            |b| {
+                let one = b.constant(Class::Word, 1);
+                let less = b.binary(Binary::Sub, args[0], one);
+                let children = [
+                    b.call_one(build_tree, &[less]),
+                    b.call_one(build_tree, &[less]),
+                ];
+                let odd = b.binary(Binary::And, args[0], one);
+                let tree = chosen_node(b, odd, children, arms);
+                b.yield_(&[tree]);
+            },
+        )[0];
+        b.ret(&[tree]);
+    });
+}
+
+fn chosen_node(b: &mut Builder, odd: ValueId, [left, right]: [ValueId; 2], arms: Arms) -> ValueId {
+    let node = b.shape(&[Class::Cell, Class::Cell]);
+    b.if_(
+        odd,
+        &[Class::Cell],
+        |b| {
+            let tree = b.cell(1, node, &[left, right]);
+            b.yield_(&[tree]);
+        },
+        |b| match arms {
+            Arms::StoreBoth => {
+                let tree = b.cell(1, node, &[right, left]);
+                b.yield_(&[tree]);
+            }
+            Arms::DropOne => b.yield_(&[left]),
+        },
+    )[0]
+}
+
+/// A constructor may build cells and then branch on which to store them
+/// in. An arm that drops one would leave it in the region until the whole
+/// tree is freed, so such a tree is built in counted cells.
+#[test]
+fn builds_tree_whose_branches_store_every_child_in_a_region() {
+    for (arms, in_a_region, leaves) in [(Arms::StoreBoth, true, 16_u32), (Arms::DropOne, false, 4)]
+    {
+        let (mut source, main) = Program::new("main");
+        let build_tree = source.declare("made", &[Class::Word], &[Class::Cell]);
+        let sum = source.declare("sum", &[Class::Cell], &[Class::Word]);
+        define_branching_builder(&mut source, build_tree, arms);
+        define_sum(&mut source, sum);
+        source.define(main, |b, _| {
+            let depth = b.constant(Class::Word, 4);
+            let tree = b.call_one(build_tree, &[depth]);
+            let total = b.call_one(sum, &[tree]);
+            b.ret(&[total]);
+        });
+        let legalized = legalize(&source, GROWING_HEAP).unwrap();
+        assert_eq!(builds_in_a_region(&legalized), in_a_region);
+        let evaluation = run(&legalized, main, &[], 64);
+        assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(7 * leaves)]);
+    }
+}

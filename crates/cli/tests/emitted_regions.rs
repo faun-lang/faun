@@ -22,6 +22,24 @@ const TREE: &str = "
     total(Leaf, _) -> 0
     total(Node(left, key, right), pass) -> total(left, pass) + (key ^ pass) + total(right, pass)
 
+";
+
+/// An expression of 15 nodes built from a seed by `build`, which the
+/// test defines, and `value`, which reads one.
+const EXPRESSION: &str = "
+    Expr : [Number(U32), Add(Expr, Expr), Multiply(Expr, Expr)]
+
+    value : Expr -> U32
+    value(Number(n)) -> n % 7 + 1
+    value(Add(a, b)) -> (value(a) + value(b)) % 1009
+    value(Multiply(a, b)) -> value(a) * value(b) % 1009
+
+    step : U8 -> U32
+    step(byte) -> value(build(3, seed(byte)))
+";
+
+/// `step` is taken once for each byte read.
+const APP: &str = "
     seed : U8 -> U32
     seed(byte) -> U32.wrap(byte.to_nat()) + 1
 
@@ -31,7 +49,11 @@ const TREE: &str = "
 const NODES: u64 = 15;
 
 fn tree_program(step: &str) -> StepCost {
-    StepCost::of(&format!("{TREE}{step}"))
+    StepCost::of(&format!("{TREE}{APP}{step}"))
+}
+
+fn expression_program(build: &str) -> StepCost {
+    StepCost::of(&format!("{EXPRESSION}{APP}{build}"))
 }
 
 fn assert_in_a_region(cost: &StepCost) {
@@ -149,4 +171,23 @@ fn tree_replaced_in_a_loop_is_built_in_cells() {
     );
     assert_in_cells(&cost);
     assert_eq!(cost.printed(), "24600");
+}
+
+/// `build` chooses a node's constructor after building its children, so
+/// each arm stores the two cells built before the branch.
+#[test]
+fn tree_whose_constructor_is_chosen_in_a_branch_is_built_in_a_region() {
+    let cost = expression_program(
+        "
+        build : (Nat, U32) -> Expr
+        build(0, key) -> Number(key)
+        build(depth, key) -> (
+          left = build(depth - 1, key * 2)
+          right = build(depth - 1, key * 2 + 1)
+          if key % 2 == 0 then Add(left, right) else Multiply(left, right)
+        )
+        ",
+    );
+    assert_in_a_region(&cost);
+    assert_eq!(cost.printed(), "130000");
 }
