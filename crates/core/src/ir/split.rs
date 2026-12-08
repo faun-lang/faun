@@ -80,6 +80,8 @@ fn words_of(source: &Program, word_bits: u16, widest_bits: u16) -> Program {
         widths,
         wide: vec![None; source.values_count()],
         from_word: vec![false; source.values_count()],
+        naturals: vec![None; source.values_count()],
+        narrowed_only: narrowed_only(source, widths),
         yields: Vec::new(),
         loops: Vec::new(),
         returns: Vec::new(),
@@ -135,6 +137,28 @@ impl Widths {
             })
             .collect()
     }
+}
+
+/// Which values of `source` are read only by conversions to a word or
+/// less, each of which reads only a word of what it converts.
+fn narrowed_only(source: &Program, widths: Widths) -> Vec<bool> {
+    let mut narrowed = vec![0; source.values_count()];
+    for body in source.functions().iter().filter_map(super::Function::body) {
+        for (op, results) in source.walk_within(body) {
+            let &Op::Convert { value } = op else {
+                continue;
+            };
+            let class = source.class(results[0]);
+            if class != Class::Natural && widths.pieces(class) == 1 {
+                narrowed[value.index()] += 1;
+            }
+        }
+    }
+    let uses = source.use_counts();
+    uses.iter()
+        .zip(narrowed)
+        .map(|(&uses, narrowed)| uses == narrowed)
+        .collect()
 }
 
 struct CallSite {
@@ -248,6 +272,11 @@ struct Split {
     /// Which wide values were converted from one word, so that every word
     /// of theirs above the first is zero.
     from_word: Vec<bool>,
+    /// The natural each number held whole was converted from, so that a
+    /// word of it reads the natural's low word rather than all its words.
+    naturals: Vec<Option<ValueId>>,
+    /// Which values are read only by conversions to a word or less.
+    narrowed_only: Vec<bool>,
     /// The classes each enclosing `if`'s arms yield, innermost last.
     yields: Vec<Vec<Class>>,
     /// The classes each enclosing loop continues and breaks with.
@@ -572,6 +601,23 @@ impl Split {
         results: &[ValueId],
     ) -> Option<Vec<ValueId>> {
         self.note_from_word(rebuild, op, results);
+        if let Op::Convert { value } = op {
+            let source = rebuild.source();
+            let class = source.class(results[0]);
+            if source.class(value) == Class::Natural && self.widths.is_held_whole(class) {
+                self.naturals[results[0].index()] = Some(value);
+                // Nothing reads all of it, so its words are never made.
+                if self.narrowed_only[results[0].index()] {
+                    return Some(vec![b.constant(class, 0)]);
+                }
+            }
+            if let Some(natural) = self.naturals[value.index()]
+                && self.widths.pieces(class) == 1
+                && class != Class::Natural
+            {
+                return Some(vec![b.convert(class, rebuild.value(natural))]);
+            }
+        }
         self.numeric(rebuild, b, op, results)
             .or_else(|| self.shaped(rebuild, b, op))
     }

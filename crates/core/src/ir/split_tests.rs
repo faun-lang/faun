@@ -805,3 +805,43 @@ fn converts_number_held_whole_through_words() {
         assert_eq!(run(&split, test, &case, 32), run(&p, test, &case, 64));
     }
 }
+
+/// A number held whole made from a natural and only ever read as a byte is
+/// the natural's byte: none of its words is made. Read whole as well, it is.
+#[test]
+fn reads_byte_of_natural_without_its_words() {
+    let wide = Class::fixed(64);
+    let byte = Class::fixed(8);
+    let built = |whole_too: bool| {
+        let results = if whole_too {
+            vec![byte, wide]
+        } else {
+            vec![byte]
+        };
+        program(&[Class::Natural], &results, |b, args| {
+            let number = b.convert(wide, args[0]);
+            let low = b.convert(byte, number);
+            if whole_too {
+                vec![low, number]
+            } else {
+                vec![low]
+            }
+        })
+    };
+    let shifts = |p: &Program| {
+        p.functions()
+            .iter()
+            .filter_map(super::Function::body)
+            .flat_map(|body| p.every(body))
+            .filter(|op| matches!(op, Op::Shift { .. }))
+            .count()
+    };
+    let case = [(BigUint::from(1u8) << 40usize) + 0x1234u32];
+    for whole_too in [false, true] {
+        let (p, test) = built(whole_too);
+        let split = split(&p, 32, 64);
+        super::validate(&split).unwrap();
+        assert_eq!(shifts(&split) > 0, whole_too);
+        assert_eq!(run(&split, test, &case, 32), run(&p, test, &case, 64));
+    }
+}
