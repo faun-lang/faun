@@ -196,3 +196,32 @@ fn natural_split_into_words_leaves_no_division_unread() {
     assert_eq!(main.count("call nat.div_word"), 1, "{main:?}");
     assert_eq!(main.count(", 256)"), 1, "{main:?}");
 }
+
+/// `total` walks a range, which counts what is left down beside the number
+/// it is at; `kept` counts down the same way, and reads what is left.
+fn counted_down() -> Emitted {
+    Emitted::of(
+        Stage::Target,
+        "
+        total : Nat -> Nat
+        total(n) -> List.range(n).fold(0, |sum, i| sum + i * i % 7)
+
+        kept : (Nat, Nat, Nat) -> Nat
+        kept(at, 0, sum) -> sum
+        kept(at, left, sum) -> kept(at + 1, left - 1, sum + left * at % 7)
+
+        main!(host) -> host.exit!(U8.wrap(total(host.args.len() + 100) + kept(0, host.args.len() + 50, 0)))
+        ",
+    )
+}
+
+/// Only the test reads what is left, so the walk asks whether the number
+/// it is at has reached where it ends.
+#[test]
+fn walk_counts_once_where_one_count_says_when_to_stop() {
+    let emitted = counted_down();
+    let total = emitted.function("range_from.forward+List.fold.counted.asked");
+    assert_eq!(total.count_in_loops("4294967295 = Sub "), 0, "{total:?}");
+    let kept = emitted.function("kept.counted.asked");
+    assert_eq!(kept.count_in_loops("4294967295 = Sub "), 1, "{kept:?}");
+}

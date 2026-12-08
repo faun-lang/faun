@@ -1,0 +1,384 @@
+//! Two counters a loop steps together, kept as one.
+//!
+//! A walk over a range carries the number it is at, going up, and how many
+//! are left, going down, and stops where none are left:
+//!
+//! ```text
+//! loop(at = from, left = count):          end = from + count
+//!   if left == 0 then done               loop(at = from):
+//!   else continue(at + 1, left - 1)        if at == end then done
+//!                                          else continue(at + 1)
+//! ```
+//!
+//! Their sum never changes, so `left` is zero exactly where `at` has reached
+//! that sum. Each is a word, or a number a word holds, so the sum is taken
+//! in a word and the comparison made there: both wrap alike, if either does.
+//! What is left is carried only where something besides that test reads it.
+
+use rustc_hash::FxHashMap as HashMap;
+
+use barb::Bounds;
+
+use super::rewrite::{self, Pass, Rebuild};
+use super::steady::{continues, kept, started, within};
+use super::{
+    Binary, Builder, Class, Exit, Op, Program, Range, RegionId, Relation, Terminator, ValueId,
+};
+
+/// `source` with each loop's count of rounds left read from the count of
+/// rounds done, where nothing else reads it.
+#[must_use]
+pub fn counters(source: &Program) -> Program {
+    let paired = Paired::of(source);
+    if paired.loops.is_empty() {
+        return source.clone();
+    }
+    rewrite::rebuild(
+        source,
+        &mut Counters {
+            paired,
+            loops: Vec::new(),
+            ending: HashMap::default(),
+        },
+    )
+}
+
+/// A count of rounds left, and the parameter counting rounds done that
+/// stands for it.
+#[derive(Clone, Copy)]
+struct Pair {
+    left: usize,
+    done: usize,
+}
+
+/// The pairs of each loop, by its body.
+struct Paired {
+    loops: HashMap<RegionId, Vec<Pair>>,
+    /// The parameter each test of a count left reads, by the test.
+    tests: HashMap<ValueId, ValueId>,
+    /// Each step of a count left, which goes.
+    steps: Vec<bool>,
+    /// Each constant read only by steps and tests that go, which goes too.
+    unread: Vec<bool>,
+}
+
+impl Paired {
+    fn of(source: &Program) -> Self {
+        let definitions = definitions(source);
+        let uses = source.use_counts();
+        let mut paired = Self {
+            loops: HashMap::default(),
+            tests: HashMap::default(),
+            steps: vec![false; source.values_count()],
+            unread: vec![false; source.values_count()],
+        };
+        let bodies = source
+            .functions()
+            .iter()
+            .filter_map(super::Function::body)
+            .flat_map(|body| source.walk_within(body))
+            .filter_map(|(op, _)| match *op {
+                Op::Loop { body, .. } => Some(body),
+                _ => None,
+            });
+        for body in bodies {
+            let reading = Reading {
+                source,
+                definitions: &definitions,
+                uses: &uses,
+                body,
+                rounds: continues(source, body),
+            };
+            let pairs = reading.pairs(&mut paired);
+            if !pairs.is_empty() {
+                paired.loops.insert(body, pairs);
+            }
+        }
+        paired.unread = paired.unread_constants(&definitions, &uses);
+        paired
+    }
+
+    /// Constants that nothing but the steps and tests that go reads.
+    fn unread_constants(&self, definitions: &[Option<Op>], uses: &[usize]) -> Vec<bool> {
+        let mut reads = vec![0; uses.len()];
+        let steps = (0..self.steps.len())
+            .filter(|&at| self.steps[at])
+            .map(ValueId::at);
+        for gone in self.tests.keys().copied().chain(steps) {
+            let operands = match definitions[gone.index()] {
+                Some(Op::Compare { left, right, .. } | Op::Binary { left, right, .. }) => {
+                    [left, right]
+                }
+                _ => continue,
+            };
+            for operand in operands {
+                if matches!(definitions[operand.index()], Some(Op::Constant { .. })) {
+                    reads[operand.index()] += 1;
+                }
+            }
+        }
+        reads
+            .iter()
+            .zip(uses)
+            .map(|(&read, &used)| read > 0 && read == used)
+            .collect()
+    }
+}
+
+/// Every value's defining instruction, where an instruction defines it.
+fn definitions(source: &Program) -> Vec<Option<Op>> {
+    let mut found = vec![None; source.values_count()];
+    let ops = source
+        .functions()
+        .iter()
+        .filter_map(super::Function::body)
+        .flat_map(|body| source.walk_within(body));
+    for (op, results) in ops {
+        for &result in results {
+            found[result.index()] = Some(*op);
+        }
+    }
+    found
+}
+
+/// One loop being read for pairs.
+struct Reading<'a> {
+    source: &'a Program,
+    definitions: &'a [Option<Op>],
+    uses: &'a [usize],
+    body: RegionId,
+    rounds: Vec<Vec<ValueId>>,
+}
+
+impl Reading<'_> {
+    fn pairs(&self, paired: &mut Paired) -> Vec<Pair> {
+        if self.rounds.is_empty() {
+            return Vec::new();
+        }
+        let params = self.source.values(self.source.region(self.body).params);
+        let mut pairs = Vec::new();
+        for left in 0..params.len() {
+            let Some(step) = self.stepped(left, Binary::Sub) else {
+                continue;
+            };
+            let Some(tests) = self.only_tested(left) else {
+                continue;
+            };
+            let done = (0..params.len())
+                .find(|&done| done != left && self.stepped(done, Binary::Add) == Some(step));
+            let Some(done) = done else {
+                continue;
+            };
+            for test in tests {
+                paired.tests.insert(test, params[left]);
+            }
+            for round in &self.rounds {
+                paired.steps[round[left].index()] = true;
+            }
+            pairs.push(Pair { left, done });
+        }
+        pairs
+    }
+
+    /// The constant every round steps parameter `at` by with `operation`,
+    /// each step read by nothing but that round and every value a word holds.
+    fn stepped(&self, at: usize, operation: Binary) -> Option<u64> {
+        let param = self.source.values(self.source.region(self.body).params)[at];
+        let word = self.source.word();
+        let fits = |value: ValueId| self.source.class(value).fits(Class::Word, word);
+        if !fits(param) {
+            return None;
+        }
+        let mut step = None;
+        for round in &self.rounds {
+            let next = round[at];
+            let Some(Op::Binary { op, left, right }) = self.definitions[next.index()] else {
+                return None;
+            };
+            let by = match (left == param, right == param) {
+                (true, false) => self.constant(right)?,
+                (false, true) if operation == Binary::Add => self.constant(left)?,
+                _ => return None,
+            };
+            let read_only_here = operation == Binary::Add || self.uses[next.index()] == 1;
+            if op != operation || !fits(next) || !read_only_here || step.is_some_and(|s| s != by) {
+                return None;
+            }
+            step = Some(by);
+        }
+        step.filter(|&by| by != 0)
+    }
+
+    /// Every test of parameter `at` against zero, where those and the steps
+    /// each round hands it are all that read it.
+    fn only_tested(&self, at: usize) -> Option<Vec<ValueId>> {
+        let param = self.source.values(self.source.region(self.body).params)[at];
+        let mut tests = Vec::new();
+        let mut steps = 0;
+        for (op, results) in self.source.walk_within(self.body) {
+            match *op {
+                Op::Compare {
+                    relation: Relation::Equal,
+                    left,
+                    right,
+                } if (left == param && self.is_zero(right))
+                    || (right == param && self.is_zero(left)) =>
+                {
+                    tests.push(results[0]);
+                }
+                Op::Binary {
+                    op: Binary::Sub,
+                    left,
+                    ..
+                } if left == param && self.rounds.iter().any(|round| round[at] == results[0]) => {
+                    steps += 1;
+                }
+                _ => {}
+            }
+        }
+        (self.uses[param.index()] == tests.len() + steps && !tests.is_empty()).then_some(tests)
+    }
+
+    fn constant(&self, value: ValueId) -> Option<u64> {
+        match self.definitions[value.index()] {
+            Some(Op::Constant { value }) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn is_zero(&self, value: ValueId) -> bool {
+        self.constant(value) == Some(0)
+    }
+}
+
+/// The rewrite: each paired loop started with the sum of its pair and
+/// carried without what is left.
+struct Counters {
+    paired: Paired,
+    /// What each loop being written drops, innermost last.
+    loops: Vec<Option<Vec<bool>>>,
+    /// For each count left that goes, by its old parameter: the count done
+    /// as now written, and the sum it is tested against.
+    ending: HashMap<ValueId, Ending>,
+}
+
+#[derive(Clone, Copy)]
+struct Ending {
+    done: ValueId,
+    end: ValueId,
+}
+
+impl Pass for Counters {
+    fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
+        match op {
+            Op::Loop { initial, body } => self.loop_(rebuild, b, initial, body, results),
+            Op::Compare { .. } => {
+                let Some(left) = self.paired.tests.get(&results[0]) else {
+                    return false;
+                };
+                let Ending { done, end } = self.ending[left];
+                let test = b.compare(Relation::Equal, done, end);
+                rebuild.stands_for(results[0], test);
+                true
+            }
+            Op::Constant { .. } if self.paired.unread[results[0].index()] => true,
+            Op::Binary { left, .. } if self.paired.steps[results[0].index()] => {
+                rebuild.stands_for(results[0], rebuild.value(left));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn exit(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, terminator: Terminator) -> bool {
+        if terminator.exit != Exit::Continue {
+            return false;
+        }
+        let Some(Some(dropped)) = self.loops.last() else {
+            return false;
+        };
+        b.continue_(&kept(&rebuild.args(terminator.values), dropped));
+        true
+    }
+}
+
+impl Counters {
+    /// Write the loop of `body` without the counts left its pairs replace,
+    /// or copy it where it has none.
+    fn loop_(
+        &mut self,
+        rebuild: &Rebuild<'_>,
+        b: &mut Builder,
+        initial: Range,
+        body: RegionId,
+        results: &[ValueId],
+    ) -> bool {
+        let Some(pairs) = self.paired.loops.get(&body).cloned() else {
+            self.loops.push(None);
+            rebuild.copy(b, Op::Loop { initial, body }, results, self);
+            self.loops.pop();
+            return true;
+        };
+        let source = rebuild.source();
+        let params = source.values(source.region(body).params);
+        let before = started(rebuild, b, initial, body);
+        let mut dropped = vec![false; params.len()];
+        let ends: Vec<(Pair, ValueId)> = pairs
+            .iter()
+            .map(|&pair| {
+                dropped[pair.left] = true;
+                let (done, left) = (before[pair.done], before[pair.left]);
+                (pair, ending(b, done, left))
+            })
+            .collect();
+        self.loops.push(Some(dropped.clone()));
+        let fresh = b.loop_(
+            &kept(&before, &dropped),
+            &rebuild.classes(results),
+            |b, now| {
+                let own = within(&before, &dropped, now);
+                for &(pair, end) in &ends {
+                    let done = own[pair.done];
+                    self.ending.insert(params[pair.left], Ending { done, end });
+                }
+                rebuild.region(b, body, &own, self);
+            },
+        );
+        self.loops.pop();
+        for (&was, now) in results.iter().zip(fresh) {
+            rebuild.stands_for(was, now);
+        }
+        true
+    }
+}
+
+/// The sum of a pair's starts: a constant where both are, and what is left
+/// where the count done starts from zero, so that a loop whose start is
+/// known is still known to go round.
+fn ending(b: &mut Builder, done: ValueId, left: ValueId) -> ValueId {
+    let class = ending_class(b, done, left);
+    match (b.known_number(done), b.known_number(left)) {
+        (Some(0), _) => left,
+        (Some(done), Some(left)) if let Some(sum) = done.checked_add(left) => {
+            b.constant(class, sum)
+        }
+        _ => b.binary_at(class, Binary::Add, done, left),
+    }
+}
+
+/// The class the sum of a pair is held at: exactly, where both are bounded
+/// numbers and a word holds the sum, and otherwise a word, where both wrap
+/// alike.
+fn ending_class(b: &Builder, done: ValueId, left: ValueId) -> Class {
+    let facts = |value: ValueId| b.class(value).facts().filter(|_| !b.class(value).wraps());
+    let exact = facts(done).zip(facts(left)).and_then(|(done, left)| {
+        Some(Bounds {
+            low: done.low.checked_add(left.low)?,
+            high: Some(done.high?.checked_add(left.high?)?),
+        })
+    });
+    exact
+        .map(Class::Bounded)
+        .filter(|&class| class.fits(Class::Word, b.word()))
+        .unwrap_or(Class::Word)
+}
