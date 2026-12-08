@@ -12,7 +12,6 @@ pub(super) struct Runtime {
     pub(super) release: FunctionId,
     pub(super) block: FunctionId,
     pub(super) allocate: FunctionId,
-    pub(super) small: Option<FunctionId>,
     /// `nat.extend(block, cap)`, where the heap grows.
     pub(super) extend: Option<FunctionId>,
     /// `seq.move(source, dest, bytes)`.
@@ -155,8 +154,7 @@ impl Runtime {
         );
     }
 
-    /// A buffer of `layout` with room for `capacity` elements. Scalar
-    /// layouts can use a fixed slot before asking the arena to grow.
+    /// A buffer of `layout` with room for `capacity` elements.
     pub(super) fn destination(
         self,
         b: &mut Builder,
@@ -170,16 +168,7 @@ impl Runtime {
         let word_bytes = u64::from(self.word_bits() / 8);
         let header = Header::of(element);
         let bytes = buffer_bytes(b, capacity, stride, header, word_bytes);
-        let (fresh, capacity) = if let Some(small) = self.small
-            && description.is_none()
-            && matches!(element.size, 1 | 2 | 4 | 8)
-        {
-            let maximum = number(b, SMALL_BYTES / element.size);
-            let result = b.call(small, &[bytes, capacity, maximum]);
-            (result[0], result[1])
-        } else {
-            (b.call_one(self.allocate, &[bytes]), capacity)
-        };
+        let fresh = b.call_one(self.allocate, &[bytes]);
         header.store_capacity(b, fresh, capacity, self.word_bits());
         if description.is_some() {
             b.store(Width::Word, fresh, Offset::Words(DESCRIPTOR), descriptor);
@@ -417,46 +406,6 @@ pub(super) fn element_at(
     byte_offset(b, object, bytes)
 }
 
-const SMALL_BYTES: u64 = 256;
-const SCALAR_BUFFERS: u64 = 3;
-
-/// A bounded alternative to arena growth for short scalar sequences.
-/// Slots share the regular buffer header and are outside the heap arena ring. A
-/// claim of
-/// zero makes a slot available. Every other count has its normal ownership
-/// meaning, including in-place writes when only one sequence holds the slot.
-pub(super) fn scalar_workspace(p: &mut Program, heap: FunctionId) -> FunctionId {
-    let slot_bytes = Header::Scalar.words() * 8 + SMALL_BYTES;
-    let data = p.global(&vec![
-        0;
-        usize::try_from(slot_bytes * SCALAR_BUFFERS)
-            .expect("small buffer storage")
-    ]);
-    let acquire = p.declare("seq.small", &[W, W, W], &[A, W]);
-    p.define(acquire, |b, args| {
-        let (bytes, capacity, maximum) = (args[0], args[1], args[2]);
-        let large = b.compare(Relation::Less, maximum, capacity);
-        b.unless(large, |b| {
-            let base = b.address_of(data);
-            let zero = number(b, 0);
-            for slot in 0..SCALAR_BUFFERS {
-                let offset = number(b, slot * slot_bytes);
-                let at = byte_offset(b, base, offset);
-                let refs = b.load(Width::Word, at, Offset::Words(1));
-                let free = b.compare(Relation::Equal, refs, zero);
-                b.exit_if(free, |b| {
-                    let one = number(b, 1);
-                    b.store(Width::Word, at, Offset::Words(1), one);
-                    b.ret(&[at, maximum]);
-                });
-            }
-        });
-        let other = b.call_one(heap, &[bytes]);
-        b.ret(&[other, capacity]);
-    });
-    acquire
-}
-
 /// Two independent read destinations let a stream retain a tail from the
 /// preceding read. The kernel supplies their zeroed headers and payloads.
 pub(in crate::ir) fn input_storage(p: &mut Program, capacity: u64) -> DataId {
@@ -467,8 +416,8 @@ pub(in crate::ir) fn input_storage(p: &mut Program, capacity: u64) -> DataId {
     ])
 }
 
-/// A slot is free when its last sequence or slice has released it. Like the
-/// scalar workspace, these objects lie outside the heap's scanned arenas.
+/// A slot is free when its last sequence or slice has released it. These
+/// objects lie outside the heap's scanned arenas.
 pub(in crate::ir) fn acquire_input(
     b: &mut Builder<'_>,
     storage: DataId,

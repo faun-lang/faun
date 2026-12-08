@@ -173,7 +173,7 @@ fn list_joined_to_another_is_built_at_its_end() {
 }
 
 /// `squares` is pushed after one element, so it starts from that element:
-/// built apart, its six bytes were stored a second time, 93 bytes a step.
+/// built apart, its six bytes were stored a second time.
 #[test]
 fn list_pushed_after_an_element_is_built_after_it() {
     let cost = StepCost::of(
@@ -194,7 +194,7 @@ fn list_pushed_after_an_element_is_built_after_it() {
         ",
     );
     assert_eq!(cost.printed(), "21074");
-    assert_eq!(cost.stored_bytes(), 56 * STEPS, "{cost:?}");
+    assert_eq!(cost.stored_bytes(), 120 * STEPS, "{cost:?}");
 }
 
 /// Nothing is allocated between the appends, so the text is the last
