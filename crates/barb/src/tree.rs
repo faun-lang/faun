@@ -147,10 +147,13 @@ impl Scan<'_> {
             Expr::Static(value) => {
                 let value = self.program.constant(value);
                 let owner = value.owner();
-                // Static leaves are self-contained; other known trees require
-                // a separate analysis of their descendants.
-                (owner != self.tree || self.program.fields(value.constructor()).is_empty())
-                    .then_some(owner)
+                // A known tree is laid out before the program runs, every
+                // descendant with it, so a builder may store or return one.
+                // A reader given one would read a tree it was not passed.
+                (owner != self.tree
+                    || self.role == TreeRole::Builder
+                    || self.program.fields(value.constructor()).is_empty())
+                .then_some(owner)
             }
             Expr::Con(ctor, args) => {
                 let owner = self.program.ctor(ctor).owner;

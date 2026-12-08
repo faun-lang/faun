@@ -1,0 +1,30 @@
+# A tree of `n` keys built once and summed in four passes written out one
+# after another.
+package {}
+
+import std.host {Host}
+
+Tree : [Leaf, Node(Tree, U32, Tree)]
+
+build : (Nat, U32) -> Tree
+build(0, _) -> Leaf
+build(count, key) -> (
+  below = (count - 1) / 2
+  Node(build(below, key * 2 % 65521), key, build(count - 1 - below, (key * 2 + 1) % 65521))
+)
+
+sum : (Tree, U32) -> U32
+sum(Leaf, _) -> 0
+sum(Node(left, key, right), pass) -> (sum(left, pass) + (key ^ pass) + sum(right, pass)) % 65521
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  tree = build(n, 1)
+  first = sum(tree, 0).to_nat()
+  second = (first * 31 + sum(tree, 1).to_nat()) % 1000000007
+  third = (second * 31 + sum(tree, 2).to_nat()) % 1000000007
+  total = (third * 31 + sum(tree, 3).to_nat()) % 1000000007
+  host.println!("${total}")
+  host.exit!(0)
+)

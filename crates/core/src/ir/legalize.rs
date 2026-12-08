@@ -91,8 +91,7 @@ fn prepare_pass<'a>(
     library: Library,
     divisors: BTreeMap<ValueId, Word>,
 ) -> Result<Pass<'a>, String> {
-    let shapes = Shapes::of(source, output, config.word_bits)?;
-    let plan = Plan::for_heap(source, &shapes.packed, config.word_bits, config.heap);
+    let (shapes, plan) = Shapes::planned(source, output, config)?;
     let remaining = plan.remaining_claims(source, &shapes.packed);
     let ManagedRuntime { cells, sequences } = managed_runtime(
         output,
@@ -238,8 +237,9 @@ fn managed_runtime(
     } else {
         held.without_buffers()
     };
-    let cells = has_cells
-        .then(|| cell::append(output, library, buffers, config.word_bits, held, remaining));
+    let release = shapes.cell_release(remaining);
+    let cells =
+        has_cells.then(|| cell::append(output, library, buffers, config.word_bits, held, release));
     let sequences = buffers.zip(cells).map(|(release, cells)| {
         sequence::append(
             output,
@@ -289,18 +289,6 @@ fn empty(packed: &Packed, word_bits: u16) -> Vec<u8> {
     let word = usize::from(word_bits / 8);
     let immortal = u64::MAX >> (64 - word_bits);
     [0, immortal, 0, 0, 0, packed.size, 0]
-        .iter()
-        .flat_map(|value: &u64| value.to_le_bytes()[..word].to_vec())
-        .collect()
-}
-
-/// A cell with no fields laid out before the program runs: immortal, so
-/// nothing frees it or counts claims to it, and one stands for every value
-/// made with its constructor. Its descriptor is zero, as it holds nothing.
-fn bare(tag: u32, word_bits: u16) -> Vec<u8> {
-    let word = usize::from(word_bits / 8);
-    let immortal = u64::MAX >> (64 - word_bits);
-    [0, immortal, u64::from(tag), 0]
         .iter()
         .flat_map(|value: &u64| value.to_le_bytes()[..word].to_vec())
         .collect()
@@ -401,12 +389,54 @@ pub(super) fn packed(source: &Program, word_bits: u16) -> Vec<Packed> {
         .collect()
 }
 
+/// The descriptors of the shapes cells are built of, for a cell to name
+/// its own by how far in it lies.
+struct CellDescriptors {
+    bytes: Vec<u8>,
+    distances: Vec<u64>,
+}
+
+impl CellDescriptors {
+    /// `built` is the shapes of the cells a release can free.
+    fn of(built: BTreeSet<ShapeId>, packed: &[Packed], word_bits: u16) -> Self {
+        let mut bytes = vec![0; usize::from(word_bits / 8)];
+        let mut distances = vec![0; packed.len()];
+        for shape in built {
+            if let Some(descriptor) = packed[shape.index()].descriptor(word_bits) {
+                distances[shape.index()] = size64(bytes.len());
+                bytes.extend(descriptor);
+            }
+        }
+        Self { bytes, distances }
+    }
+
+    /// The cell header of a program whose cells name these descriptors.
+    fn header(&self, source: &Program, word_bits: u16) -> cell::Header {
+        let most_tag = shapes_of(source, |op| match op {
+            Op::Cell { tag, .. } => Some(tag),
+            _ => None,
+        })
+        .into_iter()
+        .chain(source.known.pool.iter().filter_map(|known| known.tag))
+        .max();
+        let most = u64::from(most_tag.unwrap_or(0)).max(size64(self.bytes.len()));
+        cell::Header::of(word_bits, most)
+    }
+}
+
 /// Every shape a program holds laid out, and the descriptor of each whose
 /// leaves hold a claim, in the data.
 struct Shapes {
     word_bytes: u64,
     packed: Vec<Packed>,
     descriptors: Vec<Option<DataId>>,
+    header: cell::Header,
+    /// The descriptor of every shape a cell is built of, end to end, after
+    /// a word no cell's distance names: none where no cell built holds a
+    /// claim.
+    cell_descriptors: Option<DataId>,
+    /// How far into them each shape's lies, or zero.
+    descriptor_distances: Vec<u64>,
     /// An empty buffer of each shape a program makes one of, in the data:
     /// immortal, so nothing ever writes it or frees it, and whatever is
     /// first put in it makes a buffer of its own.
@@ -419,8 +449,40 @@ struct Shapes {
 }
 
 impl Shapes {
-    fn of(source: &Program, output: &mut Program, word_bits: u16) -> Result<Self, String> {
-        let packed = packed(source, word_bits);
+    /// The shapes with the region plan, which says which cells a release
+    /// can free.
+    fn planned(
+        source: &Program,
+        output: &mut Program,
+        config: Config,
+    ) -> Result<(Self, Plan), String> {
+        let packed = packed(source, config.word_bits);
+        let plan = Plan::for_heap(source, &packed, config.word_bits, config.heap);
+        let shapes = Self::of(source, output, config.word_bits, packed, &plan)?;
+        Ok((shapes, plan))
+    }
+
+    /// How the generic release finds the claims a cell holds, where every
+    /// cell the program allocates holds `remaining` or each its own.
+    const fn cell_release<'a>(&self, remaining: Option<&'a [(u64, u64)]>) -> cell::Release<'a> {
+        let header = self.header;
+        match (remaining, self.cell_descriptors) {
+            (Some(fields), _) => cell::Release::Fixed(cell::Fixed { header, fields }),
+            (None, Some(data)) => cell::Release::Described(cell::Descriptors { header, data }),
+            (None, None) => cell::Release::Fixed(cell::Fixed {
+                header,
+                fields: &[],
+            }),
+        }
+    }
+
+    fn of(
+        source: &Program,
+        output: &mut Program,
+        word_bits: u16,
+        packed: Vec<Packed>,
+        plan: &Plan,
+    ) -> Result<Self, String> {
         // What any object holds lies past a header of six words at most,
         // and what a target reaches from an address is an `i32` away.
         let header = 6 * u64::from(word_bits / 8);
@@ -439,18 +501,23 @@ impl Shapes {
             })
             .collect();
         let empties = empties(source, output, &packed, word_bits);
-        let bare = shapes_of(source, |op| match op {
-            Op::Cell { tag, fields, .. } if fields.is_empty() => Some(tag),
-            _ => None,
-        })
-        .into_iter()
-        .map(|tag| (tag, output.intern(&bare(tag, word_bits))))
-        .collect();
-        let statics = super::statics::Statics::lay_out(source, output, &packed, word_bits)?;
+        let counted = plan.counted_shapes(source).collect();
+        let described = CellDescriptors::of(counted, &packed, word_bits);
+        let header = described.header(source, word_bits);
+        let CellDescriptors { bytes, distances } = described;
+        let cell_descriptors = distances
+            .iter()
+            .any(|&distance| distance != 0)
+            .then(|| output.intern(&bytes));
+        let bare = bare(source, output, header);
+        let statics = super::statics::Statics::lay_out(source, output, &packed, header)?;
         Ok(Self {
             word_bytes: u64::from(word_bits / 8),
             packed,
             descriptors,
+            header,
+            cell_descriptors,
+            descriptor_distances: distances,
             empties,
             bare,
             statics,
@@ -476,18 +543,22 @@ impl Shapes {
     fn words(&self, shape: ShapeId) -> u64 {
         self.packed(shape).size.div_ceil(self.word_bytes)
     }
+}
 
-    /// Where `shape`'s descriptor lies, as a word, or zero where it has
-    /// none.
-    fn descriptor(&self, b: &mut Builder, shape: ShapeId) -> ValueId {
-        match self.descriptors[shape.index()] {
-            Some(data) => {
-                let at = b.address_of(data);
-                b.convert(Class::Word, at)
-            }
-            None => b.constant(Class::Word, 0),
-        }
-    }
+/// The one cell of each constructor the program makes with no fields,
+/// laid out in the data, by its tag.
+fn bare(source: &Program, output: &mut Program, header: cell::Header) -> BTreeMap<u32, DataId> {
+    shapes_of(source, |op| match op {
+        Op::Cell { tag, fields, .. } if fields.is_empty() => Some(tag),
+        _ => None,
+    })
+    .into_iter()
+    .map(|tag| (tag, output.intern(&header.known(tag))))
+    .collect()
+}
+
+fn size64(bytes: usize) -> u64 {
+    u64::try_from(bytes).expect("a size fits 64 bits")
 }
 
 const fn representation(class: Class) -> Class {

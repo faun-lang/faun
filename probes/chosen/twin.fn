@@ -1,0 +1,31 @@
+# An expression of `n` operations whose every node chooses its operation
+# and then builds its operands, evaluated twice.
+package {}
+
+import std.host {Host}
+
+Expr : [Number(U32), Add(Expr, Expr), Multiply(Expr, Expr)]
+
+build : (Nat, U32) -> Expr
+build(0, key) -> Number(key % 7 + 1)
+build(count, key) if key % 3 == 0 then Multiply(left(count, key), right(count, key))
+build(count, key) -> Add(left(count, key), right(count, key))
+
+left : (Nat, U32) -> Expr
+left(count, key) -> build((count - 1) / 2, key * 2 % 65521)
+
+right : (Nat, U32) -> Expr
+right(count, key) -> build(count - 1 - (count - 1) / 2, (key * 2 + 1) % 65521)
+
+value : (Expr, U32) -> U32
+value(Number(n), pass) -> n + pass
+value(Add(a, b), pass) -> (value(a, pass) + value(b, pass)) % 65521
+value(Multiply(a, b), pass) -> value(a, pass) * value(b, pass) % 65521
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  expr = build(n, 1)
+  host.println!("${value(expr, 0)} ${value(expr, 1)}")
+  host.exit!(0)
+)
