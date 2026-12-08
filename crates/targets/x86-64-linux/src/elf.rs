@@ -5,14 +5,15 @@
 //! so an object in them has the even address a natural's must have. Nothing
 //! else is padded. Section headers and a `.symtab` are written only for
 //! [`SymbolTable::Written`], so `perf` and `objdump -d` can name functions.
-//! Every address is a displacement within one mapping, so `ET_DYN` needs no
-//! `PT_DYNAMIC`, relocation processing or interpreter. An absolute immediate
-//! is two bytes shorter but needs a fixed load address.
+//! Ordinary programs need no interpreter or dynamic relocations. The
+//! graphics probe instead asks the ELF loader to fill one address slot.
 
-use faun_core::ir::{Origin, Program};
+use faun_core::ir::{DataId, Origin, Program};
 use faun_core::targets::SymbolTable;
 use faun_core::targets::bytes::{Bytes, len32};
 use faun_x86_64::Code;
+
+mod dynamic;
 
 pub(crate) const EHDR_LEN: u16 = 64;
 pub(crate) const PHDR_LEN: u16 = 56;
@@ -28,6 +29,7 @@ const WRITE: u32 = 2;
 const EXECUTE: u32 = 1;
 
 struct Segment {
+    kind: u32,
     flags: u32,
     start: u32,
     file_len: u32,
@@ -36,9 +38,21 @@ struct Segment {
     vaddr: u32,
 }
 
-pub(crate) fn image(code: &Code, program: &Program, symbols: SymbolTable) -> Vec<u8> {
-    let layout = Layout::new(code, program);
-    let end = layout.data + program.data().len();
+pub(crate) fn image(
+    code: &Code,
+    program: &Program,
+    symbols: SymbolTable,
+    nogfx: Option<DataId>,
+) -> Vec<u8> {
+    let mut layout = if nogfx.is_some() {
+        Layout::imported(code, program)
+    } else {
+        Layout::new(code, program)
+    };
+    let data_end = layout.data + program.data().len();
+    let globals_end = layout.globals + layout.initialized;
+    let tail = nogfx.map(|slot| dynamic::attach(&mut layout, program, slot, globals_end));
+    let end = tail.as_ref().map_or(data_end, dynamic::Tail::end);
     let sections = match symbols {
         SymbolTable::Omitted => None,
         SymbolTable::Written => Some(Sections::new(code, program, layout.text, end)),
@@ -49,11 +63,18 @@ pub(crate) fn image(code: &Code, program: &Program, symbols: SymbolTable) -> Vec
     for segment in &layout.segments {
         program_header(&mut out, segment);
     }
-    out.bytes(&vec![0; layout.globals - out.len()]);
-    out.bytes(&program.globals()[..layout.initialized]);
+    if tail.is_none() {
+        out.bytes(&vec![0; layout.globals - out.len()]);
+        out.bytes(&program.globals()[..layout.initialized]);
+    }
     out.bytes(&relocated(code, &layout, program));
     out.bytes(&vec![0; layout.data - layout.text - code.bytes.len()]);
     out.bytes(program.data());
+    if let Some(tail) = tail {
+        out.bytes(&vec![0; layout.globals - out.len()]);
+        out.bytes(&program.globals()[..layout.initialized]);
+        tail.write(&mut out, globals_end);
+    }
     if let Some(sections) = &sections {
         sections.write(&mut out, code.bytes.len());
     }
@@ -301,6 +322,35 @@ fn initialized_bytes(data: &[u8]) -> usize {
 }
 
 impl Layout {
+    /// Loader-managed images keep RX, writable globals, and loader metadata
+    /// on separate pages. The static layout remains unchanged.
+    fn imported(code: &Code, program: &Program) -> Self {
+        let headers = 2 + dynamic::HEADERS;
+        let text = usize::from(EHDR_LEN) + usize::from(PHDR_LEN) * headers;
+        let data = (text + code.bytes.len()).next_multiple_of(ALIGN);
+        let globals = (data + program.data().len()).next_multiple_of(PAGE);
+        let initialized = initialized_bytes(program.globals());
+        let segments = vec![
+            Segment {
+                kind: 1,
+                flags: READ | EXECUTE,
+                start: 0,
+                file_len: len32(globals),
+                memory_len: len32(globals),
+                vaddr: 0,
+            },
+            Segment {
+                kind: 1,
+                flags: READ | WRITE,
+                start: len32(globals),
+                file_len: len32(initialized),
+                memory_len: len32(program.globals().len()),
+                vaddr: len32(globals),
+            },
+        ];
+        Self { text, data, globals, initialized, globals_at: globals, segments }
+    }
+
     fn new(code: &Code, program: &Program) -> Self {
         // What is only read shares one mapping with the code and the headers.
         // What is written needs its own, which exists only when something is.
@@ -326,6 +376,7 @@ impl Layout {
         let globals_at = end.next_multiple_of(PAGE) + globals;
 
         let mut segments = vec![Segment {
+            kind: 1,
             flags: READ | EXECUTE,
             start: 0,
             file_len: len32(end),
@@ -334,6 +385,7 @@ impl Layout {
         }];
         if writable {
             segments.push(Segment {
+                kind: 1,
                 flags: READ | WRITE,
                 start: len32(globals),
                 file_len: len32(initialized),
@@ -410,7 +462,7 @@ fn header(out: &mut Bytes, layout: &Layout, sections: Option<&Sections>) {
 
 /// A segment's address must match its file offset modulo the page size.
 fn program_header(out: &mut Bytes, segment: &Segment) {
-    out.le32(1); // p_type: PT_LOAD
+    out.le32(segment.kind); // p_type
     out.le32(segment.flags);
     out.le64(u64::from(segment.start)); // p_offset
     out.le64(u64::from(segment.vaddr)); // p_vaddr
@@ -482,7 +534,7 @@ mod tests {
         };
         let mut code = faun_x86_64::generate(&program, options, &mut linux).unwrap();
         code.bytes.extend(std::iter::repeat_n(0x90, bytes));
-        image(&code, &program, SymbolTable::Omitted)
+        image(&code, &program, SymbolTable::Omitted, None)
     }
 
     #[test]

@@ -13,7 +13,7 @@ import shared.arguments {texts, not_text}
 import entropy {Entropy.*}
 import clocks {WallClock.*, Monotonic.*}
 import network {Listen.*, TcpListener, TcpStream, Signals.*, Watcher, Stops, start_watcher!}
-import system {argument_count, argument, stop, exit!}
+import system {argument_count, argument, stop, exit!, nogfx_submit_probe!}
 
 export {Host, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, WallClock, Listen, Signals, TcpListener, TcpStream, Watcher, Stops, Change.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
 
@@ -39,6 +39,10 @@ Host : [Host].(
   # wrong. A status is a byte, which is all of one every target keeps.
   exit! : (Host, U8) => []
   exit!(_, status) -> exit!(status)
+
+  # Submit a packet to the experimental NoGFX adapter. All ones signals failure.
+  nogfx_probe! : (Host, Bytes) => U64
+  nogfx_probe!(_, packet) -> nogfx_submit_probe!(packet)
 
   stdin : Host -> Stdin
   stdin(_) -> Stdin
