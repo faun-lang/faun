@@ -51,6 +51,7 @@ mod packs;
 mod pretty;
 mod program;
 mod ranges;
+mod reversed;
 mod rotation;
 mod rules;
 mod scoped;

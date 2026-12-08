@@ -327,6 +327,34 @@ fn run_of_other_elements_is_built() {
     );
 }
 
+/// A list built backwards and reversed where it is returned is appended
+/// to: no room is made in front of it. Started from a list that is not
+/// empty, the walk would return another list, so it stays as it was.
+#[test]
+fn list_reversed_where_it_is_returned_is_built_forwards() {
+    let cost_started = |start: &str| {
+        StepCost::of(&format!(
+            "
+            squares : (Nat, List(Nat)) -> List(Nat)
+            squares(0, built) -> built.reverse()
+            squares(left, built) -> squares(left - 1, [left * left % 7, *built])
+
+            app : {{stdin: List(U8), *}} -> Str
+            app(input) -> input.stdin.fold(0, |sum, _| (
+              list = squares(3 + sum % 3, {start})
+              (sum * 3 + list.get(1).ok_or(0) + list.len()) % 1009
+            )).to_str()
+            "
+        ))
+    };
+    let forwards = cost_started("[]");
+    assert_eq!(forwards.printed(), "493");
+    assert_eq!(forwards.calls_to("seq.reserve"), 0, "{forwards:?}");
+    let backwards = cost_started("[sum]");
+    assert_eq!(backwards.printed(), "501");
+    assert_eq!(backwards.calls_to("seq.reserve"), STEPS, "{backwards:?}");
+}
+
 /// The four steps are the same every time round, so the list of them
 /// could be built once before the loop.
 #[test]
