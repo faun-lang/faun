@@ -2,26 +2,49 @@
 # A definition without a body is one the system provides, and the rest is Faun.
 #
 # Most answer a number: how many bytes moved, a handle or an error, as
-# `outcome` reads it. Bytes are passed where they lie, and a read fills a list
-# of its own, returned beside its number.
+# `outcome` reads it. Bytes are passed where they lie, and a read fills the
+# room after the list it is passed, returned beside its number.
 
 import shared.types {Mode.*, OpenError, ReadError, WriteError, CloseError}
 import text {located, utf8_lossy}
 
-export {Handle, input, output, errors, longest_read, outcome, opened, is_passing, open!, path, flags, rights, exit!, stop, command_unit, random!, clock!, sleep!, open_error, read_error, write_error, close_error}
+export {Handle, input, output, errors, longest_read, longest_append, outcome, opened, is_passing, open!, path, flags, rights, exit!, stop, command_unit, random!, clock!, sleep!, open_error, read_error, write_error, close_error}
 
 # Something open, by Windows's number for it, until it is closed.
 Handle : [Handle(U32)].(
-  read! : (Handle, Nat) => (List(U8), Nat)
+  read! : (Handle, List(U8), Nat) => (List(U8), Nat)
   write! : (Handle, List(U8)) => Nat
+  status! : (Handle, Nat) => (List(U8), Nat)
   close! : Handle => Nat
+
+  # Some of the bytes of `pieces`: each in turn, while each goes whole, as
+  # Windows writes one run of bytes at a time.
+  write_pieces! : (Handle, List(List(U8))) => Nat
+  write_pieces!(handle, pieces) -> pieces_written!(handle, pieces, 0)
+
+  # How many bytes the file holds, as `GetFileSizeEx` says, or the error.
+  size! : Handle => Result(Nat, Nat)
+  size!(handle) -> (
+    (size, answer) = handle.status!(8)
+    sized(size, answer)
+  )
 )
 
 # One of the streams a program starts with, which it never closes: 0, 1 and 2.
 Stream : [Stream(U32)].(
-  read! : (Stream, Nat) => (List(U8), Nat)
+  read! : (Stream, List(U8), Nat) => (List(U8), Nat)
   write! : (Stream, List(U8)) => Nat
+  status! : (Stream, Nat) => (List(U8), Nat)
   read_console! : (Stream, Nat) => (List(U8), Nat)
+
+  write_pieces! : (Stream, List(List(U8))) => Nat
+  write_pieces!(stream, pieces) -> pieces_written!(stream, pieces, 0)
+
+  size! : Stream => Result(Nat, Nat)
+  size!(stream) -> (
+    (size, answer) = stream.status!(8)
+    sized(size, answer)
+  )
 )
 
 # Standard input. What is typed into a console is UTF-16, which makes at most
@@ -29,19 +52,49 @@ Stream : [Stream(U32)].(
 # own code page has them, as a character may take four. Anything but a console
 # is read as it is.
 Input : [Input].(
-  read! : (Input, Nat) => (List(U8), Nat)
-  read!(_, count) if count < 4 then Stream(0).read!(count)
-  read!(_, count) -> (
+  read! : (Input, List(U8), Nat) => (List(U8), Nat)
+  read!(_, bytes, count) if count < 4 then Stream(0).read!(bytes, count)
+  read!(_, bytes, count) -> (
     (units, answer) = Stream(0).read_console!(count / 3 * 2)
-    typed!(count, units, outcome(answer))
+    typed!(bytes, count, units, outcome(answer))
   )
+
+  size! : Input => Result(Nat, Nat)
+  size!(_) -> Stream(0).size!()
 )
 
-# What was typed. Control-Z at the start of a line ends it.
-typed! : (Nat, List(U8), Result(Nat, Nat)) => (List(U8), Nat)
-typed!(count, _, Err(_)) -> Stream(0).read!(count)
-typed!(_, [26, 0, *_], _) -> ([], 0)
-typed!(_, units, _) -> (utf8_lossy(units), 0)
+# What was typed after `bytes`, and how many bytes it made. Control-Z at the
+# start of a line ends it.
+typed! : (List(U8), Nat, List(U8), Result(Nat, Nat)) => (List(U8), Nat)
+typed!(bytes, count, _, Err(_)) -> Stream(0).read!(bytes, count)
+typed!(bytes, _, [26, 0, *_], _) -> (bytes, 0)
+typed!(bytes, _, units, _) -> (
+  text = utf8_lossy(units)
+  (bytes.concat(text), text.len())
+)
+
+# The size `GetFileSizeEx` fills, a 64-bit number.
+sized : (List(U8), Nat) -> Result(Nat, Nat)
+sized(size, answer) -> outcome(answer).map_ok(|_| [7, 6, 5, 4, 3, 2, 1, 0].fold(0, |total, k| total * 256 + size.get(k).ok_or(0).to_nat()))
+
+# How many bytes writing `pieces` in turn moves after `went` did: until one
+# does not go whole. An error is returned only where nothing went before it.
+pieces_written! : (w, List(List(U8)), Nat) => Nat where
+  w.write! : (w, List(U8)) => Nat
+pieces_written!(_, [], went) -> went
+pieces_written!(output, [piece, *rest], went) -> (
+  answer = output.write!(piece)
+  piece_written!(output, rest, went, piece.len(), answer)
+)
+
+piece_written! : (w, List(List(U8)), Nat, Nat, Nat) => Nat where
+  w.write! : (w, List(U8)) => Nat
+piece_written!(output, rest, went, len, answer) -> outcome(answer) is (
+  Err(_) if went == 0 then answer
+  Err(_) then went
+  Ok(moved) if moved < len then went + moved
+  Ok(moved) then pieces_written!(output, rest, went + moved)
+)
 
 input : Input
 input = Input
@@ -81,9 +134,13 @@ handled : Result(Nat, Nat) -> Result(Handle, Nat)
 handled(Ok(number)) -> Ok(Handle(U32.of_nat(number)))
 handled(Err(code)) -> Err(code)
 
-# The most bytes one read asks for.
+# The most bytes one read asks for, and one read onto a list, which is
+# below the most Windows reads at once.
 longest_read : Nat
 longest_read = 65536
+
+longest_append : Nat
+longest_append = 2147479552
 
 # No error here says only to ask again.
 is_passing : Nat -> Bool

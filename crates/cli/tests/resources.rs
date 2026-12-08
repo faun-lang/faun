@@ -68,6 +68,20 @@ fn lent_file_outlives_call() {
     assert_eq!(left["output.txt"], text);
 }
 
+/// A read onto bytes another value still holds copies them first, and one
+/// onto bytes nothing else holds lands in place.
+#[test]
+fn reads_onto_bytes_and_writes_pieces() {
+    let files = [("input.txt".to_owned(), b"abcdefghijklmnop".to_vec())].into();
+    let ExitedAmongFiles {
+        status,
+        written,
+        files: left,
+    } = support::run_with_files(&example("appended.fn"), files);
+    assert_eq!((status, written.as_str()), (0, "Ok(22)\n"));
+    assert_eq!(left["output.txt"], b"16abcdeabfghabijklmnop");
+}
+
 /// A branch that never returns is a path by which `main!` ends, so it
 /// closes the file it holds there.
 #[test]
