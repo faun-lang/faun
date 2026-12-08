@@ -1,7 +1,7 @@
 //! Numerals at the edges where bugs have lived, and the small numbers a
 //! program builds and indexes its lists by.
 
-use super::{Generator, Scope};
+use super::{Generator, Scope, texts};
 use crate::program::{Expr, Kind, Ty};
 
 /// The powers of two a representation changes at.
@@ -69,8 +69,14 @@ impl Generator {
         }
     }
 
+    /// A string of a length a buffer grows at, or as often one near the
+    /// length a list's slot holds inline.
     pub(super) fn text(&mut self) -> &'static str {
-        TEXTS[self.rng.below(TEXTS.len())]
+        if self.rng.chance(50) {
+            texts::NEAR_INLINE[self.rng.below(texts::NEAR_INLINE.len())]
+        } else {
+            TEXTS[self.rng.below(TEXTS.len())]
+        }
     }
 
     /// A number past a 32-bit word with one a word holds, such as a

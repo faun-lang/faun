@@ -12,6 +12,7 @@ mod digest;
 mod helpers;
 mod numbers;
 mod steps;
+mod texts;
 
 use std::collections::HashMap;
 
@@ -218,6 +219,7 @@ impl Generator {
                 0..=2 => self.shared_trees(&scope),
                 3 => Some(self.kept_element(&scope)),
                 4 => Some(self.appended_while_held(&scope)),
+                5 => Some(self.inline_texts(&scope)),
                 _ => None,
             };
             let scene = scene.unwrap_or_else(|| {
@@ -757,6 +759,7 @@ mod tests {
             ("a shared tree", "  s"),
             ("a kept element", "  l"),
             ("a held list grown", ").fold(l"),
+            ("strings near the inline limit", "  q"),
             ("a record taken apart", "{a: c"),
         ];
         for (shape, text) in shapes {
