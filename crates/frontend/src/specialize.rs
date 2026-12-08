@@ -25,6 +25,7 @@ use crate::check::{
     TypeVariable, View,
 };
 use crate::context::Context;
+use crate::declarations::Data;
 use crate::diagnostic::{Advised, Defect, LocateDefect, PassError, StepError, defect};
 use crate::hir as h;
 use crate::narrow::{Narrowed, Narrowings};
@@ -63,45 +64,74 @@ impl Type {
 
     pub(crate) fn constructors(
         self,
-        data: &HashMap<Symbol, crate::declarations::Data>,
+        data: &HashMap<Symbol, Data>,
         symbols: &Symbols,
     ) -> Result<Vec<(Symbol, Vec<Self>)>, Defect> {
         if let TypeKind::Variants(tags) = self.kind() {
             return Ok(tags.clone());
         }
-        let TypeKind::Named(name, arguments) = self.kind() else {
-            return Err(defect("a matched type has no constructors"));
+        let applied = self
+            .applied(data)?
+            .ok_or_else(|| defect("a matched type has no constructors"))?;
+        let declared = applied.constructors();
+        declared
+            .map(|(name, fields)| Ok((name, applied.types(fields, symbols)?)))
+            .collect()
+    }
+
+    /// The fields `constructor` has at this type, if it is one of its
+    /// constructors.
+    pub(crate) fn fields_of(
+        self,
+        constructor: Symbol,
+        data: &HashMap<Symbol, Data>,
+        symbols: &Symbols,
+    ) -> Result<Option<Vec<Self>>, Defect> {
+        if let TypeKind::Variants(tags) = self.kind() {
+            let tag = tags.iter().find(|(tag, _)| *tag == constructor);
+            return Ok(tag.map(|(_, fields)| fields.clone()));
+        }
+        let Some(applied) = self.applied(data)? else {
+            return Ok(None);
         };
-        let data = data
-            .get(name)
-            .ok_or_else(|| defect("a named type has no data declaration"))?;
+        let declared = applied
+            .constructors()
+            .find(|(name, _)| *name == constructor);
+        declared
+            .map(|(_, fields)| applied.types(fields, symbols))
+            .transpose()
+    }
+
+    /// The record a declared type wraps, at this type.
+    pub(crate) fn wrapped(
+        self,
+        data: &HashMap<Symbol, Data>,
+        symbols: &Symbols,
+    ) -> Result<Option<Self>, Defect> {
+        let Some(applied) = self.applied(data)? else {
+            return Ok(None);
+        };
+        let wrapper = applied.data.wrapper.as_ref();
+        wrapper
+            .map(|wrapper| surface_type(&wrapper.field, &applied.variables, symbols))
+            .transpose()
+    }
+
+    fn applied(self, data: &HashMap<Symbol, Data>) -> Result<Option<Applied<'_>>, Defect> {
+        let TypeKind::Named(name, arguments) = self.kind() else {
+            return Ok(None);
+        };
+        let Some(data) = data.get(name) else {
+            return Ok(None);
+        };
         if data.parameters.len() != arguments.len() {
             return Err(defect("a type has the wrong number of arguments"));
         }
-        let variables: HashMap<_, _> = data
-            .parameters
-            .iter()
-            .copied()
-            .zip(arguments.iter().copied())
-            .collect();
-        let mut constructors = Vec::new();
-        for constructor in &data.constructors {
-            constructors.push((
-                constructor.name,
-                constructor
-                    .fields
-                    .iter()
-                    .map(|field| surface_type(field, &variables, symbols))
-                    .collect::<Result<_, Defect>>()?,
-            ));
-        }
-        if let Some(wrapper) = &data.wrapper {
-            constructors.push((
-                wrapper.constructor,
-                vec![surface_type(&wrapper.field, &variables, symbols)?],
-            ));
-        }
-        Ok(constructors)
+        let parameters = data.parameters.iter().copied();
+        Ok(Some(Applied {
+            data,
+            variables: parameters.zip(arguments.iter().copied()).collect(),
+        }))
     }
 
     pub(crate) fn members(self) -> Option<Vec<Self>> {
@@ -110,6 +140,30 @@ impl Type {
             TypeKind::Tuple(members) => Some(members.clone()),
             _ => None,
         }
+    }
+}
+
+/// A declared type with its parameters bound to one type's arguments.
+struct Applied<'a> {
+    data: &'a Data,
+    variables: HashMap<Symbol, Type>,
+}
+
+impl Applied<'_> {
+    /// Each constructor with its fields as declared, the wrapper's last.
+    fn constructors(&self) -> impl Iterator<Item = (Symbol, &[h::Type])> {
+        let declared = self.data.constructors.iter();
+        let wrapper = self.data.wrapper.iter();
+        declared
+            .map(|each| (each.name, each.fields.as_slice()))
+            .chain(wrapper.map(|each| (each.constructor, std::slice::from_ref(&each.field))))
+    }
+
+    fn types(&self, written: &[h::Type], symbols: &Symbols) -> Result<Vec<Type>, Defect> {
+        let types = written.iter();
+        types
+            .map(|ty| surface_type(ty, &self.variables, symbols))
+            .collect()
     }
 }
 
@@ -161,7 +215,7 @@ impl FirstOrder {
 pub(crate) struct Program<F: Phase = Callable> {
     pub(crate) entry: Option<FunctionKey>,
     pub(crate) functions: Vec<Function<F>>,
-    pub(crate) data: HashMap<Symbol, crate::declarations::Data>,
+    pub(crate) data: HashMap<Symbol, Data>,
 }
 
 #[derive(Clone, Debug)]
@@ -579,8 +633,7 @@ struct Specializer<'a> {
     prelude: &'a PreludeIds,
     members: &'a HashMap<(Symbol, Symbol), Symbol>,
     definitions: HashMap<Symbol, &'a t::Function>,
-    data: HashMap<Symbol, crate::declarations::Data>,
-    constructors: HashMap<Symbol, (Symbol, &'a [h::Type])>,
+    data: HashMap<Symbol, Data>,
     requested: HashMap<FunctionKey, usize>,
     structural: HashMap<FunctionKey, ModuleSite>,
     queue: VecDeque<FunctionKey>,
@@ -878,7 +931,7 @@ fn scheme_result(
     substitute_type(&scheme.ty, &substitution, symbols)?.into_signature()
 }
 
-pub(crate) fn surface_type(
+fn surface_type(
     ty: &h::Type,
     variables: &HashMap<Symbol, Type>,
     symbols: &Symbols,

@@ -1,7 +1,7 @@
 use super::{
     Defect, Equations, Expr, ExprKind, FunctionKey, HashMap, InferredBound, Instance, LocateDefect,
     ModuleId, ModuleSite, PassError, SchemeInstance, Signature, Specializer, Symbol, Ty, Type,
-    TypeKind, TypeVariable, View, defect, ordinary_variables, substitute_type, surface_type, t,
+    TypeKind, TypeVariable, View, defect, ordinary_variables, substitute_type, t,
 };
 use crate::check::Reach;
 
@@ -42,34 +42,15 @@ impl Specializer<'_> {
     /// The type of `owner`'s field `name`, where it is a record having it
     /// or a declared type whose record does.
     pub(super) fn field_type(&self, owner: Type, name: Symbol) -> Result<Option<Type>, Defect> {
-        let fields = match owner.kind() {
-            TypeKind::Record(fields) => fields.clone(),
-            TypeKind::Named(owner, arguments) => {
-                let Some(wrapper) = self.data.get(owner).and_then(|data| data.wrapper.as_ref())
-                else {
-                    return Ok(None);
-                };
-                let data = &self.data[owner];
-                let variables: HashMap<_, _> = data
-                    .parameters
-                    .iter()
-                    .copied()
-                    .zip(arguments.iter().copied())
-                    .collect();
-                let TypeKind::Record(fields) =
-                    surface_type(&wrapper.field, &variables, self.symbols)?.kind()
-                else {
-                    return Ok(None);
-                };
-                fields.clone()
-            }
-            _ => return Ok(None),
+        let record = match owner.kind() {
+            TypeKind::Record(_) => Some(owner),
+            _ => owner.wrapped(&self.data, self.symbols)?,
         };
-        let field = fields
-            .into_iter()
-            .find(|(field, _)| *field == name)
-            .map(|(_, ty)| ty);
-        Ok(field)
+        let Some(TypeKind::Record(fields)) = record.map(Type::kind) else {
+            return Ok(None);
+        };
+        let field = fields.iter().find(|(field, _)| *field == name);
+        Ok(field.map(|(_, ty)| *ty))
     }
 
     /// The method `target` calls, as specialized here.
