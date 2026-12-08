@@ -44,7 +44,7 @@ pub(crate) fn fuse(program: &mut Program) {
     // Visit newly fused definitions because their steps can contain further
     // producer and consumer calls.
     let mut read = count;
-    while read < fusion.program.functions().len() {
+    while read < fusion.program.functions().len().min(revisited(count)) {
         let id = FnId::at(read);
         read += 1;
         if !fusion.fused.values().any(|&copy| copy == id) {
@@ -59,6 +59,13 @@ pub(crate) fn fuse(program: &mut Program) {
     // Inlining can restore a match extracted as a temporary consumer.
     fusion.reading.dedup();
     super::normalize::reinline(fusion.program, &fusion.reading);
+}
+
+/// Where revisiting stops in a program that had `count` definitions: a
+/// fused definition past it is left as it was made. Fusion makes under a
+/// fifth as many definitions as it reads in this repository's programs.
+const fn revisited(count: usize) -> usize {
+    count.saturating_mul(5).saturating_add(256)
 }
 
 #[derive(Clone, Copy)]
