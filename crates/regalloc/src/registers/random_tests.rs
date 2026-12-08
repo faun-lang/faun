@@ -135,6 +135,7 @@ fn program(seed: u64, size: usize) -> Program {
             copy_scratch: Some(Small(registers)),
             rare: Vec::new(),
             rounds: Vec::new(),
+            calls: None,
         },
         ops: Vec::new(),
         blocks: Vec::new(),

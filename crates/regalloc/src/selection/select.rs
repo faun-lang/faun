@@ -198,6 +198,21 @@ pub struct Selected<X, R: 'static> {
 }
 
 impl<X: Copy + Eq, R> Selected<X, R> {
+    /// Each call of a function of the program.
+    #[must_use]
+    pub fn call_sites(&self) -> Vec<crate::registers::CallSite> {
+        self.instructions
+            .iter_enumerated()
+            .filter_map(|(id, inst)| match (inst.opcode, inst.immediate) {
+                (Opcode::Call, Immediate::Function(callee)) => Some(crate::registers::CallSite {
+                    instruction: id,
+                    callee: owner_of(callee.function),
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Whether each block calls a function whose `cold` flag is set.
     #[must_use]
     pub fn rare_blocks(&self) -> Vec<bool> {
