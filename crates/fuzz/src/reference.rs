@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use faun_core::ir::evaluate::{self, Error, Host, HostResult, Memory};
+use faun_core::ir::natural::live_objects;
 use faun_core::targets::Target;
 use faun_x86_64_linux::X86_64Linux;
 use num_bigint::BigUint;
@@ -74,6 +75,13 @@ pub(crate) fn lower(source: &Path) -> Result<Lowered, Observation> {
     }
 }
 
+/// What one evaluation did, and how many of its heap's blocks still held
+/// a claim when it ended, where the heap could be read.
+pub(crate) struct Evaluated {
+    pub(crate) observation: Observation,
+    pub(crate) live: Option<usize>,
+}
+
 /// What the program at `source` prints and exits with, given `size` as its
 /// argument: evaluated by this command run again, so that a compiler that
 /// never ends, or takes all the memory there is, is stopped and reported.
@@ -83,7 +91,11 @@ pub(crate) fn observed(
     size: u64,
     limits: Limits,
     patience: Duration,
-) -> Observation {
+) -> Evaluated {
+    let observation = |observation| Evaluated {
+        observation,
+        live: None,
+    };
     // The running binary itself, which stays there when a build of the
     // checkout replaces the file it was started from.
     let this = PathBuf::from(format!("/proc/{}/exe", std::process::id()));
@@ -95,23 +107,30 @@ pub(crate) fn observed(
     command.arg("interpret").arg(source).arg(schedule);
     command.args([size, limits.fuel].map(|number| number.to_string()));
     let Some(done) = finished(&mut command, patience) else {
-        return Observation::TimedOut;
+        return observation(Observation::TimedOut);
     };
     let (head, output) = match done.stdout.iter().position(|&byte| byte == b'\n') {
         Some(end) => (&done.stdout[..end], done.stdout[end + 1..].to_vec()),
         None => (&done.stdout[..], Vec::new()),
     };
     let head = String::from_utf8_lossy(head);
-    match head.split_once(' ').unwrap_or((&head, "")) {
-        ("ran", status) => Observation::Ran {
-            status: status.parse().unwrap_or(-1),
-            output,
-        },
+    let said = match head.split_once(' ').unwrap_or((&head, "")) {
+        ("ran", ended) => {
+            let (status, live) = ended.split_once(' ').unwrap_or((ended, ""));
+            return Evaluated {
+                observation: Observation::Ran {
+                    status: status.parse().unwrap_or(-1),
+                    output,
+                },
+                live: live.parse().ok(),
+            };
+        }
         ("rejected", message) => Observation::Rejected(message.to_owned()),
         ("over", _) => Observation::OverLimit,
         ("crashed", message) => Observation::Crashed(message.to_owned()),
         _ => Observation::Crashed(format!("the interpreter stopped: {:?}", done.status)),
-    }
+    };
+    observation(said)
 }
 
 /// The `interpret` command: evaluates the program and writes what
@@ -122,15 +141,19 @@ pub(crate) fn interpret(source: &Path, schedule: Schedule, size: u64, fuel: u64)
         fuel,
         output: Limits::OUTPUT,
     };
-    let observation = match lower(source) {
+    let Evaluated { observation, live } = match lower(source) {
         Ok(lowered) => run(&lowered, schedule, size, limits),
-        Err(observation) => observation,
+        Err(observation) => Evaluated {
+            observation,
+            live: None,
+        },
     };
     let one_line = |message: &str| message.replace('\n', " | ");
+    let live = live.map_or_else(|| "-".to_owned(), |live| live.to_string());
     let mut out = std::io::stdout().lock();
     let _ = match &observation {
         Observation::Ran { status, output } => {
-            writeln!(out, "ran {status}").and_then(|()| out.write_all(output))
+            writeln!(out, "ran {status} {live}").and_then(|()| out.write_all(output))
         }
         Observation::Rejected(message) => writeln!(out, "rejected {}", one_line(message)),
         Observation::Crashed(message) => writeln!(out, "crashed {}", one_line(message)),
@@ -139,10 +162,12 @@ pub(crate) fn interpret(source: &Path, schedule: Schedule, size: u64, fuel: u64)
 }
 
 /// What the program prints and exits with, given `size` as its argument.
-fn run(lowered: &Lowered, schedule: Schedule, size: u64, limits: Limits) -> Observation {
+fn run(lowered: &Lowered, schedule: Schedule, size: u64, limits: Limits) -> Evaluated {
     let barb = lowered.0.clone();
-    catching(|| evaluated(barb, schedule, size, limits))
-        .unwrap_or_else(|panic| Observation::Crashed(panic_message(panic.as_ref())))
+    catching(|| evaluated(barb, schedule, size, limits)).unwrap_or_else(|panic| Evaluated {
+        observation: Observation::Crashed(panic_message(panic.as_ref())),
+        live: None,
+    })
 }
 
 fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
@@ -154,7 +179,11 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
     format!("panicked: {message}")
 }
 
-fn evaluated(barb: barb::Program, schedule: Schedule, size: u64, limits: Limits) -> Observation {
+fn evaluated(barb: barb::Program, schedule: Schedule, size: u64, limits: Limits) -> Evaluated {
+    let observation = |observation| Evaluated {
+        observation,
+        live: None,
+    };
     let routines = X86_64Linux.routines();
     let optimized = match schedule {
         Schedule::Run => faun_core::optimize(barb, &routines),
@@ -167,7 +196,9 @@ fn evaluated(barb: barb::Program, schedule: Schedule, size: u64, limits: Limits)
         .and_then(|machine| X86_64Linux.prepare(&machine));
     let mut prepared = match prepared {
         Ok(prepared) => prepared,
-        Err(error) => return Observation::Crashed(format!("{NOT_LOWERED}: {error}")),
+        Err(error) => {
+            return observation(Observation::Crashed(format!("{NOT_LOWERED}: {error}")));
+        }
     };
     let mut streams = Streams {
         arguments: place_arguments(&mut prepared, size),
@@ -179,10 +210,15 @@ fn evaluated(barb: barb::Program, schedule: Schedule, size: u64, limits: Limits)
         ..evaluate::Config::default()
     };
     match evaluate::evaluate(&prepared, prepared.entry(), &[], config, &mut streams) {
-        Ok(evaluation) => exited(&evaluation, streams.output),
-        Err(Error::FuelExhausted | Error::SizeLimit) => Observation::OverLimit,
-        Err(Error::Host(message)) if message == TOO_MUCH => Observation::OverLimit,
-        Err(error) => Observation::Crashed(format!("the interpreter stopped: {error:?}")),
+        Ok(evaluation) => Evaluated {
+            live: live_objects(&prepared, &evaluation),
+            observation: exited(&evaluation, streams.output),
+        },
+        Err(Error::FuelExhausted | Error::SizeLimit) => observation(Observation::OverLimit),
+        Err(Error::Host(message)) if message == TOO_MUCH => observation(Observation::OverLimit),
+        Err(error) => observation(Observation::Crashed(format!(
+            "the interpreter stopped: {error:?}"
+        ))),
     }
 }
 

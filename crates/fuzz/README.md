@@ -71,14 +71,23 @@ and exit with the same status:
 Each program runs at two sizes, a small one every machine holds and a
 larger one the 6502 is not given. A difference is one of:
 
-| Difference | Meaning                                                    |
-| ---------- | ---------------------------------------------------------- |
-| Wrong      | other output or status, a failed build, a crash or a hang  |
-| Exhausted  | a full heap or stack (status 2 or 3) on one machine only   |
-| Unchecked  | the frontend or the reference itself failed on the program |
+| Difference | Meaning                                                      |
+| ---------- | ------------------------------------------------------------ |
+| Wrong      | other output or status, a failed build, a crash or a hang    |
+| Exhausted  | a full heap or stack (status 2 or 3) on one machine only     |
+| Live       | other heap blocks still claimed at exit than there should be |
+| Unchecked  | the frontend or the reference itself failed on the program   |
 
 A wasm32 module whose stack is full traps; it is taken as status 3, as
 the other machines' runtimes exit.
+
+The interpreter counts the heap blocks still claimed when the program
+exits (`natural::live_objects`). A generated program uses every value it
+binds before its `exit!`, so it holds nothing then: the reference must
+leave no block claimed, and the interpreter with the schedule run, where
+it printed the same, as many as the reference. A program that exits
+while it still holds a value may leave a different number with the
+schedule run, which builds some cells later; none is generated.
 
 A run is skipped, and counted, where the 6502 has no room for the image,
 where the 6502 runs out of heap or stack past size 0 and x86-64 and

@@ -17,8 +17,10 @@
 mod runs;
 
 mod heap;
+#[cfg(any(test, feature = "test-support"))]
+pub use heap::live_objects;
 use heap::{Arena, CountRoutines, SizeClasses, cell_blocks, counting, growing, marked_cell_blocks};
-pub(super) use heap::{CellBlocks, SizeWord, block_bytes, most_block_bytes};
+pub(super) use heap::{CellBlocks, KeptHeap, SizeWord, block_bytes, most_block_bytes};
 mod owned;
 use owned::allocator;
 mod operations;

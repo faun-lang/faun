@@ -8,7 +8,7 @@
 //! program's blocks over all of it, and leave no room between them for a
 //! large one.
 
-use super::heap::{Allocator, Arena, SizeClasses, SizeWord, claiming, coalescing};
+use super::heap::{Allocator, Arena, KeptHeap, Place, SizeClasses, SizeWord, claiming, coalescing};
 use super::{
     A, Binary, Builder, DataId, FunctionId, Heap, Offset, Program, ValueId, W, Width, add, address,
     declare, eq, lt, number, size64, sub,
@@ -119,6 +119,14 @@ pub(super) fn allocator(
     classes: Option<SizeClasses>,
 ) -> Result<Allocator, String> {
     let region = Region::append(p, heap, arena.word)?;
+    let place = match region.extent {
+        Extent::Globals { data, .. } => Place::Run {
+            blocks: data,
+            state: region.state,
+        },
+        Extent::Target { .. } => Place::Target,
+    };
+    p.kept_heap = Some(KeptHeap::new(place, arena, classes));
     let search = Search {
         region,
         coalesce: coalescing(p),

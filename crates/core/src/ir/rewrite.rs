@@ -126,6 +126,7 @@ pub(super) fn skeleton(source: &Program, declared: Declarations) -> Program {
         word: source.word,
         runtime_cells: source.runtime_cells,
         runtime_naturals: source.runtime_naturals,
+        kept_heap: source.kept_heap,
         data: source.data.clone(),
         globals: source.globals.clone(),
         spans: source.spans.clone(),
