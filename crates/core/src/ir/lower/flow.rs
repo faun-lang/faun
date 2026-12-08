@@ -171,19 +171,21 @@ impl Lowering<'_> {
     /// Whether `expr` is a call of the function being lowered as a loop, to
     /// itself in tail position, which iterates again.
     /// A loop called from one place, as a loop there: iterating where it
-    /// calls itself, and leaving it with what it answers.
+    /// calls itself, and leaving it with what it returns. `None` where no
+    /// path through it returns, so nothing after it is reached.
     pub(super) fn inlined(
         &self,
         b: &mut Builder,
         id: barb::FnId,
         args: &[ValueId],
         returns: &[Class],
-    ) -> Vec<ValueId> {
+    ) -> Option<Vec<ValueId>> {
         let body = self.barb.function(id).body().expect("a loop has a body");
         let tails = self.tail_calls(id, body);
         // The place calling it may be iterating a loop of its own, which
         // it goes back to once this one is left.
         let outer = self.looping.replace(tails);
+        let mut leaves = true;
         let left = self.source_loop(b, id, body, args, returns, |b, result| match result {
             ReturnValue::Value(lowered) => {
                 let values: Vec<_> = lowered
@@ -195,10 +197,32 @@ impl Lowering<'_> {
                 b.break_(&values);
             }
             ReturnValue::Nothing => b.break_(&[]),
-            ReturnValue::Never => {}
+            ReturnValue::Never => leaves = false,
         });
         *self.looping.borrow_mut() = outer;
-        left
+        debug_assert_eq!(leaves, self.leaves(id), "a loop leaves as its body said");
+        leaves.then_some(left)
+    }
+
+    /// Whether any path through the loop `id`, written where it is called,
+    /// returns: what [`Self::inlined`] finds by lowering it, for whatever
+    /// decides what the call is before then.
+    pub(super) fn leaves(&self, id: barb::FnId) -> bool {
+        let body = self.barb.function(id).body().expect("a loop has a body");
+        let mut carried: Vec<_> = self
+            .barb
+            .params(id)
+            .iter()
+            .zip(self.facts.parameter_bounds(id))
+            .zip(&self.takes[id.index()])
+            .map(|((ty, bounds), used)| {
+                (*used && self.carries[ty.index()].carried()).then(|| self.carried(*ty, *bounds))
+            })
+            .collect();
+        let outer = self.looping.replace(self.tail_calls(id, body));
+        let result = self.body_result(body, &mut carried);
+        *self.looping.borrow_mut() = outer;
+        !matches!(result, ReturnValue::Never)
     }
 
     pub(super) fn is_loop_back_edge(&self, expr: barb::ExprId) -> bool {
