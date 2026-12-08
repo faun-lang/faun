@@ -919,6 +919,34 @@ mod tests {
         );
     }
 
+    /// A whole string, its splices included: text that is no quote, backslash
+    /// or dollar, an escape, a dollar that opens no splice, and a splice up
+    /// to its first `}`. An engine with look-ahead may write it
+    /// `"(?:[^"\\$]|\\.|\$(?!\{)|\$\{[^"{}]*\})*"`.
+    const STRING: &str = r#"^"(?:[^"\\$]|\\[\s\S]|\$+(?:[^"\\${]|\\[\s\S]|\{[^"{}]*\}))*\$*""#;
+
+    #[test]
+    fn one_regular_expression_reads_every_string() {
+        let string = regex_lite::Regex::new(STRING).expect("a regular expression");
+        let mut strings = 0;
+        for (path, source) in crate::ebnf::repository_sources() {
+            if crate::parse(&source).is_err() {
+                continue;
+            }
+            let tokens = lex(&source).expect("a small source");
+            let starts = tokens.iter().filter(|token| token.kind == Kind::StrStart);
+            let ends = tokens.iter().filter(|token| token.kind == Kind::StrEnd);
+            for (start, end) in starts.zip(ends) {
+                let from = usize::try_from(start.start).expect("u32 fits usize");
+                let written = Span::new(from, usize::try_from(end.end).expect("u32 fits usize"));
+                let found = string.find(&source[from..]).map(|found| found.as_str());
+                assert_eq!(found, Some(written.text(&source)), "{path}: {INVARIANT}");
+                strings += 1;
+            }
+        }
+        assert!(strings > 10_000, "the repository's strings are found");
+    }
+
     #[test]
     fn lexes_dot_after_integer_separately() {
         assert_eq!(
