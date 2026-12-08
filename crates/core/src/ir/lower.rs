@@ -450,15 +450,22 @@ fn never_called(machine: &mut Program) -> FunctionId {
     fail
 }
 
-/// The most leaves a product or scalar-tagged sum holds flat. Wider
-/// aggregates remain cells to bound copying and register pressure; targets
-/// with smaller calling conventions pack the leaves at their boundaries.
+/// The most leaves a product holds flat. Wider products remain cells to
+/// bound copying and register pressure; targets with smaller calling
+/// conventions pack the leaves at their boundaries.
 ///
 /// A step of a machine emulator returning its state, its ports and what
 /// happened is some twenty leaves: held flat, rather than as a cell made and
 /// freed every step, it runs two and a half times as fast, and no benchmark
 /// of `just bench` changes by an instruction or a byte.
 const FLAT_LEAVES: usize = 32;
+
+/// The most leaves a sum holds by value, its tag among them. Every
+/// constructor fills every slot, so a wider sum costs more to build and to
+/// carry than its cell does: at 32, perft's image was 6% larger on x86-64 and
+/// 17% on the 6502 and ran no faster, and below 8 fannkuch-redux allocates
+/// every permutation. From 8 to 12 the suite scores the same.
+const TAGGED_LEAVES: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Storage {
@@ -472,10 +479,13 @@ enum Storage {
     /// as [`SEQUENCE_LEAVES`] says.
     Seq,
     /// A sum held as its tag and its slots: a run in the leaf pool, the tag
-    /// first, then machine numbers, arbitrary-precision numbers and an optional
-    /// buffer.
+    /// first, then machine numbers, then each class of [`COUNTED`] in turn.
     Tagged(barb::Range),
 }
+
+/// The classes holding a claim, in the order a sum held by value lays out
+/// their slots after its numbers.
+const COUNTED: [Class; 3] = [Class::Natural, Class::Buffer, Class::Cell];
 
 /// The leaves every sequence is held as, which open every leaf pool.
 const SEQUENCE_LEAVES: [Class; 3] = [Class::Buffer, Class::Word, Class::Word];

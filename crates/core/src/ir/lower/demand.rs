@@ -1,8 +1,8 @@
 use super::{
-    Carried, Class, FLAT_LEAVES, HostArgument, NamedParameter, Parameter, Routine, Routines,
-    SEQUENCE_LEAVES, Storage, append_range, byte_element, byte_shaped, classes,
-    describe_host_arguments, describe_parameters, is_intrinsic, leaf_names, peeled, sequence_run,
-    tagged, uninhabited, width,
+    COUNTED, Carried, Class, FLAT_LEAVES, HostArgument, NamedParameter, Parameter, Routine,
+    Routines, SEQUENCE_LEAVES, Storage, TAGGED_LEAVES, append_range, byte_element, byte_shaped,
+    classes, describe_host_arguments, describe_parameters, is_intrinsic, leaf_names, peeled,
+    sequence_run, tagged, uninhabited, width,
 };
 
 pub(super) struct Signature {
@@ -306,7 +306,8 @@ impl<'a> Demand<'a> {
         }))
     }
 
-    /// Tagged storage needs a safe inactive value for each slot.
+    /// A sum's layout by value where it is narrow enough: its tag, then a slot
+    /// for each leaf of its widest constructor, class by class.
     #[expect(
         clippy::too_many_lines,
         reason = "demanding the fields and laying out their slots are one decision"
@@ -333,10 +334,10 @@ impl<'a> Demand<'a> {
             }
         }
         let mut scalars: Vec<Class> = Vec::new();
-        let mut naturals = 0;
-        let mut buffers = 0;
+        let mut counted = [0; COUNTED.len()];
         for &ctor in &ctors {
-            let (mut scalar, mut natural, mut buffer) = (0, 0, 0);
+            let mut scalar = 0;
+            let mut here = [0; COUNTED.len()];
             for at in 0..self.program.fields(ctor).len() {
                 let Some(carried) =
                     field_carried(self.program, self.facts, &self.carries, ctor, at)
@@ -344,8 +345,11 @@ impl<'a> Demand<'a> {
                     continue;
                 };
                 for &class in classes(&self.leaves, &carried) {
+                    if let Some(kind) = COUNTED.iter().position(|&counted| counted == class) {
+                        here[kind] += 1;
+                        continue;
+                    }
                     match class {
-                        Class::Natural => natural += 1,
                         Class::Bounded(_) | Class::Word => {
                             match scalars.get_mut(scalar) {
                                 Some(slot) => *slot = crate::ir::arithmetic::widest(*slot, class),
@@ -353,16 +357,16 @@ impl<'a> Demand<'a> {
                             }
                             scalar += 1;
                         }
-                        Class::Buffer => buffer += 1,
-                        // Neither class has a safe inactive value.
-                        Class::Cell | Class::Address => return Ok(None),
+                        // An address has no safe inactive value.
+                        _ => return Ok(None),
                     }
                 }
             }
-            naturals = usize::max(naturals, natural);
-            buffers = usize::max(buffers, buffer);
+            for (most, here) in counted.iter_mut().zip(here) {
+                *most = usize::max(*most, here);
+            }
         }
-        if buffers > 1 || 1 + scalars.len() + naturals + buffers > FLAT_LEAVES {
+        if 1 + scalars.len() + counted.iter().sum::<usize>() > TAGGED_LEAVES {
             return Ok(None);
         }
         let most = u64::try_from(ctors.len() - 1).expect("a sane constructor count");
@@ -371,8 +375,9 @@ impl<'a> Demand<'a> {
             high: Some(most),
         })];
         leaves.extend(scalars);
-        leaves.extend(std::iter::repeat_n(Class::Natural, naturals));
-        leaves.extend(std::iter::repeat_n(Class::Buffer, buffers));
+        for (class, count) in COUNTED.into_iter().zip(counted) {
+            leaves.extend(std::iter::repeat_n(class, count));
+        }
         Ok(Some(Storage::Tagged(append_range(
             &mut self.leaves,
             &leaves,
