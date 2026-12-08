@@ -499,6 +499,19 @@ fn prints_zero_width_values() {
     }
 }
 
+/// The natural is a word still needed after the calls that narrow it, and
+/// the branch's result is needed after the calls that print it.
+#[test]
+fn narrows_natural_in_one_arm() {
+    let body = "  low = (List.repeat(0, n) is (\n    [] then U8.wrap(3)\n    \
+                [first, *rest] then U8.of_nat(n)\n  ))\n  host.println!(\"${low}\")";
+    let program = read(&sized("", body)).expect("a program narrowing a natural");
+    let program = TARGET
+        .prepare(&program)
+        .expect("this target must support the test program");
+    assert_eq!(execute(&program), (0, "7\n".to_owned()));
+}
+
 #[test]
 fn reads_zero_width_values() {
     let program = read(include_str!("../zero_width.fn")).expect("a program of zero-width values");
