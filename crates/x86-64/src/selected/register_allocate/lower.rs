@@ -295,26 +295,32 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    /// The number `value` is, where a constant writes it. A call's later
+    /// results carry an integer immediate too: their place, not their value.
+    fn constant(&self, value: VReg) -> Option<u64> {
+        let definition = self.selected.instructions[self.code.uses.definition(value)?];
+        match (definition.opcode, definition.immediate) {
+            (Opcode::Constant, Immediate::Integer(number)) => Some(number),
+            _ => None,
+        }
+    }
+
     fn is_only_zero(&self, value: VReg) -> bool {
-        self.code.uses.definition(value).is_some_and(|definition| {
-            self.selected.instructions[definition].immediate == Immediate::Integer(0)
-        }) && self.code.uses.operand_reads(value) == 1
+        self.constant(value) == Some(0) && self.code.uses.operand_reads(value) == 1
     }
 
     /// Folding a constant pays only where few other readers in its block need
     /// the same number, since otherwise a register holding it costs less.
     fn is_unique_constant(&self, value: VReg) -> bool {
-        let Some(definition_id) = self.code.uses.definition(value) else {
-            return false;
-        };
-        let Immediate::Integer(integer) = self.selected.instructions[definition_id].immediate
+        let (Some(integer), Some(definition)) =
+            (self.constant(value), self.code.uses.definition(value))
         else {
             return false;
         };
         if self.code.uses.operand_reads(value) != 1 {
             return false;
         }
-        let Some(block) = self.code.uses.block_of(definition_id) else {
+        let Some(block) = self.code.uses.block_of(definition) else {
             return false;
         };
         let block = self.selected.blocks[block];
@@ -973,10 +979,7 @@ impl<'a> Lowering<'a> {
         } else {
             RegisterWidth::Word
         };
-        let nonzero = self.code.uses.definition(divisor).is_some_and(|id| {
-            matches!(self.selected.instructions[id].immediate, Immediate::Integer(n) if n != 0)
-        });
-        let guard = if nonzero {
+        let guard = if self.constant(divisor).is_some_and(|number| number != 0) {
             None
         } else {
             let zero = self.out.asm.label();
