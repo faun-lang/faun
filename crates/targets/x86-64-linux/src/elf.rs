@@ -309,7 +309,7 @@ impl Layout {
         // The headers end on a word.
         let globals = usize::from(EHDR_LEN) + usize::from(PHDR_LEN) * count;
         let aligned = |at: usize, len: usize| {
-            if len == 0 || !program.has_runtime_naturals() {
+            if len == 0 || !program.has_runtime_objects() {
                 at
             } else {
                 at.next_multiple_of(ALIGN)
