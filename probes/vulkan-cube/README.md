@@ -156,3 +156,10 @@ The [particle simulation](particles/README.md) uses two persistent GPU
 buffers and takes a snapshot without stopping subsequent simulation steps.
 It tests logical versions separately from physical buffers, and uses a
 dedicated readback slot with an explicit busy outcome.
+
+## Streamed terrain
+
+The [terrain strip](terrain/README.md) scrolls through predecoded heightfields
+with two fixed GPU slots and one staging buffer. It tests upload backpressure,
+partial frames and reuse after eviction without touching Poller or adding a
+worker pool.
