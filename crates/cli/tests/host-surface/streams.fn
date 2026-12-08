@@ -2,7 +2,7 @@
 # target checks this, so a host whose method drifts from the others' fails
 # here, rather than in a program that ran on the others.
 
-import std.host {Host, Stdin, Stdout, Stderr, Files, File, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError}
+import std.host {Host, Stdin, Stdout, Stderr, Files, File, Chunk, Appended, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError}
 
 host_exit! : (Host, U8) => []
 host_exit!(host, status) -> host.exit!(status)
@@ -43,6 +43,9 @@ host_run_stdin!(host, app) -> host.run_stdin!(app)
 stdin_read! : (Stdin, Nat) => Result(Chunk, ReadError)
 stdin_read!(input, count) -> input.read!(count)
 
+stdin_read_onto! : (Stdin, List(U8), Nat) => (List(U8), Result(Appended, ReadError))
+stdin_read_onto!(input, bytes, count) -> input.read_onto!(bytes, count)
+
 stdin_read_to_end! : Stdin => Result(List(U8), ReadError)
 stdin_read_to_end!(input) -> input.read_to_end!()
 
@@ -58,11 +61,23 @@ stdout_write!(output, bytes) -> output.write!(bytes)
 stdout_write_all! : (Stdout, List(U8)) => Result(Nat, WriteError)
 stdout_write_all!(output, bytes) -> output.write_all!(bytes)
 
+stdout_write_pieces! : (Stdout, List(List(U8))) => Result(Nat, WriteError)
+stdout_write_pieces!(output, pieces) -> output.write_pieces!(pieces)
+
+stdout_write_all_pieces! : (Stdout, List(List(U8))) => Result(Nat, WriteError)
+stdout_write_all_pieces!(output, pieces) -> output.write_all_pieces!(pieces)
+
 stderr_write! : (Stderr, List(U8)) => Result(Nat, WriteError)
 stderr_write!(output, bytes) -> output.write!(bytes)
 
 stderr_write_all! : (Stderr, List(U8)) => Result(Nat, WriteError)
 stderr_write_all!(output, bytes) -> output.write_all!(bytes)
+
+stderr_write_pieces! : (Stderr, List(List(U8))) => Result(Nat, WriteError)
+stderr_write_pieces!(output, pieces) -> output.write_pieces!(pieces)
+
+stderr_write_all_pieces! : (Stderr, List(List(U8))) => Result(Nat, WriteError)
+stderr_write_all_pieces!(output, pieces) -> output.write_all_pieces!(pieces)
 
 files_open! : (Files, Str, Mode) => Result(File, OpenError)
 files_open!(files, name, mode) -> files.open!(name, mode)
@@ -70,8 +85,20 @@ files_open!(files, name, mode) -> files.open!(name, mode)
 file_read! : (File, Nat) => Result(Chunk, ReadError)
 file_read!(file, count) -> file.read!(count)
 
+file_read_onto! : (File, List(U8), Nat) => (List(U8), Result(Appended, ReadError))
+file_read_onto!(file, bytes, count) -> file.read_onto!(bytes, count)
+
+file_size! : File => Result(Nat, [Other(Nat)])
+file_size!(file) -> file.size!()
+
 file_write! : (File, List(U8)) => Result(Nat, WriteError)
 file_write!(file, bytes) -> file.write!(bytes)
+
+file_write_pieces! : (File, List(List(U8))) => Result(Nat, WriteError)
+file_write_pieces!(file, pieces) -> file.write_pieces!(pieces)
+
+file_write_all_pieces! : (File, List(List(U8))) => Result(Nat, WriteError)
+file_write_all_pieces!(file, pieces) -> file.write_all_pieces!(pieces)
 
 file_close! : File => Result({}, CloseError)
 file_close!(file) -> file.close!()

@@ -395,6 +395,15 @@ impl<'a> Rebuild<'a> {
                 )
                 .to_vec()
             }
+            Op::BufferReserve { operands, shape } => {
+                let operands = self.args(operands);
+                b.buffer_reserve(
+                    BufferSlice::new(operands[0], operands[1], operands[2]),
+                    operands[3],
+                    shape,
+                )
+                .to_vec()
+            }
             Op::BufferRoom { count, shape } => {
                 let ty = self.object_type(results[0]);
                 vec![b.buffer_room(ty, self.value(count), shape)]

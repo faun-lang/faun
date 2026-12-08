@@ -2,17 +2,19 @@
 # A definition without a body is one the system provides, and the rest is Faun.
 #
 # Most answer a number: how many bytes moved, a descriptor or an error, as
-# `outcome` reads it. Bytes are passed where they lie, and a read fills a list
-# of its own, returned beside its number.
+# `outcome` reads it. Bytes are passed where they lie, and a read fills the
+# room after the list it is passed, returned beside its number.
 
 import shared.types {Mode.*, Ip.*, Address, Change.*, OpenError, ReadError, WriteError, CloseError, BindError, AcceptError, ReceiveError, SendError, sockaddr}
 
-export {Handle, Stream, Stops, input, output, errors, longest_read, outcome, opened, is_passing, open!, path, flags, rights, exit!, stop, argument_count, argument, random!, clock!, sleep!, open_socket!, reuse!, sockaddr, accept!, open_watcher!, register!, changes!, catch_stops!, accepts_again, open_error, read_error, write_error, close_error, bind_error, accept_error, receive_error, send_error}
+export {Handle, Stream, Stops, input, output, errors, longest_read, longest_append, outcome, opened, is_passing, open!, path, flags, rights, exit!, stop, argument_count, argument, random!, clock!, sleep!, open_socket!, reuse!, sockaddr, accept!, open_watcher!, register!, changes!, catch_stops!, accepts_again, open_error, read_error, write_error, close_error, bind_error, accept_error, receive_error, send_error}
 
 # Something open, by Linux's number for it, until it is closed.
 Handle : [Handle(U32)].(
-  read! : (Handle, Nat) => (List(U8), Nat)
+  read! : (Handle, List(U8), Nat) => (List(U8), Nat)
   write! : (Handle, List(U8)) => Nat
+  write_pieces! : (Handle, List(List(U8))) => Nat
+  status! : (Handle, Nat) => (List(U8), Nat)
   close! : Handle => Nat
   bind! : (Handle, List(U8)) => Nat
   listen! : (Handle, Nat) => Nat
@@ -20,13 +22,41 @@ Handle : [Handle(U32)].(
   # The number itself, from which nothing makes a handle.
   number : Handle -> Nat
   number(Handle(number)) -> number.to_nat()
+
+  # How many bytes the file holds, as Linux's `struct stat` says, or the
+  # error.
+  size! : Handle => Result(Nat, Nat)
+  size!(handle) -> (
+    (status, answer) = handle.status!(stat_bytes)
+    sized(status, answer)
+  )
 )
 
 # One of the streams a program starts with, which it never closes.
 Stream : [Stream(U32)].(
-  read! : (Stream, Nat) => (List(U8), Nat)
+  read! : (Stream, List(U8), Nat) => (List(U8), Nat)
   write! : (Stream, List(U8)) => Nat
+  write_pieces! : (Stream, List(List(U8))) => Nat
+  status! : (Stream, Nat) => (List(U8), Nat)
+
+  size! : Stream => Result(Nat, Nat)
+  size!(stream) -> (
+    (status, answer) = stream.status!(stat_bytes)
+    sized(status, answer)
+  )
 )
+
+# Linux's `struct stat` on x86-64, and the size it holds, a 64-bit number at
+# byte 48.
+stat_bytes : Nat
+stat_bytes = 144
+
+sized : (List(U8), Nat) -> Result(Nat, Nat)
+sized(status, answer) -> outcome(answer).map_ok(|_| stat_size(status))
+
+stat_size : List(U8) -> Nat
+stat_size(status) -> [7, 6, 5, 4, 3, 2, 1, 0].fold(0, |size, k| size * 256 + status.get(48 + k).ok_or(0).to_nat())
+expect stat_size(List.repeat(0, 48).concat([1, 2, 0, 0, 0, 0, 0, 0])) == 513
 
 input : Stream
 input = Stream(0)
@@ -79,9 +109,13 @@ handled : Result(Nat, Nat) -> Result(Handle, Nat)
 handled(Ok(number)) -> Ok(Handle(U32.of_nat(number)))
 handled(Err(code)) -> Err(code)
 
-# The most bytes one read asks for.
+# The most bytes one read asks for, and the most one read onto a list asks
+# for, which is all Linux reads at once.
 longest_read : Nat
 longest_read = 65536
+
+longest_append : Nat
+longest_append = 2147479552
 
 # A name as the system reads it, ended by a zero byte, so none may be in it.
 path : Str -> Result(List(U8), OpenError)
@@ -273,7 +307,7 @@ Stops : [Stops(Handle)].(
   # program, and closing the descriptor takes it out of `epoll`.
   close! : Stops => {}
   close!(Stops(signals)) -> (
-    signals.read!(256)
+    signals.read!([], 256)
     signals.close!()
     signal_mask!(1, stop_signals)
     {}

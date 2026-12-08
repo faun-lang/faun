@@ -17,7 +17,18 @@ pub enum Parameter {
     /// Pass bytes by address and length. They must remain live until the routine
     /// returns.
     Bytes,
+    /// The bytes a routine that fills some fills after: it is passed only
+    /// where its room starts, and returns them followed by what it filled.
+    Onto,
+    /// Pass several byte strings by the address of an array of address and
+    /// length pairs, a word each, and how many pairs it holds: as many as
+    /// [`PIECES`] at most, from the first.
+    Pieces,
 }
+
+/// The most byte strings one routine is passed at once. Their pairs are in
+/// the caller's frame, and `writev` takes no more than 1024.
+pub const PIECES: u32 = 64;
 
 impl Parameter {
     #[must_use]
@@ -25,6 +36,8 @@ impl Parameter {
         match self {
             Self::Scalar(class) => vec![class],
             Self::Bytes => vec![Class::Address, Class::Word],
+            Self::Pieces => vec![Class::Frame(crate::ir::Slot::Borrowed), Class::Word],
+            Self::Onto => vec![],
         }
     }
 }
@@ -102,6 +115,10 @@ impl Routine {
                 Parameter::Bytes => {
                     expanded.extend([format!("{name}.at"), format!("{name}.len")]);
                 }
+                Parameter::Pieces => {
+                    expanded.extend([format!("{name}.at"), format!("{name}.count")]);
+                }
+                Parameter::Onto => {}
             }
         }
         if matches!(self.returns, Returns::Filled(_)) {
@@ -380,7 +397,8 @@ pub fn describe_parameters(parameters: &[Parameter]) -> String {
     parameters
         .iter()
         .map(|parameter| match parameter {
-            Parameter::Bytes => "a byte string".to_owned(),
+            Parameter::Bytes | Parameter::Onto => "a byte string".to_owned(),
+            Parameter::Pieces => "a list of byte strings".to_owned(),
             Parameter::Scalar(class) => describe_classes(std::slice::from_ref(class)),
         })
         .collect::<Vec<_>>()

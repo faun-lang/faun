@@ -120,7 +120,7 @@ TcpStream : [TcpStream(Handle, Watched)].(
 received! : (Handle, Nat) => Result(Chunk, ReceiveError)
 received!(_, 0) -> Ok(Data([]))
 received!(socket, count) -> (
-  (bytes, answer) = socket.read!(longest_read - (longest_read - count))
+  (bytes, answer) = socket.read!([], longest_read - (longest_read - count))
   filled(bytes, outcome(answer).map_err(receive_error))
 )
 

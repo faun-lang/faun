@@ -23,7 +23,8 @@ pub(super) fn provided(
     // must never turn an implicit effect argument into modulo-word Convert.
     for (actual, &expected) in arguments.iter().zip(&required.parameters) {
         match (actual, expected) {
-            (HostArgument::Bytes, Parameter::Bytes) => {}
+            (HostArgument::Bytes, Parameter::Bytes | Parameter::Onto)
+            | (HostArgument::Pieces, Parameter::Pieces) => {}
             (HostArgument::Value(actual), Parameter::Scalar(expected))
                 if actual.fits(expected, word) => {}
             (HostArgument::Value(actual), Parameter::Scalar(expected)) => {
@@ -89,7 +90,18 @@ pub(super) fn contract(
             "`{name}` returns bytes, so its last parameter is how many there is room for"
         ));
     }
-    Ok(Routine::new(name, &parameters, returns))
+    Ok(Routine::new(name, &onto(parameters, returns), returns))
+}
+
+/// A routine that returns bytes and is passed bytes just before its room
+/// fills after them.
+fn onto(mut parameters: Vec<Parameter>, returns: Returns) -> Vec<Parameter> {
+    if let [.., before @ Parameter::Bytes, Parameter::Scalar(_)] = &mut parameters[..]
+        && matches!(returns, Returns::Filled(_))
+    {
+        *before = Parameter::Onto;
+    }
+    parameters
 }
 
 fn is_empty(program: &barb::Program, ty: barb::TypeId) -> bool {
@@ -101,6 +113,9 @@ fn is_empty(program: &barb::Program, ty: barb::TypeId) -> bool {
 fn parameter(program: &barb::Program, routines: &Routines, ty: barb::TypeId) -> Option<Parameter> {
     if byte_shaped(program, ty) {
         return Some(Parameter::Bytes);
+    }
+    if pieces_shaped(program, ty) {
+        return Some(Parameter::Pieces);
     }
     let bits = number(program, ty)?;
     Some(Parameter::Scalar(match bits {
@@ -302,6 +317,16 @@ pub(super) fn byte_element(
             Carried::Flat(_) => None,
         })
         .unwrap_or(Class::fixed(8))
+}
+
+/// Whether a type's values are a sequence of runs of bytes.
+pub(super) fn pieces_shaped(program: &barb::Program, id: barb::TypeId) -> bool {
+    peeled(program, id).is_some_and(|id| {
+        matches!(
+            barb::type_shape(program, id),
+            barb::TypeShape::Sequence { element, .. } if byte_shaped(program, element)
+        )
+    })
 }
 
 pub(super) fn byte_shaped(program: &barb::Program, id: barb::TypeId) -> bool {

@@ -1508,6 +1508,23 @@ impl Pass<'_> {
                     )
                     .to_vec();
             }
+            Op::BufferReserve { operands, shape } => {
+                let operands = self.source.values(operands);
+                let buffer = v(operands[0]);
+                let [start, len, count] = [1, 2, 3].map(|at| word(b, v(operands[at])));
+                return self
+                    .sequences
+                    .as_ref()
+                    .expect("buffer helpers were requested")
+                    .reserved(
+                        b,
+                        self.element(operands[0], shape),
+                        BufferSlice::new(buffer, start, len),
+                        count,
+                        End::Back,
+                    )
+                    .to_vec();
+            }
             Op::BufferPrepend { operands, shape } => {
                 let operands = self.source.values(operands);
                 let [buffer, from] = [v(operands[0]), v(operands[3])];

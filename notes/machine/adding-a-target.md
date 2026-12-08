@@ -66,15 +66,23 @@ The compiler reads how to call a routine off its Faun signature:
 | `Nat`, `U8`, or a type of one | a word                                       |
 | `U64`, where a word is less   | 64 bits, as words from the least significant |
 | `List(U8)`                    | an address and a length                      |
+| `List(List(U8))`              | address and length pairs, and how many: 64   |
 | `{}`                          | nothing                                      |
 | a result of `[]`              | it does not return                           |
-| a result of `(List(U8), Nat)` | a buffer to fill, as below                   |
+| a result of `(List(U8), Nat)` | room to fill, as below                       |
 
 A routine that returns bytes takes how many there is room for as its last parameter.
-The target is passed the address of a new buffer before that number, and returns how
-many bytes it filled, or a number above the room for an error. So `read!`, which is
-`(Handle, Nat) -> (List(U8), Nat)`, is called with a handle, an address and a size,
-as a kernel's `read` is.
+The target is passed the address of the room before that number, and returns how
+many bytes it filled, or a number above the room for an error. The room is a new
+buffer, or, where the parameter before the number is `List(U8)`, the room after those
+bytes: the routine returns them followed by what it filled, written in place where
+nothing else holds them. So `read!`, which is `(Handle, List(U8), Nat) -> (List(U8),
+Nat)`, is called with a handle, an address and a size, as a kernel's `read` is, and
+a read of a fresh chunk passes `[]`.
+
+The pairs of a list of byte strings are words in the caller's frame, for its first
+64 strings at most. That is what `writev` and WASI's `fd_write` read, so
+`write_pieces!` passes them straight to the system.
 
 - **A name ending in `!` is an effect.** Every call of one is made, in order. A call
   of any other routine may be dropped where nothing reads its result.

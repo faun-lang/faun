@@ -102,6 +102,7 @@ const CURRENT_PROCESS: i32 = -1;
 /// What [`System::number`] gives each routine only Windows has.
 const COMMAND_LINE: u64 = 0;
 const READ_CONSOLE: u64 = 1;
+const FILE_SIZE: u64 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Routine {
@@ -115,6 +116,7 @@ enum Routine {
     Grow,
     CommandLine,
     ReadConsole,
+    FileSize,
     Exit,
 }
 
@@ -284,6 +286,7 @@ impl Windows {
             }
             Routine::CommandLine => self.call_import(Import::GetCommandLineW, out),
             Routine::ReadConsole => self.read_console(out),
+            Routine::FileSize => self.file_size(out),
             Routine::Exit => self.end_process(out),
         }
     }
@@ -359,6 +362,25 @@ impl Windows {
         out.asm.jump_if(Condition::Equal, failed);
         out.asm.load(MemoryWidth::Word, Reg::Rax, Reg::Rsp, COUNT);
         out.asm.shift(ShiftDirection::Left, Reg::Rax, 1, 64);
+        out.asm.jump(done);
+        out.asm.bind(failed);
+        self.load_error(out);
+        out.asm.bind(done);
+    }
+
+    /// Fills the eight bytes at `rsi` with the size of the file `rdi` is, and
+    /// returns how many bytes it was given room for, as a filling routine
+    /// does.
+    fn file_size(&mut self, out: &mut Emitter) {
+        self.load_handle(out);
+        out.mov_reg(Reg::Rdx, Reg::Rsi, RegisterWidth::Word);
+        self.call_import(Import::GetFileSizeEx, out);
+        let failed = out.asm.label();
+        let done = out.asm.label();
+        out.asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 32);
+        out.asm.jump_if(Condition::Equal, failed);
+        out.asm
+            .load(MemoryWidth::Word, Reg::Rax, Reg::Rsp, KEPT_RDX);
         out.asm.jump(done);
         out.asm.bind(failed);
         self.load_error(out);
@@ -555,6 +577,7 @@ pub(crate) fn number(routine: &str) -> Option<u64> {
     match routine {
         "command_line" => Some(COMMAND_LINE),
         "read_console!" => Some(READ_CONSOLE),
+        "status!" => Some(FILE_SIZE),
         _ => None,
     }
 }
@@ -601,6 +624,7 @@ impl System for Windows {
             Operation::Grow => self.call(Routine::Grow, out),
             Operation::Numbered(COMMAND_LINE) => self.call(Routine::CommandLine, out),
             Operation::Numbered(READ_CONSOLE) => self.call(Routine::ReadConsole, out),
+            Operation::Numbered(FILE_SIZE) => self.call(Routine::FileSize, out),
             Operation::EpollWait | Operation::Numbered(_) => {
                 unreachable!("Windows provides no {operation:?}")
             }

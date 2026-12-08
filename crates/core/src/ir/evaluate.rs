@@ -1160,6 +1160,13 @@ impl<H: Host> Machine<'_, H> {
                 let sequence = [Number::from(self.buffers.len()), Number::ZERO];
                 return self.bind(results, &sequence);
             }
+            Op::BufferReserve { operands, .. } => {
+                let operands = self.ids(operands)?.to_vec();
+                let elements = self.elements(Sequence::read(&operands))?.to_vec();
+                self.buffers.push(elements);
+                let sequence = [Number::from(self.buffers.len()), Number::ZERO];
+                return self.bind(results, &sequence);
+            }
             Op::BufferPrepend { operands, .. } | Op::BufferExtend { operands, .. } => {
                 let operands = self.ids(operands)?.to_vec();
                 let [first, then] = [0, 3].map(|at| Sequence::read(&operands[at..]));

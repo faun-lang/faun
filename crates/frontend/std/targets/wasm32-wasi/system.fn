@@ -2,25 +2,55 @@
 # A definition without a body is one the system provides, and the rest is Faun.
 #
 # Most answer a number: how many bytes moved, a descriptor or an error, as
-# `outcome` reads it. Bytes are passed where they lie, and a read fills a list
-# of its own, returned beside its number.
+# `outcome` reads it. Bytes are passed where they lie, and a read fills the
+# room after the list it is passed, returned beside its number.
 
 import shared.types {Mode.*, OpenError, ReadError, WriteError, CloseError}
 
-export {Handle, Stream, input, output, errors, longest_read, outcome, opened, is_passing, open!, path, flags, rights, exit!, stop, argument_count, argument, random!, clock!, sleep!, open_error, read_error, write_error, close_error}
+export {Handle, Stream, input, output, errors, longest_read, longest_append, outcome, opened, is_passing, open!, path, flags, rights, exit!, stop, argument_count, argument, random!, clock!, sleep!, open_error, read_error, write_error, close_error}
 
 # Something open, by WASI's number for it, until it is closed.
 Handle : [Handle(U32)].(
-  read! : (Handle, Nat) => (List(U8), Nat)
+  read! : (Handle, List(U8), Nat) => (List(U8), Nat)
   write! : (Handle, List(U8)) => Nat
+  write_pieces! : (Handle, List(List(U8))) => Nat
+  status! : (Handle, Nat) => (List(U8), Nat)
   close! : Handle => Nat
+
+  # How many bytes the file holds, as WASI's `filestat` says, or the error.
+  size! : Handle => Result(Nat, Nat)
+  size!(handle) -> (
+    (status, answer) = handle.status!(filestat_bytes)
+    sized(status, answer)
+  )
 )
 
 # One of the streams a program starts with, which it never closes.
 Stream : [Stream(U32)].(
-  read! : (Stream, Nat) => (List(U8), Nat)
+  read! : (Stream, List(U8), Nat) => (List(U8), Nat)
   write! : (Stream, List(U8)) => Nat
+  write_pieces! : (Stream, List(List(U8))) => Nat
+  status! : (Stream, Nat) => (List(U8), Nat)
+
+  size! : Stream => Result(Nat, Nat)
+  size!(stream) -> (
+    (status, answer) = stream.status!(filestat_bytes)
+    sized(status, answer)
+  )
 )
+
+# WASI's `filestat`, and the size it holds, a 64-bit number at byte 32. The
+# target needs seven bytes more room than it fills, to fill eight aligned
+# bytes.
+filestat_bytes : Nat
+filestat_bytes = 71
+
+sized : (List(U8), Nat) -> Result(Nat, Nat)
+sized(status, answer) -> outcome(answer).map_ok(|_| filestat_size(status))
+
+filestat_size : List(U8) -> Nat
+filestat_size(status) -> [7, 6, 5, 4, 3, 2, 1, 0].fold(0, |size, k| size * 256 + status.get(32 + k).ok_or(0).to_nat())
+expect filestat_size(List.repeat(0, 32).concat([1, 2, 0, 0, 0, 0, 0, 0])) == 513
 
 input : Stream
 input = Stream(0)
@@ -62,6 +92,10 @@ handled(Err(code)) -> Err(code)
 # The most bytes one read asks for.
 longest_read : Nat
 longest_read = 65536
+
+# The most one read onto a list asks for.
+longest_append : Nat
+longest_append = 2147479552
 
 # A name as WASI reads it, to its length. The runner may read a zero byte as
 # ending it, so none may be in it.

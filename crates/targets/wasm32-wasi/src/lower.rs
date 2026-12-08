@@ -40,6 +40,7 @@ const EVENT_BYTES: u32 = 32;
 const SLEEP_SCRATCH: u32 = SUBSCRIPTION_BYTES + EVENT_BYTES + 8;
 const SUBSCRIPTION_CLOCK_ABSTIME: i32 = 1;
 const IOVEC_LEN: u32 = 8;
+const FILESTAT_BYTES: i32 = 64;
 
 const UNREACHABLE: u8 = 0x00;
 const BLOCK: u8 = 0x02;
@@ -196,7 +197,9 @@ struct WidthOpcodes {
 #[derive(Clone, Copy)]
 pub(crate) enum Performed {
     Write,
+    WritePieces,
     Read,
+    Status,
     Open,
     Close,
     Random,
@@ -213,7 +216,9 @@ impl Performed {
     pub(crate) fn named(routine: &str) -> Option<Self> {
         Some(match routine {
             "write!" => Self::Write,
+            "write_pieces!" => Self::WritePieces,
             "read!" => Self::Read,
+            "status!" => Self::Status,
             "open!" => Self::Open,
             "close!" => Self::Close,
             "random!" => Self::Random,
@@ -303,6 +308,7 @@ pub(crate) fn lower(program: &Program) -> Code {
         "path_open",
         "fd_close",
         "random_get",
+        "fd_filestat_get",
         "clock_time_get",
         "poll_oneoff",
         "args_sizes_get",
@@ -656,6 +662,8 @@ impl Plan {
                 self.iovec_count += 1;
                 self.require("fd_read");
             }
+            Some(Performed::WritePieces) => self.require("fd_write"),
+            Some(Performed::Status) => self.require("fd_filestat_get"),
             Some(Performed::Open) => self.require("path_open"),
             Some(Performed::Close) => self.require("fd_close"),
             Some(Performed::Random) => self.require("random_get"),
@@ -1010,6 +1018,7 @@ impl Lowering<'_> {
             | Op::BufferMove { .. }
             | Op::BufferPrepend { .. }
             | Op::BufferExtend { .. }
+            | Op::BufferReserve { .. }
             | Op::BufferRoom { .. }
             | Op::BufferAt { .. }
             | Op::Keep { .. }
@@ -1518,6 +1527,8 @@ impl Lowering<'_> {
         match Performed::named(name).expect("acceptance rejects any other routine") {
             Performed::Write => self.stream("fd_write", args, results[0]),
             Performed::Read => self.stream("fd_read", args, results[0]),
+            Performed::WritePieces => self.write_pieces(args, results[0]),
+            Performed::Status => self.status(args, results[0]),
             Performed::Open => self.open_at(args, results[0]),
             Performed::Close => self.close_fd(args[0], results[0]),
             Performed::Random => self.random(args, results[0]),
@@ -1586,6 +1597,47 @@ impl Lowering<'_> {
         }
     }
 
+    /// The pieces' address and length pairs are already the `ciovec`s
+    /// `fd_write` reads.
+    fn write_pieces(&mut self, args: &[ValueId], result: ValueId) {
+        self.push(args[0]);
+        self.push(args[1]);
+        self.push(args[2]);
+        self.constant_i32(NWRITTEN);
+        let call = self.import("fd_write").expect("a write imports fd_write");
+        self.call(call);
+        self.set_result_from_errno(result);
+    }
+
+    /// `fd_filestat_get` fills a `filestat` only at an address eight bytes
+    /// align, so it fills one at the first such address in the room, and it
+    /// is copied to the room's start. A filling routine returns the bytes it
+    /// was given room for, which are seven more than a `filestat`.
+    fn status(&mut self, args: &[ValueId], result: ValueId) {
+        self.push(args[0]);
+        self.aligned(args[1]);
+        let status = self
+            .import("fd_filestat_get")
+            .expect("a status imports fd_filestat_get");
+        self.call(status);
+        self.all_or_errno(args[2], result);
+        self.push(args[1]);
+        self.aligned(args[1]);
+        self.constant_i32(FILESTAT_BYTES);
+        self.body.byte(BULK);
+        self.body.uleb(MEMORY_COPY);
+        self.body.uleb(0);
+        self.body.uleb(0);
+    }
+
+    fn aligned(&mut self, address: ValueId) {
+        self.push(address);
+        self.constant_i32(7);
+        self.body.byte(I32_ADD);
+        self.constant_i32(-8);
+        self.body.byte(I32_AND);
+    }
+
     /// The flags contain `path_open`'s open flags in their low byte and its
     /// descriptor flags above that.
     fn open_at(&mut self, args: &[ValueId], result: ValueId) {
@@ -1627,6 +1679,12 @@ impl Lowering<'_> {
             .import("random_get")
             .expect("a fill imports random_get");
         self.call(random_get);
+        self.all_or_errno(args[1], result);
+    }
+
+    /// The errno a call left is zero where it filled all `room`, which is
+    /// then what `result` is, and otherwise `result` is `-errno`.
+    fn all_or_errno(&mut self, room: ValueId, result: ValueId) {
         self.set(result);
         self.push(result);
         self.constant_i32(0);
@@ -1634,7 +1692,7 @@ impl Lowering<'_> {
         self.body.byte(IF);
         self.body.byte(I32);
         self.open();
-        self.push(args[1]);
+        self.push(room);
         self.body.byte(ELSE);
         self.constant_i32(0);
         self.push(result);
