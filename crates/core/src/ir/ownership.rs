@@ -48,6 +48,25 @@ fn region_uses(source: &Program, region: RegionId, out: &mut Vec<ValueId>) {
     out.extend_from_slice(source.outgoing(region));
 }
 
+/// The buffer each address taken in a buffer points into, by the address.
+/// Reading the address reads the buffer: a call given only the address,
+/// such as one that writes a message and never returns, still needs it.
+pub(super) struct Addresses(HashMap<ValueId, ValueId>);
+
+impl Addresses {
+    pub(super) fn of(source: &Program) -> Self {
+        let mut buffers = HashMap::default();
+        for body in source.functions().iter().filter_map(Function::body) {
+            for (op, results) in source.walk_within(body) {
+                if let Op::BufferAt { buffer, .. } = *op {
+                    buffers.insert(results[0], buffer);
+                }
+            }
+        }
+        Self(buffers)
+    }
+}
+
 /// Where each value is read in one region: by which instruction last, with
 /// the region's exit counted as the position after its last instruction,
 /// and what each instruction reads.
@@ -57,7 +76,7 @@ pub(super) struct Liveness {
 }
 
 impl Liveness {
-    pub(super) fn of(source: &Program, region: RegionId) -> Self {
+    pub(super) fn of(source: &Program, region: RegionId, addresses: &Addresses) -> Self {
         let mut last = HashMap::default();
         let mut uses = Vec::new();
         for (at, (op, _)) in source.walk(region).enumerate() {
@@ -65,6 +84,9 @@ impl Liveness {
             deep_uses(source, op, &mut read);
             for &value in &read {
                 last.insert(value, at);
+                if let Some(&buffer) = addresses.0.get(&value) {
+                    last.insert(buffer, at);
+                }
             }
             uses.push(read);
         }

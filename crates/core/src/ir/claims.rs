@@ -49,6 +49,7 @@ fn place_planned(
     let borrows = ownership::Borrows::of(source, &owned);
     let placing = Placing {
         unclaimed: ownership::Unclaimed::of(source, &owned, &borrows, immortal(source)),
+        addresses: ownership::Addresses::of(source),
         borrows,
         rebuild: Rebuild::new(source),
         moved: RefCell::default(),
@@ -142,6 +143,7 @@ struct Placing<'a> {
     plan: Plan,
     owned: Vec<Vec<bool>>,
     unclaimed: ownership::Unclaimed,
+    addresses: ownership::Addresses,
     /// Borrowed values claimed where read, for a use that moves the claim.
     moved: RefCell<HashSet<ValueId>>,
     constructing: Cell<bool>,
@@ -205,7 +207,7 @@ impl Placing<'_> {
         for (&was, &now) in source.values(old.params).iter().zip(params) {
             self.rebuild.stands_for(was, now);
         }
-        let live = Liveness::of(source, region);
+        let live = Liveness::of(source, region, &self.addresses);
         let borrowed = self.borrowed_in_place(region, kind);
         scopes.push(Scope {
             region,
