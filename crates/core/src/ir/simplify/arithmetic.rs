@@ -906,8 +906,8 @@ impl Simplify {
     }
 
     /// Neither quotient nor remainder exceeds the dividend, and machine
-    /// arithmetic
-    /// costs less than natural arithmetic.
+    /// arithmetic costs less than natural arithmetic. Either may be zero,
+    /// so the class keeps only the dividend's greatest.
     fn dividend(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -927,7 +927,7 @@ impl Simplify {
         }
         let narrowest = source.class(value);
         let work = if widened(narrowest, class) {
-            narrowest
+            narrowest.down_to_zero()
         } else {
             class
         };
