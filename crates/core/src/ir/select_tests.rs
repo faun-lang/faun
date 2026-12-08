@@ -127,3 +127,19 @@ fn prints_a_choice() {
     let text = selects::chooses_words().render();
     assert!(text.contains("select "), "{text}");
 }
+
+/// A rewrite copies a choice at the class it was written with, though the
+/// first value it chooses from is narrower than the second.
+#[test]
+fn copies_a_choice_at_its_own_class() {
+    let (mut p, main) =
+        Program::new_with_params("main", &[("flag", Class::fixed(1)), ("wide", Class::Word)]);
+    p.define(main, |b, args| {
+        let narrow = b.constant(Class::fixed(7), 5);
+        let chosen = b.select_at(Class::Word, args[0], narrow, args[1]);
+        b.ret(&[chosen]);
+    });
+    validate(&p).unwrap_or_else(|error| panic!("{error}"));
+    let copied = simplify::simplify(&p, Optimization::Unspecified);
+    validate(&copied).unwrap_or_else(|error| panic!("{error}"));
+}
