@@ -106,6 +106,7 @@ fn divides_numbers_wider_than_a_word_twice() {
         let remainder = b.binary(Binary::Mod, dividend, divisor);
         let quotient = b.binary(Binary::Div, dividend, divisor);
         let sum = b.binary(Binary::Add, quotient, remainder);
+        let sum = b.convert(Class::Word, sum);
         b.ret(&[sum]);
     });
     let result = checked(&p);

@@ -365,7 +365,7 @@ fn declare(
                     continue;
                 }
                 let host_args = demand.host_arguments(id, &required)?;
-                provided(&required, &host_args, &returns).map_err(|error| {
+                provided(&required, &host_args, &returns, machine.word()).map_err(|error| {
                     let culprits = unbounded_callers(program, facts, id);
                     if culprits.is_empty() {
                         error
@@ -515,7 +515,11 @@ fn counted(b: &mut super::Builder, lowered: LoweredValue, count: barb::Bounds) -
     let LoweredValue::Flat { leaves, values } = &lowered else {
         return lowered;
     };
-    if *leaves != sequence_run() || count.high != Some(count.low) {
+    // A length past the word is of a sequence this target cannot hold.
+    if *leaves != sequence_run()
+        || count.high != Some(count.low)
+        || !Class::Bounded(count).fits(Class::Word, b.word())
+    {
         return lowered;
     }
     let len = b.constant(Class::Bounded(count), count.low);
@@ -699,7 +703,7 @@ impl<T> ReturnValue<T> {
 
 /// A value must fit the width that consumes it.
 fn met(b: &mut super::Builder, arg: ValueId, required: Class) -> ValueId {
-    if b.class(arg).fits(required) {
+    if b.class(arg).fits(required, b.word()) {
         arg
     } else {
         b.convert(required, arg)
@@ -805,7 +809,9 @@ fn returned(
                         .to_owned(),
                 );
             }
-            let result = met(b, result, Class::Word);
+            if !b.class(result).fits(Class::Word, b.word()) {
+                return Err("the entry's result can be more than its exit status holds".to_owned());
+            }
             b.ret(&[result]);
         }
         (ReturnValue::Value(lowered), ReturnTo::Function(classes)) => {

@@ -120,7 +120,7 @@ impl Simplify {
                 }
             }
         };
-        let answer = if b.class(answer).fits(class) {
+        let answer = if b.class(answer).fits(class, self.word) {
             answer
         } else {
             b.convert(class, answer)

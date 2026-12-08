@@ -72,7 +72,7 @@ impl Program {
     ///
     /// # Errors
     /// If they were chosen for another.
-    pub(crate) fn bind_word(&mut self, word: super::WordWidth) -> Result<(), String> {
+    pub fn bind_word(&mut self, word: super::WordWidth) -> Result<(), String> {
         if let Some(expected) = self.word
             && expected != word
         {

@@ -19,7 +19,9 @@
 //! b` failing, or `b < a` holding, or `a < c` failing for a number `c` at
 //! least what is taken off -- it never stops, and is a plain difference.
 
-use super::super::{Binary, Exit, Op, Program, RegionId, Relation, ValueId, model::Comparison};
+use super::super::{
+    Binary, Class, Exit, Op, Program, RegionId, Relation, ValueId, model::Comparison,
+};
 
 /// What one branch found: that `relation` of `left` and `right` holds, or
 /// fails.
@@ -97,8 +99,9 @@ impl Walk<'_> {
                 }
                 Op::Constant { value } => self.constants[results[0].index()] = Some(value),
                 // A conversion keeps the number it converts: its class is a
-                // fit requirement, not a wrapping type.
-                Op::Convert { value } => {
+                // fit requirement, not a wrapping type. But a word keeps only
+                // the low word of a number wider than itself.
+                Op::Convert { value } if self.keeps(value, results[0]) => {
                     self.same[results[0].index()] = self.same[value.index()];
                     self.constants[results[0].index()] = self.constants[value.index()];
                 }
@@ -159,7 +162,7 @@ impl Walk<'_> {
             return;
         }
         for (&result, &value) in results.iter().zip(yielded) {
-            if self.program.class(value).fits(self.program.class(result)) {
+            if self.fits(value, result) {
                 self.same[result.index()] = self.same[value.index()];
             }
         }
@@ -167,6 +170,17 @@ impl Walk<'_> {
 
     /// Whether a branch enclosing the walk found `left` no less than
     /// `right`.
+    fn fits(&self, value: ValueId, result: ValueId) -> bool {
+        let class = self.program.class(result);
+        self.program.class(value).fits(class, self.program.word())
+    }
+
+    /// Whether `result`, converted from `value`, is the same number: it is
+    /// but where a word keeps the low word of a number wider than itself.
+    fn keeps(&self, value: ValueId, result: ValueId) -> bool {
+        self.program.class(result) != Class::Word || self.fits(value, result)
+    }
+
     fn no_less(&self, left: ValueId, right: ValueId) -> bool {
         let taken = self.constants[right.index()];
         self.found.iter().any(|found| {

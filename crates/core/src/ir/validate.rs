@@ -387,7 +387,7 @@ impl Checker<'_> {
 
     fn require(&self, value: ValueId, expected: Class) -> Result<(), String> {
         let actual = self.read(value)?;
-        if !actual.fits(expected) {
+        if !actual.fits(expected, self.program.word()) {
             return Err(format!("{actual:?} read as {expected:?}"));
         }
         Ok(())
@@ -640,6 +640,11 @@ impl Checker<'_> {
                 left,
                 right,
             } => self.shifted(left, right, results)?,
+            Op::Binary {
+                op: Binary::Div | Binary::Mod,
+                left,
+                right,
+            } => self.divided(left, right, results)?,
             Op::Binary { left, right, .. } => self.binary(left, right, results)?,
             Op::Shift { value, by, .. } => self.shift(value, by, results)?,
             Op::Float { float, operands } => self.float(float, operands, results)?,
@@ -662,7 +667,9 @@ impl Checker<'_> {
                 self.require(address, Class::Address)?;
                 // Even a byte load zero-extends to the width of a word.
                 let class = self.program.class(results[0]);
-                if matches!(class, Class::Bounded(_)) && class.fits(Class::Word) {
+                if matches!(class, Class::Bounded(_))
+                    && class.fits(Class::Word, self.program.word())
+                {
                     self.results(results, &[class])?;
                 } else {
                     self.results(results, &[Class::Word])?;
@@ -769,7 +776,7 @@ impl Checker<'_> {
 
     fn length(&self, len: ValueId) -> Result<(), String> {
         let class = self.read(len)?;
-        if class.fits(Class::Word) {
+        if class.fits(Class::Word, self.program.word()) {
             Ok(())
         } else {
             Err(format!("a buffer length must fit a word, not {class:?}"))
@@ -815,6 +822,24 @@ impl Checker<'_> {
         self.require(right, result_class)
     }
 
+    /// A quotient or a remainder held in a word reads all of both operands,
+    /// as a comparison does, so neither need fit the word.
+    fn divided(&self, left: ValueId, right: ValueId, results: &[ValueId]) -> Result<(), String> {
+        let [result] = results else {
+            return Err("binary operation must have one result".into());
+        };
+        if self.program.class(*result) != Class::Word {
+            return self.binary(left, right, results);
+        }
+        for operand in [left, right] {
+            let class = self.read(operand)?;
+            if !matches!(class, Class::Word | Class::Bounded(_)) {
+                return Err(format!("{class:?} divided in a word"));
+            }
+        }
+        Ok(())
+    }
+
     /// Monus operands can be wider than the result.
     fn monus(&self, left: ValueId, right: ValueId, results: &[ValueId]) -> Result<(), String> {
         let [result] = results else {
@@ -850,7 +875,11 @@ impl Checker<'_> {
             return Err("a float operation must have one result".into());
         };
         let pattern = Class::fixed(float.format.bits());
-        if !self.program.class(*result).fits(pattern) || !pattern.fits(self.program.class(*result))
+        if !self
+            .program
+            .class(*result)
+            .fits(pattern, self.program.word())
+            || !pattern.fits(self.program.class(*result), self.program.word())
         {
             return Err(format!(
                 "{float} must answer a pattern of {} bits",
@@ -885,7 +914,7 @@ impl Checker<'_> {
             low: 0,
             high: Some(u64::from(count.bits)),
         });
-        if !most.fits(self.program.class(*result)) {
+        if !most.fits(self.program.class(*result), self.program.word()) {
             return Err(format!("{count} must answer as many as {}", count.bits));
         }
         self.require(value, Class::fixed(count.bits))
@@ -945,7 +974,7 @@ impl Checker<'_> {
         }
         for (&field, &leaf) in fields.iter().zip(leaves) {
             let actual = self.read(field)?;
-            if !(actual == leaf || actual.fits(leaf)) {
+            if !(actual == leaf || actual.fits(leaf, self.program.word())) {
                 return Err(format!("{actual:?} stored as a leaf of {leaf:?}"));
             }
         }
@@ -985,7 +1014,9 @@ impl Checker<'_> {
         self.require(address, Class::Address)?;
         let actual = self.read(value)?;
         // Byte stores deliberately truncate words.
-        if !(actual.fits(Class::Word) || width == Width::Word && actual == Class::Address) {
+        if !(actual.fits(Class::Word, self.program.word())
+            || width == Width::Word && actual == Class::Address)
+        {
             return Err(format!("invalid stored class {actual:?}"));
         }
         Ok(())

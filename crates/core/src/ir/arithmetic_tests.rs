@@ -60,8 +60,11 @@ fn keeps_natural_and_word_constants_distinct() {
         b.ret(&[zero]);
     });
     assert_eq!(program.data(), magnitude.to_bytes_le());
-    assert!(!Class::Natural.fits(Class::Word));
-    assert!(!Class::Word.fits(Class::Natural), "promotion is explicit");
+    assert!(!Class::Natural.fits(Class::Word, WordWidth::new(64)));
+    assert!(
+        !Class::Word.fits(Class::Natural, WordWidth::new(64)),
+        "promotion is explicit"
+    );
     validate(&program).unwrap();
 }
 
@@ -255,6 +258,31 @@ fn joins_word_with_wider_number_at_the_wider() {
     }
     let word = WordWidth::new(64);
     assert_eq!(word.widest(Class::Word, Class::fixed(64)), Class::Word);
+}
+
+/// A word holds a bounded number no wider than itself, whatever the target:
+/// on a 16-bit word a 17-bit number is two words, on a 64-bit word every
+/// bounded number is one.
+#[test]
+fn word_holds_numbers_no_wider_than_itself() {
+    let zero = Class::Bounded(barb::Bounds::at(0));
+    for word_bits in [16, 32, 64] {
+        let word = WordWidth::new(word_bits);
+        for bits in [1, 8, 15, 16, 17, 31, 32, 33, 63, 64] {
+            assert_eq!(
+                Class::fixed(bits).fits(Class::Word, word),
+                bits <= word_bits,
+                "{bits} bits in a word of {word_bits}"
+            );
+        }
+        assert!(zero.fits(Class::Word, word));
+        assert!(!Class::Natural.fits(Class::Word, word));
+        assert!(!Class::Word.fits(Class::fixed(word_bits), word));
+        assert!(!Class::Address.fits(Class::Word, word));
+        // Between two bounded numbers the word says nothing.
+        assert!(Class::fixed(40).fits(Class::fixed(48), word));
+        assert!(!Class::fixed(48).fits(Class::fixed(40), word));
+    }
 }
 
 /// A word and a number wider than one reach a join, a comparison and a

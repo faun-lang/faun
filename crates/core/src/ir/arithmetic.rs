@@ -9,9 +9,6 @@ impl WordWidth {
     }
 
     /// The class of a slot or a join that receives either of two values.
-    ///
-    /// [`Class::fits`] knows no target and reads any bounded number as a
-    /// word, so a word beside a number wider than one is said here.
     pub(super) fn widest(self, a: Class, b: Class) -> Class {
         match (a, b) {
             (Class::Natural, _) | (_, Class::Natural) => Class::Natural,
@@ -56,20 +53,13 @@ impl WordWidth {
         }
     }
 
-    fn has_room(self, class: Class, value: Class) -> bool {
-        match (value, class) {
-            (Class::Bounded(value), Class::Word) => !self.is_wider(value),
-            _ => value.fits(class),
-        }
-    }
-
     /// A value read as `class`.
     ///
     /// One already narrow enough is read as it stands: a class is what a
     /// value can be, so anything that fits is already something this reads.
     /// Only a value that does not fit is converted.
     pub(super) fn at(self, b: &mut Builder, value: ValueId, class: Class) -> ValueId {
-        if self.has_room(class, b.class(value)) {
+        if b.class(value).fits(class, self) {
             value
         } else {
             b.convert(class, value)
@@ -99,7 +89,7 @@ impl WordWidth {
         // read all of both.
         let wraps = !matches!(op, Operation::Div | Operation::Mod)
             && [left, right].contains(&Class::Word)
-            && self.has_room(Class::Word, result);
+            && result.fits(Class::Word, self);
         match (op, self.room(left, right)) {
             (_, Class::Natural) => Class::Natural,
             _ if wraps => Class::Word,
@@ -132,7 +122,7 @@ impl WordWidth {
         // the tier above proved it can be, rather than what it needed room for.
         // Otherwise somewhere with the room, and narrowed after.
         let brought = self.brought(b, op, result, [left, right]);
-        let class = if self.has_room(result, brought) {
+        let class = if brought.fits(result, self) {
             result
         } else {
             self.room(result, brought)

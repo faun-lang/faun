@@ -1,7 +1,7 @@
 //! Splitting keeps what a program answers: each instruction on numbers wider
 //! than the word answers the same run a word at a time as it does whole.
 
-use super::BufferSlice;
+use super::{BufferSlice, WordWidth};
 use num_bigint::BigUint;
 
 use super::evaluate::{self, RejectHost};
@@ -200,7 +200,10 @@ fn preserves_arithmetic_after_word_splitting() {
 fn preserves_division_after_word_splitting() {
     let divisors = [7, 8, 12, 16, 24, 32, 40].map(Class::fixed);
     for a in [24, 48, 64].map(Class::fixed) {
-        for divisor in divisors.into_iter().filter(|divisor| divisor.fits(a)) {
+        for divisor in divisors
+            .into_iter()
+            .filter(|divisor| divisor.fits(a, WordWidth::NARROWEST))
+        {
             for op in [Binary::Div, Binary::Mod] {
                 let (p, test) = program(&[a, divisor], &[a], |b, args| {
                     vec![b.binary_at(a, op, args[0], args[1])]

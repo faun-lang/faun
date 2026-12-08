@@ -185,7 +185,7 @@ impl Lowering<'_> {
                 // What is counted is below the count's width, which facts
                 // proved before recognizing it, so reading it there takes
                 // nothing off.
-                let value = if b.class(args[0]).fits(Class::fixed(count.bits)) {
+                let value = if b.class(args[0]).fits(Class::fixed(count.bits), b.word()) {
                     args[0]
                 } else {
                     b.convert(Class::fixed(count.bits), args[0])
@@ -418,8 +418,7 @@ impl Lowering<'_> {
             .values();
         let (buffer, first, len) = (values[0], values[1], values[2]);
         let count = Self::scalar(locals, count);
-        if !matches!(b.class(count), Class::Natural) {
-            let count = met(b, count, Class::Word);
+        if b.class(count).fits(Class::Word, b.word()) {
             let rest = b.binary_at(Class::Word, Binary::Monus, len, count);
             let skipped = match start {
                 DroppedStart::Held => b.binary_at(Class::Word, Binary::Sub, len, rest),
@@ -564,8 +563,22 @@ impl Lowering<'_> {
         {
             return met(b, count, Class::Word);
         }
-        // The lesser is no more than `len`, so a word has room for it where
-        // `count` is a number wider than one.
+        let word = b.word();
+        if let Class::Bounded(_) = b.class(count)
+            && !b.class(count).fits(Class::Word, word)
+        {
+            let more = word.compare(b, Relation::Less, len, count);
+            return b.if_(
+                more,
+                &[Class::Word],
+                |b| b.yield_(&[len]),
+                // No more than `len` here, so its low word is all of it.
+                |b| {
+                    let count = b.convert(Class::Word, count);
+                    b.yield_(&[count]);
+                },
+            )[0];
+        }
         let class = if b.class(count) == Class::Natural {
             Class::Natural
         } else {
@@ -643,7 +656,7 @@ impl Lowering<'_> {
             let value = *results.first().expect("a result where a type carries one");
             LoweredValue::One(if result_class == Some(Class::Word) {
                 value
-            } else if result_class.is_some_and(|result_class| !result_class.fits(class)) {
+            } else if result_class.is_some_and(|result_class| !result_class.fits(class, b.word())) {
                 b.convert(class, value)
             } else {
                 value
