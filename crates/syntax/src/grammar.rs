@@ -619,8 +619,7 @@ impl Parser<'_> {
     /// result where none holds.
     fn guards(&mut self, case: Case) -> Parsed<Results> {
         let mark = self.stacks.guarded.len();
-        while self.advance_to_condition() {
-            self.bump();
+        while self.eat(Kind::KwIf).is_some() {
             let condition = self.condition()?;
             let result = self.guarded_result(case)?;
             self.stacks.guarded.push(Guarded { condition, result });
@@ -635,15 +634,6 @@ impl Parser<'_> {
             guarded: finish(&mut self.tree, &mut self.stacks.guarded, mark),
             otherwise,
         })
-    }
-
-    /// Passes a newline only where `if` follows it. No pattern begins with
-    /// `if`, and a value is not finished before its `else`.
-    fn advance_to_condition(&mut self) -> bool {
-        if self.peek() == Kind::Newline && self.tokens[self.at + 1].kind == Kind::KwIf {
-            self.bump();
-        }
-        self.peek() == Kind::KwIf
     }
 
     fn condition(&mut self) -> Parsed<ExprId> {
@@ -1701,8 +1691,7 @@ impl Parser<'_> {
     /// Each further condition is an `if` in the place of the `else` before it.
     fn choice_from(&mut self, first: Token, keyword: Token, condition: ExprId) -> Parsed<ExprId> {
         let yes = self.guarded_result(Case::Value)?;
-        if self.advance_to_condition() {
-            let next = self.bump();
+        if let Some(next) = self.eat(Kind::KwIf) {
             let next_condition = self.condition()?;
             let no = self.choice_from(first, next, next_condition)?;
             return Ok(self.choice(keyword, condition, yes, no));
@@ -1774,6 +1763,7 @@ impl Parser<'_> {
         let open = self.bump();
         let first = self.statement()?;
         match self.peek() {
+            Kind::KwIf if matches!(first, Written::If { .. }) => self.lines_from(open, first),
             Kind::Comma => {
                 let first = value_of(&self.tree, first, "this tuple")
                     .map_err(|error| error.help("write it on its own line, above the tuple"))?;
@@ -1891,9 +1881,10 @@ impl Parser<'_> {
     fn lines_from(&mut self, open: Token, first: Written) -> Parsed<ExprId> {
         let mark = self.stacks.statements.len();
         self.stacks.statements.push(first);
-        while self.eat(Kind::Newline).is_some() {
-            let statement = self.statement()?;
-            self.stacks.statements.push(statement);
+        let mut last = first;
+        while self.begins_line(last) {
+            last = self.statement()?;
+            self.stacks.statements.push(last);
         }
         // A clause's `->` and a signature's `:` never appear inside a block,
         // so this block was never closed and ran into the next item.
@@ -1906,6 +1897,13 @@ impl Parser<'_> {
             lines::statements(&mut self.tree, &self.stacks.statements[mark..], self.source)?;
         self.stacks.statements.truncate(mark);
         Ok(self.add(open.span().through(close.span()), ExprKind::Block(lines)))
+    }
+
+    /// The lexer writes no line end before a line beginning `if` that follows
+    /// an `if` with no `else`.
+    fn begins_line(&mut self, before: Written) -> bool {
+        self.eat(Kind::Newline).is_some()
+            || matches!(before, Written::If { .. }) && self.peek() == Kind::KwIf
     }
 
     fn string(&mut self) -> Parsed<ExprId> {
