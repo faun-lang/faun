@@ -55,6 +55,10 @@ pub(super) struct Types {
 }
 
 impl Types {
+    pub(super) fn get(&self, ty: super::TypeId) -> Option<&super::Type> {
+        self.pool.get(ty)
+    }
+
     pub(super) fn declare(&mut self, name: &str, holds: super::Holds) -> super::TypeId {
         std::rc::Rc::make_mut(&mut self.pool).push(super::Type {
             name: name.into(),

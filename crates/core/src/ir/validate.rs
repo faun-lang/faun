@@ -57,7 +57,7 @@ pub fn validate(program: &Program) -> Result<(), String> {
             .function(function)
             .map_err(|error| format!("{} {error}", program.name(function.name)))?;
     }
-    Ok(())
+    super::types::check(program)
 }
 
 fn slice<T>(pool: &[T], range: Range) -> Result<&[T], String> {

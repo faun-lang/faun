@@ -99,6 +99,7 @@ mod split;
 mod statics;
 mod steady;
 mod steady_words;
+mod types;
 mod uniqueness;
 mod validate;
 mod word_comparisons;
@@ -194,6 +195,8 @@ mod steady_tests;
 mod test_support;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod types_tests;
 #[cfg(test)]
 mod validation_tests;
 #[cfg(test)]
