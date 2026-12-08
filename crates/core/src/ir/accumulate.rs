@@ -171,7 +171,7 @@ impl Plan {
         ops: &[(&Op, &[ValueId])],
         value: ValueId,
     ) -> Option<Vec<ValueId>> {
-        let mut answer = ops[0].1[0];
+        let mut answer = *ops[0].1.first()?;
         let mut with = Vec::new();
         for &(op, results) in &ops[1..] {
             let mut read = Vec::new();
@@ -180,7 +180,8 @@ impl Plan {
                 is_pure(source, op).then_some(())?;
                 continue;
             }
-            (uses[answer.index()] == 1 && self.holds(source.class(results[0]))).then_some(())?;
+            let &next = results.first()?;
+            (uses[answer.index()] == 1 && self.holds(source.class(next))).then_some(())?;
             match *op {
                 Op::Convert { .. } => {}
                 Op::Binary { op, left, right } if is_unordered(op) => {
@@ -188,7 +189,7 @@ impl Plan {
                 }
                 _ => return None,
             }
-            answer = results[0];
+            answer = next;
         }
         (answer == value && uses[answer.index()] == 1).then_some(with)
     }
@@ -584,5 +585,64 @@ fn is_pure(source: &Program, op: &Op) -> bool {
             ..
         } => answers(then_region) && answers(else_region),
         _ => pure(op),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skips_self_call_with_no_results() {
+        let (mut program, _) = Program::new("main");
+        let recurse = program.declare("recurse", &[Class::Natural], &[]);
+        program.define(recurse, |b, params| {
+            b.call(recurse, params);
+            b.ret(&[]);
+        });
+        let body = program.function(recurse).body().unwrap();
+        let plan = Plan {
+            function: recurse,
+            body,
+            looped: None,
+            operation: Binary::Add,
+            result: Class::Natural,
+            total: Class::Natural,
+        };
+        let ops: Vec<_> = program.walk(body).collect();
+        let param = program.values(program.region(body).params)[0];
+
+        assert_eq!(
+            plan.combined(&program, &program.use_counts(), &ops, param),
+            None
+        );
+    }
+
+    #[test]
+    fn skips_recursive_result_read_by_resultless_branch() {
+        let (mut program, entry) = Program::new("main");
+        program.define(entry, |b, _| {
+            let zero = b.constant(Class::Word, 0);
+            b.ret(&[zero]);
+        });
+        let class = Class::fixed(1);
+        let recurse = program.declare("recurse", &[Class::Word], &[class]);
+        program.define(recurse, |b, params| {
+            let result = b.call_one(recurse, params);
+            b.if_(
+                params[0],
+                &[],
+                |b| {
+                    b.keep(result);
+                    b.yield_(&[]);
+                },
+                |b| b.yield_(&[]),
+            );
+            let zero = b.constant(class, 0);
+            b.ret(&[zero]);
+        });
+
+        super::super::validate(&program).unwrap();
+        assert_eq!(accumulate(&program).render(), program.render());
     }
 }

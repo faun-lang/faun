@@ -705,6 +705,24 @@ impl<H: Host> Machine<'_, H> {
         };
         self.class(*id)
     }
+    /// A monus can have wider operands than its result, and a shift's
+    /// count need not have the value's class.
+    fn operands_fit(
+        &self,
+        op: Binary,
+        class: Class,
+        left: &Number,
+        right: &Number,
+    ) -> Result<(), Error> {
+        match op {
+            Binary::Monus => Ok(()),
+            Binary::ShiftUp | Binary::ShiftDown => self.fit(class, left),
+            _ => {
+                self.fit(class, left)?;
+                self.fit(class, right)
+            }
+        }
+    }
 
     fn binary(
         &self,
@@ -713,11 +731,7 @@ impl<H: Host> Machine<'_, H> {
         left: Number,
         right: &Number,
     ) -> Result<Number, Error> {
-        // A monus can have wider operands than its result.
-        if op != Binary::Monus {
-            self.fit(class, &left)?;
-            self.fit(class, right)?;
-        }
+        self.operands_fit(op, class, &left, right)?;
         let value = match op {
             Binary::Add => left.add(right),
             Binary::Mul => self.multiply(class, &left, right)?,
