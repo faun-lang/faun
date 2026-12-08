@@ -1,0 +1,25 @@
+# With Barb's schedule skipped, main passing map2 a list of one was
+# dropped from what map2 is passed, so map2 answered an empty list: the
+# last walk of the range analysis ran out of walks apart a pass had.
+package {}
+
+import std.host {Host}
+import std {Succ}
+
+h0([]) -> List.range(1).map(|x36| U32.wrap(0)).map2(List.range(2).map(|x37| 0), |x38, x39| 0)
+h0([h2, *t3]) -> h0(t3)
+h1(0, a44) -> a44
+h1(Succ(k41), a42) -> h1(k41, List.range(1).map(|x43| U32.wrap(0)).len())
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  v146 = (n is (
+    19 if False then 0
+    m147 then h1(3, 0)
+  ))
+  v170 = h1(9, 0)
+  v183 = (h0([]).map2(List.range(n).map(|x185| [5]).get(0).ok_or([]), |x187, x188| 0))
+  p3 = v183
+  host.println!("${p3}")
+  host.exit!(0)
+)

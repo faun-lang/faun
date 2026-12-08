@@ -777,3 +777,99 @@ fn stops_when_out_of_walks() {
         Err(NotSettled)
     );
 }
+
+/// `count(n, code)`, definition `at`: the code when `n` is zero, and else
+/// the count of the rest with one more code. The sum is definition 3.
+fn counter(terms: &mut Terms, at: usize) -> Function {
+    // Values: 0 the count, 1 the code; the step arm binds 2 the rest,
+    // then 3 one, 4 the code and one.
+    let empty = terms.term(Kind::Copy(1));
+    let one = terms.constant(1);
+    let more = terms.call(3, vec![1, 3], Some(Operation::Add));
+    let again = terms.call(at, vec![2, 4], None);
+    let body = Block {
+        statements: Vec::new(),
+        tail: terms.term(Kind::Match {
+            on: 0,
+            arms: vec![
+                Arm {
+                    ctor: 0,
+                    test: Test::Empty,
+                    fields: Vec::new(),
+                    body: Block {
+                        statements: Vec::new(),
+                        tail: empty,
+                    },
+                },
+                Arm {
+                    ctor: 1,
+                    test: Test::Step(0),
+                    fields: vec![FieldBinding {
+                        site: 2,
+                        field: Field::Rest,
+                    }],
+                    body: Block {
+                        statements: statements(vec![one, more], 3),
+                        tail: again,
+                    },
+                },
+            ],
+            implications: MatchImplications::Ignore,
+        }),
+    };
+    Function {
+        counts: vec![true, true],
+        entry_inputs: None,
+        evaluation: Evaluation::Body(body),
+    }
+}
+
+/// Four counts from sixteen use up the walks apart of the last walk, which
+/// reads none from a cache, where each pass walked them once. The count
+/// from three then answers the general count's code, not three, and the
+/// second counter, walked apart from three in every pass, is passed that.
+#[test]
+fn holds_calls_the_last_walk_joins() {
+    let mut terms = Terms(0);
+    // Values: 0 up to 2^40, 1 sixteen, 2 zero, 3 to 6 its counts,
+    // 7 the count of 0, 8 three, 9 its count, 10 the second count of that.
+    let mut main = vec![terms.constant(16), terms.constant(0)];
+    main.extend((0..4).map(|_| terms.call(1, vec![1, 2], None)));
+    main.push(terms.call(1, vec![0, 2], None));
+    main.push(terms.constant(3));
+    main.push(terms.call(1, vec![8, 2], None));
+    let passed = terms.call(2, vec![9, 2], None);
+    let tail = terms.term(Kind::Copy(10));
+    let main = Block {
+        statements: statements(main.into_iter().chain([passed]).collect(), 1),
+        tail,
+    };
+    let first = counter(&mut terms, 1);
+    let second = counter(&mut terms, 2);
+    let program = Numeric {
+        functions: vec![
+            Function {
+                counts: vec![true],
+                entry_inputs: Some(vec![Bounds {
+                    low: 0,
+                    high: Some(1 << 40),
+                }]),
+                evaluation: Evaluation::Body(main),
+            },
+            first,
+            second,
+            Function {
+                counts: vec![true, true],
+                entry_inputs: None,
+                evaluation: Evaluation::Operation(Operation::Add, ComparisonTags { yes: 1, no: 0 }),
+            },
+        ],
+        terms: terms.0,
+        ..Numeric::default()
+    };
+    let solution = solve::<Octagon>(&program);
+    let passed = solution.parameter_bounds[2]
+        .clone()
+        .expect("the second counter is called");
+    assert!(Bounds::at(3).within(passed[0]), "{passed:?}");
+}

@@ -48,6 +48,10 @@ const SPECIALIZATION_BUDGET: usize = 64;
 /// Specialized narrowing starts from the bounds found without specialization.
 const SPECIALIZATION_PASSES: usize = 3;
 
+/// Passes after those, each holding what the last held and what it found,
+/// until one finds nothing more.
+const JOINED_PASSES: usize = 8;
+
 /// Joining a known bound replaces this sentinel.
 const UNSAID: Bound = -INFINITE;
 
@@ -82,14 +86,9 @@ struct NotSettled;
 
 /// [`solve`], widening every bound that grows after `walks` walks, and
 /// stopping [`WIDENED_WALKS`] times as many after that.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the narrowing and the walk reading what was passed, in order"
-)]
 fn solve_within<D: Domain>(numeric: &Numeric, walks: usize) -> Result<Solution, NotSettled> {
     let plan = Plan::<D>::new(numeric);
     let mut stored = Propagation::<D>::start(numeric);
-    let count = numeric.functions.len();
     stored.grown.patience = walks;
     climb(numeric, &plan, &mut stored)?;
 
@@ -103,35 +102,105 @@ fn solve_within<D: Domain>(numeric: &Numeric, walks: usize) -> Result<Solution, 
         }
         stored = next;
     }
+    if let Some(specialized) = specialized(numeric, &plan, &stored)
+        && let Some(solution) = finished(numeric, &plan, specialized, LastWalk::Checked)
+    {
+        return Ok(solution);
+    }
+    Ok(finished(numeric, &plan, stored, LastWalk::Trusted).expect("a trusted walk is kept"))
+}
+
+/// Whether [`finished`] checks the last walk against what it read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LastWalk {
+    Checked,
+    /// Narrowing is not checked: where it has not settled, its last walk
+    /// too can pass a callee more than the entry holds.
+    Trusted,
+}
+
+/// `general` made tighter by walking small counted calls apart, where that
+/// settles. Unsettled, a call walked apart in one pass and joined in the
+/// next is in neither the callee's entry nor its walks apart, so passes go
+/// on holding what each found until one finds nothing new.
+fn specialized<D: Domain>(
+    numeric: &Numeric,
+    plan: &Plan<D>,
+    general: &Propagation<D>,
+) -> Option<Propagation<D>> {
     // Specialization starts from stable bounds because its tighter results
     // can take many passes to propagate.
+    let mut stored = general.clone();
     stored.phase = Phase::Specializing;
     for _ in 0..SPECIALIZATION_PASSES {
-        let next = narrowed(numeric, &plan, &stored);
+        let next = narrowed(numeric, plan, &stored);
         if next == stored {
-            break;
+            return Some(stored);
         }
         stored = next;
     }
+    for _ in 0..JOINED_PASSES {
+        let next = narrowed(numeric, plan, &stored);
+        if !stored.join(&next) {
+            return Some(stored);
+        }
+    }
+    None
+}
 
+/// The solution `stored` gives, read by walking every definition once more,
+/// or nothing where that walk is checked and passes a callee what its entry
+/// does not hold or builds what a slot does not: the last walk reads no
+/// walk apart from a cache, so it can run out of walks apart where a pass
+/// did not.
+fn finished<D: Domain>(
+    numeric: &Numeric,
+    plan: &Plan<D>,
+    stored: Propagation<D>,
+    last: LastWalk,
+) -> Option<Solution> {
     let mut arguments = vec![Vec::new(); numeric.terms];
     let (mut terms, mut matched) = (
         vec![Bounds::NOTHING; numeric.terms],
         vec![Bounds::NOTHING; numeric.terms],
     );
     let mut apart = Vec::new();
-    for at in 0..count {
+    for at in 0..numeric.functions.len() {
         if let Some(WalkResult { found, .. }) = walk(
             numeric,
-            &plan,
+            plan,
             &stored,
             at,
             TermBounds::new(&mut terms, &mut matched),
             Some(&mut arguments),
         ) {
-            apart.extend(flattened(found).apart);
+            let found = flattened(found);
+            if last == LastWalk::Checked && !stored.holds(&found) {
+                return None;
+            }
+            apart.extend(found.apart);
         }
     }
+    let (parameter_bounds, result_bounds) = summaries(plan, &stored, apart);
+    Some(Solution {
+        terms: stored.terms,
+        matched: stored.matched,
+        arguments,
+        parameter_bounds,
+        result_bounds,
+        slots: stored.fields,
+        #[cfg(test)]
+        walks: plan.walks.take(),
+    })
+}
+
+/// What each definition is passed and answers: its general entry and
+/// result, and each walk apart.
+fn summaries<D: Domain>(
+    plan: &Plan<D>,
+    stored: &Propagation<D>,
+    apart: Vec<SpecializedCall>,
+) -> (Vec<Option<Vec<Bounds>>>, Vec<Option<Bounds>>) {
     let mut parameter_bounds: Vec<Option<Vec<Bounds>>> = stored
         .entries
         .iter()
@@ -143,8 +212,7 @@ fn solve_within<D: Domain>(numeric: &Numeric, walks: usize) -> Result<Solution, 
             })
         })
         .collect();
-    let mut result_bounds = stored.results;
-    // Function summaries must include specialized calls and the general entry.
+    let mut result_bounds = stored.results.clone();
     for SpecializedCall {
         callee: at,
         arguments: taken,
@@ -157,16 +225,7 @@ fn solve_within<D: Domain>(numeric: &Numeric, walks: usize) -> Result<Solution, 
         });
         result_bounds[at] = Some(result_bounds[at].map_or(computed, |stored| stored.or(computed)));
     }
-    Ok(Solution {
-        terms: stored.terms,
-        matched: stored.matched,
-        arguments,
-        parameter_bounds,
-        result_bounds,
-        slots: stored.fields,
-        #[cfg(test)]
-        walks: plan.walks.into_inner(),
-    })
+    (parameter_bounds, result_bounds)
 }
 
 /// Walk every definition until nothing it reads grows, recursive call
@@ -828,6 +887,29 @@ impl Entry {
         }
     }
 
+    /// Widen to hold every call `other` holds. Answers whether anything
+    /// grew.
+    fn join(&mut self, other: &Self) -> bool {
+        let mut grew = false;
+        for (stored, &found) in self.values.iter_mut().zip(&other.values) {
+            if let Some(found) = found {
+                grew |= settle(stored, found, None);
+            }
+        }
+        for (stored, found) in self.records.iter_mut().zip(&other.records) {
+            grew |= stored.join(found);
+        }
+        // A larger bound on a difference or sum relates less; an unsaid one
+        // is the least.
+        for (stored, &found) in self.relations.iter_mut().zip(&other.relations) {
+            if found > *stored {
+                *stored = found;
+                grew = true;
+            }
+        }
+        grew
+    }
+
     fn relation(&self, from: usize, to: usize) -> Bound {
         self.relations[from * self.side + to]
     }
@@ -900,7 +982,7 @@ struct CallInputs<D> {
 }
 
 /// What the walk has evaluated so far.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Propagation<D> {
     entries: Vec<Entry>,
     results: Vec<Option<Bounds>>,
@@ -1127,6 +1209,44 @@ impl<D: Domain> Propagation<D> {
             phase: Phase::Widening,
             marker: std::marker::PhantomData,
         }
+    }
+
+    /// Widen to hold everything `other` holds. Answers whether anything
+    /// grew.
+    fn join(&mut self, other: &Self) -> bool {
+        let mut grew = false;
+        for (stored, found) in self.entries.iter_mut().zip(&other.entries) {
+            grew |= stored.join(found);
+        }
+        let held = self.results.iter_mut().chain(&mut self.fields);
+        for (stored, &found) in held.zip(other.results.iter().chain(&other.fields)) {
+            if let Some(found) = found {
+                grew |= settle(stored, found, None);
+            }
+        }
+        for (stored, found) in self.result_shape.iter_mut().zip(&other.result_shape) {
+            grew |= stored.join(found);
+        }
+        let terms = self.terms.iter_mut().chain(&mut self.matched);
+        for (stored, &found) in terms.zip(other.terms.iter().chain(&other.matched)) {
+            let joined = stored.or(found);
+            grew |= joined != *stored;
+            *stored = joined;
+        }
+        grew
+    }
+
+    /// Whether everything `found` passes and builds is held already.
+    fn holds(&self, found: &Found<D>) -> bool {
+        let passed = found.calls.iter().all(|call| {
+            let mut entry = self.entries[call.callee].clone();
+            !entry.merge_inputs(&call.inputs, None)
+        });
+        let built = found.built.iter().all(|built| {
+            let mut held = self.fields[built.slot];
+            !settle(&mut held, built.bounds, None)
+        });
+        passed && built
     }
 
     /// Take in what one walk found, answering which definitions to walk
