@@ -10,6 +10,7 @@ use crate::platform::memory::MemoryRoutine;
 use num_bigint::BigUint;
 use number::Number;
 use stack::Stack;
+use std::collections::BTreeMap;
 use system_memory::SystemMemory;
 
 mod block;
@@ -68,6 +69,8 @@ pub enum Outcome {
 pub struct Evaluation {
     pub outcome: Outcome,
     pub globals: Vec<u8>,
+    /// What each mapping left at the end holds, by where it lies.
+    pub mappings: BTreeMap<u64, Vec<u8>>,
     pub fuel_remaining: u64,
     pub counts: Counts,
 }
@@ -690,6 +693,7 @@ impl<H: Host> Machine<'_, H> {
         Evaluation {
             outcome,
             globals: self.memory.globals,
+            mappings: self.memory.system.into_mappings(),
             fuel_remaining: self.config.fuel,
             counts: self.counts,
         }

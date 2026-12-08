@@ -79,7 +79,8 @@ pub fn legalize(source: &Program, config: Config) -> Result<Program, String> {
         .run_sizes
         .as_ref()
         .map(|_| output.declare("cell.sweep", &[], &[Class::Word]));
-    let library = natural::append(&mut output, config, needs, cells.size_word(), sweep)?;
+    let runtime = mapped_where_buffers(source, config);
+    let library = natural::append(&mut output, runtime, needs, cells.size_word(), sweep)?;
     let runs = sweep.map(|sweep| cells.runs(&mut output, &library, sweep, config.word_bits));
     let planned = cells.lay_out(source, &mut output, config.word_bits, runs)?;
     let pass = prepare_pass(source, &mut output, config, library, divisors, planned)?;
@@ -182,6 +183,17 @@ struct InputStorage {
     capacity: u64,
     data: DataId,
     bounds: BTreeMap<ValueId, u64>,
+}
+
+/// Only a sequence's buffer is ever as large as a mapping.
+fn mapped_where_buffers(source: &Program, config: Config) -> Config {
+    if has_class(source, |class| matches!(class, Class::Buffer(_))) {
+        return config;
+    }
+    Config {
+        heap: config.heap.unmapped(),
+        ..config
+    }
 }
 
 fn input_storage(

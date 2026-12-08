@@ -12,6 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use faun_core::ir::Program;
+use faun_core::ir::natural::Heap;
 use faun_core::targets::{SymbolTable, Target, write_image};
 use faun_x86_64::{FramePointers, Options};
 use system::{Linux, SignalStack};
@@ -30,6 +31,13 @@ impl Target for X86_64Linux {
 
     fn provides(&self, routine: &str) -> bool {
         faun_x86_64::performs(routine) || system::number(routine).is_some()
+    }
+
+    /// A large block is a mapping of its own, grown by `mremap`.
+    fn heap(&self) -> Heap {
+        Heap::Mapped {
+            first_bytes: 64 * 1024,
+        }
     }
 
     /// A process is given the low 47 bits of address.

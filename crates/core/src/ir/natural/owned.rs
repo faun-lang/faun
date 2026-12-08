@@ -149,6 +149,7 @@ pub(super) fn allocator(
         allocate: declare(p, "nat.allocate", &[W], &[A]),
         search: Allocator::search(p, classes, arena.cells),
         rover: None,
+        mapped: None,
     };
     Ok(allocator.define(p, arena, classes, found))
 }

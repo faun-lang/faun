@@ -45,16 +45,48 @@ the fuzzer's comparison.
 - **The 6502 and the MKR WiFi 1010** own a fixed heap and provide none of
   these.
 
+## Large blocks
+
+On x86-64 Linux a block of 128 KiB or more is a mapping of its own. It is
+mapped when asked for, grows by `remap`, and is unmapped by its last
+release. No block in the heap is ever that large: a request within a
+smallest block of it is mapped too, and a block in the heap is not grown
+past it. So a block's size alone says whether it is mapped, and the
+release of a small block runs no new instruction. A program with no
+sequence never asks for a block that large, and maps nothing.
+
 ## Rationale
+
+### Why map a large block alone?
+
+In a heap, a buffer that doubles leaves its old copy behind: the next copy
+is larger than the hole, so the hole is never reused, and its pages stay
+resident. Mapped alone, a buffer grows by moving pages, and its copies are
+given back. Reading 100 MiB whole held 298 MiB and ran 191 million
+instructions; it holds 103 MiB and runs 66 million. Across the ratchet,
+memory fell by 5% on geometric mean, by half for the programs that read
+their input whole.
+
+### Why 128 KiB?
+
+64, 128 and 256 KiB were measured on the ratchet's programs, the Goose set
+and the tiny programs. Memory and instructions differed by a few percent
+between them; system calls did not. Sorting 150,000 lines made 421 calls at
+64 KiB, 234 at 128 and 127 at 256, for 8.7, 9.2 and 10.2 MiB. 128 KiB is
+the middle. A mapping's pages are faulted in afresh each time, where the
+heap would reuse warm ones, which the ratchet's count of instructions does
+not see.
 
 ### Why these routines and not reserve and commit?
 
 Reserving address space and committing it later is how Windows works, and
 macOS can do the same with `PROT_NONE` and `mprotect`. On Linux memory is
-committed only when touched, so a reservation buys nothing there but a
-range of addresses, and it counts against the limit a process may map.
-Moving the end of a heap and resizing a mapping say what the runtime
-needs, and each target does them in its own way.
+committed only when touched, so a reservation buys a range of addresses
+that no other mapping can take, and it counts against an address-space
+limit (`ulimit -v`). Moving the end of a heap and resizing a mapping say
+what the runtime needs, and each target does them in its own way. Whether
+Linux's heap should grow by `brk` or within a reservation, as Windows and
+macOS will, is still open.
 
 ### Why no routine to drop a block's pages and keep its addresses?
 

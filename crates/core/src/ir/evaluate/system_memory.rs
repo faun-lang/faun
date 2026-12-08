@@ -46,6 +46,10 @@ impl SystemMemory {
         }
     }
 
+    pub(super) fn into_mappings(self) -> BTreeMap<u64, Vec<u8>> {
+        self.mappings
+    }
+
     pub(super) const fn holds(&self, address: u64) -> bool {
         address >= self.base
     }

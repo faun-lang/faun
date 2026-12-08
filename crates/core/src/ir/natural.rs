@@ -17,6 +17,7 @@
 mod runs;
 
 mod heap;
+mod large;
 #[cfg(any(test, feature = "test-support"))]
 pub use heap::live_objects;
 use heap::{
@@ -53,6 +54,7 @@ use super::{
     Binary, Builder, Class, DataId, Direction, FunctionId, Offset, Program, Relation, ValueId,
     Width,
 };
+use large::Mapped;
 use runs::Runs;
 pub use runs::{DIGIT_RUNS, Run};
 
@@ -62,6 +64,9 @@ pub enum Heap {
     /// Whatever runs the program gives it more through `grow`, at least
     /// `first_bytes` the first time.
     Requested { first_bytes: usize },
+    /// As [`Self::Requested`], and a block too large for the heap is a
+    /// mapping of its own, through the target's `map`, `unmap` and `remap`.
+    Mapped { first_bytes: usize },
     /// Nothing else uses the memory the image leaves, so the target knows
     /// where it is: `heap_start` and `heap_bytes` say.
     Owned,
@@ -71,7 +76,17 @@ pub enum Heap {
 
 impl Heap {
     pub(super) const fn is_requested(self) -> bool {
-        matches!(self, Self::Requested { .. })
+        matches!(self, Self::Requested { .. } | Self::Mapped { .. })
+    }
+
+    /// The heap without mappings, for a program that never asks for a block
+    /// as large as one.
+    #[must_use]
+    pub const fn unmapped(self) -> Self {
+        match self {
+            Self::Mapped { first_bytes } => Self::Requested { first_bytes },
+            other => other,
+        }
     }
 }
 
@@ -737,7 +752,7 @@ impl Config {
         let bytes = usize::from(self.word_bits / 8);
         let max = u64::MAX >> (64 - self.word_bits);
         let heap_bytes = match self.heap {
-            Heap::Requested { first_bytes } => first_bytes,
+            Heap::Requested { first_bytes } | Heap::Mapped { first_bytes } => first_bytes,
             Heap::Globals { bytes } => bytes,
             Heap::Owned => return Ok((bytes, max)),
         };
@@ -899,11 +914,14 @@ pub(super) fn append(
     let classes = config
         .size_classes
         .then(|| SizeClasses::append(program, word, max, sizes, config.heap, sweep));
-    let CountRoutines {
-        retain,
-        release,
-        fail,
-    } = claims(program, max, classes, sizes);
+    let (
+        CountRoutines {
+            retain,
+            release,
+            fail,
+        },
+        mapped,
+    ) = claims(program, config, classes, sizes);
     let mut library = Library {
         retain,
         release,
@@ -941,11 +959,12 @@ pub(super) fn append(
             fail,
             cells,
         };
-        let allocator = if let Heap::Requested { first_bytes } = config.heap {
-            growing(program, first_bytes, arena, classes)
-        } else {
-            allocator(program, config.heap, arena, classes)?
-        };
+        let allocator =
+            if let Heap::Requested { first_bytes } | Heap::Mapped { first_bytes } = config.heap {
+                growing(program, first_bytes, arena, classes, mapped)
+            } else {
+                allocator(program, config.heap, arena, classes)?
+            };
         library.rover = allocator.rover;
         let alloc = allocator.allocate;
         if needs.contains(Helper::Allocate) {
@@ -973,7 +992,7 @@ pub(super) fn append(
         // space
         // when the heap grows.
         let most = match config.heap {
-            Heap::Requested { .. } | Heap::Owned => max / 4,
+            Heap::Requested { .. } | Heap::Mapped { .. } | Heap::Owned => max / 4,
             Heap::Globals { bytes } => size64(bytes - 3 * word),
         } / size64(word);
         let digits = digits_allocation(program, alloc, fail, word, most);
@@ -1139,18 +1158,22 @@ fn unless_small(program: &mut Program, name: &str, count: FunctionId) -> Functio
     f
 }
 
+/// Where large blocks are mapped, the last release unmaps one.
 fn claims(
     program: &mut Program,
-    max: u64,
+    config: Config,
     classes: Option<SizeClasses>,
     sizes: SizeWord,
-) -> CountRoutines {
+) -> (CountRoutines, Option<Mapped>) {
+    let max = u64::MAX >> (64 - config.word_bits);
     let exit = program.external("exit!", &[W], super::Returns::Never);
     let fail = program.declare_never("nat.fail", &[]);
     program.define(fail, |b, _| {
         let status = number(b, 2);
         b.call(exit, &[status]);
     });
+    let mapped = matches!(config.heap, Heap::Mapped { .. })
+        .then(|| Mapped::append(program, u64::from(config.word_bits / 8), max, fail));
     let retain = declare(program, "nat.retain", &[A], &[A]);
     let release = declare(program, "nat.release", &[A], &[]);
     let routines = CountRoutines {
@@ -1158,8 +1181,8 @@ fn claims(
         release,
         fail,
     };
-    counting(program, routines, max, classes, sizes);
-    routines
+    counting(program, routines, max, classes, sizes, mapped);
+    (routines, mapped)
 }
 
 #[derive(Clone, Copy)]
