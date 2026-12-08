@@ -41,6 +41,27 @@ fn program_ends_where_argument_is_not_text() {
     }
 }
 
+/// The bytes reported are an argument's, though another list of bytes in the
+/// program holds a rotation, which Barb's ranges bound wider than a byte.
+#[test]
+fn program_ends_where_argument_is_not_text_beside_rotated_bytes() {
+    for target in TARGETS {
+        let ended = run_with_invalid(
+            target,
+            r#"main!(host) -> (
+              turned = U8.wrap(65).rotate_left(host.argument_count * 8)
+              _ = host.stdout.write!([turned])
+              host.println!("${host.args.len()}")
+              host.exit!(0)
+            )"#,
+        );
+        assert_eq!(ended.status.code(), Some(1), "{target}");
+        assert_eq!(ended.stdout, b"A", "{target}");
+        let said = b"error: this argument is not valid UTF-8: b\xFFd\n";
+        assert_eq!(ended.stderr, said, "{target}");
+    }
+}
+
 /// `run!` passes the app its arguments whether or not it reads them.
 #[test]
 fn unread_argument_need_not_be_text() {

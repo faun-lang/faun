@@ -1,8 +1,8 @@
 use super::{
     COUNTED, Carried, Class, FLAT_LEAVES, HostArgument, NamedParameter, Parameter, Routine,
     Routines, SEQUENCE_LEAVES, Storage, TAGGED_LEAVES, append_range, byte_element, byte_shaped,
-    classes, describe_host_arguments, describe_parameters, is_intrinsic, leaf_names, peeled,
-    sequence_run, tagged, uninhabited, width,
+    classes, declared_bounds, describe_host_arguments, describe_parameters, is_intrinsic,
+    leaf_names, peeled, sequence_run, tagged, uninhabited, width,
 };
 
 pub(super) struct Signature {
@@ -611,7 +611,11 @@ pub(super) fn field_carried(
     at: usize,
 ) -> Option<Carried> {
     let ty = program.fields(ctor)[at];
-    let bounds = facts.field_bounds(program, ctor, at);
+    // The ranges can be wider than the type, as for a rotation's sum of its
+    // two halves, and a list of bytes must still be held a byte to an element.
+    let bounds = facts
+        .field_bounds(program, ctor, at)
+        .and(declared_bounds(program, ty));
     match carries[ty.index()] {
         Storage::Cell => Some(Carried::One(Class::Cell)),
         Storage::Scalar if bounds.width().is_none() && tagged(program, ty) => {

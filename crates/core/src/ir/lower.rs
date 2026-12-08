@@ -24,6 +24,7 @@ pub use externals::barb_target;
 use externals::byte_element;
 use externals::byte_shaped;
 use externals::contract;
+use externals::declared_bounds;
 use externals::leaf_names;
 use externals::peeled;
 use externals::provided;

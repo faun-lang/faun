@@ -129,6 +129,18 @@ fn returned(program: &barb::Program, routines: &Routines, ty: barb::TypeId) -> O
         .then_some(Returns::Filled(Class::fixed(routines.word())))
 }
 
+/// What a value of type `ty` can be as its type says: a standard word is kept
+/// below its modulus by its private wrapper, whatever the ranges prove.
+pub(super) fn declared_bounds(program: &barb::Program, ty: barb::TypeId) -> barb::Bounds {
+    match number(program, ty) {
+        Some(Some(bits)) => barb::Bounds {
+            low: 0,
+            high: Some(u64::MAX >> (u64::BITS - u32::from(bits))),
+        },
+        _ => barb::Bounds::ANY,
+    }
+}
+
 /// How many bits a number of type `ty` has, or `Some(None)` where its type does not
 /// say. The standard library's words are types around a natural.
 #[expect(
