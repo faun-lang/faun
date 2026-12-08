@@ -12,7 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use faun_core::ir::Program;
-use faun_core::targets::{Favour, SymbolTable, Target, write_image};
+use faun_core::targets::{SymbolTable, Target, write_image};
 use faun_x86_64::{FramePointers, Options};
 use import::Import;
 use system::Windows;
@@ -71,18 +71,17 @@ impl Target for X86_64Windows {
     }
 
     fn emit(&self, program: &Program) -> Vec<u8> {
-        self.emit_with(program, Favour::Speed, SymbolTable::Omitted)
+        self.emit_with(program, SymbolTable::Omitted)
     }
 
     /// An image has no table of symbols for a profiler to read.
-    fn emit_with(&self, program: &Program, favour: Favour, _: SymbolTable) -> Vec<u8> {
+    fn emit_with(&self, program: &Program, _: SymbolTable) -> Vec<u8> {
         let mut program = program.clone();
         let padding = program.globals().len().next_multiple_of(8) - program.globals().len();
         program.global(&vec![0; padding]);
         let slots = program.global(&[0; Import::SLOTS_BYTES + 8]);
         let mut system = Windows::new(slots);
         let options = Options {
-            favour,
             frame_pointers: FramePointers::Omitted,
         };
         let code = faun_x86_64::generate(&program, options, &mut system)

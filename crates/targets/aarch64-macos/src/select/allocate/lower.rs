@@ -17,7 +17,6 @@ use crate::machine::{IndexScale, SelectOp, ZeroTest};
 use crate::select::{Arm64, BlockId, Extra, Immediate, Opcode, Selected, Terminator, VReg};
 use barb::float::Format;
 use faun_core::ir::{Direction, Offset, Width};
-use faun_core::targets::Favour;
 use faun_regalloc::FrameSlot;
 use faun_regalloc::FunctionId;
 use faun_regalloc::lowering::{Assigned, Side, Uses};
@@ -87,9 +86,8 @@ pub(super) fn lower(
     liveness: &Liveness,
     allocation: &Allocation,
     entry: FunctionId,
-    favour: Favour,
 ) -> Result<crate::machine::Allocated, String> {
-    Lowering::new(selected, liveness, allocation).run(entry, favour)
+    Lowering::new(selected, liveness, allocation).run(entry)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,22 +184,15 @@ impl<'a> Lowering<'a> {
         clippy::too_many_lines,
         reason = "one ordered walk over the allocated blocks"
     )]
-    fn run(
-        mut self,
-        entry: FunctionId,
-        favour: Favour,
-    ) -> Result<crate::machine::Allocated, String> {
+    fn run(mut self, entry: FunctionId) -> Result<crate::machine::Allocated, String> {
         self.folded = self.foldable_constants();
         self.tail_calls = self.tail_blocks();
         self.calls = self.calling_functions();
         self.saved = self.kept_for_callers(entry);
         self.frames = self.layout_frames()?;
-        self.opened = match favour {
-            Favour::Speed => self
-                .code
-                .open_blocks(entry, |layout| self.needs_frame(layout)),
-            Favour::Size => vec![true; self.selected.blocks.len()],
-        };
+        self.opened = self
+            .code
+            .open_blocks(entry, |layout| self.needs_frame(layout));
         if let Some(slot) = self.selected.arguments {
             self.asm.data_address(ADDRESS_SCRATCH, slot);
             self.asm.store(MemWidth::B64, Reg::x(0), ADDRESS_SCRATCH, 0);

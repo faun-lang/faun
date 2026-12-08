@@ -15,7 +15,7 @@ mod select;
 mod tests;
 
 use faun_core::ir::{DataId, Program};
-use faun_core::targets::{Favour, SymbolTable, Target, write_image};
+use faun_core::targets::{SymbolTable, Target, write_image};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -76,15 +76,15 @@ impl Target for Aarch64Macos {
     }
 
     fn emit(&self, program: &Program) -> Vec<u8> {
-        self.emit_with(program, Favour::Speed, SymbolTable::Omitted)
+        self.emit_with(program, SymbolTable::Omitted)
     }
 
-    fn emit_with(&self, program: &Program, favour: Favour, symbols: SymbolTable) -> Vec<u8> {
+    fn emit_with(&self, program: &Program, symbols: SymbolTable) -> Vec<u8> {
         let extended = arguments_slot(program);
         let (program, arguments) = extended.as_ref().map_or((program, None), |extended| {
             (&extended.program, Some(extended.slot))
         });
-        let allocated = select::select_and_allocate(program, favour, arguments)
+        let allocated = select::select_and_allocate(program, arguments)
             .expect("accepted machine IR has an aarch64 allocation");
         let code = encode::encode(&allocated);
         macho::image(&code, program, symbols)

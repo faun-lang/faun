@@ -377,7 +377,6 @@ struct Insertion {
 
 pub(crate) fn select_and_allocate(
     source: &Program,
-    favour: faun_core::targets::Favour,
     arguments: Option<DataId>,
 ) -> Result<crate::machine::Allocated, String> {
     let machine = Arm64 {
@@ -388,7 +387,7 @@ pub(crate) fn select_and_allocate(
         code: selection::select(source, machine)?.selected,
         arguments,
     };
-    allocate::allocate(&selected, owner_of(source.entry()), favour)
+    allocate::allocate(&selected, owner_of(source.entry()))
 }
 
 fn insert_offset_bases(selector: &mut Selector<'_, Arm64>) {

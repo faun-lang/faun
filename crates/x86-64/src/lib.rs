@@ -22,7 +22,6 @@ mod system;
 mod tests;
 
 use faun_core::ir::{DataId, FunctionId, Program};
-use faun_core::targets::Favour;
 
 pub use emitter::Emitter;
 pub use encode::encode;
@@ -54,7 +53,6 @@ const ARG_COUNT: usize = 6;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
-    pub favour: Favour,
     pub frame_pointers: FramePointers,
 }
 

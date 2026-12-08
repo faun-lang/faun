@@ -72,7 +72,8 @@ pub(super) enum Growth {
     Replace,
     /// Two sequences joined by a routine growing whichever is cheaper, the
     /// second at its front where the first has no room after it. Asked for
-    /// only where a build favours speed and calls carry what a join does.
+    /// only where the target has room for it and calls carry what a join
+    /// does.
     Join,
 }
 

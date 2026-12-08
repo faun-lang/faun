@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use faun_core::targets::{Favour, SymbolTable, Target};
+use faun_core::targets::{SymbolTable, Target};
 use faun_x86_64_linux::X86_64Linux;
 
 struct Package(PathBuf);
@@ -65,7 +65,7 @@ fn builds_only_reachable() {
     let optimized = faun_driver::optimize(barb.clone(), &X86_64Linux);
     let machine = faun_core::lower_to_machine_ir(&optimized, &X86_64Linux.routines()).unwrap();
     assert!(!machine.render().contains("unused"));
-    faun_driver::compile_barb(barb, &X86_64Linux, Favour::Speed, SymbolTable::Omitted).unwrap();
+    faun_driver::compile_barb(barb, &X86_64Linux, SymbolTable::Omitted).unwrap();
 }
 
 /// The guard is a `Bool` evaluated before the match that builds the value,

@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 
 use faun_core::ir::natural::Heap;
 use faun_core::ir::{Budget, Program};
-use faun_core::targets::{Favour, Target, write_image};
+use faun_core::targets::{CodeSpace, Target, write_image};
 
 use machine::Machine;
 pub use nes::Mos6502Nes;
@@ -119,8 +119,8 @@ impl Target for Mos6502Sim65 {
         Heap::Owned
     }
 
-    fn runtime_favour(&self, _: Favour) -> Favour {
-        Favour::Size
+    fn code_space(&self) -> CodeSpace {
+        CodeSpace::Scarce
     }
 
     fn budget(&self) -> Budget {
