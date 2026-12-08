@@ -1,0 +1,12 @@
+bound(names, cost) -> (
+  route = names.join(" -> ")
+  "${route} (${cost})"
+)
+
+route(names, cost) -> "${names.join(" -> ")} (${cost})"
+
+quoted(n) -> "${[n, '"']}"
+
+noted(n) -> "${n # the count}"
+
+nested(n) -> "<${"<${n}>"}>"

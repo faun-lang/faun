@@ -33,9 +33,15 @@ unchanged, and any other value by its `to_str`. A value whose type has no
 `${value:<12}` is that text's `pad_end(12)`, and `${value:>7}` its
 `pad_start(7)`. `\$` escapes a `${`.
 
+A splice ends at its first `}`. It may contain any expression written
+without a `"`, a `{`, a `}` or a comment: a name, arithmetic, a method
+chain, a call, a lambda. A value that needs a string or a record is bound
+on the line above and spliced by name.
+
 A `Str`'s `to_str` writes it as a literal would, in double quotes with its
 escapes. So a string among a list's elements, a tuple's members or a tag's
-fields reads as one string: `"${["a", "b, c"]}"` is `["a", "b, c"]`. A
+fields reads as one string: a list of `"a"` and `"b, c"` splices as
+`["a", "b, c"]`. A
 generic definition that splices a value it was passed also shows a `Str` as
 its text, and `x.to_str()` gives the literal.
 
@@ -115,6 +121,29 @@ compiler derives for records, tuples and tags is not enough either. `List`
 and `Result` are written in Faun and cannot test whether an element is a
 `Str`, so a list of strings would stay ambiguous.
 
+### Why can a splice not contain a string?
+
+So that a string is one regular expression, and every token is regular. A
+splice that could contain a string made a string nest without bound, so
+nothing short of the lexer could say where a string ended, or whether a
+`#` or a `"` after it was code. An editor's highlighter, a formatter and a
+search all had to carry a stack. Now a splice ends at its first `}`, and
+the lexer keeps no stack for strings.
+
+The cost is a binding on the line above wherever a splice called for a
+string or a record: `route = names.join(" -> ")`, then `"${route}"`. Of the
+679 splices in this repository when the rule was made, 30 needed one. A
+line that had no block to bind in gets one, which is two more lines. A
+string nested in itself, `"<${"<${n}>"}>"`, can no longer be written at
+all.
+
+### Why not only a name in a splice?
+
+Rust's inline format arguments allow a name and nothing else, which makes
+a splice trivial to read. Of the same 679 splices, 362 contain more than a
+name or a dotted chain: arithmetic, a method call, a width computed in
+place. Binding each would cost a line for more than half of them.
+
 ### Why is a splice of a `Str` decided at specialization?
 
 Only then is its type always known. If it were decided at checking, a
@@ -154,6 +183,7 @@ this reason, and every program that sorted names had to work around it.
 
 - **2026-11-04:** a character at a `U8` must be ASCII.
 - **2026-11-05:** a `Str`'s `to_str` quotes it.
+- **2026-12-08:** a splice contains no string, brace or comment.
 - **2026-11-11:** `Str.slice` was added.
 - **2026-11-26:** `Str.slice` was removed.
 

@@ -1,0 +1,3 @@
+closed(n) -> "${[n, '}']}"
+
+total(n) -> "${sum({first: n, second: 1})}"

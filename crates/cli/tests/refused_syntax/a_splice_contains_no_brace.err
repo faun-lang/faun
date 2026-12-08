@@ -1,0 +1,15 @@
+error: this splice cannot contain `'}'`
+ --> a_splice_contains_no_brace.fn:1:21
+  |
+1 | closed(n) -> "${[n, '}']}"
+  |                     ^^^
+  |
+  = help: bind the value on the line above, and splice its name: `${name}`
+
+error: this splice cannot contain `{`
+ --> a_splice_contains_no_brace.fn:3:20
+  |
+3 | total(n) -> "${sum({first: n, second: 1})}"
+  |                    ^
+  |
+  = help: bind the value on the line above, and splice its name: `${name}`

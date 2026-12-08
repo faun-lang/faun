@@ -80,9 +80,14 @@ shuffled(a, b) -> (
 
 expect shuffled(1, 2) == ("2", 1)
 
-# A string spliced into a string spliced into a string.
+# A string spliced into a string spliced into a string: a splice holds no
+# string, so each is bound first.
 nested : Nat -> Str
-nested(n) -> "<${"<${"<${n}>"}>"}>"
+nested(n) -> (
+  inner = "<${n}>"
+  middle = "<${inner}>"
+  "<${middle}>"
+)
 
 expect nested(1) == "<<<1>>>"
 
