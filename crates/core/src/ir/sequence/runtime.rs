@@ -1,9 +1,9 @@
 use crate::ir::natural::WordAccess;
 
 use super::{
-    A, Binary, BufferMove, BufferSlice, Builder, CAPACITY, Claims, Copies, DESCRIPTOR, DataId,
-    FunctionId, HIGH, Header, LOW, NATURAL, Offset, Packed, Placed, Program, Relation, ValueId, W,
-    Width, byte_offset, minimum_capacity, number,
+    A, BUFFER, Binary, BufferMove, BufferSlice, Builder, CAPACITY, Claims, Copies, DESCRIPTOR,
+    DataId, FunctionId, HIGH, Header, LOW, NATURAL, Offset, Packed, Placed, Program, Relation,
+    TEXT, ValueId, W, Width, byte_offset, minimum_capacity, number, text_is_inline,
 };
 
 #[derive(Clone, Copy)]
@@ -25,6 +25,63 @@ pub(super) struct Runtime {
     pub(super) carrying: FunctionId,
     /// `seq.stale(object, from, to)`.
     pub(super) staling: FunctionId,
+    pub(super) claimed: ElementClaims,
+}
+
+/// What the elements of the buffers a program makes hold claims to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ElementClaims {
+    /// Whatever each descriptor lists.
+    Listed,
+    /// One sequence of bytes an element, and nothing else, in every buffer
+    /// whose elements hold any, as where the only such lists are of
+    /// strings.
+    OneText,
+}
+
+impl ElementClaims {
+    pub(super) fn of<'a>(mut elements: impl Iterator<Item = &'a Packed>) -> Self {
+        let one_text = |element: &Packed| {
+            let mut kinds = element.managed().map(|(_, kind)| kind);
+            matches!((kinds.next(), kinds.next()), (None | Some(TEXT), None))
+        };
+        if elements.all(one_text) {
+            Self::OneText
+        } else {
+            Self::Listed
+        }
+    }
+}
+
+/// Whether nothing else holds `object`.
+pub(super) fn alone(b: &mut Builder<'_>, object: ValueId) -> ValueId {
+    let refs = b.load(Width::Word, object, Offset::Words(1));
+    let one = number(b, 1);
+    b.compare(Relation::Equal, refs, one)
+}
+
+/// Whether nothing else holds `object`, a buffer of `element`, and what
+/// lies before its sequence is free to write.
+///
+/// A sequence of bytes read out of a slot holding it is a view of the
+/// buffer the slot lies in, whose elements are not bytes: before it lie
+/// that buffer's other elements. After it the view finds no room, by
+/// [`Header::Slotted`].
+pub(super) fn alone_before(
+    b: &mut Builder<'_>,
+    claims: Claims,
+    element: &Packed,
+    object: ValueId,
+) -> ValueId {
+    if !(claims.held.has_texts() && element.size == 1 && element.managed().next().is_none()) {
+        return alone(b, object);
+    }
+    let alone = alone(b, object);
+    b.both(alone, |b| {
+        let word = b.load(Width::Word, object, Offset::Words(CAPACITY));
+        let zero = number(b, 0);
+        b.compare(Relation::Less, zero, word)
+    })
 }
 
 /// Below this, a buffer grows by a copy without asking to grow where it
@@ -180,7 +237,7 @@ impl Runtime {
         } else {
             (b.call_one(self.allocate, &[bytes]), capacity)
         };
-        header.store_capacity(b, fresh, capacity, self.word_bits());
+        header.store_capacity(b, fresh, capacity);
         if description.is_some() {
             b.store(Width::Word, fresh, Offset::Words(DESCRIPTOR), descriptor);
         }
@@ -224,7 +281,7 @@ impl Runtime {
         b.when(first, |b| {
             let grown = b.call_one(extend, &[object, bytes]);
             b.exit_if(grown, |b| {
-                header.store_capacity(b, object, capacity, word_bits);
+                header.store_capacity(b, object, capacity);
                 if descriptor.is_some() {
                     self.claim_slots(b, object, Span::new(len, total), End::Last);
                 }
@@ -542,6 +599,10 @@ pub(in crate::ir) fn allocate(
     capacity: ValueId,
     word_bytes: u64,
 ) -> ValueId {
+    // No room at all is what marks a buffer of slots.
+    let zero = number(b, 0);
+    let none = b.compare(Relation::Equal, capacity, zero);
+    let capacity = b.binary(Binary::Add, capacity, none);
     let bytes = buffer_bytes(b, capacity, stride, Header::Scalar, word_bytes);
     let object = b.call_one(allocate, &[bytes]);
     b.store(Width::Word, object, Offset::Words(CAPACITY), capacity);
@@ -612,7 +673,7 @@ pub(super) fn define_release(program: &mut Program, runtime: Runtime) {
         let one = number(b, 1);
         let last = b.compare(Relation::Equal, refs, one);
         b.when(last, |b| {
-            let described = Header::is_described(b, object, runtime.word_bits());
+            let described = Header::is_described(b, object);
             b.when(described, |b| {
                 let descriptor = b.load(Width::Word, object, Offset::Words(DESCRIPTOR));
                 let low = b.load(Width::Word, object, Offset::Words(LOW));
@@ -635,9 +696,8 @@ pub(super) fn define_reserve(
 ) {
     program.define(id, |b, args| {
         let (object, start, len) = (args[0], args[1], args[2]);
-        let refs = b.load(Width::Word, object, Offset::Words(1));
         let one = number(b, 1);
-        let alone = b.compare(Relation::Equal, refs, one);
+        let alone = alone_before(b, runtime.claims, layout.element, object);
         let both = b.both(alone, |b| {
             let zero = number(b, 0);
             b.compare(Relation::Less, zero, start)
@@ -717,9 +777,7 @@ pub(super) fn define_room(
 ) {
     program.define(id, |b, args| {
         let (target, start, len, count) = (args[0], args[1], args[2], args[3]);
-        let one = number(b, 1);
-        let refs = b.load(Width::Word, target, Offset::Words(1));
-        let alone = b.compare(Relation::Equal, refs, one);
+        let alone = alone_before(b, runtime.claims, layout.element, target);
         b.exit_if(alone, |b| {
             let short = b.compare(Relation::Less, start, count);
             b.exit_unless(short, |b| {
@@ -757,13 +815,11 @@ pub(super) fn define_after(
 ) {
     program.define(id, |b, args| {
         let (object, start, len, count) = (args[0], args[1], args[2], args[3]);
-        let one = number(b, 1);
-        let refs = b.load(Width::Word, object, Offset::Words(1));
-        let alone = b.compare(Relation::Equal, refs, one);
+        let alone = alone(b, object);
         let end = b.binary(Binary::Add, start, len);
         let past = b.binary(Binary::Add, end, count);
         b.exit_if(alone, |b| {
-            let capacity = Header::of(layout.element).capacity(b, object, runtime.word_bits());
+            let capacity = Header::of(layout.element).capacity(b, object);
             let short = b.compare(Relation::Less, capacity, past);
             b.exit_unless(short, |b| {
                 if layout.descriptor.is_some() {
@@ -800,8 +856,7 @@ pub(super) fn define_own(
                 |b| b.yield_(&[object, start]),
                 |b| {
                     let fresh = b.call_one(grow, &[object, start, len, len]);
-                    let capacity =
-                        Header::of(layout.element).capacity(b, fresh, runtime.word_bits());
+                    let capacity = Header::of(layout.element).capacity(b, fresh);
                     let first = b.binary(Binary::Sub, capacity, len);
                     b.yield_(&[fresh, first]);
                 },
@@ -1000,77 +1055,121 @@ fn exchange(
     });
 }
 
-/// Retain or release the claims each element from `from`
-/// up to `to` holds, where `element` says each lies, as the descriptor at
-/// `descriptor` lists them. Where it lists one claim alone, a natural, as a
-/// list of naturals' does, where it lies and what it is are read once
-/// rather than once an element, and an immediate costs one test.
+/// The elements of a buffer to visit: which, and where each lies.
+#[derive(Clone, Copy)]
+struct Elements<'a> {
+    span: Span,
+    place: &'a dyn Fn(&mut Builder<'_>, ValueId) -> ValueId,
+}
+
+/// Retain or release the claims each of `elements` holds, as the
+/// descriptor at `descriptor` lists them, and return.
+///
+/// Where it lists one claim alone, a natural, as a list of naturals' does,
+/// or a sequence of bytes, as a list of strings' does, where it lies and
+/// what it is are read once rather than once an element, and an immediate
+/// natural, or a slot holding its bytes, costs one test.
 fn each_claim(
+    b: &mut Builder<'_>,
+    Runtime {
+        claims, claimed, ..
+    }: Runtime,
+    action: ClaimAction,
+    descriptor: ValueId,
+    elements: Elements<'_>,
+) {
+    let take = |b: &mut Builder<'_>, kind: u64, value: ValueId| {
+        if matches!(action, ClaimAction::Release) {
+            claims.release(b, kind, value);
+        } else {
+            let kind = number(b, kind);
+            claims.claim(b, kind, value);
+        }
+    };
+    if claimed == ElementClaims::OneText {
+        let texts = |b: &mut Builder<'_>| {
+            each_leaf(b, descriptor, elements, &|b, place| {
+                let inline = text_is_inline(b, place, claims.word_bits);
+                b.unless(inline, |b| {
+                    let value = b.load(Width::Word, place, Offset::Words(0));
+                    take(b, BUFFER, value);
+                });
+            });
+            b.ret(&[]);
+        };
+        return texts(b);
+    }
+    let natural = one_of_kind(b, descriptor, NATURAL);
+    b.exit_if(natural, |b| {
+        each_leaf(b, descriptor, elements, &|b, place| {
+            let value = b.load(Width::Word, place, Offset::Words(0));
+            take(b, NATURAL, value);
+        });
+        b.ret(&[]);
+    });
+    each_listed(b, claims, action, descriptor, elements);
+    b.ret(&[]);
+}
+
+/// Retain or release each claim the descriptor lists, in each of
+/// `elements`.
+fn each_listed(
     b: &mut Builder<'_>,
     claims: Claims,
     action: ClaimAction,
     descriptor: ValueId,
-    span: Span,
-    element: &dyn Fn(&mut Builder<'_>, ValueId) -> ValueId,
+    elements: Elements<'_>,
 ) {
-    let single = one_natural(b, descriptor);
-    let walk = |b: &mut Builder<'_>, each: &mut dyn FnMut(&mut Builder<'_>, ValueId)| {
-        each_element(b, span, element, each);
-    };
-    b.if_(
-        single,
-        &[],
-        |b| {
-            let leaf = b.load(Width::Word, descriptor, Offset::Words(1));
-            walk(b, &mut |b, place| {
-                let place = byte_offset(b, place, leaf);
-                let value = b.load(Width::Word, place, Offset::Words(0));
-                if matches!(action, ClaimAction::Release) {
-                    claims.release(b, NATURAL, value);
-                } else {
-                    let natural = number(b, NATURAL);
-                    claims.claim(b, natural, value);
-                }
-            });
-            b.yield_(&[]);
-        },
-        |b| {
-            walk(b, &mut |b, place| {
-                claims.each(b, descriptor, place, &mut |b, kind, value| {
-                    if matches!(action, ClaimAction::Release) {
-                        claims.release_by_kind(b, kind, value);
-                    } else {
-                        claims.claim(b, kind, value);
-                    }
-                });
-            });
-            b.yield_(&[]);
-        },
-    );
+    each_element(b, elements, &mut |b, place| {
+        claims.each(b, descriptor, place, &mut |b, kind, value| {
+            if matches!(action, ClaimAction::Release) {
+                claims.release_by_kind(b, kind, value);
+            } else {
+                claims.claim(b, kind, value);
+            }
+        });
+    });
 }
 
-fn one_natural(b: &mut Builder<'_>, descriptor: ValueId) -> ValueId {
+/// Do `each` at the one leaf the descriptor lists, in each of `elements`.
+fn each_leaf(
+    b: &mut Builder<'_>,
+    descriptor: ValueId,
+    elements: Elements<'_>,
+    each: &dyn Fn(&mut Builder<'_>, ValueId),
+) {
+    let leaf = b.load(Width::Word, descriptor, Offset::Words(1));
+    each_element(b, elements, &mut |b, place| {
+        let place = byte_offset(b, place, leaf);
+        each(b, place);
+    });
+}
+
+/// Whether the descriptor lists one claim alone, of `kind`.
+fn one_of_kind(b: &mut Builder<'_>, descriptor: ValueId, kind: u64) -> ValueId {
     let count = b.load(Width::Word, descriptor, Offset::Words(0));
-    let kind = b.load(Width::Word, descriptor, Offset::Words(2));
+    let listed = b.load(Width::Word, descriptor, Offset::Words(2));
     let one = number(b, 1);
     let alone = b.compare(Relation::Equal, count, one);
     b.both(alone, |b| {
-        let natural = number(b, NATURAL);
-        b.compare(Relation::Equal, kind, natural)
+        let kind = number(b, kind);
+        b.compare(Relation::Equal, listed, kind)
     })
 }
 
 fn each_element(
     b: &mut Builder<'_>,
-    Span { from, to }: Span,
-    element: &dyn Fn(&mut Builder<'_>, ValueId) -> ValueId,
+    Elements {
+        span: Span { from, to },
+        place,
+    }: Elements<'_>,
     each: &mut dyn FnMut(&mut Builder<'_>, ValueId),
 ) {
     b.loop_(&[from], &[], |b, state| {
         let at = state[0];
         let more = b.compare(Relation::Less, at, to);
         b.exit_unless(more, |b| b.break_(&[]));
-        let place = element(b, at);
+        let place = place(b, at);
         each(b, place);
         let one = number(b, 1);
         let next = b.binary(Binary::Add, at, one);
@@ -1096,15 +1195,11 @@ pub(super) fn define_claims(program: &mut Program, runtime: Runtime) {
     program.define(runtime.giving, |b, args| {
         let (object, descriptor, from, to) = (args[0], args[1], args[2], args[3]);
         let Described { stride, claims } = described(b, descriptor, word_bits);
-        each_claim(
-            b,
-            runtime.claims,
-            ClaimAction::Release,
-            claims,
-            Span::new(from, to),
-            &|b, at| element_at(b, object, Header::Described, stride, at, word_bits),
-        );
-        b.ret(&[]);
+        let elements = Elements {
+            span: Span::new(from, to),
+            place: &|b, at| element_at(b, object, Header::Described, stride, at, word_bits),
+        };
+        each_claim(b, runtime, ClaimAction::Release, claims, elements);
     });
     define_carry(program, runtime);
     define_stale(program, runtime);
@@ -1112,18 +1207,14 @@ pub(super) fn define_claims(program: &mut Program, runtime: Runtime) {
         let (dest, count, descriptor) = (args[0], args[1], args[2]);
         let Described { stride, claims } = described(b, descriptor, word_bits);
         let zero = number(b, 0);
-        each_claim(
-            b,
-            runtime.claims,
-            ClaimAction::Retain,
-            claims,
-            Span::new(zero, count),
-            &|b, at| {
+        let elements = Elements {
+            span: Span::new(zero, count),
+            place: &|b, at| {
                 let distance = b.binary(Binary::Mul, at, stride);
                 byte_offset(b, dest, distance)
             },
-        );
-        b.ret(&[]);
+        };
+        each_claim(b, runtime, ClaimAction::Retain, claims, elements);
     });
 }
 

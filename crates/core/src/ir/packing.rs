@@ -1,12 +1,15 @@
 //! Place shape leaves in memory for a target word width.
 //! Zero-width leaves need no storage. Managed leaves use whole words.
 
-use super::{Binary, Builder, Class, Direction, ValueId, Width};
+use super::{Binary, Builder, Class, Direction, Slot, SlotBytes, ValueId, Width};
 
 pub(super) const SCALAR: u64 = 0;
 pub(super) const NATURAL: u64 = 1;
 pub(super) const CELL: u64 = 2;
 pub(super) const BUFFER: u64 = 3;
+/// A buffer of bytes in a slot of three words, the buffer first, unless the
+/// top bit of the slot's last word says the slot holds the bytes themselves.
+pub(super) const TEXT: u64 = 4;
 
 pub(super) const fn kind(class: Class) -> u64 {
     match class {
@@ -27,12 +30,20 @@ pub(super) struct HeldKinds(u64);
 impl HeldKinds {
     pub(super) fn of(shapes: &[Packed]) -> Self {
         let kinds = shapes.iter().flat_map(Packed::managed);
-        Self(kinds.fold(0, |held, (_, kind)| held | 1 << kind))
+        Self(kinds.fold(0, |held, (_, kind)| {
+            let buffer = if kind == TEXT { 1 << BUFFER } else { 0 };
+            held | 1 << kind | buffer
+        }))
+    }
+
+    /// Whether some element holds a sequence of bytes that may lie inline.
+    pub(super) const fn has_texts(self) -> bool {
+        self.0 & (1 << TEXT) != 0
     }
 
     /// A program can name the shape of a list it never makes.
     pub(super) const fn without_buffers(self) -> Self {
-        Self(self.0 & !(1 << BUFFER))
+        Self(self.0 & !(1 << BUFFER) & !(1 << TEXT))
     }
 
     pub(super) const fn is_empty(self) -> bool {
@@ -150,9 +161,87 @@ pub(super) struct Packed {
     /// The element stride must be a multiple of the alignment.
     pub size: u64,
     pub align: u64,
+    /// The buffer's leaf of each slot that may hold its bytes.
+    inline: Vec<usize>,
+}
+
+/// A leaf's part in a slot that may hold a sequence of bytes inline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TextPart {
+    Buffer,
+    Start,
+    Length,
+}
+
+/// A slot that may hold a sequence of bytes inline, and one leaf's part
+/// in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct TextLeaf {
+    /// Where the slot begins in the element.
+    pub slot: u64,
+    pub part: TextPart,
+}
+
+/// The most bytes a slot of three words holds inline: its last byte says
+/// how many, with its top bit set.
+pub(super) fn inline_bytes(word_bits: u16) -> u64 {
+    3 * u64::from(word_bits / 8) - 1
 }
 
 impl Packed {
+    /// `self` with each of `slots` given up as a slot is: unless its last
+    /// word says it holds its bytes, which only one that may does.
+    ///
+    /// # Panics
+    /// If a slot's three leaves are not a buffer and two words lying
+    /// together.
+    #[must_use]
+    pub(super) fn with_slots(mut self, slots: &[Slot], word_bits: u16) -> Self {
+        let word = u64::from(word_bits / 8);
+        for slot in slots {
+            let first = usize::try_from(slot.first).expect("a leaf index");
+            let at = self.leaves[first].offset;
+            assert!(
+                self.leaves[first].kind == BUFFER
+                    && self.leaves[first + 1].offset == at + word
+                    && self.leaves[first + 2].offset == at + 2 * word,
+                "a sequence's buffer, start and length lie together"
+            );
+            self.leaves[first].kind = TEXT;
+            if slot.bytes == SlotBytes::Inline {
+                self.inline.push(first);
+            }
+        }
+        self
+    }
+
+    /// The part leaf `index` takes in a slot that may hold bytes inline.
+    pub(super) fn text_leaf(&self, index: usize, word_bits: u16) -> Option<TextLeaf> {
+        let word = u64::from(word_bits / 8);
+        let parts = [TextPart::Buffer, TextPart::Start, TextPart::Length];
+        (0u64..).zip(parts).find_map(|(back, part)| {
+            let first = index.checked_sub(usize::try_from(back).expect("a small count"))?;
+            let leaf = self.leaves[first];
+            let lies = self.leaves[index].offset == leaf.offset + back * word;
+            (self.inline.contains(&first) && lies).then_some(TextLeaf {
+                slot: leaf.offset,
+                part,
+            })
+        })
+    }
+
+    /// Whether the slot at `offset` may hold its bytes.
+    pub(super) fn holds_bytes_at(&self, offset: u64) -> bool {
+        self.inline
+            .iter()
+            .any(|&leaf| self.leaves[leaf].offset == offset)
+    }
+
+    /// The buffer's leaf of each slot that may hold its bytes.
+    pub(super) fn text_slots(&self) -> impl Iterator<Item = usize> + '_ {
+        self.inline.iter().copied()
+    }
+
     /// Use bit packing only when it produces a smaller layout.
     pub(super) fn of(classes: &[Class], word_bits: u16) -> Self {
         let plain = Self::plain(classes, word_bits);
@@ -242,6 +331,7 @@ impl Packed {
             units,
             size: offset.next_multiple_of(align),
             align,
+            inline: Vec::new(),
         }
     }
     pub(super) fn managed(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
@@ -412,6 +502,45 @@ const fn width(bytes: u64, word_bits: u16) -> Width {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn slot(first: u32, bytes: SlotBytes) -> Slot {
+        Slot { first, bytes }
+    }
+
+    #[test]
+    fn slot_that_may_hold_its_bytes_is_read_part_by_part() {
+        let buffer = Class::Buffer(crate::ir::TypeId::ERASED);
+        let classes = [Class::fixed(8), buffer, Class::Word, Class::Word];
+        let packed = Packed::plain(&classes, 64).with_slots(&[slot(1, SlotBytes::Inline)], 64);
+        let part = |index| {
+            packed
+                .text_leaf(index, 64)
+                .map(|leaf| (leaf.slot, leaf.part))
+        };
+        assert_eq!(part(0), None);
+        assert_eq!(part(1), Some((0, TextPart::Buffer)));
+        assert_eq!(part(2), Some((0, TextPart::Start)));
+        assert_eq!(part(3), Some((0, TextPart::Length)));
+        assert_eq!(packed.managed().collect::<Vec<_>>(), [(0, TEXT)]);
+        assert_eq!(packed.text_slots().collect::<Vec<_>>(), [1]);
+    }
+
+    #[test]
+    fn slot_of_a_sequence_apart_is_read_as_three_leaves() {
+        let buffer = Class::Buffer(crate::ir::TypeId::ERASED);
+        let classes = [buffer, Class::Word, Class::Word];
+        let packed = Packed::plain(&classes, 64).with_slots(&[slot(0, SlotBytes::Apart)], 64);
+        assert_eq!(packed.text_leaf(0, 64), None);
+        assert_eq!(packed.text_leaf(2, 64), None);
+        assert_eq!(packed.managed().collect::<Vec<_>>(), [(0, TEXT)]);
+        assert_eq!(packed.text_slots().count(), 0);
+    }
+
+    #[test]
+    fn slot_holds_one_byte_fewer_than_three_words() {
+        assert_eq!(inline_bytes(64), 23);
+        assert_eq!(inline_bytes(32), 11);
+    }
 
     #[test]
     fn packs_widest_leaf_first() {

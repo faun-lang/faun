@@ -221,7 +221,8 @@ fn tagged_result_containing_two_lists_is_not_allocated() {
 }
 
 /// A step builds two buffers, the halves, two calls down, and stores
-/// their handles in the list.
+/// their bytes in the list's element: short ones, built where a short
+/// sequence is and given back, so a step takes no block.
 #[test]
 fn two_lists_in_a_record_from_a_call_are_built_once() {
     let cost = StepCost::of(&format!(
@@ -255,11 +256,8 @@ fn two_lists_in_a_record_from_a_call_are_built_once() {
         2 * STEPS + grown_list,
         "{cost:?}"
     );
-    assert_eq!(
-        cost.calls_to("nat.allocate"),
-        2 * STEPS + grown_list,
-        "{cost:?}"
-    );
+    assert_eq!(cost.calls_to("seq.inline"), 2 * STEPS, "{cost:?}");
+    assert_eq!(cost.calls_to("nat.allocate"), 0, "{cost:?}");
     assert_eq!(
         cost.calls_to("seq.own") + cost.calls_to("seq.copy"),
         0,
@@ -328,11 +326,8 @@ fn list_in_a_record_from_a_call_is_built_once() {
     assert_eq!(cost.calls_to("named"), 3 * STEPS, "{cost:?}");
     let grown_list = 1;
     assert_eq!(cost.calls_to("seq.grow"), STEPS + grown_list, "{cost:?}");
-    assert_eq!(
-        cost.calls_to("nat.allocate"),
-        STEPS + grown_list,
-        "{cost:?}"
-    );
+    assert_eq!(cost.calls_to("seq.inline"), STEPS, "{cost:?}");
+    assert_eq!(cost.calls_to("nat.allocate"), 0, "{cost:?}");
     assert_eq!(
         cost.calls_to("seq.own") + cost.calls_to("seq.copy"),
         0,

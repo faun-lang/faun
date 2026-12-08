@@ -978,7 +978,44 @@ impl Lowering<'_> {
             .field_carried(push, element)
             .map(|carried| self.classes(&carried).to_vec())
             .unwrap_or_default();
-        b.shape(&leaves)
+        let mut slots = Vec::new();
+        self.slots_within(self.barb.fields(push)[element], 0, &mut slots);
+        b.shape_with_slots(&leaves, &slots)
+    }
+
+    /// Note in `slots` each sequence a value of `ty` holds in its leaves,
+    /// which begin at `first`, and return how many leaves the value has.
+    /// The bytes of a string, or of a list its type says is of bytes,
+    /// whatever the ranges prove of a list of other numbers, may lie in
+    /// the slot. A sum held by value shares its leaves between
+    /// constructors, so no sequence in one is noted.
+    fn slots_within(&self, ty: barb::TypeId, first: u32, slots: &mut Vec<super::Slot>) -> u32 {
+        match self.carries[ty.index()] {
+            Storage::Seq(_) => {
+                let bytes = if externals::is_bytes(self.barb, ty) {
+                    super::SlotBytes::Inline
+                } else {
+                    super::SlotBytes::Apart
+                };
+                slots.push(super::Slot { first, bytes });
+                u32::try_from(SEQUENCE_LEAVES.len()).expect("three leaves")
+            }
+            Storage::Flat(run) => {
+                let product = peeled(self.barb, ty).expect("a flat product is not cyclic");
+                let barb::TypeShape::Product { constructor } = barb::type_shape(self.barb, product)
+                else {
+                    return u32::try_from(run.range().len()).expect("few leaves");
+                };
+                let mut at = first;
+                for &field in self.barb.fields(constructor) {
+                    at += self.slots_within(field, at, slots);
+                }
+                at - first
+            }
+            Storage::Tagged(run) => u32::try_from(run.range().len()).expect("few leaves"),
+            Storage::Scalar | Storage::Cell(_) => 1,
+            Storage::Erased | Storage::Undemanded => 0,
+        }
     }
 
     fn sequence_shape(&self, b: &mut super::Builder, ty: barb::TypeId) -> ShapeId {

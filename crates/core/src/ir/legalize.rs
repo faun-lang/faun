@@ -109,6 +109,7 @@ fn prepare_pass<'a>(
         unique: super::uniqueness::unique(source, &owned, &|shape| shapes.plain(shape)),
         reuse: reuse(source, &library, &shapes, &plan),
         blocks: RefCell::default(),
+        texts: RefCell::default(),
         read_room: input_storage(source, output, config, &shapes),
         checked_words: super::bounds::CheckedWords::of(source, config.word_bits),
         plan,
@@ -410,6 +411,16 @@ pub(super) fn packed(source: &Program, word_bits: u16) -> Vec<Packed> {
         .collect()
 }
 
+/// [`packed`], with each sequence of bytes an element of a buffer holds
+/// laid out as a slot that may hold the bytes themselves.
+fn packed_inline(source: &Program, word_bits: u16) -> Vec<Packed> {
+    packed(source, word_bits)
+        .into_iter()
+        .zip(source.shape_ids())
+        .map(|(packed, shape)| packed.with_slots(source.slots(shape), word_bits))
+        .collect()
+}
+
 /// What is decided of a program's cells before any routine is written,
 /// since the allocator's depend on the header.
 struct CellPlan {
@@ -424,7 +435,11 @@ struct CellPlan {
 
 impl CellPlan {
     fn of(source: &Program, config: Config) -> Self {
-        let packed = packed(source, config.word_bits);
+        let packed = if config.inline_texts() {
+            packed_inline(source, config.word_bits)
+        } else {
+            packed(source, config.word_bits)
+        };
         let owned = ownership::owned_parameters(source);
         let candidates = region::Candidates {
             packed: &packed,
@@ -529,9 +544,9 @@ impl Shapes {
         packed: Vec<Packed>,
         header: cell::Header,
     ) -> Result<Self, String> {
-        // What any object holds lies past a header of six words at most,
+        // What any object holds lies past a header of seven words at most,
         // and what a target reaches from an address is an `i32` away.
-        let most_header = 6 * u64::from(word_bits / 8);
+        let most_header = sequence::Header::Described.words() * u64::from(word_bits / 8);
         if packed
             .iter()
             .any(|packed| i32::try_from(packed.size + most_header).is_err())

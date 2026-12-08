@@ -95,6 +95,10 @@ impl Builder<'_> {
         &mut self.program.types
     }
 
+    pub fn shape_with_slots(&mut self, classes: &[Class], slots: &[super::Slot]) -> ShapeId {
+        self.program.shape_with_slots(classes, slots)
+    }
+
     pub fn cell_tag(&mut self, cell: ValueId) -> ValueId {
         self.push_one(Op::CellTag { cell }, Class::Word)
     }

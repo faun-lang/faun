@@ -304,6 +304,19 @@ pub(super) fn byte_element(
         .unwrap_or(Class::fixed(8))
 }
 
+/// Whether a type's values are a sequence of `U8`, as a string's bytes
+/// are: one its type says holds a byte an element, whatever the ranges
+/// prove of a list of other numbers.
+pub(super) fn is_bytes(program: &barb::Program, id: barb::TypeId) -> bool {
+    let Some(id) = peeled(program, id) else {
+        return false;
+    };
+    let barb::TypeShape::Sequence { element, .. } = barb::type_shape(program, id) else {
+        return false;
+    };
+    number(program, element) == Some(Some(8))
+}
+
 pub(super) fn byte_shaped(program: &barb::Program, id: barb::TypeId) -> bool {
     let Some(id) = peeled(program, id) else {
         return false;

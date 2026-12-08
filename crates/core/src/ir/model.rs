@@ -329,6 +329,25 @@ impl Comparison {
     }
 }
 
+/// A sequence held in three leaves of a buffer's element, its buffer, start
+/// and length: a slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Slot {
+    /// The buffer's leaf, which the start and the length follow.
+    pub first: u32,
+    pub bytes: SlotBytes,
+}
+
+/// Where the elements of a slot's sequence lie.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotBytes {
+    /// In the slot's own three words where they fit: the sequence is of
+    /// bytes.
+    Inline,
+    /// In a buffer of their own.
+    Apart,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct BufferSlice {
     pub buffer: ValueId,
