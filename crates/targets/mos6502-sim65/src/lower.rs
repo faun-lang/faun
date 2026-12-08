@@ -4742,8 +4742,11 @@ impl Lowering<'_> {
                 if self.halved_sums[results[0].index()].is_some() {
                     return;
                 }
-                // A sum that equals one of its operands lives in its home.
-                if self.alias[results[0].index()].is_some() {
+                // A sum equal to an operand whose place it shares is
+                // already there. One with a place of its own is written.
+                if self.alias[results[0].index()]
+                    .is_some_and(|from| self.same_place(from, results[0]))
+                {
                     return;
                 }
                 if *op == Binary::Mul {

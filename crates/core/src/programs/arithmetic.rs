@@ -235,6 +235,30 @@ pub fn zero_conversion() -> Program {
     program
 }
 
+/// Sums of two constants, one of them zero, each read after it is computed.
+///
+/// A target may give such a sum no instruction of its own, and must still
+/// leave it where its reader looks.
+#[must_use]
+pub fn adds_constants_to_zero() -> Program {
+    let (mut program, main) = Program::new("main");
+    program.define(main, |b, _| {
+        let digit = b.constant(Class::fixed(6), 48);
+        let expected = b.constant(Class::Word, 48);
+        let mut failures = b.constant(Class::Word, 4);
+        for class in [Class::fixed(0), Class::fixed(6)] {
+            let zero = b.constant(class, 0);
+            for (left, right) in [(zero, digit), (digit, zero)] {
+                let sum = b.binary_at(Class::fixed(6), Binary::Add, left, right);
+                let equal = b.compare(Relation::Equal, sum, expected);
+                failures = b.binary(Binary::Sub, failures, equal);
+            }
+        }
+        b.ret(&[failures]);
+    });
+    program
+}
+
 /// A value added to itself, where the low byte carries into the high one.
 ///
 /// A doubling is a shift, and a target that says so has to put the bit
