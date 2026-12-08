@@ -78,7 +78,10 @@ fn types(out: &mut Bytes, code: &Code) {
                 // args_sizes_get: (argc_out, argv_size_out)
                 // args_get: (argv, argv_buf)
                 // random_get: (buf, buf_len)
-                "args_sizes_get" | "args_get" | "random_get" => (&[I32; 2], &[I32]),
+                // fd_filestat_get: (fd, filestat)
+                "args_sizes_get" | "args_get" | "random_get" | "fd_filestat_get" => {
+                    (&[I32; 2], &[I32])
+                }
                 // (dir, lookup flags, path, path_len, open flags, rights,
                 // rights inherited, descriptor flags, opened)
                 "path_open" => (&[I32, I32, I32, I32, I32, I64, I64, I32, I32], &[I32]),

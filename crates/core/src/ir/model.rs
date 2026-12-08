@@ -470,6 +470,14 @@ pub enum Op {
         operands: Range,
         shape: ShapeId,
     },
+    /// Operands are the buffer, start, length, and a count. Consumes the
+    /// buffer claim and requires elements that own no claims. Returns a
+    /// buffer nothing else holds, with room for `count` more elements after
+    /// the sequence, and where the sequence starts in it.
+    BufferReserve {
+        operands: Range,
+        shape: ShapeId,
+    },
     /// Reserves empty storage for an external writer.
     BufferRoom {
         count: ValueId,

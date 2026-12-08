@@ -36,6 +36,9 @@ pub(crate) enum Extra {
     PollerWait,
     /// Sets what a signal does, from the bytes it is passed.
     SignalAction,
+    /// Calls `fstat64` with a descriptor, a buffer and its bytes, and
+    /// returns the bytes, which it fills, or `-errno`.
+    FileStatus,
 }
 
 pub(crate) type Opcode = selection::Opcode<Extra>;
@@ -46,6 +49,7 @@ pub(crate) const ARGUMENT_ARRAY: Opcode = Opcode::Target(Extra::ArgumentArray);
 pub(crate) const POLLER_CHANGE: Opcode = Opcode::Target(Extra::PollerChange);
 pub(crate) const POLLER_WAIT: Opcode = Opcode::Target(Extra::PollerWait);
 pub(crate) const SIGNAL_ACTION: Opcode = Opcode::Target(Extra::SignalAction);
+pub(crate) const FILE_STATUS: Opcode = Opcode::Target(Extra::FileStatus);
 
 /// The selected program, and the global where the start stores the argument
 /// count and vector, present only if the program reads either.
@@ -170,6 +174,7 @@ impl Described for Opcode {
             "watch!" => POLLER_CHANGE,
             "events!" => POLLER_WAIT,
             "signal_action!" => SIGNAL_ACTION,
+            "status!" => FILE_STATUS,
             "argument_count" => ARGUMENT_COUNT,
             "argument_array" => ARGUMENT_ARRAY,
             _ => return None,
@@ -193,6 +198,7 @@ impl Described for Opcode {
                 | POLLER_CHANGE
                 | POLLER_WAIT
                 | SIGNAL_ACTION
+                | FILE_STATUS
         )
     }
 
@@ -200,7 +206,9 @@ impl Described for Opcode {
         match (self, at) {
             (Self::Grow, 0) | (Self::Sleep, 1) => Some(Reg::x(1)),
             (Self::Exit | Self::CloseFd | Self::Clock | Self::Sleep, 0) => Some(Reg::x(0)),
-            (Self::WriteFd | Self::ReadFd | Self::Random | Self::OpenAt, n) if n < 4 => {
+            (Self::WriteFd | Self::ReadFd | Self::Random | Self::OpenAt | FILE_STATUS, n)
+                if n < 4 =>
+            {
                 Some(Reg::x(u8::try_from(n).expect("below four")))
             }
             (Self::Syscall | POLLER_CHANGE | POLLER_WAIT | SIGNAL_ACTION, n) if n < 6 => {
@@ -225,6 +233,7 @@ impl Described for Opcode {
             | POLLER_CHANGE
             | POLLER_WAIT
             | SIGNAL_ACTION
+            | FILE_STATUS
             | Self::Digits => Constraint::Fixed(Reg::x(0)),
             _ => Constraint::Any,
         }
@@ -575,6 +584,7 @@ fn syscall_number(name: &str) -> Option<u64> {
         "listen!" => 106,
         "control!" => 92,
         "poller!" => 362,
+        "write_pieces!" => 121,
         _ => return None,
     })
 }

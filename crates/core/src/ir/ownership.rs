@@ -336,7 +336,7 @@ pub(super) fn sequence_taken(op: &Op, operands: &[ValueId], out: &mut Vec<ValueI
             out.push(operands[0]);
             out.extend_from_slice(&operands[4..]);
         }
-        Op::BufferMove { .. } => out.push(operands[0]),
+        Op::BufferMove { .. } | Op::BufferReserve { .. } => out.push(operands[0]),
         Op::BufferPrepend { .. } | Op::BufferExtend { .. } => {
             out.extend([operands[0], operands[3]]);
         }
@@ -422,6 +422,7 @@ pub(super) fn taken_by(
         | Op::BufferAppend { operands, .. }
         | Op::BufferReplace { operands, .. }
         | Op::BufferMove { operands, .. }
+        | Op::BufferReserve { operands, .. }
         | Op::BufferPrepend { operands, .. }
         | Op::BufferExtend { operands, .. } => {
             sequence_taken(op, source.values(operands), out);
