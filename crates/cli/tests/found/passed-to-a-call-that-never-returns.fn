@@ -1,0 +1,33 @@
+# A cell the schedule builds once at the start and passes to main!, which
+# never returns and only read it: nothing released it before the exit.
+package {}
+
+import std.host {Host}
+import std {Succ}
+
+Fault = [Bad, Worse(Nat)]
+
+T0 : [A0(List(U64), Nat), B0(T0, T0), C0(Str)].(
+  equals : (T0, T0) -> Bool
+  to_str : T0 -> Str
+)
+
+T1 : [A1(List(U32)), B1(T1, Nat, (U64, Bool), T1), C1(Nat, Str), D1({a: U16}, Nat, {a: T1, b: Nat}, T1)].(
+  equals : (T1, T1) -> Bool
+  to_str : T1 -> Str
+)
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  s27 = List.range(1).fold(A1(List.repeat(U32.wrap(0), 0)), |a28, x29| D1({a: U16.wrap(0)}, 0, List.repeat({a: A1(List.range(64).map(|x32| U32.wrap(32767))), b: n}, 0).find(|x33| False).ok_or({a: A1(List.repeat(U32.wrap(0), 0)), b: 0}), A1(List.repeat(U32.wrap(0), 0))))
+  p1 = s27
+  host.println!("${p1}")
+  v47 = (U16.wrap(1), U8.wrap(0).rotate_right((0 % 0)), (0 is (
+    5 then Err(List.repeat(Bad, 0).get(0).ok_or(Bad))
+    6442450944 then List.repeat(Ok(U64.wrap(0)), 0).find(|x52| True).ok_or(List.repeat(Ok(U64.wrap(0)), 0).last().ok_or(Ok(U64.wrap(0))))
+    140737488355213 then List.repeat(Ok(U64.wrap(0)), 0).get(0).ok_or(Ok(U64.wrap(0)))
+    m49 then (if List.repeat(Int.of_nat(0), 0).fold_right(False, |x55, a54| False) then Ok(U64.wrap(0)) else Ok(U64.wrap(0)))
+  )))
+  host.exit!(0)
+)

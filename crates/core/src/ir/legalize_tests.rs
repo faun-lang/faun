@@ -322,14 +322,14 @@ fn guards_immediate_natural_decoding() {
     }
 }
 
-/// A call that does not come back ends its region, so a claim the caller
-/// still holds when it is made is never released after it: the call reads
-/// a cell it borrows and leaves the program, and nothing follows it. The
-/// 6502 hands every argument past its fourth over in a cell, so a function
-/// taking five that never comes back, as md5's loop over its input does,
-/// is called this way.
+/// A call that does not come back ends its region, so nothing follows it,
+/// and the function it calls owns the cell it reads: the caller's release
+/// after the call would never run, and the cell would still be claimed when
+/// the program leaves. The 6502 hands every argument past its fourth over
+/// in a cell, so a function taking five that never comes back, as md5's
+/// loop over its input does, is called this way.
 #[test]
-fn skips_releases_after_nonreturning_call() {
+fn releases_what_a_nonreturning_call_reads() {
     let (mut p, main) = Program::new("main");
     let exit = crate::platform::Routines::builtin().declare(&mut p, "exit!");
     let leave = p.declare_never("leave", &[Class::Cell]);
@@ -354,6 +354,90 @@ fn skips_releases_after_nonreturning_call() {
         };
         let result = evaluate::evaluate(&legalized, main, &[], config, &mut host).unwrap();
         assert_eq!(result.halted().unwrap(), [BigUint::from(42u8)]);
+        assert_eq!(natural::live_objects(&legalized, &result), Some(0));
+    }
+}
+
+/// An unused call to a function that only computes goes once claims are
+/// placed, unless it was given one: `wrap` keeps its cell in another, so
+/// the call releases it, and `peek` only reads its cell.
+#[test]
+fn keeps_unused_call_given_a_claim() {
+    let (mut p, main) = Program::new("main");
+    let word = p.shape(&[Class::Word]);
+    let holder = p.shape(&[Class::Cell]);
+    let wrap = p.declare("wrap", &[Class::Cell], &[Class::Word]);
+    let peek = p.declare("peek", &[Class::Cell], &[Class::Word]);
+    p.define(wrap, |b, params| {
+        let outer = b.cell(0, holder, params);
+        let tag = b.cell_tag(outer);
+        b.ret(&[tag]);
+    });
+    p.define(peek, |b, params| {
+        let field = b.cell_field(Class::Word, word, params[0], 0);
+        b.ret(&[field]);
+    });
+    p.mark_inert(wrap);
+    p.mark_inert(peek);
+    p.define(main, |b, _| {
+        let seven = b.constant(Class::Word, 7);
+        let cell = b.cell(0, word, &[seven]);
+        b.call(peek, &[cell]);
+        b.call(wrap, &[cell]);
+        let zero = b.constant(Class::Word, 0);
+        b.ret(&[zero]);
+    });
+    for bits in [16, 32, 64] {
+        let config = fixed_heap(bits, 256);
+        let pruned = prune(&legalize(&p, config).unwrap());
+        let calls = |callee| {
+            let body = pruned.function(main).body().unwrap();
+            pruned
+                .every(body)
+                .filter(|op| matches!(op, Op::Call { function, .. } if *function == callee))
+                .count()
+        };
+        assert_eq!((calls(peek), calls(wrap)), (0, 1));
+        let evaluation = run(&pruned, main, &[], bits);
+        no_live_objects(&pruned, &evaluation, config);
+    }
+}
+
+/// A loop that only reads a buffer borrows it, so the buffer is not made
+/// one nothing else holds on entry: that would take a claim the loop does
+/// not have, leaving the copy claimed and the buffer, which a cell also
+/// holds, with one claim too few for the replacement after the loop.
+#[test]
+fn reads_a_borrowed_buffer_in_place() {
+    let (mut p, main) = Program::new("main");
+    let word = p.shape(&[Class::Word]);
+    let holder = p.shape(&[Class::Buffer, Class::Word, Class::Word]);
+    p.define(main, |b, _| {
+        let [zero, one, five, six] = [0, 1, 5, 6].map(|n| b.constant(Class::Word, n));
+        let empty = b.buffer_empty(word);
+        let [first, start] = b.buffer_push(BufferSlice::new(empty, zero, zero), word, &[five]);
+        let cell = b.cell(0, holder, &[first, start, one]);
+        let read = b.loop_(&[first, start, one], &[Class::Word], |b, state| {
+            let element = b.buffer_field(Class::Word, word, [state[0], state[1]].into(), 0);
+            b.break_(&[element]);
+        });
+        let slice = BufferSlice::new(first, start, one);
+        let replaced = b.buffer_replace(slice, zero, word, &[six]);
+        let written = b.buffer_field(Class::Word, word, replaced.into(), 0);
+        let held = b.cell_field(Class::Buffer, holder, cell, 0);
+        let held_start = b.cell_field(Class::Word, holder, cell, 1);
+        let kept = b.buffer_field(Class::Word, word, [held, held_start].into(), 0);
+        let sum = b.binary(Binary::Add, read[0], written);
+        let sum = b.binary(Binary::Add, sum, kept);
+        b.ret(&[sum]);
+    });
+    for bits in [16, 32, 64] {
+        let config = fixed_heap(bits, 512);
+        let legalized = legalize(&p, config).unwrap();
+        let evaluation = run(&legalized, main, &[], bits);
+        let returned = evaluation.returned();
+        assert_eq!(returned, Some(&[BigUint::from(16u8)][..]));
+        no_live_objects(&legalized, &evaluation, config);
     }
 }
 

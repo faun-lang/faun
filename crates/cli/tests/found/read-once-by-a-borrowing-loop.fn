@@ -1,0 +1,22 @@
+# A loop that stops on its first round, only reading a list it borrows: the
+# list was copied on entry, the copy left claimed, the list released twice.
+package {}
+
+import std.host {Host}
+import std {Succ}
+
+Fault = [Bad, Worse(Nat)]
+
+h3 : (List(Nat), Bool) -> Bool
+h3([], a64) -> a64
+h3([h61, *t62], a63) -> False
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  v146 = List.repeat(Int.of_nat(0), n).map(|x153| 0).get(0).ok_or(0)
+  v168 = List.repeat(List.range(n).map(|x169| A1), n).map2(List.repeat(A1, n).flat_map(|x171| List.range(n).map(|x172| Int.of_nat(0))), |x173, x174| List.range(1).map(|x175| (0, 0)).update(n, |x176| (0, 0))).last().ok_or(List.repeat((0, 0), 0)).find(|x179| [True].any(|x181| h3(List.range(v146), x181))).ok_or((0, 0))
+  p2 = v168
+  host.println!("${p2}")
+  host.exit!(0)
+)
