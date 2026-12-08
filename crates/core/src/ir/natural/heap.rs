@@ -499,45 +499,57 @@ impl Rover {
     fn take(self, b: &mut Builder<'_>, requested: ValueId, claimed: Claimed) {
         let kept = b.address_of(self.kept_at);
         let named = b.load(Width::Word, kept, Offset::Words(0));
-        let arena = self.arena(b, named);
-        let offset = b.load(Width::Word, kept, Offset::Words(1));
-        let end = b.load(Width::Word, arena, Offset::Words(1));
-        let inside = lt(b, offset, end);
+        // The first arena holds no blocks: there the search grows the heap.
+        let nil = number(b, 0);
+        let later = lt(b, nil, named);
+        b.when(later, |b| {
+            let arena = b.convert(A, named);
+            let offset = b.load(Width::Word, kept, Offset::Words(1));
+            let end = b.load(Width::Word, arena, Offset::Words(1));
+            let inside = lt(b, offset, end);
+            b.when(inside, |b| {
+                let at = address(b, arena, offset);
+                let refs = b.load(Width::Word, at, Offset::Words(1));
+                let nil = number(b, 0);
+                let free = eq(b, refs, nil);
+                b.when(free, |b| self.split(b, at, requested, claimed));
+            });
+        });
+    }
+
+    /// Return the front of the free block at `at`, `requested` bytes, where
+    /// that leaves at least the smallest block behind.
+    fn split(self, b: &mut Builder<'_>, at: ValueId, requested: ValueId, claimed: Claimed) {
+        // A free block's word 0 is its size alone.
+        let size = b.load(Width::Word, at, Offset::Words(0));
         // One short of the bytes asked for and the smallest block.
         let short = number(b, SMALLEST_BLOCK * size64(self.word) - 1);
         let short = add(b, requested, short);
-        b.when(inside, |b| {
-            let at = address(b, arena, offset);
-            let refs = b.load(Width::Word, at, Offset::Words(1));
+        let fits = lt(b, short, size);
+        b.exit_if(fits, |b| {
+            let rest = sub(b, size, requested);
+            let tail = address(b, at, requested);
             let nil = number(b, 0);
-            let free = eq(b, refs, nil);
-            b.when(free, |b| {
-                // A free block's word 0 is its size alone.
-                let size = b.load(Width::Word, at, Offset::Words(0));
-                let fits = lt(b, short, size);
-                b.exit_if(fits, |b| {
-                    let rest = sub(b, size, requested);
-                    let tail = address(b, at, requested);
-                    let nil = number(b, 0);
-                    b.store(Width::Word, tail, Offset::Words(0), rest);
-                    b.store(Width::Word, tail, Offset::Words(1), nil);
-                    b.store(Width::Word, tail, Offset::Words(2), nil);
-                    let one = number(b, 1);
-                    b.store(Width::Word, at, Offset::Words(1), one);
-                    match claimed {
-                        Claimed::Block { cap } => {
-                            b.store(Width::Word, at, Offset::Words(0), requested);
-                            set_length(b, at, cap);
-                        }
-                        Claimed::Cell { shared } => {
-                            b.store(Width::Word, at, Offset::Words(0), shared);
-                        }
-                    }
-                    let after = add(b, offset, requested);
-                    b.store(Width::Word, kept, Offset::Words(1), after);
-                    b.ret(&[at]);
-                });
-            });
+            // Only a listed block's third word is read: the rest, free,
+            // needs its size and a count of zero.
+            b.store(Width::Word, tail, Offset::Words(0), rest);
+            b.store(Width::Word, tail, Offset::Words(1), nil);
+            let one = number(b, 1);
+            b.store(Width::Word, at, Offset::Words(1), one);
+            match claimed {
+                Claimed::Block { cap } => {
+                    b.store(Width::Word, at, Offset::Words(0), requested);
+                    set_length(b, at, cap);
+                }
+                Claimed::Cell { shared } => {
+                    b.store(Width::Word, at, Offset::Words(0), shared);
+                }
+            }
+            let kept = b.address_of(self.kept_at);
+            let offset = b.load(Width::Word, kept, Offset::Words(1));
+            let after = add(b, offset, requested);
+            b.store(Width::Word, kept, Offset::Words(1), after);
+            b.ret(&[at]);
         });
     }
 
