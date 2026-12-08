@@ -1,0 +1,29 @@
+# `n` operations, each a code from 0 to 7, run on an accumulator: the code
+# found by halving, three comparisons for any of them.
+package {}
+
+import std.host {Host}
+
+apply : (Nat, Nat) -> Nat
+apply(acc, code) ->
+  if code < 4 then (
+    if code < 2 then (
+      if code < 1 then (acc + 3) % 65521 else acc * 2 % 65521
+    ) else (
+      if code < 3 then acc / 2 else (acc + acc / 3 + 7) % 65521
+    )
+  ) else (
+    if code < 6 then (
+      if code < 5 then (acc + 1) % 65521 else acc * 3 % 65521
+    ) else (
+      if code < 7 then acc / 3 + 11 else (acc + acc / 5 + 13) % 65521
+    )
+  )
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  ops = List.range(n).map(|i| (i * 7 + i / 5) % 8)
+  host.println!("${ops.fold(1, apply)}")
+  host.exit!(0)
+)
