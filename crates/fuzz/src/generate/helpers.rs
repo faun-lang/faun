@@ -94,7 +94,7 @@ impl Generator {
     /// Down a list, a value carried and returned at the end.
     fn walk_carrying(&mut self, name: String) -> (Helper, Vec<Parameter>) {
         let (element, result, rest) = (self.types().element(), self.types().any(2), self.rest());
-        let (first, tail, carried) = (self.name("h"), self.name("t"), self.name("a"));
+        let (first, tail, carried) = (self.name("e"), self.name("t"), self.name("a"));
         let list = Ty::list(element.clone());
         let scope = rest.scope().with(&first, &element);
         let next = self.step(&result, &carried, &scope, 3);
@@ -128,7 +128,7 @@ impl Generator {
     /// Down a list, each call's result made from the call below it.
     fn walk_returning(&mut self, name: String) -> (Helper, Vec<Parameter>) {
         let (element, result, rest) = (self.types().element(), self.types().any(2), self.rest());
-        let (first, tail) = (self.name("h"), self.name("t"));
+        let (first, tail) = (self.name("e"), self.name("t"));
         let list = Ty::list(element.clone());
         let scope = rest.scope().with(&first, &element);
         let below = std::iter::once(Expr::var(&tail, list.clone()))

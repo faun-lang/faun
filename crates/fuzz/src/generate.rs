@@ -600,7 +600,7 @@ impl Generator {
             Ty::Nat | Ty::Word(_) => self.numerals(taken),
             Ty::Bool | Ty::Fault | Ty::Int | Ty::Str => vec![(Pattern::Wildcard, true)],
             Ty::List(_) => {
-                let first = Pattern::Bind(self.name("h"));
+                let first = Pattern::Bind(self.name("e"));
                 let rest = Pattern::Bind(self.name("t"));
                 let front = Pattern::Front(Box::new(first), Box::new(rest));
                 vec![(Pattern::Empty, false), (front, false)]
