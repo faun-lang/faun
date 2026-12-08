@@ -792,7 +792,7 @@ impl Rewrite<'_> {
             Mod if x == Some(0) || y == Some(1) || a == b => self.number_of(called, 0, scope)?,
             Mod if self.remainder_by(a, b) => a,
             Equals { yes, .. } if a == b => self.nullary(yes, scope),
-            LessThan { no, .. } if a == b => self.nullary(no, scope),
+            LessThan { no, .. } if a == b || y == Some(0) => self.nullary(no, scope),
             // Division by zero prevents simplifying `x / x` to one.
             _ => return None,
         }))

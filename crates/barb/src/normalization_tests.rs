@@ -283,6 +283,28 @@ fn collapses_boolean_tag_round_trip() {
 }
 
 #[test]
+fn folds_comparison_below_zero() {
+    let library = super::fixture::Library::new();
+    let mut program = library.program;
+    let function = program.declare("test", &[library.nat], library.bool_);
+    let one = program.declare("below_one", &[library.nat], library.bool_);
+    for (function, limit) in [(function, 0), (one, 1)] {
+        program.define(function, |b, args| {
+            let limit = b.number(library.nat, limit).unwrap();
+            let limit = b.known(limit);
+            b.call(library.less_than, &[args[0], limit])
+        });
+    }
+    program.set_entry(function);
+    super::normalize::identities(&mut program);
+    validate(&program).unwrap();
+
+    let tail = |function| program.expr(program.function(function).body().unwrap().tail);
+    assert!(matches!(tail(function), Expr::Con(ctor, _) if ctor == library.false_));
+    assert!(matches!(tail(one), Expr::Call(id, _) if id == library.less_than));
+}
+
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "the byte, the order and the question are each built by hand"
