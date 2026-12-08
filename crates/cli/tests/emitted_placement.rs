@@ -566,5 +566,5 @@ fn tagged_result_wider_than_twelve_leaves_is_a_cell() {
         ",
     );
     assert!(cost.calls_to("fourths") >= STEPS, "{cost:?}");
-    assert!(cost.calls_to("nat.allocate") >= STEPS, "{cost:?}");
+    assert!(cost.allocations() >= STEPS, "{cost:?}");
 }

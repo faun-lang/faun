@@ -551,6 +551,12 @@ impl Plan {
             })
     }
 
+    /// Whether any region's nodes keep a tag, and so a cell's layout but
+    /// for its size and count.
+    pub(super) fn has_headed_nodes(&self) -> bool {
+        self.nullable.builders.len() != self.constructors.len()
+    }
+
     /// The shapes of the cells built outside a region, each with a count.
     pub(super) fn counted_shapes<'a>(
         &'a self,
@@ -696,11 +702,7 @@ impl Chunks {
         let head = p.global(&[0; 8]);
         let allocate = p.declare("region.bump", &[W], &[A]);
         let release = p.declare("region.release", &[W], &[]);
-        let payload_offset = if plan.nullable.builders.len() == plan.constructors.len() {
-            0
-        } else {
-            PREFIX
-        };
+        let payload_offset = if plan.has_headed_nodes() { PREFIX } else { 0 };
         define_allocate(p, allocate, head, library, payload_offset);
         p.define(release, |b, args| {
             let freed = park_one(b, head, args[0]);

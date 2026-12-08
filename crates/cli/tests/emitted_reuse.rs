@@ -133,8 +133,8 @@ fn node_of_another_size_is_allocated() {
     assert_eq!(cost.allocations(), 16 * STEPS, "{cost:?}");
 }
 
-/// Changing a node's count stores the count, 4 bytes, and the tag, 8,
-/// and neither link nor the key.
+/// Changing a node's count stores the count, 4 bytes, and the tag with
+/// the descriptor's distance, 4, and neither link nor the key.
 #[test]
 fn changed_field_of_node_is_the_only_one_stored() {
     let cost = StepCost::of(
@@ -162,7 +162,7 @@ fn changed_field_of_node_is_the_only_one_stored() {
     );
     assert_eq!(cost.printed(), "200");
     assert_eq!(cost.allocations(), 0, "{cost:?}");
-    assert_eq!(cost.stored_bytes(), (8 + 4) * STEPS, "{cost:?}");
+    assert_eq!(cost.stored_bytes(), (4 + 4) * STEPS, "{cost:?}");
 }
 
 /// A body is stored as its four numbers, 16 bytes. Changing `x` stores 4.

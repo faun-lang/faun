@@ -97,6 +97,17 @@ pub(super) struct Pass<'a> {
     pub(super) blocks: RefCell<HashMap<Site, Block>>,
 }
 
+struct NewBlock {
+    at: ValueId,
+    header: Written,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Written {
+    Yes,
+    No,
+}
+
 /// A block kept: the cell it held, and a word, its address or zero.
 #[derive(Clone, Copy)]
 pub(super) struct Block {
@@ -282,34 +293,60 @@ impl Pass<'_> {
         let object = if self.constructing.get() {
             let bytes = region::node_bytes(packed, self.shapes.header);
             let bytes = b.constant(Class::Word, bytes);
-            b.call_one(self.chunks.expect("region constructor").allocate, &[bytes])
+            let node = b.call_one(self.chunks.expect("region constructor").allocate, &[bytes]);
+            self.store_header(b, node, tag, shape);
+            node
         } else {
-            self.allocate_cell(b, shape)
+            self.new_cell(b, tag, shape)
         };
-        self.store_header(b, object, tag, shape);
         let fields = self.fields_at();
         Self::store_leaves(b, Payload::new(object, fields), packed, claimed);
         object
     }
 
-    fn allocate_cell(&self, b: &mut Builder, shape: ShapeId) -> ValueId {
-        // Asked for no bytes, the allocator returns the one empty object.
-        let past = self.fields_at() - 3 * self.word_bytes + self.shapes.packed(shape).size;
-        let bytes = past.max(1);
-        let bytes = b.constant(Class::Word, bytes);
-        let library = self.cells.expect("cell helpers were requested");
-        b.call_one(library.allocate, &[bytes])
+    /// A new block for a cell of `shape`, holding its header.
+    fn new_cell(&self, b: &mut Builder, tag: u32, shape: ShapeId) -> ValueId {
+        let block = self.new_block(b, tag, shape);
+        if block.header == Written::No {
+            self.store_header(b, block.at, tag, shape);
+        }
+        block.at
     }
 
+    /// A new block for a cell of `shape`. Where cells share word 0 its
+    /// allocator writes the header.
+    fn new_block(&self, b: &mut Builder, tag: u32, shape: ShapeId) -> NewBlock {
+        let header = self.shapes.header;
+        let fields = self.shapes.packed(shape).size;
+        if let Some(shared) = header.shared(fields, tag, self.descriptor(shape)) {
+            let blocks = self.library.shared_cell.expect("cells share word 0");
+            return NewBlock {
+                at: shared.allocate(b, blocks),
+                header: Written::Yes,
+            };
+        }
+        let bytes = b.constant(Class::Word, header.capacity(fields));
+        let library = self.cells.expect("cell helpers were requested");
+        NewBlock {
+            at: b.call_one(library.allocate, &[bytes]),
+            header: Written::No,
+        }
+    }
+
+    fn store_header(&self, b: &mut Builder, object: ValueId, tag: u32, shape: ShapeId) {
+        let descriptor = self.descriptor(shape);
+        self.shapes.header.store(b, object, tag, descriptor);
+    }
+
+    /// How far into the descriptors the one a cell of `shape` names lies.
     /// Nothing reads the descriptor of a cell in a region, or of one in a
     /// program whose cells all hold the same claims.
-    fn store_header(&self, b: &mut Builder, object: ValueId, tag: u32, shape: ShapeId) {
-        let descriptor = if self.fixed_claims || self.constructing.get() {
+    fn descriptor(&self, shape: ShapeId) -> u64 {
+        if self.fixed_claims || self.constructing.get() {
             0
         } else {
             self.shapes.descriptor_distances[shape.index()]
-        };
-        self.shapes.header.store(b, object, tag, descriptor);
+        }
     }
 
     /// Build a cell of `fields` in `block`, or in a new one where there is
@@ -342,11 +379,13 @@ impl Pass<'_> {
                 b.yield_(&[object]);
             },
             |b| {
-                let object = self.allocate_cell(b, shape);
+                let object = self.new_block(b, tag, shape).at;
                 Self::store_units(b, Payload::new(object, payload), kept, &claimed);
                 b.yield_(&[object]);
             },
         )[0];
+        // After both arms, so that the one reusing a block stays empty: a
+        // new block that came with its header is written it once more.
         self.store_header(b, object, tag, shape);
         Self::store_units(b, Payload::new(object, payload), written, &claimed);
         object
