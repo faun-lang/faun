@@ -4,7 +4,7 @@ use super::{
     Terminator, Unit, ValueId, Width, Word, always_small, constant_factor, helper_for, managed,
     natural, region, representation, sequence, word,
 };
-use crate::ir::cell::{Built, Families, Family};
+use crate::ir::cell::{Built, CodeTag, Families, Family};
 use crate::ir::model::Comparison;
 use crate::ir::reserved::{Counted, End};
 use crate::ir::reuse::{Reuse, Site};
@@ -98,6 +98,55 @@ pub(super) struct Pass<'a> {
     /// The block kept at each place a cell is given up, as a word, which is
     /// zero where something else still holds the cell.
     pub(super) blocks: RefCell<HashMap<Site, Block>>,
+    /// What is known of each cell's tag where the code being written runs.
+    pub(super) tags: RefCell<KnownTags>,
+}
+
+/// The tag of each cell known where the code being written runs: one built
+/// here, or one whose tag a branch being written has tested; and what
+/// would tell a branch so.
+#[derive(Default)]
+pub(super) struct KnownTags {
+    of_cell: HashMap<ValueId, u32>,
+    /// The cell each tag read is of.
+    reads: HashMap<ValueId, ValueId>,
+    constants: HashMap<ValueId, u64>,
+    /// The cell and the tag each comparison asks whether the cell has.
+    tests: HashMap<ValueId, (ValueId, u32)>,
+    /// Each tag read, as the address holds it, where it holds one.
+    codes: HashMap<ValueId, CodeTag>,
+}
+
+impl KnownTags {
+    /// Note what `op`, writing `results`, tells of a tag.
+    fn note(&mut self, op: Op, results: &[ValueId]) {
+        let [result] = results[..] else { return };
+        match op {
+            Op::Cell { tag, .. } => {
+                self.of_cell.insert(result, tag);
+            }
+            Op::CellTag { cell } => {
+                self.reads.insert(result, cell);
+            }
+            Op::Constant { value } => {
+                self.constants.insert(result, value);
+            }
+            Op::Compare {
+                relation: Relation::Equal,
+                left,
+                right,
+            } => {
+                let (Some(&cell), Some(&tag)) = (self.reads.get(&left), self.constants.get(&right))
+                else {
+                    return;
+                };
+                if let Ok(tag) = u32::try_from(tag) {
+                    self.tests.insert(result, (cell, tag));
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// A cell to build: its constructor, and which of its tag's shapes in its
@@ -220,15 +269,27 @@ impl Pass<'_> {
             b.call(self.chunks.expect("region root").release, &[head]);
         } else {
             let family = self.is_cell(old).then(|| self.families.of_value(old));
-            self.release(b, self.source.class(old), self.value(old), family);
+            let code = self.code_of(old);
+            self.release(b, self.source.class(old), self.value(old), (family, code));
         }
     }
 
-    fn retained(&self, b: &mut Builder, class: Class, value: ValueId) -> ValueId {
+    /// Take another claim to `old`, of `class`.
+    fn retained(&self, b: &mut Builder, class: Class, old: ValueId) {
+        let value = self.value(old);
         match class {
-            Class::Natural => self.library.retain_value(b, value),
-            Class::Cell(_) | Class::Buffer(_) => self.library.retain_object(b, value),
-            _ => value,
+            Class::Natural => {
+                self.library.retain_value(b, value);
+            }
+            Class::Cell(_) => {
+                let code = self.code_of(old);
+                let object = self.shapes.header.counted(b, value, code, true);
+                self.library.retain_object(b, object);
+            }
+            Class::Buffer(_) => self
+                .library
+                .retain_object(b, natural::Counted::block(value)),
+            _ => {}
         }
     }
 
@@ -263,7 +324,8 @@ impl Pass<'_> {
                     return;
                 }
                 // Held twice now, the front is not turned where it lies.
-                self.library.retain_object(b, onto.buffer);
+                self.library
+                    .retain_object(b, natural::Counted::block(onto.buffer));
                 let joined = sequences.prepend_copied(b, element, onto, from);
                 b.yield_(&joined);
             },
@@ -275,25 +337,39 @@ impl Pass<'_> {
         self.source.class(old).is_cell()
     }
 
-    /// Give up a claim to `value`, of `class`; a cell's of `family`.
-    fn release(&self, b: &mut Builder, class: Class, value: ValueId, family: Option<Family>) {
-        let last = match class {
-            Class::Natural => return self.library.release_value(b, value),
-            Class::Cell(_) => self
-                .cells
-                .as_ref()
-                .expect("cell helpers were requested")
-                .releases
-                .of(family),
+    /// Give up a claim to `value`, of `class`; a cell's of `family`, and
+    /// whose address holds `code` where that is known.
+    fn release(
+        &self,
+        b: &mut Builder,
+        class: Class,
+        value: ValueId,
+        (family, code): (Option<Family>, Option<u64>),
+    ) {
+        match class {
+            Class::Natural => self.library.release_value(b, value),
+            Class::Cell(_) => {
+                let last = self
+                    .cells
+                    .as_ref()
+                    .expect("cell helpers were requested")
+                    .releases
+                    .of(family);
+                let to_block = last == self.library.release;
+                let object = self.shapes.header.counted(b, value, code, to_block);
+                self.library.release_object(b, object, last);
+            }
             Class::Buffer(_) => {
-                self.sequences
+                let last = self
+                    .sequences
                     .as_ref()
                     .expect("buffer helpers were requested")
-                    .release
+                    .release;
+                self.library
+                    .release_object(b, natural::Counted::block(value), last);
             }
-            _ => return,
-        };
-        self.library.release_object(b, value, last);
+            _ => {}
+        }
     }
 
     /// The constructor building `cell`, of `tag` and `shape`. Nothing
@@ -322,7 +398,8 @@ impl Pass<'_> {
         }
         // Without fields every one is the same, and none is allocated.
         if claimed.is_empty() {
-            return b.address_of(self.shapes.bare[&tag]);
+            let block = b.address_of(self.shapes.bare[&tag]);
+            return self.shapes.header.tagged(b, block, tag, 0);
         }
         let packed = self.shapes.packed(shape);
         let object = if self.constructing.get() {
@@ -336,7 +413,14 @@ impl Pass<'_> {
         };
         let fields = self.fields_at();
         Self::store_leaves(b, Payload::new(object, fields), packed, claimed);
-        object
+        self.tagged(b, object, constructor)
+    }
+
+    /// The value of the cell `constructor` built at `block`.
+    fn tagged(&self, b: &mut Builder, block: ValueId, constructor: Constructor) -> ValueId {
+        self.shapes
+            .header
+            .tagged(b, block, constructor.built.tag, constructor.variant)
     }
 
     /// A new block for a cell, holding its header.
@@ -354,8 +438,15 @@ impl Pass<'_> {
         let header = self.shapes.header;
         let Built { tag, shape } = constructor.built;
         let fields = self.shapes.packed(shape).size;
-        if let Some(shared) = header.shared(fields, tag, constructor.variant) {
-            let blocks = self.library.shared_cell.expect("cells share word 0");
+        if let Some(shared) = header.shared(fields, tag, constructor.variant)
+            && let Some(blocks) = self.library.shared_cell.or_else(|| {
+                assert!(
+                    !header.shares_word_0(),
+                    "a cell sharing word 0 has its allocator"
+                );
+                None
+            })
+        {
             return NewBlock {
                 at: shared.allocate(b, blocks),
                 header: Written::Yes,
@@ -415,7 +506,7 @@ impl Pass<'_> {
         // new block that came with its header is written it once more.
         self.store_header(b, object, constructor);
         Self::store_units(b, Payload::new(object, payload), written, &claimed);
-        object
+        self.tagged(b, object, constructor)
     }
 
     fn nullable_cell(&self, b: &mut Builder, shape: ShapeId, fields: &[ValueId]) -> ValueId {
@@ -435,6 +526,15 @@ impl Pass<'_> {
             fields,
         );
         object
+    }
+
+    /// Where the fields of `cell` begin.
+    fn payload(&self, b: &mut Builder, cell: ValueId) -> Payload {
+        let block = self
+            .shapes
+            .header
+            .block(b, self.value(cell), self.code_of(cell));
+        Payload::new(block.at, block.bytes(self.fields_at()))
     }
 
     /// Where an object's fields begin, in bytes from its start.
@@ -739,15 +839,16 @@ impl Pass<'_> {
         index: u32,
     ) -> ValueId {
         let packed = self.shapes.packed(shape);
-        let fields = if self.plan.nullable.cells.contains_key(&cell) {
-            self.chunks.expect("region reader").payload_offset
+        let payload = if self.plan.nullable.cells.contains_key(&cell) {
+            let fields = self.chunks.expect("region reader").payload_offset;
+            Payload::new(self.value(cell), fields)
         } else {
-            self.fields_at()
+            self.payload(b, cell)
         };
         self.load_leaf(
             b,
             old_result,
-            Payload::new(self.value(cell), fields),
+            payload,
             PackedField {
                 layout: packed,
                 index,
@@ -767,6 +868,7 @@ impl Pass<'_> {
         let mut deferred = BTreeSet::new();
         let mut fused = BTreeMap::new();
         for (at, &(op, results)) in ops.iter().enumerate() {
+            self.tags.borrow_mut().note(*op, results);
             if deferred.remove(&at) {
                 continue;
             }
@@ -858,7 +960,7 @@ impl Pass<'_> {
             self.keep_block(b, site, cell, shape, claimed);
             return;
         }
-        let object = self.value(cell);
+        let object = self.block_of(b, cell);
         let unique = Self::held_once(b, object);
         b.if_(
             unique,
@@ -869,10 +971,88 @@ impl Pass<'_> {
                 b.yield_(&[]);
             },
             |b| {
-                self.share_destructured_cell(b, cell, claimed);
+                self.share_destructured_cell(b, object, claimed);
                 b.yield_(&[]);
             },
         );
+    }
+
+    /// The address of the block of `cell`.
+    fn block_of(&self, b: &mut Builder, cell: ValueId) -> ValueId {
+        let header = self.shapes.header;
+        let value = self.value(cell);
+        let code = self.code_of(cell);
+        header.counted(b, value, code, true).passed
+    }
+
+    /// The tag of `cell`, read as `result`.
+    fn cell_tag(&self, b: &mut Builder, cell: ValueId, result: ValueId) -> ValueId {
+        let value = self.value(cell);
+        if let Some(tags) = self.plan.nullable.cells.get(&cell) {
+            return tags.read(b, value);
+        }
+        let Some(read) = self.shapes.header.code_tag(b, value) else {
+            return self.shapes.header.tag(b, value);
+        };
+        self.tags.borrow_mut().codes.insert(result, read);
+        read.tag(b)
+    }
+
+    /// A comparison of two machine values: of a cell's code, where it
+    /// compares the tag its address holds with a constant.
+    fn compare(
+        &self,
+        b: &mut Builder,
+        relation: Relation,
+        left: ValueId,
+        right: ValueId,
+    ) -> ValueId {
+        if relation == Relation::Equal
+            && let Some((code, tag)) = self.code_compared(left, right)
+        {
+            return code.equals(b, tag);
+        }
+        b.compare(relation, self.value(left), self.value(right))
+    }
+
+    /// Write `region`, knowing the tag of a cell where `known` says.
+    fn region_knowing(&self, b: &mut Builder, region: RegionId, known: Option<(ValueId, u32)>) {
+        let Some((cell, tag)) = known else {
+            return self.region(b, region, &[]);
+        };
+        let before = self.tags.borrow_mut().of_cell.insert(cell, tag);
+        self.region(b, region, &[]);
+        let mut tags = self.tags.borrow_mut();
+        match before {
+            Some(tag) => tags.of_cell.insert(cell, tag),
+            None => tags.of_cell.remove(&cell),
+        };
+    }
+
+    /// A tag read as its address holds it, and the tag it is compared
+    /// with, where `left` is one and `right` a constant.
+    fn code_compared(&self, left: ValueId, right: ValueId) -> Option<(CodeTag, u64)> {
+        let tags = self.tags.borrow();
+        Some((*tags.codes.get(&left)?, *tags.constants.get(&right)?))
+    }
+
+    /// The code the address of `cell` holds, where it is known here: as
+    /// what built it or a branch tested says, or as its family's do.
+    fn code_of(&self, cell: ValueId) -> Option<u64> {
+        if !self.shapes.codes.is_by_tag() {
+            return None;
+        }
+        if let Some(&tag) = self.tags.borrow().of_cell.get(&cell) {
+            return self.shapes.header.code(tag, 0);
+        }
+        if self
+            .families
+            .find(cell)
+            .is_some_and(|family| self.shapes.codes.is_plain(family))
+        {
+            return Some(0);
+        }
+        None
     }
 
     /// Give up a cell of `shape`, keeping its block for one built later
@@ -885,7 +1065,7 @@ impl Pass<'_> {
         shape: ShapeId,
         claimed: &[ValueId],
     ) {
-        let object = self.value(cell);
+        let object = self.block_of(b, cell);
         let unique = Self::held_once(b, object);
         let at = b.if_(
             unique,
@@ -896,7 +1076,7 @@ impl Pass<'_> {
                 b.yield_(&[block]);
             },
             |b| {
-                self.share_destructured_cell(b, cell, claimed);
+                self.share_destructured_cell(b, object, claimed);
                 let none = b.constant(Class::Word, 0);
                 b.yield_(&[none]);
             },
@@ -925,18 +1105,24 @@ impl Pass<'_> {
     /// Claim the fields read out of a cell something else still holds, and
     /// give up one claim to it, which is never the last. Most cells taken
     /// apart are held once, so this favours size.
-    fn share_destructured_cell(&self, b: &mut Builder, cell: ValueId, claimed: &[ValueId]) {
+    fn share_destructured_cell(&self, b: &mut Builder, object: ValueId, claimed: &[ValueId]) {
         for &value in claimed {
             match self.source.class(value) {
                 Class::Natural => {
                     self.library.retain_value(b, self.value(value));
+                }
+                Class::Cell(_) => {
+                    let field = self.value(value);
+                    let code = self.code_of(value);
+                    let block = self.shapes.header.counted(b, field, code, true).passed;
+                    b.call(self.library.retain, &[block]);
                 }
                 _ => {
                     b.call(self.library.retain, &[self.value(value)]);
                 }
             }
         }
-        b.call(self.library.release, &[self.value(cell)]);
+        b.call(self.library.release, &[object]);
     }
 
     /// Empty a cell of `shape` nothing else holds, whose claims to the
@@ -948,7 +1134,7 @@ impl Pass<'_> {
         shape: ShapeId,
         claimed: &[ValueId],
     ) {
-        let object = self.value(cell);
+        let payload = self.payload(b, cell);
         let fields = self.fields.borrow();
         let packed = self.shapes.packed(shape);
         for (index, &class) in self.source.shaped(shape).iter().enumerate() {
@@ -963,14 +1149,13 @@ impl Pass<'_> {
                 // The cell's claim is the first's; any more are claims of
                 // their own.
                 for &again in transferred {
-                    self.retained(b, class, self.value(again));
+                    self.retained(b, class, again);
                 }
             } else {
-                let at = self.fields_at();
                 let value = Self::load_leaf_as(
                     b,
                     class,
-                    Payload::new(object, at),
+                    payload,
                     PackedField {
                         layout: packed,
                         index,
@@ -978,7 +1163,7 @@ impl Pass<'_> {
                 );
                 let family = self.families.of_value(cell);
                 let child = self.families.child(family, shape, index);
-                self.release(b, class, value, child);
+                self.release(b, class, value, (child, None));
             }
         }
     }
@@ -1052,11 +1237,16 @@ impl Pass<'_> {
             merging.insert(arms[0], places.clone());
             merging.insert(arms[1], places);
         }
+        let tested = self.tags.borrow().tests.get(&condition).copied();
+        let otherwise = tested.and_then(|(cell, tag)| {
+            let family = self.families.find(cell)?;
+            Some((cell, self.shapes.codes.other(family, tag)?))
+        });
         let mut fresh = b.if_(
-            condition,
+            self.value(condition),
             &classes,
-            |b| self.region(b, arms[0], &[]),
-            |b| self.region(b, arms[1], &[]),
+            |b| self.region_knowing(b, arms[0], tested),
+            |b| self.region_knowing(b, arms[1], otherwise),
         );
         let heads = fresh.split_off(results.len());
         let mut root_heads = self.root_heads.borrow_mut();
@@ -1121,10 +1311,7 @@ impl Pass<'_> {
                 let constructor = self.constructor(results[0], tag, shape);
                 self.construct_cell(b, constructor, &claimed)
             }
-            Op::CellTag { cell } => match self.plan.nullable.cells.get(&cell) {
-                Some(tags) => tags.read(b, v(cell)),
-                None => self.shapes.header.tag(b, v(cell)),
-            },
+            Op::CellTag { cell } => self.cell_tag(b, cell, results[0]),
             Op::CellField { cell, index, shape } => {
                 self.fields
                     .borrow_mut()
@@ -1169,7 +1356,7 @@ impl Pass<'_> {
             // What it holds is released after it, as after any last use.
             Op::Keep { .. } => return Vec::new(),
             Op::Claim { value } => {
-                self.retained(b, self.source.class(value), v(value));
+                self.retained(b, self.source.class(value), value);
                 return Vec::new();
             }
             Op::Release { value } => {
@@ -1389,7 +1576,7 @@ impl Pass<'_> {
                 relation,
                 left,
                 right,
-            } => b.compare(relation, v(left), v(right)),
+            } => self.compare(b, relation, left, right),
             Op::Convert { value } => {
                 let class = self.source.class(results[0]);
                 match (self.source.class(value), class) {
@@ -1443,7 +1630,7 @@ impl Pass<'_> {
                 then_region,
                 else_region,
             } => {
-                return self.branch(b, v(condition), [then_region, else_region], results);
+                return self.branch(b, condition, [then_region, else_region], results);
             }
             Op::Loop { initial, body } => {
                 let initial_roots = initial;

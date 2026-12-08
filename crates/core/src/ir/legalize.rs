@@ -109,6 +109,7 @@ fn prepare_pass<'a>(
         unique: super::uniqueness::unique(source, &owned, &|shape| shapes.plain(shape)),
         reuse: reuse(source, &library, &shapes, &plan),
         blocks: RefCell::default(),
+        tags: RefCell::default(),
         read_room: input_storage(source, output, config, &shapes),
         checked_words: super::bounds::CheckedWords::of(source, config.word_bits),
         plan,
@@ -249,18 +250,20 @@ fn managed_runtime(
     let described = cell::Cells {
         header: shapes.header,
         families,
+        codes: &shapes.codes,
         packed: &shapes.packed,
     };
     let cells = has_cells
         .then(|| cell::append(output, library, buffers, config.word_bits, held, described));
-    let held_cells = cells.as_ref().map(|cells| cells.releases.held());
-    let sequences = buffers.zip(held_cells).map(|(release, cells)| {
+    let held_cells = cells
+        .as_ref()
+        .map(|cells| element_claims(cells, source, &shapes.packed));
+    let sequences = buffers.zip(held_cells).map(|(release, claims)| {
         sequence::append(
             output,
             release,
             library,
-            cells,
-            held,
+            claims,
             growths(source, JoinRoutines::of(config))
                 .into_iter()
                 .map(|(growth, shape)| {
@@ -275,6 +278,44 @@ fn managed_runtime(
         )
     });
     ManagedRuntime { cells, sequences }
+}
+
+/// What gives up the claims the elements of a program's buffers hold.
+fn element_claims(cells: &CellLibrary, source: &Program, packed: &[Packed]) -> cell::Claims {
+    cell::Claims {
+        cells: cells.releases.held(),
+        held: element_kinds(source, packed),
+        ..cells.claims
+    }
+}
+
+/// What the elements of a program's buffers hold a claim of.
+fn element_kinds(source: &Program, packed: &[Packed]) -> super::packing::HeldKinds {
+    let built = shapes_of(source, |op| match op {
+        Op::BufferEmpty { shape }
+        | Op::BufferPush { shape, .. }
+        | Op::BufferAppend { shape, .. }
+        | Op::BufferReplace { shape, .. }
+        | Op::BufferMove { shape, .. }
+        | Op::BufferPrepend { shape, .. }
+        | Op::BufferExtend { shape, .. }
+        | Op::BufferRoom { shape, .. }
+        | Op::BufferAt { shape, .. }
+        | Op::BufferField { shape, .. } => Some(shape),
+        _ => None,
+    });
+    let known = source
+        .known
+        .pool
+        .iter()
+        .filter(|known| known.tag.is_none())
+        .map(|known| known.shape);
+    let elements: Vec<Packed> = built
+        .into_iter()
+        .chain(known)
+        .map(|shape| packed[shape.index()].clone())
+        .collect();
+    super::packing::HeldKinds::of(&elements)
 }
 
 /// Whether any value or signature in `source` is held at a class `is`
@@ -420,6 +461,7 @@ struct CellPlan {
     header: cell::Header,
     /// Whether any cell is built with a count, in a block of the heap.
     counted: bool,
+    codes: cell::Codes,
 }
 
 impl CellPlan {
@@ -435,6 +477,7 @@ impl CellPlan {
         let counted: BTreeSet<ShapeId> = plan.counted_shapes(source).collect();
         let fields = counted.iter().map(|shape| packed[shape.index()].size).max();
         let families = cell::Families::of(source, &|id| plan.constructors.contains(&id));
+        let codes = cell::Codes::of(source, &families);
         let greatest_tag = shapes_of(source, |op| match op {
             Op::Cell { tag, .. } => Some(tag),
             _ => None,
@@ -450,12 +493,14 @@ impl CellPlan {
                 .iter()
                 .any(|&shape| source.shaped(shape).iter().any(|class| class.is_cell())),
             region_nodes: plan.has_headed_nodes(),
+            flip: codes.flip,
         };
         Self {
             packed,
             owned,
             plan,
             header: cell::Header::of(config.word_bits, needs),
+            codes,
             families,
             counted: fields.is_some(),
         }
@@ -474,24 +519,29 @@ impl CellPlan {
             owned,
             families,
             header,
+            codes,
             ..
         } = self;
         plan.assert_uncounted(source);
+        let laid = Laid {
+            packed,
+            header,
+            codes,
+        };
         Ok(Planned {
-            shapes: Shapes::of(source, output, word_bits, packed, header)?,
+            shapes: Shapes::of(source, output, word_bits, laid)?,
             plan,
             owned,
             families,
         })
     }
 
-    /// How the allocator reads word 0 of a block in use: as a size alone
-    /// where no block is a cell's.
-    const fn size_word(&self) -> natural::SizeWord {
+    /// What word 0 of a counted cell holds, where any cell is counted.
+    const fn size_word(&self) -> Option<natural::SizeWord> {
         if self.counted {
-            self.header.size_word()
+            Some(self.header.size_word())
         } else {
-            natural::SizeWord::Whole
+            None
         }
     }
 }
@@ -503,6 +553,13 @@ struct Planned {
     families: cell::Families,
 }
 
+/// What lays out a program's shapes.
+struct Laid {
+    packed: Vec<Packed>,
+    header: cell::Header,
+    codes: cell::Codes,
+}
+
 /// Every shape a program holds laid out, and the descriptor of each whose
 /// leaves hold a claim, in the data.
 struct Shapes {
@@ -510,6 +567,7 @@ struct Shapes {
     packed: Vec<Packed>,
     descriptors: Vec<Option<DataId>>,
     header: cell::Header,
+    codes: cell::Codes,
     /// An empty buffer of each shape a program makes one of, in the data:
     /// immortal, so nothing ever writes it or frees it, and whatever is
     /// first put in it makes a buffer of its own.
@@ -526,8 +584,11 @@ impl Shapes {
         source: &Program,
         output: &mut Program,
         word_bits: u16,
-        packed: Vec<Packed>,
-        header: cell::Header,
+        Laid {
+            packed,
+            header,
+            codes,
+        }: Laid,
     ) -> Result<Self, String> {
         // What any object holds lies past a header of six words at most,
         // and what a target reaches from an address is an `i32` away.
@@ -554,6 +615,7 @@ impl Shapes {
             packed,
             descriptors,
             header,
+            codes,
             empties,
             bare,
             statics,
@@ -589,7 +651,14 @@ fn bare(source: &Program, output: &mut Program, header: cell::Header) -> BTreeMa
         _ => None,
     })
     .into_iter()
-    .map(|tag| (tag, output.intern(&header.known(tag))))
+    .map(|tag| {
+        // Its address may hold its tag, so it starts on a word; and its
+        // count is read past where its address points.
+        super::statics::pad(output, Origin::Data, header.word_bits());
+        let mut laid = header.known(tag);
+        laid.resize(laid.len() + usize::from(header.word_bits() / 8), 0xff);
+        (tag, output.intern(&laid))
+    })
     .collect()
 }
 

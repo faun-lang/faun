@@ -76,6 +76,12 @@ impl Families {
         self.of_value[value.index()].expect("a cell or buffer value has a family")
     }
 
+    /// The family of `value`, where it is a cell or a buffer the program
+    /// walks to.
+    pub(in crate::ir) fn find(&self, value: ValueId) -> Option<Family> {
+        self.of_value[value.index()]
+    }
+
     /// The family of what leaf `index` of an object of `shape` in `family`
     /// holds, where the program reads or builds one: a cell or buffer leaf
     /// nothing reads or builds holds only objects laid out before the

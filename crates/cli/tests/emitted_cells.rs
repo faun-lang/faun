@@ -47,6 +47,47 @@ fn gap_cell_fields_follow_one_header_word() {
     assert_gap(build.count(", Bytes(8), ") > 0, build);
 }
 
+/// A cell's tag is the low bits of its address: a match reads no memory
+/// for it, and where it has tested the tag, reads each field at the
+/// address past the tag, with nothing to clear.
+#[test]
+fn cell_tag_is_read_from_its_address() {
+    let emitted = Emitted::of(Stage::Target, SHARED_TREE);
+    let evaluate = emitted.function("evaluate");
+    assert_eq!(evaluate.count("load.Bits16"), 0, "{evaluate:?}");
+    assert_eq!(evaluate.count("load.Bits32"), 0, "{evaluate:?}");
+    assert_eq!(evaluate.count(" And "), 0, "{evaluate:?}");
+    assert!(evaluate.count(", Bytes(15)") > 0, "{evaluate:?}");
+}
+
+/// `Circle` is the only case built with fields as the program runs, but
+/// a `Square` laid out in the image joins the same lists: a cell is not
+/// taken to lie at its address for the cases built alone.
+#[test]
+fn cell_laid_out_in_the_image_keeps_its_tag_in_its_address() {
+    let package = support::Package::new(
+        "shapes",
+        "
+        Shape : [Dot, Circle(U64), Square(U64, U64)]
+
+        area : Shape -> U64
+        area(Dot) -> U64.of_nat(0)
+        area(Circle(r)) -> r * U64.of_nat(3)
+        area(Square(a, b)) -> a * b
+
+        main! : Host => []
+        main!(host) -> (
+          n = U64.of_nat(host.args.len())
+          fixed = [Square(U64.of_nat(5), U64.of_nat(7)), Dot, Circle(U64.of_nat(2))]
+          all = fixed.append(Circle(n))
+          host.exit!(U8.wrap(all.fold(U64.of_nat(0), |sum, shape| sum + area(shape))))
+        )
+        ",
+    );
+    let ran = faun(&["run"], &package.entry(), &["x", "y"], b"");
+    assert_eq!(ran.status, Some(35 + 6 + 9), "{}", ran.stderr);
+}
+
 /// `Expr`'s release routine knows where `Add` holds its two cells, and
 /// that `Number` holds nothing counted: it walks no descriptor.
 #[test]

@@ -39,7 +39,7 @@ fn block_given_up_is_taken_back_from_its_list() {
         app(input) -> walk([1, 2, 3, 4, 5, 6], input.stdin.len(), 0).to_str()
         "
     ));
-    assert!(cost.calls_to("nat.allocate") >= STEPS, "{cost:?}");
+    assert!(cost.calls_to("nat.cell") >= STEPS, "{cost:?}");
     assert_eq!(cost.calls_to("nat.search"), 0, "{cost:?}");
     assert_eq!(cost.calls_to("nat.claim"), 0, "{cost:?}");
 }
@@ -58,44 +58,62 @@ fn block_of_a_growing_heap_is_taken_without_a_search() {
         app(input) -> kept([1, 2, 3, 4, 5, 6], input.stdin.len(), []).len().to_str()
         "
     ));
-    assert!(cost.calls_to("nat.allocate") >= STEPS, "{cost:?}");
+    assert!(cost.calls_to("nat.cell") >= STEPS, "{cost:?}");
     assert_eq!(cost.calls_to("nat.search"), 0, "{cost:?}");
     assert_eq!(cost.calls_to("nat.claim"), 0, "{cost:?}");
 }
 
-/// `simplify` returns a subtree it was given, so the nodes are counted,
-/// and an `Add` holding two cells shares its size's word with its tag:
-/// its block is asked of `nat.cell`, which takes the heap's free end too.
-/// Every tree is kept, so no list has a block.
+/// `simplify` returns a subtree it was given, so the nodes are counted.
+/// Their tags are in their addresses, and a block is asked of `nat.cell`
+/// by its size alone, which takes the heap's free end. Every tree is kept,
+/// so no list has a block.
+#[test]
+fn cell_is_taken_without_a_search() {
+    let cost = StepCost::of(&kept_trees("Number(U64), Add(Expr, Expr), Other(U64)"));
+    assert!(cost.calls_to("nat.cell") >= STEPS, "{cost:?}");
+    assert_eq!(cost.calls_to("nat.search"), 0, "{cost:?}");
+}
+
+/// Nine cases are more than the three low bits of an address hold, so a
+/// cell shares its size's word with its tag: its block is asked of
+/// `nat.cell`, which takes the heap's free end too.
 #[test]
 fn cell_sharing_its_size_word_is_taken_without_a_search() {
-    let cost = StepCost::of(
+    let cost = StepCost::of(&kept_trees(
+        "Number(U64), C1(U64), C2(U64), C3(U64), C4(U64), C5(U64), C6(U64), C7(U64), Add(Expr, Expr)",
+    ));
+    assert!(cost.calls_to("nat.cell") >= STEPS, "{cost:?}");
+    assert_eq!(cost.calls_to("nat.search"), 0, "{cost:?}");
+}
+
+/// Trees of `Expr`, whose cases are `cases`, built, simplified and kept.
+fn kept_trees(cases: &str) -> String {
+    format!(
         "
-        Expr : [Number(U64), Add(Expr, Expr)]
+        Expr : [{cases}]
 
         build : (Nat, U64) -> Expr
         build(0, value) -> Number(value % 3)
         build(depth, value) -> Add(build(depth - 1, value * 3), build(depth - 1, value + 1))
 
         simplify : Expr -> Expr
-        simplify(Number(value)) -> Number(value)
         simplify(Add(left, right)) -> (simplify(left), simplify(right)) is (
           (Number(0), b) then b
           (a, b) then Add(a, b)
         )
+        simplify(other) -> other
 
         evaluate : Expr -> U64
         evaluate(Number(value)) -> value
         evaluate(Add(left, right)) -> evaluate(left) + evaluate(right)
+        evaluate(_) -> U64.of_nat(0)
 
         kept : (Nat, List(Expr)) -> List(Expr)
         kept(0, all) -> all
         kept(left, all) -> kept(left - 1, [simplify(build(2, U64.of_nat(left))), *all])
 
-        app : {stdin: List(U8), *} -> Str
+        app : {{stdin: List(U8), *}} -> Str
         app(input) -> kept(input.stdin.len(), []).map(evaluate).fold(U64.of_nat(0), |sum, value| sum + value).to_str()
-        ",
-    );
-    assert!(cost.calls_to("nat.cell") >= STEPS, "{cost:?}");
-    assert_eq!(cost.calls_to("nat.search"), 0, "{cost:?}");
+        "
+    )
 }

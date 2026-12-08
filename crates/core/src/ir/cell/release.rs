@@ -54,7 +54,9 @@ impl Releases {
                 by_family: &by_family,
             };
             let cases = Cases::of(cells, family);
-            program.define(routine, |b, args| release.define(b, args[0], &cases));
+            program.define(routine, |b, args| {
+                release.define(b, args[0], (&cases, cells.codes.is_plain(family)));
+            });
         }
         let held = cells.families.held();
         Self {
@@ -80,7 +82,13 @@ impl Classes {
     fn of(cells: Cells<'_>) -> Self {
         let families: Vec<Family> = cells.families.all().collect();
         let cases: Vec<Cases> = families.iter().map(|&f| Cases::of(cells, f)).collect();
-        let mut of = number_by(&cases, Cases::without_children);
+        let plain: Vec<bool> = families.iter().map(|&f| cells.codes.is_plain(f)).collect();
+        let mut of = number_by(&families, |&family| {
+            (
+                cases[family.index()].without_children(),
+                plain[family.index()],
+            )
+        });
         loop {
             let refined = number_by(&families, |&family| {
                 let children: Vec<Option<usize>> = cases[family.index()]
@@ -239,25 +247,30 @@ struct Release<'a> {
 }
 
 impl Release<'_> {
-    fn define(&self, b: &mut Builder<'_>, object: ValueId, cases: &Cases) {
+    /// The routine for `cases`, passed a cell: its block's address, and
+    /// where the header says so its tag and variant. A `plain` family's
+    /// cells that reach it lie at their addresses, or are laid out in the
+    /// image with a count of ones wherever it is read.
+    fn define(&self, b: &mut Builder<'_>, cell: ValueId, (cases, plain): (&Cases, bool)) {
         let mut arms: Vec<Arm> = Vec::new();
         if !cases.plain.is_empty() {
             arms.push((&cases.plain, &[]));
         }
         arms.extend(cases.list.iter().map(|case| (&*case.which, &*case.leaves)));
+        let header = self.cells.header;
+        let object = header.block(b, cell, plain.then_some(0)).at;
         let refs = b.load(Width::Word, object, Offset::Words(1));
         let one = number(b, 1);
         let last = b.compare(Relation::Equal, refs, one);
         let choose = |b: &mut Builder<'_>| {
-            let header = self.cells.header;
             let varies = arms
                 .iter()
                 .flat_map(|arm| arm.0)
                 .any(|w| w.variant.is_some());
             let read = Read {
                 object,
-                tag: (arms.len() > 1).then(|| header.tag(b, object)),
-                variant: varies.then(|| header.variant(b, object)),
+                tag: (arms.len() > 1).then(|| header.tag(b, cell)),
+                variant: varies.then(|| header.variant(b, cell)),
             };
             match self.ending() {
                 Ending::Return => self.choose_and_return(b, read, &arms),
@@ -320,8 +333,27 @@ impl Release<'_> {
     fn give_up(&self, b: &mut Builder<'_>, object: ValueId, leaves: &[HeldLeaf]) {
         for leaf in leaves {
             let value = self.load(b, object, leaf);
-            self.claims_of(leaf).release(b, leaf.kind, value);
+            self.release(b, leaf, value);
         }
+    }
+
+    /// Give up the claim `leaf` holds, `value`.
+    fn release(&self, b: &mut Builder<'_>, leaf: &HeldLeaf, value: ValueId) {
+        let claims = self.claims_of(leaf);
+        if leaf.kind != CELL {
+            return claims.release(b, leaf.kind, value);
+        }
+        let cell = b.convert(A, value);
+        claims.release_cell(b, cell, claims.cells, self.code(leaf));
+    }
+
+    /// The code the address of the cell `leaf` holds, where its family's
+    /// cells say.
+    fn code(&self, leaf: &HeldLeaf) -> Option<u64> {
+        let plain = leaf
+            .child
+            .is_some_and(|child| self.cells.codes.is_plain(child));
+        plain.then_some(0)
     }
 
     /// Give up what the cell's `leaves` hold, then its block, and return.
@@ -335,7 +367,7 @@ impl Release<'_> {
         let tail = leaves.iter().rposition(|leaf| leaf.kind == CELL);
         for (at, (leaf, &value)) in leaves.iter().zip(&values).enumerate() {
             if Some(at) != tail {
-                self.claims_of(leaf).release(b, leaf.kind, value);
+                self.release(b, leaf, value);
             }
         }
         b.call(self.claims.naturals, &[object]);
@@ -345,10 +377,16 @@ impl Release<'_> {
         };
         let cell = b.convert(A, values[tail]);
         let last = self.claims_of(&leaves[tail]).cells;
+        let child = self.cells.header.counted(
+            b,
+            cell,
+            self.code(&leaves[tail]),
+            last == self.claims.naturals,
+        );
         if let Some(counting) = self.claims.counting {
-            counting.give_and_return(b, cell, last);
+            counting.give_and_return(b, child, last);
         } else {
-            b.call(last, &[cell]);
+            b.call(last, &[child.passed]);
             b.ret(&[]);
         }
     }

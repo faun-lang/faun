@@ -220,39 +220,60 @@ enum Claim {
     Give,
 }
 
+/// An object whose claims are counted: the address its count is read
+/// from, how far past that the count lies, and what a routine handling the
+/// rare cases is passed.
+#[derive(Clone, Copy)]
+pub(super) struct Counted {
+    pub at: ValueId,
+    pub count: Offset,
+    pub passed: ValueId,
+}
+
+impl Counted {
+    /// A block whose address is its value, its count in word 1.
+    pub(super) const fn block(at: ValueId) -> Self {
+        Self {
+            at,
+            count: Offset::Words(1),
+            passed: at,
+        }
+    }
+}
+
 impl Counting {
     /// The inline count accepts one through two below the immortal count.
-    pub(super) fn take(self, b: &mut Builder<'_>, at: ValueId, retain: FunctionId) {
-        self.count(b, at, Claim::Take, retain);
+    pub(super) fn take(self, b: &mut Builder<'_>, object: Counted, retain: FunctionId) {
+        self.count(b, object, Claim::Take, retain);
     }
 
     /// The inline count accepts two through one below the immortal count.
-    pub(super) fn give(self, b: &mut Builder<'_>, at: ValueId, last: FunctionId) {
-        self.count(b, at, Claim::Give, last);
+    pub(super) fn give(self, b: &mut Builder<'_>, object: Counted, last: FunctionId) {
+        self.count(b, object, Claim::Give, last);
     }
 
     /// [`Self::give`] as the last thing a routine does. Each path returns,
     /// so the call is the routine's last and can be a jump: a release
     /// recursing into its last child holds no frame for it.
-    pub(super) fn give_and_return(self, b: &mut Builder<'_>, at: ValueId, last: FunctionId) {
-        let refs = b.load(Width::Word, at, Offset::Words(1));
+    pub(super) fn give_and_return(self, b: &mut Builder<'_>, object: Counted, last: FunctionId) {
+        let refs = b.load(Width::Word, object.at, object.count);
         let two = number(b, 2);
         let above = sub(b, refs, two);
         let span = number(b, self.immortal - 2);
         let here = lt(b, above, span);
         b.exit_unless(here, |b| {
-            b.call(last, &[at]);
+            b.call(last, &[object.passed]);
             b.ret(&[]);
         });
         let one = number(b, 1);
         let next = add(b, above, one);
-        b.store(Width::Word, at, Offset::Words(1), next);
+        b.store(Width::Word, object.at, object.count, next);
         b.ret(&[]);
     }
 
-    fn count(self, b: &mut Builder<'_>, at: ValueId, claim: Claim, otherwise: FunctionId) {
-        self.count_through(b, at, Offset::Words(1), claim, |b| {
-            b.call(otherwise, &[at]);
+    fn count(self, b: &mut Builder<'_>, object: Counted, claim: Claim, otherwise: FunctionId) {
+        self.count_through(b, object.at, object.count, claim, |b| {
+            b.call(otherwise, &[object.passed]);
         });
     }
 
@@ -413,21 +434,22 @@ impl Library {
         }
     }
 
-    pub(super) fn retain_object(&self, b: &mut Builder<'_>, at: ValueId) -> ValueId {
-        let Some(counting) = self.counting else {
-            return b.call_one(self.retain, &[at]);
-        };
-        counting.take(b, at, self.retain);
-        at
+    pub(super) fn retain_object(&self, b: &mut Builder<'_>, object: Counted) {
+        match self.counting {
+            Some(counting) => counting.take(b, object, self.retain),
+            None => {
+                b.call(self.retain, &[object.passed]);
+            }
+        }
     }
 
     /// The last reference must also release ownership of any fields or
     /// elements.
-    pub(super) fn release_object(&self, b: &mut Builder<'_>, at: ValueId, last: FunctionId) {
+    pub(super) fn release_object(&self, b: &mut Builder<'_>, object: Counted, last: FunctionId) {
         match self.counting {
-            Some(counting) => counting.give(b, at, last),
+            Some(counting) => counting.give(b, object, last),
             None => {
-                b.call(last, &[at]);
+                b.call(last, &[object.passed]);
             }
         }
     }
@@ -845,12 +867,15 @@ fn declare(p: &mut Program, name: &str, params: &[Class], result: &[Class]) -> F
     clippy::too_many_lines,
     reason = "the library is generated in the order its routines depend on one another"
 )]
+/// `cells` is what word 0 of a counted cell holds, where a program builds
+/// any.
 pub(super) fn append(
     program: &mut Program,
     config: Config,
     needs: Needs,
-    sizes: SizeWord,
+    cells: Option<SizeWord>,
 ) -> Result<Library, String> {
+    let sizes = cells.unwrap_or_default();
     let (word, max) = config.checked()?;
     let half = half(config.word_bits);
     let empty = constant(program, config, &BigUint::default())?;
@@ -900,7 +925,7 @@ pub(super) fn append(
             max,
             empty,
             fail,
-            sizes,
+            cells,
         };
         let allocator = if let Heap::Requested { first_bytes } = config.heap {
             growing(program, first_bytes, arena, classes)
@@ -912,15 +937,24 @@ pub(super) fn append(
         if needs.contains(Helper::Allocate) {
             library.insert(Helper::Allocate, alloc);
         }
-        if let SizeWord::Shared { size } = sizes {
-            library.shared_cell = Some(match classes.filter(|_| allocator.search.is_some()) {
-                Some(classes) => {
-                    CellBlocks::Listed(cell_blocks(program, allocator, classes, arena, size))
-                }
-                None if config.word_bits == 16 => CellBlocks::InPlace(alloc),
-                None => CellBlocks::Marked(marked_cell_blocks(program, alloc)),
-            });
-        }
+        let listed = classes.filter(|_| allocator.search.is_some());
+        library.shared_cell = match (cells, listed) {
+            (Some(SizeWord::Shared { size }), Some(classes)) => Some(CellBlocks::Listed(
+                cell_blocks(program, allocator, classes, arena, size),
+            )),
+            (Some(SizeWord::Shared { .. }), None) if config.word_bits == 16 => {
+                Some(CellBlocks::InPlace(alloc))
+            }
+            (Some(SizeWord::Shared { .. }), None) => {
+                Some(CellBlocks::Marked(marked_cell_blocks(program, alloc)))
+            }
+            // A cell's block is as large as its size's list's: asked for by
+            // its size, one from the list is taken with nothing to check.
+            (Some(SizeWord::Whole), Some(classes)) => Some(CellBlocks::Listed(cell_blocks(
+                program, allocator, classes, arena, max,
+            ))),
+            (Some(SizeWord::Whole) | None, _) => None,
+        };
         // This limit is the heap less its header, or a quarter of the address
         // space
         // when the heap grows.
