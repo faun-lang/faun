@@ -96,13 +96,8 @@ impl Residue {
     /// If the program is not valid.
     #[must_use]
     pub fn of(program: &Program) -> Self {
-        let mut count = Count {
-            program,
-            residue: Self::default(),
-            wrote: vec![None; program.values_count()],
-            read: vec![false; program.values_count()],
-            uses: program.use_counts(),
-        };
+        let mut count = Count::new(program);
+        count.uses = program.use_counts();
         for function in program.functions() {
             if let Some(body) = function.body() {
                 count.definitions(body);
@@ -110,12 +105,27 @@ impl Residue {
         }
         for function in program.functions() {
             if let Some(body) = function.body() {
+                count.reads(body, Enclosing::default());
                 count.function(function, body);
             }
         }
         count.residue.unreached_regions = program.regions.len() - count.residue.regions;
         count.residue
     }
+}
+
+/// How many instructions without effects write results nothing reads:
+/// [`Residue::unused_values`] alone, for a check that runs in every debug
+/// build.
+#[must_use]
+pub(super) fn unused_values(program: &Program) -> usize {
+    let mut count = Count::new(program);
+    for function in program.functions() {
+        if let Some(body) = function.body() {
+            count.reads(body, Enclosing::default());
+        }
+    }
+    count.residue.unused_values
 }
 
 struct Count<'a> {
@@ -161,7 +171,17 @@ struct Calculation {
     class: Class,
 }
 
-impl Count<'_> {
+impl<'a> Count<'a> {
+    fn new(program: &'a Program) -> Self {
+        Self {
+            program,
+            residue: Residue::default(),
+            wrote: vec![None; program.values_count()],
+            read: vec![false; program.values_count()],
+            uses: Vec::new(),
+        }
+    }
+
     fn definitions(&mut self, region: RegionId) {
         for (op, results) in self.program.walk_within(region) {
             for result in results {
@@ -172,7 +192,6 @@ impl Count<'_> {
 
     fn function(&mut self, function: &Function, body: RegionId) {
         let program = self.program;
-        self.reads(body, Enclosing::default());
         self.region(body);
         let params = program.values(program.region(body).params);
         if let [Op::Call { args, .. }] = *program.ops(body)

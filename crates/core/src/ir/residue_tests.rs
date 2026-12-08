@@ -150,3 +150,27 @@ fn counts_function_that_only_calls_another() {
     assert_eq!(residue.forwarding_functions, 1);
     assert_eq!(residue.wrapping_regions, 1);
 }
+
+#[test]
+fn optimizing_leaves_no_value_nothing_reads() {
+    let (mut program, main) = Program::new_with_params("main", &[("count", Class::Word)]);
+    program.define(main, |b, params| {
+        let wide = b.convert(Class::Natural, params[0]);
+        let one = b.constant(Class::Word, 1);
+        let unread = b.binary(Binary::Add, params[0], one);
+        b.binary(Binary::Mul, unread, unread);
+        let chosen = b.if_(
+            params[0],
+            &[Class::Word, Class::Natural],
+            |b| {
+                let two = b.constant(Class::Word, 2);
+                b.yield_(&[two, wide]);
+            },
+            |b| b.yield_(&[one, wide]),
+        );
+        b.ret(&[chosen[0]]);
+    });
+    validate(&program).unwrap();
+    assert_eq!(super::residue::unused_values(&program), 3);
+    assert_eq!(super::residue::unused_values(&super::optimize(&program)), 0);
+}
