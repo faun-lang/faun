@@ -13,6 +13,11 @@ use crate::vdso;
 const ARGUMENT_COUNT: u64 = u64::MAX;
 const ARGUMENT_ARRAY: u64 = u64::MAX - 1;
 const SIGNAL_MASK: u64 = u64::MAX - 2;
+const REMAP: u64 = u64::MAX - 3;
+const SYS_MUNMAP: u64 = 11;
+const SYS_BRK: u64 = 12;
+const SYS_MREMAP: u64 = 25;
+const MREMAP_MAYMOVE: u64 = 1;
 const SYS_RT_SIGPROCMASK: u64 = 14;
 const SYS_READ: u64 = 0;
 const SYS_WRITE: u64 = 1;
@@ -175,6 +180,16 @@ impl System for Linux {
                 out.asm.syscall();
                 out.asm.pop(Reg::R10);
                 out.asm.pop(Reg::Rdx);
+                out.forget_all();
+            }
+            Operation::Numbered(REMAP) => {
+                // The kernel may move the pages wherever the mapping cannot
+                // grow where it lies.
+                out.asm.push_reg(Reg::R10);
+                out.materialize(Reg::R10, MREMAP_MAYMOVE);
+                out.materialize(Reg::Rax, SYS_MREMAP);
+                out.asm.syscall();
+                out.asm.pop(Reg::R10);
                 out.forget_all();
             }
             Operation::Numbered(number) => {
@@ -367,6 +382,9 @@ pub(crate) fn number(routine: &str) -> Option<u64> {
         "argument_count" => Some(ARGUMENT_COUNT),
         "argument_array" => Some(ARGUMENT_ARRAY),
         "signal_mask!" => Some(SIGNAL_MASK),
+        "remap" => Some(REMAP),
+        "unmap" => Some(SYS_MUNMAP),
+        "set_heap_end" => Some(SYS_BRK),
         _ => syscall_number(routine),
     }
 }

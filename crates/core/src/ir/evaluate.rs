@@ -6,12 +6,15 @@ use super::{
     Binary, Class, Definition, Direction, Exit, FunctionId, Offset, Op, Origin, Program, Range,
     RegionId, Relation, Returns, ValueId, Width,
 };
+use crate::platform::memory::MemoryRoutine;
 use num_bigint::BigUint;
 use number::Number;
 use stack::Stack;
+use system_memory::SystemMemory;
 
 mod number;
 mod stack;
+mod system_memory;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
@@ -142,6 +145,7 @@ pub struct Memory<'a> {
     data: &'a [u8],
     globals: Vec<u8>,
     globals_base: u64,
+    system: SystemMemory,
     fuel: u64,
     stack: Stack,
 }
@@ -177,6 +181,9 @@ impl Memory<'_> {
         if address >= self.stack.lowest() {
             return self.stack.read(address, len);
         }
+        if self.system.holds(address) {
+            return self.system.read(address, len);
+        }
         let (origin, range) = self.locate(address, len)?;
         Ok(match origin {
             Origin::Data => &self.data[range],
@@ -202,6 +209,9 @@ impl Memory<'_> {
     pub fn write(&mut self, address: u64, bytes: &[u8]) -> Result<(), Error> {
         if address >= self.stack.lowest() {
             return self.stack.write(address, bytes);
+        }
+        if self.system.holds(address) {
+            return self.system.write(address, bytes);
         }
         let (origin, range) = self.locate(address, bytes.len())?;
         if origin == Origin::Data {
@@ -373,6 +383,7 @@ fn memory(program: &Program, config: Config) -> Result<Memory<'_>, Error> {
         data: &program.data,
         globals: program.globals.clone(),
         globals_base,
+        system: SystemMemory::new(config.word_bits),
         fuel: config.fuel,
         stack: Stack::new(top),
     })
@@ -1343,6 +1354,8 @@ impl<H: Host> Machine<'_, H> {
             };
             let bytes = bytes.index().ok_or(Error::InvalidMemory)?;
             vec![Number::from(self.memory.grow(bytes)?)]
+        } else if let Some(routine) = MemoryRoutine::named(name) {
+            self.memory.perform(routine, args)?
         } else if name == "heap_start" {
             vec![Number::from(self.owned_heap()?)]
         } else if name == "heap_bytes" {

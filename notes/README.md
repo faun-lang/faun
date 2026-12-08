@@ -42,7 +42,8 @@ not needed.
 ### `machine/`: how meaning becomes work
 
 [Architecture](machine/architecture.md), [Barb](machine/barb.md),
-[memory](machine/memory.md), [ranges](machine/ranges.md) and
+[memory](machine/memory.md), [system memory](machine/system-memory.md),
+[ranges](machine/ranges.md) and
 [adding a target](machine/adding-a-target.md).
 
 ### Decisions and explorations
