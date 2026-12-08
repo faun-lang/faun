@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 die() { printf '%s\n' "$*" >&2; exit 1; }
-[[ $# -le 2 ]] || die "Usage: $0 [--window|--test|--capture] [FILE.glb]"
+[[ $# -le 3 ]] || die "Usage: $0 [--window|--test|--capture] [FILE.glb] [REPLACEMENT.png]"
 mode=${1:---test}
 [[ $mode == --window || $mode == --test || $mode == --capture ]] || die "Expected --window, --test or --capture."
 asset=${2:-}
+reload=${3:-}
+[[ -z $reload || ( $mode == --window && -n $asset ) ]] || die "A replacement PNG requires --window FILE.glb."
+[[ -z $reload || $reload == /* ]] || reload="$PWD/$reload"
 [[ $mode != --capture || -n $asset ]] || die "--capture needs a GLB fixture."
 [[ -z $asset || $asset == /* ]] || asset="$PWD/$asset"
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 repo=$(cd ../../.. && pwd)
 build=$(mktemp -d)
-trap 'rm -rf "$build"' EXIT
+resources=
+trap 'if [[ -n $resources ]]; then rm -rf -- "$resources"; fi; rm -rf -- "$build"' EXIT
 if [[ -z ${FAUN:-} ]]; then
   (cd "$repo" && cargo build --locked -p faun --target-dir "$repo/target")
   FAUN="$repo/target/debug/faun"
@@ -72,6 +76,8 @@ if [[ $mode == --test ]]; then
 fi
 if [[ -n $asset ]]; then
   cp "$asset" "$build/scene.glb"
+fi
+if [[ -n $asset || $mode == --test ]]; then
   for stage in vert frag; do
     "$GLSLANG" -V -I../gltf "../gltf/scene.$stage" -o "$build/scene.$stage.spv"
     if [[ $backend == metal ]]; then
@@ -79,7 +85,7 @@ if [[ -n $asset ]]; then
     else
       mv "$build/scene.$stage.spv" "$build/scene.$stage.bin"
     fi
-    if [[ $mode == --test ]]; then
+    if [[ $mode == --test && -n $asset ]]; then
       "$GLSLANG" -V -I../gltf "geometry.$stage" -o "$build/geometry.$stage.spv"
       if [[ $backend == metal ]]; then
         "${SPIRV_CROSS:-spirv-cross}" "$build/geometry.$stage.spv" --msl --output "$build/geometry.$stage.bin"
@@ -94,11 +100,27 @@ if [[ $mode == --test || -z $asset ]]; then
   PATH=/nonexistent "$faun" build "${target_flags[@]}" viewer-window.fn -o "$build/viewer"
   (cd "$build" && PATH=/nonexistent ./viewer "${args[@]}")
 fi
+if [[ $mode == --test ]]; then
+  PATH=/nonexistent "$faun" build "${target_flags[@]}" reload-test.fn -o "$build/reload"
+  (cd "$build" && PATH=/nonexistent ./reload)
+fi
 if [[ -n $asset ]]; then
   if [[ $mode == --test ]]; then
     PATH=/nonexistent "$faun" build "${target_flags[@]}" viewer-geometry.fn -o "$build/geometry"
     (cd "$build" && PATH=/nonexistent ./geometry "${args[@]}" scene.glb)
   fi
   PATH=/nonexistent "$faun" build "${target_flags[@]}" viewer-textured.fn -o "$build/textured"
-  (cd "$build" && PATH=/nonexistent ./textured "${args[@]}" scene.glb)
+  if [[ -n $reload ]]; then
+    # Faun file access is scoped to the working directory. Run in the
+    # texture's directory so R observes an atomic rename as well as writes.
+    # Keep shaders and GLB in a private subdirectory and never copy the PNG.
+    reload_dir=$(cd -- "$(dirname -- "$reload")" && pwd -P)
+    reload_name=$(basename -- "$reload")
+    resources=$(mktemp -d "$reload_dir/.faun-viewer.XXXXXXXX")
+    cp -- "$build/scene.glb" "$build/scene.vert.bin" "$build/scene.frag.bin" "$resources"
+    prefix="${resources##*/}/"
+    (cd "$reload_dir" && PATH=/nonexistent "$build/textured" --live "${prefix}scene.glb" "$prefix" "$reload_name")
+  else
+    (cd "$build" && PATH=/nonexistent ./textured "${args[@]}" scene.glb)
+  fi
 fi

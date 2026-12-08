@@ -1,0 +1,40 @@
+package {uses: {window: "window"}}
+
+import window {begin_texture!, append_texture!, finish_texture!, cancel_texture!, collect!}
+
+export {stage!, finish_upload!, replace_texture}
+
+stage!(host, image) -> (
+  pending = begin_texture!(host, U16.wrap(image.width), U16.wrap(image.height), image.width.max(image.height) > 1)?
+  streamed = stream!(host, pending, image.pixels)
+  staged!(host, pending, streamed)
+)
+
+staged!(_, pending, Ok(_)) -> Ok(pending)
+staged!(host, pending, Err(why)) -> (
+  _ = cancel_texture!(host, pending)?
+  Err(why)
+)
+
+stream!(_, _, []) -> Ok({})
+stream!(host, upload, bytes) -> (
+  _ = append_texture!(host, upload, bytes.take(24576))?
+  stream!(host, upload, bytes.drop(24576))
+)
+
+finish_upload!(_, _, 0) -> Err("texture upload queue stayed full")
+finish_upload!(host, upload, budget) -> (
+  result = finish_texture!(host, upload)?
+  finish_more!(host, upload, budget, result)
+)
+
+finish_more!(_, _, _, TextureReady(texture, _)) -> Ok(texture)
+finish_more!(host, upload, budget, TextureDeferred) -> (
+  _ = collect!(host)?
+  _ = host.monotonic.sleep!(Duration.of_millis(1))
+  finish_upload!(host, upload, budget - 1)
+)
+
+replace_texture(draws, old, new) -> draws.map(|item| rebind(item, old, new))
+rebind({pipeline, mesh, texture, sampler, factor}, old, new) ->
+  {pipeline, mesh, texture: (texture == old).select(new, texture), sampler, factor}

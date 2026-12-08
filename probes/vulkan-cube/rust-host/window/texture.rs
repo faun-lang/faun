@@ -2,7 +2,20 @@
 use super::{Window, ERROR, FRAME_LIMIT, RESOURCE_LIMIT};
 use crate::render_abi::{SamplerInfo, TextureInfo, TextureRegion, TextureTransfer, UPLOAD};
 use crate::sdl::Handle;
-use std::ptr;
+use std::{cell::Cell, ptr};
+
+thread_local! {
+    // Never recycle a token, even when a slot or entire window is replaced.
+    // Reject exhaustion instead of wrapping into an old drawable handle.
+    static NEXT_TEXTURE: Cell<u32> = const { Cell::new(1) };
+}
+
+pub(super) const TEXTURE_LIMIT: usize = RESOURCE_LIMIT * 2;
+
+pub(super) struct TextureEntry {
+    token: u32,
+    pub(super) state: Texture,
+}
 
 pub(super) enum Texture {
     Staging {
@@ -24,10 +37,11 @@ impl Window {
         height: u32,
         mips: bool,
     ) -> Result<u64, String> {
-        if self.textures.len() == RESOURCE_LIMIT * 2
-            || !(1..=1024).contains(&width)
-            || !(1..=1024).contains(&height)
-        {
+        if !(1..=1024).contains(&width) || !(1..=1024).contains(&height) {
+            return Ok(ERROR);
+        }
+        let slot = self.textures.iter().position(Option::is_none);
+        if slot.is_none() && self.textures.len() == TEXTURE_LIMIT {
             return Ok(ERROR);
         }
         // Bound aggregate CPU staging, not just a single allocation.
@@ -36,7 +50,7 @@ impl Window {
             .textures
             .iter()
             .flatten()
-            .map(|t| match t {
+            .map(|t| match &t.state {
                 Texture::Staging { width, height, .. } => (width * height * 4) as usize,
                 Texture::Resident { .. } => 0,
             })
@@ -44,23 +58,47 @@ impl Window {
         if staged + bytes > 8 * 1024 * 1024 {
             return Ok(ERROR);
         }
-        let id = self.id(self.textures.len());
-        self.textures.push(Some(Texture::Staging {
-            width,
-            height,
-            mips,
-            bytes: Vec::with_capacity(bytes),
-        }));
-        Ok(id)
+        let token = NEXT_TEXTURE
+            .with(|next| {
+                let token = next.get();
+                next.set(token.checked_add(1)?);
+                Some(token)
+            })
+            .ok_or("texture tokens exhausted")?;
+        let entry = Some(TextureEntry {
+            token,
+            state: Texture::Staging {
+                width,
+                height,
+                mips,
+                bytes: Vec::with_capacity(bytes),
+            },
+        });
+        if let Some(i) = slot {
+            self.textures[i] = entry;
+        } else {
+            self.textures.push(entry);
+        }
+        Ok(u64::from(token))
+    }
+
+    pub(super) fn texture_slot(&self, id: [u8; 4]) -> Option<usize> {
+        let token = u32::from_le_bytes(id);
+        self.textures
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(|entry| entry.token == token))
     }
 
     pub(super) fn append_texture(&mut self, id: [u8; 4], chunk: &[u8]) -> Result<u64, String> {
-        let Some(Some(Texture::Staging {
+        let Some(Texture::Staging {
             width,
             height,
             bytes,
             ..
-        })) = self.slot(id).and_then(|i| self.textures.get_mut(i))
+        }) = self
+            .texture_slot(id)
+            .and_then(|i| self.textures[i].as_mut())
+            .map(|entry| &mut entry.state)
         else {
             return Ok(ERROR);
         };
@@ -72,15 +110,15 @@ impl Window {
     }
 
     pub(super) fn seal_texture(&mut self, id: [u8; 4]) -> Result<u64, String> {
-        let Some(index) = self.slot(id) else {
+        let Some(index) = self.texture_slot(id) else {
             return Ok(ERROR);
         };
-        let Some(Some(Texture::Staging {
+        let Some(Texture::Staging {
             width,
             height,
             mips,
             bytes,
-        })) = self.textures.get(index)
+        }) = self.textures[index].as_ref().map(|entry| &entry.state)
         else {
             return Ok(ERROR);
         };
@@ -172,31 +210,32 @@ impl Window {
         })();
         unsafe { (sdl.release_transfer)(self.gpu.device, staging) };
         let (handle, serial) = uploaded?;
-        self.textures[index] = Some(Texture::Resident {
+        self.textures[index]
+            .as_mut()
+            .expect("validated texture")
+            .state = Texture::Resident {
             handle,
             last_use: serial,
-        });
+        };
         Ok(serial)
     }
 
     pub(super) fn retire_texture(&mut self, id: [u8; 4], staging: bool) -> Result<u64, String> {
-        let Some(entry) = self.slot(id).and_then(|i| self.textures.get_mut(i)) else {
+        let Some(index) = self.texture_slot(id) else {
             return Ok(ERROR);
         };
-        if matches!(entry, Some(Texture::Staging { .. })) != staging {
-            return Ok(ERROR);
-        }
-        match entry {
-            Some(Texture::Resident { last_use, .. }) if *last_use > self.gpu.completed => {
+        let entry = self.textures[index].as_ref().expect("validated texture");
+        match &entry.state {
+            Texture::Resident { last_use, .. } if !staging && *last_use > self.gpu.completed => {
                 return Ok(0)
             }
-            Some(Texture::Resident { handle, .. }) => unsafe {
+            Texture::Resident { handle, .. } if !staging => unsafe {
                 (self.gpu.sdl.release_texture)(self.gpu.device, *handle)
             },
-            Some(Texture::Staging { .. }) => {}
-            None => return Ok(ERROR),
+            Texture::Staging { .. } if staging => {}
+            _ => return Ok(ERROR),
         }
-        *entry = None;
+        self.textures[index] = None;
         Ok(1)
     }
 
