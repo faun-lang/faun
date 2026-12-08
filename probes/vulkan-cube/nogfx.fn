@@ -19,7 +19,7 @@ Frame : {clear: {red: U8, green: U8, blue: U8}, draws: List(Draw)}.(
   draw(Frame({clear, draws}), command) -> Frame({clear, draws: [command, *draws]})
 
   # Submit the frame as one value. The runner owns the actual GPU resources.
-  submit! : (Frame, Stdout) -> Result({}, [TooManyDraws, Write(IoError)])
+  submit! : (Frame, Stdout) => Result({}, [TooManyDraws, Write(IoError)])
   submit!(frame, output) -> (
     packet = encode(frame)?
     writing = output.write_all!(packet)
@@ -47,13 +47,13 @@ PlanError = [TooManyPasses, TooManyOutputs, TooManyCandidates, DuplicateOutput(U
 Plan : List(U8).(
   # Passes run in the order supplied. Every read names an earlier producer.
   build : ({red: U8, green: U8, blue: U8}, List(Pass)) -> Result(Plan, PlanError)
-  build(_, passes) if passes.len() > 16 -> Err(TooManyPasses)
+  build(_, passes) if passes.len() > 16 then Err(TooManyPasses)
   build(clear, passes) -> (
     ops = lower(passes, [], [])?
     Ok(Plan(['N', 'G', 'P', '1', clear.red, clear.green, clear.blue, U8.wrap(passes.len()), *ops]))
   )
 
-  submit! : (Plan, Stdout) -> Result({}, IoError)
+  submit! : (Plan, Stdout) => Result({}, IoError)
   submit!(Plan(packet), output) -> (
     wrote = output.write_all!(packet)?
     Ok({})
@@ -67,10 +67,10 @@ slot_of([head, *tail], name, slot) ->
 
 lower : (List(Pass), List(U8), List(U8)) -> Result(List(U8), PlanError)
 lower([], _, reversed) -> Ok(reversed.reverse())
-lower([Cull(Indirect(name), _), *_], names, _) if names.contains(name) ->
+lower([Cull(Indirect(name), _), *_], names, _) if names.contains(name) then
   Err(DuplicateOutput(name))
-lower([Cull(_, _), *_], names, _) if names.len() == 4 -> Err(TooManyOutputs)
-lower([Cull(_, {candidates, *}), *_], _, _) if candidates > 64 -> Err(TooManyCandidates)
+lower([Cull(_, _), *_], names, _) if names.len() == 4 then Err(TooManyOutputs)
+lower([Cull(_, {candidates, *}), *_], _, _) if candidates > 64 then Err(TooManyCandidates)
 lower([Cull(Indirect(name), {candidates, phase}), *rest], names, reversed) ->
   lower(rest, names.append(name), [phase, candidates, U8.wrap(names.len()), 0, *reversed])
 lower([DrawIndirect(Indirect(name)), *rest], names, reversed) -> (
@@ -79,7 +79,7 @@ lower([DrawIndirect(Indirect(name)), *rest], names, reversed) -> (
 )
 
 encode : Frame -> Result(List(U8), [TooManyDraws])
-encode(Frame({clear, draws})) if draws.len() <= 64 ->
+encode(Frame({clear, draws})) if draws.len() <= 64 then
   Ok(['N', 'G', 'F', '1', clear.red, clear.green, clear.blue, U8.wrap(draws.len()),
       *draws.fold([], pack_draw)])
 encode(_) -> Err(TooManyDraws)

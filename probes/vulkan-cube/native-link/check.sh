@@ -63,3 +63,18 @@ if readelf -W -l "$build/plain" | grep -q INTERP; then
 fi
 PATH=/nonexistent "$build/plain"
 echo "Regular Faun binary ran without the dynamic loader or graphics library."
+
+# A Host parameter gives access to the adapter, not permission to call it
+# from a pure definition. Check this at the same source boundary apps use.
+cat > "$build/pure.fn" <<'FAUN'
+package {}
+import std.host {Host}
+not_an_effect : Host -> U64
+not_an_effect(host) -> host.nogfx_probe!([1])
+main!(host) -> host.exit!(0)
+FAUN
+if PATH=/nonexistent "$faun" check "$build/pure.fn" >"$build/pure.log" 2>&1; then
+  echo 'A pure definition unexpectedly called the graphics effect.' >&2
+  exit 1
+fi
+grep -F 'cannot call the effect `nogfx_probe!`' "$build/pure.log"

@@ -25,7 +25,6 @@ if [[ -z ${FAUN:-} ]]; then
 fi
 faun=$(command -v "$FAUN")
 rustc=$(command -v "${RUSTC:-rustc}")
-target_flags=()
 if [[ -z ${GLSLANG:-} ]]; then
   GLSLANG=$(command -v glslangValidator || command -v glslang) || die "Install glslang."
 fi
@@ -50,7 +49,6 @@ case "$(uname -s)/$(uname -m)" in
   Darwin/arm64)
     backend=metal
     lib=libfaun_nogfx.dylib
-    target_flags=(--small)
     xcode-select -p >/dev/null 2>&1 || die "Install Xcode Command Line Tools."
     local_sdl=${FAUN_NOGFX_SDL_DYLIB:-}
     if [[ -z $local_sdl ]]; then
@@ -87,7 +85,7 @@ case "$mode" in
     compile_shadow ../gltf/scene.frag shadow-color.frag -DSHADOWED
     FAUN_NOGFX_SHADER_DIR="$build" "$rustc" --edition=2021 -O --crate-type cdylib --crate-name faun_nogfx \
       "${cfg[@]}" -D warnings -A dead_code "${link[@]}" ../rust-host/main.rs -o "$build/$lib"
-    PATH=/nonexistent "$faun" build "${target_flags[@]}" viewer-textured.fn -o "$build/viewer"
+    PATH=/nonexistent "$faun" build viewer-textured.fn -o "$build/viewer"
     shadow_args=("$mode")
     if [[ -n $asset ]]; then
       cp "$asset" "$build/scene.glb"
@@ -142,24 +140,24 @@ case "$mode" in
 esac
 FAUN_NOGFX_SHADER_DIR="$build" "$rustc" --edition=2021 -O --crate-type cdylib --crate-name faun_nogfx   "${cfg[@]}" -D warnings -A dead_code "${link[@]}" ../rust-host/main.rs -o "$build/$lib"
 if [[ $mode == --test || $mode == --instances || $mode == --capture-instances ]]; then
-  PATH=/nonexistent "$faun" build "${target_flags[@]}" instance-viewer.fn -o "$build/instances"
+  PATH=/nonexistent "$faun" build instance-viewer.fn -o "$build/instances"
   (cd "$build" && PATH=/nonexistent ./instances "$mode")
   if [[ $mode != --test ]]; then exit 0; fi
 fi
 if [[ $mode == --test || -z $asset ]]; then
-  PATH=/nonexistent "$faun" build "${target_flags[@]}" viewer-window.fn -o "$build/viewer"
+  PATH=/nonexistent "$faun" build viewer-window.fn -o "$build/viewer"
   (cd "$build" && PATH=/nonexistent ./viewer "${args[@]}")
 fi
 if [[ $mode == --test ]]; then
-  PATH=/nonexistent "$faun" build "${target_flags[@]}" reload-test.fn -o "$build/reload"
+  PATH=/nonexistent "$faun" build reload-test.fn -o "$build/reload"
   (cd "$build" && PATH=/nonexistent ./reload)
 fi
 if [[ -n $asset ]]; then
   if [[ $mode == --test ]]; then
-    PATH=/nonexistent "$faun" build "${target_flags[@]}" viewer-geometry.fn -o "$build/geometry"
+    PATH=/nonexistent "$faun" build viewer-geometry.fn -o "$build/geometry"
     (cd "$build" && PATH=/nonexistent ./geometry "${args[@]}" scene.glb)
   fi
-  PATH=/nonexistent "$faun" build "${target_flags[@]}" viewer-textured.fn -o "$build/textured"
+  PATH=/nonexistent "$faun" build viewer-textured.fn -o "$build/textured"
   if [[ $mode == --grid ]]; then
     (cd "$build" && PATH=/nonexistent ./textured --grid scene.glb)
   elif [[ -n $reload ]]; then

@@ -33,7 +33,7 @@ Camera : {position: Nat, revision: Nat}.(
   )
 )
 
-moved(position, next, revision) if position == next -> Camera({position, revision})
+moved(position, next, revision) if position == next then Camera({position, revision})
 moved(_, position, revision) -> Camera({position, revision: revision + 1})
 
 Feedback = {a: U8, b: U8, reusable: U8, staging: U8}
@@ -42,13 +42,13 @@ Admission = [Skip, Admit(U8, U8)]
 dead(chunk, view) -> chunk != view.left & chunk != view.right
 safe(reusable, bit) -> reusable.to_nat() / bit % 2 == 1
 
-reserve(f, _) if f.staging == 0 -> Skip
-reserve(f, view) if f.a == view.left & f.b == view.right | f.b == view.left & f.a == view.right -> Skip
-reserve(f, view) if dead(f.a, view) & safe(f.reusable, 1) -> Admit(0, missing(f, view))
-reserve(f, view) if dead(f.b, view) & safe(f.reusable, 2) -> Admit(1, missing(f, view))
+reserve(f, _) if f.staging == 0 then Skip
+reserve(f, view) if f.a == view.left & f.b == view.right | f.b == view.left & f.a == view.right then Skip
+reserve(f, view) if dead(f.a, view) & safe(f.reusable, 1) then Admit(0, missing(f, view))
+reserve(f, view) if dead(f.b, view) & safe(f.reusable, 2) then Admit(1, missing(f, view))
 reserve(_, _) -> Skip
 
-missing(f, view) if f.a == view.left | f.b == view.left -> view.right
+missing(f, view) if f.a == view.left | f.b == view.left then view.right
 missing(_, view) -> view.left
 
 admission_bytes(Skip) -> [255,255]
@@ -82,7 +82,7 @@ encode_frame(camera, f) -> (
 Pick = {x: U8, y: U8, a: U8, b: U8, free: U8, ticket: U8}
 
 pick_plan : (Camera, Pick) -> Result(List(U8), PlanError)
-pick_plan(camera, p) if p.free == 0 -> Ok([0])
+pick_plan(camera, p) if p.free == 0 then Ok([0])
 pick_plan(camera, p) -> (
   view = camera.view()
   x = p.x.to_nat() + 2 * view.offset.to_nat()
@@ -90,11 +90,11 @@ pick_plan(camera, p) -> (
   index = p.y.to_nat() * 32 + x % 32
   pick_slot(camera, p, chunk, index)
 )
-pick_slot(camera, p, chunk, index) if p.a == chunk -> pick_on(camera, p, chunk, index, 0)
-pick_slot(camera, p, chunk, index) if p.b == chunk -> pick_on(camera, p, chunk, index, 1)
+pick_slot(camera, p, chunk, index) if p.a == chunk then pick_on(camera, p, chunk, index, 0)
+pick_slot(camera, p, chunk, index) if p.b == chunk then pick_on(camera, p, chunk, index, 1)
 pick_slot(_, _, _, _) -> Ok([0])
 
-pick_on(camera, p, chunk, index, slot) if p.x >= 32 | p.y >= 32 | camera.revision() > 0xffffffff -> Err(BadSlot)
+pick_on(camera, p, chunk, index, slot) if p.x >= 32 | p.y >= 32 | camera.revision() > 0xffffffff then Err(BadSlot)
 pick_on(camera, p, chunk, index, slot) -> (
   terrain = Buffer.at(slot.to_nat() + 1)
   answer = Buffer.at(3)
@@ -157,9 +157,9 @@ next!(host, camera, Ok(_)) -> (
 
 control!(host, _, Ok(End)) -> host.exit!(0)
 control!(host, _, Ok(Data(['q']))) -> host.exit!(0)
-control!(host, camera, Ok(Data([key]))) if key == 'g' | key == 'p' | key == 'd' ->
+control!(host, camera, Ok(Data([key]))) if key == 'g' | key == 'p' | key == 'd' then
   read_packet!(host, camera, key, [])
-control!(host, camera, Ok(Data([key]))) if key == 't' | key == 'r' | key == 'l' | key == 'R' | key == 'L' -> (
+control!(host, camera, Ok(Data([key]))) if key == 't' | key == 'r' | key == 'l' | key == 'R' | key == 'L' then (
   next = camera.move(key)
   sent = host.stdout.write_all!(next.frame())
   next!(host, next, sent)

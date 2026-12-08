@@ -35,7 +35,7 @@ access(Readback(Buffer(src), DownloadSlot(dst))) -> {op: 'R', reads: [src], writ
 device(i) -> i > 0 & i < 7
 valid_access({op: 'U', reads: [0], writes}) -> writes.all(device)
 valid_access({op: 'R', reads, writes: [7]}) -> reads.all(device)
-valid_access({op, reads, writes}) if op == 'C' | op == 'D' -> reads.concat(writes).all(device)
+valid_access({op, reads, writes}) if op == 'C' | op == 'D' then reads.concat(writes).all(device)
 valid_access(_) -> False
 mask(ids) -> U8.wrap(List.range(8).fold(0, |m, i| if ids.contains(i) then m + 2.pow(i) else m))
 access_bytes({op, reads, writes}) -> [op, mask(reads), mask(writes)]
@@ -56,17 +56,17 @@ valid_binding(Compute(Pipeline({id, inputs: arity}), inputs, _)) ->
 valid_binding(_) -> True
 
 check(_, []) -> Ok({})
-check(_, [step, *_]) if !valid_access(step) -> Err(BadSlot)
-check(ready, [{reads, writes, op: _}, *rest]) if reads.any(|i| writes.contains(i)) -> Err(Alias)
-check(ready, [{reads, writes, op: _}, *rest]) if reads.any(|i| !ready.contains(i)) -> Err(MissingInput)
+check(_, [step, *_]) if !valid_access(step) then Err(BadSlot)
+check(ready, [{reads, writes, op: _}, *rest]) if reads.any(|i| writes.contains(i)) then Err(Alias)
+check(ready, [{reads, writes, op: _}, *rest]) if reads.any(|i| !ready.contains(i)) then Err(MissingInput)
 check(ready, [{reads: _, writes, op: _}, *rest]) -> check(ready.concat(writes), rest)
 
 Plan : List(Pass).(
   build : (List(Buffer), List(UploadSlot), List(Pass)) -> Result(Plan, PlanError)
-  build(_, _, passes) if passes.len() > 8 -> Err(TooManyPasses)
+  build(_, _, passes) if passes.len() > 8 then Err(TooManyPasses)
   build(available, uploads, _) if available.any(|buf| !device(buffer_id(buf))) |
-    uploads.any(|UploadSlot(i)| i != 0) -> Err(BadSlot)
-  build(_, _, passes) if passes.any(|pass| !valid_binding(pass)) -> Err(BadBinding)
+    uploads.any(|UploadSlot(i)| i != 0) then Err(BadSlot)
+  build(_, _, passes) if passes.any(|pass| !valid_binding(pass)) then Err(BadBinding)
   build(available, uploads, passes) -> (
     steps = passes.map(access)
     ready = available.map(buffer_id).concat(uploads.map(|UploadSlot(i)| i))

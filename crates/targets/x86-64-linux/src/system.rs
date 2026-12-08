@@ -95,7 +95,11 @@ impl System for Linux {
     }
 
     fn import(&self, routine: &str) -> Option<DataId> {
-        if routine == crate::NOGFX { self.nogfx } else { None }
+        if routine == crate::NOGFX {
+            self.nogfx
+        } else {
+            None
+        }
     }
 
     fn start(&mut self, uses: ProgramUses, out: &mut Emitter) {

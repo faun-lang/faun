@@ -9,12 +9,12 @@ Shot = [NoShot, Snapshot(Version)]
 Plan : {read: Version, write: Version, shot: Shot}.(
   build : (Version, Version, Version, Version, Shot) ->
     Result(Plan, [AliasedStep, StaleRead, WrongWriteEpoch, WrongDrawVersion, WrongSnapshotVersion])
-  build(_, read, write, _, _) if read.bank == write.bank -> Err(AliasedStep)
-  build(current, read, _, _, _) if current != read -> Err(StaleRead)
-  build(current, _, write, _, _) if write.epoch != current.epoch + 1 | write.epoch > 0xffffffff ->
+  build(_, read, write, _, _) if read.bank == write.bank then Err(AliasedStep)
+  build(current, read, _, _, _) if current != read then Err(StaleRead)
+  build(current, _, write, _, _) if write.epoch != current.epoch + 1 | write.epoch > 0xffffffff then
     Err(WrongWriteEpoch)
-  build(_, _, write, draws, _) if write != draws -> Err(WrongDrawVersion)
-  build(_, _, write, _, Snapshot(snapshot)) if write != snapshot -> Err(WrongSnapshotVersion)
+  build(_, _, write, draws, _) if write != draws then Err(WrongDrawVersion)
+  build(_, _, write, _, Snapshot(snapshot)) if write != snapshot then Err(WrongSnapshotVersion)
   build(_, read, write, _, shot) -> Ok(Plan({read, write, shot}))
 
   packet : Plan -> List(U8)
@@ -63,7 +63,7 @@ next!(host, position, Ok(_)) -> (
 
 event!(host, _, Ok(End)) -> host.exit!(0)
 event!(host, _, Ok(Data(['q']))) -> host.exit!(0)
-event!(host, position, Ok(Data([key]))) if key == 't' | key == 's' ->
+event!(host, position, Ok(Data([key]))) if key == 't' | key == 's' then
   submit!(host, advance(position, key == 's'))
 event!(host, _, _) -> host.exit!(1)
 

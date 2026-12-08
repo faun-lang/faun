@@ -36,10 +36,10 @@ On the same cloud machine, five repeated native release compiler runs
 took a median of 1.44 seconds to build the importer. The compiled importer
 decoded and packed this 42 KiB fixture in a median of 23 ms, writing about
 2.3 MB of decoded scene data. This is CPU import and transport, not a GPU
-benchmark. The WASI importer produced the same bytes as native Linux. The default
-AArch64 importer build hits an out-of-range 14-bit branch assertion;
-`--small` builds, so the macOS launcher uses it for the importer. Metal
-shaders can be generated, but Metal runtime is unverified.
+benchmark. The WASI importer produced the same bytes as native Linux.
+The importer also cross-builds for Apple Silicon with the current Faun
+compiler. Metal shaders can be generated, but this process-based viewer
+is not runtime-verified on Metal.
 
 ## Deliberate limits
 

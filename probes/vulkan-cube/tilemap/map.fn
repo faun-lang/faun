@@ -15,9 +15,9 @@ terrain(x, y) -> (
   terrain_at(shape, x, y)
 )
 
-terrain_at(shape, _, _) if shape >= 305 -> 0
-terrain_at(shape, _, _) if shape >= 245 -> 1
-terrain_at(_, x, y) if (x + y / 3) % 11 == 0 | (y + x / 4) % 13 == 0 -> 3
+terrain_at(shape, _, _) if shape >= 305 then 0
+terrain_at(shape, _, _) if shape >= 245 then 1
+terrain_at(_, x, y) if (x + y / 3) % 11 == 0 | (y + x / 4) % 13 == 0 then 3
 terrain_at(_, _, _) -> 2
 
 survey(x, y) -> (

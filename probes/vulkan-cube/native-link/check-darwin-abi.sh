@@ -22,3 +22,14 @@ if "$build/abi" check >"$build/no-library.log" 2>&1; then
   exit 1
 fi
 grep -F libfaun_nogfx.dylib "$build/no-library.log"
+
+cat > "$build/plain.fn" <<'FAUN'
+package {}
+main!(host) -> host.exit!(0)
+FAUN
+PATH=/nonexistent "$faun" build --target aarch64-macos "$build/plain.fn" -o "$build/plain"
+if otool -L "$build/plain" | grep -qF libfaun_nogfx.dylib; then
+  echo "A regular Faun binary should not load the graphics adapter." >&2
+  exit 1
+fi
+PATH=/nonexistent "$build/plain"

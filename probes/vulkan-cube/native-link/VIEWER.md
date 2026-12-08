@@ -206,9 +206,10 @@ brew install sdl3 pkgconf glslang spirv-cross
 ```
 
 The launcher builds Faun if needed, compiles the shaders to MSL, and opens
-an SDL Metal window. The arm64 Faun viewer and Rust adapter object
-cross-build; shader translation preserves the sampler bindings. The Metal
-window and shadow runtime have not yet been tested on a physical Mac.
+an SDL Metal window. At commit `099968f` the demo opened on a physical
+Apple Silicon Mac and `--test-shadow` matched the Vulkan pixel samples
+with Metal API validation enabled. The rebased compiler cross-build
+is a separate check, not a new physical Metal run.
 
 Faun supplies a typed depth producer with its own pipeline, mesh list and
 light view, and supplies the color draws and camera view in the same call.
