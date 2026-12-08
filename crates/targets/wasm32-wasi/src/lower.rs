@@ -16,7 +16,7 @@ use faun_core::ir::block::{Block, BlockKind};
 use faun_core::ir::word_rotates::{self as rotates, Rotate};
 use faun_core::ir::{
     Binary, Class, DataId, Direction, Exit, FrameLayout, FunctionId, Offset, Op, Origin, Program,
-    Range, RegionId, Relation, Terminator, ValueId, Width,
+    Range, RegionId, Relation, Returns, Terminator, ValueId, Width,
 };
 use faun_core::platform::WideFloat;
 use faun_core::targets::bytes::{Bytes, len32};
@@ -48,6 +48,8 @@ const IF: u8 = 0x04;
 const ELSE: u8 = 0x05;
 const BR: u8 = 0x0C;
 const RETURN: u8 = 0x0F;
+/// From the tail call proposal, part of WebAssembly 3.0.
+const RETURN_CALL: u8 = 0x12;
 const LOCAL_GET: u8 = 0x20;
 const LOCAL_SET: u8 = 0x21;
 const LOCAL_TEE: u8 = 0x22;
@@ -1147,20 +1149,8 @@ impl Lowering<'_> {
                     return;
                 }
                 let callee = program.function(*function);
-                for (&arg, &class) in program
-                    .values(*args)
-                    .iter()
-                    .zip(program.signature(callee.params))
-                {
-                    self.push_as(arg, ValueType::of(class));
-                }
-                let imports = len32(self.imports.len());
-                self.call(
-                    imports
-                        + self.plan.functions[function.index()]
-                            .expect("an internal callee")
-                            .index,
-                );
+                self.push_args(*function, program.values(*args));
+                self.call(self.function_index(*function));
                 let returned = program.signature(callee.returns.classes());
                 for (&result, &class) in results.iter().zip(returned).rev() {
                     self.set_from(ValueType::of(class), result);
@@ -1335,27 +1325,46 @@ impl Lowering<'_> {
                 self.transfer(values, &results);
                 self.branch(break_label);
             }
-            Exit::Return => {
-                if self.role == FunctionRole::Entry {
-                    // A WASI command has no result of its own.
-                    if let Some(index) = self.import("proc_exit") {
-                        for &value in values {
-                            self.push(value);
-                        }
-                        self.call(index);
-                    } else if self.depth > 0 {
-                        self.ret();
-                    }
-                } else {
-                    for (at, &value) in values.iter().enumerate() {
-                        self.push_as(value, self.result_types[at]);
-                    }
-                    self.leave_frame();
-                    self.ret();
-                }
-            }
-            Exit::TailCall(_) => unreachable!("wasm32 is given no tail call yet"),
+            Exit::Return => self.return_values(values),
+            Exit::TailCall(function) => self.tail_call(function, values),
         }
+    }
+
+    fn return_values(&mut self, values: &[ValueId]) {
+        if self.role == FunctionRole::Entry {
+            // A WASI command has no result of its own.
+            if let Some(index) = self.import("proc_exit") {
+                for &value in values {
+                    self.push(value);
+                }
+                self.call(index);
+            } else if self.depth > 0 {
+                self.ret();
+            }
+        } else {
+            for (at, &value) in values.iter().enumerate() {
+                self.push_as(value, self.result_types[at]);
+            }
+            self.leave_frame();
+            self.ret();
+        }
+    }
+
+    /// A callee that never returns, from a caller that returns something,
+    /// is called: `return_call` requires the callee to return what the
+    /// caller does, and such a call happens once, so it holds one frame.
+    fn tail_call(&mut self, function: FunctionId, args: &[ValueId]) {
+        self.push_args(function, args);
+        if self.program.function(function).returns == Returns::Never
+            && !self.result_types.is_empty()
+        {
+            self.call(self.function_index(function));
+            self.body.byte(UNREACHABLE);
+            return;
+        }
+        self.leave_frame();
+        self.body.byte(RETURN_CALL);
+        self.body.uleb(self.function_index(function));
     }
 
     /// Exiting `_start` with zero is the same as returning from it. A return
@@ -2012,6 +2021,20 @@ impl Lowering<'_> {
     fn import(&self, name: &str) -> Option<u32> {
         let index = self.imports.iter().position(|&each| each == name)?;
         Some(len32(index))
+    }
+
+    fn push_args(&mut self, function: FunctionId, args: &[ValueId]) {
+        let program = self.program;
+        let params = program.signature(program.function(function).params);
+        for (&arg, &class) in args.iter().zip(params) {
+            self.push_as(arg, ValueType::of(class));
+        }
+    }
+
+    /// Imports come first among the functions a call can name.
+    fn function_index(&self, function: FunctionId) -> u32 {
+        let frame = self.plan.functions[function.index()].expect("an internal callee");
+        len32(self.imports.len()) + frame.index
     }
 
     fn call(&mut self, function: u32) {

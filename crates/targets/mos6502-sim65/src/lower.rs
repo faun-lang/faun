@@ -656,10 +656,12 @@ fn called(program: &Program) -> Vec<bool> {
         let Some(body) = program.function(id).body() else {
             continue;
         };
-        for op in program.every(body) {
-            if let Op::Call { function, .. } = *op
-                && !called[function.index()]
-            {
+        let calls = program.every(body).filter_map(|op| match *op {
+            Op::Call { function, .. } => Some(function),
+            _ => None,
+        });
+        for function in calls.chain(program.tail_calls_within(body)) {
+            if !called[function.index()] {
                 called[function.index()] = true;
                 pending.push(function);
             }
@@ -3941,11 +3943,7 @@ impl Lowering<'_> {
     /// Arguments pass in fixed pairs, so the callee must copy them before
     /// anything it calls overwrites them.
     fn call(&mut self, function: FunctionId, args: &[ValueId], results: &[ValueId]) {
-        for (index, &arg) in args.iter().enumerate() {
-            let index = u8::try_from(index).expect("a few arguments");
-            assert!(index < ARG_COUNT, "at most four arguments");
-            self.read(ARGS + 2 * index, arg);
-        }
+        self.pass(args);
         let target = self.starts[function.index()];
         self.asm.jsr(target);
         self.reach_frame();
@@ -3953,6 +3951,14 @@ impl Lowering<'_> {
             let index = u8::try_from(index).expect("a few results");
             assert!(index < RESULT_COUNT, "at most four results");
             self.commit(result, R0 + 2 * index);
+        }
+    }
+
+    fn pass(&mut self, args: &[ValueId]) {
+        for (index, &arg) in args.iter().enumerate() {
+            let index = u8::try_from(index).expect("a few arguments");
+            assert!(index < ARG_COUNT, "at most four arguments");
+            self.read(ARGS + 2 * index, arg);
         }
     }
 
@@ -4983,8 +4989,19 @@ impl Lowering<'_> {
                 self.asm.jmp(end);
             }
             Exit::Return => self.return_values(values),
-            Exit::TailCall(_) => unreachable!("the 6502 is given no tail call yet"),
+            Exit::TailCall(function) => self.tail_call(function, values),
         }
+    }
+
+    /// The arguments go to their pairs before the frame they may be read
+    /// from is given up, and the function then returns to this one's caller.
+    fn tail_call(&mut self, function: FunctionId, args: &[ValueId]) {
+        self.pass(args);
+        if self.frame > 0 {
+            let frame = self.frame;
+            self.adjust_frame(frame, FrameAction::Exit);
+        }
+        self.asm.jmp(self.starts[function.index()]);
     }
 
     fn return_values(&mut self, values: &[ValueId]) {

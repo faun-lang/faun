@@ -14,8 +14,10 @@ the rest. The walks of the
 [graph library](../crates/frontend/examples/libraries/graph/src/) are
 written this way.
 
-- **A call whose result is its caller's is a jump** on every target, so a
-  walk of any length runs in constant stack.
+- **A call whose result is its caller's runs in constant stack** on every
+  target, so a walk of any length does, through one function or several
+  handing it to each other ([computation](computation.md) says which calls
+  these are).
 - **A list with one owner grows at either end in place.** A worklist reads
   from its front and adds after the rest for a queue, or before it for a
   stack, and neither copies the rest. So breadth first and depth first are
@@ -158,6 +160,8 @@ all loops as recursion wears off and it's just tiring."
   `break`. Kahn's algorithm took 15 lines.
 - **2026-11-10:** loops were removed, a name bound again became a shadow,
   and `List.fold_until` and `List.try_fold` were added.
+- **2026-12-08:** walks handing work to each other in tail position run in
+  constant stack, as a walk calling itself did.
 
 ## Related
 
