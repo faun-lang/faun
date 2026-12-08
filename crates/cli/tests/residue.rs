@@ -1,11 +1,14 @@
-//! Tests of the table `faun emit residue` prints: what each machine IR pass
-//! left behind in a program, counted by kind.
+//! Tests of what each machine IR pass leaves behind in a program, counted
+//! by kind, and the audit that prints those counts for the suite.
 
 mod support;
 
-use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
-use support::{Package, Ran, faun};
+use faun_core::ir::Residue;
+use faun_core::targets::Target;
+use faun_x86_64_linux::X86_64Linux;
+use support::Package;
 
 const TOTAL: &str = r#"
     total : Nat -> Nat
@@ -18,53 +21,93 @@ const TOTAL: &str = r#"
     )
     "#;
 
-/// Each pass's count of each kind, for the x86-64 Linux target.
-struct Counted(Vec<(String, BTreeMap<String, usize>)>);
+/// Each machine IR pass's name and what it left behind, for the x86-64
+/// Linux target.
+struct Counted(Vec<(&'static str, Residue)>);
 
 impl Counted {
     fn of(source: &str) -> Self {
-        let package = Package::new("residue", source);
-        let Ran {
-            status,
-            stdout,
-            stderr,
-        } = faun(
-            &["emit", "residue", "--target", "x86_64-linux"],
-            &package.entry(),
-            &[],
-            b"",
-        );
-        assert_eq!(status, Some(0), "{stderr}");
-        let mut lines = stdout.lines().map(|line| line.split('\t'));
-        let kinds: Vec<&str> = lines.next().expect("a header").skip(1).collect();
-        let rows = lines
-            .map(|mut cells| {
-                let pass = cells.next().expect("a pass").to_owned();
-                let counts = kinds
-                    .iter()
-                    .zip(cells)
-                    .map(|(kind, count)| ((*kind).to_owned(), count.parse().expect("a count")))
-                    .collect();
-                (pass, counts)
-            })
-            .collect();
+        Self::of_file(&Package::new("residue", source).entry())
+    }
+
+    fn of_file(entry: &Path) -> Self {
+        let barb =
+            faun_frontend::lower_to_barb(entry, &faun_driver::platform(&X86_64Linux)).unwrap();
+        let barb = faun_driver::optimize(barb, &X86_64Linux);
+        let mut rows = Vec::new();
+        let mut row = |pass: &'static str, program: &faun_core::ir::Program| {
+            rows.push((pass, Residue::of(program)));
+        };
+        let machine =
+            faun_core::lower_to_machine_ir_watched(&barb, &X86_64Linux.routines(), &mut row)
+                .unwrap();
+        X86_64Linux.prepare_watched(&machine, &mut row).unwrap();
         Self(rows)
     }
 
     fn after(&self, pass: &str, kind: &str) -> usize {
-        let (_, counts) = self
+        let (_, residue) = self
             .0
             .iter()
-            .find(|(name, _)| name == pass)
+            .find(|(name, _)| *name == pass)
             .unwrap_or_else(|| panic!("no pass named {pass}"));
-        counts[kind]
+        let at = Residue::NAMES
+            .iter()
+            .position(|name| *name == kind)
+            .unwrap_or_else(|| panic!("no kind named {kind}"));
+        residue.counts()[at]
     }
+}
+
+/// The audit: every count after every pass, added up over the ratchet's
+/// programs and over the probes. Run it with
+/// `cargo nextest run -p faun --test residue --run-ignored all --no-capture`.
+#[test]
+#[ignore = "prints a table to read, and compiles a hundred programs"]
+fn prints_counts_for_suite_and_probes() {
+    let suite = ["crates/frontend/examples/benchmarks-game", "eval/workloads"];
+    for (group, folders) in [("suite", &suite[..]), ("probes", &["probes"])] {
+        let programs = programs_in(folders);
+        let mut passes: Vec<&'static str> = Vec::new();
+        let mut totals: Vec<[usize; 16]> = Vec::new();
+        for entry in &programs {
+            for (at, (pass, residue)) in Counted::of_file(entry).0.iter().enumerate() {
+                if totals.len() <= at {
+                    passes.push(pass);
+                    totals.push([0; 16]);
+                }
+                for (total, count) in totals[at].iter_mut().zip(residue.counts()) {
+                    *total += count;
+                }
+            }
+        }
+        println!("{group}: {} programs", programs.len());
+        println!("{:<16}{}", "pass", Residue::NAMES.join("\t"));
+        for (pass, counts) in passes.iter().zip(&totals) {
+            let counts: Vec<String> = counts.iter().map(usize::to_string).collect();
+            println!("{pass:<16}{}", counts.join("\t"));
+        }
+        println!();
+    }
+}
+
+/// Every `main.fn` a folder of `folders` holds a folder for, in order.
+fn programs_in(folders: &[&str]) -> Vec<PathBuf> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut entries: Vec<PathBuf> = folders
+        .iter()
+        .flat_map(|folder| std::fs::read_dir(root.join(folder)).unwrap())
+        .map(|entry| entry.unwrap().path().join("main.fn"))
+        .filter(|entry| entry.exists())
+        .collect();
+    entries.sort();
+    entries
 }
 
 #[test]
 fn counts_after_every_pass() {
     let counted = Counted::of(TOTAL);
-    let passes: Vec<&str> = counted.0.iter().map(|(pass, _)| pass.as_str()).collect();
+    let passes: Vec<&str> = counted.0.iter().map(|(pass, _)| *pass).collect();
     assert_eq!(passes.first(), Some(&"lower"));
     assert_eq!(passes.last(), Some(&"rotate"));
     assert_eq!(passes.len(), 22);

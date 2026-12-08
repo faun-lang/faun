@@ -109,8 +109,8 @@ fn run_command(command: Command, reports: Reports) -> Result<ExitCode, Diagnosti
             target,
             stage,
             source,
-            view,
-        } => emit::emit(stage, &source, target, &view).map(|()| ExitCode::SUCCESS),
+            only,
+        } => emit::emit(stage, &source, target, only.as_deref()).map(|()| ExitCode::SUCCESS),
         Command::Bundle {
             target,
             source,

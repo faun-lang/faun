@@ -6,11 +6,9 @@ use std::path::{Path, PathBuf};
 use bpaf::{
     Args, Doc, OptionParser, ParseFailure, Parser, choice, construct, long, positional, short,
 };
-use faun_core::ir::Detail;
 use faun_core::targets::{Favour, SymbolTable, Target};
 use faun_frontend::platform::DebugMode;
 
-use crate::emit::{Reach, Shown, View};
 use crate::{NATIVE, TARGETS};
 
 #[derive(Clone, Debug)]
@@ -43,7 +41,8 @@ pub(crate) enum Command {
         target: &'static dyn Target,
         stage: Stage,
         source: PathBuf,
-        view: View,
+        /// The one definition to print, in place of the whole program.
+        only: Option<String>,
     },
     Bundle {
         target: &'static dyn Target,
@@ -93,8 +92,6 @@ pub(crate) enum Stage {
     Claims,
     /// The target's own rendering of what it encodes.
     Target,
-    /// What each machine IR pass left behind, counted by kind.
-    Residue,
 }
 
 /// Parses this process's arguments, exiting on help, the version or an error.
@@ -243,7 +240,7 @@ fn describe_positional(command: &str, metavar: &str) -> Option<&'static str> {
     match (command, metavar) {
         ("check" | "build" | "run" | "test" | "emit", "PATH") => Some("a source file"),
         ("bundle" | "fetch" | "uses", "PATH") => Some("a package's root module"),
-        ("emit", "STAGE") => Some("a stage to print: barb, machine, claims, target or residue"),
+        ("emit", "STAGE") => Some("a stage to print: barb, machine, claims or target"),
         _ => None,
     }
 }
@@ -339,71 +336,28 @@ fn test() -> impl Parser<Invocation> {
 fn emit() -> impl Parser<Invocation> {
     let target = target();
     let stage = positional::<String>("STAGE")
-        .help("The stage to print: barb, machine, claims, target or residue")
+        .help("The stage to print: barb, machine, claims or target")
         .parse(|stage| match stage.as_str() {
             "barb" => Ok(Stage::Barb),
             "machine" => Ok(Stage::Machine),
             "claims" => Ok(Stage::Claims),
             "target" => Ok(Stage::Target),
-            "residue" => Ok(Stage::Residue),
-            _ => Err("expected barb, machine, claims, target or residue"),
+            _ => Err("expected barb, machine, claims or target"),
         });
     let source = positional::<PathBuf>("PATH").help("The source file to compile");
-    let view = view();
+    let only = long("only")
+        .help("Print one definition, by name, in place of the whole program")
+        .argument::<String>("NAME")
+        .optional();
     with_color(construct!(Command::Emit {
         target,
-        view,
+        only,
         stage,
         source,
     }))
     .to_options()
     .descr("Print an intermediate stage of a program")
     .command("emit")
-}
-
-fn view() -> impl Parser<View> {
-    let only = long("only")
-        .help("Print one definition, by name, in place of the whole program")
-        .argument::<String>("NAME")
-        .optional();
-    let reach = switched(
-        "callees",
-        "With `--only`, also print every definition it calls",
-        [Reach::Itself, Reach::Callees],
-    );
-    let detail = switched(
-        "compact",
-        "Write constants where they are read, and leave out conversions that restate a value",
-        [Detail::Full, Detail::Compact],
-    );
-    let after = long("after")
-        .help("Print machine IR as the pass of this name returned it; `faun emit residue` lists the passes")
-        .argument::<String>("PASS")
-        .optional();
-    let shown = switched(
-        "changes",
-        "With `--after`, print the lines the pass removed and added, in place of its result",
-        [Shown::Result, Shown::Changes],
-    );
-    construct!(View {
-        only,
-        reach,
-        detail,
-        after,
-        shown,
-    })
-}
-
-/// A switch that chooses the second of two values where it is given.
-fn switched<T: Copy + 'static>(
-    name: &'static str,
-    help: &'static str,
-    [unset, set]: [T; 2],
-) -> impl Parser<T> {
-    long(name)
-        .help(help)
-        .switch()
-        .map(move |given| if given { set } else { unset })
 }
 
 fn bundle() -> impl Parser<Invocation> {
