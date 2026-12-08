@@ -165,12 +165,12 @@ pub struct GraphicsInfo {
 
 impl GraphicsInfo {
     #[cfg(faun_native_window)]
-    pub fn with_vertices(mut self, binding: &VertexBufferDesc, attr: &VertexAttribute) -> Self {
+    pub fn with_vertices(mut self, binding: &VertexBufferDesc, attrs: &[VertexAttribute]) -> Self {
         self.input = VertexInput {
             descriptions: ptr::from_ref(binding).cast(),
             buffers: 1,
-            attributes: ptr::from_ref(attr).cast(),
-            count: 1,
+            attributes: attrs.as_ptr().cast(),
+            count: attrs.len() as u32,
         };
         self
     }
@@ -182,6 +182,12 @@ impl GraphicsInfo {
         self.depth.flags[3] = 1; // enable depth write
         self.targets.depth_format = D32_FLOAT;
         self.targets.flags[0] = 1;
+        self
+    }
+
+    #[cfg(faun_native_window)]
+    pub fn cull_back(mut self) -> Self {
+        self.rasterizer.cull = 2; // BACK; default front is counter-clockwise
         self
     }
 
@@ -256,3 +262,29 @@ pub struct TextureTransfer {
     pub pixels_per_row: u32,
     pub rows_per_layer: u32,
 }
+
+#[cfg(faun_native_window)]
+#[repr(C)]
+pub struct SamplerInfo {
+    pub min: i32,
+    pub mag: i32,
+    pub mipmap: i32,
+    pub address: [i32; 3],
+    pub bias: f32,
+    pub anisotropy: f32,
+    pub compare: i32,
+    pub min_lod: f32,
+    pub max_lod: f32,
+    pub flags: [u8; 4],
+    pub props: u32,
+}
+
+#[cfg(faun_native_window)]
+#[repr(C)]
+pub struct SampleBinding {
+    pub texture: Handle,
+    pub sampler: Handle,
+}
+
+#[cfg(faun_native_window)]
+const _: () = assert!(std::mem::size_of::<SamplerInfo>() == 52);

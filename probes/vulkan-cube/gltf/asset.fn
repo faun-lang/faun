@@ -8,7 +8,7 @@ package {
 import json {Json.*}
 import png {decode, read_info}
 
-export {import_glb, import_geometry, Geometry, Problem}
+export {import_glb, import_geometry, import_textured, Geometry, TexturedScene, Image, Material, Problem}
 
 Problem = [Invalid(Str)]
 Asset = {root: Json, bytes: List(U8)}
@@ -98,7 +98,8 @@ access(asset, index, component, kind, unit) -> (
   Ok({offset: source.offset + start, count, stride})
 )
 
-image : (Asset, Json) -> Result(List(U8), Problem)
+Image = {width: Nat, height: Nat, pixels: List(U8)}
+image : (Asset, Json) -> Result(Image, Problem)
 image(asset, entry) -> (
   mime = member(entry, "mimeType")?
   _ = need(mime == Json.String("image/png"), "only embedded PNG is supported")?
@@ -109,7 +110,7 @@ image(asset, entry) -> (
   _ = need(info.width <= 1024 & info.height <= 1024, "PNG is too large")?
   decoded = decode(encoded).err_as(Invalid("invalid PNG data"))?
   rgba = decoded.to_rgba()
-  Ok(u32(rgba.width()).concat(u32(rgba.height())).concat(rgba.pixels()))
+  Ok({width: rgba.width(), height: rgba.height(), pixels: rgba.pixels()})
 )
 
 wrap_mode(10497) -> Ok(0)
@@ -157,7 +158,8 @@ vector(node, name, default) -> (
 
 f32_bytes(f) -> u32(F32.to_bits(f).to_nat())
 
-material : (Asset, Json, Nat) -> Result(List(U8), Problem)
+Material = {image: Nat, s: Nat, t: Nat, mag: Nat, min: Nat, sided: Bool, factor: List(F32)}
+material : (Asset, Json, Nat) -> Result(Material, Problem)
 material(asset, entry, images) -> (
   alpha = entry.get("alphaMode").ok_or(Json.String("OPAQUE"))
   _ = need(alpha == Json.String("OPAQUE"), "only opaque materials are supported")?
@@ -165,8 +167,7 @@ material(asset, entry, images) -> (
   texture = mat_texture(asset, pbr.get("baseColorTexture"), images)?
   factor = vector(pbr, "baseColorFactor", [1.0,1.0,1.0,1.0])?
   sided = opt_bool(entry, "doubleSided", False)?
-  header = [texture.image, texture.s, texture.t, texture.mag, texture.min, sided.select(1, 0)]
-  Ok(header.flat_map(u32).concat(factor.flat_map(f32_bytes)))
+  Ok({image: texture.image, s: texture.s, t: texture.t, mag: texture.mag, min: texture.min, sided, factor})
 )
 
 mat_texture(_, Err(_), _) -> Ok({image: 0, s: 0, t: 0, mag: 9729, min: 9729})
@@ -312,6 +313,18 @@ flatten(asset, nodes, [(id, parent), *remaining], material_count, seen, drawn) -
 
 scene : Asset -> Result(List(U8), Problem)
 scene(asset) -> (
+  source = scene_parts(asset)?
+  body = [source.images.len(), source.mats.len(), source.draws.len()].flat_map(u32)
+  Ok(['N','G','S','1', *body].concat(source.images.flat_map(pack_image))
+    .concat(source.mats.flat_map(pack_material)).concat(source.draws.flat_map(|a| a)))
+)
+pack_image(img) -> u32(img.width).concat(u32(img.height)).concat(img.pixels)
+pack_material(mat) -> (
+  header = [mat.image, mat.s, mat.t, mat.mag, mat.min, mat.sided.select(1, 0)]
+  header.flat_map(u32).concat(mat.factor.flat_map(f32_bytes))
+)
+
+scene_parts(asset) -> (
   defs = optional_array(asset.root, "images")?
   materials = optional_array(asset.root, "materials")?
   _ = need(defs.len() <= 16 & materials.len() < 32, "scene exceeds material budget")?
@@ -319,9 +332,7 @@ scene(asset) -> (
   mats = materials.try_map(|mat| material(asset, mat, images.len()))?
   empty = material(asset, Json.Object([]), images.len())?
   draws = scene_draws(asset, mats.len())?
-  body = [images.len(), mats.len() + 1, draws.len()].flat_map(u32)
-  Ok(['N','G','S','1', *body].concat(images.flat_map(|a| a))
-    .concat(mats.append(empty).flat_map(|a| a)).concat(draws.flat_map(|a| a)))
+  Ok({images, mats: mats.append(empty), draws})
 )
 
 scene_draws(asset, material_count) -> (
@@ -355,13 +366,9 @@ import_geometry(bytes) -> (
 )
 
 geometry_part(packet) -> (
-  count = word(packet, 4)?.to_nat()
-  index_count = word(packet, 8)?.to_nat()
-  _ = need(count > 0 & index_count > 0 & packet.len() == 12 + 20 * count + 2 * index_count, "invalid geometry batch")?
-  centers = List.range(count).try_map(|i| geometry_point(packet, 12 + 20 * i))?
-  vertices = centers.flat_map(|point| [point.x,point.y,point.z].flat_map(f32_bytes))
-  indices = packet.drop(12 + 20 * count)
-  Ok({mesh: {vertices, indices}, points: centers})
+  full = draw_parts(packet)?
+  vertices = full.points.flat_map(|point| [point.x,point.y,point.z].flat_map(f32_bytes))
+  Ok({mesh: {vertices, indices: full.mesh.indices}, points: full.points})
 )
 geometry_point(packet, at) -> (
   x = read_float(packet, at)?
@@ -379,6 +386,29 @@ extend_bounds({low, high}, point) -> {
   low: {x: low.x.min(point.x), y: low.y.min(point.y), z: low.z.min(point.z)},
   high: {x: high.x.max(point.x), y: high.y.max(point.y), z: high.z.max(point.z)}
 }
+
+TexturedMesh = {vertices: List(U8), indices: List(U8), material: Nat}
+TexturedScene = {images: List(Image), materials: List(Material), meshes: List(TexturedMesh), low: Point, high: Point}
+
+import_textured : List(U8) -> Result(TexturedScene, Problem)
+import_textured(bytes) -> (
+  asset = chunks(bytes)?
+  source = scene_parts(asset)?
+  parts = source.draws.try_map(draw_parts)?
+  bounds = geometry_bounds(parts.map(|part| part.mesh), parts.flat_map(|part| part.points))?
+  Ok({images: source.images, materials: source.mats, meshes: bounds.meshes, low: bounds.low, high: bounds.high})
+)
+
+draw_parts(packet) -> (
+  mat = word(packet, 0)?.to_nat()
+  count = word(packet, 4)?.to_nat()
+  index_count = word(packet, 8)?.to_nat()
+  _ = need(count > 0 & index_count > 0 & packet.len() == 12 + 20 * count + 2 * index_count, "invalid geometry batch")?
+  points = List.range(count).try_map(|i| geometry_point(packet, 12 + 20 * i))?
+  vertices = packet.drop(12).take(20 * count)
+  indices = packet.drop(12 + 20 * count)
+  Ok({mesh: {material: mat, vertices, indices}, points})
+)
 
 import_glb : List(U8) -> Result(List(U8), Problem)
 import_glb(bytes) -> chunks(bytes).and_then(scene)

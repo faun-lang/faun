@@ -2,7 +2,10 @@ package {}
 
 import std.host {Host}
 
-export {Event, Frame, PixelSize, Mesh, Pipeline, Upload, open!, event!, pixels!, frame_pixels!, present!, collect!, close!, abort!, mesh!, pipeline!, draw!, retire!, indexed_mesh!, depth_pipeline!, draw_indexed!}
+export {Event, Frame, PixelSize, Mesh, Pipeline, Upload, open!, event!, pixels!, frame_pixels!, present!, collect!, close!, abort!, mesh!, pipeline!, draw!, retire!, indexed_mesh!, depth_pipeline!, draw_indexed!,
+  TextureUpload, Texture, FinishTexture, Sampler, Wrap, Filter, MipFilter, TexturedDraw,
+  textured_mesh!, textured_pipeline!, begin_texture!, append_texture!, finish_texture!,
+  cancel_texture!, retire_texture!, sampler!, draw_textured!}
 
 Event = [Quiet, Closed, Resized, Redraw, Key(U32)]
 Frame = [Deferred, Presented(U64)]
@@ -134,5 +137,95 @@ draw_indexed!(host, Pipeline(pipeline), meshes, uniform, r, g, b) -> (
 
 mesh_bytes(Mesh(mesh)) -> (
   (a,b,c,d) = mesh.le_bytes()
+  [a,b,c,d]
+)
+
+# The upload handle cannot be bound as a texture before its full base level
+# is submitted. A deferred finish consumes nothing and can be retried.
+TextureUpload : U32
+Texture : U32
+FinishTexture = [TextureDeferred, TextureReady(Texture, U64)]
+Sampler : U32
+Wrap = [Repeat, Clamp, Mirror]
+Filter = [Nearest, Linear]
+MipFilter = [NoMip, NearestMip, LinearMip]
+TexturedDraw = {pipeline: Pipeline, mesh: Mesh, texture: Texture, sampler: Sampler, factor: List(F32)}
+
+textured_mesh! : (Host, List(U8), List(U8)) -> Result(Upload, Str)
+textured_mesh!(_, vertices, indices) if vertices.len() + indices.len() > 32764 -> Err("mesh upload is too large")
+textured_mesh!(host, vertices, indices) -> (
+  (a,b) = U16.wrap(vertices.len()).le_bytes()
+  value = send!(host, ['J',a,b,*vertices].concat(indices))?
+  decode_mesh(value)
+)
+
+textured_pipeline! : (Host, List(U8), List(U8), Bool) -> Result(Pipeline, Str)
+textured_pipeline!(host, vs, fs, cull_back) ->
+  make_pipeline!(host, cull_back.select('C', 'B'), vs, fs)
+
+begin_texture! : (Host, U16, U16, Bool) -> Result(TextureUpload, Str)
+begin_texture!(host, width, height, mips) -> (
+  (a,b) = width.le_bytes()
+  (c,d) = height.le_bytes()
+  id = send!(host, ['T',a,b,c,d,mips.select(1, 0)])?
+  Ok(TextureUpload(U32.wrap(id.to_nat())))
+)
+
+append_texture! : (Host, TextureUpload, List(U8)) -> Result({}, Str)
+append_texture!(_, _, bytes) if bytes.is_empty() | bytes.len() > 32762 -> Err("bad texture upload slice")
+append_texture!(host, TextureUpload(id), bytes) -> (
+  (a,b,c,d) = id.le_bytes()
+  _ = send!(host, ['U',a,b,c,d,*bytes])?
+  Ok({})
+)
+
+finish_texture! : (Host, TextureUpload) -> Result(FinishTexture, Str)
+finish_texture!(host, TextureUpload(id)) -> (
+  (a,b,c,d) = id.le_bytes()
+  serial = send!(host, ['S',a,b,c,d])?
+  Ok((serial == 0).select(TextureDeferred, TextureReady(Texture(id), serial)))
+)
+
+cancel_texture! : (Host, TextureUpload) -> Result(Bool, Str)
+cancel_texture!(host, TextureUpload(id)) -> drop_texture!(host, 'X', id)
+
+retire_texture! : (Host, Texture) -> Result(Bool, Str)
+retire_texture!(host, Texture(id)) -> drop_texture!(host, 'R', id)
+
+drop_texture!(host, kind, id) -> (
+  (a,b,c,d) = U32.le_bytes(id)
+  result = send!(host, [kind,a,b,c,d])?
+  Ok(result == 1)
+)
+
+wrap_byte(Repeat) -> 0
+wrap_byte(Clamp) -> 1
+wrap_byte(Mirror) -> 2
+filter_byte(Nearest) -> 0
+filter_byte(Linear) -> 1
+mip_byte(NoMip) -> 0
+mip_byte(NearestMip) -> 1
+mip_byte(LinearMip) -> 2
+
+sampler! : (Host, Wrap, Wrap, Filter, Filter, MipFilter) -> Result(Sampler, Str)
+sampler!(host, u, v, min, mag, mip) -> (
+  id = send!(host, ['P',wrap_byte(u),wrap_byte(v),filter_byte(min),filter_byte(mag),mip_byte(mip)])?
+  Ok(Sampler(U32.wrap(id.to_nat())))
+)
+
+draw_textured! : (Host, List(TexturedDraw), List(U8), U8, U8, U8) -> Result(Frame, Str)
+draw_textured!(_, draws, uniform, _, _, _) if uniform.len() != 32 | draws.is_empty() | draws.len() > 16 ->
+  Err("bad textured draw packet")
+draw_textured!(host, draws, uniform, r, g, b) -> (
+  records = draws.try_map(draw_bytes)?
+  value = send!(host, ['D',r,g,b,*uniform].concat(records.flat_map(|bytes| bytes)))?
+  Ok((value == 0).select(Deferred, Presented(value)))
+)
+
+draw_bytes({pipeline: Pipeline(p), mesh: Mesh(m), texture: Texture(t), sampler: Sampler(s), factor}) if factor.len() == 4 ->
+  Ok([p,m,t,s].flat_map(word_bytes).concat(factor.flat_map(|f| word_bytes(F32.to_bits(f)))))
+draw_bytes(_) -> Err("expected four material uniform lanes")
+word_bytes(word) -> (
+  (a,b,c,d) = U32.le_bytes(word)
   [a,b,c,d]
 )
