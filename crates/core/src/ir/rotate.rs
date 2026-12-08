@@ -467,6 +467,11 @@ fn shape(source: &Program, body: RegionId) -> Option<Shape> {
         .region(arms.step)
         .terminator
         .is_some_and(|exit| exit.exit == Exit::Yield);
+    // A step that neither iterates nor returns ends the program, and the
+    // loop written again would have nowhere to leave from.
+    if !leaves && !continues(source, arms.step) {
+        return None;
+    }
     Some(Shape {
         params: source.values(region.params).to_vec(),
         header: header.to_vec(),
@@ -538,6 +543,29 @@ fn constants(
         }
     }
     Some(constants)
+}
+
+/// Whether `step` iterates its loop: it or a branch of it, but not a loop
+/// it holds, which iterates itself.
+fn continues(source: &Program, step: RegionId) -> bool {
+    let mut regions = vec![step];
+    while let Some(region) = regions.pop() {
+        let exit = source.region(region).terminator;
+        if exit.is_some_and(|exit| exit.exit == Exit::Continue) {
+            return true;
+        }
+        for (op, _) in source.walk(region) {
+            if let Op::If {
+                then_region,
+                else_region,
+                ..
+            } = *op
+            {
+                regions.extend([then_region, else_region]);
+            }
+        }
+    }
+    false
 }
 
 /// What every region within `region`, and it, leaves with.

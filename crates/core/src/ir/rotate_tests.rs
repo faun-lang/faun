@@ -178,3 +178,39 @@ fn leaves_optional_search_unrotated() {
         );
     }
 }
+
+/// A loop whose step stops the program instead of iterating, started below
+/// its limit or not known to be.
+#[test]
+fn leaves_loop_whose_step_never_iterates() {
+    for source in [Start::Constant, Start::Runtime] {
+        let (mut p, main) = Program::new("main");
+        let stop = p.declare_never("stop", &[]);
+        p.define(stop, |b, _| {
+            b.call(stop, &[]);
+        });
+        p.define(main, |b, _| {
+            let start = if source == Start::Constant {
+                b.constant(Class::Word, 3)
+            } else {
+                opaque(b, 3)
+            };
+            let result = b.loop_(&[start], &[Class::Word], |b, state| {
+                let limit = b.constant(Class::Word, 16);
+                let more = b.compare(Relation::Less, state[0], limit);
+                let left = b.if_(
+                    more,
+                    &[Class::Word],
+                    |b| {
+                        b.call(stop, &[]);
+                    },
+                    |b| b.yield_(&[state[0]]),
+                );
+                b.break_(&left);
+            });
+            b.ret(&result);
+        });
+        validate(&p).unwrap();
+        validate(&rotate(&p)).unwrap();
+    }
+}
