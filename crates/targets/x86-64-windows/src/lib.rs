@@ -40,6 +40,11 @@ impl Target for X86_64Windows {
         47
     }
 
+    /// `cmov` chooses between two values.
+    fn chooses(&self) -> bool {
+        true
+    }
+
     fn floats(&self) -> bool {
         true
     }

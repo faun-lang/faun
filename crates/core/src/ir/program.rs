@@ -285,6 +285,10 @@ impl Program {
     /// If an operand range is out of bounds.
     #[expect(clippy::too_many_lines, reason = "one exhaustive arm per operation")]
     pub fn operands<'a>(&'a self, op: &'a Op) -> impl Iterator<Item = ValueId> + 'a {
+        let then = match op {
+            Op::Select { then, .. } => Some(*then),
+            _ => None,
+        };
         let (first, rest): (Option<ValueId>, &[ValueId]) = match op {
             Op::Constant { .. }
             | Op::NaturalConstant(_)
@@ -350,9 +354,14 @@ impl Program {
                 address: left,
                 value: right,
                 ..
+            }
+            | Op::Select {
+                condition: left,
+                otherwise: right,
+                ..
             } => (Some(*left), std::slice::from_ref(right)),
         };
-        first.into_iter().chain(rest.iter().copied())
+        first.into_iter().chain(then).chain(rest.iter().copied())
     }
 
     #[must_use]

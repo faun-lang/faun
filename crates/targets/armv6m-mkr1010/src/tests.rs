@@ -124,6 +124,25 @@ fn runs_frame_programs() {
     assert_statuses(cases);
 }
 
+/// Choices, which preparation writes as short branches.
+#[test]
+fn runs_select_programs() {
+    let mut cases = Vec::new();
+    let mut programs = programs::selects::narrow().to_vec();
+    programs.push(("frame slots", programs::selects::chooses_frame_slots(), 21));
+    for (name, program, status) in programs {
+        assert!(
+            Armv6mMkr1010.accepts(&program).is_err(),
+            "{name} as written"
+        );
+        let prepared = Armv6mMkr1010
+            .prepare(&program)
+            .expect("a program that chooses");
+        cases.push((name.to_owned(), prepared, u32::from(status)));
+    }
+    assert_statuses(cases);
+}
+
 #[test]
 fn shifts_by_runtime_distances() {
     let mut cases = Vec::new();

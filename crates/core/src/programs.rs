@@ -24,6 +24,8 @@ pub mod control;
 pub mod external;
 #[path = "programs/frames.rs"]
 pub mod frames;
+#[path = "programs/selects.rs"]
+pub mod selects;
 
 use crate::ir::Class::Word;
 use crate::ir::{

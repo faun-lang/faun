@@ -1017,6 +1017,18 @@ impl Lowering<'_> {
                 unreachable!("target preparation legalizes abstract cells")
             }
             Op::Constant { .. } | Op::AddressOf(_) => {}
+            Op::Select {
+                condition,
+                then,
+                otherwise,
+            } => {
+                let at = self.widest(&[*then, *otherwise, results[0]]);
+                self.push_as(*then, at);
+                self.push_as(*otherwise, at);
+                self.push_as(*condition, ValueType::I32);
+                self.body.byte(SELECT);
+                self.set_from(at, results[0]);
+            }
             Op::Frame { .. } => {
                 let offset = self.plan.layouts[self.function.index()].offset(results[0]);
                 self.frame_base();

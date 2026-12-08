@@ -780,6 +780,17 @@ impl<M: Machine> Selector<'_, M> {
                     &[],
                     Immediate::Data(data),
                 ),
+                SourceOp::Select {
+                    condition,
+                    then,
+                    otherwise,
+                } => self.emit(
+                    block,
+                    Opcode::Select,
+                    results.first().copied(),
+                    &[condition, then, otherwise],
+                    Immediate::None,
+                ),
                 SourceOp::Frame { .. } => self.emit(
                     block,
                     Opcode::FrameAddress,

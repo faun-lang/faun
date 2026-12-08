@@ -599,6 +599,20 @@ impl<'a> Lowering<'a> {
             (Opcode::DataAddress, Immediate::Data(data)) => {
                 self.out.load_data_address(result()?, data);
             }
+            (Opcode::Select, Immediate::None) => {
+                let (condition, then, otherwise) = (reg(0)?, reg(1)?, reg(2)?);
+                let dst = result()?;
+                // The test comes first: `dst` may be the condition's register.
+                self.out.asm.alu(Alu::Test, condition, condition, 64);
+                if dst == then {
+                    self.out.asm.move_if(Condition::Equal, dst, otherwise);
+                } else {
+                    if dst != otherwise {
+                        self.out.asm.mov_reg(dst, otherwise, RegisterWidth::Word);
+                    }
+                    self.out.asm.move_if(Condition::NotEqual, dst, then);
+                }
+            }
             (Opcode::FrameAddress, Immediate::Integer(offset)) => {
                 let owner = self.code.owner_at(points.late);
                 let frame = self.frames[owner.index()];

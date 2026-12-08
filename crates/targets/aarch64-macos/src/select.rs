@@ -617,6 +617,33 @@ mod division_tests {
 }
 
 #[cfg(test)]
+mod select_tests {
+    use crate::machine::{Inst, SelectOp};
+    use faun_core::programs::selects;
+
+    #[test]
+    fn chooses_with_csel() {
+        for (name, program, _) in selects::narrow() {
+            let allocated = super::select_and_allocate(&program, None).unwrap();
+            let selects = allocated
+                .instructions()
+                .iter()
+                .filter(|inst| {
+                    matches!(
+                        inst,
+                        Inst::Select {
+                            op: SelectOp::Copy,
+                            ..
+                        }
+                    )
+                })
+                .count();
+            assert_eq!(selects, 1, "{name}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod frame_tests {
     use crate::machine::{Inst, Reg};
     use faun_core::programs::frames;

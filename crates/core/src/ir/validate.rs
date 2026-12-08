@@ -70,7 +70,7 @@ pub fn validate(program: &Program) -> Result<(), String> {
 /// or a construct passing one on makes a frame address.
 fn frame_from(program: &Program, op: &Op, results: &[ValueId]) -> Result<(), String> {
     let makes = match *op {
-        Op::Frame { .. } | Op::If { .. } | Op::Loop { .. } => true,
+        Op::Frame { .. } | Op::Select { .. } | Op::If { .. } | Op::Loop { .. } => true,
         Op::Binary { op, .. } => matches!(op, Binary::Add | Binary::Sub),
         _ => false,
     };
@@ -274,6 +274,15 @@ impl References<'_> {
             Op::BufferRoom { count, shape } => {
                 reference(&p.shapes, shape, "shape")?;
                 self.value(count)?;
+            }
+            Op::Select {
+                condition,
+                then,
+                otherwise,
+            } => {
+                self.value(condition)?;
+                self.value(then)?;
+                self.value(otherwise)?;
             }
             Op::Binary { left, right, .. }
             | Op::Compare { left, right, .. }
@@ -692,6 +701,11 @@ impl Checker<'_> {
             Op::NaturalConstant(_) => self.results(results, &[Class::Natural])?,
             Op::AddressOf(_) => self.results(results, &[Class::Address])?,
             Op::Frame { bytes, align } => self.frame(bytes, align, results)?,
+            Op::Select {
+                condition,
+                then,
+                otherwise,
+            } => self.select(condition, [then, otherwise], results)?,
             Op::Binary { left, right, .. } if self.is_frame(results) => {
                 self.frame_offset(left, right, results)?;
             }
@@ -1207,6 +1221,29 @@ impl Checker<'_> {
 
     fn is_frame(&self, results: &[ValueId]) -> bool {
         matches!(results, &[result] if self.program.class(result).is_frame())
+    }
+
+    /// A choice of two values of the result's class, which a register holds
+    /// and no claim counts, by a condition of zero or one.
+    fn select(
+        &self,
+        condition: ValueId,
+        values: [ValueId; 2],
+        results: &[ValueId],
+    ) -> Result<(), String> {
+        self.require(condition, Class::fixed(1))?;
+        let class = self.one(results)?;
+        if !matches!(
+            class,
+            Class::Word | Class::Bounded(_) | Class::Address | Class::Frame(_)
+        ) {
+            return Err(format!(
+                "a select chooses {class:?}, which a register does not hold alone"
+            ));
+        }
+        values
+            .into_iter()
+            .try_for_each(|value| self.require(value, class))
     }
 
     /// A frame address moved by a number of bytes stays one, of the same

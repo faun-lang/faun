@@ -334,6 +334,17 @@ impl Builder<'_> {
         self.push_one(Op::Binary { op, left, right }, class)
     }
 
+    /// `then` where `condition` is one, and `otherwise` where it is zero.
+    pub fn select(&mut self, condition: ValueId, then: ValueId, otherwise: ValueId) -> ValueId {
+        let class = self.program.class(then);
+        let op = Op::Select {
+            condition,
+            then,
+            otherwise,
+        };
+        self.push_one(op, class)
+    }
+
     /// A compile-time distance permits a single machine shift.
     pub fn shift(
         &mut self,

@@ -114,6 +114,16 @@ impl rewrite::Pass for Simplify {
         {
             return true;
         }
+        if let Op::Select {
+            condition,
+            then,
+            otherwise,
+        } = op
+            && let Some(chosen) = self.chosen(rebuild, condition, [then, otherwise])
+        {
+            rebuild.stands_for(results[0], rebuild.value(chosen));
+            return true;
+        }
         if let Op::Binary {
             op: Binary::Monus,
             left,
@@ -405,6 +415,21 @@ fn shifting(
 }
 
 impl Simplify {
+    /// The value a select chooses where its condition is known or its two
+    /// values are one.
+    fn chosen(
+        &self,
+        rebuild: &rewrite::Rebuild<'_>,
+        condition: ValueId,
+        [then, otherwise]: [ValueId; 2],
+    ) -> Option<ValueId> {
+        match self.number(condition) {
+            Some(0) => Some(otherwise),
+            Some(_) => Some(then),
+            None => (rebuild.value(then) == rebuild.value(otherwise)).then_some(then),
+        }
+    }
+
     fn stepping(
         &mut self,
         rebuild: &rewrite::Rebuild<'_>,

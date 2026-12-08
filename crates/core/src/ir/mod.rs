@@ -94,6 +94,7 @@ mod residue;
 mod reuse;
 mod rewrite;
 mod rotate;
+mod selects;
 mod sequence;
 mod shifts;
 mod simplify;
@@ -137,6 +138,7 @@ pub(crate) use prune::prune;
 pub use remainders::remainders;
 pub use residue::Residue;
 pub use rotate::rotate;
+pub use selects::expand_selects;
 pub(crate) use shifts::{RegisterShifts, expand_shifts};
 pub use split::split;
 pub use steady::steady;
@@ -195,6 +197,8 @@ mod residue_tests;
 mod reuse_tests;
 #[cfg(test)]
 mod rotate_tests;
+#[cfg(test)]
+mod select_tests;
 #[cfg(test)]
 mod split_tests;
 #[cfg(test)]

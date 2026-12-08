@@ -164,6 +164,13 @@ pub trait Target: fmt::Debug {
         false
     }
 
+    /// Whether the target chooses between two values without a branch, as
+    /// [`crate::ir::Op::Select`] asks. Preparation turns each into a branch
+    /// where it does not.
+    fn chooses(&self) -> bool {
+        false
+    }
+
     /// Prepare once, then accept and emit that same scalar program.
     ///
     /// # Errors
@@ -396,7 +403,12 @@ fn expanded<T: Target + ?Sized>(target: &T, prepared: Program, watch: Watch<'_>)
     watch(digits, &prepared);
     let prepared = crate::ir::block::expand_blocks(&prepared, target.blocks(), block_words(target));
     watch(blocks, &prepared);
-    prepared
+    // Targets with no instruction that chooses write a select as a branch.
+    if target.chooses() {
+        prepared
+    } else {
+        crate::ir::expand_selects(&prepared)
+    }
 }
 
 fn block_words(target: &(impl Target + ?Sized)) -> crate::ir::block::Words {
@@ -429,6 +441,13 @@ fn accepts_op<T: Target + ?Sized>(
         && !target.shifts_by_register()
     {
         return Err(format!("{name} shifts by a known distance only"));
+    }
+    if let Op::Select { .. } = *op
+        && !target.chooses()
+    {
+        return Err(format!(
+            "{name} chooses by a branch, which preparation writes for a select"
+        ));
     }
     if let Op::Count { count, .. } = *op
         && (!target.counts().has(count.count) || count.bits > word)

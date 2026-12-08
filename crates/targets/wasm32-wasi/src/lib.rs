@@ -62,6 +62,11 @@ impl Target for Wasm32Wasi {
         true
     }
 
+    /// `select` chooses between two values.
+    fn chooses(&self) -> bool {
+        true
+    }
+
     /// Each count is one instruction: `i32.popcnt`, `i32.ctz` or `i32.clz`.
     fn counts(&self) -> barb::Counts {
         barb::Counts::ALL

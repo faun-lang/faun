@@ -28,3 +28,20 @@ fn runs_frame_programs() {
         }
     }
 }
+
+/// Choices without a branch, as written and as preparation leaves them.
+#[test]
+fn runs_select_programs() {
+    use faun_core::programs::selects;
+    use faun_core::targets::Target as _;
+    let mut programs = selects::narrow().to_vec();
+    programs.push(("wide numbers", selects::chooses_wide_numbers(), 2));
+    programs.push(("frame slots", selects::chooses_frame_slots(), 21));
+    for (name, program, status) in programs {
+        let prepared = TARGET.prepare(&program).expect("a program that chooses");
+        for program in [program, prepared] {
+            let expected = (i32::from(status), String::new());
+            assert_eq!(shared::execute(&program), expected, "{name}");
+        }
+    }
+}

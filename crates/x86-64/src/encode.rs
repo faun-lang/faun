@@ -187,6 +187,11 @@ pub fn encode(program: &Allocated) -> Code {
                 bits,
             } => asm.alu_immediate(op, dst, immediate, bits),
             Inst::SetIf { condition, dst } => asm.set_if(condition_code(condition), dst),
+            Inst::MoveIf {
+                condition,
+                dst,
+                src,
+            } => asm.move_if(condition_code(condition), dst, src),
             Inst::LoadDataAddress { dst, data } => {
                 let step = asm.lea_rip(dst);
                 data_references.push((step, data));
@@ -1015,6 +1020,12 @@ impl RawEncoder {
         self.emit(&[0x0F, 0x90 | cc, 0xC0 | dst.low()]);
         self.rex_byte(Some(dst), dst);
         self.emit(&[0x0F, 0xB6, modrm(dst, dst)]);
+    }
+
+    fn move_if(&mut self, cc: u8, dst: Reg, src: Reg) {
+        self.step();
+        self.rex(RegisterWidth::Word, Some(dst), src);
+        self.emit(&[0x0F, 0x40 | cc, modrm(dst, src)]);
     }
 
     /// The layout fills the displacement, not [`RawEncoder::patch`], so the

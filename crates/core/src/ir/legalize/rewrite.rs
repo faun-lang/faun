@@ -1367,6 +1367,11 @@ impl Pass<'_> {
             Op::NaturalConstant(data) => b.natural_constant_at(data),
             Op::AddressOf(data) => b.address_of(data),
             Op::Frame { bytes, align } => b.frame(bytes, align),
+            Op::Select {
+                condition,
+                then,
+                otherwise,
+            } => b.select(v(condition), v(then), v(otherwise)),
             Op::Cell { tag, fields, shape }
                 if let Some(site) = self.reuse.built.get(&results[0]) =>
             {

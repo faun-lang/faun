@@ -125,6 +125,30 @@ fn runs_frame_programs() {
     }
 }
 
+/// Choices without a branch, as written and as preparation leaves them,
+/// each a `cmov`.
+#[test]
+fn runs_select_programs() {
+    use faun_core::programs::selects;
+    let mut programs = selects::narrow().to_vec();
+    programs.push(("wide numbers", selects::chooses_wide_numbers(), 2));
+    programs.push(("frame slots", selects::chooses_frame_slots(), 21));
+    for (name, program, status) in programs {
+        let moves = allocate(&program)
+            .expect("an allocated program")
+            .instructions()
+            .iter()
+            .filter(|inst| matches!(inst, faun_x86_64::Inst::MoveIf { .. }))
+            .count();
+        assert_eq!(moves, 1, "{name}");
+        let prepared = TARGET.prepare(&program).expect("a program that chooses");
+        for program in [program, prepared] {
+            let expected = (i32::from(status), String::new());
+            assert_eq!(shared::execute(&program), expected, "{name}");
+        }
+    }
+}
+
 #[test]
 fn reports_stack_overflow_with_frame_slots() {
     let program = faun_core::programs::frames::recurses_without_end();

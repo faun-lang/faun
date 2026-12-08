@@ -40,6 +40,11 @@ impl Target for X86_64Linux {
     /// SSE2 is part of x86-64, so every processor has scalar binary32 and
     /// binary64 arithmetic, and a process starts with rounding to
     /// nearest-even and exceptions masked.
+    /// `cmov` chooses between two values.
+    fn chooses(&self) -> bool {
+        true
+    }
+
     fn floats(&self) -> bool {
         true
     }

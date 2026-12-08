@@ -1061,6 +1061,18 @@ impl<H: Host> Machine<'_, H> {
             Op::NaturalConstant(id) => self.natural(id)?,
             Op::AddressOf(id) => Number::from(self.datum_address(id)?),
             Op::Frame { bytes, .. } => self.frame(bytes, results)?,
+            Op::Select {
+                condition,
+                then,
+                otherwise,
+            } => {
+                let chosen = if self.value(condition)? == Number::ZERO {
+                    otherwise
+                } else {
+                    then
+                };
+                self.value(chosen)?
+            }
             Op::Cell { tag, fields, .. } => {
                 let fields = self.values(fields)?;
                 self.cells.push(CellValue { tag, fields });
