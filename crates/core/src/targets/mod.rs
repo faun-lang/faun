@@ -131,6 +131,11 @@ pub trait Target: fmt::Debug {
         false
     }
 
+    /// Whether a product and a difference cost less than a division.
+    fn multiplies_faster_than_it_divides(&self) -> bool {
+        self.multiplies_wide()
+    }
+
     /// A target that keeps digit carry in its flags provides
     /// [`crate::ir::natural::DIGIT_RUNS`].
     fn runs_digits(&self) -> bool {
@@ -271,7 +276,7 @@ fn prepare_counting<T: Target + ?Sized>(
     crate::ir::validate_between_passes(program)
         .map_err(|error| format!("after splitting: {error}"))?;
     let program = &crate::ir::fit(program, target.budget());
-    let program = &crate::ir::merge_ifs(program, target.budget().transfers());
+    let program = &crate::ir::merge_ifs(program, target.budget().transfers(), target.word());
     let compared = crate::ir::lower_word_comparisons(program, target.word());
     let mut prepared = crate::ir::legalize(
         compared.as_ref().unwrap_or(program),
@@ -294,6 +299,11 @@ fn prepare_counting<T: Target + ?Sized>(
         crate::ir::expand_shifts(&prepared, target.word(), RegisterShifts::Unavailable)
     };
     let prepared = crate::ir::optimize(&prepared);
+    let prepared = if target.multiplies_faster_than_it_divides() {
+        crate::ir::remainders(&prepared, target.word())
+    } else {
+        prepared
+    };
     let prepared = crate::ir::steady(&prepared);
     let prepared = crate::ir::rotate(&prepared);
     crate::ir::validate(&prepared).map_err(|error| format!("after rotating loops: {error}"))?;

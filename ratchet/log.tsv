@@ -351,3 +351,6 @@ series	idea	score	speed	memory	size	small	compile	worst	verdict	report
 18	Compare a natural with a small number without a call	0.99464	0.98861	0.99773	0.99294	0.99760	0.99964	1.00901	better	20261208T042404Z-eval-9f992133-vs-7a1b5d8e.json
 18	Build forwards a list reversed where it is returned	0.99857	0.99944	0.99995	0.99746	0.99730	0.99981	1.00431	better	20261208T045526Z-eval-487272ec-vs-6527a802.json
 18	Restore the original spelling of Str.split	1.00001	1.00001	1.00000	1.00001	1.00002	1.00000	1.00927	worse	20261208T045656Z-eval-91356af6-vs-487272ec.json
+18	Share a costly calculation past a branch and with the region around	0.99952	0.99981	0.99996	0.99886	0.99931	1.00000	1.00325	better	20261208T051102Z-eval-3e2f1ced-vs-6527a802.json
+18	Merge branches on one condition past calculations between them	1.00000	0.99992	1.00000	1.00008	0.99996	1.00000	1.00792	better	20261208T051927Z-eval-34f39260-vs-3e2f1ced.json
+18	Compute a remainder from the quotient beside it	0.99999	0.99994	1.00000	1.00000	1.00000	1.00000	0.99854	better	20261208T053052Z-eval-b3376767-vs-34f39260.json

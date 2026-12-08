@@ -7,7 +7,8 @@
 //! more than one is evaluated into a register a target then tests, rather
 //! than branched on where it is asked.
 //!
-//! Branches on one condition, one straight after another, each arm of
+//! Branches on one condition, one after another with at most a few
+//! calculations between them that the later ones do not read, each arm of
 //! which answers rather than leaving, are one branch: its first arm does
 //! what each first arm did, in order, and its second what each second arm
 //! did, each reading what those before it answered there. What the
@@ -19,14 +20,20 @@ use rustc_hash::FxHashMap as HashMap;
 
 use super::model::Exit;
 use super::rewrite::{self, Pass, Rebuild};
-use super::{Builder, Op, Program, RegionId, ValueId};
+use super::{Builder, Class, Op, Program, RegionId, ValueId};
 
-/// `source` with each run of branches on one condition merged into one,
-/// answering no more than `transfers` values: a run answering more is
-/// merged a stretch at a time, each within it.
+/// `source` with each run of branches on one condition merged into one.
+///
+/// A merged branch answers no more than `transfers` values: a run
+/// answering more is merged a stretch at a time, each within it. A natural
+/// of `word_bits` or more needs memory.
 #[must_use]
-pub fn merge_ifs(source: &Program, transfers: usize) -> Program {
-    let runs = runs(source, transfers);
+pub fn merge_ifs(source: &Program, transfers: usize, word_bits: u16) -> Program {
+    let limits = Limits {
+        transfers,
+        small: super::natural::half(word_bits),
+    };
+    let runs = runs(source, limits);
     if runs.is_empty() {
         return source.clone();
     }
@@ -38,6 +45,14 @@ pub fn merge_ifs(source: &Program, transfers: usize) -> Program {
             reads: reads(source),
         },
     )
+}
+
+#[derive(Clone, Copy)]
+struct Limits {
+    /// How many values a merged branch may answer.
+    transfers: usize,
+    /// The least natural that is allocated.
+    small: u64,
 }
 
 struct Branch {
@@ -57,11 +72,14 @@ enum Arm {
     Else,
 }
 
+/// How many calculations may stand between two branches of a run.
+const GAP: usize = 8;
+
 /// Every run of two or more branches on one condition, each arm of which
 /// answers and which together answer at most `transfers` values, by the
 /// first branch's first result: a run whose first branch answers nothing is
 /// left as it is.
-fn runs(source: &Program, transfers: usize) -> HashMap<ValueId, Run> {
+fn runs(source: &Program, limits: Limits) -> HashMap<ValueId, Run> {
     let mut found = HashMap::default();
     for (region, _) in source.regions.iter_enumerated() {
         let ops: Vec<_> = source.walk(region).collect();
@@ -71,34 +89,106 @@ fn runs(source: &Program, transfers: usize) -> HashMap<ValueId, Run> {
                 at += 1;
                 continue;
             };
-            let mut end = at + 1;
+            let mut members = vec![at];
             let mut branch_values = ops[at].1.len();
-            while end < ops.len()
-                && branch_on(source, ops[end].0) == Some(condition)
-                && branch_values + ops[end].1.len() <= transfers
+            while let Some(next) = next_branch(
+                source,
+                &ops,
+                members[members.len() - 1],
+                condition,
+                limits.small,
+            ) && branch_values + ops[next].1.len() <= limits.transfers
             {
-                branch_values += ops[end].1.len();
-                end += 1;
+                branch_values += ops[next].1.len();
+                members.push(next);
             }
-            if end - at > 1
+            if members.len() > 1
                 && let Some(&first) = ops[at].1.first()
             {
-                let branches = ops[at..end]
+                let branches = members
                     .iter()
-                    .map(|&(op, results)| arms(op, results))
+                    .map(|&member| arms(ops[member].0, ops[member].1))
                     .collect();
-                found.insert(
-                    first,
-                    Run {
-                        condition,
-                        branches,
-                    },
-                );
+                let run = Run {
+                    condition,
+                    branches,
+                };
+                found.insert(first, run);
             }
-            at = end;
+            at = members[members.len() - 1] + 1;
         }
     }
     found
+}
+
+/// The branch on `condition` after the one at `last`, with nothing between
+/// them but calculations it does not read: they give the same after it.
+fn next_branch(
+    source: &Program,
+    ops: &[(&Op, &[ValueId])],
+    last: usize,
+    condition: ValueId,
+    small: u64,
+) -> Option<usize> {
+    let gap = ops[last + 1..]
+        .iter()
+        .take(GAP + 1)
+        .position(|&(op, results)| !is_calculation(source, op, results, small))?;
+    let next = last + 1 + gap;
+    let &Op::If {
+        then_region,
+        else_region,
+        ..
+    } = ops[next].0
+    else {
+        return None;
+    };
+    // A branch answering nothing has no result to mark it as merged.
+    if branch_on(source, ops[next].0) != Some(condition) || ops[next].1.is_empty() {
+        return None;
+    }
+    if gap > 0 {
+        let mut read = HashMap::default();
+        reads_within(source, then_region, &mut read);
+        reads_within(source, else_region, &mut read);
+        let between = &ops[last + 1..next];
+        let results = between
+            .iter()
+            .flat_map(|&(_, results)| results.iter().copied());
+        // An arm may give up a natural, which what is between must not
+        // then read.
+        let naturals = between
+            .iter()
+            .flat_map(|&(op, _)| source.operands(op))
+            .filter(|&value| source.class(value) == Class::Natural);
+        if results
+            .chain(naturals)
+            .any(|value| read.contains_key(&value))
+        {
+            return None;
+        }
+    }
+    Some(next)
+}
+
+/// Whether `op` only computes: it stores nothing and cannot stop the
+/// program, so it gives the same after a branch as before it. A natural
+/// past `small` is allocated, which stops the program where the heap is
+/// full.
+fn is_calculation(source: &Program, op: &Op, results: &[ValueId], small: u64) -> bool {
+    match *op {
+        Op::Constant { .. }
+        | Op::Binary { .. }
+        | Op::Compare { .. }
+        | Op::Shift { .. }
+        | Op::Count { .. } => true,
+        Op::Convert { value } => {
+            let is_natural = |&result: &ValueId| source.class(result) == Class::Natural;
+            let high = source.class(value).facts().and_then(|facts| facts.high);
+            !results.iter().any(is_natural) || high.is_some_and(|high| high < small)
+        }
+        _ => false,
+    }
 }
 
 /// A branch's arms and results.
