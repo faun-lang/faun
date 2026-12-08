@@ -78,3 +78,25 @@ fn pruning_leaves_no_unused_value() {
     assert_eq!(counted.after("prune", "unused-values"), 0);
     assert_eq!(counted.after("final-prune", "unused-values"), 0);
 }
+
+#[test]
+fn accumulating_leaves_no_unused_value() {
+    // The sum's base answer is nothing to add, so the loop that carries the
+    // total does not compute it.
+    let counted = Counted::of(
+        r#"
+        import std {Succ}
+
+        squares : Nat -> Nat
+        squares(0) -> 0
+        squares(Succ(left)) -> left * left + squares(left)
+
+        main!(host) -> (
+          n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+          printed = host.println!("${squares(n)}")
+          host.exit!(0)
+        )
+        "#,
+    );
+    assert_eq!(counted.after("accumulate", "unused-values"), 0);
+}
