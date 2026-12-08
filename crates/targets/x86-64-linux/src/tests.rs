@@ -550,7 +550,7 @@ fn kept_condition_is_not_retested() {
 }
 
 #[test]
-fn low_bit_branch_skips_test() {
+fn low_bit_branch_tests_the_value_where_it_is() {
     use faun_core::ir::{Binary, Class, Program};
     use faun_x86_64::{Alu, Inst};
     let (mut source, main) = Program::new("main");
@@ -579,14 +579,13 @@ fn low_bit_branch_skips_test() {
     let code = allocated.instructions();
     assert!(
         code.iter()
-            .any(|inst| matches!(inst, Inst::Narrow { bits: 1, .. })),
+            .any(|inst| matches!(inst, Inst::TestLowBits { bits: 1, .. })),
         "{code:?}"
     );
     assert!(
-        !code.windows(2).any(|pair| matches!(
-            pair,
-            [Inst::Narrow { dst, .. }, Inst::Alu { op: Alu::Test, dst: tested, .. }] if dst == tested
-        )),
+        !code
+            .iter()
+            .any(|inst| matches!(inst, Inst::Narrow { .. } | Inst::Alu { op: Alu::Test, .. })),
         "{code:?}"
     );
 }
