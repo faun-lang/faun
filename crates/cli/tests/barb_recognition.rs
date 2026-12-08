@@ -735,3 +735,30 @@ fn recognizes_comparisons_of_cases() {
         "[False, False, False, False, True] [True, True, True, True, False] [True, False, False, False, True]"
     );
 }
+
+/// Narrowing that has not settled can leave a definition's parameter
+/// bounds short of what a call passes it: here what is reversed onto,
+/// which grows a byte at a time to the text's length. Every call passes
+/// what its callee's bounds hold.
+#[test]
+fn every_call_passes_what_its_callee_holds() {
+    let package = Package::new(
+        "unsettled",
+        r#"
+            spin : Nat -> Nat
+            spin(n) -> spin(n)
+
+            main!(host) -> (
+              host.println!("a line of text a good deal longer than eight bytes")
+              host.println!(spin(3).to_str())
+              host.exit!(0)
+            )
+        "#,
+    );
+    let program =
+        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
+            .unwrap();
+    let target = faun_core::ir::barb_target(&program, &X86_64Linux.routines());
+    let optimized = faun_driver::optimize(program, &X86_64Linux);
+    assert_eq!(barb::test_support::unheld_call(&optimized, &target), None);
+}
