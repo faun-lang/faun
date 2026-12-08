@@ -134,6 +134,7 @@ fn program(seed: u64, size: usize) -> Program {
             registers: (0..registers).map(Small).collect(),
             copy_scratch: Some(Small(registers)),
             rare: Vec::new(),
+            rounds: Vec::new(),
         },
         ops: Vec::new(),
         blocks: Vec::new(),
@@ -209,6 +210,12 @@ impl Builder {
         });
         self.blocks.push(Vec::new());
         self.code.rare.push(self.random.chance(20));
+        let rounds = if self.random.chance(50) {
+            Rounds::Many
+        } else {
+            Rounds::Few
+        };
+        self.code.rounds.push(rounds);
         (id, values)
     }
 

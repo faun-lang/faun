@@ -127,6 +127,16 @@ pub struct Code<R: 'static> {
     pub copy_scratch: Option<R>,
     /// This list is indexed by block.
     pub rare: Vec<bool>,
+    /// This list is indexed by block and read at loop heads. A block past
+    /// its end heads a loop expected to run few rounds.
+    pub rounds: Vec<Rounds>,
+}
+
+/// How many rounds a loop is expected to run each time it is entered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rounds {
+    Few,
+    Many,
 }
 
 impl<R: Register> Code<R> {
@@ -1036,6 +1046,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             self.inherit(layout, &predecessors[layout.block.index()]);
             self.spill_across_loop(layout, &predecessors[layout.block.index()])?;
             self.settle_for_loop(layout, &predecessors[layout.block.index()]);
+            self.load_for_loop(layout, &predecessors[layout.block.index()]);
             self.allocate_entry(layout)?;
             for points in &layout.instructions {
                 self.allocate_instruction(layout.block, points)?;
@@ -1238,6 +1249,40 @@ impl<'a, R: Register> Allocator<'a, R> {
             Some(Location::Register(reg)) => bank.contains(reg),
             Some(Location::Spill(_)) => home & !bank.0 == 0,
             None => home & bank.0 != 0,
+        }
+    }
+
+    /// A loop expected to run many rounds loads on entry what it reads soon,
+    /// rather than on every round. Loading for a loop that runs about once
+    /// saves nothing, and the registers taken move what follows the loop.
+    fn load_for_loop(&mut self, layout: &BlockPoints, predecessors: &[Predecessor]) {
+        if self.code.rounds.get(layout.block.index()) != Some(&Rounds::Many) {
+            return;
+        }
+        let Some(last) = self.loop_end(predecessors) else {
+            return;
+        };
+        let next = |value| {
+            self.distances
+                .next(self.liveness, layout.block, layout.entry, value)
+        };
+        let mut read: Vec<_> = self
+            .liveness
+            .live(layout.entry)
+            .iter()
+            .filter(|&value| matches!(self.placement.get(value), Some(Location::Spill(_))))
+            .filter(|&value| next(value) < ENTRY_RELOAD_DISTANCE)
+            .collect();
+        if read.is_empty() {
+            return;
+        }
+        read.sort_by_cached_key(|&value| next(value));
+        let disturbed = self.disturbed_in_loop(layout, last).disturbed;
+        for value in read {
+            let reserved = RegSet(!self.homes[value.index()].0 | disturbed.0);
+            if let Some(free) = self.free_register(reserved) {
+                self.placement.set(value, Location::Register(free));
+            }
         }
     }
 
@@ -3489,6 +3534,7 @@ mod tests {
             registers: vec![Two::A, Two::B],
             copy_scratch: None,
             rare: Vec::new(),
+            rounds: Vec::new(),
         };
         let push_instruction = |code: &mut Code<Two>, operands: &[VReg], result: Option<VReg>| {
             let start = code.operands.len();
@@ -3841,6 +3887,52 @@ mod tests {
         assert!(!reloaded_in_loop, "{:?}", allocation.transitions);
     }
 
+    /// `v0` waits in memory past a call, and the loop, block 1, reads it
+    /// first every round with a register to spare.
+    fn loop_reading_spilled(rounds: Rounds) -> Code<Two> {
+        let mut code = defines_then_reads(0, &[]);
+        code.values = 2;
+        code.blocks = Pool::default();
+        append(&mut code, &[], Some(VReg::at(0)));
+        call(&mut code);
+        let jump = Terminator::Jump {
+            target: BlockId::at(1),
+            args: Range::EMPTY,
+        };
+        close(&mut code, 0, jump);
+        let body = code.order.len();
+        append(&mut code, &[VReg::at(0)], Some(VReg::at(1)));
+        let loop_back = Terminator::Branch {
+            condition: VReg::at(1),
+            allowed: RegSet(u64::MAX),
+            then_target: BlockId::at(1),
+            then_args: Range::EMPTY,
+            else_target: BlockId::at(2),
+            else_args: Range::EMPTY,
+        };
+        close(&mut code, body, loop_back);
+        let after = code.order.len();
+        close(&mut code, after, Terminator::Halt);
+        code.rounds = vec![Rounds::Few, rounds, Rounds::Few];
+        code
+    }
+
+    #[test]
+    fn loop_of_many_rounds_loads_on_entry() {
+        for (rounds, loaded) in [(Rounds::Many, true), (Rounds::Few, false)] {
+            let Recorded {
+                liveness, states, ..
+            } = allocate_recording(&loop_reading_spilled(rounds)).unwrap();
+            let head = liveness.blocks[1].entry;
+            let at_head = states.location(&liveness, head, VReg::at(0));
+            assert_eq!(
+                matches!(at_head, Some(Location::Register(_))),
+                loaded,
+                "{rounds:?}"
+            );
+        }
+    }
+
     /// A join, block 2, is reached from block 1 and from block 3, laid out
     /// after it, and passes `v0` to a call that overwrites `B`.
     fn join_before_its_arm() -> Code<Two> {
@@ -4082,6 +4174,42 @@ mod tests {
             assert_eq!(stored, [0], "{rare:?}");
             assert!(blocks_spilling(&recorded, 1).is_empty(), "{rare:?}");
         }
+    }
+
+    /// `v0` and `v1` live across a call on each arm of a branch.
+    fn calls_on_both_arms() -> Code<Two> {
+        let mut code = defines_then_reads(0, &[]);
+        code.values = 2;
+        code.blocks = Pool::default();
+        let jump = Terminator::Jump {
+            target: BlockId::at(3),
+            args: Range::EMPTY,
+        };
+        append(&mut code, &[], Some(VReg::at(0)));
+        append(&mut code, &[], Some(VReg::at(1)));
+        close(&mut code, 0, branch_on_v1(1, 2));
+        for _ in 0..2 {
+            let start = code.order.len();
+            call(&mut code);
+            close(&mut code, start, jump);
+        }
+        let end = code.order.len();
+        append(&mut code, &[VReg::at(0), VReg::at(1)], None);
+        close(&mut code, end, Terminator::Halt);
+        code
+    }
+
+    #[test]
+    fn value_spilled_on_every_path_is_stored_where_defined() {
+        let recorded = allocate_recording(&calls_on_both_arms()).unwrap();
+        let stored: Vec<_> = recorded
+            .allocation
+            .stores
+            .iter()
+            .map(|store| recorded.liveness.block_at(store.at).index())
+            .collect();
+        assert_eq!(stored, [0, 0]);
+        assert!(blocks_spilling(&recorded, 0).is_empty());
     }
 
     #[test]

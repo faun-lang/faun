@@ -64,6 +64,7 @@ fn code(blocks: &[To]) -> Code<Reg> {
         registers: vec![Reg],
         copy_scratch: None,
         rare: Vec::new(),
+        rounds: Vec::new(),
     }
 }
 

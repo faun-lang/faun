@@ -11,10 +11,10 @@ use faun_core::ir::{
     Relation, Terminator as SourceTerminator, ValueId, word_rotates as rotates,
 };
 
-use super::{BlockDraft, Draft, Function, Immediate, Inst, Opcode, append};
+use super::{BlockDraft, Draft, Function, Immediate, Inst, Opcode, append, rounds};
 use crate::FunctionId as Owner;
 use crate::registers::{
-    Block, BlockId, Constraint, InstId, OperandSpec, Role, Terminator, Timing, VReg,
+    Block, BlockId, Constraint, InstId, OperandSpec, Role, Rounds, Terminator, Timing, VReg,
 };
 use crate::{RegSet, Register};
 
@@ -190,6 +190,8 @@ pub struct Selected<X, R: 'static> {
     pub block_params: Vec<VReg>,
     pub block_param_specs: Vec<OperandSpec<R>>,
     pub blocks: Pool<BlockId, Block<R>>,
+    /// This list is indexed by block.
+    pub rounds: Vec<Rounds>,
     pub functions: Vec<Function>,
 }
 
@@ -535,28 +537,13 @@ impl<M: Machine> Selector<'_, M> {
         self.draft.thread();
         self.draft.rematerialize();
         self.draft.sink_conditions();
-        let mut order = Vec::new();
-        let mut block_params = Vec::new();
-        let mut block_param_specs = Vec::new();
-        let mut blocks = Pool::default();
-        for (at, block) in self.draft.blocks.into_iter().enumerate() {
-            let params = append(&mut block_params, &block.params);
-            let specs = append(&mut block_param_specs, &block.param_specs);
-            assert_eq!(
-                params, specs,
-                "block parameter values and specs stay parallel"
-            );
-            let instructions = append(&mut order, &block.instructions);
-            let terminator = block
-                .terminator
-                .ok_or_else(|| format!("{} block b{at} has no terminator", M::NAME))?;
-            blocks.push(Block {
-                owner: block.owner,
-                params,
-                instructions,
-                terminator,
-            });
-        }
+        let rounds = self.draft.blocks.iter().map(|block| block.rounds).collect();
+        let Flattened {
+            order,
+            block_params,
+            block_param_specs,
+            blocks,
+        } = flatten(self.draft.blocks, M::NAME)?;
         let selected = Selected {
             widths: self.draft.widths,
             operands: self.draft.operands,
@@ -565,6 +552,7 @@ impl<M: Machine> Selector<'_, M> {
             block_params,
             block_param_specs,
             blocks,
+            rounds,
             functions: self.draft.functions,
         };
         Ok(Selection {
@@ -592,6 +580,7 @@ impl<M: Machine> Selector<'_, M> {
             ],
             instructions: Vec::new(),
             terminator: None,
+            rounds: Rounds::Few,
         })
     }
 
@@ -1049,6 +1038,7 @@ impl<M: Machine> Selector<'_, M> {
                 }
                 SourceOp::Loop { initial, body } => {
                     let head = self.block(owner, source.values(source.region(body).params));
+                    self.draft.blocks[head].rounds = rounds::rounds(source, body);
                     let exit = self.result_block(owner, results);
                     self.set_preheader(exit, flow.preheader);
                     let args = self.edge_args(source.values(initial));
@@ -1145,6 +1135,45 @@ impl<M: Machine> Selector<'_, M> {
         }
         Ok(())
     }
+}
+
+struct Flattened<R: 'static> {
+    order: Vec<InstId>,
+    block_params: Vec<VReg>,
+    block_param_specs: Vec<OperandSpec<R>>,
+    blocks: Pool<BlockId, Block<R>>,
+}
+
+/// Lays each block's parameters, specs and instructions end to end.
+fn flatten<R: Copy>(
+    drafts: Pool<BlockId, BlockDraft<R>>,
+    target: &str,
+) -> Result<Flattened<R>, String> {
+    let mut flattened = Flattened {
+        order: Vec::new(),
+        block_params: Vec::new(),
+        block_param_specs: Vec::new(),
+        blocks: Pool::default(),
+    };
+    for (at, block) in drafts.into_iter().enumerate() {
+        let params = append(&mut flattened.block_params, &block.params);
+        let specs = append(&mut flattened.block_param_specs, &block.param_specs);
+        assert_eq!(
+            params, specs,
+            "block parameter values and specs stay parallel"
+        );
+        let instructions = append(&mut flattened.order, &block.instructions);
+        let terminator = block
+            .terminator
+            .ok_or_else(|| format!("{target} block b{at} has no terminator"))?;
+        flattened.blocks.push(Block {
+            owner: block.owner,
+            params,
+            instructions,
+            terminator,
+        });
+    }
+    Ok(flattened)
 }
 
 /// Keep call areas within a signed 32-bit stack displacement. Frame layout
