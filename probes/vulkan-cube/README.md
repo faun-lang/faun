@@ -221,3 +221,9 @@ the lifetime of a retired draw slot; the replacement can reuse it only
 after the pick completes. The delayed result remains intact and the Faun
 app rejects it. The script compares pixels and recorded GPU work against
 a direct baseline using the same shaders.
+
+Compute passes in the shared plan name a registered pipeline and preserve
+ordered shader inputs separately from access masks. The
+[Rust host check](rust-host/README.md#pipeline-and-binding-selection) runs an
+asymmetric two-buffer shader twice to verify that reversing bindings changes
+the result even with an identical dependency mask.

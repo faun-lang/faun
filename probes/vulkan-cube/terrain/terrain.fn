@@ -1,7 +1,7 @@
 package {uses: {gpu: "../gpu-plan"}}
 
 import std.host {Chunk.*}
-import gpu {Buffer, UploadSlot, DownloadSlot, Plan}
+import gpu {Buffer, UploadSlot, DownloadSlot, Pipeline, Plan}
 
 View = {left: U8, right: U8, offset: U8}
 
@@ -92,7 +92,7 @@ pick_on(camera, p, chunk, index, slot) if p.x >= 32 | p.y >= 32 | camera.revisio
 pick_on(camera, p, chunk, index, slot) -> (
   terrain = Buffer.at(slot.to_nat() + 1)
   answer = Buffer.at(3)
-  plan = Plan.build([terrain], [], [Compute([terrain], answer), Readback(answer, DownloadSlot.at(7))])?
+  plan = Plan.build([terrain], [], [Compute(Pipeline.named(3, 1), [terrain], answer), Readback(answer, DownloadSlot.at(7))])?
   Ok([1,slot,chunk,U8.wrap(index),U8.wrap(index / 256),U8.wrap(camera.revision()),p.ticket, *plan.packet()])
 )
 
@@ -175,7 +175,7 @@ expect encode_frame(Camera.start.move('R'), {a: 255, b: 1, reusable: 1, staging:
   Ok([1,2,8,0,0,2,2,'U',1,2,'D',6,0])
 
 pick = {x: 4, y: 5, a: 0, b: 1, free: 1, ticket: 7}
-expect pick_plan(Camera.start, pick) == Ok([1,0,0,180,0,1,7,2,'C',2,8,'R',8,128])
+expect pick_plan(Camera.start, pick) == Ok([1,0,0,180,0,1,7,2,'C',2,8,3,1,1,'R',8,128])
 expect pick_plan(Camera.start, {x: 4, y: 5, a: 0, b: 1, free: 0, ticket: 7}) == Ok([0])
 expect accept_pick(Camera.start.move('R').move('L'), 1, 42) == [0,0]
 expect accept_pick(Camera.start.move('R'), 2, 42) == [1,42]

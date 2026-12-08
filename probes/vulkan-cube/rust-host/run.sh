@@ -17,15 +17,20 @@ if [[ ! -f $system/Scrt1.o || ! -f $unwind/libgcc_s.so ]]; then
 fi
 build=$(mktemp -d)
 trap 'rm -rf -- "$build"' EXIT
-for shader in build.comp query.comp; do
-  "${GLSLANG:-glslangValidator}" -V "../picking/$shader" -o "$build/$shader.spv"
+for shader in ../picking/build.comp ../picking/query.comp fill.comp mix.comp; do
+  "${GLSLANG:-glslangValidator}" -V "$shader" -o "$build/${shader##*/}.spv"
 done
 "${FAUN:-faun}" build ../picking/picking.fn -o "$build/controller"
 
 # Pass an absolute linker path and remove all compilers from the subprocess PATH.
-PATH=/nonexistent "$rustc" --edition=2021 -D warnings -O -C linker="$ld" -C linker-flavor=ld \
-  -L "$system" -L "$unwind" -C link-arg="--dynamic-linker=$loader" \
-  -C link-arg="$system/Scrt1.o" main.rs -o "$build/host"
+link=(
+  -C linker="$ld" -C linker-flavor=ld
+  -L "$system" -L "$unwind" -C link-arg="--dynamic-linker=$loader"
+  -C link-arg="$system/Scrt1.o"
+)
+PATH=/nonexistent "$rustc" --edition=2021 -D warnings --test "${link[@]}" graph.rs -o "$build/graph-tests"
+PATH=/nonexistent "$build/graph-tests"
+PATH=/nonexistent "$rustc" --edition=2021 -D warnings -O "${link[@]}" main.rs -o "$build/host"
 if readelf -d "$build/host" | grep NEEDED | grep -qi SDL; then
   echo "SDL is unexpectedly a link-time dependency." >&2
   exit 1
