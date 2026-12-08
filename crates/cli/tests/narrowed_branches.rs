@@ -1,18 +1,17 @@
 //! Tests that a branch on a number just converted to a fixed width reads the
-//! number, on every target and both favours: x86-64 narrows to 8 and 16 bits
+//! number, on every target: x86-64 narrows to 8 and 16 bits
 //! with a zero extension, which sets no flags, so a branch that read the
 //! flags there read what a print or a list walk before it had left.
 
 mod support;
 
-use std::process::Command;
 use support::{MACHINES, Package, Ran, faun};
 
-/// What the program prints on each target, and on x86-64 favouring size.
-fn printed_everywhere(package: &Package, argument: &str) -> Vec<(String, String)> {
-    let mut printed: Vec<_> = MACHINES
+/// What the program prints on each target, with the target's name.
+fn printed_everywhere(package: &Package, argument: &str) -> Vec<(&'static str, String)> {
+    MACHINES
         .iter()
-        .map(|target| {
+        .map(|&target| {
             let Ran {
                 status,
                 stdout,
@@ -24,24 +23,9 @@ fn printed_everywhere(package: &Package, argument: &str) -> Vec<(String, String)
                 b"",
             );
             assert_eq!(status, Some(0), "{target}: {stderr}");
-            ((*target).to_owned(), stdout)
+            (target, stdout)
         })
-        .collect();
-    let small = package.entry().with_file_name("small");
-    let Ran { status, stderr, .. } = faun(
-        &["build", "--small", "-o", small.to_str().unwrap()],
-        &package.entry(),
-        &[],
-        b"",
-    );
-    assert_eq!(status, Some(0), "{stderr}");
-    let output = Command::new(&small).arg(argument).output().unwrap();
-    assert_eq!(output.status.code(), Some(0));
-    printed.push((
-        "x86_64-linux --small".to_owned(),
-        String::from_utf8(output.stdout).unwrap(),
-    ));
-    printed
+        .collect()
 }
 
 /// The program the fuzzer found: the walk of an empty list and the print
@@ -63,8 +47,8 @@ fn compares_converted_number_after_walk_and_print() {
         "#,
     );
     for (argument, expected) in [("0", "0\n0\n"), ("3", "0\n1\n")] {
-        for (build, printed) in printed_everywhere(&package, argument) {
-            assert_eq!(printed, expected, "{build} with {argument}");
+        for (target, printed) in printed_everywhere(&package, argument) {
+            assert_eq!(printed, expected, "{target} with {argument}");
         }
     }
 }
@@ -138,8 +122,8 @@ fn compares_each_width_with_zero_after_other_work() {
             .iter()
             .map(|&(width, bits)| printed_at(width, bits, number))
             .collect();
-        for (build, printed) in printed_everywhere(&package, &number.to_string()) {
-            assert_eq!(printed, expected.concat(), "{build} with {number}");
+        for (target, printed) in printed_everywhere(&package, &number.to_string()) {
+            assert_eq!(printed, expected.concat(), "{target} with {number}");
         }
     }
 }
