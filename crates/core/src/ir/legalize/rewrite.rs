@@ -1,8 +1,8 @@
 use super::{
     Binary, Builder, CellLibrary, Chunks, Class, Exit, Helper, Inline, InputStorage, Known,
     Library, Offset, Op, Packed, Plan, Program, RegionId, SequenceLibrary, ShapeId, Shapes,
-    Terminator, Unit, ValueId, Width, Word, always_small, cell, constant_factor, helper_for,
-    managed, natural, region, representation, sequence, word,
+    Terminator, Unit, ValueId, Width, Word, always_small, constant_factor, helper_for, managed,
+    natural, region, representation, sequence, word,
 };
 use crate::ir::reserved::{Counted, End};
 use crate::ir::reuse::{Reuse, Site};
@@ -94,7 +94,6 @@ pub(super) struct Pass<'a> {
 #[derive(Clone, Copy)]
 pub(super) struct Block {
     cell: ValueId,
-    shape: ShapeId,
     at: ValueId,
 }
 
@@ -235,38 +234,36 @@ impl Pass<'_> {
         }
         let packed = self.shapes.packed(shape);
         let object = if self.constructing.get() {
-            let bytes = b.constant(Class::Word, region::node_bytes(packed));
+            let bytes = region::node_bytes(packed, self.shapes.header);
+            let bytes = b.constant(Class::Word, bytes);
             b.call_one(self.chunks.expect("region constructor").allocate, &[bytes])
         } else {
             self.allocate_cell(b, shape)
         };
-        Self::store_tag(b, object, tag);
-        if !self.constructing.get() {
-            self.store_descriptor(b, object, shape);
-        }
+        self.store_header(b, object, tag, shape);
         let fields = self.fields_at();
         Self::store_leaves(b, Payload::new(object, fields), packed, claimed);
         object
     }
 
     fn allocate_cell(&self, b: &mut Builder, shape: ShapeId) -> ValueId {
-        let bytes = self.word_bytes + self.shapes.packed(shape).size;
+        // Asked for no bytes, the allocator returns the one empty object.
+        let past = self.fields_at() - 3 * self.word_bytes + self.shapes.packed(shape).size;
+        let bytes = past.max(1);
         let bytes = b.constant(Class::Word, bytes);
         let library = self.cells.expect("cell helpers were requested");
         b.call_one(library.allocate, &[bytes])
     }
 
-    fn store_tag(b: &mut Builder, object: ValueId, tag: u32) {
-        let tag = b.constant(Class::Word, u64::from(tag));
-        b.store(Width::Word, object, Offset::Words(cell::TAG), tag);
-    }
-
-    fn store_descriptor(&self, b: &mut Builder, object: ValueId, shape: ShapeId) {
-        if !self.fixed_claims {
-            let descriptor = self.shapes.descriptor(b, shape);
-            let at = Offset::Words(cell::DESCRIPTOR);
-            b.store(Width::Word, object, at, descriptor);
-        }
+    /// Nothing reads the descriptor of a cell in a region, or of one in a
+    /// program whose cells all hold the same claims.
+    fn store_header(&self, b: &mut Builder, object: ValueId, tag: u32, shape: ShapeId) {
+        let descriptor = if self.fixed_claims || self.constructing.get() {
+            0
+        } else {
+            self.shapes.descriptor_distances[shape.index()]
+        };
+        self.shapes.header.store(b, object, tag, descriptor);
     }
 
     /// Build a cell of `fields` in `block`, or in a new one where there is
@@ -290,7 +287,6 @@ impl Pass<'_> {
         };
         let units = &self.shapes.packed(shape).units;
         let (kept, written): (Vec<_>, Vec<_>) = units.iter().partition(|unit| unit.all(lies));
-        let alike = block.shape == shape;
         let payload = self.fields_at();
         let object = b.if_(
             block.at,
@@ -301,17 +297,11 @@ impl Pass<'_> {
             },
             |b| {
                 let object = self.allocate_cell(b, shape);
-                if alike {
-                    self.store_descriptor(b, object, shape);
-                }
                 Self::store_units(b, Payload::new(object, payload), kept, &claimed);
                 b.yield_(&[object]);
             },
         )[0];
-        Self::store_tag(b, object, tag);
-        if !alike {
-            self.store_descriptor(b, object, shape);
-        }
+        self.store_header(b, object, tag, shape);
         Self::store_units(b, Payload::new(object, payload), written, &claimed);
         object
     }
@@ -337,7 +327,7 @@ impl Pass<'_> {
 
     /// Where an object's fields begin, in bytes from its start.
     fn fields_at(&self) -> u64 {
-        self.word_bytes * u64::from(cell::FIELDS.unsigned_abs())
+        self.shapes.header.fields()
     }
 
     /// Store each leaf of `packed` from `values`, the first `at` bytes past
@@ -764,7 +754,7 @@ impl Pass<'_> {
                 b.yield_(&[none]);
             },
         )[0];
-        let block = Block { cell, shape, at };
+        let block = Block { cell, at };
         self.blocks.borrow_mut().insert(site, block);
     }
 
@@ -899,7 +889,7 @@ impl Pass<'_> {
             }
             Op::CellTag { cell } => match self.plan.nullable.cells.get(&cell) {
                 Some(tags) => tags.read(b, v(cell)),
-                None => b.load(Width::Word, v(cell), Offset::Words(cell::TAG)),
+                None => self.shapes.header.tag(b, v(cell)),
             },
             Op::CellField { cell, index, shape } => {
                 self.fields

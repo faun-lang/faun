@@ -26,8 +26,13 @@ const WORD: u64 = 8;
 /// so its virtual base precedes it by the two omitted heap header words.
 const PREFIX: u64 = 2 * WORD;
 
-pub(super) const fn node_bytes(packed: &Packed) -> u64 {
-    (PREFIX + packed.size).next_multiple_of(WORD)
+/// The most a node of `packed` takes, whatever the program's cell header.
+const fn most_node_bytes(packed: &Packed) -> u64 {
+    (2 * WORD + packed.size).next_multiple_of(WORD)
+}
+
+pub(super) fn node_bytes(packed: &Packed, header: super::cell::Header) -> u64 {
+    (header.fields() - PREFIX + packed.size).next_multiple_of(WORD)
 }
 
 #[derive(Default)]
@@ -68,7 +73,7 @@ fn constructor(p: &Program, id: FunctionId, packed: &[Packed]) -> bool {
                 if p.shaped(shape)
                     .iter()
                     .all(|c| matches!(c, Class::Bounded(_) | Class::Word | Class::Cell))
-                    && node_bytes(&packed[shape.index()]) <= CAPACITY =>
+                    && most_node_bytes(&packed[shape.index()]) <= CAPACITY =>
             {
                 builds |= !fields.is_empty();
             }
@@ -334,6 +339,14 @@ impl Plan {
                 Op::Cell { shape, fields, .. } if !fields.is_empty() => Some(shape),
                 _ => None,
             })
+    }
+
+    /// The shapes of the cells built outside a region, each with a count.
+    pub(super) fn counted_shapes<'a>(
+        &'a self,
+        p: &'a Program,
+    ) -> impl Iterator<Item = super::ShapeId> + 'a {
+        self.shapes(p, AllocationSites::Ordinary)
     }
 
     /// If removing region nodes leaves a single layout of owned fields
