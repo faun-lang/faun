@@ -12,7 +12,7 @@ use super::{Thresholds, settle};
 /// domain, kept closed and agreeing with the bounds of the values in it. A
 /// pack is shared until an arm changes it, so taking a state into an arm
 /// copies only what the arm says something of.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(super) struct State<D> {
     pub(super) values: Vec<Bounds>,
     /// Where each value is in a pack, where it is in one.
@@ -25,6 +25,29 @@ pub(super) struct State<D> {
     /// The values narrowed since this was last emptied, which what they
     /// were evaluated from may learn from during backward propagation.
     pub(super) narrowed: Vec<usize>,
+}
+
+impl<D> Clone for State<D> {
+    fn clone(&self) -> Self {
+        Self {
+            values: self.values.clone(),
+            places: self.places.clone(),
+            packs: self.packs.clone(),
+            members: self.members.clone(),
+            fresh: self.fresh.clone(),
+            narrowed: self.narrowed.clone(),
+        }
+    }
+
+    /// A match restores the state before each arm, so this keeps the buffers.
+    fn clone_from(&mut self, source: &Self) {
+        self.values.clone_from(&source.values);
+        self.places.clone_from(&source.places);
+        self.packs.clone_from(&source.packs);
+        self.members.clone_from(&source.members);
+        self.fresh.clone_from(&source.fresh);
+        self.narrowed.clone_from(&source.narrowed);
+    }
 }
 
 impl<D: Domain> State<D> {

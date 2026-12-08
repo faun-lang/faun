@@ -193,6 +193,9 @@ fn header_bytes(bytes: &[u8]) -> Option<&[u8]> {
 }
 
 pub(super) fn read_natural(bytes: &[u8]) -> (BigUint, usize) {
+    if let (Some(value), took) = read_u64(bytes) {
+        return (BigUint::from(value), took);
+    }
     let header = header_bytes(bytes).expect("a terminated number");
     let digits: Vec<u8> = header.iter().map(|byte| byte & 0x7f).collect();
     (
@@ -202,6 +205,9 @@ pub(super) fn read_natural(bytes: &[u8]) -> (BigUint, usize) {
 }
 
 pub(super) fn write_natural(value: &BigUint, out: &mut Vec<u8>) {
+    if let Ok(value) = u64::try_from(value) {
+        return leb128(value, out);
+    }
     let digits = value.to_radix_le(128);
     for (at, digit) in digits.iter().enumerate() {
         out.push(if at + 1 == digits.len() {
