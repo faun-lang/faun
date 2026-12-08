@@ -1,0 +1,87 @@
+//! Tests of what `faun emit` prints of a stage: machine IR as it is read,
+//! and one definition in place of the whole program.
+
+mod support;
+
+use support::{Package, Ran, faun};
+
+const SOURCE: &str = r#"
+    import std {Succ}
+
+    squares : Nat -> Nat
+    squares(0) -> 0
+    squares(Succ(left)) -> left * left + squares(left)
+
+    main!(host) -> (
+      n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+      printed = host.println!("${squares(n)}")
+      host.exit!(0)
+    )
+    "#;
+
+fn emitted(arguments: &[&str]) -> Ran {
+    let package = Package::new("emit", SOURCE);
+    let mut command = vec!["emit"];
+    command.extend(arguments);
+    command.extend(["--target", "x86_64-linux"]);
+    faun(&command, &package.entry(), &[], b"")
+}
+
+fn printed(arguments: &[&str]) -> String {
+    let Ran {
+        status,
+        stdout,
+        stderr,
+    } = emitted(arguments);
+    assert_eq!(status, Some(0), "{stderr}");
+    stdout
+}
+
+/// The names on the lines that begin a function's regions.
+fn functions(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter_map(|line| line.strip_prefix("# f"))
+        .filter_map(|line| line.split_once(' '))
+        .map(|(_, name)| name)
+        .collect()
+}
+
+#[test]
+fn prints_one_definition_of_each_stage() {
+    for stage in ["machine", "claims", "target"] {
+        let text = printed(&[stage, "--only", "squares"]);
+        assert_eq!(functions(&text), ["squares"], "{stage}");
+        assert!(!text.contains("data ="), "{stage}");
+    }
+    let barb = printed(&["barb", "--only", "squares"]);
+    assert!(barb.starts_with("squares(v0: Nat) -> Nat =\n"), "{barb}");
+    assert_eq!(barb.matches(" =\n").count(), 1, "{barb}");
+}
+
+#[test]
+fn names_definitions_where_none_matches() {
+    for stage in ["barb", "machine"] {
+        let Ran { status, stderr, .. } = emitted(&[stage, "--only", "cubes"]);
+        assert_ne!(status, Some(0));
+        assert!(stderr.contains("no definition named `cubes`"), "{stderr}");
+        assert!(stderr.contains("squares"), "{stderr}");
+    }
+}
+
+#[test]
+fn nests_regions_and_ends_them_where_they_leave() {
+    let text = printed(&["machine", "--only", "squares"]);
+    assert!(!text.contains("<no terminator>"), "{text}");
+    let nested = text
+        .lines()
+        .filter(|line| line.starts_with("    r") && line.ends_with("):"))
+        .count();
+    assert!(nested > 0, "{text}");
+}
+
+#[test]
+fn writes_constants_where_they_are_read() {
+    let text = printed(&["machine", "--only", "squares"]);
+    assert!(!text.contains("= const "), "{text}");
+    assert!(text.contains("= Sub v") && text.contains(", 1\n"), "{text}");
+}

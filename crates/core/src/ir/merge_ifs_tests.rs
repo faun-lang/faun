@@ -218,7 +218,8 @@ fn branches_around_a_conversion(second_reads_natural: bool) -> Program {
     p.define(main, |b, _| {
         let three = b.constant(Class::Word, 3);
         let four = b.constant(Class::Word, 4);
-        let wide = b.convert(Class::Natural, four);
+        // Not a conversion of `four`, which converting back would only read.
+        let wide = b.natural(&num_bigint::BigUint::from(4u8));
         let below = b.compare(Relation::Less, three, four);
         let first = b.if_(
             below,

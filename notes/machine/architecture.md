@@ -44,7 +44,7 @@ the target. Barb is a crate of its own so that its interface is only what
 is `pub`, and a change below Barb rebuilds neither it nor the frontend.
 
 `faun emit barb FILE`, `faun emit machine FILE` and `faun emit target FILE`
-print each stage.
+print each stage, and `--only NAME` prints one definition of it.
 
 ## Rationale
 

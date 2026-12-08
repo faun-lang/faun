@@ -36,6 +36,15 @@ pub struct Program {
     pub(super) shaped: Vec<Class>,
     /// Rebuilt programs share known objects until one adds an object.
     pub(super) known: std::rc::Rc<Knowns>,
+    /// What wrote each constant and conversion, so that a builder
+    /// converting one again writes the constant or converts the original.
+    pub(super) convertible: rustc_hash::FxHashMap<ValueId, Convertible>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Convertible {
+    Constant(u64),
+    Converted(ValueId),
 }
 #[derive(Clone, Debug, Default)]
 pub(super) struct Knowns {

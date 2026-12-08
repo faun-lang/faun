@@ -41,6 +41,8 @@ pub(crate) enum Command {
         target: &'static dyn Target,
         stage: Stage,
         source: PathBuf,
+        /// The one definition to print, in place of the whole program.
+        only: Option<String>,
     },
     Bundle {
         target: &'static dyn Target,
@@ -343,8 +345,13 @@ fn emit() -> impl Parser<Invocation> {
             _ => Err("expected barb, machine, claims or target"),
         });
     let source = positional::<PathBuf>("PATH").help("The source file to compile");
+    let only = long("only")
+        .help("Print one definition, by name, in place of the whole program")
+        .argument::<String>("NAME")
+        .optional();
     with_color(construct!(Command::Emit {
         target,
+        only,
         stage,
         source,
     }))

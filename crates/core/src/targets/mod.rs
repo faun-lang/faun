@@ -12,7 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::ir::natural::{Heap, ReferenceCounts, WordAccess};
-use crate::ir::{Budget, Class, Layout, Op, Program, RegisterShifts, Returns, ValueId};
+use crate::ir::{Budget, Class, Layout, Op, Program, RegisterShifts, Returns, ValueId, Watch};
 
 /// Choose speed or size where a build can trade one for the other.
 /// Size builds compare the images with and without a sequence join routine.
@@ -80,12 +80,6 @@ pub trait Target: fmt::Debug {
     /// Reports what the filesystem refused.
     fn write(&self, image: &[u8], output: &Path) -> io::Result<PathBuf> {
         write_image(output, "", image, false)
-    }
-
-    /// Render the prepared machine IR if the target has no readable image
-    /// format.
-    fn render(&self, program: &Program) -> String {
-        program.render()
     }
 
     /// Check ABI, logical entry, and representation limits after scalar class
@@ -203,6 +197,19 @@ pub trait Target: fmt::Debug {
         prepare_counting(self, program, favour, reference_counts)
     }
 
+    /// [`Self::prepare`], passing each of [`PREPARATION_PASSES`] and the
+    /// program it produced to `watch`.
+    ///
+    /// # Errors
+    /// Reports invalid IR or a representation this target cannot safely emit.
+    fn prepare_watched(&self, program: &Program, watch: Watch<'_>) -> Result<Program, String> {
+        let prepare = Preparation {
+            favour: Favour::Speed,
+            reference_counts: ReferenceCounts::Inline,
+        };
+        prepare_watching(self, program, prepare, watch)
+    }
+
     /// Acceptance checks widths using this target's word size.
     ///
     /// # Errors
@@ -259,56 +266,120 @@ fn runtime_config(
     }
 }
 
+/// The passes [`Target::prepare`] runs, in order.
+pub const PREPARATION_PASSES: [&str; 15] = [
+    "shifts",
+    "split",
+    "fit",
+    "merge-ifs",
+    "comparisons",
+    "legalize",
+    "high-products",
+    "digit-shifts",
+    "final-fronts",
+    "final-simplify",
+    "final-common",
+    "final-prune",
+    "remainders",
+    "steady",
+    "rotate",
+];
+
+#[derive(Clone, Copy)]
+struct Preparation {
+    favour: Favour,
+    reference_counts: ReferenceCounts,
+}
+
 fn prepare_counting<T: Target + ?Sized>(
     target: &T,
     program: &Program,
     favour: Favour,
     reference_counts: ReferenceCounts,
 ) -> Result<Program, String> {
-    crate::ir::validate_between_passes(program)?;
-    let register_shifts = if target.shifts_by_register() {
-        RegisterShifts::Supported
-    } else {
-        RegisterShifts::Unavailable
+    let prepare = Preparation {
+        favour,
+        reference_counts,
     };
-    let program = &crate::ir::expand_shifts(program, target.word(), register_shifts);
-    let program = &crate::ir::split(program, target.word());
-    crate::ir::validate_between_passes(program)
-        .map_err(|error| format!("after splitting: {error}"))?;
-    let program = &crate::ir::fit(program, target.budget());
-    let program = &crate::ir::merge_ifs(program, target.budget().transfers(), target.word());
-    let compared = crate::ir::lower_word_comparisons(program, target.word());
+    prepare_watching(target, program, prepare, &mut |_, _| {})
+}
+
+fn prepare_watching<T: Target + ?Sized>(
+    target: &T,
+    program: &Program,
+    prepare: Preparation,
+    watch: Watch<'_>,
+) -> Result<Program, String> {
+    let [_, _, _, _, _, legal, products, digits, schedule @ ..] = PREPARATION_PASSES;
+    let [fronts, simplify, common, prune, remainders, steady, rotate] = schedule;
+    let program = &fitted(target, program, watch)?;
     let mut prepared = crate::ir::legalize(
-        compared.as_ref().unwrap_or(program),
-        runtime_config(target, favour, reference_counts),
+        program,
+        runtime_config(target, prepare.favour, prepare.reference_counts),
     )?;
     // Known word constants need the target width even without layout-dependent
     // runtime objects.
     let word_bits = target.word();
     prepared.bind_layout(Layout { word_bits })?;
+    watch(legal, &prepared);
     // Targets without a double-width multiply use half-word products.
     let prepared = if target.multiplies_wide() {
         prepared
     } else {
         crate::ir::expand_high_products(&prepared, target.word())
     };
+    watch(products, &prepared);
     // Targets without register shifts move natural digits one bit at a time.
     let prepared = if target.shifts_by_register() {
         prepared
     } else {
         crate::ir::expand_shifts(&prepared, target.word(), RegisterShifts::Unavailable)
     };
-    let prepared = crate::ir::optimize(&prepared);
+    watch(digits, &prepared);
+    let names = [fronts, simplify, common, prune];
+    let prepared = crate::ir::optimize_watched(&prepared, None, names, watch);
     let prepared = if target.multiplies_faster_than_it_divides() {
         crate::ir::remainders(&prepared, target.word())
     } else {
         prepared
     };
+    watch(remainders, &prepared);
     let prepared = crate::ir::steady(&prepared);
+    watch(steady, &prepared);
     let prepared = crate::ir::rotate(&prepared);
+    watch(rotate, &prepared);
     crate::ir::validate(&prepared).map_err(|error| format!("after rotating loops: {error}"))?;
     target.accepts(&prepared)?;
     Ok(prepared)
+}
+
+/// `program` with what `target` cannot hold in a word or pass at a boundary
+/// rewritten, ready to legalize.
+fn fitted<T: Target + ?Sized>(
+    target: &T,
+    program: &Program,
+    watch: Watch<'_>,
+) -> Result<Program, String> {
+    let [shifts, split, fit, merge, comparisons, ..] = PREPARATION_PASSES;
+    crate::ir::validate_between_passes(program)?;
+    let register_shifts = if target.shifts_by_register() {
+        RegisterShifts::Supported
+    } else {
+        RegisterShifts::Unavailable
+    };
+    let program = crate::ir::expand_shifts(program, target.word(), register_shifts);
+    watch(shifts, &program);
+    let program = crate::ir::split(&program, target.word());
+    watch(split, &program);
+    crate::ir::validate_between_passes(&program)
+        .map_err(|error| format!("after splitting: {error}"))?;
+    let program = crate::ir::fit(&program, target.budget());
+    watch(fit, &program);
+    let program = crate::ir::merge_ifs(&program, target.budget().transfers(), target.word());
+    watch(merge, &program);
+    let program = crate::ir::lower_word_comparisons(&program, target.word()).unwrap_or(program);
+    watch(comparisons, &program);
+    Ok(program)
 }
 
 fn accepts_op<T: Target + ?Sized>(
