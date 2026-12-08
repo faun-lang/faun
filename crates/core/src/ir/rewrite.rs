@@ -144,6 +144,7 @@ pub(super) fn skeleton(source: &Program, declared: Declarations) -> Program {
         shaped: source.shaped.clone(),
         known: source.known.clone(),
         convertible: rustc_hash::FxHashMap::default(),
+        list_layouts: source.list_layouts.clone(),
     };
     for id in output.functions.ids() {
         if output.functions[id].body().is_some() {

@@ -33,6 +33,7 @@ mod constants;
 mod construct;
 mod flow;
 mod host_calls;
+mod lists;
 mod matches;
 
 use super::{BufferPosition, BufferSlice};
@@ -74,7 +75,7 @@ pub fn lower(optimized: &barb::Optimized, routines: &Routines) -> Result<Program
         machine: main,
     };
     let callees = declare(&demand, routines, &mut machine, entry_ids)?;
-    transfer_facts(&mut machine, program, &callees, facts);
+    transfer_facts(&mut machine, &demand, &callees);
 
     let lowering = Lowering {
         floats: routines.floats(),
@@ -137,13 +138,9 @@ pub(crate) fn built(program: &barb::Program, routines: &Routines) -> barb::Optim
     barb::test_support::unoptimized(program.clone(), &barb_target(program, routines))
 }
 
-fn transfer_facts(
-    machine: &mut Program,
-    program: &barb::Program,
-    callees: &[Callee],
-    facts: &barb::Facts,
-) {
-    for (at, callee) in program.function_ids().zip(callees) {
+fn transfer_facts(machine: &mut Program, demand: &Demand<'_>, callees: &[Callee]) {
+    let facts = demand.facts;
+    for (at, callee) in demand.program.function_ids().zip(callees) {
         if let Callee::Function(id) = callee {
             machine.functions[*id].tree_role = Some(facts.tree_role(at));
             if facts.pure(at) && matches!(machine.functions[*id].returns, super::Returns::Values(_))
@@ -152,6 +149,7 @@ fn transfer_facts(
             }
         }
     }
+    machine.list_layouts = lists::list_layouts(demand).into();
 }
 
 #[derive(PartialEq, Eq)]

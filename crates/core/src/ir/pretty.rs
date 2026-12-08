@@ -195,7 +195,7 @@ impl Program {
     }
 
     /// Each shape an object or an element is stored as, by the leaves it
-    /// names.
+    /// names, then the layout each list of sequences would get.
     fn render_shapes(&self, out: &mut String) {
         for shape in self.shape_ids() {
             let _ = writeln!(
@@ -204,6 +204,9 @@ impl Program {
                 shape.index(),
                 class_list(self.shaped(shape))
             );
+        }
+        for list in self.list_layouts.iter() {
+            let _ = writeln!(out, "# {list}");
         }
     }
 
