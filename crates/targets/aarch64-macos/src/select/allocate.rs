@@ -62,6 +62,7 @@ impl Selected {
             registers: allocatable_registers(),
             copy_scratch: Some(COPY),
             rare: self.rare_blocks(),
+            rounds: self.rounds.clone(),
         }
     }
 }

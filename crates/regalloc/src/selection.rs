@@ -3,6 +3,7 @@
 //! through [`Machine`].
 
 mod constants;
+mod rounds;
 mod select;
 mod thread;
 
@@ -13,7 +14,7 @@ use faun_core::ir::natural::Run;
 use faun_core::ir::{DataId, Direction, FunctionId, Offset, Width};
 
 use crate::FunctionId as Owner;
-use crate::registers::{BlockId, InstId, OperandSpec, Terminator, VReg};
+use crate::registers::{BlockId, InstId, OperandSpec, Rounds, Terminator, VReg};
 
 /// What an instruction does. `Target` holds the opcodes one target alone
 /// selects.
@@ -142,6 +143,7 @@ pub struct BlockDraft<R: 'static> {
     pub param_specs: Vec<OperandSpec<R>>,
     pub instructions: Vec<InstId>,
     pub terminator: Option<Terminator<R>>,
+    pub rounds: Rounds,
 }
 
 /// A program's selected instructions while its blocks are still open.

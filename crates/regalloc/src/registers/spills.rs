@@ -10,12 +10,15 @@
 //! and in no deeper a loop than its definition, and at its definition
 //! otherwise. Several stores in heavy blocks are more code than one at the
 //! definition, but each runs beside a call or rarely, and the paths without
-//! one run none. This follows how LLVM's spill placement and regalloc2 weigh
-//! where a store goes.
+//! one run none; where every path from the definition spills the value, one
+//! store at the definition runs as often. This follows how LLVM's spill
+//! placement and regalloc2 weigh where a store goes.
+
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::{
     Allocator, BlockId, BlockPoints, Location, Predecessor, Register, Transition, VReg, edges,
-    function_count,
+    function_count, successors,
 };
 
 type Predecessors = [Vec<Predecessor>];
@@ -216,10 +219,12 @@ impl<R: Register> Allocator<'_, R> {
     fn stored_at_definition(&self) -> Vec<bool> {
         let definition_blocks = self.definition_blocks();
         let mut sites = vec![SpillSites::default(); self.code.values];
+        let mut written_in: HashMap<VReg, Vec<BlockId>> = HashMap::default();
         for &transition in &self.transitions {
             if let Some(value) = self.written_into_slot(transition) {
                 let block = self.liveness.block_at(transition.at);
                 sites[value.index()].add(self.distances.loop_depth(block), self.is_heavy(block));
+                written_in.entry(value).or_default().push(block);
             }
         }
         for layout in &self.liveness.blocks {
@@ -233,12 +238,88 @@ impl<R: Register> Allocator<'_, R> {
         sites
             .iter()
             .zip(definition_blocks)
-            .map(|(sites, definition)| {
+            .enumerate()
+            .map(|(value, (sites, definition))| {
+                let Some(definition) = definition else {
+                    return true;
+                };
                 (sites.count > 1 && sites.often)
-                    || definition
-                        .is_none_or(|block| sites.deepest > self.distances.loop_depth(block))
+                    || sites.deepest > self.distances.loop_depth(definition)
+                    || (sites.count > 1 && {
+                        let value = VReg::at(value);
+                        let written = written_in.get(&value).map_or(&[][..], Vec::as_slice);
+                        self.is_written_on_every_path(value, definition, written)
+                    })
             })
             .collect()
+    }
+
+    /// Whether every path from `definition` that `value` lives along reaches a
+    /// place where it is in memory. Then one store at its definition runs
+    /// as often as the stores beside its spills, and takes less code.
+    fn is_written_on_every_path(
+        &self,
+        value: VReg,
+        definition: BlockId,
+        written: &[BlockId],
+    ) -> bool {
+        let slot = self.value_spills[value.index()].map(Location::Spill);
+        let order = self.blocks_living(value, definition);
+        let index: HashMap<BlockId, usize> = order
+            .iter()
+            .enumerate()
+            .map(|(at, &block)| (block, at))
+            .collect();
+        let mut covered: Vec<bool> = order
+            .iter()
+            .map(|&block| {
+                let entry = self.liveness.blocks[block.index()].entry;
+                written.contains(&block)
+                    || (block != definition
+                        && self.state(entry).and_then(|state| state.location(value)) == slot)
+            })
+            .collect();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for at in (0..order.len()).rev() {
+                let mut targets = successors(self.code.blocks[order[at]].terminator)
+                    .into_iter()
+                    .flatten()
+                    .peekable();
+                if !covered[at]
+                    && targets.peek().is_some()
+                    && targets.all(|target| {
+                        target != definition
+                            && index.get(&target).is_some_and(|&other| covered[other])
+                    })
+                {
+                    covered[at] = true;
+                    changed = true;
+                }
+            }
+        }
+        covered[0]
+    }
+
+    /// `definition` first, then every block it reaches with `value` live.
+    fn blocks_living(&self, value: VReg, definition: BlockId) -> Vec<BlockId> {
+        let mut order = vec![definition];
+        let mut seen = HashSet::from_iter([definition]);
+        let mut at = 0;
+        while let Some(&block) = order.get(at) {
+            at += 1;
+            for target in successors(self.code.blocks[block].terminator)
+                .into_iter()
+                .flatten()
+            {
+                let entry = self.liveness.blocks[target.index()].entry;
+                if self.liveness.live(entry).contains(value) && seen.insert(target) {
+                    order.push(target);
+                }
+            }
+        }
+        order
     }
 
     fn definition_blocks(&self) -> Vec<Option<BlockId>> {

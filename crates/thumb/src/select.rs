@@ -681,6 +681,7 @@ impl Selector<'_> {
             registers: ALLOCATABLE.to_vec(),
             copy_scratch: Some(crate::assembler::SCRATCH),
             rare: vec![false; self.blocks.len()],
+            rounds: Vec::new(),
         };
         for draft in self.blocks {
             let specs: Vec<OperandSpec> = draft
@@ -689,13 +690,12 @@ impl Selector<'_> {
                 .map(|&constraint| spec(Role::Def, constraint))
                 .collect();
             append(&mut code.block_param_specs, &specs);
-            let block = Block {
+            code.blocks.push(Block {
                 owner: draft.owner,
                 params: append(&mut code.block_params, &draft.params),
                 instructions: append(&mut code.order, &draft.instructions),
                 terminator: draft.terminator.expect("every block is terminated"),
-            };
-            code.blocks.push(block);
+            });
         }
         Selected {
             reads: reads(&code),

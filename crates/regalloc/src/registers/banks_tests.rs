@@ -50,6 +50,7 @@ fn code(values: usize) -> Code<Reg> {
         registers: vec![Reg::G0, Reg::G1, Reg::F0, Reg::F1],
         copy_scratch: Some(Reg::Copy),
         rare: Vec::new(),
+        rounds: Vec::new(),
     }
 }
 

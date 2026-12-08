@@ -21,10 +21,19 @@ it gained, and `just standings` writes where Faun stands beside C today.
   and inlining never runs out of allowance. A gain that needs one of these
   shows only on a probe or on the compression libraries.
 - **On x86-64 the waste is moves and spills, not reference counts.**
-  Sampled on inflate, register moves and stack traffic were 43% of the
-  instructions and counting claims 5%. x86-64 keeps five registers across
-  a call, so a loop holding more across a call on a cold path spills, and
-  the spill can land on the hot path.
+  Counted on 8 December 2026 with callgrind, in the image the ratchet
+  measures, at size 30000: of inflate's instructions, register moves were
+  10.1%, loads from the stack 6.5% and stores to it 3.0%, 20% together. An
+  earlier sample put moves and stack traffic at 43%. x86-64 keeps five
+  registers across a call, so a loop holding more across a call on a cold
+  path spills, and the spill can land on the hot path.
+- **Loading at a loop's head what it reads, where the loop counts.** A
+  loop that steps a parameter by an amount it does not change, and
+  compares it, is expected to run many rounds; loading on entry what such
+  a loop reads soon took 3.6% off mandelbrot, 1.8% off inflate and 0.4%
+  off gzip. Loading at every loop's head cost the tally probes 3.6%: a
+  hash probe runs about one round per entry. The estimate is read from
+  machine IR, with no profile.
 - **Giving up or claiming a run of elements in one routine** gained more
   than packing the elements did: fannkuch-redux ran 27% fewer instructions.
 - **Counting what is already in memory.** Spilling at a loop's head what
@@ -32,6 +41,10 @@ it gained, and `just standings` writes where Faun stands beside C today.
   the registers, less what already waits in memory (Braun and Hack).
 - **A value written where it enters memory**, not where it is made, in no
   deeper a loop, and decided per function.
+- **One store at the definition where every path spills.** A value
+  spilled beside calls on every path from its definition is written once
+  either way, so a store at the definition runs as often and is less code
+  than one beside each call: gzip's image 0.7% smaller, perft's 0.5%.
 - **Splitting counted walks** pays many times over: without it probes burn
   up to ten times the fuel on wasm32.
 - **Recognizing a count of bits on every target** and emitting it in the
@@ -72,6 +85,15 @@ it gained, and `just standings` writes where Faun stands beside C today.
 - **Spilling at a loop's head everything the loop never reads.** 2.9%
   fewer instructions on inflate, the sort probes 8% slower: an inner
   loop's head wrote its outer loop's values every round.
+- **Loading at every loop's head only what every path through it reads.**
+  It never loads more than reloading on use, yet the tally probes ran 1%
+  to 2.6% more: the registers it takes move what follows a loop that runs
+  once. Putting the loaded values back in memory where the loop is left
+  cost them 2%. What decides is how many rounds the loop runs.
+- **Moving a displaced value to a register only calls overwrite.** Where
+  the calls are rare or beside a call anyway, a move replaces a store and
+  a load: probe-writer ran 0.17% fewer instructions, but 40 cells ran up
+  to 4% more (`power`, the tally probes 3%, sort 1.8%).
 - **Allocating registers twice to learn what a back edge brings back.**
   Kept the gain but compiled up to 42% more. Allocating again only some
   functions miscompiled. It needs allocation per function.
@@ -148,6 +170,11 @@ it gained, and `just standings` writes where Faun stands beside C today.
   multiplier counts 9% to 13% more instructions on the walk probes and
   runs a third fewer cycles. Faun's instructions are simpler than C's:
   inflate at 13 times C's instructions was 6.7 times its cycles.
+- **x86-64 resident memory moves a page with the image's length.** The
+  writable segment starts at the same place in its page as in the file,
+  right after the text, so data and globals straddle a page boundary for
+  some lengths of text: mandelbrot's image 8 bytes shorter held 36 KiB in
+  place of 32, a 12.5% worse cell for no change in what it does.
 - **Resident memory from `wait4` is rounded** to a quarter of a megabyte
   on this machine, so `eval/measure.c` counts the page tables.
 - **Memory measures where an arena ends, not only what a program holds.**
