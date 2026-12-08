@@ -19,7 +19,7 @@ pub(super) struct Distances {
     /// The entries are in the order the values are live at the block's end.
     out: Vec<Vec<u32>>,
     ends: Vec<Point>,
-    in_loop: Vec<bool>,
+    loop_depths: Vec<u32>,
 }
 
 /// Reads sort by value first, then by point.
@@ -31,7 +31,14 @@ struct Read {
 
 impl Distances {
     pub(super) fn is_in_loop(&self, block: BlockId) -> bool {
-        self.in_loop[block.index()]
+        self.loop_depth(block) > 0
+    }
+
+    /// How many loops contain `block`. The loops come from the edges that
+    /// branch back, since a block laid out between a loop's head and its
+    /// end may be outside the loop.
+    pub(super) fn loop_depth(&self, block: BlockId) -> u32 {
+        self.loop_depths[block.index()]
     }
 
     pub(super) fn new<R: Register>(code: &Code<R>, liveness: &Liveness) -> Self {
@@ -69,7 +76,7 @@ impl Distances {
             reads,
             out,
             ends,
-            in_loop: exits.in_loop,
+            loop_depths: exits.loop_depths,
         };
         distances.solve(code, liveness, &exits.costs, &traversal.finished);
         distances
@@ -330,12 +337,15 @@ fn exit_costs<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> LoopExits {
         .collect();
     LoopExits {
         costs: exit_costs,
-        in_loop: enclosing.iter().map(|loops| !loops.is_empty()).collect(),
+        loop_depths: enclosing
+            .iter()
+            .map(|loops| u32::try_from(loops.len()).unwrap_or(u32::MAX))
+            .collect(),
     }
 }
 
 #[derive(Debug)]
 struct LoopExits {
     costs: Vec<Vec<u32>>,
-    in_loop: Vec<bool>,
+    loop_depths: Vec<u32>,
 }
