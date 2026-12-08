@@ -1,6 +1,6 @@
 use super::{
-    Binary, BufferSlice, Carried, Class, Locals, LoweredValue, Lowering, Storage, ValueId, met,
-    sequence_run, tagged,
+    Binary, BufferSlice, COUNTED, Carried, Class, Locals, LoweredValue, Lowering, Storage, ValueId,
+    met, sequence_run, tagged,
 };
 use crate::ir::Builder;
 
@@ -94,11 +94,11 @@ impl Lowering<'_> {
             .zip(classes)
             .map(|(value, &class)| {
                 value.unwrap_or_else(|| {
-                    if class == Class::Buffer {
-                        let empty = b.shape(&[]);
-                        b.buffer_empty(empty)
-                    } else {
-                        b.constant(class, 0)
+                    let empty = b.shape(&[]);
+                    match class {
+                        Class::Buffer => b.buffer_empty(empty),
+                        Class::Cell => b.cell(0, empty, &[]),
+                        _ => b.constant(class, 0),
                     }
                 })
             })
@@ -110,27 +110,21 @@ impl Lowering<'_> {
     }
 
     /// Where in a tagged union's run each leaf of `ctor`'s fields is held,
-    /// in order: numbers a machine holds in the slots after the tag, and
-    /// arbitrary-precision ones after those, and the optional buffer last.
+    /// in order: each class has its own slots, filled from the first.
     pub(super) fn slots(&self, ctor: barb::CtorId, run: barb::Range) -> Vec<usize> {
         let classes = &self.leaves[run.range()];
-        let scalars = classes[1..]
-            .iter()
-            .take_while(|&&class| !matches!(class, Class::Natural | Class::Buffer))
-            .count();
-        let (mut scalar, mut natural) = (0, 0);
+        let first = |class: Class| classes.iter().position(|&slot| slot == class);
+        let mut next = COUNTED.map(|class| first(class).unwrap_or(classes.len()));
+        let mut scalar = 1;
         let mut slots = Vec::new();
         for carried in self.fields_carried(ctor).flatten() {
             for &class in self.classes(&carried) {
-                if class == Class::Buffer {
-                    slots.push(classes.len() - 1);
-                } else if class == Class::Natural {
-                    slots.push(1 + scalars + natural);
-                    natural += 1;
-                } else {
-                    slots.push(1 + scalar);
-                    scalar += 1;
-                }
+                let slot = COUNTED
+                    .iter()
+                    .position(|&counted| counted == class)
+                    .map_or(&mut scalar, |kind| &mut next[kind]);
+                slots.push(*slot);
+                *slot += 1;
             }
         }
         slots
