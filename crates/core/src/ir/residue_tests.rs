@@ -10,51 +10,21 @@ fn counted(build: impl FnOnce(&mut Builder) -> ValueId) -> Residue {
     Residue::of(&program)
 }
 
-fn byte(b: &mut Builder) -> ValueId {
-    let word = b.constant(Class::Word, 7);
-    b.convert(Class::fixed(8), word)
-}
-
 #[test]
-fn counts_conversion_that_changes_nothing() {
+fn counts_range_restated_at_one_width() {
     let residue = counted(|b| {
+        let digit = barb::Bounds {
+            low: 0,
+            high: Some(9),
+        };
         let word = b.constant(Class::Word, 7);
-        b.convert(Class::Word, word)
+        let low = b.convert(Class::fixed(4), word);
+        let restated = b.convert(Class::Bounded(digit), low);
+        b.convert(Class::Word, restated)
     });
-    assert_eq!(residue.identity_conversions, 1);
-}
-
-#[test]
-fn counts_widening_converted_back() {
-    let residue = counted(|b| {
-        let narrow = byte(b);
-        let wide = b.convert(Class::fixed(32), narrow);
-        let back = b.convert(Class::fixed(8), wide);
-        b.convert(Class::Word, back)
-    });
-    assert_eq!(residue.undone_conversions, 1);
-}
-
-#[test]
-fn counts_widening_converted_onward() {
-    let residue = counted(|b| {
-        let narrow = byte(b);
-        let wide = b.convert(Class::fixed(16), narrow);
-        let wider = b.convert(Class::fixed(32), wide);
-        b.convert(Class::Word, wider)
-    });
-    assert_eq!(residue.chained_conversions, 2);
-}
-
-#[test]
-fn keeps_narrowing_converted_back() {
-    let residue = counted(|b| {
-        let word = b.constant(Class::Word, 300);
-        let low = b.convert(Class::fixed(8), word);
-        b.convert(Class::Word, low)
-    });
-    assert_eq!(residue.undone_conversions, 0);
-    assert_eq!(residue.chained_conversions, 0);
+    assert_eq!(residue.conversions, 3);
+    assert_eq!(residue.restated_ranges, 1);
+    assert_eq!(residue.converted_constants, 1);
 }
 
 #[test]

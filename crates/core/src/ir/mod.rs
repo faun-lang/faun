@@ -142,6 +142,8 @@ mod arithmetic_tests;
 #[cfg(test)]
 mod bounds_tests;
 #[cfg(test)]
+mod builder_tests;
+#[cfg(test)]
 mod claims_tests;
 #[cfg(test)]
 mod common_tests;

@@ -227,8 +227,9 @@ fn releases_last_use_in_each_branch() {
             test,
             &[Class::Word],
             |b| {
-                let word = b.convert(Class::Word, value);
-                b.yield_(&[word]);
+                let two = b.natural(&BigUint::from(2u8));
+                let below = b.compare(Relation::Less, value, two);
+                b.yield_(&[below]);
             },
             |b| {
                 let zero = b.constant(Class::Word, 0);

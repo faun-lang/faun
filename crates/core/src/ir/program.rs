@@ -36,6 +36,9 @@ pub struct Program {
     pub(super) shaped: Vec<Class>,
     /// Rebuilt programs share known objects until one adds an object.
     pub(super) known: std::rc::Rc<Knowns>,
+    /// What each conversion converted, by its result, so that a builder
+    /// converting the result again can convert the original.
+    pub(super) converted: rustc_hash::FxHashMap<ValueId, ValueId>,
 }
 #[derive(Clone, Debug, Default)]
 pub(super) struct Knowns {
