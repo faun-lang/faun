@@ -172,6 +172,10 @@ fn rebuilt(program: &Program, arms: &[Arm], level: usize) -> bool {
                                 .enumerate()
                                 .all(|(at, value)| value.0.index() == level + at)
                     }
+                    Expr::Static(value) => {
+                        program.fields(arm.ctor).is_empty()
+                            && program.constant(value).constructor() == arm.ctor
+                    }
                     _ => false,
                 }
         })

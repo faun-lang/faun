@@ -128,6 +128,32 @@ fn eliminates_identity_matches() {
 }
 
 #[test]
+fn eliminates_identity_match_with_constant_tags() {
+    let mut program = Program::default();
+    let bool_ = program.declare_type("Bool");
+    program.define_type(
+        bool_,
+        &[constructor("False", &[]), constructor("True", &[])],
+    );
+    let comparison = program.declare("comparison", &[], bool_);
+    let function = program.declare("test", &[], bool_);
+    program.define(function, |b, _| {
+        let compared = b.call(comparison, &[]);
+        b.match_(compared, bool_, |b, ctor, _| {
+            let known = b.value(bool_, &crate::Value(ctor, vec![])).unwrap();
+            b.known(known)
+        })
+    });
+    program.set_entry(function);
+    structural(&mut program);
+    validate(&program).unwrap();
+
+    let body = program.function(function).body().unwrap();
+    assert!(program.bindings(body.bindings).is_empty());
+    assert!(matches!(program.expr(body.tail), Expr::Call(id, _) if id == comparison));
+}
+
+#[test]
 fn keeps_matches_that_change_values() {
     let mut program = Program::default();
     let bool_ = program.declare_type("Bool");
