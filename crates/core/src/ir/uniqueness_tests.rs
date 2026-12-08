@@ -8,6 +8,9 @@ enum Replacement {
     Shared,
     DifferentIndex,
     InterveningStore,
+    /// Carried round a loop as a list in `Ok(l)` is: its start and length
+    /// before its buffer, and the index after it.
+    CarriedAfterItsStart,
 }
 
 fn replacement(case: Replacement) -> Program {
@@ -52,6 +55,37 @@ fn replacement(case: Replacement) -> Program {
     program
 }
 
+fn replacement_carried_after_its_start() -> Program {
+    let (mut program, main) = test_support::program("main");
+    program.define(main, |b, _| {
+        let class = Class::fixed(8);
+        let shape = b.shape(&[class; 2]);
+        let [zero, one, two] = [0, 1, 2].map(|value| b.constant(Class::Word, value));
+        let [three, four] = [3, 4].map(|value| b.constant(class, value));
+        let empty = b.buffer_empty(BUFFERS, shape);
+        let [buffer, start] =
+            b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &[four, three]);
+        let [buffer, start] =
+            b.buffer_push(BufferSlice::new(buffer, start, one), shape, &[three, four]);
+        let read = b.loop_(&[start, two, buffer, one], &[class], |b, state| {
+            let &[start, length, buffer, index] = state else {
+                unreachable!("four parameters");
+            };
+            let at = b.binary(Binary::Add, start, index);
+            let first = b.buffer_field(class, shape, BufferPosition::new(buffer, at), 0);
+            let sequence = BufferSlice::new(buffer, start, length);
+            let [written, front] = b.buffer_replace(sequence, index, shape, &[first, four]);
+            let at = b.binary(Binary::Add, front, index);
+            let value = b.buffer_field(class, shape, BufferPosition::new(written, at), 0);
+            b.break_(&[value]);
+        });
+        let old = b.buffer_field(class, shape, BufferPosition::new(buffer, start), 0);
+        let both = b.binary(Binary::Add, read[0], old);
+        b.ret(&[both]);
+    });
+    program
+}
+
 #[test]
 fn keeps_fields_only_in_the_unmodified_destination() {
     for (case, expected) in [
@@ -59,12 +93,16 @@ fn keeps_fields_only_in_the_unmodified_destination() {
         (Replacement::Shared, None),
         (Replacement::DifferentIndex, Some([].as_slice())),
         (Replacement::InterveningStore, Some([].as_slice())),
+        (Replacement::CarriedAfterItsStart, Some([0].as_slice())),
     ] {
-        let program = replacement(case);
+        let program = match case {
+            Replacement::CarriedAfterItsStart => replacement_carried_after_its_start(),
+            _ => replacement(case),
+        };
         validate(&program).unwrap();
         let body = program.function(program.entry()).body().unwrap();
         let result = program
-            .walk(body)
+            .walk_within(body)
             .find_map(|(op, results)| matches!(op, Op::BufferReplace { .. }).then(|| results[0]))
             .unwrap();
         let unique = unique(&program, &ownership::owned_parameters(&program), &|_| true);
