@@ -2,63 +2,65 @@
 use crate::graph::Pass;
 use crate::render_abi as abi;
 use crate::sdl::{self, Handle, Sdl};
-use crate::{shader_words, word, Controller, Gpu, Issue, Stamp, ANSWER_BYTES};
+use crate::{word, Controller, Gpu, Issue, Stamp, ANSWER_BYTES};
 use std::path::Path;
 use std::ptr;
+use std::rc::Rc;
+use std::io::Read;
 
 const WIDTH: u32 = 640;
 const HEIGHT: u32 = 384;
 const TILES: u32 = 1024;
-const CHUNK: usize = TILES as usize * 4;
+pub(crate) const CHUNK: usize = TILES as usize * 4;
 const PIXELS: u32 = WIDTH * HEIGHT * 4;
-const QUEUE: u64 = 8;
-const CHUNKS: u8 = 8;
+pub(crate) const QUEUE: u64 = 8;
+pub(crate) const CHUNKS: u8 = 8;
 const CLEAR: [f32; 4] = [0.035, 0.047, 0.065, 1.0];
 
 #[derive(Default)]
-struct Slot {
-    chunk: Option<u8>,
-    last: u64,
+pub(crate) struct Slot {
+    pub(crate) chunk: Option<u8>,
+    pub(crate) last: u64,
 }
 
-struct Frame {
-    left: u8,
-    right: u8,
-    offset: u8,
-    retire: u8,
-    upload: Option<(usize, u8)>,
-    draw: u8,
+pub(crate) struct Frame {
+    pub(crate) left: u8,
+    pub(crate) right: u8,
+    pub(crate) offset: u8,
+    pub(crate) retire: u8,
+    pub(crate) upload: Option<(usize, u8)>,
+    pub(crate) draw: u8,
 }
 
-struct Pick {
-    slot: usize,
-    chunk: u8,
-    tile: u32,
-    stamp: Stamp,
-    graph: Vec<Pass>,
+pub(crate) struct Pick {
+    pub(crate) slot: usize,
+    pub(crate) chunk: u8,
+    pub(crate) tile: u32,
+    pub(crate) stamp: Stamp,
+    pub(crate) graph: Vec<Pass>,
 }
 
 #[derive(Default)]
-struct Counts {
-    copies: u32,
-    bindings: u32,
-    gates: u32,
+pub(crate) struct Counts {
+    pub(crate) copies: u32,
+    pub(crate) bindings: u32,
+    pub(crate) gates: u32,
 }
 
-struct Terrain<'a> {
-    gpu: Gpu<'a>,
-    slots: [Slot; 2],
+pub(crate) struct Terrain {
+    pub(crate) gpu: Gpu,
+    pub(crate) slots: [Slot; 2],
     upload: Handle,
-    upload_use: u64,
+    pub(crate) upload_use: u64,
     color: Handle,
     pipeline: Handle,
-    captures: [Handle; 3],
-    stats: Counts,
+    pub(crate) captures: [Handle; 3],
+    pub(crate) stats: Counts,
 }
 
-impl<'a> Terrain<'a> {
-    fn new(sdl: &'a Sdl, dir: &Path) -> Result<Self, String> {
-        let gpu = Gpu::open(sdl)?;
+impl Terrain {
+    pub(crate) fn new(sdl: Rc<Sdl>, dir: &Path) -> Result<Self, String> {
+        let gpu = Gpu::open(sdl.clone())?;
         let mut terrain = Self {
             gpu,
             slots: Default::default(),
@@ -79,9 +81,17 @@ impl<'a> Terrain<'a> {
         terrain
             .gpu
             .install_buffer(3, sdl::COMPUTE_WRITE, ANSWER_BYTES)?;
+        #[cfg(not(all(target_os = "macos", faun_native_terrain)))]
         terrain.gpu.register(
             3,
             &dir.join("terrain.comp.spv"),
+            1,
+            [1, CHUNK as u32, ANSWER_BYTES],
+        )?;
+        #[cfg(all(target_os = "macos", faun_native_terrain))]
+        terrain.gpu.register_shader(
+            3,
+            crate::Shader::Msl(include_bytes!("../terrain/terrain.comp.msl")),
             1,
             [1, CHUNK as u32, ANSWER_BYTES],
         )?;
@@ -113,7 +123,7 @@ impl<'a> Terrain<'a> {
         Ok(terrain)
     }
 
-    fn full(&self) -> bool {
+    pub(crate) fn full(&self) -> bool {
         self.gpu.submitted - self.gpu.completed >= QUEUE
     }
 
@@ -123,14 +133,23 @@ impl<'a> Terrain<'a> {
     }
 
     fn frame(&self, controller: &mut Controller) -> Result<Frame, String> {
+        let [a, b, reusable, free] = self.feedback();
+        controller.send(&[b'g', a, b, reusable, free])?;
+        Self::decode_frame(controller)
+    }
+
+    pub(crate) fn feedback(&self) -> [u8; 4] {
         let a = self.slots[0].chunk.unwrap_or(255);
         let b = self.slots[1].chunk.unwrap_or(255);
         let reusable = u8::from(self.slots[0].last <= self.gpu.completed)
             | u8::from(self.slots[1].last <= self.gpu.completed) << 1;
         let free = !self.full() && self.upload_use <= self.gpu.completed;
-        controller.send(&[b'g', a, b, reusable, u8::from(free)])?;
+        [a, b, reusable, u8::from(free)]
+    }
+
+    pub(crate) fn decode_frame(reader: &mut impl Read) -> Result<Frame, String> {
         let mut head = [0; 6];
-        controller.receive(&mut head)?;
+        reader.read_exact(&mut head).map_err(|e| e.to_string())?;
         let [left, right, offset, retire, slot, chunk] = head;
         if right >= CHUNKS
             || usize::from(right) != usize::from(left) + 1
@@ -139,7 +158,7 @@ impl<'a> Terrain<'a> {
         {
             return Err("invalid terrain frame header".into());
         }
-        let plan = controller.receive_graph()?;
+        let plan = crate::graph::decode(reader)?;
         let (upload, draw) = match plan.as_slice() {
             [Pass::Draw { access }] if slot == 255 && chunk == 255 => (None, *access),
             [Pass::Upload { output }, Pass::Draw { access }]
@@ -165,14 +184,46 @@ impl<'a> Terrain<'a> {
         })
     }
 
-    fn apply(&mut self, frame: &Frame, chunks: &[u8]) -> Result<(), String> {
-        for (i, slot) in self.slots.iter_mut().enumerate() {
+    pub(crate) fn can_apply(&self, frame: &Frame, render: bool) -> bool {
+        let mut prospective = self.slots.each_ref().map(|slot| slot.chunk);
+        for (i, chunk) in prospective.iter_mut().enumerate() {
             if frame.retire & (1 << i) != 0 {
-                slot.chunk = None;
+                *chunk = None;
             }
         }
+        let needed = u64::from(frame.upload.is_some()) + u64::from(render);
+        if self.gpu.submitted - self.gpu.completed + needed > QUEUE {
+            return false;
+        }
         if let Some((slot, chunk)) = frame.upload {
-            self.upload(slot, chunk, chunks)?;
+            if prospective[slot].is_some()
+                || self.upload_use > self.gpu.completed
+                || self.slots[slot].last > self.gpu.completed
+            {
+                return false;
+            }
+            prospective[slot] = Some(chunk);
+        }
+        !render
+            || (0..2).all(|i| {
+                frame.draw & (2 << i) == 0
+                    || prospective[i]
+                        .is_some_and(|chunk| chunk == frame.left || chunk == frame.right)
+            })
+    }
+
+    pub(crate) fn apply(&mut self, frame: &Frame, chunks: &[u8]) -> Result<(), String> {
+        if !self.can_apply(frame, false) {
+            return Err("upload would overwrite resident or in-flight storage".into());
+        }
+        if let Some((slot, chunk)) = frame.upload {
+            self.submit_upload(slot, chunk, chunks)?;
+        }
+        for (i, slot) in self.slots.iter_mut().enumerate() {
+            if frame.retire & (1 << i) != 0 && !frame.upload.is_some_and(|(target, _)| target == i)
+            {
+                slot.chunk = None;
+            }
         }
         Ok(())
     }
@@ -185,7 +236,11 @@ impl<'a> Terrain<'a> {
         {
             return Err("upload would overwrite resident or in-flight storage".into());
         }
-        let sdl = self.gpu.sdl;
+        self.submit_upload(slot, chunk, chunks)
+    }
+
+    fn submit_upload(&mut self, slot: usize, chunk: u8, chunks: &[u8]) -> Result<(), String> {
+        let sdl = &self.gpu.sdl;
         let data = sdl.handle(
             unsafe { (sdl.map)(self.gpu.device, self.upload, false) },
             "map upload",
@@ -224,7 +279,12 @@ impl<'a> Terrain<'a> {
         Ok(())
     }
 
-    fn render(&mut self, frame: &Frame, capture: usize, repeats: u32) -> Result<u64, String> {
+    pub(crate) fn render(
+        &mut self,
+        frame: &Frame,
+        capture: usize,
+        repeats: u32,
+    ) -> Result<u64, String> {
         if self.full() {
             return Err("render queue unexpectedly full".into());
         }
@@ -239,7 +299,7 @@ impl<'a> Terrain<'a> {
                 _ => return Err("draw names an unmapped slot".into()),
             }
         }
-        let sdl = self.gpu.sdl;
+        let sdl = &self.gpu.sdl;
         let commands = self.gpu.commands()?;
         unsafe {
             let pass = (sdl.begin_render)(
@@ -319,17 +379,25 @@ impl<'a> Terrain<'a> {
             u8::from(self.gpu.pending.is_none() && !self.full()),
             ticket,
         ])?;
+        self.decode_pick(controller, ticket)
+    }
+
+    pub(crate) fn decode_pick(
+        &self,
+        reader: &mut impl Read,
+        ticket: u8,
+    ) -> Result<Option<Pick>, String> {
         let mut status = [0; 1];
-        controller.receive(&mut status)?;
+        reader.read_exact(&mut status).map_err(|e| e.to_string())?;
         if status[0] == 0 {
             return Ok(None);
         }
         let mut head = [0; 9];
-        controller.receive(&mut head)?;
+        reader.read_exact(&mut head).map_err(|e| e.to_string())?;
         let [slot, chunk, lo, hi, a, b, c, d, returned] = head;
         let revision = u32::from_le_bytes([a, b, c, d]);
         let tile = u32::from(u16::from_le_bytes([lo, hi]));
-        let graph = controller.receive_graph()?;
+        let graph = crate::graph::decode(reader)?;
         let [Pass::Compute {
             ordered_inputs,
             output: 3,
@@ -360,7 +428,7 @@ impl<'a> Terrain<'a> {
         }))
     }
 
-    fn issue(&mut self, pick: &Pick) -> Result<u64, String> {
+    pub(crate) fn issue(&mut self, pick: &Pick) -> Result<u64, String> {
         let constants = [
             pick.tile,
             pick.chunk.into(),
@@ -388,6 +456,23 @@ impl<'a> Terrain<'a> {
         chunks: &[u8],
         accepted: bool,
     ) -> Result<u32, String> {
+        let (scene, height) = self.answer(pick, serial, chunks)?;
+        let [a, b, c, d] = scene.to_le_bytes();
+        controller.send(&[b'd', a, b, c, d, height as u8])?;
+        let mut bytes = [0; 2];
+        controller.receive(&mut bytes)?;
+        if bytes != [u8::from(accepted), if accepted { height as u8 } else { 0 }] {
+            return Err("unexpected Faun selection decision".into());
+        }
+        Ok(height)
+    }
+
+    pub(crate) fn answer(
+        &mut self,
+        pick: &Pick,
+        serial: u64,
+        chunks: &[u8],
+    ) -> Result<(u32, u32), String> {
         let bytes = self.gpu.take_readback(serial)?;
         let [chunk, scene, ticket, height] = [
             word(&bytes, 0),
@@ -403,20 +488,13 @@ impl<'a> Terrain<'a> {
         {
             return Err("pick readback did not retain its original chunk data".into());
         }
-        let [a, b, c, d] = scene.to_le_bytes();
-        controller.send(&[b'd', a, b, c, d, height as u8])?;
-        let mut bytes = [0; 2];
-        controller.receive(&mut bytes)?;
-        if bytes != [u8::from(accepted), if accepted { height as u8 } else { 0 }] {
-            return Err("unexpected Faun selection decision".into());
-        }
-        Ok(height)
+        Ok((scene, height))
     }
 }
 
-impl Drop for Terrain<'_> {
+impl Drop for Terrain {
     fn drop(&mut self) {
-        let sdl = self.gpu.sdl;
+        let sdl = &self.gpu.sdl;
         unsafe {
             // SDL defers release of referenced resources; Gpu drains the device at teardown.
             for buffer in self.captures.into_iter().chain([self.upload]) {
@@ -434,14 +512,26 @@ impl Drop for Terrain<'_> {
     }
 }
 
-fn shader(gpu: &Gpu<'_>, path: &Path, vertex: bool) -> Result<Handle, String> {
-    let code = shader_words(path)?;
-    let sdl = gpu.sdl;
+fn shader(gpu: &Gpu, path: &Path, vertex: bool) -> Result<Handle, String> {
+    #[cfg(not(all(target_os = "macos", faun_native_terrain)))]
+    let shader = crate::shader_words(path)?;
+    #[cfg(not(all(target_os = "macos", faun_native_terrain)))]
+    let (code, code_size, entrypoint, format) = (
+        shader.as_ptr().cast(),
+        shader.len() * 4,
+        c"main",
+        sdl::SPIRV,
+    );
+    #[cfg(all(target_os = "macos", faun_native_terrain))]
+    let shader = std::fs::read(path.with_extension("msl")).map_err(|e| e.to_string())?;
+    #[cfg(all(target_os = "macos", faun_native_terrain))]
+    let (code, code_size, entrypoint, format) = (shader.as_ptr(), shader.len(), c"main0", sdl::MSL);
+    let sdl = &gpu.sdl;
     let info = abi::ShaderInfo {
-        code_size: code.len() * 4,
-        code: code.as_ptr().cast(),
-        entrypoint: c"main".as_ptr(),
-        format: sdl::SPIRV,
+        code_size,
+        code,
+        entrypoint: entrypoint.as_ptr(),
+        format,
         stage: i32::from(!vertex),
         samplers: 0,
         storage_textures: 0,
@@ -455,8 +545,8 @@ fn shader(gpu: &Gpu<'_>, path: &Path, vertex: bool) -> Result<Handle, String> {
     )
 }
 
-fn graphics(gpu: &Gpu<'_>, dir: &Path) -> Result<Handle, String> {
-    let sdl = gpu.sdl;
+fn graphics(gpu: &Gpu, dir: &Path) -> Result<Handle, String> {
+    let sdl = &gpu.sdl;
     let vertex = shader(gpu, &dir.join("terrain.vert.spv"), true)?;
     let result = shader(gpu, &dir.join("terrain.frag.spv"), false).and_then(|fragment| {
         let color = abi::ColorDescription::rgba();
@@ -469,8 +559,8 @@ fn graphics(gpu: &Gpu<'_>, dir: &Path) -> Result<Handle, String> {
     result
 }
 
-fn image(
-    gpu: &Gpu<'_>,
+pub(crate) fn image(
+    gpu: &Gpu,
     capture: Handle,
     chunks: &[u8],
     pair: [Option<u8>; 2],
@@ -514,14 +604,14 @@ fn bytes_per_height(height: u8) -> f32 {
     }
 }
 
-pub fn verify(sdl: &Sdl, dir: &Path, controller: &mut Controller) -> Result<(), String> {
+pub fn verify(sdl: Rc<Sdl>, dir: &Path, controller: &mut Controller) -> Result<(), String> {
     let mut seed = vec![0; 4 + CHUNK * usize::from(CHUNKS)];
     controller.receive(&mut seed)?;
     if &seed[..4] != b"NGT1" {
         return Err("invalid Faun terrain seed".into());
     }
     let chunks = &seed[4..];
-    let mut terrain = Terrain::new(sdl, dir)?;
+    let mut terrain = Terrain::new(sdl.clone(), dir)?;
     let first = terrain.frame(controller)?;
     terrain.apply(&first, chunks)?;
     if terrain.frame(controller)?.upload.is_some() {

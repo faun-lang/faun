@@ -63,3 +63,37 @@ directory. The graphics-free loader check can also run alone:
 Linux checks validated the Mach-O entry, bind table, instructions, and
 signature page hashes, and cross-compiled the Rust adapter to an arm64
 Darwin object. That is not dyld or Metal runtime evidence.
+
+## Asynchronous terrain
+
+```sh
+./check-terrain.sh
+```
+
+Run this standalone fixture on Linux Vulkan or Apple Silicon Metal. It
+uses the same tools as the corresponding terrain reference, including
+glslang (and SPIRV-Cross on Metal), and does not install anything.
+`FAUN=/absolute/path/to/faun` skips building the compiler.
+
+The native application shares the terrain planner, seed, pick plan, and
+stale-result rule with the process fixture. It calls a single target-owned
+adapter effect with bounded byte spans. The fixture opens one same-thread
+session, submits plans, polls specific fences, takes staged results, and
+closes. Faun keeps the camera, decides when to collect a pick, and judges
+its revision. The Rust adapter owns the GPU device, resource mappings,
+and fences; it copies the seed once and retains no borrowed Faun memory.
+
+A pick holds the old terrain slot while the partial frame is submitted.
+An optimistic retire-and-overwrite request is rejected without changing
+mappings or dropping the outstanding ticket. The pick fence releases
+the source slot, but the staging answer remains occupied until Faun
+consumes it, after uploading the new chunk into the same slot. The
+script checks the same three image signatures, 3,072 sampled cells and
+stale/current decisions as the direct reference. It uses eight
+submissions, eight copies, seven input buffer bindings, and six scoped
+fence gates, with no device-wide wait before teardown.
+
+Verified on software Vulkan. The Apple Silicon target and adapter can
+be built from the same fixture; its persistent session still needs a
+physical Metal run. The script is headless and intentionally uses a
+scripted one-session protocol, not a public resource or scheduling API.

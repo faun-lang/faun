@@ -1,6 +1,8 @@
 mod graph;
 #[cfg(faun_native_import)]
 mod native;
+#[cfg(faun_native_terrain)]
+mod native_terrain;
 mod render_abi;
 mod sdl;
 mod terrain;
@@ -14,6 +16,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::ptr;
+use std::rc::Rc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -68,8 +71,8 @@ struct Compute<'a> {
     output: u8,
 }
 
-struct Gpu<'a> {
-    sdl: &'a Sdl,
+struct Gpu {
+    sdl: Rc<Sdl>,
     device: Handle,
     buffers: [Handle; 7],
     capacity: [u32; 7],
@@ -89,8 +92,8 @@ enum Shader<'a> {
     Msl(&'a [u8]),
 }
 
-impl<'a> Gpu<'a> {
-    fn open(sdl: &'a Sdl) -> Result<Self, String> {
+impl Gpu {
+    fn open(sdl: Rc<Sdl>) -> Result<Self, String> {
         unsafe {
             #[cfg(not(all(target_os = "macos", faun_native_import)))]
             (sdl.hint)(c"SDL_VIDEO_DRIVER".as_ptr(), c"offscreen".as_ptr());
@@ -99,7 +102,7 @@ impl<'a> Gpu<'a> {
             }
         }
         let mut gpu = Self {
-            sdl,
+            sdl: sdl.clone(),
             device: ptr::null_mut(),
             buffers: [ptr::null_mut(); 7],
             capacity: [0; 7],
@@ -123,7 +126,7 @@ impl<'a> Gpu<'a> {
         Ok(gpu)
     }
 
-    fn new(sdl: &'a Sdl, dir: &Path) -> Result<Self, String> {
+    fn new(sdl: Rc<Sdl>, dir: &Path) -> Result<Self, String> {
         let mut gpu = Self::open(sdl)?;
         let tree_bytes = OBJECTS * 2 * 16;
         for (slot, size) in [(1, tree_bytes), (2, ANSWER_BYTES), (3, 16), (4, 16)] {
@@ -212,7 +215,7 @@ impl<'a> Gpu<'a> {
     }
 
     fn buffer(&self, usage: u32, size: u32) -> Result<Handle, String> {
-        let sdl = self.sdl;
+        let sdl = &self.sdl;
         sdl.handle(
             unsafe {
                 (sdl.create_buffer)(
@@ -275,7 +278,7 @@ impl<'a> Gpu<'a> {
     }
 
     fn read_bytes(&self, transfer: Handle, output: &mut [u8]) -> Result<(), String> {
-        let sdl = self.sdl;
+        let sdl = &self.sdl;
         let data = sdl.handle(
             unsafe { (sdl.map)(self.device, transfer, false) },
             "map readback",
@@ -364,7 +367,7 @@ impl<'a> Gpu<'a> {
             .collect();
         unsafe {
             sdl::compute(
-                self.sdl,
+                &self.sdl,
                 commands,
                 pass.kernel.handle,
                 &bindings,
@@ -422,7 +425,7 @@ impl<'a> Gpu<'a> {
         if pass.output != *input || pass.kernel.write_bytes < ANSWER_BYTES {
             return Err("readback does not name this pass's result".into());
         }
-        let sdl = self.sdl;
+        let sdl = &self.sdl;
         let commands = self.commands()?;
         self.dispatch(commands, &pass, uniform);
         unsafe {
@@ -487,9 +490,9 @@ impl<'a> Gpu<'a> {
     }
 }
 
-impl Drop for Gpu<'_> {
+impl Drop for Gpu {
     fn drop(&mut self) {
-        let sdl = self.sdl;
+        let sdl = &self.sdl;
         unsafe {
             if !self.device.is_null() {
                 (sdl.idle)(self.device); // Teardown only.
@@ -623,7 +626,7 @@ impl Drop for Controller {
     }
 }
 
-fn await_test_result(gpu: &mut Gpu<'_>) -> Result<Answer, String> {
+fn await_test_result(gpu: &mut Gpu) -> Result<Answer, String> {
     let until = Instant::now() + Duration::from_secs(5);
     loop {
         if let Some(answer) = gpu.collect()? {
@@ -650,7 +653,7 @@ fn reference(scene: u32, point: Point) -> u32 {
         .unwrap_or(OBJECTS)
 }
 
-fn verify(gpu: &mut Gpu<'_>, controller: &mut Controller) -> Result<(), String> {
+fn verify(gpu: &mut Gpu, controller: &mut Controller) -> Result<(), String> {
     let point = Point { x: 7, y: 14 };
     let old = controller.pick(point)?;
     let query = controller.graph(b'g', 1)?;
@@ -718,7 +721,7 @@ fn verify(gpu: &mut Gpu<'_>, controller: &mut Controller) -> Result<(), String> 
     Ok(())
 }
 
-fn verify_order(gpu: &mut Gpu<'_>, controller: &mut Controller) -> Result<(), String> {
+fn verify_order(gpu: &mut Gpu, controller: &mut Controller) -> Result<(), String> {
     let stamp = Stamp {
         scene: 1,
         ticket: 10,
@@ -768,13 +771,13 @@ fn run() -> Result<(), String> {
     if args.len() != 4 {
         return Err("usage: rust-host (picking|terrain) SHADER_DIR FAUN_CONTROLLER".into());
     }
-    let sdl = Sdl::load()?;
+    let sdl = Rc::new(Sdl::load()?);
     let dir = Path::new(&args[2]);
     let mut controller = Controller::start(Path::new(&args[3]))?;
     if args[1] == "terrain" {
-        terrain::verify(&sdl, dir, &mut controller)
+        terrain::verify(sdl, dir, &mut controller)
     } else if args[1] == "picking" {
-        let mut gpu = Gpu::new(&sdl, dir)?;
+        let mut gpu = Gpu::new(sdl, dir)?;
         verify_order(&mut gpu, &mut controller)?;
         verify(&mut gpu, &mut controller)
     } else {
@@ -786,5 +789,11 @@ fn main() {
     if let Err(error) = run() {
         eprintln!("NoGFX Rust host: {error}");
         std::process::exit(1);
+    }
+}
+
+impl Read for Controller {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.stdout.as_mut().unwrap().read(buf)
     }
 }
