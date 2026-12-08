@@ -1,7 +1,9 @@
 //! Insert ownership operations for managed machine values.
 //! Each owned value must be transferred or released on every reachable path.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+
+use rustc_hash::FxHashSet as HashSet;
 
 use super::Builder;
 use super::legalize::{immortal, packed};
@@ -18,10 +20,10 @@ pub fn place(source: &Program, word_bits: u16, heap: super::natural::Heap) -> Pr
     let owned = ownership::owned_parameters(source);
     let borrows = ownership::Borrows::of(source, &owned);
     let placing = Placing {
+        unclaimed: ownership::Unclaimed::of(source, &owned, &borrows, immortal(source)),
         borrows,
         rebuild: Rebuild::new(source),
-        borrowed_cells: ownership::borrowed_cells(source, &owned),
-        immortal: immortal(source),
+        moved: RefCell::default(),
         constructing: Cell::new(false),
         plan,
         owned,
@@ -67,6 +69,7 @@ impl JoinKind {
 
 #[derive(Clone)]
 struct Scope {
+    region: RegionId,
     claim: Vec<ValueId>,
     kind: ScopeKind,
     /// Borrowed parameters carry no ownership between iterations.
@@ -105,8 +108,9 @@ struct Placing<'a> {
     borrows: ownership::Borrows,
     plan: Plan,
     owned: Vec<Vec<bool>>,
-    borrowed_cells: Vec<bool>,
-    immortal: Vec<bool>,
+    unclaimed: ownership::Unclaimed,
+    /// Borrowed values claimed where read, for a use that moves the claim.
+    moved: RefCell<HashSet<ValueId>>,
     constructing: Cell<bool>,
 }
 
@@ -129,17 +133,21 @@ impl Placing<'_> {
         self.constructing.get() && self.source().class(old) == Class::Cell
     }
 
+    fn is_borrowed(&self, old: ValueId) -> bool {
+        self.unclaimed.is_borrowed(old) && !self.moved.borrow().contains(&old)
+    }
+
     fn contains(&self, old: ValueId) -> bool {
         managed(self.source().class(old))
-            && !self.borrowed_cells[old.index()]
-            && !self.immortal[old.index()]
+            && !self.is_borrowed(old)
+            && !self.unclaimed.is_immortal(old)
             && !self.region_cell(old)
     }
 
     fn claim(&self, b: &mut Builder, old: ValueId) {
         if managed(self.source().class(old))
             && !self.region_cell(old)
-            && !self.immortal[old.index()]
+            && !self.unclaimed.is_immortal(old)
         {
             b.claim(self.rebuild.value(old));
         }
@@ -165,22 +173,14 @@ impl Placing<'_> {
             self.rebuild.stands_for(was, now);
         }
         let live = Liveness::of(source, region);
-        let borrowed = match kind {
-            ScopeKind::Loop => source
-                .values(old.params)
-                .iter()
-                .zip(self.borrows.of_loop(region))
-                .enumerate()
-                .filter(|&(_, (_, borrowed))| borrowed)
-                .map(|(at, (&param, _))| (at, param))
-                .collect(),
-            ScopeKind::Ordinary => Vec::new(),
-        };
+        let borrowed = self.borrowed_in_place(region, kind);
         scopes.push(Scope {
+            region,
             claim,
             kind,
             borrowed,
         });
+        self.claim_moved(region, &live);
         self.release_dead(b, scopes, &live, None);
         let len = source.ops(region).len();
         for (at, (op, results)) in source.walk(region).enumerate() {
@@ -199,6 +199,49 @@ impl Placing<'_> {
             self.exit(b, scopes, terminator);
         }
         scopes.pop();
+    }
+
+    /// The parameters a loop of body `region` borrows, each with its place.
+    fn borrowed_in_place(&self, region: RegionId, kind: ScopeKind) -> Vec<(usize, ValueId)> {
+        if kind == ScopeKind::Ordinary {
+            return Vec::new();
+        }
+        let params = self.source().values(self.source().region(region).params);
+        let borrowed = params.iter().zip(self.borrows.of_loop(region)).enumerate();
+        borrowed
+            .filter(|&(_, (_, borrowed))| borrowed)
+            .map(|(at, (&param, _))| (at, param))
+            .collect()
+    }
+
+    /// Note each borrowed value read in `region` whose last use there takes
+    /// a claim to it: it is claimed where it is read, and that use moves
+    /// the claim, so the claim sits beside the read and not between what
+    /// is worked out after.
+    fn claim_moved(&self, region: RegionId, live: &Liveness) {
+        let source = self.source();
+        let ownership = ownership::Ownership {
+            owned: &self.owned,
+            borrows: &self.borrows,
+        };
+        let ops = source.ops(region);
+        let mut taken = Vec::new();
+        for (op, results) in source.walk(region) {
+            if !matches!(op, Op::BufferField { .. } | Op::CellField { .. })
+                || !self.unclaimed.is_borrowed(results[0])
+            {
+                continue;
+            }
+            let Some(last) = live.last_single_use(results[0]) else {
+                continue;
+            };
+            taken.clear();
+            let read = source.walk(region).nth(last).expect("a use in the region");
+            ownership::taken_by(source, &ops[last], read.1, ownership, &mut taken);
+            if taken.contains(&results[0]) {
+                self.moved.borrow_mut().insert(results[0]);
+            }
+        }
     }
 
     /// Release values with no more uses in the innermost scope.
@@ -296,11 +339,8 @@ impl Placing<'_> {
                 .expect("validated loop exit"),
         };
         let leaving = self.source().values(terminator.values);
-        let looped = scopes[start].borrowed.clone();
         for (at, &old) in leaving.iter().enumerate() {
-            // Passing a borrowed parameter back in its own position needs no
-            // retain.
-            if terminator.exit == Exit::Continue && looped.contains(&(at, old)) {
+            if self.leaves_unclaimed(&scopes[start], terminator.exit, at, old) {
                 continue;
             }
             // Exit releases owned values from the scopes it leaves.
@@ -327,6 +367,17 @@ impl Placing<'_> {
             Exit::Return => b.ret(&outgoing),
             Exit::Continue => b.continue_(&outgoing),
             Exit::Break => b.break_(&outgoing),
+        }
+    }
+
+    /// Whether `old`, leaving a region of scope `left` in place `at`, goes
+    /// where it is borrowed: back round a loop borrowing it in that place,
+    /// or to a branch's result borrowing what its arms yield.
+    fn leaves_unclaimed(&self, left: &Scope, exit: Exit, at: usize, old: ValueId) -> bool {
+        match exit {
+            Exit::Continue => left.borrowed.contains(&(at, old)),
+            Exit::Yield => self.unclaimed.is_yielded(left.region, at),
+            Exit::Return | Exit::Break => false,
         }
     }
 
@@ -364,7 +415,7 @@ impl Placing<'_> {
                 // A managed field read can outlive its source object.
                 if matches!(op, Op::BufferField { .. } | Op::CellField { .. })
                     && managed(source.class(results[0]))
-                    && !self.borrowed_cells[results[0].index()]
+                    && !self.is_borrowed(results[0])
                 {
                     b.claim(fresh[0]);
                 }

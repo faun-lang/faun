@@ -1,0 +1,29 @@
+# The same sums with each row read once and passed along.
+package {}
+
+import std.host {Host}
+
+at : (List(Nat), Nat) -> Nat
+at(row, x) -> row.get(x).ok_or(0)
+
+around : (List(Nat), List(Nat), List(Nat), Nat) -> Nat
+around(above, here, below, x) -> at(above, x + 1) + at(here, x) + at(here, x + 1) + at(below, x + 1) + at(here, x + 2)
+
+row : (List(List(Nat)), Nat) -> List(Nat)
+row(rows, y) -> rows.get(y).ok_or([])
+
+total : (List(List(Nat)), Nat) -> Nat
+total(rows, n) -> List.range(n).fold(0, |sum, y| (
+  above = row(rows, y)
+  here = row(rows, y + 1)
+  below = row(rows, y + 2)
+  List.range(n).fold(sum, |sum, x| sum + around(above, here, below, x) * (x % 3 + 1))
+))
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("100")).ok_or(100)
+  rows = List.range(n + 2).map(|y| List.range(n + 2).map(|x| (x * 7 + y * 13) % 5 / 4))
+  host.println!("${total(rows, n)}")
+  host.exit!(0)
+)
