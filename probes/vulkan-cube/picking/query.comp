@@ -1,0 +1,29 @@
+#version 450
+
+layout(local_size_x = 1) in;
+layout(set = 0, binding = 0, std430) readonly buffer Tree { uvec4 nodes[]; } tree;
+layout(set = 1, binding = 0, std430) writeonly buffer Answer { uvec4 value; } answer;
+layout(set = 2, binding = 0) uniform Query { uint scene; uint ticket; uvec2 point; } query;
+
+void main() {
+    // Depth six: at most one deferred sibling per level plus the active node.
+    uint stack[7];
+    stack[0] = 1;
+    uint count = 1;
+    uint best = 64;
+    uint visited = 0;
+    while (count > 0) {
+        uint node = stack[--count];
+        uvec4 box = tree.nodes[node];
+        ++visited;
+        if (any(lessThan(query.point, box.xy)) ||
+            any(greaterThanEqual(query.point, box.zw))) continue;
+        if (node < 64) {
+            stack[count++] = node * 2;
+            stack[count++] = node * 2 + 1;
+        } else if (best == 64 || node - 64 > best) {
+            best = node - 64;
+        }
+    }
+    answer.value = uvec4(query.scene, query.ticket, best, visited);
+}

@@ -163,3 +163,10 @@ The [terrain strip](terrain/README.md) scrolls through predecoded heightfields
 with two fixed GPU slots and one staging buffer. It tests upload backpressure,
 partial frames and reuse after eviction without touching Poller or adding a
 worker pool.
+
+## GPU picking
+
+The [picking probe](picking/README.md) builds and traverses a tree of bounds
+on the GPU with flat buffer indices. Its versioned, asynchronous result
+tests that a correct hit from an old scene cannot change the current
+selection.
