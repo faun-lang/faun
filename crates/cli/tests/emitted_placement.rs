@@ -481,10 +481,9 @@ fn tagged_result_containing_a_tree_is_not_allocated() {
     assert_eq!(cost.allocations(), 0, "{cost:?}");
 }
 
-/// `Wide` is ten leaves with its tag, past the eight a sum holds by value:
-/// every constructor would fill all ten, so it is a cell.
+/// Three lists and a tag are ten leaves, which a sum holds by value.
 #[test]
-fn tagged_result_wider_than_eight_leaves_is_a_cell() {
+fn tagged_result_containing_three_lists_is_not_allocated() {
     let cost = StepCost::of(
         "
         Thirds : [Short(Nat), Wide(List(U8), List(U8), List(U8))]
@@ -511,5 +510,61 @@ fn tagged_result_wider_than_eight_leaves_is_a_cell() {
     );
     assert_eq!(cost.printed(), "3388");
     assert!(cost.calls_to("thirds") >= STEPS, "{cost:?}");
+    assert_eq!(cost.calls_to("nat.allocate"), 0, "{cost:?}");
+}
+
+/// A scanner's widest state is ten numbers and a tag. The loop stepping it
+/// calls nothing, and carries the state as its leaves.
+#[test]
+fn tagged_state_of_ten_numbers_carried_by_a_loop_uses_no_memory() {
+    let cost = StepCost::of(
+        "
+        Scan : [Start, Word(U32, U32, U32, U32), Number(U32, U32, U32, U32, U32, U32, U32, U32, U32, U32)]
+
+        scan : (Nat, Scan, U32) -> U32
+        scan(0, _, sum) -> sum
+        scan(n, Start, sum) -> scan(n - 1, Word(sum & 7, 1, 2, 3), sum + 1)
+        scan(n, Word(0, b, c, d), sum) -> scan(n - 1, Number(b, c, d, sum, 1, 2, 3, 4, 5, 6), sum + 3)
+        scan(n, Word(a, b, c, d), sum) -> scan(n - 1, Word(a - 1, c, d, b + 1), sum + b)
+        scan(n, Number(a, b, c, d, e, f, g, h, i, j), sum) if (a & 15) == 9 then scan(n - 1, Start, sum + j)
+        scan(n, Number(a, b, c, d, e, f, g, h, i, j), sum) -> scan(n - 1, Number(a + 1, c, d, e, f, g, h, i, j, b ^ a), sum + e)
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> scan(input.stdin.len(), Start, 0).to_str()
+        ",
+    );
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
+    assert_eq!(cost.stored_bytes(), 0, "{cost:?}");
+}
+
+/// `Wide` is thirteen leaves with its tag, past the twelve a sum holds by
+/// value: every constructor would fill all thirteen, so it is a cell.
+#[test]
+fn tagged_result_wider_than_twelve_leaves_is_a_cell() {
+    let cost = StepCost::of(
+        "
+        Fourths : [Short(Nat), Wide(List(U8), List(U8), List(U8), List(U8))]
+
+        fourths : (List(U8), Nat, Nat) -> Fourths
+        fourths(all, at, 0) ->
+          if at > all.len() then Short(all.len())
+          else Wide(all.take(at), all.drop(at), all, all.drop(1))
+        fourths(all, at, depth) -> fourths(all, at + 1, depth - 1) is (
+          Wide(front, back, whole, rest) then Wide(back, front, rest, whole)
+          Short(by) then Short(by + depth)
+        )
+
+        walk : (List(U8), Nat, Nat) -> Nat
+        walk(_, 0, sum) -> sum
+        walk(all, left, sum) -> fourths(all, left % 7, 2) is (
+          Wide(front, back, whole, rest) then walk(all, left - 1, sum + front.len() * 3 + back.len() + whole.len() + rest.len())
+          Short(by) then walk(all, left - 1, sum + by)
+        )
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> walk([1, 2, 3, 4, 5, 6], input.stdin.len(), 0).to_str()
+        ",
+    );
+    assert!(cost.calls_to("fourths") >= STEPS, "{cost:?}");
     assert!(cost.calls_to("nat.allocate") >= STEPS, "{cost:?}");
 }
