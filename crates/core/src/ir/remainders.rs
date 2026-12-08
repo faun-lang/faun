@@ -106,16 +106,17 @@ impl Pass for Remainders {
                 let wide = source.class(left);
                 let narrow = [source.class(was), source.class(right)];
                 let word = source.word();
-                let remainder =
-                    if wide.fits(class, word) && narrow.into_iter().all(|c| c.fits(wide, word)) {
-                        let whole = b.binary_at(wide, Binary::Mul, quotient, divisor);
-                        b.binary_at(class, Binary::Sub, dividend, whole)
-                    } else {
-                        // A word reads each of them, whatever their classes.
-                        let whole = b.binary_at(Class::Word, Binary::Mul, quotient, divisor);
-                        let remainder = b.binary_at(Class::Word, Binary::Sub, dividend, whole);
-                        b.convert(class, remainder)
-                    };
+                let fits = wide.fits(class, word) && narrow.into_iter().all(|c| c.fits(wide, word));
+                let remainder = if fits {
+                    // At most the dividend, but maybe below its least.
+                    let whole = b.binary_at(wide.down_to_zero(), Binary::Mul, quotient, divisor);
+                    b.binary_at(class, Binary::Sub, dividend, whole)
+                } else {
+                    // A word reads each of them, whatever their classes.
+                    let whole = b.binary_at(Class::Word, Binary::Mul, quotient, divisor);
+                    let remainder = b.binary_at(Class::Word, Binary::Sub, dividend, whole);
+                    b.convert(class, remainder)
+                };
                 rebuild.stands_for(results[0], remainder);
                 true
             }

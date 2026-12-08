@@ -98,9 +98,6 @@ impl Walk<'_> {
                     self.branch_returns[results[0].index()] = self.answer(relation, left, right);
                 }
                 Op::Constant { value } => self.constants[results[0].index()] = Some(value),
-                // A conversion keeps the number it converts: its class is a
-                // fit requirement, not a wrapping type. But a word keeps only
-                // the low word of a number wider than itself.
                 Op::Convert { value } if self.keeps(value, results[0]) => {
                     self.same[results[0].index()] = self.same[value.index()];
                     self.constants[results[0].index()] = self.constants[value.index()];
@@ -175,10 +172,22 @@ impl Walk<'_> {
         self.program.class(value).fits(class, self.program.word())
     }
 
-    /// Whether `result`, converted from `value`, is the same number: it is
-    /// but where a word keeps the low word of a number wider than itself.
+    /// Whether `result`, converted from `value`, is the same number: a
+    /// conversion keeps the low bits its class holds, so it is where those
+    /// are every bit the converted class holds. An address read as a word
+    /// is the same bits.
     fn keeps(&self, value: ValueId, result: ValueId) -> bool {
-        self.program.class(result) != Class::Word || self.fits(value, result)
+        let word = self.program.word().bits();
+        let bits = |class: Class| match class {
+            Class::Word | Class::Address => Some(word),
+            Class::Bounded(_) => class.width(),
+            Class::Natural | Class::Cell(_) | Class::Buffer(_) => None,
+        };
+        let (from, to) = (self.program.class(value), self.program.class(result));
+        to == Class::Natural
+            || bits(from)
+                .zip(bits(to))
+                .is_some_and(|(from, to)| from <= to)
     }
 
     fn no_less(&self, left: ValueId, right: ValueId) -> bool {

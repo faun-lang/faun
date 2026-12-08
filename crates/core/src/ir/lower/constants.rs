@@ -873,7 +873,8 @@ impl Lowering<'_> {
                             leaves: KnownLeaves::new(Vec::new()),
                         }))
                     }
-                    None => KnownLeaf::Number(0),
+                    // As for a value built at run time: packing reads it.
+                    None => KnownLeaf::Number(class.facts().map_or(0, |bounds| bounds.low)),
                 });
             }
         }

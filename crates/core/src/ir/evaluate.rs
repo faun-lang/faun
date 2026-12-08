@@ -16,7 +16,6 @@ pub struct Config {
     pub word_bits: u16,
     pub fuel: u64,
     pub max_natural_bits: u64,
-    pub fit: Fit,
 }
 
 impl Default for Config {
@@ -25,19 +24,8 @@ impl Default for Config {
             word_bits: 64,
             fuel: 100_000,
             max_natural_bits: 1_048_576,
-            fit: Fit::Bounds,
         }
     }
-}
-
-/// What a value bound to a bounded class is checked against.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Fit {
-    /// Its width, and its least and greatest, which every pass trusts.
-    Bounds,
-    /// Its width alone. Whole programs are run so until every class that
-    /// lowering and the passes give holds on each path the value is on.
-    Width,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -496,15 +484,38 @@ impl<H: Host> Machine<'_, H> {
             return Err(invalid("result arity"));
         }
         for (&id, value) in ids.iter().zip(values) {
-            let class = self.class(id)?;
-            self.fit(class, value)?;
-            if self.config.fit == Fit::Bounds && !is_within(class, value) {
-                return Err(Error::DoesNotFit(class));
-            }
+            self.fit(self.class(id)?, value)?;
         }
         for (&id, value) in ids.iter().zip(values) {
             let at = self.slot(id).ok_or_else(|| invalid("value id"))?;
             self.slots[at] = Some(value.clone());
+        }
+        Ok(())
+    }
+
+    /// `id` as an instruction reads it: a value is bound and passed on
+    /// whatever its class says, as a placeholder or a field loaded before
+    /// the test that says it is there is, but it is read only within its
+    /// class.
+    fn read(&self, id: ValueId) -> Result<(), Error> {
+        let class = self.class(id)?;
+        let value = self.value(id)?;
+        if !is_within(class, &value) {
+            return Err(Error::DoesNotFit(class));
+        }
+        Ok(())
+    }
+
+    /// A store passes its value on to memory without reading it.
+    fn read_operands(&self, op: Op) -> Result<(), Error> {
+        let passed = match op {
+            Op::Store { value, .. } => Some(value),
+            _ => None,
+        };
+        for operand in self.program.operands(&op) {
+            if Some(operand) != passed {
+                self.read(operand)?;
+            }
         }
         Ok(())
     }
@@ -870,6 +881,7 @@ impl<H: Host> Machine<'_, H> {
                 then_region,
                 else_region,
             } => {
+                self.read(condition)?;
                 let region = if self.value(condition)? == Number::ZERO {
                     else_region
                 } else {
@@ -884,10 +896,22 @@ impl<H: Host> Machine<'_, H> {
                 self.region(body, &args)?;
             }
             Op::Call { function, args } => {
+                // The host reads what it is passed.
+                let external = self
+                    .program
+                    .functions
+                    .get(function)
+                    .is_some_and(|called| matches!(called.definition, Definition::External));
+                if external {
+                    for &arg in self.ids(args)? {
+                        self.read(arg)?;
+                    }
+                }
                 let args = self.values(args)?;
                 return self.call(function, &args, Some(results));
             }
             _ => {
+                self.read_operands(op)?;
                 self.scalar(op, results)?;
             }
         }

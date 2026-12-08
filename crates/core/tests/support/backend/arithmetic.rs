@@ -492,12 +492,26 @@ fn shifts_by_runtime_distances() {
         }
         let max = u64::MAX >> (64 - bits);
         let top = u64::from(bits - 1);
+        // A count read at run time may reach the width and pass it, which a
+        // machine's shift instruction takes modulo its own width.
+        let past: Vec<u64> = [
+            u64::from(bits),
+            u64::from(bits) + 1,
+            2 * u64::from(bits),
+            max,
+        ]
+        .into_iter()
+        .filter(|&by| by <= max)
+        .collect();
         for op in [Binary::ShiftUp, Binary::ShiftDown] {
             let mut pairs = vec![(0, 0), (max, 0), (1, top), (0, top), (max, top)];
+            let moved = if op == Binary::ShiftUp { 0 } else { max };
+            pairs.extend(past.iter().map(|&by| (moved, by)));
             if op == Binary::ShiftUp {
                 pairs.retain(|&(value, by)| {
-                    value
-                        .checked_shl(u32::try_from(by).unwrap())
+                    u32::try_from(by)
+                        .ok()
+                        .and_then(|by| value.checked_shl(by))
                         .is_some_and(|moved| moved <= max && moved >> by == value)
                 });
                 pairs.push((max >> top, top));

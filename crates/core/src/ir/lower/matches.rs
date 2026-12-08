@@ -182,7 +182,7 @@ impl Lowering<'_> {
             self.widest(result, self.body_result(counted.body, &mut carried))
         };
         let join = self.join(result);
-        let zero = b.constant(class, 0);
+        let zero = b.constant(class.down_to_zero(), 0);
         let is_zero = b.compare(Relation::Equal, scrutinee, zero);
         let results = b.if_(
             is_zero,
@@ -196,8 +196,7 @@ impl Lowering<'_> {
             |b| {
                 let mut inner = locals.to_vec();
                 let mut inner_statics = statics.to_vec();
-                let one = b.constant(class, 1);
-                let predecessor = b.binary(Binary::Sub, scrutinee, one);
+                let predecessor = predecessor(b, scrutinee);
                 inner.push(Some(LoweredValue::One(predecessor)));
                 inner_statics.push(None);
                 let result = self.body(b, counted.body, &mut inner, &mut inner_statics);
@@ -242,13 +241,7 @@ impl Lowering<'_> {
             | barb::TypeShape::Spine { push, .. } = barb::type_shape(self.barb, owner)
                 && arm.ctor == push
             {
-                let scrutinee = scrutinee.one();
-                let one = b.constant(b.class(scrutinee), 1);
-                inner.push(Some(LoweredValue::One(b.binary(
-                    Binary::Sub,
-                    scrutinee,
-                    one,
-                ))));
+                inner.push(Some(LoweredValue::One(predecessor(b, scrutinee.one()))));
                 inner_statics.push(None);
             }
         } else {
@@ -630,4 +623,17 @@ impl Lowering<'_> {
         }
         self.carries[id.index()].carried().then_some(()).into()
     }
+}
+
+/// One less than `value`, which is not zero: below its least too.
+fn predecessor(b: &mut Builder, value: ValueId) -> ValueId {
+    let class = match b.class(value) {
+        Class::Bounded(bounds) => Class::Bounded(barb::Bounds {
+            low: bounds.low.saturating_sub(1),
+            ..bounds
+        }),
+        class => class,
+    };
+    let one = b.constant(class.down_to_zero(), 1);
+    b.binary_at(class, Binary::Sub, value, one)
 }

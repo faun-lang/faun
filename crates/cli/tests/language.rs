@@ -1731,6 +1731,72 @@ const RUNNING: &[Program] = &[
     },
 ];
 
+/// Each reads a value whose class a pass once gave too high a least.
+const BELOW_THE_LEAST: &[Program] = &[
+    Program {
+        name: "each term of a sum may be below the least of the sum",
+        source: r"main! : Host => []
+         main!(host) -> (
+           steps = List.range(host.args.len() + 2)
+           host.exit!(U8.wrap(steps.fold(0, |sum, x| (sum * 3 + x % 5 + 4) % 1009)))
+         )",
+        expected: 57,
+    },
+    Program {
+        name: "a remainder from the quotient beside it is below the dividend's least",
+        source: r"main! : Host => []
+         main!(host) -> (
+           second = (host.args.len() - 1) % 1000 + 1
+           cycle = second + 9
+           host.exit!(U8.wrap(second / cycle * 7 + second % cycle))
+         )",
+        expected: 1,
+    },
+    Program {
+        name: "one less than a number is below its least",
+        source: r"import std {Succ}
+
+         main! : Host => []
+         main!(host) -> (
+           four = (host.args.len() - 1) % 5 + 4
+           less = four is (
+             Succ(three) then three
+             0 then 9
+           )
+           host.exit!(U8.wrap(less))
+         )",
+        expected: 3,
+    },
+    Program {
+        name: "a field its constructor lacks is still a number of its class",
+        source: r"Fault = [Bad, Worse(Nat)]
+
+         main! : Host => []
+         main!(host) -> (
+           n = host.args.len()
+           done = List.repeat(0, 0).fold(Err(Bad), |_, _| Ok({a: n, b: False, c: U16.wrap(0)}))
+           last = [Ok({a: 0, b: True, c: U16.wrap(0)}), done].last().ok_or(Err(Bad))
+           host.exit!(last is (
+             Ok(record) then U8.wrap(record.a)
+             Err(_) then 9
+           ))
+         )",
+        expected: 9,
+    },
+];
+
+#[test]
+fn values_are_read_within_their_classes() {
+    for Program {
+        name,
+        source,
+        expected,
+    } in BELOW_THE_LEAST
+    {
+        assert_eq!(Package::new(name, source).run(), *expected, "{name}");
+    }
+}
+
 #[test]
 fn programs_return_expected() {
     for Program {
