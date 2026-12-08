@@ -855,31 +855,14 @@ impl Lowering<'_> {
             vectors.extend_from_slice(&length.to_le_bytes());
         }
 
-        let mut data = Vec::new();
-        if vectors.iter().any(|&byte| byte != 0) {
-            data.push(Segment {
-                offset: IOVECS,
-                bytes: vectors,
-            });
-        }
         let mut blob = self.program.data().to_vec();
         blob.resize(
             usize::try_from(self.globals_offset()).expect("an offset"),
             0,
         );
         blob.extend_from_slice(self.program.globals());
-        // Memory starts as zeros.
-        let written = blob
-            .iter()
-            .rposition(|&byte| byte != 0)
-            .map_or(0, |at| at + 1);
-        blob.truncate(written);
-        if !blob.is_empty() {
-            data.push(Segment {
-                offset: data_start,
-                bytes: blob,
-            });
-        }
+        let mut data = written_runs(&vectors, IOVECS);
+        data.extend(written_runs(&blob, data_start));
         data
     }
 
@@ -1862,6 +1845,32 @@ impl Lowering<'_> {
     }
 }
 
+/// Linear memory starts as zeros, so the segments that write `bytes` at
+/// `offset` leave out every run of zeros longer than a segment's header.
+fn written_runs(bytes: &[u8], offset: u32) -> Vec<Segment> {
+    const HEADER: usize = 8;
+    let mut runs: Vec<Segment> = Vec::new();
+    let mut zeros = 0;
+    for (at, &byte) in bytes.iter().enumerate() {
+        if byte == 0 {
+            zeros += 1;
+            continue;
+        }
+        match runs.last_mut() {
+            Some(run) if zeros <= HEADER => {
+                run.bytes.resize(run.bytes.len() + zeros, 0);
+                run.bytes.push(byte);
+            }
+            _ => runs.push(Segment {
+                offset: offset + len32(at),
+                bytes: vec![byte],
+            }),
+        }
+        zeros = 0;
+    }
+    runs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1896,7 +1905,7 @@ mod tests {
         let code = lower(&faun_core::programs::hello_world());
         assert_eq!(code.data[0].offset, IOVECS);
         // The base, 16, is the first byte past the vector. The length is 14.
-        assert_eq!(code.data[0].bytes, [16, 0, 0, 0, 14, 0, 0, 0]);
+        assert_eq!(code.data[0].bytes, [16, 0, 0, 0, 14]);
         assert_eq!(code.data[1].bytes, b"Hello, World!\n");
     }
 
@@ -1909,6 +1918,19 @@ mod tests {
         };
         assert_eq!(globals.bytes, [1]);
         assert_eq!(code.memory_end, globals.offset + 8);
+    }
+
+    #[test]
+    fn writes_runs_apart_only_across_more_zeros_than_a_header() {
+        let close = [1, 0, 0, 0, 0, 0, 0, 0, 0, 2];
+        let far = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0];
+        let segments = |bytes: &[u8]| -> Vec<(u32, Vec<u8>)> {
+            let runs = written_runs(bytes, 100).into_iter();
+            runs.map(|run| (run.offset, run.bytes)).collect()
+        };
+        assert_eq!(segments(&close), [(100, close.to_vec())]);
+        assert_eq!(segments(&far), [(100, vec![1]), (110, vec![2])]);
+        assert_eq!(segments(&[0, 0]), []);
     }
 
     #[test]
