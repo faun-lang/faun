@@ -21,13 +21,17 @@ reference count:
 - **Naturals** too large to be immediate. A natural below half a word is
   stored in the word itself and counts nothing.
 
-Every counted object begins with two words: the bytes of its block, which
-the heap reads to step from one block to the next, and its count. A cell's
-fields follow. Its tag is the low bits of its address, which a block
-starting on a word leaves clear, so a tree node of two links is four words
-([why](#why-does-a-cell-keep-its-tag-in-its-address)). A program with
-more tags than those bits hold keeps them in the cell, beside its size or
-after its count ([how](#why-does-a-cell-share-its-sizes-word)).
+A buffer and a natural begin with two words: the bytes of its block, which
+the heap reads to step from one block to the next, and its count. A cell
+is its count and then its fields. Its tag is the low bits of its address,
+which a cell starting on a word leaves clear
+([why](#why-does-a-cell-keep-its-tag-in-its-address)), and its size is
+known wherever it is built or given up, so it keeps none: cells of one
+size lie in runs of their own ([why](#why-are-cells-kept-in-runs-of-one-size)).
+A tree node of two links is three words. On the 6502, or in a program with
+more tags than those bits hold, a cell keeps a block's two words, and its
+tag beside its size or after its count
+([how](#why-does-a-cell-share-its-sizes-word)).
 
 A count that reaches the greatest a word holds stays there, as a static's
 does: its object is never freed. Nothing a program can do is refused for
@@ -352,6 +356,27 @@ start and size once the program is laid out. The runtime then needs no
 routine to request memory, and no frame is measured against the heap as
 the program runs. With that, and releases that walk only what a program
 has, the brick breaker cartridge went from 9,483 bytes to 6,597.
+
+### Why are cells kept in runs of one size?
+
+A cell's size is fixed by its shape, and the code that builds it or gives
+it up knows the shape, so a cell need not say its size. But the heap's
+search steps from block to block by their sizes, so a cell without one
+cannot lie among its blocks. Cells of one size therefore lie end to end in
+runs, and each run is one block of the heap, which says how large its cells
+are. A cell is taken from its size's list of free cells, or else from the
+run being filled; a cell given up joins that list. Neither searches,
+splits or rounds.
+
+Before the heap grows, a sweep gives back every run whose cells are all
+free, so a program that builds and drops many cells of one size and then
+others does not keep both. The address the program holds is a word before
+a cell's count, where a block's size would be, so a cell's fields lie where
+they did and a test reading the heap walks a run by its cells' size.
+
+On x86-64 a tree node of two links fell from 32 bytes to 24, and on wasm32
+from 16 to 12; `expression-problem` took 37% less memory and ran 19% fewer
+instructions.
 
 ### Why keep freed small blocks in lists by size?
 
