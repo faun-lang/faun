@@ -2,6 +2,7 @@
 //! Validation rejects calls to the entry because only a target can enter it.
 
 use super::builder::Builder;
+use super::contract::{Contract, Effects, Frequency};
 use super::model::{
     Class, DataId, Definition, Exit, Function, FunctionId, Op, Origin, Parameter, Range, Region,
     RegionId, Returns, ShapeId, Span, Symbol, ValueId,
@@ -645,11 +646,11 @@ impl Program {
 
     /// Unused calls of this function may be removed.
     pub fn mark_inert(&mut self, function: FunctionId) {
-        self.functions[function].inert = true;
+        self.functions[function].contract.effects = Effects::Inert;
     }
 
     pub fn mark_cold(&mut self, function: FunctionId) {
-        self.functions[function].cold = true;
+        self.functions[function].contract.frequency = Frequency::Rare;
     }
 
     pub fn external_named(
@@ -674,8 +675,7 @@ impl Program {
             parameters,
             returns,
             definition: Definition::External,
-            inert: false,
-            cold: false,
+            contract: Contract::default(),
         })
     }
 
@@ -716,8 +716,7 @@ impl Program {
             parameters,
             returns: Returns::Values(returns),
             definition: Definition::Declared(body),
-            inert: false,
-            cold: false,
+            contract: Contract::default(),
         })
     }
 
@@ -787,7 +786,10 @@ impl Program {
         let names: Vec<_> = params.iter().map(|(name, _)| self.symbol(name)).collect();
         let start = self.parameters.len();
         self.parameters
-            .extend(names.into_iter().map(|name| Parameter { name }));
+            .extend(names.into_iter().map(|name| Parameter {
+                name,
+                passing: None,
+            }));
         ParameterRanges {
             classes,
             names: Range::of(start, params.len()),

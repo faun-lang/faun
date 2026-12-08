@@ -399,6 +399,7 @@ struct Checker<'a> {
 
 impl Checker<'_> {
     fn function(&mut self, function: &Function, entry: bool) -> Result<(), String> {
+        super::contract::check(self.program, function)?;
         let Some(body) = function.body() else {
             return Ok(());
         };

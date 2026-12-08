@@ -6,6 +6,7 @@
 
 use barb::index::append_range;
 
+use super::contract::Effects;
 use super::rewrite::Declarations;
 use super::{
     Builder, DataId, Exit, FunctionId, Op, Origin, Program, RegionId, Returns, Span, Terminator,
@@ -380,7 +381,9 @@ impl Read {
 
     fn is_needed(&self, source: &Program, op: &Op, results: &[ValueId]) -> bool {
         match *op {
-            Op::Call { function, .. } if source.function(function).inert => {
+            Op::Call { function, .. }
+                if source.function(function).contract.effects == Effects::Inert =>
+            {
                 results.iter().any(|value| self.values[value.index()])
             }
             Op::Store { address, .. } => !self.unread.written_through(address),
@@ -471,7 +474,11 @@ impl Read {
     fn needed(&self, source: &Program, op: &Op, results: &[ValueId]) -> bool {
         let returned = || results.iter().any(|value| self.values[value.index()]);
         match *op {
-            Op::Call { function, .. } if source.function(function).inert => returned(),
+            Op::Call { function, .. }
+                if source.function(function).contract.effects == Effects::Inert =>
+            {
+                returned()
+            }
             Op::Store { address, .. } => !self.unread.written_through(address),
             Op::Call { .. } | Op::Keep { .. } | Op::Claim { .. } | Op::Release { .. } => true,
             Op::Block { block, .. } if block.writes() => true,
