@@ -73,6 +73,8 @@ pub(crate) enum Observation {
     OverLimit,
     /// The image is larger than the machine.
     TooLarge,
+    /// This many heap blocks still held a claim when the program exited.
+    Held(usize),
 }
 
 impl Observation {
@@ -88,6 +90,7 @@ impl Observation {
         let (Self::Rejected(message) | Self::Crashed(message)) = self else {
             return match self {
                 Self::Ran { status, .. } => format!("status {status}"),
+                Self::Held(_) => "heap blocks claimed at exit".to_owned(),
                 other => format!("{other}"),
             };
         };
@@ -114,6 +117,7 @@ impl fmt::Display for Observation {
             Self::TimedOut => write!(f, "timed out"),
             Self::OverLimit => write!(f, "over the reference's limits"),
             Self::TooLarge => write!(f, "too large for the machine"),
+            Self::Held(blocks) => write!(f, "{blocks} heap blocks claimed at exit"),
         }
     }
 }
@@ -126,6 +130,10 @@ pub(crate) enum Difference {
     /// One ran out of memory or stack where the reference did not: a
     /// machine's limit, or a leak.
     Exhausted,
+    /// The interpreter left another number of heap blocks claimed at exit
+    /// with Barb's schedule run than skipped, or the reference left
+    /// another than the program holds.
+    Live,
     /// The frontend rejected a generated program, or panicked on it.
     Unchecked,
 }
@@ -188,6 +196,10 @@ pub(crate) struct Oracle {
     pub(crate) limits: Limits,
     /// How long one build or one run of an image may take.
     pub(crate) patience: Duration,
+    /// How many heap blocks a program holds a claim to when it exits,
+    /// where that is known: none, for a generated program, since nothing
+    /// is used after its `exit!`.
+    pub(crate) held_at_exit: Option<usize>,
     /// The bytes of address space one run of an image may map.
     pub(crate) memory: u64,
 }
@@ -216,6 +228,8 @@ pub(crate) struct Sizes {
 pub(crate) struct Subject {
     directory: PathBuf,
     images: HashMap<Configuration, Result<PathBuf, Observation>>,
+    /// The heap blocks claimed at exit, by interpreter and size.
+    live: HashMap<(Schedule, u64), usize>,
 }
 
 impl Subject {
@@ -232,6 +246,7 @@ impl Subject {
         Self {
             directory: directory.to_owned(),
             images: HashMap::new(),
+            live: HashMap::new(),
         }
     }
 
@@ -281,8 +296,46 @@ impl Oracle {
                     None => agreed.push(configuration),
                 }
             }
+            report
+                .disagreements
+                .extend(self.live_difference(&subject, reference, size, &agreed));
         }
         report
+    }
+
+    /// How the heap blocks claimed at exit differ from what they should be:
+    /// those the program holds, and with the schedule run as many as
+    /// skipped, where the two printed the same.
+    fn live_difference(
+        &self,
+        subject: &Subject,
+        reference: Configuration,
+        size: u64,
+        agreed: &[Configuration],
+    ) -> Option<Disagreement> {
+        let Configuration::Interpreted(schedule) = reference else {
+            return None;
+        };
+        let live = *subject.live.get(&(schedule, size))?;
+        let disagreement = |configuration, expected, observed| Disagreement {
+            difference: Difference::Live,
+            size,
+            reference,
+            configuration,
+            expected: Observation::Held(expected),
+            observed: Observation::Held(observed),
+        };
+        if let Some(held) = self.held_at_exit
+            && live != held
+        {
+            return Some(disagreement(reference, held, live));
+        }
+        let scheduled = Configuration::Interpreted(Schedule::Run);
+        if !agreed.contains(&scheduled) {
+            return None;
+        }
+        let other = *subject.live.get(&(Schedule::Run, size))?;
+        (other != live).then(|| disagreement(scheduled, live, other))
     }
 
     /// What the program must print at `size` and the configuration that
@@ -347,6 +400,21 @@ impl Oracle {
     /// kind of difference, and the same message where there is one.
     pub(crate) fn differs(&self, subject: &mut Subject, found: &Disagreement, size: u64) -> bool {
         let expected = self.observe(subject, found.reference, size);
+        if found.difference == Difference::Live {
+            let agreed = if found.configuration == found.reference {
+                Vec::new()
+            } else {
+                let observed = self.observe(subject, found.configuration, size);
+                if observed == expected {
+                    vec![found.configuration]
+                } else {
+                    Vec::new()
+                }
+            };
+            let again = self.live_difference(subject, found.reference, size, &agreed);
+            return expected.is_normal()
+                && again.is_some_and(|again| again.configuration == found.configuration);
+        }
         if found.difference == Difference::Unchecked {
             return expected.kind() == found.observed.kind();
         }
@@ -365,13 +433,19 @@ impl Oracle {
         size: u64,
     ) -> Observation {
         match configuration {
-            Configuration::Interpreted(schedule) => reference::observed(
-                &subject.source(),
-                schedule,
-                size,
-                self.limits,
-                self.patience,
-            ),
+            Configuration::Interpreted(schedule) => {
+                let evaluated = reference::observed(
+                    &subject.source(),
+                    schedule,
+                    size,
+                    self.limits,
+                    self.patience,
+                );
+                if let Some(live) = evaluated.live {
+                    subject.live.insert((schedule, size), live);
+                }
+                evaluated.observation
+            }
             Configuration::Built(machine) => {
                 let image = subject
                     .images
@@ -561,6 +635,7 @@ mod tests {
     use super::{Configuration, Machine, Observation, Oracle, Subject, is_small_machine_full};
     use crate::generate::generate;
     use crate::reference;
+    use crate::reference::Schedule;
     use std::time::Duration;
 
     /// An image that allocates without end is stopped at the limit and
@@ -579,6 +654,7 @@ mod tests {
             machines: vec![Machine::X86],
             limits: reference::Limits { fuel: 1, output: 1 },
             patience: Duration::from_secs(30),
+            held_at_exit: None,
             memory: 64 << 20,
         };
         let observed = oracle.run(Machine::X86, &image, 0);
@@ -601,6 +677,37 @@ mod tests {
         assert!(!is_small_machine_full(mos, 0, &[x86, wasm]));
         assert!(!is_small_machine_full(mos, 3, &[x86]));
         assert!(!is_small_machine_full(x86, 3, &[x86, wasm]));
+    }
+
+    /// Claimed blocks at exit differ where the reference's count is not
+    /// what the program holds, or where the scheduled interpreter printed
+    /// the same and left another count.
+    #[test]
+    fn finds_blocks_claimed_at_exit() {
+        let work = std::env::temp_dir().join(format!("faun-fuzz-live-{}", std::process::id()));
+        let mut subject = Subject::new(&work, "");
+        let oracle = Oracle {
+            faun: "faun".into(),
+            machines: Vec::new(),
+            limits: reference::Limits { fuel: 1, output: 1 },
+            patience: Duration::from_secs(1),
+            memory: 1 << 20,
+            held_at_exit: Some(0),
+        };
+        let scheduled = Configuration::Interpreted(Schedule::Run);
+        let mut found = |skipped, run, agreed: &[Configuration]| {
+            subject.live.insert((Schedule::Skipped, 1), skipped);
+            subject.live.insert((Schedule::Run, 1), run);
+            oracle
+                .live_difference(&subject, Configuration::REFERENCE, 1, agreed)
+                .map(|found| found.configuration)
+        };
+        assert_eq!(found(0, 0, &[scheduled]), None);
+        assert_eq!(found(0, 2, &[scheduled]), Some(scheduled));
+        assert_eq!(found(0, 2, &[]), None);
+        assert_eq!(found(1, 1, &[scheduled]), Some(Configuration::REFERENCE));
+        drop(subject);
+        let _ = std::fs::remove_dir_all(&work);
     }
 
     /// A program's own status is a normal end; the runtime's are not.

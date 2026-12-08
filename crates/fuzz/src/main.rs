@@ -162,6 +162,7 @@ fn check(mut options: Options, faun: &Path) -> Result<ExitCode, String> {
                 output: reference::Limits::OUTPUT,
             },
             patience: Duration::from_mins(1),
+            held_at_exit: Some(0),
             memory: options.memory()?,
         },
         seeds,
