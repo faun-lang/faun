@@ -6,6 +6,7 @@ use super::{
     located, match_parameters, t,
 };
 use crate::ast::Span;
+use crate::check::Reach;
 
 impl<'a> Specializer<'a> {
     pub(super) fn new(program: &'a t::Program, cx: &'a Context) -> Self {
@@ -19,23 +20,6 @@ impl<'a> Specializer<'a> {
         cx: &'a Context,
         narrowings: Rc<Narrowings<'a>>,
     ) -> Self {
-        let constructors = program
-            .data
-            .values()
-            .flat_map(|data| {
-                data.constructors
-                    .iter()
-                    .map(|constructor| {
-                        (constructor.name, (data.name, constructor.fields.as_slice()))
-                    })
-                    .chain(data.wrapper.iter().map(|wrapper| {
-                        (
-                            wrapper.constructor,
-                            (data.name, std::slice::from_ref(&wrapper.field)),
-                        )
-                    }))
-            })
-            .collect();
         Self {
             symbols: &cx.symbols,
             package: &cx.package,
@@ -47,7 +31,6 @@ impl<'a> Specializer<'a> {
                 .map(|function| (function.name, function))
                 .collect(),
             data: program.data.clone(),
-            constructors,
             requested: HashMap::default(),
             structural: HashMap::default(),
             queue: VecDeque::new(),
@@ -327,7 +310,9 @@ impl<'a> Specializer<'a> {
                     }
                     _ => {}
                 },
-                t::ExprKind::Numeral(_) if bound.associated && inner.ty == bound.owner => {
+                t::ExprKind::Numeral(_)
+                    if bound.reach == Reach::Type && inner.ty == bound.owner =>
+                {
                     direct.get_or_insert(inner.span);
                 }
                 t::ExprKind::Function(name) if inherits(name) => {

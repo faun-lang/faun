@@ -14,6 +14,7 @@ use super::{
     Defect, Equations, InferredBound, InferredScheme, NumeralOperation, SchemeInstance,
     Specializer, Symbol, Ty, Type, View, h,
 };
+use crate::check::Reach;
 use rustc_hash::FxHashSet as HashSet;
 
 /// The bounds of implementations can require each other without end.
@@ -102,14 +103,14 @@ impl Specializer<'_> {
             View::Variants(..) => structural(self.is_row_member(bound.member)),
             View::Record(fields, tail) => {
                 let field = fields.iter().find(|(name, _)| *name == bound.member);
-                match field.filter(|_| bound.bare) {
+                match field.filter(|_| bound.reach == Reach::Bare) {
                     Some((_, field)) => KnownMember::Field(*field),
                     None if tail.is_some() => KnownMember::Undetermined,
                     None => structural(self.is_product_member(bound.member)),
                 }
             }
             View::Named(name, arguments)
-                if bound.bare
+                if bound.reach == Reach::Bare
                     && let Some(field) = self.wrapped_field(name, bound.member) =>
             {
                 let field = match field {
