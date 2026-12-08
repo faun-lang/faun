@@ -16,6 +16,7 @@ pub struct Config {
     pub word_bits: u16,
     pub fuel: u64,
     pub max_natural_bits: u64,
+    pub fit: Fit,
 }
 
 impl Default for Config {
@@ -24,8 +25,19 @@ impl Default for Config {
             word_bits: 64,
             fuel: 100_000,
             max_natural_bits: 1_048_576,
+            fit: Fit::Bounds,
         }
     }
+}
+
+/// What a value bound to a bounded class is checked against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fit {
+    /// Its width, and its least and greatest, which every pass trusts.
+    Bounds,
+    /// Its width alone. Whole programs are run so until every class that
+    /// lowering and the passes give holds on each path the value is on.
+    Width,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -484,7 +496,11 @@ impl<H: Host> Machine<'_, H> {
             return Err(invalid("result arity"));
         }
         for (&id, value) in ids.iter().zip(values) {
-            self.fit(self.class(id)?, value)?;
+            let class = self.class(id)?;
+            self.fit(class, value)?;
+            if self.config.fit == Fit::Bounds && !is_within(class, value) {
+                return Err(Error::DoesNotFit(class));
+            }
         }
         for (&id, value) in ids.iter().zip(values) {
             let at = self.slot(id).ok_or_else(|| invalid("value id"))?;
@@ -1384,6 +1400,20 @@ fn digit_step(run: Run, bits: u16, operands: DigitOperands, carry: u128) -> Digi
             }
         }
     }
+}
+
+/// Whether `value` is one `class` says it can be. A class of 64 bits may
+/// wrap past its least and greatest.
+fn is_within(class: Class, value: &Number) -> bool {
+    let Class::Bounded(bounds) = class else {
+        return true;
+    };
+    if class.wraps() {
+        return true;
+    }
+    value
+        .small()
+        .is_some_and(|value| value >= bounds.low && bounds.high.is_none_or(|high| value <= high))
 }
 
 fn wrapping_sub(class: Class, left: &Number, right: &Number) -> Result<Number, Error> {
