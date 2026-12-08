@@ -30,7 +30,7 @@ pub(super) use runtime::{acquire_input, allocate, input_storage};
 
 use std::collections::BTreeMap;
 
-use super::cell::{self, Claims, byte_offset, number};
+use super::cell::{Claims, byte_offset, number};
 use super::natural::{Helper, Library as NaturalLibrary, SmallPaths};
 use super::packing::{BUFFER, HeldKinds, NATURAL, Packed};
 use super::{
@@ -1229,11 +1229,12 @@ pub(super) fn declare(program: &mut Program) -> FunctionId {
 }
 
 /// Define the release routine and one reservation per element layout.
+/// `cells` gives up a cell an element holds.
 pub(super) fn append(
     program: &mut Program,
     release: FunctionId,
     naturals: &NaturalLibrary,
-    cells: cell::Library,
+    cells: FunctionId,
     held: HeldKinds,
     needed: Vec<(Growth, Packed, Option<DataId>)>,
     config: super::natural::Config,
@@ -1244,7 +1245,7 @@ pub(super) fn append(
             word_bits,
             retain: naturals.retain,
             naturals: naturals.release,
-            cells: cells.release,
+            cells,
             buffers: Some(release),
             counting: naturals.counting,
             held,

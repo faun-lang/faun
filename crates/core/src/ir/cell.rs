@@ -2,25 +2,31 @@
 //!
 //! A cell shares the natural runtime's heap and its block's first two
 //! words: total bytes, then reference count. [`Header`] says where its
-//! constructor tag and its fields' descriptor lie: beside the size in word
-//! 0, or in words of their own after the count. The fields follow, laid
-//! out as [`super::packing`] says. The generic release reads the
-//! descriptor, so it walks only the fields holding a claim and needs no
-//! code per shape. Scalars need no action; naturals, cells and sequence
-//! buffers release through their respective helpers.
+//! constructor tag and its variant lie: beside the size in word 0, or in
+//! words of their own after the count. The fields follow, laid out as
+//! [`super::packing`] says. Each [`Family`] of cells whose fields hold a
+//! claim has a release routine that knows where those fields lie, shared
+//! by families that are given up alike; one whose fields hold none is
+//! given up by freeing its block.
+
+mod family;
+#[cfg(test)]
+mod family_tests;
+mod release;
+pub(super) use family::{Built, Families, Family};
+pub(super) use release::Releases;
 
 use super::natural::{
     CellBlocks, Counting, Helper, Library as NaturalLibrary, SizeWord, block_bytes,
     most_block_bytes,
 };
-use super::packing::{BUFFER, CELL, HeldKinds, NATURAL};
+use super::packing::{BUFFER, CELL, HeldKinds, NATURAL, Packed};
 use super::{
     Binary, Builder, Class, Direction, FunctionId, Offset, Program, Relation, ValueId, Width,
 };
 
-/// Where a cell keeps its tag and how many bytes into the program's cell
-/// descriptors its own lies, zero where no field holds a claim. One layout
-/// serves a whole program, since a tag is read before the shape is known.
+/// Where a cell keeps its tag and its variant. One layout serves a whole
+/// program, since a tag is read before the shape is known.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Header {
     word_bits: u16,
@@ -31,7 +37,7 @@ pub(super) struct Header {
 enum Layout {
     /// Both share word 0 with the block's size: the size in the lowest
     /// `size_bits` with bit 0 set, the tag in the next `tag_bits`, the
-    /// distance in the rest. The fields follow the count.
+    /// variant in the rest. The fields follow the count.
     Shared { size_bits: u16, tag_bits: u16 },
     /// Each follows the count, `part` wide.
     Apart { part: Width },
@@ -43,7 +49,7 @@ pub(super) struct Needs {
     /// The most bytes the fields of a cell with a count take.
     pub fields: u64,
     pub greatest_tag: u64,
-    pub greatest_distance: u64,
+    pub greatest_variant: u64,
     /// Whether a cell with a count holds a cell: such a type builds cells
     /// without bound, each small, so a word less of each is worth the
     /// allocator telling its blocks apart.
@@ -56,7 +62,7 @@ pub(super) struct Needs {
 impl Header {
     /// The narrowest header that holds what `needs` says, on any program:
     /// the layouts that share word 0, widest size first given up, then
-    /// tag and distance apart.
+    /// tag and variant apart.
     pub(super) fn of(word_bits: u16, needs: Needs) -> Self {
         let word = u64::from(word_bits / 8);
         let block = most_block_bytes(Self::capacity_past(2 * word, needs.fields, word), word);
@@ -67,21 +73,21 @@ impl Header {
                     && !needs.region_nodes
                     && block >> size_bits == 0
                     && needs.greatest_tag >> tag_bits == 0
-                    && needs.greatest_distance >> (word_bits - size_bits - tag_bits) == 0
+                    && needs.greatest_variant >> (word_bits - size_bits - tag_bits) == 0
             });
         let layout = match shared {
             Some((size_bits, tag_bits)) => Layout::Shared {
                 size_bits,
                 tag_bits,
             },
-            None => Self::apart(word_bits, needs.greatest_tag.max(needs.greatest_distance)),
+            None => Self::apart(word_bits, needs.greatest_tag.max(needs.greatest_variant)),
         };
         Self { word_bits, layout }
     }
 
     /// The splits of word 0 into size and tag bits to try, in order. A
     /// field that is whole bytes is read by one narrow load, and a tag and
-    /// distance that are half a word together are stored at once in a
+    /// variant that are half a word together are stored at once in a
     /// block reused, so those come first.
     fn shared_layouts(word_bits: u16, greatest_tag: u64) -> Vec<(u16, u16)> {
         match word_bits {
@@ -161,7 +167,7 @@ impl Header {
         }
     }
 
-    fn descriptor(self, b: &mut Builder<'_>, object: ValueId) -> ValueId {
+    fn variant(self, b: &mut Builder<'_>, object: ValueId) -> ValueId {
         match self.layout {
             Layout::Shared {
                 size_bits,
@@ -202,7 +208,7 @@ impl Header {
 
     /// Word 0 of a new cell whose fields take `fields` bytes, where cells
     /// share it.
-    pub(super) fn shared(self, fields: u64, tag: u32, descriptor: u64) -> Option<Shared> {
+    pub(super) fn shared(self, fields: u64, tag: u32, variant: u64) -> Option<Shared> {
         let Layout::Shared {
             size_bits,
             tag_bits,
@@ -219,25 +225,25 @@ impl Header {
         Some(Shared {
             size,
             capacity,
-            rest: self.shared_word(size_bits, tag_bits, tag, descriptor),
+            rest: self.shared_word(size_bits, tag_bits, tag, variant),
         })
     }
 
-    /// Store a cell's tag and its descriptor's distance in a block that
-    /// holds its size and mark: one a cell was given up in, where cells
-    /// share word 0, and any otherwise.
-    pub(super) fn store(self, b: &mut Builder<'_>, object: ValueId, tag: u32, descriptor: u64) {
+    /// Store a cell's tag and its variant in a block that holds its size
+    /// and mark: one a cell was given up in, where cells share word 0, and
+    /// any otherwise.
+    pub(super) fn store(self, b: &mut Builder<'_>, object: ValueId, tag: u32, variant: u64) {
         match self.layout {
             Layout::Shared {
                 size_bits,
                 tag_bits,
-            } => self.store_beside_size(b, object, (size_bits, tag_bits), tag, descriptor),
-            Layout::Apart { part } => self.store_apart(b, object, part, tag, descriptor),
+            } => self.store_beside_size(b, object, (size_bits, tag_bits), tag, variant),
+            Layout::Apart { part } => self.store_apart(b, object, part, tag, variant),
         }
     }
 
     /// One narrow store where the bits past the size are a width of
-    /// their own, and otherwise one each for the tag and the distance,
+    /// their own, and otherwise one each for the tag and the variant,
     /// which every layout chosen then makes whole bytes.
     fn store_beside_size(
         self,
@@ -245,28 +251,28 @@ impl Header {
         object: ValueId,
         (size_bits, tag_bits): (u16, u16),
         tag: u32,
-        descriptor: u64,
+        variant: u64,
     ) {
-        let distance_bits = self.word_bits - size_bits - tag_bits;
+        let variant_bits = self.word_bits - size_bits - tag_bits;
         let tag = u64::from(tag);
         assert!(
-            tag >> tag_bits == 0 && descriptor >> distance_bits == 0,
-            "the header was chosen to hold every tag and distance"
+            tag >> tag_bits == 0 && variant >> variant_bits == 0,
+            "the header was chosen to hold every tag and variant"
         );
         let mut store = |from: u16, bits: u16, value: u64| {
             let width = Self::width(bits).expect("a header field of whole bytes");
             let value = number(b, value);
             b.store(width, object, Self::at(u64::from(from / 8)), value);
         };
-        if Self::width(tag_bits + distance_bits).is_some() {
+        if Self::width(tag_bits + variant_bits).is_some() {
             store(
                 size_bits,
-                tag_bits + distance_bits,
-                tag | descriptor << tag_bits,
+                tag_bits + variant_bits,
+                tag | variant << tag_bits,
             );
         } else {
             store(size_bits, tag_bits, tag);
-            store(size_bits + tag_bits, distance_bits, descriptor);
+            store(size_bits + tag_bits, variant_bits, variant);
         }
     }
 
@@ -280,14 +286,14 @@ impl Header {
     }
 
     /// Word 0 of a cell but for its size.
-    fn shared_word(self, size_bits: u16, tag_bits: u16, tag: u32, descriptor: u64) -> u64 {
+    fn shared_word(self, size_bits: u16, tag_bits: u16, tag: u32, variant: u64) -> u64 {
         let tag = u64::from(tag);
-        let distance_bits = self.word_bits - size_bits - tag_bits;
+        let variant_bits = self.word_bits - size_bits - tag_bits;
         assert!(
-            tag >> tag_bits == 0 && descriptor >> distance_bits == 0,
-            "the header was chosen to hold every tag and distance"
+            tag >> tag_bits == 0 && variant >> variant_bits == 0,
+            "the header was chosen to hold every tag and variant"
         );
-        1 | tag << size_bits | descriptor << (size_bits + tag_bits)
+        1 | tag << size_bits | variant << (size_bits + tag_bits)
     }
 
     fn store_apart(
@@ -296,24 +302,24 @@ impl Header {
         object: ValueId,
         part: Width,
         tag: u32,
-        descriptor: u64,
+        variant: u64,
     ) {
         let tag_at = 2 * self.word_bytes();
         if part == Width::Word {
             let tag = number(b, u64::from(tag));
             b.store(Width::Word, object, Self::at(tag_at), tag);
-            let descriptor = number(b, descriptor);
+            let variant = number(b, variant);
             let at = Self::at(tag_at + self.word_bytes());
-            b.store(Width::Word, object, at, descriptor);
+            b.store(Width::Word, object, at, variant);
         } else {
-            let both = number(b, u64::from(tag) | descriptor << (self.word_bits / 2));
+            let both = number(b, u64::from(tag) | variant << (self.word_bits / 2));
             b.store(Width::Word, object, Self::at(tag_at), both);
         }
     }
 
     /// The bytes of a cell laid out before the program runs, from its
     /// start to its fields. It is immortal: nothing counts claims to it or
-    /// frees it, so it names no descriptor, and no search reads its size.
+    /// frees it, so no release reads its variant, and no search its size.
     pub(super) fn known(self, tag: u32) -> Vec<u8> {
         let word = usize::from(self.word_bits / 8);
         let immortal = u64::MAX >> (64 - self.word_bits);
@@ -340,7 +346,7 @@ pub(super) struct Shared {
     size: u64,
     /// The bytes to ask the allocator for, for such a block.
     capacity: u64,
-    /// Its mark, tag and descriptor distance.
+    /// Its mark, tag and variant.
     rest: u64,
 }
 
@@ -374,18 +380,9 @@ impl Shared {
     }
 }
 
-/// What the generic release reads to find a cell's descriptor.
-#[derive(Clone, Copy)]
-pub(super) struct Descriptors {
-    pub header: Header,
-    /// Every cell shape's descriptor, end to end.
-    pub data: super::DataId,
-}
-
-#[derive(Clone, Copy, Debug)]
 pub(super) struct Library {
-    pub release: FunctionId,
     pub allocate: FunctionId,
+    pub releases: Releases,
 }
 
 const A: Class = Class::Address;
@@ -536,6 +533,14 @@ impl Claims {
     }
 }
 
+/// What a program's cells are, for writing their release routines.
+#[derive(Clone, Copy)]
+pub(super) struct Cells<'a> {
+    pub header: Header,
+    pub families: &'a Families,
+    pub packed: &'a [Packed],
+}
+
 /// Append the cell routines. `buffers` releases a sequence buffer held in a
 /// field, and may be declared but not yet defined.
 pub(super) fn append(
@@ -544,56 +549,21 @@ pub(super) fn append(
     buffers: Option<FunctionId>,
     word_bits: u16,
     held: HeldKinds,
-    claimed: Release<'_>,
+    cells: Cells<'_>,
 ) -> Library {
-    let release = program.declare("cell.release", &[A], &[]);
-    let library = Library {
-        release,
-        allocate: naturals.require(Helper::Allocate),
-    };
     let claims = Claims {
         word_bits,
         retain: naturals.retain,
         naturals: naturals.release,
-        cells: release,
+        cells: naturals.release,
         buffers,
         counting: naturals.counting,
         held,
     };
-    let block = naturals.release;
-    match claimed {
-        Release::Described(descriptors) if !held.is_empty() => {
-            define_release(program, library, block, claims, descriptors);
-        }
-        Release::Described(Descriptors { header, .. }) => {
-            let fixed = Fixed {
-                header,
-                fields: &[],
-            };
-            define_fixed_release(program, library, block, claims, fixed);
-        }
-        Release::Fixed(Fixed { header, fields }) => {
-            let fields = if held.is_empty() { &[] } else { fields };
-            define_fixed_release(program, library, block, claims, Fixed { header, fields });
-        }
+    Library {
+        allocate: naturals.require(Helper::Allocate),
+        releases: Releases::append(program, claims, cells),
     }
-    library
-}
-
-/// How the generic release finds the claims a cell holds.
-#[derive(Clone, Copy)]
-pub(super) enum Release<'a> {
-    Fixed(Fixed<'a>),
-    /// Each cell names its descriptor.
-    Described(Descriptors),
-}
-
-/// Every cell the program allocates holds claims at the same offsets,
-/// each with its kind.
-#[derive(Clone, Copy)]
-pub(super) struct Fixed<'a> {
-    pub header: Header,
-    pub fields: &'a [(u64, u64)],
 }
 
 pub(super) fn number(b: &mut Builder<'_>, value: u64) -> ValueId {
@@ -615,75 +585,6 @@ pub(super) fn byte_offset(b: &mut Builder<'_>, object: ValueId, bytes: ValueId) 
     b.convert(A, address)
 }
 
-/// Region cells never enter this destructor. If all ordinary allocated
-/// cells have the same owned fields, only those offsets need visiting.
-/// Static nullary cells never take the last-claim branch.
-fn define_fixed_release(
-    p: &mut Program,
-    library: Library,
-    block: FunctionId,
-    claims: Claims,
-    Fixed { header, fields }: Fixed<'_>,
-) {
-    p.define(library.release, |b, args| {
-        let object = args[0];
-        if fields.is_empty() {
-            b.call(block, &[object]);
-            b.ret(&[]);
-            return;
-        }
-        let refs = b.load(Width::Word, object, Offset::Words(1));
-        let one = number(b, 1);
-        let last = b.compare(Relation::Equal, refs, one);
-        b.when(last, |b| {
-            for &(offset, kind) in fields {
-                let at = header.fields() + offset;
-                let value = b.load(
-                    Width::Word,
-                    object,
-                    Offset::Bytes(i32::try_from(at).expect("checked object layout")),
-                );
-                claims.release(b, kind, value);
-            }
-        });
-        b.call(block, &[object]);
-        b.ret(&[]);
-    });
-}
-
-/// Where the last claim goes, every field the descriptor lists gives up
-/// what it holds, then the block goes.
-fn define_release(
-    program: &mut Program,
-    library: Library,
-    block: FunctionId,
-    claims: Claims,
-    Descriptors { header, data }: Descriptors,
-) {
-    program.define(library.release, |b, args| {
-        let object = args[0];
-        let refs = b.load(Width::Word, object, Offset::Words(1));
-        let one = number(b, 1);
-        let last = b.compare(Relation::Equal, refs, one);
-        b.when(last, |b| {
-            let distance = header.descriptor(b, object);
-            let zero = number(b, 0);
-            let none = b.compare(Relation::Equal, distance, zero);
-            b.unless(none, |b| {
-                let descriptors = b.address_of(data);
-                let descriptor = byte_offset(b, descriptors, distance);
-                let fields = number(b, header.fields());
-                let fields = byte_offset(b, object, fields);
-                claims.each(b, descriptor, fields, &mut |b, kind, value| {
-                    claims.release_by_kind(b, kind, value);
-                });
-            });
-        });
-        b.call(block, &[object]);
-        b.ret(&[]);
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Header, Layout, Needs, SizeWord};
@@ -700,11 +601,11 @@ mod tests {
         Layout::Apart { part }
     }
 
-    fn needs(fields: u64, greatest_tag: u64, greatest_distance: u64) -> Needs {
+    fn needs(fields: u64, greatest_tag: u64, greatest_variant: u64) -> Needs {
         Needs {
             fields,
             greatest_tag,
-            greatest_distance,
+            greatest_variant,
             nested: true,
             region_nodes: false,
         }
@@ -714,7 +615,7 @@ mod tests {
     /// where the fields then begin. A block is at most five words more
     /// than its cell's fields.
     #[test]
-    fn header_shares_word_0_where_size_tag_and_distance_fit() {
+    fn header_shares_word_0_where_size_tag_and_variant_fit() {
         let cases = [
             (64, needs(16, 5, 40), shared(32, 16), 16),
             (64, needs(1 << 31, 65_535, 65_535), shared(32, 16), 16),
@@ -751,7 +652,7 @@ mod tests {
     }
 
     #[test]
-    fn region_nodes_keep_tag_and_distance_apart() {
+    fn region_nodes_keep_tag_and_variant_apart() {
         let needs = Needs {
             region_nodes: true,
             ..needs(16, 1, 0)
@@ -762,7 +663,7 @@ mod tests {
     /// A program whose cells hold no cell builds few, so its allocator
     /// is spared telling them apart.
     #[test]
-    fn cells_holding_no_cell_keep_tag_and_distance_apart() {
+    fn cells_holding_no_cell_keep_tag_and_variant_apart() {
         let needs = Needs {
             nested: false,
             ..needs(16, 1, 0)

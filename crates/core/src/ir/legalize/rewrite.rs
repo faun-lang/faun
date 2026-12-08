@@ -4,6 +4,7 @@ use super::{
     Terminator, Unit, ValueId, Width, Word, always_small, constant_factor, helper_for, managed,
     natural, region, representation, sequence, word,
 };
+use crate::ir::cell::{Built, Families, Family};
 use crate::ir::model::Comparison;
 use crate::ir::reserved::{Counted, End};
 use crate::ir::reuse::{Reuse, Site};
@@ -59,7 +60,6 @@ enum BufferOwnership {
 pub(super) struct Pass<'a> {
     pub(super) checked_words: crate::ir::bounds::CheckedWords,
     pub(super) read_room: Option<InputStorage>,
-    pub(super) fixed_claims: bool,
     pub(super) plan: Plan,
     pub(super) chunks: Option<Chunks>,
     pub(super) constructing: Cell<bool>,
@@ -78,6 +78,8 @@ pub(super) struct Pass<'a> {
     pub(super) library: Library,
     pub(super) cells: Option<CellLibrary>,
     pub(super) shapes: Shapes,
+    /// The cells each cell value can be.
+    pub(super) families: Families,
     pub(super) sequences: Option<SequenceLibrary>,
     pub(super) word_bytes: u64,
     pub(super) constants: BTreeMap<ValueId, Known>,
@@ -96,6 +98,14 @@ pub(super) struct Pass<'a> {
     /// The block kept at each place a cell is given up, as a word, which is
     /// zero where something else still holds the cell.
     pub(super) blocks: RefCell<HashMap<Site, Block>>,
+}
+
+/// A cell to build: its constructor, and which of its tag's shapes in its
+/// family it is.
+#[derive(Clone, Copy)]
+struct Constructor {
+    built: Built,
+    variant: u64,
 }
 
 struct NewBlock {
@@ -209,7 +219,8 @@ impl Pass<'_> {
         if let Some(&head) = self.root_heads.borrow().get(&old) {
             b.call(self.chunks.expect("region root").release, &[head]);
         } else {
-            self.release(b, self.source.class(old), self.value(old));
+            let family = self.is_cell(old).then(|| self.families.of_value(old));
+            self.release(b, self.source.class(old), self.value(old), family);
         }
     }
 
@@ -260,10 +271,20 @@ impl Pass<'_> {
         [joined[0], joined[1]]
     }
 
-    pub(super) fn release(&self, b: &mut Builder, class: Class, value: ValueId) {
+    fn is_cell(&self, old: ValueId) -> bool {
+        self.source.class(old) == Class::Cell
+    }
+
+    /// Give up a claim to `value`, of `class`; a cell's of `family`.
+    fn release(&self, b: &mut Builder, class: Class, value: ValueId, family: Option<Family>) {
         let last = match class {
             Class::Natural => return self.library.release_value(b, value),
-            Class::Cell => self.cells.expect("cell helpers were requested").release,
+            Class::Cell => self
+                .cells
+                .as_ref()
+                .expect("cell helpers were requested")
+                .releases
+                .of(family),
             Class::Buffer => {
                 self.sequences
                     .as_ref()
@@ -275,14 +296,27 @@ impl Pass<'_> {
         self.library.release_object(b, value, last);
     }
 
+    /// The constructor building `cell`, of `tag` and `shape`. Nothing
+    /// reads the variant of a cell built in a region, which is never given
+    /// up alone.
+    fn constructor(&self, cell: ValueId, tag: u32, shape: ShapeId) -> Constructor {
+        let built = Built { tag, shape };
+        let variant = if self.constructing.get() {
+            0
+        } else {
+            self.families.variant(self.families.of_value(cell), built)
+        };
+        Constructor { built, variant }
+    }
+
     /// Build one object from fields whose claims it takes.
     fn construct_cell(
         &self,
         b: &mut Builder,
-        tag: u32,
-        shape: ShapeId,
+        constructor: Constructor,
         claimed: &[ValueId],
     ) -> ValueId {
+        let Built { tag, shape } = constructor.built;
         if self.nullable_builder.get() {
             return self.nullable_cell(b, shape, claimed);
         }
@@ -295,31 +329,32 @@ impl Pass<'_> {
             let bytes = region::node_bytes(packed, self.shapes.header);
             let bytes = b.constant(Class::Word, bytes);
             let node = b.call_one(self.chunks.expect("region constructor").allocate, &[bytes]);
-            self.store_header(b, node, tag, shape);
+            self.store_header(b, node, constructor);
             node
         } else {
-            self.new_cell(b, tag, shape)
+            self.new_cell(b, constructor)
         };
         let fields = self.fields_at();
         Self::store_leaves(b, Payload::new(object, fields), packed, claimed);
         object
     }
 
-    /// A new block for a cell of `shape`, holding its header.
-    fn new_cell(&self, b: &mut Builder, tag: u32, shape: ShapeId) -> ValueId {
-        let block = self.new_block(b, tag, shape);
+    /// A new block for a cell, holding its header.
+    fn new_cell(&self, b: &mut Builder, constructor: Constructor) -> ValueId {
+        let block = self.new_block(b, constructor);
         if block.header == Written::No {
-            self.store_header(b, block.at, tag, shape);
+            self.store_header(b, block.at, constructor);
         }
         block.at
     }
 
-    /// A new block for a cell of `shape`. Where cells share word 0 its
-    /// allocator writes the header.
-    fn new_block(&self, b: &mut Builder, tag: u32, shape: ShapeId) -> NewBlock {
+    /// A new block for a cell. Where cells share word 0 its allocator
+    /// writes the header.
+    fn new_block(&self, b: &mut Builder, constructor: Constructor) -> NewBlock {
         let header = self.shapes.header;
+        let Built { tag, shape } = constructor.built;
         let fields = self.shapes.packed(shape).size;
-        if let Some(shared) = header.shared(fields, tag, self.descriptor(shape)) {
+        if let Some(shared) = header.shared(fields, tag, constructor.variant) {
             let blocks = self.library.shared_cell.expect("cells share word 0");
             return NewBlock {
                 at: shared.allocate(b, blocks),
@@ -327,27 +362,18 @@ impl Pass<'_> {
             };
         }
         let bytes = b.constant(Class::Word, header.capacity(fields));
-        let library = self.cells.expect("cell helpers were requested");
+        let library = self.cells.as_ref().expect("cell helpers were requested");
         NewBlock {
             at: b.call_one(library.allocate, &[bytes]),
             header: Written::No,
         }
     }
 
-    fn store_header(&self, b: &mut Builder, object: ValueId, tag: u32, shape: ShapeId) {
-        let descriptor = self.descriptor(shape);
-        self.shapes.header.store(b, object, tag, descriptor);
-    }
-
-    /// How far into the descriptors the one a cell of `shape` names lies.
-    /// Nothing reads the descriptor of a cell in a region, or of one in a
-    /// program whose cells all hold the same claims.
-    fn descriptor(&self, shape: ShapeId) -> u64 {
-        if self.fixed_claims || self.constructing.get() {
-            0
-        } else {
-            self.shapes.descriptor_distances[shape.index()]
-        }
+    fn store_header(&self, b: &mut Builder, object: ValueId, constructor: Constructor) {
+        let tag = constructor.built.tag;
+        self.shapes
+            .header
+            .store(b, object, tag, constructor.variant);
     }
 
     /// Build a cell of `fields` in `block`, or in a new one where there is
@@ -357,10 +383,10 @@ impl Pass<'_> {
         &self,
         b: &mut Builder,
         block: Block,
-        tag: u32,
-        shape: ShapeId,
+        constructor: Constructor,
         fields: &[ValueId],
     ) -> ValueId {
+        let shape = constructor.built.shape;
         let claimed: Vec<_> = fields.iter().map(|&old| self.value(old)).collect();
         let read = self.fields.borrow();
         let lies = |index: usize| {
@@ -380,14 +406,14 @@ impl Pass<'_> {
                 b.yield_(&[object]);
             },
             |b| {
-                let object = self.new_block(b, tag, shape).at;
+                let object = self.new_block(b, constructor).at;
                 Self::store_units(b, Payload::new(object, payload), kept, &claimed);
                 b.yield_(&[object]);
             },
         )[0];
         // After both arms, so that the one reusing a block stays empty: a
         // new block that came with its header is written it once more.
-        self.store_header(b, object, tag, shape);
+        self.store_header(b, object, constructor);
         Self::store_units(b, Payload::new(object, payload), written, &claimed);
         object
     }
@@ -820,7 +846,7 @@ impl Pass<'_> {
             unique,
             &[],
             |b| {
-                self.empty_destructured_cell(b, object, shape, claimed);
+                self.empty_destructured_cell(b, cell, shape, claimed);
                 b.call(self.library.release, &[object]);
                 b.yield_(&[]);
             },
@@ -847,7 +873,7 @@ impl Pass<'_> {
             unique,
             &[Class::Word],
             |b| {
-                self.empty_destructured_cell(b, object, shape, claimed);
+                self.empty_destructured_cell(b, cell, shape, claimed);
                 let block = b.convert(Class::Word, object);
                 b.yield_(&[block]);
             },
@@ -900,10 +926,11 @@ impl Pass<'_> {
     fn empty_destructured_cell(
         &self,
         b: &mut Builder,
-        object: ValueId,
+        cell: ValueId,
         shape: ShapeId,
         claimed: &[ValueId],
     ) {
+        let object = self.value(cell);
         let fields = self.fields.borrow();
         let packed = self.shapes.packed(shape);
         for (index, &class) in self.source.shaped(shape).iter().enumerate() {
@@ -931,7 +958,9 @@ impl Pass<'_> {
                         index,
                     },
                 );
-                self.release(b, class, value);
+                let family = self.families.of_value(cell);
+                let child = self.families.child(family, shape, index);
+                self.release(b, class, value, child);
             }
         }
     }
@@ -1061,7 +1090,8 @@ impl Pass<'_> {
                 if let Some(site) = self.reuse.built.get(&results[0]) =>
             {
                 let block = self.blocks.borrow()[site];
-                self.construct_in(b, block, tag, shape, self.source.values(fields))
+                let constructor = self.constructor(results[0], tag, shape);
+                self.construct_in(b, block, constructor, self.source.values(fields))
             }
             Op::Cell { tag, fields, shape } => {
                 let claimed: Vec<_> = self
@@ -1070,7 +1100,8 @@ impl Pass<'_> {
                     .iter()
                     .map(|&old| v(old))
                     .collect();
-                self.construct_cell(b, tag, shape, &claimed)
+                let constructor = self.constructor(results[0], tag, shape);
+                self.construct_cell(b, constructor, &claimed)
             }
             Op::CellTag { cell } => match self.plan.nullable.cells.get(&cell) {
                 Some(tags) => tags.read(b, v(cell)),
@@ -1085,7 +1116,11 @@ impl Pass<'_> {
             Op::BufferEmpty { shape } => self.shapes.empty(b, shape),
             Op::Known(id) => self.shapes.statics.address(b, id),
             Op::BufferRoom { count, shape } => {
-                let allocate = self.cells.expect("cell helpers were requested").allocate;
+                let allocate = self
+                    .cells
+                    .as_ref()
+                    .expect("cell helpers were requested")
+                    .allocate;
                 let size = self.shapes.packed(shape).size;
                 let storage = self
                     .read_room

@@ -1,0 +1,115 @@
+//! Tests of what a counted cell costs: the words before its fields, and
+//! the code that gives it up, read from `faun emit target` for x86-64.
+//!
+//! A test named `gap_` checks a behaviour the compiler lacks, through
+//! `assert_gap`.
+
+mod support;
+
+use support::emitted::{Emitted, Stage};
+use support::step_cost::StepCost;
+use support::{assert_gap, faun};
+
+/// `simplify` returns a subtree it was given, so the tree is counted, not
+/// built in a region, and its cells are given up one by one.
+const SHARED_TREE: &str = "
+    Expr : [Number(U64), Add(Expr, Expr)]
+
+    build : (Nat, U64) -> Expr
+    build(0, value) -> Number(value % 3)
+    build(depth, value) -> Add(build(depth - 1, value * 3), build(depth - 1, value + 1))
+
+    simplify : Expr -> Expr
+    simplify(Number(value)) -> Number(value)
+    simplify(Add(left, right)) -> (simplify(left), simplify(right)) is (
+      (Number(0), b) then b
+      (a, b) then Add(a, b)
+    )
+
+    evaluate : Expr -> U64
+    evaluate(Number(value)) -> value
+    evaluate(Add(left, right)) -> evaluate(left) + evaluate(right)
+
+    main!(host) -> (
+      tree = simplify(build(host.args.len() + 3, U64.of_nat(host.args.len())))
+      host.exit!(U8.wrap(evaluate(tree)))
+    )
+";
+
+/// A cell's fields follow its size, its count, and a word holding its tag
+/// and where its descriptor lies. A header of the count alone would put
+/// the first field one word in.
+#[test]
+fn gap_cell_fields_follow_one_header_word() {
+    let emitted = Emitted::of(Stage::Target, SHARED_TREE);
+    let build = emitted.function("build");
+    assert!(build.count(", Bytes(24), ") > 0, "{build:?}");
+    assert_gap(build.count(", Bytes(8), ") > 0, build);
+}
+
+/// `Expr`'s release routine knows where `Add` holds its two cells, and
+/// that `Number` holds nothing counted: it walks no descriptor.
+#[test]
+fn cell_release_walks_no_descriptor() {
+    let emitted = Emitted::of(Stage::Target, SHARED_TREE);
+    let release = emitted.function("cell.release");
+    assert_eq!(release.count("loop "), 0, "{release:?}");
+    assert_eq!(release.count("call cell.release("), 2, "{release:?}");
+}
+
+/// Each step builds a tree, shares it, reads it and gives it up whole.
+/// Every cell built reaches the block's release, which frees it, and
+/// twice the steps grow the heap no further.
+#[test]
+fn shared_trees_given_up_free_every_cell() {
+    let cost = StepCost::of(&format!(
+        "{}
+        rooted : Expr -> U64
+        rooted(Number(value)) -> value
+        rooted(Add(_, _)) -> 1
+
+        weigh : (Nat, U64) -> U64
+        weigh(0, sum) -> sum
+        weigh(left, sum) -> (
+          tree = simplify(build(4, U64.of_nat(left)))
+          weigh(left - 1, sum + evaluate(tree) + rooted(tree))
+        )
+
+        app : {{stdin: List(U8), *}} -> Str
+        app(input) -> weigh(input.stdin.len(), 0).to_str()
+        ",
+        SHARED_TREE.split("main!").next().unwrap()
+    ));
+    assert_eq!(cost.printed(), "2000", "{cost:?}");
+    assert!(cost.calls_to("cell.release") > 0, "{cost:?}");
+    assert_eq!(cost.calls_to("nat.release"), cost.allocations(), "{cost:?}");
+    assert_eq!(cost.calls_to("grow"), 0, "{cost:?}");
+}
+
+/// A million `B0` nodes, each holding the next as its last cell field, are
+/// given up with the release jumping to the next node's: a frame a level
+/// would overflow eight megabytes of stack.
+#[test]
+fn deep_chain_is_given_up_in_no_stack() {
+    let package = support::Package::new(
+        "deep",
+        "
+        T0 : [A0, B0(Nat, T0), C0(T0, T0)]
+
+        main! : Host => []
+        main!(host) -> (
+          n = Nat.from_str(host.args.get(1).ok_or(\"7\")).ok_or(7)
+          t = List.range(n).fold(A0, |a, x| B0(x, a))
+          top = (t is (
+            B0(k, _) then k
+            _ then 0
+          ))
+          host.println!(\"${top}\")
+          host.exit!(0)
+        )
+        ",
+    );
+    let ran = faun(&["run"], &package.entry(), &["1000000"], b"");
+    assert_eq!(ran.status, Some(0), "{}", ran.stderr);
+    assert_eq!(ran.stdout.trim(), "999999");
+}

@@ -1,0 +1,427 @@
+//! The routines that give up cells, one for each class of families given
+//! up alike. Enter through [`Releases::append`].
+//!
+//! A routine reads a cell's count, and where its claim is the last it gives
+//! up what the cell's fields hold, at places known for the cell's shape,
+//! and the block. Where claims are counted in place, the last cell field
+//! goes after the block, as the routine's last call, so a target that
+//! jumps to a last call recurses down that field in no stack. It reads the tag, and the variant, only to choose among
+//! the shapes of its family: the shapes holding no claim first, as the
+//! cells most often given up, then each set of shapes holding claims in
+//! the same leaves. A family whose cells hold no claim has no routine.
+
+use std::collections::BTreeMap;
+
+use super::super::packing::{CELL, SCALAR};
+use super::super::{Binary, Builder, FunctionId, Offset, Program, Relation, ValueId, Width};
+use super::{A, Cells, Claims, Family, number};
+
+/// What gives up a cell of each family where its last claim may go: a
+/// routine that gives up what its fields hold and then its block, or the
+/// natural runtime's release of the block where they hold nothing.
+pub(in crate::ir) struct Releases {
+    by_family: Vec<FunctionId>,
+    block: FunctionId,
+    held: FunctionId,
+}
+
+impl Releases {
+    /// What gives up a cell of `family`, or of none: a leaf nothing reads
+    /// or builds, which holds only cells laid out before the program runs.
+    pub(in crate::ir) fn of(&self, family: Option<Family>) -> FunctionId {
+        family.map_or(self.block, |family| self.by_family[family.index()])
+    }
+
+    /// What gives up a cell a buffer holds.
+    pub(in crate::ir) const fn held(&self) -> FunctionId {
+        self.held
+    }
+
+    pub(super) fn append(program: &mut Program, claims: Claims, cells: Cells<'_>) -> Self {
+        let block = claims.naturals;
+        let classes = Classes::of(cells);
+        let routines = classes.declare(program);
+        let by_family: Vec<FunctionId> = cells
+            .families
+            .all()
+            .map(|family| routines[classes.of[family.index()]].unwrap_or(block))
+            .collect();
+        for (&family, routine) in classes.members.iter().zip(&routines) {
+            let Some(routine) = *routine else { continue };
+            let release = Release {
+                cells,
+                claims,
+                by_family: &by_family,
+            };
+            let cases = Cases::of(cells, family);
+            program.define(routine, |b, args| release.define(b, args[0], &cases));
+        }
+        let held = cells.families.held();
+        Self {
+            held: held.map_or(block, |family| by_family[family.index()]),
+            by_family,
+            block,
+        }
+    }
+}
+
+/// The families given up alike: their cells are built as the same tags and
+/// variants, with claims in the same leaves, each given up alike.
+struct Classes {
+    of: Vec<usize>,
+    /// A family of each class.
+    members: Vec<Family>,
+    holds_claims: Vec<bool>,
+}
+
+impl Classes {
+    /// Families start apart by what their cells hold, and part further while
+    /// a leaf of one holds a class another's does not.
+    fn of(cells: Cells<'_>) -> Self {
+        let families: Vec<Family> = cells.families.all().collect();
+        let cases: Vec<Cases> = families.iter().map(|&f| Cases::of(cells, f)).collect();
+        let mut of = number_by(&cases, Cases::without_children);
+        loop {
+            let refined = number_by(&families, |&family| {
+                let children: Vec<Option<usize>> = cases[family.index()]
+                    .children()
+                    .map(|child| child.map(|child| of[child.index()]))
+                    .collect();
+                (of[family.index()], children)
+            });
+            if refined.iter().max() == of.iter().max() {
+                break;
+            }
+            of = refined;
+        }
+        let count = of.iter().max().map_or(0, |&most| most + 1);
+        let members: Vec<Family> = (0..count)
+            .map(|class| families[of.iter().position(|&c| c == class).expect("a member")])
+            .collect();
+        let holds_claims = members
+            .iter()
+            .map(|family| !cases[family.index()].list.is_empty())
+            .collect();
+        Self {
+            of,
+            members,
+            holds_claims,
+        }
+    }
+
+    /// A release routine for each class whose cells hold a claim.
+    fn declare(&self, program: &mut Program) -> Vec<Option<FunctionId>> {
+        let mut named = 0;
+        self.holds_claims
+            .iter()
+            .map(|&holds| {
+                holds.then(|| {
+                    named += 1;
+                    let name = match named {
+                        1 => "cell.release".to_owned(),
+                        _ => format!("cell.release.{named}"),
+                    };
+                    program.declare(&name, &[A], &[])
+                })
+            })
+            .collect()
+    }
+}
+
+/// Number each item by its key, equal keys alike, in order of first key.
+fn number_by<T, K: Ord>(items: &[T], key: impl Fn(&T) -> K) -> Vec<usize> {
+    let mut numbers = BTreeMap::new();
+    items
+        .iter()
+        .map(|item| {
+            let next = numbers.len();
+            *numbers.entry(key(item)).or_insert(next)
+        })
+        .collect()
+}
+
+/// Which shape of its family a cell is, as its header says: its tag, and
+/// its variant where its tag is built of more than one shape.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Which {
+    tag: u32,
+    variant: Option<u64>,
+}
+
+/// The cells of the shapes `which` hold claims in `leaves`.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Case {
+    which: Vec<Which>,
+    leaves: Vec<HeldLeaf>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct HeldLeaf {
+    offset: u64,
+    kind: u64,
+    /// The family a cell leaf holds.
+    child: Option<Family>,
+}
+
+/// How a family's cells are given up: the shapes holding no claim, and a
+/// case for each set of shapes holding claims in the same leaves. Every
+/// shape the family is built of is in one.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Cases {
+    plain: Vec<Which>,
+    list: Vec<Case>,
+}
+
+impl Cases {
+    fn of(cells: Cells<'_>, family: Family) -> Self {
+        let families = cells.families;
+        let mut plain = Vec::new();
+        let mut alike: BTreeMap<Vec<HeldLeaf>, Vec<Which>> = BTreeMap::new();
+        for built in families.built(family) {
+            let which = Which {
+                tag: built.tag,
+                variant: families
+                    .has_variants(family, built)
+                    .then(|| families.variant(family, built)),
+            };
+            let leaves: Vec<HeldLeaf> = cells.packed[built.shape.index()]
+                .leaves
+                .iter()
+                .enumerate()
+                .filter(|(_, leaf)| leaf.kind != SCALAR)
+                .map(|(index, leaf)| HeldLeaf {
+                    offset: leaf.offset,
+                    kind: leaf.kind,
+                    child: (leaf.kind == CELL)
+                        .then(|| {
+                            let index = u32::try_from(index).expect("a leaf index fits 32 bits");
+                            families.child(family, built.shape, index)
+                        })
+                        .flatten(),
+                })
+                .collect();
+            if leaves.is_empty() {
+                plain.push(which);
+            } else {
+                alike.entry(leaves).or_default().push(which);
+            }
+        }
+        let list = alike
+            .into_iter()
+            .map(|(leaves, which)| Case { which, leaves })
+            .collect();
+        Self { plain, list }
+    }
+
+    fn without_children(&self) -> Self {
+        let mut bare = self.clone();
+        for leaf in bare.list.iter_mut().flat_map(|case| &mut case.leaves) {
+            leaf.child = None;
+        }
+        bare
+    }
+
+    /// The family each cell leaf holds, in order.
+    fn children(&self) -> impl Iterator<Item = Option<Family>> + '_ {
+        self.list
+            .iter()
+            .flat_map(|case| &case.leaves)
+            .filter(|leaf| leaf.kind == CELL)
+            .map(|leaf| leaf.child)
+    }
+}
+
+/// The routine giving up the cells of one class of families.
+struct Release<'a> {
+    cells: Cells<'a>,
+    claims: Claims,
+    by_family: &'a [FunctionId],
+}
+
+impl Release<'_> {
+    fn define(&self, b: &mut Builder<'_>, object: ValueId, cases: &Cases) {
+        let mut arms: Vec<Arm> = Vec::new();
+        if !cases.plain.is_empty() {
+            arms.push((&cases.plain, &[]));
+        }
+        arms.extend(cases.list.iter().map(|case| (&*case.which, &*case.leaves)));
+        let refs = b.load(Width::Word, object, Offset::Words(1));
+        let one = number(b, 1);
+        let last = b.compare(Relation::Equal, refs, one);
+        let choose = |b: &mut Builder<'_>| {
+            let header = self.cells.header;
+            let varies = arms
+                .iter()
+                .flat_map(|arm| arm.0)
+                .any(|w| w.variant.is_some());
+            let read = Read {
+                object,
+                tag: (arms.len() > 1).then(|| header.tag(b, object)),
+                variant: varies.then(|| header.variant(b, object)),
+            };
+            match self.ending() {
+                Ending::Return => self.choose_and_return(b, read, &arms),
+                Ending::Join => self.choose(b, read, &arms),
+            }
+        };
+        match self.ending() {
+            Ending::Return => b.exit_if(last, choose),
+            Ending::Join => b.when(last, choose),
+        }
+        b.call(self.claims.naturals, &[object]);
+        b.ret(&[]);
+    }
+
+    /// A target counting claims by calls is short of room for code, so
+    /// each case joins the others to free the block once.
+    const fn ending(&self) -> Ending {
+        if self.claims.counting.is_some() {
+            Ending::Return
+        } else {
+            Ending::Join
+        }
+    }
+
+    /// Give up what the cell holds as the first of `arms` it is says, and
+    /// return. It is one of them, so the last is not tested.
+    fn choose_and_return(&self, b: &mut Builder<'_>, read: Read, arms: &[Arm]) {
+        let (&(_, leaves), tested) = arms.split_last().expect("a family has a shape");
+        for &(which, leaves) in tested {
+            let is = read.is_one_of(b, which);
+            b.exit_if(is, |b| self.give_up_and_return(b, read.object, leaves));
+        }
+        self.give_up_and_return(b, read.object, leaves);
+    }
+
+    /// The same, joining the cases where they end.
+    fn choose(&self, b: &mut Builder<'_>, read: Read, arms: &[Arm]) {
+        let Some((&(which, leaves), rest)) = arms.split_first() else {
+            return;
+        };
+        if rest.is_empty() {
+            self.give_up(b, read.object, leaves);
+            return;
+        }
+        let is = read.is_one_of(b, which);
+        b.if_(
+            is,
+            &[],
+            |b| {
+                self.give_up(b, read.object, leaves);
+                b.yield_(&[]);
+            },
+            |b| {
+                self.choose(b, read, rest);
+                b.yield_(&[]);
+            },
+        );
+    }
+
+    fn give_up(&self, b: &mut Builder<'_>, object: ValueId, leaves: &[HeldLeaf]) {
+        for leaf in leaves {
+            let value = self.load(b, object, leaf);
+            self.claims_of(leaf).release(b, leaf.kind, value);
+        }
+    }
+
+    /// Give up what the cell's `leaves` hold, then its block, and return.
+    /// The last cell leaf is given up after the block, as the routine's
+    /// last call.
+    fn give_up_and_return(&self, b: &mut Builder<'_>, object: ValueId, leaves: &[HeldLeaf]) {
+        let values: Vec<ValueId> = leaves
+            .iter()
+            .map(|leaf| self.load(b, object, leaf))
+            .collect();
+        let tail = leaves.iter().rposition(|leaf| leaf.kind == CELL);
+        for (at, (leaf, &value)) in leaves.iter().zip(&values).enumerate() {
+            if Some(at) != tail {
+                self.claims_of(leaf).release(b, leaf.kind, value);
+            }
+        }
+        b.call(self.claims.naturals, &[object]);
+        let Some(tail) = tail else {
+            b.ret(&[]);
+            return;
+        };
+        let cell = b.convert(A, values[tail]);
+        let last = self.claims_of(&leaves[tail]).cells;
+        if let Some(counting) = self.claims.counting {
+            counting.give_and_return(b, cell, last);
+        } else {
+            b.call(last, &[cell]);
+            b.ret(&[]);
+        }
+    }
+
+    fn load(&self, b: &mut Builder<'_>, object: ValueId, leaf: &HeldLeaf) -> ValueId {
+        let at = self.cells.header.fields() + leaf.offset;
+        let at = Offset::Bytes(i32::try_from(at).expect("checked object layout"));
+        b.load(Width::Word, object, at)
+    }
+
+    /// What gives up the claim `leaf` holds.
+    fn claims_of(&self, leaf: &HeldLeaf) -> Claims {
+        Claims {
+            cells: leaf
+                .child
+                .map_or(self.claims.naturals, |child| self.by_family[child.index()]),
+            ..self.claims
+        }
+    }
+}
+
+/// The shapes of a case and the leaves their cells hold claims in.
+type Arm<'a> = (&'a [Which], &'a [HeldLeaf]);
+
+/// How a case of a release routine ends.
+#[derive(Clone, Copy)]
+enum Ending {
+    /// It frees the block and returns, its last cell leaf given up last.
+    Return,
+    /// It joins the other cases, which then free the block.
+    Join,
+}
+
+/// What the release routine read of a cell to choose its case.
+#[derive(Clone, Copy)]
+struct Read {
+    object: ValueId,
+    tag: Option<ValueId>,
+    variant: Option<ValueId>,
+}
+
+impl Read {
+    /// One where the cell is any of `which`: a run of tags is one
+    /// comparison.
+    fn is_one_of(self, b: &mut Builder<'_>, which: &[Which]) -> ValueId {
+        let tag = self
+            .tag
+            .expect("a cell of more than one case reads its tag");
+        let tags: Vec<u64> = which.iter().map(|w| u64::from(w.tag)).collect();
+        let run = tags.windows(2).all(|pair| pair[1] == pair[0] + 1);
+        if which.iter().all(|w| w.variant.is_none()) && run && tags.len() > 1 {
+            let low = number(b, tags[0]);
+            let above = b.binary(Binary::Sub, tag, low);
+            let count = number(b, u64::try_from(tags.len()).expect("a count fits"));
+            return b.compare(Relation::Less, above, count);
+        }
+        let mut each = which.iter().map(|&w| self.is(b, tag, w));
+        let first = each.next().expect("a case holds a shape");
+        let rest: Vec<ValueId> = each.collect();
+        rest.into_iter()
+            .fold(first, |either, is| b.binary(Binary::Or, either, is))
+    }
+
+    fn is(self, b: &mut Builder<'_>, tag: ValueId, which: Which) -> ValueId {
+        let expected = number(b, u64::from(which.tag));
+        let is = b.compare(Relation::Equal, tag, expected);
+        let Some(variant) = which.variant else {
+            return is;
+        };
+        let read = self.variant.expect("a shape with a variant reads it");
+        b.both(is, |b| {
+            let expected = number(b, variant);
+            b.compare(Relation::Equal, read, expected)
+        })
+    }
+}
