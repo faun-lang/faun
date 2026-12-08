@@ -67,6 +67,7 @@ mod builder;
 mod cell;
 mod claims;
 mod common;
+mod contract;
 mod counters;
 mod digits;
 #[cfg(any(test, feature = "test-support"))]
@@ -113,6 +114,7 @@ pub use accumulate::accumulate;
 pub use bounds::conversions_taking_nothing;
 pub use builder::Builder;
 pub use claims::{elide as elide_claims, place as place_claims};
+pub use contract::{Contract, Effects, Frequency, Passing};
 pub use counters::counters;
 pub use fit::{Budget, fit};
 pub use frame::{Alignment, FRAME_LIMIT, FrameLayout, Slot};
@@ -161,6 +163,8 @@ mod builder_tests;
 mod claims_tests;
 #[cfg(test)]
 mod common_tests;
+#[cfg(test)]
+mod contract_tests;
 #[cfg(test)]
 mod cost_tests;
 #[cfg(test)]

@@ -8,6 +8,7 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
+use super::contract::Effects;
 use super::{
     Binary, Class, DataId, Direction, Exit, Function, Op, Program, RegionId, Relation, ValueId,
 };
@@ -405,7 +406,7 @@ impl<'a> Count<'a> {
 
 fn has_effects(program: &Program, op: &Op) -> bool {
     match *op {
-        Op::Call { function, .. } => !program.function(function).inert,
+        Op::Call { function, .. } => program.function(function).contract.effects != Effects::Inert,
         Op::Block { block, .. } => block.writes(),
         Op::Store { .. }
         | Op::Keep { .. }

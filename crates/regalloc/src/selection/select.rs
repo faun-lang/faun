@@ -5,6 +5,7 @@
 //! forms an address.
 
 use barb::index::{Pool, Range};
+use faun_core::ir::Frequency;
 use faun_core::ir::natural::Run;
 use faun_core::ir::{
     Binary, Class, Direction, Exit, FrameLayout, FunctionId, Offset, Op as SourceOp, Program,
@@ -471,7 +472,7 @@ pub fn select<M: Machine>(source: &Program, machine: M) -> Result<Selection<M>, 
             stack_results: (function.returns.classes().len())
                 .saturating_sub(result_registers.len()),
             locals: selector.locals.bytes(),
-            cold: function.cold,
+            cold: function.contract.frequency == Frequency::Rare,
         });
         selector.region(owner_of(source_id), body, first, Flow::default())?;
     }
