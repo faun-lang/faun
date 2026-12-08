@@ -165,10 +165,14 @@ pub struct GraphicsInfo {
 
 impl GraphicsInfo {
     #[cfg(faun_native_window)]
-    pub fn with_vertices(mut self, binding: &VertexBufferDesc, attrs: &[VertexAttribute]) -> Self {
+    pub fn with_vertices(
+        mut self,
+        bindings: &[VertexBufferDesc],
+        attrs: &[VertexAttribute],
+    ) -> Self {
         self.input = VertexInput {
-            descriptions: ptr::from_ref(binding).cast(),
-            buffers: 1,
+            descriptions: bindings.as_ptr().cast(),
+            buffers: bindings.len() as u32,
             attributes: attrs.as_ptr().cast(),
             count: attrs.len() as u32,
         };

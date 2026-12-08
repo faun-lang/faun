@@ -1,6 +1,9 @@
 #version 450
 layout(location = 0) in vec2 texcoord;
 layout(location = 0) out vec4 pixel;
+#ifdef INSTANCED
+layout(location = 1) flat in vec4 instance_tint;
+#endif
 
 #ifdef INDIRECT
 layout(location = 1) flat in uint material_id;
@@ -29,6 +32,9 @@ void main() {
     vec3 color = sample_color() * table.factors[material_id].rgb;
 #else
     vec3 color = textureGrad(base_color, texcoord, dFdx(texcoord), dFdy(texcoord)).rgb * material.factor.rgb;
+#endif
+#ifdef INSTANCED
+    color *= instance_tint.rgb;
 #endif
     vec3 linear = clamp(color, 0.0, 1.0);
     vec3 display = mix(1.055 * pow(linear, vec3(1.0 / 2.4)) - 0.055, linear * 12.92,
