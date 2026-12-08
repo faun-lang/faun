@@ -6,6 +6,8 @@
 
 use barb::float::Operation;
 
+pub mod memory;
+
 use crate::ir::Class;
 
 /// One source parameter may require more than one machine argument.
@@ -236,7 +238,8 @@ impl Default for Routines {
 
 impl Routines {
     /// The routines that compiled code calls for itself: to end the program, and to
-    /// get memory.
+    /// get memory and give it back. [`crate::platform::memory`] says what each
+    /// memory routine promises.
     #[must_use]
     pub fn builtin() -> Self {
         let word = Parameter::Scalar(Class::Word);
@@ -252,7 +255,9 @@ impl Routines {
             // A target that owns its memory answers these two in its place.
             Routine::new("heap_start", &[], an_address),
             Routine::new("heap_bytes", &[], a_word),
-        ];
+        ]
+        .into_iter()
+        .chain(memory::MemoryRoutine::ALL.map(memory::MemoryRoutine::routine));
         #[cfg(test)]
         let contracts = contracts.into_iter().chain([
             // The unit tests' programs take their input from this.
