@@ -183,9 +183,64 @@ python3 -B probes/vulkan-cube/native-link/verify-instances.py
 Use X11 or Xvfb (at least 800×800) with ImageMagick's `import` for this
 pixel verifier. Physical Metal testing remains postponed.
 
+## Sixth slice: shadow maps
+
+From the root of the updated `spike/nogfx` checkout:
+
+```sh
+./probes/vulkan-cube/native-link/check-window.sh --shadow
+```
+
+It opens a real window with two colored boxes casting shadows on a backdrop.
+No asset download is needed. **Space** moves the light, **S** toggles the
+shadow for comparison, the arrows orbit, **+/-** zoom, **Home** resets the
+camera, and **Escape** closes. Pass a supported GLB after `--shadow` to use the
+same two-pass renderer with an imported model. For that mode the model casts
+shadows on itself; the demo backdrop is not added.
+
+On Apple Silicon, use Xcode Command Line Tools, the repository's Rust
+toolchain, and the SDL and shader tools:
+
+```sh
+brew install sdl3 pkgconf glslang spirv-cross
+```
+
+The launcher builds Faun if needed, compiles the shaders to MSL, and opens
+an SDL Metal window. The arm64 Faun viewer and Rust adapter object
+cross-build; shader translation preserves the sampler bindings. The Metal
+window and shadow runtime have not yet been tested on a physical Mac.
+
+Faun supplies a typed depth producer with its own pipeline, mesh list and
+light view, and supplies the color draws and camera view in the same call.
+A shadow pipeline cannot be passed to ordinary textured draws. The sampled
+attachment never escapes the frame, so there is no independent consumer
+call that could read an old or not-yet-written shadow map. The adapter
+preflights both pass lists, stores the light-camera depth, ends that pass,
+then binds base color at slot 0 and sampled depth at slot 1. There is no CPU
+readback or wait between passes. Each of the two frame slots owns a fixed
+1024×1024 D16 depth map, separate from swapchain-sized camera depth; the
+frame fence protects the map and its caster meshes. SDL is queried for
+combined sampler and depth-target support.
+
+This is one directional, hard-edged shadow, not a full lighting model. The
+probe uses one depth comparison with a fixed bias, opaque textured meshes,
+and no shadowed instancing yet.
+
+```sh
+./probes/vulkan-cube/native-link/check-window.sh --test-shadow
+```
+
+On software Vulkan, the off-center caster darkened the expected pixel
+for each of two light directions while the opposite and vertically
+mirrored pixels stayed lit. The test used two distinct shadow attachments
+with both frames uncollected, checked third-frame backpressure and a
+producer-only caster's retirement fence, and rejected its stale handle.
+The built-in demo and imported GLB were also verified in the actual
+X11 window, including orbit, light movement and the shadow toggle.
+
 ## Next renderer slices
 
-1. Exercise a shadow pass and a post-process through the same native API.
+1. Pass an offscreen color attachment into a full-screen post-process.
 2. Batch physical Vulkan and Metal checks and measure CPU preparation
    and GPU work separately.
 

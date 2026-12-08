@@ -3,8 +3,15 @@
 #include "camera.glsl"
 
 layout(location = 0) in vec3 position;
+#ifndef SHADOW_DEPTH
 layout(location = 1) in vec2 uv;
 layout(location = 0) out vec2 texcoord;
+#endif
+#ifdef SHADOWED
+layout(location = 1) out vec4 light_clip;
+layout(location = 2) flat out float shadow_enabled;
+layout(location = 3) out vec3 world_position;
+#endif
 #ifdef INSTANCED
 layout(location = 2) in vec4 row_x;
 layout(location = 3) in vec4 row_y;
@@ -20,6 +27,10 @@ layout(location = 1) flat out uint material_id;
 layout(set = 1, binding = 0, std140) uniform View {
     vec4 center_scale;
     vec4 angles_aspect;
+#ifdef SHADOWED
+    vec4 light_center_scale;
+    vec4 light_angles_aspect;
+#endif
 } view;
 
 void main() {
@@ -31,7 +42,14 @@ void main() {
     vec3 world = position;
 #endif
     gl_Position = project(world, view.center_scale, view.angles_aspect);
+#ifndef SHADOW_DEPTH
     texcoord = uv;
+#endif
+#ifdef SHADOWED
+    light_clip = project(world, view.light_center_scale, view.light_angles_aspect);
+    shadow_enabled = view.light_angles_aspect.w;
+    world_position = world;
+#endif
 #ifdef INDIRECT
     material_id = material;
 #endif

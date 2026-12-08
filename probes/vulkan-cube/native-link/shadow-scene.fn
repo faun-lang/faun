@@ -1,0 +1,37 @@
+package {uses: {common: "viewer-common"}}
+import common {float_bytes}
+export {demo}
+
+# A backdrop and two actual indexed boxes. The tall box is deliberately above
+# the midpoint so a mirrored depth lookup cannot pass the regression test.
+demo = {
+  meshes: [
+    panel(-1.0, -0.9, 1.0, 0.9),
+    box(-0.12, 0.30, 0.50, 0.12, 0.62, 0.65, 1),
+    box(0.44, -0.62, 0.20, 0.72, -0.29, 0.49, 2)
+  ],
+  materials: [material([0.54,0.64,0.75,1.0]), material([0.95,0.29,0.07,1.0]), material([0.05,0.62,0.52,1.0])],
+  images: [],
+  low: {x: -1.0, y: -0.9, z: 0.0},
+  high: {x: 1.0, y: 0.9, z: 0.65}
+}
+
+material(factor) -> {image: 0, s: 1, t: 1, mag: 9728, min: 9728, sided: True, factor}
+
+panel(x, y, a, b) -> {
+  vertices: [(x,y,0.0), (a,y,0.0), (a,b,0.0), (x,b,0.0)].flat_map(vertex),
+  indices: [0,1,2,0,2,3].flat_map(index),
+  material: 0
+}
+
+box(x, y, z, a, b, c, material) -> {
+  vertices: [(x,y,z), (a,y,z), (a,b,z), (x,b,z), (x,y,c), (a,y,c), (a,b,c), (x,b,c)].flat_map(vertex),
+  indices: [0,2,1,0,3,2,4,5,6,4,6,7,0,1,5,0,5,4,3,7,6,3,6,2,0,4,7,0,7,3,1,2,6,1,6,5].flat_map(index),
+  material
+}
+
+vertex((x, y, z)) -> [x,y,z,0.0,0.0].flat_map(float_bytes)
+index(n) -> (
+  (a,b) = U16.wrap(n).le_bytes()
+  [a,b]
+)

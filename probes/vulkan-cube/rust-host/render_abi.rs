@@ -8,6 +8,8 @@ pub const GRAPHICS_READ: u32 = 1 << 3;
 pub const UPLOAD: i32 = 0;
 #[cfg(faun_native_window)]
 pub const D32_FLOAT: i32 = 60;
+#[cfg(faun_native_window)]
+pub const D16_UNORM: i32 = 58;
 
 #[repr(C)]
 pub struct ShaderInfo {
@@ -190,6 +192,15 @@ impl GraphicsInfo {
     }
 
     #[cfg(faun_native_window)]
+    pub fn depth_only(self, format: i32) -> Self {
+        let mut info = self.with_depth();
+        info.targets.colors = ptr::null();
+        info.targets.count = 0;
+        info.targets.depth_format = format;
+        info
+    }
+
+    #[cfg(faun_native_window)]
     pub fn cull_back(mut self) -> Self {
         self.rasterizer.cull = 2; // BACK; default front is counter-clockwise
         self
@@ -285,6 +296,7 @@ pub struct SamplerInfo {
 
 #[cfg(faun_native_window)]
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct SampleBinding {
     pub texture: Handle,
     pub sampler: Handle,

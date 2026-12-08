@@ -8,7 +8,9 @@ export {Event, Frame, PixelSize, Mesh, Pipeline, Upload, open!, event!, pixels!,
   cancel_texture!, retire_texture!, sampler!, draw_textured!,
   Instance, Instances, InstanceUpload, FinishInstances, InstancedDraw,
   instanced_pipeline!, begin_instances!, append_instances!, finish_instances!,
-  cancel_instances!, retire_instances!, draw_instanced!}
+  cancel_instances!, retire_instances!, draw_instanced!,
+  DepthPipeline, ShadowPipeline, DepthPass, ShadowDraw,
+  shadow_depth_pipeline!, shadow_pipeline!, draw_shadowed!}
 
 Event = [Quiet, Closed, Resized, Redraw, Key(U32)]
 Frame = [Deferred, Presented(U64)]
@@ -293,3 +295,42 @@ instanced_bytes({draw, instances: Instances(id), first, count}) -> (
   material = draw_bytes(draw)?
   Ok(material.concat([id,first,count].flat_map(word_bytes)))
 )
+
+
+# The sampled depth belongs to this frame. A consumer cannot save a handle to
+# it, and supplying its producer is mandatory. The adapter records both passes
+# in order and fences the slot with the same serial as presentation.
+DepthPipeline : U32
+ShadowPipeline : U32
+DepthPass = {pipeline: DepthPipeline, meshes: List(Mesh), view: List(U8)}
+ShadowDraw = {pipeline: ShadowPipeline, mesh: Mesh, texture: Texture, sampler: Sampler, factor: List(F32)}
+
+shadow_depth_pipeline! : (Host, List(U8), List(U8)) -> Result(DepthPipeline, Str)
+shadow_depth_pipeline!(host, vertex, fragment) -> (
+  pipeline = make_pipeline!(host, 'I', vertex, fragment)?
+  Ok(as_depth(pipeline))
+)
+as_depth(Pipeline(id)) -> DepthPipeline(id)
+
+shadow_pipeline! : (Host, List(U8), List(U8), Bool) -> Result(ShadowPipeline, Str)
+shadow_pipeline!(host, vertex, fragment, cull) -> (
+  pipeline = make_pipeline!(host, cull.select('W', 'V'), vertex, fragment)?
+  Ok(as_shadow(pipeline))
+)
+as_shadow(Pipeline(id)) -> ShadowPipeline(id)
+
+draw_shadowed! : (Host, DepthPass, List(ShadowDraw), List(U8), U8, U8, U8) -> Result(Frame, Str)
+draw_shadowed!(_, depth, draws, view, _, _, _)
+  if depth.view.len() != 32 | view.len() != 32 |
+     depth.meshes.is_empty() | depth.meshes.len() > 16 |
+     draws.is_empty() | draws.len() > 16 -> Err("bad shadow frame")
+draw_shadowed!(host, {pipeline: DepthPipeline(producer), meshes, view: light}, draws, view, r, g, b) -> (
+  casters = meshes.flat_map(|Mesh(id)| word_bytes(id))
+  records = draws.try_map(shadow_draw_bytes)?
+  prefix = ['K',r,g,b, *word_bytes(producer)].concat(light)
+  value = send!(host, prefix.concat([U8.wrap(meshes.len()), *casters]).concat(view).concat(records.flat_map(|bytes| bytes)))?
+  Ok((value == 0).select(Deferred, Presented(value)))
+)
+
+shadow_draw_bytes({pipeline: ShadowPipeline(id), mesh, texture, sampler, factor}) ->
+  draw_bytes({pipeline: Pipeline(id), mesh, texture, sampler, factor})
