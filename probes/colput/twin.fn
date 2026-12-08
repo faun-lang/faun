@@ -1,0 +1,38 @@
+# `n` bodies, each two coordinates, a mass and a kind, stored as a list for
+# each field, `n` times one at a scattered place given another mass.
+package {}
+
+import std.host {Host}
+
+# A list for each field of a body.
+Bodies = {xs: List(U16), ys: List(U16), masses: List(U8), kinds: List(U8)}
+
+none : Bodies
+none = {xs: [], ys: [], masses: [], kinds: []}
+
+pushed : (Bodies, Nat) -> Bodies
+pushed({xs, ys, masses, kinds}, i) -> {
+  xs: xs.append(U16.of_nat(i * 7919 % 10000)),
+  ys: ys.append(U16.of_nat(i * 31 % 10000)),
+  masses: masses.append(U8.of_nat(1 + i * 7 % 100)),
+  kinds: kinds.append(U8.of_nat(i % 4)),
+}
+
+built : Nat -> Bodies
+built(n) -> List.range(n).fold(none, pushed)
+
+mixed : (Bodies, Nat) -> Nat
+mixed({xs, ys, masses, kinds}, sum) -> walked(xs, ys, masses, kinds, sum)
+
+walked : (List(U16), List(U16), List(U8), List(U8), Nat) -> Nat
+walked([x, *xs], [y, *ys], [mass, *masses], [kind, *kinds], sum) ->
+  walked(xs, ys, masses, kinds, (sum * 31 + x.to_nat() + y.to_nat() * mass.to_nat() + kind.to_nat()) % 65521)
+walked(_, _, _, _, sum) -> sum
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  bodies = List.range(n).fold(built(n), |bodies, j| {masses: bodies.masses.put(j * 7919 % n, U8.of_nat(1 + j % 50)), *bodies})
+  host.println!("${bodies.xs.len()} ${mixed(bodies, 0)}")
+  host.exit!(0)
+)

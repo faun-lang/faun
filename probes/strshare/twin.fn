@@ -1,0 +1,43 @@
+# One string of 64 letters appended `n` times to a block of bytes and its
+# offsets, which copies its bytes.
+package {}
+
+import std.host {Host}
+
+letter : (Nat, Nat) -> U8
+letter(seed, at) -> 'a' + U8.wrap((seed * 31 + at * 17) % 26)
+
+# Every word's bytes end to end, and where each starts: one more offset
+# than words, the last being where the bytes end.
+Words = {bytes: List(U8), offsets: List(U32)}
+
+none : Words
+none = {bytes: [], offsets: [0]}
+
+# `bytes` with a word of `length` letters after it.
+spelled : (List(U8), Nat, Nat) -> List(U8)
+spelled(bytes, length, seed) -> List.range(length).fold(bytes, |bytes, at| bytes.append(letter(seed, at)))
+
+count : Words -> Nat
+count(words) -> words.offsets.len() - 1
+
+mixed : (Words, Nat) -> Nat
+mixed({bytes, offsets}, sum) -> (
+  (_, sum) = offsets.drop(1).fold((0, sum), |(start, sum), offset| (
+    end = offset.to_nat()
+    (end, (sum * 31 + end - start + bytes.get(start).ok_or(0).to_nat()) % 65521)
+  ))
+  sum
+)
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  line = spelled([], 64, 7)
+  lines = List.range(n).fold(none, |{bytes, offsets}, _| (
+    bytes = bytes.concat(line)
+    {bytes, offsets: offsets.append(U32.of_nat(bytes.len()))}
+  ))
+  host.println!("${count(lines)} ${mixed(lines, 0)}")
+  host.exit!(0)
+)

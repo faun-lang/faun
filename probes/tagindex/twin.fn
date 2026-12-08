@@ -1,0 +1,73 @@
+# `n` events, each a tick, a key or a message with a sender and a text, stored
+# as a list of tags and a list for each case that has fields, and a list of
+# where each event is in its case's list, read `n` times at scattered places.
+package {}
+
+import std.host {Host}
+
+letter : (Nat, Nat) -> U8
+letter(seed, at) -> 'a' + U8.wrap((seed * 31 + at * 17) % 26)
+
+size : Nat -> Nat
+size(i) -> 3 + i * 7 % 10
+
+# `end` is where a message's text ends among the letters of every message.
+Message = {from: U32, end: U32}
+
+# Each event's case in `tags`: 0 a tick, 1 a key, 2 a message. A list for
+# each case that has fields, in the order the events came.
+# `slots` says where in its case's list each event is, so that one can be
+# read without walking to it.
+Events = {tags: List(U8), keys: List(U8), messages: List(Message), letters: List(U8), slots: List(U32)}
+
+none : Events
+none = {tags: [], keys: [], messages: [], letters: [], slots: []}
+
+# `bytes` with a text of `length` letters after it.
+spelled : (List(U8), Nat, Nat) -> List(U8)
+spelled(bytes, length, seed) -> List.range(length).fold(bytes, |bytes, at| bytes.append(letter(seed, at)))
+
+# Half are ticks, three in eight keys and one in eight a message.
+pushed : (Events, Nat) -> Events
+pushed({tags, keys, messages, letters, slots}, i) -> i % 8 is (
+  0..3 then {tags: tags.append(0), keys, messages, letters, slots: slots.append(U32.of_nat(0))}
+  4..6 then {tags: tags.append(1), keys: keys.append(letter(i, 1)), messages, letters, slots: slots.append(U32.of_nat(keys.len()))}
+  _ then (
+    letters = spelled(letters, size(i), i)
+    message = {from: U32.of_nat(i * 7919 % 100000), end: U32.of_nat(letters.len())}
+    {tags: tags.append(2), keys, messages: messages.append(message), letters, slots: slots.append(U32.of_nat(messages.len()))}
+  )
+)
+
+built : Nat -> Events
+built(n) -> List.range(n).fold(none, pushed)
+
+# Where the text of message `at` starts.
+start : (List(Message), Nat) -> Nat
+start(_, 0) -> 0
+start(messages, at) -> messages.get(at - 1).map_ok(.end.to_nat()).ok_or(0)
+
+weight_at : (Events, Nat) -> Nat
+weight_at({tags, keys, messages, letters, slots}, i) -> (
+  at = slots.get(i).ok_or(0).to_nat()
+  tags.get(i).ok_or(0) is (
+    0 then 1
+    1 then keys.get(at).ok_or(0).to_nat()
+    _ then (
+      first = start(messages, at)
+      messages.get(at).map_ok(|{from, end}| from.to_nat() + end.to_nat() - first).ok_or(0) + letters.get(first).ok_or(0).to_nat()
+    )
+  )
+)
+
+mixed : (Events, Nat) -> Nat
+mixed(events, sum) -> List.range(events.tags.len()).fold(sum, |sum, i| (sum * 31 + weight_at(events, i)) % 65521)
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  events = built(n)
+  total = List.range(n).fold(0, |sum, i| (sum * 31 + weight_at(events, i * 7919 % n)) % 65521)
+  host.println!("${events.tags.len()} ${mixed(events, total)}")
+  host.exit!(0)
+)

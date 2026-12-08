@@ -1,0 +1,32 @@
+# `n` rows of 0 to 15 numbers in a list of lists, a row read `n` times at
+# scattered places with `get`.
+package {}
+
+import std.host {Host}
+
+width : Nat -> Nat
+width(i) -> i * 7 % 16
+
+cell : (Nat, Nat) -> Nat
+cell(i, at) -> (i * 31 + at * 7919) % 100000
+
+row : Nat -> List(Nat)
+row(i) -> List.range(width(i)).map(|at| cell(i, at))
+
+built : Nat -> List(List(Nat))
+built(n) -> List.range(n).fold([], |rows, i| rows.append(row(i)))
+
+weight : List(Nat) -> Nat
+weight(row) -> row.fold(row.len(), |sum, value| (sum * 7 + value) % 65521)
+
+mixed : (List(List(Nat)), Nat) -> Nat
+mixed(rows, sum) -> rows.fold(sum, |sum, row| (sum * 31 + weight(row)) % 65521)
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  rows = built(n)
+  total = List.range(n).fold(0, |sum, i| (sum * 31 + weight(rows.get(i * 7919 % n).ok_or([]))) % 65521)
+  host.println!("${rows.len()} ${mixed(rows, total)}")
+  host.exit!(0)
+)
