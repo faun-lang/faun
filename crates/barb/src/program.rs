@@ -254,6 +254,11 @@ impl Program {
         if let Some(split) = super::instances::split(&program, assumed) {
             program = split;
         }
+        // No list is yet laid out as a block and offsets, so none is checked.
+        let dense = super::replaced::DenseLists::none();
+        if let Err(error) = super::validate::replaces_none_dense(&program, &dense) {
+            panic!("the optimizer replaced an element of a dense list: {error}");
+        }
         let facts = program.assuming(assumed);
         super::Optimized::new(program, facts)
     }

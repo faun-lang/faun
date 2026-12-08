@@ -9,6 +9,7 @@
 //! found again, so a pass that deletes the last replace changes nothing.
 
 use super::SequenceOperation;
+use super::index::BitSet;
 use super::model::{Expr, FnId, Symbol, TypeId};
 use super::program::Program;
 use super::walk::within;
@@ -83,4 +84,33 @@ pub(super) fn replaces(program: &Program) -> Vec<ReplaceCall> {
         }
     }
     calls
+}
+
+/// The list types laid out as one block of elements and a buffer of
+/// offsets, which nothing may replace an element of.
+#[derive(Clone, Debug)]
+pub(crate) struct DenseLists(Option<BitSet<TypeId>>);
+
+impl DenseLists {
+    /// No list is laid out densely.
+    pub(crate) const fn none() -> Self {
+        Self(None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of(program: &Program, types: &[TypeId]) -> Self {
+        let mut dense = BitSet::new(program.types().len());
+        for &ty in types {
+            dense.insert(ty);
+        }
+        Self(Some(dense))
+    }
+
+    pub(super) const fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
+    pub(super) fn contains(&self, ty: TypeId) -> bool {
+        self.0.as_ref().is_some_and(|dense| dense.contains(ty))
+    }
 }

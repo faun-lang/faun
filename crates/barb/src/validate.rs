@@ -98,6 +98,37 @@ pub(crate) fn validate(program: &Program) -> Result<(), ValidationError> {
     Ok(())
 }
 
+/// Reject a call replacing an element of a list laid out as a block and
+/// offsets: such a list has no element of its own to write over.
+///
+/// # Errors
+///
+/// Names the first definition calling such a replace.
+pub(crate) fn replaces_none_dense(
+    program: &Program,
+    dense: &super::replaced::DenseLists,
+) -> Result<(), ValidationError> {
+    if dense.is_empty() {
+        return Ok(());
+    }
+    let call = super::replaced::replaces(program)
+        .into_iter()
+        .find(|call| dense.contains(call.list));
+    let Some(call) = call else {
+        return Ok(());
+    };
+    let name = |id: FnId| program.name(program.function(id).name);
+    Err(ValidationError::of_function(
+        format!(
+            "`{}` replaces an element of `{}` through `{}`, but that list is laid out as a block and offsets",
+            name(call.caller),
+            program.name(program.type_(call.list).name),
+            name(call.through),
+        ),
+        call.caller,
+    ))
+}
+
 /// Every term of one body: what it reads, and how much of it.
 fn shaped(program: &Program, name: &str, body: Body, level: u32) -> Result<(), String> {
     let mut level = level;

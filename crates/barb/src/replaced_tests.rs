@@ -1,5 +1,6 @@
 use super::fixture::{Library, enter};
-use super::replaced::mark;
+use super::replaced::{DenseLists, mark};
+use super::validate::replaces_none_dense;
 use super::{FnId, Program, Replaced, TypeId, constructor};
 
 /// A list of naturals and the walk writing `value` over the element `at`
@@ -149,4 +150,39 @@ fn keeps_a_replace_on_a_copy_of_a_type() {
         replacer(program, program.type_(copy).replaced),
         Some(["bump", "List.put"])
     );
+}
+
+#[test]
+fn rejects_a_replace_of_a_dense_list() {
+    let mut lists = lists();
+    let put = lists.put;
+    let bump = calling(&mut lists, "bump", put);
+    enter(&mut lists.program, &[bump]);
+    let program = &lists.program;
+    assert!(replaces_none_dense(program, &DenseLists::none()).is_ok());
+    let rejected = replaces_none_dense(program, &DenseLists::of(program, &[lists.list]))
+        .expect_err("a dense list is replaced");
+    assert_eq!(rejected.function, Some(bump));
+    assert!(
+        rejected
+            .message
+            .contains("`bump` replaces an element of `List`")
+    );
+}
+
+/// A replace of another list than the dense one is no fault.
+#[test]
+fn accepts_a_dense_list_nothing_replaces() {
+    let mut lists = lists();
+    let nat = lists.nat;
+    let other = lists.program.declare_type("Other");
+    lists.program.define_type(
+        other,
+        &[constructor("Nil", &[]), constructor("Cons", &[nat, other])],
+    );
+    let put = lists.put;
+    let bump = calling(&mut lists, "bump", put);
+    enter(&mut lists.program, &[bump]);
+    let program = &lists.program;
+    assert!(replaces_none_dense(program, &DenseLists::of(program, &[other])).is_ok());
 }
