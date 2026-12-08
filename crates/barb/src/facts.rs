@@ -196,9 +196,17 @@ pub struct Facts {
     trees: Vec<super::TreeRole>,
     comparisons: Vec<Option<super::FloatComparison>>,
     pure: Vec<bool>,
+    prefixes: Vec<bool>,
 }
 
 impl Facts {
+    /// Whether the function, of two sequences, returns the same with their
+    /// common first elements dropped: see `prefix.rs`.
+    #[must_use]
+    pub fn skips_common_prefix(&self, id: FnId) -> bool {
+        self.prefixes.get(id.index()).copied().unwrap_or(false)
+    }
+
     /// Whether the function reaches no observable bodyless call.
     #[must_use]
     pub fn pure(&self, id: FnId) -> bool {
@@ -353,6 +361,7 @@ pub(super) fn analyze(
     let pure = super::calls::pure(program, &recognised);
     let comparisons = super::float_compare::analyze(program, &recognised.operations);
     let trees = super::tree::analyze(program, &recognised);
+    let prefixes = super::prefix::analyze(program, &recognised.operations);
     Facts {
         recognised,
         ranges,
@@ -360,5 +369,6 @@ pub(super) fn analyze(
         trees,
         comparisons,
         pure,
+        prefixes,
     }
 }

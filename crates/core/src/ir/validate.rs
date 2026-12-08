@@ -321,7 +321,8 @@ impl References<'_> {
             | Op::BufferMove { operands, shape }
             | Op::BufferPrepend { operands, shape }
             | Op::BufferExtend { operands, shape }
-            | Op::BufferReserve { operands, shape } => {
+            | Op::BufferReserve { operands, shape }
+            | Op::BufferDifference { operands, shape } => {
                 reference(&p.shapes, shape, "shape")?;
                 self.values(operands)?;
             }
@@ -690,6 +691,18 @@ impl Checker<'_> {
                 self.require_object(buffer, Class::is_buffer)?;
                 self.length(start)?;
                 self.results(results, &[Class::Address])?;
+            }
+            Op::BufferDifference { operands, .. } => {
+                let operands = self.program.values(operands);
+                let &[left, left_start, right, right_start, count] = operands else {
+                    return Err("a difference names two runs and a count".into());
+                };
+                self.require_object(left, Class::is_buffer)?;
+                self.require_object(right, Class::is_buffer)?;
+                for length in [left_start, right_start, count] {
+                    self.length(length)?;
+                }
+                self.results(results, &[Class::Word])?;
             }
             Op::Keep { value } => {
                 if self.read(value)?.is_frame() {

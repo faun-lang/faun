@@ -757,6 +757,7 @@ const fn is_buffer_read_barrier(op: Op) -> bool {
             | Op::CellField { .. }
             | Op::BufferAt { .. }
             | Op::BufferField { .. }
+            | Op::BufferDifference { .. }
             | Op::Keep { .. }
             | Op::Binary { .. }
             | Op::Compare { .. }

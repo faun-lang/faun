@@ -1091,6 +1091,18 @@ impl<H: Host> Machine<'_, H> {
             }
             Op::Known(id) => self.known(id),
             Op::BufferAt { .. } => return Err(invalid("a buffer's address before layout")),
+            Op::BufferDifference { operands, .. } => {
+                let o = self.ids(operands)?.to_vec();
+                let run = |buffer, start| Sequence {
+                    buffer,
+                    start,
+                    len: o[4],
+                };
+                let left = self.elements(run(o[0], o[1]))?;
+                let right = self.elements(run(o[2], o[3]))?;
+                let same = left.iter().zip(right).take_while(|(l, r)| l == r).count();
+                Number::from(same)
+            }
             Op::Keep { .. } | Op::Claim { .. } | Op::Release { .. } => {
                 return self.bind(results, &[]);
             }

@@ -823,6 +823,35 @@ impl Pass<'_> {
         vec![buffer, front]
     }
 
+    /// The first of `count` element pairs of two runs whose bytes differ, as
+    /// a block comparison of their bytes and that byte's element.
+    fn difference(
+        &self,
+        b: &mut Builder,
+        runs: [BufferPosition; 2],
+        count: ValueId,
+        shape: ShapeId,
+    ) -> ValueId {
+        let sequences = self
+            .sequences
+            .as_ref()
+            .expect("buffer helpers were requested");
+        let packed = self.shapes.packed(shape);
+        let [left, right] = runs
+            .map(|BufferPosition { buffer, start }| sequences.element(b, buffer, packed, start));
+        let size = b.constant(Class::Word, packed.size);
+        let bytes = b.binary(Binary::Mul, count, size);
+        let block = crate::ir::block::Block::new(crate::ir::block::BlockKind::Difference);
+        let byte = b
+            .block(block, &[left, right, bytes])
+            .expect("a difference returns an index");
+        match packed.size {
+            0 => count,
+            1 => byte,
+            _ => b.binary(Binary::Div, byte, size),
+        }
+    }
+
     /// Read one leaf of element `start` of a buffer, holding a claim to it.
     fn buffer_field(
         &self,
@@ -1443,6 +1472,13 @@ impl Pass<'_> {
                     .as_ref()
                     .expect("buffer helpers were requested")
                     .element(b, v(buffer), self.shapes.packed(shape), start)
+            }
+            Op::BufferDifference { operands, shape } => {
+                let operands = self.source.values(operands);
+                let runs = [0, 2]
+                    .map(|at| BufferPosition::new(v(operands[at]), word(b, v(operands[at + 1]))));
+                let count = word(b, v(operands[4]));
+                self.difference(b, runs, count, shape)
             }
             // What it holds is released after it, as after any last use.
             Op::Keep { .. } => return Vec::new(),

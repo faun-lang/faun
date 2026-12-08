@@ -435,6 +435,11 @@ impl<'a> Printer<'a> {
                 self.arguments(program.values(operands)),
                 shape.index()
             ),
+            Op::BufferDifference { operands, shape } => format!(
+                "buffer_difference {} of s{}",
+                self.arguments(program.values(operands)),
+                shape.index()
+            ),
             Op::BufferRoom { count, shape } => {
                 format!("buffer_room {} of s{}", self.value(count), shape.index())
             }

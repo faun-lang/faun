@@ -1109,6 +1109,15 @@ impl Split {
                 let split = split(b, shape)?.shape;
                 vec![b.buffer_at(BufferPosition::new(v(buffer), v(start)), split)]
             }
+            Op::BufferDifference { operands, shape } => {
+                let split = split(b, shape)?.shape;
+                let o = rebuild.args(operands);
+                let runs = [
+                    BufferPosition::new(o[0], o[1]),
+                    BufferPosition::new(o[2], o[3]),
+                ];
+                vec![b.buffer_difference(runs, o[4], split)]
+            }
             _ => return None,
         })
     }

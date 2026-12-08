@@ -48,6 +48,7 @@ mod octagon;
 mod once;
 mod optimize;
 mod packs;
+mod prefix;
 mod pretty;
 mod program;
 mod ranges;

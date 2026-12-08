@@ -1068,7 +1068,8 @@ impl Lowering<'_> {
         params: &[ValueId],
     ) -> Vec<Option<LoweredValue>> {
         let mut taken = params.iter().copied();
-        self.barb
+        let mut locals: Vec<_> = self
+            .barb
             .params(id)
             .iter()
             .zip(self.facts.parameter_bounds(id))
@@ -1084,7 +1085,48 @@ impl Lowering<'_> {
                     self.known_length(b, LoweredValue::of(carried, &values), *bounds)
                 })
             })
-            .collect()
+            .collect();
+        if self.facts.skips_common_prefix(id) {
+            self.skip_common_prefix(b, self.barb.params(id)[0], &mut locals);
+        }
+        locals
+    }
+
+    /// Two sequence parameters with their common first elements dropped,
+    /// found by a block comparison of their elements.
+    fn skip_common_prefix(
+        &self,
+        b: &mut super::Builder,
+        ty: barb::TypeId,
+        locals: &mut [Option<LoweredValue>],
+    ) {
+        let [Some(left), Some(right)] = locals else {
+            return;
+        };
+        let (&[left_buffer, left_start, left_len], &[right_buffer, right_start, right_len]) =
+            (left.values(), right.values())
+        else {
+            return;
+        };
+        let shape = self.sequence_shape(b, ty);
+        let longer = b.binary_at(Class::Word, Binary::Monus, left_len, right_len);
+        let count = b.binary_at(Class::Word, Binary::Sub, left_len, longer);
+        let runs = [
+            BufferPosition::new(left_buffer, left_start),
+            BufferPosition::new(right_buffer, right_start),
+        ];
+        let same = b.buffer_difference(runs, count, shape);
+        for (sequence, [buffer, start, len]) in [
+            (left, [left_buffer, left_start, left_len]),
+            (right, [right_buffer, right_start, right_len]),
+        ] {
+            let later = b.binary(Binary::Add, start, same);
+            let rest = b.binary_at(Class::Word, Binary::Sub, len, same);
+            *sequence = LoweredValue::Flat {
+                leaves: sequence.leaves(),
+                values: [buffer, later, rest].as_slice().into(),
+            };
+        }
     }
 
     fn body(

@@ -1033,6 +1033,7 @@ impl Lowering<'_> {
             | Op::BufferReserve { .. }
             | Op::BufferRoom { .. }
             | Op::BufferAt { .. }
+            | Op::BufferDifference { .. }
             | Op::Keep { .. }
             | Op::Claim { .. }
             | Op::Release { .. }

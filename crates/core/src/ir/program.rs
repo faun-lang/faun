@@ -368,6 +368,9 @@ impl Program {
             | Op::BufferReserve {
                 operands: fields, ..
             }
+            | Op::BufferDifference {
+                operands: fields, ..
+            }
             | Op::Call { args: fields, .. }
             | Op::Block {
                 operands: fields, ..
