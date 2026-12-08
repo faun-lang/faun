@@ -105,15 +105,16 @@ fn lowered(program: Program, target: &Target) -> Optimized {
 /// 12. Bindings a match's answer waits behind sunk into the arms of the
 ///     match taking it apart.
 /// 13. Simplification, including constant evaluation and identities.
-/// 14. Lists read only by position and length never built.
-/// 15. Constructions passed only to a definition that takes them apart
+/// 14. Lists built from nothing and put after another built at its end.
+/// 15. Lists read only by position and length never built.
+/// 16. Constructions passed only to a definition that takes them apart
 ///     passed as their fields.
-/// 16. Specialization for known arguments, resimplifying changed
+/// 17. Specialization for known arguments, resimplifying changed
 ///     definitions.
-/// 17. Parameters nothing reads passed the caller's own in place of what
+/// 18. Parameters nothing reads passed the caller's own in place of what
 ///     was evaluated for them.
-/// 18. Reachability sweep.
-/// 19. Effect-safe cleanup.
+/// 19. Reachability sweep.
+/// 20. Effect-safe cleanup.
 ///
 /// Recognized induction equations are left intact. Cleanup removes aliases
 /// and unused pure bindings while preserving observable calls. Inlining and
@@ -139,6 +140,7 @@ pub(crate) fn schedule(program: &mut Program) {
     super::inplace::in_place(program);
     super::sink::sink(program);
     super::normalize::simplify(program);
+    super::seed::seed(program);
     super::indexed::positions(program);
     super::unbuilt::constructions(program);
     super::specialize::specialize(program);

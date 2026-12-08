@@ -150,10 +150,10 @@ fn list_returned_is_not_copied() {
     );
 }
 
-/// `squares` builds its list by appending, so joined to `out` it could
-/// append to `out` and build no list of its own.
+/// `squares` builds its list by appending, so joined to `out` it appends
+/// to `out` and builds no list of its own.
 #[test]
-fn gap_list_joined_to_another_is_built_at_its_end() {
+fn list_joined_to_another_is_built_at_its_end() {
     let cost = StepCost::of(
         "
         squares : (U8, Nat) -> List(U8)
@@ -169,7 +169,78 @@ fn gap_list_joined_to_another_is_built_at_its_end() {
         ",
     );
     assert_eq!(cost.printed(), "128248");
-    assert_gap(cost.calls_to("seq.copy") == 0, &cost);
+    assert_eq!(cost.calls_to("seq.copy"), 0, "{cost:?}");
+}
+
+/// `squares` is pushed after one element, so it starts from that element:
+/// built apart, its six bytes were stored a second time, 93 bytes a step.
+#[test]
+fn list_pushed_after_an_element_is_built_after_it() {
+    let cost = StepCost::of(
+        "
+        squares : (U8, Nat) -> List(U8)
+        squares(_, 0) -> []
+        squares(from, left) -> [from * from, *squares(from + 1, left - 1)]
+
+        step : (Nat, Nat) -> Nat
+        step(sum, 0) -> sum
+        step(sum, left) -> (
+          row = [U8.wrap(left), *squares(U8.wrap(left), 6)]
+          step(sum + row.get(left % 7).ok_or(0).to_nat(), left - 1)
+        )
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> step(0, input.stdin.len()).to_str()
+        ",
+    );
+    assert_eq!(cost.printed(), "21074");
+    assert_eq!(cost.stored_bytes(), 88 * STEPS, "{cost:?}");
+}
+
+/// The list `squares` built is read again after the join, so it stays a
+/// list of its own and is copied to the end of `out`.
+#[test]
+fn list_joined_and_read_again_is_built_apart() {
+    let cost = StepCost::of(
+        "
+        squares : (U8, Nat) -> List(U8)
+        squares(_, 0) -> []
+        squares(from, left) -> [from * from, *squares(from + 1, left - 1)]
+
+        join : (List(U8), Nat) -> List(U8)
+        join(out, 0) -> out
+        join(out, left) -> (
+          row = squares(U8.wrap(left), 6)
+          join(out.concat(row).append(row.get(left % 6).ok_or(0)), left - 1)
+        )
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> join([], input.stdin.len()).fold(0, |sum, byte| sum + byte.to_nat()).to_str()
+        ",
+    );
+    assert!(cost.calls_to("seq.copy") >= STEPS, "{cost:?}");
+}
+
+/// A step adds one word to the text, and a word split from the text is a
+/// part of it: no buffer is built for a word.
+#[test]
+fn word_split_from_a_text_is_a_part_of_it() {
+    let cost = StepCost::of(
+        "
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          text = Str.from_ascii(input.stdin.flat_map(|_| ['o', 'n', 'e', ' '])).ok_or(\"\")
+          text.split(\" \").fold(0, |sum, word| sum + word.len()).to_str()
+        )
+        ",
+    );
+    assert_eq!(cost.printed(), "600");
+    assert_eq!(
+        cost.calls_to("seq.copy") + cost.calls_to("seq.own"),
+        0,
+        "{cost:?}"
+    );
+    assert!(cost.allocations() < STEPS / 4, "{cost:?}");
 }
 
 /// The four steps are the same every time round, so the list of them

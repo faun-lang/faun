@@ -1,0 +1,21 @@
+# `n` runs of six squares, each built as a list and joined to the lists
+# before it.
+package {}
+
+import std.host {Host}
+
+squares : (U8, Nat) -> List(U8)
+squares(_, 0) -> []
+squares(from, left) -> [from * from, *squares(from + 1, left - 1)]
+
+joined : (List(U8), Nat) -> List(U8)
+joined(out, 0) -> out
+joined(out, left) -> joined(out.concat(squares(U8.wrap(left), 6)), left - 1)
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  all = joined([], n)
+  host.println!("${all.fold(0, |sum, byte| (sum * 31 + byte.to_nat()) % 65521)} ${all.len()}")
+  host.exit!(0)
+)
