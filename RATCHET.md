@@ -21,7 +21,7 @@ The ratchet is a benchmark suite for the compiler: the frontend, Barb, the backe
 | size    | image bytes             | module bytes   | image bytes   |
 | compile | compiler's instructions | the same       | the same      |
 
-A 6502 program too large for the machine counts by where its image would end. Each target measures at its own input size, in `eval/ratchet.py`'s table or a probe's `sizes`. `just eval --time CPU` also times the x86-64 images, pinned to that CPU, since instructions are not seconds.
+A 6502 program too large for the machine counts by where its image would end. An x86-64 program may write to at most 256 MiB, its heap and private writable mappings (`RLIMIT_DATA`); address space it reserves without access does not count, so a heap may reserve far ahead. Each target measures at its own input size, in `eval/ratchet.py`'s table or a probe's `sizes`. `just eval --time CPU` also times the x86-64 images, pinned to that CPU, since instructions are not seconds.
 
 With Valgrind and `prlimit` on PATH, the JSON report also gives
 `estimated_cycles` for the suite's x86-64 Faun images. Use

@@ -74,7 +74,7 @@ def estimate(valgrind, image, arguments, stdin, expected, seconds):
     output = image.with_suffix(".sim-out")
     command = [
         shutil.which("prlimit"),
-        "--as=2147483648",
+        "--data=2147483648",
         "--",
         valgrind,
         "--tool=callgrind",
