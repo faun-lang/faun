@@ -99,7 +99,9 @@ impl Lowering<'_> {
                     match class {
                         Class::Buffer(ty) => b.buffer_empty(ty, empty),
                         Class::Cell(ty) => b.cell(ty, 0, empty, &[]),
-                        _ => b.constant(class, 0),
+                        // A field this constructor lacks is a number of its
+                        // class all the same, since packing reads it.
+                        _ => b.constant(class, class.facts().map_or(0, |bounds| bounds.low)),
                     }
                 })
             })
