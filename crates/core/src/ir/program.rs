@@ -44,6 +44,8 @@ pub struct Program {
     pub(super) convertible: rustc_hash::FxHashMap<ValueId, Convertible>,
     /// Where the allocator keeps its blocks, for a test to read after a run.
     pub(super) kept_heap: Option<super::natural::KeptHeap>,
+    /// What `emit` reports of each list of sequences.
+    pub(super) list_layouts: std::rc::Rc<[super::list_layout::ListLayout]>,
 }
 
 #[derive(Clone, Copy, Debug)]
