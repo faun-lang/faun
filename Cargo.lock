@@ -408,6 +408,7 @@ dependencies = [
  "faun-frontend",
  "faun-regalloc",
  "faun-x86-64",
+ "num-bigint",
 ]
 
 [[package]]
