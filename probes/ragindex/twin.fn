@@ -1,0 +1,60 @@
+# `n` rows of 0 to 15 numbers stored as one list of the numbers and a list of
+# where each row starts, a row read `n` times at scattered places through two
+# offsets.
+package {}
+
+import std.host {Host}
+
+width : Nat -> Nat
+width(i) -> i * 7 % 16
+
+cell : (Nat, Nat) -> Nat
+cell(i, at) -> (i * 31 + at * 7919) % 100000
+
+# Every row's numbers end to end, and where each row starts: one more
+# offset than rows, the last being where the numbers end.
+Table = {cells: List(U32), offsets: List(U32)}
+
+count : Table -> Nat
+count(table) -> table.offsets.len() - 1
+
+none : Table
+none = {cells: [], offsets: [0]}
+
+pushed : (Table, Nat) -> Table
+pushed({cells, offsets}, i) -> (
+  cells = List.range(width(i)).fold(cells, |cells, at| cells.append(U32.of_nat(cell(i, at))))
+  {cells, offsets: offsets.append(U32.of_nat(cells.len()))}
+)
+
+built : Nat -> Table
+built(n) -> List.range(n).fold(none, pushed)
+
+# The numbers from `start` up to `end`, folded as a row's are.
+weight : (List(U32), Nat, Nat) -> Nat
+weight(cells, start, end) -> cells.drop(start).take(end - start).fold(end - start, |sum, value| (sum * 7 + value.to_nat()) % 65521)
+
+mixed : (Table, Nat) -> Nat
+mixed({cells, offsets}, sum) -> (
+  (_, sum) = offsets.drop(1).fold((0, sum), |(start, sum), offset| (
+    end = offset.to_nat()
+    (end, (sum * 31 + weight(cells, start, end)) % 65521)
+  ))
+  sum
+)
+
+# Where row `i` starts and ends.
+span : (Table, Nat) -> (Nat, Nat)
+span(table, i) -> (table.offsets.get(i).ok_or(0).to_nat(), table.offsets.get(i + 1).ok_or(0).to_nat())
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  table = built(n)
+  total = List.range(n).fold(0, |sum, i| (
+    (start, end) = span(table, i * 7919 % n)
+    (sum * 31 + weight(table.cells, start, end)) % 65521
+  ))
+  host.println!("${count(table)} ${mixed(table, total)}")
+  host.exit!(0)
+)
