@@ -1,0 +1,52 @@
+# A value the compiler proves is zero from a list's length, a position in
+# it or a function that returns nothing else, where a program reads one:
+# printed, in arithmetic, compared, returned, as each of eighteen arguments,
+# the even ones in one call and the odd ones in the other, and as what a
+# list, a record, a tuple and a tagged value contain.
+
+import std.host {Host}
+
+Shape = [Empty, Sized(Nat)]
+
+weigh : (Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat) -> Nat
+weigh(turns, a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r) ->
+  if turns == 0 then a + 2 * c + 3 * e + 4 * g + 5 * i + 6 * k + 7 * m + 8 * o + 9 * q
+  else 1 + weigh(turns - 1, r, a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q)
+
+none : Nat -> Nat
+none(n) -> [n].drop(1).len()
+
+nothing : (Nat, Bool) -> Nat
+nothing(0, flag) -> 0
+nothing(k, flag) -> 0
+
+size : Shape -> Nat
+size(Empty) -> 1
+size(Sized(n)) -> n
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  z = [n].drop(1).len()
+  host.println!("${z}")
+  host.println!("${z + 1} ${z * n} ${n - z} ${z + z}")
+  host.println!(if z == 0 then "zero" else "not zero")
+  host.println!(if z < n then "below" else "not below")
+  host.println!("${none(n)} ${none(n) + n}")
+  host.println!("${weigh(n, z, n, z, n, z, n, z, n, z, n, z, n, z, n, z, n, z, n)}")
+  host.println!("${weigh(n, n, z, n, z, n, z, n, z, n, z, n, z, n, z, n, z, n, z)}")
+  host.println!("${[].find_index(|x| n == 3).ok_or(0)} ${[n].drop(1).find_index(|x| x == 3).ok_or(0)}")
+  list = [z, n, z]
+  host.println!("${list} ${list.len()} ${list.get(2).ok_or(9)} ${list == [0, n, 0]}")
+  helped = [nothing(List.range(n).get(0).ok_or(0), False)]
+  host.println!("${helped} ${helped.len()} ${helped.get(0).ok_or(9)} ${helped == [0]}")
+  record = {width: z, height: n}
+  same = record == {width: 0, height: n}
+  host.println!("${record.width} ${record.height} ${same}")
+  pair = (z, nothing(n, True))
+  (first, second) = pair
+  host.println!("${first} ${second} ${pair == (0, 0)}")
+  shape = if n > 3 then Sized(z) else Empty
+  host.println!("${size(shape)} ${size(Sized(nothing(n, False)))}")
+  host.exit!(0)
+)

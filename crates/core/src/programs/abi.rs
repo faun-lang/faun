@@ -1,6 +1,6 @@
 //! Valid multivalue IR fixtures: target ABI limits are not language limits.
 
-use crate::ir::{Binary, Class, Program, Relation};
+use crate::ir::{Binary, Class, FunctionId, Program, Relation};
 
 /// A runtime call which checks every argument and result, returning zero.
 ///
@@ -62,6 +62,93 @@ pub fn function(params: usize, returns: usize) -> Program {
         b.ret(&[difference]);
     });
     program
+}
+
+const ZERO_WIDTH: Class = Class::fixed(0);
+const WEIGHED: usize = 18;
+
+/// Calls passing a value of no bits in each position among eighteen, and
+/// returning one, each read as a word. Returns the number of failures.
+#[must_use]
+pub fn zero_width_arguments() -> Program {
+    let (mut program, main) = Program::new("main");
+    let spoil = program.declare("spoil", &[Class::Word; WEIGHED], &[Class::Word]);
+    program.define(spoil, |b, args| {
+        let sum = args[1..]
+            .iter()
+            .fold(args[0], |sum, &arg| b.binary(Binary::Add, sum, arg));
+        b.ret(&[sum]);
+    });
+    let weigh = [("weigh_even", 0), ("weigh_odd", 1)].map(|(name, zero_parity)| Weigh {
+        function: weigh(&mut program, name, zero_parity, spoil),
+        zero_parity,
+    });
+    let check = program.declare("check", &[Class::Word], &[Class::Word]);
+    program.define(check, |b, args| {
+        let zero = b.convert(ZERO_WIDTH, args[0]);
+        let one = b.constant(Class::Word, 1);
+        let mut failures = b.constant(Class::Word, 2);
+        // Eighteen nines from `spoil`, then the weights of the word positions.
+        for (weigh, expected) in weigh.into_iter().zip([162 + 90, 162 + 81]) {
+            let passed: Vec<_> = (0..WEIGHED)
+                .map(|at| if weigh.is_zero_width(at) { zero } else { one })
+                .collect();
+            let results = b.call(weigh.function, &passed);
+            let expected = b.constant(Class::Word, expected);
+            let equal = b.compare(Relation::Equal, results[0], expected);
+            let returned = b.convert(Class::Word, results[1]);
+            failures = b.binary(Binary::Sub, failures, equal);
+            failures = b.binary(Binary::Add, failures, returned);
+        }
+        b.ret(&[failures]);
+    });
+    program.define(main, |b, _| {
+        let seed = b.constant(Class::Word, 5);
+        let failures = b.call(check, &[seed]);
+        b.ret(&failures);
+    });
+    program
+}
+
+struct Weigh {
+    function: FunctionId,
+    zero_parity: usize,
+}
+
+impl Weigh {
+    const fn is_zero_width(&self, at: usize) -> bool {
+        at % 2 == self.zero_parity
+    }
+}
+
+/// Declares a function returning each parameter times its position from
+/// one, added to what `spoil` returns, and its first zero-width parameter.
+///
+/// It calls `spoil` before it reads its parameters, so nothing an argument
+/// arrived in still contains it.
+fn weigh(program: &mut Program, name: &str, zero_parity: usize, spoil: FunctionId) -> FunctionId {
+    let classes: Vec<_> = (0..WEIGHED)
+        .map(|at| {
+            if at % 2 == zero_parity {
+                ZERO_WIDTH
+            } else {
+                Class::Word
+            }
+        })
+        .collect();
+    let weigh = program.declare(name, &classes, &[Class::Word, ZERO_WIDTH]);
+    program.define(weigh, |b, args| {
+        let nine = b.constant(Class::Word, 9);
+        let mut total = b.call_one(spoil, &[nine; WEIGHED]);
+        for (weight, &arg) in (1..).zip(args) {
+            let weight = b.constant(Class::Word, weight);
+            let arg = b.convert(Class::Word, arg);
+            let weighed = b.binary(Binary::Mul, weight, arg);
+            total = b.binary(Binary::Add, total, weighed);
+        }
+        b.ret(&[total, args[zero_parity]]);
+    });
+    weigh
 }
 
 /// Two pointer results, as an owned-natural return looks after legalization.
