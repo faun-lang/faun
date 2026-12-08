@@ -240,3 +240,9 @@ WebGPU with the SwiftShader software adapter. Its native and Wasm plans
 match. Compute feeds a render pass, and independent readbacks preserve two
 frames while result storage is reused. This is a second API execution
 path, not a port of the full terrain or picking demo.
+
+The [full browser terrain test](webgpu/README.md#full-terrain-and-picking)
+uses the unchanged native terrain controller compiled to Wasm. The
+scripted workload matches the Rust/SDL reference's three image signatures
+and pick decisions. The interactive path also exercises canvas rendering
+and input-driven selection without a frame loop polling for GPU work.

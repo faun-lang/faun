@@ -324,9 +324,10 @@ impl<'a> Terrain<'a> {
         if status[0] == 0 {
             return Ok(None);
         }
-        let mut head = [0; 6];
+        let mut head = [0; 9];
         controller.receive(&mut head)?;
-        let [slot, chunk, lo, hi, revision, returned] = head;
+        let [slot, chunk, lo, hi, a, b, c, d, returned] = head;
+        let revision = u32::from_le_bytes([a, b, c, d]);
         let tile = u32::from(u16::from_le_bytes([lo, hi]));
         let graph = controller.receive_graph()?;
         let [Pass::Compute {
@@ -352,7 +353,7 @@ impl<'a> Terrain<'a> {
             chunk,
             tile,
             stamp: Stamp {
-                scene: revision.into(),
+                scene: revision,
                 ticket: ticket.into(),
             },
             graph,
@@ -402,7 +403,8 @@ impl<'a> Terrain<'a> {
         {
             return Err("pick readback did not retain its original chunk data".into());
         }
-        controller.send(&[b'd', scene as u8, height as u8])?;
+        let [a, b, c, d] = scene.to_le_bytes();
+        controller.send(&[b'd', a, b, c, d, height as u8])?;
         let mut bytes = [0; 2];
         controller.receive(&mut bytes)?;
         if bytes != [u8::from(accepted), if accepted { height as u8 } else { 0 }] {
