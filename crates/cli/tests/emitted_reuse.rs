@@ -423,3 +423,25 @@ fn gap_function_replacing_elements_reads_no_count() {
     let stamp = emitted.function("stamp");
     assert_gap(stamp.count(COUNT) == 0, stamp);
 }
+
+/// Every caller starts `walk` with the empty list, which has no room, so
+/// its first append makes a buffer nothing else holds and nothing asks.
+#[test]
+fn loop_every_caller_starts_empty_reads_no_count() {
+    let emitted = Emitted::of(
+        Stage::Target,
+        "
+        walk : (List(U32), U32) -> List(U32)
+        walk(marks, value) ->
+          if value % 1000 == 999 then marks
+          else walk(marks.append(value), value * 5 + 1)
+
+        main!(host) -> (
+          n = U32.wrap(host.args.len())
+          host.exit!(U8.wrap(walk([], n).sum() + walk([], n + 1).sum()))
+        )
+        ",
+    );
+    let walk = emitted.function("walk");
+    assert_eq!(walk.count(COUNT), 0, "{walk:?}");
+}

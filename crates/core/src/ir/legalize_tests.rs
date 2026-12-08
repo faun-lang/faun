@@ -441,6 +441,44 @@ fn reads_a_borrowed_buffer_in_place() {
     }
 }
 
+/// A loop that appends to a buffer, even only as it leaves on its first
+/// round, consumes it, so it owns the buffer and never borrows it: made one
+/// nothing else holds on entry, the buffer a cell also holds keeps its claims.
+#[test]
+fn appends_to_a_held_buffer_as_it_leaves() {
+    let (mut p, main) = Program::new("main");
+    let word = p.shape(&[Class::Word]);
+    let holder = p.shape(&[Class::Buffer, Class::Word, Class::Word]);
+    p.define(main, |b, _| {
+        let [zero, one, two, five, six] = [0, 1, 2, 5, 6].map(|n| b.constant(Class::Word, n));
+        let empty = b.buffer_empty(word);
+        let [first, start] = b.buffer_push(BufferSlice::new(empty, zero, zero), word, &[five]);
+        let cell = b.cell(0, holder, &[first, start, one]);
+        let read = b.loop_(&[first, start, one], &[Class::Word], |b, state| {
+            let slice = BufferSlice::new(state[0], state[1], state[2]);
+            let [grown, from] = b.buffer_append(slice, word, &[six]);
+            let at = b.binary(Binary::Add, from, one);
+            let added = b.buffer_field(Class::Word, word, [grown, at].into(), 0);
+            b.break_(&[added]);
+        });
+        let held = b.cell_field(Class::Buffer, holder, cell, 0);
+        let held_start = b.cell_field(Class::Word, holder, cell, 1);
+        let kept = b.buffer_field(Class::Word, word, [held, held_start].into(), 0);
+        let first_again = b.buffer_field(Class::Word, word, [first, start].into(), 0);
+        let sum = b.binary(Binary::Add, read[0], kept);
+        let sum = b.binary(Binary::Add, sum, first_again);
+        let sum = b.binary(Binary::Add, sum, two);
+        b.ret(&[sum]);
+    });
+    for bits in [16, 32, 64] {
+        let config = fixed_heap(bits, 512);
+        let legalized = legalize(&p, config).unwrap();
+        let evaluation = run(&legalized, main, &[], bits);
+        assert_eq!(evaluation.returned(), Some(&[BigUint::from(18u8)][..]));
+        no_live_objects(&legalized, &evaluation, config);
+    }
+}
+
 /// A heap of `heap_bytes` that exits when it is full.
 const fn fixed_heap(word_bits: u16, heap_bytes: usize) -> Config {
     Config {

@@ -45,9 +45,10 @@ pub(super) fn unique(
     let ownable = |shape: ShapeId| plain(shape) && replaced.contains(&shape);
     let mut found = Unique::default();
     let borrows = ownership::Borrows::of(source, owned);
+    let empty = always_empty(source);
     for function in source.functions() {
         if let Some(body) = function.body() {
-            let mut walk = Walk::new(source, owned, &borrows);
+            let mut walk = Walk::new(source, owned, &borrows, &empty);
             walk.region(
                 body,
                 RegionContext {
@@ -60,6 +61,55 @@ pub(super) fn unique(
         }
     }
     found
+}
+
+/// The parameters every call passes the empty list in the image, which
+/// has no room, so its first append makes a buffer nothing else holds.
+fn always_empty(source: &Program) -> HashSet<ValueId> {
+    let bodies = || source.functions().iter().filter_map(super::Function::body);
+    let empties: HashSet<ValueId> = bodies()
+        .flat_map(|body| source.walk_within(body))
+        .filter(|(op, _)| makes_empty_list(source, **op))
+        .flat_map(|(_, results)| results.iter().copied())
+        .collect();
+    let mut passed: Vec<Option<Vec<bool>>> = vec![None; source.functions().len()];
+    for (op, _) in bodies().flat_map(|body| source.walk_within(body)) {
+        let Op::Call { function, args } = *op else {
+            continue;
+        };
+        let args = source.values(args);
+        let each = passed[function.index()].get_or_insert_with(|| vec![true; args.len()]);
+        for (empty, arg) in each.iter_mut().zip(args) {
+            *empty &= empties.contains(arg);
+        }
+    }
+    source
+        .functions()
+        .iter()
+        .zip(passed)
+        .filter_map(|(function, passed)| Some((function.body()?, passed?)))
+        .flat_map(|(body, passed)| {
+            let params = source.values(source.region(body).params);
+            params
+                .iter()
+                .zip(passed)
+                .filter(|&(_, empty)| empty)
+                .map(|(&param, _)| param)
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Whether `op` is the empty list in the image, made or known.
+fn makes_empty_list(source: &Program, op: Op) -> bool {
+    match op {
+        Op::BufferEmpty { .. } => true,
+        Op::Known(id) => {
+            let known = source.known(id);
+            known.tag.is_none() && known.count == 0
+        }
+        _ => false,
+    }
 }
 
 /// A loop's buffer made one nothing else holds on entry.
@@ -144,6 +194,8 @@ struct Walk<'a> {
     source: &'a Program,
     owned: &'a [Vec<bool>],
     borrows: &'a ownership::Borrows,
+    /// The parameters every caller passes the empty list.
+    empty: &'a HashSet<ValueId>,
     ops: Vec<Instruction>,
     defs: HashMap<ValueId, Def>,
     /// Uses inside a loop cannot move a value defined outside it because later
@@ -159,11 +211,17 @@ struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
-    fn new(source: &'a Program, owned: &'a [Vec<bool>], borrows: &'a ownership::Borrows) -> Self {
+    fn new(
+        source: &'a Program,
+        owned: &'a [Vec<bool>],
+        borrows: &'a ownership::Borrows,
+        empty: &'a HashSet<ValueId>,
+    ) -> Self {
         Self {
             source,
             owned,
             borrows,
+            empty,
             ops: Vec::new(),
             defs: HashMap::default(),
             homes: HashMap::default(),
@@ -557,8 +615,9 @@ impl<'a> Walk<'a> {
     }
 
     fn is_empty_list(&self, value: ValueId) -> bool {
-        matches!(self.defs.get(&value), Some(&Def::Result(at, 0))
-            if matches!(self.ops[at].op, Op::BufferEmpty { .. }))
+        self.empty.contains(&value)
+            || matches!(self.defs.get(&value), Some(&Def::Result(at, 0))
+                if makes_empty_list(self.source, self.ops[at].op))
     }
 
     /// A read-only loop cannot benefit from copying its input on entry.
