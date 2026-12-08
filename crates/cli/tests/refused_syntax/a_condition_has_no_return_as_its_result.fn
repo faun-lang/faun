@@ -1,5 +1,42 @@
+bound(stock) -> (
+  left = if stock == 0 return "none" else stock
+  "${left} left"
+)
+
+bound_else(stock) -> (
+  left = if stock > 0 then stock else return "none"
+  "${left} left"
+)
+
+later_condition(stock, price) -> (
+  discount =
+    if stock > 100 then price / 2
+    if stock == 0 return 0
+    else 0
+  price - discount
+)
+
 argument(n) -> double(if n > 1 return 5 else 2)
 
-operand(n) -> 1 + (if n > 1 return 5 else 2)
+line_with_else(n) -> (
+  if n > 1 return 5
+  else 2
+)
+
+guarded_arm(reading) -> (
+  c = reading is (
+    Kelvin(k) if k < 273 return 0
+    Celsius(c) then c
+  )
+  c + 1
+)
+
+guarded_arm_else(reading) -> (
+  c = reading is (
+    Kelvin(k) if k >= 273 then k - 273 else return 0
+    Celsius(c) then c
+  )
+  c + 1
+)
 
 double(n) -> n * 2
