@@ -15,7 +15,6 @@ use crate::selected::{
 };
 use crate::{Operation, Options, ProgramUses, System};
 use faun_core::ir::{Direction, Offset, Width};
-use faun_core::targets::Favour;
 use faun_regalloc::FunctionId;
 use faun_regalloc::lowering::{Assigned, Side, Uses};
 use faun_regalloc::registers::SpillSlot;
@@ -86,7 +85,7 @@ pub(super) fn lower(
 ) -> Result<Allocated, String> {
     let mut lowering = Lowering::new(selected, liveness, allocation, system);
     lowering.frame_pointers = options.frame_pointers;
-    lowering.run(entry, options.favour)
+    lowering.run(entry)
 }
 
 struct Lowering<'a> {
@@ -172,19 +171,13 @@ impl<'a> Lowering<'a> {
         clippy::too_many_lines,
         reason = "one ordered lowering walk over allocated blocks"
     )]
-    fn run(mut self, entry: FunctionId, favour: Favour) -> Result<Allocated, String> {
+    fn run(mut self, entry: FunctionId) -> Result<Allocated, String> {
         self.configure_program(entry);
         self.saved = self.code.kept_for_callers(entry);
         self.frames = self.layout_frames()?;
-        // Favouring size, every function opens its frame where it starts.
-        // Shrink-wrapping opens and closes it on each path into and out of the
-        // blocks that need it, which is more code than opening it once.
-        self.opened = match favour {
-            Favour::Speed => self.code.open_blocks(entry, |layout| {
-                self.frame(self.selected.blocks[layout.block].owner) == 0
-            }),
-            Favour::Size => vec![true; self.selected.blocks.len()],
-        };
+        self.opened = self.code.open_blocks(entry, |layout| {
+            self.frame(self.selected.blocks[layout.block].owner) == 0
+        });
         let uses = self.program_uses();
         self.system.start(uses, &mut self.out);
         let mut starts = vec![None; self.selected.blocks.len()];

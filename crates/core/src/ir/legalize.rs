@@ -133,9 +133,9 @@ fn prepare_pass<'a>(
     })
 }
 
-/// Which cells are built in the blocks of ones given up. A build counting
-/// claims by calls favours size, and to free a block and ask for another is
-/// two calls.
+/// Which cells are built in the blocks of ones given up. A target counting
+/// claims by calls is short of room for code, and to free a block and ask
+/// for another is two calls.
 fn reuse(source: &Program, library: &Library, shapes: &Shapes, plan: &Plan) -> Reuse {
     if library.counting.is_none() {
         return Reuse::default();
