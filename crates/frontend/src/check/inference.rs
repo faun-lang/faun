@@ -4,8 +4,8 @@ use super::failures::Failures;
 use super::{
     Advised, Bound, BoundMember, BoundSite, Checker, ClauseSignature, ClauseType, CoverageRow,
     FUNCTION_USE_NOTE, Facts, Finish, HashMap, HashSet, InferredBound, InferredScheme, PassError,
-    Reach, RequiredBound, RequiredMembers, Scheme, Symbol, Ty, TypeVariable, UnsignedMethod,
-    Untyped, View, component_name_set, components, failure, free_variables, n, parameter_counts,
+    RequiredBound, RequiredMembers, Scheme, Symbol, Ty, TypeVariable, UnsignedMethod, Untyped,
+    View, component_name_set, components, failure, free_variables, n, parameter_counts,
 };
 use crate::ast::Arrow;
 use crate::pass_errors::PassErrors;
@@ -344,8 +344,7 @@ impl<'a> Checker<'a> {
             owner: self.infer.resolve(bound.owner),
             member: bound.member,
             ty: self.infer.resolve(bound.ty),
-            associated: bound.reach == Reach::Type,
-            bare: bound.reach == Reach::Bare,
+            reach: bound.reach,
             numeral: bound.numeral,
         }
     }
