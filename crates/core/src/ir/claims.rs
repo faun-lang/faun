@@ -57,6 +57,11 @@ fn place_planned(
         owned,
     };
     let mut output = skeleton(source, Declarations::of(source));
+    // A call given a claim releases it, so a call nothing reads still does
+    // work and stays.
+    for (function, owned) in output.functions.iter_mut().zip(&placing.owned) {
+        function.inert &= !owned.contains(&true);
+    }
     for (id, function) in source.functions.iter_enumerated() {
         let Some(body) = function.body() else {
             continue;

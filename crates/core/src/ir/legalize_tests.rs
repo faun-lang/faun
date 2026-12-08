@@ -358,6 +358,51 @@ fn releases_what_a_nonreturning_call_reads() {
     }
 }
 
+/// An unused call to a function that only computes goes once claims are
+/// placed, unless it was given one: `wrap` keeps its cell in another, so
+/// the call releases it, and `peek` only reads its cell.
+#[test]
+fn keeps_unused_call_given_a_claim() {
+    let (mut p, main) = Program::new("main");
+    let word = p.shape(&[Class::Word]);
+    let holder = p.shape(&[Class::Cell]);
+    let wrap = p.declare("wrap", &[Class::Cell], &[Class::Word]);
+    let peek = p.declare("peek", &[Class::Cell], &[Class::Word]);
+    p.define(wrap, |b, params| {
+        let outer = b.cell(0, holder, params);
+        let tag = b.cell_tag(outer);
+        b.ret(&[tag]);
+    });
+    p.define(peek, |b, params| {
+        let field = b.cell_field(Class::Word, word, params[0], 0);
+        b.ret(&[field]);
+    });
+    p.mark_inert(wrap);
+    p.mark_inert(peek);
+    p.define(main, |b, _| {
+        let seven = b.constant(Class::Word, 7);
+        let cell = b.cell(0, word, &[seven]);
+        b.call(peek, &[cell]);
+        b.call(wrap, &[cell]);
+        let zero = b.constant(Class::Word, 0);
+        b.ret(&[zero]);
+    });
+    for bits in [16, 32, 64] {
+        let config = fixed_heap(bits, 256);
+        let pruned = prune(&legalize(&p, config).unwrap());
+        let calls = |callee| {
+            let body = pruned.function(main).body().unwrap();
+            pruned
+                .every(body)
+                .filter(|op| matches!(op, Op::Call { function, .. } if *function == callee))
+                .count()
+        };
+        assert_eq!((calls(peek), calls(wrap)), (0, 1));
+        let evaluation = run(&pruned, main, &[], bits);
+        no_live_objects(&pruned, &evaluation, config);
+    }
+}
+
 /// A heap of `heap_bytes` that exits when it is full.
 const fn fixed_heap(word_bits: u16, heap_bytes: usize) -> Config {
     Config {

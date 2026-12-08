@@ -1,0 +1,19 @@
+# A fold over a list nothing reads, left until claims were placed: the
+# call given the list went, and the list with it, still claimed.
+package {}
+
+import std.host {Host}
+
+
+
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  v332 = (if [List.repeat(0, 0)].fold_right(False, |x338, a337| True) then (U32.wrap(0) is (
+    0 then 0
+    65534 then 0
+    m340 then 0
+  )) else 0)
+  host.exit!(0)
+)
