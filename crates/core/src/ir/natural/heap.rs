@@ -19,7 +19,8 @@ pub(super) struct Arena {
 }
 
 struct ClassLookup {
-    class: ValueId,
+    /// How far into the lists the word of this one lies, in bytes.
+    offset: ValueId,
     kept: ValueId,
 }
 
@@ -79,9 +80,8 @@ fn live_count(b: &mut Builder<'_>, object: ValueId, fail: FunctionId) -> ValueId
 pub(super) fn block_size(b: &mut Builder<'_>, cap: ValueId, word: usize) -> ValueId {
     let overhead = number(b, size64(4 * word - 1));
     let size = add(b, cap, overhead);
-    let unit = number(b, size64(word));
-    let units = b.binary(Binary::Div, size, unit);
-    b.binary(Binary::Mul, units, unit)
+    let whole_words = number(b, (u64::MAX >> (64 - 8 * word)) & !size64(word - 1));
+    b.binary(Binary::And, size, whole_words)
 }
 
 /// Words at the start of every arena: the next arena, and where its blocks
@@ -443,24 +443,31 @@ impl SizeClasses {
     }
 
     /// The list a block of `size` bytes is kept on, and whether it is kept
-    /// on one: a size below the smallest wraps past the last class.
+    /// on one: a size below the smallest wraps past the last class. A size
+    /// is whole words, so how far it is past the smallest block is how far
+    /// its list's word is into the lists.
     fn class(self, b: &mut Builder<'_>, size: ValueId) -> ClassLookup {
-        let unit = number(b, size64(self.word));
-        let words = b.binary(Binary::Div, size, unit);
-        let smallest = number(b, SMALLEST_BLOCK);
-        let class = sub(b, words, smallest);
-        let classes = number(b, SIZE_CLASSES);
-        let kept = lt(b, class, classes);
-        ClassLookup { class, kept }
+        let word = size64(self.word);
+        let smallest = number(b, SMALLEST_BLOCK * word);
+        let offset = sub(b, size, smallest);
+        let classes = number(b, SIZE_CLASSES * word);
+        let kept = lt(b, offset, classes);
+        ClassLookup { offset, kept }
+    }
+
+    /// The word holding the first block of the list `class` finds.
+    fn listed(self, b: &mut Builder<'_>, class: &ClassLookup) -> ValueId {
+        let base = b.address_of(self.heads);
+        address(b, base, class.offset)
     }
 
     /// Put the block at `block`, whose last claim is going, on its size's
     /// list, and return, where it has one.
     pub(super) fn put(self, b: &mut Builder<'_>, block: ValueId) {
         let size = b.load(Width::Word, block, Offset::Words(0));
-        let ClassLookup { class, kept } = self.class(b, size);
-        b.exit_if(kept, |b| {
-            let slot = Self::slot(b, self.heads, class, self.word);
+        let class = self.class(b, size);
+        b.exit_if(class.kept, |b| {
+            let slot = self.listed(b, &class);
             let first = b.load(Width::Word, slot, Offset::Words(0));
             b.store(Width::Word, block, Offset::Words(2), first);
             let named = b.convert(W, block);
@@ -480,9 +487,9 @@ impl SizeClasses {
         cap: ValueId,
         claim: FunctionId,
     ) {
-        let ClassLookup { class, kept } = self.class(b, requested);
-        b.when(kept, |b| {
-            let slot = Self::slot(b, self.heads, class, self.word);
+        let class = self.class(b, requested);
+        b.when(class.kept, |b| {
+            let slot = self.listed(b, &class);
             let first = b.load(Width::Word, slot, Offset::Words(0));
             let nil = number(b, 0);
             let any = lt(b, nil, first);
