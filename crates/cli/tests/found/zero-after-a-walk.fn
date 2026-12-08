@@ -1,0 +1,15 @@
+# A word compared with zero after a walk over an empty list and a print: the
+# x86-64 build for speed read flags the walk had left (#340).
+package {}
+
+import std.host {Host}
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  least = List.repeat(U16.wrap(0), n).min().ok_or(U16.wrap(0))
+  host.println!("${least}")
+  nonzero = if U16.of_nat(n) == 0 then 0 else 1
+  host.println!("${nonzero}")
+  host.exit!(0)
+)
