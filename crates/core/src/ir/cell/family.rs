@@ -231,10 +231,24 @@ impl<'a> Walk<'a> {
                     self.join_value(value, operands[0].index());
                 }
             }
-            Op::Convert { value } => self.join_value(results[0], value.index()),
+            Op::Convert { .. } | Op::Select { .. } => self.pass(op, results[0]),
             Op::Call { function, args } => self.call(function, p.values(args), results),
             Op::If { .. } | Op::Loop { .. } => self.nest(op, results, exits),
             _ => {}
+        }
+    }
+
+    /// A value that is another, or one of two.
+    fn pass(&mut self, op: Op, result: ValueId) {
+        match op {
+            Op::Convert { value } => self.join_value(result, value.index()),
+            Op::Select {
+                then, otherwise, ..
+            } => {
+                self.join_value(result, then.index());
+                self.join_value(result, otherwise.index());
+            }
+            _ => unreachable!("only a conversion or a choice passes a value on"),
         }
     }
 
