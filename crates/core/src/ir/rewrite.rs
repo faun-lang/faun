@@ -123,6 +123,7 @@ pub(super) fn rebuild_declared<P: Pass>(
 pub(super) fn skeleton(source: &Program, declared: Declarations) -> Program {
     let mut output = Program {
         layout: source.layout,
+        word: source.word,
         runtime_cells: source.runtime_cells,
         runtime_naturals: source.runtime_naturals,
         data: source.data.clone(),

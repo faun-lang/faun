@@ -169,6 +169,7 @@ fn distinguishes_float_operand_order() {
         let reversed = b.float(subtract, &[c, a]);
         let sum = b.binary(Binary::Xor, first, repeated);
         let sum = b.binary(Binary::Xor, sum, reversed);
+        let sum = b.convert(Class::Word, sum);
         b.ret(&[sum]);
     });
     let optimized = checked(&p);

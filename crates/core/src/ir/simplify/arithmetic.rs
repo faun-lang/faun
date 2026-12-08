@@ -215,7 +215,7 @@ impl Simplify {
             .class(bounded)
             .width()
             .is_some_and(|bits| bits + by <= word_bits);
-        if moved != by || !room || !b.class(bounded).fits(class) {
+        if moved != by || !room || !b.class(bounded).fits(class, self.word) {
             return false;
         }
         rebuild.stands_for(result, bounded);
@@ -255,7 +255,7 @@ impl Simplify {
             || yielded
                 .iter()
                 .zip(results)
-                .any(|(&value, &result)| !source.class(value).fits(source.class(result)))
+                .any(|(&value, &result)| !source.class(value).fits(source.class(result), self.word))
         {
             return false;
         }
@@ -289,7 +289,7 @@ impl Simplify {
         // An earlier rule may have narrowed the value, so check the rebuilt
         // program.
         let bounded = rebuild.value(value);
-        if b.class(bounded).fits(class) {
+        if b.class(bounded).fits(class, self.word) {
             rebuild.stands_for(result, bounded);
             return true;
         }
@@ -693,7 +693,7 @@ impl Simplify {
         };
         if let Some(same) = same {
             let bounded = rebuild.value(same);
-            if b.class(bounded).fits(class) {
+            if b.class(bounded).fits(class, self.word) {
                 rebuild.stands_for(result, bounded);
                 return true;
             }
@@ -917,7 +917,7 @@ impl Simplify {
         let source = rebuild.source();
         let widened = |from: Class, to: Class| {
             matches!(from, Class::Bounded(_) | Class::Word)
-                && (to == Class::Natural || from.fits(to))
+                && (to == Class::Natural || from.fits(to, self.word))
         };
         while let Some((Op::Convert { value: from }, to, _)) = self.wrote.0[value.index()] {
             if !widened(source.class(from), to) {
@@ -1020,7 +1020,7 @@ impl Simplify {
         let Some(low) = self.low(rebuild, b, value, LOW_DEPTH) else {
             return false;
         };
-        let low = if b.class(low).fits(class) {
+        let low = if b.class(low).fits(class, self.word) {
             low
         } else {
             b.convert(class, low)
@@ -1117,7 +1117,7 @@ impl Simplify {
             return Some(low);
         };
         let kept = Class::fixed(bits);
-        if b.class(low).fits(kept) {
+        if b.class(low).fits(kept, self.word) {
             return Some(low);
         }
         Some(b.convert(kept, low))

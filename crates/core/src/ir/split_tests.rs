@@ -1,7 +1,7 @@
 //! Splitting keeps what a program answers: each instruction on numbers wider
 //! than the word answers the same run a word at a time as it does whole.
 
-use super::BufferSlice;
+use super::{BufferSlice, WordWidth};
 use num_bigint::BigUint;
 
 use super::evaluate::{self, RejectHost};
@@ -200,7 +200,10 @@ fn preserves_arithmetic_after_word_splitting() {
 fn preserves_division_after_word_splitting() {
     let divisors = [7, 8, 12, 16, 24, 32, 40].map(Class::fixed);
     for a in [24, 48, 64].map(Class::fixed) {
-        for divisor in divisors.into_iter().filter(|divisor| divisor.fits(a)) {
+        for divisor in divisors
+            .into_iter()
+            .filter(|divisor| divisor.fits(a, WordWidth::NARROWEST))
+        {
             for op in [Binary::Div, Binary::Mod] {
                 let (p, test) = program(&[a, divisor], &[a], |b, args| {
                     vec![b.binary_at(a, op, args[0], args[1])]
@@ -332,6 +335,34 @@ fn divides_by_converted_word_after_word_splitting() {
             assert!(!split(&p, 16).classes.iter().any(natural));
         }
     }
+}
+
+/// A number wider than a word reaches a word only through a conversion,
+/// which says the bits above it go: splitting does not pass a low word for
+/// one that validation would have rejected.
+#[test]
+#[should_panic(expected = "a number wider than a word goes where one word does")]
+fn passes_no_low_word_unconverted() {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let wide = b.constant(Class::fixed(33), 1 << 32);
+        b.ret(&[wide]);
+    });
+    let _ = split(&p, 16);
+}
+
+/// The same number converted to a word is its low word.
+#[test]
+fn passes_low_word_converted() {
+    let (p, test) = program(&[Class::fixed(33)], &[Class::Word], |b, args| {
+        vec![b.convert(Class::Word, args[0])]
+    });
+    let cases: Vec<_> = pairs(33, 1).into_iter().map(|(x, _)| vec![x]).collect();
+    let signature = Signature {
+        params: &[Class::fixed(33)],
+        results: &[Class::Word],
+    };
+    same(&p, test, signature, &cases);
 }
 
 #[test]

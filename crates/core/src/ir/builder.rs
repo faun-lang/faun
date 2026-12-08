@@ -41,6 +41,12 @@ impl Builder<'_> {
         self.program.class(value)
     }
 
+    /// The word of the program being built: see [`Program::word`].
+    #[must_use]
+    pub fn word(&self) -> super::WordWidth {
+        self.program.word()
+    }
+
     #[must_use]
     pub fn parameter_classes(&self, function: FunctionId) -> &[Class] {
         self.program
@@ -461,10 +467,11 @@ impl Builder<'_> {
                     return self.constant(class, number);
                 }
                 Some(&Convertible::Converted(original))
-                    if self
-                        .program
-                        .class(original)
-                        .converts_through(self.program.class(from), class) =>
+                    if self.program.class(original).converts_through(
+                        self.program.class(from),
+                        class,
+                        self.program.word(),
+                    ) =>
                 {
                     from = original;
                 }

@@ -37,6 +37,7 @@ pub(super) fn simplify(source: &Program, lowered_for: Option<u16>) -> Program {
         steps: vec![None; source.values_count()],
         folded: vec![None; source.values_count()],
         word_bits: source.layout.map(|layout| layout.word_bits),
+        word: lowered_for.map_or_else(|| source.word(), super::WordWidth::new),
         uses: source.use_counts(),
         implied: guarded::implied(source),
     };
@@ -49,6 +50,8 @@ struct Simplify {
     steps: Vec<Option<Step>>,
     folded: Vec<Option<u64>>,
     word_bits: Option<u16>,
+    /// The word whose classes the program reads at: see [`Program::word`].
+    word: super::WordWidth,
     /// The target's word, known from lowering on, before a layout is.
     immediate_bits: Option<u16>,
     uses: Vec<usize>,
@@ -90,15 +93,14 @@ impl rewrite::Pass for Simplify {
         {
             let class = rebuild.source().class(results[0]);
             let (left, right) = (rebuild.value(left), rebuild.value(right));
-            let bounded = if b.class(left).fits(class) && b.class(right).fits(class) {
-                b.binary_at(class, Binary::Sub, left, right)
-            } else {
-                let word_bits = self.immediate_bits.unwrap_or(WORD_FLOOR);
-                let word = super::arithmetic::WordWidth::new(word_bits);
-                let wide = word.widest(b.class(left), b.class(right));
-                let bounded = b.binary_at(wide, Binary::Sub, left, right);
-                b.convert(class, bounded)
-            };
+            let bounded =
+                if b.class(left).fits(class, self.word) && b.class(right).fits(class, self.word) {
+                    b.binary_at(class, Binary::Sub, left, right)
+                } else {
+                    let wide = self.word.widest(b.class(left), b.class(right));
+                    let bounded = b.binary_at(wide, Binary::Sub, left, right);
+                    b.convert(class, bounded)
+                };
             rebuild.stands_for(results[0], bounded);
             return true;
         }
@@ -155,7 +157,10 @@ impl rewrite::Pass for Simplify {
                 let index = usize::try_from(index).expect("a validated field index");
                 let field = rebuild.source().values(fields)[index];
                 let bounded = rebuild.value(field);
-                if !b.class(bounded).fits(rebuild.source().class(results[0])) {
+                if !b
+                    .class(bounded)
+                    .fits(rebuild.source().class(results[0]), self.word)
+                {
                     return false;
                 }
                 // Removing the temporary cell must preserve effects from
@@ -589,7 +594,7 @@ impl Wrote {
                     // An unreachable arm can return a value that could never
                     // reach the join.
                     let class = source.class(was);
-                    if !source.class(value).fits(class) {
+                    if !source.class(value).fits(class, source.word()) {
                         continue;
                     }
                     let returned = match self.number(value) {

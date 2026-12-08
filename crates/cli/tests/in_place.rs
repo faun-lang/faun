@@ -324,17 +324,19 @@ fn format_list(list: &[u64]) -> String {
 }
 
 fn assert_written_over(package: &Package) {
-    let platform = faun_driver::platform(&X86_64Linux);
-    let barb = faun_frontend::lower_to_barb(&package.entry(), &platform).unwrap();
-    let written = |routines| {
-        faun_core::lower_to_machine_ir(&faun_core::optimize(barb.clone(), &routines), &routines)
+    let written = |target: &dyn Target| {
+        let platform = faun_driver::platform(target);
+        let barb = faun_frontend::lower_to_barb(&package.entry(), &platform).unwrap();
+        let routines = target.routines();
+        faun_core::lower_to_machine_ir(&faun_core::optimize(barb, &routines), &routines)
             .unwrap()
             .render()
     };
-    for routines in [X86_64Linux.routines(), Wasm32Wasi.routines()] {
-        assert!(written(routines).contains(".place"));
+    let placing: [&dyn Target; 2] = [&X86_64Linux, &Wasm32Wasi];
+    for target in placing {
+        assert!(written(target).contains(".place"));
     }
-    assert!(!written(Mos6502Sim65.routines()).contains(".place"));
+    assert!(!written(&Mos6502Sim65).contains(".place"));
 }
 
 /// A 16-bit target builds the front instead, as it is short of room.
