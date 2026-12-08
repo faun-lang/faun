@@ -1160,13 +1160,15 @@ impl<'a, R: Register> Allocator<'a, R> {
         match self.one_bank(candidates, layout) {
             Some(bank) => {
                 // A value in memory, from any bank, provides its own room,
-                // because it is counted among everything live.
+                // because it is counted among everything live, unless the loop
+                // reads it and so needs a register for it there.
                 let elsewhere = self
                     .liveness
                     .live(layout.entry)
                     .iter()
                     .filter(|&value| matches!(self.placement.get(value), Some(Location::Spill(_))))
                     .filter(|&value| !self.takes_room_in(value, bank))
+                    .filter(|&value| self.is_unread_in_loop(layout, value))
                     .count();
                 vec![BankPressure {
                     bank,
@@ -1223,6 +1225,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             .iter()
             .filter(|&value| matches!(self.placement.get(value), Some(Location::Spill(_))))
             .filter(|&value| self.takes_room_in(value, bank))
+            .filter(|&value| self.is_unread_in_loop(layout, value))
             .count();
         most.saturating_sub(room + spilled)
     }
@@ -1320,6 +1323,12 @@ impl<'a, R: Register> Allocator<'a, R> {
         }
     }
 
+    fn is_unread_in_loop(&self, layout: &BlockPoints, value: VReg) -> bool {
+        self.distances
+            .next(self.liveness, layout.block, layout.entry, value)
+            >= distance::LOOP_EXIT_COST
+    }
+
     fn unread_in_loop(&self, layout: &BlockPoints) -> Vec<VReg> {
         let block = self.code.blocks[layout.block];
         let params = &self.code.block_params[block.params.range()];
@@ -1328,11 +1337,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             .iter()
             .filter(|value| !params.contains(value))
             .filter(|&value| matches!(self.placement.get(value), Some(Location::Register(_))))
-            .filter(|&value| {
-                self.distances
-                    .next(self.liveness, layout.block, layout.entry, value)
-                    >= distance::LOOP_EXIT_COST
-            })
+            .filter(|&value| self.is_unread_in_loop(layout, value))
             .collect()
     }
 
@@ -3766,6 +3771,59 @@ mod tests {
             states.location(&liveness, head, VReg::at(1)),
             Some(Location::Register(_))
         ));
+    }
+
+    /// A call leaves `v0` and `v1` in memory, and `v0` is read again before a
+    /// loop that reads only `v1`, with a value of its own.
+    fn loop_reading_from_memory() -> Code<Two> {
+        let mut code = defines_then_reads(0, &[]);
+        code.values = 4;
+        code.blocks = Pool::default();
+        append(&mut code, &[], Some(VReg::at(0)));
+        append(&mut code, &[], Some(VReg::at(1)));
+        call(&mut code);
+        append(&mut code, &[VReg::at(0)], None);
+        let jump = Terminator::Jump {
+            target: BlockId::at(1),
+            args: Range::EMPTY,
+        };
+        close(&mut code, 0, jump);
+        let body = code.order.len();
+        append(&mut code, &[VReg::at(1)], Some(VReg::at(2)));
+        append(&mut code, &[VReg::at(2), VReg::at(1)], Some(VReg::at(3)));
+        let loop_back = Terminator::Branch {
+            condition: VReg::at(3),
+            allowed: RegSet(u64::MAX),
+            then_target: BlockId::at(1),
+            then_args: Range::EMPTY,
+            else_target: BlockId::at(2),
+            else_args: Range::EMPTY,
+        };
+        close(&mut code, body, loop_back);
+        let after = code.order.len();
+        append(&mut code, &[VReg::at(0)], None);
+        close(&mut code, after, Terminator::Halt);
+        code
+    }
+
+    /// `v1` waits in memory but needs a register where the loop reads it, so
+    /// `v0` leaves at the head rather than on every iteration.
+    #[test]
+    fn value_read_in_loop_from_memory_needs_room() {
+        let Recorded {
+            liveness,
+            allocation,
+            states,
+        } = allocate_recording(&loop_reading_from_memory()).unwrap();
+        let head = liveness.blocks[1].entry;
+        assert!(matches!(
+            states.location(&liveness, head, VReg::at(0)),
+            Some(Location::Spill(_))
+        ));
+        let reloaded_in_loop = allocation.transitions.iter().any(|transition| {
+            transition.value == VReg::at(0) && liveness.block_at(transition.at).index() == 1
+        });
+        assert!(!reloaded_in_loop, "{:?}", allocation.transitions);
     }
 
     /// `v0` is defined before a loop and read after it, where two more values
