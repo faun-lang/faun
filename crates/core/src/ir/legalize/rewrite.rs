@@ -135,6 +135,19 @@ impl Pass<'_> {
         );
     }
 
+    /// A loop parameter carrying a region's root releases the same chunks.
+    fn carry_root_heads(&self, initial: crate::ir::Range, body: RegionId) {
+        let params = self.source.values(self.source.region(body).params);
+        let mut heads = self.root_heads.borrow_mut();
+        for (root, &param) in self.source.values(initial).iter().zip(params) {
+            if self.plan.roots.contains(&param)
+                && let Some(&head) = heads.get(root)
+            {
+                heads.insert(param, head);
+            }
+        }
+    }
+
     fn release_value(&self, b: &mut Builder, old: ValueId) {
         if let Some(&head) = self.root_heads.borrow().get(&old) {
             b.call(self.chunks.expect("region root").release, &[head]);
@@ -1245,6 +1258,7 @@ impl Pass<'_> {
                 );
             }
             Op::Loop { initial, body } => {
+                let initial_roots = initial;
                 let initial: Vec<_> = self
                     .source
                     .values(initial)
@@ -1263,6 +1277,7 @@ impl Pass<'_> {
                         }
                     })
                     .collect();
+                self.carry_root_heads(initial_roots, body);
                 let initial = self.owned_on_entry(b, body, initial);
                 let initial = self.reserved_on_entry(b, body, initial);
                 return b.loop_(&initial, &classes(), |b, params| {

@@ -861,40 +861,118 @@ fn define_sum(source: &mut Program, sum: FunctionId) {
     });
 }
 
+/// `made` and `sum`, in that order.
+fn define_tree(source: &mut Program) -> (FunctionId, FunctionId) {
+    let build_tree = source.declare("made", &[Class::Word], &[Class::Cell]);
+    let sum = source.declare("sum", &[Class::Cell], &[Class::Word]);
+    define_tree_builder(source, build_tree);
+    define_sum(source, sum);
+    (build_tree, sum)
+}
+
+const GROWING_HEAP: Config = Config {
+    word_bits: 64,
+    heap: Heap::Requested { first_bytes: 4096 },
+    inline_small: true,
+    reference_counts: ReferenceCounts::Calls,
+    join_routines: false,
+    digit_runs: false,
+    size_classes: false,
+    word_access: WordAccess::Anywhere,
+};
+
+fn builds_in_a_region(legalized: &Program) -> bool {
+    legalized
+        .functions()
+        .iter()
+        .any(|function| legalized.name(function.name) == "region.bump")
+}
+
+/// What a loop does with the two trees it carries.
+#[derive(Clone, Copy)]
+enum Carried {
+    Unchanged,
+    Swapped,
+    Returned,
+}
+
+/// `main`: build two trees, add what the first parameter's leaves sum to
+/// in each of four iterations, then what the second tree's do.
+fn sums_trees_in_a_loop(carried: Carried) -> (Program, FunctionId) {
+    let (mut source, main) = Program::new("main");
+    let (build_tree, sum) = define_tree(&mut source);
+    source.define(main, |b, _| {
+        let depth = b.constant(Class::Word, 3);
+        let first = b.call_one(build_tree, &[depth]);
+        let deeper = b.constant(Class::Word, 4);
+        let second = b.call_one(build_tree, &[deeper]);
+        let rounds = b.constant(Class::Word, 4);
+        let zero = b.constant(Class::Word, 0);
+        let results: &[Class] = match carried {
+            Carried::Returned => &[Class::Word, Class::Cell],
+            Carried::Unchanged | Carried::Swapped => &[Class::Word],
+        };
+        let left = b.loop_(&[rounds, first, second, zero], results, |b, state| {
+            b.exit_unless(state[0], |b| match carried {
+                Carried::Returned => b.break_(&[state[3], state[2]]),
+                Carried::Unchanged | Carried::Swapped => b.break_(&[state[3]]),
+            });
+            let one = b.constant(Class::Word, 1);
+            let fewer = b.binary(Binary::Sub, state[0], one);
+            let leaves = b.call_one(sum, &[state[1]]);
+            let total = b.binary(Binary::Add, state[3], leaves);
+            match carried {
+                Carried::Swapped => b.continue_(&[fewer, state[2], state[1], total]),
+                Carried::Unchanged | Carried::Returned => {
+                    b.continue_(&[fewer, state[1], state[2], total]);
+                }
+            }
+        });
+        let last = match carried {
+            Carried::Returned => left[1],
+            Carried::Unchanged | Carried::Swapped => second,
+        };
+        let leaves = b.call_one(sum, &[last]);
+        let total = b.binary(Binary::Add, left[0], leaves);
+        b.ret(&[total]);
+    });
+    (source, main)
+}
+
+/// A loop that continues with a tree unchanged only reads it, so the tree
+/// is built in a region and freed after the loop. One that continues with
+/// it in another place, or returns it, could keep it past its release.
+#[test]
+fn builds_tree_carried_unchanged_by_a_loop_in_a_region() {
+    let cases = [
+        (Carried::Unchanged, true, 4 * 7 * 8 + 7 * 16_u32),
+        (Carried::Swapped, false, 2 * 7 * 8 + 2 * 7 * 16 + 7 * 16),
+        (Carried::Returned, false, 4 * 7 * 8 + 7 * 16),
+    ];
+    for (carried, in_a_region, total) in cases {
+        let (source, main) = sums_trees_in_a_loop(carried);
+        let legalized = legalize(&source, GROWING_HEAP).unwrap();
+        assert_eq!(builds_in_a_region(&legalized), in_a_region);
+        let evaluation = run(&legalized, main, &[], 64);
+        assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(total)]);
+    }
+}
+
 /// A tree a region constructor builds may hold objects laid out before the
 /// program runs: each read where it lies, its fields where any object's
 /// are, and freed with nothing when the region is.
 #[test]
 fn serializes_region_constructor_objects_statically() {
     let (mut source, main) = Program::new("main");
-    let build_tree = source.declare("made", &[Class::Word], &[Class::Cell]);
-    let sum = source.declare("sum", &[Class::Cell], &[Class::Word]);
-    define_tree_builder(&mut source, build_tree);
-    define_sum(&mut source, sum);
+    let (build_tree, sum) = define_tree(&mut source);
     source.define(main, |b, _| {
         let depth = b.constant(Class::Word, 6);
         let tree = b.call_one(build_tree, &[depth]);
         let total = b.call_one(sum, &[tree]);
         b.ret(&[total]);
     });
-    let config = Config {
-        word_bits: 64,
-        heap: Heap::Requested { first_bytes: 4096 },
-        inline_small: true,
-        reference_counts: ReferenceCounts::Calls,
-        join_routines: false,
-        digit_runs: false,
-        size_classes: false,
-        word_access: WordAccess::Anywhere,
-    };
-    let legalized = legalize(&source, config).unwrap();
-    assert!(
-        legalized
-            .functions()
-            .iter()
-            .any(|function| legalized.name(function.name) == "region.bump"),
-        "made builds in a region"
-    );
+    let legalized = legalize(&source, GROWING_HEAP).unwrap();
+    assert!(builds_in_a_region(&legalized), "made builds in a region");
     let evaluation = run(&legalized, main, &[], 64);
     assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(7u32 << 6)]);
 }
