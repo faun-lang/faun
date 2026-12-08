@@ -300,6 +300,7 @@ pub(crate) fn lower(program: &Program) -> Code {
 
     Code {
         data: state.segments(data_start),
+        memory_end: data_start + state.globals_offset() + len32(program.globals().len()),
         // WASI will not run a module that imports anything and exports no
         // memory, even when no import reads memory.
         has_memory: !state.imports.is_empty(),
@@ -867,6 +868,12 @@ impl Lowering<'_> {
             0,
         );
         blob.extend_from_slice(self.program.globals());
+        // Memory starts as zeros.
+        let written = blob
+            .iter()
+            .rposition(|&byte| byte != 0)
+            .map_or(0, |at| at + 1);
+        blob.truncate(written);
         if !blob.is_empty() {
             data.push(Segment {
                 offset: data_start,
@@ -1891,6 +1898,17 @@ mod tests {
         // The base, 16, is the first byte past the vector. The length is 14.
         assert_eq!(code.data[0].bytes, [16, 0, 0, 0, 14, 0, 0, 0]);
         assert_eq!(code.data[1].bytes, b"Hello, World!\n");
+    }
+
+    #[test]
+    fn leaves_zeros_after_the_globals_to_memory() {
+        let program = faun_core::programs::branches_on_a_flag_it_read();
+        let code = lower(&program);
+        let [globals] = code.data.as_slice() else {
+            panic!("one segment, for the flag");
+        };
+        assert_eq!(globals.bytes, [1]);
+        assert_eq!(code.memory_end, globals.offset + 8);
     }
 
     #[test]
