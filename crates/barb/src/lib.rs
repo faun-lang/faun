@@ -53,6 +53,7 @@ mod program;
 mod ranges;
 mod rotation;
 mod rules;
+mod seed;
 mod sequence;
 mod sink;
 mod solve;
