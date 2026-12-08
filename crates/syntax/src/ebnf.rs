@@ -499,6 +499,13 @@ fn repository_programs() -> Vec<SourceFile> {
     found
 }
 
+/// Each program's path and text.
+pub(crate) fn repository_sources() -> impl Iterator<Item = (String, String)> {
+    repository_programs()
+        .into_iter()
+        .map(|file| (file.path, file.source))
+}
+
 fn parse_with_both(grammar: &Grammar, label: &str, source: &str) -> bool {
     let tokens = lex::lex(source).expect("a small source");
     let grammar_reads = grammar.reads(&tokens);

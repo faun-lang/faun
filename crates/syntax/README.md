@@ -46,7 +46,7 @@ Properties of the syntax to keep, or to give up on purpose. Each says what it bu
   - an escape, a `\u` code or an exponent that decoding rejects.
 
   Guards: `late_checks_are_the_listed_sixteen`, `each_late_check_rejects_what_the_grammar_reads` and `only_late_checks_reject_what_the_grammar_reads`.
-- **Every token is regular.** A comment runs from `#` to the end of its line and does not nest. A numeral, a name and a character are each one regular expression, which the editor grammar writes down. So is a string: a splice ends at its first `}` and contains no `"`, so one expression finds where a string ends without reading the code inside it. A string or a record in a splice breaks it. No test guards this.
+- **Every token is regular.** A comment runs from `#` to the end of its line and does not nest. A numeral, a name and a character are each one regular expression, which the editor grammar writes down. So is a string: a splice ends at its first `}` and contains no `"`, so one expression finds where a string ends without reading the code inside it. A string or a record in a splice breaks it. Guard: `one_regular_expression_reads_every_string` in `src/lex.rs`.
 - **Size.** 10 keywords and 33 spellings of punctuation. 17 infix operators, `is` among them, on 7 levels, and 2 prefix operators. 59 productions with 137 alternatives, counting each rule and each `|`. The editor grammar has 82 rules, 1 declared conflict and a scanner that keeps no state. Guards: `keywords_are_the_listed_ten`, `operators_and_their_levels_are_counted`, `grammar_is_no_larger_than_pinned` and `tree_sitter_declares_one_conflict`. The last two are upper bounds: lower them freely.
 
 Where one more feature would break a property:
