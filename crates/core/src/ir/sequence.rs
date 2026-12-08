@@ -687,7 +687,9 @@ impl Library {
     ///
     /// A buffer moved to is asked for at half what is needed, since one is
     /// made with as much room again as it is asked for, and the count is
-    /// all that is coming.
+    /// all this loop adds. A sequence longer than the count is given as
+    /// much room again as it has instead: it may be passed here time after
+    /// time, and room for the count alone would copy it whole each time.
     pub(super) fn reserved(
         &self,
         b: &mut Builder<'_>,
@@ -704,7 +706,9 @@ impl Library {
             let total = b.binary(Binary::Add, len, count);
             let rounded = b.binary(Binary::Add, total, one);
             let half = b.shift(W, super::Direction::Down, rounded, 1);
-            let fresh = b.call_one(grow, &[buffer, start, len, half]);
+            let doubles = b.compare(Relation::Less, half, len);
+            let asked = b.if_(doubles, &[W], |b| b.yield_(&[len]), |b| b.yield_(&[half]))[0];
+            let fresh = b.call_one(grow, &[buffer, start, len, asked]);
             let front = if back {
                 number(b, 0)
             } else {
