@@ -515,3 +515,65 @@ fn loop_head_spills_unread_mixed_bank_value() {
         states.location(&live, live.blocks[1].terminator, VReg::at(0))
     );
 }
+
+/// `v0` lives across a call in rare block 2 of a loop and is read after
+/// the loop. Block 3 joins the rare arm and the arm run often.
+fn loop_calling_on_rare_arm(bank: RegSet) -> Code<Reg> {
+    let mut code = code(2);
+    let jump = |target| Terminator::Jump {
+        target: BlockId::at(target),
+        args: Range::EMPTY,
+    };
+    let branch = |then_target, else_target| Terminator::Branch {
+        condition: VReg::at(1),
+        allowed: bank,
+        then_target: BlockId::at(then_target),
+        then_args: Range::EMPTY,
+        else_target: BlockId::at(else_target),
+        else_args: Range::EMPTY,
+    };
+    for value in 0..2 {
+        inst(
+            &mut code,
+            Some(value),
+            &[],
+            &[spec(bank, Constraint::Any)],
+            RegSet::EMPTY,
+        );
+    }
+    block(&mut code, &[], 0, 2, jump(1));
+    block(&mut code, &[], 2, 2, branch(2, 4));
+    inst(&mut code, None, &[], &[], RegSet(GP.0 | FP.0));
+    block(&mut code, &[], 2, 3, jump(3));
+    block(&mut code, &[], 3, 3, branch(1, 5));
+    block(&mut code, &[], 3, 3, jump(3));
+    inst(
+        &mut code,
+        None,
+        &[0, 1],
+        &[spec(bank, Constraint::Any); 2],
+        RegSet::EMPTY,
+    );
+    block(&mut code, &[], 3, 4, Terminator::Halt);
+    code.rare = vec![false, false, true, false, false, false];
+    code
+}
+
+fn at_join(code: &Code<Reg>) -> Option<Location<Reg>> {
+    let Recorded {
+        liveness, states, ..
+    } = allocate_recording(code).unwrap();
+    states.location(&liveness, liveness.blocks[3].entry, VReg::at(0))
+}
+
+#[test]
+fn loop_keeps_register_past_rare_spill() {
+    let kept = at_join(&loop_calling_on_rare_arm(RegSet(GP.0 | FP.0)));
+    assert!(matches!(kept, Some(Location::Register(_))), "{kept:?}");
+}
+
+#[test]
+fn rare_spill_stays_in_memory_without_a_spare_register() {
+    let left = at_join(&loop_calling_on_rare_arm(GP));
+    assert!(matches!(left, Some(Location::Spill(_))), "{left:?}");
+}

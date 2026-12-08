@@ -888,6 +888,13 @@ struct Incoming<'a, R> {
     args: Range,
 }
 
+/// Where a predecessor's values are at its end.
+#[derive(Clone, Copy, Debug)]
+struct Leaving<'a, R> {
+    state: PointState<'a, R>,
+    rare: bool,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct BankPressure {
     bank: RegSet,
@@ -1158,14 +1165,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             .liveness
             .live(layout.entry)
             .iter()
-            .map(|value| {
-                let home = self.homes[value.index()];
-                self.code
-                    .registers
-                    .iter()
-                    .filter(|&&reg| home.contains(reg))
-                    .count()
-            })
+            .map(|value| self.registers_for(value))
             .min();
         narrowest.is_some_and(|room| self.most_live(layout, last) > room)
     }
@@ -1410,9 +1410,12 @@ impl<'a, R: Register> Allocator<'a, R> {
             return Vec::new();
         };
         let location_of = |value: VReg| state.location(value);
-        let predecessor_states: Vec<_> = allocated
+        let leaving: Vec<_> = allocated
             .clone()
-            .map(|(_, incoming)| incoming.state)
+            .map(|(from, incoming)| Leaving {
+                state: incoming.state,
+                rare: self.is_rare(from),
+            })
             .collect();
         let incoming: Vec<_> = allocated.map(|(_, incoming)| incoming).collect();
         let block = self.code.blocks[layout.block];
@@ -1424,7 +1427,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             .filter(|value| !params.contains(value))
             .filter_map(|value| {
                 let from = location_of(value)?;
-                let location = self.entry_location(layout, &predecessor_states, value, from);
+                let location = self.entry_location(layout, &leaving, value, from);
                 Some(EntryLocation { value, location })
             })
             .collect();
@@ -1497,10 +1500,12 @@ impl<'a, R: Register> Allocator<'a, R> {
 
     /// A value another edge left in memory starts there unless the block reads
     /// it soon. Reloading it on that edge only to wait would be for nothing.
+    /// A rare edge into a loop with a register to spare reloads it all the
+    /// same, or the loop would reload it on every iteration for its head.
     fn entry_location(
         &self,
         layout: &BlockPoints,
-        predecessor_states: &[PointState<'_, R>],
+        leaving: &[Leaving<'_, R>],
         value: VReg,
         inherited: Location<R>,
     ) -> Location<R> {
@@ -1511,13 +1516,25 @@ impl<'a, R: Register> Allocator<'a, R> {
         if soon || matches!(inherited, Location::Spill(_)) {
             return inherited;
         }
-        predecessor_states
+        let spare = self.distances.is_in_loop(layout.block)
+            && self.pressure[layout.block.index()] < self.registers_for(value);
+        leaving
             .iter()
-            .find_map(|state| match state.location(value) {
+            .filter(|leaving| !(leaving.rare && spare))
+            .find_map(|leaving| match leaving.state.location(value) {
                 Some(slot @ Location::Spill(_)) => Some(slot),
                 _ => None,
             })
             .unwrap_or(inherited)
+    }
+
+    fn registers_for(&self, value: VReg) -> usize {
+        let home = self.homes[value.index()];
+        self.code
+            .registers
+            .iter()
+            .filter(|&&reg| home.contains(reg))
+            .count()
     }
 
     fn allocate_entry(&mut self, layout: &BlockPoints) -> Result<(), String> {
