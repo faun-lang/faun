@@ -31,7 +31,10 @@ fn hoists_string_list_from_loop() {
         import std {Succ}
 
         walk : (Nat, Nat, List(U8)) -> Str
-        walk(0, total, out) -> "${out.len()} ${total} ${Str.from_utf8(out.take(24)).ok_or("")}"
+        walk(0, total, out) -> (
+          front = Str.from_utf8(out.take(24)).ok_or("")
+          "${out.len()} ${total} ${front}"
+        )
         walk(Succ(left), total, out) -> (
           words = ["the", "quick", "brown", "fox"].map(|word| word.to_utf8())
           word = words.get(left % 4).ok_or([])
@@ -137,7 +140,8 @@ fn write_records_source() -> String {
           at = 149 + host.args.len()
           row = rows.get(at).ok_or({{name: "none", tags: [], size: Small(0)}})
           grown = row.tags.append("more")
-          printed = host.println!("${{row.name}} ${{row.tags.join(",")}} ${{grown.len()}} ${{measure(row.size)}} ${{rows.len()}}")
+          tags = row.tags.join(",")
+          printed = host.println!("${{row.name}} ${{tags}} ${{grown.len()}} ${{measure(row.size)}} ${{rows.len()}}")
           host.exit!(0)
         )
         "#,

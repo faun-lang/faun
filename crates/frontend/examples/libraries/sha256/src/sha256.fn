@@ -43,7 +43,10 @@ Digest : List(U8).(
   # The digest as `"${digest}"` writes it: its hex.
   to_str : Digest -> Str
   to_str(digest) -> digest.to_hex()
-  expect "${sha256("abc".to_utf8())}" == sha256("abc".to_utf8()).to_hex()
+  expect (
+    digest = sha256("abc".to_utf8())
+    "${digest}" == digest.to_hex()
+  )
 
   equals : (Digest, Digest) -> Bool
 

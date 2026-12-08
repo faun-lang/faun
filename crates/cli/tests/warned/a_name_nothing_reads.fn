@@ -12,6 +12,6 @@ sum(point) -> (
 
 main! : Host => []
 main!(host) -> (
-  written = host.println!("${sum({x: 1, y: 2})}")
+  written = host.println!(sum({x: 1, y: 2}).to_str())
   host.exit!(0)
 )

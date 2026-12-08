@@ -139,7 +139,7 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
     Printable(k),
     Printable(v)
   to_str(map) -> "SortedMap.of_list(${to_list(map)})"
-  expect "${SortedMap.counted(["b", "a", "b"])}" == "SortedMap.of_list([(\"a\", 1), (\"b\", 2)])"
+  expect SortedMap.counted(["b", "a", "b"]).to_str() == "SortedMap.of_list([(\"a\", 1), (\"b\", 2)])"
 
   # Whether `map` and `other` bind the same keys to equal values: their
   # ascending entries agree, however either was built.
