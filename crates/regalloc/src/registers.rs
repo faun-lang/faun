@@ -11,6 +11,7 @@
 
 #[cfg(test)]
 mod banks_tests;
+mod destroyed;
 mod distance;
 #[cfg(test)]
 mod random_tests;
@@ -22,6 +23,7 @@ use std::collections::VecDeque;
 
 use rustc_hash::FxHashMap as HashMap;
 
+pub use destroyed::{CallSite, Calls};
 use distance::Distances;
 
 use super::parallel_copy::{
@@ -130,6 +132,8 @@ pub struct Code<R: 'static> {
     /// This list is indexed by block and read at loop heads. A block past
     /// its end heads a loop expected to run few rounds.
     pub rounds: Vec<Rounds>,
+    /// Without it, each call destroys what its instruction's clobbers say.
+    pub calls: Option<Calls>,
 }
 
 /// How many rounds a loop is expected to run each time it is entered.
@@ -181,7 +185,26 @@ struct PlacedAllocation<R> {
 fn allocate_recording<R: Register>(code: &Code<R>) -> Result<Recorded<R>, String> {
     verify_register_sets(code)?;
     let liveness = Liveness::build(code)?;
-    let PlacedAllocation { allocation, states } = Allocator::new(code, &liveness)?.run()?;
+    if let Some(calls) = &code.calls {
+        let (narrowed, files) = destroyed::narrow(code, &liveness, calls);
+        let placed = Allocator::new(&narrowed, &liveness, &files)?.run()?;
+        placed.allocation.verify(&narrowed, &liveness)?;
+        let kept = files.check(
+            &liveness,
+            |point| placed.allocation.occupied(point),
+            |block| narrowed.blocks[block].owner,
+        );
+        debug_assert!(kept, "a function held a value outside its file");
+        if kept {
+            return Ok(Recorded {
+                liveness,
+                allocation: placed.allocation,
+                states: placed.states,
+            });
+        }
+    }
+    let whole = destroyed::Files::whole();
+    let PlacedAllocation { allocation, states } = Allocator::new(code, &liveness, &whole)?.run()?;
     allocation.verify(code, &liveness)?;
     Ok(Recorded {
         liveness,
@@ -835,6 +858,7 @@ struct Placed<R> {
 struct Allocator<'a, R: 'static> {
     code: &'a Code<R>,
     liveness: &'a Liveness,
+    files: &'a destroyed::Files,
     states: States<R>,
     placement: Placement<R>,
     /// A value has one only when every fixed use of it agrees on one
@@ -944,13 +968,18 @@ struct EntryLocation<R> {
 }
 
 impl<'a, R: Register> Allocator<'a, R> {
-    fn new(code: &'a Code<R>, liveness: &'a Liveness) -> Result<Self, String> {
+    fn new(
+        code: &'a Code<R>,
+        liveness: &'a Liveness,
+        files: &'a destroyed::Files,
+    ) -> Result<Self, String> {
         if code.values > usize::try_from(u32::MAX).expect("u32 fits usize") {
             return Err("selected allocation has over 4G values".to_owned());
         }
         Ok(Self {
             code,
             liveness,
+            files,
             states: States::new(liveness),
             placement: Placement::new(code.values),
             preferred: preferred_registers(code),
@@ -2019,12 +2048,13 @@ impl<'a, R: Register> Allocator<'a, R> {
     }
 
     fn furthest(&self, protected: &[VReg], reserved: RegSet) -> Option<R> {
+        let outside = RegSet(reserved.0 | !self.files.of(self.owner).0);
         self.code
             .registers
             .iter()
             .copied()
             .filter(|&candidate| {
-                !reserved.contains(candidate)
+                !outside.contains(candidate)
                     && self
                         .register_occupant(candidate)
                         .is_none_or(|occupant| !protected.contains(&occupant))
@@ -2134,11 +2164,12 @@ impl<'a, R: Register> Allocator<'a, R> {
     }
 
     fn free_register(&self, reserved: RegSet) -> Option<R> {
+        let outside = RegSet(reserved.0 | !self.files.of(self.owner).0);
         self.code
             .registers
             .iter()
             .copied()
-            .find(|&reg| !reserved.contains(reg) && self.register_occupant(reg).is_none())
+            .find(|&reg| !outside.contains(reg) && self.register_occupant(reg).is_none())
     }
 
     fn free_register_for(&self, value: VReg, reserved: RegSet) -> Option<R> {
@@ -2545,15 +2576,23 @@ fn pressures(liveness: &Liveness) -> Vec<usize> {
     liveness.blocks.iter().map(most_live).collect()
 }
 
+/// A call is heavy whatever its callee destroys, as it was when every call
+/// destroyed most registers: moving a spill next to one still costs little.
 fn heavy_blocks<R: Register>(code: &Code<R>) -> Vec<bool> {
     let half = code.registers.len() / 2;
+    let mut calls: BitSet<InstId> = BitSet::new(code.instructions.len());
+    for site in code.calls.iter().flat_map(|calls| &calls.sites) {
+        calls.insert(site.instruction);
+    }
     let overwrites_most = |id: &InstId| {
         let clobbers = code.instructions[*id].clobbers;
-        code.registers
-            .iter()
-            .filter(|&&reg| clobbers.contains(reg))
-            .count()
-            > half
+        calls.contains(*id)
+            || code
+                .registers
+                .iter()
+                .filter(|&&reg| clobbers.contains(reg))
+                .count()
+                > half
     };
     (code.blocks.iter_enumerated())
         .map(|(id, block)| {
@@ -3535,6 +3574,7 @@ mod tests {
             copy_scratch: None,
             rare: Vec::new(),
             rounds: Vec::new(),
+            calls: None,
         };
         let push_instruction = |code: &mut Code<Two>, operands: &[VReg], result: Option<VReg>| {
             let start = code.operands.len();
@@ -4216,7 +4256,8 @@ mod tests {
     fn slot_read_without_its_store_is_rejected() {
         let code = two_calls_on_arms(&[], true);
         let liveness = Liveness::build(&code).unwrap();
-        let mut allocator = Allocator::new(&code, &liveness).unwrap();
+        let whole = destroyed::Files::whole();
+        let mut allocator = Allocator::new(&code, &liveness, &whole).unwrap();
         allocator.allocate_blocks().unwrap();
         let spills = allocator.place_spills(&predecessors(&code, &liveness));
         allocator.plan_edges(&spills).unwrap();
