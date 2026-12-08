@@ -338,6 +338,61 @@ fn matches_rust_bit_counts_at_each_width() {
     }
 }
 
+/// A word of `read` bits read from standard input, least significant byte
+/// first, widened to `counted` bits, and its six counts of its bits there.
+fn widened_counts_program(read: u16, counted: u16) -> String {
+    let narrow = format!("U{read}");
+    let bytes: Vec<_> = (0..read / 8)
+        .map(|at| format!("{narrow}.of_nat(byte(bytes, {at})).shift_left({})", at * 8))
+        .collect();
+    format!(
+        "import std.host {{Host}}
+
+         byte : (List(U8), Nat) -> Nat
+         byte(bytes, at) -> bytes.get(at).ok_or(0).to_nat()
+
+         main! : Host => []
+         main!(host) -> (
+           read = host.stdin.read!({})
+           read is Ok(Data(bytes)) else return host.exit!(1)
+           w = U{counted}.of_u{read}({})
+           host.print!(\"${{w.count_ones()}} ${{w.count_zeros()}} ${{w.leading_zeros()}} ${{w.leading_ones()}} ${{w.trailing_zeros()}} ${{w.trailing_ones()}}\")
+           host.exit!(0)
+         )",
+        read / 8,
+        bytes.join(" | ")
+    )
+}
+
+/// A word widened from a narrower one is known to fit the narrower width,
+/// and its counts are still of the wider: the zeros above what it was read
+/// from are counted, on a target whose word holds it whole or in part.
+#[test]
+fn counts_widened_words_at_wider_width() {
+    for (narrow, wide) in [(8, 16), (8, 32), (16, 32), (8, 64), (16, 64), (32, 64)] {
+        let text = widened_counts_program(narrow, wide);
+        let optimized = TARGET
+            .prepare(&read(&text).expect("a program counting bits"))
+            .expect("every target must support this test program");
+        let walked = TARGET
+            .prepare(&faun::walking_counts(&text, &TARGET).expect("a program counting bits"))
+            .expect("every target must support this test program");
+        for value in BIT_PATTERNS {
+            let top = value >> 63 << (narrow - 1);
+            let value = (value & (u64::MAX >> (64 - narrow))) | top;
+            let (expected, _) = counted_by_rust(value, wide);
+            let input = &value.to_le_bytes()[..usize::from(narrow / 8)];
+            for program in [&optimized, &walked] {
+                assert_eq!(
+                    execute_with_input(program, input),
+                    (0, expected.clone()),
+                    "U{wide} from U{narrow}: {value:#x}"
+                );
+            }
+        }
+    }
+}
+
 /// A list built while the program runs is a buffer: counting builds one by
 /// pushing in place, reversing builds another, and the first element is
 /// read back from where the buffer holds it.

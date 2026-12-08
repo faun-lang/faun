@@ -104,6 +104,32 @@ fn rejects_value_wider_than_use() {
     assert!(validate(&program).is_ok());
 }
 
+/// A machine may take a shift's distance modulo the width of what it
+/// shifts, so a distance of that width or more has no instruction.
+#[test]
+fn rejects_shift_past_words_holding_value() {
+    let shift_byte = |word_bits, by| {
+        let (mut program, main) = Program::new("main");
+        program
+            .bind_layout(Layout { word_bits })
+            .expect("a layout the program allows");
+        program.define(main, |b, _| {
+            let byte = b.constant(Class::fixed(8), 200);
+            let moved = b.shift(Class::fixed(8), Direction::Down, byte, by);
+            b.ret(&[moved]);
+        });
+        validate(&program)
+    };
+
+    for word_bits in [16, 32] {
+        assert!(shift_byte(word_bits, word_bits - 1).is_ok());
+        for by in [word_bits, word_bits + 1, 2 * word_bits] {
+            let error = shift_byte(word_bits, by).unwrap_err();
+            assert!(error.contains("must move fewer places"), "{error}");
+        }
+    }
+}
+
 /// Operands are read at the width of what they answer, and a value needing
 /// fewer bits already reads as one needing more. Wider than what reads it is
 /// the mistake: the bits above would be dropped without anything saying so.

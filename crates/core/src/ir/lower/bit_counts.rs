@@ -129,13 +129,15 @@ fn word_counts(
         count: count.count,
         bits: word,
     };
+    // Each word is read at the count's width: a value known to fit one word
+    // has no higher word to shift down within its own class.
+    let whole = Class::fixed(count.bits);
     (0..count.bits / word)
         .map(|at| {
             let moved = if at == 0 {
                 value
             } else {
-                let class = b.class(value);
-                b.shift(class, crate::ir::Direction::Down, value, at * word)
+                b.shift(whole, crate::ir::Direction::Down, value, at * word)
             };
             let piece = b.convert(Class::fixed(word), moved);
             bits_of(b, part, piece, plan)
@@ -187,3 +189,7 @@ pub(super) fn bits_counted(
             .expect("a count of at least one word"),
     }
 }
+
+#[cfg(test)]
+#[path = "bit_counts_tests.rs"]
+mod tests;
