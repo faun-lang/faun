@@ -13,6 +13,10 @@ use crate::oracle::{Difference, Disagreement, Observation, Oracle, Report, Sizes
 use crate::rng::Rng;
 use crate::shrink::shrink;
 
+/// The most findings one run writes down: past them the summary still
+/// counts each failing seed.
+pub(crate) const WRITTEN_AT_MOST: usize = 300;
+
 /// The compiler's passes recurse as deep as a program nests.
 const STACK: usize = 512 << 20;
 
@@ -108,6 +112,8 @@ pub(crate) struct Summary {
     /// The seeds that failed each way: a way is a kind of difference, where
     /// it showed and what was said.
     pub(crate) found: BTreeMap<String, Vec<u64>>,
+    /// How many findings were written down.
+    pub(crate) written: usize,
     /// The seeds that failed only in ways already reported, by the way.
     pub(crate) known: BTreeMap<String, Vec<u64>>,
     pub(crate) skips: BTreeMap<Skip, usize>,
@@ -135,6 +141,18 @@ impl Summary {
                 seeds.push(seed);
             }
         }
+    }
+
+    /// Counts `report`, whose worst disagreement is `worst`, and returns
+    /// whether it is to be written down, and if so whether shrunk.
+    fn noted(&mut self, seed: u64, report: &Report, worst: Option<&Disagreement>) -> Option<bool> {
+        let is_new = worst.map(|worst| self.is_new(worst));
+        self.count(seed, report);
+        let is_new = is_new?;
+        (self.written < WRITTEN_AT_MOST).then(|| {
+            self.written += 1;
+            is_new
+        })
     }
 
     /// Whether `found` is worth shrinking: the first to fail its way, or a
@@ -186,13 +204,13 @@ impl Campaign {
             .disagreements
             .iter()
             .min_by_key(|found| found.difference);
-        let is_new = {
-            let mut summary = summary.lock().expect("no worker panicked");
-            let is_new = worst.is_some_and(|worst| summary.is_new(worst));
-            summary.count(seed, &report);
-            is_new
+        let noted = summary
+            .lock()
+            .expect("no worker panicked")
+            .noted(seed, &report, worst);
+        let (Some(worst), Some(is_new)) = (worst, noted) else {
+            return;
         };
-        let Some(worst) = worst else { return };
         let minimized = if is_new {
             self.minimized(&program, worst, directory)
         } else {

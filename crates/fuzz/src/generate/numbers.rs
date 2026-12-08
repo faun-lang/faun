@@ -7,6 +7,26 @@ use crate::program::{Expr, Kind, Ty};
 /// The powers of two a representation changes at.
 const EDGES: [u32; 9] = [8, 16, 31, 32, 47, 48, 63, 64, 100];
 
+/// Strings of lengths a buffer grows at, and one of two-byte letters.
+const TEXTS: [&str; 16] = [
+    "",
+    "a",
+    "ab",
+    "b a",
+    "\u{e9}t\u{e9}",
+    "abcdefg",
+    "abcdefgh",
+    "abcdefghi",
+    "abcdefghijklmno",
+    "abcdefghijklmnop",
+    "abcdefghijklmnopq",
+    "abcdefghijklmnopqrstuvw",
+    "abcdefghijklmnopqrstuvwx",
+    "abcdefghijklmnopqrstuvwxyz abcd",
+    "abcdefghijklmnopqrstuvwxyz abcde",
+    "abcdefghijklmnopqrstuvwxyz abcdef",
+];
+
 const LENGTHS: [u128; 11] = [0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17];
 
 const MODULI: [u128; 12] = [
@@ -40,6 +60,63 @@ impl Generator {
         match ty {
             Ty::Word(word) => value & ((1 << word.bits()) - 1),
             _ => value,
+        }
+    }
+
+    pub(super) fn text(&mut self) -> &'static str {
+        TEXTS[self.rng.below(TEXTS.len())]
+    }
+
+    /// A number past a 32-bit word with one a word holds, such as a
+    /// length: where a target keeps the sum or the bits of the two in a
+    /// word, the wide one loses its top.
+    pub(super) fn wide_with_word(&mut self, scope: &Scope, depth: usize) -> Expr {
+        const WIDE: [u128; 6] = [
+            (1 << 32) + 1,
+            6_870_046_360,
+            (1 << 33) - 1,
+            (1 << 47) + 5,
+            (1 << 63) + 7,
+            (1 << 64) - 1,
+        ];
+        const JOINED: [&str; 8] = [
+            "({0} | {1})",
+            "({0} + {1})",
+            "({0} ^ {1})",
+            "({0} & {1})",
+            "({0} - {1})",
+            "({0} * {1})",
+            "({0} % {1})",
+            "{0}.max({1})",
+        ];
+        let narrow = self.word_sized(scope, depth.saturating_sub(1));
+        let wide = Expr::number(Ty::Nat, *self.rng.pick(&WIDE));
+        let mut operands = vec![wide, narrow];
+        if self.rng.chance(30) {
+            operands.reverse();
+        }
+        let joined = JOINED[self.rng.below(JOINED.len())];
+        Expr::apply(Ty::Nat, joined, operands)
+    }
+
+    /// A `Nat` a word holds: a length, or a word's value.
+    fn word_sized(&mut self, scope: &Scope, depth: usize) -> Expr {
+        match self.rng.below(3) {
+            0 => {
+                let count = self.count(scope, depth);
+                let range = Expr::apply(Ty::list(Ty::Nat), "List.range({0})", vec![count]);
+                Expr::apply(Ty::Nat, "{0}.len()", vec![range])
+            }
+            1 => {
+                let word = Ty::Word(self.types().word());
+                let word = self.expr(&word, scope, depth);
+                Expr::apply(Ty::Nat, "{0}.to_nat()", vec![word])
+            }
+            _ => {
+                let list = Ty::list(self.types().element());
+                let list = self.expr(&list, scope, depth);
+                Expr::apply(Ty::Nat, "{0}.len()", vec![list])
+            }
         }
     }
 

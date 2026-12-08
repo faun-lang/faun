@@ -6,7 +6,7 @@
 use std::cell::Cell;
 use std::io::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use faun_core::ir::evaluate::{self, Error, Host, HostResult, Memory};
@@ -84,7 +84,9 @@ pub(crate) fn observed(
     limits: Limits,
     patience: Duration,
 ) -> Observation {
-    let this = std::env::current_exe().expect("the command has a path");
+    // The running binary itself, which stays there when a build of the
+    // checkout replaces the file it was started from.
+    let this = PathBuf::from(format!("/proc/{}/exe", std::process::id()));
     let mut command = limited(&this, BUILD_MEMORY);
     let schedule = match schedule {
         Schedule::Skipped => "skipped",

@@ -22,7 +22,10 @@ machine is best run under a cap on real memory as well:
 `systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=0 -- just fuzz …`.
 It prints how many programs it compared, what it skipped and each way a
 program failed with the seeds that failed so, and exits with a failure if
-any did.
+any did. A run uses a copy of the compiler it started with, so the
+checkout can be rebuilt while it runs; a tool it cannot start, such as a
+simulator not on the `PATH`, stops it; and it writes down at most 300
+findings.
 
 ## What a program is
 
@@ -59,9 +62,11 @@ larger one the 6502 is not given. A difference is one of:
 | Unchecked  | the frontend or the reference itself failed on the program |
 
 A run is skipped, and counted, where the 6502 has no room for the image,
-where the reference passes its fuel, and where lowering needs what the
-schedule recognizes, in which case the interpreter with the schedule run
-is the reference.
+where the 6502 runs out of heap or stack past size 0 and x86-64 and
+wasm32 printed what the reference did, where the reference passes its
+fuel, and where lowering needs what the schedule recognizes, in which case
+the interpreter with the schedule run is the reference. A full heap or
+stack on x86-64 or wasm32, or on the 6502 at size 0, is a finding.
 
 ## Findings
 

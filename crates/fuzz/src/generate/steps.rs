@@ -24,7 +24,13 @@ impl Generator {
                 let next = self.expr(ty, &seeing, depth);
                 self.bounded(next)
             }
+            Ty::Int => {
+                let next = self.expr(ty, &seeing, depth);
+                let bound = Expr::number(Ty::Int, 65_521);
+                Expr::apply(Ty::Int, "({0} % {1})", vec![next, bound])
+            }
             Ty::Word(_) | Ty::Bool | Ty::Fault => self.expr(ty, &seeing, depth),
+            Ty::Str => self.step_text(&unchanged, scope, depth),
             Ty::Tuple(parts) => self.step_parts(parts, unchanged, scope, depth),
             Ty::Result(value) => self.step_value(value, unchanged, scope, depth),
             Ty::List(element) => self.step_list(element, &unchanged, scope, depth),
@@ -152,6 +158,21 @@ impl Generator {
         };
         let operands = std::iter::once(carried.clone()).chain(operands).collect();
         Expr::apply(ty, template, operands)
+    }
+
+    /// A string carried round: kept, made again, cut, or added to by one
+    /// made without it.
+    fn step_text(&mut self, carried: &Expr, scope: &Scope, depth: usize) -> Expr {
+        let other = self.expr(&Ty::Str, scope, depth.saturating_sub(1));
+        let (template, operands) = match self.rng.below(6) {
+            0 => return carried.clone(),
+            1 => return other,
+            2 => ("{0}.concat({1})", vec![carried.clone(), other]),
+            3 => ("{0}.concat({1})", vec![other, carried.clone()]),
+            4 => ("{0}.drop_prefix({1})", vec![carried.clone(), other]),
+            _ => ("{0}.trim()", vec![carried.clone()]),
+        };
+        Expr::apply(Ty::Str, template, operands)
     }
 
     /// One step or another, as a test of what is carried decides.
