@@ -256,3 +256,32 @@ the history. What they taught:
 - **A bounded dividend is enough.** `at % width` and `at / width`, with `at` a position in a list and `width` read from the arguments, each called the natural division routine. Testing the divisor against the power of two above the dividend's bound, and dividing machine numbers below it, runs the `cell-split` probe 17% fewer instructions on x86-64 in an image 16% smaller.
 - **Only where that power is an immediate.** A position is bounded by 2^47, which on wasm32 and the 6502 is a natural constant: tested against it there, the probe burned 18% more fuel on wasm32 and ran 2% more cycles on the 6502. The first run of the machine schedule is told the target's word for this.
 - **It is a tenth of the blur benchmark, not most of it.** A blur over a width from the arguments ran 251 million instructions for 256 squared sixteen times and runs 227 million, still 216 a pixel. The rest is nine reads each with its own bounds check and default, conditions joined by `&` held as 0 or 1 and tested again, and sums and comparisons against the unbounded width.
+
+## Building a list where it is joined
+
+- **A walk joined to a list can build at that list's end.** A definition that only appends to a parameter and returns it gives the same list from any start, so `out.concat(walk(..))` passes `out` in place of the empty list. The `join-walk` probe runs 60% fewer instructions on x86-64 and 37% less fuel on wasm32, as its hand-written twin does.
+- **It cost perft 3.2% on x86-64, all in the allocator.** Every function of perft runs the same instructions; requests to the three shared slots for short sequences of numbers that find none free went from 101 thousand of 204 thousand to 213 thousand of 215 thousand. A castle move was built in a list of its own, which took the free slot and gave it back at the join. Appended to the move list instead, it grows that list, which takes the slot and holds it while the legality filter builds 107 thousand short lists of squares, all now from the arena.
+- **The slots are zero-sum between programs.** Giving a slot only to a list that holds nothing yet runs perft 3.8% fewer instructions, and fannkuch-redux 3.5% more, sort 1.5% more and the `step-result` probe 6.2% more, lowering resident memory 11 to 13% on queens and the sort and text probes: no change by score. Four slots in place of three changed perft by 0.1% and grew every image. Neither is kept.
+- **`respond`'s strings are not built by appending.** Its digits are pushed in front of a list, its joins grow a `Str` behind its one-field wrapper, and `quoted` is not a walk. Seeding reaches none of them.
+
+## Splitting a text
+
+- **The cost was the library's spelling.** `Str.split` built each piece a byte at a time in front of a list, reversed it into another, and reversed the list of pieces. Counting the piece's bytes and taking that many from where it began makes a piece a part of the text's buffer. The Goose `strlist` benchmark runs 35% fewer instructions in an image 8% smaller, `words` 23% fewer and `respond` 10% fewer.
+
+## Matches of many arms
+
+- **There are few.** In optimized Barb, matches of four or more arms: perft eight of 6, one of 8 and one of 64; png nine of 4, fifty-seven of 5 and one each of 6, 8 and 11; gzip one of 8; the Goose `calc` and `interp` two of 4 each and `records` one. No other program of the suite or of the Goose set has any.
+- **Almost none is a table of constants.** Matches of three or more arms that are all constants: 57 in png, one definition (channels for a colour type) copied 49 times and run once an image, and none anywhere else. perft's eight arms of `stepped` differ in their tests and in adding or subtracting, not in constants alone. A value table would take about 2 KB off png's image and move no speed measured.
+
+## Comparing with a natural nothing bounds
+
+- **The comparison is already cheap.** Testing a natural against the power of two above a bounded number's bound and comparing machine numbers below it, as division does, ran the Goose `blur` 6.5% more instructions in an image 1.4% larger: comparing two naturals costs less than the test. Not kept.
+
+## A list built backwards
+
+- **A tokenizer written with linked lists was a cliff.** Each byte pushed in front of a word, the word reversed where it ends, pushed in front of the words, those reversed at the end: `Str.split` was written so until it was respelled, and `Str.lines` still is. The `pieces-reverse` probe ran 1.68 times its twin on x86-64, which counts a word's bytes and takes them from the text. Nothing measured the spelling once the library stopped using it: a respelling without a probe for what it replaced hides the cliff.
+- **A run copied from a list is a part of it.** Where every push is of the element just matched off the source and the accumulator is otherwise only started again empty, reversed, or matched for being empty, the reversed accumulator is `take` of the source from where the run began. The probe runs 37% fewer instructions on x86-64 and 20% less fuel on wasm32, `Str.lines` 33% fewer, and k-nucleotide, which reads its input with `lines`, 2.7% fewer.
+- **A part keeps its source.** k-nucleotide holds 3.9% more memory on wasm32: its lines keep the input's buffer, where each was a buffer of its own and the input could go.
+- **A walk the frontend continues in a helper has two callers until the sweep.** `lines_into` falls through from one clause to the next by a definition of its own, `lines_into, going on`, which calls it with an accumulator that is not empty. Inlining leaves that definition behind, unreachable, so a pass asking what every caller passes runs after the sweep.
+- **A rewrite that reads a walk must not read the operation it would write.** `take` is itself a walk pushing each element onto an accumulator it reverses: written as a `take`, it called itself for ever. A walk a recognized operation calls stays as it is.
+- **Building forwards waits on the 6502.** An accumulator returned only reversed can be appended to instead: the `build-reverse` probe then is its twin, 5% fewer instructions on x86-64 and 26% less fuel on wasm32. On the 6502 it ran 83% more cycles, and not for appending: the list's length now bounds the counter, so `i * i % 1000` is of a number of two words, and a remainder by a divisor wider than half a word goes through a natural and back, some 12,000 cycles. With `i % 7` in its place the same program runs 21% fewer cycles. The rule is written and held back until that division is done a word at a time.

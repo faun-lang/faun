@@ -1,0 +1,29 @@
+# The words of a text of `n` words, split at its spaces: their number and a
+# sum over their lengths and first letters. Each word is built backwards a
+# byte at a time and reversed where it ends, and so is the list of words.
+package {}
+
+import std.host {Host}
+
+lettered : (List(U8), Nat, Nat) -> List(U8)
+lettered(text, _, 0) -> text.append(' ')
+lettered(text, seed, left) -> lettered(text.append('a' + U8.wrap(seed % 26)), seed * 7 + 3, left - 1)
+
+written : (List(U8), Nat) -> List(U8)
+written(text, 0) -> text
+written(text, left) -> written(lettered(text, left, 3 + left % 7), left - 1)
+
+pieces : (List(U8), List(U8), List(List(U8))) -> List(List(U8))
+pieces([], piece, done) -> [piece.reverse(), *done].reverse()
+pieces([byte, *rest], piece, done) ->
+  if byte == ' ' then pieces(rest, [], [piece.reverse(), *done])
+  else pieces(rest, [byte, *piece], done)
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  words = pieces(written([], n), [], [])
+  mixed = words.fold(0, |sum, word| (sum * 31 + word.len() + word.first().ok_or(0).to_nat()) % 65521)
+  host.println!("${mixed} ${words.len()}")
+  host.exit!(0)
+)

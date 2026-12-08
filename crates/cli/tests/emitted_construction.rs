@@ -243,6 +243,90 @@ fn word_split_from_a_text_is_a_part_of_it() {
     assert!(cost.allocations() < STEPS / 4, "{cost:?}");
 }
 
+/// Each word is pushed a byte at a time onto a list reversed where the
+/// word ends, so it is the bytes of the text counted from where it began:
+/// no buffer is built for a word, and none is reversed.
+#[test]
+fn run_copied_from_a_list_is_a_part_of_it() {
+    let cost = StepCost::of(
+        "
+        words : (List(U8), List(U8), List(List(U8))) -> List(List(U8))
+        words([], word, done) -> [word.reverse(), *done].reverse()
+        words([byte, *rest], word, done) ->
+          if byte == ' ' then words(rest, [], [word.reverse(), *done])
+          else words(rest, [byte, *word], done)
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          text = input.stdin.flat_map(|_| ['o', 'n', 'e', ' '])
+          words(text, [], []).fold(0, |sum, word| sum * 3 % 1009 + word.len()).to_str()
+        )
+        ",
+    );
+    assert_eq!(cost.printed(), "392");
+    assert_eq!(
+        cost.calls_to("seq.copy") + cost.calls_to("seq.own") + cost.calls_to("seq.reverse"),
+        0,
+        "{cost:?}"
+    );
+    assert!(cost.allocations() < STEPS / 4, "{cost:?}");
+}
+
+/// The lines of a text, which the library builds the same way: the last
+/// line is taken where the text ends, by a match on what was built.
+#[test]
+fn line_of_a_text_is_a_part_of_it() {
+    let cost = StepCost::of(
+        "
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          text = Str.from_ascii(input.stdin.flat_map(|_| ['o', 'n', '\\r', '\\n', 'e', '\\n'])).ok_or(\"\")
+          text.concat(\"end\").lines().fold(0, |sum, line| sum * 3 % 1009 + line.len()).to_str()
+        )
+        ",
+    );
+    assert_eq!(cost.printed(), "125");
+    assert_eq!(
+        cost.calls_to("seq.copy") + cost.calls_to("seq.own") + cost.calls_to("seq.reverse"),
+        0,
+        "{cost:?}"
+    );
+    assert!(cost.allocations() < STEPS / 4, "{cost:?}");
+}
+
+/// A word that is not the bytes of the text as they stand is built: one
+/// with each byte changed, one that leaves bytes out, and one that starts
+/// from a byte of its own.
+#[test]
+fn run_of_other_elements_is_built() {
+    let built = |step: &str, start: &str, printed: &str| {
+        let cost = StepCost::of(&format!(
+            "
+            words : (List(U8), List(U8), List(List(U8))) -> List(List(U8))
+            words([], word, done) -> [word.reverse(), *done].reverse()
+            words([byte, *rest], word, done) ->
+              if byte == ' ' then words(rest, {start}, [word.reverse(), *done])
+              else {step}
+
+            app : {{stdin: List(U8), *}} -> Str
+            app(input) -> (
+              text = input.stdin.flat_map(|_| ['o', 'n', 'e', ' '])
+              words(text, [], []).fold(0, |sum, word| (sum * 3 + word.len() + word.first().ok_or(0).to_nat()) % 1009).to_str()
+            )
+            "
+        ));
+        assert_eq!(cost.printed(), printed, "{step}");
+        assert!(cost.allocations() >= STEPS, "{step}: {cost:?}");
+    };
+    built("words(rest, [byte, *word], done)", "['-']", "180");
+    built("words(rest, [byte + 1, *word], done)", "[]", "228");
+    built(
+        "(if byte == 'n' then words(rest, word, done) else words(rest, [byte, *word], done))",
+        "[]",
+        "303",
+    );
+}
+
 /// The four steps are the same every time round, so the list of them
 /// could be built once before the loop.
 #[test]
