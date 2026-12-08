@@ -75,12 +75,15 @@ fn callees(program: &Program) -> Vec<Vec<Option<usize>>> {
             let Some(body) = function.body() else {
                 return Vec::new();
             };
-            program
-                .every(body)
-                .filter_map(|op| match *op {
-                    Op::Call { function, .. } => Some(callee(program, function)),
-                    _ => None,
-                })
+            // A tail call holds no frame of its caller, so counting it as a
+            // call overstates what the stack needs, and never understates it.
+            let calls = program.every(body).filter_map(|op| match *op {
+                Op::Call { function, .. } => Some(function),
+                _ => None,
+            });
+            calls
+                .chain(program.tail_calls_within(body))
+                .map(|function| callee(program, function))
                 .collect()
         })
         .collect()

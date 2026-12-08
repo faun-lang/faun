@@ -427,8 +427,32 @@ impl Program {
         self.functions
             .iter()
             .filter_map(Function::body)
-            .flat_map(|body| self.every(body))
-            .any(|op| matches!(*op, Op::Call { function: called, .. } if called == function))
+            .any(|body| {
+                self.every(body).any(
+                    |op| matches!(*op, Op::Call { function: called, .. } if called == function),
+                ) || self
+                    .tail_calls_within(body)
+                    .any(|called| called == function)
+            })
+    }
+
+    /// The functions that regions within `region` end by becoming.
+    pub fn tail_calls_within(&self, region: RegionId) -> impl Iterator<Item = FunctionId> + '_ {
+        let held = self.every(region).flat_map(|op| match *op {
+            Op::If {
+                then_region,
+                else_region,
+                ..
+            } => vec![then_region, else_region],
+            Op::Loop { body, .. } => vec![body],
+            _ => Vec::new(),
+        });
+        std::iter::once(region).chain(held).filter_map(|region| {
+            match self.regions[region].terminator?.exit {
+                Exit::TailCall(function) => Some(function),
+                Exit::Yield | Exit::Continue | Exit::Break | Exit::Return => None,
+            }
+        })
     }
 
     #[must_use]
