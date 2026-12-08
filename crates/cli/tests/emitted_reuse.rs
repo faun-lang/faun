@@ -134,7 +134,7 @@ fn node_of_another_size_is_allocated() {
 }
 
 /// Changing a node's count stores the count, 4 bytes, and the tag with
-/// the descriptor's distance, 4, and neither link nor the key.
+/// its variant, 4, and neither link nor the key.
 #[test]
 fn changed_field_of_node_is_the_only_one_stored() {
     let cost = StepCost::of(

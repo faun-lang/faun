@@ -35,7 +35,7 @@ fn accepts_up_to_four_results() {
 fn passes_sixteen_parameters_without_a_cell() {
     let cells = |params| {
         let prepared = Mos6502Sim65.prepare(&abi::function(params, 1)).unwrap();
-        prepared.render().contains("cell.release")
+        prepared.render().contains("nat.allocate")
     };
     assert!(!cells(16));
     assert!(cells(17));
