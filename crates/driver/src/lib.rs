@@ -41,6 +41,20 @@ pub fn lower_to_machine_ir(
     faun_core::lower_to_machine_ir(barb, &target.routines()).map_err(Diagnostic::compiler_bug)
 }
 
+/// [`lower_to_machine_ir`], passing each pass's name and the program it
+/// produced to `watch`.
+///
+/// # Errors
+/// Reports what the machine tier cannot represent.
+pub fn lower_to_machine_ir_watched(
+    barb: &barb::Optimized,
+    target: &dyn Target,
+    watch: ir::Watch<'_>,
+) -> Result<ir::Program, Diagnostic> {
+    faun_core::lower_to_machine_ir_watched(barb, &target.routines(), watch)
+        .map_err(Diagnostic::compiler_bug)
+}
+
 /// Compiles an application's Barb to an image for `target`.
 ///
 /// # Errors

@@ -90,6 +90,8 @@ pub(crate) enum Stage {
     Claims,
     /// The target's own rendering of what it encodes.
     Target,
+    /// What each machine IR pass left behind, counted by kind.
+    Residue,
 }
 
 /// Parses this process's arguments, exiting on help, the version or an error.
@@ -238,7 +240,7 @@ fn describe_positional(command: &str, metavar: &str) -> Option<&'static str> {
     match (command, metavar) {
         ("check" | "build" | "run" | "test" | "emit", "PATH") => Some("a source file"),
         ("bundle" | "fetch" | "uses", "PATH") => Some("a package's root module"),
-        ("emit", "STAGE") => Some("a stage to print: barb, machine, claims or target"),
+        ("emit", "STAGE") => Some("a stage to print: barb, machine, claims, target or residue"),
         _ => None,
     }
 }
@@ -334,13 +336,14 @@ fn test() -> impl Parser<Invocation> {
 fn emit() -> impl Parser<Invocation> {
     let target = target();
     let stage = positional::<String>("STAGE")
-        .help("The stage to print: barb, machine, claims or target")
+        .help("The stage to print: barb, machine, claims, target or residue")
         .parse(|stage| match stage.as_str() {
             "barb" => Ok(Stage::Barb),
             "machine" => Ok(Stage::Machine),
             "claims" => Ok(Stage::Claims),
             "target" => Ok(Stage::Target),
-            _ => Err("expected barb, machine, claims or target"),
+            "residue" => Ok(Stage::Residue),
+            _ => Err("expected barb, machine, claims, target or residue"),
         });
     let source = positional::<PathBuf>("PATH").help("The source file to compile");
     with_color(construct!(Command::Emit {

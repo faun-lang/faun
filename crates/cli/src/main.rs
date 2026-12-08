@@ -17,6 +17,7 @@ use std::process::{Command as Process, ExitCode};
 use args::{Color, Command, Invocation, OnWarnings, Reports, Stage};
 use faun_aarch64_macos::Aarch64Macos;
 use faun_armv6m_mkr1010::Armv6mMkr1010;
+use faun_core::ir::Residue;
 use faun_core::targets::{Favour, SymbolTable, Target};
 use faun_frontend::diagnostic::Diagnostic;
 use faun_frontend::packages::{DependencyScope, Packages};
@@ -439,9 +440,27 @@ fn emit(stage: Stage, source: &Path, target: &dyn Target) -> Result<(), Diagnost
         )
         .render(),
         Stage::Target => target.render(&target.prepare(&machine()?).map_err(Diagnostic::new)?),
+        Stage::Residue => residue(&barb, target)?,
     };
     print!("{text}");
     Ok(())
+}
+
+/// A table of what each machine IR pass left behind: a row for each pass,
+/// a column for each kind.
+fn residue(barb: &barb::Optimized, target: &dyn Target) -> Result<String, Diagnostic> {
+    use std::fmt::Write as _;
+
+    let mut table = format!("pass\t{}\n", Residue::NAMES.join("\t"));
+    let mut row = |pass: &'static str, program: &faun_core::ir::Program| {
+        let counts = Residue::of(program).counts().map(|count| count.to_string());
+        let _ = writeln!(table, "{pass}\t{}", counts.join("\t"));
+    };
+    let machine = faun_driver::lower_to_machine_ir_watched(barb, target, &mut row)?;
+    target
+        .prepare_watched(&machine, &mut row)
+        .map_err(Diagnostic::new)?;
+    Ok(table)
 }
 
 fn resolve_packages(source: &Path) -> Result<Packages, Diagnostic> {
