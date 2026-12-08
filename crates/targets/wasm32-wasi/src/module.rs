@@ -151,13 +151,7 @@ fn signature(out: &mut Bytes, params: &[u8], returns: &[u8]) {
 }
 
 fn pages(code: &Code) -> u32 {
-    let high = code
-        .data
-        .iter()
-        .map(|segment| segment.offset + len32(segment.bytes.len()))
-        .max()
-        .unwrap_or(0);
-    high.div_ceil(PAGE_SIZE).max(1)
+    code.memory_end.div_ceil(PAGE_SIZE).max(1)
 }
 
 #[cfg(test)]

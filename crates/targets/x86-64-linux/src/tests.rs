@@ -81,6 +81,35 @@ fn ladder_code_size_ratchets() {
     );
 }
 
+fn bottomless(globals: &[u8]) -> faun_core::ir::Program {
+    use faun_core::ir::{Binary, Class, Program};
+    let (mut program, main) = Program::new("main");
+    if !globals.is_empty() {
+        program.global(globals);
+    }
+    let deeper = program.declare("deeper", &[Class::Word], &[Class::Word]);
+    program.define(deeper, |b, args| {
+        let one = b.constant(Class::Word, 1);
+        let next = b.binary(Binary::Add, args[0], one);
+        let rest = b.call(deeper, &[next]);
+        let total = b.binary(Binary::Add, args[0], rest[0]);
+        b.ret(&[total]);
+    });
+    program.define(main, |b, _| {
+        let zero = b.constant(Class::Word, 0);
+        let total = b.call(deeper, &[zero]);
+        b.ret(&total);
+    });
+    program
+}
+
+#[test]
+fn reports_stack_overflow_from_globals_or_its_frame() {
+    for globals in [&[][..], &[1]] {
+        assert_eq!(shared::execute(&bottomless(globals)).0, 3, "{globals:?}");
+    }
+}
+
 #[test]
 fn accepts_wide_and_narrow_programs() {
     assert!(TARGET.accepts(&wide(70_000)).is_ok());

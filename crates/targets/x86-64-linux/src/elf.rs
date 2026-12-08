@@ -38,7 +38,7 @@ struct Segment {
 
 pub(crate) fn image(code: &Code, program: &Program, symbols: SymbolTable) -> Vec<u8> {
     let layout = Layout::new(code, program);
-    let end = layout.globals + layout.initialized;
+    let end = layout.data + program.data().len();
     let sections = match symbols {
         SymbolTable::Omitted => None,
         SymbolTable::Written => Some(Sections::new(code, program, layout.text, end)),
@@ -49,14 +49,11 @@ pub(crate) fn image(code: &Code, program: &Program, symbols: SymbolTable) -> Vec
     for segment in &layout.segments {
         program_header(&mut out, segment);
     }
+    out.bytes(&vec![0; layout.globals - out.len()]);
+    out.bytes(&program.globals()[..layout.initialized]);
     out.bytes(&relocated(code, &layout, program));
     out.bytes(&vec![0; layout.data - layout.text - code.bytes.len()]);
     out.bytes(program.data());
-    out.bytes(&vec![
-        0;
-        layout.globals - layout.data - program.data().len()
-    ]);
-    out.bytes(&program.globals()[..layout.initialized]);
     if let Some(sections) = &sections {
         sections.write(&mut out, code.bytes.len());
     }
@@ -281,14 +278,17 @@ fn as64(value: usize) -> u64 {
     u64::try_from(value).expect("an offset in the file")
 }
 
+/// The globals' initial values follow the headers in the file, so that the
+/// writable mapping, which starts with that page, holds them at the same
+/// place in a page of memory however long the code is.
 struct Layout {
     text: usize,
     data: usize,
     globals: usize,
     /// The kernel zeros the writable segment past this many bytes.
     initialized: usize,
-    /// Not the file offset: the globals need a page of their own to be
-    /// writable.
+    /// Not the file offset: the globals need pages of their own to be
+    /// writable, past the code's.
     globals_at: usize,
     segments: Vec<Segment>,
 }
@@ -306,7 +306,8 @@ impl Layout {
         // What is written needs its own, which exists only when something is.
         let writable = !program.globals().is_empty();
         let count = 1 + usize::from(writable);
-        let text = usize::from(EHDR_LEN) + usize::from(PHDR_LEN) * count;
+        // The headers end on a word.
+        let globals = usize::from(EHDR_LEN) + usize::from(PHDR_LEN) * count;
         let aligned = |at: usize, len: usize| {
             if len == 0 || !program.has_runtime_naturals() {
                 at
@@ -314,20 +315,21 @@ impl Layout {
                 at.next_multiple_of(ALIGN)
             }
         };
-        let data = aligned(text + code.bytes.len(), program.data().len());
-        let globals = aligned(data + program.data().len(), program.globals().len());
-
-        // The two mappings then land on different pages of memory while
-        // sharing one page of the file, which the kernel allows when an
-        // address matches its offset modulo a page.
-        let globals_at = globals + PAGE;
-
         let initialized = initialized_bytes(program.globals());
+        let text = globals + initialized;
+        let data = aligned(text + code.bytes.len(), program.data().len());
+        let end = data + program.data().len();
+
+        // The mappings share the file's first page on pages of their own, as
+        // an address need only match its offset modulo a page. Older kernels
+        // supply the zeros past the file only to the last.
+        let globals_at = end.next_multiple_of(PAGE) + globals;
+
         let mut segments = vec![Segment {
             flags: READ | EXECUTE,
             start: 0,
-            file_len: len32(globals),
-            memory_len: len32(globals),
+            file_len: len32(end),
+            memory_len: len32(end),
             vaddr: 0,
         }];
         if writable {
@@ -462,6 +464,38 @@ mod tests {
         assert_eq!(&named[58..64], &[64, 0, 5, 0, 4, 0]); // shentsize, shnum, shstrndx
         let tables = &named[plain.len()..];
         assert!(tables.windows(6).any(|name| name == b".text\0"));
+    }
+
+    /// The writable segment's file offset, address and length in memory.
+    fn writable_segment(image: &[u8]) -> (u64, u64, u64) {
+        let at = usize::from(EHDR_LEN + PHDR_LEN);
+        let field = |n: usize| u64::from_le_bytes(image[at + n..at + n + 8].try_into().unwrap());
+        assert_eq!(&image[at + 4..at + 8], &(READ | WRITE).to_le_bytes());
+        (field(8), field(16), field(40))
+    }
+
+    fn grown_by(program: &Program, bytes: usize) -> Vec<u8> {
+        let mut program = program.clone();
+        let mut linux = crate::linux_for(&mut program);
+        let options = faun_x86_64::Options {
+            frame_pointers: faun_x86_64::FramePointers::Omitted,
+        };
+        let mut code = faun_x86_64::generate(&program, options, &mut linux).unwrap();
+        code.bytes.extend(std::iter::repeat_n(0x90, bytes));
+        image(&code, &program, SymbolTable::Omitted)
+    }
+
+    #[test]
+    fn globals_keep_their_place_in_a_page_as_the_code_grows() {
+        let program = faun_core::programs::branches_on_a_flag_it_read();
+        let (offset, _, len) = writable_segment(&grown_by(&program, 0));
+        for bytes in [1, 63, 4000, 9000] {
+            let image = grown_by(&program, bytes);
+            let (moved, address, grown) = writable_segment(&image);
+            assert_eq!((moved, address % PAGE_SIZE, grown), (offset, offset, len));
+            let end = u64::try_from(image.len()).unwrap();
+            assert!(address >= end.next_multiple_of(PAGE_SIZE), "past the code");
+        }
     }
 
     #[test]

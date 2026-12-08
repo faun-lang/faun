@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use faun_core::ir::Program;
 use faun_core::targets::{SymbolTable, Target, write_image};
 use faun_x86_64::{FramePointers, Options};
-use system::Linux;
+use system::{Linux, SignalStack};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct X86_64Linux;
@@ -91,9 +91,12 @@ impl Target for X86_64Linux {
 /// The start of a program that reads a clock writes the address of the vDSO's
 /// `clock_gettime` to a word of it, or zero where the kernel mapped none.
 fn linux_for(program: &mut Program) -> Linux {
+    let vdso = calls(program, &["clock!"]).then(|| program.global(&[0; 8]));
+    let signal_stack = SignalStack::in_program(program);
     Linux {
-        vdso: calls(program, &["clock!"]).then(|| program.global(&[0; 8])),
+        vdso,
         reads_arguments: calls(program, &["argument_count", "argument_array"]),
+        signal_stack,
     }
 }
 
