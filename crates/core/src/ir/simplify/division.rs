@@ -2,20 +2,30 @@
 //!
 //! With `m` the next whole number at or above `2^s / d`, and `e` how far
 //! `m * d` is past `2^s`, `x / d` is `x * m / 2^s` for every `x` up to `most`
-//! where `e * most < 2^s`.
+//! where `e * most < 2^s`. At full width a multiplier may need one
+//! extra bit. Its high product is then added to the dividend before
+//! shifting, using an average to avoid overflow.
 
 use super::{Binary, Bounds, Builder, Class, Direction, Relation, Simplify, ValueId, rewrite};
-
-/// A target with words this wide multiplies and shifts them faster than it
-/// divides.
-const WORD_BITS: u16 = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reciprocal {
     /// The quotient is the product shifted down, and the product fits a word.
-    Shifted { multiplier: u64, by: u16 },
-    /// The quotient is the product's high word.
-    High { multiplier: u64 },
+    Shifted {
+        multiplier: u64,
+        by: u16,
+    },
+    High {
+        multiplier: u64,
+        bits: u16,
+        by: u16,
+    },
+    /// The multiplier has an implicit bit at `bits`.
+    Averaged {
+        multiplier: u64,
+        bits: u16,
+        by: u16,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -24,28 +34,66 @@ pub(super) enum Divided {
     Remainder,
 }
 
-/// How to divide numbers up to `most` by `divisor`, which is more than one
-/// and not a power of two.
-fn reciprocal(divisor: u64, most: u64) -> Option<Reciprocal> {
+#[derive(Clone, Copy)]
+struct DividendBound {
+    most: u64,
+    high_product_bits: u16,
+}
+
+fn reciprocal(divisor: u64, most: u64, high_product_bits: u16) -> Reciprocal {
+    if let Some(shifted) = shifted_reciprocal(divisor, most) {
+        return shifted;
+    }
+    let bits = if u32::try_from(most).is_ok() { 32 } else { 64 };
+    // A native high product can give the exact quotient without a correction.
+    let high_bits = if high_product_bits >= 64 { 64 } else { bits };
+    if let Some(multiplier) = exact_multiplier(divisor, most, high_bits) {
+        return Reciprocal::High {
+            multiplier,
+            bits: high_bits,
+            by: 0,
+        };
+    }
+    let by = u16::try_from(divisor.ilog2()).expect("a bit index fits u16");
+    if let Some(multiplier) = exact_multiplier(divisor, most, bits + by) {
+        return Reciprocal::High {
+            multiplier,
+            bits,
+            by,
+        };
+    }
+    // At this scale the excess is below d < 2^(by + 1), sufficient
+    // for every dividend below 2^bits.
+    let wide = (1u128 << (bits + by + 1)).div_ceil(u128::from(divisor));
+    let multiplier = u64::try_from(wide - (1u128 << bits)).expect("low part of the reciprocal");
+    Reciprocal::Averaged {
+        multiplier,
+        bits,
+        by,
+    }
+}
+
+fn exact_multiplier(divisor: u64, most: u64, by: u16) -> Option<u64> {
     let (divisor, most) = (u128::from(divisor), u128::from(most));
-    let exact = |by: u16| {
-        let power = 1u128 << by;
-        let multiplier = power.div_ceil(divisor);
-        let excess = multiplier * divisor - power;
-        (excess * most < power).then_some(multiplier)
-    };
-    for by in 1..WORD_BITS {
-        if let Some(multiplier) = exact(by) {
-            let fits = u64::try_from(multiplier * most).is_ok();
-            if fits {
-                let multiplier = u64::try_from(multiplier).ok()?;
-                return Some(Reciprocal::Shifted { multiplier, by });
-            }
-            break;
+    let power = 1u128 << by;
+    let multiplier = power.div_ceil(divisor);
+    let excess = multiplier * divisor - power;
+    if excess * most >= power {
+        return None;
+    }
+    u64::try_from(multiplier).ok()
+}
+
+fn shifted_reciprocal(divisor: u64, most: u64) -> Option<Reciprocal> {
+    // A non-power-of-two divisor leaves at least one unit of excess.
+    let first = u16::try_from((64 - most.leading_zeros()).max(1)).expect("a bit index fits u16");
+    for by in first..64 {
+        if let Some(multiplier) = exact_multiplier(divisor, most, by) {
+            multiplier.checked_mul(most)?;
+            return Some(Reciprocal::Shifted { multiplier, by });
         }
     }
-    let multiplier = u64::try_from(exact(WORD_BITS)?).ok()?;
-    Some(Reciprocal::High { multiplier })
+    None
 }
 
 impl Reciprocal {
@@ -57,13 +105,54 @@ impl Reciprocal {
                 let product = b.binary_at(class, Binary::Mul, value, multiplier);
                 b.shift(class, Direction::Down, product, by)
             }
-            Self::High { multiplier } => {
-                let value = b.convert(Class::Word, value);
-                let multiplier = b.constant(Class::Word, multiplier);
-                b.binary_at(Class::Word, Binary::MulHigh, value, multiplier)
+            Self::High {
+                multiplier,
+                bits,
+                by,
+            } => {
+                let high = high_product(b, value, multiplier, bits);
+                shift_down(b, high, by)
+            }
+            Self::Averaged {
+                multiplier,
+                bits,
+                by,
+            } => {
+                let high = high_product(b, value, multiplier, bits);
+                // high <= value, so this average never overflows.
+                let class = b.class(high);
+                let difference = b.binary_at(class, Binary::Sub, value, high);
+                let half = shift_down(b, difference, 1);
+                let average = b.binary_at(class, Binary::Add, high, half);
+                shift_down(b, average, by)
             }
         };
         b.convert(upto(most / divisor), quotient)
+    }
+}
+
+fn shift_down(b: &mut Builder, value: ValueId, by: u16) -> ValueId {
+    if by == 0 {
+        return value;
+    }
+    b.shift(b.class(value), Direction::Down, value, by)
+}
+
+fn high_product(b: &mut Builder, value: ValueId, multiplier: u64, bits: u16) -> ValueId {
+    match (bits, b.word().bits()) {
+        (32, _) => {
+            let multiplier = number(b, multiplier);
+            let product = b.binary_at(upto(u64::MAX), Binary::Mul, value, multiplier);
+            let high = shift_down(b, product, 32);
+            b.convert(upto(u64::from(u32::MAX)), high)
+        }
+        (64, 64) => {
+            let value = b.convert(Class::Word, value);
+            let multiplier = b.constant(Class::Word, multiplier);
+            let high = b.binary_at(Class::Word, Binary::MulHigh, value, multiplier);
+            b.convert(upto(u64::MAX), high)
+        }
+        _ => unreachable!("the target must have a cheap high product at this width"),
     }
 }
 
@@ -88,12 +177,15 @@ impl Simplify {
         result: ValueId,
         wanted: Divided,
     ) -> bool {
+        if self.constant_division_bits == 0 {
+            return false;
+        }
         let source = rebuild.source();
         let class = source.class(result);
-        let (Some(WORD_BITS), Some(divisor)) = (self.word_bits, self.number(right)) else {
+        let Some(divisor) = self.number(right) else {
             return false;
         };
-        let Some(most) = source.class(left).facts().and_then(|facts| facts.high) else {
+        let Some(bound) = self.reciprocal_bound(source.class(left)) else {
             return false;
         };
         let is_scalar = matches!(class, Class::Bounded(_) | Class::Word);
@@ -101,24 +193,13 @@ impl Simplify {
             return false;
         }
         let value = rebuild.value(left);
-        let answer = if most < divisor {
+        let answer = if bound.most < divisor {
             match wanted {
                 Divided::Quotient => number(b, 0),
                 Divided::Remainder => value,
             }
         } else {
-            let Some(reciprocal) = reciprocal(divisor, most) else {
-                return false;
-            };
-            let quotient = reciprocal.quotient(b, value, divisor, most);
-            match wanted {
-                Divided::Quotient => quotient,
-                Divided::Remainder => {
-                    let divisor = number(b, divisor);
-                    let whole = b.binary_at(upto(most), Binary::Mul, quotient, divisor);
-                    b.binary_at(upto(most), Binary::Sub, value, whole)
-                }
-            }
+            divided_constant(b, value, divisor, bound, wanted)
         };
         let answer = if b.class(answer).fits(class, self.word) {
             answer
@@ -127,6 +208,54 @@ impl Simplify {
         };
         rebuild.stands_for(result, answer);
         true
+    }
+
+    fn reciprocal_bound(&self, class: Class) -> Option<DividendBound> {
+        let most = match class {
+            Class::Word => u64::MAX >> (64 - self.word_bits?),
+            _ => class.facts()?.high?,
+        };
+        let bits = u64::BITS - most.leading_zeros();
+        (bits <= u32::from(self.constant_division_bits)).then_some(DividendBound {
+            most,
+            high_product_bits: self.constant_division_bits,
+        })
+    }
+}
+
+fn divided_constant(
+    b: &mut Builder,
+    value: ValueId,
+    divisor: u64,
+    bound: DividendBound,
+    wanted: Divided,
+) -> ValueId {
+    let most = bound.most;
+    let class = upto(most);
+    let value = if b.class(value).fits(class, b.word()) {
+        value
+    } else {
+        b.convert(class, value)
+    };
+    // Above half a full word the quotient is a bit, and the rounded
+    // reciprocal could need a scale of 2^128.
+    let quotient = if divisor > u64::MAX / 2 {
+        let divisor = number(b, divisor);
+        let less = b.compare(Relation::Less, value, divisor);
+        let bit = upto(1);
+        let less = b.convert(bit, less);
+        let one = b.constant(bit, 1);
+        b.binary_at(bit, Binary::Xor, less, one)
+    } else {
+        reciprocal(divisor, most, bound.high_product_bits).quotient(b, value, divisor, most)
+    };
+    match wanted {
+        Divided::Quotient => quotient,
+        Divided::Remainder => {
+            let divisor = number(b, divisor);
+            let whole = b.binary_at(class, Binary::Mul, quotient, divisor);
+            b.binary_at(class, Binary::Sub, value, whole)
+        }
     }
 }
 
@@ -212,18 +341,31 @@ mod tests {
                     .expect("the product fits a word")
                     >> by
             }
-            Reciprocal::High { multiplier } => {
+            Reciprocal::High {
+                multiplier,
+                bits,
+                by,
+            } => {
                 let product = u128::from(value) * u128::from(multiplier);
-                u64::try_from(product >> 64).expect("a high word")
+                u64::try_from(product >> (bits + by)).expect("a high word")
+            }
+            Reciprocal::Averaged {
+                multiplier,
+                bits,
+                by,
+            } => {
+                let product = u128::from(value) * u128::from(multiplier);
+                let high = u64::try_from(product >> bits).expect("a high word");
+                (high + ((value - high) >> 1)) >> by
             }
         }
     }
 
     #[test]
     fn divides_every_small_number() {
-        for divisor in (3..300u64).filter(|divisor| !divisor.is_power_of_two()) {
+        for divisor in (3..=300u64).filter(|divisor| !divisor.is_power_of_two()) {
             for most in [1, 8, 80, 255, 1000, 65535] {
-                let found = reciprocal(divisor, most).expect("small numbers have one");
+                let found = reciprocal(divisor, most, 64);
                 assert!(matches!(found, Reciprocal::Shifted { .. }));
                 for value in 0..=most {
                     assert_eq!(divide(found, value), value / divisor, "{value} / {divisor}");
@@ -237,9 +379,10 @@ mod tests {
         for divisor in [3, 7, 9, 10, 27, 641, 1_000_003, (1 << 40) + 1] {
             for bits in [20, 32, 33, 47, 60, 64] {
                 let most = u64::MAX >> (64 - bits);
-                let Some(found) = reciprocal(divisor, most) else {
+                if divisor > most / 2 {
                     continue;
-                };
+                }
+                let found = reciprocal(divisor, most, 64);
                 let last = most / divisor * divisor;
                 for multiple in [0, divisor, last / 2 / divisor * divisor, last] {
                     for value in multiple.saturating_sub(2)..=multiple.saturating_add(2).min(most) {
@@ -249,5 +392,22 @@ mod tests {
                 assert_eq!(divide(found, most), most / divisor);
             }
         }
+    }
+
+    #[test]
+    fn native_high_product_can_avoid_a_narrow_correction() {
+        let most = u64::from(u32::MAX);
+        assert!(matches!(
+            reciprocal(7, most, 64),
+            Reciprocal::High {
+                bits: 64,
+                by: 0,
+                ..
+            }
+        ));
+        assert!(matches!(
+            reciprocal(7, most, 32),
+            Reciprocal::Averaged { bits: 32, .. }
+        ));
     }
 }
