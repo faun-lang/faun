@@ -1,0 +1,50 @@
+# Known failure, found by the fuzzer and not yet fixed: lowering with Barb's
+# schedule skipped panics in `accumulate` (crates/core/src/ir/accumulate.rs,
+# `Plan::combined`), which reads the result of a function's last call of
+# itself where that call has none. Seed 217; 1 program in 400.
+# fails: Unchecked on interpreter: panicked: index out of bounds: the len is
+package {}
+
+import std.host {Host}
+import std {Succ}
+
+Fault = [Bad, Worse(Nat)]
+
+T0 : [A0(Nat, U8), B0(T0, Nat, List(Nat), T0), C0(U8, List(U8)), D0(Nat, Nat, U64, U64, U64, Nat, U64, Nat, U64, Nat, U32, Nat, Nat)].(
+  equals : (T0, T0) -> Bool
+  to_str : T0 -> Str
+)
+
+T1 : [A1, B1(T1, List(Nat)), C1(Bool, Nat, T1, List(Nat)), D1(T0, U16, T1, T0)].(
+  equals : (T1, T1) -> Bool
+  to_str : T1 -> Str
+)
+
+h0 : (Nat, List(Bool)) -> Nat
+h0(0, e1) -> 0
+h0(Succ(k2), e1) -> (
+    r3 = h0(0, List.repeat(False, 0))
+    (
+      b5 = (e1 is (
+        [h6, *t7] then List.repeat(U64.wrap(0), r3).min().ok_or(U64.wrap(0))
+        _ then U64.wrap(0)
+      ))
+      k2
+    )
+  )
+
+h4 : (List(Nat), List(T1)) -> Nat
+h4(p70, p71) -> ((
+    b72 = 2
+    h0(b72, List.repeat(False, 0))
+  ) ^ h0(0, List.range(0).map(|x89| False)))
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  v131 = Err((
+    b143 = h4(List.repeat(0, 0), List.repeat(A1, 0))
+    List.range(n).map(|x144| Bad).find(|x145| False).ok_or(Bad)
+  ))
+  host.exit!(0)
+)

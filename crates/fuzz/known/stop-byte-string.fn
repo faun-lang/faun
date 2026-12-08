@@ -1,0 +1,28 @@
+# Known failure, found by the fuzzer and not yet fixed: lowering rejects the
+# program with "`stop` reads a byte string, and `List<U8>` is not one", on
+# both interpreter runs, so nothing is compared. Seed 74; 1 program in 130.
+# fails: Unchecked on interpreter: not lowered: ` reads a byte string, and ` is not one
+package {}
+
+import std.host {Host}
+import std {Succ}
+
+Fault = [Bad, Worse(Nat)]
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  v125 = List.repeat(False, 0).is_empty()
+  v140 = (
+    b143 = U8.wrap(2)
+    b143.rotate_right(n)
+  )
+  v157 = v140
+  v158 = (
+    b163 = (if v125 then List.range(n).map(|x164| v157) else List.repeat(U8.wrap(0), 0)).contains(U8.wrap(0))
+    List.repeat(List.repeat(U32.wrap(0), 0), 0).find(|x166| b163).ok_or(List.repeat(U32.wrap(0), 0))
+  )
+  p4 = v158
+  host.println!("${p4}")
+  host.exit!(0)
+)

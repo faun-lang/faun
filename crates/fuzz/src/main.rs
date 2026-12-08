@@ -17,12 +17,12 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use campaign::{Campaign, Seeds, Summary};
+use campaign::{Campaign, Known, Seeds, Summary};
 use compare::{Comparison, Measurer};
 use oracle::{Machine, Oracle};
 
 const USAGE: &str = "usage:
-  faun-fuzz run [--targets x86_64-linux,wasm32-wasi,mos6502-sim65] [--faun PATH] [SEEDS]
+  faun-fuzz run [--targets x86_64-linux,wasm32-wasi,mos6502-sim65] [--faun PATH] [--known DIR] [SEEDS]
   faun-fuzz run --incumbent FAUN [--faun PATH] [--size N] [--factor N] [SEEDS]
   faun-fuzz show SEED
 SEEDS: [--seed N] [--count N] [--seconds N] [--jobs N] [--findings DIR] [--work DIR]
@@ -154,6 +154,11 @@ fn check(mut options: Options, faun: PathBuf) -> Result<ExitCode, String> {
             memory: options.memory()?,
         },
         seeds: options.seeds()?,
+        known: Known::read(
+            &options
+                .path("--known")
+                .unwrap_or_else(|| "crates/fuzz/known".into()),
+        ),
     };
     options.finish()?;
     let started = Instant::now();
@@ -225,8 +230,16 @@ fn described(summary: &Summary, elapsed: Duration) -> String {
         let shown = &seeds[..seeds.len().min(8)];
         let _ = writeln!(text, "{} programs: {way}\n  seeds {shown:?}", seeds.len());
     }
+    for (way, seeds) in &summary.known {
+        let shown = &seeds[..seeds.len().min(8)];
+        let _ = writeln!(
+            text,
+            "{} programs, known: {way}\n  seeds {shown:?}",
+            seeds.len()
+        );
+    }
     if summary.found.is_empty() {
-        text.push_str("no disagreement\n");
+        text.push_str("no new disagreement\n");
     }
     text
 }
