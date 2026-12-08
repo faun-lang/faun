@@ -1,0 +1,24 @@
+# A byte rotated by the size, kept in a list only on one branch and then
+# searched: before #349 lowering read the list as a byte string and every
+# target's build stopped with "`stop` reads a byte string".
+package {}
+
+import std.host {Host}
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  v125 = List.repeat(False, 0).is_empty()
+  v140 = (
+    b143 = U8.wrap(2)
+    b143.rotate_right(n)
+  )
+  v157 = v140
+  v158 = (
+    b163 = (if v125 then List.range(n).map(|x164| v157) else List.repeat(U8.wrap(0), 0)).contains(U8.wrap(0))
+    List.repeat(List.repeat(U32.wrap(0), 0), 0).find(|x166| b163).ok_or(List.repeat(U32.wrap(0), 0))
+  )
+  p4 = v158
+  host.println!("${p4}")
+  host.exit!(0)
+)

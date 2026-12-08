@@ -1,0 +1,17 @@
+# A fold over an empty list of tags, inside a fold over a mapped empty list:
+# before #347 Barb's schedule never settled the bounds of what was stored
+# over nothing, and the build did not end.
+package {}
+
+import std.host {Host}
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  v = (n is (
+    281474976710655 then List.repeat(0, 0).map2(List.range(n).map(|x| List.repeat(0, 0)), |y, z| 0).fold(List.range(1).map(|x| A2).fold(A1(List.repeat(A0, 0), (U8.wrap(0), 0)), |a, x| C1(A1, n, A1)), |a, x| A1(List.repeat(A0, 0), (U8.wrap(0), 0)))
+    m then A1(List.repeat(A0, 0), (U8.wrap(0), 0))
+  ))
+  host.println!("${v}")
+  host.exit!(0)
+)

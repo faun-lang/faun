@@ -91,7 +91,7 @@ impl Observation {
                 quoted ^= letter == '`';
                 !quoted && !letter.is_ascii_digit()
             })
-            .take(60)
+            .take(200)
             .collect()
     }
 }

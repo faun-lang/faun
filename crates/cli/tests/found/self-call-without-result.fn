@@ -1,0 +1,29 @@
+# A helper recursing down a count, its answer found in a list built from its
+# own call's: before #351 every target's build panicked in `accumulate`,
+# reading a result one of the helper's calls did not have.
+package {}
+
+import std.host {Host}
+import std {Succ}
+
+Fault = [Bad, Worse(Nat)]
+
+h5 : (Nat, U64) -> Nat
+h5(0, e39) -> 0
+h5(Succ(k40), e39) -> (
+    r41 = h5(k40, 0)
+    List.range(1).map(|x42| List.repeat(r41, 1)).last().ok_or(List.repeat(0, 0)).find(|x43| False).ok_or(k40)
+  )
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  v64 = [List.repeat(0, n)]
+  p1 = v64
+  host.println!("${p1}")
+  v108 = (
+    b124 = h5(n, 0)
+    (List.range(n).map(|x125| A2).update(b124, |x126| A2).fold(U16.wrap(0), |a127, x128| U16.wrap(0)) ^ 0)
+  )
+  host.exit!(0)
+)

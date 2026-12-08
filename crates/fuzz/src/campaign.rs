@@ -19,6 +19,44 @@ const STACK: usize = 512 << 20;
 pub(crate) struct Campaign {
     pub(crate) oracle: Oracle,
     pub(crate) seeds: Seeds,
+    pub(crate) known: Known,
+}
+
+/// The ways of failing already reported: each a part of a way as the
+/// summary prints it, read from a `# fails: ` line of a program in `known`.
+pub(crate) struct Known(Vec<String>);
+
+impl Known {
+    const MARK: &str = "# fails: ";
+
+    /// The ways the programs in `directory` say they fail; none where it
+    /// cannot be read.
+    pub(crate) fn read(directory: &Path) -> Self {
+        let programs = std::fs::read_dir(directory).into_iter().flatten().flatten();
+        let ways = programs
+            .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+            .flat_map(|text| {
+                let ways = text
+                    .lines()
+                    .filter_map(|line| line.strip_prefix(Self::MARK));
+                ways.map(str::to_owned).collect::<Vec<_>>()
+            });
+        Self(ways.collect())
+    }
+
+    /// The known ways `disagreements` fail, where every one is known.
+    fn ways(&self, disagreements: &[Disagreement]) -> Vec<String> {
+        let known = disagreements.iter().map(|found| {
+            let way = found.way();
+            self.0.iter().find(|known| way.contains(known.as_str()))
+        });
+        known
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default()
+            .into_iter()
+            .cloned()
+            .collect()
+    }
 }
 
 /// Which seeds a run checks, with how much work at once, and where what
@@ -70,6 +108,8 @@ pub(crate) struct Summary {
     /// The seeds that failed each way: a way is a kind of difference, where
     /// it showed and what was said.
     pub(crate) found: BTreeMap<String, Vec<u64>>,
+    /// The seeds that failed only in ways already reported, by the way.
+    pub(crate) known: BTreeMap<String, Vec<u64>>,
     pub(crate) skips: BTreeMap<Skip, usize>,
 }
 
@@ -82,6 +122,15 @@ impl Summary {
         }
         for found in &report.disagreements {
             let seeds = self.found.entry(found.way()).or_default();
+            if seeds.last() != Some(&seed) {
+                seeds.push(seed);
+            }
+        }
+    }
+
+    fn count_known(&mut self, seed: u64, ways: &[String]) {
+        for way in ways {
+            let seeds = self.known.entry(way.clone()).or_default();
             if seeds.last() != Some(&seed) {
                 seeds.push(seed);
             }
@@ -126,7 +175,13 @@ impl Campaign {
 
     fn check(&self, seed: u64, directory: &Path, summary: &Mutex<Summary>) {
         let program = generate(seed);
-        let report = self.oracle.check(directory, &program.render(), sizes(seed));
+        let mut report = self.oracle.check(directory, &program.render(), sizes(seed));
+        let known = self.known.ways(&report.disagreements);
+        if !known.is_empty() {
+            report.disagreements.clear();
+            let mut summary = summary.lock().expect("no worker panicked");
+            summary.count_known(seed, &known);
+        }
         let worst = report
             .disagreements
             .iter()
@@ -179,5 +234,36 @@ impl Campaign {
             (started.elapsed() < self.seeds.shrinking).then(|| differs(trial, size))
         });
         (smallest, size)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Known;
+    use crate::oracle::{Configuration, Difference, Disagreement, Machine, Observation};
+
+    fn crashed(message: &str) -> Disagreement {
+        Disagreement {
+            difference: Difference::Wrong,
+            size: 1,
+            reference: Configuration::REFERENCE,
+            configuration: Configuration::Built(Machine::X86),
+            expected: Observation::Ran {
+                status: 0,
+                output: Vec::new(),
+            },
+            observed: Observation::Crashed(message.to_owned()),
+        }
+    }
+
+    /// A program is known only where every way it fails is.
+    #[test]
+    fn known_only_where_every_way_is() {
+        let known = Known(vec!["the build stopped".to_owned()]);
+        let stopped = crashed("the build stopped: panicked at 3");
+        let other = crashed("a signal stopped it");
+        assert_eq!(known.ways(std::slice::from_ref(&stopped)).len(), 1);
+        assert!(known.ways(&[stopped, other.clone()]).is_empty());
+        assert!(known.ways(&[other]).is_empty());
     }
 }

@@ -1,0 +1,16 @@
+# Known failure, found by the fuzzer and not yet fixed: a `U64` that Barb
+# proves is 0, rotated by a distance not known: the rotation is lowered to
+# shifts and an add in the class 0..0, and the x86-64 build panics "x86
+# instruction has unsupported width 0". wasm32 and the 6502 build it. Seed 820.
+# fails: has unsupported width
+package {}
+
+import std.host {Host}
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  z = List.range(n).fold(U64.wrap(0), |a, x| U64.wrap(0))
+  host.println!("${z.rotate_right(n)}")
+  host.exit!(0)
+)

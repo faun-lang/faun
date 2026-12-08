@@ -1,66 +1,27 @@
 # Known failure, found by the fuzzer and not yet fixed: the frontend rejects
-# `h0` with "mismatched types: expected `Result(…, […])`, found
-# `Result(…, […, *])`" at the arm `C1(f9) then True.select(f9, f9)`, though
-# every arm returns the signature's `Result(Nat, Fault)`.
+# `h0` with "mismatched types: expected `[Bad, Worse]`, found `[Bad, Worse,
+# *]`" at the pattern `C1(f9)`. The payload a constructor pattern binds gets
+# its closed row with a rigid tail where the value matched is a constructor
+# of a declared type written in place. The same match checks on a variable
+# bound to `A1(13)`, on a call returning a `T1`, or where `f9` is matched
+# rather than returned. Seed 4170 meets it on a lambda's parameter whose
+# type comes from a constructor written in place (`Ok(A0(f16))`). Unmarked,
+# since a generated program the frontend rejects is otherwise the
+# generator's mistake.
 package {}
 
 import std.host {Host}
-import std {Succ}
 
-Fault = [Bad, Worse(Nat)]
+T1 : [A1(Nat), C1([Bad, Worse])]
 
-T0 : [A0(U8), B0(U64, U8, Nat, U64, Nat, Nat, U16, U32, U32, Nat, U64), C0(List(Nat), (Nat, Nat), U64), D0(T0, List(U32), Nat, U16)].(
-  equals : (T0, T0) -> Bool
-  to_str : T0 -> Str
-)
-
-T1 : [A1(Nat, List(U64)), B1(Nat, T1, Nat), C1(Result(Nat, Fault)), D1(Nat, Nat, (Nat, Bool, Nat), Bool)].(
-  equals : (T1, T1) -> Bool
-  to_str : T1 -> Str
-)
-
-T2 : [A2(U32, Bool), B2(T2), C2(List(T0))].(
-  equals : (T2, T2) -> Bool
-  to_str : T2 -> Str
-)
-
-h0 : (T0) -> Result(Nat, Fault)
-h0(A0(f1)) -> ((f1 is (
-    m2 then A1(13, List.range(3).map(|x3| U64.wrap(6)))
-  )) is (
-    B1(f6, f7, f8) then Ok(f8)
-    C1(f9) then True.select(f9, f9)
-    D1(f10, f11, f12, f13) then List.repeat(Ok(f10), (f11 % 9)).first().ok_or(Err(Worse(2)))
-    _ then List.range((65536 % 17)).map(|x14| Ok(x14)).get((4849327716409743 % 33)).ok_or(Ok(5))
+h0 : (U8) -> [Bad, Worse]
+h0(f1) -> (A1(13) is (
+    C1(f9) then f9
+    A1(n) then Bad
   ))
-h0(B0(f15, f16, f17, f18, f19, f20, f21, f22, f23, f24, f25)) -> Err(Bad)
-h0(C0(f26, f27, f28)) -> (f28 is (
-    140737488355328 then (
-      b30 = 18446744073709551616
-      b31 = (A2(U32.wrap(16), False), Ok(f28))
-      Ok(b30)
-    )
-    281474976710654 then List.repeat(Ok(4294967294), (10 % 2)).last().ok_or(Ok(5))
-    m29 then List.repeat(Ok(0), 0).get(10).ok_or(Err(Worse(0)))
-  ))
-h0(D0(f32, f33, f34, f35)) -> (
-    r36 = h0(f32)
-    (r36 is (
-      Ok(a37) then Ok(((a37 is (
-        65534 then U32.wrap(257)
-        102212348 then U32.wrap(559193599)
-        18446744073709551615 then U32.wrap(251)
-        m39 if True then U32.wrap(10)
-        _ then U32.wrap(0)
-      )).to_nat() % 140737488355328))
-      o38 then o38
-    ))
-  )
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
-  held = h0(A0(U8.of_nat(n))).is_ok()
-  host.println!("${held}")
+  host.println!("${h0(3) == Bad}")
   host.exit!(0)
 )
