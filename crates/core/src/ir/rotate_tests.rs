@@ -1,5 +1,5 @@
 use super::test_support::returned;
-use super::{Binary, Builder, Class, Op, Program, Relation, ValueId, rotate, validate};
+use super::{Binary, Builder, Class, Op, Program, Relation, Residue, ValueId, rotate, validate};
 
 /// `value` as a word no pass knows before the program runs: what a loop
 /// iterating no times leaves with.
@@ -213,4 +213,44 @@ fn leaves_loop_whose_step_never_iterates() {
         validate(&p).unwrap();
         validate(&rotate(&p)).unwrap();
     }
+}
+
+/// The even numbers below sixteen added up, the step a constant the loop
+/// writes before its question and reads only when it iterates.
+fn stepped_by_header_constant() -> Program {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let start = opaque(b, 0);
+        let zero = b.constant(Class::Word, 0);
+        let result = b.loop_(&[start, zero], &[Class::Word], |b, state| {
+            let (at, sum) = (state[0], state[1]);
+            let step = b.constant(Class::Word, 2);
+            let limit = b.constant(Class::Word, 16);
+            let more = b.compare(Relation::Less, at, limit);
+            let left = b.if_(
+                more,
+                &[Class::Word],
+                |b| {
+                    let next = b.binary(Binary::Add, at, step);
+                    let sum = b.binary(Binary::Add, sum, at);
+                    b.continue_(&[next, sum]);
+                },
+                |b| b.yield_(&[sum]),
+            );
+            b.break_(&left);
+        });
+        b.ret(&result);
+    });
+    p
+}
+
+#[test]
+fn writes_step_constant_only_where_step_reads_it() {
+    let source = stepped_by_header_constant();
+    validate(&source).unwrap();
+    let value = rotate(&source);
+    validate(&value).unwrap();
+    assert!(laid_out(&value).0);
+    assert_eq!(Residue::of(&value).unused_values, 0);
+    assert_eq!(returned(&value, value.entry()), [56u8.into()]);
 }
