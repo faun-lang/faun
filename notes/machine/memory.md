@@ -12,7 +12,7 @@ tier, below anything a program can see. The tiers are described in
 Machine IR stores each value in one of a few classes. Three of them carry a
 reference count:
 
-- **Cells:** a value of a recursive type, a sum of more than eight leaves
+- **Cells:** a value of a recursive type, a sum of more than twelve leaves
   with its tag, or a product of more than thirty-two. A cell is immutable
   once built. Any narrower sum or product is held by value, as its leaves.
 - **Sequence buffers,** which store a `List` or a `Str`: a buffer, where

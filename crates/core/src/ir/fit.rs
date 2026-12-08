@@ -1,8 +1,8 @@
 //! Fitting what crosses a boundary to what a target carries across one.
 //!
 //! The IR lets a function take and answer any number of values, and a region
-//! carry any number out. A target carries only so many: the 6502 passes four
-//! parameters and answers one. Where more cross than fit, the last place
+//! carry any number out. A target carries only so many: the 6502 passes sixteen
+//! parameters and answers four. Where more cross than fit, the last place
 //! holds one cell carrying the rest, and the other side takes them back out.
 //! A cell is the representation every target already legalizes, so this is
 //! what keeps a program compilable everywhere: holding an aggregate as

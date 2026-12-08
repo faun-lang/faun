@@ -1,0 +1,22 @@
+# A scanner run `n` steps: its widest state has ten numbers, and the loop
+# that steps it calls nothing.
+package {}
+
+import std.host {Host}
+
+Scan : [Start, Word(U32, U32, U32, U32), Number(U32, U32, U32, U32, U32, U32, U32, U32, U32, U32)]
+
+scan : (Nat, Scan, U32) -> U32
+scan(0, _, sum) -> sum
+scan(n, Start, sum) -> scan(n - 1, Word(sum & 7, 1, 2, 3), sum + 1)
+scan(n, Word(0, b, c, d), sum) -> scan(n - 1, Number(b, c, d, sum, 1, 2, 3, 4, 5, 6), sum + 3)
+scan(n, Word(a, b, c, d), sum) -> scan(n - 1, Word(a - 1, c, d, b + 1), sum + b)
+scan(n, Number(a, b, c, d, e, f, g, h, i, j), sum) if (a & 15) == 9 then scan(n - 1, Start, sum + j)
+scan(n, Number(a, b, c, d, e, f, g, h, i, j), sum) -> scan(n - 1, Number(a + 1, c, d, e, f, g, h, i, j, b ^ a), sum + e)
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  host.println!("${scan(n, Start, 0)}")
+  host.exit!(0)
+)
