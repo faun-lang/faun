@@ -497,7 +497,7 @@ impl Pass<'_> {
             .as_ref()
             .expect("buffer helpers were requested");
         let [room, front] = sequences.room(b, packed, sequence);
-        let element = sequences.element(b, room, packed.size, front);
+        let element = sequences.element(b, room, packed, front);
         Self::store_leaves(b, Payload::new(element, 0), packed, claimed);
         [room, front]
     }
@@ -636,7 +636,7 @@ impl Pass<'_> {
             }
             End::Back => (start, b.binary(Binary::Add, start, len)),
         };
-        let element = sequences.element(b, buffer, packed.size, at);
+        let element = sequences.element(b, buffer, packed, at);
         Self::store_leaves(b, Payload::new(element, 0), packed, claimed);
         vec![buffer, front]
     }
@@ -656,7 +656,7 @@ impl Pass<'_> {
             .as_ref()
             .expect("buffer helpers were requested");
         let start = word(b, start);
-        let element = sequences.element(b, buffer, packed.size, start);
+        let element = sequences.element(b, buffer, packed, start);
         self.load_leaf(
             b,
             old_result,
@@ -1075,18 +1075,8 @@ impl Pass<'_> {
                     .filter(|room| size == 1 && room.bounds.contains_key(&count));
                 let count = word(b, v(count));
                 let stride = b.constant(Class::Word, size);
-                let none = b.constant(Class::Word, 0);
                 let fresh = |b: &mut Builder| {
-                    sequence::allocate(
-                        b,
-                        allocate,
-                        sequence::StoredLayout {
-                            stride,
-                            descriptor: none,
-                        },
-                        count,
-                        self.word_bytes,
-                    )
+                    sequence::allocate(b, allocate, stride, count, self.word_bytes)
                 };
                 if let Some(storage) = storage {
                     sequence::acquire_input(b, storage.data, storage.capacity, fresh)
@@ -1103,7 +1093,7 @@ impl Pass<'_> {
                 self.sequences
                     .as_ref()
                     .expect("buffer helpers were requested")
-                    .element(b, v(buffer), self.shapes.packed(shape).size, start)
+                    .element(b, v(buffer), self.shapes.packed(shape), start)
             }
             // What it holds is released after it, as after any last use.
             Op::Keep { .. } => return Vec::new(),

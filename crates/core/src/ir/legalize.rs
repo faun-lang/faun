@@ -296,13 +296,11 @@ fn skeleton(source: &Program) -> Program {
     super::rewrite::skeleton(source, declared)
 }
 
-/// An empty buffer of elements of `packed`, as the data holds it: an
-/// immortal count, room for nothing, claims for nothing, and its stride. It
-/// names no descriptor, since it holds nothing a descriptor would describe.
+/// An empty buffer of elements of `packed`, as the data holds it.
 fn empty(packed: &Packed, word_bits: u16) -> Vec<u8> {
     let word = usize::from(word_bits / 8);
-    let immortal = u64::MAX >> (64 - word_bits);
-    [0, immortal, 0, 0, 0, packed.size, 0]
+    sequence::Header::of(packed)
+        .known(0, word_bits)
         .iter()
         .flat_map(|value: &u64| value.to_le_bytes()[..word].to_vec())
         .collect()
@@ -581,7 +579,7 @@ impl Shapes {
             .iter()
             .map(|packed| {
                 packed
-                    .descriptor(word_bits)
+                    .buffer_descriptor(word_bits)
                     .map(|bytes: Vec<u8>| output.intern(&bytes))
             })
             .collect();
