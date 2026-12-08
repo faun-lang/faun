@@ -16,7 +16,7 @@ use super::ast::{
     HeaderKind, HeaderValue, ImportDecl, Imported, Name, Numeral, NumeralKind, Pooled, Results,
     Run, Span, StringPart, Tree, Type, TypeField, TypeId, UnaryOp, Width, WrittenArrow,
 };
-use super::error::{Advised, SyntaxError};
+use super::error::{Advised, LateCheck, SyntaxError};
 use super::lex::{Kind, Token};
 use super::lines::{self, Grouped, Grouping, Line, MethodBlock, Read, Typed, WhereList, Written};
 use super::unexpected::{Unexpected, unclosed};
@@ -1467,7 +1467,8 @@ impl Parser<'_> {
         let pattern = lines::pattern(&mut self.tree, written, self.source)?;
         let span = start.through(self.tree[pattern].span());
         if next.kind == Kind::KwIs {
-            return Err(SyntaxError::new(
+            return Err(SyntaxError::late(
+                LateCheck::TestOfTest,
                 next.span(),
                 "this `is` cannot test the result of another `is`",
             )
@@ -1475,7 +1476,8 @@ impl Parser<'_> {
         }
         if infix(next.kind).is_some_and(|infix| infix.level > IS) {
             let operator = next.text(self.source);
-            return Err(SyntaxError::new(
+            return Err(SyntaxError::late(
+                LateCheck::TestOfTest,
                 next.span(),
                 format!("this `{operator}` needs parentheses around the test before it"),
             )
@@ -2227,7 +2229,8 @@ fn value_of(tree: &Tree, line: Written, what: &str) -> Parsed<ExprId> {
         }
         Written::Else { span, .. } | Written::If { span, .. } => (span, "an early return"),
     };
-    Err(SyntaxError::new(
+    Err(SyntaxError::late(
+        LateCheck::LineAsMember,
         span,
         format!("{what} cannot contain {found}"),
     ))
@@ -2239,7 +2242,12 @@ fn needs_else(first: Token) -> SyntaxError {
 }
 
 fn one_tuple(span: Span) -> SyntaxError {
-    SyntaxError::new(span, "this tuple has only one member").help("remove the comma: `(a)`")
+    SyntaxError::late(
+        LateCheck::OneMemberTuple,
+        span,
+        "this tuple has only one member",
+    )
+    .help("remove the comma: `(a)`")
 }
 
 fn name(token: Token) -> Name {
