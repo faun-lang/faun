@@ -13,6 +13,7 @@
 mod banks_tests;
 mod distance;
 mod spills;
+mod written;
 
 use std::collections::VecDeque;
 
@@ -888,6 +889,13 @@ struct Incoming<'a, R> {
     args: Range,
 }
 
+/// Where a predecessor's values are at its end.
+#[derive(Clone, Copy, Debug)]
+struct Leaving<'a, R> {
+    state: PointState<'a, R>,
+    rare: bool,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct BankPressure {
     bank: RegSet,
@@ -969,7 +977,7 @@ impl<'a, R: Register> Allocator<'a, R> {
         if cfg!(debug_assertions) {
             self.verify_states()?;
         }
-        let stores = self.stores(&spills);
+        let stores = self.stores(&spills)?;
         let placed = self.placed()?;
         let operand_moves =
             collect_instruction_data(std::mem::take(&mut self.operand_moves), "operand move plan")?;
@@ -1032,7 +1040,11 @@ impl<'a, R: Register> Allocator<'a, R> {
         Ok(())
     }
 
-    fn stores(&self, spills: &spills::Spills) -> Vec<Store<R>> {
+    fn is_rare(&self, block: BlockId) -> bool {
+        self.code.rare.get(block.index()).copied().unwrap_or(false)
+    }
+
+    fn stores(&self, spills: &spills::Spills) -> Result<Vec<Store<R>>, String> {
         let mut stores = Vec::new();
         let mut record_store = |point: Point, value: VReg| {
             if let Some(slot) = self.value_spills[value.index()]
@@ -1058,7 +1070,10 @@ impl<'a, R: Register> Allocator<'a, R> {
             }
         }
         stores.sort_by_key(|store| store.at.0);
-        stores
+        if cfg!(debug_assertions) {
+            self.verify_slots_written(&stores)?;
+        }
+        Ok(stores)
     }
 
     /// A block started from scratch would make every edge into it move
@@ -1154,14 +1169,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             .liveness
             .live(layout.entry)
             .iter()
-            .map(|value| {
-                let home = self.homes[value.index()];
-                self.code
-                    .registers
-                    .iter()
-                    .filter(|&&reg| home.contains(reg))
-                    .count()
-            })
+            .map(|value| self.registers_for(value))
             .min();
         narrowest.is_some_and(|room| self.most_live(layout, last) > room)
     }
@@ -1400,15 +1408,18 @@ impl<'a, R: Register> Allocator<'a, R> {
             });
         let Some((_, Incoming { state, args })) = allocated
             .clone()
-            .find(|&(from, _)| !self.code.rare.get(from.index()).copied().unwrap_or(false))
+            .find(|&(from, _)| !self.is_rare(from))
             .or_else(|| allocated.clone().next())
         else {
             return Vec::new();
         };
         let location_of = |value: VReg| state.location(value);
-        let predecessor_states: Vec<_> = allocated
+        let leaving: Vec<_> = allocated
             .clone()
-            .map(|(_, incoming)| incoming.state)
+            .map(|(from, incoming)| Leaving {
+                state: incoming.state,
+                rare: self.is_rare(from),
+            })
             .collect();
         let incoming: Vec<_> = allocated.map(|(_, incoming)| incoming).collect();
         let block = self.code.blocks[layout.block];
@@ -1420,7 +1431,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             .filter(|value| !params.contains(value))
             .filter_map(|value| {
                 let from = location_of(value)?;
-                let location = self.entry_location(layout, &predecessor_states, value, from);
+                let location = self.entry_location(layout, &leaving, value, from);
                 Some(EntryLocation { value, location })
             })
             .collect();
@@ -1493,10 +1504,12 @@ impl<'a, R: Register> Allocator<'a, R> {
 
     /// A value another edge left in memory starts there unless the block reads
     /// it soon. Reloading it on that edge only to wait would be for nothing.
+    /// A rare edge into a loop with a register to spare reloads it all the
+    /// same, or the loop would reload it on every iteration for its head.
     fn entry_location(
         &self,
         layout: &BlockPoints,
-        predecessor_states: &[PointState<'_, R>],
+        leaving: &[Leaving<'_, R>],
         value: VReg,
         inherited: Location<R>,
     ) -> Location<R> {
@@ -1507,13 +1520,25 @@ impl<'a, R: Register> Allocator<'a, R> {
         if soon || matches!(inherited, Location::Spill(_)) {
             return inherited;
         }
-        predecessor_states
+        let spare = self.distances.is_in_loop(layout.block)
+            && self.pressure[layout.block.index()] < self.registers_for(value);
+        leaving
             .iter()
-            .find_map(|state| match state.location(value) {
+            .filter(|leaving| !(leaving.rare && spare))
+            .find_map(|leaving| match leaving.state.location(value) {
                 Some(slot @ Location::Spill(_)) => Some(slot),
                 _ => None,
             })
             .unwrap_or(inherited)
+    }
+
+    fn registers_for(&self, value: VReg) -> usize {
+        let home = self.homes[value.index()];
+        self.code
+            .registers
+            .iter()
+            .filter(|&&reg| home.contains(reg))
+            .count()
     }
 
     fn allocate_entry(&mut self, layout: &BlockPoints) -> Result<(), String> {
@@ -3605,6 +3630,182 @@ mod tests {
             states.location(&liveness, head, VReg::at(1)),
             Some(Location::Register(_))
         ));
+    }
+
+    /// `v0` is defined before a loop and read after it, where two more values
+    /// leave it no register. `exit` says where the block after the loop is
+    /// laid out.
+    fn spilled_after_loop(exit: Exit) -> Code<Two> {
+        let mut code = defines_then_reads(0, &[]);
+        code.values = 4;
+        code.blocks = Pool::default();
+        let (after, end) = match exit {
+            Exit::WithinLoop => (2, 3),
+            Exit::PastLoop => (3, 2),
+        };
+        append(&mut code, &[], Some(VReg::at(0)));
+        append(&mut code, &[], Some(VReg::at(1)));
+        let jump = |target| Terminator::Jump {
+            target: BlockId::at(target),
+            args: Range::EMPTY,
+        };
+        close(&mut code, 0, jump(1));
+        let head = code.order.len();
+        close(&mut code, head, branch_on_v1(after, end));
+        for block in [2, 3] {
+            let start = code.order.len();
+            if block == after {
+                append(&mut code, &[], Some(VReg::at(2)));
+                append(&mut code, &[], Some(VReg::at(3)));
+                append(&mut code, &[VReg::at(2)], None);
+                append(&mut code, &[VReg::at(3)], None);
+                append(&mut code, &[VReg::at(0)], None);
+                close(&mut code, start, Terminator::Halt);
+            } else {
+                append(&mut code, &[VReg::at(1)], None);
+                close(&mut code, start, jump(1));
+            }
+        }
+        code
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Exit {
+        WithinLoop,
+        PastLoop,
+    }
+
+    #[test]
+    fn value_spilled_after_a_loop_is_stored_where_spilled() {
+        for exit in [Exit::WithinLoop, Exit::PastLoop] {
+            let Recorded {
+                liveness,
+                allocation,
+                states,
+            } = allocate_recording(&spilled_after_loop(exit)).unwrap();
+            assert!(spilled(&liveness, &states, 0), "{exit:?}");
+            assert!(allocation.stores.is_empty(), "{exit:?}");
+        }
+    }
+
+    /// `v0` is read in a loop that has no register for it, and after.
+    #[test]
+    fn value_spilled_in_a_loop_is_stored_where_defined() {
+        let mut code = defines_then_reads(0, &[]);
+        code.values = 4;
+        code.blocks = Pool::default();
+        append(&mut code, &[], Some(VReg::at(0)));
+        append(&mut code, &[], Some(VReg::at(1)));
+        let jump = Terminator::Jump {
+            target: BlockId::at(1),
+            args: Range::EMPTY,
+        };
+        close(&mut code, 0, jump);
+        let body = code.order.len();
+        append(&mut code, &[VReg::at(0)], None);
+        append(&mut code, &[], Some(VReg::at(2)));
+        append(&mut code, &[], Some(VReg::at(3)));
+        append(&mut code, &[VReg::at(2)], None);
+        append(&mut code, &[VReg::at(3)], None);
+        close(&mut code, body, branch_on_v1(1, 2));
+        let after = code.order.len();
+        append(&mut code, &[VReg::at(0)], None);
+        close(&mut code, after, Terminator::Halt);
+        let Recorded {
+            liveness,
+            allocation,
+            ..
+        } = allocate_recording(&code).unwrap();
+        let defined = liveness.blocks[0].instructions[0].late;
+        assert!(allocation.stores.iter().any(|store| store.at == defined));
+    }
+
+    fn call(code: &mut Code<Two>) {
+        append(code, &[], None);
+        let id = *code.order.last().expect("the call");
+        code.instructions[id].clobbers = RegSet::of(&[Two::A, Two::B]);
+    }
+
+    /// `v0` and `v1` live across a call on one arm of each of two branches,
+    /// in blocks 1 and 4.
+    fn two_calls_on_arms(rare: &[usize]) -> Code<Two> {
+        let mut code = defines_then_reads(0, &[]);
+        code.values = 2;
+        code.blocks = Pool::default();
+        let jump = |target| Terminator::Jump {
+            target: BlockId::at(target),
+            args: Range::EMPTY,
+        };
+        append(&mut code, &[], Some(VReg::at(0)));
+        append(&mut code, &[], Some(VReg::at(1)));
+        close(&mut code, 0, branch_on_v1(1, 2));
+        for (calling, join) in [(1, 3), (4, 5)] {
+            let start = code.order.len();
+            call(&mut code);
+            close(&mut code, start, jump(join));
+            if calling == 1 {
+                let start = code.order.len();
+                close(&mut code, start, jump(join));
+                close(&mut code, start, branch_on_v1(4, 5));
+            }
+        }
+        let end = code.order.len();
+        append(&mut code, &[VReg::at(0), VReg::at(1)], None);
+        close(&mut code, end, Terminator::Halt);
+        code.rare = (0..code.blocks.len())
+            .map(|block| rare.contains(&block))
+            .collect();
+        code
+    }
+
+    /// The blocks in which `value` goes from a register into its slot.
+    fn blocks_spilling(recorded: &Recorded<Two>, value: usize) -> Vec<usize> {
+        recorded
+            .allocation
+            .transitions
+            .iter()
+            .filter(|transition| {
+                transition.value == VReg::at(value)
+                    && matches!(transition.from, Location::Register(_))
+                    && matches!(transition.to, Location::Spill(_))
+            })
+            .map(|transition| recorded.liveness.block_at(transition.at).index())
+            .collect()
+    }
+
+    #[test]
+    fn value_spilled_only_in_rare_blocks_is_stored_there() {
+        let recorded = allocate_recording(&two_calls_on_arms(&[1, 4])).unwrap();
+        assert!(recorded.allocation.stores.is_empty());
+        assert_eq!(blocks_spilling(&recorded, 0), [1, 4]);
+    }
+
+    #[test]
+    fn value_spilled_in_a_block_run_often_is_stored_where_defined() {
+        for rare in [&[][..], &[1]] {
+            let recorded = allocate_recording(&two_calls_on_arms(rare)).unwrap();
+            let stored: Vec<_> = recorded
+                .allocation
+                .stores
+                .iter()
+                .map(|store| recorded.liveness.block_at(store.at).index())
+                .collect();
+            assert_eq!(stored, [0, 0], "{rare:?}");
+            assert!(blocks_spilling(&recorded, 0).is_empty(), "{rare:?}");
+        }
+    }
+
+    #[test]
+    fn slot_read_without_its_store_is_rejected() {
+        let code = two_calls_on_arms(&[]);
+        let liveness = Liveness::build(&code).unwrap();
+        let mut allocator = Allocator::new(&code, &liveness).unwrap();
+        allocator.allocate_blocks().unwrap();
+        let spills = allocator.place_spills(&predecessors(&code, &liveness));
+        allocator.plan_edges(&spills).unwrap();
+        allocator.stores(&spills).unwrap();
+        let error = allocator.verify_slots_written(&[]).unwrap_err();
+        assert!(error.contains("did not write"), "{error}");
     }
 
     fn exit_laid_out_first() -> Code<Two> {

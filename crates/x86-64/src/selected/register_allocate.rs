@@ -136,7 +136,7 @@ mod tests {
     use super::*;
     use crate::selected::select;
     use crate::tests::NoSystem;
-    use faun_core::ir::{Binary, Class, Program, Relation, ValueId};
+    use faun_core::ir::{Binary, Builder, Class, FunctionId, Program, Relation, ValueId};
 
     #[test]
     fn loops_record_results_and_edge_costs() {
@@ -305,7 +305,7 @@ mod tests {
         )));
     }
 
-    fn yield_masked_step(b: &mut faun_core::ir::Builder, value: ValueId, by: u64) {
+    fn yield_masked_step(b: &mut Builder, value: ValueId, by: u64) {
         let by = b.constant(Class::Word, by);
         let sum = b.binary(Binary::Add, value, by);
         let mask = b.constant(Class::Word, 63);
@@ -355,6 +355,101 @@ mod tests {
             .filter(|inst| matches!(inst, crate::machine::Inst::Move { .. }))
             .count();
         assert_eq!(moves, 0);
+    }
+
+    /// A loop carrying more totals than a call preserves, with a call to
+    /// `slow` on one arm of each of two branches.
+    fn loop_calling_on_two_arms(slow_is_cold: bool) -> Program {
+        let (mut program, main) = Program::new("main");
+        let slow = program.declare("slow", &[Class::Word], &[Class::Word]);
+        if slow_is_cold {
+            program.mark_cold(slow);
+        }
+        program.define(slow, |builder, args| {
+            let one = builder.constant(Class::Word, 1);
+            let sum = builder.binary(Binary::Add, args[0], one);
+            builder.ret(&[sum]);
+        });
+        program.define(main, |builder, _| {
+            let mut initial = vec![builder.constant(Class::Word, 100)];
+            initial.extend((0..8).map(|at| builder.constant(Class::Word, at)));
+            let result = builder.loop_(&initial, &[Class::Word], |builder, params| {
+                let zero = builder.constant(Class::Word, 0);
+                let done = builder.compare(Relation::Equal, params[0], zero);
+                builder.if_(
+                    done,
+                    &[],
+                    |builder| builder.break_(&[params[1]]),
+                    |builder| step_totals(builder, slow, params),
+                );
+            });
+            builder.ret(&result);
+        });
+        program
+    }
+
+    fn step_totals(builder: &mut Builder, slow: FunctionId, params: &[ValueId]) {
+        let one = builder.constant(Class::Word, 1);
+        let left = builder.binary(Binary::Sub, params[0], one);
+        let mut first = params[1];
+        for other in [params[2], params[3]] {
+            let seldom = builder.compare(Relation::Equal, first, other);
+            first = builder.if_(
+                seldom,
+                &[Class::Word],
+                |builder| {
+                    let called = builder.call_one(slow, &[first]);
+                    builder.yield_(&[called]);
+                },
+                |builder| {
+                    let stepped = builder.binary(Binary::Add, first, one);
+                    builder.yield_(&[stepped]);
+                },
+            )[0];
+        }
+        let mut next = vec![left, first];
+        for &total in &params[2..] {
+            next.push(builder.binary(Binary::Add, total, left));
+        }
+        builder.continue_(&next);
+    }
+
+    /// Whether each store to the frame is in a block that goes on to call.
+    fn stores_before_calls(program: &Program) -> Vec<bool> {
+        let allocated = crate::selected::select_and_allocate(program).unwrap();
+        let instructions = allocated.instructions();
+        let leaves_block = |inst: &crate::machine::Inst| {
+            matches!(
+                inst,
+                crate::machine::Inst::Call { .. }
+                    | crate::machine::Inst::Jump { .. }
+                    | crate::machine::Inst::Return
+            )
+        };
+        instructions
+            .iter()
+            .enumerate()
+            .filter(|(_, inst)| matches!(inst, crate::machine::Inst::StoreFrame { .. }))
+            .map(|(at, _)| {
+                matches!(
+                    instructions[at..].iter().find(|inst| leaves_block(inst)),
+                    Some(crate::machine::Inst::Call { .. })
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn loop_stores_nothing_on_the_path_that_calls_nothing() {
+        let stores = stores_before_calls(&loop_calling_on_two_arms(true));
+        assert!(!stores.is_empty());
+        assert!(stores.iter().all(|&before_call| before_call), "{stores:?}");
+    }
+
+    #[test]
+    fn loop_stores_once_what_calls_run_often_spill() {
+        let stores = stores_before_calls(&loop_calling_on_two_arms(false));
+        assert!(stores.contains(&false), "{stores:?}");
     }
 
     #[test]

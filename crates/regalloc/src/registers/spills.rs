@@ -5,8 +5,10 @@
 //! the value is defined, even if the value is spilled only on a cold path.
 //! A store at the spill runs only there, but repeats on each iteration of a
 //! loop that contains the spill and not the definition. So a value is
-//! written where it is spilled when it is spilled in only one place, in no
-//! deeper a loop than its definition, and at its definition otherwise. This
+//! written where it is spilled when it is spilled in only one place, or
+//! only in rare blocks, and in no deeper a loop than its definition, and at
+//! its definition otherwise. Several stores in rare blocks are more code
+//! than one at the definition, and are kept off the path that runs. This
 //! follows how LLVM's spill placement and regalloc2 weigh where a store goes.
 
 use super::{
@@ -33,29 +35,46 @@ impl Spills {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-struct Words(Vec<u64>);
+pub(super) struct Words(Vec<u64>);
 
 impl Words {
-    fn empty(count: usize) -> Self {
+    pub(super) fn empty(count: usize) -> Self {
         Self(vec![0; count.div_ceil(64)])
     }
 
-    fn full(count: usize) -> Self {
+    pub(super) fn full(count: usize) -> Self {
         Self(vec![u64::MAX; count.div_ceil(64)])
     }
 
-    fn has(&self, at: usize) -> bool {
+    pub(super) fn has(&self, at: usize) -> bool {
         self.0[at / 64] & (1 << (at % 64)) != 0
     }
 
-    fn add(&mut self, at: usize) {
+    pub(super) fn add(&mut self, at: usize) {
         self.0[at / 64] |= 1 << (at % 64);
     }
 
-    fn meet(&mut self, other: &Self) {
+    pub(super) fn meet(&mut self, other: &Self) {
         for (word, other) in self.0.iter_mut().zip(&other.0) {
             *word &= other;
         }
+    }
+}
+
+/// Where one value goes from a register into its slot.
+#[derive(Clone, Copy, Default)]
+struct SpillSites {
+    count: u32,
+    deepest: u32,
+    /// Whether one of them is outside the rare blocks.
+    often: bool,
+}
+
+impl SpillSites {
+    fn add(&mut self, loop_depth: u32, rare: bool) {
+        self.count = self.count.saturating_add(1);
+        self.deepest = self.deepest.max(loop_depth);
+        self.often |= !rare;
     }
 }
 
@@ -180,31 +199,29 @@ impl<R: Register> Allocator<'_, R> {
     }
 
     fn stored_at_definition(&self) -> Vec<bool> {
-        let depth = self.loop_depths();
         let definition_blocks = self.definition_blocks();
-        let mut places = vec![(0u32, 0u32); self.code.values];
-        let mut count_spill = |value: VReg, block: BlockId| {
-            let (count, deepest) = &mut places[value.index()];
-            *count = count.saturating_add(1);
-            *deepest = (*deepest).max(depth[block.index()]);
-        };
+        let mut sites = vec![SpillSites::default(); self.code.values];
         for &transition in &self.transitions {
             if let Some(value) = self.written_into_slot(transition) {
-                count_spill(value, self.liveness.block_at(transition.at));
+                let block = self.liveness.block_at(transition.at);
+                sites[value.index()].add(self.distances.loop_depth(block), self.is_rare(block));
             }
         }
         for layout in &self.liveness.blocks {
             for (target, _) in edges(self.code.blocks[layout.block].terminator) {
+                let rare = self.is_rare(layout.block) || self.is_rare(target);
                 for value in self.stored_on_edge(layout.block, target) {
-                    count_spill(value, layout.block);
+                    sites[value.index()].add(self.distances.loop_depth(layout.block), rare);
                 }
             }
         }
-        (0..self.code.values)
-            .map(|at| {
-                let (count, deepest) = places[at];
-                count > 1
-                    || definition_blocks[at].is_none_or(|block| deepest > depth[block.index()])
+        sites
+            .iter()
+            .zip(definition_blocks)
+            .map(|(sites, definition)| {
+                (sites.count > 1 && sites.often)
+                    || definition
+                        .is_none_or(|block| sites.deepest > self.distances.loop_depth(block))
             })
             .collect()
     }
@@ -223,23 +240,6 @@ impl<R: Register> Allocator<'_, R> {
             }
         }
         definition_blocks
-    }
-
-    /// A loop is the run of blocks from its head to the last block that
-    /// branches back to the head.
-    fn loop_depths(&self) -> Vec<u32> {
-        let mut depth = vec![0; self.code.blocks.len()];
-        for layout in &self.liveness.blocks {
-            let from = layout.block.index();
-            for (target, _) in edges(self.code.blocks[layout.block].terminator) {
-                if target.index() <= from {
-                    for block_depth in &mut depth[target.index()..=from] {
-                        *block_depth += 1;
-                    }
-                }
-            }
-        }
-        depth
     }
 
     fn stored_on_edge(&self, from: BlockId, target: BlockId) -> Vec<VReg> {
