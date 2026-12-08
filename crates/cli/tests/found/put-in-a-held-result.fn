@@ -1,0 +1,19 @@
+# A loop putting into a list held in a `Result`, whose state holds the
+# list's start and length before its buffer and two other numbers after
+# it: the buffer was copied on entry with those two numbers taken for its
+# start and length, and the x86-64 image died on a signal. Seed 7305960.
+package {}
+
+import std.host {Host}
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  v = (if List.repeat(1, n).is_empty() then U16.wrap(7) else U16.wrap(60000))
+  r = List.range(1).fold(Ok(List.repeat(U16.wrap(0), 0)), |a, x| (a is (
+    Ok(l) then Ok(l.put(n, v))
+    o then o
+  )))
+  host.println!("${r}")
+  host.exit!(0)
+)

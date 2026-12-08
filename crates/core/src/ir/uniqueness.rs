@@ -117,11 +117,17 @@ fn makes_empty_list(source: &Program, op: Op) -> bool {
 /// A loop's buffer made one nothing else holds on entry.
 #[derive(Clone, Copy)]
 pub(super) struct Owned {
-    /// Its position in the loop's state. The carried start and length
-    /// occupy the two positions after it.
-    pub(super) at: usize,
+    pub(super) at: Slice,
     pub(super) shape: ShapeId,
     pub(super) by: Rewrite,
+}
+
+/// The positions in a loop's state of a buffer, its start and its length.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Slice {
+    pub(super) buffer: usize,
+    pub(super) start: usize,
+    pub(super) len: usize,
 }
 
 /// What a loop does to the buffer it owns, which says where a copy puts
@@ -496,8 +502,8 @@ impl<'a> Walk<'a> {
     ) {
         // Start by assuming carried buffers are unique. Remove invalid
         // assumptions until the set stabilizes.
-        let shapes = self.candidates(plain, ownable);
-        let mut carried: Carried = shapes.keys().copied().collect();
+        let slices = self.candidates(plain, ownable);
+        let mut carried: Carried = slices.keys().copied().collect();
         loop {
             let mut known = Fresh::default();
             let kept: Carried = carried
@@ -527,11 +533,12 @@ impl<'a> Walk<'a> {
             if by == Rewrite::Appending && self.is_empty_list(entered) {
                 continue;
             }
-            found.owned.entry(body).or_default().push(Owned {
-                at: index,
-                shape: shapes[&(body, index)],
-                by,
-            });
+            let (at, shape) = slices[&(body, index)];
+            found
+                .owned
+                .entry(body)
+                .or_default()
+                .push(Owned { at, shape, by });
         }
         self.written_in_place(plain, &carried, &mut known, found);
     }
@@ -617,14 +624,13 @@ impl<'a> Walk<'a> {
                     if [left, right] == [start, index] || [right, left] == [start, index]))
     }
 
-    /// The buffer parameter must be followed by its start and length.
     fn candidates(
         &self,
         plain: &dyn Fn(ShapeId) -> bool,
         ownable: &dyn Fn(ShapeId) -> bool,
-    ) -> HashMap<(RegionId, usize), ShapeId> {
+    ) -> HashMap<(RegionId, usize), (Slice, ShapeId)> {
         let source = self.source;
-        let mut shapes = HashMap::default();
+        let mut slices = HashMap::default();
         for &body in self.loops.keys() {
             let params = source.values(source.region(body).params);
             // Making a buffer one nothing else holds takes its claim, which a
@@ -634,20 +640,62 @@ impl<'a> Walk<'a> {
                 if borrowed[index] {
                     continue;
                 }
-                let sequence = params.get(index..index + 3).is_some_and(|run| {
-                    source.class(run[0]).is_buffer()
-                        && run[1..]
-                            .iter()
-                            .all(|&leaf| source.class(leaf).fits(Class::Word, source.word()))
-                });
                 let appends = || self.writes(param, |op| matches!(op, Op::BufferAppend { .. }));
                 let owns = |shape: ShapeId| ownable(shape) || plain(shape) && appends();
-                if sequence && let Some(shape) = self.shape(param).filter(|&shape| owns(shape)) {
-                    shapes.insert((body, index), shape);
+                if let Some(slice) = self.slice(params, index)
+                    && let Some(shape) = self.shape(param).filter(|&shape| owns(shape))
+                {
+                    slices.insert((body, index), (slice, shape));
                 }
             }
         }
-        shapes
+        slices
+    }
+
+    /// Where `params` hold the start and length of the buffer at `index`.
+    /// A list carried whole holds them in the two places after its buffer,
+    /// but one carried inside a `Result` holds them before it; a write to
+    /// the buffer names them, and where none names one, it is in its place
+    /// in a list carried whole.
+    fn slice(&self, params: &[ValueId], index: usize) -> Option<Slice> {
+        let buffer = params[index];
+        let position = |value: ValueId| params.iter().position(|&param| param == value);
+        let mut named: [Option<usize>; 2] = [None, None];
+        for operands in self
+            .ops
+            .iter()
+            .filter_map(|instruction| match instruction.op {
+                Op::BufferAppend { operands, .. } | Op::BufferReplace { operands, .. } => {
+                    let operands = self.source.values(operands);
+                    (operands[0] == buffer).then_some([operands[1], operands[2]])
+                }
+                _ => None,
+            })
+        {
+            for (known, operand) in named.iter_mut().zip(operands) {
+                let Some(at) = position(operand) else {
+                    continue;
+                };
+                if known.replace(at).is_some_and(|before| before != at) {
+                    return None;
+                }
+            }
+        }
+        let start = named[0].unwrap_or(index + 1);
+        let slice = Slice {
+            buffer: index,
+            start,
+            len: named[1].unwrap_or(start + 1),
+        };
+        let word = |at: usize| {
+            at != index
+                && params.get(at).is_some_and(|&param| {
+                    self.source
+                        .class(param)
+                        .fits(Class::Word, self.source.word())
+                })
+        };
+        (slice.start != slice.len && word(slice.start) && word(slice.len)).then_some(slice)
     }
 
     fn rewrite(&self, buffer: ValueId) -> Rewrite {

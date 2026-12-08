@@ -621,21 +621,21 @@ impl Pass<'_> {
             .get(&body)
             .map(|counted| counted.sequence);
         for &Owned { at, shape, by } in owning {
-            if reserved == Some(at) {
+            if reserved == Some(at.buffer) {
                 continue;
             }
             let packed = self.shapes.packed(shape);
-            let (start, len) = (word(b, initial[at + 1]), word(b, initial[at + 2]));
-            let sequence = BufferSlice::new(initial[at], start, len);
+            let (start, len) = (word(b, initial[at.start]), word(b, initial[at.len]));
+            let sequence = BufferSlice::new(initial[at.buffer], start, len);
             let [owned, front] = match by {
                 Rewrite::Replacing => sequences.own(b, packed, sequence),
                 Rewrite::Appending => sequences.own_to_append(b, packed, sequence),
             };
-            initial[at] = owned;
-            initial[at + 1] = if b.class(initial[at + 1]) == Class::Word {
+            initial[at.buffer] = owned;
+            initial[at.start] = if b.class(initial[at.start]) == Class::Word {
                 front
             } else {
-                b.convert(b.class(initial[at + 1]), front)
+                b.convert(b.class(initial[at.start]), front)
             };
         }
         initial

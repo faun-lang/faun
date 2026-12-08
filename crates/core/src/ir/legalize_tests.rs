@@ -483,6 +483,54 @@ fn appends_to_a_held_buffer_as_it_leaves() {
     }
 }
 
+/// A loop that replaces an element of a buffer something else holds copies
+/// the buffer on entry from its own start and length, wherever the loop's
+/// state holds them: here before the buffer, with two other words after it,
+/// as a list in `Ok(l)` is carried. The element's first field, read from
+/// itself, is left where the copy put it.
+#[test]
+fn copies_a_held_buffer_on_entry_from_its_own_start_and_length() {
+    let orders: [[usize; 5]; 2] = [[0, 1, 2, 3, 4], [1, 2, 0, 3, 4]];
+    for order in orders {
+        let (mut p, main) = test_support::program("main");
+        let pair = p.shape(&[Class::Word, Class::Word]);
+        p.define(main, |b, _| {
+            let [zero, one, five, six, thousand] =
+                [0, 1, 5, 6, 1000].map(|n| b.constant(Class::Word, n));
+            let empty = b.buffer_empty(BUFFERS, pair);
+            let [first, start] =
+                b.buffer_push(BufferSlice::new(empty, zero, zero), pair, &[five, six]);
+            let state = [first, start, one, zero, thousand];
+            let initial = order.map(|from| state[from]);
+            let read = b.loop_(&initial, &[Class::Word], |b, params| {
+                let at = |from: usize| params[order.iter().position(|&o| o == from).unwrap()];
+                let element = b.binary(Binary::Add, at(1), at(3));
+                let kept = b.buffer_field(Class::Word, pair, [at(0), element].into(), 0);
+                let slice = BufferSlice::new(at(0), at(1), at(2));
+                let [replaced, from] = b.buffer_replace(slice, at(3), pair, &[kept, at(4)]);
+                let written = b.binary(Binary::Add, from, at(3));
+                let fields = [0, 1].map(|field| {
+                    b.buffer_field(Class::Word, pair, [replaced, written].into(), field)
+                });
+                let sum = b.binary(Binary::Add, fields[0], fields[1]);
+                b.break_(&[sum]);
+            });
+            let kept = b.buffer_field(Class::Word, pair, [first, start].into(), 1);
+            let sum = b.binary(Binary::Add, read[0], kept);
+            b.ret(&[sum]);
+        });
+        let config = fixed_heap(64, 512);
+        let legalized = legalize(&p, config).unwrap();
+        let evaluation = run(&legalized, main, &[], 64);
+        assert_eq!(
+            evaluation.returned(),
+            Some(&[BigUint::from(1011u16)][..]),
+            "{order:?}"
+        );
+        no_live_objects(&legalized, &evaluation, config);
+    }
+}
+
 /// A heap of `heap_bytes` that exits when it is full.
 const fn fixed_heap(word_bits: u16, heap_bytes: usize) -> Config {
     Config {
