@@ -256,7 +256,7 @@ fn removes_unused_pure_branch() {
 #[test]
 fn runs_optimization_stages_independently() {
     let p = tagged([1, 0]);
-    let fused = super::simplify::simplify(&p);
+    let fused = super::simplify::simplify(&p, None);
     assert_eq!(count(&fused, is_if), 2, "the tag is written and unread");
     let swept = super::prune::prune(&p);
     assert_eq!(count(&swept, is_if), 2, "nothing recognised it");

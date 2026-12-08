@@ -195,6 +195,11 @@ impl Lowering<'_> {
             }
             &Callee::Tags(conversion) => {
                 let args = self.call_arguments(function, arguments, locals);
+                if let barb::TagConversion::Same { yes, no } = conversion {
+                    let equals = barb::Operation::Equals { yes, no };
+                    let same = self.operation(b, equals, self.width(expr), &args);
+                    return ReturnValue::Value(LoweredValue::One(same));
+                }
                 let converted = converted_tag(b, conversion, args[0], self.width(expr));
                 return ReturnValue::Value(LoweredValue::One(converted));
             }

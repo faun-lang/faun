@@ -571,3 +571,39 @@ fn compute_moved_lines() -> Vec<String> {
         })
         .collect()
 }
+
+#[test]
+fn bounded_dividend_divides_by_any_natural() {
+    // Each position of a list is split by divisors read while the program
+    // runs: zero, one, some below the list's length, one past it, and
+    // naturals no word contains.
+    let package = Package::new(
+        "bounded-dividend",
+        r#"
+        split : (List(U8), Nat, Nat, Nat) -> Nat
+        split(cells, by, at, sum) ->
+          if at >= cells.len() then sum
+          else split(cells, by, at + 1, (sum + at % by * 3 + at / by) % 65521)
+
+        main!(host) -> (
+          lift = host.args.len()
+          cells = List.range(40 + lift).map(|n| U8.wrap(n))
+          divisors = [0, 1, 2, 7, 40, 41, 42, 1000, 2.pow(40), 2.pow(64), 2.pow(70)].map(|d| d + lift - 1)
+          printed = host.println!("${divisors.map(|by| split(cells, by, 0, 0))}")
+          host.exit!(0)
+        )
+        "#,
+    );
+    let expected: Vec<String> = [0u128, 1, 2, 7, 40, 41, 42, 1000, 1 << 40, 1 << 64, 1 << 70]
+        .iter()
+        .map(|&by| {
+            let sum = (0..41u128).fold(0, |sum, at| {
+                let quotient = at.checked_div(by).unwrap_or(0);
+                let remainder = at.checked_rem(by).unwrap_or(at);
+                (sum + remainder * 3 + quotient) % 65521
+            });
+            sum.to_string()
+        })
+        .collect();
+    assert_prints_everywhere(&package, &format!("[{}]", expected.join(", ")));
+}

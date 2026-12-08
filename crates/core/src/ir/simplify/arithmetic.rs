@@ -879,7 +879,7 @@ impl Simplify {
         }
     }
 
-    fn widened_word(&self, source: &Program, value: ValueId) -> Option<ValueId> {
+    pub(super) fn widened_word(&self, source: &Program, value: ValueId) -> Option<ValueId> {
         let (Op::Convert { value: from }, Class::Natural, _) = self.wrote.0[value.index()]? else {
             return None;
         };

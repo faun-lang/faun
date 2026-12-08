@@ -381,13 +381,8 @@ impl Lowering<'_> {
         }
     }
 
-    /// Matching a tag asks which one it is, arm by arm. The last needs no
-    /// asking: nothing else is left for the value to be.
-    ///
-    /// A run of tests is what a target has instructions for. Anything
-    /// cleverer -- a jump table, a search -- wants more constructors than
-    /// anything here has, and would be this tier deciding what a target is
-    /// better placed to.
+    /// Matching a tag tests each arm in turn, and the last needs no test.
+    /// A jump table is left to a target.
     pub(super) fn tags(
         &self,
         b: &mut Builder,
@@ -409,6 +404,13 @@ impl Lowering<'_> {
             let mut inner_statics = statics.to_vec();
             return self.body(b, arm.body, &mut inner, &mut inner_statics);
         }
+        if self.has_arm_per_tag(arms) {
+            return self.searched(b, scrutinee, arms, &|b, arm| {
+                let mut inner = locals.to_vec();
+                let mut inner_statics = statics.to_vec();
+                self.body(b, arm.body, &mut inner, &mut inner_statics)
+            });
+        }
         let join = self.join(*result);
         let tag = b.constant(class, u64::from(self.barb.tag(arm.ctor)));
         let is_this_one = b.compare(Relation::Equal, scrutinee, tag);
@@ -423,6 +425,57 @@ impl Lowering<'_> {
             },
             |b| {
                 let result = self.tags(b, scrutinee, class, rest, locals, statics);
+                yielded(b, result, &join);
+            },
+        );
+        result.map(|carried| LoweredValue::of(carried, &results))
+    }
+
+    /// Whether `arms` are worth a search: every constructor of the type has
+    /// an arm of its own, in the order of the tags, and there are enough.
+    ///
+    /// Tested in turn, eight arms cost 4.4 tests on average and a search
+    /// three. Four cost 2.25 against two, which a first test shared with
+    /// the code before it outweighs: the `tag-tags` probe ran 11% longer.
+    fn has_arm_per_tag(&self, arms: &[TagArm]) -> bool {
+        const FEWEST_SEARCHED: usize = 8;
+        let owner = self.barb.ctor(arms[0].arm.ctor).owner;
+        arms.len() >= FEWEST_SEARCHED
+            && arms.len() == self.barb.ctors(owner).len()
+            && arms
+                .iter()
+                .zip(0..)
+                .all(|(arm, tag)| self.barb.tag(arm.arm.ctor) == tag)
+    }
+
+    /// Finds the arm of `tag` by halving `arms`, which are in the order of
+    /// their tags, and lowers it with `lower`.
+    fn searched(
+        &self,
+        b: &mut Builder,
+        tag: ValueId,
+        arms: &[TagArm],
+        lower: &dyn Fn(&mut Builder, &barb::Arm) -> ReturnValue<LoweredValue>,
+    ) -> ReturnValue<LoweredValue> {
+        if let [only] = arms {
+            return lower(b, &only.arm);
+        }
+        let (below, rest) = arms.split_at(arms.len() / 2);
+        // The join of a suffix is wide enough for any arms within it.
+        let result = below[0].suffix;
+        let join = self.join(result);
+        let first_of_rest = u64::from(self.barb.tag(rest[0].arm.ctor));
+        let pivot = b.constant(b.class(tag), first_of_rest);
+        let is_below = b.compare(Relation::Less, tag, pivot);
+        let results = b.if_(
+            is_below,
+            &join,
+            |b| {
+                let result = self.searched(b, tag, below, lower);
+                yielded(b, result, &join);
+            },
+            |b| {
+                let result = self.searched(b, tag, rest, lower);
                 yielded(b, result, &join);
             },
         );
@@ -449,6 +502,11 @@ impl Lowering<'_> {
         ) = arms.split_first().expect("an arm to match");
         if rest.is_empty() {
             return self.only_arm(b, Some(lowered), arm, locals, statics);
+        }
+        if self.has_arm_per_tag(arms) {
+            return self.searched(b, discriminator, arms, &|b, arm| {
+                self.only_arm(b, Some(lowered), arm, locals, statics)
+            });
         }
         let join = self.join(*result);
         let class = b.class(discriminator);
