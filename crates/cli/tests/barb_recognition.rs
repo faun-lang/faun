@@ -622,3 +622,51 @@ fn wildcard_arms_keep_their_cases() {
         "[300, 300, 100, 300, 300, 300, 200, 300, 300] [1, 4, 100, 10, 13, 16, 200, 22, 22]"
     );
 }
+
+const OWN_NATURAL: &str = r#"
+Count : [None, More(Count)]
+
+of_nat : Nat -> Count
+of_nat(0) -> None
+of_nat(n) -> More(of_nat(n - 1))
+
+to_nat : Count -> Nat
+to_nat(None) -> 0
+to_nat(More(n)) -> 1 + to_nat(n)
+
+doubled : Count -> Nat
+doubled(None) -> 0
+doubled(More(n)) -> 2 + doubled(n)
+
+from_one : Count -> Nat
+from_one(None) -> 1
+from_one(More(n)) -> 1 + from_one(n)
+
+halved : Nat -> Count
+halved(0) -> None
+halved(1) -> None
+halved(n) -> More(halved(n - 2))
+
+main!(host) -> (
+  count = of_nat(host.args.len() + 6)
+  host.println!("${to_nat(count)} ${doubled(count)} ${from_one(count)} ${to_nat(halved(to_nat(count)))}")
+  host.exit!(0)
+)
+"#;
+
+/// Only a walk answering one unit for each unit it reads, from zero, is the
+/// number it was passed.
+#[test]
+fn recognizes_naturals_rebuilt_as_another_type() {
+    let package = Package::new("own-natural", OWN_NATURAL);
+    let optimized = optimize_package(&package);
+    let (program, facts) = (optimized.program(), optimized.facts());
+    let conversions: Vec<_> = program
+        .function_ids()
+        .filter_map(|id| facts.tag_conversion(id))
+        .collect();
+    assert_eq!(conversions, [barb::TagConversion::Natural; 2]);
+    let ran = support::faun(&["run"], &package.entry(), &[], b"");
+    assert_eq!(ran.status, Some(0), "{}", ran.stderr);
+    assert_eq!(ran.stdout.trim(), "7 14 8 3");
+}

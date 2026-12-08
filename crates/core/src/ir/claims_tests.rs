@@ -182,3 +182,78 @@ fn shares_claim_for_self_prepend() {
     assert_eq!(counted(&placed).0, 0);
     assert_eq!(returned(&placed, placed.entry()), [2u8.into()]);
 }
+
+/// A function reading a row of the buffer it borrows on either arm of a
+/// branch, then the row's first word, or with `grown` pushing a word onto
+/// the row first; `main` passes it one row of one word.
+fn row_read(grown: bool) -> (Program, super::FunctionId) {
+    let (mut p, main) = Program::new("main");
+    let word = p.shape(&[Class::Word]);
+    let row = p.shape(&[Class::Buffer]);
+    let read = p.declare(
+        "read",
+        &[Class::Buffer, Class::Word, Class::Word],
+        &[Class::Word],
+    );
+    p.define(read, |b, params| {
+        let (rows, inner) = (BufferPosition::new(params[0], params[1]), params[2]);
+        let one = b.constant(Class::Word, 1);
+        let arm = |b: &mut super::Builder| {
+            let chosen = b.buffer_field(Class::Buffer, row, rows, 0);
+            b.yield_(&[chosen]);
+        };
+        let chosen = b.if_(one, &[Class::Buffer], arm, arm)[0];
+        let position = if grown {
+            let five = b.constant(Class::Word, 5);
+            b.buffer_push(BufferSlice::new(chosen, inner, one), word, &[five])
+                .into()
+        } else {
+            BufferPosition::new(chosen, inner)
+        };
+        let first = b.buffer_field(Class::Word, word, position, 0);
+        let kept = b.buffer_field(Class::Buffer, row, rows, 0);
+        let other = b.buffer_field(Class::Word, word, BufferPosition::new(kept, inner), 0);
+        let sum = b.binary(Binary::Add, first, other);
+        b.ret(&[sum]);
+    });
+    p.define(main, |b, _| {
+        let zero = b.constant(Class::Word, 0);
+        let seven = b.constant(Class::Word, 7);
+        let empty = b.buffer_empty(word);
+        let [pushed, inner] = b.buffer_push(BufferSlice::new(empty, zero, zero), word, &[seven]);
+        let empty = b.buffer_empty(row);
+        let [rows, start] = b.buffer_push(BufferSlice::new(empty, zero, zero), row, &[pushed]);
+        let result = b.call(read, &[rows, start, inner]);
+        b.ret(&result);
+    });
+    (p, read)
+}
+
+/// A row read from a buffer the function borrows is borrowed too, through
+/// the branch choosing it; pushing onto the row takes one claim to it.
+#[test]
+fn borrows_element_of_borrowed_buffer() {
+    for (grown, claims) in [(false, 0), (true, 1)] {
+        let (p, read) = row_read(grown);
+        validate(&p).unwrap();
+        let placed = place(
+            &p,
+            64,
+            super::natural::Heap::Requested { first_bytes: 1024 },
+        );
+        validate(&placed).unwrap();
+        let body = placed.function(read).body().unwrap();
+        let count = |claim: bool| {
+            placed
+                .every(body)
+                .filter(|op| match op {
+                    Op::Claim { .. } => claim,
+                    Op::Release { .. } => !claim,
+                    _ => false,
+                })
+                .count()
+        };
+        assert_eq!((count(true), count(false)), (claims, claims), "{grown}");
+        assert_eq!(returned(&placed, placed.entry()), returned(&p, p.entry()));
+    }
+}

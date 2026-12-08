@@ -231,3 +231,15 @@ the history. What they taught:
   instructions of programs that count much and made their images 20% to
   60% larger, so `--small` counts by calls. Keeping a count out of line
   where its use is cold would take back much of the size.
+
+## Naturals of a program's own
+
+- **A conversion walked a unit at a time.** A program's own `Count : [None, More(Count)]` had its sum, product, comparison and length recognized, but `of_nat` and `to_nat`, between it and `Nat`, each ran some 37 instructions a unit on x86-64. Recognized as the number passed, by the same equations read with both types' constructors as zero and successor, the `own-natural` probe runs 3.3 million instructions where it ran 533 million, what its twin in `Nat` runs. No suite program changes.
+
+## Reading from a list that stays as it is
+
+- **A row read from a borrowed list took a claim.** `rows.get(y).get(x)` claimed the row and gave it up for every cell, some 50 instructions where reading the row once costs 23. A list or cell read from a list the function borrows, or one a loop carries round unchanged, is now borrowed too, through a branch whose arms all yield such values: the `grid-get` probe runs 38% fewer instructions on x86-64, 113.5 million against its twin's 94.6 million, the examples repository's game of life 21% fewer, and perft 1.1% fewer in an image 1.5% smaller. Score 0.9958 with the conversion above.
+- **A claim taken later cost more than one taken at the read.** Taking the claim only where a borrowed value is at last handed on put it between what was worked out after the read: the 6502 `deal` probes compiled 10% more instructions and ran 0.07% more cycles for one claim moved six instructions down. A borrowed value whose last use in its region takes a claim is claimed where it is read, and that use moves the claim, as before.
+- **A branch between two laid-out lists is laid out.** Counting such a result as borrowed made yielding it out of a second branch claim it, where nothing had: spectral-norm and n-body 0.4% to 0.7% larger. Its claims count nothing, so none is written.
+- **Naturals read the same way gained nothing.** Borrowing a natural read from a borrowed list too, with a natural constant counted as laid out, moved the examples by 0.3% either way (quicksort 0.7% more instructions) and was not kept: the naturals a list holds are mostly bounded, and a bounded natural's claims are already dropped.
+- **perft's cycles are further from C than its instructions.** Measured alone, at depth 3 it runs 3.5 times C's instructions and 5.6 times its cycles, and at depth 4 2.5 times and 3.7 times: 4.4 instructions a cycle against C's 6.9. Branch misses are not it, 8 million in 2.5 billion cycles at depth 4. By cycles: `played` 15%, `ray` 14%, `stepped` 13%, `List.find` 9%, `List.filter` 8%, the folds 9%, `flat_map_into` 7%, giving up and taking buffers 8%. What holds the cycles in `played`, `ray` and `stepped` has not been read instruction by instruction.

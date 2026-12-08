@@ -84,6 +84,14 @@ impl Liveness {
         }
     }
 
+    /// The instruction reading `value` last and nowhere else in itself, where
+    /// that is not the region's exit.
+    pub(super) fn last_single_use(&self, value: ValueId) -> Option<usize> {
+        let &last = self.last.get(&value)?;
+        let reads = self.uses.get(last)?.iter().filter(|&&read| read == value);
+        (reads.count() == 1).then_some(last)
+    }
+
     /// Whether instruction `at` is the last use of `value` and reads it
     /// exactly `times` times, each a use that takes a claim: one of them may
     /// then take its own, and the rest new ones, leaving nothing else in
@@ -136,32 +144,136 @@ pub(super) fn owned_parameters(source: &Program) -> Vec<Vec<bool>> {
     }
 }
 
-/// Cells kept alive by the caller for the entire activation. An immutable
-/// cell owns its child, so projecting another cell from a borrowed one
-/// extends the same borrow, including inside a branch or loop. Joins,
-/// carried state and call results already receive claims on transfer.
-pub(super) fn borrowed_cells(source: &Program, owned: &[Vec<bool>]) -> Vec<bool> {
-    let mut borrowed = vec![false; source.values_count()];
-    for (id, function) in source.functions.iter_enumerated() {
-        let Some(body) = function.body() else {
-            continue;
+/// Values that need no claim of their own.
+///
+/// A borrowed value is one whose holder stays alive and unchanged wherever
+/// the value can be read: a parameter the function borrows for its
+/// activation, a parameter a loop borrows for all of its rounds, a managed
+/// field read from either, and the result of a branch whose arms yield
+/// such values or immortal ones. A use taking a claim to one takes a new
+/// claim. An immortal value is laid out before the program runs, and so is
+/// the result of a branch whose arms all yield one: its claims count
+/// nothing.
+pub(super) struct Unclaimed {
+    borrowed: Vec<bool>,
+    immortal: Vec<bool>,
+    /// Arms yielding a borrowed result, with which of their values those are.
+    yields: HashMap<RegionId, Vec<bool>>,
+}
+
+impl Unclaimed {
+    /// `immortal` is the values laid out before the program runs.
+    pub(super) fn of(
+        source: &Program,
+        owned: &[Vec<bool>],
+        borrows: &Borrows,
+        immortal: Vec<bool>,
+    ) -> Self {
+        let mut unclaimed = Self {
+            borrowed: vec![false; source.values_count()],
+            immortal,
+            yields: HashMap::default(),
         };
-        for (&param, &owns) in source
-            .values(source.region(body).params)
-            .iter()
-            .zip(taken(owned, id))
-        {
-            borrowed[param.index()] = source.class(param) == Class::Cell && !owns;
-        }
-        for (op, results) in source.walk_within(body) {
-            if let Op::CellField { cell, .. } = *op
-                && source.class(results[0]) == Class::Cell
+        for (id, function) in source.functions.iter_enumerated() {
+            let Some(body) = function.body() else {
+                continue;
+            };
+            for (&param, &owns) in source
+                .values(source.region(body).params)
+                .iter()
+                .zip(taken(owned, id))
             {
-                borrowed[results[0].index()] = borrowed[cell.index()];
+                unclaimed.borrowed[param.index()] = held_by_address(source.class(param)) && !owns;
+            }
+            unclaimed.region(source, borrows, body);
+        }
+        unclaimed
+    }
+
+    pub(super) fn is_borrowed(&self, value: ValueId) -> bool {
+        self.borrowed[value.index()]
+    }
+
+    pub(super) fn is_immortal(&self, value: ValueId) -> bool {
+        self.immortal[value.index()]
+    }
+
+    /// Whether the value `region` yields at `place` is borrowed by the
+    /// branch's result, so that yielding it takes no claim.
+    pub(super) fn is_yielded(&self, region: RegionId, place: usize) -> bool {
+        self.yields
+            .get(&region)
+            .is_some_and(|yields| yields.get(place) == Some(&true))
+    }
+
+    pub(super) fn into_borrowed(self) -> Vec<bool> {
+        self.borrowed
+    }
+
+    fn region(&mut self, source: &Program, borrows: &Borrows, region: RegionId) {
+        for (op, results) in source.walk(region) {
+            match *op {
+                Op::CellField { cell: holder, .. } | Op::BufferField { buffer: holder, .. } => {
+                    self.borrowed[results[0].index()] =
+                        held_by_address(source.class(results[0])) && self.borrowed[holder.index()];
+                }
+                Op::If {
+                    then_region,
+                    else_region,
+                    ..
+                } => {
+                    self.region(source, borrows, then_region);
+                    self.region(source, borrows, else_region);
+                    self.branch(source, [then_region, else_region], results);
+                }
+                Op::Loop { body, .. } => {
+                    let params = source.values(source.region(body).params);
+                    for (&param, lent) in params.iter().zip(borrows.of_loop(body)) {
+                        self.borrowed[param.index()] = lent && held_by_address(source.class(param));
+                    }
+                    self.region(source, borrows, body);
+                }
+                _ => {}
             }
         }
     }
-    borrowed
+
+    fn branch(&mut self, source: &Program, arms: [RegionId; 2], results: &[ValueId]) {
+        let yielded = |arm: RegionId| {
+            let terminator = source.region(arm).terminator?;
+            (terminator.exit == super::Exit::Yield).then(|| source.values(terminator.values))
+        };
+        let yields: Vec<&[ValueId]> = arms.into_iter().filter_map(yielded).collect();
+        if yields.is_empty() {
+            return;
+        }
+        let mut lent = vec![false; results.len()];
+        for (place, &result) in results.iter().enumerate() {
+            if !held_by_address(source.class(result)) {
+                continue;
+            }
+            let immortal = |values: &&[ValueId]| self.immortal[values[place].index()];
+            let unclaimed =
+                |values: &&[ValueId]| immortal(values) || self.borrowed[values[place].index()];
+            if yields.iter().all(immortal) {
+                self.immortal[result.index()] = true;
+            } else if yields.iter().all(unclaimed) {
+                self.borrowed[result.index()] = true;
+                lent[place] = true;
+            }
+        }
+        if lent.contains(&true) {
+            for arm in arms {
+                self.yields.insert(arm, lent.clone());
+            }
+        }
+    }
+}
+
+/// Whether a value of `class` is the address of a counted block, which a
+/// natural only sometimes is.
+const fn held_by_address(class: Class) -> bool {
+    matches!(class, Class::Cell | Class::Buffer)
 }
 
 /// What an instruction building a sequence from `operands` takes a claim
