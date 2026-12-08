@@ -43,8 +43,14 @@ struct Layout {
     data: usize,
     text: usize,
     globals: usize,
+    /// `__DATA` in memory, which the kernel fills with zeros past the file.
     globals_size: usize,
+    /// `__DATA` in the file: the pages up to the last global byte that is
+    /// not zero.
+    written: usize,
     linkedit: usize,
+    /// `__LINKEDIT` in memory, past all of `__DATA`, from [`BASE`].
+    linkedit_address: usize,
     symbols: usize,
     names: usize,
     signature: usize,
@@ -56,7 +62,12 @@ impl Layout {
         let data = code_end.next_multiple_of(16);
         let text = (data + program.data().len()).next_multiple_of(PAGE);
         let globals_size = program.globals().len().next_multiple_of(PAGE).max(PAGE);
-        let linkedit = text + globals_size;
+        let written = program
+            .globals()
+            .iter()
+            .rposition(|&byte| byte != 0)
+            .map_or(0, |at| (at + 1).next_multiple_of(PAGE));
+        let linkedit = text + written;
         let names = linkedit + table.entries.len();
         Self {
             code: CODE_OFFSET,
@@ -64,7 +75,9 @@ impl Layout {
             text,
             globals: text,
             globals_size,
+            written,
             linkedit,
+            linkedit_address: text + globals_size,
             symbols: linkedit,
             names,
             signature: (names + table.names.len()).next_multiple_of(16),
@@ -145,7 +158,8 @@ pub(crate) fn image(code: &Code, program: &Program, symbols: SymbolTable) -> Vec
     bytes.resize(layout.data, 0);
     bytes.extend_from_slice(program.data());
     bytes.resize(layout.text, 0);
-    bytes.extend_from_slice(program.globals());
+    let globals = program.globals();
+    bytes.extend_from_slice(&globals[..layout.written.min(globals.len())]);
     bytes.resize(layout.linkedit, 0);
     bytes.extend_from_slice(&table.entries);
     bytes.extend_from_slice(&table.names);
@@ -194,7 +208,7 @@ fn load_commands(
         BASE + size(layout.globals),
         size(layout.globals_size),
         size(layout.globals),
-        size(layout.globals_size),
+        size(layout.written),
         3,
         3,
         0,
@@ -202,7 +216,7 @@ fn load_commands(
     segment(
         out,
         "__LINKEDIT",
-        BASE + size(layout.linkedit),
+        BASE + size(layout.linkedit_address),
         size((layout.signature - layout.linkedit + signature_size).next_multiple_of(PAGE)),
         size(layout.linkedit),
         size(layout.signature - layout.linkedit + signature_size),
@@ -412,5 +426,58 @@ mod tests {
         assert_eq!(&image[..4], &0xFEED_FACFu32.to_le_bytes());
         assert_eq!(&image[4..8], &0x0100_000Cu32.to_le_bytes());
         assert_eq!(&image[16..20], &13u32.to_le_bytes());
+    }
+
+    /// Each `LC_SEGMENT_64`'s name, address, memory size, file offset and
+    /// file size, and where `LC_CODE_SIGNATURE` says the signature lies.
+    fn commands(image: &[u8]) -> (Vec<(String, [u64; 4])>, [u64; 2]) {
+        let word = |at: usize| u64::from(u32::from_le_bytes(image[at..at + 4].try_into().unwrap()));
+        let double = |at: usize| u64::from_le_bytes(image[at..at + 8].try_into().unwrap());
+        let (mut segments, mut signature) = (Vec::new(), [0; 2]);
+        let mut at = 32;
+        for _ in 0..word(16) {
+            match word(at) {
+                0x19 => {
+                    let name = String::from_utf8_lossy(&image[at + 8..at + 24]);
+                    let fields = [24, 32, 40, 48].map(|field| double(at + field));
+                    segments.push((name.trim_end_matches('\0').to_owned(), fields));
+                }
+                0x1D => signature = [word(at + 8), word(at + 12)],
+                _ => {}
+            }
+            at += usize::try_from(word(at + 4)).unwrap();
+        }
+        (segments, signature)
+    }
+
+    #[test]
+    fn leaves_zeroed_globals_out_of_the_file() {
+        let mut program = programs::branches_on_a_flag_it_read();
+        program.global(&vec![0; 100_000]);
+        let image = Aarch64Macos.emit(&program);
+        let (segments, [signed, signature]) = commands(&image);
+        let names: Vec<&str> = segments.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["__PAGEZERO", "__TEXT", "__DATA", "__LINKEDIT"]);
+        let [_, text, data, linkedit] = [0, 1, 2, 3].map(|at| segments[at].1);
+        let page = 0x4000;
+        // vmaddr, vmsize, fileoff, filesize
+        assert_eq!(data[0], text[0] + text[1]);
+        assert_eq!(data[1], 100_008u64.next_multiple_of(page));
+        assert_eq!((data[2], data[3]), (text[3], page));
+        assert_eq!(linkedit[0], data[0] + data[1]);
+        assert_eq!(linkedit[2], data[2] + data[3]);
+        assert_eq!(linkedit[2] + linkedit[3], signed + signature);
+        assert_eq!(usize::try_from(signed + signature).unwrap(), image.len());
+        assert!(image.len() < 100_000);
+    }
+
+    #[test]
+    fn maps_no_file_for_a_program_without_globals() {
+        let image = Aarch64Macos.emit(&programs::hello_world());
+        let (segments, [signed, signature]) = commands(&image);
+        let [_, text, data, linkedit] = [0, 1, 2, 3].map(|at| segments[at].1);
+        assert_eq!((data[1], data[2], data[3]), (0x4000, text[3], 0));
+        assert_eq!((linkedit[0], linkedit[2]), (data[0] + data[1], data[2]));
+        assert_eq!(usize::try_from(signed + signature).unwrap(), image.len());
     }
 }
