@@ -307,7 +307,7 @@ impl<'a> Printer<'a> {
     fn note(&self, op: Op, results: &[ValueId]) -> &'static str {
         let program = self.program;
         match op {
-            Op::CellField { .. } if program.class(results[0]) == Class::Cell => {
+            Op::CellField { .. } if program.class(results[0]).is_cell() => {
                 if self.borrowed[results[0].index()] {
                     "  # borrowed from caller through immutable cells"
                 } else {
@@ -514,8 +514,8 @@ fn restates(from: Class, to: Class) -> bool {
 
 fn class(class: Class) -> String {
     match class {
-        Class::Cell => "cell".to_owned(),
-        Class::Buffer => "buffer".to_owned(),
+        Class::Cell(_) => "cell".to_owned(),
+        Class::Buffer(_) => "buffer".to_owned(),
         Class::Natural => "natural".to_owned(),
         Class::Word => "word".to_owned(),
         Class::Address => "address".to_owned(),

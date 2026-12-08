@@ -60,7 +60,7 @@ pub(super) struct Plan {
 }
 
 fn returns_cell(p: &Program, id: FunctionId) -> bool {
-    matches!(p.function(id).returns, Returns::Values(r) if p.signature(r) == [Class::Cell])
+    matches!(p.function(id).returns, Returns::Values(r) if matches!(p.signature(r), [class] if class.is_cell()))
 }
 
 /// Require scalar or child fields and no way for an intermediate cell to
@@ -162,13 +162,13 @@ fn consumed(
         if counts(op) {
             continue;
         }
-        for v in p.operands(op).filter(|&v| p.class(v) == Class::Cell) {
+        for v in p.operands(op).filter(|&v| p.class(v).is_cell()) {
             if !matches!(op, Op::Cell { .. }) || !live.remove(&v) {
                 return None;
             }
         }
         live = after_branch(p, op, live)?;
-        for &v in results.iter().filter(|&&v| p.class(v) == Class::Cell) {
+        for &v in results.iter().filter(|&&v| p.class(v).is_cell()) {
             if !op_returns_cell(op) {
                 return None;
             }
@@ -178,7 +178,7 @@ fn consumed(
     }
     let leaves = p.outgoing(region).iter();
     (leaves
-        .filter(|&&v| p.class(v) == Class::Cell)
+        .filter(|&&v| p.class(v).is_cell())
         .all(|v| live.remove(v))
         && !built.iter().any(|v| live.contains(v)))
     .then_some(live)
@@ -221,7 +221,7 @@ fn reader(p: &Program, id: FunctionId) -> bool {
         return false;
     }
     let Some(body) = f.body() else { return false };
-    if !p.signature(f.params).contains(&Class::Cell) {
+    if !p.signature(f.params).iter().any(|class| class.is_cell()) {
         return false;
     }
     let mut regions = vec![body];
@@ -230,11 +230,11 @@ fn reader(p: &Program, id: FunctionId) -> bool {
             .region(r)
             .terminator
             .is_some_and(|terminator| terminator.exit == super::Exit::Continue);
-        if !continues && p.outgoing(r).iter().any(|&v| p.class(v) == Class::Cell) {
+        if !continues && p.outgoing(r).iter().any(|&v| p.class(v).is_cell()) {
             return false;
         }
         for op in p.ops(r) {
-            if p.operands(op).any(|v| p.class(v) == Class::Cell) && !reads(op, id) {
+            if p.operands(op).any(|v| p.class(v).is_cell()) && !reads(op, id) {
                 return false;
             }
 
@@ -264,7 +264,7 @@ type Roots = HashMap<ValueId, FunctionId>;
 /// owns one. It may then only be given nodes of a region.
 fn counts_what_it_reads(p: &Program, id: FunctionId, owned: &[Vec<bool>]) -> bool {
     let f = p.function(id);
-    let is_cell = |value: ValueId| p.class(value) == Class::Cell;
+    let is_cell = |value: ValueId| p.class(value).is_cell();
     let loops = f.body().is_some_and(|body| {
         p.every(body)
             .any(|op| matches!(op, Op::Loop { .. }) && p.operands(op).any(is_cell))
@@ -273,7 +273,7 @@ fn counts_what_it_reads(p: &Program, id: FunctionId, owned: &[Vec<bool>]) -> boo
     loops
         || owns
             .into_iter()
-            .any(|(&class, &owned)| class == Class::Cell && owned)
+            .any(|(&class, &owned)| class.is_cell() && owned)
 }
 
 /// The cells laid out before the program runs.
@@ -336,7 +336,7 @@ impl Escapes<'_> {
                     && !self.groups.is_within(caller, function)
                 {
                     let group = self.groups.of_member(function);
-                    let cells = results.iter().filter(|&&v| p.class(v) == Class::Cell);
+                    let cells = results.iter().filter(|&&v| p.class(v).is_cell());
                     self.roots.extend(cells.map(|&root| (root, group)));
                 }
             }
@@ -369,7 +369,7 @@ impl Escapes<'_> {
 
     fn call(&mut self, caller: FunctionId, function: FunctionId, args: &[ValueId]) {
         let p = self.p;
-        let cells = || args.iter().copied().filter(|&v| p.class(v) == Class::Cell);
+        let cells = || args.iter().copied().filter(|&v| p.class(v).is_cell());
         if self.readers.contains(&function) {
             if !self.counting.contains(&function) || caller == function {
                 return;
@@ -581,7 +581,7 @@ impl Plan {
                 };
                 let name = p.name(f.name);
                 assert!(
-                    !within || p.class(value) != Class::Cell || statics.contains(&value),
+                    !within || !p.class(value).is_cell() || statics.contains(&value),
                     "a region node has no count, but `{name}` counts one"
                 );
                 assert!(

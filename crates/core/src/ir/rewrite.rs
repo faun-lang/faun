@@ -61,6 +61,7 @@ pub(super) struct Declarations {
     pub functions: Pool<FunctionId, Function>,
     pub signature: Vec<Class>,
     pub parameters: Vec<Parameter>,
+    pub types: super::program::Types,
 }
 
 impl Declarations {
@@ -70,6 +71,7 @@ impl Declarations {
             functions: source.functions.clone(),
             signature: source.signature.clone(),
             parameters: source.parameters.clone(),
+            types: source.types.clone(),
         }
     }
 }
@@ -143,6 +145,7 @@ pub(super) fn skeleton(source: &Program, declared: Declarations) -> Program {
         shapes: source.shapes.clone(),
         shaped: source.shaped.clone(),
         known: source.known.clone(),
+        types: declared.types,
         convertible: rustc_hash::FxHashMap::default(),
     };
     for id in output.functions.ids() {
@@ -211,6 +214,18 @@ impl<'a> Rebuild<'a> {
             .iter()
             .map(|&old| self.value(old))
             .collect()
+    }
+
+    /// The type of `old`, a cell or a buffer.
+    ///
+    /// # Panics
+    /// If `old` is neither.
+    #[must_use]
+    pub(super) fn object_type(&self, old: ValueId) -> super::TypeId {
+        self.source
+            .class(old)
+            .object_type()
+            .expect("a cell or a buffer has a type")
     }
 
     /// The classes a run of results is held at.
@@ -305,9 +320,12 @@ impl<'a> Rebuild<'a> {
             Op::Constant { value } => vec![b.constant(self.source.class(results[0]), value)],
             Op::NaturalConstant(data) => vec![b.natural_constant_at(data)],
             Op::AddressOf(data) => vec![b.address_of(data)],
-            Op::Cell { tag, fields, shape } => vec![b.cell(tag, shape, &self.args(fields))],
+            Op::Cell { tag, fields, shape } => {
+                let ty = self.object_type(results[0]);
+                vec![b.cell(ty, tag, shape, &self.args(fields))]
+            }
             Op::CellTag { cell } => vec![b.cell_tag(self.value(cell))],
-            Op::BufferEmpty { shape } => vec![b.buffer_empty(shape)],
+            Op::BufferEmpty { shape } => vec![b.buffer_empty(self.object_type(results[0]), shape)],
             Op::Known(id) => vec![b.push_known(id, self.source.class(results[0]))],
             Op::BufferPush { operands, shape } => {
                 let operands = self.args(operands);
@@ -367,7 +385,10 @@ impl<'a> Rebuild<'a> {
                 )
                 .to_vec()
             }
-            Op::BufferRoom { count, shape } => vec![b.buffer_room(self.value(count), shape)],
+            Op::BufferRoom { count, shape } => {
+                let ty = self.object_type(results[0]);
+                vec![b.buffer_room(ty, self.value(count), shape)]
+            }
             Op::BufferAt {
                 buffer,
                 start,

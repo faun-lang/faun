@@ -34,6 +34,7 @@ mod construct;
 mod flow;
 mod host_calls;
 mod matches;
+mod typing;
 
 use super::{BufferPosition, BufferSlice};
 use std::collections::BTreeMap;
@@ -87,6 +88,7 @@ pub fn lower(optimized: &barb::Optimized, routines: &Routines) -> Result<Program
         facts,
         carries: demand.carries,
         leaves: demand.leaves,
+        sequences: demand.sequences.into_values().collect(),
         takes: demand.takes,
         callees,
         error: std::cell::RefCell::default(),
@@ -116,6 +118,9 @@ fn entry_program(
     let (mut machine, main) =
         Program::new_with_params(program.name(program.function(entry).name), &borrowed);
     machine.bind_word(super::WordWidth::new(routines.word()))?;
+    for declared in &demand.types {
+        machine.declare_type(&declared.name, declared.holds);
+    }
     Ok((machine, main))
 }
 
@@ -487,47 +492,38 @@ enum Storage {
     Undemanded,
     Erased,
     Scalar,
-    Cell,
+    Cell(super::TypeId),
     /// A product held as its leaves: a run in the leaf pool, never empty.
     Flat(barb::Range),
     /// A sequence: a buffer, where in it the sequence starts, and a length,
-    /// as [`SEQUENCE_LEAVES`] says.
-    Seq,
+    /// as [`SEQUENCE_LEAVES`] says: a run in the leaf pool.
+    Seq(barb::Range),
     /// A sum held as its tag and its slots: a run in the leaf pool, the tag
     /// first, then machine numbers, then each class of [`COUNTED`] in turn.
     Tagged(barb::Range),
 }
 
-/// The classes holding a claim, in the order a sum held by value lays out
-/// their slots after its numbers.
-const COUNTED: [Class; 3] = [Class::Natural, Class::Buffer, Class::Cell];
+/// How many kinds of class hold a claim: naturals, buffers and cells, the
+/// order a sum held by value lays out their slots in after its numbers.
+const COUNTED: usize = 3;
 
-/// The leaves every sequence is held as, which open every leaf pool.
-const SEQUENCE_LEAVES: [Class; 3] = [Class::Buffer, Class::Word, Class::Word];
-
-/// A sequence whose length range analysis knows outright, with that length
-/// as its length leaf, a constant whose class says so: asking whether an
-/// index is within it, or how many a drop leaves, is then returned here
-/// rather than asked. A length known only to lie in a range is left a word:
-/// converting it to a class saying so costs more where it is read than the
-/// questions it returns save.
-fn counted(b: &mut super::Builder, lowered: LoweredValue, count: barb::Bounds) -> LoweredValue {
-    let LoweredValue::Flat { leaves, values } = &lowered else {
-        return lowered;
-    };
-    // A length past the word is of a sequence this target cannot hold.
-    if *leaves != sequence_run()
-        || count.high != Some(count.low)
-        || !Class::Bounded(count).fits(Class::Word, b.word())
-    {
-        return lowered;
-    }
-    let len = b.constant(Class::Bounded(count), count.low);
-    LoweredValue::Flat {
-        leaves: *leaves,
-        values: [values[0], values[1], len].as_slice().into(),
+/// Which kind of class holding a claim `class` is, in the order of
+/// [`COUNTED`].
+const fn counted(class: Class) -> Option<usize> {
+    match class {
+        Class::Natural => Some(0),
+        Class::Buffer(_) => Some(1),
+        Class::Cell(_) => Some(2),
+        Class::Word | Class::Bounded(_) | Class::Address => None,
     }
 }
+
+/// The leaves every sequence is held as, its buffer of its own type.
+const SEQUENCE_LEAVES: [Class; 3] = [
+    Class::Buffer(super::TypeId::ERASED),
+    Class::Word,
+    Class::Word,
+];
 
 /// An index is in bounds when its maximum is below the minimum length.
 fn below(b: &super::Builder, index: ValueId, len: ValueId) -> bool {
@@ -536,15 +532,10 @@ fn below(b: &super::Builder, index: ValueId, len: ValueId) -> bool {
     matches!((most, least), (Some(most), Some(least)) if most < least)
 }
 
-/// The run [`SEQUENCE_LEAVES`] occupy.
-fn sequence_run() -> barb::Range {
-    barb::Range::of(0, SEQUENCE_LEAVES.len())
-}
-
 impl Storage {
     fn carried(self) -> bool {
         match self {
-            Self::Scalar | Self::Cell | Self::Flat(_) | Self::Seq | Self::Tagged(_) => true,
+            Self::Scalar | Self::Cell(_) | Self::Flat(_) | Self::Seq(_) | Self::Tagged(_) => true,
             Self::Erased => false,
             Self::Undemanded => panic!("a lowered type must have been demanded"),
         }
@@ -553,9 +544,10 @@ impl Storage {
     fn representation(self, bounds: barb::Bounds) -> Option<Carried> {
         match self {
             Self::Scalar => Some(Carried::One(width(bounds))),
-            Self::Cell => Some(Carried::One(Class::Cell)),
-            Self::Flat(leaves) | Self::Tagged(leaves) => Some(Carried::Flat(leaves)),
-            Self::Seq => Some(Carried::Flat(sequence_run())),
+            Self::Cell(ty) => Some(Carried::One(Class::Cell(ty))),
+            Self::Flat(leaves) | Self::Tagged(leaves) | Self::Seq(leaves) => {
+                Some(Carried::Flat(leaves))
+            }
             Self::Erased => None,
             Self::Undemanded => panic!("a lowered type must have been demanded"),
         }
@@ -609,6 +601,14 @@ impl LoweredValue {
         }
     }
 
+    /// The leaves a product or a sequence is held as.
+    fn leaves(&self) -> barb::Range {
+        match self {
+            Self::Flat { leaves, .. } => *leaves,
+            Self::One(_) => panic!("a product or a sequence, not one value"),
+        }
+    }
+
     fn carried(&self, b: &super::Builder) -> Carried {
         match self {
             Self::One(value) => Carried::One(b.class(*value)),
@@ -655,7 +655,10 @@ fn known_object(b: &mut super::Builder, id: super::KnownId, class: Class) -> Val
         && known.leaves.is_empty()
     {
         let shape = known.shape;
-        return b.cell(tag, shape, &[]);
+        let ty = class
+            .object_type()
+            .expect("a known object is a cell or a buffer");
+        return b.cell(ty, tag, shape, &[]);
     }
     b.push_known(id, class)
 }
@@ -861,6 +864,8 @@ struct Lowering<'a> {
     facts: &'a barb::Facts,
     carries: Vec<Storage>,
     leaves: Vec<Class>,
+    /// The leaves of every sequence held, a run for each type of buffer.
+    sequences: Vec<barb::Range>,
     takes: Vec<Vec<bool>>,
     callees: Vec<Callee>,
     /// Region callbacks return values, so lowering records a deferred layout
@@ -877,6 +882,58 @@ struct Lowering<'a> {
 type Locals = [Option<LoweredValue>];
 
 impl Lowering<'_> {
+    /// The type of the cells a value of `ty` is held as.
+    fn cells(&self, ty: barb::TypeId) -> super::TypeId {
+        match self.carries[ty.index()] {
+            Storage::Cell(cells) => cells,
+            _ => unreachable!("a type held as a cell"),
+        }
+    }
+
+    /// The type of the buffer a sequence of `ty` is held in.
+    fn buffer(&self, ty: barb::TypeId) -> super::TypeId {
+        let Storage::Seq(run) = self.carries[ty.index()] else {
+            unreachable!("a type held as a sequence");
+        };
+        self.leaves[run.range()][0]
+            .object_type()
+            .expect("a sequence's first leaf is its buffer")
+    }
+
+    /// A sequence whose length range analysis knows outright, with that
+    /// length as its length leaf, a constant whose class says so: asking
+    /// whether an index is within it, or how many a drop leaves, is then
+    /// returned here rather than asked. A length known only to lie in a
+    /// range is left a word: converting it to a class saying so costs more
+    /// where it is read than the questions it returns save.
+    fn known_length(
+        &self,
+        b: &mut super::Builder,
+        lowered: LoweredValue,
+        count: barb::Bounds,
+    ) -> LoweredValue {
+        let LoweredValue::Flat { leaves, values } = &lowered else {
+            return lowered;
+        };
+        // A length past the word is of a sequence this target cannot hold.
+        if !self.sequences.contains(leaves)
+            || count.high != Some(count.low)
+            || !Class::Bounded(count).fits(Class::Word, b.word())
+        {
+            return lowered;
+        }
+        let len = b.constant(Class::Bounded(count), count.low);
+        LoweredValue::Flat {
+            leaves: *leaves,
+            values: [values[0], values[1], len].as_slice().into(),
+        }
+    }
+
+    /// Whether a value of `ty` is held as a sequence.
+    fn is_sequence(&self, ty: barb::TypeId) -> bool {
+        matches!(self.carries[ty.index()], Storage::Seq(_))
+    }
+
     fn arithmetic(&self) -> super::WordWidth {
         let bits = u16::try_from(self.word_bytes * 8).expect("a word's width");
         super::WordWidth::new(bits)
@@ -1017,7 +1074,7 @@ impl Lowering<'_> {
                         .iter()
                         .map(|_| taken.next().expect("a parameter"))
                         .collect();
-                    counted(b, LoweredValue::of(carried, &values), *bounds)
+                    self.known_length(b, LoweredValue::of(carried, &values), *bounds)
                 })
             })
             .collect()
@@ -1057,7 +1114,7 @@ impl Lowering<'_> {
             let modular = modular.at(at);
             let value = match self.bound(b, binding, later, modular, locals, statics) {
                 ReturnValue::Value(value) => {
-                    Some(counted(b, value, self.facts.expression_bounds(binding)))
+                    Some(self.known_length(b, value, self.facts.expression_bounds(binding)))
                 }
                 ReturnValue::Nothing => None,
                 ReturnValue::Never => return ReturnValue::Never,

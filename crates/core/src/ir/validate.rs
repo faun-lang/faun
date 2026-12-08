@@ -128,12 +128,10 @@ impl References<'_> {
                 super::KnownLeaf::Object(object) => {
                     reference(&p.known.pool, object, "known object")?;
                     let tagged = p.known.pool[object].tag.is_some();
-                    (class == Class::Cell && tagged) || (class == Class::Buffer && !tagged)
+                    (class.is_cell() && tagged) || (class.is_buffer() && !tagged)
                 }
                 super::KnownLeaf::Natural(_) => class == Class::Natural,
-                super::KnownLeaf::Number(_) => {
-                    !matches!(class, Class::Cell | Class::Buffer | Class::Address)
-                }
+                super::KnownLeaf::Number(_) => !class.is_object() && class != Class::Address,
             };
             if !fits {
                 return Err(format!("a known object's leaf {at} is not of its class"));
@@ -512,43 +510,42 @@ impl Checker<'_> {
         match *op {
             // Null is a valid address constant.
             Op::Constant { .. } => {
-                if matches!(self.one(results)?, Class::Cell | Class::Buffer) {
+                if self.one(results)?.is_object() {
                     return Err("a managed value cannot be fabricated by a scalar constant".into());
                 }
             }
             Op::Cell { fields, shape, .. } => {
                 self.shaped(self.program.values(fields), shape)?;
-                self.results(results, &[Class::Cell])?;
+                self.object(results, Class::is_cell)?;
             }
             Op::CellTag { cell } => {
-                self.require(cell, Class::Cell)?;
+                self.require_object(cell, Class::is_cell)?;
                 self.results(results, &[Class::Word])?;
             }
             Op::CellField {
                 cell, index, shape, ..
             } => {
-                self.require(cell, Class::Cell)?;
+                self.require_object(cell, Class::is_cell)?;
                 self.leaf(results, index, shape)?;
             }
             Op::BufferEmpty { .. } => {
-                self.results(results, &[Class::Buffer])?;
+                self.object(results, Class::is_buffer)?;
             }
             Op::Known(id) => {
-                let class = if self.program.known(id).tag.is_some() {
-                    Class::Cell
+                if self.program.known(id).tag.is_some() {
+                    self.object(results, Class::is_cell)?;
                 } else {
-                    Class::Buffer
-                };
-                self.results(results, &[class])?;
+                    self.object(results, Class::is_buffer)?;
+                }
             }
             Op::BufferPush { operands, shape } | Op::BufferAppend { operands, shape } => {
                 let operands = self.program.values(operands);
                 let Some((sequence, fields)) = operands.split_first_chunk::<3>() else {
                     return Err("a push names no sequence".into());
                 };
-                self.sequence(*sequence)?;
+                let buffer = self.sequence(*sequence)?;
                 self.shaped(fields, shape)?;
-                self.results(results, &[Class::Buffer, Class::Word])?;
+                self.results(results, &[buffer, Class::Word])?;
             }
             Op::BufferReplace { operands, shape } => {
                 let operands = self.program.values(operands);
@@ -558,30 +555,32 @@ impl Checker<'_> {
                 let Some((index, fields)) = rest.split_first() else {
                     return Err("a replacement names no index".into());
                 };
-                self.sequence(*sequence)?;
+                let buffer = self.sequence(*sequence)?;
                 self.length(*index)?;
                 self.shaped(fields, shape)?;
-                self.results(results, &[Class::Buffer, Class::Word])?;
+                self.results(results, &[buffer, Class::Word])?;
             }
             Op::BufferMove { operands, .. } => {
                 let operands = self.program.values(operands);
                 let Ok(moved) = <[ValueId; 6]>::try_from(operands) else {
                     return Err("a move names a sequence and three counts".into());
                 };
-                self.sequence([moved[0], moved[1], moved[2]])?;
+                let buffer = self.sequence([moved[0], moved[1], moved[2]])?;
                 for count in &moved[3..] {
                     self.length(*count)?;
                 }
-                self.results(results, &[Class::Buffer, Class::Word])?;
+                self.results(results, &[buffer, Class::Word])?;
             }
             Op::BufferPrepend { operands, .. } | Op::BufferExtend { operands, .. } => {
                 let operands = self.program.values(operands);
                 let Ok(both) = <[ValueId; 6]>::try_from(operands) else {
                     return Err("a prepend names two sequences".into());
                 };
-                self.sequence([both[0], both[1], both[2]])?;
-                self.sequence([both[3], both[4], both[5]])?;
-                self.results(results, &[Class::Buffer, Class::Word])?;
+                let buffer = self.sequence([both[0], both[1], both[2]])?;
+                if self.sequence([both[3], both[4], both[5]])? != buffer {
+                    return Err("two sequences joined are of different types".into());
+                }
+                self.results(results, &[buffer, Class::Word])?;
             }
             Op::BufferField {
                 buffer,
@@ -589,7 +588,7 @@ impl Checker<'_> {
                 index,
                 shape,
             } => {
-                self.require(buffer, Class::Buffer)?;
+                self.require_object(buffer, Class::is_buffer)?;
                 self.length(start)?;
                 self.leaf(results, index, shape)?;
             }
@@ -603,10 +602,10 @@ impl Checker<'_> {
                 {
                     return Err("a buffer to be written from outside holds only scalars".into());
                 }
-                self.results(results, &[Class::Buffer])?;
+                self.object(results, Class::is_buffer)?;
             }
             Op::BufferAt { buffer, start, .. } => {
-                self.require(buffer, Class::Buffer)?;
+                self.require_object(buffer, Class::is_buffer)?;
                 self.length(start)?;
                 self.results(results, &[Class::Address])?;
             }
@@ -617,7 +616,7 @@ impl Checker<'_> {
             Op::Claim { value } | Op::Release { value } => {
                 if !matches!(
                     self.read(value)?,
-                    Class::Natural | Class::Cell | Class::Buffer
+                    Class::Natural | Class::Cell(_) | Class::Buffer(_)
                 ) {
                     return Err("a claim is to a natural, cell or buffer".into());
                 }
@@ -788,7 +787,7 @@ impl Checker<'_> {
 
     fn conversion(&self, value: ValueId, class: Class) -> Result<(), String> {
         let from = self.read(value)?;
-        let numeric = |c| !matches!(c, Class::Address | Class::Cell | Class::Buffer);
+        let numeric = |c: Class| !c.is_object() && c != Class::Address;
         if !(numeric(from) && numeric(class)
             || from == class
             || matches!(
@@ -806,7 +805,7 @@ impl Checker<'_> {
             return Err("a shift must have one result".into());
         };
         let result_class = self.program.class(*result);
-        let numeric = |class| !matches!(class, Class::Address | Class::Cell | Class::Buffer);
+        let numeric = |class: Class| !class.is_object() && class != Class::Address;
         if !numeric(result_class) || !numeric(self.read(by)?) {
             return Err("a shift is of a number, by a number".into());
         }
@@ -818,7 +817,7 @@ impl Checker<'_> {
             return Err("binary operation must have one result".into());
         };
         let result_class = self.program.class(*result);
-        if matches!(result_class, Class::Address | Class::Cell | Class::Buffer) {
+        if result_class.is_object() || result_class == Class::Address {
             return Err("arithmetic result must be numeric".into());
         }
         self.require(left, result_class)?;
@@ -856,7 +855,7 @@ impl Checker<'_> {
         let result_class = self.program.class(*result);
         let natural = operands == Class::Natural;
         match result_class {
-            Class::Address | Class::Cell | Class::Buffer => {
+            Class::Address | Class::Cell(_) | Class::Buffer(_) => {
                 Err("arithmetic result must be numeric".into())
             }
             Class::Natural if !natural => Err("a monus of machine values answers one".into()),
@@ -977,26 +976,54 @@ impl Checker<'_> {
         }
         for (&field, &leaf) in fields.iter().zip(leaves) {
             let actual = self.read(field)?;
-            if !(actual == leaf || actual.fits(leaf, self.program.word())) {
+            if !(actual.erased() == leaf || actual.fits(leaf, self.program.word())) {
                 return Err(format!("{actual:?} stored as a leaf of {leaf:?}"));
             }
         }
         Ok(())
     }
 
-    fn sequence(&self, [buffer, start, len]: [ValueId; 3]) -> Result<(), String> {
-        self.require(buffer, Class::Buffer)?;
+    /// The class of a sequence's buffer.
+    fn sequence(&self, [buffer, start, len]: [ValueId; 3]) -> Result<Class, String> {
+        let class = self.require_object(buffer, Class::is_buffer)?;
         self.length(start)?;
-        self.length(len)
+        self.length(len)?;
+        Ok(class)
     }
 
     fn leaf(&self, results: &[ValueId], index: u32, shape: ShapeId) -> Result<(), String> {
-        self.one(results)?;
+        let class = self.one(results)?;
         let leaves = self.program.shaped(shape);
-        if usize::try_from(index).map_or(true, |index| index >= leaves.len()) {
+        let Some(&leaf) = usize::try_from(index)
+            .ok()
+            .and_then(|index| leaves.get(index))
+        else {
             return Err(format!(
                 "leaf {index} of a shape of {} leaves",
                 leaves.len()
+            ));
+        };
+        if leaf.is_object() && class.erased() != leaf {
+            return Err(format!("{class:?} read from a leaf of {leaf:?}"));
+        }
+        Ok(())
+    }
+
+    /// The class of `value`, a cell or a buffer as `is` says.
+    fn require_object(&self, value: ValueId, is: fn(Class) -> bool) -> Result<Class, String> {
+        let class = self.read(value)?;
+        if !is(class) {
+            return Err(format!("{class:?} read as an object it is not"));
+        }
+        Ok(class)
+    }
+
+    /// That an operation makes one cell or buffer, as `is` says.
+    fn object(&self, results: &[ValueId], is: fn(Class) -> bool) -> Result<(), String> {
+        let class = self.one(results)?;
+        if !is(class) {
+            return Err(format!(
+                "operation results {class:?}, not the object it makes"
             ));
         }
         Ok(())

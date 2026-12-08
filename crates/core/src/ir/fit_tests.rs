@@ -76,14 +76,11 @@ fn preserves_leading_and_first_packed_names() {
     let original = abi::function(7, 3);
     let fitted = fit(&original, Budget::new(4, 2, 2));
     let wide = FunctionId::at(1);
-    assert_eq!(
-        fitted.signature(fitted.function(wide).params),
-        [Class::Word, Class::Word, Class::Word, Class::Cell]
-    );
-    assert_eq!(
-        fitted.signature(fitted.function(wide).returns.classes()),
-        [Class::Word, Class::Cell]
-    );
+    let params = fitted.signature(fitted.function(wide).params);
+    assert_eq!(params[..3], [Class::Word; 3]);
+    assert!(matches!(params[3..], [packed] if packed.is_cell()));
+    let returns = fitted.signature(fitted.function(wide).returns.classes());
+    assert!(matches!(returns, [Class::Word, packed] if packed.is_cell()));
     assert_eq!(
         fitted.parameter_names(wide).collect::<Vec<_>>(),
         ["v0", "v1", "v2", "v3"]

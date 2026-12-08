@@ -7,6 +7,7 @@ use super::evaluate::{Evaluation, Host, HostResult, Memory};
 use super::natural::{Config, Heap, ReferenceCounts, WordAccess};
 use super::test_support::{live_objects, no_live_objects, word};
 use super::*;
+use crate::ir::test_support::{BUFFERS, CELLS};
 
 /// A cell with no fields is the same whatever makes it, so each of a
 /// constructor's is one immortal object laid out before the program runs:
@@ -17,14 +18,14 @@ use super::*;
     reason = "the builder method is not lifetime-general enough as a direct callback"
 )]
 fn encodes_empty_cell_without_allocation() {
-    let (mut source, main) = Program::new("main");
-    let identity = source.declare("identity", &[Class::Cell], &[Class::Cell]);
+    let (mut source, main) = test_support::program("main");
+    let identity = source.declare("identity", &[Class::Cell(CELLS)], &[Class::Cell(CELLS)]);
     source.define(identity, |b, params| b.ret(params));
     source.define(main, |b, _| {
         let none = b.shape(&[]);
-        let first = b.cell(1, none, &[]);
-        let again = b.cell(1, none, &[]);
-        let other = b.cell(2, none, &[]);
+        let first = b.cell(CELLS, 1, none, &[]);
+        let again = b.cell(CELLS, 1, none, &[]);
+        let other = b.cell(CELLS, 2, none, &[]);
         let passed = b.call_one(identity, &[again]);
         let tags: Vec<_> = [first, passed, other]
             .iter()
@@ -63,12 +64,15 @@ fn encodes_empty_cell_without_allocation() {
 /// program runs.
 fn known_bytes(b: &mut Builder<'_>, shape: ShapeId, bytes: &[u8]) -> ValueId {
     let numbers: Vec<u64> = bytes.iter().copied().map(u64::from).collect();
-    b.known(Known {
-        tag: None,
-        shape,
-        count: u32::try_from(bytes.len()).unwrap(),
-        leaves: KnownLeaves::numbers(&numbers),
-    })
+    b.known(
+        Known {
+            tag: None,
+            shape,
+            count: u32::try_from(bytes.len()).unwrap(),
+            leaves: KnownLeaves::numbers(&numbers),
+        },
+        BUFFERS,
+    )
 }
 
 /// A buffer laid out before the program runs is immortal, so a table of
@@ -76,12 +80,12 @@ fn known_bytes(b: &mut Builder<'_>, shape: ShapeId, bytes: &[u8]) -> ValueId {
 /// retains it, and the rows read back what was laid out.
 #[test]
 fn skips_claims_on_immortal_buffer() {
-    let (mut source, main) = Program::new("main");
+    let (mut source, main) = test_support::program("main");
     source.define(main, |b, _| {
         let bytes = b.shape(&[Class::fixed(8)]);
         let table = known_bytes(b, bytes, b"table");
-        let rows = b.shape(&[Class::Buffer, Class::Word, Class::Word]);
-        let mut outer = b.buffer_empty(rows);
+        let rows = b.shape(&[Class::Buffer(BUFFERS), Class::Word, Class::Word]);
+        let mut outer = b.buffer_empty(BUFFERS, rows);
         let mut start = b.constant(Class::Word, 0);
         for (at, (first, len)) in [(0, 2), (2, 3)].into_iter().enumerate() {
             let value = b.constant(Class::Word, u64::try_from(at).unwrap());
@@ -218,7 +222,7 @@ fn matches_arithmetic_across_immediate_boundary() {
             Err(Relation::Less),
         ];
         for op in ops {
-            let (mut p, main) = Program::new("main");
+            let (mut p, main) = test_support::program("main");
             p.define(main, |b, _| {
                 let zero = b.constant(Class::Word, 0);
                 b.ret(&[zero]);
@@ -282,7 +286,7 @@ fn guards_immediate_natural_decoding() {
         .into_iter()
         .flat_map(|bits| [1, 256, 1u64 << (bits - 1)].map(|limit| (bits, limit)))
     {
-        let (mut p, main) = Program::new_with_params("main", &[("n", Class::Word)]);
+        let (mut p, main) = test_support::program_with_params("main", &[("n", Class::Word)]);
         p.define(main, |b, args| {
             // Added to, so that reading it as a word is not reading `n`.
             let n = b.convert(Class::Natural, args[0]);
@@ -330,9 +334,9 @@ fn guards_immediate_natural_decoding() {
 /// loop over its input does, is called this way.
 #[test]
 fn releases_what_a_nonreturning_call_reads() {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     let exit = crate::platform::Routines::builtin().declare(&mut p, "exit!");
-    let leave = p.declare_never("leave", &[Class::Cell]);
+    let leave = p.declare_never("leave", &[Class::Cell(CELLS)]);
     let word = p.shape(&[Class::Word]);
     p.define(leave, |b, params| {
         let status = b.cell_field(Class::Word, word, params[0], 0);
@@ -340,7 +344,7 @@ fn releases_what_a_nonreturning_call_reads() {
     });
     p.define(main, |b, _| {
         let status = b.constant(Class::Word, 42);
-        let cell = b.cell(0, word, &[status]);
+        let cell = b.cell(CELLS, 0, word, &[status]);
         b.call(leave, &[cell]);
     });
     for bits in [16, 32, 64] {
@@ -363,13 +367,13 @@ fn releases_what_a_nonreturning_call_reads() {
 /// the call releases it, and `peek` only reads its cell.
 #[test]
 fn keeps_unused_call_given_a_claim() {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     let word = p.shape(&[Class::Word]);
-    let holder = p.shape(&[Class::Cell]);
-    let wrap = p.declare("wrap", &[Class::Cell], &[Class::Word]);
-    let peek = p.declare("peek", &[Class::Cell], &[Class::Word]);
+    let holder = p.shape(&[Class::Cell(CELLS)]);
+    let wrap = p.declare("wrap", &[Class::Cell(CELLS)], &[Class::Word]);
+    let peek = p.declare("peek", &[Class::Cell(CELLS)], &[Class::Word]);
     p.define(wrap, |b, params| {
-        let outer = b.cell(0, holder, params);
+        let outer = b.cell(CELLS, 0, holder, params);
         let tag = b.cell_tag(outer);
         b.ret(&[tag]);
     });
@@ -381,7 +385,7 @@ fn keeps_unused_call_given_a_claim() {
     p.mark_inert(peek);
     p.define(main, |b, _| {
         let seven = b.constant(Class::Word, 7);
-        let cell = b.cell(0, word, &[seven]);
+        let cell = b.cell(CELLS, 0, word, &[seven]);
         b.call(peek, &[cell]);
         b.call(wrap, &[cell]);
         let zero = b.constant(Class::Word, 0);
@@ -409,14 +413,14 @@ fn keeps_unused_call_given_a_claim() {
 /// holds, with one claim too few for the replacement after the loop.
 #[test]
 fn reads_a_borrowed_buffer_in_place() {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     let word = p.shape(&[Class::Word]);
-    let holder = p.shape(&[Class::Buffer, Class::Word, Class::Word]);
+    let holder = p.shape(&[Class::Buffer(BUFFERS), Class::Word, Class::Word]);
     p.define(main, |b, _| {
         let [zero, one, five, six] = [0, 1, 5, 6].map(|n| b.constant(Class::Word, n));
-        let empty = b.buffer_empty(word);
+        let empty = b.buffer_empty(BUFFERS, word);
         let [first, start] = b.buffer_push(BufferSlice::new(empty, zero, zero), word, &[five]);
-        let cell = b.cell(0, holder, &[first, start, one]);
+        let cell = b.cell(CELLS, 0, holder, &[first, start, one]);
         let read = b.loop_(&[first, start, one], &[Class::Word], |b, state| {
             let element = b.buffer_field(Class::Word, word, [state[0], state[1]].into(), 0);
             b.break_(&[element]);
@@ -424,7 +428,7 @@ fn reads_a_borrowed_buffer_in_place() {
         let slice = BufferSlice::new(first, start, one);
         let replaced = b.buffer_replace(slice, zero, word, &[six]);
         let written = b.buffer_field(Class::Word, word, replaced.into(), 0);
-        let held = b.cell_field(Class::Buffer, holder, cell, 0);
+        let held = b.cell_field(Class::Buffer(BUFFERS), holder, cell, 0);
         let held_start = b.cell_field(Class::Word, holder, cell, 1);
         let kept = b.buffer_field(Class::Word, word, [held, held_start].into(), 0);
         let sum = b.binary(Binary::Add, read[0], written);
@@ -446,14 +450,14 @@ fn reads_a_borrowed_buffer_in_place() {
 /// nothing else holds on entry, the buffer a cell also holds keeps its claims.
 #[test]
 fn appends_to_a_held_buffer_as_it_leaves() {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     let word = p.shape(&[Class::Word]);
-    let holder = p.shape(&[Class::Buffer, Class::Word, Class::Word]);
+    let holder = p.shape(&[Class::Buffer(BUFFERS), Class::Word, Class::Word]);
     p.define(main, |b, _| {
         let [zero, one, two, five, six] = [0, 1, 2, 5, 6].map(|n| b.constant(Class::Word, n));
-        let empty = b.buffer_empty(word);
+        let empty = b.buffer_empty(BUFFERS, word);
         let [first, start] = b.buffer_push(BufferSlice::new(empty, zero, zero), word, &[five]);
-        let cell = b.cell(0, holder, &[first, start, one]);
+        let cell = b.cell(CELLS, 0, holder, &[first, start, one]);
         let read = b.loop_(&[first, start, one], &[Class::Word], |b, state| {
             let slice = BufferSlice::new(state[0], state[1], state[2]);
             let [grown, from] = b.buffer_append(slice, word, &[six]);
@@ -461,7 +465,7 @@ fn appends_to_a_held_buffer_as_it_leaves() {
             let added = b.buffer_field(Class::Word, word, [grown, at].into(), 0);
             b.break_(&[added]);
         });
-        let held = b.cell_field(Class::Buffer, holder, cell, 0);
+        let held = b.cell_field(Class::Buffer(BUFFERS), holder, cell, 0);
         let held_start = b.cell_field(Class::Word, holder, cell, 1);
         let kept = b.buffer_field(Class::Word, word, [held, held_start].into(), 0);
         let first_again = b.buffer_field(Class::Word, word, [first, start].into(), 0);
@@ -499,7 +503,7 @@ fn rejects_unsupported_representations() {
         (Class::Address, Class::Natural),
         (Class::Natural, Class::Address),
     ] {
-        let (mut p, main) = Program::new("main");
+        let (mut p, main) = test_support::program("main");
         p.define(main, |b, _| {
             let value = b.constant(source, 1);
             b.convert(target, value);
@@ -508,7 +512,7 @@ fn rejects_unsupported_representations() {
         });
         assert!(legalize(&p, fixed_heap(64, 256)).is_err());
     }
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     // Wider than the machine's word, which splitting converts as words
     // first; legalizing it as it stands would read one word of it.
     p.define(main, |b, _| {
@@ -534,7 +538,7 @@ fn rejects_natural_host_arguments_as_addresses() {
         parameters: vec![crate::platform::Parameter::Scalar(Class::Natural)],
         returns: crate::platform::Returns::Value(Class::Natural),
     });
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     let foreign = routines.declare(&mut p, "foreign");
     p.define(main, |b, _| {
         let natural = b.constant(Class::Natural, 1);
@@ -572,7 +576,7 @@ fn halts_on_exhaustion_after_prior_effects() {
             parameters: vec![],
             returns: crate::platform::Returns::Unit,
         });
-        let (mut p, main) = Program::new("main");
+        let (mut p, main) = test_support::program("main");
         let mark = routines.declare(&mut p, "mark");
         p.define(main, |b, _| {
             b.call(mark, &[]);
@@ -668,7 +672,7 @@ fn rejects_implicit_host_argument_truncation() {
 
 #[test]
 fn omits_runtime_sections_for_scalar_code() {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let result = b.constant(Class::Word, 42);
         b.ret(&[result]);
@@ -696,12 +700,12 @@ fn omits_runtime_sections_for_scalar_code() {
 /// nothing is left when the program ends.
 #[test]
 fn releases_natural_on_in_place_overwrite() {
-    let (mut source, main) = Program::new("main");
+    let (mut source, main) = test_support::program("main");
     source.define(main, |b, _| {
         let naturals = b.shape(&[Class::Natural]);
         let max = b.constant(Class::Natural, u64::MAX);
         let large = b.binary(Binary::Add, max, max);
-        let empty = b.buffer_empty(naturals);
+        let empty = b.buffer_empty(BUFFERS, naturals);
         let zero = b.constant(Class::Word, 0);
         let [buffer, start] =
             b.buffer_push(BufferSlice::new(empty, zero, zero), naturals, &[large]);
@@ -735,11 +739,11 @@ fn releases_natural_on_in_place_overwrite() {
 /// a word at a time and with no routine called, and nothing is copied.
 #[test]
 fn reverses_unique_prefix_in_place() {
-    let (mut source, main) = Program::new("main");
+    let (mut source, main) = test_support::program("main");
     source.define(main, |b, _| {
         let word = b.shape(&[Class::Word]);
         let zero = b.constant(Class::Word, 0);
-        let empty = b.buffer_empty(word);
+        let empty = b.buffer_empty(BUFFERS, word);
         let mut list = BufferSlice::new(empty, zero, zero);
         for (value, len) in [(3, 1), (2, 2), (1, 3)] {
             let value = b.constant(Class::Word, value);
@@ -791,11 +795,11 @@ fn calls_to(legalized: &Program, evaluation: &Evaluation, name: &str) -> u64 {
 /// room or copying, and the list read afterwards is as it was.
 #[test]
 fn copies_aliased_prefix_before_reversing() {
-    let (mut source, main) = Program::new("main");
+    let (mut source, main) = test_support::program("main");
     source.define(main, |b, _| {
         let word = b.shape(&[Class::Word]);
         let zero = b.constant(Class::Word, 0);
-        let empty = b.buffer_empty(word);
+        let empty = b.buffer_empty(BUFFERS, word);
         let mut list = BufferSlice::new(empty, zero, zero);
         for (value, len) in [(3, 1), (2, 2), (1, 3)] {
             let value = b.constant(Class::Word, value);
@@ -838,11 +842,11 @@ fn copies_aliased_prefix_before_reversing() {
 /// with no routine called; a target short of room for code calls the routine.
 #[test]
 fn moves_overlapping_words_within_buffer() {
-    let (mut source, main) = Program::new("main");
+    let (mut source, main) = test_support::program("main");
     source.define(main, |b, _| {
         let word = b.shape(&[Class::Word]);
         let zero = b.constant(Class::Word, 0);
-        let empty = b.buffer_empty(word);
+        let empty = b.buffer_empty(BUFFERS, word);
         let mut list = BufferSlice::new(empty, zero, zero);
         for (value, len) in [(4, 1), (3, 2), (2, 3), (1, 4)] {
             let value = b.constant(Class::Word, value);
@@ -884,13 +888,13 @@ fn moves_overlapping_words_within_buffer() {
 /// turned where it lies there, with no routine copying or turning either.
 #[test]
 fn prepends_two_byte_elements_into_buffer() {
-    let (mut source, main) = Program::new("main");
+    let (mut source, main) = test_support::program("main");
     source.define(main, |b, _| {
         let short = b.shape(&[Class::fixed(16)]);
         let zero = b.constant(Class::Word, 0);
         let mut lists = Vec::new();
         for values in [&[3u64][..], &[2, 1], &[5, 4]] {
-            let mut list = BufferSlice::new(b.buffer_empty(short), zero, zero);
+            let mut list = BufferSlice::new(b.buffer_empty(BUFFERS, short), zero, zero);
             for (len, &value) in (1..).zip(values.iter().rev()) {
                 let value = b.constant(Class::fixed(16), value);
                 let [buffer, start] = b.buffer_push(list, short, &[value]);
@@ -898,7 +902,7 @@ fn prepends_two_byte_elements_into_buffer() {
             }
             lists.push(list);
         }
-        let empty = BufferSlice::new(b.buffer_empty(short), zero, zero);
+        let empty = BufferSlice::new(b.buffer_empty(BUFFERS, short), zero, zero);
         let turned = b.buffer_prepend(empty, lists[2], short);
         let joined = b.buffer_prepend(lists[0], lists[1], short);
         let mut result = zero;
@@ -934,15 +938,18 @@ fn define_tree_builder(source: &mut Program, build_tree: FunctionId) {
         let done = b.compare(Relation::Equal, args[0], zero);
         let tree = b.if_(
             done,
-            &[Class::Cell],
+            &[Class::Cell(CELLS)],
             |b| {
                 let leaf = b.shape(&[Class::fixed(8)]);
-                let seven = b.known(Known {
-                    tag: Some(0),
-                    shape: leaf,
-                    count: 1,
-                    leaves: KnownLeaves::numbers(&[7]),
-                });
+                let seven = b.known(
+                    Known {
+                        tag: Some(0),
+                        shape: leaf,
+                        count: 1,
+                        leaves: KnownLeaves::numbers(&[7]),
+                    },
+                    CELLS,
+                );
                 b.yield_(&[seven]);
             },
             |b| {
@@ -950,8 +957,8 @@ fn define_tree_builder(source: &mut Program, build_tree: FunctionId) {
                 let less = b.binary(Binary::Sub, args[0], one);
                 let left = b.call_one(build_tree, &[less]);
                 let right = b.call_one(build_tree, &[less]);
-                let node = b.shape(&[Class::Cell, Class::Cell]);
-                let tree = b.cell(1, node, &[left, right]);
+                let node = b.shape(&[Class::Cell(CELLS), Class::Cell(CELLS)]);
+                let tree = b.cell(CELLS, 1, node, &[left, right]);
                 b.yield_(&[tree]);
             },
         )[0];
@@ -975,9 +982,9 @@ fn define_sum(source: &mut Program, sum: FunctionId) {
                 b.yield_(&[n]);
             },
             |b| {
-                let node = b.shape(&[Class::Cell, Class::Cell]);
-                let left = b.cell_field(Class::Cell, node, args[0], 0);
-                let right = b.cell_field(Class::Cell, node, args[0], 1);
+                let node = b.shape(&[Class::Cell(CELLS), Class::Cell(CELLS)]);
+                let left = b.cell_field(Class::Cell(CELLS), node, args[0], 0);
+                let right = b.cell_field(Class::Cell(CELLS), node, args[0], 1);
                 let left = b.call_one(sum, &[left]);
                 let right = b.call_one(sum, &[right]);
                 let total = b.binary(Binary::Add, left, right);
@@ -990,8 +997,8 @@ fn define_sum(source: &mut Program, sum: FunctionId) {
 
 /// `made` and `sum`, in that order.
 fn define_tree(source: &mut Program) -> (FunctionId, FunctionId) {
-    let build_tree = source.declare("made", &[Class::Word], &[Class::Cell]);
-    let sum = source.declare("sum", &[Class::Cell], &[Class::Word]);
+    let build_tree = source.declare("made", &[Class::Word], &[Class::Cell(CELLS)]);
+    let sum = source.declare("sum", &[Class::Cell(CELLS)], &[Class::Word]);
     define_tree_builder(source, build_tree);
     define_sum(source, sum);
     (build_tree, sum)
@@ -1026,7 +1033,7 @@ enum Carried {
 /// `main`: build two trees, add what the first parameter's leaves sum to
 /// in each of four iterations, then what the second tree's do.
 fn sums_trees_in_a_loop(carried: Carried) -> (Program, FunctionId) {
-    let (mut source, main) = Program::new("main");
+    let (mut source, main) = test_support::program("main");
     let (build_tree, sum) = define_tree(&mut source);
     source.define(main, |b, _| {
         let depth = b.constant(Class::Word, 3);
@@ -1036,7 +1043,7 @@ fn sums_trees_in_a_loop(carried: Carried) -> (Program, FunctionId) {
         let rounds = b.constant(Class::Word, 4);
         let zero = b.constant(Class::Word, 0);
         let results: &[Class] = match carried {
-            Carried::Returned => &[Class::Word, Class::Cell],
+            Carried::Returned => &[Class::Word, Class::Cell(CELLS)],
             Carried::Unchanged | Carried::Swapped => &[Class::Word],
         };
         let left = b.loop_(&[rounds, first, second, zero], results, |b, state| {
@@ -1089,8 +1096,8 @@ fn builds_tree_carried_unchanged_by_a_loop_in_a_region() {
 /// a region holds its nodes without a tag. `nodes(tree)`: how many cells
 /// it has, leaves among them.
 fn define_bare_tree(source: &mut Program) -> (FunctionId, FunctionId) {
-    let made = source.declare("made", &[Class::Word], &[Class::Cell]);
-    let nodes = source.declare("nodes", &[Class::Cell], &[Class::Word]);
+    let made = source.declare("made", &[Class::Word], &[Class::Cell(CELLS)]);
+    let nodes = source.declare("nodes", &[Class::Cell(CELLS)], &[Class::Word]);
     define_bare_builder(source, made);
     define_node_count(source, nodes);
     (made, nodes)
@@ -1102,10 +1109,10 @@ fn define_bare_builder(source: &mut Program, made: FunctionId) {
         let done = b.compare(Relation::Equal, args[0], zero);
         let tree = b.if_(
             done,
-            &[Class::Cell],
+            &[Class::Cell(CELLS)],
             |b| {
                 let none = b.shape(&[]);
-                let leaf = b.cell(0, none, &[]);
+                let leaf = b.cell(CELLS, 0, none, &[]);
                 b.yield_(&[leaf]);
             },
             |b| {
@@ -1113,8 +1120,8 @@ fn define_bare_builder(source: &mut Program, made: FunctionId) {
                 let less = b.binary(Binary::Sub, args[0], one);
                 let left = b.call_one(made, &[less]);
                 let right = b.call_one(made, &[less]);
-                let node = b.shape(&[Class::Cell, Class::Cell]);
-                let tree = b.cell(1, node, &[left, right]);
+                let node = b.shape(&[Class::Cell(CELLS), Class::Cell(CELLS)]);
+                let tree = b.cell(CELLS, 1, node, &[left, right]);
                 b.yield_(&[tree]);
             },
         )[0];
@@ -1135,9 +1142,9 @@ fn define_node_count(source: &mut Program, nodes: FunctionId) {
                 b.yield_(&[one]);
             },
             |b| {
-                let node = b.shape(&[Class::Cell, Class::Cell]);
-                let left = b.cell_field(Class::Cell, node, args[0], 0);
-                let right = b.cell_field(Class::Cell, node, args[0], 1);
+                let node = b.shape(&[Class::Cell(CELLS), Class::Cell(CELLS)]);
+                let left = b.cell_field(Class::Cell(CELLS), node, args[0], 0);
+                let right = b.cell_field(Class::Cell(CELLS), node, args[0], 1);
                 let left = b.call_one(nodes, &[left]);
                 let right = b.call_one(nodes, &[right]);
                 let one = b.constant(Class::Word, 1);
@@ -1156,7 +1163,7 @@ fn define_node_count(source: &mut Program, nodes: FunctionId) {
 fn builds_tree_of_several_chunks_in_a_region_whatever_the_word() {
     for (word_bits, in_a_region) in [(16, false), (32, true), (64, true)] {
         for tagged in [true, false] {
-            let (mut source, main) = Program::new("main");
+            let (mut source, main) = test_support::program("main");
             let (made, read) = if tagged {
                 define_tree(&mut source)
             } else {
@@ -1184,7 +1191,7 @@ fn builds_tree_of_several_chunks_in_a_region_whatever_the_word() {
 /// A second holder of a root would release its chunks a second time.
 #[test]
 fn builds_claimed_tree_in_cells() {
-    let (mut source, main) = Program::new("main");
+    let (mut source, main) = test_support::program("main");
     let (build_tree, sum) = define_tree(&mut source);
     source.define(main, |b, _| {
         let depth = b.constant(Class::Word, 3);
@@ -1203,16 +1210,16 @@ fn builds_claimed_tree_in_cells() {
 #[test]
 #[should_panic(expected = "a region node has no count, but `made` counts one")]
 fn rejects_release_of_region_node_by_its_constructor() {
-    let (mut source, main) = Program::new("main");
-    let build_tree = source.declare("made", &[Class::Word], &[Class::Cell]);
-    let sum = source.declare("sum", &[Class::Cell], &[Class::Word]);
+    let (mut source, main) = test_support::program("main");
+    let build_tree = source.declare("made", &[Class::Word], &[Class::Cell(CELLS)]);
+    let sum = source.declare("sum", &[Class::Cell(CELLS)], &[Class::Word]);
     source.define(build_tree, |b, args| {
         let one = b.constant(Class::Word, 1);
         let less = b.binary(Binary::Sub, args[0], one);
         let left = b.call_one(build_tree, &[less]);
         b.release(left);
-        let node = b.shape(&[Class::Cell]);
-        let tree = b.cell(1, node, &[left]);
+        let node = b.shape(&[Class::Cell(CELLS)]);
+        let tree = b.cell(CELLS, 1, node, &[left]);
         b.ret(&[tree]);
     });
     define_sum(&mut source, sum);
@@ -1230,7 +1237,7 @@ fn rejects_release_of_region_node_by_its_constructor() {
 /// are, and freed with nothing when the region is.
 #[test]
 fn serializes_region_constructor_objects_statically() {
-    let (mut source, main) = Program::new("main");
+    let (mut source, main) = test_support::program("main");
     let (build_tree, sum) = define_tree(&mut source);
     source.define(main, |b, _| {
         let depth = b.constant(Class::Word, 6);
@@ -1260,11 +1267,11 @@ fn define_branching_builder(source: &mut Program, build_tree: FunctionId, arms: 
         let done = b.compare(Relation::Equal, args[0], zero);
         let tree = b.if_(
             done,
-            &[Class::Cell],
+            &[Class::Cell(CELLS)],
             |b| {
                 let leaf = b.shape(&[Class::fixed(8)]);
                 let seven = b.constant(Class::fixed(8), 7);
-                let tree = b.cell(0, leaf, &[seven]);
+                let tree = b.cell(CELLS, 0, leaf, &[seven]);
                 b.yield_(&[tree]);
             },
             |b| {
@@ -1284,17 +1291,17 @@ fn define_branching_builder(source: &mut Program, build_tree: FunctionId, arms: 
 }
 
 fn chosen_node(b: &mut Builder, odd: ValueId, [left, right]: [ValueId; 2], arms: Arms) -> ValueId {
-    let node = b.shape(&[Class::Cell, Class::Cell]);
+    let node = b.shape(&[Class::Cell(CELLS), Class::Cell(CELLS)]);
     b.if_(
         odd,
-        &[Class::Cell],
+        &[Class::Cell(CELLS)],
         |b| {
-            let tree = b.cell(1, node, &[left, right]);
+            let tree = b.cell(CELLS, 1, node, &[left, right]);
             b.yield_(&[tree]);
         },
         |b| match arms {
             Arms::StoreBoth => {
-                let tree = b.cell(1, node, &[right, left]);
+                let tree = b.cell(CELLS, 1, node, &[right, left]);
                 b.yield_(&[tree]);
             }
             Arms::DropOne => b.yield_(&[left]),
@@ -1309,9 +1316,9 @@ fn chosen_node(b: &mut Builder, odd: ValueId, [left, right]: [ValueId; 2], arms:
 fn builds_tree_whose_branches_store_every_child_in_a_region() {
     for (arms, in_a_region, leaves) in [(Arms::StoreBoth, true, 16_u32), (Arms::DropOne, false, 4)]
     {
-        let (mut source, main) = Program::new("main");
-        let build_tree = source.declare("made", &[Class::Word], &[Class::Cell]);
-        let sum = source.declare("sum", &[Class::Cell], &[Class::Word]);
+        let (mut source, main) = test_support::program("main");
+        let build_tree = source.declare("made", &[Class::Word], &[Class::Cell(CELLS)]);
+        let sum = source.declare("sum", &[Class::Cell(CELLS)], &[Class::Word]);
         define_branching_builder(&mut source, build_tree, arms);
         define_sum(&mut source, sum);
         source.define(main, |b, _| {
@@ -1341,18 +1348,22 @@ enum Grown {
 /// `grown(tree, n)`: a node of `tree` and `made(n - 1)`. Neither is a
 /// constructor alone, since each calls the other.
 fn define_group(source: &mut Program, grown: Grown) -> FunctionId {
-    let made = source.declare("made", &[Class::Word], &[Class::Cell]);
-    let grown_by = source.declare("grown", &[Class::Cell, Class::Word], &[Class::Cell]);
+    let made = source.declare("made", &[Class::Word], &[Class::Cell(CELLS)]);
+    let grown_by = source.declare(
+        "grown",
+        &[Class::Cell(CELLS), Class::Word],
+        &[Class::Cell(CELLS)],
+    );
     source.define(made, |b, args| {
         let zero = b.constant(Class::Word, 0);
         let done = b.compare(Relation::Equal, args[0], zero);
         let tree = b.if_(
             done,
-            &[Class::Cell],
+            &[Class::Cell(CELLS)],
             |b| {
                 let leaf = b.shape(&[Class::fixed(8)]);
                 let seven = b.constant(Class::fixed(8), 7);
-                let tree = b.cell(0, leaf, &[seven]);
+                let tree = b.cell(CELLS, 0, leaf, &[seven]);
                 b.yield_(&[tree]);
             },
             |b| {
@@ -1402,9 +1413,9 @@ fn builds_tree_of_a_group_in_a_region() {
         (Grown::ReadsTag, false, 16),
     ];
     for (grown, in_a_region, leaves) in cases {
-        let (mut source, main) = Program::new("main");
+        let (mut source, main) = test_support::program("main");
         let made = define_group(&mut source, grown);
-        let sum = source.declare("sum", &[Class::Cell], &[Class::Word]);
+        let sum = source.declare("sum", &[Class::Cell(CELLS)], &[Class::Word]);
         define_sum(&mut source, sum);
         source.define(main, |b, _| {
             let depth = b.constant(Class::Word, 4);
@@ -1435,15 +1446,15 @@ fn reads_and_frees_cells_whatever_their_header() {
         (64, 70_000),
     ];
     for (word_bits, tag) in cases {
-        let (mut source, main) = Program::new("main");
+        let (mut source, main) = test_support::program("main");
         source.define(main, |b, _| {
             let boxed = b.shape(&[Class::Natural]);
-            let pair = b.shape(&[Class::Cell, Class::fixed(8)]);
+            let pair = b.shape(&[Class::Cell(CELLS), Class::fixed(8)]);
             let max = b.constant(Class::Natural, u64::MAX);
             let large = b.binary(Binary::Add, max, max);
-            let inner = b.cell(tag, boxed, &[large]);
+            let inner = b.cell(CELLS, tag, boxed, &[large]);
             let nine = b.constant(Class::fixed(8), 9);
-            let outer = b.cell(tag + 1, pair, &[inner, nine]);
+            let outer = b.cell(CELLS, tag + 1, pair, &[inner, nine]);
             let read = b.cell_tag(outer);
             let field = b.cell_field(Class::fixed(8), pair, outer, 1);
             let field = b.convert(Class::Word, field);
@@ -1472,13 +1483,13 @@ impl TwoTypes {
         Self {
             number: b.shape(&[Class::Word]),
             leaf: b.shape(&[Class::Natural]),
-            node: b.shape(&[Class::Cell, Class::Cell]),
+            node: b.shape(&[Class::Cell(CELLS), Class::Cell(CELLS)]),
         }
     }
 
     fn number(self, b: &mut Builder<'_>) -> ValueId {
         let three = b.constant(Class::Word, 3);
-        b.cell(0, self.number, &[three])
+        b.cell(CELLS, 0, self.number, &[three])
     }
 
     /// A leaf holding a natural too large to be an immediate.
@@ -1489,7 +1500,7 @@ impl TwoTypes {
     fn leaf_tagged(self, b: &mut Builder<'_>, tag: u32) -> ValueId {
         let max = b.constant(Class::Natural, u64::MAX);
         let large = b.binary(Binary::Add, max, max);
-        b.cell(tag, self.leaf, &[large])
+        b.cell(CELLS, tag, self.leaf, &[large])
     }
 }
 
@@ -1499,14 +1510,14 @@ fn define_two_type_tree(
     name: &str,
     leaf: fn(TwoTypes, &mut Builder<'_>) -> ValueId,
 ) -> FunctionId {
-    let tree = source.declare(name, &[Class::Word], &[Class::Cell]);
+    let tree = source.declare(name, &[Class::Word], &[Class::Cell(CELLS)]);
     source.define(tree, |b, args| {
         let types = TwoTypes::of(b);
         let zero = b.constant(Class::Word, 0);
         let done = b.compare(Relation::Equal, args[0], zero);
         let built = b.if_(
             done,
-            &[Class::Cell],
+            &[Class::Cell(CELLS)],
             |b| {
                 let leaf = leaf(types, b);
                 b.yield_(&[leaf]);
@@ -1516,7 +1527,7 @@ fn define_two_type_tree(
                 let less = b.binary(Binary::Sub, args[0], one);
                 let left = b.call_one(tree, &[less]);
                 let right = b.call_one(tree, &[less]);
-                let node = b.cell(1, types.node, &[left, right]);
+                let node = b.cell(CELLS, 1, types.node, &[left, right]);
                 b.yield_(&[node]);
             },
         )[0];
@@ -1527,7 +1538,7 @@ fn define_two_type_tree(
 
 /// `name(tree)`: how many leaves a tree of [`TwoTypes`] has.
 fn define_leaf_count(source: &mut Program, name: &str) -> FunctionId {
-    let count = source.declare(name, &[Class::Cell], &[Class::Word]);
+    let count = source.declare(name, &[Class::Cell(CELLS)], &[Class::Word]);
     source.define(count, |b, args| {
         let types = TwoTypes::of(b);
         let tag = b.cell_tag(args[0]);
@@ -1541,8 +1552,8 @@ fn define_leaf_count(source: &mut Program, name: &str) -> FunctionId {
                 b.yield_(&[one]);
             },
             |b| {
-                let left = b.cell_field(Class::Cell, types.node, args[0], 0);
-                let right = b.cell_field(Class::Cell, types.node, args[0], 1);
+                let left = b.cell_field(Class::Cell(CELLS), types.node, args[0], 0);
+                let right = b.cell_field(Class::Cell(CELLS), types.node, args[0], 1);
                 let left = b.call_one(count, &[left]);
                 let right = b.call_one(count, &[right]);
                 let total = b.binary(Binary::Add, left, right);
@@ -1574,7 +1585,7 @@ fn releasing_configs() -> impl Iterator<Item = Config> {
 /// nothing is left.
 #[test]
 fn frees_shared_trees_of_two_types_alike_in_shape() {
-    let (mut source, main) = Program::new_with_params("main", &[("depth", Class::Word)]);
+    let (mut source, main) = test_support::program_with_params("main", &[("depth", Class::Word)]);
     let expr = define_two_type_tree(&mut source, "expr", TwoTypes::number);
     let named = define_two_type_tree(&mut source, "named", TwoTypes::leaf);
     let count_expr = define_leaf_count(&mut source, "count_expr");
@@ -1611,12 +1622,12 @@ fn frees_shared_trees_of_two_types_alike_in_shape() {
 /// given up as one.
 #[test]
 fn frees_cells_whose_tag_is_built_of_two_shapes() {
-    let (mut source, main) = Program::new_with_params("main", &[("number", Class::Word)]);
+    let (mut source, main) = test_support::program_with_params("main", &[("number", Class::Word)]);
     source.define(main, |b, args| {
         let types = TwoTypes::of(b);
         let either = b.if_(
             args[0],
-            &[Class::Cell],
+            &[Class::Cell(CELLS)],
             |b| {
                 let number = types.number(b);
                 b.yield_(&[number]);
@@ -1643,19 +1654,24 @@ fn frees_cells_whose_tag_is_built_of_two_shapes() {
 /// list as their variants say.
 #[test]
 fn frees_cells_a_buffer_holds() {
-    let (mut source, main) = Program::new_with_params("main", &[("depth", Class::Word)]);
+    let (mut source, main) = test_support::program_with_params("main", &[("depth", Class::Word)]);
     let expr = define_two_type_tree(&mut source, "expr", TwoTypes::number);
     let named = define_two_type_tree(&mut source, "named", TwoTypes::leaf);
     source.define(main, |b, args| {
-        let element = b.shape(&[Class::Cell]);
+        let element = b.shape(&[Class::Cell(CELLS)]);
         let expr = b.call_one(expr, &[args[0]]);
         let named = b.call_one(named, &[args[0]]);
-        let empty = b.buffer_empty(element);
+        let empty = b.buffer_empty(BUFFERS, element);
         let zero = b.constant(Class::Word, 0);
         let [list, start] = b.buffer_push(BufferSlice::new(empty, zero, zero), element, &[expr]);
         let one = b.constant(Class::Word, 1);
         let [list, start] = b.buffer_push(BufferSlice::new(list, start, one), element, &[named]);
-        let first = b.buffer_field(Class::Cell, element, BufferPosition::new(list, start), 0);
+        let first = b.buffer_field(
+            Class::Cell(CELLS),
+            element,
+            BufferPosition::new(list, start),
+            0,
+        );
         let tag = b.cell_tag(first);
         b.ret(&[tag]);
     });
@@ -1671,8 +1687,8 @@ fn frees_cells_a_buffer_holds() {
 /// goes, its block is freed.
 #[test]
 fn frees_cells_holding_no_claim_without_a_routine() {
-    let (mut source, main) = Program::new_with_params("main", &[("value", Class::Word)]);
-    let read = source.declare("read", &[Class::Cell], &[Class::Word]);
+    let (mut source, main) = test_support::program_with_params("main", &[("value", Class::Word)]);
+    let read = source.declare("read", &[Class::Cell(CELLS)], &[Class::Word]);
     source.define(read, |b, args| {
         let number = b.shape(&[Class::Word]);
         let value = b.cell_field(Class::Word, number, args[0], 0);
@@ -1680,7 +1696,7 @@ fn frees_cells_holding_no_claim_without_a_routine() {
     });
     source.define(main, |b, args| {
         let number = b.shape(&[Class::Word]);
-        let cell = b.cell(0, number, &[args[0]]);
+        let cell = b.cell(CELLS, 0, number, &[args[0]]);
         let first = b.call_one(read, &[cell]);
         let second = b.call_one(read, &[cell]);
         let total = b.binary(Binary::Add, first, second);
@@ -1705,18 +1721,18 @@ fn frees_cells_holding_no_claim_without_a_routine() {
 /// own, as only the second must read a cell's tag.
 #[test]
 fn frees_families_alike_but_for_a_case_holding_nothing() {
-    let (mut source, main) = Program::new_with_params("main", &[("number", Class::Word)]);
-    let leaf = source.declare("leaf", &[], &[Class::Cell]);
+    let (mut source, main) = test_support::program_with_params("main", &[("number", Class::Word)]);
+    let leaf = source.declare("leaf", &[], &[Class::Cell(CELLS)]);
     source.define(leaf, |b, _| {
         let cell = TwoTypes::of(b).leaf_tagged(b, 1);
         b.ret(&[cell]);
     });
-    let either = source.declare("either", &[Class::Word], &[Class::Cell]);
+    let either = source.declare("either", &[Class::Word], &[Class::Cell(CELLS)]);
     source.define(either, |b, args| {
         let types = TwoTypes::of(b);
         let either = b.if_(
             args[0],
-            &[Class::Cell],
+            &[Class::Cell(CELLS)],
             |b| {
                 let number = types.number(b);
                 b.yield_(&[number]);

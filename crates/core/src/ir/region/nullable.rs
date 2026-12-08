@@ -98,7 +98,7 @@ fn reader_cells(
         .values(p.region(body).params)
         .iter()
         .enumerate()
-        .filter(|&(_, v)| p.class(*v) == Class::Cell);
+        .filter(|&(_, v)| p.class(*v).is_cell());
     let (position, &param) = params.next()?;
     if params.next().is_some() {
         return None;
@@ -106,11 +106,11 @@ fn reader_cells(
     let mut descendants = std::iter::once(param).collect::<HashSet<_>>();
     for (op, results) in p.walk_within(body) {
         // A loop's parameter would be a node this does not follow.
-        if matches!(op, Op::Loop { .. }) && p.operands(op).any(|v| p.class(v) == Class::Cell) {
+        if matches!(op, Op::Loop { .. }) && p.operands(op).any(|v| p.class(v).is_cell()) {
             return None;
         }
         if let Op::CellField { cell, .. } = *op
-            && p.class(results[0]) == Class::Cell
+            && p.class(results[0]).is_cell()
             && descendants.contains(&cell)
         {
             descendants.insert(results[0]);

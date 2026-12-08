@@ -37,12 +37,12 @@ impl Lowering<'_> {
         };
         let owner = self.barb.ctor(first.ctor).owner;
         let scrutinee = scrutinee.expect("a tested value is carried");
-        if self.carries[owner.index()] == Storage::Seq {
+        if self.is_sequence(owner) {
             return self.sequence_branch(b, scrutinee, [first, second], locals, statics);
         }
         let is_destructured = matches!(
             self.carries[owner.index()],
-            Storage::Cell | Storage::Tagged(_)
+            Storage::Cell(_) | Storage::Tagged(_)
         );
         if is_destructured {
             let planned = {
@@ -228,14 +228,14 @@ impl Lowering<'_> {
             if barb::single_field(self.barb, owner).is_some() {
                 inner.push(Some(scrutinee.clone()));
                 inner_statics.push(None);
-            } else if self.carries[owner.index()] == Storage::Seq {
+            } else if self.is_sequence(owner) {
                 self.bind_sequence_fields(b, scrutinee, arm.ctor, &mut inner, &mut inner_statics);
             } else if let Storage::Flat(_) = self.carries[owner.index()] {
                 self.bind_flat_fields(scrutinee.values(), arm.ctor, &mut inner, &mut inner_statics);
             } else if let Storage::Tagged(run) = self.carries[owner.index()] {
                 let values = scrutinee.values();
                 self.bind_tagged_fields(b, values, arm.ctor, run, &mut inner, &mut inner_statics);
-            } else if self.carries[owner.index()] == Storage::Cell {
+            } else if let Storage::Cell(_) = self.carries[owner.index()] {
                 self.bind_cell_fields(b, scrutinee.one(), arm.ctor, &mut inner, &mut inner_statics);
             } else if let barb::TypeShape::Sequence { push, .. }
             | barb::TypeShape::Natural { push, .. }
@@ -612,7 +612,9 @@ impl Lowering<'_> {
                 result
             }
             barb::Expr::Atom(atom) => match carried[atom.0.index()] {
-                Some(Carried::One(Class::Cell)) => ReturnValue::Value(Carried::One(Class::Cell)),
+                Some(Carried::One(class @ Class::Cell(_))) => {
+                    ReturnValue::Value(Carried::One(class))
+                }
                 Some(Carried::One(_)) => ReturnValue::Value(Carried::One(self.width(expr))),
                 Some(flat @ Carried::Flat(_)) => ReturnValue::Value(flat),
                 None => ReturnValue::Nothing,

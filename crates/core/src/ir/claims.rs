@@ -165,7 +165,7 @@ impl Placing<'_> {
     }
 
     fn region_cell(&self, old: ValueId) -> bool {
-        self.constructing.get() && self.source().class(old) == Class::Cell
+        self.constructing.get() && self.source().class(old).is_cell()
     }
 
     fn is_borrowed(&self, old: ValueId) -> bool {
@@ -489,7 +489,7 @@ impl Placing<'_> {
             Op::Convert { value }
                 if matches!(
                     (source.class(value), source.class(results[0])),
-                    (Class::Natural, Class::Natural) | (Class::Cell, Class::Cell)
+                    (Class::Natural, Class::Natural) | (Class::Cell(_), Class::Cell(_))
                 ) =>
             {
                 vec![value]

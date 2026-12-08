@@ -5,7 +5,31 @@ use barb::Bounds;
 pub use barb::index::Range;
 use barb::index::index;
 
-index!(pub ValueId, DataId, FunctionId, RegionId, Symbol, ShapeId, KnownId);
+index!(pub ValueId, DataId, FunctionId, RegionId, Symbol, ShapeId, KnownId, TypeId);
+
+impl TypeId {
+    /// What a shape's leaf says of a cell or buffer: that it is one, and
+    /// nothing of what it holds. No value is of this type.
+    pub const ERASED: Self = Self(u32::MAX);
+}
+
+/// What the cells or buffers of one type hold.
+///
+/// A shape says how one object is laid out, and a type says which objects
+/// a value may be: the cells one source type's constructors build, joined
+/// with another's where one slot of a sum held by value carries both, or
+/// the buffers one sequence type's elements are put in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Type {
+    pub name: Box<str>,
+    pub holds: Holds,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holds {
+    Cells,
+    Elements,
+}
 
 /// Separating immutable data lets targets omit unused writable regions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,8 +143,8 @@ pub struct Span {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Class {
     /// Legalization owns object layout and addresses.
-    Cell,
-    Buffer,
+    Cell(TypeId),
+    Buffer(TypeId),
     Natural,
     Word,
     /// Values fit their width, except where [`Self::wraps`] applies.
@@ -132,8 +156,8 @@ pub enum Class {
 impl std::fmt::Debug for Class {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Cell => formatter.write_str("Cell"),
-            Self::Buffer => formatter.write_str("Buffer"),
+            Self::Cell(ty) => write!(formatter, "Cell({})", ty.0),
+            Self::Buffer(ty) => write!(formatter, "Buffer({})", ty.0),
             Self::Natural => formatter.write_str("Natural"),
             Self::Word => formatter.write_str("Word"),
             Self::Bounded(bounds) => formatter.debug_tuple("Held").field(bounds).finish(),
@@ -169,7 +193,43 @@ impl Class {
     pub const fn facts(self) -> Option<Bounds> {
         match self {
             Self::Bounded(facts) => Some(facts),
-            Self::Cell | Self::Buffer | Self::Natural | Self::Word | Self::Address => None,
+            Self::Cell(_) | Self::Buffer(_) | Self::Natural | Self::Word | Self::Address => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_cell(self) -> bool {
+        matches!(self, Self::Cell(_))
+    }
+
+    #[must_use]
+    pub const fn is_buffer(self) -> bool {
+        matches!(self, Self::Buffer(_))
+    }
+
+    /// A cell or a buffer.
+    #[must_use]
+    pub const fn is_object(self) -> bool {
+        matches!(self, Self::Cell(_) | Self::Buffer(_))
+    }
+
+    /// The type of a cell or a buffer.
+    #[must_use]
+    pub const fn object_type(self) -> Option<TypeId> {
+        match self {
+            Self::Cell(ty) | Self::Buffer(ty) => Some(ty),
+            Self::Natural | Self::Word | Self::Bounded(_) | Self::Address => None,
+        }
+    }
+
+    /// The class as a shape's leaf holds it: a cell or buffer of no type
+    /// in particular.
+    #[must_use]
+    pub const fn erased(self) -> Self {
+        match self {
+            Self::Cell(_) => Self::Cell(TypeId::ERASED),
+            Self::Buffer(_) => Self::Buffer(TypeId::ERASED),
+            class => class,
         }
     }
 }
@@ -575,7 +635,7 @@ impl Class {
             Self::Bounded(facts) => facts
                 .width()
                 .expect("a number with no greatest has no fixed width"),
-            Self::Cell | Self::Buffer | Self::Word | Self::Address => word,
+            Self::Cell(_) | Self::Buffer(_) | Self::Word | Self::Address => word,
             Self::Natural => panic!("an arbitrary-precision integer has no fixed width"),
         }
     }
@@ -584,7 +644,7 @@ impl Class {
     pub fn width(self) -> Option<u16> {
         match self {
             Self::Bounded(facts) => facts.width(),
-            Self::Cell | Self::Buffer | Self::Natural | Self::Word | Self::Address => None,
+            Self::Cell(_) | Self::Buffer(_) | Self::Natural | Self::Word | Self::Address => None,
         }
     }
 
@@ -601,9 +661,9 @@ impl Class {
     #[must_use]
     pub fn fits(self, expected: Self, word: WordWidth) -> bool {
         match (self, expected) {
+            (Self::Cell(actual), Self::Cell(expected))
+            | (Self::Buffer(actual), Self::Buffer(expected)) => actual == expected,
             (Self::Address, Self::Address)
-            | (Self::Cell, Self::Cell)
-            | (Self::Buffer, Self::Buffer)
             | (Self::Word, Self::Word)
             | (Self::Natural, Self::Natural) => true,
             (Self::Bounded(facts), Self::Word) => {

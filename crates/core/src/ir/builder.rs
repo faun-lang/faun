@@ -3,7 +3,8 @@
 
 use super::model::{
     Binary, BufferMove, BufferPosition, BufferSlice, Class, DataId, Direction, Exit, FunctionId,
-    Offset, Op, Range, Region, RegionId, Relation, ShapeId, Terminator, ValueId, Width, wrap,
+    Offset, Op, Range, Region, RegionId, Relation, ShapeId, Terminator, TypeId, ValueId, Width,
+    wrap,
 };
 use super::program::{Convertible, Program};
 
@@ -81,13 +82,17 @@ impl Builder<'_> {
     }
 
     /// Construction borrows its fields.
-    pub fn cell(&mut self, tag: u32, shape: ShapeId, fields: &[ValueId]) -> ValueId {
+    pub fn cell(&mut self, ty: TypeId, tag: u32, shape: ShapeId, fields: &[ValueId]) -> ValueId {
         let fields = self.program.store_operands(fields);
-        self.push_one(Op::Cell { tag, fields, shape }, Class::Cell)
+        self.push_one(Op::Cell { tag, fields, shape }, Class::Cell(ty))
     }
 
     pub fn shape(&mut self, classes: &[Class]) -> ShapeId {
         self.program.shape(classes)
+    }
+
+    pub(super) const fn types(&mut self) -> &mut super::program::Types {
+        &mut self.program.types
     }
 
     pub fn cell_tag(&mut self, cell: ValueId) -> ValueId {
@@ -104,16 +109,16 @@ impl Builder<'_> {
         self.push_one(Op::CellField { cell, index, shape }, class)
     }
 
-    pub fn buffer_empty(&mut self, shape: ShapeId) -> ValueId {
-        self.push_one(Op::BufferEmpty { shape }, Class::Buffer)
+    pub fn buffer_empty(&mut self, ty: TypeId, shape: ShapeId) -> ValueId {
+        self.push_one(Op::BufferEmpty { shape }, Class::Buffer(ty))
     }
 
     /// Equal objects share one declaration in the image.
-    pub fn known(&mut self, known: super::Known) -> ValueId {
+    pub fn known(&mut self, known: super::Known, ty: TypeId) -> ValueId {
         let class = if known.tag.is_some() {
-            Class::Cell
+            Class::Cell(ty)
         } else {
-            Class::Buffer
+            Class::Buffer(ty)
         };
         let id = self.program.known_object(known);
         self.push_one(Op::Known(id), class)
@@ -228,8 +233,8 @@ impl Builder<'_> {
     }
 
     /// The buffer has capacity but no initialized elements.
-    pub fn buffer_room(&mut self, count: ValueId, shape: ShapeId) -> ValueId {
-        self.push_one(Op::BufferRoom { count, shape }, Class::Buffer)
+    pub fn buffer_room(&mut self, ty: TypeId, count: ValueId, shape: ShapeId) -> ValueId {
+        self.push_one(Op::BufferRoom { count, shape }, Class::Buffer(ty))
     }
 
     pub fn buffer_at(
@@ -259,8 +264,19 @@ impl Builder<'_> {
         self.push(Op::Release { value }, &[]);
     }
 
+    /// A sequence operation, whose buffer is of its first operand's type.
     fn two(&mut self, op: Op) -> [ValueId; 2] {
-        let [buffer, start] = self.push(op, &[Class::Buffer, Class::Word])[..] else {
+        let first = self.program.operands[match op {
+            Op::BufferPush { operands, .. }
+            | Op::BufferAppend { operands, .. }
+            | Op::BufferReplace { operands, .. }
+            | Op::BufferMove { operands, .. }
+            | Op::BufferPrepend { operands, .. }
+            | Op::BufferExtend { operands, .. } => operands.range().start,
+            _ => unreachable!("only a sequence operation returns a buffer and a start"),
+        }];
+        let buffer = self.program.class(first);
+        let [buffer, start] = self.push(op, &[buffer, Class::Word])[..] else {
             unreachable!("a sequence must return a buffer and start offset")
         };
         [buffer, start]
@@ -710,6 +726,6 @@ fn holds(class: Class, number: u64) -> bool {
                 && bounds.high.is_none_or(|high| number <= high)
         }
         Class::Word => number < 1 << 16,
-        Class::Cell | Class::Buffer | Class::Natural | Class::Address => false,
+        Class::Cell(_) | Class::Buffer(_) | Class::Natural | Class::Address => false,
     }
 }

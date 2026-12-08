@@ -1,7 +1,6 @@
 use super::{
     BTreeMap, BufferSlice, Callee, Carried, Class, Fact, Formed, Known, Locals, LoweredValue,
-    Lowering, Rc, ReturnValue, Storage, ValueId, byte_shaped, counted, known_object, peeled,
-    tagged, width,
+    Lowering, Rc, ReturnValue, Storage, ValueId, byte_shaped, known_object, peeled, tagged, width,
 };
 use crate::ir::{Builder, KnownLeaf, KnownLeaves};
 
@@ -53,7 +52,7 @@ impl Lowering<'_> {
     }
 
     pub(super) fn is_byte_sequence(&self, ty: barb::TypeId) -> bool {
-        if self.carries[ty.index()] != Storage::Seq {
+        if !self.is_sequence(ty) {
             return false;
         }
         let Some(list) = peeled(self.barb, ty) else {
@@ -210,7 +209,7 @@ impl Lowering<'_> {
             return Self::formed_of(atoms[0], statics);
         }
         let leaves = |leaves: Vec<KnownLeaf>| Some(Rc::new(Formed::Leaves(leaves.into())));
-        if self.carries[owner.index()] == Storage::Seq {
+        if self.is_sequence(owner) {
             return self.formed_sequence(b, ctor, atoms, statics);
         }
         let mut fields = Vec::new();
@@ -225,7 +224,7 @@ impl Lowering<'_> {
         }
         match self.carried(owner, self.facts.expression_bounds(expr)) {
             Carried::Flat(_) => leaves(fields),
-            Carried::One(Class::Cell) => {
+            Carried::One(Class::Cell(_)) => {
                 let shape = self.cell_shape(b, ctor);
                 let id = b.known_object(crate::ir::Known {
                     tag: Some(self.barb.tag(ctor)),
@@ -421,7 +420,8 @@ impl Lowering<'_> {
                 None => self.expr(b, binding, locals, statics),
             };
             if let ReturnValue::Value(value) = value {
-                locals[local] = Some(counted(b, value, self.facts.expression_bounds(binding)));
+                locals[local] =
+                    Some(self.known_length(b, value, self.facts.expression_bounds(binding)));
             }
         }
     }
@@ -614,9 +614,7 @@ impl Lowering<'_> {
     ) -> ValueId {
         let value = barb::single_field_constant(self.barb, value);
         match value.view() {
-            barb::ConstantView::Constructor(ctor) if class == Class::Cell => {
-                self.static_cell(b, ctor)
-            }
+            barb::ConstantView::Constructor(ctor) if class.is_cell() => self.static_cell(b, ctor),
             barb::ConstantView::Constructor(ctor) => {
                 b.constant(class, u64::from(self.barb.tag(ctor.constructor())))
             }
@@ -637,8 +635,9 @@ impl Lowering<'_> {
         spine: barb::SpineView<'_>,
     ) -> ValueId {
         if let Some(id) = self.known_spine(b, owner, spine) {
-            return known_object(b, id, Class::Cell);
+            return known_object(b, id, Class::Cell(self.cells(owner)));
         }
+        let ty = self.cells(owner);
         let barb::TypeShape::Spine {
             empty,
             push,
@@ -648,7 +647,7 @@ impl Lowering<'_> {
             unreachable!("a spine constant held as one value has a wide step");
         };
         let shape = self.cell_shape(b, empty);
-        let mut rest = b.cell(self.barb.tag(empty), shape, &[]);
+        let mut rest = b.cell(ty, self.barb.tag(empty), shape, &[]);
         let shape = self.cell_shape(b, push);
         for fields in spine.elements().iter().rev() {
             let mut values = Vec::new();
@@ -664,7 +663,7 @@ impl Lowering<'_> {
                     None => {}
                 }
             }
-            rest = b.cell(self.barb.tag(push), shape, &values);
+            rest = b.cell(ty, self.barb.tag(push), shape, &values);
         }
         rest
     }
@@ -734,7 +733,7 @@ impl Lowering<'_> {
     }
 
     fn static_leaves(&self, b: &mut Builder, value: barb::Constant<'_>, out: &mut Vec<ValueId>) {
-        if self.carries[value.owner().index()] == Storage::Seq {
+        if self.is_sequence(value.owner()) {
             out.extend(self.static_sequence(b, value));
             return;
         }
@@ -755,13 +754,14 @@ impl Lowering<'_> {
 
     /// An image object must fit the cell's field classes.
     fn static_cell(&self, b: &mut Builder, ctor: barb::ConstructorView<'_>) -> ValueId {
+        let ty = self.cells(self.barb.ctor(ctor.constructor()).owner);
         if let Some(id) = self.known_cell(b, ctor) {
-            return known_object(b, id, Class::Cell);
+            return known_object(b, id, Class::Cell(ty));
         }
         let mut fields = Vec::new();
         self.static_fields(b, ctor, &mut fields);
         let shape = self.cell_shape(b, ctor.constructor());
-        b.cell(self.barb.tag(ctor.constructor()), shape, &fields)
+        b.cell(ty, self.barb.tag(ctor.constructor()), shape, &fields)
     }
 
     /// Static layout requires every field to fit its target layout.
@@ -789,7 +789,7 @@ impl Lowering<'_> {
     ) -> Option<KnownLeaf> {
         let value = barb::single_field_constant(self.barb, value);
         Some(match value.view() {
-            barb::ConstantView::Constructor(ctor) if class == Class::Cell => {
+            barb::ConstantView::Constructor(ctor) if class.is_cell() => {
                 KnownLeaf::Object(self.known_cell(b, ctor)?)
             }
             barb::ConstantView::Constructor(ctor) => {
@@ -829,7 +829,7 @@ impl Lowering<'_> {
         out: &mut Vec<KnownLeaf>,
     ) -> Option<()> {
         let storage = self.carries[value.owner().index()];
-        if storage == Storage::Seq {
+        if matches!(storage, Storage::Seq(_)) {
             out.extend(self.known_sequence(b, value)?);
             return Some(());
         }
@@ -864,12 +864,12 @@ impl Lowering<'_> {
             for (leaf, &class) in leaves.into_iter().zip(classes) {
                 out.push(match leaf {
                     Some(leaf) => leaf,
-                    None if matches!(class, Class::Buffer | Class::Cell) => {
+                    None if class.is_object() => {
                         let empty = b.shape(&[]);
                         KnownLeaf::Object(b.known_object(crate::ir::Known {
-                            tag: (class == Class::Cell).then_some(0),
+                            tag: class.is_cell().then_some(0),
                             shape: empty,
-                            count: u32::from(class == Class::Cell),
+                            count: u32::from(class.is_cell()),
                             leaves: KnownLeaves::new(Vec::new()),
                         }))
                     }
@@ -923,7 +923,7 @@ impl Lowering<'_> {
                 let Carried::One(class) = carried else {
                     unreachable!("a byte is not a product");
                 };
-                if matches!(class, Class::Cell | Class::Buffer) {
+                if class.is_object() {
                     return None;
                 }
                 leaves.extend(bytes.iter().map(|&byte| KnownLeaf::Number(u64::from(byte))));
@@ -972,7 +972,11 @@ impl Lowering<'_> {
         if bytes.is_empty() {
             let shape = self.element_shape(b, push, usize::from(recursive == 0));
             let none = b.constant(Class::Word, 0);
-            return [b.buffer_empty(shape), none, none];
+            return [
+                b.buffer_empty(self.buffer(value.owner()), shape),
+                none,
+                none,
+            ];
         }
         let known = self.lower_known_sequence(b, value);
         known.expect("a nonempty constant byte sequence must have a static layout")
@@ -988,7 +992,7 @@ impl Lowering<'_> {
         else {
             unreachable!("a known sequence is a buffer, a start and a length");
         };
-        let buffer = b.push_known(buffer, Class::Buffer);
+        let buffer = b.push_known(buffer, Class::Buffer(self.buffer(value.owner())));
         let start = b.constant(Class::Word, 0);
         Some([buffer, start, b.constant(Class::Word, len)])
     }
@@ -1008,7 +1012,7 @@ impl Lowering<'_> {
             return sequence;
         }
         // Build each element just before its push to limit liveness.
-        let mut buffer = b.buffer_empty(shape);
+        let mut buffer = b.buffer_empty(self.buffer(value.owner()), shape);
         let mut first = b.constant(Class::Word, 0);
         for (len, fields) in elements.iter().rev().enumerate() {
             let values = self.static_element(b, fields, sequence);
