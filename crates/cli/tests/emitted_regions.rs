@@ -1,7 +1,8 @@
 //! Tests that a tree nothing else can reach is built in a region: its
 //! nodes are reserved from a chunk and freed together when the root is
 //! released. A tree a node of which can be reached another way keeps a
-//! counted cell for each node.
+//! counted cell for each node. The tree is built by one function from
+//! numbers, or by a parser's functions from a text.
 //!
 //! A case is one test. Each measures what 100 more steps of a small
 //! program cost, through `StepCost`.
@@ -76,7 +77,8 @@ fn expression_program(build: &str) -> StepCost {
 fn assert_in_a_region(cost: &StepCost) {
     assert_eq!(cost.calls_to("region.bump"), NODES * STEPS, "{cost:?}");
     assert_eq!(cost.calls_to("region.release"), STEPS, "{cost:?}");
-    assert_eq!(cost.allocations(), STEPS, "{cost:?}");
+    // Each tree is built in the chunk the one before it gave up.
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
 }
 
 fn assert_in_cells(cost: &StepCost) {
@@ -215,4 +217,175 @@ fn tree_over_known_nodes_is_built_in_a_region() {
     let cost = StepCost::of(&format!("{TREE_OVER_KNOWN_NODES}{APP}"));
     assert_in_a_region(&cost);
     assert_eq!(cost.printed(), "46400");
+}
+
+/// A parser of sums of digits, negations and groups, and `value`, which
+/// reads what it parsed and loops over a group's inside.
+const PARSER: &str = "
+    Expr : [Number(U32), Negate(Expr), Group(Expr), Add(Expr, Expr)]
+
+    Problem = [Stopped]
+
+    Parsed = Result((Expr, List(U8)), Problem)
+
+    sum : List(U8) -> Parsed
+    sum(text) -> (
+      (first, rest) = factor(text)?
+      more(first, rest)
+    )
+
+    more : (Expr, List(U8)) -> Parsed
+    more(left, ['+', *rest]) -> factor(rest) is (
+      Ok((right, rest)) then more(Add(left, right), rest)
+      Err(_) then Err(Stopped)
+    )
+    more(left, rest) -> Ok((left, rest))
+
+    factor : List(U8) -> Parsed
+    factor(['-', *rest]) -> (
+      (inner, rest) = factor(rest)?
+      Ok((Negate(inner), rest))
+    )
+    factor(['(', *rest]) -> sum(rest)? is (
+      (inner, [')', *rest]) then Ok((Group(inner), rest))
+      _ then Err(Stopped)
+    )
+    factor([digit, *rest]) if digit.is_digit() then Ok((Number(U32.of_u8(digit - '0')), rest))
+    factor(_) -> Err(Stopped)
+
+    value : Expr -> U32
+    value(Number(n)) -> n
+    value(Negate(inner)) -> 100 - value(inner)
+    value(Group(inner)) -> value(inner)
+    value(Add(a, b)) -> value(a) + value(b)
+
+    app : {stdin: List(U8), *} -> Str
+    app(input) -> input.stdin.fold(0, |sum, byte| sum + step(byte)).to_str()
+";
+
+/// `1+-(2+3)+4` is nine nodes.
+const WHOLE: &str = "[byte + '1', '+', '-', '(', '2', '+', '3', ')', '+', '4']";
+
+fn parser_program(step: &str) -> StepCost {
+    StepCost::of(&format!("{PARSER}{step}"))
+}
+
+#[test]
+fn parsed_tree_is_built_in_a_region() {
+    let cost = parser_program(&format!(
+        "
+        step : U8 -> U32
+        step(byte) -> sum({WHOLE}) is (
+          Ok((expr, [])) then value(expr)
+          _ then 0
+        )
+        "
+    ));
+    assert_eq!(cost.calls_to("region.bump"), 9 * STEPS, "{cost:?}");
+    assert_eq!(cost.calls_to("region.release"), STEPS, "{cost:?}");
+    assert_eq!(cost.calls_to("cell.release"), 0, "{cost:?}");
+    assert_eq!(cost.printed(), "20000");
+}
+
+/// The text ends inside the group, after four nodes are built. The caller
+/// drops the failed result, which frees them.
+#[test]
+fn failed_parse_frees_its_partial_tree() {
+    let cost = parser_program(
+        "
+        step : U8 -> U32
+        step(byte) -> sum([byte + '1', '+', '-', '(', '2', '+', '3']) is (
+          Ok((expr, _)) then value(expr)
+          Err(_) then 1
+        )
+        ",
+    );
+    assert_eq!(cost.calls_to("region.bump"), 4 * STEPS, "{cost:?}");
+    assert_eq!(cost.calls_to("region.release"), STEPS, "{cost:?}");
+    assert_eq!(cost.calls_to("cell.release"), 0, "{cost:?}");
+    assert_eq!(cost.printed(), "200");
+}
+
+fn assert_parsed_into_cells(cost: &StepCost) {
+    assert_eq!(cost.calls_to("region.bump"), 0, "{cost:?}");
+    assert_eq!(cost.calls_to("region.release"), 0, "{cost:?}");
+}
+
+/// A failed `more` returns the tree it was given beside the error, and
+/// the caller reads it.
+#[test]
+fn parsed_tree_returned_beside_an_error_is_built_in_cells() {
+    let parser = PARSER
+        .replace("Problem = [Stopped]", "Problem = [Stopped, Kept(Expr)]")
+        .replace("Err(_) then Err(Stopped)", "Err(_) then Err(Kept(left))");
+    let cost = StepCost::of(&format!(
+        "{parser}
+        step : U8 -> U32
+        step(byte) -> sum([byte + '1', '+', '-', '(', '2', '+', '3']) is (
+          Ok((expr, _)) then value(expr)
+          Err(Kept(partial)) then value(partial)
+          Err(Stopped) then 0
+        )
+        "
+    ));
+    assert_parsed_into_cells(&cost);
+    assert_eq!(cost.printed(), "200");
+}
+
+/// `more` takes the tree over and builds on it, and the tree is read
+/// afterwards.
+#[test]
+fn parsed_tree_updated_while_it_is_read_is_built_in_cells() {
+    let cost = parser_program(&format!(
+        "
+        step : U8 -> U32
+        step(byte) -> sum({WHOLE}) is (
+          Ok((expr, _)) then more(expr, ['+', byte + '5']) is (
+            Ok((longer, _)) then value(expr) + value(longer)
+            Err(_) then 0
+          )
+          Err(_) then 0
+        )
+        "
+    ));
+    assert_parsed_into_cells(&cost);
+    assert_eq!(cost.printed(), "41000");
+}
+
+/// `inside` returns a node of the tree, which is read after the tree's
+/// last use.
+#[test]
+fn parsed_tree_whose_subtree_is_kept_is_built_in_cells() {
+    let cost = parser_program(&format!(
+        "
+        inside : Expr -> Expr
+        inside(Add(_, right)) -> right
+        inside(other) -> other
+
+        step : U8 -> U32
+        step(byte) -> sum({WHOLE}) is (
+          Ok((expr, _)) then value(inside(expr))
+          Err(_) then 0
+        )
+        "
+    ));
+    assert_parsed_into_cells(&cost);
+    assert_eq!(cost.printed(), "800");
+}
+
+/// `value` loops over a group's inside, so it counts the nodes it is
+/// given, and it is given the counted cells of a list too.
+#[test]
+fn parsed_tree_read_by_a_reader_of_counted_cells_is_built_in_cells() {
+    let cost = parser_program(&format!(
+        "
+        step : U8 -> U32
+        step(byte) -> sum({WHOLE}) is (
+          Ok((expr, _)) then value(expr) + [Number(U32.of_u8(byte)), Number(7)].map(value).sum()
+          Err(_) then 0
+        )
+        "
+    ));
+    assert_parsed_into_cells(&cost);
+    assert_eq!(cost.printed(), "21400");
 }

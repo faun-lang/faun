@@ -105,6 +105,10 @@ fn reader_cells(
     }
     let mut descendants = std::iter::once(param).collect::<HashSet<_>>();
     for (op, results) in p.walk_within(body) {
+        // A loop's parameter would be a node this does not follow.
+        if matches!(op, Op::Loop { .. }) && p.operands(op).any(|v| p.class(v) == Class::Cell) {
+            return None;
+        }
         if let Op::CellField { cell, .. } = *op
             && p.class(results[0]) == Class::Cell
             && descendants.contains(&cell)
@@ -128,7 +132,13 @@ pub(in crate::ir) struct Layout {
 }
 
 impl Layout {
-    pub(super) fn of(p: &Program, roots: &HashMap<ValueId, FunctionId>) -> Self {
+    /// `headed` is the groups a root of which may be an object with a
+    /// header: a branch's result, or a tree several functions build.
+    pub(super) fn of(
+        p: &Program,
+        roots: &HashMap<ValueId, FunctionId>,
+        headed: &HashSet<FunctionId>,
+    ) -> Self {
         let mut layout = Self::default();
         if roots.is_empty() {
             return layout;
@@ -145,6 +155,9 @@ impl Layout {
             }
         }
         for (&from, readers) in &consumers {
+            if headed.contains(&from) {
+                continue;
+            }
             let Some(tags) = tags(p, from) else { continue };
             let Some(groups) = readers
                 .iter()

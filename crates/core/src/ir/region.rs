@@ -5,8 +5,13 @@
 //! a loop. Its last use can therefore release all the storage without
 //! walking the nodes.
 
+#[path = "region/group.rs"]
+mod group;
 #[path = "region/nullable.rs"]
 mod nullable;
+
+pub(super) use group::Candidates;
+use group::Groups;
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -40,6 +45,9 @@ pub(super) struct Plan {
     pub(super) constructors: HashSet<FunctionId>,
     pub(super) roots: HashSet<ValueId>,
     pub(super) nullable: nullable::Layout,
+    /// The readers that would count the cells they read, and are only
+    /// ever given nodes of a region.
+    pub(super) readers: HashSet<FunctionId>,
 }
 
 fn returns_cell(p: &Program, id: FunctionId) -> bool {
@@ -69,12 +77,7 @@ fn constructor(p: &Program, id: FunctionId, packed: &[Packed]) -> bool {
     for op in p.every(body) {
         match *op {
             Op::Call { function, .. } if function == id => recursive = true,
-            Op::Cell { shape, fields, .. }
-                if p.shaped(shape)
-                    .iter()
-                    .all(|c| matches!(c, Class::Bounded(_) | Class::Word | Class::Cell))
-                    && most_node_bytes(&packed[shape.index()]) <= CAPACITY =>
-            {
+            Op::Cell { shape, fields, .. } if group::is_node(p, shape, packed) => {
                 builds |= !fields.is_empty();
             }
             // An object laid out before the program runs is read where it
@@ -188,8 +191,19 @@ fn after_branch(p: &Program, op: &Op, live: HashSet<ValueId>) -> Option<HashSet<
     (then == otherwise).then_some(then)
 }
 
-/// A reader may recurse with a projected child. No cell can leave through
-/// a join, loop, result, call to another routine or stored value.
+/// Whether `op`, which is given a cell in reader `id`, only reads it, counts
+/// it, or passes it to the reader again.
+fn reads(op: &Op, id: FunctionId) -> bool {
+    match *op {
+        Op::CellTag { .. } | Op::CellField { .. } | Op::Loop { .. } => true,
+        Op::Call { function, .. } => function == id,
+        ref op => counts(op),
+    }
+}
+
+/// A reader may recurse with a projected child, and loop with one. No
+/// cell can leave through a join, a loop's result, a result, a call to
+/// another routine or a stored value.
 fn reader(p: &Program, id: FunctionId) -> bool {
     let f = p.function(id);
     if f.tree_role
@@ -203,15 +217,15 @@ fn reader(p: &Program, id: FunctionId) -> bool {
     }
     let mut regions = vec![body];
     while let Some(r) = regions.pop() {
-        if p.outgoing(r).iter().any(|&v| p.class(v) == Class::Cell) {
+        let continues = p
+            .region(r)
+            .terminator
+            .is_some_and(|terminator| terminator.exit == super::Exit::Continue);
+        if !continues && p.outgoing(r).iter().any(|&v| p.class(v) == Class::Cell) {
             return false;
         }
         for op in p.ops(r) {
-            if p.operands(op).any(|v| p.class(v) == Class::Cell)
-                && !counts(op)
-                && !matches!(*op, Op::CellTag { .. } | Op::CellField { .. })
-                && !matches!(*op, Op::Call { function, .. } if function == id)
-            {
+            if p.operands(op).any(|v| p.class(v) == Class::Cell) && !reads(op, id) {
                 return false;
             }
 
@@ -232,75 +246,221 @@ fn reader(p: &Program, id: FunctionId) -> bool {
     true
 }
 
-/// The constructor each root came from: a constructor's result where
-/// another function calls it, and each loop parameter that carries one.
+/// The group each root came from: a constructor's cell result where a
+/// function outside its group calls it, a branch's result where its arms
+/// yield roots, and each loop parameter that carries one.
 type Roots = HashMap<ValueId, FunctionId>;
 
-fn caller_roots(p: &Program, constructors: &HashSet<FunctionId>) -> Roots {
-    let mut roots = HashMap::default();
-    for (caller, f) in p.functions.iter_enumerated() {
-        if let Some(body) = f.body() {
+/// Whether a reader would count the cells it reads: it loops with one, or
+/// owns one. It may then only be given nodes of a region.
+fn counts_what_it_reads(p: &Program, id: FunctionId, owned: &[Vec<bool>]) -> bool {
+    let f = p.function(id);
+    let is_cell = |value: ValueId| p.class(value) == Class::Cell;
+    let loops = f.body().is_some_and(|body| {
+        p.every(body)
+            .any(|op| matches!(op, Op::Loop { .. }) && p.operands(op).any(is_cell))
+    });
+    let owns = p.signature(f.params).iter().zip(&owned[id.index()]);
+    loops
+        || owns
+            .into_iter()
+            .any(|(&class, &owned)| class == Class::Cell && owned)
+}
+
+/// The cells laid out before the program runs.
+fn statics(p: &Program) -> HashSet<ValueId> {
+    let mut statics = HashSet::default();
+    for body in p.functions().iter().filter_map(super::Function::body) {
+        for (op, results) in p.walk_within(body) {
+            if matches!(op, Op::Known(_))
+                || matches!(op, Op::Cell { fields, .. } if fields.is_empty())
+            {
+                statics.extend(results);
+            }
+        }
+    }
+    statics
+}
+
+/// Finds the groups whose roots escape. A root may be released, passed to
+/// a reader or to a member of its group, yielded to a branch whose result
+/// is then a root, and carried by a loop whose every `continue` passes it
+/// on in its own place. Any other use could keep a node past the release
+/// of its chunks, and a claim would have two holders release them.
+struct Escapes<'a> {
+    p: &'a Program,
+    constructors: &'a HashSet<FunctionId>,
+    groups: &'a Groups,
+    readers: &'a HashSet<FunctionId>,
+    counting: &'a HashSet<FunctionId>,
+    statics: HashSet<ValueId>,
+    roots: Roots,
+    escaped: HashSet<FunctionId>,
+    /// The groups with a root that is a branch's result.
+    merged: HashSet<FunctionId>,
+    /// The groups whose roots each counting reader is given.
+    given: HashMap<FunctionId, HashSet<FunctionId>>,
+    /// The counting readers given a cell that is no root.
+    counted: HashSet<FunctionId>,
+}
+
+impl Escapes<'_> {
+    /// Walk the program, noting every root and every group that escapes.
+    fn found(mut self) -> Self {
+        self.find_roots();
+        for (caller, f) in self.p.functions.iter_enumerated() {
+            if let Some(body) = f.body() {
+                self.region(caller, body, &[]);
+            }
+        }
+        self.escape_counted_readers();
+        self
+    }
+
+    fn find_roots(&mut self) {
+        let p = self.p;
+        for (caller, f) in p.functions.iter_enumerated() {
+            let Some(body) = f.body() else { continue };
             for (op, results) in p.walk_within(body) {
                 if let Op::Call { function, .. } = *op
-                    && caller != function
-                    && constructors.contains(&function)
+                    && self.constructors.contains(&function)
+                    && !self.groups.is_within(caller, function)
                 {
-                    roots.insert(results[0], function);
+                    let group = self.groups.of_member(function);
+                    let cells = results.iter().filter(|&&v| p.class(v) == Class::Cell);
+                    self.roots.extend(cells.map(|&root| (root, group)));
                 }
             }
         }
     }
-    roots
-}
 
-/// Finds the constructors whose roots escape. A root may be counted,
-/// passed to a reader, and carried by a loop whose every `continue` passes
-/// it on in its own place: that parameter is then a root too. Any other
-/// use could keep a node past the root's release.
-struct Escapes<'a> {
-    p: &'a Program,
-    readers: &'a HashSet<FunctionId>,
-    roots: Roots,
-    escaped: HashSet<FunctionId>,
-}
-
-impl Escapes<'_> {
     fn escape(&mut self, value: ValueId) {
-        if let Some(&constructor) = self.roots.get(&value) {
-            self.escaped.insert(constructor);
+        if let Some(&group) = self.roots.get(&value) {
+            self.escaped.insert(group);
+        }
+    }
+
+    /// A counting reader given a counted cell counts, so every group it
+    /// is given roots of must build counted cells, and so on.
+    fn escape_counted_readers(&mut self) {
+        loop {
+            let before = self.escaped.len();
+            for (reader, groups) in &self.given {
+                if self.counted.contains(reader)
+                    || groups.iter().any(|group| self.escaped.contains(group))
+                {
+                    self.escaped.extend(groups);
+                }
+            }
+            if self.escaped.len() == before {
+                return;
+            }
+        }
+    }
+
+    fn call(&mut self, caller: FunctionId, function: FunctionId, args: &[ValueId]) {
+        let p = self.p;
+        let cells = || args.iter().copied().filter(|&v| p.class(v) == Class::Cell);
+        if self.readers.contains(&function) {
+            if !self.counting.contains(&function) || caller == function {
+                return;
+            }
+            for cell in cells() {
+                if let Some(&group) = self.roots.get(&cell) {
+                    self.given.entry(function).or_default().insert(group);
+                } else if !self.statics.contains(&cell) {
+                    self.counted.insert(function);
+                }
+            }
+        } else if self.constructors.contains(&function) && !self.groups.is_within(caller, function)
+        {
+            let group = self.groups.of_member(function);
+            let roots = cells().filter(|cell| self.roots.contains_key(cell)).count();
+            let passes_its_tree = cells()
+                .all(|cell| self.roots.get(&cell) == Some(&group) || self.statics.contains(&cell));
+            if roots > 1 || !passes_its_tree {
+                self.escaped.insert(group);
+                cells().for_each(|cell| self.escape(cell));
+            }
+        } else {
+            for &value in args {
+                self.escape(value);
+            }
+        }
+    }
+
+    /// A branch's result is a root where every arm yields a root of one
+    /// group or a cell laid out before the program runs.
+    fn merge(&mut self, results: &[ValueId], arms: [RegionId; 2]) {
+        let p = self.p;
+        let yielding = arms.into_iter().filter(|&arm| {
+            p.region(arm)
+                .terminator
+                .is_some_and(|terminator| terminator.exit == super::Exit::Yield)
+        });
+        let yielded: Vec<_> = yielding.map(|arm| p.outgoing(arm)).collect();
+        for (place, &result) in results.iter().enumerate() {
+            let mut groups = yielded.iter().filter_map(|arm| self.roots.get(&arm[place]));
+            let Some(&group) = groups.next() else {
+                continue;
+            };
+            let one_tree = yielded.iter().all(|arm| {
+                self.roots
+                    .get(&arm[place])
+                    .map_or_else(|| self.statics.contains(&arm[place]), |&g| g == group)
+            });
+            if one_tree {
+                self.roots.insert(result, group);
+                self.merged.insert(group);
+            } else {
+                for arm in &yielded {
+                    self.escape(arm[place]);
+                }
+            }
         }
     }
 
     /// `carried` is the parameters of the innermost loop around `region`.
-    fn region(&mut self, region: RegionId, carried: &[ValueId]) {
+    fn region(&mut self, caller: FunctionId, region: RegionId, carried: &[ValueId]) {
         let p = self.p;
-        for op in p.ops(region) {
+        for (op, results) in p.walk(region) {
             match *op {
                 Op::If {
                     then_region,
                     else_region,
                     ..
                 } => {
-                    self.region(then_region, carried);
-                    self.region(else_region, carried);
+                    self.region(caller, then_region, carried);
+                    self.region(caller, else_region, carried);
+                    self.merge(results, [then_region, else_region]);
                 }
                 Op::Loop { initial, body } => {
                     let params = p.values(p.region(body).params);
                     for (initial, &param) in p.values(initial).iter().zip(params) {
-                        if let Some(&constructor) = self.roots.get(initial) {
-                            self.roots.insert(param, constructor);
+                        if let Some(&group) = self.roots.get(initial) {
+                            self.roots.insert(param, group);
                         }
                     }
-                    self.region(body, params);
+                    self.region(caller, body, params);
                 }
-                Op::Call { function, .. } if self.readers.contains(&function) => {}
-                ref op if counts(op) => {}
+                Op::Call { function, args } => self.call(caller, function, p.values(args)),
+                Op::Release { .. } => {}
                 ref op => p.operands(op).for_each(|value| self.escape(value)),
             }
         }
+        self.leave(region, carried);
+    }
+
+    /// A root leaving `region` escapes, unless a branch's result takes it
+    /// or it goes back round the loop in its own place.
+    fn leave(&mut self, region: RegionId, carried: &[ValueId]) {
+        let p = self.p;
         let Some(terminator) = p.region(region).terminator else {
             return;
         };
+        if terminator.exit == super::Exit::Yield {
+            return;
+        }
         for (place, &value) in p.values(terminator.values).iter().enumerate() {
             let slot = carried
                 .get(place)
@@ -311,6 +471,56 @@ impl Escapes<'_> {
                     self.escape(param);
                 }
             }
+        }
+    }
+}
+
+/// What the program does with every root.
+struct Uses {
+    roots: Roots,
+    escaped: HashSet<FunctionId>,
+    merged: HashSet<FunctionId>,
+    given: HashMap<FunctionId, HashSet<FunctionId>>,
+}
+
+impl Uses {
+    fn of(
+        p: &Program,
+        constructors: &HashSet<FunctionId>,
+        groups: &Groups,
+        owned: &[Vec<bool>],
+    ) -> Self {
+        let readers: HashSet<_> = p.functions.ids().filter(|&id| reader(p, id)).collect();
+        let counting: HashSet<_> = readers
+            .iter()
+            .copied()
+            .filter(|&id| counts_what_it_reads(p, id, owned))
+            .collect();
+        let escapes = Escapes {
+            p,
+            constructors,
+            groups,
+            readers: &readers,
+            counting: &counting,
+            statics: statics(p),
+            roots: Roots::default(),
+            escaped: HashSet::default(),
+            merged: HashSet::default(),
+            given: HashMap::default(),
+            counted: HashSet::default(),
+        };
+        let Escapes {
+            roots,
+            escaped,
+            merged,
+            given,
+            ..
+        } = escapes.found();
+        Self {
+            roots,
+            escaped,
+            merged,
+            given,
         }
     }
 }
@@ -380,42 +590,88 @@ impl Plan {
         .then_some(fixed)
     }
 
+    /// Check that claims placement counted no node of a region. A node has
+    /// no count and no block of its own, so a claim or a release of one
+    /// would write into its neighbour or free part of a chunk.
+    ///
+    /// # Panics
+    /// Where a constructor or a reader of a root claims or releases a node,
+    /// or anything claims a root.
+    pub(super) fn assert_uncounted(&self, p: &Program) {
+        let is_root = |value: &ValueId| self.roots.contains(value);
+        let reads_roots = |op: &Op| match *op {
+            Op::Call { function, args } => p.values(args).iter().any(is_root).then_some(function),
+            _ => None,
+        };
+        let readers: HashSet<_> = p.ops.iter().filter_map(reads_roots).collect();
+        let statics = statics(p);
+        for (id, f) in p.functions.iter_enumerated() {
+            let Some(body) = f.body() else { continue };
+            let within = self.constructors.contains(&id) || readers.contains(&id);
+            for op in p.every(body) {
+                let (Op::Claim { value } | Op::Release { value }) = *op else {
+                    continue;
+                };
+                let name = p.name(f.name);
+                assert!(
+                    !within || p.class(value) != Class::Cell || statics.contains(&value),
+                    "a region node has no count, but `{name}` counts one"
+                );
+                assert!(
+                    !matches!(op, Op::Claim { .. }) || !is_root(&value),
+                    "a region root has one holder, but `{name}` claims it"
+                );
+            }
+        }
+    }
+
     /// The plan for a 64-bit heap that can grow, and an empty one for others.
-    pub(super) fn for_heap(p: &Program, packed: &[Packed], word_bits: u16, heap: Heap) -> Self {
+    pub(super) fn for_heap(
+        p: &Program,
+        candidates: Candidates,
+        word_bits: u16,
+        heap: Heap,
+    ) -> Self {
         if heap.is_requested() && word_bits == 64 {
-            Self::of(p, packed)
+            Self::of(p, candidates)
         } else {
             Self::default()
         }
     }
 
-    pub(super) fn of(p: &Program, packed: &[Packed]) -> Self {
-        let mut constructors: HashSet<_> = p
+    pub(super) fn of(p: &Program, candidates: Candidates) -> Self {
+        let closed: HashSet<_> = p
             .functions
             .ids()
-            .filter(|&id| constructor(p, id, packed))
+            .filter(|&id| candidates.allows(id) && constructor(p, id, candidates.packed))
             .collect();
+        let groups = Groups::of(p, candidates, &closed);
+        let mut constructors = closed;
+        constructors.extend(groups.members());
         if constructors.is_empty() {
             return Self::default();
         }
-        let readers: HashSet<_> = p.functions.ids().filter(|&id| reader(p, id)).collect();
-        let mut escapes = Escapes {
-            p,
-            readers: &readers,
-            roots: caller_roots(p, &constructors),
-            escaped: HashSet::default(),
-        };
-        for body in p.functions().iter().filter_map(super::Function::body) {
-            escapes.region(body, &[]);
-        }
-        let Escapes {
-            mut roots, escaped, ..
-        } = escapes;
-        constructors.retain(|id| !escaped.contains(id) && roots.values().any(|f| f == id));
-        roots.retain(|_, f| constructors.contains(f));
-        let nullable = nullable::Layout::of(p, &roots);
+        let Uses {
+            mut roots,
+            escaped,
+            merged,
+            given,
+        } = Uses::of(p, &constructors, &groups, candidates.owned);
+        constructors.retain(|&id| {
+            let group = groups.of_member(id);
+            !escaped.contains(&group) && roots.values().any(|&from| from == group)
+        });
+        roots.retain(|_, group| !escaped.contains(group));
+        let mut headed = merged;
+        headed.extend(groups.members().map(|member| groups.of_member(member)));
+        let nullable = nullable::Layout::of(p, &roots, &headed);
+        let readers = given.into_iter();
         Self {
             constructors,
+            readers: readers
+                .filter(|(_, groups)| !groups.iter().any(|group| escaped.contains(group)))
+                .map(|(reader, _)| reader)
+                .collect(),
             roots: roots.into_keys().collect(),
             nullable,
         }
@@ -447,7 +703,8 @@ impl Chunks {
         };
         define_allocate(p, allocate, head, library, payload_offset);
         p.define(release, |b, args| {
-            b.loop_(args, &[], |b, state| {
+            let freed = park_one(b, head, args[0]);
+            b.loop_(&[freed], &[], |b, state| {
                 b.exit_unless(state[0], |b| b.ret(&[]));
                 let block = b.convert(A, state[0]);
                 let next = b.load(Width::Word, block, Offset::Words(3));
@@ -465,6 +722,19 @@ impl Chunks {
         }
     }
 
+    /// Make `chunks`, a root's, the ones the next construction adds to,
+    /// in place of a chunk parked there.
+    pub(super) fn attach(self, b: &mut Builder, chunks: ValueId) {
+        let at = b.address_of(self.head);
+        let parked = b.load(Width::Word, at, Offset::Words(0));
+        b.when(parked, |b| {
+            let block = b.convert(A, parked);
+            let free = b.constant(W, 0);
+            b.store(Width::Word, block, Offset::Words(1), free);
+        });
+        b.store(Width::Word, at, Offset::Words(0), chunks);
+    }
+
     pub(super) fn detach(self, b: &mut Builder) -> ValueId {
         let at = b.address_of(self.head);
         let head = b.load(Width::Word, at, Offset::Words(0));
@@ -472,6 +742,33 @@ impl Chunks {
         b.store(Width::Word, at, Offset::Words(0), zero);
         head
     }
+}
+
+/// Leave the first of `chunks` empty where the next construction starts,
+/// if nothing is there, and return the rest. A program that builds a tree
+/// and frees it for each input would otherwise free a chunk and request
+/// one each time, and the heap searches on from its last block.
+fn park_one(b: &mut Builder, head: DataId, chunks: ValueId) -> ValueId {
+    let head_at = b.address_of(head);
+    let current = b.load(Width::Word, head_at, Offset::Words(0));
+    let none = b.constant(W, 0);
+    let some = b.compare(Relation::Less, none, chunks);
+    let vacant = b.compare(Relation::Equal, current, none);
+    let parks = b.binary(Binary::And, some, vacant);
+    b.if_(
+        parks,
+        &[W],
+        |b| {
+            let block = b.convert(A, chunks);
+            let next = b.load(Width::Word, block, Offset::Words(3));
+            let room = b.constant(W, CAPACITY);
+            b.store(Width::Word, block, Offset::Words(2), room);
+            b.store(Width::Word, block, Offset::Words(3), none);
+            b.store(Width::Word, head_at, Offset::Words(0), chunks);
+            b.yield_(&[next]);
+        },
+        |b| b.yield_(&[chunks]),
+    )[0]
 }
 
 fn define_allocate(

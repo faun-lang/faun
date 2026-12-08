@@ -70,7 +70,15 @@ impl Program {
             .shape_ids()
             .map(|s| super::packing::Packed::of(self.shaped(s), 64))
             .collect();
-        let plan = super::region::Plan::of(self, &packed);
+        let owned = super::ownership::owned_parameters(self);
+        let plan = super::region::Plan::of(
+            self,
+            super::region::Candidates {
+                packed: &packed,
+                owned: &owned,
+                allowed: None,
+            },
+        );
         for (id, f) in self.functions.iter_enumerated() {
             if plan.constructors.contains(&id) {
                 let _ = writeln!(
