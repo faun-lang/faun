@@ -243,7 +243,8 @@ fn run(
     )?;
     let barb = report_warnings(checked, reports)?;
     let image = faun_driver::compile_barb(barb, target, Favour::Speed, SymbolTable::Omitted)?;
-    let status = execute(target, runner, &image, |program| {
+    let name = image_name(source);
+    let status = execute(target, runner, &Image::new(&name, &image), |program| {
         program.args(args).status()
     })?;
     if let Some(signal) = stopping_signal(status) {
@@ -291,7 +292,8 @@ fn test(
     }
     let barb = std::mem::take(&mut tests.barb);
     let image = faun_driver::compile_barb(barb, target, Favour::Speed, SymbolTable::Omitted)?;
-    let output = execute(target, runner, &image, Process::output)?;
+    let name = image_name(source);
+    let output = execute(target, runner, &Image::new(&name, &image), Process::output)?;
     // Standard output carries the expectations' records, so what the `dbg`s
     // wrote is on standard error, passed on unchanged.
     io::stderr().write_all(&output.stderr).ok();
@@ -386,15 +388,53 @@ fn find_runner(target: &dyn Target) -> Result<&'static [&'static str], Diagnosti
     }
 }
 
+struct Image<'a> {
+    name: &'a str,
+    bytes: &'a [u8],
+}
+
+impl<'a> Image<'a> {
+    const fn new(name: &'a str, bytes: &'a [u8]) -> Self {
+        Self { name, bytes }
+    }
+}
+
+/// The package's name as a file name: its folder's where the entry is
+/// `main.fn`, the entry's stem otherwise. A process list and the kernel's log
+/// show a running program by this name.
+fn image_name(source: &Path) -> String {
+    let stem = source.file_stem().unwrap_or_default();
+    let folder = (source.file_name() == Some("main.fn".as_ref()))
+        .then(|| fs::canonicalize(source).ok())
+        .flatten()
+        .and_then(|entry| Some(entry.parent()?.file_name()?.to_owned()));
+    let name = folder.as_deref().unwrap_or(stem).to_string_lossy();
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if safe.trim_matches(['-', '.']).is_empty() {
+        "program".to_owned()
+    } else {
+        safe.trim_start_matches(['-', '.']).to_owned()
+    }
+}
+
 fn execute<T>(
     target: &dyn Target,
     runner: &[&str],
-    image: &[u8],
+    image: &Image<'_>,
     start: impl FnOnce(&mut Process) -> io::Result<T>,
 ) -> Result<T, Diagnostic> {
     let directory = std::env::temp_dir().join(format!("faun-run-{}", std::process::id()));
     fs::create_dir_all(&directory).map_err(|error| file_error("create", &directory, &error))?;
-    let outcome = write(target, image, &directory.join("program")).and_then(|program| {
+    let outcome = write(target, image.bytes, &directory.join(image.name)).and_then(|program| {
         let (command, options) = runner
             .split_first()
             .map_or((program.as_path(), &[][..]), |(bin, flags)| {
@@ -495,8 +535,30 @@ fn file_error(action: &str, path: &Path, error: &io::Error) -> Diagnostic {
 
 #[cfg(test)]
 mod tests {
-    use super::{Color, Stderr, is_colored};
+    use super::{Color, Stderr, image_name, is_colored};
     use std::ffi::OsString;
+    use std::path::Path;
+
+    #[test]
+    fn image_is_named_after_its_package() {
+        let folder = std::env::temp_dir().join(format!("tree map {}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let entry = folder.join("main.fn");
+        std::fs::write(&entry, "").unwrap();
+        let named = format!("tree-map-{}", std::process::id());
+        assert_eq!(image_name(&entry), named);
+        std::fs::remove_dir_all(&folder).unwrap();
+
+        for (source, name) in [
+            ("examples/nbody.fn", "nbody"),
+            ("a b/sum of $x.fn", "sum-of--x"),
+            ("../.hidden.fn", "hidden"),
+            ("-.fn", "program"),
+            ("missing/main.fn", "main"),
+        ] {
+            assert_eq!(image_name(Path::new(source)), name, "{source}");
+        }
+    }
 
     #[test]
     fn flag_and_env_set_colour() {
