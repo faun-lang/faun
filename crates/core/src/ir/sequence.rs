@@ -79,6 +79,8 @@ pub(super) enum Growth {
 pub(super) struct Library {
     pub release: FunctionId,
     routines: BTreeMap<(Growth, Key), FunctionId>,
+    /// `seq.grow.n(object, start, len, total)` for each layout and placement.
+    grows: BTreeMap<(Placed, Key), FunctionId>,
     copies: Option<Copies>,
     /// `seq.move(source, dest, bytes)`, front to back.
     moving: FunctionId,
@@ -679,6 +681,60 @@ impl Library {
         [room, front, into]
     }
 
+    /// A buffer nothing else holds with room for `count` more elements of
+    /// `element`, which hold no claims, at `end` of the sequence, whose
+    /// claim this takes; and where the sequence starts in it.
+    ///
+    /// A buffer moved to is asked for at half what is needed, since one is
+    /// made with as much room again as it is asked for, and the count is
+    /// all that is coming.
+    pub(super) fn reserved(
+        &self,
+        b: &mut Builder<'_>,
+        element: &Packed,
+        BufferSlice { buffer, start, len }: BufferSlice,
+        count: ValueId,
+        end: super::reserved::End,
+    ) -> [ValueId; 2] {
+        let back = end == super::reserved::End::Back;
+        let placed = if back { Placed::AtStart } else { Placed::AtEnd };
+        let grow = self.grows[&(placed, key(element))];
+        let one = number(b, 1);
+        let moved = |b: &mut Builder<'_>| {
+            let total = b.binary(Binary::Add, len, count);
+            let rounded = b.binary(Binary::Add, total, one);
+            let half = b.shift(W, super::Direction::Down, rounded, 1);
+            let fresh = b.call_one(grow, &[buffer, start, len, half]);
+            let front = if back {
+                number(b, 0)
+            } else {
+                let capacity = b.load(Width::Word, fresh, Offset::Words(CAPACITY));
+                b.binary(Binary::Sub, capacity, len)
+            };
+            b.yield_(&[fresh, front]);
+        };
+        let refs = b.load(Width::Word, buffer, Offset::Words(1));
+        let alone = b.compare(Relation::Equal, refs, one);
+        let crowded = b.if_(
+            alone,
+            &[W],
+            |b| {
+                let short = if back {
+                    let capacity = b.load(Width::Word, buffer, Offset::Words(CAPACITY));
+                    let end = b.binary(Binary::Add, start, len);
+                    let past = b.binary(Binary::Add, end, count);
+                    b.compare(Relation::Less, capacity, past)
+                } else {
+                    b.compare(Relation::Less, start, count)
+                };
+                b.yield_(&[short]);
+            },
+            |b| b.yield_(&[one]),
+        )[0];
+        let result = b.if_(crowded, &[A, W], moved, |b| b.yield_(&[buffer, start]));
+        [result[0], result[1]]
+    }
+
     /// Two sequences neither of which is empty, joined as
     /// [`Library::extend`] joins them.
     fn joined(
@@ -1012,12 +1068,13 @@ pub(super) fn append(
     };
     define_release(program, runtime);
     define_claims(program, runtime);
-    let GrowthRoutines { routines, joins } = define_growths(program, runtime, needed);
-    let copies = copies_needed(program, runtime, &routines);
+    let growths = define_growths(program, runtime, needed);
+    let joins = growths.joins;
     let mut library = Library {
         release,
-        routines,
-        copies,
+        copies: copies_needed(program, runtime, &growths.routines),
+        routines: growths.routines,
+        grows: growths.grows,
         moving: runtime.moving,
         word_bits,
         claims: runtime.claims,
@@ -1030,6 +1087,7 @@ pub(super) fn append(
 
 struct GrowthRoutines {
     routines: BTreeMap<(Growth, Key), FunctionId>,
+    grows: BTreeMap<(Placed, Key), FunctionId>,
     joins: Vec<Packed>,
 }
 
@@ -1068,7 +1126,11 @@ fn define_growths(
             routines.insert(key, id);
         }
     }
-    GrowthRoutines { routines, joins }
+    GrowthRoutines {
+        routines,
+        grows,
+        joins,
+    }
 }
 
 /// The copies the growth `routines` call, where any grows by another
