@@ -66,6 +66,9 @@ thing to what the source means. Each of these must print the same bytes
 and exit with the same status:
 
 - the interpreter with the schedule run,
+- the interpreter with the schedule run on the program lowered for a
+  32-bit word, so that the heap, regions and lists have the layouts a
+  32-bit target gives them,
 - the images built for x86-64 Linux, wasm32 under `wasmtime` and the 6502
   under `sim65`.
 
@@ -86,9 +89,10 @@ The interpreter counts the heap blocks still claimed when the program
 exits (`natural::live_objects`). A generated program uses every value it
 binds before its `exit!`, so it holds nothing then: the reference must
 leave no block claimed, and the interpreter with the schedule run, where
-it printed the same, as many as the reference. A program that exits
-while it still holds a value may leave a different number with the
-schedule run, which builds some cells later; none is generated.
+it printed the same, as many as the reference; at 32 bits, where it
+printed the same, none either. A program that exits while it still
+holds a value may leave a different number with the schedule run, which
+builds some cells later, and another at 32 bits; none is generated.
 
 A run is skipped, and counted, where the 6502 has no room for the image,
 where the 6502 runs out of heap or stack past size 0 and x86-64 and

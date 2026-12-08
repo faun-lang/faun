@@ -56,6 +56,7 @@ fn show(seed: &str) -> Result<ExitCode, String> {
 fn interpret(source: &str, schedule: &str, size: &str, fuel: &str) -> Result<ExitCode, String> {
     let schedule = match schedule {
         "run" => reference::Schedule::Run,
+        "run32" => reference::Schedule::RunAt32,
         _ => reference::Schedule::Skipped,
     };
     reference::interpret(source.as_ref(), schedule, number(size)?, number(fuel)?);

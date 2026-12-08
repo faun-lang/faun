@@ -23,6 +23,42 @@ static STANDARD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/standard.snap
 pub(crate) enum Schedule {
     Skipped,
     Run,
+    /// Run, and the program lowered for a 32-bit word, so that its heap,
+    /// regions and lists have the layouts a 32-bit target gives them.
+    RunAt32,
+}
+
+impl Schedule {
+    /// How the `interpret` command is told of it.
+    pub(crate) const fn spelled(self) -> &'static str {
+        match self {
+            Self::Skipped => "skipped",
+            Self::Run => "run",
+            Self::RunAt32 => "run32",
+        }
+    }
+}
+
+/// x86-64's routines on a 32-bit word, which the interpreter can run.
+#[derive(Debug)]
+struct Word32;
+
+impl Target for Word32 {
+    fn name(&self) -> &'static str {
+        "x86-64's routines on a 32-bit word"
+    }
+
+    fn word(&self) -> u16 {
+        32
+    }
+
+    fn provides(&self, routine: &str) -> bool {
+        X86_64Linux.provides(routine)
+    }
+
+    fn emit(&self, _: &faun_core::ir::Program) -> Vec<u8> {
+        unreachable!("the interpreter runs a 32-bit program; nothing emits one")
+    }
 }
 
 /// A program checked and lowered to Barb.
@@ -100,11 +136,7 @@ pub(crate) fn observed(
     // checkout replaces the file it was started from.
     let this = PathBuf::from(format!("/proc/{}/exe", std::process::id()));
     let mut command = limited(&this, BUILD_MEMORY);
-    let schedule = match schedule {
-        Schedule::Skipped => "skipped",
-        Schedule::Run => "run",
-    };
-    command.arg("interpret").arg(source).arg(schedule);
+    command.arg("interpret").arg(source).arg(schedule.spelled());
     command.args([size, limits.fuel].map(|number| number.to_string()));
     let Some(done) = finished(&mut command, patience) else {
         return observation(Observation::TimedOut);
@@ -184,16 +216,11 @@ fn evaluated(barb: barb::Program, schedule: Schedule, size: u64, limits: Limits)
         observation,
         live: None,
     };
-    let routines = X86_64Linux.routines();
-    let optimized = match schedule {
-        Schedule::Run => faun_core::optimize(barb, &routines),
-        Schedule::Skipped => {
-            let target = faun_core::ir::barb_target(&barb, &routines);
-            barb::test_support::unoptimized(barb, &target)
-        }
+    let target: &dyn Target = match schedule {
+        Schedule::RunAt32 => &Word32,
+        Schedule::Skipped | Schedule::Run => &X86_64Linux,
     };
-    let prepared = faun_core::lower_to_machine_ir(&optimized, &routines)
-        .and_then(|machine| X86_64Linux.prepare(&machine));
+    let prepared = prepared(barb, schedule, target);
     let mut prepared = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {
@@ -201,11 +228,12 @@ fn evaluated(barb: barb::Program, schedule: Schedule, size: u64, limits: Limits)
         }
     };
     let mut streams = Streams {
-        arguments: place_arguments(&mut prepared, size),
+        arguments: place_arguments(&mut prepared, size, target.word()),
         output: Vec::new(),
         limit: limits.output,
     };
     let config = evaluate::Config {
+        word_bits: target.word(),
         fuel: limits.fuel,
         ..evaluate::Config::default()
     };
@@ -222,6 +250,24 @@ fn evaluated(barb: barb::Program, schedule: Schedule, size: u64, limits: Limits)
     }
 }
 
+/// `barb` lowered for `target`, with Barb's schedule run or skipped.
+fn prepared(
+    barb: barb::Program,
+    schedule: Schedule,
+    target: &dyn Target,
+) -> Result<faun_core::ir::Program, String> {
+    let routines = target.routines();
+    let optimized = match schedule {
+        Schedule::Run | Schedule::RunAt32 => faun_core::optimize(barb, &routines),
+        Schedule::Skipped => {
+            let target = faun_core::ir::barb_target(&barb, &routines);
+            barb::test_support::unoptimized(barb, &target)
+        }
+    };
+    faun_core::lower_to_machine_ir(&optimized, &routines)
+        .and_then(|machine| target.prepare(&machine))
+}
+
 fn exited(evaluation: &evaluate::Evaluation, output: Vec<u8>) -> Observation {
     let status = evaluation
         .halted()
@@ -234,8 +280,8 @@ fn exited(evaluation: &evaluate::Evaluation, output: Vec<u8>) -> Observation {
 }
 
 /// Puts the program's name and its size in its globals, as its arguments.
-/// Returns where their addresses are.
-fn place_arguments(program: &mut faun_core::ir::Program, size: u64) -> u64 {
+/// Returns where their addresses are, each a word of `word_bits`.
+fn place_arguments(program: &mut faun_core::ir::Program, size: u64, word_bits: u16) -> u64 {
     let address = |program: &mut faun_core::ir::Program, bytes: &[u8]| {
         let data = program.global(bytes);
         let base = evaluate::globals_base(program).expect("a small program");
@@ -243,7 +289,8 @@ fn place_arguments(program: &mut faun_core::ir::Program, size: u64) -> u64 {
     };
     let name = address(program, b"program\0");
     let size = address(program, format!("{size}\0").as_bytes());
-    let vector = [name.to_le_bytes(), size.to_le_bytes()].concat();
+    let bytes = usize::from(word_bits / 8);
+    let vector = [&name.to_le_bytes()[..bytes], &size.to_le_bytes()[..bytes]].concat();
     address(program, &vector)
 }
 
