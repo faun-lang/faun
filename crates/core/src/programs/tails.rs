@@ -4,7 +4,7 @@
 //! program exits with a number below 97, which [`all`] gives.
 
 use crate::ir::Class::Word;
-use crate::ir::{Binary, Builder, FunctionId, Program, Relation, ValueId};
+use crate::ir::{Binary, Builder, FunctionId, Offset, Program, Relation, ValueId, Width};
 
 fn word(b: &mut Builder, value: u64) -> ValueId {
     b.constant(Word, value)
@@ -145,9 +145,62 @@ fn define_wide(program: &mut Program, wide: FunctionId, narrow: FunctionId) {
     });
 }
 
+/// A call of a function that becomes another destroys what that one does.
+///
+/// The entry keeps twelve words across a call of `passing`, which does
+/// nothing but become `busy`, which holds twelve words of its own at once.
+#[must_use]
+pub fn keeps_words_across_a_call_that_becomes_another(steps: u64) -> Program {
+    let (mut program, main) = Program::new("main");
+    let busy = program.declare("busy", &[Word], &[Word]);
+    let passing = program.declare("passing", &[Word], &[Word]);
+    program.define(busy, |b, args| {
+        let words: Vec<_> = (1..=12).map(|at| added(b, args[0], at)).collect();
+        let products: Vec<_> = words
+            .iter()
+            .zip(words.iter().rev())
+            .map(|(&left, &right)| b.binary(Binary::Mul, left, right))
+            .collect();
+        let total = weighed(b, &products);
+        b.ret(&[total]);
+    });
+    program.define(passing, |b, args| {
+        let result = b.call(busy, args);
+        b.ret(&result);
+    });
+    // Read from a global, so that nothing the entry keeps is a constant.
+    let start = program.global(&(steps % 97).to_le_bytes());
+    program.define(main, |b, _| {
+        let at = b.address_of(start);
+        let steps = b.load(Width::Word, at, Offset::Words(0));
+        let kept: Vec<_> = (20..32).map(|at| added(b, steps, at)).collect();
+        let from_busy = b.call_one(passing, &[steps]);
+        let total = weighed(b, &[kept, vec![from_busy]].concat());
+        b.ret(&[total]);
+    });
+    program
+}
+
+fn kept_across_a_call(steps: u64) -> u64 {
+    let start = steps % 97;
+    let words: Vec<u64> = (1..=12).map(|at| (start + at) % 97).collect();
+    let products: Vec<u64> = words
+        .iter()
+        .zip(words.iter().rev())
+        .map(|(l, r)| l * r)
+        .collect();
+    let busy = weigh(&products);
+    let kept: Vec<u64> = (20..32).map(|at| (start + at) % 97).collect();
+    weigh(&[kept, vec![busy]].concat())
+}
+
+fn weigh(words: &[u64]) -> u64 {
+    (1..).zip(words).map(|(at, value)| at * value).sum::<u64>() % 97
+}
+
 /// Every program here, at `steps`, with the status it exits with.
 #[must_use]
-pub fn all(steps: u64) -> [(&'static str, Program, u64); 2] {
+pub fn all(steps: u64) -> [(&'static str, Program, u64); 3] {
     [
         (
             "counts by turns",
@@ -158,6 +211,11 @@ pub fn all(steps: u64) -> [(&'static str, Program, u64); 2] {
             "passes many by turns",
             passes_many_by_turns(steps),
             passed_by_turns(steps),
+        ),
+        (
+            "keeps words across a call that becomes another",
+            keeps_words_across_a_call_that_becomes_another(steps),
+            kept_across_a_call(steps),
         ),
     ]
 }
@@ -183,9 +241,5 @@ fn passed_by_turns(steps: u64) -> u64 {
     } else {
         [&words[..4], &words[..3]].concat()
     };
-    (1..)
-        .zip(returned)
-        .map(|(at, value)| at * value)
-        .sum::<u64>()
-        % 97
+    weigh(&returned)
 }
