@@ -18,7 +18,7 @@ use super::{
     single_field, single_field_constant, type_shape,
 };
 
-/// What a definition of one parameter works out.
+/// What a definition computes from the places of the constructors passed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TagConversion {
     /// The place of the constructor passed, counted from zero.
@@ -28,6 +28,9 @@ pub enum TagConversion {
     Constructor { named: u32, past: u32 },
     /// The natural passed, as the same number of another natural type.
     Natural,
+    /// `yes` where the two passed are the same constructor, and `no`
+    /// otherwise.
+    Same { yes: CtorId, no: CtorId },
 }
 
 /// An enumeration of fewer constructors is better matched where it is read,
@@ -47,9 +50,7 @@ pub(super) fn recognize(
             if operations[at].is_some() {
                 return None;
             }
-            let (&[from], to) = (program.params(id), program.function(id).result) else {
-                return None;
-            };
+            let to = program.function(id).result;
             let body = program.function(id).body()?;
             if super::arithmetic::is_conversion(program, id, operations) {
                 return Some(TagConversion::Natural);
@@ -57,6 +58,13 @@ pub(super) fn recognize(
             let enumerates = |ty| {
                 matches!(type_shape(program, ty), TypeShape::Enumeration)
                     && program.ctors(ty).len() >= FEWEST
+            };
+            let from = match *program.params(id) {
+                [from] => from,
+                [left, right] if left == right => {
+                    return same(program, operations, left, body);
+                }
+                _ => return None,
             };
             if enumerates(from) {
                 numbers(program, operations, from, body)
@@ -94,6 +102,36 @@ fn numbers(
         }
     }
     Some(TagConversion::Number)
+}
+
+/// A comparison of fewer constructors is left as its matches.
+const FEWEST_COMPARED: usize = 3;
+
+fn same(
+    program: &Program,
+    operations: &[Option<Operation>],
+    of: super::TypeId,
+    body: Body,
+) -> Option<TagConversion> {
+    let count = u32::try_from(program.ctors(of).len()).ok()?;
+    if !matches!(type_shape(program, of), TypeShape::Enumeration)
+        || program.ctors(of).len() < FEWEST_COMPARED
+    {
+        return None;
+    }
+    let run = |left, right| {
+        let passed = [left, right].map(|tag| Value::Case(program.ctor_at(of, tag)));
+        match Case::of(program, operations).body(body, passed.to_vec())? {
+            Value::Case(ctor) => Some(ctor),
+            Value::Number(_) => None,
+        }
+    };
+    let (yes, no) = (run(0, 0)?, run(0, 1)?);
+    let is_same = yes != no
+        && (0..count).all(|left| {
+            (0..count).all(|right| run(left, right) == Some(if left == right { yes } else { no }))
+        });
+    is_same.then_some(TagConversion::Same { yes, no })
 }
 
 fn constructors(

@@ -1,0 +1,31 @@
+# How many of `n` notes are the note two before them: two cases compared
+# with the equality the type derives.
+package {}
+
+import std.host {Host}
+
+Note : [C, D, E, F, G, A, B].(
+  equals : (Note, Note) -> Bool
+)
+
+note : Nat -> Note
+note(0) -> C
+note(1) -> D
+note(2) -> E
+note(3) -> F
+note(4) -> G
+note(5) -> A
+note(_) -> B
+
+repeats : (List(Note), Note, Note, Nat) -> Nat
+repeats([], _, _, count) -> count
+repeats([note, *rest], before, last, count) ->
+  repeats(rest, last, note, if note == before then count + 1 else count)
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  notes = List.range(n).map(|i| note((i * i + i / 3) % 7))
+  host.println!("${repeats(notes, C, D, 0)} ${notes.len()}")
+  host.exit!(0)
+)
