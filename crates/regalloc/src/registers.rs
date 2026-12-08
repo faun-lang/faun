@@ -1860,6 +1860,13 @@ impl<'a, R: Register> Allocator<'a, R> {
         reserved: RegSet,
     ) -> Result<(), String> {
         let reserved = RegSet(reserved.0 | !self.homes[value.index()].0);
+        // A value placed with no use yet made of it goes where it is read.
+        if let Some(reg) = self.preferred[value.index()]
+            && !reserved.contains(reg)
+            && self.register_occupant(reg).is_none()
+        {
+            return self.put_in_register(value, reg, protected);
+        }
         if let Some(reg) = self.free_register_for(value, reserved) {
             return self.put_in_register(value, reg, protected);
         }
@@ -3869,6 +3876,41 @@ mod tests {
         let left = states.location(&liveness, liveness.blocks[1].terminator, VReg::at(0));
         let joined = states.location(&liveness, liveness.blocks[2].entry, VReg::at(0));
         assert_eq!(joined, left);
+    }
+
+    /// The entry's parameter `v0` is returned in `B`, or, when `returned` is
+    /// false, read by an instruction that takes any register.
+    fn parameter_returned(returned: bool) -> Code<Two> {
+        let mut code = defines_then_reads(0, &[]);
+        code.values = 1;
+        code.blocks = Pool::default();
+        code.block_params.push(VReg::at(0));
+        code.block_param_specs.push(ANY);
+        let terminator = if returned {
+            code.operands.push(VReg::at(0));
+            Terminator::Return {
+                values: Range::of(code.operands.len() - 1, 1),
+                registers: &[Two::B],
+            }
+        } else {
+            append(&mut code, &[VReg::at(0)], None);
+            Terminator::Halt
+        };
+        close(&mut code, 0, terminator);
+        code.blocks[BlockId::at(0)].params = Range::of(0, 1);
+        code
+    }
+
+    #[test]
+    fn parameter_starts_in_the_register_it_is_returned_in() {
+        for (returned, expected) in [(true, Two::B), (false, Two::A)] {
+            let Recorded {
+                liveness, states, ..
+            } = allocate_recording(&parameter_returned(returned)).unwrap();
+            let entry = liveness.blocks[0].entry;
+            let location = states.location(&liveness, entry, VReg::at(0));
+            assert_eq!(location, Some(Location::Register(expected)), "{returned}");
+        }
     }
 
     /// `v0` is defined before a loop and read after it, where two more values
