@@ -77,7 +77,8 @@ fn expression_program(build: &str) -> StepCost {
 fn assert_in_a_region(cost: &StepCost) {
     assert_eq!(cost.calls_to("region.bump"), NODES * STEPS, "{cost:?}");
     assert_eq!(cost.calls_to("region.release"), STEPS, "{cost:?}");
-    assert_eq!(cost.allocations(), STEPS, "{cost:?}");
+    // Each tree is built in the chunk the one before it gave up.
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
 }
 
 fn assert_in_cells(cost: &StepCost) {

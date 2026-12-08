@@ -703,7 +703,8 @@ impl Chunks {
         };
         define_allocate(p, allocate, head, library, payload_offset);
         p.define(release, |b, args| {
-            b.loop_(args, &[], |b, state| {
+            let freed = park_one(b, head, args[0]);
+            b.loop_(&[freed], &[], |b, state| {
                 b.exit_unless(state[0], |b| b.ret(&[]));
                 let block = b.convert(A, state[0]);
                 let next = b.load(Width::Word, block, Offset::Words(3));
@@ -721,9 +722,16 @@ impl Chunks {
         }
     }
 
-    /// Make `chunks`, a root's, the ones the next construction adds to.
+    /// Make `chunks`, a root's, the ones the next construction adds to,
+    /// in place of a chunk parked there.
     pub(super) fn attach(self, b: &mut Builder, chunks: ValueId) {
         let at = b.address_of(self.head);
+        let parked = b.load(Width::Word, at, Offset::Words(0));
+        b.when(parked, |b| {
+            let block = b.convert(A, parked);
+            let free = b.constant(W, 0);
+            b.store(Width::Word, block, Offset::Words(1), free);
+        });
         b.store(Width::Word, at, Offset::Words(0), chunks);
     }
 
@@ -734,6 +742,33 @@ impl Chunks {
         b.store(Width::Word, at, Offset::Words(0), zero);
         head
     }
+}
+
+/// Leave the first of `chunks` empty where the next construction starts,
+/// if nothing is there, and return the rest. A program that builds a tree
+/// and frees it for each input would otherwise free a chunk and request
+/// one each time, and the heap searches on from its last block.
+fn park_one(b: &mut Builder, head: DataId, chunks: ValueId) -> ValueId {
+    let head_at = b.address_of(head);
+    let current = b.load(Width::Word, head_at, Offset::Words(0));
+    let none = b.constant(W, 0);
+    let some = b.compare(Relation::Less, none, chunks);
+    let vacant = b.compare(Relation::Equal, current, none);
+    let parks = b.binary(Binary::And, some, vacant);
+    b.if_(
+        parks,
+        &[W],
+        |b| {
+            let block = b.convert(A, chunks);
+            let next = b.load(Width::Word, block, Offset::Words(3));
+            let room = b.constant(W, CAPACITY);
+            b.store(Width::Word, block, Offset::Words(2), room);
+            b.store(Width::Word, block, Offset::Words(3), none);
+            b.store(Width::Word, head_at, Offset::Words(0), chunks);
+            b.yield_(&[next]);
+        },
+        |b| b.yield_(&[chunks]),
+    )[0]
 }
 
 fn define_allocate(
