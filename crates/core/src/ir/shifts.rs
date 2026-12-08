@@ -72,6 +72,11 @@ impl Pass for Expand {
             return false;
         };
         let class = rebuild.source().class(results[0]);
+        if class.width() == Some(0) {
+            let zero = b.constant(class, 0);
+            rebuild.stands_for(results[0], zero);
+            return true;
+        }
         let operands = Operands::new(left, right);
         if class == Class::Natural {
             return self.natural(rebuild, b, op, operands, results[0]);
@@ -95,20 +100,40 @@ impl Pass for Expand {
         {
             return self.in_one(rebuild, b, shift, operands, results[0]);
         }
-        let direction = direction(op);
-        let value = at_class(b, rebuild.value(left), class);
-        let count = rebuild.value(right);
-        let result = if most.is_some_and(|most| most < u64::from(bits)) {
-            self.moved(b, direction, shift, value, count)
-        } else {
-            self.clamped(b, direction, shift, value, count)
-        };
+        let operands = Operands::new(rebuild.value(left), rebuild.value(right));
+        let result = self.in_steps(b, shift, operands, most);
         rebuild.stands_for(results[0], result);
         true
     }
 }
 
 impl Expand {
+    /// A shift by a count of at most `most`, which a target cannot make in
+    /// one instruction, or which may be by the width or more.
+    fn in_steps(
+        &self,
+        b: &mut Builder,
+        Shift { op, class }: Shift,
+        Operands { value, count }: Operands,
+        most: Option<u64>,
+    ) -> ValueId {
+        let bits = class.width().unwrap_or(self.word_bits);
+        // A value moved a place at a time passes every step from what it
+        // was to what it becomes, and what it was may be below the least of
+        // the result.
+        let shift = Shift {
+            op,
+            class: class.down_to_zero(),
+        };
+        let value = at_class(b, value, shift.class);
+        let result = if most.is_some_and(|most| most < u64::from(bits)) {
+            self.moved(b, direction(op), shift, value, count)
+        } else {
+            self.clamped(b, direction(op), shift, value, count)
+        };
+        b.convert(class, result)
+    }
+
     /// The width of the instruction shifting a number of `bits`, which
     /// takes a distance modulo that width.
     const fn instruction_bits(&self, bits: u16) -> u16 {
@@ -253,7 +278,9 @@ fn at_class(b: &mut Builder, value: ValueId, class: Class) -> ValueId {
 
 /// `value` moved `count` places, a place at a time.
 fn looped(b: &mut Builder, direction: Direction, value: ValueId, count: ValueId) -> ValueId {
-    let (class, counted) = (b.class(value), b.class(count));
+    // The count goes down to zero, whatever its least.
+    let (class, counted) = (b.class(value), b.class(count).down_to_zero());
+    let count = b.convert(counted, count);
     b.loop_(&[value, count], &[class], |b, state| {
         let (value, count) = (state[0], state[1]);
         let zero = b.constant(counted, 0);
@@ -265,3 +292,7 @@ fn looped(b: &mut Builder, direction: Direction, value: ValueId, count: ValueId)
         b.continue_(&[moved, rest]);
     })[0]
 }
+
+#[cfg(test)]
+#[path = "shifts_tests.rs"]
+mod tests;

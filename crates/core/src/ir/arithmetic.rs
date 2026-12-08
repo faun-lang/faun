@@ -129,10 +129,7 @@ impl WordWidth {
         };
         // What the result can be says nothing of what an operand can be,
         // which may be below the result's least: a divisor is.
-        let operands = match class {
-            Class::Bounded(bounds) => Class::Bounded(barb::Bounds { low: 0, ..bounds }),
-            other => other,
-        };
+        let operands = class.down_to_zero();
         let left = self.at(b, left, operands);
         let right = self.at(b, right, operands);
         // An operand may be narrower than the width the result is evaluated
@@ -172,16 +169,16 @@ impl WordWidth {
         modulus: Option<ValueId>,
     ) -> ValueId {
         // Loop state is held at one class throughout, which is the result's
-        // even where the base alone is narrower.
-        let base = if b.class(base) == result {
-            base
-        } else {
-            b.convert(result, base)
-        };
-        let one = b.constant(result, 1);
-        let one = self.reduced(b, result, one, modulus);
+        // even where the base alone is narrower. What is multiplied in, and
+        // the exponent halved, may be below the least of the power and of
+        // the exponent.
+        let work = result.down_to_zero();
+        let base = b.convert(work, base);
+        let one = b.constant(work, 1);
+        let one = self.reduced(b, work, one, modulus);
         let bit = Class::fixed(1);
-        let counted = b.class(exponent);
+        let counted = b.class(exponent).down_to_zero();
+        let exponent = b.convert(counted, exponent);
         b.loop_(&[one, base, exponent], &[result], |b, state| {
             let [built, base, exponent] = [state[0], state[1], state[2]];
             let zero = b.constant(counted, 0);
@@ -191,10 +188,10 @@ impl WordWidth {
             let low = self.lower(b, Operation::Mod, bit, exponent, two);
             let built = b.if_(
                 low,
-                &[result],
+                &[work],
                 |b| {
-                    let product = b.binary_at(result, Binary::Mul, built, base);
-                    let remainder = self.reduced(b, result, product, modulus);
+                    let product = b.binary_at(work, Binary::Mul, built, base);
+                    let remainder = self.reduced(b, work, product, modulus);
                     b.yield_(&[remainder]);
                 },
                 |b| b.yield_(&[built]),
@@ -203,11 +200,11 @@ impl WordWidth {
             let last = self.compare(b, Relation::Equal, rest, zero);
             let base = b.if_(
                 last,
-                &[result],
+                &[work],
                 |b| b.yield_(&[base]),
                 |b| {
-                    let square = b.binary_at(result, Binary::Mul, base, base);
-                    let squared = self.reduced(b, result, square, modulus);
+                    let square = b.binary_at(work, Binary::Mul, base, base);
+                    let squared = self.reduced(b, work, square, modulus);
                     b.yield_(&[squared]);
                 },
             )[0];
@@ -297,7 +294,7 @@ fn shifted_one(
         let one = b.constant(Class::fixed(1), 1);
         b.convert(Class::Natural, one)
     } else {
-        b.constant(result, 1)
+        b.constant(result.down_to_zero(), 1)
     };
     Some(b.binary_at(result, Binary::ShiftUp, one, exponent))
 }

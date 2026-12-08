@@ -155,6 +155,16 @@ impl Class {
         })
     }
 
+    /// Every number this class has and every one below them: what a value
+    /// divided, shifted down or counted down from one of this class can be.
+    #[must_use]
+    pub const fn down_to_zero(self) -> Self {
+        match self {
+            Self::Bounded(bounds) => Self::Bounded(Bounds { low: 0, ..bounds }),
+            class => class,
+        }
+    }
+
     #[must_use]
     pub const fn facts(self) -> Option<Bounds> {
         match self {

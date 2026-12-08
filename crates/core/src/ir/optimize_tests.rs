@@ -393,6 +393,45 @@ fn shifts_for_power_of_two_quotient() {
     }
 }
 
+/// A quotient or remainder by a power of two may be zero however narrow
+/// the dividend is: one over two is.
+#[test]
+fn shifted_quotient_of_one_reaches_zero() {
+    for (op, places, expected) in [
+        (Binary::Div, 0, 1u8),
+        (Binary::Div, 1, 0),
+        (Binary::Mod, 0, 0),
+        (Binary::Mod, 1, 1),
+    ] {
+        let (mut p, main) = Program::new("main");
+        p.define(main, |b, _| {
+            let one = b.constant(Class::Bounded(Bounds::at(1)), 1);
+            let one = b.convert(Class::Natural, one);
+            let places = unknown(b, Class::fixed(8), places);
+            let power = b.binary_at(Class::Natural, Binary::ShiftUp, one, places);
+            let held = b.binary_at(Class::Natural, op, one, power);
+            let answer = b.convert(Class::Word, held);
+            b.ret(&[answer]);
+        });
+        let held = settled(&p);
+        let down = |op: &Op| {
+            matches!(
+                *op,
+                Op::Binary {
+                    op: Binary::ShiftDown,
+                    ..
+                }
+            )
+        };
+        assert_eq!(count(&held, down), 1, "{op:?} by 1 << {places}");
+        assert_eq!(
+            returns(&held),
+            BigUint::from(expected),
+            "{op:?} by 1 << {places}"
+        );
+    }
+}
+
 const WIDE: Class = Class::fixed(9);
 
 fn opaque(b: &mut super::Builder, value: u64) -> ValueId {

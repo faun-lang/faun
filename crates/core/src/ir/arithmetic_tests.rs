@@ -357,3 +357,37 @@ fn keeps_wider_number_joined_or_compared_with_word() {
         }
     }
 }
+
+/// A power is built up from one, and its exponent halved down to zero,
+/// below the least of either: three or two to an exponent of three to nine.
+#[test]
+fn powers_pass_below_their_least() {
+    let exponent = Class::Bounded(barb::Bounds {
+        low: 3,
+        high: Some(9),
+    });
+    for base in [2u64, 3] {
+        let power = Class::Bounded(barb::Bounds {
+            low: base.pow(3),
+            high: Some(base.pow(9)),
+        });
+        let (p, test) = split_tests::program(&[exponent], &[power], |b, args| {
+            let base = b.constant(Class::Bounded(barb::Bounds::at(base)), base);
+            vec![WordWidth::new(64).lower(b, barb::Operation::Pow, power, base, args[0])]
+        });
+        for times in 3..=9u32 {
+            let evaluation = evaluate::evaluate(
+                &p,
+                test,
+                &[BigUint::from(times)],
+                evaluate::Config::default(),
+                &mut evaluate::RejectHost,
+            )
+            .unwrap_or_else(|error| panic!("{base} to the {times}: {error:?}"));
+            assert_eq!(
+                evaluation.returned().unwrap(),
+                [BigUint::from(base.pow(times))]
+            );
+        }
+    }
+}

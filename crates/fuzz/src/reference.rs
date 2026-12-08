@@ -235,6 +235,7 @@ fn evaluated(barb: barb::Program, schedule: Schedule, size: u64, limits: Limits)
     let config = evaluate::Config {
         word_bits: target.word(),
         fuel: limits.fuel,
+        fit: evaluate::Fit::Width,
         ..evaluate::Config::default()
     };
     match evaluate::evaluate(&prepared, prepared.entry(), &[], config, &mut streams) {

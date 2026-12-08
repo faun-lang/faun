@@ -608,6 +608,7 @@ fn try_run_spending(
         &[],
         evaluate::Config {
             fuel,
+            fit: evaluate::Fit::Width,
             ..evaluate::Config::default()
         },
         streams,
