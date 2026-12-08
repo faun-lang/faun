@@ -4,6 +4,7 @@
 //! A loop that rewrites or appends to its buffer can establish uniqueness on
 //! entry and reuse it on each iteration. Only plain elements qualify because
 //! replacing them releases no claims, and appending them writes none.
+//! A replacement can leave fields already stored in its destination alone.
 //!
 //! A buffer's count changes only where a value holding it is claimed or
 //! given up, which ownership shows as a use of that value. Appending returns
@@ -14,11 +15,12 @@
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::ownership;
-use super::{Class, Exit, Op, Program, RegionId, ShapeId, ValueId};
+use super::{Binary, Class, Exit, Op, Program, Range, RegionId, ShapeId, ValueId};
 
 #[derive(Default)]
 pub(super) struct Unique {
-    pub(super) replaced: HashSet<ValueId>,
+    /// Each in-place replacement's unchanged leaves, in shape order.
+    pub(super) replaced: HashMap<ValueId, Vec<usize>>,
     /// Appends to a buffer nothing else holds.
     pub(super) appended: HashSet<ValueId>,
     /// Each loop's buffers made ones nothing else holds on entry.
@@ -543,7 +545,7 @@ impl<'a> Walk<'a> {
         known: &mut Fresh,
         found: &mut Unique,
     ) {
-        for Instruction { op, results, site } in &self.ops {
+        for (at, Instruction { op, results, site }) in self.ops.iter().enumerate() {
             let (Op::BufferReplace { operands, shape } | Op::BufferAppend { operands, shape }) =
                 *op
             else {
@@ -551,14 +553,68 @@ impl<'a> Walk<'a> {
             };
             let buffer = self.source.values(operands)[0];
             if plain(shape) && self.fresh(buffer, carried, known) && self.moved(buffer, *site) {
-                let unique = if matches!(op, Op::BufferAppend { .. }) {
-                    &mut found.appended
+                if matches!(op, Op::BufferAppend { .. }) {
+                    found.appended.insert(results[0]);
                 } else {
-                    &mut found.replaced
-                };
-                unique.insert(results[0]);
+                    let unchanged = self.unchanged_fields(at, operands, shape);
+                    found.replaced.insert(results[0], unchanged);
+                }
             }
         }
+    }
+
+    fn unchanged_fields(&self, at: usize, operands: Range, shape: ShapeId) -> Vec<usize> {
+        let &[buffer, start, _, index, ref fields @ ..] = self.source.values(operands) else {
+            unreachable!("a replacement names a sequence and index");
+        };
+        let first = self.ops[..at]
+            .iter()
+            .rposition(|instruction| is_buffer_read_barrier(instruction.op))
+            .map_or(0, |previous| previous + 1);
+        fields
+            .iter()
+            .zip(self.source.shaped(shape))
+            .enumerate()
+            .filter_map(|(leaf, (&value, &class))| {
+                let Def::Result(read, 0) = *self.defs.get(&value)? else {
+                    return None;
+                };
+                let Op::BufferField {
+                    buffer: from,
+                    start: position,
+                    index: field,
+                    shape: read_shape,
+                } = self.ops[read].op
+                else {
+                    return None;
+                };
+                (read >= first
+                    && read < at
+                    && from == buffer
+                    && read_shape == shape
+                    && self.source.class(value) == class
+                    && usize::try_from(field) == Ok(leaf)
+                    && self.is_element_position(position, start, index))
+                .then_some(leaf)
+            })
+            .collect()
+    }
+
+    fn definition(&self, value: ValueId) -> Option<Op> {
+        match *self.defs.get(&value)? {
+            Def::Result(at, 0) => Some(self.ops[at].op),
+            _ => None,
+        }
+    }
+
+    fn is_element_position(&self, position: ValueId, start: ValueId, index: ValueId) -> bool {
+        let is_zero = |value| self.definition(value) == Some(Op::Constant { value: 0 });
+        (position == start && is_zero(index))
+            || (position == index && is_zero(start))
+            || (self.source.class(position) == Class::Word
+                && matches!(self.definition(position),
+                    Some(Op::Binary { op: Binary::Add, left, right })
+                    if [left, right] == [start, index] || [right, left] == [start, index]))
     }
 
     /// The buffer parameter must be followed by its start and length.
@@ -638,3 +694,32 @@ impl<'a> Walk<'a> {
         })
     }
 }
+
+const fn is_buffer_read_barrier(op: Op) -> bool {
+    // The walk visits both arms, so a write in either is a barrier. A loop
+    // is a barrier even before its first instruction, which can run again.
+    !matches!(
+        op,
+        Op::Constant { .. }
+            | Op::NaturalConstant(_)
+            | Op::AddressOf(_)
+            | Op::Known(_)
+            | Op::CellTag { .. }
+            | Op::CellField { .. }
+            | Op::BufferAt { .. }
+            | Op::BufferField { .. }
+            | Op::Keep { .. }
+            | Op::Binary { .. }
+            | Op::Compare { .. }
+            | Op::Load { .. }
+            | Op::Shift { .. }
+            | Op::Convert { .. }
+            | Op::Float { .. }
+            | Op::Count { .. }
+            | Op::If { .. }
+    )
+}
+
+#[cfg(test)]
+#[path = "uniqueness_tests.rs"]
+mod tests;

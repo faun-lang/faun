@@ -560,24 +560,42 @@ impl Pass<'_> {
     fn replace(
         &self,
         b: &mut Builder,
-        sequence: BufferSlice,
-        index: ValueId,
-        ownership: BufferOwnership,
+        operands: crate::ir::Range,
         shape: ShapeId,
-        claimed: &[ValueId],
+        result: ValueId,
     ) -> [ValueId; 2] {
+        let operands = self.source.values(operands);
+        let buffer = self.value(operands[0]);
+        let [start, len, index] = [1, 2, 3].map(|at| word(b, self.value(operands[at])));
+        let sequence = BufferSlice::new(buffer, start, len);
+        let claimed: Vec<_> = operands[4..].iter().map(|&old| self.value(old)).collect();
         let packed = self.shapes.packed(shape);
         let sequences = self
             .sequences
             .as_ref()
             .expect("buffer helpers were requested");
-        let [owned, front, element] = if matches!(ownership, BufferOwnership::Unique) {
-            sequences.replace_unique(b, packed, sequence, index)
-        } else {
-            sequences.replace(b, packed, sequence, index)
+        let Some(unchanged) = self.unique.replaced.get(&result) else {
+            let [owned, front, element] = sequences.replace(b, packed, sequence, index);
+            Self::store_leaves(b, Payload::new(element, 0), packed, &claimed);
+            return [owned, front];
         };
-        Self::store_leaves(b, Payload::new(element, 0), packed, claimed);
+        let [owned, front, element] = sequences.replace_unique(b, packed, sequence, index);
+        let units = packed
+            .units
+            .iter()
+            .filter(|unit| !self.is_unchanged_unit(unit, self.source.shaped(shape), unchanged));
+        Self::store_units(b, Payload::new(element, 0), units, &claimed);
         [owned, front]
+    }
+
+    fn is_unchanged_unit(&self, unit: &Unit, classes: &[Class], unchanged: &[usize]) -> bool {
+        let bits = unit.width.bytes(self.word_bits()) * 8;
+        // A packed or padded store could clear bits the field reads did not see.
+        unit.all(|leaf| {
+            unchanged.binary_search(&leaf).is_ok()
+                && (classes[leaf] == Class::fixed(bits)
+                    || classes[leaf] == Class::Word && bits == self.word_bits())
+        })
     }
 
     /// A loop's initial state, with each buffer it rewrites every time round
@@ -1191,25 +1209,7 @@ impl Pass<'_> {
                     .to_vec();
             }
             Op::BufferReplace { operands, shape } => {
-                let operands = self.source.values(operands);
-                let buffer = v(operands[0]);
-                let [start, len, index] = [1, 2, 3].map(|at| word(b, v(operands[at])));
-                let claimed: Vec<_> = operands[4..].iter().map(|&old| v(old)).collect();
-                let ownership = if self.unique.replaced.contains(&results[0]) {
-                    BufferOwnership::Unique
-                } else {
-                    BufferOwnership::Unknown
-                };
-                return self
-                    .replace(
-                        b,
-                        BufferSlice::new(buffer, start, len),
-                        index,
-                        ownership,
-                        shape,
-                        &claimed,
-                    )
-                    .to_vec();
+                return self.replace(b, operands, shape, results[0]).to_vec();
             }
             Op::BufferMove { operands, shape } => {
                 let operands = self.source.values(operands);
