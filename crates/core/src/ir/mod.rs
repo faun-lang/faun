@@ -123,6 +123,7 @@ pub use model::{
 };
 pub(crate) use optimize::{STEADY_WORDS, optimize_watched};
 pub use optimize::{optimize, optimize_lowered};
+pub use pretty::{Detail, Rendering};
 pub use program::Program;
 pub use remainders::remainders;
 pub use residue::Residue;
@@ -167,6 +168,8 @@ mod natural_tests;
 mod optimize_tests;
 #[cfg(test)]
 mod ownership_tests;
+#[cfg(test)]
+mod pretty_tests;
 #[cfg(test)]
 mod remainders_tests;
 #[cfg(test)]
