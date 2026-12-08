@@ -1027,6 +1027,67 @@ fn reads_contract_off_signature() {
     }
 }
 
+/// A program passing a routine a list of one `name`, a type around a number,
+/// made of a number nothing bounds.
+fn logs_list_of_unbounded(name: &str) -> barb::Program {
+    let mut source = barb::Program::default();
+    let host = source.declare_type("Host");
+    source.define_type(host, &[constructor("Host", &[])]);
+    let unit = source.declare_type("Unit");
+    source.define_type(unit, &[constructor("Unit", &[])]);
+    let nat = declare_natural(&mut source);
+    let element = source.declare_type(name);
+    source.define_type(element, &[constructor(name, &[nat])]);
+    let list = source.declare_type("List");
+    source.define_type(
+        list,
+        &[
+            constructor("Nil", &[]),
+            constructor("Cons", &[element, list]),
+        ],
+    );
+    let count = source.declare("count!", &[host], nat);
+    let log = source.declare("log!", &[host, list], unit);
+    let zero = source.intern_number(nat, 0).unwrap();
+    let main = source.declare_named("main!", &[parameter("host", host)], nat);
+    let (wrap, nil, cons) = (
+        source.ctor_at(element, 0),
+        source.ctor_at(list, 0),
+        source.ctor_at(list, 1),
+    );
+    source.define(main, |b, args| {
+        let counted = b.call(count, &[args[0]]);
+        let wrapped = b.con(wrap, &[counted]);
+        let rest = b.con(nil, &[]);
+        let listed = b.con(cons, &[wrapped, rest]);
+        b.call(log, &[args[0], listed]);
+        b.known(zero)
+    });
+    source.set_entry(main);
+    barb::test_support::validate(&source).unwrap();
+    source
+}
+
+/// A list of `U8` is passed to a routine as bytes, held a byte to an element,
+/// even where the ranges bound its elements wider, as they do a rotation's. A
+/// list of a type that only wraps a number is held as wide as its ranges say.
+#[test]
+fn holds_list_of_standard_bytes_a_byte_to_an_element() {
+    let routines = Routines::builtin().with_word(64);
+    let machine = lower_built(&logs_list_of_unbounded("U8"), &routines).unwrap();
+    let byte = Class::Bounded(barb::Bounds {
+        low: 0,
+        high: Some(255),
+    });
+    assert!(
+        machine
+            .shape_ids()
+            .any(|shape| machine.shaped(shape) == [byte])
+    );
+    let error = lower_built(&logs_list_of_unbounded("Byte"), &routines).unwrap_err();
+    assert!(error.contains("`log!` reads a byte string"), "{error}");
+}
+
 /// A known value of a type whose step holds two fields beside its rest is
 /// a chain of cells, each step holding the one after it; a step of one
 /// field is still a sequence, held in a buffer.
