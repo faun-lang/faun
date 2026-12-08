@@ -8,7 +8,7 @@ package {
 import json {Json.*}
 import png {decode, read_info}
 
-export {import_glb, Problem}
+export {import_glb, import_geometry, Geometry, Problem}
 
 Problem = [Invalid(Str)]
 Asset = {root: Json, bytes: List(U8)}
@@ -315,22 +315,70 @@ scene(asset) -> (
   defs = optional_array(asset.root, "images")?
   materials = optional_array(asset.root, "materials")?
   _ = need(defs.len() <= 16 & materials.len() < 32, "scene exceeds material budget")?
+  images = defs.try_map(|img| image(asset, img))?
+  mats = materials.try_map(|mat| material(asset, mat, images.len()))?
+  empty = material(asset, Json.Object([]), images.len())?
+  draws = scene_draws(asset, mats.len())?
+  body = [images.len(), mats.len() + 1, draws.len()].flat_map(u32)
+  Ok(['N','G','S','1', *body].concat(images.flat_map(|a| a))
+    .concat(mats.append(empty).flat_map(|a| a)).concat(draws.flat_map(|a| a)))
+)
+
+scene_draws(asset, material_count) -> (
   scenes = array(asset.root, "scenes")?
   scene_id = opt_nat(asset.root, "scene", 0)?
   root = at(scenes, scene_id)?
   roots = array(root, "nodes")?
   nodes = array(asset.root, "nodes")?
-  _ = need(nodes.len() <= 64, "scene exceeds node budget")?
-  images = defs.try_map(|img| image(asset, img))?
-  mats = materials.try_map(|mat| material(asset, mat, images.len()))?
-  empty = material(asset, Json.Object([]), images.len())?
-  _ = need(roots.len() <= nodes.len(), "invalid root list")?
-  draws = flatten(asset, nodes, roots.map(|id| (id, identity)), mats.len(), [], [])?
+  _ = need(nodes.len() <= 64 & roots.len() <= nodes.len(), "invalid scene node budget")?
+  draws = flatten(asset, nodes, roots.map(|id| (id, identity)), material_count, [], [])?
   _ = need(draws.len() > 0 & draws.len() <= 64, "scene exceeds draw budget or is empty")?
-  body = [images.len(), mats.len() + 1, draws.len()].flat_map(u32)
-  Ok(['N','G','S','1', *body].concat(images.flat_map(|a| a))
-    .concat(mats.append(empty).flat_map(|a| a)).concat(draws.flat_map(|a| a)))
+  Ok(draws)
 )
+
+Point = {x: F32, y: F32, z: F32}
+GeometryMesh = {vertices: List(U8), indices: List(U8)}
+Geometry = {meshes: List(GeometryMesh), low: Point, high: Point}
+
+# Reuse the checked traversal and primitive importer. Strip UVs on this
+# geometry-only path; textures have not been decoded and aren't sent to Rust.
+import_geometry : List(U8) -> Result(Geometry, Problem)
+import_geometry(bytes) -> (
+  asset = chunks(bytes)?
+  materials = optional_array(asset.root, "materials")?
+  _ = need(materials.len() < 32, "scene exceeds material budget")?
+  parts = scene_draws(asset, materials.len())?
+  batches = parts.try_map(geometry_part)?
+  points = batches.flat_map(|batch| batch.points)
+  meshes = batches.map(|batch| batch.mesh)
+  geometry_bounds(meshes, points)
+)
+
+geometry_part(packet) -> (
+  count = word(packet, 4)?.to_nat()
+  index_count = word(packet, 8)?.to_nat()
+  _ = need(count > 0 & index_count > 0 & packet.len() == 12 + 20 * count + 2 * index_count, "invalid geometry batch")?
+  centers = List.range(count).try_map(|i| geometry_point(packet, 12 + 20 * i))?
+  vertices = centers.flat_map(|point| [point.x,point.y,point.z].flat_map(f32_bytes))
+  indices = packet.drop(12 + 20 * count)
+  Ok({mesh: {vertices, indices}, points: centers})
+)
+geometry_point(packet, at) -> (
+  x = read_float(packet, at)?
+  y = read_float(packet, at + 4)?
+  z = read_float(packet, at + 8)?
+  Ok({x,y,z})
+)
+
+geometry_bounds(_, []) -> Err(Invalid("empty geometry bounds"))
+geometry_bounds(meshes, [first,*tail]) -> (
+  bounds = tail.fold({low: first, high: first}, extend_bounds)
+  Ok({meshes, low: bounds.low, high: bounds.high})
+)
+extend_bounds({low, high}, point) -> {
+  low: {x: low.x.min(point.x), y: low.y.min(point.y), z: low.z.min(point.z)},
+  high: {x: high.x.max(point.x), y: high.y.max(point.y), z: high.z.max(point.z)}
+}
 
 import_glb : List(U8) -> Result(List(U8), Problem)
 import_glb(bytes) -> chunks(bytes).and_then(scene)
@@ -366,3 +414,9 @@ expect flatten({root: Json.Object([]), bytes: []}, [Json.Object([("children", Js
 expect !mirrored(identity)
 expect mirrored([-1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0])
 expect List.range(6).map(|i| winding(True, i)) == [0,2,1,3,5,4]
+
+geometry_fixture = [0,1,3].flat_map(u32).concat([1.0,2.0,-3.0,0.25,0.75].flat_map(f32_bytes))
+  .concat([0,0,0,0,0,0])
+expect geometry_part(geometry_fixture).map_ok(|part| part.mesh.vertices) ==
+  Ok([1.0,2.0,-3.0].flat_map(f32_bytes))
+expect geometry_part(geometry_fixture.take(32)).is_err()

@@ -168,6 +168,10 @@ symbols! {
     #[cfg(faun_native_window)]
     swapchain_format: (Handle, Handle) -> i32 = "SDL_GetGPUSwapchainTextureFormat";
     #[cfg(faun_native_window)]
+    bind_index_buffer: (Handle, *const crate::render_abi::BufferBinding, i32) = "SDL_BindGPUIndexBuffer";
+    #[cfg(faun_native_window)]
+    draw_indexed: (Handle, u32, u32, u32, i32, u32) = "SDL_DrawGPUIndexedPrimitives";
+    #[cfg(faun_native_window)]
     bind_vertex_buffer: (Handle, u32, *const crate::render_abi::BufferBinding, u32) = "SDL_BindGPUVertexBuffers";
     #[cfg(faun_native_window)]
     create_window: (*const c_char, c_int, c_int, u64) -> Handle = "SDL_CreateWindow";

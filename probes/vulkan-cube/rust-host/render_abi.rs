@@ -6,6 +6,8 @@ use std::ptr;
 pub const RGBA8: i32 = 4;
 pub const GRAPHICS_READ: u32 = 1 << 3;
 pub const UPLOAD: i32 = 0;
+#[cfg(faun_native_window)]
+pub const D32_FLOAT: i32 = 60;
 
 #[repr(C)]
 pub struct ShaderInfo {
@@ -173,6 +175,16 @@ impl GraphicsInfo {
         self
     }
 
+    #[cfg(faun_native_window)]
+    pub fn with_depth(mut self) -> Self {
+        self.depth.compare = 2; // SDL_GPU_COMPAREOP_LESS
+        self.depth.flags[2] = 1; // enable depth test
+        self.depth.flags[3] = 1; // enable depth write
+        self.targets.depth_format = D32_FLOAT;
+        self.targets.flags[0] = 1;
+        self
+    }
+
     pub fn triangles(vertex: Handle, fragment: Handle, color: &ColorDescription) -> Self {
         Self {
             vertex,
@@ -209,6 +221,18 @@ pub struct ColorTarget {
     pub resolve: Handle,
     pub resolve_level: u32,
     pub resolve_layer: u32,
+    pub flags: [u8; 4],
+}
+
+#[cfg(faun_native_window)]
+#[repr(C)]
+pub struct DepthTarget {
+    pub texture: Handle,
+    pub clear_depth: f32,
+    pub load: i32,
+    pub store: i32,
+    pub stencil_load: i32,
+    pub stencil_store: i32,
     pub flags: [u8; 4],
 }
 
