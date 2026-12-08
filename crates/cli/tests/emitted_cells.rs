@@ -6,9 +6,9 @@
 
 mod support;
 
-use support::assert_gap;
 use support::emitted::{Emitted, Stage};
 use support::step_cost::StepCost;
+use support::{assert_gap, faun};
 
 /// `simplify` returns a subtree it was given, so the tree is counted, not
 /// built in a region, and its cells are given up one by one.
@@ -84,4 +84,32 @@ fn shared_trees_given_up_free_every_cell() {
     assert!(cost.calls_to("cell.release") > 0, "{cost:?}");
     assert_eq!(cost.calls_to("nat.release"), cost.allocations(), "{cost:?}");
     assert_eq!(cost.calls_to("grow"), 0, "{cost:?}");
+}
+
+/// A million `B0` nodes, each holding the next as its last cell field, are
+/// given up with the release jumping to the next node's: a frame a level
+/// would overflow eight megabytes of stack.
+#[test]
+fn deep_chain_is_given_up_in_no_stack() {
+    let package = support::Package::new(
+        "deep",
+        "
+        T0 : [A0, B0(Nat, T0), C0(T0, T0)]
+
+        main! : Host => []
+        main!(host) -> (
+          n = Nat.from_str(host.args.get(1).ok_or(\"7\")).ok_or(7)
+          t = List.range(n).fold(A0, |a, x| B0(x, a))
+          top = (t is (
+            B0(k, _) then k
+            _ then 0
+          ))
+          host.println!(\"${top}\")
+          host.exit!(0)
+        )
+        ",
+    );
+    let ran = faun(&["run"], &package.entry(), &["1000000"], b"");
+    assert_eq!(ran.status, Some(0), "{}", ran.stderr);
+    assert_eq!(ran.stdout.trim(), "999999");
 }

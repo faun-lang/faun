@@ -231,6 +231,25 @@ impl Counting {
         self.count(b, at, Claim::Give, last);
     }
 
+    /// [`Self::give`] as the last thing a routine does. Each path returns,
+    /// so the call is the routine's last and can be a jump: a release
+    /// recursing into its last child holds no frame for it.
+    pub(super) fn give_and_return(self, b: &mut Builder<'_>, at: ValueId, last: FunctionId) {
+        let refs = b.load(Width::Word, at, Offset::Words(1));
+        let two = number(b, 2);
+        let above = sub(b, refs, two);
+        let span = number(b, self.immortal - 2);
+        let here = lt(b, above, span);
+        b.exit_unless(here, |b| {
+            b.call(last, &[at]);
+            b.ret(&[]);
+        });
+        let one = number(b, 1);
+        let next = add(b, above, one);
+        b.store(Width::Word, at, Offset::Words(1), next);
+        b.ret(&[]);
+    }
+
     fn count(self, b: &mut Builder<'_>, at: ValueId, claim: Claim, otherwise: FunctionId) {
         self.count_through(b, at, Offset::Words(1), claim, |b| {
             b.call(otherwise, &[at]);

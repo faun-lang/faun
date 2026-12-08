@@ -3,7 +3,9 @@
 //!
 //! A routine reads a cell's count, and where its claim is the last it gives
 //! up what the cell's fields hold, at places known for the cell's shape,
-//! then the block. It reads the tag, and the variant, only to choose among
+//! and the block. The last cell field goes after the block, as the
+//! routine's last call, so a target that jumps to a last call recurses
+//! down that field in no stack. It reads the tag, and the variant, only to choose among
 //! the shapes of its family: the shapes holding no claim first, as the
 //! cells most often given up, then each set of shapes holding claims in
 //! the same leaves. A family whose cells hold no claim has no routine.
@@ -246,7 +248,7 @@ impl Release<'_> {
         let refs = b.load(Width::Word, object, Offset::Words(1));
         let one = number(b, 1);
         let last = b.compare(Relation::Equal, refs, one);
-        b.when(last, |b| {
+        b.exit_if(last, |b| {
             let header = self.cells.header;
             let varies = arms
                 .iter()
@@ -263,43 +265,57 @@ impl Release<'_> {
         b.ret(&[]);
     }
 
-    /// Give up what the cell holds as the first of `arms` it is says. It is
-    /// one of them, so the last is not tested.
+    /// Give up what the cell holds as the first of `arms` it is says, and
+    /// return. It is one of them, so the last is not tested.
     fn choose(&self, b: &mut Builder<'_>, read: Read, arms: &[(&[Which], &[HeldLeaf])]) {
-        let Some((&(which, leaves), rest)) = arms.split_first() else {
-            return;
-        };
-        if rest.is_empty() {
-            self.give_up(b, read.object, leaves);
-            return;
+        let (&(_, leaves), tested) = arms.split_last().expect("a family has a shape");
+        for &(which, leaves) in tested {
+            let is = read.is_one_of(b, which);
+            b.exit_if(is, |b| self.give_up(b, read.object, leaves));
         }
-        let is = read.is_one_of(b, which);
-        b.if_(
-            is,
-            &[],
-            |b| {
-                self.give_up(b, read.object, leaves);
-                b.yield_(&[]);
-            },
-            |b| {
-                self.choose(b, read, rest);
-                b.yield_(&[]);
-            },
-        );
+        self.give_up(b, read.object, leaves);
     }
 
+    /// Give up what the cell's `leaves` hold, then its block, and return.
+    /// The last cell leaf is given up after the block, as the routine's
+    /// last call.
     fn give_up(&self, b: &mut Builder<'_>, object: ValueId, leaves: &[HeldLeaf]) {
-        for leaf in leaves {
-            let at = self.cells.header.fields() + leaf.offset;
-            let at = Offset::Bytes(i32::try_from(at).expect("checked object layout"));
-            let value = b.load(Width::Word, object, at);
-            let claims = Claims {
-                cells: leaf
-                    .child
-                    .map_or(self.claims.naturals, |child| self.by_family[child.index()]),
-                ..self.claims
-            };
-            claims.release(b, leaf.kind, value);
+        let values: Vec<ValueId> = leaves
+            .iter()
+            .map(|leaf| {
+                let at = self.cells.header.fields() + leaf.offset;
+                let at = Offset::Bytes(i32::try_from(at).expect("checked object layout"));
+                b.load(Width::Word, object, at)
+            })
+            .collect();
+        let tail = leaves.iter().rposition(|leaf| leaf.kind == CELL);
+        for (at, (leaf, &value)) in leaves.iter().zip(&values).enumerate() {
+            if Some(at) != tail {
+                self.claims_of(leaf).release(b, leaf.kind, value);
+            }
+        }
+        b.call(self.claims.naturals, &[object]);
+        let Some(tail) = tail else {
+            b.ret(&[]);
+            return;
+        };
+        let cell = b.convert(A, values[tail]);
+        let last = self.claims_of(&leaves[tail]).cells;
+        if let Some(counting) = self.claims.counting {
+            counting.give_and_return(b, cell, last);
+        } else {
+            b.call(last, &[cell]);
+            b.ret(&[]);
+        }
+    }
+
+    /// What gives up the claim `leaf` holds.
+    fn claims_of(&self, leaf: &HeldLeaf) -> Claims {
+        Claims {
+            cells: leaf
+                .child
+                .map_or(self.claims.naturals, |child| self.by_family[child.index()]),
+            ..self.claims
         }
     }
 }
