@@ -28,6 +28,7 @@ import resource
 import secrets
 import shutil
 import statistics
+import struct
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,7 @@ import time
 from typing import NamedTuple
 
 import cycles
+from wasm_bulk import BYTES_PER_FUEL, fuel_charge
 
 ROOT = Path(__file__).resolve().parents[1]
 # The repository being evaluated: this checkout, whose evaluator runs.
@@ -43,7 +45,7 @@ CACHE = Path(os.environ.get("RATCHET_CACHE", Path.home() / ".cache/faun-ratchet"
 # The incumbent, unless another revision is named.
 TRUNK = os.environ.get("RATCHET_TRUNK", "origin/main")
 # The log's series: bumped when its measures, score or verdict change.
-SERIES = 20
+SERIES = 21
 
 X86, WASM, MOS = "x86_64-linux", "wasm32-wasi", "mos6502-sim65"
 TARGETS = (X86, WASM, MOS)
@@ -372,7 +374,7 @@ def first_line(text, wanted="error"):
     return chosen[0][:200] if chosen else "no message"
 
 
-def run(target, image, arguments, stdin, out):
+def run(target, image, arguments, stdin, out, *, bulk=False):
     """Run an image in its own directory and under its own name, so that the
     path a program is told it has is the same for both sides. Answers its
     status, `ok` where it left with zero and nothing on standard error, and
@@ -384,8 +386,10 @@ def run(target, image, arguments, stdin, out):
     if target == X86:
         command = [tools / "measure", str(SECONDS), metrics, name, *arguments]
     elif target == WASM:
-        command = [sys.executable, ROOT / "eval/wasm.py", name]
+        command = [sys.executable, "-B", ROOT / "eval/wasm.py", name]
         command += [stdin or os.devnull, out, str(FUEL), str(MEMORY), *arguments]
+        if bulk:
+            env = {"WASM_BULK": "1", "PATH": os.environ["PATH"]}
     else:
         command = [os.environ["SIM65"], "-x", str(CYCLES), name, *arguments]
         env = {"SIM65_METRICS": "1"}
@@ -413,8 +417,12 @@ def run(target, image, arguments, stdin, out):
         taken |= {"memory": rss, "ns": ns, "cpu_ns": cpu}
         taken |= {"branches": branches if branches >= 0 else None}
     elif target == WASM and code == 0:
-        code, fuel, held, ns = map(int, done.stdout.split())
+        code, fuel, held, ns, bulk_bytes = map(int, done.stdout.split())
         taken = {"speed": fuel, "memory": held, "ns": ns}
+        if bulk:
+            taken["bulk_bytes"] = bulk_bytes
+            if bulk_bytes:
+                taken["adjusted_fuel"] = fuel + fuel_charge(bulk_bytes)
     elif target == MOS:
         told = re.search(r"^sim65 cycles (\d+) written (\d+)\n", errors, re.M)
         if told:
@@ -576,7 +584,7 @@ def faun_cell(side, label, target, workload, check, oracle, work, file="main.fn"
         cell["status"] = f"size image at {check}: {said['status']}"
         return cell
     arguments, stdin, expected = oracle.case(workload, workload.sizes[target])
-    said = run(target, image, arguments, stdin, image.with_suffix(".out"))
+    said = run(target, image, arguments, stdin, image.with_suffix(".out"), bulk=True)
     if said["status"] == "ok" and said["stdout"] != expected["stdout"]:
         said["status"] = "wrong output"
     if said["status"] != "ok":
@@ -585,12 +593,17 @@ def faun_cell(side, label, target, workload, check, oracle, work, file="main.fn"
     return (
         cell
         | {k: said.get(k) for k in ("speed", "memory", "ns", "branches")}
+        | wasm_measures(said)
         | {"image": str(image)}
     )
 
 
 # What a cell keeps of its run, and loses where it, or its twin, ran wrong.
-RAN = ("speed", "memory", "ns", "branches", "image")
+RAN = ("speed", "memory", "ns", "branches", "image", "bulk_bytes", "adjusted_fuel")
+
+
+def wasm_measures(run):
+    return {k: run[k] for k in ("bulk_bytes", "adjusted_fuel") if k in run}
 
 
 def twin_wrong(twin):
@@ -618,12 +631,14 @@ def c_cell(target, workload, oracle, work):
     if image is None:
         return {"status": f"build: {status}"}
     arguments, stdin, expected = oracle.case(workload, workload.sizes[target])
-    said = run(target, image, arguments, stdin, image.with_suffix(".out"))
+    said = run(
+        target, image, arguments, stdin, image.with_suffix(".out"), bulk=workload.probe
+    )
     if said["status"] == "ok" and said["stdout"] != expected["stdout"]:
         said["status"] = "wrong output"
     if said["status"] != "ok":
         return {"status": said["status"]}
-    measures = {k: said.get(k) for k in ("speed", "memory", "ns")}
+    measures = {k: said.get(k) for k in ("speed", "memory", "ns")} | wasm_measures(said)
     return {
         "status": "ok",
         "size": image.stat().st_size,
@@ -690,7 +705,7 @@ def same_work(incumbent, candidate):
         old, new = incumbent.get(measure), candidate.get(measure)
         if not old or not new or abs(new - old) > old * STEADY:
             return False
-    return incumbent.get("memory") == candidate.get("memory")
+    return all(incumbent.get(k) == candidate.get(k) for k in ("memory", "rep_bytes"))
 
 
 def again_size(workload, target):
@@ -839,6 +854,23 @@ def verdict_changes(cells, changes, disputed):
     return weighted_changes(neutral, spreads(settled))
 
 
+def with_adjusted_fuel(cells):
+    adjusted = cells
+    for key, sides in cells.items():
+        if key[0] != WASM:
+            continue
+        bulk = {
+            label: side | {"speed": side["adjusted_fuel"]}
+            for label in ("incumbent", "candidate")
+            if (side := sides[label]).get("bulk_bytes")
+        }
+        if bulk:
+            if adjusted is cells:
+                adjusted = dict(cells)
+            adjusted[key] = sides | bulk
+    return adjusted
+
+
 def score(cells):
     """Weigh every cell's ratio into one score, the geometric mean of the
     candidate over the incumbent with each target's metric counting the same,
@@ -850,10 +882,12 @@ def score(cells):
     widths = spreads(cells)
     gain, loss = weighted_changes(changes, widths)
     disputed = [cell for cell in changes if is_disputed(cell)]
-    verdict_gain, verdict_loss = (
-        verdict_changes(cells, changes, disputed) if disputed else (gain, loss)
-    )
-    decided = [cell for cell in changes if not is_disputed(cell)]
+    adjusted = with_adjusted_fuel(cells)
+    judged = changes if adjusted is cells else cell_changes(adjusted, estimates)[0]
+    verdict_gain, verdict_loss = (gain, loss)
+    if disputed or adjusted is not cells:
+        verdict_gain, verdict_loss = verdict_changes(adjusted, judged, disputed)
+    decided = [cell for cell in judged if not is_disputed(cell)]
     cell_groups = {}
     for change in changes:
         cell_groups.setdefault(group(change), []).append(change)
@@ -873,6 +907,7 @@ def score(cells):
             (c for c in decided if c["ratio"] != 1), key=lambda c: c["ratio"]
         ),
         "disputed": disputed,
+        "bulk_notes": list(bulk_notes(cells)),
         "cycle_only": [
             c
             for c in decided
@@ -1025,7 +1060,7 @@ def noted(scored, steady=()):
     """What is reported but rejects nothing: a memory past the guard at its
     size and not at the size measured again, and a timed program taking
     longer though it ran the same work by every count."""
-    notes = [speed_line(cell) for cell in scored["cycle_only"]]
+    notes = [speed_line(cell) for cell in scored["cycle_only"]] + scored["bulk_notes"]
     for cell in scored["changed"]:
         where = cell["target"], cell["metric"], cell["ratio"]
         if beyond(*where, cell["old"], cell["new"]) and settled(cell):
@@ -1059,6 +1094,32 @@ def cycle_suffix(cell):
 
 def speed_line(cell):
     return f"{place(cell)} instructions {cell['ratio'] - 1:+.2%}" + cycle_suffix(cell)
+
+
+def bulk_notes(cells):
+    for (target, name), sides in sorted(cells.items()):
+        old, new = sides["incumbent"], sides["candidate"]
+        if old.get("speed") is None or new.get("speed") is None:
+            continue
+        change = ratio(target, "speed", old, new)
+        if not isinstance(change, float):
+            continue
+        if target == X86 and change < 1 and "rep_bytes" in old and "rep_bytes" in new:
+            rep_delta = new["rep_bytes"] - old["rep_bytes"]
+            saved = old["speed"] - new["speed"]
+            if rep_delta >= 4 * saved:
+                yield (
+                    f"{target} {name} instructions {change - 1:+.2%}, with"
+                    f" {old['rep_bytes']} to {new['rep_bytes']} rep bytes."
+                    " Work moved into rep may account for most of the drop."
+                )
+        if target == WASM and (old.get("bulk_bytes") or new.get("bulk_bytes")):
+            yield (
+                f"{target} {name} fuel {change - 1:+.2%}, adjusted fuel"
+                f" {old.get('adjusted_fuel', old['speed'])} to"
+                f" {new.get('adjusted_fuel', new['speed'])}"
+                f" ({old.get('bulk_bytes', 0)} to {new.get('bulk_bytes', 0)} bulk bytes)"
+            )
 
 
 def tools(work):
@@ -1099,8 +1160,32 @@ def machine():
     }
 
 
+def x86_profiles(cells, workloads, mode):
+    for (target, name), sides in cells.items():
+        if target != X86:
+            continue
+        workload = workloads[name]
+        eligible = {
+            label: side
+            for label, side in sides.items()
+            if side["status"] == "ok" and (label != "c" or workload.probe)
+        }
+        include_cycles = mode == "all" or (mode == "suite" and not workload.probe)
+        for side in eligible.values():
+            if not cycles.may_have_rep(Path(side["image"]).read_bytes()):
+                side["rep_bytes"] = 0
+        profiled = {
+            label: side
+            for label, side in eligible.items()
+            if include_cycles or "rep_bytes" not in side
+        }
+        if profiled:
+            yield workload, profiled, include_cycles
+
+
 def cycle_estimates(cells, oracle, workloads, jobs, mode):
-    if mode == "off":
+    selected = list(x86_profiles(cells, workloads, mode))
+    if not selected:
         return {"mode": mode}
     valgrind = shutil.which("valgrind")
     try:
@@ -1116,9 +1201,10 @@ def cycle_estimates(cells, oracle, workloads, jobs, mode):
     started = time.monotonic()
     with ThreadPoolExecutor(jobs) as pool:
         pending = [
-            pool.submit(estimate_cell, valgrind, workloads[name], sides, oracle)
-            for (target, name), sides in cells.items()
-            if target == X86 and (mode == "all" or not workloads[name].probe)
+            pool.submit(
+                estimate_cell, valgrind, workload, sides, oracle, include_cycles
+            )
+            for workload, sides, include_cycles in selected
         ]
         for task in pending:
             task.result()
@@ -1130,12 +1216,10 @@ def cycle_estimates(cells, oracle, workloads, jobs, mode):
     }
 
 
-def estimate_cell(valgrind, workload, sides, oracle):
+def estimate_cell(valgrind, workload, sides, oracle, include_cycles):
     arguments, stdin, expected = oracle.case(workload, workload.sizes[X86])
     estimates = {}
-    for label, side in sides.items():
-        if side["status"] != "ok" or (label == "c" and not workload.probe):
-            continue
+    for side in sides.values():
         image = Path(side["image"])
         digest = sha(image)
         if digest not in estimates:
@@ -1143,8 +1227,15 @@ def estimate_cell(valgrind, workload, sides, oracle):
                 counts = cycles.estimate(
                     valgrind, image, arguments, stdin, expected["stdout"], SECONDS
                 )
-                estimates[digest] = {"estimated_cycles": counts}
-            except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+                estimates[digest] = {"rep_bytes": counts.rep_bytes}
+                if include_cycles:
+                    estimates[digest]["estimated_cycles"] = counts.estimated_cycles
+            except (
+                OSError,
+                ValueError,
+                struct.error,
+                subprocess.TimeoutExpired,
+            ) as error:
                 estimates[digest] = {"cycle_error": str(error)}
         side.update(estimates[digest])
 
@@ -1478,6 +1569,7 @@ def evaluate(args):
                 "repaired": REPAIRED,
                 "family": FAMILY,
                 "cycle_band": CYCLE_BAND,
+                "bulk_bytes_per_fuel": BYTES_PER_FUEL,
                 "slower": SLOWER,
                 "again": AGAIN,
                 "steady": STEADY,

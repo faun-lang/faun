@@ -26,7 +26,7 @@ A 6502 program too large for the machine counts by where its image would end. Ea
 With Valgrind and `prlimit` on PATH, the JSON report also gives
 `estimated_cycles` for the suite's x86-64 Faun images. Use
 `just eval --cycles all` to include the probes and their reference twins,
-or `--cycles off` to skip simulation. On a Ryzen 9 9950X with four jobs,
+or `--cycles off` to omit the estimates. On a Ryzen 9 9950X with four jobs,
 simulation took 7.5 seconds for the suite and 31.1 with the probes.
 A failed simulation records a `cycle_error` on the affected result.
 
@@ -37,10 +37,34 @@ data access and taken jump, 10 per L1 miss, 100 more per last-level miss and
 15 per branch misprediction. Integer `div` and `idiv` count as 8, 12, 18
 or 32 cycles by operand width, rounded allowances informed by
 [uops.info's latency measurements](https://uops.info/table.html).
+Repeated `movs` and `stos` cost 40 cycles per start plus one per 64 bytes,
+rounded up over the image's run. Callgrind counts a destination write for
+each element and an extra instruction reference at the end of each
+repeat, even an empty one. The estimate replaces the repeat's instruction,
+access and simulated branch charges and keeps its cache misses. Zen 5
+measurements put a 512-byte copy near 38 cycles and add about one cycle per
+64 bytes after that. The model rounds up the start and uses the same
+allowance for fills. [Zen 5 measurements on the Linux kernel list](https://lore-kernel.gnuweeb.org/lkml/CAHk-=wjo__Bj3JNw_7E8HhTDUF65LVOApvN0D2cofgotJoqpmg@mail.gmail.com/T/)
+
 The report records the simulator version and weights. The estimate uses
 Callgrind's branch predictor and adds costs a real processor can overlap,
 such as several independent instructions or a load while other work runs.
 Timing on quiet hardware remains the final check.
+
+The x86-64 Faun images give `rep_bytes` beside retired instructions.
+A copy or fill counts its length once. Images that may contain a repeat
+need Callgrind for this count even with `--cycles off`. A fall in
+instructions is noted when the extra repeat bytes could account for at
+least half the drop, allowing one scalar memory instruction per eight
+bytes. This is a guide to reading the count.
+
+The wasm32 Faun images give `bulk_bytes`, the sum of the lengths passed
+to `memory.copy` and `memory.fill`. Where the module has those
+instructions, the evaluator measures fuel and memory on the original
+module and replays it with a counter in front of each bulk instruction.
+`adjusted_fuel` adds one unit per eight bulk bytes, rounded up over the
+run. This charges an eight-byte store's fuel per word, a small allowance
+beside a word loop's loads, addressing and branches.
 
 ## Reading the report
 
@@ -55,6 +79,10 @@ both changes. For the verdict the cell counts as unchanged, including in
 its family's speed spread. It still contributes its instruction count to
 the score. When the counts agree, only one moves, or an estimate is
 missing, instructions decide the cell as usual.
+
+On wasm32 the verdict, its flags and its family speed spreads use
+adjusted fuel wherever either side moved bulk bytes. Raw fuel still
+counts in the score and in the per-target table.
 
 An average can hide a large loss, so beside the verdict the report **flags** every undisputed cell more than 10% worse, a compile more than 25% worse, a memory larger by more than its slack (16 KiB, or 128 bytes on the 6502, and still past it measured again at three quarters of the size, where the heap's arenas fall differently), and with `--time` every x86-64 program taking longer. A flag is something to look at, not a rejection: a change that makes one program 12% larger and everything else faster may well be worth having. **Noted** items include a memory past its slack at one size only, a program taking longer with the same work by every count, and a cycle estimate that moves with steady instructions.
 

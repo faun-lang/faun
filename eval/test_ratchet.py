@@ -1,9 +1,12 @@
 """Decision boundaries of the ratchet. Run with python3 -B test_ratchet.py."""
 
+import hashlib
+import importlib.util
 import math
 import os
 from pathlib import Path
 import struct
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,7 +15,7 @@ import unittest
 from unittest import mock
 
 import ratchet
-from cycles import divide_width, from_profile
+from cycles import Estimate, divide_width, estimate, from_profile
 from ratchet import (
     LOG,
     MOS,
@@ -81,6 +84,125 @@ def measured(speed, estimate, image="measured"):
     return result
 
 
+class BulkMemory(unittest.TestCase):
+    @unittest.skipUnless(
+        shutil.which("valgrind") and shutil.which("cc"), "needs Callgrind and cc"
+    )
+    def test_rep_replaces_iteration_costs_but_keeps_the_short_loop(self):
+        assembly = """
+.global _start
+.text
+_start:
+    lea source(%rip), %rsi
+    lea destination(%rip), %rdi
+    mov $4096, %ecx
+    rep movsb
+    mov $2, %edx
+again:
+    movzbl (%rsi), %eax
+    dec %edx
+    jnz again
+    mov $3, %ecx
+    rep stosw
+    xor %ecx, %ecx
+    rep stosb
+    mov $60, %eax
+    xor %edi, %edi
+    syscall
+.bss
+.balign 64
+source: .skip 4096
+destination: .skip 4160
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory, "copy.s")
+            image = Path(directory, "copy")
+            source.write_text(assembly)
+            subprocess.run(
+                [
+                    "prlimit",
+                    "--as=2147483648",
+                    "--",
+                    "cc",
+                    "-nostdlib",
+                    "-static",
+                    source,
+                    "-o",
+                    image,
+                ],
+                check=True,
+                timeout=20,
+            )
+            actual = estimate(
+                shutil.which("valgrind"),
+                image,
+                [],
+                None,
+                hashlib.sha256(b"").hexdigest(),
+                20,
+            )
+        # Twelve ordinary instructions, two loads, one taken branch and one misprediction.
+        # The 130 cold cache lines still count, as do the three rep starts.
+        self.assertEqual(
+            actual, Estimate(12 + 2 + 1 + 15 + 130 * 110 + 3 * 40 + 65, 4102)
+        )
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("wasmtime") and shutil.which("wasm-tools"),
+        "needs the eval shell",
+    )
+    def test_bulk_fuel_counts_copy_and_fill_beside_the_short_loop(self):
+        from wasmtime import wat2wasm
+
+        wat = """
+(module
+  (memory (export "memory") 1)
+  (data (i32.const 0) "\\2a")
+  (func (export "_start") (local i32)
+    i32.const 8192
+    i32.const 0
+    i32.const 4097
+    memory.copy
+    i32.const 16384
+    i32.const 19
+    i32.const 17
+    memory.fill
+    i32.const 2
+    local.set 0
+    loop
+      local.get 0
+      i64.const 0
+      i64.store
+      local.get 0
+      i32.const 1
+      i32.sub
+      local.tee 0
+      br_if 0
+    end
+    i32.const 8192
+    i32.load8_u
+    i32.const 42
+    i32.ne
+    if unreachable end
+    i32.const 16400
+    i32.load8_u
+    i32.const 19
+    i32.ne
+    if unreachable end))
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory, "copy.wasm")
+            image.write_bytes(wat2wasm(wat))
+            out = image.with_suffix(".out")
+            with mock.patch.dict(os.environ, RATCHET_TOOLS=directory):
+                raw = ratchet.run(WASM, image, [], None, out)
+                measured = ratchet.run(WASM, image, [], None, out, bulk=True)
+        self.assertEqual(measured["status"], "ok")
+        self.assertEqual(measured["bulk_bytes"], 4114)
+        self.assertEqual(measured["speed"], raw["speed"])
+        self.assertEqual(measured["adjusted_fuel"], raw["speed"] + 515)
+
+
 class Ratchet(unittest.TestCase):
     def test_cycle_estimate_uses_exclusive_instruction_counts(self):
         code = bytes.fromhex("48 f7 f1 66 f7 f9 90")
@@ -104,7 +226,9 @@ jump=2 0x400007e 0
 totals: 6 4 5 1 2 3 1 1 0 3 2
 """
         expected = 6 + 9 + 60 + 200 + 3 + 30 + 2 * 31 + 3 * 11
-        self.assertEqual(from_profile(image + code, profile.splitlines()), expected)
+        self.assertEqual(
+            from_profile(image + code, profile.splitlines()), Estimate(expected, 0)
+        )
 
     def test_divide_width_uses_the_opcode_and_operand_prefixes(self):
         for encoded, width in {
@@ -124,6 +248,51 @@ totals: 6 4 5 1 2 3 1 1 0 3 2
 
     def test_cycles_default_to_the_suite(self):
         self.assertEqual(parser().parse_args(["eval"]).cycles, "suite")
+
+    def test_instruction_drop_with_more_rep_work_is_noted(self):
+        old = measured(1000, 2000) | {"rep_bytes": 0}
+        new = measured(800, 1600, "after") | {"rep_bytes": 800}
+        scored = score(suite([new], [old], X86))
+        self.assertAlmostEqual(scored["score"], 0.8 ** (1 / 3))
+        self.assertIn("most of the drop", noted(scored)[0])
+        new["rep_bytes"] = 799
+        self.assertEqual(noted(score(suite([new], [old], X86))), [])
+
+    def test_bulk_fuel_changes_the_verdict_beside_the_raw_score(self):
+        old = cell() | {"bulk_bytes": 0}
+        new = cell(speed=800, image="bulk") | {
+            "bulk_bytes": 2560,
+            "adjusted_fuel": 1120,
+        }
+        scored = score(suite([new], [old]))
+        self.assertAlmostEqual(scored["score"], 0.8 ** (1 / 3))
+        self.assertEqual(
+            decide(scored), ("worse", ["wasm32-wasi program-0 speed is 12.0% worse"])
+        )
+        self.assertIn("adjusted fuel 1000 to 1120", noted(scored)[0])
+        self.assertEqual(verdict(suite([old], [new])), "better")
+
+    def test_a_bulk_spelling_moves_its_familys_verdict(self):
+        old = cell() | {"bulk_bytes": 0}
+        new = cell(speed=800, image="bulk") | {
+            "bulk_bytes": 2560,
+            "adjusted_fuel": 1120,
+        }
+        cells = {
+            (WASM, "probe-copy-bulk"): {"incumbent": old, "candidate": new},
+            (WASM, "probe-copy-loop"): {"incumbent": old, "candidate": old},
+        }
+        scored = score(cells)
+        self.assertEqual(scored["spread"]["speed"], 1.25)
+        self.assertGreater(scored["verdict_loss"], math.log(1.12) / 6)
+        self.assertEqual(decide(scored)[0], "worse")
+
+    def test_a_newly_running_bulk_cell_has_no_fuel_comparison(self):
+        old = {"status": "build: failed", "size": None}
+        new = cell() | {"bulk_bytes": 8, "adjusted_fuel": 1001}
+        scored = score(suite([new], [old]))
+        self.assertEqual(scored["bulk_notes"], [])
+        self.assertEqual(decide(scored)[0], "better")
 
     def test_opposing_speed_measures_dispute_both_directions(self):
         old = measured(1000, 2000, "before")

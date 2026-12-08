@@ -135,7 +135,10 @@
           # the default shell so that everyday work and CI need not fetch a
           # second C compiler or build an emulator.
           eval = pkgs.mkShell {
-            packages = tools ++ [ (pkgs.python3.withPackages (python: [ python.wasmtime ])) ];
+            packages = tools ++ [
+              pkgs.wasm-tools
+              (pkgs.python3.withPackages (python: [ python.wasmtime ]))
+            ];
             # Named rather than put on the path: a cross compiler there
             # would become the shell's `CC`, and this sim65 is not the tests'.
             WASI_CC = wasiCc;
