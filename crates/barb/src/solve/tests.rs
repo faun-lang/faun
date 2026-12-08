@@ -3,7 +3,7 @@ use super::super::numeric::{Function, Site, Statement};
 use super::super::octagon::{Intervals, Octagon, Zone};
 use super::{NotSettled, Solution, WIDEN, solve, solve_within};
 use crate::Bounds;
-use crate::facts::Operation;
+use crate::facts::{Operation, SequenceOperation};
 use crate::numeric::{
     ArithmeticRecognition, Arm, Block, Built, Call, CallExit, CallRecognition, ComparisonTags,
     Evaluation, Field, FieldBinding, Kind, MatchImplications, Numeric, Term, Test, Var,
@@ -872,4 +872,212 @@ fn holds_calls_the_last_walk_joins() {
         .clone()
         .expect("the second counter is called");
     assert!(Bounds::at(3).within(passed[0]), "{passed:?}");
+}
+
+/// A program with two like terms, one reached and one never reached.
+struct MadeAndNever {
+    program: Numeric,
+    made: usize,
+    never: usize,
+}
+
+/// `main()`: a count from three, walked apart, and a count from five passed
+/// a code that holds nothing, which is never made.
+fn counting_three_and_never_five() -> MadeAndNever {
+    let mut terms = Terms(0);
+    // Values: 0 three, 1 2^40, 2 five, 3 nothing, 4 and 5 the counts.
+    let mut main = vec![
+        terms.constant(3),
+        terms.constant(1 << 40),
+        terms.constant(5),
+        holding(&mut terms, Bounds::NOTHING),
+    ];
+    let made = terms.call(1, vec![0, 1], None);
+    let never = terms.call(1, vec![2, 3], None);
+    let (made_at, never_at) = (made.expr, never.expr);
+    main.extend([made, never]);
+    let main = Block {
+        statements: statements(main, 0),
+        tail: terms.term(Kind::Copy(4)),
+    };
+    let first = counter(&mut terms, 1);
+    let second = counter(&mut terms, 2);
+    let add = Function {
+        counts: vec![true, true],
+        entry_inputs: None,
+        evaluation: Evaluation::Operation(Operation::Add, ComparisonTags { yes: 1, no: 0 }),
+    };
+    let main = Function {
+        counts: Vec::new(),
+        entry_inputs: Some(Vec::new()),
+        evaluation: Evaluation::Body(main),
+    };
+    MadeAndNever {
+        program: Numeric {
+            functions: vec![main, first, second, add],
+            terms: terms.0,
+            ..Numeric::default()
+        },
+        made: made_at,
+        never: never_at,
+    }
+}
+
+/// Only the call made records what it passes, so the count of five is
+/// not said to be passed.
+#[test]
+fn records_no_arguments_of_a_call_never_made() {
+    let MadeAndNever {
+        program,
+        made,
+        never,
+    } = counting_three_and_never_five();
+    let solution = solve::<Octagon>(&program);
+    let held = solution.parameter_bounds[1]
+        .clone()
+        .expect("the count is called");
+    assert_eq!(
+        solution.arguments[made],
+        [Bounds::at(3), Bounds::at(1 << 40)]
+    );
+    assert!(Bounds::at(3).within(held[0]), "{held:?}");
+    assert!(!Bounds::at(5).within(held[0]), "{held:?}");
+    assert_eq!(solution.arguments[never], []);
+}
+
+/// Whether every argument a call is recorded to pass is within what its
+/// callee is said to be passed.
+fn passes_what_is_held(program: &Numeric, solution: &Solution) -> bool {
+    let mut held = true;
+    for function in &program.functions {
+        if let Evaluation::Body(body) = &function.evaluation {
+            super::visit(body, &mut |term| {
+                if let Kind::Call(Call { callee, .. }) = term.kind
+                    && let Some(bounds) = &solution.parameter_bounds[callee]
+                {
+                    let passed = &solution.arguments[term.expr];
+                    held &= passed
+                        .iter()
+                        .zip(bounds)
+                        .all(|(&passed, &bounds)| passed.is_nothing() || passed.within(bounds));
+                }
+            });
+        }
+    }
+    held
+}
+
+/// `reverse_all(lists, onto)`: each list of `lists` reversed onto `onto`
+/// in turn, though no list was ever built into one, so each holds nothing.
+/// Passed at most three lists and the empty list, with lists of at most a
+/// hundred.
+#[expect(
+    clippy::too_many_lines,
+    reason = "a numeric program written out by hand"
+)]
+fn reversing_lists_never_built() -> Numeric {
+    let mut terms = Terms(0);
+    // Values: 0 the lists, 1 onto; the step arm binds 2 the first list and
+    // 3 the rest, then 4 the first reversed onto `onto`.
+    let reversed = terms.term(Kind::Call(Call {
+        callee: 2,
+        args: vec![2, 1],
+        recognition: CallRecognition {
+            arithmetic: None,
+            sequence: Some(SequenceOperation::ReverseOnto),
+        },
+        float: None,
+        exit: CallExit::Returns,
+    }));
+    let again = terms.call(1, vec![3, 4], None);
+    let empty = terms.term(Kind::Copy(1));
+    let first = Field::Slot {
+        slot: 0,
+        tags: None,
+        within: None,
+    };
+    let body = Block {
+        statements: Vec::new(),
+        tail: terms.term(Kind::Match {
+            on: 0,
+            arms: vec![
+                Arm {
+                    ctor: 0,
+                    test: Test::Empty,
+                    fields: Vec::new(),
+                    body: Block {
+                        statements: Vec::new(),
+                        tail: empty,
+                    },
+                },
+                Arm {
+                    ctor: 1,
+                    test: Test::Step(1),
+                    fields: vec![
+                        FieldBinding {
+                            site: 2,
+                            field: first,
+                        },
+                        FieldBinding {
+                            site: 3,
+                            field: Field::Rest,
+                        },
+                    ],
+                    body: Block {
+                        statements: statements(vec![reversed], 4),
+                        tail: again,
+                    },
+                },
+            ],
+            implications: MatchImplications::Ignore,
+        }),
+    };
+    // Values: 0 the lists, 1 zero.
+    let start = vec![terms.constant(0)];
+    let main = Block {
+        statements: statements(start, 1),
+        tail: terms.call(1, vec![0, 1], None),
+    };
+    let main = Function {
+        counts: vec![true],
+        entry_inputs: Some(vec![Bounds {
+            low: 0,
+            high: Some(3),
+        }]),
+        evaluation: Evaluation::Body(main),
+    };
+    let reverse_all = Function {
+        counts: vec![true, true],
+        entry_inputs: None,
+        evaluation: Evaluation::Body(body),
+    };
+    let reverse_onto = Function {
+        counts: vec![true, true],
+        entry_inputs: None,
+        evaluation: Evaluation::Known(Bounds::ANY),
+    };
+    Numeric {
+        functions: vec![main, reverse_all, reverse_onto],
+        slots: 1,
+        length: Some(Bounds {
+            low: 0,
+            high: Some(100),
+        }),
+        terms: terms.0,
+        ..Numeric::default()
+    }
+}
+
+/// A list reversed onto another is no longer than it where the first holds
+/// nothing: that relates nothing, rather than the two lists as alike.
+#[test]
+fn relates_nothing_by_a_list_that_holds_nothing() {
+    let program = reversing_lists_never_built();
+    for solution in [solve::<Octagon>(&program), solve::<Zone>(&program)] {
+        assert!(
+            passes_what_is_held(&program, &solution),
+            "{:?}",
+            solution.parameter_bounds
+        );
+    }
 }
