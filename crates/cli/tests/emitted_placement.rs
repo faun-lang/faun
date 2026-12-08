@@ -1,0 +1,439 @@
+//! Tests that a value crossing a function boundary is written once, into
+//! the place where it finally lives, with no temporary: a record or a
+//! tagged value returned by a call is its fields, and one appended to a
+//! list is stored once in the list's slot.
+//!
+//! A case is one test, measuring what 100 more steps of a small program
+//! cost through `StepCost`. Every callee calls itself outside tail position,
+//! so it is not inlined, and each test checks that it was called. A test
+//! named `gap_` checks a behaviour the compiler lacks, through `assert_gap`.
+
+mod support;
+
+use support::assert_gap;
+use support::emitted::{Emitted, Stage};
+use support::step_cost::{STEPS, StepCost};
+
+/// An entry is stored as 9 bytes. `parse` returns one built from two more
+/// calls of itself.
+const ENTRY: &str = "
+    Entry = {id: U32, score: U32, flags: U8}
+
+    parse : (U32, Nat) -> Entry
+    parse(at, 0) -> {id: at, score: at * 7, flags: U8.wrap(at)}
+    parse(at, depth) -> (
+      low = parse(at * 3 + 1, depth - 1)
+      high = parse(at * 5 + 2, depth - 1)
+      {id: low.id + high.id, score: low.score.max(high.score), flags: low.flags + high.flags}
+    )
+
+    score : (List(Entry), Nat) -> U32
+    score(items, at) ->
+      if items.get(at) is Ok(entry) then entry.score + entry.id + U32.wrap(entry.flags) else 0
+
+    app : {stdin: List(U8), *} -> Str
+    app(input) -> (
+      items = entries([], input.stdin.len())
+      \"${score(items, items.len() / 3)} ${score(items, items.len() / 2)} ${score(items, 7)}\"
+    )
+";
+
+/// A parsed entry is stored as 10 bytes, a tag before the entry.
+/// `try_parse` returns one built from two more calls of itself.
+const PARSED: &str = "
+    Entry = {id: U32, score: U32, flags: U8}
+
+    Parsed = Result(Entry, [Blank, Long(U32)])
+
+    try_parse : (U32, Nat) -> Parsed
+    try_parse(at, 0) ->
+      if at % 7 == 0 then Err(Blank)
+      if at % 11 == 0 then Err(Long(at))
+      else Ok({id: at, score: at * 7, flags: U8.wrap(at)})
+    try_parse(at, depth) -> try_parse(at * 3 + 1, depth - 1) is (
+      Ok(low) then try_parse(at * 5 + 2, depth - 1) is (
+        Ok(high) then Ok({
+          id: low.id + high.id,
+          score: low.score.max(high.score),
+          flags: low.flags + high.flags,
+        })
+        Err(reason) then Err(reason)
+      )
+      Err(_) then try_parse(at + 1, depth - 1)
+    )
+";
+
+fn assert_stored_once(cost: &StepCost, element_bytes: u64) {
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
+    assert!(
+        (element_bytes * STEPS..(element_bytes + 1) * STEPS).contains(&cost.stored_bytes()),
+        "{cost:?}"
+    );
+}
+
+#[test]
+fn record_from_a_call_is_stored_once_in_its_slot() {
+    let cost = StepCost::of(&format!(
+        "{ENTRY}
+        entries : (List(Entry), Nat) -> List(Entry)
+        entries(items, 0) -> items
+        entries(items, left) -> entries(items.append(parse(U32.wrap(left), 1)), left - 1)
+        "
+    ));
+    assert_eq!(cost.printed(), "5830 4352 8327");
+    assert_eq!(cost.calls_to("parse"), 3 * STEPS, "{cost:?}");
+    assert_stored_once(&cost, 9);
+}
+
+#[test]
+fn record_from_three_calls_deep_is_stored_once_in_its_slot() {
+    let cost = StepCost::of(&format!(
+        "{ENTRY}
+        checked : (U32, Nat) -> Entry
+        checked(at, 0) -> parse(at, 1)
+        checked(at, depth) -> (
+          low = checked(at + 1, depth - 1)
+          high = checked(at + 2, depth - 1)
+          {{id: low.id.max(high.id), score: low.score + high.score, flags: high.flags}}
+        )
+
+        read : (U32, Nat) -> Entry
+        read(at, 0) -> checked(at, 1)
+        read(at, depth) -> (
+          low = read(at * 2, depth - 1)
+          high = read(at * 2 + 1, depth - 1)
+          {{id: low.id + high.id, score: high.score, flags: low.flags}}
+        )
+
+        entries : (List(Entry), Nat) -> List(Entry)
+        entries(items, 0) -> items
+        entries(items, left) -> entries(items.append(read(U32.wrap(left), 1)), left - 1)
+        "
+    ));
+    assert_eq!(cost.printed(), "23412 17532 33480");
+    for callee in ["read", "checked", "parse"] {
+        assert!(cost.calls_to(callee) >= STEPS, "{callee}: {cost:?}");
+    }
+    assert_stored_once(&cost, 9);
+}
+
+#[test]
+fn tagged_result_matched_by_its_caller_uses_no_memory() {
+    let cost = StepCost::of(&format!(
+        "{PARSED}
+        walk : (Nat, U32) -> U32
+        walk(0, sum) -> sum
+        walk(left, sum) -> try_parse(U32.wrap(left), 1) is (
+          Ok(entry) then walk(left - 1, sum * 3 + entry.id + entry.score + U32.wrap(entry.flags))
+          Err(Blank) then walk(left - 1, sum + 1)
+          Err(Long(by)) then walk(left - 1, sum + by)
+        )
+
+        app : {{stdin: List(U8), *}} -> Str
+        app(input) -> walk(input.stdin.len(), 0).to_str()
+        "
+    ));
+    assert_eq!(cost.printed(), "735094295");
+    assert!(cost.calls_to("try_parse") >= STEPS, "{cost:?}");
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
+    assert_eq!(cost.stored_bytes(), 0, "{cost:?}");
+}
+
+/// The row's list is the one buffer a step builds: `Ok` of the row is no
+/// cell.
+#[test]
+fn tagged_result_containing_a_list_is_not_allocated() {
+    let cost = StepCost::of(
+        "
+        Row = {id: U32, cells: List(U8)}
+
+        try_row : (U32, Nat) -> Result(Row, [Blank, Long(U32)])
+        try_row(at, 0) ->
+          if at % 7 == 0 then Err(Blank)
+          if at % 11 == 0 then Err(Long(at))
+          else Ok({id: at, cells: [U8.wrap(at), U8.wrap(at * 3), U8.wrap(at * 5), U8.wrap(at * 7)]})
+        try_row(at, depth) -> try_row(at * 3 + 1, depth - 1) is (
+          Ok(row) then Ok({id: row.id + at, *row})
+          Err(_) then try_row(at + 1, depth - 1)
+        )
+
+        walk : (Nat, U32) -> U32
+        walk(0, sum) -> sum
+        walk(left, sum) -> try_row(U32.wrap(left), 2) is (
+          Ok(row) then walk(left - 1, sum * 3 + row.id + U32.wrap(row.cells.get(left % 4).ok_or(0)))
+          Err(Blank) then walk(left - 1, sum + 1)
+          Err(Long(by)) then walk(left - 1, sum + by)
+        )
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> walk(input.stdin.len(), 0).to_str()
+        ",
+    );
+    assert_eq!(cost.printed(), "2158002172");
+    assert!(cost.calls_to("try_row") >= STEPS, "{cost:?}");
+    assert_eq!(cost.calls_to("seq.grow"), STEPS, "{cost:?}");
+    assert_eq!(cost.calls_to("nat.allocate"), 0, "{cost:?}");
+}
+
+/// `HALVES` is a record of two lists. `try_halves` returns `Ok` of one, and
+/// `halves` one as it is, each from another call of itself.
+const HALVES: &str = "
+    Halves = {id: U32, evens: List(U8), odds: List(U8)}
+
+    pair : U32 -> Halves
+    pair(at) -> {id: at, evens: [U8.wrap(at), U8.wrap(at * 3)], odds: [U8.wrap(at * 5), U8.wrap(at * 7)]}
+
+    weight : (Halves, Nat) -> U32
+    weight(each, at) ->
+      each.id + U32.wrap(each.evens.get(at % 2).ok_or(0)) + U32.wrap(each.odds.get(at % 2).ok_or(0))
+";
+
+/// A tagged value containing two lists is a cell today, so `Ok` of the
+/// halves is allocated at each call that returns it.
+#[test]
+fn gap_tagged_result_containing_two_lists_is_not_allocated() {
+    let cost = StepCost::of(&format!(
+        "{HALVES}
+        try_halves : (U32, Nat) -> Result(Halves, [Blank, Long(U32)])
+        try_halves(at, 0) ->
+          if at % 7 == 0 then Err(Blank)
+          if at % 11 == 0 then Err(Long(at))
+          else Ok(pair(at))
+        try_halves(at, depth) -> try_halves(at * 3 + 1, depth - 1) is (
+          Ok(halves) then Ok({{id: halves.id + at, *halves}})
+          Err(_) then try_halves(at + 1, depth - 1)
+        )
+
+        walk : (Nat, U32) -> U32
+        walk(0, sum) -> sum
+        walk(left, sum) -> try_halves(U32.wrap(left), 2) is (
+          Ok(halves) then walk(left - 1, sum * 3 + weight(halves, left))
+          Err(Blank) then walk(left - 1, sum + 1)
+          Err(Long(by)) then walk(left - 1, sum + by)
+        )
+
+        app : {{stdin: List(U8), *}} -> Str
+        app(input) -> walk(input.stdin.len(), 0).to_str()
+        "
+    ));
+    assert_eq!(cost.printed(), "1019243120");
+    assert!(cost.calls_to("try_halves") >= STEPS, "{cost:?}");
+    assert_gap(cost.calls_to("nat.allocate") == 0, &cost);
+}
+
+/// A step builds two buffers, the halves, two calls down, and stores
+/// their handles in the list.
+#[test]
+fn two_lists_in_a_record_from_a_call_are_built_once() {
+    let cost = StepCost::of(&format!(
+        "{HALVES}
+        halves : (U32, Nat) -> Halves
+        halves(at, 0) -> pair(at)
+        halves(at, depth) -> (
+          inner = halves(at * 3 + 1, depth - 1)
+          {{id: inner.id + at, *inner}}
+        )
+
+        roll : (List(Halves), Nat) -> List(Halves)
+        roll(items, 0) -> items
+        roll(items, left) -> roll(items.append(halves(U32.wrap(left), 2)), left - 1)
+
+        weigh : (List(Halves), Nat) -> U32
+        weigh(items, at) -> if items.get(at) is Ok(each) then weight(each, at) else 0
+
+        app : {{stdin: List(U8), *}} -> Str
+        app(input) -> (
+          items = roll([], input.stdin.len())
+          \"${{weigh(items, items.len() / 3)}} ${{weigh(items, items.len() / 2)}} ${{weigh(items, 7)}}\"
+        )
+        "
+    ));
+    assert_eq!(cost.printed(), "2095 1609 2772");
+    assert_eq!(cost.calls_to("halves"), 3 * STEPS, "{cost:?}");
+    let grown_list = 1;
+    assert_eq!(
+        cost.calls_to("seq.grow"),
+        2 * STEPS + grown_list,
+        "{cost:?}"
+    );
+    assert_eq!(
+        cost.calls_to("nat.allocate"),
+        2 * STEPS + grown_list,
+        "{cost:?}"
+    );
+    assert_eq!(
+        cost.calls_to("seq.own") + cost.calls_to("seq.copy"),
+        0,
+        "{cost:?}"
+    );
+}
+
+#[test]
+fn tagged_result_from_a_call_is_stored_once_in_its_slot() {
+    let cost = StepCost::of(&format!(
+        "{PARSED}
+        results : (List(Parsed), Nat) -> List(Parsed)
+        results(items, 0) -> items
+        results(items, left) -> results(items.append(try_parse(U32.wrap(left), 1)), left - 1)
+
+        weigh : (List(Parsed), Nat) -> U32
+        weigh(items, at) -> items.get(at) is (
+          Ok(Ok(entry)) then entry.id + entry.score + U32.wrap(entry.flags)
+          Ok(Err(Long(by))) then by
+          _ then 1
+        )
+
+        app : {{stdin: List(U8), *}} -> Str
+        app(input) -> (
+          items = results([], input.stdin.len())
+          \"${{weigh(items, items.len() / 3)}} ${{weigh(items, items.len() / 2)}} ${{weigh(items, 7)}}\"
+        )
+        "
+    ));
+    assert_eq!(cost.printed(), "1 909 8327");
+    assert!(cost.calls_to("try_parse") >= STEPS, "{cost:?}");
+    assert_stored_once(&cost, 10);
+}
+
+/// A step builds one buffer, the name, two calls down, and stores its
+/// handle in the list: the buffer is never copied nor built again.
+#[test]
+fn list_in_a_record_from_a_call_is_built_once() {
+    let cost = StepCost::of(
+        "
+        Named = {id: U32, name: List(U8)}
+
+        named : (U32, Nat) -> Named
+        named(at, 0) -> {id: at, name: [U8.wrap(at), U8.wrap(at * 3), U8.wrap(at * 5), U8.wrap(at * 7)]}
+        named(at, depth) -> (
+          inner = named(at * 3 + 1, depth - 1)
+          {id: inner.id + at, *inner}
+        )
+
+        roll : (List(Named), Nat) -> List(Named)
+        roll(items, 0) -> items
+        roll(items, left) -> roll(items.append(named(U32.wrap(left), 2)), left - 1)
+
+        weigh : (List(Named), Nat) -> U32
+        weigh(items, at) ->
+          if items.get(at) is Ok(each) then each.id + U32.wrap(each.name.get(at % 4).ok_or(0)) else 0
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          items = roll([], input.stdin.len())
+          \"${weigh(items, items.len() / 3)} ${weigh(items, items.len() / 2)} ${weigh(items, 7)}\"
+        )
+        ",
+    );
+    assert_eq!(cost.printed(), "1909 1441 2669");
+    assert_eq!(cost.calls_to("named"), 3 * STEPS, "{cost:?}");
+    let grown_list = 1;
+    assert_eq!(cost.calls_to("seq.grow"), STEPS + grown_list, "{cost:?}");
+    assert_eq!(
+        cost.calls_to("nat.allocate"),
+        STEPS + grown_list,
+        "{cost:?}"
+    );
+    assert_eq!(
+        cost.calls_to("seq.own") + cost.calls_to("seq.copy"),
+        0,
+        "{cost:?}"
+    );
+}
+
+#[test]
+fn recursion_returning_a_record_uses_no_memory() {
+    let cost = StepCost::of(
+        "
+        Span = {least: U32, most: U32, count: U32}
+
+        span : (U32, Nat) -> Span
+        span(key, 0) -> {least: key, most: key, count: 1}
+        span(key, depth) -> (
+          below = span(key * 3 + 1, depth - 1)
+          above = span(key * 5 + 2, depth - 1)
+          {
+            least: below.least.min(key).min(above.least),
+            most: below.most.max(key).max(above.most),
+            count: below.count + above.count + 1,
+          }
+        )
+
+        walk : (Nat, U32) -> U32
+        walk(0, sum) -> sum
+        walk(left, sum) -> (
+          found = span(U32.wrap(left), 3)
+          walk(left - 1, sum * 3 + found.least + found.most + found.count)
+        )
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> walk(input.stdin.len(), 0).to_str()
+        ",
+    );
+    assert_eq!(cost.printed(), "2902608024");
+    assert_eq!(cost.calls_to("span"), 15 * STEPS, "{cost:?}");
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
+    assert!(cost.stored_bytes() < STEPS, "{cost:?}");
+}
+
+/// `find` returns one of three constructors from two more calls of itself.
+const FOUND: &str = "
+    Found : [Missing, Low(U32), Pair(U32, U32)]
+
+    join : (Found, Found) -> Found
+    join(Missing, other) -> other
+    join(other, Missing) -> other
+    join(Low(a), Low(b)) -> Pair(a.min(b), a.max(b))
+    join(Low(a), Pair(b, c)) -> Pair(a.min(b), c)
+    join(Pair(a, b), Low(c)) -> Pair(a.min(c), b)
+    join(Pair(a, b), Pair(c, d)) -> Pair(a.min(c), b.max(d))
+
+    find : (U32, Nat) -> Found
+    find(key, 0) -> if key % 3 == 0 then Missing else Low(key)
+    find(key, depth) -> join(find(key * 3 + 1, depth - 1), find(key * 5 + 2, depth - 1))
+
+    weigh : Found -> U32
+    weigh(Missing) -> 1
+    weigh(Low(a)) -> a
+    weigh(Pair(a, b)) -> a + b
+";
+
+#[test]
+fn recursion_returning_a_tagged_value_uses_no_memory() {
+    let cost = StepCost::of(&format!(
+        "{FOUND}
+        walk : (Nat, U32) -> U32
+        walk(0, sum) -> sum
+        walk(left, sum) -> walk(left - 1, sum * 3 + weigh(find(U32.wrap(left), 3)))
+
+        app : {{stdin: List(U8), *}} -> Str
+        app(input) -> walk(input.stdin.len(), 0).to_str()
+        "
+    ));
+    assert_eq!(cost.printed(), "3516158227");
+    assert_eq!(cost.calls_to("find"), 15 * STEPS, "{cost:?}");
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
+    assert_eq!(cost.stored_bytes(), 0, "{cost:?}");
+}
+
+/// x86-64 returns six results in registers: the tag and both numbers are
+/// three, so the function reads and writes no memory.
+#[test]
+fn tagged_value_is_returned_as_its_tag_and_fields() {
+    let emitted = Emitted::of(
+        Stage::Target,
+        &format!(
+            "{FOUND}
+            main!(host) -> host.exit!(U8.wrap(weigh(find(U32.wrap(host.args.len()), 3))))
+            "
+        ),
+    );
+    let find = emitted.function("find");
+    assert_eq!(
+        find.signature(),
+        "find(v0: 0..4294967295, v1: 0..3) -> (0..2, 0..4294967295, 0..4294967295)"
+    );
+    for memory in ["load.", "store.", "call nat.", "call cell."] {
+        assert_eq!(find.count(memory), 0, "{find:?}");
+    }
+}

@@ -33,8 +33,9 @@ impl StepCost {
         }
     }
 
-    /// Blocks taken from the heap in 100 steps: cells, buffers and naturals
-    /// too large for a word. A small buffer comes from `seq.small`.
+    /// Requests for a block in 100 steps: a cell, a buffer or a natural too
+    /// large for a word. A short buffer of numbers asks `seq.small` first,
+    /// and counts twice where that has no free slot.
     pub(crate) fn allocations(&self) -> u64 {
         self.calls_to("nat.allocate") + self.calls_to("seq.small")
     }
