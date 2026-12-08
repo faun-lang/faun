@@ -56,40 +56,15 @@ def stripped(source, language):
         source = re.sub(r"/\*.*?\*/", " ", source, flags=re.S)
         source = re.sub(r"//[^\n]*", " ", source)
     else:
-        # Rewrites may use '#' as data. Skip comments only in code, including
-        # code inside an interpolated string. Braces there can nest.
-        kept, contexts = [], ["code"]
-        at = 0
-        while at < len(source):
-            char = source[at]
-            if contexts[-1] in ("'", '"'):
-                if char == "\\":
-                    kept.append(source[at : at + 2])
-                    at += 2
-                    continue
-                if contexts[-1] == '"' and source.startswith("${", at):
-                    contexts.append("splice")
-                    kept.append("${")
-                    at += 2
-                    continue
-                if char == contexts[-1]:
-                    contexts.pop()
-            elif char == "#":
-                at = source.find("\n", at)
-                kept.append(" ")
-                if at < 0:
-                    break
-                continue
-            elif char in ("'", '"'):
-                contexts.append(char)
-            elif contexts[-1] == "splice":
-                if char == "{":
-                    contexts.append("splice")
-                elif char == "}":
-                    contexts.pop()
-            kept.append(char)
-            at += 1
-        source = "".join(kept)
+        # A `#` in a string or a character is data. A splice contains no
+        # quote, so a string ends at its first quote that no backslash escapes.
+        literal = r"""\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\\n]|\\u\{[0-9a-fA-F]+\}|\\.)'"""
+        source = re.sub(
+            rf"({literal})|#[^\n]*",
+            lambda found: found.group(1) or " ",
+            source,
+            flags=re.S,
+        )
     return re.sub(r"\s+", " ", source).strip()
 
 
