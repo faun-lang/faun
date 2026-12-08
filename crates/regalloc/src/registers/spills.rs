@@ -180,13 +180,12 @@ impl<R: Register> Allocator<'_, R> {
     }
 
     fn stored_at_definition(&self) -> Vec<bool> {
-        let depth = self.loop_depths();
         let definition_blocks = self.definition_blocks();
         let mut places = vec![(0u32, 0u32); self.code.values];
         let mut count_spill = |value: VReg, block: BlockId| {
             let (count, deepest) = &mut places[value.index()];
             *count = count.saturating_add(1);
-            *deepest = (*deepest).max(depth[block.index()]);
+            *deepest = (*deepest).max(self.distances.loop_depth(block));
         };
         for &transition in &self.transitions {
             if let Some(value) = self.written_into_slot(transition) {
@@ -204,7 +203,8 @@ impl<R: Register> Allocator<'_, R> {
             .map(|at| {
                 let (count, deepest) = places[at];
                 count > 1
-                    || definition_blocks[at].is_none_or(|block| deepest > depth[block.index()])
+                    || definition_blocks[at]
+                        .is_none_or(|block| deepest > self.distances.loop_depth(block))
             })
             .collect()
     }
@@ -223,23 +223,6 @@ impl<R: Register> Allocator<'_, R> {
             }
         }
         definition_blocks
-    }
-
-    /// A loop is the run of blocks from its head to the last block that
-    /// branches back to the head.
-    fn loop_depths(&self) -> Vec<u32> {
-        let mut depth = vec![0; self.code.blocks.len()];
-        for layout in &self.liveness.blocks {
-            let from = layout.block.index();
-            for (target, _) in edges(self.code.blocks[layout.block].terminator) {
-                if target.index() <= from {
-                    for block_depth in &mut depth[target.index()..=from] {
-                        *block_depth += 1;
-                    }
-                }
-            }
-        }
-        depth
     }
 
     fn stored_on_edge(&self, from: BlockId, target: BlockId) -> Vec<VReg> {
