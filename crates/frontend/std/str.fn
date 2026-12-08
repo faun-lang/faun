@@ -127,8 +127,12 @@ Str : List(U8).(
   expect !"pre".starts_with("prefix")
 
   ends_with : (Str, Str) -> Bool
-  ends_with(Str(bytes), Str(suffix)) -> strip_prefix(bytes.reverse(), suffix.reverse()).is_ok()
+  ends_with(Str(bytes), Str(suffix)) -> bytes.drop(bytes.len() - suffix.len()) == suffix
   expect "file.txt".ends_with(".txt")
+  expect "file".ends_with("") & "".ends_with("")
+  expect !"".ends_with("é") & !"é".ends_with("bé")
+  expect "café🦌".ends_with("é🦌")
+  expect !"café🦌".ends_with("é") & !"café".ends_with("è")
 
   # The text without `prefix` where it begins with it, and as it is where
   # it does not.
@@ -141,12 +145,16 @@ Str : List(U8).(
   # The text without `suffix` where it ends with it, and as it is where it
   # does not.
   drop_suffix : (Str, Str) -> Str
-  drop_suffix(Str(bytes), Str(suffix)) -> (
-    stripped = strip_prefix(bytes.reverse(), suffix.reverse())
-    Str(stripped.map_ok(.reverse()).ok_or(bytes))
-  )
+  drop_suffix(Str(bytes), suffix)
+    if Str(bytes).ends_with(suffix) then Str(bytes.take(bytes.len() - suffix.len()))
+  drop_suffix(text, _) -> text
   expect "file.txt".drop_suffix(".txt") == "file"
   expect "file".drop_suffix(".txt") == "file"
+  expect "".drop_suffix("é") == "" & "".drop_suffix("") == ""
+  expect "é".drop_suffix("") == "é" & "é".drop_suffix("bé") == "é"
+  expect "café🦌".drop_suffix("é🦌") == "caf"
+  expect "é🦌".drop_suffix("é🦌") == ""
+  expect "café".drop_suffix("è") == "café"
 
   # The pieces between each `separator`, empty ones kept, so there is one
   # more piece than separators. An empty separator leaves the text whole.
@@ -172,10 +180,13 @@ Str : List(U8).(
   # The text without the ASCII white space at either end: space, tab, line
   # feed, carriage return, vertical tab and form feed.
   trim : Str -> Str
-  trim(Str(bytes)) -> Str(bytes.drop_while(space).reverse().drop_while(space).reverse())
+  trim(Str(bytes)) -> Str(trim_end(bytes.drop_while(space)))
   expect "  hi \n".trim() == "hi"
   expect "\u{a0}hi".trim() == "\u{a0}hi"
   expect "   ".trim() == ""
+  expect "".trim() == ""
+  expect " \t\n\r\u{b}\u{c}é \t🦌\u{c}\u{b}\r\n\t ".trim() == "é \t🦌"
+  expect " \u{a0}é\u{a0} ".trim() == "\u{a0}é\u{a0}"
 )
 
 # The first continuation byte rules out overlong encodings, surrogates,
@@ -198,6 +209,10 @@ strip_prefix : (List(U8), List(U8)) -> Result(List(U8), [Mismatch])
 strip_prefix(bytes, []) -> Ok(bytes)
 strip_prefix([byte, *rest], [==byte, *prefix]) -> strip_prefix(rest, prefix)
 strip_prefix(_, _) -> Err(Mismatch)
+
+trim_end : List(U8) -> List(U8)
+trim_end([*rest, byte]) if space(byte) then trim_end(rest)
+trim_end(bytes) -> bytes
 
 # Both accumulators are reversed. A separator match always consumes
 # at least its first byte.

@@ -88,6 +88,28 @@ fn record_appended_is_stored_once() {
 }
 
 #[test]
+fn checking_a_string_suffix_does_not_allocate() {
+    let cost = StepCost::of(
+        "
+        count : (Str, Nat, Nat) -> Nat
+        count(_, 0, matches) -> matches
+        count(line, left, matches) -> (
+          suffix = if left % 2 == 0 then \"fé\" else \"fè\"
+          count(line, left - 1, matches + line.ends_with(suffix).select(1, 0))
+        )
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          line = Str.from_ascii(input.stdin).ok_or(\"\").concat(\"café\")
+          count(line, input.stdin.len(), 0).to_str()
+        )
+        ",
+    );
+    assert_eq!(cost.printed(), "100");
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
+}
+
+#[test]
 fn tagged_value_appended_is_stored_in_the_list() {
     let cost = StepCost::of(
         "
