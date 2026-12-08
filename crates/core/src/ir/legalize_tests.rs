@@ -1107,6 +1107,98 @@ fn builds_tree_whose_branches_store_every_child_in_a_region() {
     }
 }
 
+/// What `grown`, a member of a group building one tree, does with the tree
+/// built so far.
+#[derive(Clone, Copy)]
+enum Grown {
+    /// Stores it, or drops one node, as `chosen_node`'s arms do.
+    Chooses(Arms),
+    /// Reads its tag to choose, and stores it.
+    ReadsTag,
+}
+
+/// `made(n)`: a leaf of seven where `n` is zero, else `grown(made(n - 1), n)`.
+/// `grown(tree, n)`: a node of `tree` and `made(n - 1)`. Neither is a
+/// constructor alone, since each calls the other.
+fn define_group(source: &mut Program, grown: Grown) -> FunctionId {
+    let made = source.declare("made", &[Class::Word], &[Class::Cell]);
+    let grown_by = source.declare("grown", &[Class::Cell, Class::Word], &[Class::Cell]);
+    source.define(made, |b, args| {
+        let zero = b.constant(Class::Word, 0);
+        let done = b.compare(Relation::Equal, args[0], zero);
+        let tree = b.if_(
+            done,
+            &[Class::Cell],
+            |b| {
+                let leaf = b.shape(&[Class::fixed(8)]);
+                let seven = b.constant(Class::fixed(8), 7);
+                let tree = b.cell(0, leaf, &[seven]);
+                b.yield_(&[tree]);
+            },
+            |b| {
+                let one = b.constant(Class::Word, 1);
+                let less = b.binary(Binary::Sub, args[0], one);
+                let so_far = b.call_one(made, &[less]);
+                let tree = b.call_one(grown_by, &[so_far, args[0]]);
+                b.yield_(&[tree]);
+            },
+        )[0];
+        b.ret(&[tree]);
+    });
+    source.define(grown_by, |b, args| {
+        let one = b.constant(Class::Word, 1);
+        let less = b.binary(Binary::Sub, args[1], one);
+        let right = b.call_one(made, &[less]);
+        let tree = grown_node(b, grown, [args[0], right], args[1]);
+        b.ret(&[tree]);
+    });
+    made
+}
+
+fn grown_node(b: &mut Builder, grown: Grown, [so_far, right]: [ValueId; 2], n: ValueId) -> ValueId {
+    match grown {
+        Grown::Chooses(arms) => {
+            let one = b.constant(Class::Word, 1);
+            let odd = b.binary(Binary::And, n, one);
+            chosen_node(b, odd, [so_far, right], arms)
+        }
+        Grown::ReadsTag => {
+            let tag = b.cell_tag(so_far);
+            let zero = b.constant(Class::Word, 0);
+            let leaf = b.compare(Relation::Equal, tag, zero);
+            chosen_node(b, leaf, [so_far, right], Arms::StoreBoth)
+        }
+    }
+}
+
+/// Functions that call each other to build one tree share its region. A
+/// member that drops a node while it returns one, or reads a cell, has the
+/// tree built in counted cells.
+#[test]
+fn builds_tree_of_a_group_in_a_region() {
+    let cases = [
+        (Grown::Chooses(Arms::StoreBoth), true, 16_u32),
+        (Grown::Chooses(Arms::DropOne), false, 4),
+        (Grown::ReadsTag, false, 16),
+    ];
+    for (grown, in_a_region, leaves) in cases {
+        let (mut source, main) = Program::new("main");
+        let made = define_group(&mut source, grown);
+        let sum = source.declare("sum", &[Class::Cell], &[Class::Word]);
+        define_sum(&mut source, sum);
+        source.define(main, |b, _| {
+            let depth = b.constant(Class::Word, 4);
+            let tree = b.call_one(made, &[depth]);
+            let total = b.call_one(sum, &[tree]);
+            b.ret(&[total]);
+        });
+        let legalized = legalize(&source, GROWING_HEAP).unwrap();
+        assert_eq!(builds_in_a_region(&legalized), in_a_region);
+        let evaluation = run(&legalized, main, &[], 64);
+        assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(7 * leaves)]);
+    }
+}
+
 /// A cell's tag and its descriptor's distance share word 0 with its size
 /// where they fit, and otherwise lie after the count: a tag of 300 fits
 /// no shared layout of a 16-bit or a 32-bit word, nor one of 70,000 a
