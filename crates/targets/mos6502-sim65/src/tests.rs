@@ -262,6 +262,38 @@ fn function_returns_every_result() {
     }
 }
 
+/// `Y` reaches 255 bytes past a pointer; a field further on is read through
+/// the pointer moved up a page.
+#[test]
+fn reads_past_the_first_page_of_a_pointer() {
+    let (mut program, main) = Program::new("main");
+    let mut bytes = vec![0; 600];
+    bytes[255] = 1;
+    bytes[300] = 20;
+    bytes[556] = 40;
+    let table = program.intern(&bytes);
+    let start = program.declare("start", &[], &[Class::Address]);
+    program.define(start, |b, _| {
+        let at = b.address_of(table);
+        b.ret(&[at]);
+    });
+    program.define(main, |b, _| {
+        let at = b.call_one(start, &[]);
+        let first = b.load(Width::Byte, at, Offset::Bytes(255));
+        let second = b.load(Width::Byte, at, Offset::Bytes(300));
+        let third = b.load(Width::Byte, at, Offset::Words(278));
+        let sum = b.binary(Binary::Add, first, second);
+        let sum = b.binary(Binary::Add, sum, third);
+        b.ret(&[sum]);
+    });
+    let Run {
+        status,
+        stderr: said,
+        ..
+    } = run_reporting(&program);
+    assert_eq!(status, Some(61), "{said}");
+}
+
 #[test]
 fn returns_two_distinct_addresses() {
     let (mut program, main) = Program::new("main");
