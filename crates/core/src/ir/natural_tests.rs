@@ -1220,6 +1220,33 @@ fn block_grows_over_the_whole_free_block_after_it() {
     }
 }
 
+/// A block held twice is not grown where it lies, though it is the heap's
+/// last; held once again, it is.
+#[test]
+fn block_held_twice_is_not_grown() {
+    for bits in [32, 64] {
+        let word = u64::from(bits / 8);
+        let conf = growing_heap(bits);
+        let (mut p, lib, allocate) = allocating(conf);
+        let extend = lib.define_extend(&mut p).unwrap();
+        let check = p.declare("check", &[], &[WORD]);
+        p.define(check, |b, _| {
+            let block = block_of(b, allocate, 40, word);
+            let bytes = b.constant(WORD, (50 - 3) * word);
+            b.call(lib.retain, &[block]);
+            let shared = b.call_one(extend, &[block, bytes]);
+            b.call(lib.release, &[block]);
+            let alone = b.call_one(extend, &[block, bytes]);
+            b.call(lib.release, &[block]);
+            let one = b.constant(WORD, 1);
+            let not_shared = b.binary(Binary::Sub, one, shared);
+            let both = b.binary(Binary::And, not_shared, alone);
+            b.ret(&[both]);
+        });
+        returns_one(&p, check, conf);
+    }
+}
+
 /// A block grown where it lies over a free block remembered as freed
 /// leaves nothing remembered: what the free block's header was is now
 /// inside the grown block, and here says free.

@@ -608,17 +608,16 @@ impl Rover {
     /// `nat.extend(block, cap)`: make the block at `block`, whose word 0 is
     /// its size, hold `cap` bytes, more than it does, where it lies, and
     /// return whether it could.
-    /// It can where it ends where the search starts and the free block there
-    /// has the room. It takes the front it needs where that leaves at least
-    /// the smallest block, which begins with its size alone, and the whole
-    /// free block otherwise; the search starts after the block. Word 2 is
-    /// the caller's to write.
+    /// It can where nothing else holds it, it ends where the search starts,
+    /// and the free block there has the room. It takes the front it needs
+    /// where that leaves at least the smallest block, which begins with its
+    /// size alone, and the whole free block otherwise; the search starts
+    /// after the block. Word 2 is the caller's to write.
     pub(super) fn extending(self, p: &mut Program) -> FunctionId {
         let f = declare(p, "nat.extend", &[A, W], &[W]);
         p.define(f, |b, args| {
             let (block, cap) = (args[0], args[1]);
             let nil = number(b, 0);
-            let one = number(b, 1);
             let after = self.free_after(b, block);
             let requested = block_size(b, cap, self.word);
             // A request so large it wraps is smaller than the block.
@@ -626,44 +625,50 @@ impl Rover {
             b.exit_unless(short, |b| b.ret(&[nil]));
             let more = sub(b, requested, after.size);
             let room = b.load(Width::Word, after.at, Offset::Words(0));
-            let needed = number(b, SMALLEST_BLOCK * size64(self.word) - 1);
-            let needed = add(b, more, needed);
-            let fits = lt(b, needed, room);
-            b.exit_unless(fits, |b| {
-                let short = lt(b, room, more);
-                b.exit_if(short, |b| b.ret(&[nil]));
-                let whole = add(b, after.size, room);
-                b.store(Width::Word, block, Offset::Words(0), whole);
-                let resumed = add(b, after.offset, room);
-                let kept = b.address_of(self.kept_at);
-                b.store(Width::Word, kept, Offset::Words(1), resumed);
-                self.forget_freed(b);
-                let one = number(b, 1);
-                b.ret(&[one]);
-            });
+            let short = lt(b, room, more);
+            b.exit_if(short, |b| b.ret(&[nil]));
             let rest = sub(b, room, more);
-            let tail = address(b, after.at, more);
-            b.store(Width::Word, tail, Offset::Words(0), rest);
-            b.store(Width::Word, tail, Offset::Words(1), nil);
-            b.store(Width::Word, tail, Offset::Words(2), nil);
-            b.store(Width::Word, block, Offset::Words(0), requested);
-            let resumed = add(b, after.offset, more);
+            let smallest = number(b, SMALLEST_BLOCK * size64(self.word));
+            let whole = lt(b, rest, smallest);
+            // Only a listed block's third word is read: the rest, free,
+            // needs its size and a count of zero.
+            let taken = b.if_(
+                whole,
+                &[W],
+                |b| b.yield_(&[room]),
+                |b| {
+                    let tail = address(b, after.at, more);
+                    b.store(Width::Word, tail, Offset::Words(0), rest);
+                    let nil = number(b, 0);
+                    b.store(Width::Word, tail, Offset::Words(1), nil);
+                    b.yield_(&[more]);
+                },
+            )[0];
+            let size = add(b, after.size, taken);
+            b.store(Width::Word, block, Offset::Words(0), size);
+            let resumed = add(b, after.offset, taken);
             let kept = b.address_of(self.kept_at);
             b.store(Width::Word, kept, Offset::Words(1), resumed);
             self.forget_freed(b);
+            let one = number(b, 1);
             b.ret(&[one]);
         });
         f
     }
 
-    /// The free block `block` ends at, where the search starts there, and
-    /// otherwise a return of zero.
+    /// The free block `block` ends at, where nothing else holds `block` and
+    /// the search starts there, and otherwise a return of zero.
     fn free_after(self, b: &mut Builder<'_>, block: ValueId) -> Start {
         let nil = number(b, 0);
+        let refs = b.load(Width::Word, block, Offset::Words(1));
+        let one = number(b, 1);
+        let alone = eq(b, refs, one);
+        b.exit_unless(alone, |b| b.ret(&[nil]));
         let kept = b.address_of(self.kept_at);
+        // The first arena, named zero, holds no blocks, and no block ends
+        // within its header's bytes past address zero, so the search
+        // starting there is never where a block ends.
         let named = b.load(Width::Word, kept, Offset::Words(0));
-        // The first arena holds no blocks.
-        b.exit_unless(named, |b| b.ret(&[nil]));
         let arena = b.convert(A, named);
         let offset = b.load(Width::Word, kept, Offset::Words(1));
         let size = b.load(Width::Word, block, Offset::Words(0));
