@@ -3,23 +3,7 @@
 Store string keys and look up all keys under a prefix, or all stored prefixes
 of a string.
 
-## Usage
-
-The snippet assumes `trie` is declared in `package.uses`.
-
-```ruby ignore
-import trie {Trie}
-
-expect (
-  words = Trie.empty.insert("tea", 7).insert("ten", 2)
-  words.with_prefix("te") == [("tea", 7), ("ten", 2)] &
-    words.longest_prefix("tense") == Ok(("ten", 2))
-)
-```
-
-`with_prefix` lists stored keys beginning with a query; `prefixes` does the
-reverse and lists stored keys that begin the input, shortest first. Matching
-uses the actual UTF-8 spelling without case folding or normalization.
+Matching uses the actual UTF-8 spelling without case folding or normalization.
 
 ## Examples
 

@@ -4,8 +4,7 @@ Barb evaluates what every number in a program can be, so that machine IR
 can store a natural known to be small in a word, with no tag to test
 ([numbers](../values/numbers.md#how-a-nat-runs)). The result is a least and
 a greatest value for every term, parameter, result and field. This note
-owns why the analysis has the shape it has. The code is in
-`crates/barb/src`.
+owns why the analysis has the shape it has.
 
 ## The domain
 
@@ -113,9 +112,8 @@ at most ten elements.
 A count stepped up to 48 and stopped by a clause for 48 is 47 at most
 inside the step. A bound that had already been widened past 48 could never
 show this, because a test for not being a number narrows a range only
-where the number is the range's end. So a
-parameter's bound stops at a number that the definition tests that
-parameter against.
+where the number is the range's end. So a parameter's bound stops at a
+number that the definition tests that parameter against.
 
 Only the tested parameter stops there. With every tested number as a
 threshold for every bound, a bound with no test climbed through all of
@@ -138,7 +136,7 @@ natural product and remainder at every step. Built as a list,
 `List.range(n).map(f)` had the list's length to bound `i`. Fused into one
 walk, the list and its bound are gone.
 
-So lowering copies each innermost such walk. A call from outside tests
+So the compiler copies each innermost such walk. A call from outside tests
 whether the numbers it passes are at most half a word. Where they are, the
 copy runs, and analysis bounds everything it counts. Where they are not,
 the original runs. Half a word is the limit so that the product of two

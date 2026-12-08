@@ -3,30 +3,9 @@
 Parse a command line into a typed record and generate help from the same
 option declarations.
 
-## Usage
-
-The snippet assumes `clap` is declared in `package.uses`.
-
-```ruby ignore
-import clap {Args, Match}
-
-parse(argv) -> (
-  args = Args.of(argv)
-  args.finish(Match.sequence({
-    verbose: args.opt("verbose").short("v").flag().default(False),
-    count: args.opt("count").short("n").nat().default(1),
-    rest: args.rest()
-  }))
-)
-
-expect parse(["file.txt", "-n", "3", "-v"]) ==
-  Ok({verbose: True, count: 3, rest: ["file.txt"]})
-```
-
-Pass only the arguments you want parsed, without the program name. Use `arg()`
-for a required option, `opt()` to keep absence explicit, or `default(value)`
-to fill it in. Malformed supplied values are errors even with a default.
-`finish` returns `Help` for `--help` or `-h`; `--` ends option recognition.
+Pass only the arguments to parse, without the program name. A malformed
+value is an error even where its option has a default. `--help` and `-h`
+return help, and `--` ends option recognition.
 
 ## Examples
 

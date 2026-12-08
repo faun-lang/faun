@@ -3,9 +3,9 @@
 This note owns how Faun's immutable values live in memory: reference
 counting, where a count is taken and released, writing in place where
 nothing else has a claim on a value, the copy made where something does,
-and why no value can contain itself. All of it happens in the machine tier
-(`crates/core/src/ir`), below anything a program can see. The tiers are
-described in [architecture](architecture.md).
+and why no value can contain itself. All of it happens in the machine
+tier, below anything a program can see. The tiers are described in
+[architecture](architecture.md).
 
 ## What is counted
 
@@ -31,13 +31,13 @@ fields, is one static cell, so building one allocates nothing.
 
 A constant evaluated as the program runs is not static. The entry builds it
 and passes it down as a parameter
-([computation](../computation.md#a-constant-is-worked-out-once)), so it is
+([computation](../computation.md#a-constant-is-evaluated-once)), so it is
 counted as any other value is.
 
 ## Where counts are placed
 
-Lowering places every retain and release after it has chosen the program's
-representation:
+Every retain and release is placed after the program's representation is
+chosen:
 
 - A claim is released right after the value's last use, not at the end of a
   scope.
@@ -73,14 +73,12 @@ A buffer whose count is one has no other claim on it, so its sequence may
 be written where it lies:
 
 - **Adding to the front** writes into room before the sequence.
-- **Joining two sequences,** `a.concat(b)`, writes `b` into room after `a`.
-  Otherwise, on x86-64 and wasm32, it writes `a` into room before `b`. So
-  `[x].concat(built)` grows at its front as a sequence joined at its end
-  grows there.
-- **Joining a sequence to a run of itself,**
-  `out.concat(out.drop(k).take(n))`, writes the run after `out`. This is how
-  an LZ77 copy is written. It applies where the run is taken in the same
-  function as the join.
+- **Joining two sequences** writes the second into room after the first.
+  Otherwise, on x86-64 and wasm32, it writes the first into room before the
+  second.
+- **Joining a sequence to a run of itself** writes the run after the
+  sequence. This is how an LZ77 copy is written. It applies where the run
+  is taken in the same function as the join.
 - **Replacing an element** writes over it.
 - **Otherwise** the sequence is copied first, to a new buffer with as much
   room again. So a run of additions costs a bounded number of copies per
@@ -89,12 +87,10 @@ be written where it lies:
 Four more rules make a count of one more common:
 
 - **A pure read moves before an earlier write** of the same sequence,
-  wherever everything the read needs is known there. In `{head:
-  head.put(key, at), prev: prev.put(at, head.get(key).ok_or(0))}`, the
-  `get` of `head` runs before its `put`, and the `put` writes in place.
-- **An element read out and written back changed is emptied first.** In
-  `buckets.put(at, buckets.get(at).ok_or([]).append(value))`, the list
-  gives up its claim on the bucket, so the bucket grows in place.
+  wherever everything the read needs is known there, so the write is in
+  place.
+- **An element read out and written back changed is emptied first.** The
+  list gives up its claim on the element, so the element grows in place.
 - **A buffer known to be unshared needs no count test.** This is known
   inside one function for a buffer that a walk rewrites at every step, and
   only for elements that contain no counts. A walk that builds a list as
@@ -162,17 +158,17 @@ afterwards. So a radix sort that appends a value to its bucket copied the
 whole bucket for every value. Dealing 80,000 values into 16 buckets took
 9.85 billion instructions, and takes 48 million.
 
-Barb rewrites `put(xs, i, e)` as `put(put(xs, i, []), i, e)` once nothing
-reads the list between the read and the write. Where `xs` is unshared, the
-first `put` writes in place and releases the list's claim on the element.
-Where `xs` is shared, the first `put` copies it, as the one `put` would
-have, and nothing is lost.
+Once nothing reads the list between the read and the write, the compiler
+first writes an empty element at that position and then writes the changed
+one. Where the list is unshared, the first write is in place and releases
+the list's claim on the element. Where the list is shared, the first write
+copies it, as the one write would have, and nothing is lost.
 
 The rewrite applies to an element that is a sequence or wraps one, changed
-by appending, joining or replacing. An element built new, as `[x, *bucket]`
-builds one, is not emptied. A map's buckets are written that way with one
-or two entries each, and the second `put` cost more than the copy of an
-entry that it saved.
+by appending, joining or replacing. An element built new, by adding to
+the front of the old one, is not emptied. A map's buckets are written that
+way with one or two entries each, and the second write cost more than the
+copy of an entry that it saved.
 
 ### Why build a cell in the block of another?
 
@@ -199,9 +195,9 @@ pass four values and return one, and the routine takes six and returns two.
 Rust's `extend_from_within` appends a run of a vector to itself in place.
 The [compression](../compression.md) note proposed the same for Faun,
 `List.extend_from(out, from, count)`. Once a run of a list joined to that
-list is written in place, `out.concat(out.drop(from).take(count))` does the
-same with words a reader already knows, and every program that joins a list
-to a part of itself gains.
+list is written in place, a `concat` of the list and a `drop` and `take` of
+itself does the same with words a reader already knows, and every program
+that joins a list to a part of itself gains.
 
 An LZ77 copy whose distance is shorter than its length repeats what it
 writes. Neither `concat` nor `extend_from_within` does that, so a decoder

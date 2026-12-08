@@ -7,148 +7,61 @@ builders.
 
 ## Records and their types
 
-A record is written with its fields between braces, and its type the same
-way: `{name: Str, age: Nat}`. A field may be written `{name}`, short for
-`{name: name}`, in a literal, an update or a pattern. `{}` is the empty
-record and the unit value: a block whose last line is a binding returns
-`{}`, and `close!` returns `Result({}, CloseError)`.
+- **A record and its type** are written the same way, fields between
+  braces: `{name: Str, age: Nat}`. `{}` is the empty record and the unit
+  value.
+- **The type is structural.** No declaration is needed, two records with
+  the same fields have the same type, and the order in which fields are
+  written means nothing.
+- **A closed record type** has exactly the fields it names. `{name: Str,
+  *}` is open: a record with at least a `name`. The `*` stands for fields
+  that only the caller knows, and it is never named.
+- **Each `*` a signature writes is a separate rest.** In
+  `List({x: Nat, *}) -> List({x: Nat, *})` the caller chooses the result's
+  rest separately from the parameter's, so a body that returns what it was
+  passed is rejected. Writing the result's type as `_` returns the records
+  passed.
+- **A declared type contains no record with `*`**, since the type would
+  contain a rest that no one chose.
+- **A field read `r.name`** in an unsigned definition is a bound, met by
+  any value with the field: a record with any other fields, or a declared
+  type whose record has it. A signature that writes a record,
+  `{x: Nat, *}`, requires a record, so it does not accept a declared type.
+  A signature cannot yet write a bound on a field alone
+  ([types](../types.md)).
+- **An update `{x: e, *r}`** is `r` with `x` replaced. It adds no field
+  and changes no field's type. It requires a record, not a declared type,
+  since it would build the type without its constructor.
+- **An update's field may be a path.** `{a.b: e, *r}` is
+  `{a: {b: e, *r.a}, *r}`, with `r` evaluated once. One update replaces a
+  field whole or in part, never both. Paths are for updates only.
 
-The type is structural. No declaration is needed, two records with the same
-fields have the same type, and the order in which fields are written means
-nothing: `{x: 1, y: 2}` and `{y: 2, x: 1}` are one value.
-
-A closed record type has exactly the fields it names. `{name: Str, *}` is
-open: a record with at least a `name`. The `*` stands for fields that only
-the caller knows, and it is never named: `{x, *r}` in a pattern is
-rejected, and `{x, *}` matches the rest unnamed.
-
-```ruby
-get_name : {name: Str, *} -> Str
-get_name(r) -> r.name
-
-expect get_name({name: "Ada", age: 3}) == "Ada"
-```
-
-Each `*` a signature writes is a separate rest. In
-`List({x: Nat, *}) -> List({x: Nat, *})` the caller chooses the result's
-rest separately from the parameter's, so a body that returns what it was
-passed is rejected. Writing the result's type as `_` returns the records
-passed.
-
-A declared type contains no record with `*`: `P : {x: Nat, *}` and
-`P : [A({x: Nat, *})]` are rejected, since the type would contain a rest
-that no one chose.
-
-### Reading a field
-
-`r.name` reads a field. In an unsigned definition, a read of a value of
-unknown type is a bound, met by any value with the field: a record with any
-other fields, or a declared type whose record has it.
-
-```ruby
-Point : {x: Nat, y: Nat}
-x_of(v) -> v.x
-
-expect x_of({x: 4, z: True}) == 4
-expect x_of(Point({x: 5, y: 0})) == 5
-```
-
-A signature that writes a record, `{x: Nat, *}`, requires a record, so it
-does not accept a `Point`. A signature cannot yet write a bound on a field
-alone. How inference handles rows is in [types](../types.md).
-
-### Update
-
-`{x: e, *r}` is `r` with `x` replaced. The `*r` comes last, as the tail does
-in `[head, *tail]`, and supplies every field the update does not name. An
-update replaces a value: it adds no field and changes no field's type. Like
-a read, it works on any record with the field and returns that record's
-type. It requires a record, not a declared type, since it would build the
-type without its constructor.
-
-A field named in an update may be a path, which replaces a field of a field
-and keeps the rest of each record on the path. `{a.b: e, *r}` is
-`{a: {b: e, *r.a}, *r}`, with `r` evaluated once:
-
-```ruby
-step(cpu, to) -> {regs.pc: to, flags.zero: False, *cpu}
-```
-
-Paths with the same start are one update of that field. One update replaces
-a field whole or in part, never both. A path is written with its value:
-`{a.b, *r}` is rejected. Paths are for updates only.
-
-### Equality, text and hashing
+## Equality, text and hashing
 
 A closed record has `equals`, `to_str` and `hash_into` without declaring
-them. Each uses its fields' own. All three use the fields in the order of
-their names, never the order written, so `"${{y: 2, x: 1}}"` is
-`"{x: 1, y: 2}"`. So a record's hash, layout and printed type do not change
-with code elsewhere in the program or its libraries.
+them. Each uses its fields' own, in the order of their names and never the
+order written, so `"${{y: 2, x: 1}}"` is `"{x: 1, y: 2}"`. So a record's
+hash, layout and printed type do not change with code elsewhere in the
+program or its libraries.
 
 A record with `*` has none of the three. Its other fields are the caller's,
 and comparing them would make a function's behaviour depend on fields its
 signature says it does not know.
 
-```text
-error: `{x: Nat, *}` has no method `equals`
-  = note: the caller chooses the fields that `*` stands for
-```
-
 A record has no `cmp`, so `a < b` and sorting a list of records are
-rejected, with help naming a key to order by instead:
-
-```text
-error: `{id: Nat, score: Nat}` has no method `cmp`
-  = note: `List.sort` needs `cmp`
-  = note: a record has no order
-  = help: sort by a key: `sort_on(|r| (r.id, r.score))`
-```
-
-A declared type over a record may derive `equals`, `to_str` and
-`hash_into` by writing their signatures without bodies. It cannot derive
-`cmp`, and writes its own ([methods](../forms/methods.md)):
-
-```text
-error: the compiler cannot derive `cmp` for `Item`
-  = note: `Item` contains `{id: Nat, score: Nat}`, and a record has no order
-  = help: write a `cmp` clause in the block of `Item`: `cmp(Item(a), Item(b)) -> a.id.cmp(b.id)`
-```
+rejected, with help naming a key to order by instead. A declared type over
+a record may derive `equals`, `to_str` and `hash_into`. It cannot derive
+`cmp`, and writes its own ([methods](../forms/methods.md)).
 
 ## Record builders
 
 A record literal passed alone to a function whose signature pairs two values
 of one shape, `(F(a, e), F(b, e), (a, b) -> c) -> F(c, e)`, is that function
-applied a field at a time:
-
-```ruby
-parse_dimensions(width_text, height_text) -> Result.map2({
-  width: Nat.from_str(width_text),
-  height: Nat.from_str(height_text),
-})
-
-expect parse_dimensions("3", "4") == Ok({width: 3, height: 4})
-expect parse_dimensions("3", "x") == Err(Malformed)
-```
-
+applied a field at a time. `Result.map2({width: Nat.from_str(w), height:
+Nat.from_str(h)})` is `Ok` of a record of two numbers, or the first `Err`.
 Each field is evaluated once, in the order written. The `e` is fixed, as
-`Result`'s error type is. `List.map2({x: xs, y: ys})` zips two lists into a
-list of records. The JSON and command-line libraries decode and parse a
-record's fields with their own `sequence`:
-
-```ruby ignore
-fields.finish(Decode.sequence({
-  display_name: fields.string("name").required(),
-  age: fields.nat("age").required(),
-  balance: fields.int("balance").default(0),
-  active: fields.boolean("active").default(False),
-  scores: fields.list("scores", Json.nat).default([]),
-}))
-```
-
-A builder needs two fields or more, and a function with a written
-signature: `Result.map2({a: Ok(1)})` is rejected, and so is a builder call
-to an unsigned function.
+`Result`'s error type is. A builder needs two fields or more, and a function
+with a written signature.
 
 ## Rationale
 
@@ -200,17 +113,8 @@ writes its result as `_`.
 State threaded through a walk is a record of records: a CPU's registers in
 the CPU, an assembler in its cursor. Without paths, changing one nested
 field names every record on the path twice, once to build it and once to
-keep its rest:
-
-```ruby ignore
-{asm: {macros, *cursor.asm}, lines: cursor.lines.drop(end + 1), *cursor}
-```
-
-With them, the line names only what changes:
-
-```ruby ignore
-{asm.macros: macros, lines: cursor.lines.drop(end + 1), *cursor}
-```
+keep its rest: `{asm: {macros, *cursor.asm}, *cursor}`. With a path, the
+update names only what changes: `{asm.macros: macros, *cursor}`.
 
 The path is the read `cursor.asm.macros` with the base moved to the `*`.
 Lenses, as Haskell has them, do this and more by composing getters and
@@ -241,16 +145,14 @@ since the shape is read from it.
 not a record, and an expected type checks an identity and converts
 nothing. Accepting a `Point` where `{x: Nat, *}` is written would use the
 expected type to remove a constructor, a conversion the language has
-nowhere else. An unsigned field read already accepts both, as `x_of` above
-does. The cost is that a signature cannot yet say "anything with an `x`".
+nowhere else. An unsigned field read, `x_of(v) -> v.x`, already accepts
+both. The cost is that a signature cannot yet say "anything with an `x`".
 The recourse is to leave that definition unsigned.
 
 ## History
 
-- **2026-11-11:** an update's fields may be paths, `{a.b: e, *r}`.
 - **2026-11-18:** fields and tags are kept in name order, not the order
   first seen.
-- **2026-11-21:** a declared type containing a record with `*` is rejected.
 
 ## Related
 

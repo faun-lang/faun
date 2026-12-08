@@ -9,28 +9,12 @@ at most once per run and implements iteration with tail calls.
 Faun evaluates arguments before a call and evaluates block bindings in
 source order. A conditional evaluates only the selected branch, a match
 only the selected arm, and a definition only the selected clause.
-
 `Bool.select` is an ordinary definition, so both of its candidates are
-evaluated before it is called. `if` is the form that chooses:
-
-```ruby
-halve(n) -> if n == 0 then 0 else n / 2
-
-expect True.select(1, 2) == 1
-expect halve(10) == 5
-```
+evaluated before it is called. `if` is the form that chooses.
 
 Effects happen in the order their lines are written. An effect is written
 on a line of its own, or is bound to a name there. One inside an argument
-is rejected. So the lines of a body are the order of its effects:
-
-```ruby
-main!(host) -> (
-  host.println!("one")
-  host.println!("two")
-  host.exit!(0)
-)
-```
+is rejected.
 
 ## Purity
 
@@ -42,53 +26,27 @@ error from pure code, and what it writes is not part of what a program
 means ([debugging](forms/debugging.md)).
 
 Nothing changes in place. `=` binds a name again and shadows the earlier
-binding to the end of its block. It never changes a value, so `snapshot =
-order` keeps its value when `order` is bound again, and a definition with
-steps is as pure as one without.
+binding to the end of its block. It never changes a value.
 
 ## Unneeded work may be left out
 
 A value is needed where the program's behaviour depends on it: it is passed
 to a host call, it is the program's result, or a match deciding either of
 those destructures it. A pure computation whose result is unused may be
-left out. Here `spin` never returns, and nothing reads `ignored`:
-
-```ruby
-spin : Nat -> Nat
-spin(n) -> spin(n + 1)
-
-main!(host) -> (
-  ignored = spin(0)
-  host.println!("finished")
-  host.exit!(0)
-)
-```
-
-The program may print `finished`, or may hang before it. A program must not
-rely on either. Host calls are never left out, reordered or repeated.
+left out. A program that binds a call that never returns to a name nothing
+reads, and then prints a line, may print the line or may hang before it. A
+program must not rely on either. Host calls are never left out, reordered
+or repeated.
 
 The compiler omits work only where it can prove the result is unused. A
-list read only for its first element is built only that far:
-`models(formula).first()`, over a search that returns every model, stops at
-the first. The same applies to `is_empty`, and to `find`, `any` and `all`,
-which stop at what they accept.
+list read only for its first element is built only that far, and a search
+that stops at what it accepts stops the walk that feeds it.
 
-## A constant is worked out once
+## A constant is evaluated once
 
 A definition with no parameters is a constant, and its body is evaluated at
 most once in a run, however often and wherever it is named. A table may be
-named inside the walk that reads it:
-
-```ruby
-squares : List(Nat)
-squares = List.range(1000).map(|n| n * n)
-
-total : (List(Nat), Nat) -> Nat
-total([], sum) -> sum
-total([n, *rest], sum) -> total(rest, sum + squares.get(n).ok_or(0))
-
-expect total([1, 2, 3], 0) == 14
-```
+named inside the walk that reads it.
 
 A constant the compiler can evaluate is a literal in the image. Any other
 is evaluated where it is read, if that place runs at most once, or by the
@@ -96,11 +54,10 @@ program's entry before the code that reads it
 ([Barb](machine/barb.md)).
 
 A call whose arguments are all written at the call, and which reads nothing
-from its enclosing definition, is a constant too. `Regex.compile("err.*")`
-beside the match that uses it, in a definition called for every line, is
-compiled once. So is the pattern in `find("err.*", line)`, where `find`
-compiles what it is passed. Only a closed call that returns a structure,
-such as a map, a record or a tagged value, is lifted this way.
+from its enclosing definition, is a constant too: a pattern compiled beside
+the match that uses it, in a definition called for every line, is compiled
+once. Only a closed call that returns a structure, such as a map, a record
+or a tagged value, is lifted this way.
 
 A constant is pure, so a program can observe only the time it takes, and
 whether a run that never needs it hangs on it. A constant that only some
@@ -112,9 +69,8 @@ never returns then hangs the program.
 A pure call either returns or never returns. A needed call that never
 returns hangs the program there, after every host effect written before it
 and before any written after it. Recursion that exhausts the stack is the
-target running out of memory, outside what a program means. On x86-64 Linux
-and on the 6502 the program writes `stack overflow` to standard error and
-exits with status 3. Under wasmtime the engine stops it with a trap.
+target running out of memory, outside what a program means
+([memory](machine/memory.md) says what each target does).
 
 No program is rejected for not terminating. The reasons, the measurements
 and the cost are in [totality](totality.md).
@@ -124,50 +80,26 @@ and the cost are in [totality](totality.md).
 Faun has no loops: a walk is a function calling itself, a fold, or a
 library function ([iteration](iteration.md)).
 A call whose result is its caller's result is a jump on every target, so a
-step costs a jump and millions of steps run in constant stack:
+step costs a jump and millions of steps run in constant stack.
 
-```ruby
-summed : (List(Nat), Nat) -> Nat
-summed([], total) -> total
-summed([x, *xs], total) if x > 100 then summed(xs, total)
-summed([x, *xs], total) -> summed(xs, total + x)
-```
-
-So does a call that adds to its result, with no total to carry:
-
-```ruby
-summed : List(Nat) -> Nat
-summed([]) -> 0
-summed([x, *xs]) -> x + summed(xs)
-```
-
-Where the operations on the result are all sums, all products, or all one
-bitwise operation, their order does not matter, so the compiler keeps a
-running total and jumps. `1 + 3 * steps(n)` mixes two, so each call waits
-for the next. So does a walk down a tree, `1 + size(left) + size(right)`.
-
-A walk that leaves early returns instead of calling itself again, or folds
-with `fold_until`, whose step returns `Continue(state)` or `Stop(state)`.
+So does a call that adds to its result, such as `x + summed(xs)`, with no
+total to carry. Where the operations on the result are all sums, all
+products, or all one bitwise operation, their order does not matter, so the
+compiler keeps a running total and jumps. `1 + 3 * steps(n)` mixes two, so
+each call waits for the next. So does a walk down a tree,
+`1 + size(left) + size(right)`.
 
 ## `&` and `|`
 
 On `Bool`, `&` and `|` join conditions, and evaluate their right side only
-where the left has not decided. A program may rely on that: this parity
-check terminates only because `|` skips `odd(n - 1)` at zero, since `0 - 1`
-is `0` for a `Nat`.
+where the left has not decided. A program may rely on that: a parity check
+written `even(n) -> n == 0 | odd(n - 1)` terminates only because `|` skips
+`odd(n - 1)` at zero, since `0 - 1` is `0` for a `Nat`.
 
-```ruby
-even : Nat -> Bool
-even(n) -> n == 0 | odd(n - 1)
-
-odd : Nat -> Bool
-odd(n) -> n != 0 & even(n - 1)
-```
-
-The connective is the operator, not the function. `a.or(b)` and
-`Bool.or(a, b)` are ordinary calls of the definitions in `bool.fn`, and
-evaluate both arguments first, as every call does. On any other type, `&`
-and `|` are ordinary calls of the type's `and` and `or`.
+The connective is the operator, not the function. The methods `and` and
+`or` are ordinary calls, and evaluate both arguments first, as every call
+does. On any other type, `&` and `|` are ordinary calls of the type's `and`
+and `or`.
 
 The right side of a connective may be skipped, so `?`, an effect, and a
 binding of the body's names are each rejected there. The right side sees
@@ -327,9 +259,6 @@ language where the question could not be observed.
   ([totality](totality.md)).
 - **2026-11-03:** `&` and `|` on `Bool` promise to skip their right side.
   The methods `and` and `or` became ordinary calls.
-- **2026-11-17:** a constant is evaluated once.
-- **2026-12-07:** a function that adds to its own result runs in constant
-  stack.
 
 ## Related
 

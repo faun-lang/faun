@@ -64,8 +64,8 @@ links the note that owns the reason and the recourse.
 ## Metaprogramming
 
 - No macros, no runtime reflection, and no general compile-time
-  metaprogramming. Derived members (`equals`, `cmp`, `to_str`, `hash_into`)
-  are requested by a signature with no body ([methods](forms/methods.md)).
+  metaprogramming. A derived member is requested by a signature with no
+  body ([methods](forms/methods.md)).
 
 ## Modules
 
@@ -87,4 +87,4 @@ These are open rather than rejected:
 
 - a foreign-function interface ([effects](forms/effects.md))
 - concurrency ([concurrency](concurrency.md))
-- indexed types ([indexed types](indexed-types.md))
+- indexed types ([indexed types](dependent-types.md#indexed-types))

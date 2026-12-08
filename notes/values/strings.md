@@ -7,89 +7,37 @@ note covers only how they relate to text.
 
 ## What a string is
 
-`Str` is valid UTF-8, stored as bytes behind a private wrapper:
+- **`Str` is valid UTF-8**, stored as a `List(U8)` behind a private
+  wrapper (`str.fn`). No other module can name the wrapper, so every `Str`
+  came from a literal or from a method that kept it valid.
+- **Bytes become text** through `Str.from_utf8`, which returns
+  `Err(InvalidUtf8)` for ill-formed input, or `Str.from_ascii`. Text
+  becomes bytes through `to_utf8`.
+- **Matching and splitting compare bytes.** That is sound for text: no
+  byte that continues a character equals one that begins a character, so a
+  match never starts inside one.
+- **`Str` has no positional indexing or slicing.** `len` counts bytes, and
+  `pad_start` and `pad_end` count Unicode scalars.
+- **`cmp` is byte order.** The first differing byte decides, and a string
+  comes before every string that extends it. On UTF-8 that is Unicode
+  scalar order. It is not a collation, so `"Zebra" < "apple"` and
+  `"10" < "9"`.
+- **A string in a pattern** is an equality test. It never covers a type,
+  so clauses over strings end in a catch-all.
 
-```ruby ignore
-Str : List(U8).(
-  # The number of bytes, which for text beyond ASCII is more than the
-  # number of characters.
-  len : Str -> Nat
-  len(Str(bytes)) -> bytes.len()
-)
-```
+## Splices and `to_str`
 
-(Excerpt from `str.fn`.) No other module can name the wrapper, so every
-`Str` came from a literal or from a method that kept it valid. Bytes become
-text through `Str.from_utf8`, which returns `Err(InvalidUtf8)` for
-ill-formed input, or `Str.from_ascii`. Text becomes bytes through
-`to_utf8`.
-
-Matching and splitting compare bytes. That is sound for text: no byte that
-continues a character equals one that begins a character, so a match never
-starts inside one. `Str` has no positional indexing or slicing. `len`
-counts bytes, and `pad_start` and `pad_end` count Unicode scalars.
-
-```ruby
-expect "é".len() == 2 & "🦌".len() == 4
-expect "é".pad_start(3) == "  é"
-expect Str.from_utf8([0xc3]) == Err(InvalidUtf8)
-expect Str.from_utf8([0xc3, 0xa9]) == Ok("é")
-expect "a,b,,c".split(",").join("-") == "a-b--c"
-```
-
-`cmp` is byte order: the first differing byte decides, and a string comes
-before every string that extends it. On UTF-8 that is Unicode scalar order.
-It is not a collation, so `"Zebra" < "apple"` and `"10" < "9"`. `hash_into`
-writes the bytes, so a `Str` is a `Map` key.
-
-## Literals and splices
-
-A literal is written in double quotes and may span lines, and its line
-breaks are part of the text. The escapes are `\n`, `\r`, `\t`, `\0`, `\\`,
-`\"`, `\'`, `\$`, and `\u{...}`, which writes any scalar by its one to six
-hexadecimal digits, as Rust does.
-
-`${value}` splices a value's text into the string: a `Str` unchanged, and
-any other value by its `to_str`. A width pads the spliced text with spaces:
+`${value}` in a literal splices a value's text into the string: a `Str`
+unchanged, and any other value by its `to_str`. A value whose type has no
+`to_str` cannot be spliced. A width pads the spliced text with spaces:
 `${value:<12}` is that text's `pad_end(12)`, and `${value:>7}` its
-`pad_start(7)`. The width is a numeral, and text already that wide is
-unchanged.
+`pad_start(7)`. `\$` escapes a `${`.
 
-```ruby
-Celsius : Int.(
-  to_str : Celsius -> Str
-  to_str(Celsius(degrees)) -> "${degrees}°C"
-)
-
-expect "${1 + 2} and ${True}" == "3 and True"
-expect "${Celsius(-4)}" == "-4°C"
-expect "[${"ab":<4}|${7:>3}]" == "[ab  |  7]"
-expect "${1234.5678.to_fixed(2):>9}" == "  1234.57"
-expect "\u{1F98C}" == "🦌" & "\${x}".len() == 4
-expect "${"ab"}" == "ab" & "ab".to_str() == "\"ab\""
-expect "${["a", "b, c"]}" == "[\"a\", \"b, c\"]"
-```
-
-`Bool`, the numbers, `Str` and `List` have `to_str`. A closed record, a
-tuple and a closed tag row have one without declaring it, and a declared
-type derives the structural one by writing its signature alone. A value
-whose type has none cannot be spliced.
-
-A `Str`'s `to_str` writes it as a literal would: in double quotes, with
-`"`, `\`, a `$` that opens `${`, and control characters escaped. So a
-string among a list's elements, a tuple's members or a tag's fields reads
-as one string. A generic definition that splices a value it was passed
-also shows a `Str` as its text, and `x.to_str()` gives the literal.
-
-A string in a pattern is an equality test. It never covers a type, so
-clauses over strings end in a catch-all:
-
-```ruby
-verb : Str -> Nat
-verb("get") -> 1
-verb("put") -> 2
-verb(_) -> 0
-```
+A `Str`'s `to_str` writes it as a literal would, in double quotes with its
+escapes. So a string among a list's elements, a tuple's members or a tag's
+fields reads as one string: `"${["a", "b, c"]}"` is `["a", "b, c"]`. A
+generic definition that splices a value it was passed also shows a `Str` as
+its text, and `x.to_str()` gives the literal.
 
 ## Text and bytes
 
@@ -99,19 +47,10 @@ and write bytes. `read_to_str!` is the one read that validates, with
 its input as `List(U8)`, so a program that hashes or decodes it pays for no
 check, and one that needs text calls `Str.from_utf8`.
 
-A character literal is a numeral, its scalar value, and may be written by
-number, `'\u{e9}'`. At a `U8` it must be ASCII, below 128, so `'a'` equals
-the byte in `"a"`. Any other character is more than one byte in UTF-8, so
-it is rejected there:
-
-```
-error: `'é'` is not one byte in UTF-8, so it cannot be a `U8`
-  = note: `'é'` is 2 bytes in UTF-8: `[0xc3, 0xa9]`
-  = help: write `0xe9` for the byte 233, or `"é".to_utf8()` for its encoding
-```
-
-At `Nat`, `Int` and the wider words it is its scalar value: `'é'` at a `U32`
-is 233.
+A character literal is a numeral, its scalar value. At a `U8` it must be
+ASCII, below 128, so `'a'` equals the byte in `"a"`. Any other character is
+more than one byte in UTF-8, so it is rejected there. At `Nat`, `Int` and
+the wider words it is its scalar value: `'é'` at a `U32` is 233.
 
 ## Rationale
 
