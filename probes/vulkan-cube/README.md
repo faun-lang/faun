@@ -52,23 +52,46 @@ Windows build are not verified. Faun has no native Windows target.
 
 ## GPU-driven grid
 
-`GridFrame.cull` sends nine bytes: clear color, candidate count and animation
-phase, with a format header. The compute shader compacts visible IDs into a
-storage buffer and writes the indirect draw arguments. The render pass reads
-both buffers without a CPU readback in between. The runner allocates the GPU
-buffers once and asks SDL to cycle their backing storage if a submission still
-uses it. The final captured image is read back only for verification.
+The grid describes which pass produces an indirect result and which pass
+consumes it. The names are local to the frame, not GPU resource handles:
+
+```faun
+visible = Indirect.named(0)
+plan = Plan.build(clear, [
+  Pass.cull(visible, {candidates: 53, phase: tick}),
+  Pass.draw_indirect(visible),
+])?
+plan.submit!(output)
+```
+
+The Faun planner checks order and rejects missing or duplicate names before
+writing anything. It turns names into dense slots. The adapter validates the
+packet again and maps each slot to a separate pair of reusable GPU buffers.
+The compute shader writes visible IDs and draw arguments; the render pass
+reads both without a CPU readback or wait between passes. Consecutive draws
+share a render pass. A compute pass between draws ends the render pass; the
+next one loads its attachments rather than clearing them again.
 
 ```sh
 FAUN=/path/to/faun ./run.sh grid --offscreen /tmp/grid.bmp
 python3 check_grid.py /tmp/grid.bmp
+FAUN=/path/to/faun ./run.sh grid-pair --window /tmp/pair.bmp
+python3 check_grid.py /tmp/pair.bmp pair
 ```
 
-This checks all 64 cell centers against the expected visibility. The grid is
-one built-in pipeline, not a general command graph, and imports no pointers
-into Faun. The pipeline's compute-to-draw dependency is expressed by the
-native adapter. Supporting arbitrary GPU work next means exposing that
-dependency through typed buffers and pass arguments.
+The first grid checks all 64 cells and expects 26 visible. The second runs two
+complementary culls into separate slots before drawing either one, then draws
+them in reverse order and checks that all 53 candidates appear. A slot cannot
+accidentally refer back to the previous frame's results: each frame declares
+its own producers.
+
+This is a small ordered API, not a general render graph. There is one
+built-in compute pipeline, one writer per named result, and fixed budgets of
+four outputs and sixteen passes. No pointers or lifetimes are added to Faun.
+Long-lived handles, arbitrary shader access, readback custody and device-loss
+recovery remain adapter/API work; runtime GPU completion is not inferred from
+the plan. Interleaving compute and render forces attachment store/load, so
+a plan that is correct is not necessarily cheap on a tiled GPU.
 
 ## CPU packing
 
@@ -77,11 +100,11 @@ packing and writing with a C implementation. It checks byte equality first.
 Nine interleaved runs of 50,000 frames, output to `/dev/null`, yielded these
 median microseconds per frame on the test machine:
 
-| Draws | Original Faun | One-pass Faun | C |
-| ---: | ---: | ---: | ---: |
-| 2 | 0.24 | 0.14 | 0.09 |
-| 16 | 1.33 | 0.41 | 0.14 |
-| 64 | 5.00 | 1.35 | 0.28 |
+| Draws | Original Faun | One-pass Faun |    C |
+| ----: | ------------: | ------------: | ---: |
+|     2 |          0.24 |          0.14 | 0.09 |
+|    16 |          1.33 |          0.41 | 0.14 |
+|    64 |          5.00 |          1.35 | 0.28 |
 
 The original encoder reversed the draw list and flattened several temporary
 lists per draw. One prepend per draw produces the same bytes. The C baseline
