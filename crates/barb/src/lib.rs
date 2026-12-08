@@ -188,9 +188,11 @@ pub mod test_support {
     /// there is one, said in a line.
     ///
     /// A parameter held to `target`'s longest list is a length the solver
-    /// caps there, whatever a call is said to pass. A definition with no
-    /// body, or answered as an arithmetic operation, has bounds of its own
-    /// and is not checked.
+    /// caps there, whatever a call is said to pass. A call said to pass no
+    /// greatest value is not checked: an entry also holds what a value's
+    /// type bounds, such as a `U16`'s field. Nor is a definition with no
+    /// body, or answered as an arithmetic operation, which has bounds of its
+    /// own.
     #[must_use]
     pub fn unheld_call(optimized: &Optimized, target: &Target) -> Option<String> {
         let (program, facts) = (optimized.program(), optimized.facts());
@@ -213,7 +215,7 @@ pub mod test_support {
                     _ => (passed, held),
                 })
                 .enumerate()
-                .find(|(_, (passed, held))| !passed.within(*held))?;
+                .find(|(_, (passed, held))| passed.high.is_some() && !passed.within(*held))?;
             let name = program.name(program.function(callee).name);
             Some(format!(
                 "{name} is passed {passed:?} as parameter {at}, which holds {held:?}"
