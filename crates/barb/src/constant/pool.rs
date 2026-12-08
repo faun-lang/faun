@@ -125,6 +125,7 @@ mod tests {
             name: Symbol::at(0),
             display: crate::model::TypeDisplay::Declaration,
             definition: TypeDefinition::Defined(Range::of(0, 2)),
+            replaced: crate::Replaced::Unexamined,
         });
         let mut ctors = Pool::default();
         // Successor first, empty constructor last. Names are opaque to the codec.

@@ -93,31 +93,33 @@ fn lowered(program: Program, target: &Target) -> Optimized {
 ///    anything is recognized. Float operations are then recognized by
 ///    their code.
 /// 3. Elements swapped in a list read and replaced where they lie.
-/// 4. Forward list construction.
-/// 5. Descent over natural numbers.
-/// 6. Closed calls lifted to constants of their own.
-/// 7. Constants: each taking nothing and doing work is folded, left where
+/// 4. Which list types the program replaces an element of: found before
+///    any pass below writes a replace of its own.
+/// 5. Forward list construction.
+/// 6. Descent over natural numbers.
+/// 7. Closed calls lifted to constants of their own.
+/// 8. Constants: each taking nothing and doing work is folded, left where
 ///    it runs at most once, or evaluated once in the entry and passed down.
-/// 8. Helper inlining with arithmetic identities.
-/// 9. Producer/consumer fusion.
-/// 10. First-element demand specialization.
-/// 11. List walks expressed through functional replacements.
-/// 12. Bindings a match's answer waits behind sunk into the arms of the
+/// 9. Helper inlining with arithmetic identities.
+/// 10. Producer/consumer fusion.
+/// 11. First-element demand specialization.
+/// 12. List walks expressed through functional replacements.
+/// 13. Bindings a match's answer waits behind sunk into the arms of the
 ///     match taking it apart.
-/// 13. Simplification, including constant evaluation and identities.
-/// 14. Lists built from nothing and put after another built at its end.
-/// 15. Lists read only by position and length never built.
-/// 16. Constructions passed only to a definition that takes them apart
+/// 14. Simplification, including constant evaluation and identities.
+/// 15. Lists built from nothing and put after another built at its end.
+/// 16. Lists read only by position and length never built.
+/// 17. Constructions passed only to a definition that takes them apart
 ///     passed as their fields.
-/// 17. Specialization for known arguments, resimplifying changed
+/// 18. Specialization for known arguments, resimplifying changed
 ///     definitions.
-/// 18. Parameters nothing reads passed the caller's own in place of what
+/// 19. Parameters nothing reads passed the caller's own in place of what
 ///     was evaluated for them.
-/// 19. Reachability sweep.
-/// 20. Runs a walk copies from a list onto an accumulator counted as
+/// 20. Reachability sweep.
+/// 21. Runs a walk copies from a list onto an accumulator counted as
 ///     parts of the list, with a sweep of the walks that replaces.
-/// 21. Accumulators returned only reversed built forwards.
-/// 22. Effect-safe cleanup.
+/// 22. Accumulators returned only reversed built forwards.
+/// 23. Effect-safe cleanup.
 ///
 /// Recognized induction equations are left intact. Cleanup removes aliases
 /// and unused pure bindings while preserving observable calls. Inlining and
@@ -133,6 +135,7 @@ pub(crate) fn schedule(program: &mut Program) {
     super::canonical(program);
     super::floats::recognise(program);
     super::swap::swaps(program);
+    super::replaced::mark(program);
     super::forward::forward(program);
     super::descent::descend(program);
     super::lift::lift(program);

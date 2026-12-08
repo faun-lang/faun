@@ -339,6 +339,12 @@ impl Program {
         self.functions.as_slice()
     }
 
+    /// IDs follow the order of [`Self::types`].
+    #[must_use]
+    pub fn type_ids(&self) -> impl DoubleEndedIterator<Item = TypeId> + ExactSizeIterator + use<> {
+        self.types.ids()
+    }
+
     /// IDs follow the order of [`Self::functions`].
     #[must_use]
     pub fn function_ids(
@@ -380,6 +386,7 @@ impl Program {
             name,
             display,
             definition: TypeDefinition::Declared,
+            replaced: super::replaced::Replaced::Unexamined,
         })
     }
 
@@ -611,6 +618,7 @@ impl Program {
         let Type { name, display, .. } = self.types[of];
         let name = format!("{}{suffix}", self.name(name));
         let id = self.declare_type_with_display(&name, display);
+        self.types[id].replaced = self.types[of].replaced;
         let ctors: Vec<(String, NamedFields)> = self
             .ctors(of)
             .iter()

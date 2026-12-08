@@ -196,9 +196,16 @@ pub struct Facts {
     trees: Vec<super::TreeRole>,
     comparisons: Vec<Option<super::FloatComparison>>,
     pure: Vec<bool>,
+    replaced: Vec<super::Replaced>,
 }
 
 impl Facts {
+    /// Whether the program, as written, replaces an element of `ty`.
+    #[must_use]
+    pub fn replaced(&self, ty: TypeId) -> super::Replaced {
+        self.replaced.get(ty.index()).copied().unwrap_or_default()
+    }
+
     /// Whether the function reaches no observable bodyless call.
     #[must_use]
     pub fn pure(&self, id: FnId) -> bool {
@@ -353,6 +360,7 @@ pub(super) fn analyze(
     let pure = super::calls::pure(program, &recognised);
     let comparisons = super::float_compare::analyze(program, &recognised.operations);
     let trees = super::tree::analyze(program, &recognised);
+    let replaced = program.types().iter().map(|ty| ty.replaced).collect();
     Facts {
         recognised,
         ranges,
@@ -360,5 +368,6 @@ pub(super) fn analyze(
         trees,
         comparisons,
         pure,
+        replaced,
     }
 }

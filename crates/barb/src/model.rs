@@ -71,6 +71,7 @@ pub struct Type {
     /// as a separate declaration.
     pub(super) display: TypeDisplay,
     pub(super) definition: TypeDefinition,
+    pub(super) replaced: super::replaced::Replaced,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
