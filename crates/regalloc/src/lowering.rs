@@ -190,6 +190,24 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
         is_last && is_condition && self.uses.reads(result) == 1
     }
 
+    /// Whether `result`, which the instruction at `points` writes, is read
+    /// only as the condition of a select that comes next.
+    #[must_use]
+    pub fn is_select_only_result(&self, points: &InstPoints, result: VReg) -> bool {
+        let block = self.selected.blocks[self.liveness.block_at(points.late)];
+        let order = &self.selected.order[block.instructions.range()];
+        let next = order
+            .iter()
+            .position(|&instruction| instruction == points.instruction)
+            .and_then(|at| order.get(at + 1));
+        let is_condition = next.is_some_and(|&next| {
+            let inst = self.selected.instructions[next];
+            inst.opcode == Opcode::Select
+                && self.selected.operands[inst.operands.range()][0] == result
+        });
+        is_condition && self.uses.reads(result) == 1
+    }
+
     /// The moves before an instruction: the transitions at its early point
     /// and each operand into the place the instruction reads it from.
     ///
