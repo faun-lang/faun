@@ -40,6 +40,8 @@ pub(super) fn simplify(source: &Program, lowered_for: Option<u16>) -> Program {
         word: lowered_for.map_or_else(|| source.word(), super::WordWidth::new),
         uses: source.use_counts(),
         implied: guarded::implied(source),
+        small: vec![None; source.values_count()],
+        sums: vec![None; source.values_count()],
     };
     rewrite::rebuild(source, &mut pass)
 }
@@ -58,6 +60,11 @@ struct Simplify {
     /// An enclosing branch can prove a subtraction never saturates. See
     /// [`guarded`].
     implied: guarded::Guarded,
+    /// The bounded number each natural is written as a conversion of, where
+    /// this pass narrowed it.
+    small: Vec<Option<ValueId>>,
+    /// Each natural this pass wrote as a natural plus a bounded number.
+    sums: Vec<Option<arithmetic::NaturalSum>>,
 }
 
 #[derive(Clone, Copy)]
@@ -250,6 +257,7 @@ impl rewrite::Pass for Simplify {
                     .is_some_and(|by| shifting(rebuild, b, Direction::Up, left, by, results[0]))
                     || self.moved(rebuild, b, Binary::ShiftUp, left, right, results[0])
                     || self.moved(rebuild, b, Binary::ShiftUp, right, left, results[0])
+                    || self.narrowed_product(rebuild, b, left, right, results[0])
             }
             Op::Binary {
                 op: Binary::Div,

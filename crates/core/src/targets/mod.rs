@@ -235,7 +235,7 @@ fn runtime_config(target: &(impl Target + ?Sized)) -> crate::ir::natural::Config
 }
 
 /// The passes [`Target::prepare`] runs, in order.
-pub const PREPARATION_PASSES: [&str; 17] = [
+pub const PREPARATION_PASSES: [&str; 18] = [
     "shifts",
     "split",
     "fit",
@@ -252,6 +252,7 @@ pub const PREPARATION_PASSES: [&str; 17] = [
     "final-prune",
     "remainders",
     "steady",
+    "counters",
     "rotate",
 ];
 
@@ -261,7 +262,7 @@ fn prepare_watching<T: Target + ?Sized>(
     watch: Watch<'_>,
 ) -> Result<Program, String> {
     let [_, _, _, _, _, _, legal, products, digits, ..] = PREPARATION_PASSES;
-    let [.., remainders, steady, rotate] = PREPARATION_PASSES;
+    let [.., remainders, steady, counters, rotate] = PREPARATION_PASSES;
     let program = &fitted(target, program, watch)?;
     let mut prepared = crate::ir::legalize(program, runtime_config(target))?;
     // Known word constants need the target width even without layout-dependent
@@ -293,6 +294,15 @@ fn prepare_watching<T: Target + ?Sized>(
     watch(remainders, &prepared);
     let prepared = crate::ir::steady(&prepared);
     watch(steady, &prepared);
+    // A 16-bit machine decrements a count and tests it for zero in fewer
+    // cycles than it compares two words: the NES `touch` kernel ran 11%
+    // more cycles with one counter.
+    let prepared = if target.word() >= 32 {
+        crate::ir::counters(&prepared)
+    } else {
+        prepared
+    };
+    watch(counters, &prepared);
     let prepared = crate::ir::rotate(&prepared);
     watch(rotate, &prepared);
     crate::ir::validate(&prepared).map_err(|error| format!("after rotating loops: {error}"))?;
@@ -302,7 +312,7 @@ fn prepare_watching<T: Target + ?Sized>(
 
 /// The machine tier's schedule run again over a legalized `program`.
 fn optimized<T: Target + ?Sized>(target: &T, program: &Program, watch: Watch<'_>) -> Program {
-    let [.., fronts, simplify, common, merge, prune, _, _, _] = PREPARATION_PASSES;
+    let [.., fronts, simplify, common, merge, prune, _, _, _, _] = PREPARATION_PASSES;
     // Legalizing tests a natural's tag for each operation on it, so a sum and
     // the release of what it consumed test one tag twice.
     let merging = crate::ir::Merging {

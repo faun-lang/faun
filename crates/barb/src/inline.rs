@@ -32,6 +32,10 @@ pub(super) struct Inlining {
     /// The definitions a call of is never expanded, which keeps every
     /// expansion finite.
     breakers: Vec<bool>,
+    /// The definitions called from one place only, in a breaker they call
+    /// back, which is never copied: expanding that call moves the definition
+    /// there, so it is expanded once whatever it costs.
+    moved: Vec<bool>,
     costs: Vec<usize>,
     limits: InlineLimits,
     function_left: usize,
@@ -47,8 +51,10 @@ impl Inlining {
         {
             return None;
         }
+        let breakers = super::calls::breakers(program);
         Some(Self {
-            breakers: super::calls::breakers(program),
+            moved: moved(program, &breakers),
+            breakers,
             costs: program
                 .functions()
                 .iter()
@@ -67,6 +73,10 @@ impl Inlining {
     /// A permitted expansion, charged before the rewriter copies its body.
     /// The caller protects recognized arithmetic definitions separately.
     pub(super) fn callee(&mut self, program: &Program, called: FnId, depth: usize) -> Option<Body> {
+        if self.moved[called.index()] && depth < self.limits.max_depth {
+            self.moved[called.index()] = false;
+            return program.function(called).body();
+        }
         let cost = self.costs[called.index()];
         if depth >= self.limits.max_depth
             || cost > self.limits.max_callee
@@ -81,6 +91,47 @@ impl Inlining {
         self.total_left -= cost;
         Some(body)
     }
+}
+
+/// Each definition called from exactly one place, which is in a breaker
+/// that the definition calls back: the two are one loop, once joined.
+fn moved(program: &Program, breakers: &[bool]) -> Vec<bool> {
+    let calls = super::calls::graph(program);
+    let mut sites = vec![0usize; calls.len()];
+    let mut caller = vec![None; calls.len()];
+    for (at, called) in calls.iter().enumerate() {
+        for callee in called {
+            sites[callee.index()] += 1;
+            caller[callee.index()] = Some(FnId::at(at));
+        }
+    }
+    (0..calls.len())
+        .map(|at| {
+            sites[at] == 1
+                && !breakers[at]
+                && caller[at].is_some_and(|from| {
+                    breakers[from.index()] && reaches(&calls, FnId::at(at), from)
+                })
+        })
+        .collect()
+}
+
+/// Whether a call from `from`, through any number of calls, reaches `to`.
+fn reaches(calls: &[Vec<FnId>], from: FnId, to: FnId) -> bool {
+    let mut seen = vec![false; calls.len()];
+    let mut pending = vec![from];
+    while let Some(at) = pending.pop() {
+        for &callee in &calls[at.index()] {
+            if callee == to {
+                return true;
+            }
+            if !seen[callee.index()] {
+                seen[callee.index()] = true;
+                pending.push(callee);
+            }
+        }
+    }
+    false
 }
 
 // Count expressions, bindings, argument slots and arms which copying a body

@@ -446,3 +446,32 @@ fn tagged_result_destructured_at_once_is_not_built() {
     assert_eq!(cost.printed(), "15207");
     assert_eq!(cost.allocations(), 0, "{cost:?}");
 }
+
+/// Each step joins a separator and a piece to a text nothing else holds,
+/// which has room after it but where it grows.
+#[test]
+fn piece_joined_to_text_with_room_is_written_in_place() {
+    let cost = StepCost::of(
+        "
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> List.range(input.stdin.len()).map(|i| \"${i % 10}\").join(\",\")
+        ",
+    );
+    assert!(cost.calls_to("seq.after") < STEPS / 10, "{cost:?}");
+}
+
+/// A list of strings holds claims to them, which the routine for room
+/// after it takes for each joined.
+#[test]
+fn list_of_strings_joined_asks_for_room_each_step() {
+    let cost = StepCost::of(
+        "
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          words = List.range(input.stdin.len()).map(|i| [\"${i % 10}\"])
+          words.fold([], |all, word| all.concat(word)).join(\",\")
+        )
+        ",
+    );
+    assert!(cost.calls_to("seq.after") >= STEPS, "{cost:?}");
+}
