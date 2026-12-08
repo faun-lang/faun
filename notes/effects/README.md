@@ -280,9 +280,10 @@ checked.
 
 ## Startup values and standard streams
 
-The arguments, `exit!`, the three standard streams, printing and the
-runners are built on every target with an operating system and on sim65.
-The environment, buffering, terminals and the exit split are not built.
+The arguments, `exit!`, the three standard streams, printing, the runners
+and a reader of lines are built on every target with an operating system
+and on sim65. The environment, buffering, terminals and the exit split are
+not built.
 
 - **A startup value is read from `Host` as a field is.** The target
   produces one only if the program reads it, so an extra one costs nothing.
@@ -348,6 +349,25 @@ program that writes.
 The cost is that a program that discards its write results keeps running
 after its reader is gone, until its loop ends. A warning for a discarded
 write `Result` would catch it.
+
+### Why is a reader a value?
+
+A reader holds a stream, the bytes read from it and not yet returned, and
+whether it has ended. Each read returns the reader to read on from, so the
+program passes it along as it passes any state. Nothing is buffered in the
+host and nothing is global, and taking three lines asks for as many reads
+as those lines need, usually one.
+
+A line's end is searched for in the bytes not yet returned, and a chunk of
+64 KiB is read onto them only where none is there. So each byte is searched
+once, a line is a view of the chunk it lies in, and only a line a read cut
+in two is copied, once, when the next chunk is read onto it.
+
+An older reader still holds what it held. Reading it again returns those
+bytes again, and then what follows in the stream, which the system's
+position has moved past. A reader of a file is a resource by containment,
+so the compiler rejects that. Standard input is not a resource, so a
+reader of it is not one either.
 
 ### Why does the host not buffer?
 
