@@ -963,6 +963,102 @@ fn builds_tree_carried_unchanged_by_a_loop_in_a_region() {
     }
 }
 
+/// `made(n)`: a perfect tree `n` deep, each leaf a cell with no fields, so
+/// a region holds its nodes without a tag. `nodes(tree)`: how many cells
+/// it has, leaves among them.
+fn define_bare_tree(source: &mut Program) -> (FunctionId, FunctionId) {
+    let made = source.declare("made", &[Class::Word], &[Class::Cell]);
+    let nodes = source.declare("nodes", &[Class::Cell], &[Class::Word]);
+    define_bare_builder(source, made);
+    define_node_count(source, nodes);
+    (made, nodes)
+}
+
+fn define_bare_builder(source: &mut Program, made: FunctionId) {
+    source.define(made, |b, args| {
+        let zero = b.constant(Class::Word, 0);
+        let done = b.compare(Relation::Equal, args[0], zero);
+        let tree = b.if_(
+            done,
+            &[Class::Cell],
+            |b| {
+                let none = b.shape(&[]);
+                let leaf = b.cell(0, none, &[]);
+                b.yield_(&[leaf]);
+            },
+            |b| {
+                let one = b.constant(Class::Word, 1);
+                let less = b.binary(Binary::Sub, args[0], one);
+                let left = b.call_one(made, &[less]);
+                let right = b.call_one(made, &[less]);
+                let node = b.shape(&[Class::Cell, Class::Cell]);
+                let tree = b.cell(1, node, &[left, right]);
+                b.yield_(&[tree]);
+            },
+        )[0];
+        b.ret(&[tree]);
+    });
+}
+
+fn define_node_count(source: &mut Program, nodes: FunctionId) {
+    source.define(nodes, |b, args| {
+        let tag = b.cell_tag(args[0]);
+        let zero = b.constant(Class::Word, 0);
+        let leaf = b.compare(Relation::Equal, tag, zero);
+        let count = b.if_(
+            leaf,
+            &[Class::Word],
+            |b| {
+                let one = b.constant(Class::Word, 1);
+                b.yield_(&[one]);
+            },
+            |b| {
+                let node = b.shape(&[Class::Cell, Class::Cell]);
+                let left = b.cell_field(Class::Cell, node, args[0], 0);
+                let right = b.cell_field(Class::Cell, node, args[0], 1);
+                let left = b.call_one(nodes, &[left]);
+                let right = b.call_one(nodes, &[right]);
+                let one = b.constant(Class::Word, 1);
+                let below = b.binary(Binary::Add, left, right);
+                let count = b.binary(Binary::Add, below, one);
+                b.yield_(&[count]);
+            },
+        )[0];
+        b.ret(&[count]);
+    });
+}
+
+/// A tree of 511 nodes takes chunks of a 32-bit word as of a 64-bit one,
+/// with a tag in each node or none. The 6502's word builds counted cells.
+#[test]
+fn builds_tree_of_several_chunks_in_a_region_whatever_the_word() {
+    for (word_bits, in_a_region) in [(16, false), (32, true), (64, true)] {
+        for tagged in [true, false] {
+            let (mut source, main) = Program::new("main");
+            let (made, read) = if tagged {
+                define_tree(&mut source)
+            } else {
+                define_bare_tree(&mut source)
+            };
+            source.define(main, |b, _| {
+                let depth = b.constant(Class::Word, 9);
+                let tree = b.call_one(made, &[depth]);
+                let total = b.call_one(read, &[tree]);
+                b.ret(&[total]);
+            });
+            let config = Config {
+                word_bits,
+                ..GROWING_HEAP
+            };
+            let legalized = legalize(&source, config).unwrap();
+            assert_eq!(builds_in_a_region(&legalized), in_a_region, "{word_bits}");
+            let evaluation = run(&legalized, main, &[], word_bits);
+            let total: u32 = if tagged { 7 * 512 } else { 1023 };
+            assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(total)]);
+        }
+    }
+}
+
 /// A second holder of a root would release its chunks a second time.
 #[test]
 fn builds_claimed_tree_in_cells() {

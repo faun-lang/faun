@@ -108,7 +108,8 @@ fn prepare_pass<'a>(
         remaining.as_deref(),
     );
     let constants = constants(source, output, config)?;
-    let chunks = (!plan.constructors.is_empty()).then(|| Chunks::append(output, &library, &plan));
+    let chunks = (!plan.constructors.is_empty())
+        .then(|| Chunks::append(output, &library, &plan, config.word_bits));
     let reserved = super::reserved::reserved(source, &|shape| shapes.plain(shape));
     Ok(Pass {
         unique: super::uniqueness::unique(source, &owned, &|shape| shapes.plain(shape)),
