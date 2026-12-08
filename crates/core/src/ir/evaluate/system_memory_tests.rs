@@ -53,3 +53,47 @@ fn reads_zeros_from_a_mapping_until_it_is_unmapped() {
 fn rejects_an_unmap_of_more_than_the_mapping() {
     assert_eq!(run(&read_mapped(Some(8192))), Err(Error::InvalidMemory));
 }
+
+/// What has been done to the page of a reservation that is read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Reserved,
+    Committed,
+    Decommitted,
+}
+
+fn read_reserved(page: Page) -> ir::Program {
+    let (mut program, main) = ir::Program::new("main");
+    let (address, word) = (Class::Address, Class::Word);
+    let reserve = program.external("reserve", &[word], Returns::Values(&[address]));
+    let commit = program.external("commit", &[address, word], Returns::Values(&[word]));
+    let decommit = program.external("decommit", &[address, word], Returns::Values(&[]));
+    program.define(main, |b, _| {
+        let bytes = b.constant(word, 1 << 20);
+        let at = b.call_one(reserve, &[bytes]);
+        let one = b.constant(word, 4096);
+        if page != Page::Reserved {
+            b.call(commit, &[at, one]);
+        }
+        if page == Page::Decommitted {
+            b.call(decommit, &[at, one]);
+        }
+        let read = b.load(Width::Word, at, Offset::Bytes(4088));
+        b.ret(&[read]);
+    });
+    program
+}
+
+#[test]
+fn reads_a_reserved_page_only_while_it_is_committed() {
+    let zero = Ok(vec![BigUint::from(0u8)]);
+    assert_eq!(run(&read_reserved(Page::Committed)), zero);
+    assert_eq!(
+        run(&read_reserved(Page::Reserved)),
+        Err(Error::InvalidMemory)
+    );
+    assert_eq!(
+        run(&read_reserved(Page::Decommitted)),
+        Err(Error::InvalidMemory)
+    );
+}

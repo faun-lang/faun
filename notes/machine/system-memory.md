@@ -17,23 +17,32 @@ laid out and counted is in [memory](memory.md).
 - **`set_heap_end(at)`** moves the end of the heap, which grows up from
   where the image ends, and returns where it ends now. Where the system
   cannot move it, that is where it ended before. Zero only asks.
+- **`reserve(bytes)`** returns a range of addresses of its own, whole
+  pages, anywhere, that nothing may read or write yet.
+- **`commit(at, bytes)`** lets whole pages of a reservation be read and
+  written, and returns zero, or another word where the system has not the
+  memory.
+- **`decommit(at, bytes)`** gives committed pages back and keeps their
+  addresses reserved.
 
-Every byte these routines add is zero, so the runtime never fills a fresh
-block with zeros. `map` and `remap` fail as `grow` does, with an address
+Every byte these routines add or commit is zero, so the runtime never
+fills a fresh block with zeros. `map`, `remap` and `reserve` fail as `grow` does, with an address
 too near the top of memory for any block to fit above it. A target that
 cannot do a routine at all does not provide it, and the runtime does
 without it.
 
 The reference interpreter does each strictly: a mapping lies a page apart
 from the next, it always moves when it grows, and an address read after an
-unmap or a move is an error. So a runtime that keeps a stale address fails
+unmap or a move, or in a reserved page not committed, is an error. So a runtime that keeps a stale address fails
 the fuzzer's comparison.
 
 ## Each target
 
 - **x86-64 Linux:** `mmap`, `munmap`, `mremap` with `MREMAP_MAYMOVE`, and
   `brk`. Each but `mremap` is the system call itself, with its arguments
-  where the kernel reads them.
+  where the kernel reads them. `reserve` is `mmap` with no access and
+  `MAP_NORESERVE`, `commit` is `mprotect`, and `decommit` maps the pages
+  afresh as reserved, which drops them and their charge in one call.
 - **AArch64 macOS:** `mmap` and `munmap`, to come. There is no `mremap`, and moving
   pages needs `mach_vm_remap`, a Mach message. `remap` will grow in place
   where an `mmap` at the address past the mapping is given that address.
