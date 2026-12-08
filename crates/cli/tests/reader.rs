@@ -1,8 +1,8 @@
-//! Reading standard input a line at a time through a reader: lines as
-//! `Str.lines` parts text, wherever the reads cut them.
+//! Reading standard input a line at a time through a reader, and whole: lines
+//! as `Str.lines` parts text, wherever the reads cut them.
 mod support;
 
-use support::{Exited, Package, run_file};
+use support::{Exited, Package, run_counting_calls, run_file};
 
 /// Each line, between `|`s, and then how many there were.
 const LINES: &str = r#"import std.host {Host, Reader}
@@ -60,4 +60,28 @@ fn lines_span_reads() {
     assert!(text.len() > 3 * 65536);
     let Exited { status, written } = run_file(&package.entry(), text.as_bytes());
     assert_eq!((status, written), (0, expected(&text)));
+}
+
+/// Whole input from a file that says its size is read in two reads: one
+/// for all of it and a byte more, and one that finds the end.
+#[test]
+fn whole_input_reads_twice() {
+    let package = Package::new(
+        "whole-input",
+        "import std.host {Host}
+
+         main! : Host => []
+         main!(host) -> (
+           read = host.stdin.read_to_end!()
+           host.println!(\"${read.map_ok(|bytes| bytes.len())}\")
+           host.exit!(0)
+         )",
+    );
+    let input = vec![b'x'; 200_000];
+    let called = run_counting_calls(&package.entry(), &input);
+    assert_eq!(
+        (called.status, called.written.as_str()),
+        (0, "Ok(200000)\n")
+    );
+    assert_eq!(called.calls_to("read!"), 2);
 }
