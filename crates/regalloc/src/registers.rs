@@ -12,6 +12,8 @@
 #[cfg(test)]
 mod banks_tests;
 mod distance;
+#[cfg(test)]
+mod random_tests;
 mod spills;
 mod written;
 
