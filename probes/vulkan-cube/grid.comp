@@ -1,0 +1,28 @@
+#version 450
+
+layout(local_size_x = 64) in;
+layout(set = 1, binding = 0, std430) writeonly buffer Visible { uint ids[]; } visible;
+layout(set = 1, binding = 1, std430) writeonly buffer Indirect { uint words[]; } indirect;
+layout(set = 2, binding = 0, std140) uniform Job { uvec4 values; } job;
+
+shared uint visible_count;
+
+void main() {
+    uint id = gl_LocalInvocationIndex;
+    if (id == 0u) visible_count = 0u;
+    barrier();
+
+    if (id < job.values.x && ((id * 5u + job.values.y) & 7u) < 4u) {
+        uint slot = atomicAdd(visible_count, 1u);
+        visible.ids[slot] = id;
+    }
+    barrier();
+
+    if (id == 0u) {
+        // SDL_GPUIndirectDrawCommand: vertices, instances, first vertex, first instance.
+        indirect.words[0] = 3u;
+        indirect.words[1] = visible_count;
+        indirect.words[2] = 0u;
+        indirect.words[3] = 0u;
+    }
+}

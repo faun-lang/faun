@@ -49,3 +49,59 @@ The Faun examples build for x86-64 Linux, Apple Silicon macOS and WASI.
 Linux and WASI produced identical frame streams. Linux renders through
 Vulkan; the same shaders also translated to MSL, but Metal runtime and a
 Windows build are not verified. Faun has no native Windows target.
+
+## GPU-driven grid
+
+`GridFrame.cull` sends nine bytes: clear color, candidate count and animation
+phase, with a format header. The compute shader compacts visible IDs into a
+storage buffer and writes the indirect draw arguments. The render pass reads
+both buffers without a CPU readback in between. The runner allocates the GPU
+buffers once and asks SDL to cycle their backing storage if a submission still
+uses it. The final captured image is read back only for verification.
+
+```sh
+FAUN=/path/to/faun ./run.sh grid --offscreen /tmp/grid.bmp
+python3 check_grid.py /tmp/grid.bmp
+```
+
+This checks all 64 cell centers against the expected visibility. The grid is
+one built-in pipeline, not a general command graph, and imports no pointers
+into Faun. The pipeline's compute-to-draw dependency is expressed by the
+native adapter. Supporting arbitrary GPU work next means exposing that
+dependency through typed buffers and pass arguments.
+
+## CPU packing
+
+On Linux, `FAUN=/path/to/faun python3 bench/run.py` compares scene generation,
+packing and writing with a C implementation. It checks byte equality first.
+Nine interleaved runs of 50,000 frames, output to `/dev/null`, yielded these
+median microseconds per frame on the test machine:
+
+| Draws | Original Faun | One-pass Faun | C |
+| ---: | ---: | ---: | ---: |
+| 2 | 0.24 | 0.14 | 0.09 |
+| 16 | 1.33 | 0.41 | 0.14 |
+| 64 | 5.00 | 1.35 | 0.28 |
+
+The original encoder reversed the draw list and flattened several temporary
+lists per draw. One prepend per draw produces the same bytes. The C baseline
+writes to a fixed buffer, so this measures the whole CPU path, not just
+instruction selection. GPU throughput and a real in-process host boundary
+are not measured. Neither a small absolute gap nor a large ratio on this
+probe settles performance for large scenes.
+
+## What belongs in Faun
+
+Frame construction, draw description, culling parameters and resource policy
+can be ordinary Faun. The GPU driver boundary still needs ownership rules
+beyond pure values: device-scoped names must reject stale uses, a submission
+must retain what it references through completion, and shader-visible memory
+needs a defined layout. A faster compiler alone does not provide any of these.
+
+Leave shader authorship open. A small first test is to lower a pure, first-order
+vertex transform from Faun to [WGSL](https://www.w3.org/TR/WGSL/) and compare
+its outputs with the existing shader. Give that subset fixed-size scalars and
+vectors and an explicit layout, rather than porting the host runtime to the
+GPU. Workgroup storage, atomics and barriers need separate semantics and
+uniformity checks; unbounded recursion, heap lists and arbitrary precision
+numbers should not silently enter that subset.

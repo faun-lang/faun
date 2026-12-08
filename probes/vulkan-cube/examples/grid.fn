@@ -1,0 +1,20 @@
+package {
+  uses: {nogfx: "../nogfx"}
+}
+
+import nogfx {GridFrame}
+
+animate!(_, 160) -> Ok({})
+animate!(output, step) -> (
+  frame = GridFrame.cull({red: 9, green: 14, blue: 22}, {candidates: 53, phase: U8.wrap(step)})
+  frame.submit!(output)?
+  animate!(output, step + 1)
+)
+
+main!(host) -> (
+  submitted = animate!(host.stdout, 0)
+  host.exit!(status(submitted))
+)
+
+status(Ok(_)) -> 0
+status(Err(_)) -> 1

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 example=${1:-cubes}
-case "$example" in triangle|cubes) ;; *) echo "Use triangle or cubes" >&2; exit 2;; esac
+case "$example" in triangle|cubes|grid) ;; *) echo "Use triangle, cubes, or grid" >&2; exit 2;; esac
 mode=${2:---offscreen}
 output=${3:-"$example.bmp"}
 [[ $output == /* ]] || output="$PWD/$output"
@@ -13,9 +13,15 @@ build=$(mktemp -d)
 trap 'rm -rf -- "$build"' EXIT
 "${GLSLANG:-glslangValidator}" -V cube.vert -o "$build/cube.vert.spv"
 "${GLSLANG:-glslangValidator}" -V cube.frag -o "$build/cube.frag.spv"
+shaders=(cube.vert cube.frag)
+if [[ $example == grid ]]; then
+  shaders+=(grid.vert grid.comp)
+  "${GLSLANG:-glslangValidator}" -V grid.vert -o "$build/grid.vert.spv"
+  "${GLSLANG:-glslangValidator}" -V grid.comp -o "$build/grid.comp.spv"
+fi
 if [[ $backend == metal ]]; then
-  for stage in vert frag; do
-    "${SPIRV_CROSS:-spirv-cross}" "$build/cube.$stage.spv" --msl --output "$build/cube.$stage.msl"
+  for shader in "${shaders[@]}"; do
+    "${SPIRV_CROSS:-spirv-cross}" "$build/$shader.spv" --msl --output "$build/$shader.msl"
   done
 fi
 sdl_flags=${SDL_FLAGS:-$(pkg-config --cflags --libs sdl3)}
