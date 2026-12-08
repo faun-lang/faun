@@ -46,13 +46,13 @@ const FP: u8 = 0x04;
 const T0: u8 = 0x06;
 const T1: u8 = 0x08;
 const PTR: u8 = 0x0A;
-/// Results overlap the arguments, which are dead once a function returns.
-///
 /// Returning a list's two words in pairs saves a heap cell on every call.
 const R0: u8 = 0x0C;
 const RESULT_COUNT: u8 = 4;
-const ARGS: u8 = 0x0E;
-const ARG_COUNT: u8 = 4;
+/// Past the frame's page pointers. Sixteen pairs: a cell on the heap for
+/// what was past four cost 6% of the suite's cycles and 3% of its images.
+const ARGS: u8 = FQ + 2 * 15;
+const ARG_COUNT: u8 = 16;
 /// Each home costs a save and a restore around calls, so the count is
 /// modest.
 const HOMES: u8 = 0x16;
