@@ -712,6 +712,8 @@ impl Lowering<'_> {
         locals: &Locals,
     ) -> ValueId {
         let class = self.width(expr);
+        let mut steps = Steps::of(affine, class);
+        let mut next = || steps.next();
         let mut result = None;
         for &barb::AffineTerm { atom, coefficient } in &affine.terms {
             let value = Self::scalar(locals, atom);
@@ -722,23 +724,23 @@ impl Lowering<'_> {
                 // shift, while runtime naturals retain their cheaper add.
                 2 => self
                     .arithmetic()
-                    .lower(b, barb::Operation::Add, class, value, value),
+                    .lower(b, barb::Operation::Add, next(), value, value),
                 _ => {
                     let coefficient = b.constant(width(barb::Bounds::at(coefficient)), coefficient);
                     self.arithmetic()
-                        .lower(b, barb::Operation::Mul, class, value, coefficient)
+                        .lower(b, barb::Operation::Mul, next(), value, coefficient)
                 }
             };
             result = Some(result.map_or(term, |lowered| {
                 self.arithmetic()
-                    .lower(b, barb::Operation::Add, class, lowered, term)
+                    .lower(b, barb::Operation::Add, next(), lowered, term)
             }));
         }
         if affine.constant != 0 || result.is_none() {
             let constant = b.constant(width(barb::Bounds::at(affine.constant)), affine.constant);
             result = Some(result.map_or(constant, |lowered| {
                 self.arithmetic()
-                    .lower(b, barb::Operation::Add, class, lowered, constant)
+                    .lower(b, barb::Operation::Add, next(), lowered, constant)
             }));
         }
         met(
@@ -746,6 +748,38 @@ impl Lowering<'_> {
             result.expect("an affine form has a term or constant"),
             class,
         )
+    }
+}
+
+/// The class of each operation an affine form is lowered to, in order. A
+/// term or a sum short of the last is at most the whole, but may be below
+/// its least: only the last operation is the whole.
+struct Steps {
+    left: usize,
+    whole: Class,
+}
+
+impl Steps {
+    fn of(affine: &barb::Affine, whole: Class) -> Self {
+        let parts = affine.terms.len() + usize::from(affine.constant != 0);
+        let products = affine
+            .terms
+            .iter()
+            .filter(|term| term.coefficient != 1)
+            .count();
+        Self {
+            left: parts.saturating_sub(1) + products,
+            whole,
+        }
+    }
+
+    const fn next(&mut self) -> Class {
+        self.left -= 1;
+        if self.left == 0 {
+            self.whole
+        } else {
+            self.whole.down_to_zero()
+        }
     }
 }
 
