@@ -42,9 +42,8 @@ REPO = Path(os.environ.get("RATCHET_REPO", ROOT))
 CACHE = Path(os.environ.get("RATCHET_CACHE", Path.home() / ".cache/faun-ratchet"))
 # The incumbent, unless another revision is named.
 TRUNK = os.environ.get("RATCHET_TRUNK", "origin/main")
-# The log's series: bumped where what is measured, or how it is scored,
-# changes, so that rows of one series compare.
-SERIES = 19
+# The log's series: bumped when its measures, score or verdict change.
+SERIES = 20
 
 X86, WASM, MOS = "x86_64-linux", "wasm32-wasi", "mos6502-sim65"
 TARGETS = (X86, WASM, MOS)
@@ -82,6 +81,7 @@ FAMILY = 0.5
 SAME = {(X86, "speed"): lambda old, new: abs(new - old) <= old * 1e-5}
 for _target in TARGETS:
     SAME[(_target, "compile")] = lambda old, new: abs(new - old) <= old * 2e-2
+CYCLE_BAND = 1e-3
 # A timed candidate is slower where its quickest and its median run are both
 # past this band over the incumbent's: a tenth, and a quarter of a millisecond.
 TURNS, SLOWER, FLOOR_NS, TIMED_NS = 5, 1.10, 250_000, 250_000_000
@@ -759,12 +759,32 @@ def ratio(target, metric, incumbent, candidate):
     return new / old if old and new else None
 
 
-def score(cells):
-    """Weigh every cell's ratio into one score, the geometric mean of the
-    candidate over the incumbent with each target's metric counting the same,
-    and split it into the gain of the better cells and the loss of the worse.
-    Each family's spreads count in the probes' groups beside its spellings,
-    each weighing FAMILY of one of their cells."""
+def cycle_changes(cells):
+    estimates = {}
+    for (target, name), sides in cells.items():
+        if target != X86:
+            continue
+        old, new = (
+            sides[label].get("estimated_cycles") for label in ("incumbent", "candidate")
+        )
+        if old and new:
+            estimates[name] = {"old": old, "new": new, "ratio": new / old}
+    return estimates
+
+
+def cycle_direction(estimate):
+    delta = estimate["new"] - estimate["old"]
+    if abs(delta) <= estimate["old"] * CYCLE_BAND:
+        return 0
+    return 1 if delta > 0 else -1
+
+
+def is_disputed(cell):
+    estimate = cell.get("estimated_cycles")
+    return estimate is not None and (cell["ratio"] - 1) * cycle_direction(estimate) < 0
+
+
+def cell_changes(cells, estimates):
     changes, broken = [], []
     for (target, name), sides in sorted(cells.items()):
         for metric in METRICS:
@@ -775,10 +795,21 @@ def score(cells):
             elif change is not None:
                 old, new = sides["incumbent"].get(metric), sides["candidate"][metric]
                 where |= {"ratio": change, "old": old, "new": new}
+                if (
+                    target == X86
+                    and metric == "speed"
+                    and old
+                    and new
+                    and name in estimates
+                ):
+                    where["estimated_cycles"] = estimates[name]
                 if metric == "memory" and "again" in sides:
                     where["again"] = sides["again"]
                 changes.append(where)
-    widths = spreads(cells)
+    return changes, broken
+
+
+def weighted_changes(changes, widths):
     groups = {}
     for change in changes:
         groups.setdefault(group(change), []).append((change, 1.0))
@@ -792,6 +823,37 @@ def score(cells):
             share = WEIGHTS[metric] / total * weight / held * math.log(change["ratio"])
             gain -= min(share, 0.0)
             loss += max(share, 0.0)
+    return gain, loss
+
+
+def verdict_changes(cells, changes, disputed):
+    # A disputed spelling must not move its family's speed spread either.
+    settled = dict(cells)
+    for cell in disputed:
+        key = cell["target"], cell["workload"]
+        sides = settled[key]
+        settled[key] = sides | {
+            "candidate": sides["candidate"] | {"speed": cell["old"]}
+        }
+    neutral = [cell | {"ratio": 1.0} if is_disputed(cell) else cell for cell in changes]
+    return weighted_changes(neutral, spreads(settled))
+
+
+def score(cells):
+    """Weigh every cell's ratio into one score, the geometric mean of the
+    candidate over the incumbent with each target's metric counting the same,
+    and split it into the gain of the better cells and the loss of the worse.
+    Each family's spreads count in the probes' groups beside its spellings,
+    each weighing FAMILY of one of their cells."""
+    estimates = cycle_changes(cells)
+    changes, broken = cell_changes(cells, estimates)
+    widths = spreads(cells)
+    gain, loss = weighted_changes(changes, widths)
+    disputed = [cell for cell in changes if is_disputed(cell)]
+    verdict_gain, verdict_loss = (
+        verdict_changes(cells, changes, disputed) if disputed else (gain, loss)
+    )
+    decided = [cell for cell in changes if not is_disputed(cell)]
     cell_groups = {}
     for change in changes:
         cell_groups.setdefault(group(change), []).append(change)
@@ -799,15 +861,26 @@ def score(cells):
         "score": math.exp(loss - gain),
         "gain": gain,
         "loss": loss,
+        "verdict_gain": verdict_gain,
+        "verdict_loss": verdict_loss,
         "groups": {
             f"{target} {metric}": geomean(c["ratio"] for c in members)
             for (target, metric), members in sorted(cell_groups.items())
         },
-        "better": sum(c["ratio"] < 1 for c in changes),
-        "worse": sum(c["ratio"] > 1 for c in changes),
+        "better": sum(c["ratio"] < 1 for c in decided),
+        "worse": sum(c["ratio"] > 1 for c in decided),
         "changed": sorted(
-            (c for c in changes if c["ratio"] != 1), key=lambda c: c["ratio"]
+            (c for c in decided if c["ratio"] != 1), key=lambda c: c["ratio"]
         ),
+        "disputed": disputed,
+        "cycle_only": [
+            c
+            for c in decided
+            if c["ratio"] == 1
+            and "estimated_cycles" in c
+            and cycle_direction(c["estimated_cycles"])
+        ],
+        "estimated_cycles": geomean(e["ratio"] for e in estimates.values()),
         "broken": broken,
         "corrected": corrected(cells),
         "spreads": widths,
@@ -928,19 +1001,21 @@ def settled(cell):
 def decide(scored, slowed=()):
     """What the run shows, and what to look at, as RATCHET.md says: a
     program that stops running or prints the wrong thing is broken whatever
-    else moved; otherwise the score says whether the candidate is better or
-    worse. Beside the verdict, every cell past its guard and every program
+    else moved; otherwise the weighted changes settle the verdict. Beside
+    the verdict, every undisputed cell past its guard and every program
     taking longer is flagged: a large loss an average should not hide."""
     flagged = [f"breaks {place(cell)} ({cell['status']})" for cell in scored["broken"]]
     for cell in scored["changed"]:
         where = cell["target"], cell["metric"], cell["ratio"]
         if beyond(*where, cell["old"], cell["new"]) and not settled(cell):
-            flagged.append(f"{place(cell)} is {cell['ratio'] - 1:.1%} worse")
+            flagged.append(
+                f"{place(cell)} is {cell['ratio'] - 1:.1%} worse" + cycle_suffix(cell)
+            )
     for cell in slowed:
         flagged.append(f"{place(cell)} runs {cell['ratio'] - 1:.1%} longer")
     if scored["broken"]:
         return "broken", flagged
-    gain, loss = scored["gain"], scored["loss"]
+    gain, loss = scored["verdict_gain"], scored["verdict_loss"]
     if not gain and not loss:
         return "no change", flagged
     return ("better" if gain > loss else "worse"), flagged
@@ -950,7 +1025,7 @@ def noted(scored, steady=()):
     """What is reported but rejects nothing: a memory past the guard at its
     size and not at the size measured again, and a timed program taking
     longer though it ran the same work by every count."""
-    notes = []
+    notes = [speed_line(cell) for cell in scored["cycle_only"]]
     for cell in scored["changed"]:
         where = cell["target"], cell["metric"], cell["ratio"]
         if beyond(*where, cell["old"], cell["new"]) and settled(cell):
@@ -975,6 +1050,15 @@ def noted(scored, steady=()):
 
 def place(cell):
     return f"{cell['target']} {cell['workload']} {cell['metric']}"
+
+
+def cycle_suffix(cell):
+    estimate = cell.get("estimated_cycles")
+    return f" (estimated cycles {estimate['ratio'] - 1:+.2%})" if estimate else ""
+
+
+def speed_line(cell):
+    return f"{place(cell)} instructions {cell['ratio'] - 1:+.2%}" + cycle_suffix(cell)
 
 
 def tools(work):
@@ -1132,14 +1216,24 @@ def table(cells, scored):
     the probes, against their twins; then each family's spread on each
     target, its worst spelling over its best, and how much it changed."""
     lines = []
+    estimates = cycle_changes(cells)
     for probing, twin in ((False, "x C"), (True, "x twin")):
         heading = "probes" if probing else ""
-        lines.append(f"{heading:22}" + "".join(f"{m:>18}" for m in METRICS))
-        lines.append(f"{'':22}" + f"{'change':>10}{twin:>8}" * len(METRICS))
-        lines += table_rows(cells, probing)
+        mean = geomean(
+            estimate["ratio"]
+            for name, estimate in estimates.items()
+            if name.startswith(PROBE) == probing
+        )
+        labels = [f"{m:>18}" for m in METRICS]
+        columns = [f"{'change':>10}{twin:>8}"] * len(METRICS)
+        if mean is not None:
+            labels.insert(1, f"{'estimated cycles':>18}")
+            columns.insert(1, f"{'change':>18}")
+        lines.append(f"{heading:22}" + "".join(labels))
+        lines.append(f"{'':22}" + "".join(columns))
+        lines += table_rows(cells, probing, mean)
     lines += family_rows(scored["spreads"])
-    for cell in scored["changed"][:12] + scored["changed"][12:][-12:]:
-        lines.append(f"  {cell['ratio'] - 1:+8.2%}  {place(cell)}")
+    lines += changed_lines(scored["changed"])
     moved = sorted(
         (c for c in scored["spreads"] if c["ratio"] != 1), key=lambda c: c["ratio"]
     )
@@ -1157,6 +1251,19 @@ def table(cells, scored):
     for (target, name), status in failing:
         lines.append(f"  not running: {target} {name}: {status}")
     return "\n".join(lines)
+
+
+def changed_lines(changed):
+    middle = [
+        cell
+        for cell in changed[12:-12]
+        if "estimated_cycles" in cell and not cycle_direction(cell["estimated_cycles"])
+    ]
+    shown = changed[:12] + middle + changed[12:][-12:]
+    return [
+        f"  {cell['ratio'] - 1:+8.2%}  {place(cell)}" + cycle_suffix(cell)
+        for cell in shown
+    ]
 
 
 def family_rows(widths):
@@ -1187,7 +1294,7 @@ def family_rows(widths):
     return lines
 
 
-def table_rows(cells, probing):
+def table_rows(cells, probing, estimated_cycles=None):
     """A row for each target, of the suite or of the probes."""
     lines = []
     for target in TARGETS:
@@ -1206,6 +1313,8 @@ def table_rows(cells, probing):
             change, c = geomean(changes), geomean(against)
             row += f"{change - 1:>+10.2%}" if change else f"{'-':>10}"
             row += f"{c:>8.2f}" if c else f"{'-':>8}"
+            if metric == "speed" and estimated_cycles is not None:
+                row += f"{estimated_cycles - 1:>+18.2%}" if target == X86 else " " * 18
         lines.append(row)
     return lines
 
@@ -1368,6 +1477,7 @@ def evaluate(args):
                 "compile_worst": COMPILE_WORST,
                 "repaired": REPAIRED,
                 "family": FAMILY,
+                "cycle_band": CYCLE_BAND,
                 "slower": SLOWER,
                 "again": AGAIN,
                 "steady": STEADY,
@@ -1396,7 +1506,8 @@ def evaluate(args):
     caveats = []
     if kind == "noise":
         # The same compiler twice: any difference is the evaluator's noise.
-        verdict = "quiet" if verdict == "no change" and not flagged else "noisy"
+        quiet = verdict == "no change" and not flagged and not scored["disputed"]
+        verdict = "quiet" if quiet else "noisy"
     else:
         if candidate.dirty:
             caveats.append("uncommitted changes in the candidate")
@@ -1436,27 +1547,7 @@ def evaluate(args):
         json.dump(report, file, indent=1)
         file.write("\n")
     print(table(cells, scored))
-    summary = {
-        "verdict": verdict,
-        "flagged": flagged,
-        "noted": notes,
-        "caveats": caveats,
-        "score": round(scored["score"], 5),
-        "better": scored["better"],
-        "worse": scored["worse"],
-        "worst": round(max((c["ratio"] for c in scored["changed"]), default=1.0), 5),
-        "seconds": report["seconds"],
-        "report": str(path),
-    } | {
-        # Each metric's change, the geometric mean of its targets' means.
-        metric: round(
-            geomean(v for k, v in scored["groups"].items() if k.endswith(metric)) or 1,
-            5,
-        )
-        for metric in METRICS
-    }
-    # How far the families' spreads moved, each metric's geometric mean.
-    summary["spread"] = {k: round(v, 5) for k, v in scored["spread"].items()}
+    summary = summarize(report, path)
     print(json.dumps(summary, indent=1))
     row = log_row(summary, idea_of(candidate, args.idea))
     if args.log:
@@ -1468,6 +1559,31 @@ def evaluate(args):
     # Only a broken program, or noise, fails the run: whether the rest is
     # worth having is read off the report.
     return verdict != "broken" and verdict != "noisy"
+
+
+def summarize(report, path):
+    summary = {
+        "verdict": report["verdict"],
+        "flagged": report["flagged"],
+        "disputed": [speed_line(cell) for cell in report["disputed"]],
+        "noted": report["notes"],
+        "caveats": report["caveats"],
+        "score": round(report["score"], 5),
+        "better": report["better"],
+        "worse": report["worse"],
+        "worst": round(max((c["ratio"] for c in report["changed"]), default=1.0), 5),
+        "seconds": report["seconds"],
+        "report": str(path),
+    }
+    # Each metric's change, the geometric mean of its targets' means.
+    for metric in METRICS:
+        mean = geomean(v for k, v in report["groups"].items() if k.endswith(metric))
+        summary[metric] = round(mean or 1, 5)
+        if metric == "speed" and report["estimated_cycles"] is not None:
+            summary["estimated_cycles"] = round(report["estimated_cycles"], 5)
+    # How far the families' spreads moved, each metric's geometric mean.
+    summary["spread"] = {k: round(v, 5) for k, v in report["spread"].items()}
+    return summary
 
 
 # The columns of ratchet/log.tsv, as RATCHET.md states them.
@@ -1487,7 +1603,13 @@ def idea_of(side, given=None):
 def log_row(summary, idea):
     """A run's row of ratchet/log.tsv, in the evaluator's series."""
     verdict, said = summary["verdict"], False
-    for heading, joined in (("flagged", "; "), ("noted", "; "), ("caveats", ", ")):
+    headings = (
+        ("flagged", "; "),
+        ("disputed", "; "),
+        ("noted", "; "),
+        ("caveats", ", "),
+    )
+    for heading, joined in headings:
         if summary.get(heading):
             verdict += ";" if said else ":"
             verdict += f" {heading}: " + joined.join(summary[heading])
@@ -1531,8 +1653,8 @@ def parser():
         s.add_argument(
             "--cycles",
             choices=("all", "suite", "off"),
-            default="all",
-            help="estimate x86-64 cycles for all programs, for suite workloads only, or for none",
+            default="suite",
+            help="estimate x86-64 cycles for all programs, for the suite (default), or for none",
         )
         s.add_argument(
             "--time",

@@ -2,7 +2,7 @@
 
 The ratchet is a benchmark suite for the compiler: the frontend, Barb, the backends and the standard library. It says whether a change makes the programs Faun builds better or worse, and where. It is guidance for whoever is making the change, a person or a model, and decides nothing itself.
 
-`just eval [candidate] [incumbent]` builds both revisions' compilers, has each compile the suite's programs and the probes for every target, checks what each program prints against its twin, and measures them. The candidate defaults to this checkout and the incumbent to `origin/main`. Once the compilers are built, a run takes about ten seconds, on a busy machine too, because what it measures is counted rather than timed. `just eval --only NAME` measures only the programs whose names hold `NAME`, for a quick look.
+`just eval [candidate] [incumbent]` builds both revisions' compilers, has each compile the suite's programs and the probes for every target, checks what each program prints against its twin, and measures them. The candidate defaults to this checkout and the incumbent to `origin/main`. The default measures are counts, so they can be compared on a busy machine. `just eval --only NAME` measures only the programs whose names hold `NAME`, for a quick look.
 
 ## What is measured
 
@@ -24,11 +24,11 @@ The ratchet is a benchmark suite for the compiler: the frontend, Barb, the backe
 A 6502 program too large for the machine counts by where its image would end. Each target measures at its own input size, in `eval/ratchet.py`'s table or a probe's `sizes`. `just eval --time CPU` also times the x86-64 images, pinned to that CPU, since instructions are not seconds.
 
 With Valgrind and `prlimit` on PATH, the JSON report also gives
-`estimated_cycles` for x86-64 Faun images, including the reference probe
-twins. Use `just eval --cycles suite` to skip estimating probes or
-`--cycles off` to skip simulation. The estimate is outside the score,
-verdict and flags. A failed simulation records a `cycle_error` on the
-affected result.
+`estimated_cycles` for the suite's x86-64 Faun images. Use
+`just eval --cycles all` to include the probes and their reference twins,
+or `--cycles off` to skip simulation. On a Ryzen 9 9950X with four jobs,
+simulation took 7.5 seconds for the suite and 31.1 with the probes.
+A failed simulation records a `cycle_error` on the affected result.
 
 [Callgrind](https://valgrind.org/docs/manual/cl-manual.html) simulates
 32 KiB, 8-way instruction and data caches and an 8 MiB, 16-way last-level
@@ -37,18 +37,28 @@ data access and taken jump, 10 per L1 miss, 100 more per last-level miss and
 15 per branch misprediction. Integer `div` and `idiv` count as 8, 12, 18
 or 32 cycles by operand width, rounded allowances informed by
 [uops.info's latency measurements](https://uops.info/table.html).
-The report records the simulator version and weights. The estimate omits
-overlap between instructions and uses Callgrind's branch predictor.
+The report records the simulator version and weights. The estimate uses
+Callgrind's branch predictor and adds costs a real processor can overlap,
+such as several independent instructions or a load while other work runs.
+Timing on quiet hardware remains the final check.
 
 ## Reading the report
 
 Every image must print exactly what its twin prints, at a size drawn from the run's seed and at the size measured, and leave with status zero. One that does not is **broken**: that is the only thing that fails `just eval`.
 
-Otherwise each measure of each cell is the candidate's over the incumbent's, and the **score** is their geometric mean, weighed so that each target's metric counts the same however many programs it has, with the probes counting as one more target and compiling as one group. Below one is better. The verdict says which: `better`, `worse` or `no change`.
+Otherwise each measure of each cell is the candidate's over the incumbent's, and the **score** is their geometric mean, weighed so that each target's metric counts the same however many programs it has, with the probes counting as one more target and compiling as one group. Below one is better.
 
-An average can hide a large loss, so beside the verdict the report **flags** every cell more than 10% worse, a compile more than 25% worse, a memory larger by more than its slack (16 KiB, or 128 bytes on the 6502, and still past it measured again at three quarters of the size, where the heap's arenas fall differently), and with `--time` every x86-64 program taking longer. A flag is something to look at, not a rejection: a change that makes one program 12% larger and everything else faster may well be worth having. **Noted** items are smaller: a memory past its slack at one size only, or a program taking longer with the same work by every count.
+The verdict uses the same weights. An x86-64 speed cell is **disputed**
+when instructions and estimated cycles move in opposite directions, past
+0.001% for instructions and 0.1% for estimated cycles. The report lists
+both changes. For the verdict the cell counts as unchanged, including in
+its family's speed spread. It still contributes its instruction count to
+the score. When the counts agree, only one moves, or an estimate is
+missing, instructions decide the cell as usual.
 
-The run prints a table per target, the biggest gains and losses, and a summary; the full report is written to `ratchet/reports/` in the main checkout (gitignored). `just noise` measures the incumbent against itself, and should say `quiet`: sizes, fuel, cycles and memory are exact, x86-64 instructions vary by about a part in ten million and the compiler's by about a percent, and the evaluator treats differences within those as none.
+An average can hide a large loss, so beside the verdict the report **flags** every undisputed cell more than 10% worse, a compile more than 25% worse, a memory larger by more than its slack (16 KiB, or 128 bytes on the 6502, and still past it measured again at three quarters of the size, where the heap's arenas fall differently), and with `--time` every x86-64 program taking longer. A flag is something to look at, not a rejection: a change that makes one program 12% larger and everything else faster may well be worth having. **Noted** items include a memory past its slack at one size only, a program taking longer with the same work by every count, and a cycle estimate that moves with steady instructions.
+
+The run prints a table per target, the biggest gains and losses, and a summary; the full report is written to `ratchet/reports/` in the main checkout (gitignored). The x86-64 rows give the geometric mean change of estimated cycles beside the instruction figure, over images with an estimate on both sides. `just noise` measures the incumbent against itself, and should say `quiet`: sizes, fuel, cycles and memory are exact, x86-64 instructions vary by about a part in ten million and the compiler's by about a percent, and the evaluator treats differences within those as none.
 
 ## Shortcuts that don't count
 
@@ -63,6 +73,6 @@ Equal output does not prove the work was done, so read the diff of anything that
 
 ## The log
 
-`just eval --log` appends the run's row to [`ratchet/log.tsv`](ratchet/log.tsv): its series, the idea (the measured commit's subject, or `--idea TEXT`), the score, each metric's change, the worst cell, the verdict with what it flagged, and the report. Log the runs worth remembering: an experiment that taught something, and what was merged. [`ratchet/FINDINGS.md`](ratchet/FINDINGS.md) says what the measurements have shown, and is worth reading before trying an idea again. The series is bumped when what is measured, or how it is scored, changes, so that rows of one series compare.
+`just eval --log` appends the run's row to [`ratchet/log.tsv`](ratchet/log.tsv): its series, the idea (the measured commit's subject, or `--idea TEXT`), the score, each metric's change, the worst undisputed cell, the verdict with its flags and disputes, and the report. Log the runs worth remembering: an experiment that taught something, and what was merged. [`ratchet/FINDINGS.md`](ratchet/FINDINGS.md) says what the measurements have shown, and is worth reading before trying an idea again. The series is bumped when the measures, score or verdict change, so that rows of one series compare.
 
 After a merge, `just standings` measures `origin/main` against itself and writes [`ratchet/standings.md`](ratchet/standings.md), Faun beside C on every target.
