@@ -48,6 +48,23 @@ const APP: &str = "
 ";
 const NODES: u64 = 15;
 
+/// As `TREE`, but each of the 16 places under the 15 nodes built is one
+/// node of key 7 laid out before the program runs.
+const TREE_OVER_KNOWN_NODES: &str = "
+    Tree : [Leaf, Node(Tree, U32, Tree)]
+
+    build : (Nat, U32) -> Tree
+    build(0, _) -> Node(Leaf, 7, Leaf)
+    build(depth, key) -> Node(build(depth - 1, key * 2), key, build(depth - 1, key * 2 + 1))
+
+    total : Tree -> U32
+    total(Leaf) -> 0
+    total(Node(left, key, right)) -> total(left) + key + total(right)
+
+    step : U8 -> U32
+    step(byte) -> total(build(4, seed(byte)))
+";
+
 fn tree_program(step: &str) -> StepCost {
     StepCost::of(&format!("{TREE}{APP}{step}"))
 }
@@ -190,4 +207,12 @@ fn tree_whose_constructor_is_chosen_in_a_branch_is_built_in_a_region() {
     );
     assert_in_a_region(&cost);
     assert_eq!(cost.printed(), "130000");
+}
+
+/// The known node is read where it lies and freed with nothing.
+#[test]
+fn tree_over_known_nodes_is_built_in_a_region() {
+    let cost = StepCost::of(&format!("{TREE_OVER_KNOWN_NODES}{APP}"));
+    assert_in_a_region(&cost);
+    assert_eq!(cost.printed(), "46400");
 }
