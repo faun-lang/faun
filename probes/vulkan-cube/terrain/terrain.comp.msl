@@ -1,0 +1,16 @@
+#include <metal_stdlib>
+using namespace metal;
+
+struct Pick {
+    uint tile;
+    uint chunk;
+    uint revision;
+    uint ticket;
+};
+
+// SDL's Metal compute ABI orders uniforms, readonly buffers, then writable buffers.
+kernel void main0(constant Pick& pick [[buffer(0)]],
+                  const device uint* heights [[buffer(1)]],
+                  device uint4& answer [[buffer(2)]]) {
+    answer = uint4(pick.chunk, pick.revision, pick.ticket, heights[pick.tile]);
+}

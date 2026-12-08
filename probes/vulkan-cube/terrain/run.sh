@@ -15,6 +15,10 @@ if [[ $(uname -s) == Darwin ]]; then backend=${NOGFX_BACKEND:-metal}; fi
 build=$(mktemp -d)
 trap 'rm -rf -- "$build"' EXIT
 for stage in vert frag comp; do
+  if [[ $backend == metal && $stage == comp ]]; then
+    cp terrain.comp.msl "$build/terrain.comp.msl"
+    continue
+  fi
   "${GLSLANG:-glslangValidator}" -V "terrain.$stage" -o "$build/terrain.$stage.spv"
   if [[ $backend == metal ]]; then
     "${SPIRV_CROSS:-spirv-cross}" "$build/terrain.$stage.spv" --msl --output "$build/terrain.$stage.msl"
