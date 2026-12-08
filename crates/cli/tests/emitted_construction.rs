@@ -9,7 +9,6 @@
 
 mod support;
 
-use support::assert_gap;
 use support::emitted::{Emitted, Stage};
 use support::step_cost::{STEPS, StepCost};
 
@@ -397,9 +396,9 @@ fn list_reversed_where_it_is_returned_is_built_forwards() {
 }
 
 /// The four steps are the same every time round, so the list of them
-/// could be built once before the loop.
+/// is built once before the loop.
 #[test]
-fn gap_list_of_unchanging_values_is_built_once() {
+fn list_of_unchanging_values_is_built_once() {
     let cost = StepCost::of(
         "
         walk : (Nat, Nat, Nat) -> Nat
@@ -414,7 +413,31 @@ fn gap_list_of_unchanging_values_is_built_once() {
         ",
     );
     assert_eq!(cost.printed(), "9465");
-    assert_gap(cost.allocations() == 0, &cost);
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
+}
+
+#[test]
+fn inner_loop_builds_its_list_once() {
+    let cost = StepCost::of(
+        "
+        walk : (Nat, Nat, Nat) -> Nat
+        walk(0, at, _) -> at
+        walk(left, at, width) -> (
+          steps = [1, width, width + 1, width * 2]
+          walk(left - 1, (at + steps.get(left % 4).ok_or(0)) % 10007, width)
+        )
+
+        outer : (Nat, Nat, Nat, Nat) -> Nat
+        outer(0, _, at, _) -> at
+        outer(rounds, left, at, width) ->
+          outer(rounds - 1, left, walk(left, at, width + rounds), width)
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> outer(3, input.stdin.len(), 0, input.stdin.len() + 97).to_str()
+        ",
+    );
+    assert_eq!(cost.printed(), "9581");
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
 }
 
 /// `following` returns `Ok` of three values from a loop, and `walk`

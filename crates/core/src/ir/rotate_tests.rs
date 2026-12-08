@@ -1,5 +1,9 @@
+use super::rotate::hoist_lists;
 use super::test_support::returned;
-use super::{Binary, Builder, Class, Op, Program, Relation, Residue, ValueId, rotate, validate};
+use super::{
+    Binary, BufferPosition, BufferSlice, Builder, Class, Op, Program, Relation, Residue, ValueId,
+    evaluate, legalize, natural, rotate, validate,
+};
 
 /// `value` as a word no pass knows before the program runs: what a loop
 /// iterating no times leaves with.
@@ -253,4 +257,95 @@ fn writes_step_constant_only_where_step_reads_it() {
     assert!(laid_out(&value).0);
     assert_eq!(Residue::of(&value).unused_values, 0);
     assert_eq!(returned(&value, value.entry()), [56u8.into()]);
+}
+
+#[derive(Clone, Copy)]
+enum ListUse {
+    Read,
+    Replace,
+}
+
+fn list_loop(list_use: ListUse) -> Program {
+    let (mut p, main) = Program::new_with_params("main", &[("rounds", Class::Word)]);
+    p.define(main, |b, args| {
+        let zero = b.constant(Class::Word, 0);
+        let width = b.constant(Class::Word, 7);
+        let result = b.loop_(&[args[0], zero, width], &[Class::Word], |b, state| {
+            let [left, sum, width] = [state[0], state[1], state[2]];
+            let done = b.compare(Relation::Equal, left, zero);
+            let result = b.if_(
+                done,
+                &[Class::Word],
+                |b| b.yield_(&[sum]),
+                |b| list_step(b, list_use, [left, sum, width]),
+            );
+            b.break_(&result);
+        });
+        b.ret(&result);
+    });
+    p
+}
+
+fn list_step(b: &mut Builder, list_use: ListUse, [left, sum, width]: [ValueId; 3]) {
+    let zero = b.constant(Class::Word, 0);
+    let one = b.constant(Class::Word, 1);
+    let next = b.binary(Binary::Sub, left, one);
+    let item = b.binary(Binary::Add, width, one);
+    let shape = b.shape(&[Class::Word]);
+    let empty = b.buffer_empty(shape);
+    let [buffer, start] = b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &[item]);
+    let item = b.buffer_field(Class::Word, shape, BufferPosition::new(buffer, start), 0);
+    let sum = b.binary(Binary::Add, sum, item);
+    let sum = match list_use {
+        ListUse::Read => sum,
+        ListUse::Replace => {
+            let sequence = BufferSlice::new(buffer, start, one);
+            let [buffer, start] = b.buffer_replace(sequence, zero, shape, &[left]);
+            let item = b.buffer_field(Class::Word, shape, BufferPosition::new(buffer, start), 0);
+            b.binary(Binary::Add, sum, item)
+        }
+    };
+    b.continue_(&[next, sum, width]);
+}
+
+#[test]
+fn leaves_a_replaced_list_in_the_loop() {
+    let source = list_loop(ListUse::Replace);
+    validate(&source).unwrap();
+    assert!(hoist_lists(&source, 64).is_none());
+}
+
+#[test]
+fn builds_and_releases_a_read_only_list_once() {
+    let source = list_loop(ListUse::Read);
+    validate(&source).unwrap();
+    let hoisted = hoist_lists(&source, 64).expect("a guarded, read-only list");
+    validate(&hoisted).unwrap();
+    let config = natural::Config {
+        word_bits: 64,
+        heap: natural::Heap::Globals { bytes: 4096 },
+        inline_small: false,
+        reference_counts: natural::ReferenceCounts::Calls,
+        join_routines: false,
+        digit_runs: false,
+        size_classes: false,
+        word_access: natural::WordAccess::Anywhere,
+    };
+    let prepared = legalize(&hoisted, config).unwrap();
+    for (rounds, allocations) in [(0u8, 0), (5, 1)] {
+        let evaluation = evaluate::evaluate(
+            &prepared,
+            prepared.entry(),
+            &[rounds.into()],
+            evaluate::Config::default(),
+            &mut evaluate::RejectHost,
+        )
+        .unwrap();
+        assert_eq!(evaluation.returned().unwrap(), [(rounds * 8).into()]);
+        assert_eq!(
+            evaluation.counts.calls_to(&prepared, "nat.allocate"),
+            allocations
+        );
+        assert_eq!(natural::live_objects(&prepared, &evaluation), Some(0));
+    }
 }

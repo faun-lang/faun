@@ -34,6 +34,10 @@
 //! program a little larger for a gain only a search of known length
 //! showed.
 
+mod lists;
+
+use rustc_hash::FxHashMap as HashMap;
+
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Builder, Exit, Op, Program, RegionId, Terminator, ValueId};
 
@@ -52,6 +56,21 @@ pub fn rotate(source: &Program) -> Program {
             ..Rotate::default()
         },
     )
+}
+
+/// Rotate only loops with a read-only list to build on the guarded entry.
+pub(super) fn hoist_lists(source: &Program, word_bits: u16) -> Option<Program> {
+    let lists = lists::plans(source, word_bits);
+    if lists.is_empty() {
+        return None;
+    }
+    Some(rewrite::rebuild(
+        source,
+        &mut Rotate {
+            lists: Some(lists),
+            ..Rotate::default()
+        },
+    ))
 }
 
 #[derive(Clone, Copy)]
@@ -128,6 +147,7 @@ struct Shape {
     /// with it, which a machine with few registers to carry a loop in may
     /// not have room for.
     constants: Vec<(Op, Vec<ValueId>)>,
+    hoisted: Option<lists::Build>,
 }
 
 #[derive(Clone, Copy)]
@@ -164,10 +184,14 @@ struct Rotate {
     branches: usize,
     /// What [`known`] found of the program being read.
     known: Vec<Option<ValueBounds>>,
+    lists: Option<HashMap<RegionId, Shape>>,
 }
 
 impl Pass for Rotate {
     fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
+        if self.is_hoisted(results) {
+            return true;
+        }
         if matches!(op, Op::If { .. }) {
             self.branches += 1;
             rebuild.copy(b, op, results, self);
@@ -178,17 +202,7 @@ impl Pass for Rotate {
             return false;
         };
         self.depth += 1;
-        let found = shape(rebuild.source(), body).map(|shape| {
-            let step_when = matches!(shape.arms.exit_arm, ExitArm::Else);
-            let test = if self.test_initial_condition(rebuild.source(), &shape, initial)
-                == Some(step_when)
-            {
-                EntryTest::Proven
-            } else {
-                EntryTest::Required
-            };
-            (shape, test)
-        });
+        let found = self.plan(rebuild.source(), body, initial);
         match found {
             // A step that may leave is written again only where nothing
             // is written twice for it: where the loop is begun unasked.
@@ -235,6 +249,39 @@ impl Pass for Rotate {
 }
 
 impl Rotate {
+    fn is_hoisted(&self, results: &[ValueId]) -> bool {
+        self.rotating.last().is_some_and(|active| {
+            active.depth == self.depth
+                && active.branches == self.branches
+                && active
+                    .shape
+                    .hoisted
+                    .as_ref()
+                    .is_some_and(|build| build.contains(results))
+        })
+    }
+
+    fn plan(
+        &mut self,
+        source: &Program,
+        body: RegionId,
+        initial: super::Range,
+    ) -> Option<(Shape, EntryTest)> {
+        if let Some(lists) = &mut self.lists {
+            return lists
+                .remove(&body)
+                .map(|shape| (shape, EntryTest::Required));
+        }
+        let shape = shape(source, body, |_| true)?;
+        let step_when = matches!(shape.arms.exit_arm, ExitArm::Else);
+        let test = if self.test_initial_condition(source, &shape, initial) == Some(step_when) {
+            EntryTest::Proven
+        } else {
+            EntryTest::Required
+        };
+        Some((shape, test))
+    }
+
     /// What the question of `shape` comes to for a loop started with
     /// `initial`, where what is known of the numbers it compares says: the
     /// least and the most each can be, a parameter's being what starts it.
@@ -394,12 +441,15 @@ impl Rotate {
         initial: &[ValueId],
         classes: &[super::Class],
     ) -> Vec<ValueId> {
+        self.write_hoisted(rebuild, b, shape, initial);
         b.loop_(initial, classes, |b, params| {
             for (&param, &value) in shape.params.iter().zip(params) {
                 rebuild.stands_for(param, value);
             }
-            for (op, results) in &shape.constants {
-                rebuild.copy(b, *op, results, self);
+            if shape.hoisted.is_none() {
+                for (op, results) in &shape.constants {
+                    rebuild.copy(b, *op, results, self);
+                }
             }
             self.rotating.push(ActiveLoop {
                 depth: self.depth,
@@ -409,6 +459,24 @@ impl Rotate {
             rebuild.region(b, shape.arms.step, &[], self);
             self.rotating.pop();
         })
+    }
+
+    fn write_hoisted(
+        &mut self,
+        rebuild: &Rebuild<'_>,
+        b: &mut Builder,
+        shape: &Shape,
+        initial: &[ValueId],
+    ) {
+        let Some(build) = &shape.hoisted else {
+            return;
+        };
+        for (&param, &value) in shape.params.iter().zip(initial) {
+            rebuild.stands_for(param, value);
+        }
+        for (op, results) in shape.constants.iter().chain(build.ops()) {
+            rebuild.copy(b, *op, results, self);
+        }
     }
 }
 
@@ -438,7 +506,11 @@ fn at_classes(
 /// Whether `body` reads as a header of no regions, then a question whose
 /// one arm answers in a few instructions and whose other iterates, the
 /// loop leaving with what the result gives: and if so, its parts.
-fn shape(source: &Program, body: RegionId) -> Option<Shape> {
+fn shape(
+    source: &Program,
+    body: RegionId,
+    select: impl FnOnce(&LoopArms) -> bool,
+) -> Option<Shape> {
     let region = source.region(body);
     let ops: Vec<(Op, Vec<ValueId>)> = source
         .walk(body)
@@ -456,12 +528,11 @@ fn shape(source: &Program, body: RegionId) -> Option<Shape> {
     let leaves = region.terminator?;
     if leaves.exit != Exit::Break
         || source.values(leaves.values) != returned.as_slice()
-        || header.len() > HEADER
-        || header.iter().any(|(op, _)| contains_region(*op))
+        || !is_small_header(header)
     {
         return None;
     }
-    let arms = arms(source, then_region, else_region)?;
+    let arms = arms(source, then_region, else_region).filter(select)?;
     let constants = constants(source, header, arms.step)?;
     let header = without_step_constants(source, header, condition, arms.exit);
     let leaves = source
@@ -480,7 +551,12 @@ fn shape(source: &Program, body: RegionId) -> Option<Shape> {
         arms,
         leaves,
         constants,
+        hoisted: None,
     })
+}
+
+fn is_small_header(header: &[(Op, Vec<ValueId>)]) -> bool {
+    header.len() <= HEADER && header.iter().all(|(op, _)| !contains_region(*op))
 }
 
 /// Which of an `if`'s arms answers -- a few instructions holding no
