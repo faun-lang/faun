@@ -6,6 +6,8 @@
 //! for programs written to probe each rule. This keeps the file and the
 //! parser from drifting apart unnoticed.
 
+use super::INVARIANT;
+use super::error::LateCheck;
 use super::lex::{self, Kind, Token};
 use std::collections::HashMap;
 use std::path::Path;
@@ -767,4 +769,130 @@ fn reports_ll1_conflicts_and_unused_rules() {
     );
     let unused = Grammar::read("file = NAME ; other = TYPE ;");
     assert_eq!(unused.unreached(), ["other"]);
+}
+
+/// One program for each check, which the written grammar reads.
+const LATE: &[(LateCheck, &str)] = &[
+    (LateCheck::PatternAsValue, "f(x) -> [_, ==x, 1..3]\n"),
+    (LateCheck::PatternAsValue, "f(x) -> [*x, 1]\n"),
+    (LateCheck::PatternAsValue, "f(x) -> {a: 1, *}\n"),
+    (LateCheck::ValueAsPattern, "f(x + 1) -> x\n"),
+    (LateCheck::ValueAsPattern, "f(x) -> x is 1.5\n"),
+    (
+        LateCheck::ValueAsPattern,
+        "f(x) -> (\n  {a.b: c, *d} = x\n  c\n)\n",
+    ),
+    (LateCheck::UselessRange, "f(3..1) -> 1\n"),
+    (LateCheck::UselessRange, "f(_.._) -> 1\n"),
+    (LateCheck::ArmsWithoutIs, "f(x) -> (A then 1)\n"),
+    (LateCheck::LineAsMember, "f(x) -> (a = 1, 2)\n"),
+    (
+        LateCheck::LineAsMember,
+        "f(x) -> x is (if a return 1 then 2)\n",
+    ),
+    (LateCheck::TestOfTest, "f(x) -> x is A is B\n"),
+    (LateCheck::TestOfTest, "f(x) -> x is A == y\n"),
+    (LateCheck::OneMemberTuple, "f(x) -> (x,)\n"),
+    (LateCheck::OneMemberTuple, "f : (Nat,)\n"),
+    (LateCheck::DiscardedValue, "f(x) -> (\n  x + 1\n  x\n)\n"),
+    (LateCheck::UngroupedAlternative, "f(x) -> x is A | B\n"),
+    (LateCheck::TryOnRightSide, "f(x) -> x | g(x)?\n"),
+    (
+        LateCheck::ReturnInsideExpression,
+        "f(x) -> 1 + (x is (A return 1\n  B then 2))\n",
+    ),
+    (LateCheck::ClauseHead, "f() -> 1\n"),
+    (LateCheck::ClauseHead, "f -> 1\n"),
+    (LateCheck::ClauseHead, "f(x) = 1\n"),
+    (LateCheck::ClauseHead, "f! = 1\n"),
+    (LateCheck::ClauseHead, "f(g!) -> 1\n"),
+    (LateCheck::SignatureHead, "f(x) : Nat\n"),
+    (LateCheck::SignatureHead, "f : Nat.(\n  g : Nat\n)\n"),
+    (LateCheck::TypeHead, "T(A) : Nat\n"),
+    (LateCheck::TypeHead, "T : Nat -> Nat\n"),
+    (LateCheck::TypeHead, "T : Nat where Eq(a)\n"),
+    (LateCheck::TypeHead, "T : [A, *]\n"),
+    (LateCheck::TypeHead, "T = where Eq(a)\n"),
+    (LateCheck::MethodBlockLine, "T : Nat.(\n  import a\n)\n"),
+    (LateCheck::MethodBlockLine, "T : Nat.(\n  expect 1\n)\n"),
+    (LateCheck::Literal, "f(x) -> \"\\q\"\n"),
+    (LateCheck::Literal, "f(x) -> '\\u{110000}'\n"),
+    (LateCheck::Literal, "f(x) -> 1.5e99999\n"),
+];
+
+fn first_error(source: &str) -> Option<super::ErrorDetails> {
+    let errors = super::parse(source).err()?;
+    errors
+        .into_iter()
+        .next()
+        .map(super::SyntaxError::into_inner)
+}
+
+#[test]
+fn late_checks_are_the_listed_sixteen() {
+    let names: Vec<String> = LateCheck::ALL
+        .iter()
+        .map(|check| format!("{check:?}"))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "PatternAsValue",
+            "ValueAsPattern",
+            "UselessRange",
+            "ArmsWithoutIs",
+            "LineAsMember",
+            "TestOfTest",
+            "OneMemberTuple",
+            "DiscardedValue",
+            "UngroupedAlternative",
+            "TryOnRightSide",
+            "ReturnInsideExpression",
+            "ClauseHead",
+            "SignatureHead",
+            "TypeHead",
+            "MethodBlockLine",
+            "Literal",
+        ],
+        "{INVARIANT}"
+    );
+}
+
+#[test]
+fn each_late_check_rejects_what_the_grammar_reads() {
+    let grammar = Grammar::read(GRAMMAR);
+    for check in LateCheck::ALL {
+        assert!(
+            LATE.iter().any(|(sampled, _)| sampled == check),
+            "{check:?} has a program"
+        );
+    }
+    for &(check, source) in LATE {
+        let tokens = lex::lex(source).expect("a small source");
+        assert!(grammar.reads(&tokens).is_ok(), "the grammar reads {source}");
+        let error = first_error(source).unwrap_or_else(|| panic!("{source} is rejected"));
+        assert_eq!(error.late, Some(check), "{source}: {}", error.message);
+    }
+}
+
+/// Where the written grammar reads a program that is rejected, the error is
+/// one of the listed checks.
+#[test]
+fn only_late_checks_reject_what_the_grammar_reads() {
+    let grammar = Grammar::read(GRAMMAR);
+    let programs = repository_programs()
+        .into_iter()
+        .map(|file| file.source)
+        .chain(REJECTED.iter().map(|&source| source.to_owned()));
+    for source in programs {
+        let Some(error) = first_error(&source) else {
+            continue;
+        };
+        let tokens = lex::lex(&source).expect("a small source");
+        assert!(
+            grammar.reads(&tokens).is_err() || error.late.is_some(),
+            "{}: {source}",
+            error.message
+        );
+    }
 }
