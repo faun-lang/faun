@@ -144,7 +144,7 @@ pub(super) fn solve<D: Domain>(numeric: &Numeric) -> Solution {
             TermBounds::new(&mut terms, &mut matched),
             Some(&mut arguments),
         ) {
-            apart.extend(flattened(&found).apart);
+            apart.extend(flattened(found).apart);
         }
     }
     let mut parameter_bounds: Vec<Option<Vec<Bounds>>> = stored
@@ -642,18 +642,9 @@ impl<D: Domain> Plan<D> {
 }
 
 /// Shared specializations contribute once, even if several paths reach them.
-fn flattened<D: Clone>(found: &Found<D>) -> Found<D> {
-    let mut flat = Found {
-        result_shape: found.result_shape.clone(),
-        calls: found.calls.clone(),
-        built: found.built.clone(),
-        resets: found.resets.clone(),
-        apart: found.apart.clone(),
-        written: found.written.clone(),
-        parts: Vec::new(),
-    };
+fn flattened<D: Clone>(mut flat: Found<D>) -> Found<D> {
     let mut seen: HashSet<*const Kept<D>> = HashSet::new();
-    let mut next: Vec<Rc<Kept<D>>> = found.parts.clone();
+    let mut next: Vec<Rc<Kept<D>>> = std::mem::take(&mut flat.parts);
     while let Some(kept) = next.pop() {
         if !seen.insert(Rc::as_ptr(&kept)) {
             continue;
@@ -1123,7 +1114,7 @@ fn once<D: Domain>(
     }
     let bounds = TermBounds::new(&mut terms, &mut matched);
     let walked = walk(numeric, plan, stored, at, bounds, None).map(|mut result| {
-        result.found = flattened(&result.found);
+        result.found = flattened(std::mem::take(&mut result.found));
         replay(&result.found.written, &mut terms, &mut matched);
         result
     });
@@ -1208,7 +1199,7 @@ fn walk_narrowing<D: Domain>(
         None,
     )?;
     // A walk apart found again recorded nothing this time.
-    let found = flattened(&found);
+    let found = flattened(found);
     replay(&found.written, &mut next.terms, &mut next.matched);
     let kept = Kept {
         callee: at,
