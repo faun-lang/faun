@@ -21,7 +21,11 @@ typedef struct {
     SDL_GPUFence *fences[Queue];
     Slot slots[Slots];
     Uint64 submitted, completed, staging_use;
-    unsigned uploads;
+    unsigned uploads, copies, bindings, fence_gates, wire_bytes;
+    SDL_GPUComputePipeline *pick;
+    SDL_GPUBuffer *answer;
+    SDL_GPUTransferBuffer *download;
+    Uint64 pick_serial;
 } Terrain;
 
 typedef struct { View view; Uint8 retire, slot, chunk, draws; } Frame;
@@ -83,11 +87,38 @@ static bool init(Terrain *terrain, const char *dir, bool metal) {
     if (!terrain->upload) return false;
     for (unsigned i = 0; i < Slots; ++i) {
         terrain->slots[i] = (Slot){.chunk = -1, .buffer = SDL_CreateGPUBuffer(device, &(SDL_GPUBufferCreateInfo){
-            .usage = SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, .size = ChunkBytes,
+            .usage = SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ,
+            .size = ChunkBytes,
         })};
         if (!terrain->slots[i].buffer) return false;
     }
     return true;
+}
+
+static bool init_pick(Terrain *terrain, const char *dir, bool metal) {
+    char path[4096];
+    if (SDL_snprintf(path, sizeof path, "%s/terrain.comp.%s", dir, metal ? "msl" : "spv") >= (int)sizeof path)
+        return SDL_SetError("pick shader path too long");
+    size_t size;
+    void *bytes = SDL_LoadFile(path, &size);
+    if (!bytes) return false;
+    SDL_GPUDevice *device = terrain->device;
+    terrain->pick = SDL_CreateGPUComputePipeline(device, &(SDL_GPUComputePipelineCreateInfo){
+        .code = bytes, .code_size = size, .entrypoint = metal ? "main0" : "main",
+        .format = metal ? SDL_GPU_SHADERFORMAT_MSL : SDL_GPU_SHADERFORMAT_SPIRV,
+        .num_readonly_storage_buffers = 1, .num_readwrite_storage_buffers = 1, .num_uniform_buffers = 1,
+        .threadcount_x = 1, .threadcount_y = 1, .threadcount_z = 1,
+    });
+    SDL_free(bytes);
+    if (!terrain->pick) return false;
+    terrain->answer = SDL_CreateGPUBuffer(device, &(SDL_GPUBufferCreateInfo){
+        .usage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, .size = 16,
+    });
+    if (!terrain->answer) return false;
+    terrain->download = SDL_CreateGPUTransferBuffer(device, &(SDL_GPUTransferBufferCreateInfo){
+        .usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, .size = 16,
+    });
+    return terrain->download != NULL;
 }
 
 static void release(Terrain *terrain) {
@@ -99,6 +130,9 @@ static void release(Terrain *terrain) {
     if (terrain->upload) SDL_ReleaseGPUTransferBuffer(device, terrain->upload);
     if (terrain->target) SDL_ReleaseGPUTexture(device, terrain->target);
     if (terrain->draw) SDL_ReleaseGPUGraphicsPipeline(device, terrain->draw);
+    if (terrain->download) SDL_ReleaseGPUTransferBuffer(device, terrain->download);
+    if (terrain->answer) SDL_ReleaseGPUBuffer(device, terrain->answer);
+    if (terrain->pick) SDL_ReleaseGPUComputePipeline(device, terrain->pick);
 }
 
 static bool queue_full(const Terrain *terrain) {
@@ -147,6 +181,7 @@ static bool upload(Terrain *terrain, Slot *slot, unsigned chunk, const Uint8 *ch
     slot->chunk = (int)chunk;
     slot->last_use = terrain->staging_use = terrain->submitted;
     ++terrain->uploads;
+    ++terrain->copies;
     return true;
 }
 
@@ -164,6 +199,7 @@ static bool frame_from(Terrain *terrain, SDL_Process *controller, Frame *frame) 
         !(head[6] == 1 || head[6] == 2))
         return SDL_SetError("malformed terrain plan header");
     if (!controller_read(controller, passes, head[6] * 3)) return false;
+    terrain->wire_bytes += sizeof input + sizeof head + head[6] * 3;
     const bool uploads = head[6] == 2;
     const Uint8 *draw = passes + (uploads ? 3 : 0);
     if (draw[0] != 'D' || draw[1] & ~6u || draw[2] != 0)
@@ -227,10 +263,12 @@ static Render render(Terrain *terrain, SDL_Window *window, Frame frame, Capture 
         };
         SDL_PushGPUVertexUniformData(commands, 0, &uniform, sizeof uniform);
         SDL_BindGPUVertexStorageBuffers(pass, 0, &drawn[i]->buffer, 1);
+        ++terrain->bindings;
         for (unsigned r = 0; r <= capture.repeats; ++r) SDL_DrawGPUPrimitives(pass, 6, Tiles, 0, 0);
     }
     SDL_EndGPURenderPass(pass);
     if (capture.readback) {
+        ++terrain->copies;
         SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(commands);
         SDL_DownloadFromGPUTexture(copy, &(SDL_GPUTextureRegion){.texture = terrain->target,
             .w = Width, .h = Height, .d = 1},
@@ -249,6 +287,7 @@ static Render render(Terrain *terrain, SDL_Window *window, Frame frame, Capture 
 }
 
 static bool until(Terrain *terrain, Uint64 serial) {
+    ++terrain->fence_gates;
     const Uint64 deadline = SDL_GetTicks() + 5000;
     while (terrain->completed < serial) {
         collect_through(terrain, serial);
@@ -260,7 +299,7 @@ static bool until(Terrain *terrain, Uint64 serial) {
 }
 
 static bool image(SDL_GPUDevice *device, SDL_GPUTransferBuffer *capture, const Uint8 *chunks,
-                  int left, int right, const char *path) {
+                  int left, int right, const char *path, Uint64 *signature) {
     const Uint8 *pixels = SDL_MapGPUTransferBuffer(device, capture, false);
     if (!pixels) return false;
     const float colors[][3] = {{0.16f, 0.78f, 0.35f}, {0.95f, 0.62f, 0.18f}, {0.2f, 0.56f, 0.95f}};
@@ -284,6 +323,13 @@ static bool image(SDL_GPUDevice *device, SDL_GPUTransferBuffer *capture, const U
                     break;
                 }
             }
+        }
+    }
+    if (ok && signature) {
+        *signature = 14695981039346656037ULL;
+        for (unsigned i = 0; i < ImageBytes; ++i) {
+            *signature ^= pixels[i];
+            *signature *= 1099511628211ULL;
         }
     }
     if (ok && path) {
@@ -326,14 +372,188 @@ static bool verify(Terrain *terrain, SDL_Process *controller, const Uint8 *chunk
         !apply(terrain, settled, chunks) || terrain->uploads != 3 ||
         render(terrain, NULL, settled, (Capture){.readback = captures[2]}) != Drawn ||
         !until(terrain, terrain->submitted)) return false;
-    if (!image(terrain->device, captures[0], chunks, 0, 1, NULL) ||
-        !image(terrain->device, captures[1], chunks, 1, -1, NULL) ||
-        !image(terrain->device, captures[2], chunks, 1, 2, path)) return false;
+    if (!image(terrain->device, captures[0], chunks, 0, 1, NULL, NULL) ||
+        !image(terrain->device, captures[1], chunks, 1, -1, NULL, NULL) ||
+        !image(terrain->device, captures[2], chunks, 1, 2, path, NULL)) return false;
     puts("3,072 tile-center samples match: old 0/1, scrolled 1/missing, settled 1/2");
     return true;
 }
 
-static bool scripted(Terrain *terrain, SDL_Process *controller, const Uint8 *chunks, const char *path) {
+typedef struct { Uint8 kind, slot, chunk, revision, ticket; Uint32 tile; } Pick;
+typedef struct { Uint32 chunk, revision, ticket, height; } Answer;
+
+static bool pick_from(Terrain *terrain, SDL_Process *controller, Uint8 x, Uint8 ticket, Pick *pick) {
+    const Uint8 input[] = {'p', x, 5, (Uint8)terrain->slots[0].chunk, (Uint8)terrain->slots[1].chunk,
+                           terrain->pick_serial == 0 && !queue_full(terrain), ticket};
+    SDL_IOStream *pipe = SDL_GetProcessInput(controller);
+    Uint8 bytes[14] = {0};
+    if (!pipe || SDL_WriteIO(pipe, input, sizeof input) != sizeof input ||
+        !controller_read(controller, bytes, 1)) return false;
+    terrain->wire_bytes += sizeof input + 1;
+    if (bytes[0] == 0) { *pick = (Pick){0}; return true; }
+    if (bytes[0] != 1 || !controller_read(controller, bytes + 1, sizeof bytes - 1)) return false;
+    terrain->wire_bytes += sizeof bytes - 1;
+    if (bytes[1] >= Slots || bytes[2] >= Chunks || bytes[6] != ticket || bytes[7] != 2 ||
+        bytes[8] != 'C' || bytes[9] != (2u << bytes[1]) || bytes[10] != 8 ||
+        bytes[11] != 'R' || bytes[12] != 8 || bytes[13] != 128)
+        return SDL_SetError("bad picking access");
+    *pick = (Pick){.kind = bytes[0], .slot = bytes[1], .chunk = bytes[2],
+                   .tile = (Uint32)bytes[3] + 256u * bytes[4], .revision = bytes[5], .ticket = bytes[6]};
+    return true;
+}
+
+static bool start_pick(Terrain *terrain, Pick pick) {
+    if (pick.kind != 1 || queue_full(terrain) || terrain->pick_serial != 0 ||
+        pick.slot >= Slots || pick.tile >= Tiles)
+        return SDL_SetError("pick cannot be submitted");
+    Slot *slot = &terrain->slots[pick.slot];
+    if (slot->chunk != pick.chunk) return SDL_SetError("pick names a stale terrain binding");
+    SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(terrain->device);
+    if (!commands) return false;
+    const SDL_GPUStorageBufferReadWriteBinding output = {.buffer = terrain->answer};
+    SDL_GPUComputePass *pass = SDL_BeginGPUComputePass(commands, NULL, 0, &output, 1);
+    const Uint32 uniform[4] = {pick.tile, pick.chunk, pick.revision, pick.ticket};
+    SDL_PushGPUComputeUniformData(commands, 0, uniform, sizeof uniform);
+    SDL_BindGPUComputePipeline(pass, terrain->pick);
+    SDL_BindGPUComputeStorageBuffers(pass, 0, &slot->buffer, 1);
+    ++terrain->bindings;
+    SDL_DispatchGPUCompute(pass, 1, 1, 1);
+    SDL_EndGPUComputePass(pass);
+    SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(commands);
+    SDL_DownloadFromGPUBuffer(copy, &(SDL_GPUBufferRegion){.buffer = terrain->answer, .size = 16},
+        &(SDL_GPUTransferBufferLocation){.transfer_buffer = terrain->download});
+    SDL_EndGPUCopyPass(copy);
+    ++terrain->copies;
+    if (!submit(terrain, commands)) return false;
+    terrain->pick_serial = slot->last_use = terrain->submitted;
+    return true;
+}
+
+static Uint32 word(const Uint8 *p) {
+    return (Uint32)p[0] | (Uint32)p[1] << 8 | (Uint32)p[2] << 16 | (Uint32)p[3] << 24;
+}
+
+static bool read_pick(Terrain *terrain, Pick pick, const Uint8 *chunks, Answer *answer) {
+    if (terrain->pick_serial == 0 || terrain->completed < terrain->pick_serial)
+        return SDL_SetError("pick staging has not completed");
+    const Uint8 *bytes = SDL_MapGPUTransferBuffer(terrain->device, terrain->download, false);
+    if (!bytes) return false;
+    *answer = (Answer){.chunk = word(bytes), .revision = word(bytes + 4), .ticket = word(bytes + 8),
+                       .height = word(bytes + 12)};
+    SDL_UnmapGPUTransferBuffer(terrain->device, terrain->download);
+    terrain->pick_serial = 0;
+    return (answer->chunk == pick.chunk && answer->revision == pick.revision && answer->ticket == pick.ticket &&
+            answer->height == chunks[(pick.chunk * Tiles + pick.tile) * 4]) ||
+           SDL_SetError("GPU did not read the texture data expected for this pick");
+}
+
+static bool respond_pick(Terrain *terrain, SDL_Process *controller, Answer answer, bool accept) {
+    const Uint8 input[] = {'d', (Uint8)answer.revision, (Uint8)answer.height};
+    SDL_IOStream *pipe = SDL_GetProcessInput(controller);
+    Uint8 bytes[2];
+    if (!pipe || SDL_WriteIO(pipe, input, sizeof input) != sizeof input ||
+        !controller_read(controller, bytes, sizeof bytes)) return false;
+    terrain->wire_bytes += sizeof input + sizeof bytes;
+    return (bytes[0] == accept && bytes[1] == (accept ? answer.height : 0)) ||
+           SDL_SetError("Faun selected a stale hit or rejected the current one");
+}
+
+typedef enum { First, Blocked, Old, Partial, Protected, Settled } Step;
+
+// Direct reference for this scripted workload, with the same render, upload and query routines.
+static Frame reference(Step step) {
+    const View old = {.left = 0, .right = 1, .offset = 8};
+    const View next = {.left = 1, .right = 2, .offset = 8};
+    switch (step) {
+        case First: return (Frame){old, 0, 0, 0, 2};
+        case Blocked: return (Frame){old, 0, 255, 255, 2};
+        case Old: return (Frame){old, 0, 1, 1, 6};
+        case Partial: return (Frame){next, 1, 255, 255, 4};
+        case Protected: return (Frame){next, 0, 255, 255, 4};
+        case Settled: return (Frame){next, 0, 0, 2, 6};
+    }
+    return (Frame){0};
+}
+
+static bool test_frame(Terrain *terrain, SDL_Process *controller, Step step, Frame *frame) {
+    if (controller) return frame_from(terrain, controller, frame);
+    *frame = reference(step);
+    return true;
+}
+
+static bool combined(Terrain *terrain, SDL_Process *controller, const Uint8 *chunks,
+                     SDL_GPUTransferBuffer *captures[3], const char *path) {
+    Frame first, blocked, old, partial, protected, settled;
+    if (!test_frame(terrain, controller, First, &first) || !apply(terrain, first, chunks) ||
+        !test_frame(terrain, controller, Blocked, &blocked) || blocked.slot != 255 ||
+        !until(terrain, terrain->submitted) ||
+        !test_frame(terrain, controller, Old, &old) || !apply(terrain, old, chunks) ||
+        render(terrain, NULL, old, (Capture){.readback = captures[0], .repeats = 96}) != Drawn)
+        return SDL_SetError("combined scene did not render its initial terrain");
+    const Uint64 old_draw = terrain->submitted;
+
+    Pick before = (Pick){.kind = 1, .slot = 0, .chunk = 0, .tile = 180, .revision = 1, .ticket = 7};
+    if ((controller && !pick_from(terrain, controller, 4, 7, &before)) || !start_pick(terrain, before)) return false;
+    const Uint64 old_pick = terrain->pick_serial;
+    const bool pending = !SDL_QueryGPUFence(terrain->device, terrain->fences[(old_pick - 1) % Queue]);
+    if (controller) {
+        Pick blocked_pick;
+        View moved;
+        if (!pick_from(terrain, controller, 4, 8, &blocked_pick) || blocked_pick.kind ||
+            !view_from(controller, 'R', &moved) || moved.left != 1)
+            return SDL_SetError("busy request or camera move was not handled by Faun");
+        terrain->wire_bytes += 5; // Camera move request and view acknowledgement.
+    }
+
+    if (!until(terrain, terrain->staging_use) ||
+        !test_frame(terrain, controller, Partial, &partial) || partial.slot != 255 || partial.retire != 1 ||
+        !apply(terrain, partial, chunks) ||
+        render(terrain, NULL, partial, (Capture){.readback = captures[1]}) != Drawn)
+        return SDL_SetError("combined scene could not draw a partial frame while the pick was pending");
+
+    const bool pending_after_partial =
+        !SDL_QueryGPUFence(terrain->device, terrain->fences[(old_pick - 1) % Queue]);
+
+    // Collection stops at the old draw on purpose: the pick still owns its last use, independently.
+    if (!until(terrain, old_draw) ||
+        !test_frame(terrain, controller, Protected, &protected) || protected.slot != 255 ||
+        terrain->slots[0].last_use != old_pick || terrain->completed >= old_pick)
+        return SDL_SetError("the old draw incorrectly released a range still used by the pick");
+
+    if (!until(terrain, old_pick) ||
+        !test_frame(terrain, controller, Settled, &settled) || settled.slot != 0 || settled.chunk != 2 ||
+        !apply(terrain, settled, chunks) ||
+        render(terrain, NULL, settled, (Capture){.readback = captures[2]}) != Drawn) return false;
+    Answer answer;
+    // The recycled physical slot must contain the replacement before the old staging is read.
+    if (!until(terrain, terrain->staging_use) || !read_pick(terrain, before, chunks, &answer) ||
+        (controller && !respond_pick(terrain, controller, answer, false))) return false;
+    const Uint32 stale_height = answer.height;
+
+    Pick after = {.kind = 1, .slot = 0, .chunk = 2, .tile = 164, .revision = 2, .ticket = 9};
+    if ((controller && !pick_from(terrain, controller, 20, 9, &after)) || !start_pick(terrain, after) ||
+        !until(terrain, terrain->pick_serial) || !read_pick(terrain, after, chunks, &answer) ||
+        (controller && !respond_pick(terrain, controller, answer, true))) return false;
+
+    printf("old pick fence %s before move, %s after partial frame submitted\n",
+           pending ? "pending" : "signaled", pending_after_partial ? "pending" : "signaled");
+    puts("Old draw completion alone did not release the pick's range.");
+    printf("selection: stale chunk 0 height %u ignored, current chunk 2 height %u accepted\n",
+           stale_height, answer.height);
+    printf("work: %llu submissions, %u copies, %u input buffer bindings, %u scripted fence gates, 0 device-wide waits\n",
+           (unsigned long long)terrain->submitted, terrain->copies, terrain->bindings, terrain->fence_gates);
+    printf("planner transport: %u bytes, excluding identical terrain seed and final quit\n", terrain->wire_bytes);
+    Uint64 images[3];
+    if (!image(terrain->device, captures[0], chunks, 0, 1, NULL, &images[0]) ||
+        !image(terrain->device, captures[1], chunks, 1, -1, NULL, &images[1]) ||
+        !image(terrain->device, captures[2], chunks, 1, 2, path, &images[2])) return false;
+    printf("image signatures: %016llx %016llx %016llx\n",
+           (unsigned long long)images[0], (unsigned long long)images[1], (unsigned long long)images[2]);
+    puts("3,072 tile-center samples match");
+    return true;
+}
+
+static bool scripted(Terrain *terrain, SDL_Process *controller, const Uint8 *chunks, const char *path, bool compose, bool direct) {
     SDL_GPUTransferBuffer *captures[3] = {0};
     bool ok = true;
     for (unsigned i = 0; i < 3; ++i) {
@@ -342,7 +562,8 @@ static bool scripted(Terrain *terrain, SDL_Process *controller, const Uint8 *chu
         });
         if (!captures[i]) { ok = false; break; }
     }
-    if (ok) ok = verify(terrain, controller, chunks, captures, path);
+    if (ok) ok = compose ? combined(terrain, direct ? NULL : controller, chunks, captures, path)
+                         : verify(terrain, controller, chunks, captures, path);
     for (unsigned i = 0; i < 3; ++i)
         if (captures[i]) SDL_ReleaseGPUTransferBuffer(terrain->device, captures[i]);
     return ok;
@@ -371,11 +592,14 @@ static bool interactive(Terrain *terrain, SDL_Window *window, SDL_Process *contr
 
 int main(int argc, char **argv) {
     if (argc != 6 || (SDL_strcmp(argv[1], "vulkan") && SDL_strcmp(argv[1], "metal")) ||
-        (SDL_strcmp(argv[4], "window") && SDL_strcmp(argv[4], "test"))) {
-        fprintf(stderr, "Usage: terrain BACKEND SHADERS CONTROLLER (window|test) OUTPUT.bmp\n");
+        (SDL_strcmp(argv[4], "window") && SDL_strcmp(argv[4], "test") &&
+         SDL_strcmp(argv[4], "combined") && SDL_strcmp(argv[4], "direct"))) {
+        fprintf(stderr, "Usage: terrain BACKEND SHADERS CONTROLLER (window|test|combined|direct) OUTPUT.bmp\n");
         return 2;
     }
     const bool metal = SDL_strcmp(argv[1], "metal") == 0, windowed = SDL_strcmp(argv[4], "window") == 0;
+    const bool direct = !SDL_strcmp(argv[4], "direct");
+    const bool compose = direct || !SDL_strcmp(argv[4], "combined");
     if (!metal && !windowed) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
     if (!SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
     Terrain terrain = {.device = SDL_CreateGPUDevice(metal ? SDL_GPU_SHADERFORMAT_MSL :
@@ -383,7 +607,7 @@ int main(int argc, char **argv) {
     SDL_Window *window = NULL;
     SDL_Process *controller = NULL;
     bool claimed = false, ok = false;
-    if (terrain.device && init(&terrain, argv[2], metal)) {
+    if (terrain.device && init(&terrain, argv[2], metal) && (!compose || init_pick(&terrain, argv[2], metal))) {
         const char *args[] = {argv[3], NULL};
         controller = SDL_CreateProcess(args, true);
         Uint8 seed[4 + Chunks * ChunkBytes];
@@ -393,7 +617,7 @@ int main(int argc, char **argv) {
                 window = SDL_CreateWindow("Faun Terrain", Width, Height, SDL_WINDOW_RESIZABLE);
                 claimed = window && SDL_ClaimWindowForGPUDevice(terrain.device, window);
                 if (claimed) ok = interactive(&terrain, window, controller, seed + 4);
-            } else ok = scripted(&terrain, controller, seed + 4, argv[5]);
+            } else ok = scripted(&terrain, controller, seed + 4, argv[5], compose, direct);
         }
     }
     if (!ok) fprintf(stderr, "terrain: %s\n", SDL_GetError());
