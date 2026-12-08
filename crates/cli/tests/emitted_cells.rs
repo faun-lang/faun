@@ -173,4 +173,7 @@ fn buffer_release_walks_no_descriptor() {
     let give = emitted.function("seq.give.0");
     assert_eq!(give.count("loop "), 1, "{give:?}");
     assert_eq!(give.count("Mul "), 1, "{give:?}");
+    // The first leaf of an element follows the size, the count and the
+    // word saying which slots hold claims.
+    assert_eq!(give.count("Bytes(24)"), 1, "{give:?}");
 }
