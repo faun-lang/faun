@@ -25,14 +25,10 @@ fn allocatable_registers() -> Vec<Reg> {
         .collect()
 }
 
-pub(super) fn allocate(
-    selected: &Selected,
-    entry: FunctionId,
-    favour: faun_core::targets::Favour,
-) -> Result<Allocated, String> {
+pub(super) fn allocate(selected: &Selected, entry: FunctionId) -> Result<Allocated, String> {
     let code = selected.code();
     let (liveness, allocation) = registers::allocate(&code)?;
-    lower::lower(selected, &liveness, &allocation, entry, favour)
+    lower::lower(selected, &liveness, &allocation, entry)
 }
 
 impl Selected {

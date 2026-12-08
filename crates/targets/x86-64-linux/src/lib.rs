@@ -12,7 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use faun_core::ir::Program;
-use faun_core::targets::{Favour, SymbolTable, Target, write_image};
+use faun_core::targets::{SymbolTable, Target, write_image};
 use faun_x86_64::{FramePointers, Options};
 use system::Linux;
 
@@ -63,10 +63,10 @@ impl Target for X86_64Linux {
     }
 
     fn emit(&self, program: &Program) -> Vec<u8> {
-        self.emit_with(program, Favour::Speed, SymbolTable::Omitted)
+        self.emit_with(program, SymbolTable::Omitted)
     }
 
-    fn emit_with(&self, program: &Program, favour: Favour, symbols: SymbolTable) -> Vec<u8> {
+    fn emit_with(&self, program: &Program, symbols: SymbolTable) -> Vec<u8> {
         // A program written with its symbols is one to profile, so each
         // function keeps a frame pointer for a profiler to walk the stack.
         let frame_pointers = if symbols == SymbolTable::Written {
@@ -77,10 +77,7 @@ impl Target for X86_64Linux {
         let mut program = program.clone();
         let mut linux = linux_for(&mut program);
         let program = &program;
-        let options = Options {
-            favour,
-            frame_pointers,
-        };
+        let options = Options { frame_pointers };
         let code = faun_x86_64::generate(program, options, &mut linux)
             .expect("accepted machine IR has a valid x86 selected allocation");
         elf::image(&code, program, symbols)

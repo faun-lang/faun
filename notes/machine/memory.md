@@ -181,14 +181,13 @@ allocation per node, and writes only what changed. 20,000 keys put into a
 The cost is that a function must have the only claim on what it
 destructures, so its parameter is owned where it would have been borrowed.
 Only a target that counts claims with inline code reuses a block, so the
-6502 and `faun build --small` do not.
+6502 does not.
 
 ### Why is a join a routine and not inline code?
 
 Choosing which side to write into takes more code than a call. A program
 that joins often is smaller with one routine per element layout. A tiny
-program that joins once is larger, and `faun build --small` leaves the
-choice out there. The 6502 joins only after the first sequence: its calls
+program that joins once is larger. The 6502 joins only after the first sequence: its calls
 pass four values and return one, and the routine takes six and returns two.
 
 ### Why not a standard-library `extend_from`?

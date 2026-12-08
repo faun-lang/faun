@@ -711,7 +711,7 @@ fn copies_aliased_prefix_before_reversing() {
 
 /// Words moved towards the front of a list nothing else holds are copied
 /// where the move is, front to back, each read before it is written over,
-/// with no routine called; a build favouring size calls the routine.
+/// with no routine called; a target short of room for code calls the routine.
 #[test]
 fn moves_overlapping_words_within_buffer() {
     let (mut source, main) = Program::new("main");

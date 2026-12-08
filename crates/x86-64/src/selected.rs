@@ -405,7 +405,6 @@ pub(crate) fn select(source: &Program, system: &dyn System) -> Result<Selected, 
 #[cfg(test)]
 pub(crate) fn select_and_allocate(source: &Program) -> Result<crate::machine::Allocated, String> {
     let options = Options {
-        favour: faun_core::targets::Favour::Speed,
         frame_pointers: FramePointers::Omitted,
     };
     crate::allocate(source, options, &mut crate::tests::NoSystem)

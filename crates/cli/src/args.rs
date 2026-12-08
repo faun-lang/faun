@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use bpaf::{
     Args, Doc, OptionParser, ParseFailure, Parser, choice, construct, long, positional, short,
 };
-use faun_core::targets::{Favour, SymbolTable, Target};
+use faun_core::targets::{SymbolTable, Target};
 use faun_frontend::platform::DebugMode;
 
 use crate::{NATIVE, TARGETS};
@@ -21,7 +21,6 @@ pub(crate) enum Command {
         target: &'static dyn Target,
         source: PathBuf,
         output: PathBuf,
-        favour: Favour,
         symbols: SymbolTable,
         debug: DebugMode,
     },
@@ -273,10 +272,6 @@ fn build() -> impl Parser<Invocation> {
         .argument::<PathBuf>("PATH")
         .fallback(PathBuf::from("a.out"))
         .debug_fallback();
-    let favour = long("small")
-        .help("Favour a smaller program over a faster one")
-        .switch()
-        .map(|small| if small { Favour::Size } else { Favour::Speed });
     let symbols = long("symbols")
         .help("Name each function in the image and chain their frames, for a profiler or a disassembler")
         .switch()
@@ -293,7 +288,6 @@ fn build() -> impl Parser<Invocation> {
         symbols,
         debug,
         target,
-        favour,
         source,
     }))
     .to_options()

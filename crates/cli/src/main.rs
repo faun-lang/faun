@@ -18,7 +18,7 @@ use std::process::{Command as Process, ExitCode};
 use args::{Color, Command, Invocation, OnWarnings, Reports};
 use faun_aarch64_macos::Aarch64Macos;
 use faun_armv6m_mkr1010::Armv6mMkr1010;
-use faun_core::targets::{Favour, SymbolTable, Target};
+use faun_core::targets::{SymbolTable, Target};
 use faun_frontend::diagnostic::Diagnostic;
 use faun_frontend::packages::{DependencyScope, Packages};
 use faun_frontend::platform::DebugMode;
@@ -88,11 +88,10 @@ fn run_command(command: Command, reports: Reports) -> Result<ExitCode, Diagnosti
             target,
             source,
             output,
-            favour,
             symbols,
             debug,
         } => check_package(&source, target, debug, reports)
-            .and_then(|package| build(&source, package, target, &output, favour, symbols))
+            .and_then(|package| build(&source, package, target, &output, symbols))
             .map(|()| ExitCode::SUCCESS),
         Command::Run {
             target,
@@ -212,7 +211,6 @@ fn build(
     package: Package,
     target: &dyn Target,
     output: &Path,
-    favour: Favour,
     symbols: SymbolTable,
 ) -> Result<(), Diagnostic> {
     let Package::Application(barb) = package else {
@@ -222,7 +220,7 @@ fn build(
         );
         return Ok(());
     };
-    let image = faun_driver::compile_barb(*barb, target, favour, symbols)?;
+    let image = faun_driver::compile_barb(*barb, target, symbols)?;
     let written = write(target, &image, output)?;
     println!("wrote {}", written.display());
     Ok(())
@@ -244,7 +242,7 @@ fn run(
         &resolve_packages(source)?,
     )?;
     let barb = report_warnings(checked, reports)?;
-    let image = faun_driver::compile_barb(barb, target, Favour::Speed, SymbolTable::Omitted)?;
+    let image = faun_driver::compile_barb(barb, target, SymbolTable::Omitted)?;
     let name = image_name(source);
     let status = execute(target, runner, &Image::new(&name, &image), |program| {
         program.args(args).status()
@@ -293,7 +291,7 @@ fn test(
         return Ok(());
     }
     let barb = std::mem::take(&mut tests.barb);
-    let image = faun_driver::compile_barb(barb, target, Favour::Speed, SymbolTable::Omitted)?;
+    let image = faun_driver::compile_barb(barb, target, SymbolTable::Omitted)?;
     let name = image_name(source);
     let output = execute(target, runner, &Image::new(&name, &image), Process::output)?;
     // Standard output carries the expectations' records, so what the `dbg`s

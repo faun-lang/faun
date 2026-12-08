@@ -139,7 +139,7 @@ fn missing_argument_shows_usage() {
     );
     for (args, needs) in [
         (&["check"][..], "faun check needs a source file"),
-        (&["build", "--small"], "faun build needs a source file"),
+        (&["build", "--symbols"], "faun build needs a source file"),
         (&["test"], "faun test needs a source file"),
         (
             &["emit"],

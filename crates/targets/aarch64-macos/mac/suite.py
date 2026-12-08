@@ -31,7 +31,6 @@ parser.add_argument("--only", default="")
 parser.add_argument("--no-c", action="store_true")
 parser.add_argument("--label", default="faun")
 parser.add_argument("--runs", type=int, default=3)
-parser.add_argument("--small", action="store_true")
 parser.add_argument(
     "--timing",
     action="store_true",
@@ -59,8 +58,6 @@ def build(target, workload, out):
         "-o",
         str(out),
     ]
-    if args.small:
-        command.append("--small")
     done = subprocess.run(command, capture_output=True, text=True)
     if done.returncode:
         return done.stderr.strip().splitlines()[-1:] or ["failed"]

@@ -229,7 +229,7 @@ the history. What they taught:
   records went 20,000 frames deep until the walk was a loop.
 - **Counting claims in place costs size.** It took up to 11% off the
   instructions of programs that count much and made their images 20% to
-  60% larger, so `--small` counts by calls. Keeping a count out of line
+  60% larger, so a target short of room for code, the 6502, counts by calls. Keeping a count out of line
   where its use is cold would take back much of the size.
 
 ## Naturals of a program's own

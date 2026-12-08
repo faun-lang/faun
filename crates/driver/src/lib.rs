@@ -10,7 +10,7 @@
 //! targets and back ends, and a target's own tests can run the whole pipeline.
 
 use faun_core::ir;
-use faun_core::targets::{Favour, SymbolTable, Target};
+use faun_core::targets::{SymbolTable, Target};
 use faun_frontend::Diagnostic;
 use faun_frontend::platform::Platform;
 
@@ -62,12 +62,11 @@ pub fn lower_to_machine_ir_watched(
 pub fn compile_barb(
     barb: barb::Program,
     target: &dyn Target,
-    favour: Favour,
     symbols: SymbolTable,
 ) -> Result<Vec<u8>, Diagnostic> {
     let machine = lower_to_machine_ir(&optimize(barb, target), target)?;
     target
-        .compile_machine_ir_with(&machine, favour, symbols)
+        .compile_machine_ir_with(&machine, symbols)
         .map_err(Diagnostic::new)
 }
 
