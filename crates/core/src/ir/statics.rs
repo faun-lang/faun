@@ -358,10 +358,12 @@ impl Laying<'_> {
     /// How many bytes `known` takes, rounded to a word.
     fn size(&self, known: &Known) -> u64 {
         let packed = &self.packed[known.shape.index()];
-        let laid = if known.tag.is_some() {
+        let laid = if known.tag.is_some() && self.header.is_in_address() {
             // A cell holding nothing is followed by a word of ones, so that
             // its count reads as all ones past where its address points.
             self.header.fields() + packed.size.max(self.word)
+        } else if known.tag.is_some() {
+            self.header.fields() + packed.size
         } else {
             let header = super::sequence::Header::of(packed).words();
             header * self.word + u64::from(known.count) * packed.size
@@ -392,7 +394,7 @@ impl Laying<'_> {
         let all = self.packed;
         let packed = &all[known.shape.index()];
         let (payload, stride) = if let Some(tag) = known.tag {
-            self.cell_header(at, tag, packed.size == 0);
+            self.cell_header(at, tag, packed.size == 0 && self.header.is_in_address());
             (at + self.header.fields(), 0)
         } else {
             let header = super::sequence::Header::of(packed);

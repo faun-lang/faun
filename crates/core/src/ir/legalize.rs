@@ -652,11 +652,13 @@ fn bare(source: &Program, output: &mut Program, header: cell::Header) -> BTreeMa
     })
     .into_iter()
     .map(|tag| {
-        // Its address may hold its tag, so it starts on a word; and its
-        // count is read past where its address points.
-        super::statics::pad(output, Origin::Data, header.word_bits());
         let mut laid = header.known(tag);
-        laid.resize(laid.len() + usize::from(header.word_bits() / 8), 0xff);
+        // Its address holds its tag, so it starts on a word, and its count
+        // is read past where its address points.
+        if header.is_in_address() {
+            super::statics::pad(output, Origin::Data, header.word_bits());
+            laid.resize(laid.len() + usize::from(header.word_bits() / 8), 0xff);
+        }
         (tag, output.intern(&laid))
     })
     .collect()

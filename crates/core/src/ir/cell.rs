@@ -134,6 +134,11 @@ impl Header {
         }
     }
 
+    /// Whether a cell's address holds its tag.
+    pub(super) const fn is_in_address(self) -> bool {
+        matches!(self.layout, Layout::Address { .. })
+    }
+
     /// Whether word 0 of a cell holds more than its size.
     pub(super) const fn shares_word_0(self) -> bool {
         matches!(self.layout, Layout::Shared { .. })
