@@ -1,0 +1,18 @@
+# The column and row of each of `n` cells of a grid, from its position and
+# a width read from the arguments, which nothing bounds.
+package {}
+
+import std.host {Host}
+
+mixed : (List(U8), Nat, Nat, Nat) -> Nat
+mixed(cells, width, at, sum) ->
+  if cells.get(at) is Ok(cell) then mixed(cells, width, at + 1, (sum + at % width * 3 + at / width + cell.to_nat()) % 65521)
+  else sum
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  cells = List.range(n).map(|i| U8.wrap(i * 7))
+  host.println!("${mixed(cells, n * n / (n * 100) + 1, 0, 0)} ${cells.len()}")
+  host.exit!(0)
+)

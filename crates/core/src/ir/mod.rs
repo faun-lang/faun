@@ -118,7 +118,7 @@ pub use model::{
     Function, FunctionId, Known, KnownId, KnownLeaf, KnownLeaves, Offset, Op, Origin, Range,
     Region, RegionId, Relation, Returns, ShapeId, Span, Terminator, ValueId, Width,
 };
-pub use optimize::optimize;
+pub use optimize::{optimize, optimize_lowered};
 pub use program::Program;
 pub use rotate::rotate;
 pub(crate) use shifts::{RegisterShifts, expand_shifts};

@@ -1,0 +1,22 @@
+# The column and row of each of `n` cells of a grid, counted as the walk
+# goes: no division.
+package {}
+
+import std.host {Host}
+
+mixed : (List(U8), Nat, Nat, Nat, Nat, Nat) -> Nat
+mixed(cells, width, at, x, y, sum) ->
+  if cells.get(at) is Ok(cell) then (
+    sum = (sum + x * 3 + y + cell.to_nat()) % 65521
+    if x + 1 == width then mixed(cells, width, at + 1, 0, y + 1, sum)
+    else mixed(cells, width, at + 1, x + 1, y, sum)
+  )
+  else sum
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  cells = List.range(n).map(|i| U8.wrap(i * 7))
+  host.println!("${mixed(cells, n * n / (n * 100) + 1, 0, 0, 0, 0)} ${cells.len()}")
+  host.exit!(0)
+)

@@ -1,0 +1,35 @@
+# `n` operations run on an accumulator, each one of eight tags: a clause
+# for each tag.
+package {}
+
+import std.host {Host}
+
+Op = [Add, Double, Halve, Mix, Step, Triple, Third, Fold]
+
+op : Nat -> Op
+op(0) -> Add
+op(1) -> Double
+op(2) -> Halve
+op(3) -> Mix
+op(4) -> Step
+op(5) -> Triple
+op(6) -> Third
+op(_) -> Fold
+
+apply : (Nat, Op) -> Nat
+apply(acc, Add) -> (acc + 3) % 65521
+apply(acc, Double) -> acc * 2 % 65521
+apply(acc, Halve) -> acc / 2
+apply(acc, Mix) -> (acc + acc / 3 + 7) % 65521
+apply(acc, Step) -> (acc + 1) % 65521
+apply(acc, Triple) -> acc * 3 % 65521
+apply(acc, Third) -> acc / 3 + 11
+apply(acc, Fold) -> (acc + acc / 5 + 13) % 65521
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  ops = List.range(n).map(|i| op((i * 7 + i / 5) % 8))
+  host.println!("${ops.fold(1, apply)}")
+  host.exit!(0)
+)

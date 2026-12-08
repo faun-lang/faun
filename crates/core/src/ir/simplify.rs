@@ -29,8 +29,9 @@ const WORD_FLOOR: u16 = 16;
 const LOW_DEPTH: u8 = 32;
 
 #[must_use]
-pub(super) fn simplify(source: &Program) -> Program {
+pub(super) fn simplify(source: &Program, lowered_for: Option<u16>) -> Program {
     let mut pass = Simplify {
+        immediate_bits: lowered_for.or_else(|| source.layout.map(|layout| layout.word_bits)),
         wrote: Wrote::of(source),
         pushes: temporary_pushes(source),
         steps: vec![None; source.values_count()],
@@ -48,6 +49,8 @@ struct Simplify {
     steps: Vec<Option<Step>>,
     folded: Vec<Option<u64>>,
     word_bits: Option<u16>,
+    /// The target's word, known from lowering on, before a layout is.
+    immediate_bits: Option<u16>,
     uses: Vec<usize>,
     /// An enclosing branch can prove a subtraction never saturates. See
     /// [`guarded`].
@@ -240,6 +243,14 @@ impl rewrite::Pass for Simplify {
                     .is_some_and(|by| shifting(rebuild, b, Direction::Down, left, by, results[0]))
                     || self.moved(rebuild, b, Binary::ShiftDown, left, right, results[0])
                     || self.divided(rebuild, b, left, right, results[0], Divided::Quotient)
+                    || self.divided_by_natural(
+                        rebuild,
+                        b,
+                        left,
+                        right,
+                        results[0],
+                        Divided::Quotient,
+                    )
             }
             Op::Binary {
                 op: Binary::Mod,
@@ -250,6 +261,14 @@ impl rewrite::Pass for Simplify {
                     .is_some_and(|bits| Self::remainder(rebuild, b, left, bits, results[0]))
                     || self.below_moved(rebuild, b, left, right, results[0])
                     || self.divided(rebuild, b, left, right, results[0], Divided::Remainder)
+                    || self.divided_by_natural(
+                        rebuild,
+                        b,
+                        left,
+                        right,
+                        results[0],
+                        Divided::Remainder,
+                    )
             }
             Op::Binary {
                 op: Binary::And,
