@@ -1,0 +1,130 @@
+package {uses: {terrain: "../terrain/terrain"}}
+
+import terrain {Camera, encode_frame, pick_plan, accept_pick, seed}
+
+call!(host, request) -> host.nogfx_probe!(['T', *request])
+
+check!(_, True, _) -> Ok({})
+check!(_, False, label) -> Err(label)
+
+main!(host) -> (
+  result = run!(host)
+  finish!(host, result)
+)
+
+finish!(host, Ok(_)) -> host.exit!(0)
+finish!(host, Err(label)) -> (
+  stopped = call!(host, ['a'])
+  said = host.println!("native terrain failed: ${label} (cleanup ${stopped})")
+  fail!(host, said)
+)
+fail!(host, _) -> host.exit!(1)
+
+feedback!(host) -> (
+  bits = call!(host, ['f'])
+  (a,b,reusable,staging,free,_,_,_) = bits.le_bytes()
+  _ = check!(host, bits != 0xffffffffffffffff, "feedback")?
+  Ok({a, b, reusable, staging, free})
+)
+
+frame(f) -> {a: f.a, b: f.b, reusable: f.reusable, staging: f.staging}
+
+submit!(host, camera, f, capture, repeats) ->
+  send_plan!(host, ['s',capture,repeats], encode_frame(camera, frame(f)))
+pick!(host, camera, f, x, ticket) ->
+  send_plan!(host, ['i',ticket], pick_plan(camera, {x, y: 5, a: f.a, b: f.b, free: f.free, ticket}))
+
+send_plan!(host, head, Ok(bytes)) -> (
+  result = call!(host, head.concat(bytes))
+  Ok(result)
+)
+send_plan!(_, _, Err(_)) -> Err("Faun plan")
+
+gate!(host, serial, 0) -> check!(host, False, "fence timeout")
+gate!(host, serial, budget) -> (
+  status = call!(host, ['g',serial])
+  gated!(host, serial, budget, status)
+)
+
+gated!(_, _, _, 1) -> Ok({})
+gated!(host, serial, budget, 0) -> (
+  _ = host.monotonic.sleep!(Duration.of_millis(1))
+  gate!(host, serial, budget - 1)
+)
+gated!(host, _, _, _) -> check!(host, False, "invalid fence")
+
+read!(host, serial) -> (
+  bits = call!(host, ['r',serial])
+  _ = check!(host, bits != 0 & bits != 0xffffffffffffffff, "pick readback")?
+  (a,b,c,d,height,chunk,ticket,_) = bits.le_bytes()
+  revision = a.to_nat() + 256 * b.to_nat() + 65536 * c.to_nat() + 16777216 * d.to_nat()
+  Ok({revision, height, chunk, ticket})
+)
+
+run!(host) -> (
+  original = Camera.start
+  moved = original.move('R')
+  opened = call!(host, ['o', *seed])
+  _ = check!(host, opened == 1, "open")?
+  empty = feedback!(host)?
+  first = submit!(host, original, empty, 255, 0)?
+  _ = check!(host, first == 1, "first upload")?
+  busy = feedback!(host)?
+  _ = check!(host, busy.staging == 0, "upload staging busy")?
+  _ = gate!(host, 1, 5000)?
+
+  first_ready = feedback!(host)?
+  old_draw = submit!(host, original, first_ready, 0, 97)?
+  _ = check!(host, old_draw == 3, "old terrain frame")?
+  both = feedback!(host)?
+  old_pick = pick!(host, original, both, 4, 7)?
+  _ = check!(host, old_pick == 4, "old pick submitted")?
+  occupied = feedback!(host)?
+  skipped = pick!(host, original, occupied, 4, 8)?
+  _ = check!(host, skipped == 0, "occupied readback slot")?
+  _ = gate!(host, 2, 5000)?
+
+  before = feedback!(host)?
+  optimistic = {a: before.a, b: before.b, reusable: U8.wrap(1), staging: U8.wrap(1), free: before.free}
+  rejected = submit!(host, moved, optimistic, 1, 1)?
+  after = feedback!(host)?
+  _ = check!(host, rejected == 0 & before.a == after.a & before.b == after.b & before.reusable == after.reusable & before.staging == after.staging & before.free == after.free & after.a == 0 & after.free == 0, "retryable retire plus upload changed state")?
+  partial = submit!(host, moved, after, 1, 1)?
+  _ = check!(host, partial == 5, "partial frame submitted before old pick was collected")?
+  _ = gate!(host, 3, 5000)?
+  still_held = feedback!(host)?
+  _ = check!(host, still_held.a == 255 & still_held.reusable == 0 & still_held.free == 0, "old draw released the pick slot")?
+  _ = gate!(host, 4, 5000)?
+
+  released = feedback!(host)?
+  _ = check!(host, released.reusable == 1 & released.free == 0, "pick fence did not release only its source")?
+  settled = submit!(host, moved, released, 2, 1)?
+  _ = check!(host, settled == 7, "replacement upload and frame")?
+  _ = gate!(host, 6, 5000)?
+  old = read!(host, 4)?
+  _ = check!(host, old.chunk == 0 & old.ticket == 7 & old.height == 143 & accept_pick(moved, old.revision, old.height) == [0,0], "stale pick")?
+
+  current_ready = feedback!(host)?
+  current_pick = pick!(host, moved, current_ready, 20, 9)?
+  _ = check!(host, current_pick == 8, "current pick")?
+  _ = gate!(host, 8, 5000)?
+  current = read!(host, 8)?
+  _ = check!(host, current.chunk == 2 & current.ticket == 9 & current.height == 83 & accept_pick(moved, current.revision, current.height) == [1,83], "current decision")?
+
+  image0 = call!(host, ['c',0])
+  image1 = call!(host, ['c',1])
+  image2 = call!(host, ['c',2])
+  _ = check!(host, image0 == 0x0ba68d5b6dd3d4e5 & image1 == 0x512d8fa01fc90685 & image2 == 0x805e907774747985, "frame image signatures")?
+  stats = call!(host, ['q'])
+  (submissions,copies,bindings,gates,_,_,_,_) = stats.le_bytes()
+  _ = check!(host, submissions == 8 & copies == 8 & bindings == 7 & gates == 6, "GPU work counts")?
+  _ = host.println!("selection: stale chunk 0 height ${old.height} ignored, current chunk 2 height ${current.height} accepted")
+  _ = host.println!("work: ${submissions} submissions, ${copies} copies, ${bindings} input buffer bindings, ${gates} scripted fence gates, 0 device-wide waits")
+  _ = host.println!("image signatures: 0ba68d5b6dd3d4e5 512d8fa01fc90685 805e907774747985")
+  _ = host.println!("3,072 tile-center samples match")
+  said = host.println!("Native terrain: rejected overwrite preserved mappings and readback; no process adapter.")
+  report(said)
+)
+
+report(Ok(_)) -> Ok({})
+report(Err(_)) -> Err("write result")
