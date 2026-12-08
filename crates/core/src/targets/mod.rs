@@ -271,7 +271,7 @@ fn prepare_counting<T: Target + ?Sized>(
     crate::ir::validate_between_passes(program)
         .map_err(|error| format!("after splitting: {error}"))?;
     let program = &crate::ir::fit(program, target.budget());
-    let program = &crate::ir::merge_ifs(program, target.budget().transfers());
+    let program = &crate::ir::merge_ifs(program, target.budget().transfers(), target.word());
     let compared = crate::ir::lower_word_comparisons(program, target.word());
     let mut prepared = crate::ir::legalize(
         compared.as_ref().unwrap_or(program),
