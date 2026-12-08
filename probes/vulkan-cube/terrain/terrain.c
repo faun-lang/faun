@@ -2,7 +2,7 @@
 #include <stdio.h>
 
 enum { Chunks = 8, Tiles = 1024, ChunkBytes = Tiles * 4, Slots = 2,
-       Queue = 8, Width = 640, Height = 384, ImageBytes = Width * Height * 4 };
+       Queue = 8, TerrainPickPipeline = 3, Width = 640, Height = 384, ImageBytes = Width * Height * 4 };
 static const SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
 static const SDL_FColor background = {0.035f, 0.047f, 0.065f, 1};
 
@@ -22,7 +22,7 @@ typedef struct {
     Slot slots[Slots];
     Uint64 submitted, completed, staging_use;
     unsigned uploads, copies, bindings, fence_gates, wire_bytes;
-    SDL_GPUComputePipeline *pick;
+    SDL_GPUComputePipeline *pipelines[TerrainPickPipeline + 1];
     SDL_GPUBuffer *answer;
     SDL_GPUTransferBuffer *download;
     Uint64 pick_serial;
@@ -103,14 +103,14 @@ static bool init_pick(Terrain *terrain, const char *dir, bool metal) {
     void *bytes = SDL_LoadFile(path, &size);
     if (!bytes) return false;
     SDL_GPUDevice *device = terrain->device;
-    terrain->pick = SDL_CreateGPUComputePipeline(device, &(SDL_GPUComputePipelineCreateInfo){
+    terrain->pipelines[TerrainPickPipeline] = SDL_CreateGPUComputePipeline(device, &(SDL_GPUComputePipelineCreateInfo){
         .code = bytes, .code_size = size, .entrypoint = metal ? "main0" : "main",
         .format = metal ? SDL_GPU_SHADERFORMAT_MSL : SDL_GPU_SHADERFORMAT_SPIRV,
         .num_readonly_storage_buffers = 1, .num_readwrite_storage_buffers = 1, .num_uniform_buffers = 1,
         .threadcount_x = 1, .threadcount_y = 1, .threadcount_z = 1,
     });
     SDL_free(bytes);
-    if (!terrain->pick) return false;
+    if (!terrain->pipelines[TerrainPickPipeline]) return false;
     terrain->answer = SDL_CreateGPUBuffer(device, &(SDL_GPUBufferCreateInfo){
         .usage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, .size = 16,
     });
@@ -132,7 +132,8 @@ static void release(Terrain *terrain) {
     if (terrain->draw) SDL_ReleaseGPUGraphicsPipeline(device, terrain->draw);
     if (terrain->download) SDL_ReleaseGPUTransferBuffer(device, terrain->download);
     if (terrain->answer) SDL_ReleaseGPUBuffer(device, terrain->answer);
-    if (terrain->pick) SDL_ReleaseGPUComputePipeline(device, terrain->pick);
+    for (unsigned i = 0; i < SDL_arraysize(terrain->pipelines); ++i)
+        if (terrain->pipelines[i]) SDL_ReleaseGPUComputePipeline(device, terrain->pipelines[i]);
 }
 
 static bool queue_full(const Terrain *terrain) {
@@ -379,14 +380,14 @@ static bool verify(Terrain *terrain, SDL_Process *controller, const Uint8 *chunk
     return true;
 }
 
-typedef struct { Uint8 kind, slot, chunk, revision, ticket; Uint32 tile; } Pick;
+typedef struct { Uint8 kind, slot, pipeline, chunk, revision, ticket; Uint32 tile; } Pick;
 typedef struct { Uint32 chunk, revision, ticket, height; } Answer;
 
 static bool pick_from(Terrain *terrain, SDL_Process *controller, Uint8 x, Uint8 ticket, Pick *pick) {
     const Uint8 input[] = {'p', x, 5, (Uint8)terrain->slots[0].chunk, (Uint8)terrain->slots[1].chunk,
                            terrain->pick_serial == 0 && !queue_full(terrain), ticket};
     SDL_IOStream *pipe = SDL_GetProcessInput(controller);
-    Uint8 bytes[14] = {0};
+    Uint8 bytes[17] = {0};
     if (!pipe || SDL_WriteIO(pipe, input, sizeof input) != sizeof input ||
         !controller_read(controller, bytes, 1)) return false;
     terrain->wire_bytes += sizeof input + 1;
@@ -395,9 +396,10 @@ static bool pick_from(Terrain *terrain, SDL_Process *controller, Uint8 x, Uint8 
     terrain->wire_bytes += sizeof bytes - 1;
     if (bytes[1] >= Slots || bytes[2] >= Chunks || bytes[6] != ticket || bytes[7] != 2 ||
         bytes[8] != 'C' || bytes[9] != (2u << bytes[1]) || bytes[10] != 8 ||
-        bytes[11] != 'R' || bytes[12] != 8 || bytes[13] != 128)
+        bytes[12] != 1 || bytes[13] != bytes[1] + 1 ||
+        bytes[14] != 'R' || bytes[15] != 8 || bytes[16] != 128)
         return SDL_SetError("bad picking access");
-    *pick = (Pick){.kind = bytes[0], .slot = bytes[1], .chunk = bytes[2],
+    *pick = (Pick){.kind = bytes[0], .slot = (Uint8)(bytes[13] - 1), .pipeline = bytes[11], .chunk = bytes[2],
                    .tile = (Uint32)bytes[3] + 256u * bytes[4], .revision = bytes[5], .ticket = bytes[6]};
     return true;
 }
@@ -406,6 +408,8 @@ static bool start_pick(Terrain *terrain, Pick pick) {
     if (pick.kind != 1 || queue_full(terrain) || terrain->pick_serial != 0 ||
         pick.slot >= Slots || pick.tile >= Tiles)
         return SDL_SetError("pick cannot be submitted");
+    if (pick.pipeline >= SDL_arraysize(terrain->pipelines) || !terrain->pipelines[pick.pipeline])
+        return SDL_SetError("pick names an unregistered pipeline");
     Slot *slot = &terrain->slots[pick.slot];
     if (slot->chunk != pick.chunk) return SDL_SetError("pick names a stale terrain binding");
     SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(terrain->device);
@@ -414,7 +418,7 @@ static bool start_pick(Terrain *terrain, Pick pick) {
     SDL_GPUComputePass *pass = SDL_BeginGPUComputePass(commands, NULL, 0, &output, 1);
     const Uint32 uniform[4] = {pick.tile, pick.chunk, pick.revision, pick.ticket};
     SDL_PushGPUComputeUniformData(commands, 0, uniform, sizeof uniform);
-    SDL_BindGPUComputePipeline(pass, terrain->pick);
+    SDL_BindGPUComputePipeline(pass, terrain->pipelines[pick.pipeline]);
     SDL_BindGPUComputeStorageBuffers(pass, 0, &slot->buffer, 1);
     ++terrain->bindings;
     SDL_DispatchGPUCompute(pass, 1, 1, 1);
@@ -492,7 +496,7 @@ static bool combined(Terrain *terrain, SDL_Process *controller, const Uint8 *chu
         return SDL_SetError("combined scene did not render its initial terrain");
     const Uint64 old_draw = terrain->submitted;
 
-    Pick before = (Pick){.kind = 1, .slot = 0, .chunk = 0, .tile = 180, .revision = 1, .ticket = 7};
+    Pick before = {.kind = 1, .slot = 0, .pipeline = TerrainPickPipeline, .chunk = 0, .tile = 180, .revision = 1, .ticket = 7};
     if ((controller && !pick_from(terrain, controller, 4, 7, &before)) || !start_pick(terrain, before)) return false;
     const Uint64 old_pick = terrain->pick_serial;
     const bool pending = !SDL_QueryGPUFence(terrain->device, terrain->fences[(old_pick - 1) % Queue]);
@@ -530,7 +534,7 @@ static bool combined(Terrain *terrain, SDL_Process *controller, const Uint8 *chu
         (controller && !respond_pick(terrain, controller, answer, false))) return false;
     const Uint32 stale_height = answer.height;
 
-    Pick after = {.kind = 1, .slot = 0, .chunk = 2, .tile = 164, .revision = 2, .ticket = 9};
+    Pick after = {.kind = 1, .slot = 0, .pipeline = TerrainPickPipeline, .chunk = 2, .tile = 164, .revision = 2, .ticket = 9};
     if ((controller && !pick_from(terrain, controller, 20, 9, &after)) || !start_pick(terrain, after) ||
         !until(terrain, terrain->pick_serial) || !read_pick(terrain, after, chunks, &answer) ||
         (controller && !respond_pick(terrain, controller, answer, true))) return false;

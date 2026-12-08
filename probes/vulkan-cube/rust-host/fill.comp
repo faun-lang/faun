@@ -1,0 +1,9 @@
+#version 450
+
+layout(local_size_x = 1) in;
+layout(set = 1, binding = 0, std430) writeonly buffer Data { uvec4 value; } data;
+layout(set = 2, binding = 0) uniform Fill { uint scalar; } fill;
+
+void main() {
+    data.value = uvec4(fill.scalar, 0, 0, 0);
+}

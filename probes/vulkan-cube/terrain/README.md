@@ -82,7 +82,7 @@ scripted requests directly to the same adapter and shaders. All three
 image signatures, the final BMP, and all 3,072 tile-center samples agree.
 Both paths record eight submissions and copies, seven input buffer
 bindings, six scripted fence checkpoints, and zero device-wide waits
-before teardown. The Faun plan exchanges 164 control bytes with the
+before teardown. The Faun plan exchanges 170 control bytes with the
 temporary process adapter. Capture copies and the scripted checkpoints
 are test instrumentation. Counts are not performance timings; these
 fixtures do not compare hardware performance or validate Metal runtime.
