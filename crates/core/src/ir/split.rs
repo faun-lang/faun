@@ -11,8 +11,9 @@
 //! A sum and a difference go word to word, carrying; a product is the
 //! schoolbook one, kept to as many words as the result is known to need; an
 //! order is decided from the most significant word down; a shift moves whole
-//! words and the bits between them. A quotient and a remainder, which are
-//! rare this wide, go through a natural and back.
+//! words and the bits between them. A quotient and a remainder by a divisor
+//! that fits half a word are short division, and by one that fits a 16-bit
+//! word long division; by a wider one they go through a natural and back.
 //!
 //! A routine passed or answering a number wider than a word is passed or
 //! answers it as words, the least significant first, as anything else here
@@ -35,6 +36,11 @@ use super::{
 
 const W: Class = Class::Word;
 
+/// The widest word that long division divides a bit at a time. On a 32-bit
+/// word the loop is twice as long, and wasm32 ran a fifth more fuel in the
+/// `sort` probes than it does through a natural.
+const LONGEST_DIVIDED_BY_BITS: u16 = 16;
+
 /// Rebuild `source` so that nothing is held wider than a word of
 /// `word_bits`. A program with nothing that wide is returned as it stands.
 #[must_use]
@@ -48,6 +54,7 @@ pub fn split(source: &Program, word_bits: u16) -> Program {
     let mut pass = Split {
         widths,
         wide: vec![None; source.values_count()],
+        from_word: vec![false; source.values_count()],
         yields: Vec::new(),
         loops: Vec::new(),
         returns: Vec::new(),
@@ -99,17 +106,33 @@ struct SplitShape {
 struct DivisionWords {
     result: usize,
     operands: usize,
+    top: TopWord,
 }
 
-impl DivisionWords {
-    const fn new(result: usize, operands: usize) -> Self {
-        Self { result, operands }
-    }
+/// What is known of a dividend's most significant word.
+#[derive(Clone, Copy)]
+enum TopWord {
+    Any,
+    /// Below every value the divisor can be, so it is what is left of
+    /// itself and its quotient is zero.
+    BelowDivisor,
 }
 
 struct ShortDivision {
     quotient: Vec<ValueId>,
     remainder: ValueId,
+}
+
+struct WordDivision {
+    quotient: ValueId,
+    remainder: ValueId,
+}
+
+/// A divisor as one word, by how much of a word it is known to fit.
+enum Divisor {
+    HalfWord(ValueId),
+    Word(ValueId),
+    Wide,
 }
 
 /// A sum, a difference or a monus of the words `x` and `y`, word to word,
@@ -178,6 +201,9 @@ struct Split {
     /// first. The first also stands for it, for whatever copies an
     /// instruction naming it, which is never one reading all of it.
     wide: Vec<Option<Vec<ValueId>>>,
+    /// Which wide values were converted from one word, so that every word
+    /// of theirs above the first is zero.
+    from_word: Vec<bool>,
     /// The classes each enclosing `if`'s arms yield, innermost last.
     yields: Vec<Vec<Class>>,
     /// The classes each enclosing loop continues and breaks with.
@@ -355,7 +381,12 @@ impl Split {
             }
             Binary::Div | Binary::Mod => {
                 let x = self.words(rebuild, b, left, all);
-                self.divided(rebuild, b, op, &x, right, DivisionWords::new(own, all))
+                let words = DivisionWords {
+                    result: own,
+                    operands: all,
+                    top: self.top_word(source.class(left), source.class(right), all),
+                };
+                self.divided(rebuild, b, op, &x, right, words)
             }
             Binary::MulHigh => unreachable!("a high product is of words, never split"),
             Binary::ShiftUp | Binary::ShiftDown => {
@@ -375,8 +406,8 @@ impl Split {
     }
 
     /// `x` divided by `right`, the quotient or remainder `op` asks, as `own`
-    /// words: by short division where the divisor fits half a word, and
-    /// otherwise through a natural.
+    /// words: by short division where the divisor fits half a word, by long
+    /// division where it fits a 16-bit word, and otherwise through a natural.
     fn divided(
         &self,
         rebuild: &Rebuild<'_>,
@@ -387,26 +418,24 @@ impl Split {
         DivisionWords {
             result: own,
             operands: all,
+            top,
         }: DivisionWords,
     ) -> Vec<ValueId> {
-        let short = rebuild
-            .source()
-            .class(right)
-            .width()
-            .is_some_and(|bits| bits <= self.word_bits() / 2);
-        if !short {
-            let y = self.words(rebuild, b, right, all);
-            let x = self.natural(b, x);
-            let y = self.natural(b, &y);
-            let result = b.binary(op, x, y);
-            return self.natural_words(b, result, own);
-        }
-        let d = rebuild.value(right);
-        let d = if b.class(d) == W { d } else { b.convert(W, d) };
+        let (d, division) = match self.divisor(rebuild, b, right) {
+            Divisor::HalfWord(d) => (d, self.short(b, x, d)),
+            Divisor::Word(d) => (d, self.long(b, x, d, top)),
+            Divisor::Wide => {
+                let y = self.words(rebuild, b, right, all);
+                let x = self.natural(b, x);
+                let y = self.natural(b, &y);
+                let result = b.binary(op, x, y);
+                return self.natural_words(b, result, own);
+            }
+        };
         let ShortDivision {
             quotient,
             remainder: left,
-        } = self.short(b, x, d);
+        } = division;
         if op == Binary::Div {
             return quotient;
         }
@@ -428,6 +457,58 @@ impl Split {
                 }
             })
             .collect()
+    }
+
+    /// What a number or shaped instruction touching a wide value becomes,
+    /// or nothing where none is wide.
+    fn rewritten(
+        &mut self,
+        rebuild: &Rebuild<'_>,
+        b: &mut Builder,
+        op: Op,
+        results: &[ValueId],
+    ) -> Option<Vec<ValueId>> {
+        self.note_from_word(rebuild, op, results);
+        self.numeric(rebuild, b, op, results)
+            .or_else(|| self.shaped(rebuild, b, op))
+    }
+
+    fn note_from_word(&mut self, rebuild: &Rebuild<'_>, op: Op, results: &[ValueId]) {
+        if let Op::Convert { value } = op
+            && self.wide(rebuild, results[0])
+        {
+            self.from_word[results[0].index()] =
+                rebuild.source().class(value) != Class::Natural && !self.wide(rebuild, value);
+        }
+    }
+
+    fn top_word(&self, dividend: Class, divisor: Class, words: usize) -> TopWord {
+        let below = u16::try_from(words - 1).expect("few words") * self.word_bits();
+        let most = dividend.facts().and_then(|facts| facts.high);
+        let least = divisor.facts().map(|facts| facts.low);
+        match (most, least) {
+            (Some(most), Some(least)) if most >> below < least => TopWord::BelowDivisor,
+            _ => TopWord::Any,
+        }
+    }
+
+    fn divisor(&self, rebuild: &Rebuild<'_>, b: &mut Builder, right: ValueId) -> Divisor {
+        let word = match &self.wide[right.index()] {
+            None => {
+                let d = rebuild.value(right);
+                if b.class(d) == W { d } else { b.convert(W, d) }
+            }
+            Some(words) if self.from_word[right.index()] => words[0],
+            Some(_) => return Divisor::Wide,
+        };
+        let bits = rebuild.source().class(right).width();
+        if bits.is_some_and(|bits| bits <= self.word_bits() / 2) {
+            Divisor::HalfWord(word)
+        } else if self.word_bits() <= LONGEST_DIVIDED_BY_BITS {
+            Divisor::Word(word)
+        } else {
+            Divisor::Wide
+        }
     }
 
     /// The words of `x` divided by `d`, which fits half a word, and what is
@@ -456,6 +537,67 @@ impl Split {
         ShortDivision {
             quotient,
             remainder: left,
+        }
+    }
+
+    /// The words of `x` divided by the word `d`, and what is left: the top
+    /// word by a word's own division, then a word at a time, each with what
+    /// is left above it. By zero the quotient is zero, and what is left is
+    /// not the remainder, which the caller makes `x`.
+    fn long(&self, b: &mut Builder, x: &[ValueId], d: ValueId, top: TopWord) -> ShortDivision {
+        let (&first, below) = x.split_last().expect("a wide value has words");
+        let zero = b.constant(W, 0);
+        let by_zero = b.compare(Relation::Equal, d, zero);
+        let one = b.constant(W, 1);
+        let unless_zero = b.binary(Binary::Sub, by_zero, one);
+        let (mut quotient, mut left) = match top {
+            TopWord::BelowDivisor => (vec![zero], first),
+            TopWord::Any => (
+                vec![b.binary(Binary::Div, first, d)],
+                b.binary(Binary::Mod, first, d),
+            ),
+        };
+        for &word in below.iter().rev() {
+            let step = self.long_step(b, [left, word], d);
+            quotient.push(b.binary(Binary::And, step.quotient, unless_zero));
+            left = step.remainder;
+        }
+        quotient.reverse();
+        ShortDivision {
+            quotient,
+            remainder: left,
+        }
+    }
+
+    /// The two words `left` and `word` divided by `d`, where `left` is
+    /// below `d`, so that the quotient is a word: a bit at a time from the
+    /// top, the quotient's bits taking the places `word` leaves.
+    fn long_step(&self, b: &mut Builder, [left, word]: [ValueId; 2], d: ValueId) -> WordDivision {
+        let bits = b.constant(W, u64::from(self.word_bits()));
+        let stepped = b.loop_(&[left, word, bits], &[W, W], |b, state| {
+            let [left, word, bits] = [state[0], state[1], state[2]];
+            let zero = b.constant(W, 0);
+            let done = b.compare(Relation::Equal, bits, zero);
+            b.exit_if(done, |b| b.break_(&[word, left]));
+            // Doubling a word carries where the sum wraps to less.
+            let moved = b.binary(Binary::Add, word, word);
+            let next = b.compare(Relation::Less, moved, word);
+            let doubled = b.binary(Binary::Add, left, left);
+            let carried = b.compare(Relation::Less, doubled, left);
+            let current = b.binary(Binary::Add, doubled, next);
+            // A carry is a bit above the word, which `d` is always below.
+            let below = b.compare(Relation::Less, current, d);
+            let kept = b.compare(Relation::Less, carried, below);
+            let one = b.constant(W, 1);
+            let bits = b.binary(Binary::Sub, bits, one);
+            b.exit_if(kept, |b| b.continue_(&[current, moved, bits]));
+            let left = b.binary(Binary::Sub, current, d);
+            let word = b.binary(Binary::Add, moved, one);
+            b.continue_(&[left, word, bits]);
+        });
+        WordDivision {
+            quotient: stepped[0],
+            remainder: stepped[1],
         }
     }
 
@@ -1000,10 +1142,7 @@ impl rewrite::Pass for Split {
                 );
                 return false;
             }
-            _ => match self
-                .numeric(rebuild, b, op, results)
-                .or_else(|| self.shaped(rebuild, b, op))
-            {
+            _ => match self.rewritten(rebuild, b, op, results) {
                 Some(fresh) => fresh,
                 None => return false,
             },
