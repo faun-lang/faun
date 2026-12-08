@@ -129,7 +129,7 @@ pub trait Target: fmt::Debug {
         false
     }
 
-    /// Whether a product and a difference cost less than a division.
+    /// Whether division by a constant should use reciprocal multiplication.
     fn multiplies_faster_than_it_divides(&self) -> bool {
         self.multiplies_wide()
     }
@@ -286,7 +286,8 @@ fn prepare_watching<T: Target + ?Sized>(
     };
     watch(digits, &prepared);
     let prepared = optimized(target, &prepared, watch);
-    let prepared = if target.multiplies_faster_than_it_divides() {
+    // Sharing a variable quotient in the digit runtime raises wasm32 fuel.
+    let prepared = if target.multiplies_wide() && target.multiplies_faster_than_it_divides() {
         crate::ir::remainders(&prepared, target.word())
     } else {
         prepared
@@ -321,7 +322,10 @@ fn optimized<T: Target + ?Sized>(target: &T, program: &Program, watch: Watch<'_>
         word_bits: target.word(),
     };
     let names = [fronts, simplify, common, prune];
-    crate::ir::optimize_watched(program, None, Some(merging), names, watch)
+    let optimization = crate::ir::Optimization::Legalized {
+        constant_division: target.multiplies_faster_than_it_divides(),
+    };
+    crate::ir::optimize_watched(program, optimization, Some(merging), names, watch)
 }
 
 /// `program` with what `target` cannot hold in a word or pass at a boundary

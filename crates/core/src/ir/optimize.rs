@@ -46,28 +46,35 @@ pub(crate) struct Merging {
     pub word_bits: u16,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Optimization {
+    Unspecified,
+    Lowered(u16),
+    Legalized { constant_division: bool },
+}
+
 /// [`optimize`], passing each stage's name and result to `watch`: the four
 /// stages as `names` has them, [`STEADY_WORDS`] where it runs, and the
 /// merging where one is asked for.
 #[must_use]
 pub(crate) fn optimize_watched(
     program: &Program,
-    lowered_for: Option<u16>,
+    optimization: Optimization,
     merging: Option<Merging>,
     names: [&'static str; 4],
     watch: Watch<'_>,
 ) -> Program {
     let fronted = super::fronts::fronts(program);
     watch(names[0], &fronted);
-    let simplified = simplify::simplify(&fronted, lowered_for);
+    let simplified = simplify::simplify(&fronted, optimization);
     watch(names[1], &simplified);
-    let simplified = match lowered_for {
-        Some(word_bits) => {
+    let simplified = match optimization {
+        Optimization::Lowered(word_bits) => {
             let steadied = super::steady_words::steady_words(&simplified, word_bits);
             watch(STEADY_WORDS, &steadied);
             steadied
         }
-        None => simplified,
+        _ => simplified,
     };
     let shared = common::common(&simplified);
     watch(names[2], &shared);
@@ -105,5 +112,6 @@ fn report_unused(pruned: &Program) {
 }
 
 fn scheduled(program: &Program, lowered_for: Option<u16>) -> Program {
-    optimize_watched(program, lowered_for, None, [""; 4], &mut |_, _| {})
+    let optimization = lowered_for.map_or(Optimization::Unspecified, Optimization::Lowered);
+    optimize_watched(program, optimization, None, [""; 4], &mut |_, _| {})
 }

@@ -35,6 +35,10 @@ impl Target for Wasm32Wasi {
         true
     }
 
+    fn multiplies_faster_than_it_divides(&self) -> bool {
+        true
+    }
+
     fn word(&self) -> u16 {
         WORD_BITS
     }

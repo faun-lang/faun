@@ -197,6 +197,51 @@ fn natural_split_into_words_leaves_no_division_unread() {
     assert_eq!(main.count(", 256)"), 1, "{main:?}");
 }
 
+fn machine_divisors(target: &str, ty: &str) -> Emitted {
+    Emitted::of_target(
+        Stage::Target,
+        target,
+        &format!(
+            "
+        scan : ({ty}, {ty}, {ty}, {ty}) -> {ty}
+        scan(_, _, 0, sum) -> sum
+        scan(x, divisor, left, sum) ->
+          scan(x + 1, divisor, left - 1, sum + x / 7 + x % 5 + x / divisor)
+
+        main!(host) -> (
+          x = {ty}.wrap(Nat.from_str(host.args.get(1).ok_or(\"\")).ok_or(0))
+          divisor = {ty}.wrap(Nat.from_str(host.args.get(2).ok_or(\"\")).ok_or(3))
+          host.exit!(U8.wrap(scan(x, divisor, x, 0)))
+        )
+        "
+        ),
+    )
+}
+
+#[test]
+fn machine_division_uses_a_reciprocal_for_constants() {
+    for target in ["x86_64-linux", "wasm32-wasi"] {
+        for ty in ["U8", "U16", "U32", "U64"] {
+            let emitted = machine_divisors(target, ty);
+            let main = emitted.function("main!");
+            assert_eq!(main.count_in_loops(" = Div "), 1, "{target} {ty}: {main:?}");
+            assert_eq!(main.count_in_loops(" = Mod "), 0, "{target} {ty}: {main:?}");
+            assert!(
+                main.count_in_loops(" = Mul ") > 0,
+                "{target} {ty}: {main:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn machine_division_stays_on_a_target_that_multiplies_in_software() {
+    let emitted = machine_divisors("mos6502-sim65", "U16");
+    let main = emitted.function("main!");
+    assert_eq!(main.count_in_loops(" = Div "), 2, "{main:?}");
+    assert_eq!(main.count_in_loops(" = Mod "), 1, "{main:?}");
+}
+
 /// `total` walks a range, which counts what is left down beside the number
 /// it is at; `kept` counts down the same way, and reads what is left.
 fn counted_down(target: &str) -> Emitted {
