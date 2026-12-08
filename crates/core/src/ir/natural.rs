@@ -17,7 +17,8 @@
 mod runs;
 
 mod heap;
-use heap::{Arena, CountRoutines, SizeClasses, counting, growing};
+use heap::{Arena, CountRoutines, SizeClasses, cell_blocks, counting, growing, marked_cell_blocks};
+pub(super) use heap::{CellBlocks, SizeWord, block_bytes, most_block_bytes};
 mod owned;
 use owned::allocator;
 mod operations;
@@ -296,6 +297,8 @@ pub(super) struct Library {
     small_paths: SmallPaths,
     pub counting: Option<Counting>,
     pub half: u64,
+    /// The allocator of cells that share word 0, where the program's do.
+    pub shared_cell: Option<CellBlocks>,
     helpers: [Option<FunctionId>; Helper::ALL.len()],
 }
 
@@ -799,6 +802,7 @@ pub(super) fn append(
     program: &mut Program,
     config: Config,
     needs: Needs,
+    sizes: SizeWord,
 ) -> Result<Library, String> {
     let (word, max) = config.checked()?;
     let half = half(config.word_bits);
@@ -808,12 +812,12 @@ pub(super) fn append(
     });
     let classes = config
         .size_classes
-        .then(|| SizeClasses::append(program, word, max));
+        .then(|| SizeClasses::append(program, word, max, sizes));
     let CountRoutines {
         retain,
         release,
         fail,
-    } = claims(program, max, classes);
+    } = claims(program, max, classes, sizes);
     let mut library = Library {
         retain,
         release,
@@ -823,6 +827,7 @@ pub(super) fn append(
         counting: (config.reference_counts == ReferenceCounts::Inline)
             .then_some(Counting { immortal: max }),
         half,
+        shared_cell: None,
         helpers: [None; Helper::ALL.len()],
     };
     let narrow = (arithmetic || needs.contains(Helper::ToWord)).then(|| narrowing(program, word));
@@ -847,14 +852,25 @@ pub(super) fn append(
             max,
             empty,
             fail,
+            sizes,
         };
-        let alloc = if let Heap::Requested { first_bytes } = config.heap {
+        let allocator = if let Heap::Requested { first_bytes } = config.heap {
             growing(program, first_bytes, arena, classes)
         } else {
             allocator(program, config.heap, arena, classes)?
         };
+        let alloc = allocator.allocate;
         if needs.contains(Helper::Allocate) {
             library.insert(Helper::Allocate, alloc);
+        }
+        if let SizeWord::Shared { size } = sizes {
+            library.shared_cell = Some(match classes.zip(allocator.search) {
+                Some((classes, search)) => {
+                    CellBlocks::Listed(cell_blocks(program, search, classes, arena, size))
+                }
+                None if config.word_bits == 16 => CellBlocks::InPlace(alloc),
+                None => CellBlocks::Marked(marked_cell_blocks(program, alloc)),
+            });
         }
         // This limit is the heap less its header, or a quarter of the address
         // space
@@ -1026,7 +1042,12 @@ fn unless_small(program: &mut Program, name: &str, count: FunctionId) -> Functio
     f
 }
 
-fn claims(program: &mut Program, max: u64, classes: Option<SizeClasses>) -> CountRoutines {
+fn claims(
+    program: &mut Program,
+    max: u64,
+    classes: Option<SizeClasses>,
+    sizes: SizeWord,
+) -> CountRoutines {
     let exit = program.external("exit!", &[W], super::Returns::Never);
     let fail = program.declare_never("nat.fail", &[]);
     program.define(fail, |b, _| {
@@ -1040,7 +1061,7 @@ fn claims(program: &mut Program, max: u64, classes: Option<SizeClasses>) -> Coun
         release,
         fail,
     };
-    counting(program, routines, max, classes);
+    counting(program, routines, max, classes, sizes);
     routines
 }
 

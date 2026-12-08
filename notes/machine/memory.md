@@ -21,6 +21,13 @@ reference count:
 - **Naturals** too large to be immediate. A natural below half a word is
   stored in the word itself and counts nothing.
 
+Every counted object begins with two words: the bytes of its block, which
+the heap reads to step from one block to the next, and its count. A cell
+then holds its tag and where the description of its fields lies. Where a
+program has cells that hold cells, those two share the first word with the
+size, and the cell's fields follow the count: a tree node of two links is
+four words, not five ([why](#why-does-a-cell-share-its-sizes-word)).
+
 Nothing else is counted: a word, a number known to fit a width, a type
 whose constructors have no fields, and a one-constructor wrapper, which is
 stored as what it wraps.
@@ -126,6 +133,35 @@ its time releasing cells and buffers and 36% allocating, for lists that a C
 program keeps in one array. The recourses are the ones above: borrowed
 parameters, claims moved and not copied, and uniqueness known before the
 program runs.
+
+### Why does a cell share its size's word?
+
+A cell's size is small and fixed by its shape, its tag is small, and so is
+how far into the program's descriptors its own lies. Together they fit one
+word, with bit 0 set to mark it, which no size sets since sizes are whole
+words. A buffer, a natural and a free block keep the whole word for their
+size, so nothing limits how large one may be. The heap's search tests the
+mark on each block in use that it passes, and a freed cell's word is made
+its size alone, so the rest of the heap reads sizes as before.
+
+| Word    | Size bits | Tag bits                | Distance bits |
+| ------- | --------- | ----------------------- | ------------- |
+| 64 bits | 32        | 16                      | 16            |
+| 64 bits | 16        | 16                      | 32            |
+| 32 bits | 16        | 8                       | 8             |
+| 32 bits | 8         | 8                       | 16            |
+| 16 bits | 8         | as few as hold the tags | the rest      |
+
+The first row that holds every cell the program builds is used for all of
+them, since a tag is read before the shape is known. A program with a
+cell, a tag or a table of descriptors too large for any row keeps the tag
+and the distance in words of their own, as does one whose cells hold no
+cell, which builds too few for the test in the search to pay, and one
+with a region whose nodes keep a tag, which are laid out as a cell is
+past its count.
+
+On x86-64 the tree probe's peak memory fell 9.7% and wasm32's 11.3%; the
+6502's binary-trees fell 17.6% for 3% more cycles and 118 bytes of image.
 
 ### Why does the compiler move reads before writes, and not the program?
 

@@ -16,6 +16,56 @@ pub(super) struct Arena {
     pub(super) max: u64,
     pub(super) empty: DataId,
     pub(super) fail: FunctionId,
+    pub(super) sizes: SizeWord,
+}
+
+/// What word 0 of a block in use holds. A free block's is always its size
+/// alone, so only a search passing a block in use, and a release, ask.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::ir) enum SizeWord {
+    /// Its size.
+    #[default]
+    Whole,
+    /// A cell's holds its size in the bits of `size`, beside what else the
+    /// cell keeps there, and sets bit 0, which no size does. Any other
+    /// block's is its size.
+    Shared { size: u64 },
+}
+
+impl SizeWord {
+    /// The size of the block in use whose word 0 is `word`.
+    pub(super) fn size(self, b: &mut Builder<'_>, word: ValueId) -> ValueId {
+        let Self::Shared { size } = self else {
+            return word;
+        };
+        let one = number(b, 1);
+        let shared = b.binary(Binary::And, word, one);
+        b.if_(
+            shared,
+            &[W],
+            |b| {
+                let mask = number(b, size);
+                let size = b.binary(Binary::And, word, mask);
+                b.yield_(&[size]);
+            },
+            |b| b.yield_(&[word]),
+        )[0]
+    }
+
+    /// Leave the block at `block`, which is being freed, its size alone.
+    fn free(self, b: &mut Builder<'_>, block: ValueId) {
+        let Self::Shared { size } = self else {
+            return;
+        };
+        let word = b.load(Width::Word, block, Offset::Words(0));
+        let one = number(b, 1);
+        let shared = b.binary(Binary::And, word, one);
+        b.when(shared, |b| {
+            let mask = number(b, size);
+            let size = b.binary(Binary::And, word, mask);
+            b.store(Width::Word, block, Offset::Words(0), size);
+        });
+    }
 }
 
 struct ClassLookup {
@@ -33,6 +83,7 @@ pub(super) fn counting(
     }: CountRoutines,
     max: u64,
     classes: Option<SizeClasses>,
+    sizes: SizeWord,
 ) {
     p.define(retain, |b, args| {
         let a = args[0];
@@ -57,10 +108,15 @@ pub(super) fn counting(
         b.unless(static_, |b| {
             let one = number(b, 1);
             let next = sub(b, refs, one);
-            if let Some(classes) = classes {
+            if classes.is_some() || sizes != SizeWord::Whole {
                 let nil = number(b, 0);
                 let last = eq(b, next, nil);
-                b.when(last, |b| classes.put(b, a));
+                b.when(last, |b| {
+                    if let Some(classes) = classes {
+                        classes.put(b, a);
+                    }
+                    sizes.free(b, a);
+                });
             }
             b.store(Width::Word, a, Offset::Words(1), next);
         });
@@ -107,14 +163,16 @@ const ARENA_WORDS: usize = 2;
 pub(super) fn growing(
     p: &mut Program,
     first_bytes: usize,
-    Arena {
+    arena: Arena,
+    classes: Option<SizeClasses>,
+) -> Allocator {
+    let Arena {
         word,
         max,
-        empty: zero,
         fail,
-    }: Arena,
-    classes: Option<SizeClasses>,
-) -> FunctionId {
+        sizes,
+        ..
+    } = arena;
     let padding = (word - p.globals().len() % word) % word;
     if padding != 0 {
         p.global(&vec![0; padding]);
@@ -139,22 +197,9 @@ pub(super) fn growing(
     let coalesce = coalescing(p);
     let claim = claiming(p, word);
     let allocate = declare(p, "nat.allocate", &[W], &[A]);
-    p.define(allocate, |b, args| {
-        let cap = args[0];
+    let search = Allocator::search(p, classes, sizes);
+    let found = |b: &mut Builder<'_>, requested: ValueId, cap: ValueId| {
         let nil = number(b, 0);
-        let empty = eq(b, cap, nil);
-        b.exit_if(empty, |b| {
-            let z = b.address_of(zero);
-            b.ret(&[z]);
-        });
-        // Far below what could wrap: no request that large is met.
-        let limit = number(b, max / 4);
-        let huge = lt(b, limit, cap);
-        b.fail_if(huge, fail);
-        let requested = block_size(b, cap, word);
-        if let Some(classes) = classes {
-            classes.take(b, requested, cap, claim);
-        }
         let first = b.address_of(heap);
         let kept = b.address_of(kept_at);
         // An arena named by a word, where zero is the first.
@@ -235,6 +280,7 @@ pub(super) fn growing(
                     );
                 },
                 |b| {
+                    let size = sizes.size(b, size);
                     let next = add(b, offset, size);
                     b.continue_(&[arena, next]);
                 },
@@ -260,7 +306,10 @@ pub(super) fn growing(
                 let start = number(b, size64(start));
                 b.store(Width::Word, kept, Offset::Words(0), nil);
                 b.store(Width::Word, kept, Offset::Words(1), start);
-                let again = b.call_one(allocate, &[cap]);
+                let again = match search {
+                    Some(search) => b.call_one(search, &[requested, cap]),
+                    None => b.call_one(allocate, &[cap]),
+                };
                 b.ret(&[again]);
             });
         }
@@ -351,13 +400,173 @@ pub(super) fn growing(
         b.store(Width::Word, kept, Offset::Words(0), from);
         b.store(Width::Word, kept, Offset::Words(1), after);
         b.ret(&[at]);
-    });
-    allocate
+    };
+    Allocator {
+        allocate,
+        search,
+        claim,
+    }
+    .define(p, arena, classes, found)
+}
+
+/// The allocator's entries. Where blocks are kept on size lists and cells
+/// share word 0, the search is a routine of its own, entered where a list
+/// has no block, as the allocator of cells does too.
+#[derive(Clone, Copy)]
+pub(super) struct Allocator {
+    pub(super) allocate: FunctionId,
+    pub(super) search: Option<FunctionId>,
+    pub(super) claim: FunctionId,
+}
+
+impl Allocator {
+    /// Declare the search as a routine of its own where the allocator of
+    /// cells enters it.
+    pub(super) fn search(
+        p: &mut Program,
+        classes: Option<SizeClasses>,
+        sizes: SizeWord,
+    ) -> Option<FunctionId> {
+        (classes.is_some() && sizes != SizeWord::Whole)
+            .then(|| declare(p, "nat.search", &[W, W], &[A]))
+    }
+
+    /// Define the entries around `found`, which returns a claimed block of
+    /// the bytes asked for, for a request of the capacity it is passed
+    /// second.
+    pub(super) fn define(
+        self,
+        p: &mut Program,
+        arena: Arena,
+        classes: Option<SizeClasses>,
+        found: impl FnOnce(&mut Builder<'_>, ValueId, ValueId),
+    ) -> Self {
+        let Self {
+            allocate,
+            search,
+            claim,
+        } = self;
+        let enter = |b: &mut Builder<'_>, cap: ValueId| {
+            let requested = arena.requested(b, cap);
+            if let Some(classes) = classes {
+                classes.take(b, requested, cap, claim);
+            }
+            requested
+        };
+        let Some(search) = search else {
+            p.define(allocate, |b, args| {
+                let requested = enter(b, args[0]);
+                found(b, requested, args[0]);
+            });
+            return self;
+        };
+        p.define(allocate, |b, args| {
+            let requested = enter(b, args[0]);
+            let block = b.call_one(search, &[requested, args[0]]);
+            b.ret(&[block]);
+        });
+        p.define(search, |b, args| found(b, args[0], args[1]));
+        self
+    }
+}
+
+impl Arena {
+    /// The bytes of the block a request for `cap` bytes asks for. A
+    /// request for none returns the one empty object, and one too large
+    /// to meet fails.
+    fn requested(self, b: &mut Builder<'_>, cap: ValueId) -> ValueId {
+        let nil = number(b, 0);
+        let is_empty = eq(b, cap, nil);
+        b.exit_if(is_empty, |b| {
+            let empty = b.address_of(self.empty);
+            b.ret(&[empty]);
+        });
+        // Far below what could wrap: no request that large is met.
+        let limit = number(b, self.max / 4);
+        let huge = lt(b, limit, cap);
+        b.fail_if(huge, self.fail);
+        block_size(b, cap, self.word)
+    }
 }
 
 /// The size of the smallest block, in words: a header of three and a word
-/// of digits or fields.
+/// of digits or fields. A cell that shares word 0 has a header of two, so
+/// one of a single field leaves a word unused.
 const SMALLEST_BLOCK: u64 = 4;
+
+/// The bytes of the block a request for `cap` bytes asks for, as
+/// [`block_size`] computes them while the program runs.
+pub(in crate::ir) const fn block_bytes(cap: u64, word: u64) -> u64 {
+    (cap + 4 * word - 1) / word * word
+}
+
+/// The most bytes a block answering a request for `cap` bytes holds: a
+/// free block is taken whole where splitting it would leave less than the
+/// smallest block.
+pub(in crate::ir) const fn most_block_bytes(cap: u64, word: u64) -> u64 {
+    block_bytes(cap, word) + (SMALLEST_BLOCK - 1) * word
+}
+
+/// How a cell that shares word 0 is given its block.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::ir) enum CellBlocks {
+    /// A routine taking the word a block just large enough holds.
+    Listed(FunctionId),
+    /// A routine taking the bytes to ask the allocator for, then what the
+    /// word holds beside the block's size.
+    Marked(FunctionId),
+    /// The allocator, on a 16-bit word, where the size is the word's low
+    /// byte: the mark is set there and the high byte stored where the cell
+    /// is built, which is smaller than passing both to a routine.
+    InPlace(FunctionId),
+}
+
+/// The allocator of cells that share word 0, where blocks are kept on no
+/// size list: the allocator's block, with `rest` beside its size. One
+/// call is smaller than the load, the mask and the store where each cell
+/// is built.
+pub(super) fn marked_cell_blocks(p: &mut Program, allocate: FunctionId) -> FunctionId {
+    let f = declare(p, "nat.cell", &[W, W], &[A]);
+    p.define(f, |b, args| {
+        let block = b.call_one(allocate, &[args[0]]);
+        let size = b.load(Width::Word, block, Offset::Words(0));
+        let both = b.binary(Binary::Or, size, args[1]);
+        b.store(Width::Word, block, Offset::Words(0), both);
+        b.ret(&[block]);
+    });
+    f
+}
+
+/// The allocator of cells that share word 0, where blocks are kept on
+/// size lists. It takes the word a cell of the size asked for holds
+/// there, and answers a block holding it, but for the size where the block
+/// was left larger. A block from its size's list is exactly as large, so
+/// it is claimed here with no split to try.
+pub(super) fn cell_blocks(
+    p: &mut Program,
+    search: FunctionId,
+    classes: SizeClasses,
+    Arena { word, max, .. }: Arena,
+    size: u64,
+) -> FunctionId {
+    let f = declare(p, "nat.cell", &[W], &[A]);
+    p.define(f, |b, args| {
+        let shared = args[0];
+        let mask = number(b, size);
+        let requested = b.binary(Binary::And, shared, mask);
+        classes.take_cell(b, requested, shared);
+        let header = number(b, size64(3 * word));
+        let cap = sub(b, requested, header);
+        let block = b.call_one(search, &[requested, cap]);
+        let granted = b.load(Width::Word, block, Offset::Words(0));
+        let rest = number(b, max & !size);
+        let rest = b.binary(Binary::And, shared, rest);
+        let both = b.binary(Binary::Or, granted, rest);
+        b.store(Width::Word, block, Offset::Words(0), both);
+        b.ret(&[block]);
+    });
+    f
+}
 
 /// How many sizes of block, a word apart from the smallest, keep a list of
 /// their free blocks.
@@ -374,13 +583,14 @@ pub(super) struct SizeClasses {
     word: usize,
     /// The count a block on a list holds.
     listed: u64,
+    sizes: SizeWord,
     /// Gives every listed block back to the search, and answers whether
     /// there were any.
     flush: FunctionId,
 }
 
 impl SizeClasses {
-    pub(super) fn append(p: &mut Program, word: usize, max: u64) -> Self {
+    pub(super) fn append(p: &mut Program, word: usize, max: u64, sizes: SizeWord) -> Self {
         let padding = (word - p.globals().len() % word) % word;
         if padding != 0 {
             p.global(&vec![0; padding]);
@@ -392,6 +602,7 @@ impl SizeClasses {
             heads,
             word,
             listed: max - 1,
+            sizes,
             flush,
         }
     }
@@ -465,8 +676,12 @@ impl SizeClasses {
     /// list, and return, where it has one.
     pub(super) fn put(self, b: &mut Builder<'_>, block: ValueId) {
         let size = b.load(Width::Word, block, Offset::Words(0));
+        let size = self.sizes.size(b, size);
         let class = self.class(b, size);
         b.exit_if(class.kept, |b| {
+            if self.sizes != SizeWord::Whole {
+                b.store(Width::Word, block, Offset::Words(0), size);
+            }
             let slot = self.listed(b, &class);
             let first = b.load(Width::Word, slot, Offset::Words(0));
             b.store(Width::Word, block, Offset::Words(2), first);
@@ -475,6 +690,27 @@ impl SizeClasses {
             let listed = number(b, self.listed);
             b.store(Width::Word, block, Offset::Words(1), listed);
             b.ret(&[]);
+        });
+    }
+
+    /// Return a block of exactly `requested` bytes from its size's list,
+    /// counted once and holding `shared` in word 0, where the list has one.
+    fn take_cell(self, b: &mut Builder<'_>, requested: ValueId, shared: ValueId) {
+        let class = self.class(b, requested);
+        b.when(class.kept, |b| {
+            let slot = self.listed(b, &class);
+            let first = b.load(Width::Word, slot, Offset::Words(0));
+            let nil = number(b, 0);
+            let any = lt(b, nil, first);
+            b.exit_if(any, |b| {
+                let block = b.convert(A, first);
+                let next = b.load(Width::Word, block, Offset::Words(2));
+                b.store(Width::Word, slot, Offset::Words(0), next);
+                let one = number(b, 1);
+                b.store(Width::Word, block, Offset::Words(1), one);
+                b.store(Width::Word, block, Offset::Words(0), shared);
+                b.ret(&[block]);
+            });
         });
     }
 
@@ -545,7 +781,7 @@ pub(super) fn claiming(p: &mut Program, word: usize) -> FunctionId {
         let cap = args[2];
         let merged = b.load(Width::Word, at, Offset::Words(0));
         let rest = sub(b, merged, requested);
-        let minimum = number(b, size64(4 * word));
+        let minimum = number(b, SMALLEST_BLOCK * size64(word));
         let tiny = lt(b, rest, minimum);
         let nil = number(b, 0);
         let one = number(b, 1);

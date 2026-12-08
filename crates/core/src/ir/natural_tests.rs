@@ -89,12 +89,17 @@ fn test_program() -> TestProgram {
     TestProgram { program: p, entry }
 }
 
+/// The runtime of a program none of whose blocks is a cell's.
+fn append(p: &mut Program, config: Config, needs: Needs) -> Result<Library, String> {
+    natural::append(p, config, needs, natural::SizeWord::Whole)
+}
+
 fn program(config: Config, needs: Needs) -> RuntimeFixture {
     let TestProgram {
         program: mut p,
         entry,
     } = test_program();
-    let lib = natural::append(&mut p, config, needs).unwrap();
+    let lib = append(&mut p, config, needs).unwrap();
     RuntimeFixture {
         program: p,
         library: lib,
@@ -239,7 +244,7 @@ fn rejects_invalid_runtime_configurations() {
     };
     for conf in [bad(8, 64), bad(16, 7), bad(16, 65536), bad(32, 17)] {
         let (mut p, _) = Program::new("bad");
-        assert!(natural::append(&mut p, conf, Needs::default()).is_err());
+        assert!(append(&mut p, conf, Needs::default()).is_err());
         assert!(natural::constant(&mut p, conf, &BigUint::default()).is_err());
     }
 }
@@ -829,8 +834,7 @@ fn preserves_preexisting_and_unaligned_pool_sentinels() {
         } = test_program();
         let sentinel = p.intern(&[0xa5]);
         p.global(&[0x5a]);
-        let lib =
-            natural::append(&mut p, conf, Needs::from([Helper::FromWord, Helper::Mul])).unwrap();
+        let lib = append(&mut p, conf, Needs::from([Helper::FromWord, Helper::Mul])).unwrap();
         let tail = p.intern(&[0x6b]);
         let prefix = p.globals()[..word].to_vec();
         let observer = observer(&mut p);
@@ -1097,5 +1101,255 @@ fn resumes_free_list_search_after_coalescing() {
             [BigUint::from(1u8)],
             "{bits}"
         );
+    }
+}
+
+/// The bits of word 0 a cell that shares it keeps its size in, on a word
+/// of `bits`: the low half of a 16-bit word and the low 16 bits of a
+/// wider one.
+const fn size_bits(bits: u16) -> u64 {
+    if bits == 16 { 0xfe } else { 0xfffe }
+}
+
+/// What such a cell holds beside its size: the mark, and bits past the
+/// size that a search reading them as size would run off the heap by.
+const fn beside_size(bits: u16) -> u64 {
+    if bits == 16 { 0x0301 } else { 0x3_0001 }
+}
+
+struct SharedHeap {
+    program: Program,
+    library: Library,
+    allocate: FunctionId,
+}
+
+fn shared_heap(config: Config) -> SharedHeap {
+    let TestProgram { mut program, .. } = test_program();
+    let sizes = natural::SizeWord::Shared {
+        size: size_bits(config.word_bits),
+    };
+    let needs = Needs::from([Helper::Allocate]);
+    let library = natural::append(&mut program, config, needs, sizes).unwrap();
+    let allocate = library.require(Helper::Allocate);
+    SharedHeap {
+        program,
+        library,
+        allocate,
+    }
+}
+
+/// Each heap a cell that shares word 0 can lie in, on each word.
+fn shared_heaps() -> impl Iterator<Item = Config> {
+    [16, 32, 64].into_iter().flat_map(|bits| {
+        [
+            natural::Heap::Globals { bytes: 1024 },
+            natural::Heap::Requested { first_bytes: 1024 },
+        ]
+        .into_iter()
+        .flat_map(move |heap| {
+            [false, true].into_iter().map(move |size_classes| Config {
+                heap,
+                size_classes,
+                ..config(bits)
+            })
+        })
+    })
+}
+
+/// A block of `words` words, header and all.
+fn block_of(b: &mut Builder<'_>, allocate: FunctionId, words: u64, word: u64) -> ValueId {
+    let bytes = b.constant(WORD, (words - 3) * word);
+    b.call_one(allocate, &[bytes])
+}
+
+fn word_0(b: &mut Builder<'_>, block: ValueId) -> ValueId {
+    b.load(super::Width::Word, block, super::Offset::Words(0))
+}
+
+fn word_0_is(b: &mut Builder<'_>, block: ValueId, expected: u64) -> ValueId {
+    let word = word_0(b, block);
+    let expected = b.constant(WORD, expected);
+    b.compare(Relation::Equal, word, expected)
+}
+
+/// Make the block at `block` a cell's, as building one in it does.
+fn share_word_0(b: &mut Builder<'_>, block: ValueId, beside: u64) {
+    let size = word_0(b, block);
+    let rest = b.constant(WORD, beside);
+    let shared = b.binary(Binary::Or, size, rest);
+    b.store(super::Width::Word, block, super::Offset::Words(0), shared);
+}
+
+fn all(b: &mut Builder<'_>, facts: &[ValueId]) -> ValueId {
+    let mut every = b.constant(WORD, 1);
+    for &fact in facts {
+        every = b.binary(Binary::And, every, fact);
+    }
+    every
+}
+
+fn returns_one(p: &Program, check: FunctionId, config: Config) {
+    let ObservedRun { evaluation, .. } = run(p, check, &[], config.word_bits);
+    assert_eq!(
+        evaluation.returned().unwrap(),
+        [BigUint::from(1u8)],
+        "{config:?}"
+    );
+}
+
+/// Whether the blocks of `left` and `right` words share no memory.
+fn blocks_apart(
+    b: &mut Builder<'_>,
+    left: (ValueId, u64),
+    right: (ValueId, u64),
+    word: u64,
+) -> ValueId {
+    let region = |(address, words): (ValueId, u64)| Region {
+        address,
+        bytes: words * word,
+    };
+    apart(b, region(left), region(right))
+}
+
+/// A request no block before the end of the heap has room for sends the
+/// search round from the first block, past the cell, whose word 0 read
+/// whole would be a size of more than the heap.
+#[test]
+fn search_passes_a_cell_that_shares_word_0() {
+    for config in shared_heaps() {
+        let word = u64::from(config.word_bits / 8);
+        let beside = beside_size(config.word_bits);
+        let SharedHeap {
+            mut program,
+            allocate,
+            ..
+        } = shared_heap(config);
+        let check = program.declare("check", &[], &[WORD]);
+        program.define(check, |b, _| {
+            let cell = block_of(b, allocate, 5, word);
+            share_word_0(b, cell, beside);
+            let next = block_of(b, allocate, 5, word);
+            let large = block_of(b, allocate, 40, word);
+            let last = block_of(b, allocate, 5, word);
+            let kept = word_0_is(b, cell, (5 * word) | beside);
+            let large_apart = blocks_apart(b, (large, 40), (next, 5), word);
+            let last_apart = blocks_apart(b, (last, 5), (cell, 5), word);
+            let every = all(b, &[kept, large_apart, last_apart]);
+            b.ret(&[every]);
+        });
+        returns_one(&program, check, config);
+    }
+}
+
+/// A free block's word 0 is its size alone, whatever was built in it: the
+/// search joins and splits free blocks by it unmasked.
+#[test]
+fn freed_cell_leaves_its_size_alone_in_word_0() {
+    for config in shared_heaps() {
+        let word = u64::from(config.word_bits / 8);
+        let beside = beside_size(config.word_bits);
+        let SharedHeap {
+            mut program,
+            library,
+            allocate,
+        } = shared_heap(config);
+        let check = program.declare("check", &[], &[WORD]);
+        program.define(check, |b, _| {
+            // One small enough for a size list, one too large for any.
+            let facts: Vec<_> = [5, 40]
+                .into_iter()
+                .map(|words| {
+                    let cell = block_of(b, allocate, words, word);
+                    share_word_0(b, cell, beside);
+                    b.call(library.release, &[cell]);
+                    word_0_is(b, cell, words * word)
+                })
+                .collect();
+            let every = all(b, &facts);
+            b.ret(&[every]);
+        });
+        returns_one(&program, check, config);
+    }
+}
+
+/// A cell of `words` words from the cell allocator of `library`.
+fn cell_of(b: &mut Builder<'_>, library: &Library, words: u64, bits: u16) -> ValueId {
+    let word = u64::from(bits / 8);
+    let beside = beside_size(bits);
+    match library.shared_cell.unwrap() {
+        natural::CellBlocks::Listed(cell) => {
+            let shared = b.constant(WORD, (words * word) | beside);
+            b.call_one(cell, &[shared])
+        }
+        natural::CellBlocks::Marked(cell) => {
+            let bytes = b.constant(WORD, (words - 3) * word);
+            let rest = b.constant(WORD, beside);
+            b.call_one(cell, &[bytes, rest])
+        }
+        natural::CellBlocks::InPlace(allocate) => {
+            let block = block_of(b, allocate, words, word);
+            share_word_0(b, block, beside);
+            block
+        }
+    }
+}
+
+/// The cell allocator's block holds the word asked for, and one freed is
+/// answered again counted once.
+#[test]
+fn cell_allocator_answers_a_block_holding_the_shared_word() {
+    for config in shared_heaps() {
+        let bits = config.word_bits;
+        let shared = (5 * u64::from(bits / 8)) | beside_size(bits);
+        let SharedHeap {
+            mut program,
+            library,
+            ..
+        } = shared_heap(config);
+        let check = program.declare("check", &[], &[WORD]);
+        program.define(check, |b, _| {
+            let first = cell_of(b, &library, 5, bits);
+            let held = word_0_is(b, first, shared);
+            b.call(library.release, &[first]);
+            let again = cell_of(b, &library, 5, bits);
+            let again_held = word_0_is(b, again, shared);
+            let counted = b.load(super::Width::Word, again, super::Offset::Words(1));
+            let one = b.constant(WORD, 1);
+            let counted_once = b.compare(Relation::Equal, counted, one);
+            let every = all(b, &[held, again_held, counted_once]);
+            b.ret(&[every]);
+        });
+        returns_one(&program, check, config);
+    }
+}
+
+/// A free block of six words between two in use is too small to split
+/// for a cell of four, so the cell is given all of it and keeps the
+/// block's size beside its own tag. A heap of one run meets that block
+/// where its search goes round; one that grows meets room at its end
+/// first.
+#[test]
+fn cell_in_a_block_left_larger_keeps_the_blocks_size() {
+    for config in shared_heaps() {
+        let bits = config.word_bits;
+        let word = u64::from(bits / 8);
+        let SharedHeap {
+            mut program,
+            library,
+            allocate,
+        } = shared_heap(config);
+        let check = program.declare("check", &[], &[WORD]);
+        program.define(check, |b, _| {
+            block_of(b, allocate, 5, word);
+            let six = block_of(b, allocate, 6, word);
+            block_of(b, allocate, 40, word);
+            b.call(library.release, &[six]);
+            let four = cell_of(b, &library, 4, bits);
+            let whole = matches!(config.heap, natural::Heap::Globals { .. });
+            let granted = if whole { 6 } else { 4 };
+            let own_size = word_0_is(b, four, (granted * word) | beside_size(bits));
+            b.ret(&[own_size]);
+        });
+        returns_one(&program, check, config);
     }
 }
