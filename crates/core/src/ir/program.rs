@@ -124,6 +124,15 @@ impl Program {
         self.runtime_naturals
     }
 
+    /// Whether the program lays out objects of the runtime in its data or
+    /// its globals: naturals, whose handles set bit 0 of their addresses,
+    /// and cells, whose addresses may hold their tags in their low bits.
+    /// A target then starts each on a word.
+    #[must_use]
+    pub const fn has_runtime_objects(&self) -> bool {
+        self.runtime_naturals || self.runtime_cells
+    }
+
     /// Check that the target can read serialized data, and holds numbers in
     /// the word the program was lowered for.
     ///

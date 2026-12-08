@@ -32,7 +32,7 @@ use std::collections::BTreeMap;
 
 use super::cell::{Claims, byte_offset, number};
 use super::natural::{Helper, Library as NaturalLibrary, SmallPaths};
-use super::packing::{BUFFER, HeldKinds, NATURAL, Packed};
+use super::packing::{BUFFER, NATURAL, Packed};
 use super::{
     Binary, BufferMove, BufferSlice, Builder, Class, DataId, FunctionId, Offset, Program, Relation,
     ValueId, Width,
@@ -1263,26 +1263,20 @@ pub(super) fn declare(program: &mut Program) -> FunctionId {
 }
 
 /// Define the release routine and one reservation per element layout.
-/// `cells` gives up a cell an element holds.
+/// `claims` gives up what an element holds.
 pub(super) fn append(
     program: &mut Program,
     release: FunctionId,
     naturals: &NaturalLibrary,
-    cells: FunctionId,
-    held: HeldKinds,
+    claims: Claims,
     needed: Vec<(Growth, Packed, Option<DataId>)>,
     config: super::natural::Config,
 ) -> Library {
     let word_bits = config.word_bits;
     let runtime = Runtime {
         claims: Claims {
-            word_bits,
-            retain: naturals.retain,
-            naturals: naturals.release,
-            cells,
             buffers: Some(release),
-            counting: naturals.counting,
-            held,
+            ..claims
         },
         release,
         block: naturals.release,

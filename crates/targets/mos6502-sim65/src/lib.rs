@@ -76,8 +76,8 @@ const HOOK_EXIT: u16 = 0xFFF9;
 
 pub(crate) fn globals_offset(program: &Program) -> usize {
     let data = program.data().len();
-    // A natural's object must be on an even address.
-    if program.globals().is_empty() || !program.has_runtime_naturals() {
+    // A natural's object, or a cell, must be on an even address.
+    if program.globals().is_empty() || !program.has_runtime_objects() {
         data
     } else {
         data.next_multiple_of(2)

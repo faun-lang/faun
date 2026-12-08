@@ -1764,7 +1764,7 @@ impl Lowering<'_> {
     /// natural's object.
     fn globals_offset(&self) -> u32 {
         let data = len32(self.program.data().len());
-        if self.program.globals().is_empty() || !self.program.has_runtime_naturals() {
+        if self.program.globals().is_empty() || !self.program.has_runtime_objects() {
             data
         } else {
             data.next_multiple_of(ALIGN)

@@ -22,11 +22,12 @@ reference count:
   stored in the word itself and counts nothing.
 
 Every counted object begins with two words: the bytes of its block, which
-the heap reads to step from one block to the next, and its count. A cell
-then holds its tag and where the description of its fields lies. Where a
-program has cells that hold cells, those two share the first word with the
-size, and the cell's fields follow the count: a tree node of two links is
-four words, not five ([why](#why-does-a-cell-share-its-sizes-word)).
+the heap reads to step from one block to the next, and its count. A cell's
+fields follow. Its tag is the low bits of its address, which a block
+starting on a word leaves clear, so a tree node of two links is four words
+([why](#why-does-a-cell-keep-its-tag-in-its-address)). A program with
+more tags than those bits hold keeps them in the cell, beside its size or
+after its count ([how](#why-does-a-cell-share-its-sizes-word)).
 
 A count that reaches the greatest a word holds stays there, as a static's
 does: its object is never freed. Nothing a program can do is refused for
@@ -110,7 +111,7 @@ Four more rules make a count of one more common:
   lies.
 - **A cell is built in the block of a cell of the same size that was just
   given up,** as each node on the path down a tree is when a key is
-  inserted. Only its tag and its changed fields are written. A parameter
+  inserted. Only its changed fields are written. A parameter
   that is destructured and rebuilt is therefore owned, not borrowed.
 
 A list that is only walked once, only read by position, or only compared is
@@ -138,6 +139,28 @@ program keeps in one array. The recourses are the ones above: borrowed
 parameters, claims moved and not copied, and uniqueness known before the
 program runs.
 
+### Why does a cell keep its tag in its address?
+
+A block starts on a word, so the low bits of a cell's address are free:
+three on a 64-bit word, two on 32, one on 16. Where every tag and variant
+the program builds fits them, the address holds the tag, and a match
+reads it from a register rather than from memory. A cell reused for
+another case is written no tag. Its block's word 0 is its size alone, so
+the allocator reads it as any block's.
+
+Most families of cells build every cell with fields as one tag, as a tree
+builds nodes beside one empty leaf. That tag, the one most families
+share, is given a code of zero, so such a cell's address is its block's,
+and its count is reached with nothing to clear. A cell with no fields is
+laid out in the image followed by a word of ones, so its count reads as
+all ones, a static's, wherever its address points. Where a branch has
+tested a cell's tag, its fields are read at its address, less the code.
+
+On x86-64 the tree probe ran 3.8% fewer instructions, and the probe whose
+nodes choose their operation after building their operands took 40% less
+memory: its nodes are built in a region, which kept the tag after the
+count in every cell.
+
 ### Why does a cell share its size's word?
 
 A cell's size is small and fixed by its shape, its tag is small, and so is
@@ -156,8 +179,9 @@ its size alone, so the rest of the heap reads sizes as before.
 | 32 bits | 8         | 8                       | 16            |
 | 16 bits | 8         | as few as hold the tags | the rest      |
 
-The first row that holds every cell the program builds is used for all of
-them, since a tag is read before the shape is known. A program with a
+This is the layout where the tags do not fit a cell's address. The first
+row that holds every cell the program builds is used for all of them,
+since a tag is read before the shape is known. A program with a
 cell, a tag or a table of descriptors too large for any row keeps the tag
 and the distance in words of their own, as does one whose cells hold no
 cell, which builds too few for the test in the search to pay, and one

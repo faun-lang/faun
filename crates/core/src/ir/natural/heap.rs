@@ -16,7 +16,8 @@ pub(super) struct Arena {
     pub(super) max: u64,
     pub(super) empty: DataId,
     pub(super) fail: FunctionId,
-    pub(super) sizes: SizeWord,
+    /// What word 0 of a counted cell holds, where the program builds any.
+    pub(super) cells: Option<SizeWord>,
 }
 
 /// What word 0 of a block in use holds. A free block's is always its size
@@ -173,12 +174,9 @@ pub(super) fn growing(
     classes: Option<SizeClasses>,
 ) -> Allocator {
     let Arena {
-        word,
-        max,
-        fail,
-        sizes,
-        ..
+        word, max, fail, ..
     } = arena;
+    let sizes = arena.sizes();
     let padding = (word - p.globals().len() % word) % word;
     if padding != 0 {
         p.global(&vec![0; padding]);
@@ -429,10 +427,9 @@ impl Allocator {
     pub(super) fn search(
         p: &mut Program,
         classes: Option<SizeClasses>,
-        sizes: SizeWord,
+        cells: Option<SizeWord>,
     ) -> Option<FunctionId> {
-        (classes.is_some() && sizes != SizeWord::Whole)
-            .then(|| declare(p, "nat.search", &[W, W], &[A]))
+        (classes.is_some() && cells.is_some()).then(|| declare(p, "nat.search", &[W, W], &[A]))
     }
 
     /// Define the entries around `found`, which returns a claimed block of
@@ -786,6 +783,11 @@ impl Rover {
 }
 
 impl Arena {
+    /// What word 0 of a block in use holds.
+    pub(super) fn sizes(self) -> SizeWord {
+        self.cells.unwrap_or_default()
+    }
+
     /// The bytes of the block a request for `cap` bytes asks for. A
     /// request for none returns the one empty object, and one too large
     /// to meet fails.
@@ -1172,7 +1174,7 @@ impl KeptHeap {
     pub(super) fn new(place: Place, arena: Arena, classes: Option<SizeClasses>) -> Self {
         Self {
             place,
-            sizes: arena.sizes,
+            sizes: arena.sizes(),
             word: arena.word,
             immortal: arena.max,
             listed: classes.map(|classes| classes.listed),
