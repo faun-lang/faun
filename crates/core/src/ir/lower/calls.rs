@@ -200,7 +200,8 @@ impl Lowering<'_> {
                     let same = self.operation(b, equals, self.width(expr), &args);
                     return ReturnValue::Value(LoweredValue::One(same));
                 }
-                let converted = converted_tag(b, conversion, args[0], self.width(expr));
+                let converted =
+                    converted_tag(self.arithmetic(), b, conversion, args[0], self.width(expr));
                 return ReturnValue::Value(LoweredValue::One(converted));
             }
             Callee::Sequence(barb::SequenceOperation::Length) => {
@@ -560,7 +561,13 @@ impl Lowering<'_> {
         {
             return met(b, count, Class::Word);
         }
-        let class = crate::ir::arithmetic::widest(b.class(count), Class::Word);
+        // The lesser is no more than `len`, so a word has room for it where
+        // `count` is a number wider than one.
+        let class = if b.class(count) == Class::Natural {
+            Class::Natural
+        } else {
+            Class::Word
+        };
         let (wide_count, wide_len) = (met(b, count, class), met(b, len, class));
         let more = b.compare(Relation::Less, wide_len, wide_count);
         let skipped = b.if_(
@@ -744,11 +751,9 @@ impl Lowering<'_> {
                 // Both emitted arms must fit the join, even if range analysis
                 // proves only the zero tag reachable. Narrow after the join
                 // in that case, rather than truncating the other arm's tag.
-                let join = crate::ir::arithmetic::widest(
-                    class,
-                    crate::ir::arithmetic::widest(yes_class, no_class),
-                );
-                let test = crate::ir::arithmetic::compare(b, relation, args[0], args[1]);
+                let word = self.arithmetic();
+                let join = word.widest(class, word.widest(yes_class, no_class));
+                let test = word.compare(b, relation, args[0], args[1]);
                 let result = b.if_(
                     test,
                     &[join],
@@ -775,6 +780,7 @@ impl Lowering<'_> {
 /// A constructor is held as its place, so only a number past those named
 /// is anything but what was passed.
 fn converted_tag(
+    word: crate::ir::arithmetic::WordWidth,
     b: &mut Builder,
     conversion: barb::TagConversion,
     passed: ValueId,
@@ -789,9 +795,9 @@ fn converted_tag(
     }
     // Both arms must fit the join, even where ranges prove only one taken.
     let last = width(barb::Bounds::at(past.into()));
-    let join = crate::ir::arithmetic::widest(class, last);
+    let join = word.widest(class, last);
     let limit = b.constant(width(barb::Bounds::at(named.into())), named.into());
-    let is_named = crate::ir::arithmetic::compare(b, Relation::Less, passed, limit);
+    let is_named = word.compare(b, Relation::Less, passed, limit);
     let tag = b.if_(
         is_named,
         &[join],

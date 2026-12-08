@@ -333,6 +333,7 @@ impl<'a> Demand<'a> {
                 self.type_(field)?;
             }
         }
+        let word = crate::ir::arithmetic::WordWidth::new(self.routines.word());
         let mut scalars: Vec<Class> = Vec::new();
         let mut counted = [0; COUNTED.len()];
         for &ctor in &ctors {
@@ -352,7 +353,7 @@ impl<'a> Demand<'a> {
                     match class {
                         Class::Bounded(_) | Class::Word => {
                             match scalars.get_mut(scalar) {
-                                Some(slot) => *slot = crate::ir::arithmetic::widest(*slot, class),
+                                Some(slot) => *slot = word.widest(*slot, class),
                                 None => scalars.push(class),
                             }
                             scalar += 1;
