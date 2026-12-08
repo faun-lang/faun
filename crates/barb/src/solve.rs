@@ -95,6 +95,7 @@ fn solve_within<D: Domain>(numeric: &Numeric, walks: usize) -> Result<Solution, 
     // Narrowing can recover bounds lost to widening, such as a divisor's
     // upper bound on the remainder.
     stored.phase = Phase::Narrowing;
+    let climbed = stored.clone();
     for _ in 0..NARROWINGS {
         let next = narrowed(numeric, &plan, &stored);
         if next == stored {
@@ -107,15 +108,21 @@ fn solve_within<D: Domain>(numeric: &Numeric, walks: usize) -> Result<Solution, 
     {
         return Ok(solution);
     }
-    Ok(finished(numeric, &plan, stored, LastWalk::Trusted).expect("a trusted walk is kept"))
+    if let Some(solution) = finished(numeric, &plan, stored.clone(), LastWalk::Checked) {
+        return Ok(solution);
+    }
+    // Narrowing that has not settled can hold less than a call passes.
+    // Climbing on from it holds that again and keeps the rest it narrowed.
+    stored.phase = Phase::Widening;
+    let resumed = climb(numeric, &plan, &mut stored).map_or(climbed, |()| stored);
+    Ok(finished(numeric, &plan, resumed, LastWalk::Trusted).expect("a trusted walk is kept"))
 }
 
 /// Whether [`finished`] checks the last walk against what it read.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LastWalk {
     Checked,
-    /// Narrowing is not checked: where it has not settled, its last walk
-    /// too can pass a callee more than the entry holds.
+    /// Climbing stops only where a walk finds nothing more.
     Trusted,
 }
 
@@ -166,7 +173,7 @@ fn finished<D: Domain>(
     );
     let mut apart = Vec::new();
     for at in 0..numeric.functions.len() {
-        if let Some(WalkResult { found, .. }) = walk(
+        if let Some(WalkResult { computed, found }) = walk(
             numeric,
             plan,
             &stored,
@@ -175,11 +182,14 @@ fn finished<D: Domain>(
             Some(&mut arguments),
         ) {
             let found = flattened(found);
-            if last == LastWalk::Checked && !stored.holds(&found) {
+            if last == LastWalk::Checked && !stored.holds(plan, at, computed, &found) {
                 return None;
             }
             apart.extend(found.apart);
         }
+    }
+    if last == LastWalk::Checked && !stored.holds_terms(&terms, &matched) {
+        return None;
     }
     let (parameter_bounds, result_bounds) = summaries(plan, &stored, apart);
     Some(Solution {
@@ -1236,11 +1246,26 @@ impl<D: Domain> Propagation<D> {
         grew
     }
 
-    /// Whether everything `found` passes and builds is held already.
-    fn holds(&self, found: &Found<D>) -> bool {
+    /// Whether every term and match a walk recorded is held already.
+    fn holds_terms(&self, terms: &[Bounds], matched: &[Bounds]) -> bool {
+        let walked = terms.iter().chain(matched);
+        let held = self.terms.iter().chain(&self.matched);
+        walked.zip(held).all(|(walked, held)| walked.within(*held))
+    }
+
+    /// Whether a walk of definition `at` that answered `computed` and found
+    /// `found` is held already: its answer, every call it makes and every
+    /// slot it builds.
+    fn holds(&self, plan: &Plan<D>, at: usize, computed: Bounds, found: &Found<D>) -> bool {
+        let mut answered = self.results[at];
+        if settle(&mut answered, computed, None) && !computed.is_nothing() {
+            return false;
+        }
         let passed = found.calls.iter().all(|call| {
-            let mut entry = self.entries[call.callee].clone();
-            !entry.merge_inputs(&call.inputs, None)
+            let entry = &self.entries[call.callee];
+            let mut merged = entry.clone();
+            !merged.merge_inputs(&call.inputs, None)
+                || starts_alike::<D>(&plan.layouts[call.callee], entry, &merged)
         });
         let built = found.built.iter().all(|built| {
             let mut held = self.fields[built.slot];
@@ -1408,6 +1433,24 @@ fn walk_narrowing<D: Domain>(
         walk: Rc::new(kept),
     });
     Some(WalkResult { computed, found })
+}
+
+/// Whether a walk started from `first` starts as one from `second` does: a
+/// call can pass a value past an entry's bound that the entry's relations
+/// rule out, which leaves the walk where it was.
+fn starts_alike<D: Domain>(layout: &Layout, first: &Entry, second: &Entry) -> bool {
+    match (started::<D>(layout, first), started::<D>(layout, second)) {
+        (None, None) | (Some(InitialState::Infeasible), Some(InitialState::Infeasible)) => true,
+        (Some(InitialState::Reachable(first)), Some(InitialState::Reachable(second))) => {
+            first.values == second.values
+                && first
+                    .packs
+                    .iter()
+                    .map(AsRef::as_ref)
+                    .eq(second.packs.iter().map(AsRef::as_ref))
+        }
+        _ => false,
+    }
 }
 
 /// What holds where a definition's walk starts, given what it is passed,
