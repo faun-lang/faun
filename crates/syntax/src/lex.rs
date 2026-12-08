@@ -44,8 +44,8 @@ listed! {
         /// A line beginning `if` continues the line before where items are
         /// written, or where that line has an `if` with no `else` or `return`.
         LeadingIf,
-        /// Inside a string's `${`, tokens are ordinary up to the `}` that no
-        /// `{` inside opened.
+        /// Inside a string's `${`, tokens are ordinary up to the next `}`, and
+        /// a `"`, a `{` or a `#` is an error, so a string never nests.
         Splice,
     }
 }
@@ -68,7 +68,7 @@ pub enum Kind {
     StrStart,
     /// A run of text inside a string, with its escapes still written.
     StrText,
-    /// `${` inside a string; ordinary tokens follow up to the matching `}`.
+    /// `${` inside a string; ordinary tokens follow up to the next `}`.
     SpliceStart,
     SpliceEnd,
     StrEnd,
@@ -132,6 +132,9 @@ pub enum Kind {
     /// `*` that touches what follows it but is apart from the value before
     /// it: an error.
     Apart,
+    /// A `"`, a `{`, a `#`, or a character that writes a quote or a brace,
+    /// inside a splice: an error.
+    Nested,
     /// The end of a line of items or of a body; see the module header.
     Newline,
     /// The end of the text; every token stream ends with one.
@@ -237,12 +240,6 @@ impl Token {
     }
 }
 
-/// `depth` counts the braces opened inside a splice, so the `}` that closes
-/// the splice is distinguished from a record's.
-enum Mode {
-    Splice { depth: u32 },
-}
-
 /// Lines end inside a method block, which contains items as the top level
 /// does, and inside a plain `(`, which may contain a block's lines, but not
 /// inside any other bracket.
@@ -287,7 +284,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, SourceTooLarge> {
         at: 0,
         // A token is two bytes or more in all but the densest text.
         out: Vec::with_capacity(src.len() / 2 + 1),
-        modes: Vec::new(),
+        in_splice: false,
         brackets: Vec::new(),
         space_before: false,
         newline_before: false,
@@ -301,7 +298,7 @@ struct Lexer<'a> {
     bytes: &'a [u8],
     at: usize,
     out: Vec<Token>,
-    modes: Vec<Mode>,
+    in_splice: bool,
     brackets: Vec<Bracket>,
     space_before: bool,
     newline_before: bool,
@@ -319,6 +316,10 @@ impl Lexer<'_> {
                 return self.out;
             };
             match byte {
+                b'"' | b'{' | b'#' if self.in_splice => {
+                    self.at += 1;
+                    self.plain(Kind::Nested, start);
+                }
                 b'"' => {
                     self.at += 1;
                     self.push(Kind::StrStart, start);
@@ -326,7 +327,11 @@ impl Lexer<'_> {
                 }
                 b'\'' => {
                     let kind = self.char_literal();
-                    self.plain(kind, start);
+                    let nests = self.in_splice
+                        && self.bytes[start..self.at]
+                            .iter()
+                            .any(|byte| b"\"{}".contains(byte));
+                    self.plain(if nests { Kind::Nested } else { kind }, start);
                 }
                 b'0'..=b'9' => {
                     let kind = self.number();
@@ -349,21 +354,15 @@ impl Lexer<'_> {
                 b'}' => {
                     self.at += 1;
                     if self.holds(Context::Splice, Kind::RBrace) {
-                        self.modes.pop();
                         self.push(Kind::SpliceEnd, start);
+                        self.in_splice = false;
                         self.string();
                     } else {
-                        if let Some(Mode::Splice { depth }) = self.modes.last_mut() {
-                            *depth -= 1;
-                        }
                         self.push(Kind::RBrace, start);
                     }
                 }
                 b'{' => {
                     self.at += 1;
-                    if let Some(Mode::Splice { depth }) = self.modes.last_mut() {
-                        *depth += 1;
-                    }
                     self.push(Kind::LBrace, start);
                 }
                 _ => self.punctuation(start),
@@ -491,7 +490,7 @@ impl Lexer<'_> {
                 self.bytes.get(self.at) == Some(&b'!') && self.bytes.get(self.at + 1) != Some(&b'=')
             }
             Context::LineEnd => {
-                self.modes.is_empty()
+                !self.in_splice
                     && (items || matches!(bracket, Some(Bracket::Lines(_))))
                     && kind != Kind::Eof
                     && operand()
@@ -499,7 +498,7 @@ impl Lexer<'_> {
             }
             Context::LeadingMinus => self.space_after(),
             Context::LeadingIf => items || bracket == Some(Bracket::Lines(Choice::Unfinished)),
-            Context::Splice => matches!(self.modes.last(), Some(Mode::Splice { depth: 0 })),
+            Context::Splice => self.in_splice,
         }
     }
 
@@ -526,6 +525,7 @@ impl Lexer<'_> {
                     self.newline_before = true;
                     self.at += 1;
                 }
+                b'#' if self.in_splice => return,
                 b'#' => {
                     while let Some(&byte) = self.bytes.get(self.at)
                         && byte != b'\n'
@@ -567,7 +567,7 @@ impl Lexer<'_> {
             Some(b'$') => {
                 self.at += 2;
                 self.push(Kind::SpliceStart, start);
-                self.modes.push(Mode::Splice { depth: 0 });
+                self.in_splice = true;
             }
             _ => {
                 // The parser reports where the unterminated string began.
@@ -896,23 +896,23 @@ mod tests {
                 Kind::Eof
             ]
         );
-        assert_eq!(
-            kinds(r#""${{x: 1}.x}""#)[..],
-            [
-                Kind::StrStart,
-                Kind::SpliceStart,
-                Kind::LBrace,
-                Kind::Ident,
-                Kind::Colon,
-                Kind::Number,
-                Kind::RBrace,
-                Kind::Dot,
-                Kind::Ident,
-                Kind::SpliceEnd,
-                Kind::StrEnd,
-                Kind::Eof
-            ]
-        );
+        for (source, nested) in [
+            (r#""${{x: 1}.x} z""#, 2),
+            (r#""${f("a")} z""#, 4),
+            (r#""${x # y} z""#, 3),
+            (r#""${'"'} z""#, 2),
+            (r#""${'\u{e9}'} z""#, 2),
+        ] {
+            let kinds = kinds(source);
+            assert_eq!(kinds[nested], Kind::Nested, "{source}");
+            let end = kinds.iter().position(|&kind| kind == Kind::SpliceEnd);
+            assert_eq!(
+                kinds[end.expect("a splice's end")..],
+                [Kind::SpliceEnd, Kind::StrText, Kind::StrEnd, Kind::Eof],
+                "{source}"
+            );
+        }
+        assert_eq!(kinds(r#""${'#'}""#)[2], Kind::Char);
         assert_eq!(
             kinds(r#""\"\${""#),
             [Kind::StrStart, Kind::StrText, Kind::StrEnd, Kind::Eof]
@@ -1025,6 +1025,7 @@ mod tests {
             ]
         );
         assert_eq!(kinds("\"${a\nb}\"")[2..4], [Ident, Ident]);
+        assert_eq!(kinds("\"${a\n}\"")[2..4], [Ident, Kind::SpliceEnd]);
         assert_eq!(kinds("a\n"), [Ident, Kind::Eof]);
     }
 

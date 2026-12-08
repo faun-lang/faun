@@ -18,7 +18,9 @@
    both sides alike: `x -3`, `! x`, `[a, * rest]`, `a *b` and `a ==b` are
    refused, so space never chooses between two readings. A line beginning `- ` goes
    on with the line before, as `-` is then infix; one beginning `-3` does
-   not.
+   not. A splice ends at its first `}`: between SPLICE_START and SPLICE_END
+   the lexer reads no string, no `{` and no comment, so a whole string is
+   one regular expression.
 
    Elements are parted by commas, and a sequence may end with one: each
    `xs = x [ "," [ xs ] ]` below is one or more `x`, commas between, and

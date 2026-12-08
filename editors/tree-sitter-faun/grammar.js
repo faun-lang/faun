@@ -482,7 +482,9 @@ module.exports = grammar({
 
     rest: $ => seq('*', optional($._expression)),
 
-    // Strings: text, escapes, and `${…}` splices of ordinary expressions.
+    // Strings: text, escapes, and `${…}` splices of ordinary expressions. The
+    // compiler refuses a string, a brace or a comment in a splice, so a
+    // splice ends at its first `}`; here one still reads as an expression.
 
     string: $ => seq(
       '"',

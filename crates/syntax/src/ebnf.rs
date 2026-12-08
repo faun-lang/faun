@@ -703,7 +703,7 @@ fn grammar_matches_parser_on_commas() {
 )]
 fn grammar_matches_parser_on_splice_widths() {
     let grammar = Grammar::read(GRAMMAR);
-    let read = "f(x) -> \"${x:<12}${x + 1:>7}${\"a\":>0x10}${{a: x}}\"\n";
+    let read = "f(x) -> \"${x:<12}${x + 1:>7}${'a':>0x10}${g(|y| y)}\"\n";
     assert!(parse_with_both(&grammar, read, read), "{read} is read");
     for rejected in [
         "f(x) -> \"${x:12}\"\n",
@@ -711,6 +711,10 @@ fn grammar_matches_parser_on_splice_widths() {
         "f(x) -> \"${x:>}\"\n",
         "f(x) -> \"${x:^9}\"\n",
         "f(x) -> \"${x:>'a'}\"\n",
+        "f(x) -> \"${\"a\"}\"\n",
+        "f(x) -> \"${{a: x}}\"\n",
+        "f(x) -> \"${x # y}\"\n",
+        "f(x) -> \"${'{'}\"\n",
     ] {
         assert!(
             !parse_with_both(&grammar, rejected, rejected),

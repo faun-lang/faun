@@ -77,6 +77,7 @@ impl Unexpected<'_> {
             }
             Kind::Detached => self.detached(token),
             Kind::Apart => self.apart(token),
+            Kind::Nested => nested(token.span(), token.text(self.source)),
             Kind::Bar if self.expects("an expression") => self.misplaced_lambda(token),
             Kind::Star if self.is_second_rest() => {
                 SyntaxError::new(token.span(), "this list cannot contain a second `*`")
@@ -465,4 +466,16 @@ fn unreadable_numeral(span: Span, text: &str) -> SyntaxError {
 
 fn index(offset: u32) -> usize {
     usize::try_from(offset).expect("spans fit in usize")
+}
+
+/// A splice ends at its first `}` and contains no quote, so that a string
+/// is read without reading the code inside it.
+fn nested(span: Span, text: &str) -> SyntaxError {
+    let bound = "bind the value on the line above, and splice its name: `${name}`";
+    match text {
+        "\"" => SyntaxError::new(span, "this splice cannot contain a string").help(bound),
+        "#" => SyntaxError::new(span, "this splice cannot contain a comment")
+            .help("write the comment on the line above"),
+        _ => SyntaxError::new(span, format!("this splice cannot contain `{text}`")).help(bound),
+    }
 }
