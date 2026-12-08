@@ -1,7 +1,7 @@
 //! The helpers a program defines before its `main!`: plain ones, and ones
 //! that recurse down a list, a tree or a count, so that each ends.
 
-use super::{Generator, Parameter, Scope, Signature};
+use super::{Generator, Parameter, Profile, Scope, Signature};
 use crate::program::{Binding, Clause, Expr, Helper, Kind, Pattern, Ty, constructor_name};
 
 /// A recursive helper's parameters after the one it recurses on.
@@ -33,7 +33,11 @@ impl Rest {
 
 impl Generator {
     pub(super) fn helpers(&mut self) -> Vec<Helper> {
-        (0..2 + self.rng.below(7))
+        let count = match self.profile {
+            Profile::Printed => 2 + self.rng.below(7),
+            Profile::Status => 1 + self.rng.below(3),
+        };
+        (0..count)
             .map(|index| {
                 let name = format!("h{index}");
                 self.deepest = 0;

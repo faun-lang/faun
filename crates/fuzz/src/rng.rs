@@ -31,6 +31,13 @@ impl Rng {
         &items[self.below(items.len())]
     }
 
+    /// `items` in an order chosen at random.
+    pub(crate) fn shuffle<T>(&mut self, items: &mut [T]) {
+        for last in (1..items.len()).rev() {
+            items.swap(last, self.below(last + 1));
+        }
+    }
+
     /// The index of one of `weights`, each chosen as often as it weighs.
     pub(crate) fn weighted(&mut self, weights: &[usize]) -> usize {
         let mut left = self.below(weights.iter().sum());

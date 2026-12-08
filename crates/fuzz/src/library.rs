@@ -27,10 +27,19 @@ pub(crate) enum Growth {
     Grows,
 }
 
+/// Whether a call returns its first operand, a list, with an element
+/// replaced: a program may rule that out for a list type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Replaces {
+    Nothing,
+    Element,
+}
+
 pub(crate) struct Entry {
     /// The call, with `{0}`, `{1}` for its operands and `{T}` for its type.
     pub(crate) template: &'static str,
     pub(crate) growth: Growth,
+    pub(crate) replaces: Replaces,
     /// The operands of a call returning `wanted`, where it can return one.
     pub(crate) operands: fn(&Ty, &mut Types<'_>) -> Option<Vec<Slot>>,
 }
@@ -59,7 +68,18 @@ impl Types<'_> {
     pub(crate) fn any(&mut self, depth: usize) -> Ty {
         let named = 12 * usize::from(self.declared > 0);
         let nested = usize::from(depth > 0);
-        let weights = [30, 26, 8, named, 14 * nested, 7 * nested, 5 * nested, 6, 8];
+        let weights = [
+            30,
+            26,
+            8,
+            named,
+            14 * nested,
+            7 * nested,
+            5 * nested,
+            6,
+            8,
+            6 * nested,
+        ];
         match self.rng.weighted(&weights) {
             0 => Ty::Nat,
             1 => Ty::Word(self.word()),
@@ -72,7 +92,11 @@ impl Types<'_> {
             }
             6 => Ty::result(self.any(depth - 1)),
             7 => Ty::Int,
-            _ => Ty::Str,
+            8 => Ty::Str,
+            _ => {
+                let fields = 1 + self.rng.below(4);
+                Ty::Record((0..fields).map(|_| self.any(depth - 1)).collect())
+            }
         }
     }
 
@@ -88,6 +112,19 @@ const fn entry(
     Entry {
         template,
         growth: Growth::Same,
+        replaces: Replaces::Nothing,
+        operands,
+    }
+}
+
+const fn replacing(
+    template: &'static str,
+    operands: fn(&Ty, &mut Types<'_>) -> Option<Vec<Slot>>,
+) -> Entry {
+    Entry {
+        template,
+        growth: Growth::Same,
+        replaces: Replaces::Element,
         operands,
     }
 }
@@ -99,6 +136,7 @@ const fn growing(
     Entry {
         template,
         growth: Growth::Grows,
+        replaces: Replaces::Nothing,
         operands,
     }
 }
@@ -408,6 +446,40 @@ fn of_texts(wanted: &Ty, _: &mut Types<'_>, result: &Ty) -> Option<Vec<Slot>> {
     (wanted == result).then(|| vec![Slot::Value(Ty::Str), Slot::Value(Ty::Str)])
 }
 
+/// A record whose field `at` is of the type wanted, among a few others.
+fn field_read(wanted: &Ty, types: &mut Types<'_>, at: usize) -> Vec<Slot> {
+    let fields = (0..=at + types.rng.below(2))
+        .map(|field| {
+            if field == at {
+                wanted.clone()
+            } else {
+                types.any(1)
+            }
+        })
+        .collect();
+    vec![Slot::Value(Ty::Record(fields))]
+}
+
+/// A record wanted, and a new value of its field `at`.
+fn field_update(wanted: &Ty, _: &mut Types<'_>, at: usize) -> Option<Vec<Slot>> {
+    let Ty::Record(fields) = wanted else {
+        return None;
+    };
+    Some(vec![value(wanted), value(fields.get(at)?)])
+}
+
+/// A record wanted whose first field is a record, and a new value of the
+/// inner record's first field.
+fn path_update(wanted: &Ty, _: &mut Types<'_>) -> Option<Vec<Slot>> {
+    let Ty::Record(fields) = wanted else {
+        return None;
+    };
+    let Some(Ty::Record(inner)) = fields.first() else {
+        return None;
+    };
+    Some(vec![value(wanted), value(inner.first()?)])
+}
+
 /// Any value that is written out as a string.
 fn stringified(wanted: &Ty, types: &mut Types<'_>) -> Option<Vec<Slot>> {
     let shown = types.any(1);
@@ -519,13 +591,13 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry("{0}.drop({1}).prepend({2})", replaced),
     entry("{0}.drop({1}).append({2})", replaced),
     entry("{0}.take({1}).append({2})", replaced),
-    entry("{0}.put({1}, {2})", replaced),
-    entry("{0}.update({1}, {2})", updated),
+    replacing("{0}.put({1}, {2})", replaced),
+    replacing("{0}.update({1}, {2})", updated),
     entry("{0}.zip({1})", zipped),
     entry("{0}.enumerate()", enumerated),
     entry("{0}.split_at({1})", split),
     entry("{0}.partition({1})", partitioned),
-    entry("{0}.swap({1}, {2})", swapped),
+    replacing("{0}.swap({1}, {2})", swapped),
     entry("{0}.map_ok({1})", mapped_ok),
     entry("{0}.and_then({1})", chained),
     entry("({0} | {1})", either),
@@ -575,4 +647,13 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry("{0}.lines()", |wanted, types| {
         of_text(wanted, types, &Ty::list(Ty::Str))
     }),
+    entry("{0}.a", |wanted, types| Some(field_read(wanted, types, 0))),
+    entry("{0}.b", |wanted, types| Some(field_read(wanted, types, 1))),
+    entry("{a: {1}, *{0}}", |wanted, types| {
+        field_update(wanted, types, 0)
+    }),
+    entry("{b: {1}, *{0}}", |wanted, types| {
+        field_update(wanted, types, 1)
+    }),
+    entry("{a.a: {1}, *{0}}", path_update),
 ];

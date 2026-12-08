@@ -7,11 +7,15 @@
 //! a number is reduced each time, and a list or a tree gains at most a few
 //! elements.
 
+mod cells;
+mod digest;
 mod helpers;
 mod numbers;
 mod steps;
 
-use crate::library::{ENTRIES, Entry, Growth, Slot, Types};
+use std::collections::HashMap;
+
+use crate::library::{ENTRIES, Entry, Growth, Replaces, Slot, Types};
 use crate::program::{
     Arm, Binding, Declared, Expr, Kind, Pattern, Program, SIZE, Statement, Ty, constructor_name,
 };
@@ -23,12 +27,20 @@ const DEEPEST_LOOP: usize = 2;
 
 /// The program `seed` names: the same on every machine.
 pub(crate) fn generate(seed: u64) -> Program {
+    let mut rng = Rng::new(seed);
+    let profile = if rng.chance(12) {
+        Profile::Status
+    } else {
+        Profile::Printed
+    };
     let mut generator = Generator {
-        rng: Rng::new(seed),
+        rng,
+        profile,
         types: Vec::new(),
         signatures: Vec::new(),
         names: 0,
         deepest: 0,
+        overwritten: HashMap::new(),
     };
     generator.declare_types();
     let helpers = generator.helpers();
@@ -58,13 +70,34 @@ enum Parameter {
     Carried(Ty),
 }
 
+/// What a program is shaped for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Profile {
+    /// Prints the values it binds.
+    Printed,
+    /// Small, so that the 6502 holds it, and prints nothing: it exits with
+    /// a status computed from every value it binds.
+    Status,
+}
+
+/// Whether a program replaces elements of the lists of a type, decided
+/// once for each type, so that some list types are never written in place.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Overwritten {
+    Never,
+    Sometimes,
+}
+
 struct Generator {
     rng: Rng,
+    profile: Profile,
     types: Vec<Declared>,
     signatures: Vec<Signature>,
     names: usize,
     /// The deepest loop nesting the definition being generated has reached.
     deepest: usize,
+    /// By list type.
+    overwritten: HashMap<Ty, Overwritten>,
 }
 
 /// What a match takes apart.
@@ -118,11 +151,19 @@ impl Generator {
     }
 
     fn declare_types(&mut self) {
-        for index in 0..self.rng.below(4) {
-            let variants = 2 + self.rng.below(4);
-            let declared = (0..variants)
-                .map(|variant| self.fields(index, variant))
-                .collect();
+        let most = match self.profile {
+            Profile::Printed => 4,
+            Profile::Status => 3,
+        };
+        for index in 0..self.rng.below(most) {
+            let variants = 1 + self.rng.below(5);
+            let declared = if self.rng.chance(15) {
+                vec![Vec::new(); variants]
+            } else {
+                (0..variants)
+                    .map(|variant| self.fields(index, variant))
+                    .collect()
+            };
             self.types.push(Declared { variants: declared });
         }
     }
@@ -142,7 +183,7 @@ impl Generator {
         (0..count)
             .map(|_| {
                 if variant > 0 && self.rng.chance(35) {
-                    Ty::Named(declared)
+                    self.holding(declared)
                 } else {
                     Types {
                         rng: &mut self.rng,
@@ -154,23 +195,67 @@ impl Generator {
             .collect()
     }
 
+    /// A field of a variant holding a value of the declared type itself:
+    /// now and then inside a record.
+    fn holding(&mut self, declared: usize) -> Ty {
+        let itself = Ty::Named(declared);
+        if !self.rng.chance(10) {
+            return itself;
+        }
+        let other = self.types().number();
+        Ty::Record(vec![itself, other])
+    }
+
     fn main(&mut self) -> Vec<Statement> {
         let mut scope = Scope::default().with_small(SIZE);
         let mut statements = Vec::new();
-        for _ in 0..3 + self.rng.below(5) {
-            let ty = self.types().any(2);
-            let name = self.name("v");
-            let value = self.worked(&ty, &scope, 4);
-            statements.push(Statement::Bind(Binding {
-                pattern: Pattern::Bind(name.clone()),
-                value,
-            }));
-            if self.rng.chance(85) {
-                statements.push(Statement::Print(Expr::var(&name, ty.clone())));
+        let (count, depth) = match self.profile {
+            Profile::Printed => (3 + self.rng.below(5), 4),
+            Profile::Status => (2 + self.rng.below(4), 3),
+        };
+        for _ in 0..count {
+            let scene = match self.rng.below(10) {
+                0..=2 => self.shared_trees(&scope),
+                3 => Some(self.kept_element(&scope)),
+                _ => None,
+            };
+            let scene = scene.unwrap_or_else(|| {
+                let ty = self.types().any(2);
+                let name = self.name("v");
+                let value = self.worked(&ty, &scope, depth);
+                cells::Scene::shown(name, value)
+            });
+            for (name, value) in scene.bindings {
+                statements.push(Statement::Bind(Binding {
+                    pattern: Pattern::Bind(name),
+                    value,
+                }));
             }
-            scope = scope.with(&name, &ty);
+            for (name, ty) in scene.shown {
+                if self.profile == Profile::Printed && self.rng.chance(85) {
+                    statements.push(Statement::Print(Expr::var(&name, ty.clone())));
+                }
+                scope = scope.with(&name, &ty);
+            }
+        }
+        if self.profile == Profile::Status {
+            statements.push(Statement::Exit(self.digest_of(&scope.variables)));
         }
         statements
+    }
+
+    /// Whether an element of a list of type `list` may be replaced.
+    fn may_overwrite(&mut self, list: &Ty) -> bool {
+        if let Some(&overwritten) = self.overwritten.get(list) {
+            return overwritten == Overwritten::Sometimes;
+        }
+        let overwritten = if self.rng.chance(50) {
+            Overwritten::Sometimes
+        } else {
+            Overwritten::Never
+        };
+        self.overwritten.insert(list.clone(), overwritten);
+        overwritten == Overwritten::Sometimes
     }
 
     /// An expression of type `ty`, nested at most `depth` deep.
@@ -205,9 +290,10 @@ impl Generator {
             let made = self.expr(ty, scope, depth);
             let works = match &made.kind {
                 Kind::Number(_) | Kind::Truth(_) | Kind::Var(_) => false,
-                Kind::List(parts) | Kind::Tuple(parts) | Kind::Construct(_, parts) => {
-                    !parts.is_empty()
-                }
+                Kind::List(parts)
+                | Kind::Tuple(parts)
+                | Kind::Record(parts)
+                | Kind::Construct(_, parts) => !parts.is_empty(),
                 _ => true,
             };
             if works {
@@ -251,6 +337,12 @@ impl Generator {
                 parts
                     .iter()
                     .map(|part| self.expr(part, scope, inner))
+                    .collect(),
+            ),
+            Ty::Record(fields) => Kind::Record(
+                fields
+                    .iter()
+                    .map(|field| self.expr(field, scope, inner).bare())
                     .collect(),
             ),
             Ty::Result(value) if self.rng.chance(70) => {
@@ -323,7 +415,7 @@ impl Generator {
             let Some(slots) = (entry.operands)(ty, &mut self.types()) else {
                 continue;
             };
-            if Self::is_allowed(entry, &slots, scope) {
+            if Self::is_allowed(entry, &slots, scope) && self.may_replace(entry, &slots) {
                 let operands = slots
                     .iter()
                     .map(|slot| self.operand(slot, scope, depth - 1))
@@ -342,6 +434,15 @@ impl Generator {
             return false;
         }
         entry.growth == Growth::Same || scope.loops == 0
+    }
+
+    /// Whether `entry`, called with `slots`, replaces an element only of a
+    /// list type the program lets be written in place.
+    fn may_replace(&mut self, entry: &Entry, slots: &[Slot]) -> bool {
+        match (entry.replaces, slots.first()) {
+            (Replaces::Element, Some(Slot::Value(list))) => self.may_overwrite(list),
+            _ => true,
+        }
     }
 
     fn operand(&mut self, slot: &Slot, scope: &Scope, depth: usize) -> Expr {
@@ -508,6 +609,13 @@ impl Generator {
                     .collect();
                 vec![(Pattern::Tuple(parts), true)]
             }
+            Ty::Record(fields) => {
+                let fields = fields
+                    .iter()
+                    .map(|_| Pattern::Bind(self.name("c")))
+                    .collect();
+                vec![(Pattern::Record(fields), true)]
+            }
             Ty::Result(_) => self.outcomes(typed),
             Ty::Named(declared) => {
                 let variants = self.types[*declared].variants.clone();
@@ -587,7 +695,9 @@ impl Generator {
 fn bound_by(pattern: &Pattern, taken: &Ty, types: &[Declared], scope: &Scope) -> Scope {
     match (pattern, taken) {
         (Pattern::Bind(name), _) => scope.with(name, taken),
-        (Pattern::Tuple(parts), Ty::Tuple(tys)) => bound_by_all(parts, tys, types, scope),
+        (Pattern::Tuple(parts), Ty::Tuple(tys)) | (Pattern::Record(parts), Ty::Record(tys)) => {
+            bound_by_all(parts, tys, types, scope)
+        }
         (Pattern::Front(first, rest), Ty::List(element)) => {
             bound_by(rest, taken, types, &bound_by(first, element, types, scope))
         }
@@ -622,11 +732,102 @@ fn bound_by_all(patterns: &[Pattern], tys: &[Ty], types: &[Declared], scope: &Sc
 
 #[cfg(test)]
 mod tests {
-    use super::generate;
+    use std::collections::HashMap;
+
+    use super::{Generator, Overwritten, Profile, Scope, generate};
+    use crate::library::{ENTRIES, Replaces};
+    use crate::program::{Expr, Kind, Program, SIZE, Ty};
+    use crate::rng::Rng;
 
     #[test]
     fn same_seed_gives_same_program() {
         assert_eq!(generate(41).render(), generate(41).render());
         assert_ne!(generate(41).render(), generate(42).render());
+    }
+
+    /// Each shape is in a few of the first 200 programs at least.
+    #[test]
+    fn covers_each_shape_within_200_seeds() {
+        let programs: Vec<Program> = (0..200).map(generate).collect();
+        let rendered: Vec<String> = programs.iter().map(Program::render).collect();
+        let shapes = [
+            ("a status", "host.exit!(U8.wrap("),
+            ("a deep tree", "(n * 300)"),
+            ("a shared tree", "  s"),
+            ("a kept element", "  l"),
+            ("a record taken apart", "{a: c"),
+        ];
+        for (shape, text) in shapes {
+            let count = rendered
+                .iter()
+                .filter(|program| program.contains(text))
+                .count();
+            assert!(count >= 3, "{count} programs have {shape}");
+        }
+        let one_variant = programs
+            .iter()
+            .filter(|program| program.types.iter().any(|ty| ty.variants.len() == 1));
+        assert!(one_variant.count() >= 3);
+    }
+
+    /// A list type the program rules out is never passed to an entry that
+    /// replaces an element.
+    #[test]
+    fn never_replaces_in_a_list_type_ruled_out() {
+        let ruled_out = Ty::list(Ty::Nat);
+        let mut generator = Generator {
+            rng: Rng::new(5),
+            profile: Profile::Printed,
+            types: Vec::new(),
+            signatures: Vec::new(),
+            names: 0,
+            deepest: 0,
+            overwritten: HashMap::from([(ruled_out.clone(), Overwritten::Never)]),
+        };
+        let scope = Scope::default().with_small(SIZE);
+        for _ in 0..300 {
+            let made = generator.expr(&ruled_out, &scope, 4);
+            assert!(!replaces_in(&made, &ruled_out), "{made:?}");
+        }
+    }
+
+    fn replaces_in(expr: &Expr, list: &Ty) -> bool {
+        let replacing = |template: &str| {
+            ENTRIES
+                .iter()
+                .any(|entry| entry.template == template && entry.replaces == Replaces::Element)
+        };
+        let (here, parts): (bool, Vec<&Expr>) = match &expr.kind {
+            Kind::Apply(template, operands) => (
+                replacing(template) && operands.first().is_some_and(|first| first.ty == *list),
+                operands.iter().collect(),
+            ),
+            Kind::Call(_, parts)
+            | Kind::Tuple(parts)
+            | Kind::Record(parts)
+            | Kind::List(parts)
+            | Kind::Construct(_, parts) => (false, parts.iter().collect()),
+            Kind::If(test, yes, no) => (false, vec![test, yes, no]),
+            Kind::Match(value, arms) => (
+                false,
+                std::iter::once(&**value)
+                    .chain(
+                        arms.iter()
+                            .flat_map(|arm| arm.guard.iter().chain([&arm.body])),
+                    )
+                    .collect(),
+            ),
+            Kind::Block(bindings, result) => (
+                false,
+                bindings
+                    .iter()
+                    .map(|binding| &binding.value)
+                    .chain([&**result])
+                    .collect(),
+            ),
+            Kind::Lambda(_, body) => (false, vec![body]),
+            Kind::Number(_) | Kind::Truth(_) | Kind::Text(_) | Kind::Var(_) => (false, Vec::new()),
+        };
+        here || parts.into_iter().any(|part| replaces_in(part, list))
     }
 }

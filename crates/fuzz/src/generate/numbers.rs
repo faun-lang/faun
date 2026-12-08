@@ -29,6 +29,12 @@ const TEXTS: [&str; 16] = [
 
 const LENGTHS: [u128; 11] = [0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17];
 
+/// Lengths at which a list's buffer grows: it starts with room for eight
+/// elements, or fewer large ones, and doubles.
+const GROWN: [u128; 18] = [
+    2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 129,
+];
+
 const MODULI: [u128; 12] = [
     251,
     256,
@@ -155,9 +161,14 @@ impl Generator {
             2 => Expr::apply(Ty::Nat, "({0} + {1})", vec![size, other]),
             3 => Expr::apply(Ty::Nat, "({0} / {1})", vec![size, other]),
             4 => Expr::apply(Ty::Nat, "({0} * {1})", vec![size, other]),
-            5 => Expr::number(Ty::Nat, *self.rng.pick(&LENGTHS)),
+            5 => self.grown_length(),
             _ => self.reduced(&[2, 9, 17, 33], scope, depth),
         }
+    }
+
+    /// A length a list's buffer grows at.
+    pub(super) fn grown_length(&mut self) -> Expr {
+        Expr::number(Ty::Nat, *self.rng.pick(&GROWN))
     }
 
     /// A position in a list: often at its end or past it.
