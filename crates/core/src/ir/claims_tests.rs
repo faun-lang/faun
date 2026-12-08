@@ -1,6 +1,7 @@
 use super::test_support::returned;
 use super::{Binary, Class, Op, Program, claims::place, validate};
 use super::{BufferPosition, BufferSlice};
+use crate::ir::test_support::{self, BUFFERS};
 
 /// How many claims and releases `p` writes.
 fn counted(p: &Program) -> (usize, usize) {
@@ -21,11 +22,11 @@ fn counted(p: &Program) -> (usize, usize) {
 /// buffer's claim; each longer buffer is given up after it is read.
 #[test]
 fn moves_claim_only_at_last_use() {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let word = b.shape(&[Class::Word]);
         let zero = b.constant(Class::Word, 0);
-        let empty = b.buffer_empty(word);
+        let empty = b.buffer_empty(BUFFERS, word);
         let one = b.constant(Class::Word, 1);
         let [first, start] = b.buffer_push(BufferSlice::new(empty, zero, zero), word, &[one]);
         let two = b.constant(Class::Word, 2);
@@ -54,7 +55,7 @@ fn moves_claim_only_at_last_use() {
 /// doubled, are each held in a word, so neither is counted.
 #[test]
 fn skips_claim_for_word_sized_natural() {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     let keep = p.declare("keep", &[Class::Natural, Class::Natural], &[Class::Word]);
     p.define(keep, |b, params| {
         let small = b.convert(Class::Natural, params[0]);
@@ -109,11 +110,11 @@ fn borrows_unchanged_loop_state() {
 
 /// A function summing a buffer it hands its loop as it came, called once.
 fn summed() -> (Program, super::FunctionId) {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     let word = p.shape(&[Class::Word]);
     let sum = p.declare(
         "sum",
-        &[Class::Buffer, Class::Word, Class::Word],
+        &[Class::Buffer(BUFFERS), Class::Word, Class::Word],
         &[Class::Word],
     );
     p.define(sum, |b, params| {
@@ -133,7 +134,7 @@ fn summed() -> (Program, super::FunctionId) {
     });
     p.define(main, |b, _| {
         let zero = b.constant(Class::Word, 0);
-        let empty = b.buffer_empty(word);
+        let empty = b.buffer_empty(BUFFERS, word);
         let seven = b.constant(Class::Word, 7);
         let [one, start] = b.buffer_push(BufferSlice::new(empty, zero, zero), word, &[seven]);
         let count = b.constant(Class::Word, 1);
@@ -149,11 +150,11 @@ fn summed() -> (Program, super::FunctionId) {
 /// front round where nothing else holds the buffer.
 #[test]
 fn shares_claim_for_self_prepend() {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let word = b.shape(&[Class::Word]);
         let zero = b.constant(Class::Word, 0);
-        let empty = b.buffer_empty(word);
+        let empty = b.buffer_empty(BUFFERS, word);
         let mut list = BufferSlice::new(empty, zero, zero);
         for (value, len) in [(3, 1), (2, 2), (1, 3)] {
             let value = b.constant(Class::Word, value);
@@ -187,22 +188,22 @@ fn shares_claim_for_self_prepend() {
 /// branch, then the row's first word, or with `grown` pushing a word onto
 /// the row first; `main` passes it one row of one word.
 fn row_read(grown: bool) -> (Program, super::FunctionId) {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     let word = p.shape(&[Class::Word]);
-    let row = p.shape(&[Class::Buffer]);
+    let row = p.shape(&[Class::Buffer(BUFFERS)]);
     let read = p.declare(
         "read",
-        &[Class::Buffer, Class::Word, Class::Word],
+        &[Class::Buffer(BUFFERS), Class::Word, Class::Word],
         &[Class::Word],
     );
     p.define(read, |b, params| {
         let (rows, inner) = (BufferPosition::new(params[0], params[1]), params[2]);
         let one = b.constant(Class::Word, 1);
         let arm = |b: &mut super::Builder| {
-            let chosen = b.buffer_field(Class::Buffer, row, rows, 0);
+            let chosen = b.buffer_field(Class::Buffer(BUFFERS), row, rows, 0);
             b.yield_(&[chosen]);
         };
-        let chosen = b.if_(one, &[Class::Buffer], arm, arm)[0];
+        let chosen = b.if_(one, &[Class::Buffer(BUFFERS)], arm, arm)[0];
         let position = if grown {
             let five = b.constant(Class::Word, 5);
             b.buffer_push(BufferSlice::new(chosen, inner, one), word, &[five])
@@ -211,7 +212,7 @@ fn row_read(grown: bool) -> (Program, super::FunctionId) {
             BufferPosition::new(chosen, inner)
         };
         let first = b.buffer_field(Class::Word, word, position, 0);
-        let kept = b.buffer_field(Class::Buffer, row, rows, 0);
+        let kept = b.buffer_field(Class::Buffer(BUFFERS), row, rows, 0);
         let other = b.buffer_field(Class::Word, word, BufferPosition::new(kept, inner), 0);
         let sum = b.binary(Binary::Add, first, other);
         b.ret(&[sum]);
@@ -219,9 +220,9 @@ fn row_read(grown: bool) -> (Program, super::FunctionId) {
     p.define(main, |b, _| {
         let zero = b.constant(Class::Word, 0);
         let seven = b.constant(Class::Word, 7);
-        let empty = b.buffer_empty(word);
+        let empty = b.buffer_empty(BUFFERS, word);
         let [pushed, inner] = b.buffer_push(BufferSlice::new(empty, zero, zero), word, &[seven]);
-        let empty = b.buffer_empty(row);
+        let empty = b.buffer_empty(BUFFERS, row);
         let [rows, start] = b.buffer_push(BufferSlice::new(empty, zero, zero), row, &[pushed]);
         let result = b.call(read, &[rows, start, inner]);
         b.ret(&result);
@@ -291,7 +292,7 @@ fn keeps_buffer_whose_address_a_nonreturning_call_reads() {
 /// A program that reads one buffer, then passes another's address to `stop`,
 /// which never returns.
 fn stopped_with_a_message() -> (Program, super::FunctionId) {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     let stop = p.external(
         "stop",
         &[Class::Address, Class::Word],
@@ -301,11 +302,11 @@ fn stopped_with_a_message() -> (Program, super::FunctionId) {
         let byte = b.shape(&[Class::fixed(8)]);
         let [zero, letter] = [0, 65].map(|n| b.constant(Class::Word, n));
         let letter = b.convert(Class::fixed(8), letter);
-        let empty = b.buffer_empty(byte);
+        let empty = b.buffer_empty(BUFFERS, byte);
         let read = b.buffer_push(BufferSlice::new(empty, zero, zero), byte, &[letter]);
         let length = b.buffer_field(Class::fixed(8), byte, read.into(), 0);
         let length = b.convert(Class::Word, length);
-        let empty = b.buffer_empty(byte);
+        let empty = b.buffer_empty(BUFFERS, byte);
         let message = b.buffer_push(BufferSlice::new(empty, zero, zero), byte, &[letter]);
         let at = b.buffer_at(message.into(), byte);
         b.call(stop, &[at, length]);

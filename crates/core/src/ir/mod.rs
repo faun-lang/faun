@@ -99,6 +99,7 @@ mod split;
 mod statics;
 mod steady;
 mod steady_words;
+mod types;
 mod uniqueness;
 mod validate;
 mod word_comparisons;
@@ -120,8 +121,9 @@ pub(crate) use lower::{built, lower_built};
 pub use merge_ifs::merge_ifs;
 pub use model::{
     Binary, BufferMove, BufferPosition, BufferSlice, Class, DataId, Definition, Direction, Exit,
-    Function, FunctionId, Known, KnownId, KnownLeaf, KnownLeaves, Offset, Op, Origin, Range,
-    Region, RegionId, Relation, Returns, ShapeId, Span, Terminator, ValueId, Width, WordWidth,
+    Function, FunctionId, Holds, Known, KnownId, KnownLeaf, KnownLeaves, Offset, Op, Origin, Range,
+    Region, RegionId, Relation, Returns, ShapeId, Span, Terminator, Type, TypeId, ValueId, Width,
+    WordWidth,
 };
 pub(crate) use optimize::{Merging, STEADY_WORDS, optimize_watched};
 pub use optimize::{optimize, optimize_lowered};
@@ -193,6 +195,8 @@ mod steady_tests;
 mod test_support;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod types_tests;
 #[cfg(test)]
 mod validation_tests;
 #[cfg(test)]

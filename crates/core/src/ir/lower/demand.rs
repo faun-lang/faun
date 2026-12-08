@@ -1,8 +1,9 @@
+use super::typing::{Declared, Typing};
 use super::{
     COUNTED, Carried, Class, FLAT_LEAVES, HostArgument, NamedParameter, Parameter, Routine,
-    Routines, SEQUENCE_LEAVES, Storage, TAGGED_LEAVES, append_range, byte_element, byte_shaped,
-    classes, declared_bounds, describe_host_arguments, describe_parameters, is_intrinsic,
-    leaf_names, peeled, sequence_run, tagged, uninhabited, width,
+    Routines, Storage, TAGGED_LEAVES, append_range, byte_element, byte_shaped, classes, counted,
+    declared_bounds, describe_host_arguments, describe_parameters, is_intrinsic, leaf_names,
+    peeled, tagged, uninhabited, width,
 };
 
 pub(super) struct Signature {
@@ -21,6 +22,11 @@ pub(super) struct Demand<'a> {
     // Every lowered introduction must demand its type before use.
     pub(super) carries: Vec<Storage>,
     pub(super) leaves: Vec<Class>,
+    typing: Typing,
+    /// The leaves of the sequences of each type of buffer, one run each.
+    pub(super) sequences: std::collections::BTreeMap<crate::ir::TypeId, barb::Range>,
+    /// The types of cells and buffers, joined once every type is demanded.
+    pub(super) types: Vec<Declared>,
 }
 
 impl<'a> Demand<'a> {
@@ -38,7 +44,10 @@ impl<'a> Demand<'a> {
             waiting: vec![entry],
             takes: read_before_walking(program, facts, routines),
             carries: vec![Storage::Undemanded; program.types().len()],
-            leaves: SEQUENCE_LEAVES.to_vec(),
+            leaves: Vec::new(),
+            typing: Typing::new(program),
+            sequences: std::collections::BTreeMap::new(),
+            types: Vec::new(),
         };
         while let Some(id) = demand.waiting.pop() {
             if std::mem::replace(&mut demand.reached[id.index()], true) {
@@ -54,7 +63,25 @@ impl<'a> Demand<'a> {
         }
         demand.discover_parameters();
         demand.represent_parameters()?;
+        demand.finish_types();
         Ok(demand)
+    }
+
+    /// Number the types as joined, in every class written so far.
+    fn finish_types(&mut self) {
+        let finished = std::mem::take(&mut self.typing).finish();
+        for class in &mut self.leaves {
+            *class = finished.class(*class);
+        }
+        for storage in &mut self.carries {
+            if let Storage::Cell(ty) = *storage {
+                *storage = match finished.class(Class::Cell(ty)) {
+                    Class::Cell(ty) => Storage::Cell(ty),
+                    _ => unreachable!("a cell's type is of cells"),
+                };
+            }
+        }
+        self.types = finished.declared;
     }
 
     fn represent_parameters(&mut self) -> Result<(), String> {
@@ -138,13 +165,15 @@ impl<'a> Demand<'a> {
             .iter()
             .map(
                 |(ty, bounds)| match self.carries[ty.index()].representation(**bounds) {
-                    Some(Carried::One(Class::Cell)) => {
+                    Some(Carried::One(Class::Cell(_))) => {
                         describe_host_arguments(&[HostArgument::Bytes])
                     }
                     Some(Carried::One(class)) => {
                         describe_host_arguments(&[HostArgument::Value(class)])
                     }
-                    Some(Carried::Flat(_)) if self.carries[ty.index()] == Storage::Seq => {
+                    Some(Carried::Flat(_))
+                        if matches!(self.carries[ty.index()], Storage::Seq(_)) =>
+                    {
                         describe_host_arguments(&[HostArgument::Bytes])
                     }
                     Some(Carried::Flat(_)) => "a product".to_owned(),
@@ -249,26 +278,51 @@ impl<'a> Demand<'a> {
         }
         let storage = represent(self.program, ty)?;
         // A representation is assumed boxed until flat storage has been
-        // established.
+        // established. Only a type that refers to itself reads that, and
+        // such a type is never flat, so its type of cells is named later.
         self.carries[ty.index()] = storage;
-        if storage == Storage::Cell
+        if let Storage::Cell(_) = storage
             && let Some(product) = flattened(self.program, ty)
             && let Some(flat) = self.flatten(ty, product)?
         {
             self.carries[ty.index()] = flat;
             return Ok(());
         }
-        if storage == Storage::Cell
+        if let Storage::Cell(_) = storage
             && let Some(sum) = summed(self.program, ty)
             && let Some(tagged) = self.tag(ty, sum)?
         {
             self.carries[ty.index()] = tagged;
             return Ok(());
         }
-        if matches!(storage, Storage::Cell | Storage::Seq) {
-            return self.type_fields(ty);
+        match storage {
+            Storage::Cell(_) => {
+                let cells = self.typing.cells(self.program, ty);
+                self.carries[ty.index()] = Storage::Cell(cells);
+                self.type_fields(ty)
+            }
+            Storage::Seq(_) => {
+                let run = self.sequence_leaves(ty);
+                self.carries[ty.index()] = Storage::Seq(run);
+                self.type_fields(ty)
+            }
+            _ => Ok(()),
         }
-        Ok(())
+    }
+
+    /// The leaves a sequence of type `ty` is held as: a buffer of its
+    /// elements' type, where in it the sequence starts, and its length.
+    fn sequence_leaves(&mut self, ty: barb::TypeId) -> barb::Range {
+        let barb::TypeShape::Sequence { element, .. } =
+            barb::type_shape(self.program, peeled(self.program, ty).unwrap_or(ty))
+        else {
+            unreachable!("a sequence's type is of a sequence");
+        };
+        let buffer = self.typing.elements(self.program, element);
+        let leaves = &mut self.leaves;
+        *self.sequences.entry(buffer).or_insert_with(|| {
+            append_range(leaves, &[Class::Buffer(buffer), Class::Word, Class::Word])
+        })
     }
 
     /// Product layout depends on all field representations having been
@@ -335,10 +389,13 @@ impl<'a> Demand<'a> {
         }
         let word = crate::ir::WordWidth::new(self.routines.word());
         let mut scalars: Vec<Class> = Vec::new();
-        let mut counted = [0; COUNTED.len()];
+        // Each slot of each kind holding a claim, and the objects two
+        // constructors hold in one slot, whose types the slot joins.
+        let mut slots: [Vec<Class>; COUNTED] = Default::default();
+        let mut shared = Vec::new();
         for &ctor in &ctors {
             let mut scalar = 0;
-            let mut here = [0; COUNTED.len()];
+            let mut here = [0; COUNTED];
             for at in 0..self.program.fields(ctor).len() {
                 let Some(carried) =
                     field_carried(self.program, self.facts, &self.carries, ctor, at)
@@ -346,7 +403,12 @@ impl<'a> Demand<'a> {
                     continue;
                 };
                 for &class in classes(&self.leaves, &carried) {
-                    if let Some(kind) = COUNTED.iter().position(|&counted| counted == class) {
+                    if let Some(kind) = counted(class) {
+                        match slots[kind].get(here[kind]) {
+                            Some(&slot) if slot != class => shared.push((slot, class)),
+                            Some(_) => {}
+                            None => slots[kind].push(class),
+                        }
                         here[kind] += 1;
                         continue;
                     }
@@ -363,12 +425,12 @@ impl<'a> Demand<'a> {
                     }
                 }
             }
-            for (most, here) in counted.iter_mut().zip(here) {
-                *most = usize::max(*most, here);
-            }
         }
-        if 1 + scalars.len() + counted.iter().sum::<usize>() > TAGGED_LEAVES {
+        if 1 + scalars.len() + slots.iter().map(Vec::len).sum::<usize>() > TAGGED_LEAVES {
             return Ok(None);
+        }
+        for (slot, class) in shared {
+            self.typing.join(slot, class);
         }
         let most = u64::try_from(ctors.len() - 1).expect("a sane constructor count");
         let mut leaves = vec![Class::Bounded(barb::Bounds {
@@ -376,9 +438,7 @@ impl<'a> Demand<'a> {
             high: Some(most),
         })];
         leaves.extend(scalars);
-        for (class, count) in COUNTED.into_iter().zip(counted) {
-            leaves.extend(std::iter::repeat_n(class, count));
-        }
+        leaves.extend(slots.into_iter().flatten());
         Ok(Some(Storage::Tagged(append_range(
             &mut self.leaves,
             &leaves,
@@ -538,11 +598,11 @@ fn represent(program: &barb::Program, id: barb::TypeId) -> Result<Storage, Strin
                 // The value's bounds, not just its type, determine its width.
                 return Ok(Storage::Scalar);
             }
-            barb::TypeShape::Sequence { .. } => return Ok(Storage::Seq),
+            barb::TypeShape::Sequence { .. } => return Ok(Storage::Seq(barb::Range::EMPTY)),
             barb::TypeShape::Spine { .. }
             | barb::TypeShape::Product { .. }
             | barb::TypeShape::Sum => {
-                return Ok(Storage::Cell);
+                return Ok(Storage::Cell(crate::ir::TypeId::ERASED));
             }
         }
     }
@@ -617,13 +677,12 @@ pub(super) fn field_carried(
         .field_bounds(program, ctor, at)
         .and(declared_bounds(program, ty));
     match carries[ty.index()] {
-        Storage::Cell => Some(Carried::One(Class::Cell)),
+        Storage::Cell(ty) => Some(Carried::One(Class::Cell(ty))),
         Storage::Scalar if bounds.width().is_none() && tagged(program, ty) => {
             Some(Carried::One(Class::Word))
         }
         Storage::Scalar => Some(Carried::One(width(bounds))),
-        Storage::Flat(run) | Storage::Tagged(run) => Some(Carried::Flat(run)),
-        Storage::Seq => Some(Carried::Flat(sequence_run())),
+        Storage::Flat(run) | Storage::Tagged(run) | Storage::Seq(run) => Some(Carried::Flat(run)),
         Storage::Erased => None,
         Storage::Undemanded => panic!("a bound field type must have been demanded"),
     }

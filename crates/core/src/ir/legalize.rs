@@ -65,8 +65,8 @@ pub fn legalize(source: &Program, config: Config) -> Result<Program, String> {
     source.check_layout(config.layout())?;
     let divisors = word_values(source, config.word_bits);
     let needs = inspect(source, config, &divisors)?;
-    let has_naturals = has_class(source, Class::Natural);
-    let has_cells = has_class(source, Class::Cell) || has_class(source, Class::Buffer);
+    let has_naturals = has_class(source, |class| class == Class::Natural);
+    let has_cells = has_class(source, Class::is_object);
     if !has_naturals && !has_cells {
         return Ok(source.clone());
     }
@@ -237,8 +237,8 @@ fn managed_runtime(
     shapes: &Shapes,
     families: &cell::Families,
 ) -> ManagedRuntime {
-    let has_buffers = has_class(source, Class::Buffer);
-    let has_cells = has_class(source, Class::Cell) || has_buffers;
+    let has_buffers = has_class(source, Class::is_buffer);
+    let has_cells = has_class(source, Class::is_object);
     let buffers = has_buffers.then(|| sequence::declare(output));
     let held = super::packing::HeldKinds::of(&shapes.packed);
     let held = if has_buffers {
@@ -277,9 +277,14 @@ fn managed_runtime(
     ManagedRuntime { cells, sequences }
 }
 
-/// Whether any value or signature in `source` is held at `class`.
-fn has_class(source: &Program, class: Class) -> bool {
-    source.classes.as_slice().contains(&class) || source.signature.contains(&class)
+/// Whether any value or signature in `source` is held at a class `is`
+/// accepts.
+fn has_class(source: &Program, is: impl Fn(Class) -> bool) -> bool {
+    source
+        .classes
+        .iter()
+        .chain(&source.signature)
+        .any(|&class| is(class))
 }
 
 fn skeleton(source: &Program) -> Program {
@@ -443,7 +448,7 @@ impl CellPlan {
             greatest_variant: families.greatest_variant(),
             nested: counted
                 .iter()
-                .any(|&shape| source.shaped(shape).contains(&Class::Cell)),
+                .any(|&shape| source.shaped(shape).iter().any(|class| class.is_cell())),
             region_nodes: plan.has_headed_nodes(),
         };
         Self {
@@ -589,7 +594,7 @@ fn bare(source: &Program, output: &mut Program, header: cell::Header) -> BTreeMa
 }
 
 const fn representation(class: Class) -> Class {
-    if matches!(class, Class::Cell | Class::Buffer | Class::Natural) {
+    if matches!(class, Class::Cell(_) | Class::Buffer(_) | Class::Natural) {
         Class::Address
     } else {
         class
@@ -611,7 +616,7 @@ fn check_classes(source: &Program) -> Result<(), String> {
             .chain(source.signature(function.returns.classes()))
         {
             match class {
-                Class::Cell | Class::Buffer => {
+                Class::Cell(_) | Class::Buffer(_) => {
                     return Err("host signatures containing cells have no aggregate ABI".into());
                 }
                 Class::Natural => {
@@ -666,10 +671,7 @@ fn inspect(
 ) -> Result<Needs, String> {
     check_classes(source)?;
     let mut needs = Needs::default();
-    if [Class::Cell, Class::Buffer]
-        .iter()
-        .any(|class| source.classes.as_slice().contains(class) || source.signature.contains(class))
-    {
+    if has_class(source, Class::is_object) {
         needs.insert(Helper::Allocate);
     }
     for body in source.functions().iter().filter_map(super::Function::body) {

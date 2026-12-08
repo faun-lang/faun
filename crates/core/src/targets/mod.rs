@@ -510,7 +510,7 @@ fn abi_class(class: Class, word: u16) -> Class {
 }
 
 fn accepts_class(name: &str, widest: u16, class: Class) -> Result<(), String> {
-    if matches!(class, Class::Cell | Class::Buffer) {
+    if matches!(class, Class::Cell(_) | Class::Buffer(_)) {
         return Err(format!(
             "{name} raw emission requires legalization of algebraic cells"
         ));
@@ -597,10 +597,11 @@ mod tests {
     #[test]
     fn rejects_abstract_cells_during_raw_emission() {
         let (mut program, main) = Program::new("main");
+        let cells = program.declare_type("Cells", crate::ir::Holds::Cells);
         program.define(main, |b, _| {
             let field = b.constant(Class::Word, 1);
             let word = b.shape(&[Class::Word]);
-            b.cell(0, word, &[field]);
+            b.cell(cells, 0, word, &[field]);
             let status = b.constant(Class::Word, 0);
             b.ret(&[status]);
         });

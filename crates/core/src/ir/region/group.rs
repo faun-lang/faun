@@ -110,21 +110,21 @@ fn returns_tree(p: &Program, id: FunctionId, candidates: Candidates) -> bool {
     let Returns::Values(results) = f.returns else {
         return false;
     };
-    let cells = |classes: &[Class]| classes.iter().filter(|&&c| c == Class::Cell).count();
+    let cells = |classes: &[Class]| classes.iter().filter(|&&c| c.is_cell()).count();
     f.body().is_some()
         && id != p.entry()
         && cells(p.signature(results)) == 1
         && p.signature(f.params)
             .iter()
             .zip(&candidates.owned[id.index()])
-            .all(|(&class, &owned)| class != Class::Cell || owned)
+            .all(|(&class, &owned)| !class.is_cell() || owned)
 }
 
 /// Whether a node's fields are numbers and nodes, and it fits a chunk.
 pub(super) fn is_node(p: &Program, shape: super::super::ShapeId, packed: &[Packed]) -> bool {
     p.shaped(shape)
         .iter()
-        .all(|c| matches!(c, Class::Bounded(_) | Class::Word | Class::Cell))
+        .all(|c| matches!(c, Class::Bounded(_) | Class::Word | Class::Cell(_)))
         && super::most_node_bytes(&packed[shape.index()]) <= super::CAPACITY
 }
 
@@ -139,7 +139,7 @@ fn builds_only_its_tree(
     let Some(body) = p.function(id).body() else {
         return false;
     };
-    let is_cell = |value: &ValueId| p.class(*value) == Class::Cell;
+    let is_cell = |value: &ValueId| p.class(*value).is_cell();
     p.walk_within(body).all(|(op, results)| match *op {
         Op::Cell { shape, .. } => is_node(p, shape, packed),
         Op::If { .. } | Op::Loop { .. } | Op::Known(_) | Op::Claim { .. } | Op::Release { .. } => {
@@ -184,7 +184,7 @@ impl<'a> Linear<'a> {
     }
 
     fn is_node(&self, value: ValueId) -> bool {
-        self.p.class(value) == Class::Cell && !self.statics.contains(&value)
+        self.p.class(value).is_cell() && !self.statics.contains(&value)
     }
 
     /// Store, pass on or return every node of `taken` out of `held`.

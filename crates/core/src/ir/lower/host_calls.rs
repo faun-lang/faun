@@ -164,11 +164,15 @@ impl Lowering<'_> {
         }
     }
 
-    fn filled_element(&self, ty: barb::TypeId) -> Class {
+    fn filled_element(&self, ty: barb::TypeId) -> Filled {
         let barb::TypeShape::Product { constructor } = barb::type_shape(self.barb, ty) else {
             unreachable!("a read routine must return a pair");
         };
-        self.byte_element(self.barb.fields(constructor)[0])
+        let bytes = self.barb.fields(constructor)[0];
+        Filled {
+            element: self.byte_element(bytes),
+            buffer: self.buffer(bytes),
+        }
     }
 
     /// The reported byte count exceeds the supplied capacity only on refusal.
@@ -177,11 +181,11 @@ impl Lowering<'_> {
         primitive: FunctionId,
         leading: &[ValueId],
         count: ValueId,
-        element: Class,
+        Filled { element, buffer }: Filled,
     ) -> [ValueId; 4] {
         let count = met(b, count, Class::Word);
         let bytes = b.shape(&[element]);
-        let room = b.buffer_room(count, bytes);
+        let room = b.buffer_room(buffer, count, bytes);
         let start = b.constant(Class::Word, 0);
         let at = b.buffer_at(BufferPosition::new(room, start), bytes);
         let mut args = leading.to_vec();
@@ -213,4 +217,12 @@ impl Lowering<'_> {
             .to_bytes()
             .expect("a byte string's elements are byte-wide naturals")
     }
+}
+
+/// The bytes a routine fills: what each is held as, and the type of the
+/// buffer holding them.
+#[derive(Clone, Copy)]
+struct Filled {
+    element: Class,
+    buffer: crate::ir::TypeId,
 }

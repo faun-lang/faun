@@ -619,7 +619,7 @@ impl Split {
             }
         }
         self.numeric(rebuild, b, op, results)
-            .or_else(|| self.shaped(rebuild, b, op))
+            .or_else(|| self.shaped(rebuild, b, op, results))
     }
 
     fn note_from_word(&mut self, rebuild: &Rebuild<'_>, op: Op, results: &[ValueId]) {
@@ -980,7 +980,13 @@ impl Split {
         clippy::too_many_lines,
         reason = "one arm per instruction holding a shape"
     )]
-    fn shaped(&self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op) -> Option<Vec<ValueId>> {
+    fn shaped(
+        &self,
+        rebuild: &Rebuild<'_>,
+        b: &mut Builder,
+        op: Op,
+        results: &[ValueId],
+    ) -> Option<Vec<ValueId>> {
         let source = rebuild.source();
         let v = |old| self.narrow(rebuild, old);
         let split = |b: &mut Builder, shape| self.shape(b, source, shape);
@@ -988,7 +994,7 @@ impl Split {
             Op::Cell { tag, fields, shape } => {
                 let split = split(b, shape)?.shape;
                 let fields = self.fields(rebuild, b, source.values(fields), shape);
-                vec![b.cell(tag, split, &fields)]
+                vec![b.cell(rebuild.object_type(results[0]), tag, split, &fields)]
             }
             Op::CellField { cell, index, shape } => {
                 let SplitShape {
@@ -996,7 +1002,7 @@ impl Split {
                     starts,
                 } = split(b, shape)?;
                 let cell = v(cell);
-                let class = source.shaped(shape)[usize::try_from(index).expect("fits")];
+                let class = leaf_class(source, shape, index, results[0]);
                 self.field(class, index, &starts, |bounded, at| {
                     b.cell_field(bounded, split, cell, at)
                 })
@@ -1012,7 +1018,7 @@ impl Split {
                     starts,
                 } = split(b, shape)?;
                 let at_buffer = BufferPosition::new(v(buffer), v(start));
-                let class = source.shaped(shape)[usize::try_from(index).expect("fits")];
+                let class = leaf_class(source, shape, index, results[0]);
                 self.field(class, index, &starts, |bounded, at| {
                     b.buffer_field(bounded, split, at_buffer, at)
                 })
@@ -1066,14 +1072,10 @@ impl Split {
             }
             Op::BufferEmpty { shape } => {
                 let split = split(b, shape)?.shape;
-                vec![b.buffer_empty(split)]
+                vec![b.buffer_empty(rebuild.object_type(results[0]), split)]
             }
             Op::Known(id) => {
-                let class = if source.known(id).tag.is_some() {
-                    Class::Cell
-                } else {
-                    Class::Buffer
-                };
+                let class = source.class(results[0]);
                 let split = self.known(b, source, id)?;
                 vec![b.push_known(split, class)]
             }
@@ -1091,7 +1093,7 @@ impl Split {
             }
             Op::BufferRoom { count, shape } => {
                 let split = split(b, shape)?.shape;
-                vec![b.buffer_room(v(count), split)]
+                vec![b.buffer_room(rebuild.object_type(results[0]), v(count), split)]
             }
             Op::BufferAt {
                 buffer,
@@ -1357,5 +1359,16 @@ impl rewrite::Pass for Split {
             Exit::Break => b.break_(&values),
         }
         true
+    }
+}
+
+/// The class a read of leaf `index` of `shape` returns: the shape's, or the
+/// type of the cell or buffer `result` is.
+fn leaf_class(source: &Program, shape: ShapeId, index: u32, result: ValueId) -> Class {
+    let class = source.shaped(shape)[usize::try_from(index).expect("an index fits")];
+    if class.is_object() {
+        source.class(result)
+    } else {
+        class
     }
 }

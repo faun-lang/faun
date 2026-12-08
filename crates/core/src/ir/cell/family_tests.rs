@@ -1,4 +1,5 @@
 use super::{Built, Families};
+use crate::ir::test_support::{self, BUFFERS, CELLS};
 use crate::ir::{BufferPosition, BufferSlice, Class, Program, ValueId};
 
 /// Two cells built of the same shapes, each returned by a function of its
@@ -6,16 +7,16 @@ use crate::ir::{BufferPosition, BufferSlice, Class, Program, ValueId};
 fn two_trees(
     meet: fn(&mut crate::ir::Builder<'_>, [ValueId; 2]) -> ValueId,
 ) -> (Program, [ValueId; 3]) {
-    let (mut source, main) = Program::new_with_params("main", &[("which", Class::Word)]);
+    let (mut source, main) = test_support::program_with_params("main", &[("which", Class::Word)]);
     let mut seen = [ValueId::at(0); 3];
     let makers = ["expr", "named"].map(|name| {
-        let maker = source.declare(name, &[], &[Class::Cell]);
+        let maker = source.declare(name, &[], &[Class::Cell(CELLS)]);
         source.define(maker, |b, _| {
             let number = b.shape(&[Class::Word]);
-            let pair = b.shape(&[Class::Cell, Class::Cell]);
+            let pair = b.shape(&[Class::Cell(CELLS), Class::Cell(CELLS)]);
             let three = b.constant(Class::Word, 3);
-            let leaf = b.cell(0, number, &[three]);
-            let node = b.cell(1, pair, &[leaf, leaf]);
+            let leaf = b.cell(CELLS, 0, number, &[three]);
+            let node = b.cell(CELLS, 1, pair, &[leaf, leaf]);
             b.ret(&[node]);
         });
         maker
@@ -43,7 +44,7 @@ fn joins_cells_a_branch_yields_either_of() {
         let which = b.constant(Class::Word, 1);
         b.if_(
             which,
-            &[Class::Cell],
+            &[Class::Cell(CELLS)],
             |b| b.yield_(&[trees[0]]),
             |b| b.yield_(&[trees[1]]),
         )[0]
@@ -58,7 +59,7 @@ fn joins_cells_a_branch_yields_either_of() {
 /// variant; one of a tag built of one shape has none.
 #[test]
 fn numbers_the_shapes_one_tag_is_built_of() {
-    let (mut source, main) = Program::new_with_params("main", &[("which", Class::Word)]);
+    let (mut source, main) = test_support::program_with_params("main", &[("which", Class::Word)]);
     let mut seen = None;
     source.define(main, |b, args| {
         let number = b.shape(&[Class::Word]);
@@ -66,18 +67,18 @@ fn numbers_the_shapes_one_tag_is_built_of() {
         let three = b.constant(Class::Word, 3);
         let either = b.if_(
             args[0],
-            &[Class::Cell],
+            &[Class::Cell(CELLS)],
             |b| {
-                let cell = b.cell(0, number, &[three]);
+                let cell = b.cell(CELLS, 0, number, &[three]);
                 b.yield_(&[cell]);
             },
             |b| {
                 let natural = b.constant(Class::Natural, 3);
-                let cell = b.cell(0, leaf, &[natural]);
+                let cell = b.cell(CELLS, 0, leaf, &[natural]);
                 b.yield_(&[cell]);
             },
         )[0];
-        let wrapped = b.cell(1, number, &[three]);
+        let wrapped = b.cell(CELLS, 1, number, &[three]);
         seen = Some((either, wrapped, number, leaf));
         let tag = b.cell_tag(either);
         b.ret(&[tag]);
@@ -100,13 +101,13 @@ fn numbers_the_shapes_one_tag_is_built_of() {
 #[test]
 fn joins_every_cell_a_buffer_holds() {
     let (source, [expr, named, _]) = two_trees(|b, trees| {
-        let element = b.shape(&[Class::Cell]);
+        let element = b.shape(&[Class::Cell(CELLS)]);
         let zero = b.constant(Class::Word, 0);
         let mut first = trees[0];
         for tree in trees {
-            let empty = b.buffer_empty(element);
+            let empty = b.buffer_empty(BUFFERS, element);
             let list = b.buffer_push(BufferSlice::new(empty, zero, zero), element, &[tree]);
-            first = b.buffer_field(Class::Cell, element, BufferPosition::from(list), 0);
+            first = b.buffer_field(Class::Cell(CELLS), element, BufferPosition::from(list), 0);
         }
         first
     });
