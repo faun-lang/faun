@@ -292,12 +292,20 @@ impl<'a> Printer<'a> {
             }
         }
         if let Some(term) = region.terminator {
-            let _ = writeln!(
-                out,
-                "{indent}  {:?}({})",
-                term.exit,
-                self.arguments(program.values(term.values))
-            );
+            let _ = writeln!(out, "{indent}  {}", self.terminator(term));
+        }
+    }
+
+    fn terminator(&self, term: super::Terminator) -> String {
+        let program = self.program;
+        let values = self.arguments(program.values(term.values));
+        match term.exit {
+            super::Exit::TailCall(function) => format!(
+                "TailCall {}({values})  # f{}",
+                program.name(program.function(function).name),
+                function.index()
+            ),
+            exit => format!("{exit:?}({values})"),
         }
     }
 

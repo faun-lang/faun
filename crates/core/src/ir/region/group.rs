@@ -242,6 +242,8 @@ impl<'a> Linear<'a> {
             Exit::Yield => return Some(End::Yields(held)),
             Exit::Return => !held.is_empty() || outside == Outside::Held,
             Exit::Continue | Exit::Break => !held.is_empty(),
+            // A region does not follow a function into the one it becomes.
+            Exit::TailCall(_) => return None,
         };
         (!drops || self.gives_no_node(region)).then_some(End::Leaves)
     }

@@ -37,7 +37,12 @@ pub(crate) fn emit(
         Stage::Machine => rendered(&machine()?, only)?,
         Stage::Claims => rendered(
             &faun_core::ir::elide_claims(
-                &faun_core::ir::place_claims(&machine()?, target.word(), target.heap()),
+                &faun_core::ir::place_claims(
+                    &machine()?,
+                    target.word(),
+                    target.heap(),
+                    target.tail_calls(),
+                ),
                 target.word(),
             ),
             only,

@@ -241,18 +241,14 @@ impl rewrite::Pass for Fit {
     fn exit(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, terminator: Terminator) -> bool {
         let limit = match terminator.exit {
             Exit::Return => self.returns,
+            Exit::TailCall(_) => self.budget.params,
             Exit::Yield | Exit::Continue | Exit::Break => self.budget.transfers,
         };
         if terminator.values.len() <= limit {
             return false;
         }
         let values = pack(b, &rebuild.args(terminator.values), limit);
-        match terminator.exit {
-            Exit::Return => b.ret(&values),
-            Exit::Yield => b.yield_(&values),
-            Exit::Continue => b.continue_(&values),
-            Exit::Break => b.break_(&values),
-        }
+        b.leave(terminator.exit, &values);
         true
     }
 }

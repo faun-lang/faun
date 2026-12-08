@@ -199,7 +199,7 @@ impl Search<'_> {
     /// Whether a loop may leave for further than what follows it.
     fn returns(&self, region: RegionId) -> bool {
         let terminator = self.source.region(region).terminator;
-        terminator.is_none_or(|terminator| terminator.exit == Exit::Return)
+        terminator.is_none_or(|terminator| terminator.exit.is_leaving())
             || self.source.ops(region).iter().any(|op| match *op {
                 Op::If {
                     then_region,

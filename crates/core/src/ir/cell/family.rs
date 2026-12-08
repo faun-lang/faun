@@ -181,6 +181,18 @@ impl<'a> Walk<'a> {
                     self.join_value(value, node);
                 }
             }
+            Exit::TailCall(callee) => {
+                self.call(callee, values, &[]);
+                let returned = self.returned(exits.function);
+                let classes = p.signature(p.function(callee).returns.classes());
+                for ((mine, theirs), &class) in
+                    returned.into_iter().zip(self.returned(callee)).zip(classes)
+                {
+                    if is_object(class) {
+                        self.join.union(mine, theirs);
+                    }
+                }
+            }
         }
     }
 

@@ -1,0 +1,491 @@
+use num_bigint::BigUint;
+
+use super::evaluate::{self, RejectHost};
+use super::natural::{Config, Heap, ReferenceCounts, TailCalls, WordAccess};
+use super::test_support::{CELLS, no_live_objects, program};
+use super::{
+    Alignment, Binary, Builder, Class, Exit, FunctionId, Offset, Op, Program, RegionId, Relation,
+    Returns, Slot, ValueId, Width,
+};
+
+const WORD: Class = Class::Word;
+const CELL: Class = Class::Cell(CELLS);
+const BORROWED: Class = Class::Frame(Slot::Borrowed);
+
+fn config(tail_calls: TailCalls) -> Config {
+    Config {
+        word_bits: 64,
+        heap: Heap::Globals { bytes: 1 << 20 },
+        inline_small: true,
+        reference_counts: ReferenceCounts::Inline,
+        join_routines: false,
+        digit_runs: false,
+        size_classes: false,
+        word_access: WordAccess::Anywhere,
+        tail_calls,
+    }
+}
+
+fn fuel() -> evaluate::Config {
+    evaluate::Config {
+        fuel: 1_000_000_000,
+        ..evaluate::Config::default()
+    }
+}
+
+fn returned(p: &Program) -> Vec<BigUint> {
+    let evaluation = evaluate::evaluate(p, p.entry(), &[], fuel(), &mut RejectHost).unwrap();
+    evaluation.returned().unwrap().to_vec()
+}
+
+/// What `source` returns legalized with tail calls jumped to, which must be
+/// what it returns as written, and the tail calls the legalized program
+/// makes, by the function each becomes.
+fn jumped(source: &Program) -> (Vec<BigUint>, Vec<FunctionId>) {
+    super::validate(source).unwrap();
+    let expected = returned(source);
+    let jumping = config(TailCalls::Jumped);
+    let legalized = super::legalize(source, jumping).unwrap();
+    let evaluation =
+        evaluate::evaluate(&legalized, legalized.entry(), &[], fuel(), &mut RejectHost).unwrap();
+    assert_eq!(evaluation.returned().unwrap(), expected);
+    if legalized.runtime_cells {
+        no_live_objects(&legalized, &evaluation, jumping);
+    }
+    let called = super::legalize(source, config(TailCalls::Called)).unwrap();
+    assert!(tail_calls(&called).is_empty(), "{}", called.render());
+    (expected, tail_calls(&legalized))
+}
+
+fn tail_calls(p: &Program) -> Vec<FunctionId> {
+    let mut found = Vec::new();
+    for body in p.functions().iter().filter_map(super::Function::body) {
+        tail_calls_within(p, body, &mut found);
+    }
+    found
+}
+
+fn tail_calls_within(p: &Program, region: RegionId, found: &mut Vec<FunctionId>) {
+    for op in p.ops(region) {
+        match *op {
+            Op::If {
+                then_region,
+                else_region,
+                ..
+            } => {
+                tail_calls_within(p, then_region, found);
+                tail_calls_within(p, else_region, found);
+            }
+            Op::Loop { body, .. } => tail_calls_within(p, body, found),
+            _ => {}
+        }
+    }
+    if let Some(terminator) = p.region(region).terminator
+        && let Exit::TailCall(function) = terminator.exit
+    {
+        found.push(function);
+    }
+}
+
+fn word(b: &mut Builder, value: u64) -> ValueId {
+    b.constant(WORD, value)
+}
+
+/// A chain of `length` links, each holding a word, built in a loop.
+fn chain(b: &mut Builder, length: u64) -> ValueId {
+    let (nothing, link) = (b.shape(&[]), b.shape(&[WORD, CELL]));
+    let end = b.cell(CELLS, 0, nothing, &[]);
+    let length = word(b, length);
+    b.loop_(&[end, length], &[CELL], |b, state| {
+        let zero = word(b, 0);
+        let done = b.compare(Relation::Equal, state[1], zero);
+        b.if_(
+            done,
+            &[],
+            |b| b.break_(&[state[0]]),
+            |b| {
+                let one = word(b, 1);
+                let less = b.binary(Binary::Sub, state[1], one);
+                let linked = b.cell(CELLS, 1, link, &[state[1], state[0]]);
+                b.continue_(&[linked, less]);
+            },
+        );
+    })[0]
+}
+
+/// The end of the chain `args[0]` yields `args[1]`; a link yields what
+/// `step` makes of its word and the rest.
+fn walked(
+    b: &mut Builder,
+    args: &[ValueId],
+    step: impl FnOnce(&mut Builder, ValueId, ValueId) -> ValueId,
+) -> Vec<ValueId> {
+    let link = b.shape(&[WORD, CELL]);
+    let tag = b.cell_tag(args[0]);
+    let zero = word(b, 0);
+    let end = b.compare(Relation::Equal, tag, zero);
+    b.if_(
+        end,
+        &[WORD],
+        |b| b.yield_(&[args[1]]),
+        |b| {
+            let x = b.cell_field(WORD, link, args[0], 0);
+            let rest = b.cell_field(CELL, link, args[0], 1);
+            let result = step(b, x, rest);
+            b.yield_(&[result]);
+        },
+    )
+}
+
+/// `walk` adds each word to its sum and goes on with the rest, handing it
+/// to `other` at a multiple of `divisor`.
+fn define_walk(p: &mut Program, walk: FunctionId, other: FunctionId, divisor: u64) {
+    p.define(walk, |b, args| {
+        let sum = walked(b, args, |b, x, rest| {
+            let divisor = word(b, divisor);
+            let left = b.binary(Binary::Mod, x, divisor);
+            let zero = word(b, 0);
+            let hands_on = b.compare(Relation::Equal, left, zero);
+            let sum = b.binary(Binary::Add, args[1], x);
+            let next = |callee| {
+                move |b: &mut Builder| {
+                    let sum = b.call_one(callee, &[rest, sum]);
+                    b.yield_(&[sum]);
+                }
+            };
+            b.if_(hands_on, &[WORD], next(other), next(walk))[0]
+        });
+        b.ret(&sum);
+    });
+}
+
+/// A program whose entry walks a chain of `length` links with `first`.
+fn walking(p: &mut Program, main: FunctionId, first: FunctionId, length: u64) {
+    p.define(main, |b, _| {
+        let chain = chain(b, length);
+        let zero = word(b, 0);
+        let sum = b.call_one(first, &[chain, zero]);
+        b.ret(&[sum]);
+    });
+}
+
+/// Two walks along a chain handing it to each other, as `ping` and `pong`
+/// in the audit's program: each call is the last thing its caller does.
+#[test]
+fn walks_handing_on_a_borrowed_chain_become_their_callees() {
+    let (mut p, main) = program("main");
+    let threes = p.declare("threes", &[CELL, WORD], &[WORD]);
+    let fives = p.declare("fives", &[CELL, WORD], &[WORD]);
+    define_walk(&mut p, threes, fives, 3);
+    define_walk(&mut p, fives, threes, 5);
+    walking(&mut p, main, threes, 10_000);
+    let (sum, calls) = jumped(&p);
+    assert_eq!(sum, [BigUint::from(50_005_000u64)]);
+    assert_eq!(calls.len(), 4, "each walk calls both in tail position");
+}
+
+/// `looped` written as the loop its call to itself becomes, which steps to
+/// a field of its chain, and so holds a claim to it each round. It gives the
+/// claim up after calling `skipping`, which only borrows the chain.
+#[test]
+fn gap_a_loop_holding_its_chain_keeps_its_call() {
+    let (mut p, main) = program("main");
+    let looped = p.declare("looped", &[CELL, WORD], &[WORD]);
+    let skipping = p.declare("skipping", &[CELL, WORD], &[WORD]);
+    p.define(looped, |b, args| {
+        b.loop_(args, &[], |b, state| {
+            let sum = walked(b, state, |b, x, rest| {
+                let sum = b.binary(Binary::Add, state[1], x);
+                let three = word(b, 3);
+                let left = b.binary(Binary::Mod, x, three);
+                let zero = word(b, 0);
+                let hands_on = b.compare(Relation::Equal, left, zero);
+                b.exit_unless(hands_on, |b| b.continue_(&[rest, sum]));
+                b.call_one(skipping, &[rest, sum])
+            });
+            b.ret(&sum);
+        });
+    });
+    p.define(skipping, |b, args| {
+        let sum = walked(b, args, |b, _, rest| b.call_one(looped, &[rest, args[1]]));
+        b.ret(&sum);
+    });
+    walking(&mut p, main, looped, 10_000);
+    let (_, calls) = jumped(&p);
+    assert_eq!(calls, [looped], "only skipping becomes looped");
+}
+
+/// `building(n, chain)` links `n` onto what it was given and hands it to
+/// `turning`, which hands it back: each owns the chain, since the last
+/// returns it, so the link built is passed on with its claim.
+fn building_and_turning(steps: u64) -> Program {
+    let (mut p, main) = program("main");
+    let building = p.declare("building", &[WORD, CELL], &[CELL]);
+    let turning = p.declare("turning", &[WORD, CELL], &[CELL]);
+    p.define(building, |b, args| {
+        let zero = word(b, 0);
+        let done = b.compare(Relation::Equal, args[0], zero);
+        let built = b.if_(
+            done,
+            &[CELL],
+            |b| b.yield_(&[args[1]]),
+            |b| {
+                let link = b.shape(&[WORD, CELL]);
+                let linked = b.cell(CELLS, 1, link, &[args[0], args[1]]);
+                let built = b.call_one(turning, &[args[0], linked]);
+                b.yield_(&[built]);
+            },
+        );
+        b.ret(&built);
+    });
+    p.define(turning, |b, args| {
+        let one = word(b, 1);
+        let less = b.binary(Binary::Sub, args[0], one);
+        let built = b.call_one(building, &[less, args[1]]);
+        b.ret(&[built]);
+    });
+    p.define(main, |b, _| {
+        let (nothing, link) = (b.shape(&[]), b.shape(&[WORD, CELL]));
+        let end = b.cell(CELLS, 0, nothing, &[]);
+        let steps = word(b, steps);
+        let built = b.call_one(building, &[steps, end]);
+        let last = b.cell_field(WORD, link, built, 0);
+        b.ret(&[last]);
+    });
+    p
+}
+
+#[test]
+fn passes_a_built_cell_on_with_its_claim() {
+    let (last, calls) = jumped(&building_and_turning(10_000));
+    assert_eq!(last, [BigUint::from(1u8)]);
+    assert_eq!(calls.len(), 2);
+}
+
+/// `made(n)` builds a cell holding `n` and passes it to `read`, which only
+/// reads it: the caller gives up its claim once `read` returns, so the call
+/// stays a call.
+#[test]
+fn keeps_a_call_its_caller_releases_after() {
+    let (mut p, main) = program("main");
+    let made = p.declare("made", &[WORD], &[WORD]);
+    let read = p.declare("read", &[CELL], &[WORD]);
+    p.define(read, |b, args| {
+        let one = b.shape(&[WORD]);
+        let value = b.cell_field(WORD, one, args[0], 0);
+        b.ret(&[value]);
+    });
+    p.define(made, |b, args| {
+        let one = b.shape(&[WORD]);
+        let cell = b.cell(CELLS, 0, one, &[args[0]]);
+        let value = b.call_one(read, &[cell]);
+        b.ret(&[value]);
+    });
+    p.define(main, |b, _| {
+        let seven = word(b, 7);
+        let value = b.call_one(made, &[seven]);
+        b.ret(&[value]);
+    });
+    let (value, calls) = jumped(&p);
+    assert_eq!(value, [BigUint::from(7u8)]);
+    assert!(calls.is_empty());
+}
+
+/// `counted(n)` gives up a cell it built before handing on a word, so the
+/// cell's release comes before the tail call.
+#[test]
+fn releases_what_dies_before_the_tail_call() {
+    let (mut p, main) = program("main");
+    let counted = p.declare("counted", &[WORD], &[WORD]);
+    let doubled = p.declare("doubled", &[WORD], &[WORD]);
+    p.define(doubled, |b, args| {
+        let twice = b.binary(Binary::Add, args[0], args[0]);
+        b.ret(&[twice]);
+    });
+    p.define(counted, |b, args| {
+        let one = b.shape(&[WORD]);
+        let cell = b.cell(CELLS, 0, one, &[args[0]]);
+        let value = b.cell_field(WORD, one, cell, 0);
+        let value = b.call_one(doubled, &[value]);
+        b.ret(&[value]);
+    });
+    p.define(main, |b, _| {
+        let seven = word(b, 7);
+        let value = b.call_one(counted, &[seven]);
+        b.ret(&[value]);
+    });
+    let (value, calls) = jumped(&p);
+    assert_eq!(value, [BigUint::from(14u8)]);
+    assert_eq!(calls, [doubled]);
+}
+
+/// A call whose result its caller converts, and a call from the entry,
+/// whose return ends the program, both stay calls.
+#[test]
+fn keeps_a_converted_result_and_the_entry_calls() {
+    let (mut p, main) = program("main");
+    let small = p.declare("small", &[WORD], &[Class::fixed(8)]);
+    let widened = p.declare("widened", &[WORD], &[WORD]);
+    p.define(small, |b, _| {
+        let value = b.constant(Class::fixed(8), 9);
+        b.ret(&[value]);
+    });
+    p.define(widened, |b, args| {
+        let value = b.call_one(small, &[args[0]]);
+        let value = b.convert(WORD, value);
+        b.ret(&[value]);
+    });
+    p.define(main, |b, _| {
+        let zero = word(b, 0);
+        let value = b.call_one(widened, &[zero]);
+        b.ret(&[value]);
+    });
+    let (value, calls) = jumped(&p);
+    assert_eq!(value, [BigUint::from(9u8)]);
+    assert!(calls.is_empty());
+}
+
+#[test]
+fn the_interpreter_returns_what_the_last_callee_returns() {
+    let (mut p, main) = program("main");
+    let even = p.declare("even", &[WORD], &[WORD]);
+    let odd = p.declare("odd", &[WORD], &[WORD]);
+    for (function, other, at_zero) in [(even, odd, 1), (odd, even, 0)] {
+        p.define(function, |b, args| {
+            let zero = word(b, 0);
+            let done = b.compare(Relation::Equal, args[0], zero);
+            b.if_(
+                done,
+                &[],
+                |b| {
+                    let answer = word(b, at_zero);
+                    b.ret(&[answer]);
+                },
+                |b| {
+                    let one = word(b, 1);
+                    let less = b.binary(Binary::Sub, args[0], one);
+                    b.tail_call(other, &[less]);
+                },
+            );
+        });
+    }
+    p.define(main, |b, _| {
+        let steps = word(b, 100_001);
+        let value = b.call_one(even, &[steps]);
+        b.ret(&[value]);
+    });
+    super::validate(&p).unwrap();
+    assert_eq!(returned(&p), [BigUint::from(0u8)]);
+}
+
+fn rejected(build: impl FnOnce(&mut Program, FunctionId)) -> String {
+    let (mut p, main) = program("main");
+    build(&mut p, main);
+    super::validate(&p).unwrap_err()
+}
+
+#[test]
+fn validation_rejects_a_tail_call_from_the_entry() {
+    let error = rejected(|p, main| {
+        let callee = p.declare("callee", &[], &[WORD]);
+        p.define(callee, |b, _| {
+            let zero = word(b, 0);
+            b.ret(&[zero]);
+        });
+        p.define(main, |b, _| b.tail_call(callee, &[]));
+    });
+    assert!(error.contains("logical entry"), "{error}");
+}
+
+#[test]
+fn validation_rejects_a_tail_call_returning_other_classes() {
+    let error = rejected(|p, main| {
+        let pair = p.declare("pair", &[], &[WORD, WORD]);
+        let single = p.declare("single", &[], &[WORD]);
+        p.define(pair, |b, _| {
+            let zero = word(b, 0);
+            b.ret(&[zero, zero]);
+        });
+        p.define(single, |b, _| b.tail_call(pair, &[]));
+        p.define(main, |b, _| {
+            let value = b.call_one(single, &[]);
+            b.ret(&[value]);
+        });
+    });
+    assert!(error.contains("returns other than its caller"), "{error}");
+}
+
+#[test]
+fn validation_rejects_a_tail_call_to_an_external() {
+    let error = rejected(|p, main| {
+        let outside = p.external("outside", &[], Returns::Values(&[WORD]));
+        let inside = p.declare("inside", &[], &[WORD]);
+        p.define(inside, |b, _| b.tail_call(outside, &[]));
+        p.define(main, |b, _| {
+            let value = b.call_one(inside, &[]);
+            b.ret(&[value]);
+        });
+    });
+    assert!(error.contains("external"), "{error}");
+}
+
+/// `reading` loads a word from the slot it is lent; `lending` writes `word`
+/// into a slot of its own frame, or passes on the one it was lent.
+fn lent_slot(own: bool) -> (Program, FunctionId) {
+    let (mut p, main) = program("main");
+    let reading = p.declare("reading", &[BORROWED], &[WORD]);
+    let lending = p.declare("lending", &[BORROWED], &[WORD]);
+    p.define(reading, |b, args| {
+        let value = b.load(Width::Word, args[0], Offset::Bytes(0));
+        b.ret(&[value]);
+    });
+    p.define(lending, |b, args| {
+        let slot = if own {
+            let slot = b.frame(8, Alignment::new(8).unwrap());
+            let five = word(b, 5);
+            b.store(Width::Word, slot, Offset::Bytes(0), five);
+            slot
+        } else {
+            args[0]
+        };
+        let value = b.call_one(reading, &[slot]);
+        b.ret(&[value]);
+    });
+    p.define(main, |b, _| {
+        let slot = b.frame(8, Alignment::new(8).unwrap());
+        let five = word(b, 5);
+        b.store(Width::Word, slot, Offset::Bytes(0), five);
+        let value = b.call_one(lending, &[slot]);
+        b.ret(&[value]);
+    });
+    (p, reading)
+}
+
+#[test]
+fn passes_on_a_slot_it_was_lent_but_not_its_own() {
+    let (borrowed, reading) = lent_slot(false);
+    assert_eq!(jumped(&borrowed), (vec![BigUint::from(5u8)], vec![reading]));
+    let (own, _) = lent_slot(true);
+    assert_eq!(jumped(&own), (vec![BigUint::from(5u8)], vec![]));
+}
+
+#[test]
+fn validation_rejects_a_tail_call_lending_its_own_slot() {
+    let error = rejected(|p, main| {
+        let reading = p.declare("reading", &[BORROWED], &[WORD]);
+        let lending = p.declare("lending", &[], &[WORD]);
+        p.define(reading, |b, args| {
+            let value = b.load(Width::Word, args[0], Offset::Bytes(0));
+            b.ret(&[value]);
+        });
+        p.define(lending, |b, _| {
+            let slot = b.frame(8, Alignment::new(8).unwrap());
+            b.tail_call(reading, &[slot]);
+        });
+        p.define(main, |b, _| {
+            let value = b.call_one(lending, &[]);
+            b.ret(&[value]);
+        });
+    });
+    assert!(error.contains("lending a slot"), "{error}");
+}

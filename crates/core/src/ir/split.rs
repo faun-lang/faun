@@ -1338,6 +1338,10 @@ impl rewrite::Pass for Split {
     fn exit(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, terminator: Terminator) -> bool {
         let classes = match terminator.exit {
             Exit::Return => self.returns.clone(),
+            Exit::TailCall(function) => {
+                let source = rebuild.source();
+                source.signature(source.function(function).params).to_vec()
+            }
             Exit::Yield => self.yields.last().cloned().unwrap_or_default(),
             Exit::Continue => self
                 .loops
@@ -1352,12 +1356,7 @@ impl rewrite::Pass for Split {
         };
         let values = rebuild.source().values(terminator.values).to_vec();
         let values = self.crossing(rebuild, b, &values, &classes);
-        match terminator.exit {
-            Exit::Return => b.ret(&values),
-            Exit::Yield => b.yield_(&values),
-            Exit::Continue => b.continue_(&values),
-            Exit::Break => b.break_(&values),
-        }
+        b.leave(terminator.exit, &values);
         true
     }
 }

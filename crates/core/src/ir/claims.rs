@@ -7,6 +7,7 @@ use rustc_hash::FxHashSet as HashSet;
 
 use super::Builder;
 use super::legalize::{immortal, packed};
+use super::natural::TailCalls;
 use super::ownership::{self, Liveness, managed};
 use super::region::{Candidates, Plan};
 use super::rewrite::{Declarations, Rebuild, skeleton};
@@ -14,7 +15,12 @@ use super::{Binary, Class, Exit, FunctionId, Op, Program, RegionId, Terminator, 
 
 /// Make ownership transfers explicit before legalizing managed values.
 #[must_use]
-pub fn place(source: &Program, word_bits: u16, heap: super::natural::Heap) -> Program {
+pub fn place(
+    source: &Program,
+    word_bits: u16,
+    heap: super::natural::Heap,
+    tail_calls: TailCalls,
+) -> Program {
     let packed = packed(source, word_bits);
     let owned = ownership::owned_parameters(source);
     let mut allowed: Option<HashSet<FunctionId>> = None;
@@ -27,7 +33,11 @@ pub fn place(source: &Program, word_bits: u16, heap: super::natural::Heap) -> Pr
             allowed: allowed.as_ref(),
         };
         let plan = Plan::for_heap(source, candidates, word_bits, heap);
-        let (placed, planned) = place_planned(source, &owned, plan);
+        let tailed = match tail_calls {
+            TailCalls::Jumped => &super::tail::made_exits(source, &owned, &plan),
+            TailCalls::Called => source,
+        };
+        let (placed, planned) = place_planned(tailed, &owned, plan);
         if planned.is_empty() {
             return placed;
         }
@@ -366,7 +376,7 @@ impl Placing<'_> {
 
     fn exit(&self, b: &mut Builder, scopes: &mut [Scope], terminator: Terminator) {
         let start = match terminator.exit {
-            Exit::Return => 0,
+            Exit::Return | Exit::TailCall(_) => 0,
             Exit::Yield => scopes.len() - 1,
             Exit::Break | Exit::Continue => scopes
                 .iter()
@@ -376,6 +386,11 @@ impl Placing<'_> {
         let leaving = self.source().values(terminator.values);
         for (at, &old) in leaving.iter().enumerate() {
             if self.leaves_unclaimed(&scopes[start], terminator.exit, at, old) {
+                debug_assert!(
+                    !matches!(terminator.exit, Exit::TailCall(_))
+                        || scopes.iter().all(|scope| !scope.claim.contains(&old)),
+                    "a tail call passes a claimed value to a borrowed parameter"
+                );
                 continue;
             }
             // Exit releases owned values from the scopes it leaves.
@@ -396,13 +411,7 @@ impl Placing<'_> {
                 self.release(b, value);
             }
         }
-        let outgoing = self.rebuild.args(terminator.values);
-        match terminator.exit {
-            Exit::Yield => b.yield_(&outgoing),
-            Exit::Return => b.ret(&outgoing),
-            Exit::Continue => b.continue_(&outgoing),
-            Exit::Break => b.break_(&outgoing),
-        }
+        b.leave(terminator.exit, &self.rebuild.args(terminator.values));
     }
 
     /// Whether `old`, leaving a region of scope `left` in place `at`, goes
@@ -413,6 +422,7 @@ impl Placing<'_> {
             Exit::Continue => left.borrowed.contains(&(at, old)),
             Exit::Yield => self.unclaimed.is_yielded(left.region, at),
             Exit::Return | Exit::Break => false,
+            Exit::TailCall(function) => !ownership::taken(&self.owned, function)[at],
         }
     }
 

@@ -4,7 +4,7 @@ use barb::parameter;
 use num_bigint::BigUint;
 
 use super::evaluate::{Evaluation, Host, HostResult, Memory};
-use super::natural::{Config, Heap, ReferenceCounts, WordAccess};
+use super::natural::{Config, Heap, ReferenceCounts, TailCalls, WordAccess};
 use super::test_support::{live_objects, no_live_objects, word};
 use super::*;
 use crate::ir::test_support::{BUFFERS, CELLS};
@@ -45,15 +45,11 @@ fn encodes_empty_cell_without_allocation() {
             digit_runs: false,
             size_classes: false,
             word_access: WordAccess::Anywhere,
+            tail_calls: TailCalls::Called,
         };
         let legalized = legalize(&source, config).unwrap();
         let allocations = allocations_in(&legalized, &[main, identity]);
-        assert_eq!(
-            allocations,
-            0,
-            "inline counts: {}",
-            reference_counts == ReferenceCounts::Inline
-        );
+        assert_eq!(allocations, 0, "{reference_counts:?}");
         let evaluation = run(&legalized, main, &[], 64);
         assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(4u8)]);
         no_live_objects(&legalized, &evaluation, config);
@@ -254,6 +250,7 @@ fn matches_arithmetic_across_immediate_boundary() {
                 digit_runs: false,
                 size_classes: false,
                 word_access: WordAccess::Anywhere,
+                tail_calls: TailCalls::Called,
             };
             let scalar = legalize(&p, config).expect("legalized");
             for &x in &values {
@@ -431,7 +428,7 @@ fn counts_cell_fields_that_need_their_own_claim() {
         );
         for bits in [16, 32, 64] {
             let config = fixed_heap(bits, 512);
-            let placed = claims::place(&source, bits, config.heap);
+            let placed = claims::place(&source, bits, config.heap, config.tail_calls);
             check_field_claim(&placed, read, usage);
             let legalized = legalize(&source, config).unwrap();
             let number = BigUint::from((1u64 << (bits - 1)) + 23);
@@ -710,6 +707,7 @@ const fn fixed_heap(word_bits: u16, heap_bytes: usize) -> Config {
         digit_runs: false,
         size_classes: false,
         word_access: WordAccess::Anywhere,
+        tail_calls: TailCalls::Called,
     }
 }
 
@@ -773,6 +771,7 @@ fn rejects_natural_host_arguments_as_addresses() {
             digit_runs: false,
             size_classes: false,
             word_access: WordAccess::Anywhere,
+            tail_calls: TailCalls::Called,
         },
     )
     .unwrap_err();
@@ -819,6 +818,7 @@ fn halts_on_exhaustion_after_prior_effects() {
                 digit_runs: false,
                 size_classes: false,
                 word_access: WordAccess::Anywhere,
+                tail_calls: TailCalls::Called,
             },
         )
         .unwrap();
@@ -904,6 +904,7 @@ fn omits_runtime_sections_for_scalar_code() {
             digit_runs: false,
             size_classes: false,
             word_access: WordAccess::Anywhere,
+            tail_calls: TailCalls::Called,
         },
     )
     .unwrap();
@@ -1229,6 +1230,7 @@ const GROWING_HEAP: Config = Config {
     digit_runs: false,
     size_classes: false,
     word_access: WordAccess::Anywhere,
+    tail_calls: TailCalls::Called,
 };
 
 fn builds_in_a_region(legalized: &Program) -> bool {

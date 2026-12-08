@@ -512,7 +512,11 @@ impl Program {
             let region = self.regions[region];
             if region
                 .terminator
-                .is_some_and(|terminator| terminator.exit == Exit::Return)
+                .is_some_and(|terminator| match terminator.exit {
+                    Exit::Return => true,
+                    Exit::TailCall(callee) => self.functions[callee].returns != Returns::Never,
+                    Exit::Yield | Exit::Continue | Exit::Break => false,
+                })
             {
                 return true;
             }
