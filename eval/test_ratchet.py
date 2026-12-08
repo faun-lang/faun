@@ -41,7 +41,6 @@ def cell(
     speed=1000,
     memory=100,
     size=5000,
-    small=4000,
     image="one",
     status="ok",
     compile=None,
@@ -51,7 +50,6 @@ def cell(
         speed=speed,
         memory=memory,
         size=size,
-        small=small,
         size_sha256=image,
         compile=compile,
     )
@@ -209,22 +207,16 @@ class Ratchet(unittest.TestCase):
         self.assertEqual(decide(scored)[0], "broken")
 
     def test_a_program_that_starts_running_is_a_gain(self):
-        absent = cell(
-            speed=None, memory=None, size=70000, small=70000, status="too large"
-        )
-        fits = cell(size=60000, small=60000, image="fits")
+        absent = cell(speed=None, memory=None, size=70000, status="too large")
+        fits = cell(size=60000, image="fits")
         cells = suite([fits], [absent], MOS)
         self.assertEqual(ratio(MOS, "speed", absent, fits), 0.5)
         self.assertEqual(ratio(MOS, "size", absent, fits), 60000 / 70000)
         self.assertEqual(verdict(cells), "better")
 
     def test_a_program_too_large_on_both_sides_counts_by_its_size(self):
-        before = cell(
-            speed=None, memory=None, size=70000, small=70000, status="too large"
-        )
-        after = cell(
-            speed=None, memory=None, size=69000, small=69000, status="too large"
-        )
+        before = cell(speed=None, memory=None, size=70000, status="too large")
+        after = cell(speed=None, memory=None, size=69000, status="too large")
         self.assertEqual(verdict(suite([after], [before], MOS)), "better")
 
     def test_an_unchanged_image_earns_nothing_from_a_noisy_count(self):
@@ -244,7 +236,7 @@ class Ratchet(unittest.TestCase):
         one = score(suite([cell(speed=500, image="b")]))
         four = score(suite([cell(speed=500, image="b") for _ in range(4)]))
         self.assertAlmostEqual(one["score"], four["score"])
-        self.assertAlmostEqual(one["score"], 0.5**0.25)
+        self.assertAlmostEqual(one["score"], 0.5 ** (1 / 3))
 
     def test_a_loss_alone_is_worse(self):
         larger = suite([cell(size=5001, image="large")])
@@ -323,7 +315,6 @@ class Ratchet(unittest.TestCase):
             speed=1.0,
             memory=1.0,
             size=0.99988,
-            small=0.99986,
             compile=1.0,
         )
         summary["caveats"] = ["uncommitted changes in the candidate"]
@@ -380,7 +371,6 @@ class Ratchet(unittest.TestCase):
             speed=1.0,
             memory=1.0,
             size=0.9,
-            small=0.9,
             compile=1.0,
         )
         fields = dict(zip(LOG, log_row(summary, "one\ttwo\nthree").split("\t")))
@@ -447,8 +437,8 @@ class Probes(unittest.TestCase):
         self.assertIn("probes speed", scored["groups"])
         self.assertNotIn("x86_64-linux speed", scored["groups"])
         self.assertAlmostEqual(scored["groups"]["probes speed"], 0.5**0.25)
-        # Eight groups: the suite's target's four, and the probes' four.
-        self.assertAlmostEqual(scored["score"], 0.5 ** (1 / 4 / 8))
+        # Six groups: the suite's target's three, and the probes' three.
+        self.assertAlmostEqual(scored["score"], 0.5 ** (1 / 4 / 6))
 
     def test_many_probes_weigh_no_more_than_one(self):
         quicker = cell(speed=500, image="quick")
@@ -531,13 +521,13 @@ class Families(unittest.TestCase):
         self.assertEqual((speed["old"], speed["new"], speed["ratio"]), (2, 1, 0.5))
         self.assertAlmostEqual(scored["spread"]["speed"], 0.5)
         # Two spellings and a spread at half a spelling: the group is 2.5.
-        self.assertAlmostEqual(scored["gain"], 1.5 / 2.5 * math.log(2) / 8)
+        self.assertAlmostEqual(scored["gain"], 1.5 / 2.5 * math.log(2) / 6)
         self.assertEqual(verdict(cells), "better")
         # The same cell outside a family earns its own part alone.
         quicker = cell(speed=1000, image="quick")
         alone = probing([cell(), quicker], [cell(), cell(speed=2000)])
         alone |= suite([cell()])
-        self.assertAlmostEqual(score(alone)["gain"], 1 / 2 * math.log(2) / 8)
+        self.assertAlmostEqual(score(alone)["gain"], 1 / 2 * math.log(2) / 6)
 
     def test_opening_a_spread_costs_half_what_its_spelling_earns(self):
         scored = score(suite([cell()]) | spelled((500, 2000)))
@@ -565,7 +555,7 @@ class Families(unittest.TestCase):
                 (t, name.replace("count", f"count{at}")): sides
                 for (t, name), sides in spelled((1000, 1000)).items()
             }
-        self.assertEqual(len(score(many)["spreads"]), 40)
+        self.assertEqual(len(score(many)["spreads"]), 30)
         self.assertAlmostEqual(one["score"], score(many)["score"])
 
     def test_a_family_with_a_spelling_not_running_has_no_spread(self):
@@ -596,16 +586,14 @@ class Backend(unittest.TestCase):
     """Every target has one backend, and a cell is a program on a target."""
 
     def test_no_build_names_a_backend(self):
-        for small in (False, True):
-            command = ratchet.faun_command(Path("faun"), WASM, small)
-            self.assertNotIn("--backend", command)
-            self.assertEqual("--small" in command, small)
+        command = ratchet.faun_command(Path("faun"), WASM)
+        self.assertNotIn("--backend", command)
 
     def test_a_probes_twin_is_built_the_same_way(self):
         built = []
 
-        def build(side, target, small, workload, directory, file="main.fn"):
-            built.append(ratchet.faun_command(side.binary, target, small) + [file])
+        def build(side, target, workload, directory, file="main.fn"):
+            built.append(ratchet.faun_command(side.binary, target) + [file])
             return None, "build: no", None, {}
 
         probe = ratchet.Workload(f"{PROBE}power", Path(), "argument", {X86: 1})
@@ -614,7 +602,7 @@ class Backend(unittest.TestCase):
             ratchet.c_build(X86, probe, Path(), side)
         [command] = built
         self.assertEqual(command[-1], "twin.fn")
-        self.assertEqual(command[:-1], ratchet.faun_command(Path("faun"), X86, False))
+        self.assertEqual(command[:-1], ratchet.faun_command(Path("faun"), X86))
 
     def test_the_summary_has_a_row_a_target(self):
         cells = suite([cell(size=4900, image="two")], target=X86)
@@ -643,7 +631,7 @@ class Backend(unittest.TestCase):
         self.assertIn("| program-0", written)
 
     def test_a_probes_table_row_fits_eighty_characters(self):
-        measured = cell(speed=12_345_678, memory=1_234_567, size=55_372, small=55_372)
+        measured = cell(speed=12_345_678, memory=1_234_567, size=55_372)
         cells = probing([measured], [measured])
         cells = {(t, f"{PROBE}count-recursion"): s for (t, _), s in cells.items()}
         report = {
@@ -728,7 +716,7 @@ class WrongCode(unittest.TestCase):
         self.assertTrue(held["status"].endswith(ratchet.WRONG))
         for gone in ("speed", "memory", "ns", "branches", "image"):
             self.assertNotIn(gone, held)
-        self.assertEqual((held["size"], held["small"]), (5000, 4000))
+        self.assertEqual(held["size"], 5000)
         crashed = ratchet.held_to_twin(natural, {"status": "at 8: exit 3: stack"})
         self.assertEqual(crashed["status"], "twin at 8: exit 3: stack")
 
@@ -750,7 +738,7 @@ class WrongCode(unittest.TestCase):
         self.assertEqual(verdict(self.many_probes(old, new)), "better")
 
     def test_a_twin_broken_on_the_candidate_is_broken(self):
-        new = ratchet.held_to_twin(cell(), {"status": "small image at 3: wrong output"})
+        new = ratchet.held_to_twin(cell(), {"status": "size image at 3: wrong output"})
         scored = score(self.many_probes(cell(), new))
         self.assertEqual(len(scored["broken"]), 2)
         self.assertEqual(decide(scored)[0], "broken")
@@ -803,7 +791,6 @@ class Series(unittest.TestCase):
             speed=1.0,
             memory=1.0,
             size=0.99,
-            small=1.0,
             compile=1.0,
         )
         with tempfile.TemporaryDirectory() as directory:
