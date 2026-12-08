@@ -64,7 +64,7 @@ fn ladder_code_size_ratchets() {
             ("the count under a guard", 24),
             ("the count and more", 27),
             ("a shared intermediate", 34),
-            ("a count down", 53),
+            ("a count down", 51),
             ("a greeting", 45),
         ]
     );
@@ -665,4 +665,71 @@ fn swapped_at_a_scaled_index() -> faun_core::ir::Program {
         b.ret(&[bad]);
     });
     source
+}
+
+/// `total` adds up a count, written both ways a loop is tested: where it
+/// goes round (the counted `Nat` and `U64` loops, rotated) and where it
+/// begins (the `Nat` loop past a word, not rotated).
+const COUNTED_LOOPS: [&str; 2] = [
+    "
+    total : (U64, U64, U64) -> U64
+    total(i, n, sum) -> (
+      if i >= n return sum
+      total(i + 1, n, sum + i * 7)
+    )
+
+    main!(host) -> (
+      n = U64.of_nat(host.args.len() * 1000)
+      host.exit!(U8.wrap(total(U64.of_nat(0), n, U64.of_nat(0)) + total(U64.of_nat(3), n, U64.of_nat(1))))
+    )
+    ",
+    "
+    total : (Nat, Nat, Nat) -> Nat
+    total(i, n, sum) -> (
+      if i >= n return sum
+      total(i + 1, n, sum + i)
+    )
+
+    main!(host) -> host.exit!(U8.wrap(total(0, host.args.len() * 1000, 0)))
+    ",
+];
+
+/// A loop goes round by the branch that tests whether it is done: every
+/// jump to its head, the furthest any jump goes back, is conditional.
+#[test]
+fn loops_go_round_on_their_test() {
+    use faun_x86_64::Inst;
+    for source in COUNTED_LOOPS {
+        let machine = faun::lower(source, &TARGET).unwrap();
+        let program = TARGET.prepare(&machine).unwrap();
+        let allocated = allocate(&program).unwrap();
+        let code = allocated.instructions();
+        let starts: Vec<_> = allocated.functions().collect();
+        for (at, &(function, start)) in starts.iter().enumerate() {
+            let name = program.name(program.function(function).name);
+            if !name.starts_with("total") {
+                continue;
+            }
+            let end = starts.get(at + 1).map_or(code.len(), |&(_, end)| end);
+            let backward: Vec<_> = (start..end)
+                .filter_map(|at| match code[at] {
+                    Inst::Jump { condition, target } if allocated.label_position(target) <= at => {
+                        Some((allocated.label_position(target), condition))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let head = backward.iter().map(|&(head, _)| head).min();
+            let to_head: Vec<_> = backward
+                .iter()
+                .filter(|&&(to, _)| Some(to) == head)
+                .collect();
+            assert!(!to_head.is_empty(), "{name} has no loop");
+            assert!(
+                to_head.iter().all(|(_, condition)| condition.is_some()),
+                "{name}: {:?}",
+                &code[start..end]
+            );
+        }
+    }
 }

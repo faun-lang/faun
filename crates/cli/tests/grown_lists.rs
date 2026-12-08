@@ -134,3 +134,44 @@ fn lists_of_strings_keep_each_claim_once() {
         );
     }
 }
+
+/// Two loops append to one list, which each is handed while the other and
+/// `main!` still hold it, and which has room after it: each must copy it
+/// before writing, and every target prints what the interpreter does.
+#[test]
+fn list_shared_on_entry_to_an_appending_loop_is_copied() {
+    let package = Package::new(
+        "shared-appended",
+        r#"
+        grown : (List(U32), U32) -> List(U32)
+        grown(list, value) ->
+          if value > 100000 then list else grown(list.append(value), value * 3 + 1)
+
+        main!(host) -> (
+          base = List.repeat(U32.wrap(host.args.len()), 5).append(7)
+          first = grown(base, 1)
+          second = grown(base, 2)
+          sums = [base.sum(), first.sum(), second.sum(), U32.wrap(first.len() + second.len())]
+          host.println!(sums.map(|sum| sum.to_str()).join(" "))
+          host.exit!(0)
+        )
+        "#,
+    );
+    let Exited {
+        status,
+        written: expected,
+    } = run_file(&package.entry(), &[]);
+    assert_eq!(status, 0);
+    for target in MACHINES {
+        let Ran {
+            status,
+            stdout,
+            stderr,
+        } = faun(&["run", "--target", target], &package.entry(), &[], b"");
+        assert_eq!(
+            (status, stdout),
+            (Some(0), expected.clone()),
+            "{target}: {stderr}"
+        );
+    }
+}

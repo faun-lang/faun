@@ -12,6 +12,7 @@ use crate::assembler::{
 use crate::select::{Operation, Selected, Terminator, owner_of};
 use faun_core::ir::{Direction, FunctionId, Program, Width};
 use faun_core::targets::code::Label;
+use faun_regalloc::layout;
 use faun_regalloc::parallel_copy::{self, Copy as ParallelCopy, CopySource, Move, Place};
 use faun_regalloc::registers::{
     self, BlockId, BlockPoints, InstPoints, Liveness, Location, Point, SpillSlot, VReg, place,
@@ -238,7 +239,8 @@ impl Lowering<'_> {
             starts[function.entry.index()] = Some(function.source);
         }
         let liveness = self.liveness;
-        for layout in &liveness.blocks {
+        for block in layout::order(&self.selected.code) {
+            let layout = &liveness.blocks[block.index()];
             self.asm.bind(self.blocks[layout.block.index()]);
             self.flags = None;
             if let Some(owner) = starts[layout.block.index()] {
