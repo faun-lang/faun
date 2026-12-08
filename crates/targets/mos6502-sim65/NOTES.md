@@ -66,6 +66,9 @@ What moved the 6502 most, for whoever works on it next:
   loop's values past two into a cell cost 61% of the suite's cycles.
 - **A call that returns a list returns its words in pairs.** A cell on
   the heap for each call cost some 4,500 cycles.
+- **A call passes up to sixteen arguments in pairs of their own.** With
+  four, a cell for the rest cost 6% of the suite's cycles, and inflate
+  did not fit the machine.
 - **Reading small programs side by side** found what the suite's totals
   did not: a byte less one computed in sixteen bits, routines nothing
   calls written into the image, and code after a jump that nothing
@@ -100,7 +103,7 @@ What costs most now:
   where `X` could hold it.
 - **A small list built each turn** costs 5,300 cycles, nearly all of it
   the heap's.
-- **A call past four arguments or four answers** still packs the rest
+- **A call past sixteen arguments or four answers** still packs the rest
   into a cell.
 - **Every cartridge that builds a list carries the heap and the
   counting**, some 6 KiB. NESFab has neither: every variable has an
