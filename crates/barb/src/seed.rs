@@ -1,0 +1,405 @@
+//! A list built from nothing and then put after another, built at that
+//! other's end.
+//!
+//! A definition builds onto a parameter where it only appends to that list
+//! and returns it, so that `f(.., seed) = seed ++ f(.., [])` whatever the
+//! seed. A call passing it an empty list, whose result is read only by a
+//! join after another list or a push after one element, is passed that list
+//! or that element in place of the empty one:
+//!
+//! ```text
+//! built = f(.., [])              built = f(.., out)
+//! prepend(out, built)       =>   built
+//!
+//! built = f(.., [])              built = f(.., [x])
+//! [x, *built]               =>   built
+//! ```
+//!
+//! No list is built only to be copied. The call stays where it was, so the
+//! list or element passed must be evaluated before it. Nothing is
+//! recognized by name: a parameter is one built onto where every read of it
+//! is an append, a join it comes first in, a pass to another such parameter
+//! or the result.
+
+use super::copy::{self, Scope};
+use super::facts::Recognised;
+use super::program::FunctionBody;
+use super::{Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, SequenceOperation};
+
+/// Pass each list or element a newly built list is put after to the call
+/// building it.
+pub(crate) fn seed(program: &mut Program) {
+    let recognised = program.recognised().clone();
+    let builders = Builders::of(program, &recognised);
+    if !builders.any() {
+        return;
+    }
+    let mut bodies = Vec::new();
+    for id in program.function_ids() {
+        let Some(body) = program.function(id).body() else {
+            continue;
+        };
+        let calls_builder = super::walk::within(program, body).any(|expr| {
+            matches!(program.expr(expr), Expr::Call(callee, _) if builders.seed(callee).is_some())
+        });
+        if !calls_builder {
+            continue;
+        }
+        let arity = program.params(id).len();
+        let mut seeding = Seeding {
+            program,
+            recognised: &recognised,
+            builders: &builders,
+            written: vec![None; arity],
+            changed: false,
+        };
+        let locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
+        let rewritten = seeding.body(body, locals, arity);
+        if seeding.changed {
+            bodies.push(FunctionBody::new(id, rewritten));
+        }
+    }
+    program.replace_bodies(bodies);
+}
+
+/// Which parameter each definition builds onto, if any.
+struct Builders {
+    seeds: Vec<Option<usize>>,
+}
+
+impl Builders {
+    fn of(program: &Program, recognised: &Recognised) -> Self {
+        let mut candidates: Vec<Vec<usize>> = program
+            .function_ids()
+            .map(|id| candidates(program, recognised, id))
+            .collect();
+        // A definition is checked assuming every candidate left builds onto
+        // its parameter, and one that does not is dropped, until all hold.
+        loop {
+            let builders = Self {
+                seeds: candidates.iter().map(|of| of.first().copied()).collect(),
+            };
+            let mut dropped = false;
+            for id in program.function_ids() {
+                let Some(seed) = builders.seed(id) else {
+                    continue;
+                };
+                let check = Check {
+                    program,
+                    recognised,
+                    builders: &builders,
+                };
+                if !check.builds_onto(id, seed) {
+                    candidates[id.index()].remove(0);
+                    dropped = true;
+                }
+            }
+            if !dropped {
+                return builders;
+            }
+        }
+    }
+
+    fn seed(&self, id: FnId) -> Option<usize> {
+        self.seeds[id.index()]
+    }
+
+    fn any(&self) -> bool {
+        self.seeds.iter().any(Option::is_some)
+    }
+}
+
+/// The parameters of `id` holding a sequence of the type it returns.
+fn candidates(program: &Program, recognised: &Recognised, id: FnId) -> Vec<usize> {
+    let function = program.function(id);
+    if function.body().is_none()
+        || recognised.is_recognised(id)
+        || super::sequence::sequence(program, function.result).is_none()
+    {
+        return Vec::new();
+    }
+    let params = program.params(id);
+    (0..params.len())
+        .filter(|&at| params[at] == function.result)
+        .collect()
+}
+
+/// How an expression reads the lists built onto a seed.
+#[derive(PartialEq, Eq)]
+enum Reading {
+    Unread,
+    /// Its value is one of them with more after it.
+    Extended,
+    Otherwise,
+}
+
+struct Check<'a> {
+    program: &'a Program,
+    recognised: &'a Recognised,
+    builders: &'a Builders,
+}
+
+impl Check<'_> {
+    fn builds_onto(&self, id: FnId, seed: usize) -> bool {
+        let body = self.program.function(id).body().expect("a candidate");
+        let arity = self.program.params(id).len();
+        self.returns_built(body, arity, &mut vec![seed])
+    }
+
+    /// Whether `body`, whose first binding takes `base`, returns one of
+    /// `built` with more after it and reads them no other way.
+    fn returns_built(&self, body: Body, base: usize, built: &mut Vec<usize>) -> bool {
+        let outer = built.len();
+        let bindings = self.program.bindings(body.bindings);
+        let mut holds = true;
+        for (at, &binding) in bindings.iter().enumerate() {
+            match self.reading(binding, built) {
+                Reading::Unread => {}
+                Reading::Extended => built.push(base + at),
+                Reading::Otherwise => {
+                    holds = false;
+                    break;
+                }
+            }
+        }
+        holds = holds
+            && match self.program.expr(body.tail) {
+                Expr::Match(on, arms) if !built.contains(&on.0.index()) => {
+                    let level = base + bindings.len();
+                    self.program.arms(arms).iter().all(|arm| {
+                        let fields = self.program.fields(arm.ctor).len();
+                        self.returns_built(arm.body, level + fields, built)
+                    })
+                }
+                _ => self.reading(body.tail, built) == Reading::Extended,
+            };
+        built.truncate(outer);
+        holds
+    }
+
+    fn reading(&self, expr: ExprId, built: &[usize]) -> Reading {
+        let is_built = |atom: &Atom| built.contains(&atom.0.index());
+        match self.program.expr(expr) {
+            Expr::Atom(atom) if is_built(&atom) => Reading::Extended,
+            Expr::Call(callee, args) => {
+                let args = self.program.atoms(args);
+                let read = args.iter().filter(|atom| is_built(atom)).count();
+                let onto = extended(self.recognised, self.builders, callee);
+                match (read, onto) {
+                    (0, _) => Reading::Unread,
+                    (1, Some(onto)) if is_built(&args[onto]) => Reading::Extended,
+                    _ => Reading::Otherwise,
+                }
+            }
+            Expr::Atom(_) | Expr::Static(_) | Expr::Con(..) | Expr::Match(..) => {
+                let read = super::walk::nested(self.program, [expr])
+                    .flat_map(|inner| super::walk::operands(self.program, inner))
+                    .any(|atom| is_built(&atom));
+                if read {
+                    Reading::Otherwise
+                } else {
+                    Reading::Unread
+                }
+            }
+        }
+    }
+}
+
+/// The parameter of `callee` its result is, with more after it.
+fn extended(recognised: &Recognised, builders: &Builders, callee: FnId) -> Option<usize> {
+    match recognised.sequences[callee.index()] {
+        Some(SequenceOperation::Append | SequenceOperation::Prepend) => Some(0),
+        _ => builders.seed(callee),
+    }
+}
+
+/// What a call building a list is passed in place of an empty one.
+#[derive(Clone, Copy)]
+enum Before {
+    List(Atom),
+    Element(Atom),
+}
+
+/// One body's calls to seed and the joins and pushes they make aliases.
+struct Plan {
+    seeded: Vec<Option<Before>>,
+    aliased: Vec<Option<Atom>>,
+}
+
+struct Seeding<'a> {
+    program: &'a mut Program,
+    recognised: &'a Recognised,
+    builders: &'a Builders,
+    /// What wrote each local in scope, where a binding did.
+    written: Vec<Option<ExprId>>,
+    changed: bool,
+}
+
+impl Seeding<'_> {
+    fn body(&mut self, body: Body, mut locals: Vec<Atom>, level: usize) -> Body {
+        let base = self.written.len();
+        let bindings = self.program.bindings(body.bindings).to_vec();
+        let plan = self.plan(&bindings, body.tail, base);
+        let mut scope = Scope::at(level);
+        for (at, &binding) in bindings.iter().chain([&body.tail]).enumerate() {
+            let value = if let Some(alias) = plan.aliased[at] {
+                self.changed = true;
+                locals[alias.0.index()]
+            } else if let Some(before) = plan.seeded[at] {
+                self.seeded_call(binding, before, &locals, &mut scope)
+            } else {
+                self.expr(binding, &locals, &mut scope)
+            };
+            locals.push(value);
+            self.written.push(Some(binding));
+        }
+        self.written.truncate(base);
+        let result = locals.pop().expect("the tail");
+        copy::close(self.program, scope, result)
+    }
+
+    fn expr(&mut self, expr: ExprId, locals: &[Atom], scope: &mut Scope) -> Atom {
+        let Expr::Match(on, arms) = self.program.expr(expr) else {
+            return copy::expr(self.program, expr, locals, scope, None);
+        };
+        let mut rebuilt = Vec::new();
+        for arm in self.program.arms(arms).to_vec() {
+            let fields = self.program.fields(arm.ctor).len();
+            let mut inner = locals.to_vec();
+            inner.extend((0..fields).map(|at| Atom(Local::at(scope.level + at))));
+            let outer = self.written.len();
+            self.written.resize(outer + fields, None);
+            let body = self.body(arm.body, inner, scope.level + fields);
+            self.written.truncate(outer);
+            rebuilt.push(Arm {
+                ctor: arm.ctor,
+                body,
+            });
+        }
+        let arms = self.program.terms.store_arms(&rebuilt);
+        copy::push(self.program, scope, Expr::Match(locals[on.0.index()], arms))
+    }
+
+    /// The builder call `call` with `before` where its empty seed was.
+    fn seeded_call(
+        &mut self,
+        call: ExprId,
+        before: Before,
+        locals: &[Atom],
+        scope: &mut Scope,
+    ) -> Atom {
+        let Expr::Call(callee, args) = self.program.expr(call) else {
+            unreachable!("a seeded binding is a call");
+        };
+        let seed = self.builders.seed(callee).expect("a builder");
+        let mut args: Vec<Atom> = self
+            .program
+            .atoms(args)
+            .iter()
+            .map(|atom| locals[atom.0.index()])
+            .collect();
+        args[seed] = match before {
+            Before::List(list) => locals[list.0.index()],
+            Before::Element(element) => {
+                let list = self.program.params(callee)[seed];
+                let shape = super::sequence::sequence(self.program, list).expect("a sequence");
+                let element = locals[element.0.index()];
+                let fields = if shape.recursive == 0 {
+                    [args[seed], element]
+                } else {
+                    [element, args[seed]]
+                };
+                let fields = self.program.terms.store_atoms(fields.into_iter());
+                copy::push(self.program, scope, Expr::Con(shape.push, fields))
+            }
+        };
+        let args = self.program.terms.store_atoms(args.into_iter());
+        copy::push(self.program, scope, Expr::Call(callee, args))
+    }
+
+    /// Which of `bindings` and `tail`, the first at level `base`, are
+    /// builder calls to seed and which only pass on what those return.
+    fn plan(&self, bindings: &[ExprId], tail: ExprId, base: usize) -> Plan {
+        let count = bindings.len() + 1;
+        let mut plan = Plan {
+            seeded: vec![None; count],
+            aliased: vec![None; count],
+        };
+        for (at, &reader) in bindings.iter().chain([&tail]).enumerate() {
+            let Some((before, built)) = self.put_after(reader) else {
+                continue;
+            };
+            let Some(call) = built.0.index().checked_sub(base) else {
+                continue;
+            };
+            let (Before::List(earlier) | Before::Element(earlier)) = before;
+            let rest = bindings[call + 1..].iter().copied().chain([tail]);
+            let read_once = super::walk::reads(
+                self.program,
+                super::walk::nested(self.program, rest),
+                built.0.index(),
+            ) == 1;
+            if call < at
+                && plan.seeded[call].is_none()
+                && earlier.0.index() < built.0.index()
+                && read_once
+                && self.builds_from_nothing(bindings, base, call)
+            {
+                plan.seeded[call] = Some(before);
+                plan.aliased[at] = Some(built);
+            }
+        }
+        plan
+    }
+
+    /// What `expr` puts before a list, and that list, where it is a join or
+    /// a push.
+    fn put_after(&self, expr: ExprId) -> Option<(Before, Atom)> {
+        match self.program.expr(expr) {
+            Expr::Call(callee, args)
+                if self.recognised.sequences[callee.index()]
+                    == Some(SequenceOperation::Prepend) =>
+            {
+                let &[first, second] = self.program.atoms(args) else {
+                    return None;
+                };
+                Some((Before::List(first), second))
+            }
+            Expr::Con(ctor, fields) => {
+                let owner = self.program.ctor(ctor).owner;
+                let shape = super::sequence::sequence(self.program, owner)?;
+                let &[a, b] = self.program.atoms(fields) else {
+                    return None;
+                };
+                let (element, rest) = if shape.recursive == 0 { (b, a) } else { (a, b) };
+                (ctor == shape.push).then_some((Before::Element(element), rest))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether binding `call` of `bindings`, the first at level `base`,
+    /// calls a builder with an empty list to build onto.
+    fn builds_from_nothing(&self, bindings: &[ExprId], base: usize, call: usize) -> bool {
+        let Expr::Call(callee, args) = self.program.expr(bindings[call]) else {
+            return false;
+        };
+        let Some(seed) = self.builders.seed(callee) else {
+            return false;
+        };
+        let passed = self.program.atoms(args)[seed].0.index();
+        let wrote = passed
+            .checked_sub(base)
+            .map_or_else(|| self.written[passed], |at| Some(bindings[at]));
+        let Some(shape) =
+            super::sequence::sequence(self.program, self.program.params(callee)[seed])
+        else {
+            return false;
+        };
+        wrote.is_some_and(|wrote| match self.program.expr(wrote) {
+            Expr::Con(ctor, _) => ctor == shape.empty,
+            Expr::Static(value) => self.program.constant(value).constructor() == shape.empty,
+            Expr::Atom(_) | Expr::Call(..) | Expr::Match(..) => false,
+        })
+    }
+}
