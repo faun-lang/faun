@@ -11,15 +11,13 @@ use crate::machine::{
 };
 use crate::parallel_copy::{CopySource, Move as CopyMove, MovePlan, Place};
 use crate::selected::{
-    BlockId, EPOLL_WAIT, Extra, FramePointers, Immediate, InstId, Opcode, Selected, Terminator,
-    VReg, X86,
+    BlockId, EPOLL_WAIT, Extra, FramePointers, Immediate, Opcode, Selected, Terminator, VReg, X86,
 };
 use crate::{Operation, Options, ProgramUses, System};
-use barb::index::Range;
 use faun_core::ir::{Direction, Offset, Width};
 use faun_core::targets::Favour;
 use faun_regalloc::FunctionId;
-use faun_regalloc::lowering::{Assigned, Side};
+use faun_regalloc::lowering::{Assigned, Side, Uses};
 use faun_regalloc::registers::SpillSlot;
 use faun_regalloc::selection::Machine as _;
 
@@ -107,7 +105,6 @@ struct Lowering<'a> {
     pending_condition: Option<(VReg, Condition)>,
     exit_epilogue: Option<Label>,
     final_block: Option<BlockId>,
-    uses: Uses,
     saved: Vec<Vec<Reg>>,
     frames: Vec<Frame>,
     opened: Vec<bool>,
@@ -121,61 +118,6 @@ struct Frame {
     outgoing: u32,
     words: u32,
     incoming: u32,
-}
-
-/// This is gathered once so that a query about one value does not cost as
-/// much as the whole program.
-struct Uses {
-    definitions: Vec<Option<InstId>>,
-    blocks: Vec<Option<BlockId>>,
-    operands: Vec<u32>,
-    branches: Vec<u32>,
-}
-
-impl Uses {
-    fn new(selected: &Selected) -> Self {
-        let mut uses = Self {
-            definitions: vec![None; selected.widths.len()],
-            blocks: vec![None; selected.instructions.len()],
-            operands: vec![0; selected.widths.len()],
-            branches: vec![0; selected.widths.len()],
-        };
-        for (at, instruction) in selected.instructions.iter().enumerate() {
-            if let Some(result) = instruction.result {
-                uses.definitions[result.index()].get_or_insert_with(|| InstId::at(at));
-            }
-        }
-        // Selection rewrites operands by appending new ones, and the old ones
-        // read nothing. Counting them would make a number with one reader look
-        // shared, and would materialize a condition only a branch tests.
-        let mut read = |range: Range| {
-            for &operand in &selected.operands[range.range()] {
-                uses.operands[operand.index()] += 1;
-            }
-        };
-        for (id, block) in selected.blocks.iter_enumerated() {
-            for &instruction in &selected.order[block.instructions.range()] {
-                uses.blocks[instruction.index()].get_or_insert(id);
-                read(selected.instructions[instruction].operands);
-            }
-            match block.terminator {
-                Terminator::Jump { args, .. } => read(args),
-                Terminator::Branch {
-                    condition,
-                    then_args,
-                    else_args,
-                    ..
-                } => {
-                    uses.branches[condition.index()] += 1;
-                    read(then_args);
-                    read(else_args);
-                }
-                Terminator::Return { values, .. } => read(values),
-                Terminator::Halt => {}
-            }
-        }
-        uses
-    }
 }
 
 impl<'a> Lowering<'a> {
@@ -208,6 +150,7 @@ impl<'a> Lowering<'a> {
                 selected,
                 liveness,
                 allocation,
+                uses: Uses::of(selected),
                 copy_scratch: COPY_SCRATCH,
                 callee_saved: &CALLEE_SAVED,
             },
@@ -219,7 +162,6 @@ impl<'a> Lowering<'a> {
             pending_condition: None,
             exit_epilogue: None,
             final_block: None,
-            uses: Uses::new(selected),
             saved: Vec::new(),
             opened: Vec::new(),
             frames: Vec::new(),
@@ -340,7 +282,7 @@ impl<'a> Lowering<'a> {
 
     fn significant_bits(&self, value: VReg) -> u16 {
         let width = self.selected.widths[value.index()];
-        let Some(definition) = self.uses.definitions[value.index()] else {
+        let Some(definition) = self.code.uses.definition(value) else {
             return width;
         };
         let definition = self.selected.instructions[definition];
@@ -359,25 +301,25 @@ impl<'a> Lowering<'a> {
     }
 
     fn is_only_zero(&self, value: VReg) -> bool {
-        self.uses.definitions[value.index()].is_some_and(|definition| {
+        self.code.uses.definition(value).is_some_and(|definition| {
             self.selected.instructions[definition].immediate == Immediate::Integer(0)
-        }) && self.uses.operands[value.index()] == 1
+        }) && self.code.uses.operand_reads(value) == 1
     }
 
     /// Folding a constant pays only where few other readers in its block need
     /// the same number, since otherwise a register holding it costs less.
     fn is_unique_constant(&self, value: VReg) -> bool {
-        let Some(definition_id) = self.uses.definitions[value.index()] else {
+        let Some(definition_id) = self.code.uses.definition(value) else {
             return false;
         };
         let Immediate::Integer(integer) = self.selected.instructions[definition_id].immediate
         else {
             return false;
         };
-        if self.uses.operands[value.index()] != 1 {
+        if self.code.uses.operand_reads(value) != 1 {
             return false;
         }
-        let Some(block) = self.uses.blocks[definition_id.index()] else {
+        let Some(block) = self.code.uses.block_of(definition_id) else {
             return false;
         };
         let block = self.selected.blocks[block];
@@ -441,17 +383,6 @@ impl<'a> Lowering<'a> {
         } else {
             Condition::Below
         }
-    }
-
-    fn is_branch_only_result(&self, points: &InstPoints, result: VReg) -> bool {
-        let block = self.selected.blocks[self.liveness.block_at(points.late)];
-        let is_last = self.selected.order[block.instructions.range()]
-            .last()
-            .is_some_and(|&instruction| instruction == points.instruction);
-        let is_condition =
-            matches!(block.terminator, Terminator::Branch { condition, .. } if condition == result);
-        let uses = self.uses.operands[result.index()] + self.uses.branches[result.index()];
-        is_last && is_condition && uses == 1
     }
 
     /// A caller reuses one outgoing area for all its calls, and recursion gets
@@ -784,7 +715,10 @@ impl<'a> Lowering<'a> {
                     self.compare(inst.opcode, compared, source, bits)
                 };
                 let result = result()?;
-                if self.is_branch_only_result(points, inst.result.expect("a compared result")) {
+                if self
+                    .code
+                    .is_branch_only_result(points, inst.result.expect("a compared result"))
+                {
                     self.pending_condition =
                         Some((inst.result.expect("a compared result"), condition));
                 } else {
@@ -1028,7 +962,7 @@ impl<'a> Lowering<'a> {
         } else {
             RegisterWidth::Word
         };
-        let nonzero = self.uses.definitions[divisor.index()].is_some_and(|id| {
+        let nonzero = self.code.uses.definition(divisor).is_some_and(|id| {
             matches!(self.selected.instructions[id].immediate, Immediate::Integer(n) if n != 0)
         });
         let guard = if nonzero {
