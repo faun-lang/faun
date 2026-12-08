@@ -146,6 +146,14 @@ pub struct MovePlan<R> {
 
 impl<R> MovePlan<R> {
     #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            moves: Vec::new(),
+            cost: TransitionCost::default(),
+        }
+    }
+
+    #[must_use]
     pub fn moves(&self) -> &[Move<R>] {
         &self.moves
     }
