@@ -12,58 +12,79 @@
 
 use std::collections::BTreeMap;
 
-use super::super::packing::{CELL, SCALAR};
-use super::super::{Binary, Builder, FunctionId, Offset, Program, Relation, ValueId, Width};
-use super::{A, Built, Cells, Claims, Family, number};
+use super::super::packing::{CELL, NATURAL, SCALAR};
+use super::super::{
+    Binary, Builder, FunctionId, Offset, Program, Relation, ShapeId, ValueId, Width,
+};
+use super::{A, Built, Cells, Claims, Families, Family, Last, number};
 
-/// What gives up a cell of each family where its last claim may go: a
-/// routine that gives up what its fields hold and then its block, or the
-/// natural runtime's release of the block where they hold nothing.
+/// What gives up an object of each family where its last claim may go: a
+/// routine that gives up what its fields or elements hold and then its
+/// block, or the natural runtime's release of the block where they hold
+/// nothing.
 pub(in crate::ir) struct Releases {
     by_family: Vec<FunctionId>,
+    plain: Vec<bool>,
     block: FunctionId,
-    held: FunctionId,
+    buffers: Vec<(FunctionId, Family)>,
 }
 
 impl Releases {
-    /// What gives up a cell of `family`, or of none: a leaf nothing reads
-    /// or builds, which holds only cells laid out before the program runs.
-    pub(in crate::ir) fn of(&self, family: Option<Family>) -> FunctionId {
-        family.map_or(self.block, |family| self.by_family[family.index()])
+    /// What gives up an object of `family`, or of none: a leaf nothing
+    /// reads or builds, which holds only objects laid out before the
+    /// program runs.
+    pub(in crate::ir) fn of(&self, family: Option<Family>) -> Last {
+        let Some(family) = family else {
+            return Last {
+                routine: self.block,
+                code: None,
+            };
+        };
+        Last {
+            routine: self.by_family[family.index()],
+            code: self.plain[family.index()].then_some(0),
+        }
     }
 
-    /// What gives up a cell a buffer holds.
-    pub(in crate::ir) const fn held(&self) -> FunctionId {
-        self.held
+    /// Each routine declared to give up buffers, and a family it gives up.
+    pub(in crate::ir) fn buffers(&self) -> &[(FunctionId, Family)] {
+        &self.buffers
     }
 
     pub(super) fn append(program: &mut Program, claims: Claims, cells: Cells<'_>) -> Self {
         let block = claims.naturals;
         let classes = Classes::of(cells);
-        let routines = classes.declare(program);
-        let by_family: Vec<FunctionId> = cells
-            .families
-            .all()
-            .map(|family| routines[classes.of[family.index()]].unwrap_or(block))
-            .collect();
+        let routines = classes.declare(program, cells);
+        let families = cells.families;
+        let mut releases = Self {
+            by_family: families
+                .all()
+                .map(|family| routines[classes.of[family.index()]].unwrap_or(block))
+                .collect(),
+            plain: families
+                .all()
+                .map(|family| cells.codes.is_plain(family))
+                .collect(),
+            block,
+            buffers: Vec::new(),
+        };
         for (&family, routine) in classes.members.iter().zip(&routines) {
             let Some(routine) = *routine else { continue };
+            if families.elements(family).next().is_some() {
+                releases.buffers.push((routine, family));
+                continue;
+            }
             let release = Release {
                 cells,
                 claims,
-                by_family: &by_family,
+                releases: &releases,
             };
             let cases = Cases::of(cells, family);
             program.define(routine, |b, args| {
                 release.define(b, args[0], (&cases, cells.codes.is_plain(family)));
             });
         }
-        let held = cells.families.held();
-        Self {
-            held: held.map_or(block, |family| by_family[family.index()]),
-            by_family,
-            block,
-        }
+        releases
     }
 }
 
@@ -110,7 +131,9 @@ impl Classes {
             .iter()
             .map(|family| {
                 let cases = &cases[family.index()];
-                !cases.list.is_empty() || cells.runs.is_some() && !cases.plain.is_empty()
+                !cases.list.is_empty()
+                    || !cases.elements.holding.is_empty()
+                    || cells.runs.is_some() && !cases.plain.is_empty()
             })
             .collect();
         Self {
@@ -120,17 +143,24 @@ impl Classes {
         }
     }
 
-    /// A release routine for each class whose cells hold a claim.
-    fn declare(&self, program: &mut Program) -> Vec<Option<FunctionId>> {
-        let mut named = 0;
+    /// A release routine for each class whose objects hold a claim.
+    fn declare(&self, program: &mut Program, cells: Cells<'_>) -> Vec<Option<FunctionId>> {
+        let mut named = [0, 0];
         self.holds_claims
             .iter()
-            .map(|&holds| {
+            .zip(&self.members)
+            .map(|(&holds, &family)| {
                 holds.then(|| {
-                    named += 1;
-                    let name = match named {
-                        1 => "cell.release".to_owned(),
-                        _ => format!("cell.release.{named}"),
+                    let buffers = cells.families.elements(family).next().is_some();
+                    let (kind, named) = if buffers {
+                        ("seq", &mut named[1])
+                    } else {
+                        ("cell", &mut named[0])
+                    };
+                    *named += 1;
+                    let name = match *named {
+                        1 => format!("{kind}.release"),
+                        n => format!("{kind}.release.{n}"),
                     };
                     program.declare(&name, &[A], &[])
                 })
@@ -159,6 +189,17 @@ struct Which {
     variant: Option<u64>,
 }
 
+impl Which {
+    fn of(families: &Families, family: Family, built: Built) -> Self {
+        Self {
+            tag: built.tag,
+            variant: families
+                .has_variants(family, built)
+                .then(|| families.variant(family, built)),
+        }
+    }
+}
+
 /// The cells of the shapes `which` hold claims in `leaves`.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Case {
@@ -172,7 +213,7 @@ struct Case {
 struct HeldLeaf {
     offset: u64,
     kind: u64,
-    /// The family a cell leaf holds.
+    /// The family a cell or buffer leaf holds.
     child: Option<Family>,
 }
 
@@ -184,6 +225,23 @@ struct HeldLeaf {
 struct Cases {
     plain: Vec<Case>,
     list: Vec<Case>,
+    elements: Elements,
+}
+
+/// What a family of buffers holds.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Elements {
+    /// The elements holding claims.
+    holding: Vec<Element>,
+    /// Whether its buffers also hold elements holding none.
+    scalars: bool,
+}
+
+/// An element of a buffer, `size` bytes, holding claims in `leaves`.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Element {
+    size: u64,
+    leaves: Vec<HeldLeaf>,
 }
 
 impl Cases {
@@ -192,13 +250,8 @@ impl Cases {
         let mut plain: BTreeMap<Option<u64>, Vec<Which>> = BTreeMap::new();
         let mut alike: BTreeMap<(Option<u64>, Vec<HeldLeaf>), Vec<Which>> = BTreeMap::new();
         for built in families.built(family) {
-            let which = Which {
-                tag: built.tag,
-                variant: families
-                    .has_variants(family, built)
-                    .then(|| families.variant(family, built)),
-            };
-            let leaves = held_leaves(cells, family, built);
+            let which = Which::of(families, family, built);
+            let leaves = held_leaves(cells, family, built.shape);
             let size = cells
                 .runs
                 .map(|runs| runs.size_of(&cells.packed[built.shape.index()]));
@@ -224,31 +277,58 @@ impl Cases {
                 size,
             })
             .collect();
-        Self { plain, list }
+        let elements = held_elements(cells, family);
+        Self {
+            plain,
+            list,
+            elements,
+        }
     }
 
     fn without_children(&self) -> Self {
         let mut bare = self.clone();
-        for leaf in bare.list.iter_mut().flat_map(|case| &mut case.leaves) {
+        let cases = bare.list.iter_mut().map(|case| &mut case.leaves);
+        let elements = bare
+            .elements
+            .holding
+            .iter_mut()
+            .map(|element| &mut element.leaves);
+        for leaf in cases.chain(elements).flatten() {
             leaf.child = None;
         }
         bare
     }
 
-    /// The family each cell leaf holds, in order.
+    /// The family each cell or buffer leaf holds, in order.
     fn children(&self) -> impl Iterator<Item = Option<Family>> + '_ {
-        self.list
-            .iter()
-            .flat_map(|case| &case.leaves)
-            .filter(|leaf| leaf.kind == CELL)
+        let cases = self.list.iter().map(|case| &case.leaves);
+        let elements = self.elements.holding.iter().map(|element| &element.leaves);
+        cases
+            .chain(elements)
+            .flatten()
+            .filter(|leaf| leaf.kind != NATURAL)
             .map(|leaf| leaf.child)
     }
 }
 
-/// The leaves of a cell of `family`, `built` so, that hold a claim.
-fn held_leaves(cells: Cells<'_>, family: Family, built: Built) -> Vec<HeldLeaf> {
-    let families = cells.families;
-    cells.packed[built.shape.index()]
+/// What the buffers of `family` hold.
+fn held_elements(cells: Cells<'_>, family: Family) -> Elements {
+    let shapes = || cells.families.elements(family);
+    let holding: Vec<Element> = shapes()
+        .map(|shape| Element {
+            size: cells.packed[shape.index()].size,
+            leaves: held_leaves(cells, family, shape),
+        })
+        .filter(|element| !element.leaves.is_empty())
+        .collect();
+    let scalars = !holding.is_empty()
+        && shapes().any(|shape| cells.packed[shape.index()].managed().next().is_none());
+    Elements { holding, scalars }
+}
+
+/// The leaves of an object of `shape` in `family` that hold a claim.
+fn held_leaves(cells: Cells<'_>, family: Family, shape: ShapeId) -> Vec<HeldLeaf> {
+    cells.packed[shape.index()]
         .leaves
         .iter()
         .enumerate()
@@ -256,10 +336,10 @@ fn held_leaves(cells: Cells<'_>, family: Family, built: Built) -> Vec<HeldLeaf> 
         .map(|(index, leaf)| HeldLeaf {
             offset: leaf.offset,
             kind: leaf.kind,
-            child: (leaf.kind == CELL)
+            child: (leaf.kind != NATURAL)
                 .then(|| {
                     let index = u32::try_from(index).expect("a leaf index fits 32 bits");
-                    families.child(family, built.shape, index)
+                    cells.families.child(family, shape, index)
                 })
                 .flatten(),
         })
@@ -270,7 +350,7 @@ fn held_leaves(cells: Cells<'_>, family: Family, built: Built) -> Vec<HeldLeaf> 
 struct Release<'a> {
     cells: Cells<'a>,
     claims: Claims,
-    by_family: &'a [FunctionId],
+    releases: &'a Releases,
 }
 
 impl Release<'_> {
@@ -362,21 +442,8 @@ impl Release<'_> {
 
     /// Give up the claim `leaf` holds, `value`.
     fn release(&self, b: &mut Builder<'_>, leaf: &HeldLeaf, value: ValueId) {
-        let claims = self.claims_of(leaf);
-        if leaf.kind != CELL {
-            return claims.release(b, leaf.kind, value);
-        }
-        let cell = b.convert(A, value);
-        claims.release_cell(b, cell, claims.cells, self.code(leaf));
-    }
-
-    /// The code the address of the cell `leaf` holds, where its family's
-    /// cells say.
-    fn code(&self, leaf: &HeldLeaf) -> Option<u64> {
-        let plain = leaf
-            .child
-            .is_some_and(|child| self.cells.codes.is_plain(child));
-        plain.then_some(0)
+        self.claims
+            .release(b, leaf.kind, value, self.releases.of(leaf.child));
     }
 
     /// Give up what the cell of `case` holds, then its block, and return.
@@ -405,17 +472,13 @@ impl Release<'_> {
             return;
         };
         let cell = b.convert(A, values[tail]);
-        let last = self.claims_of(&leaves[tail]).cells;
-        let child = self.cells.header.counted(
-            b,
-            cell,
-            self.code(&leaves[tail]),
-            last == self.claims.naturals,
-        );
+        let Last { routine, code } = self.releases.of(leaves[tail].child);
+        let to_block = routine == self.claims.naturals;
+        let child = self.cells.header.counted(b, cell, code, to_block);
         if let Some(counting) = self.claims.counting {
-            counting.give_and_return(b, child, last);
+            counting.give_and_return(b, child, routine);
         } else {
-            b.call(last, &[child.passed]);
+            b.call(routine, &[child.passed]);
             b.ret(&[]);
         }
     }
@@ -424,16 +487,6 @@ impl Release<'_> {
         let at = self.cells.header.fields() + leaf.offset;
         let at = Offset::Bytes(i32::try_from(at).expect("checked object layout"));
         b.load(Width::Word, object, at)
-    }
-
-    /// What gives up the claim `leaf` holds.
-    fn claims_of(&self, leaf: &HeldLeaf) -> Claims {
-        Claims {
-            cells: leaf
-                .child
-                .map_or(self.claims.naturals, |child| self.by_family[child.index()]),
-            ..self.claims
-        }
     }
 }
 

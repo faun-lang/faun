@@ -245,78 +245,19 @@ fn managed_runtime(
 ) -> ManagedRuntime {
     let has_buffers = has_class(source, Class::is_buffer);
     let has_cells = has_class(source, Class::is_object);
-    let buffers = has_buffers.then(|| sequence::declare(output));
-    let held = super::packing::HeldKinds::of(&shapes.packed);
-    let held = if has_buffers {
-        held
-    } else {
-        held.without_buffers()
-    };
-    let cells = has_cells.then(|| {
-        let described = shapes.cells(families);
-        cell::append(output, library, buffers, config.word_bits, held, described)
-    });
-    let held_cells = cells
-        .as_ref()
-        .map(|cells| element_claims(cells, source, &shapes.packed));
-    let sequences = buffers.zip(held_cells).map(|(release, claims)| {
-        sequence::append(
-            output,
-            release,
-            library,
-            claims,
-            growths(source, JoinRoutines::of(config))
-                .into_iter()
-                .map(|(growth, shape)| {
-                    (
-                        growth,
-                        shapes.packed[shape.index()].clone(),
-                        shapes.descriptors[shape.index()],
-                    )
-                })
-                .collect(),
-            config,
-        )
+    let cells = has_cells.then(|| cell::append(output, library, shapes.cells(families)));
+    let sequences = cells.as_ref().filter(|_| has_buffers).map(|cells| {
+        let objects = sequence::Objects {
+            families,
+            releases: &cells.releases,
+            packed: &shapes.packed,
+        };
+        let needed: Vec<_> = growths(source, families, JoinRoutines::of(config))
+            .into_iter()
+            .collect();
+        sequence::append(output, library, cells.claims, objects, &needed, config)
     });
     ManagedRuntime { cells, sequences }
-}
-
-/// What gives up the claims the elements of a program's buffers hold.
-fn element_claims(cells: &CellLibrary, source: &Program, packed: &[Packed]) -> cell::Claims {
-    cell::Claims {
-        cells: cells.releases.held(),
-        held: element_kinds(source, packed),
-        ..cells.claims
-    }
-}
-
-/// What the elements of a program's buffers hold a claim of.
-fn element_kinds(source: &Program, packed: &[Packed]) -> super::packing::HeldKinds {
-    let built = shapes_of(source, |op| match op {
-        Op::BufferEmpty { shape }
-        | Op::BufferPush { shape, .. }
-        | Op::BufferAppend { shape, .. }
-        | Op::BufferReplace { shape, .. }
-        | Op::BufferMove { shape, .. }
-        | Op::BufferPrepend { shape, .. }
-        | Op::BufferExtend { shape, .. }
-        | Op::BufferRoom { shape, .. }
-        | Op::BufferAt { shape, .. }
-        | Op::BufferField { shape, .. } => Some(shape),
-        _ => None,
-    });
-    let known = source
-        .known
-        .pool
-        .iter()
-        .filter(|known| known.tag.is_none())
-        .map(|known| known.shape);
-    let elements: Vec<Packed> = built
-        .into_iter()
-        .chain(known)
-        .map(|shape| packed[shape.index()].clone())
-        .collect();
-    super::packing::HeldKinds::of(&elements)
 }
 
 /// Whether any value or signature in `source` is held at a class `is`
@@ -372,23 +313,39 @@ impl JoinRoutines {
     }
 }
 
-/// Each way a program grows a sequence, and the shape of its elements, each
-/// once. A join can be emitted as its own routine.
-fn growths(source: &Program, joins: JoinRoutines) -> BTreeSet<(Growth, ShapeId)> {
-    shapes_of(source, |op| match op {
-        Op::BufferPush { shape, .. } => Some((Growth::Push, shape)),
-        Op::BufferPrepend { shape, .. } => Some((Growth::Prepend, shape)),
-        Op::BufferExtend { shape, .. } if matches!(joins, JoinRoutines::Include) => {
-            Some((Growth::Join, shape))
+/// Each way a program grows a sequence, the family of its buffer and the
+/// shape of its elements, each once. A join can be emitted as its own
+/// routine.
+fn growths(
+    source: &Program,
+    families: &cell::Families,
+    joins: JoinRoutines,
+) -> BTreeSet<(Growth, cell::Family, ShapeId)> {
+    let grown = |op: Op| match op {
+        Op::BufferPush { operands, shape } => Some((Growth::Push, operands, shape)),
+        Op::BufferPrepend { operands, shape } => Some((Growth::Prepend, operands, shape)),
+        Op::BufferExtend { operands, shape } if matches!(joins, JoinRoutines::Include) => {
+            Some((Growth::Join, operands, shape))
         }
-        Op::BufferAppend { shape, .. } | Op::BufferExtend { shape, .. } => {
-            Some((Growth::Extend, shape))
+        Op::BufferAppend { operands, shape } | Op::BufferExtend { operands, shape } => {
+            Some((Growth::Extend, operands, shape))
         }
-        Op::BufferReplace { shape, .. } | Op::BufferMove { shape, .. } => {
-            Some((Growth::Replace, shape))
+        Op::BufferReplace { operands, shape } | Op::BufferMove { operands, shape } => {
+            Some((Growth::Replace, operands, shape))
         }
         _ => None,
-    })
+    };
+    source
+        .functions()
+        .iter()
+        .filter_map(super::Function::body)
+        .flat_map(|body| source.walk_within(body))
+        .filter_map(|(op, _)| grown(*op))
+        .map(|(growth, operands, shape)| {
+            let buffer = source.values(operands)[0];
+            (growth, families.of_value(buffer), shape)
+        })
+        .collect()
 }
 
 /// What `select` says of each instruction a program holds, each once.
@@ -622,12 +579,10 @@ struct Laid {
     runs: Option<cell::Runs>,
 }
 
-/// Every shape a program holds laid out, and the descriptor of each whose
-/// leaves hold a claim, in the data.
+/// Every shape a program holds laid out.
 struct Shapes {
     word_bytes: u64,
     packed: Vec<Packed>,
-    descriptors: Vec<Option<DataId>>,
     header: cell::Header,
     codes: cell::Codes,
     /// Where counted cells are kept in runs of one size.
@@ -664,21 +619,12 @@ impl Shapes {
         {
             return Err("an object's fields do not fit the target".into());
         }
-        let descriptors = packed
-            .iter()
-            .map(|packed| {
-                packed
-                    .buffer_descriptor(word_bits)
-                    .map(|bytes: Vec<u8>| output.intern(&bytes))
-            })
-            .collect();
         let empties = empties(source, output, &packed, word_bits);
         let bare = bare(source, output, header);
         let statics = super::statics::Statics::lay_out(source, output, &packed, header)?;
         Ok(Self {
             word_bytes: u64::from(word_bits / 8),
             packed,
-            descriptors,
             header,
             codes,
             runs,

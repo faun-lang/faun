@@ -3,7 +3,8 @@
 //! copying.
 //! The buffer shares the natural allocator header, and word 2 is capacity.
 //! Where elements hold claims, words 3 and 4 bound the slots counted as
-//! holding them and word 5 is the descriptor address, or zero in the image.
+//! holding them, and word 5 says which of its family's elements a buffer
+//! holds, where the family has several.
 //! Elements follow in [`super::packing`] layout: see [`Header`].
 //! Only an unshared buffer permits writes in place.
 //! Growth at the front copies the sequence to the end of the new buffer.
@@ -13,7 +14,6 @@
 mod runtime;
 use runtime::copy_run;
 use runtime::define_after;
-use runtime::define_claims;
 use runtime::define_copies;
 use runtime::define_grow;
 use runtime::define_move;
@@ -21,21 +21,23 @@ use runtime::define_own;
 use runtime::define_release;
 use runtime::define_reserve;
 use runtime::define_room;
+use runtime::define_takers;
+use runtime::define_walkers;
 use runtime::element_at;
 use runtime::in_place;
 use runtime::scalar_width;
 use runtime::scalar_workspace;
-use runtime::{CopyOrder, Destination, ElementLayout, Runtime, room_for};
+use runtime::{CopyOrder, Destination, ElementLayout, Runtime, Walkers, room_for};
 pub(super) use runtime::{acquire_input, allocate, input_storage};
 
 use std::collections::BTreeMap;
 
-use super::cell::{Claims, byte_offset, number};
+use super::cell::{Claims, Families, Family, Last, Releases, byte_offset, number};
 use super::natural::{Helper, Library as NaturalLibrary, SmallPaths};
-use super::packing::{BUFFER, NATURAL, Packed};
+use super::packing::Packed;
 use super::{
-    Binary, BufferMove, BufferSlice, Builder, Class, DataId, FunctionId, Offset, Program, Relation,
-    ValueId, Width,
+    Binary, BufferMove, BufferSlice, Builder, Class, FunctionId, Offset, Program, Relation,
+    ShapeId, ValueId, Width,
 };
 
 const A: Class = Class::Address;
@@ -44,7 +46,7 @@ const W: Class = Class::Word;
 const CAPACITY: i32 = 2;
 const LOW: i32 = 3;
 const HIGH: i32 = 4;
-const DESCRIPTOR: i32 = 5;
+const VARIANT: i32 = 5;
 
 /// What lies before a buffer's elements. The release knows no layout, so the
 /// top bit of the capacity says which header a buffer has. No buffer is half
@@ -53,7 +55,7 @@ const DESCRIPTOR: i32 = 5;
 pub(super) enum Header {
     /// The allocator's size and count, and the capacity.
     Scalar,
-    /// Those, the slots counted as holding claims, and the descriptor.
+    /// Those, the slots counted as holding claims, and the variant.
     Described,
 }
 
@@ -74,9 +76,8 @@ impl Header {
     }
 
     /// The header of a buffer laid out in the image holding `count`
-    /// elements: immortal, so nothing writes it, frees it or reads a
-    /// descriptor from it, and a copy's elements, immortal too, take no
-    /// claims.
+    /// elements: immortal, so nothing writes it, frees it or reads its
+    /// variant.
     pub(super) fn known(self, count: u64, word_bits: u16) -> Vec<u64> {
         let immortal = u64::MAX >> (64 - word_bits);
         match self {
@@ -133,10 +134,40 @@ fn minimum_capacity(size: u64) -> u64 {
     (MINIMUM_BYTES / size.max(1)).clamp(1, MINIMUM_CAPACITY)
 }
 
-/// Above this limit, a call walks the descriptor to release the old element.
+/// Above this limit, a call releases the old element.
 const INLINE_GIVING: usize = 2;
 
-type Key = (u64, Vec<(u64, u64)>);
+/// What a sequence's elements are: how one is laid out, and what gives up
+/// its buffer and the claims it holds.
+#[derive(Clone, Copy)]
+pub(super) struct Element<'a> {
+    pub packed: &'a Packed,
+    pub held: &'a Held,
+}
+
+/// What gives up a buffer and the claims an element of it holds.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Held {
+    /// What gives up the buffer where its claim may be the last.
+    pub buffer: FunctionId,
+    /// What gives up each leaf holding a claim, in the layout's order.
+    leaves: Vec<Last>,
+    /// Which of its family's elements holding claims these are, where
+    /// the family has several.
+    variant: Option<u64>,
+}
+
+impl Held {
+    /// What gives up the buffer.
+    const fn last(&self) -> Last {
+        Last {
+            routine: self.buffer,
+            code: None,
+        }
+    }
+}
+
+type Key = (u64, Vec<(u64, u64)>, Held);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Growth {
@@ -152,7 +183,8 @@ pub(super) enum Growth {
 }
 
 pub(super) struct Library {
-    pub release: FunctionId,
+    held: BTreeMap<(Family, ShapeId), Held>,
+    walkers: BTreeMap<Key, Walkers>,
     routines: BTreeMap<(Growth, Key), FunctionId>,
     /// `seq.grow.n(object, start, len, total)` for each layout and placement.
     grows: BTreeMap<(Placed, Key), FunctionId>,
@@ -167,7 +199,6 @@ pub(super) struct Library {
 
 #[derive(Clone, Copy)]
 struct Copies {
-    copy: FunctionId,
     copy_reversed: FunctionId,
     reverse: FunctionId,
 }
@@ -214,11 +245,34 @@ impl Placed {
     }
 }
 
-fn key(element: &Packed) -> Key {
-    (element.size, element.managed().collect())
+impl Element<'_> {
+    /// What taking a claim to what an element holds depends on: how it is
+    /// laid out, and the code the address of each cell it holds has.
+    fn taken(self) -> (u64, Vec<(u64, u64)>, Vec<Option<u64>>) {
+        let codes = self.held.leaves.iter().map(|last| last.code).collect();
+        (self.packed.size, self.packed.managed().collect(), codes)
+    }
+}
+
+fn key(element: Element<'_>) -> Key {
+    let packed = element.packed;
+    (
+        packed.size,
+        packed.managed().collect(),
+        element.held.clone(),
+    )
 }
 
 impl Library {
+    /// What gives up a buffer of `family` holding elements of `shape`, and
+    /// what they hold.
+    ///
+    /// # Panics
+    /// If the program writes no element of the shape to the family.
+    pub(super) fn held(&self, family: Family, shape: ShapeId) -> &Held {
+        &self.held[&(family, shape)]
+    }
+
     /// Room for one element of `element` before the sequence of `len` from
     /// `start` of `buffer`, whose claim this takes: a buffer nothing else
     /// holds, and the element it is to be written at, where the longer
@@ -234,12 +288,12 @@ impl Library {
     pub(super) fn room(
         &self,
         b: &mut Builder<'_>,
-        element: &Packed,
+        element: Element<'_>,
         BufferSlice { buffer, start, len }: BufferSlice,
     ) -> [ValueId; 2] {
         let reserve = self.routines[&(Growth::Push, key(element))];
         let one = number(b, 1);
-        if element.managed().next().is_some() {
+        if element.packed.managed().next().is_some() {
             let room = b.call_one(reserve, &[buffer, start, len]);
             let front = self.started(b, element, BufferSlice::new(buffer, start, len), room, one);
             return [room, front];
@@ -281,15 +335,16 @@ impl Library {
     pub(super) fn replace(
         &self,
         b: &mut Builder<'_>,
-        element: &Packed,
+        element: Element<'_>,
         BufferSlice { buffer, start, len }: BufferSlice,
         index: ValueId,
     ) -> [ValueId; 3] {
         let own = self.routines[&(Growth::Replace, key(element))];
-        let owned = if self.giving == SmallPaths::Call || element.managed().count() > INLINE_GIVING
+        let owned = if self.giving == SmallPaths::Call
+            || element.packed.managed().count() > INLINE_GIVING
         {
             b.call_one(own, &[buffer, start, len, index])
-        } else if element.managed().next().is_some() {
+        } else if element.packed.managed().next().is_some() {
             self.replace_existing(b, element, BufferSlice::new(buffer, start, len), index)
         } else {
             let refs = b.load(Width::Word, buffer, Offset::Words(1));
@@ -314,7 +369,7 @@ impl Library {
             zero,
         );
         let at = b.binary(Binary::Add, front, index);
-        let written = self.element(b, owned, element, at);
+        let written = self.element(b, owned, element.packed, at);
         [owned, front, written]
     }
 
@@ -326,7 +381,7 @@ impl Library {
     fn replace_existing(
         &self,
         b: &mut Builder<'_>,
-        element: &Packed,
+        element: Element<'_>,
         BufferSlice { buffer, start, len }: BufferSlice,
         index: ValueId,
     ) -> ValueId {
@@ -334,18 +389,18 @@ impl Library {
         let refs = b.load(Width::Word, buffer, Offset::Words(1));
         let one = number(b, 1);
         let alone = b.compare(Relation::Equal, refs, one);
-        let leaves: Vec<(u64, u64)> = element.managed().collect();
+        let leaves: Vec<(u64, u64)> = element.packed.managed().collect();
         b.if_(
             alone,
             &[A],
             |b| {
                 let at = b.binary(Binary::Add, start, index);
-                let place = self.element(b, buffer, element, at);
-                for &(offset, kind) in &leaves {
+                let place = self.element(b, buffer, element.packed, at);
+                for (&(offset, kind), &last) in leaves.iter().zip(&element.held.leaves) {
                     let bytes = number(b, offset);
                     let leaf = byte_offset(b, place, bytes);
                     let known = b.load(Width::Word, leaf, Offset::Words(0));
-                    self.claims.release(b, kind, known);
+                    self.claims.release(b, kind, known, last);
                 }
                 b.yield_(&[buffer]);
             },
@@ -361,12 +416,12 @@ impl Library {
     pub(super) fn replace_unique(
         &self,
         b: &mut Builder<'_>,
-        element: &Packed,
+        element: Element<'_>,
         BufferSlice { buffer, start, .. }: BufferSlice,
         index: ValueId,
     ) -> [ValueId; 3] {
         let at = b.binary(Binary::Add, start, index);
-        let written = self.element(b, buffer, element, at);
+        let written = self.element(b, buffer, element.packed, at);
         [buffer, start, written]
     }
 
@@ -377,7 +432,7 @@ impl Library {
     pub(super) fn own(
         &self,
         b: &mut Builder<'_>,
-        element: &Packed,
+        element: Element<'_>,
         BufferSlice { buffer, start, len }: BufferSlice,
     ) -> [ValueId; 2] {
         let own = self.routines[&(Growth::Replace, key(element))];
@@ -409,7 +464,7 @@ impl Library {
     pub(super) fn own_to_append(
         &self,
         b: &mut Builder<'_>,
-        element: &Packed,
+        element: Element<'_>,
         BufferSlice { buffer, start, len }: BufferSlice,
     ) -> [ValueId; 2] {
         let after = self.routines[&(Growth::Extend, key(element))];
@@ -441,7 +496,7 @@ impl Library {
     pub(super) fn prepend(
         &self,
         b: &mut Builder<'_>,
-        element: &Packed,
+        element: Element<'_>,
         BufferSlice { buffer, start, len }: BufferSlice,
         BufferSlice {
             buffer: from,
@@ -456,14 +511,14 @@ impl Library {
             turned,
             &[A, W],
             |b| {
-                if self.copied_width(element).is_some() {
-                    self.turn(b, element, from_run);
+                if self.copied_width(element.packed).is_some() {
+                    self.turn(b, element.packed, from_run);
                 } else {
-                    let first = self.element(b, from, element, from_start);
-                    let stride = number(b, element.size);
+                    let first = self.element(b, from, element.packed, from_start);
+                    let stride = number(b, element.packed.size);
                     b.call(copies.reverse, &[first, count, stride]);
                 }
-                b.call(self.release, &[buffer]);
+                b.call(element.held.buffer, &[buffer]);
                 b.yield_(&[from, from_start]);
             },
             |b| {
@@ -479,7 +534,7 @@ impl Library {
     pub(super) fn prepend_copied(
         &self,
         b: &mut Builder<'_>,
-        element: &Packed,
+        element: Element<'_>,
         BufferSlice { buffer, start, len }: BufferSlice,
         BufferSlice {
             buffer: from,
@@ -497,28 +552,27 @@ impl Library {
             room,
             count,
         );
-        let into = self.element(b, room, element, front);
+        let into = self.element(b, room, element.packed, front);
         let one = number(b, 1);
         let past = b.binary(Binary::Add, from_start, count);
         let last = b.binary(Binary::Sub, past, one);
-        let last = self.element(b, from, element, last);
-        if let Some(width) = self.copied_width(element) {
+        let last = self.element(b, from, element.packed, last);
+        if let Some(width) = self.copied_width(element.packed) {
             copy_run(
                 b,
                 width,
-                element.size,
+                element.packed.size,
                 BufferMove::new(last, count, into),
                 CopyOrder::Reverse,
             );
         } else {
-            let stride = number(b, element.size);
+            let stride = number(b, element.packed.size);
             b.call(copies.copy_reversed, &[last, into, count, stride]);
-            if Header::of(element) == Header::Described {
-                let descriptor = b.load(Width::Word, room, Offset::Words(DESCRIPTOR));
-                b.call(self.runtime.claiming, &[into, count, descriptor]);
+            if let Some(walkers) = self.walkers.get(&key(element)) {
+                b.call(walkers.claim, &[into, count]);
             }
         }
-        b.call(self.release, &[from]);
+        b.call(element.held.buffer, &[from]);
         [room, front]
     }
 
@@ -543,7 +597,7 @@ impl Library {
     pub(super) fn prepend_fresh(
         &self,
         b: &mut Builder<'_>,
-        element: &Packed,
+        element: Element<'_>,
         BufferSlice { buffer, start, len }: BufferSlice,
         BufferSlice {
             start: from_start,
@@ -552,44 +606,43 @@ impl Library {
         }: BufferSlice,
     ) -> [ValueId; 2] {
         let width = self
-            .copied_width(element)
+            .copied_width(element.packed)
             .expect("a fresh buffer is filled here only for an element copied here");
         let total = b.binary(Binary::Add, len, count);
-        let room = room_for(b, total, element);
-        let Destination {
-            fresh, capacity, ..
-        } = self.runtime.destination(
+        let room = room_for(b, total, element.packed);
+        let Destination { fresh, capacity } = self.runtime.destination(
             b,
             room,
             ElementLayout {
                 element,
-                descriptor: None,
+                walkers: None,
             },
         );
         let front = b.binary(Binary::Sub, capacity, total);
         let one = number(b, 1);
         let past = b.binary(Binary::Add, from_start, count);
         let last = b.binary(Binary::Sub, past, one);
-        let last = self.element(b, buffer, element, last);
-        let into = self.element(b, fresh, element, front);
+        let last = self.element(b, buffer, element.packed, last);
+        let into = self.element(b, fresh, element.packed, front);
         copy_run(
             b,
             width,
-            element.size,
+            element.packed.size,
             BufferMove::new(last, count, into),
             CopyOrder::Reverse,
         );
-        let rest = self.element(b, buffer, element, start);
+        let rest = self.element(b, buffer, element.packed, start);
         let after = b.binary(Binary::Add, front, count);
-        let after = self.element(b, fresh, element, after);
+        let after = self.element(b, fresh, element.packed, after);
         copy_run(
             b,
             width,
-            element.size,
+            element.packed.size,
             BufferMove::new(rest, len, after),
             CopyOrder::Forward,
         );
-        self.claims.release(b, BUFFER, buffer);
+        let last = element.held.last();
+        self.claims.release(b, super::packing::BUFFER, buffer, last);
         [fresh, front]
     }
 
@@ -680,7 +733,7 @@ impl Library {
     pub(super) fn extend(
         &self,
         b: &mut Builder<'_>,
-        element: &Packed,
+        element: Element<'_>,
         first: BufferSlice,
         then: BufferSlice,
         join: JoinBuffer,
@@ -713,7 +766,7 @@ impl Library {
     fn extended(
         &self,
         b: &mut Builder<'_>,
-        element: &Packed,
+        element: Element<'_>,
         BufferSlice {
             buffer: first,
             start: first_start,
@@ -732,7 +785,7 @@ impl Library {
             no_first,
             &[A, W],
             |b| {
-                b.call(self.release, &[first]);
+                b.call(element.held.buffer, &[first]);
                 b.yield_(&[then, then_start]);
             },
             |b| {
@@ -741,7 +794,7 @@ impl Library {
                     no_then,
                     &[A, W],
                     |b| {
-                        b.call(self.release, &[then]);
+                        b.call(element.held.buffer, &[then]);
                         b.yield_(&[first, first_start]);
                     },
                     |b| {
@@ -772,12 +825,12 @@ impl Library {
     pub(super) fn after(
         &self,
         b: &mut Builder<'_>,
-        element: &Packed,
+        element: Element<'_>,
         sequence: BufferSlice,
     ) -> [ValueId; 3] {
         let after = self.routines[&(Growth::Extend, key(element))];
         let one = number(b, 1);
-        let [room, front] = if element.managed().next().is_some() {
+        let [room, front] = if element.packed.managed().next().is_some() {
             let room = b.call_one(after, &[sequence.buffer, sequence.start, sequence.len, one]);
             [room, kept_start(b, sequence.buffer, room, sequence.start)]
         } else {
@@ -789,7 +842,7 @@ impl Library {
             in_place_or_after(b, Growing { after, one }, sequence, both)
         };
         let end = b.binary(Binary::Add, front, sequence.len);
-        let into = self.element(b, room, element, end);
+        let into = self.element(b, room, element.packed, end);
         [room, front, into]
     }
 
@@ -798,7 +851,7 @@ impl Library {
     pub(super) fn after_unique(
         &self,
         b: &mut Builder<'_>,
-        element: &Packed,
+        element: Element<'_>,
         sequence: BufferSlice,
     ) -> [ValueId; 3] {
         let after = self.routines[&(Growth::Extend, key(element))];
@@ -806,7 +859,7 @@ impl Library {
         let room = has_room_after(b, sequence);
         let [room, front] = in_place_or_after(b, Growing { after, one }, sequence, room);
         let end = b.binary(Binary::Add, front, sequence.len);
-        let into = self.element(b, room, element, end);
+        let into = self.element(b, room, element.packed, end);
         [room, front, into]
     }
 
@@ -822,7 +875,7 @@ impl Library {
     pub(super) fn reserved(
         &self,
         b: &mut Builder<'_>,
-        element: &Packed,
+        element: Element<'_>,
         BufferSlice { buffer, start, len }: BufferSlice,
         count: ValueId,
         end: super::reserved::End,
@@ -873,7 +926,7 @@ impl Library {
     fn joined(
         &self,
         b: &mut Builder<'_>,
-        element: &Packed,
+        element: Element<'_>,
         BufferSlice {
             buffer: first,
             start: first_start,
@@ -889,10 +942,10 @@ impl Library {
         let room = b.call_one(after, &[first, first_start, first_len, then_len]);
         let start = kept_start(b, first, room, first_start);
         let end = b.binary(Binary::Add, start, first_len);
-        let into = self.element(b, room, element, end);
-        let from = self.element(b, then, element, then_start);
-        self.copy(b, element, BufferMove::new(from, then_len, into), room);
-        b.call(self.release, &[then]);
+        let into = self.element(b, room, element.packed, end);
+        let from = self.element(b, then, element.packed, then_start);
+        self.copy(b, element, BufferMove::new(from, then_len, into));
+        b.call(element.held.buffer, &[then]);
         [room, start]
     }
 
@@ -909,7 +962,7 @@ impl Library {
     fn joined_run(
         &self,
         b: &mut Builder<'_>,
-        element: &Packed,
+        element: Element<'_>,
         BufferSlice {
             buffer: first,
             start: first_start,
@@ -927,11 +980,16 @@ impl Library {
             BufferSlice::new(first, first_start, first_len),
             BufferSlice::new(then, then_start, then_len),
         );
-        self.release_where(b, inside, ClaimRelease::WhenTrue, then);
+        Self::release_where(
+            b,
+            inside,
+            ClaimRelease::WhenTrue,
+            (element.held.buffer, then),
+        );
         let room = b.call_one(after, &[first, first_start, first_len, then_len]);
         let start = kept_start(b, first, room, first_start);
         let end = b.binary(Binary::Add, start, first_len);
-        let into = self.element(b, room, element, end);
+        let into = self.element(b, room, element.packed, end);
         let source = b.if_(
             inside,
             &[A, W],
@@ -942,22 +1000,26 @@ impl Library {
             },
             |b| b.yield_(&[then, then_start]),
         );
-        let from = self.element(b, source[0], element, source[1]);
-        self.copy(b, element, BufferMove::new(from, then_len, into), room);
-        self.release_where(b, inside, ClaimRelease::WhenFalse, then);
+        let from = self.element(b, source[0], element.packed, source[1]);
+        self.copy(b, element, BufferMove::new(from, then_len, into));
+        Self::release_where(
+            b,
+            inside,
+            ClaimRelease::WhenFalse,
+            (element.held.buffer, then),
+        );
         [room, start]
     }
 
-    /// Give up `buffer`'s claim where `condition` is `yes`.
+    /// Give up `buffer`'s claim, by `release`, where `condition` is `yes`.
     fn release_where(
-        &self,
         b: &mut Builder<'_>,
         condition: ValueId,
         release_on: ClaimRelease,
-        buffer: ValueId,
+        (release, buffer): (FunctionId, ValueId),
     ) {
         let release = |b: &mut Builder<'_>| {
-            b.call(self.release, &[buffer]);
+            b.call(release, &[buffer]);
             b.yield_(&[]);
         };
         match release_on {
@@ -974,7 +1036,7 @@ impl Library {
     fn joined_either(
         &self,
         b: &mut Builder<'_>,
-        element: &Packed,
+        element: Element<'_>,
         first: BufferSlice,
         then: BufferSlice,
     ) -> [ValueId; 2] {
@@ -983,7 +1045,7 @@ impl Library {
         let first_alone = b.compare(Relation::Equal, refs, one);
         let end = b.binary(Binary::Add, first.start, first.len);
         let after = b.both(first_alone, |b| {
-            let capacity = Header::of(element).capacity(b, first.buffer, self.word_bits);
+            let capacity = Header::of(element.packed).capacity(b, first.buffer, self.word_bits);
             let past = b.binary(Binary::Add, end, then.len);
             let short = b.compare(Relation::Less, capacity, past);
             b.binary(Binary::Sub, one, short)
@@ -993,16 +1055,16 @@ impl Library {
             &[A, W],
             |b| {
                 // Slots holding claims are claimed by the extending routine.
-                if element.managed().next().is_some() {
+                if element.packed.managed().next().is_some() {
                     let joined = self.joined(b, element, first, then);
                     b.yield_(&joined);
                     return;
                 }
-                let into = self.element(b, first.buffer, element, end);
-                let from = self.element(b, then.buffer, element, then.start);
+                let into = self.element(b, first.buffer, element.packed, end);
+                let from = self.element(b, then.buffer, element.packed, then.start);
                 let moved = BufferMove::new(from, then.len, into);
-                self.copy(b, element, moved, first.buffer);
-                b.call(self.release, &[then.buffer]);
+                self.copy(b, element, moved);
+                b.call(element.held.buffer, &[then.buffer]);
                 b.yield_(&[first.buffer, first.start]);
             },
             |b| {
@@ -1019,7 +1081,7 @@ impl Library {
     fn joined_elsewhere(
         &self,
         b: &mut Builder<'_>,
-        element: &Packed,
+        element: Element<'_>,
         first: BufferSlice,
         then: BufferSlice,
     ) -> [ValueId; 2] {
@@ -1055,7 +1117,7 @@ impl Library {
     fn joined_before(
         &self,
         b: &mut Builder<'_>,
-        element: &Packed,
+        element: Element<'_>,
         BufferSlice {
             buffer: first,
             start: first_start,
@@ -1076,55 +1138,52 @@ impl Library {
             room,
             first_len,
         );
-        let into = self.element(b, room, element, front);
-        let from = self.element(b, first, element, first_start);
-        self.copy(b, element, BufferMove::new(from, first_len, into), room);
-        b.call(self.release, &[first]);
+        let into = self.element(b, room, element.packed, front);
+        let from = self.element(b, first, element.packed, first_start);
+        self.copy(b, element, BufferMove::new(from, first_len, into));
+        b.call(element.held.buffer, &[first]);
         [room, front]
     }
 
-    /// Copy `count` elements to `to`, which lies in `room`, a buffer nothing
-    /// else holds, taking another claim to what each holds.
+    /// Copy `count` elements to `to`, in a buffer nothing else holds, taking
+    /// another claim to what each holds.
     fn copy(
         &self,
         b: &mut Builder<'_>,
-        element: &Packed,
+        element: Element<'_>,
         BufferMove { from, count, to }: BufferMove,
-        room: ValueId,
     ) {
-        if Header::of(element) == Header::Described {
-            let copies = self.copies.expect("growing by a sequence copies one");
-            b.call(copies.copy, &[from, to, count, room]);
-        } else {
-            let stride = number(b, element.size);
-            let bytes = b.binary(Binary::Mul, count, stride);
-            b.call(self.moving, &[from, to, bytes]);
+        let stride = number(b, element.packed.size);
+        let bytes = b.binary(Binary::Mul, count, stride);
+        b.call(self.moving, &[from, to, bytes]);
+        if let Some(walkers) = self.walkers.get(&key(element)) {
+            b.call(walkers.claim, &[to, count]);
         }
     }
 
     pub(super) fn move_within(
         &self,
         b: &mut Builder<'_>,
-        element: &Packed,
+        element: Element<'_>,
         sequence: BufferSlice,
         BufferMove { from, count, to }: BufferMove,
     ) -> [ValueId; 2] {
         let [owned, front] = self.own(b, element, sequence);
         let read = b.binary(Binary::Add, front, from);
-        let read = self.element(b, owned, element, read);
+        let read = self.element(b, owned, element.packed, read);
         let written = b.binary(Binary::Add, front, to);
-        let written = self.element(b, owned, element, written);
-        if let Some(width) = self.copied_width(element) {
+        let written = self.element(b, owned, element.packed, written);
+        if let Some(width) = self.copied_width(element.packed) {
             copy_run(
                 b,
                 width,
-                element.size,
+                element.packed.size,
                 BufferMove::new(read, count, written),
                 CopyOrder::Forward,
             );
             return [owned, front];
         }
-        let stride = number(b, element.size);
+        let stride = number(b, element.packed.size);
         let bytes = b.binary(Binary::Mul, count, stride);
         b.call(self.moving, &[read, written, bytes]);
         [owned, front]
@@ -1137,7 +1196,7 @@ impl Library {
     fn started(
         &self,
         b: &mut Builder<'_>,
-        element: &Packed,
+        element: Element<'_>,
         BufferSlice { buffer, start, len }: BufferSlice,
         room: ValueId,
         added: ValueId,
@@ -1153,7 +1212,7 @@ impl Library {
                 b.yield_(&[front]);
             },
             |b| {
-                let capacity = Header::of(element).capacity(b, room, self.word_bits);
+                let capacity = Header::of(element.packed).capacity(b, room, self.word_bits);
                 let longer = b.binary(Binary::Add, len, added);
                 let front = b.binary(Binary::Sub, capacity, longer);
                 b.yield_(&[front]);
@@ -1256,46 +1315,158 @@ fn kept_start(b: &mut Builder<'_>, buffer: ValueId, room: ValueId, start: ValueI
     )[0]
 }
 
-/// Declare the release routine, so cells and buffers can release one
-/// another before either is defined.
-pub(super) fn declare(program: &mut Program) -> FunctionId {
-    program.declare("seq.release", &[A], &[])
+/// What a program's buffers hold, and what gives each object up.
+#[derive(Clone, Copy)]
+pub(super) struct Objects<'a> {
+    pub families: &'a Families,
+    pub releases: &'a Releases,
+    pub packed: &'a [Packed],
 }
 
-/// Define the release routine and one reservation per element layout.
-/// `claims` gives up what an element holds.
+impl Objects<'_> {
+    /// The shapes of the elements holding claims written to the buffers
+    /// of `family`, in the order that numbers their variants.
+    fn claimed(self, family: Family) -> impl Iterator<Item = ShapeId> {
+        self.families
+            .elements(family)
+            .filter(move |shape| self.holds_claims(*shape))
+    }
+
+    fn holds_claims(self, shape: ShapeId) -> bool {
+        self.packed[shape.index()].managed().next().is_some()
+    }
+
+    fn held(self, family: Family, shape: ShapeId) -> Held {
+        let several = self.claimed(family).nth(1).is_some();
+        let variant = self
+            .claimed(family)
+            .position(|claimed| claimed == shape)
+            .filter(|_| several)
+            .map(|at| u64::try_from(at).expect("a variant fits a word"));
+        let leaves = self.packed[shape.index()]
+            .leaves
+            .iter()
+            .enumerate()
+            .filter(|(_, leaf)| leaf.kind != super::packing::SCALAR)
+            .map(|(index, _)| {
+                let index = u32::try_from(index).expect("a leaf index fits 32 bits");
+                self.releases.of(self.families.child(family, shape, index))
+            })
+            .collect();
+        // A buffer known to hold elements holding nothing is given up as
+        // its block, whatever else its family's buffers hold.
+        let family = self.holds_claims(shape).then_some(family);
+        Held {
+            buffer: self.releases.of(family).routine,
+            leaves,
+            variant,
+        }
+    }
+}
+
+/// What gives up each family's buffers and what their elements hold, by
+/// family and the shape of the elements.
+type HeldElements = BTreeMap<(Family, ShapeId), Held>;
+
+impl<'a> Objects<'a> {
+    fn held_elements(self) -> HeldElements {
+        let families = self.families;
+        families
+            .all()
+            .flat_map(|family| families.elements(family).map(move |shape| (family, shape)))
+            .map(|(family, shape)| ((family, shape), self.held(family, shape)))
+            .collect()
+    }
+
+    fn element(self, held: &'a HeldElements, family: Family, shape: ShapeId) -> Element<'a> {
+        Element {
+            packed: &self.packed[shape.index()],
+            held: &held[&(family, shape)],
+        }
+    }
+}
+
+/// The routines walking the claims of each layout of element that holds
+/// any.
+fn define_all_walkers(
+    program: &mut Program,
+    runtime: Runtime,
+    objects: Objects<'_>,
+    held: &HeldElements,
+) -> BTreeMap<Key, Walkers> {
+    let mut walkers = BTreeMap::new();
+    let mut takers = BTreeMap::new();
+    for &(family, shape) in held.keys() {
+        let element = objects.element(held, family, shape);
+        if !objects.holds_claims(shape) || walkers.contains_key(&key(element)) {
+            continue;
+        }
+        let n = takers.len();
+        let takers = *takers
+            .entry(element.taken())
+            .or_insert_with(|| define_takers(program, runtime, element, n));
+        let defined = define_walkers(program, runtime, element, (walkers.len(), takers));
+        walkers.insert(key(element), defined);
+    }
+    walkers
+}
+
+/// Define each routine `objects` declares to give up buffers.
+fn define_releases(
+    program: &mut Program,
+    runtime: Runtime,
+    objects: Objects<'_>,
+    (held, walkers): (&HeldElements, &BTreeMap<Key, Walkers>),
+) {
+    for &(release, family) in objects.releases.buffers() {
+        let elements: Vec<(Option<u64>, Walkers)> = objects
+            .claimed(family)
+            .map(|shape| {
+                let element = objects.element(held, family, shape);
+                (element.held.variant, walkers[&key(element)])
+            })
+            .collect();
+        let scalars = objects
+            .families
+            .elements(family)
+            .any(|shape| !objects.holds_claims(shape));
+        define_release(program, runtime, release, (&elements, scalars));
+    }
+}
+
+/// Define the routines that give up buffers, which `objects` declares, and
+/// those that grow the sequences `needed` names: each a way of growing, the
+/// family of the buffer and the shape of its elements.
 pub(super) fn append(
     program: &mut Program,
-    release: FunctionId,
     naturals: &NaturalLibrary,
     claims: Claims,
-    needed: Vec<(Growth, Packed, Option<DataId>)>,
+    objects: Objects<'_>,
+    needed: &[(Growth, Family, ShapeId)],
     config: super::natural::Config,
 ) -> Library {
     let word_bits = config.word_bits;
     let runtime = Runtime {
-        claims: Claims {
-            buffers: Some(release),
-            ..claims
-        },
-        release,
+        claims,
         block: naturals.release,
         allocate: naturals.require(Helper::Allocate),
-        extend: extend_where_appended(program, naturals, &needed),
+        extend: extend_where_appended(program, naturals, needed),
         small: (config.heap.is_requested() && word_bits == 64)
             .then(|| scalar_workspace(program, naturals.require(Helper::Allocate))),
         moving: define_move(program, word_bits, config.word_access),
-        giving: program.declare("seq.give", &[A, W, W, W], &[]),
-        claiming: program.declare("seq.claim", &[A, W, W], &[]),
-        carrying: program.declare("seq.carry", &[A, W, A, W], &[]),
-        staling: program.declare("seq.stale", &[A, W, W], &[]),
+        word_bits,
     };
-    define_release(program, runtime);
-    define_claims(program, runtime);
-    let growths = define_growths(program, runtime, needed);
-    let joins = growths.joins;
+    let held = objects.held_elements();
+    let walkers = define_all_walkers(program, runtime, objects, &held);
+    define_releases(program, runtime, objects, (&held, &walkers));
+    let elements: Vec<(Growth, Element<'_>)> = needed
+        .iter()
+        .map(|&(growth, family, shape)| (growth, objects.element(&held, family, shape)))
+        .collect();
+    let growths = define_growths(program, runtime, &walkers, &elements);
     let mut library = Library {
-        release,
+        held: BTreeMap::new(),
+        walkers,
         copies: copies_needed(program, runtime, &growths.routines),
         routines: growths.routines,
         grows: growths.grows,
@@ -1305,7 +1476,12 @@ pub(super) fn append(
         giving: SmallPaths::from_config(config),
         runtime,
     };
-    define_joins(program, &mut library, &joins);
+    for (n, &element) in growths.joins.iter().enumerate() {
+        let id = define_join(program, &library, element, n);
+        library.routines.insert((Growth::Join, key(element)), id);
+    }
+    drop(elements);
+    library.held = held;
     library
 }
 
@@ -1313,7 +1489,7 @@ pub(super) fn append(
 fn extend_where_appended(
     program: &mut Program,
     naturals: &NaturalLibrary,
-    needed: &[(Growth, Packed, Option<DataId>)],
+    needed: &[(Growth, Family, ShapeId)],
 ) -> Option<FunctionId> {
     needed
         .iter()
@@ -1322,37 +1498,38 @@ fn extend_where_appended(
         .flatten()
 }
 
-struct GrowthRoutines {
+struct GrowthRoutines<'a> {
     routines: BTreeMap<(Growth, Key), FunctionId>,
     grows: BTreeMap<(Placed, Key), FunctionId>,
-    joins: Vec<Packed>,
+    joins: Vec<Element<'a>>,
 }
 
-fn define_growths(
+fn define_growths<'a>(
     program: &mut Program,
     runtime: Runtime,
-    needed: impl IntoIterator<Item = (Growth, Packed, Option<DataId>)>,
-) -> GrowthRoutines {
+    walkers: &BTreeMap<Key, Walkers>,
+    needed: &[(Growth, Element<'a>)],
+) -> GrowthRoutines<'a> {
     let mut routines = BTreeMap::new();
     let mut grows = BTreeMap::new();
-    let mut joins: Vec<Packed> = Vec::new();
-    for (growth, element, descriptor) in needed {
+    let mut joins: Vec<Element<'a>> = Vec::new();
+    for &(growth, element) in needed {
         let growths: &[Growth] = if growth == Growth::Join {
-            if !joins.iter().any(|joined| key(joined) == key(&element)) {
-                joins.push(element.clone());
+            if !joins.iter().any(|&joined| key(joined) == key(element)) {
+                joins.push(element);
             }
             &[Growth::Extend, Growth::Prepend]
         } else {
             &[growth]
         };
         for &growth in growths {
-            let key = (growth, key(&element));
+            let key = (growth, key(element));
             if routines.contains_key(&key) {
                 continue;
             }
             let layout = ElementLayout {
-                element: &element,
-                descriptor,
+                element,
+                walkers: walkers.get(&key.1).copied(),
             };
             let n = routines.len();
             let grow = *grows
@@ -1390,17 +1567,20 @@ fn copies_needed(
 }
 
 /// The join can prepend to the second buffer when it is cheaper to reuse it.
-fn define_joins(program: &mut Program, library: &mut Library, joins: &[Packed]) {
-    for (n, element) in joins.iter().enumerate() {
-        let id = program.declare(&format!("seq.join.{n}"), &[A, W, W, A, W, W], &[A, W]);
-        program.define(id, |b, args| {
-            let first = BufferSlice::new(args[0], args[1], args[2]);
-            let then = BufferSlice::new(args[3], args[4], args[5]);
-            let joined = library.extended(b, element, first, then, Joining::Either);
-            b.ret(&joined);
-        });
-        library.routines.insert((Growth::Join, key(element)), id);
-    }
+fn define_join(
+    program: &mut Program,
+    library: &Library,
+    element: Element<'_>,
+    n: usize,
+) -> FunctionId {
+    let id = program.declare(&format!("seq.join.{n}"), &[A, W, W, A, W, W], &[A, W]);
+    program.define(id, |b, args| {
+        let first = BufferSlice::new(args[0], args[1], args[2]);
+        let then = BufferSlice::new(args[3], args[4], args[5]);
+        let joined = library.extended(b, element, first, then, Joining::Either);
+        b.ret(&joined);
+    });
+    id
 }
 
 fn declare_grow(
@@ -1431,12 +1611,12 @@ fn define_growth(
     match growth {
         Growth::Push => {
             let id = program.declare(&format!("seq.reserve.{n}"), &[A, W, W], &[A]);
-            define_reserve(program, id, layout, runtime, grow);
+            define_reserve(program, id, layout, grow);
             id
         }
         Growth::Prepend => {
             let id = program.declare(&format!("seq.room.{n}"), &[A, W, W, W], &[A]);
-            define_room(program, id, layout, runtime, grow);
+            define_room(program, id, layout, grow);
             id
         }
         Growth::Extend => {

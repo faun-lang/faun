@@ -152,3 +152,25 @@ fn deep_chain_is_given_up_in_no_stack() {
     assert_eq!(ran.status, Some(0), "{}", ran.stderr);
     assert_eq!(ran.stdout.trim(), "999999");
 }
+
+/// A list of strings is given up by a routine that knows an element is
+/// three words holding one buffer: it loops over the elements and over
+/// nothing else, where a descriptor's claims were a loop inside it.
+#[test]
+fn buffer_release_walks_no_descriptor() {
+    let emitted = Emitted::of(
+        Stage::Target,
+        "
+        built : Nat -> List(Str)
+        built(n) -> List.range(n).fold([], |words, i| words.append(i.to_str()))
+
+        main!(host) -> (
+          words = built(host.args.len() + 3)
+          host.exit!(U8.wrap(words.len()))
+        )
+        ",
+    );
+    let give = emitted.function("seq.give.0");
+    assert_eq!(give.count("loop "), 1, "{give:?}");
+    assert_eq!(give.count("Mul "), 1, "{give:?}");
+}

@@ -96,10 +96,10 @@ fn numbers_the_shapes_one_tag_is_built_of() {
     assert_eq!(families.greatest_variant(), 1);
 }
 
-/// Cells of two types each in a list of their own are given up by one
-/// routine, as a buffer's descriptor serves every buffer of its shape.
+/// Cells of two types each in a list of their own stay apart, and each
+/// list's family says what it holds.
 #[test]
-fn joins_every_cell_a_buffer_holds() {
+fn lists_of_two_types_keep_their_cells_apart() {
     let (source, [expr, named, _]) = two_trees(|b, trees| {
         let element = b.shape(&[Class::Cell(CELLS)]);
         let zero = b.constant(Class::Word, 0);
@@ -112,7 +112,5 @@ fn joins_every_cell_a_buffer_holds() {
         first
     });
     let families = Families::of(&source, &|_| false);
-    let held = families.held().expect("a list holds cells");
-    assert_eq!(families.of_value(expr), held);
-    assert_eq!(families.of_value(named), held);
+    assert_ne!(families.of_value(expr), families.of_value(named));
 }
