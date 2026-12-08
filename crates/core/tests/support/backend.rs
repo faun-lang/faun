@@ -22,6 +22,8 @@ mod corpus;
 mod examples;
 #[path = "backend/execution.rs"]
 mod execution;
+#[path = "backend/tail_calls.rs"]
+mod tail_calls;
 
 #[path = "expressions.rs"]
 mod expressions;
