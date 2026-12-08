@@ -1127,17 +1127,8 @@ fn expression(
         }
         ExprKind::If { condition, yes, no } => {
             expression(tree, condition, source, Placement::Inner)?;
-            for result in [yes, no] {
-                let error = || {
-                    SyntaxError::new(
-                        tree[result].span,
-                        "this `if` cannot return early from inside an expression",
-                    )
-                    .help("bind the result of the `if` on its own line, and use its name here")
-                };
-                result_expressions(tree, result, source, whole, error)?;
-            }
-            Ok(())
+            expression(tree, yes, source, whole)?;
+            expression(tree, no, source, whole)
         }
         ExprKind::Return(_) => Err(SyntaxError::new(span, "this `return` needs a condition")
             .help("return early on a line of its own: `if condition return …`")),

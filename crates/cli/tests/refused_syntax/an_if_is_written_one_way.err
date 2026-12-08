@@ -46,6 +46,14 @@ error: this `if` needs parentheses
    |
    = help: group it: `return (if a then b else c)`
 
+error: this early return cannot have an `else`
+  --> an_if_is_written_one_way.fn:26:3
+   |
+26 |   else return 2
+   |   ^^^^
+   |
+   = help: remove the `else`: the lines below run where the condition is false
+
 error: this condition needs `then`, not `return`
   --> an_if_is_written_one_way.fn:29:30
    |
@@ -101,6 +109,7 @@ error: this `if` needs an `else`
    |       ^^
    |
    = help: write the value for a false condition: `if a then b else c`
+   = help: to return early, write `if condition return …` on a line above this `if`
 
 error: this condition is after the clause's result
   --> an_if_is_written_one_way.fn:65:3

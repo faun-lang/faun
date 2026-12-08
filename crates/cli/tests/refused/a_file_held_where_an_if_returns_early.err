@@ -1,10 +1,9 @@
 error: `program!` does not consume or return the `File` from `Files.open!` on every path
-  --> a_file_held_where_an_if_returns_early.fn:8:10
-   |
-8  |   file = files.open!("a.txt", Read)?
-   |          ^^^^^^^^^^^^^^^^^^^^^^^^^^ this `File` is created here
-...
-10 |     if skip return Ok(0)
-   |             ------------ not consumed before `program!` returns
-   |
-   = help: consume it, as `close!` does, or return it
+ --> a_file_held_where_an_if_returns_early.fn:8:10
+  |
+8 |   file = files.open!("a.txt", Read)?
+  |          ^^^^^^^^^^^^^^^^^^^^^^^^^^ this `File` is created here
+9 |   if skip return Ok(0)
+  |           ------------ not consumed before `program!` returns
+  |
+  = help: consume it, as `close!` does, or return it

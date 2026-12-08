@@ -8,9 +8,9 @@
    lexer decides what adjacency means, so the grammar never sees a space:
      NEWLINE     the end of a line of items or of a block; a line beginning
                  `if` continues the line before where items are written, as
-                 a guard, and in a block where that line has an `if` with no
-                 `else` yet, as its next condition; any other line of a
-                 block beginning `if` begins an `if`
+                 a guard, and in a block where that line has an `if` with
+                 neither `else` nor `return` yet, as its next condition; any
+                 other line of a block beginning `if` begins an `if`
      CALL_PAREN  `(` straight after an operand: a call's, or a type's
    and `.`, `..`, `.*` and `?` are written against what they join. A prefix
    `-` or `!`, a rest's `*`, or a pattern's `==`, touches what it takes, and
@@ -44,19 +44,17 @@ after-type        = "=" ( constraints | type )
 (* A clause's body, or its guards. In a file and a method block a line
    beginning `if` goes on with the line before, so guards may stand below
    the head. *)
-clause            = "->" expr
-                  | condition "then" plain { condition "then" plain } [ "else" plain ] ;
+clause            = "->" expr | guards [ otherwise ] ;
 
 (* Conditions are written alike for a value, a clause and an arm: each with
    its result, tried in order, and `else` before what is left. An `if` is
    neither a condition nor a result without parentheses, so each `if` after
    the first belongs to the same choice. A value needs its `else`; a clause
-   or an arm without one continues with the next. *)
+   or an arm without one continues with the next. A result is never a
+   `return`: that is a block's line, or an arm's whole result. *)
 condition         = "if" plain ;
-result            = "then" plain | leave ;
-otherwise         = "else" ( plain | leave ) ;
-guards            = condition result { condition result } ;
-choice            = guards otherwise ;
+guards            = condition "then" plain { condition "then" plain } ;
+otherwise         = "else" plain ;
 
 directive         = "package" "{" [ header-fields ] "}"
                   | "import" NAME { "." NAME } [ "{" [ exposures ] "}" ]
@@ -108,7 +106,7 @@ field-types       = NAME ":" type [ "," [ field-types ] ]
    tested again or compared, which this grammar does not say. *)
 (* An `if` takes everything after its `else`, so it begins an expression
    and is no operand: `1 + (if c then a else b)`. *)
-expr              = choice
+expr              = guards otherwise
                   | plain ;
 plain             = operand ( shift operand [ comparisons [ combined ] ]
                             | { arithmetic operand } [ comparisons ] [ combined ] ) ;
@@ -160,25 +158,23 @@ exprs             = expr [ "," [ exprs ] ] ;
    `,` a tuple, `if`, `then` or a leave arms, a line's end a block's next
    line, and `)` one value grouped, where the line is one. That a tuple's
    member and an arm's pattern are values is told after parsing. *)
-parenthesized     = if-line [ "," [ exprs ] | NEWLINE lines ]
-                  | plain [ line-tail ] [ "," [ exprs ] | arm-tail | NEWLINE lines ] ;
+parenthesized     = block-line [ "," [ exprs ] | arm-tail | NEWLINE lines ] ;
 (* Arms a line apiece, which an `is` takes: `x is (P then a` … `)`. Arms no
    `is` takes are refused after parsing, and so is an arm leaving where its
    `is` is not a line's value or a body's answer. *)
 arms              = plain arm-tail ;
-arm-tail          = ( result | guards [ otherwise ] ) [ NEWLINE arms ] ;
+arm-tail          = ( "then" plain | leave | guards [ otherwise ] ) [ NEWLINE arms ] ;
 (* A block's lines: bindings, leaving lines and values. A line beginning
-   `if` is a choice, or, where a leave follows each condition and no `else`
-   follows the last, lines leaving where a condition holds and continuing
-   with the line below where none does; a choice beginning a line takes no
-   `=` and no second `else`, which `(if a then b else c) else return x` puts
-   in parentheses. A choice leaving where it is not a line's value or a
-   body's answer is refused after parsing. A block answers its last line
+   `if` is a choice, or, where a leave follows its condition, a line leaving
+   where the condition holds and continuing with the line below where it
+   does not; a choice beginning a line takes no `=` and no second `else`,
+   which `(if a then b else c) else return x` puts in parentheses. A block
+   answers its last line
    where that is a value, and `{}` where it is a binding or a leaving line;
    that is told after parsing. *)
 lines             = block-line { NEWLINE block-line } ;
-block-line        = if-line | plain [ line-tail ] ;
-if-line           = condition ( leave [ otherwise | if-line ] | "then" plain [ guards ] otherwise ) ;
+block-line        = condition ( leave | "then" plain [ guards ] otherwise )
+                  | plain [ line-tail ] ;
 (* A binding, or a line going on where its condition holds and leaving by
    its `else` where it fails. *)
 line-tail         = "=" expr | "else" leave ;

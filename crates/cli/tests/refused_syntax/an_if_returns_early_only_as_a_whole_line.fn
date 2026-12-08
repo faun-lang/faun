@@ -1,5 +1,0 @@
-argument(n) -> double(if n > 1 return 5 else 2)
-
-operand(n) -> 1 + (if n > 1 return 5 else 2)
-
-double(n) -> n * 2

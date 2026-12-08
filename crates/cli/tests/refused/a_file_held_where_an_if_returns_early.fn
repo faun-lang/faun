@@ -6,9 +6,8 @@ main!(host) -> host.exit!(0)
 program! : (Files, Bool) => Result(Nat, _)
 program!(files, skip) -> (
   file = files.open!("a.txt", Read)?
-  n =
-    if skip return Ok(0)
-    else 1
+  if skip return Ok(0)
+  n = 1
   file.close!()?
   Ok(n)
 )
