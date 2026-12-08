@@ -1,3 +1,4 @@
+use super::large::Mapped;
 use super::{
     A, Binary, Builder, DataId, FunctionId, Heap, Offset, Program, ValueId, W, Width, add, address,
     declare, eq, header, lt, number, set_length, size64, sub,
@@ -94,6 +95,7 @@ pub(super) fn counting(
     max: u64,
     classes: Option<SizeClasses>,
     sizes: SizeWord,
+    mapped: Option<Mapped>,
 ) {
     p.define(retain, |b, args| {
         let a = args[0];
@@ -115,12 +117,14 @@ pub(super) fn counting(
         b.unless(static_, |b| {
             let one = number(b, 1);
             let next = sub(b, refs, one);
-            if classes.is_some() || sizes != SizeWord::Whole {
+            if classes.is_some() || sizes != SizeWord::Whole || mapped.is_some() {
                 let nil = number(b, 0);
                 let last = eq(b, next, nil);
                 b.when(last, |b| {
-                    if let Some(classes) = classes {
-                        classes.put(b, a);
+                    match (classes, mapped) {
+                        (Some(classes), _) => classes.put(b, a, mapped),
+                        (None, Some(mapped)) => mapped.give_block(b, a, sizes),
+                        (None, None) => {}
                     }
                     sizes.free(b, a);
                 });
@@ -172,6 +176,7 @@ pub(super) fn growing(
     first_bytes: usize,
     arena: Arena,
     classes: Option<SizeClasses>,
+    mapped: Option<Mapped>,
 ) -> Allocator {
     let Arena {
         word, max, fail, ..
@@ -202,6 +207,7 @@ pub(super) fn growing(
         kept_at,
         word,
         freed: classes.and_then(|classes| classes.freed),
+        mapped,
     };
     p.kept_heap = Some(KeptHeap::new(Place::Arenas { first: heap }, arena, classes));
     let grow = p.external("grow", &[W], crate::ir::Returns::Values(&[A]));
@@ -406,6 +412,7 @@ pub(super) fn growing(
         allocate,
         search,
         rover: Some(rover),
+        mapped,
     }
     .define(p, arena, classes, found)
 }
@@ -419,6 +426,8 @@ pub(super) struct Allocator {
     pub(super) allocate: FunctionId,
     pub(super) search: Option<FunctionId>,
     pub(super) rover: Option<Rover>,
+    /// Where a large block is a mapping of its own.
+    pub(super) mapped: Option<Mapped>,
 }
 
 impl Allocator {
@@ -446,16 +455,21 @@ impl Allocator {
             allocate,
             search,
             rover,
-            ..
+            mapped,
         } = self;
         let enter = |b: &mut Builder<'_>, cap: ValueId| {
             let requested = arena.requested(b, cap);
-            if let Some(classes) = classes {
-                classes.take(b, requested, cap, |b| {
-                    if let Some(rover) = rover {
-                        rover.take_freed(b, requested, cap);
-                    }
-                });
+            let larger = |b: &mut Builder<'_>| {
+                if let Some(mapped) = mapped {
+                    mapped.take(b, requested, cap);
+                }
+                if let Some(rover) = rover {
+                    rover.take_freed(b, requested, cap);
+                }
+            };
+            match classes {
+                Some(classes) => classes.take(b, requested, cap, larger),
+                None => larger(b),
             }
             requested
         };
@@ -487,6 +501,7 @@ pub(super) struct Rover {
     kept_at: DataId,
     word: usize,
     freed: Option<Freed>,
+    mapped: Option<Mapped>,
 }
 
 /// The last block too large for a size list freed since the last search,
@@ -603,23 +618,25 @@ impl Rover {
     }
 
     /// `nat.extend(block, cap)`: make the block at `block`, whose word 0 is
-    /// its size, hold `cap` bytes, more than it does, where it lies, and
-    /// return whether it could.
-    /// It can where nothing else holds it, it ends where the search starts,
-    /// and the free block there has the room. It takes the front it needs
-    /// where that leaves at least the smallest block, which begins with its
-    /// size alone, and the whole free block otherwise; the search starts
-    /// after the block. Word 2 is the caller's to write.
+    /// its size, hold `cap` bytes, more than it does, and return where it
+    /// lies now, or zero where it could not.
+    /// A block in the heap can where nothing else holds it, it ends where
+    /// the search starts, and the free block there has the room. It takes
+    /// the front it needs where that leaves at least the smallest block,
+    /// which begins with its size alone, and the whole free block
+    /// otherwise; the search starts after the block. A mapped block moves
+    /// where its mapping cannot grow. Word 2 is the caller's to write.
     pub(super) fn extending(self, p: &mut Program) -> FunctionId {
         let f = declare(p, "nat.extend", &[A, W], &[W]);
         p.define(f, |b, args| {
             let (block, cap) = (args[0], args[1]);
             let nil = number(b, 0);
-            let after = self.free_after(b, block);
             let requested = block_size(b, cap, self.word);
-            // A request so large it wraps is smaller than the block.
-            let short = lt(b, after.size, requested);
-            b.exit_unless(short, |b| b.ret(&[nil]));
+            let size = size_held_alone(b, block);
+            if let Some(mapped) = self.mapped {
+                mapped.extend(b, block, size, requested);
+            }
+            let after = self.free_after(b, block, size, requested);
             let more = sub(b, requested, after.size);
             let room = b.load(Width::Word, after.at, Offset::Words(0));
             let short = lt(b, room, more);
@@ -647,20 +664,26 @@ impl Rover {
             let kept = b.address_of(self.kept_at);
             b.store(Width::Word, kept, Offset::Words(1), resumed);
             self.forget_freed(b);
-            let one = number(b, 1);
-            b.ret(&[one]);
+            let named = b.convert(W, block);
+            b.ret(&[named]);
         });
         f
     }
 
-    /// The free block `block` ends at, where nothing else holds `block` and
-    /// the search starts there, and otherwise a return of zero.
-    fn free_after(self, b: &mut Builder<'_>, block: ValueId) -> Start {
+    /// The free block `block`, of `size` bytes, ends at, where it is smaller
+    /// than `requested` and the search starts there, and otherwise a return
+    /// of zero.
+    fn free_after(
+        self,
+        b: &mut Builder<'_>,
+        block: ValueId,
+        size: ValueId,
+        requested: ValueId,
+    ) -> Start {
         let nil = number(b, 0);
-        let refs = b.load(Width::Word, block, Offset::Words(1));
-        let one = number(b, 1);
-        let alone = eq(b, refs, one);
-        b.exit_unless(alone, |b| b.ret(&[nil]));
+        // A request so large it wraps is smaller than the block.
+        let short = lt(b, size, requested);
+        b.exit_unless(short, |b| b.ret(&[nil]));
         let kept = b.address_of(self.kept_at);
         // The first arena, named zero, holds no blocks, and no block ends
         // within its header's bytes past address zero, so the search
@@ -668,7 +691,6 @@ impl Rover {
         let named = b.load(Width::Word, kept, Offset::Words(0));
         let arena = b.convert(A, named);
         let offset = b.load(Width::Word, kept, Offset::Words(1));
-        let size = b.load(Width::Word, block, Offset::Words(0));
         let past = address(b, block, size);
         let at = address(b, arena, offset);
         let (past, starts) = (b.convert(W, past), b.convert(W, at));
@@ -782,6 +804,19 @@ impl Rover {
     }
 }
 
+/// The size of `block`, whose word 0 is its size, after a return of zero
+/// where something else holds it.
+fn size_held_alone(b: &mut Builder<'_>, block: ValueId) -> ValueId {
+    let refs = b.load(Width::Word, block, Offset::Words(1));
+    let one = number(b, 1);
+    let alone = eq(b, refs, one);
+    b.exit_unless(alone, |b| {
+        let nil = number(b, 0);
+        b.ret(&[nil]);
+    });
+    b.load(Width::Word, block, Offset::Words(0))
+}
+
 impl Arena {
     /// What word 0 of a block in use holds.
     pub(super) fn sizes(self) -> SizeWord {
@@ -809,7 +844,7 @@ impl Arena {
 /// The size of the smallest block, in words: a header of three and a word
 /// of digits or fields. A cell that shares word 0 has a header of two, so
 /// one of a single field leaves a word unused.
-const SMALLEST_BLOCK: u64 = 4;
+pub(super) const SMALLEST_BLOCK: u64 = 4;
 
 /// The bytes of the block a request for `cap` bytes asks for, as
 /// [`block_size`] computes them while the program runs.
@@ -1019,7 +1054,7 @@ impl SizeClasses {
     /// Put the block at `block`, whose last claim is going, on its size's
     /// list, and return, where it has one. Where the heap grows, a block
     /// larger is remembered for the search to start at.
-    pub(super) fn put(self, b: &mut Builder<'_>, block: ValueId) {
+    pub(super) fn put(self, b: &mut Builder<'_>, block: ValueId, mapped: Option<Mapped>) {
         let size = b.load(Width::Word, block, Offset::Words(0));
         let size = self.sizes.size(b, size);
         let class = self.class(b, size);
@@ -1036,6 +1071,9 @@ impl SizeClasses {
             b.store(Width::Word, block, Offset::Words(1), listed);
             b.ret(&[]);
         });
+        if let Some(mapped) = mapped {
+            mapped.give(b, block, size);
+        }
         // A buffer slot outside the heap counts its size as zero, which is
         // below the lists too.
         if let Some(freed) = self.freed {
@@ -1299,9 +1337,22 @@ pub fn live_objects(
         Place::Arenas { first } => memory.arenas(u64::from(program.datum(first).start))?,
         Place::Target => return None,
     };
+    let mapped = evaluation
+        .mappings
+        .values()
+        .filter(|mapping| {
+            let count = mapping.get(kept.word..2 * kept.word).map(|bytes| {
+                let mut value = [0; 8];
+                value[..kept.word].copy_from_slice(bytes);
+                u64::from_le_bytes(value)
+            });
+            count.is_some_and(|count| kept.is_claimed(count))
+        })
+        .count();
     runs.into_iter()
         .map(|(start, end)| memory.claimed_blocks(start, end, kept))
-        .sum()
+        .sum::<Option<usize>>()
+        .map(|claimed| claimed + mapped)
 }
 
 /// The globals at the end of a run, read a word at a time.
