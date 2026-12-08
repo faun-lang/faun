@@ -79,24 +79,50 @@ fn pruning_leaves_no_unused_value() {
     assert_eq!(counted.after("final-prune", "unused-values"), 0);
 }
 
+const SQUARES: &str = r#"
+    import std {Succ}
+
+    squares : Nat -> Nat
+    squares(0) -> 0
+    squares(Succ(left)) -> left * left + squares(left)
+
+    main!(host) -> (
+      n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+      printed = host.println!("${squares(n)}")
+      host.exit!(0)
+    )
+    "#;
+
+const WORDS: &str = r#"
+    longest : List(Str) -> Nat
+    longest(words) -> words.fold(0, |most, word| if word.len() > most then word.len() else most)
+
+    main!(host) -> (
+      printed = host.println!("${longest(host.args)}")
+      host.exit!(0)
+    )
+    "#;
+
+/// What a target is given holds few values nothing reads, each a
+/// conversion a later conversion read past once pruning had run. A count
+/// above these is a pass that began leaving its work behind.
+#[test]
+fn target_is_given_pinned_unused_values() {
+    for (name, source, unused) in [
+        ("total", TOTAL, 0),
+        ("squares", SQUARES, 0),
+        ("words", WORDS, 0),
+    ] {
+        let counted = Counted::of(source);
+        assert_eq!(counted.after("final-prune", "unused-values"), 0, "{name}");
+        assert_eq!(counted.after("rotate", "unused-values"), unused, "{name}");
+    }
+}
+
 #[test]
 fn accumulating_leaves_no_unused_value() {
     // The sum's base answer is nothing to add, so the loop that carries the
     // total does not compute it.
-    let counted = Counted::of(
-        r#"
-        import std {Succ}
-
-        squares : Nat -> Nat
-        squares(0) -> 0
-        squares(Succ(left)) -> left * left + squares(left)
-
-        main!(host) -> (
-          n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
-          printed = host.println!("${squares(n)}")
-          host.exit!(0)
-        )
-        "#,
-    );
+    let counted = Counted::of(SQUARES);
     assert_eq!(counted.after("accumulate", "unused-values"), 0);
 }

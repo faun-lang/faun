@@ -62,7 +62,23 @@ pub(crate) fn optimize_watched(
     watch(names[2], &shared);
     let pruned = prune::prune(&shared);
     watch(names[3], &pruned);
+    report_unused(&pruned);
     pruned
+}
+
+/// In a build with debug assertions, say on standard error how many values
+/// pruning left that nothing reads. None is expected, so a count is a pass
+/// gone wrong, but not one that makes a program wrong: it is reported, and
+/// the tests that read standard error fail, where a panic would stop work
+/// on something else.
+fn report_unused(pruned: &Program) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let unused = super::residue::unused_values(pruned);
+    if unused != 0 {
+        eprintln!("compiler check: pruning left {unused} values that nothing reads");
+    }
 }
 
 fn scheduled(program: &Program, lowered_for: Option<u16>) -> Program {
