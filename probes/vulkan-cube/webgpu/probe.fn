@@ -1,0 +1,32 @@
+package {uses: {gpu: "../gpu-plan"}}
+
+import gpu {Buffer, DownloadSlot, Pipeline, Plan}
+
+left = Buffer.at(1)
+right = Buffer.at(2)
+result = Buffer.at(3)
+mix = Pipeline.named(4, 2)
+
+packet(inputs) -> (
+  plan = Plan.build([left,right], [], [Compute(mix, inputs, result), Draw([result]),
+    Readback(result, DownloadSlot.at(7))])?
+  Ok(plan.packet())
+)
+
+packets = (
+  a = packet([left,right])?
+  b = packet([right,left])?
+  Ok(a.concat(b))
+)
+
+main!(host) -> write!(host, packets)
+write!(host, Err(_)) -> host.exit!(1)
+write!(host, Ok(bytes)) -> (
+  written = host.stdout.write_all!(bytes)
+  done!(host, written)
+)
+done!(host, Ok(_)) -> host.exit!(0)
+done!(host, Err(_)) -> host.exit!(1)
+
+expect packet([left,right]) == Ok([3,'C',6,8,4,2,1,2,'D',8,0,'R',8,128])
+expect packet([right,left]) == Ok([3,'C',6,8,4,2,2,1,'D',8,0,'R',8,128])
