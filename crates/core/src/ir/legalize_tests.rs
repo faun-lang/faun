@@ -407,6 +407,140 @@ fn keeps_unused_call_given_a_claim() {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FieldUse {
+    Read,
+    AfterRelease,
+    AfterReuse,
+    Return,
+    StoreInList,
+}
+
+#[test]
+fn counts_cell_fields_that_need_their_own_claim() {
+    use FieldUse::{AfterRelease, AfterReuse, Read, Return, StoreInList};
+    for usage in [Read, AfterRelease, AfterReuse, Return, StoreInList] {
+        let (source, read) = read_natural_field(usage);
+        let owned = ownership::owned_parameters(&source);
+        assert_eq!(
+            ownership::taken(&owned, read),
+            [matches!(usage, AfterRelease | AfterReuse)]
+        );
+        for bits in [16, 32, 64] {
+            let config = fixed_heap(bits, 512);
+            let placed = claims::place(&source, bits, config.heap);
+            check_field_claim(&placed, read, usage);
+            let legalized = legalize(&source, config).unwrap();
+            let number = BigUint::from((1u64 << (bits - 1)) + 23);
+            let evaluation = run(
+                &legalized,
+                source.entry(),
+                std::slice::from_ref(&number),
+                bits,
+            );
+            let expected = number + u8::from(usage == AfterReuse);
+            assert_eq!(evaluation.returned().unwrap(), &[expected], "{usage:?}");
+            no_live_objects(&legalized, &evaluation, config);
+        }
+    }
+}
+
+fn check_field_claim(placed: &Program, read: FunctionId, usage: FieldUse) {
+    let body = placed.function(read).body().unwrap();
+    let (cell, field) = placed
+        .walk(body)
+        .find_map(|(op, results)| match *op {
+            Op::CellField { cell, .. } => Some((cell, results[0])),
+            _ => None,
+        })
+        .unwrap();
+    let ops = placed.ops(body);
+    let claim = ops
+        .iter()
+        .position(|op| matches!(*op, Op::Claim { value } if value == field));
+    assert_eq!(claim.is_some(), usage != FieldUse::Read, "{usage:?}");
+    if usage == FieldUse::Read {
+        assert!(ops.iter().all(|op| !matches!(op, Op::Release { .. })));
+    }
+    if matches!(usage, FieldUse::AfterRelease | FieldUse::AfterReuse) {
+        let release = ops
+            .iter()
+            .position(|op| matches!(*op, Op::Release { value } if value == cell));
+        let last_use = ops.iter().rposition(|op| {
+            placed
+                .operands(op)
+                .any(|v| v == field && !matches!(op, Op::Claim { .. } | Op::Release { .. }))
+        });
+        assert!(claim.unwrap() < release.unwrap() && release.unwrap() < last_use.unwrap());
+    }
+    let reuse = reuse::Reuse::of(placed, &|old, new| old == new, &|_| false);
+    assert_eq!(!reuse.built.is_empty(), usage == FieldUse::AfterReuse);
+}
+
+fn read_natural_field(usage: FieldUse) -> (Program, FunctionId) {
+    let (mut source, main) = test_support::program_with_params("main", &[("number", Class::Word)]);
+    let shape = source.shape(&[Class::Natural]);
+    let returns: &[_] = match usage {
+        FieldUse::Return => &[Class::Natural],
+        FieldUse::StoreInList => &[Class::Buffer(BUFFERS), Class::Word],
+        _ => &[Class::Word],
+    };
+    let param = if usage == FieldUse::AfterRelease {
+        Class::Natural
+    } else {
+        Class::Cell(CELLS)
+    };
+    let read = source.declare("read", &[param], returns);
+    source.define(read, |b, params| {
+        let cell = if usage == FieldUse::AfterRelease {
+            b.cell(CELLS, 0, shape, params)
+        } else {
+            params[0]
+        };
+        let field = b.cell_field(Class::Natural, shape, cell, 0);
+        finish_field_read(b, usage, shape, field);
+    });
+    source.define(main, |b, params| {
+        let natural = b.convert(Class::Natural, params[0]);
+        let arg = if usage == FieldUse::AfterRelease {
+            natural
+        } else {
+            b.cell(CELLS, 0, shape, &[natural])
+        };
+        let result = b.call(read, &[arg]);
+        let value = match usage {
+            FieldUse::StoreInList => {
+                b.buffer_field(Class::Natural, shape, [result[0], result[1]].into(), 0)
+            }
+            _ => result[0],
+        };
+        let word = b.convert(Class::Word, value);
+        b.ret(&[word]);
+    });
+    (source, read)
+}
+
+fn finish_field_read(b: &mut Builder<'_>, usage: FieldUse, shape: ShapeId, field: ValueId) {
+    let word = match usage {
+        FieldUse::Return => return b.ret(&[field]),
+        FieldUse::StoreInList => {
+            let empty = b.buffer_empty(BUFFERS, shape);
+            let zero = b.constant(Class::Word, 0);
+            let pair = b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &[field]);
+            return b.ret(&pair);
+        }
+        FieldUse::AfterReuse => {
+            let zero = b.constant(Class::Natural, 0);
+            let replacement = b.cell(CELLS, 1, shape, &[zero]);
+            let tag = b.cell_tag(replacement);
+            let word = b.convert(Class::Word, field);
+            b.binary(Binary::Add, word, tag)
+        }
+        _ => b.convert(Class::Word, field),
+    };
+    b.ret(&[word]);
+}
+
 /// A loop that only reads a buffer borrows it, so the buffer is not made
 /// one nothing else holds on entry: that would take a claim the loop does
 /// not have, leaving the copy claimed and the buffer, which a cell also

@@ -247,7 +247,13 @@ impl Unclaimed {
     fn region(&mut self, source: &Program, borrows: &Borrows, region: RegionId) {
         for (op, results) in source.walk(region) {
             match *op {
-                Op::CellField { cell: holder, .. } | Op::BufferField { buffer: holder, .. } => {
+                Op::CellField { cell, .. } => {
+                    // The owner's claim keeps the cell alive through the borrow.
+                    // Reuse needs the last claim, so it cannot overwrite these fields.
+                    self.borrowed[results[0].index()] =
+                        managed(source.class(results[0])) && self.is_borrowed(cell);
+                }
+                Op::BufferField { buffer: holder, .. } => {
                     self.borrowed[results[0].index()] =
                         held_by_address(source.class(results[0])) && self.borrowed[holder.index()];
                 }
