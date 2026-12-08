@@ -191,10 +191,11 @@ impl Runtime {
         }
     }
 
-    /// Return `object` made larger where it lies, where nothing else holds
-    /// it, its sequence starts at its first element and it is the heap's
-    /// last block: with room for `total` elements as a new buffer would
-    /// have, and the slots past the sequence counted as holding claims.
+    /// Make `object` larger where it lies, where nothing else holds it,
+    /// its sequence starts at its first element and it is the heap's last
+    /// block, and return whether it was: with room for `total` elements as a
+    /// new buffer would have, and the slots past the sequence counted as
+    /// holding claims.
     fn grow_in_place(
         self,
         b: &mut Builder<'_>,
@@ -220,12 +221,7 @@ impl Runtime {
             let zero = number(b, 0);
             b.compare(Relation::Equal, start, zero)
         });
-        let alone = b.both(first, |b| {
-            let refs = b.load(Width::Word, object, Offset::Words(1));
-            let one = number(b, 1);
-            b.compare(Relation::Equal, refs, one)
-        });
-        b.when(alone, |b| {
+        b.when(first, |b| {
             let grown = b.call_one(extend, &[object, bytes]);
             b.exit_if(grown, |b| {
                 header.store_capacity(b, object, capacity, word_bits);
