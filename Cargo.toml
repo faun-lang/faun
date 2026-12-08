@@ -5,6 +5,7 @@ members = [
   "crates/core",
   "crates/driver",
   "crates/frontend",
+  "crates/fuzz",
   "crates/regalloc",
   "crates/syntax",
   "crates/targets/*",
