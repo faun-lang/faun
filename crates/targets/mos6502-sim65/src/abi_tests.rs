@@ -6,7 +6,7 @@ use crate::Mos6502Sim65;
 
 #[test]
 fn rejects_functions_beyond_calling_convention() {
-    for (params, returns, diagnostic) in [(5, 1, "5 parameters"), (0, 5, "5 results")] {
+    for (params, returns, diagnostic) in [(17, 1, "17 parameters"), (0, 5, "5 results")] {
         let program = abi::function(params, returns);
         validate(&program).unwrap();
         let error = Mos6502Sim65.accepts(&program).unwrap_err();
@@ -18,7 +18,7 @@ fn rejects_functions_beyond_calling_convention() {
 #[test]
 fn accepts_up_to_four_results() {
     for returns in 1..=4 {
-        let program = abi::function(4, returns);
+        let program = abi::function(16, returns);
         validate(&program).unwrap();
         Mos6502Sim65.accepts(&program).unwrap();
         Mos6502Sim65.emit(&program);
@@ -27,6 +27,18 @@ fn accepts_up_to_four_results() {
     validate(&program).unwrap();
     Mos6502Sim65.accepts(&program).unwrap();
     Mos6502Sim65.emit(&program);
+}
+
+/// A call of sixteen parameters passes each in its own pair, and one of
+/// seventeen packs what is past the fifteenth into a cell.
+#[test]
+fn passes_sixteen_parameters_without_a_cell() {
+    let cells = |params| {
+        let prepared = Mos6502Sim65.prepare(&abi::function(params, 1)).unwrap();
+        prepared.render().contains("cell.release")
+    };
+    assert!(!cells(16));
+    assert!(cells(17));
 }
 
 /// Only a call is limited to what the calling convention passes.
