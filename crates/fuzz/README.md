@@ -46,7 +46,8 @@ its parent is dropped, or a spine walked down and dropped as it goes. A
 deep tree, hundreds of nodes for each unit of size, is never printed or
 passed to a helper, only matched at its top, so that what can run out of
 stack is its release alone. Another scene keeps an element of a list,
-often a string, after the list is dropped, and adds to it.
+often a string, after the list is dropped, and adds to it; a third grows
+a list in a loop while something else still holds it.
 
 About one program in eight is small enough for the 6502 to hold and
 prints nothing: it exits with a status from 16 to 115 computed from
