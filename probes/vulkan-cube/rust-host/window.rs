@@ -14,7 +14,9 @@ use std::{
 #[cfg(faun_window_test)]
 mod capture;
 mod instances;
+mod shadow;
 mod texture;
+use shadow::{DepthPass, ShadowStage, ShadowTargets};
 use texture::{Texture, TextureEntry};
 
 const FRAME_LIMIT: u64 = 2;
@@ -102,6 +104,7 @@ struct Pipeline {
     depth: bool,
     textured: bool,
     instanced: bool,
+    shadow: ShadowStage,
 }
 
 struct DrawItem {
@@ -141,6 +144,7 @@ struct Window {
     frame_draws: u64,
     samplers: Vec<Handle>,
     depth: [DepthSlot; FRAME_LIMIT as usize],
+    shadows: ShadowTargets,
     #[cfg(faun_window_test)]
     capture: capture::Capture,
 }
@@ -198,6 +202,7 @@ impl Window {
             frame_draws: 0,
             samplers: Vec::new(),
             depth: Default::default(),
+            shadows: Default::default(),
             #[cfg(faun_window_test)]
             capture: Default::default(),
         };
@@ -251,6 +256,7 @@ impl Window {
             [kind @ (b'D' | b'Y'), r, g, b, data @ ..] => {
                 self.draw_textured([*r, *g, *b], data, *kind == b'Y')
             }
+            [b'K', r, g, b, data @ ..] => self.draw_shadowed([*r, *g, *b], data),
             [b'n', a, b] => self.new_stream(u16::from_le_bytes([*a, *b])),
             [b'N', a, b, c, d, bytes @ ..] => self.append_stream([*a, *b, *c, *d], bytes),
             [b'F', a, b, c, d] => self.seal_stream([*a, *b, *c, *d]),
@@ -276,7 +282,8 @@ impl Window {
                     _ => Ok(ERROR),
                 }
             }
-            [kind @ (b'l' | b'L' | b'C' | b'B' | b'H' | b'A'), lo, hi, shaders @ ..] => {
+            [kind @ (b'l' | b'L' | b'C' | b'B' | b'H' | b'A' | b'V' | b'W' | b'I'), lo, hi, shaders @ ..] =>
+            {
                 let len = usize::from(u16::from_le_bytes([*lo, *hi]));
                 let Some((vertex, fragment)) = shaders.split_at_checked(len) else {
                     return Ok(ERROR);
@@ -285,9 +292,14 @@ impl Window {
                     vertex,
                     fragment,
                     *kind != b'l',
-                    matches!(kind, b'C' | b'B' | b'H' | b'A'),
-                    matches!(kind, b'C' | b'A'),
+                    matches!(kind, b'C' | b'B' | b'H' | b'A' | b'V' | b'W' | b'I'),
+                    matches!(kind, b'C' | b'A' | b'W'),
                     matches!(kind, b'H' | b'A'),
+                    match kind {
+                        b'I' => ShadowStage::Write,
+                        b'V' | b'W' => ShadowStage::Read,
+                        _ => ShadowStage::None,
+                    },
                 )
             }
             [b'r', a, b, c, d] => match self.slot([*a, *b, *c, *d]) {
@@ -299,6 +311,10 @@ impl Window {
                 Ok(self.gpu.completed)
             }
             // A separate build-time fixture control, never part of the Faun window API.
+            #[cfg(faun_window_test)]
+            [b't', b'v', id, x, y] => self.sample_capture((*id).into(), (*x).into(), (*y).into()),
+            #[cfg(faun_window_test)]
+            [b't', b'w', 0, 0] => Ok(u64::from(self.two_live_shadows())),
             #[cfg(faun_window_test)]
             [b't', b'd', 0, 0] => Ok(self.frame_draws),
             #[cfg(faun_window_test)]
@@ -412,33 +428,38 @@ impl Window {
         data: &[u8],
         instanced: bool,
     ) -> Result<u64, String> {
-        let Some((uniform, draws)) = data.split_at_checked(32) else {
+        let Some(draw) = self.textured_draw(data, instanced, ShadowStage::None) else {
             return Ok(ERROR);
         };
+        self.present(color, Some(draw))
+    }
+
+    fn textured_draw(&self, data: &[u8], instanced: bool, shadow: ShadowStage) -> Option<Draw> {
+        let (uniform, draws) = data.split_at_checked(32)?;
         let stride = if instanced { 44 } else { 32 };
         if draws.is_empty()
             || draws.len() % stride != 0
             || draws.len() > RESOURCE_LIMIT * stride
             || !finite_floats(uniform)
         {
-            return Ok(ERROR);
+            return None;
         }
         let mut items = Vec::with_capacity(draws.len() / stride);
         for entry in draws.chunks_exact(stride) {
             let [Some(pipeline), Some(mesh), Some(sampler)] =
                 [0, 4, 12].map(|i| self.slot(entry[i..i + 4].try_into().unwrap()))
             else {
-                return Ok(ERROR);
+                return None;
             };
             let Some(texture) = self.texture_slot(entry[8..12].try_into().unwrap()) else {
-                return Ok(ERROR);
+                return None;
             };
             let Some(&pipeline) = self
                 .pipelines
                 .get(pipeline)
-                .filter(|p| p.textured && p.instanced == instanced)
+                .filter(|p| p.textured && p.instanced == instanced && p.shadow == shadow)
             else {
-                return Ok(ERROR);
+                return None;
             };
             if !self
                 .meshes
@@ -452,7 +473,7 @@ impl Window {
                 || sampler >= self.samplers.len()
                 || !finite_floats(&entry[16..32])
             {
-                return Ok(ERROR);
+                return None;
             }
             let instances = if instanced {
                 let Some(range) = self.stream_range(
@@ -460,7 +481,7 @@ impl Window {
                     u32::from_le_bytes(entry[36..40].try_into().unwrap()),
                     u32::from_le_bytes(entry[40..44].try_into().unwrap()),
                 ) else {
-                    return Ok(ERROR);
+                    return None;
                 };
                 Some(range)
             } else {
@@ -477,13 +498,10 @@ impl Window {
                 }),
             });
         }
-        self.present(
-            color,
-            Some(Draw {
-                items,
-                uniform: Some(uniform.try_into().unwrap()),
-            }),
-        )
+        Some(Draw {
+            items,
+            uniform: Some(uniform.try_into().unwrap()),
+        })
     }
 
     fn depth_target(&mut self, index: usize, extent: (u32, u32)) -> Result<Handle, String> {
@@ -540,12 +558,26 @@ impl Window {
     }
 
     fn present(&mut self, color: [u8; 3], draw: Option<Draw>) -> Result<u64, String> {
+        self.present_with_depth(color, draw, None)
+    }
+
+    fn present_with_depth(
+        &mut self,
+        color: [u8; 3],
+        draw: Option<Draw>,
+        prepass: Option<DepthPass>,
+    ) -> Result<u64, String> {
         let sdl = self.gpu.sdl.clone();
         if self.gpu.submitted - self.gpu.completed >= FRAME_LIMIT
             || unsafe { (sdl.window_flags)(self.window) } & HIDDEN_OR_MINIMIZED != 0
         {
             return Ok(0);
         }
+        let depth_index = (self.gpu.submitted % FRAME_LIMIT) as usize;
+        let shadow = prepass
+            .as_ref()
+            .map(|_| self.shadow_binding(depth_index))
+            .transpose()?;
         let commands = self.gpu.commands()?;
         #[cfg(faun_window_test)]
         let capture = self.capture_target();
@@ -571,7 +603,6 @@ impl Window {
             resolve_layer: 0,
             flags: [0; 4],
         };
-        let depth_index = (self.gpu.submitted % FRAME_LIMIT) as usize;
         let depth = if draw
             .as_ref()
             .is_some_and(|draw| draw.items[0].pipeline.depth)
@@ -595,9 +626,23 @@ impl Window {
         } else {
             None
         };
+        if let Some((producer, binding)) = prepass.as_ref().zip(shadow.as_ref()) {
+            if let Err(error) = self.record_depth(commands, producer, binding.texture) {
+                self.gpu.enqueue(commands)?;
+                return Err(error);
+            }
+        }
         if let Some(uniform) = draw.as_ref().and_then(|d| d.uniform.as_ref()) {
+            let mut combined = [0; 64];
+            let bytes = if let Some(producer) = &prepass {
+                combined[..32].copy_from_slice(uniform);
+                combined[32..].copy_from_slice(&producer.view);
+                &combined[..]
+            } else {
+                &uniform[..]
+            };
             unsafe {
-                (sdl.vertex_uniform)(commands, 0, uniform.as_ptr().cast(), uniform.len() as u32);
+                (sdl.vertex_uniform)(commands, 0, bytes.as_ptr().cast(), bytes.len() as u32);
             }
         }
         let depth_ptr = depth
@@ -606,7 +651,10 @@ impl Window {
         let pass = unsafe { (sdl.begin_render)(commands, &target, 1, depth_ptr) };
         if pass.is_null() {
             let error = sdl.fail("begin window render pass");
-            self.gpu.enqueue(commands)?;
+            let serial = self.gpu.enqueue(commands)?;
+            if let Some(producer) = &prepass {
+                self.submitted_depth(depth_index, producer, serial);
+            }
             return Err(error);
         }
         #[cfg(faun_window_test)]
@@ -632,7 +680,12 @@ impl Window {
                     };
                     unsafe {
                         (sdl.fragment_uniform)(commands, 0, sample.factor.as_ptr().cast(), 16);
-                        (sdl.bind_fragment_samples)(pass, 0, &binding, 1);
+                        if let Some(depth) = &shadow {
+                            let bindings = [binding, *depth];
+                            (sdl.bind_fragment_samples)(pass, 0, bindings.as_ptr(), 2);
+                        } else {
+                            (sdl.bind_fragment_samples)(pass, 0, &binding, 1);
+                        }
                     }
                 }
                 let count = if let Some(range) = item.instances {
@@ -694,6 +747,9 @@ impl Window {
         }
         if depth.is_some() {
             self.depth[depth_index].last_use = serial;
+        }
+        if let Some(producer) = &prepass {
+            self.submitted_depth(depth_index, producer, serial);
         }
         if let Some(draw) = draw {
             for item in draw.items {
@@ -877,14 +933,24 @@ impl Window {
         textured: bool,
         cull: bool,
         instanced: bool,
+        shadow: ShadowStage,
     ) -> Result<u64, String> {
         if self.pipelines.len() == RESOURCE_LIMIT || vertex.is_empty() || fragment.is_empty() {
             return Ok(ERROR);
         }
+        if shadow == ShadowStage::Write && !self.shadow_supported() {
+            return Err("device does not support D16 sampled depth attachments".into());
+        }
         let sdl = &self.gpu.sdl;
         let vertex = self.shader(vertex, 0, u32::from(depth), 0)?;
+        let material_uniforms = u32::from(textured && shadow != ShadowStage::Write);
+        let samplers = if shadow == ShadowStage::Read {
+            2
+        } else {
+            material_uniforms
+        };
         let pipeline = self
-            .shader(fragment, 1, u32::from(textured), u32::from(textured))
+            .shader(fragment, 1, material_uniforms, samplers)
             .and_then(|fragment| {
                 let color = ColorDescription::with_format(unsafe {
                     (sdl.swapchain_format)(self.gpu.device, self.window)
@@ -934,9 +1000,19 @@ impl Window {
                 }
                 let info = GraphicsInfo::triangles(vertex, fragment, &color).with_vertices(
                     &bindings[..if instanced { 2 } else { 1 }],
-                    &attrs[..if textured { attrs.len() } else { 1 }],
+                    &attrs[..if textured && shadow != ShadowStage::Write {
+                        attrs.len()
+                    } else {
+                        1
+                    }],
                 );
-                let info = if depth { info.with_depth() } else { info };
+                let info = if shadow == ShadowStage::Write {
+                    info.depth_only(crate::render_abi::D16_UNORM)
+                } else if depth {
+                    info.with_depth()
+                } else {
+                    info
+                };
                 let info = if cull { info.cull_back() } else { info };
                 let result = sdl.handle(
                     unsafe { (sdl.create_graphics)(self.gpu.device, &info) },
@@ -956,6 +1032,7 @@ impl Window {
             depth,
             textured,
             instanced,
+            shadow,
         });
         Ok(index)
     }
@@ -1058,6 +1135,7 @@ impl Drop for Window {
                     (sdl.release_texture)(self.gpu.device, depth.handle);
                 }
             }
+            self.shadows.release(&self.gpu);
             (sdl.window_release)(self.gpu.device, self.window);
             (sdl.destroy_window)(self.window);
         }

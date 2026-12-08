@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 die() { printf '%s\n' "$*" >&2; exit 1; }
-[[ $# -le 3 ]] || die "Usage: $0 [--window|--test|--capture|--instances|--grid] [FILE.glb] [REPLACEMENT.png]"
+[[ $# -le 3 ]] || die "Usage: $0 [--window|--test|--capture|--instances|--grid|--shadow|--test-shadow] [FILE.glb] [REPLACEMENT.png]"
 mode=${1:---test}
 case "$mode" in
-  --window|--test|--capture|--instances|--capture-instances|--grid) ;;
+  --window|--test|--capture|--instances|--capture-instances|--grid|--shadow|--test-shadow) ;;
   *) die "Unknown viewer mode: $mode";;
 esac
 asset=${2:-}
@@ -12,7 +12,7 @@ reload=${3:-}
 [[ -z $reload || ( $mode == --window && -n $asset ) ]] || die "A replacement PNG requires --window FILE.glb."
 [[ -z $reload || $reload == /* ]] || reload="$PWD/$reload"
 [[ ( $mode != --capture && $mode != --grid ) || -n $asset ]] || die "$mode needs a GLB fixture."
-[[ ( $mode != --instances && $mode != --capture-instances ) || -z $asset ]] || die "$mode does not take an asset."
+[[ ( $mode != --instances && $mode != --capture-instances && $mode != --test-shadow ) || -z $asset ]] || die "$mode does not take an asset."
 [[ -z $asset || $asset == /* ]] || asset="$PWD/$asset"
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 repo=$(cd ../../.. && pwd)
@@ -64,10 +64,39 @@ case "$(uname -s)/$(uname -m)" in
 esac
 cfg=(--cfg faun_native_import --cfg faun_native_window)
 args=()
-if [[ $mode != --window ]]; then
+if [[ $mode != --window && $mode != --shadow ]]; then
   cfg+=(--cfg faun_window_test)
   args+=("$mode")
 fi
+case "$mode" in
+  --shadow|--test-shadow)
+    compile_shadow() {
+      local src=$1 dest=$2
+      shift 2
+      "$GLSLANG" -V -I../gltf "$@" "$src" -o "$build/$dest.spv"
+      if [[ $backend == metal ]]; then
+        # Keep base color at slot 0 and sampled depth at slot 1 on Metal too.
+        "${SPIRV_CROSS:-spirv-cross}" "$build/$dest.spv" --msl --msl-decoration-binding --output "$build/$dest.bin"
+      else
+        mv "$build/$dest.spv" "$build/$dest.bin"
+      fi
+    }
+    compile_shadow ../gltf/scene.vert shadow-depth.vert -DSHADOW_DEPTH
+    compile_shadow shadow-depth.frag shadow-depth.frag
+    compile_shadow ../gltf/scene.vert shadow-color.vert -DSHADOWED
+    compile_shadow ../gltf/scene.frag shadow-color.frag -DSHADOWED
+    FAUN_NOGFX_SHADER_DIR="$build" "$rustc" --edition=2021 -O --crate-type cdylib --crate-name faun_nogfx \
+      "${cfg[@]}" -D warnings -A dead_code "${link[@]}" ../rust-host/main.rs -o "$build/$lib"
+    PATH=/nonexistent "$faun" build "${target_flags[@]}" viewer-textured.fn -o "$build/viewer"
+    shadow_args=("$mode")
+    if [[ -n $asset ]]; then
+      cp "$asset" "$build/scene.glb"
+      shadow_args+=(scene.glb)
+    fi
+    (cd "$build" && PATH=/nonexistent ./viewer "${shadow_args[@]}")
+    exit
+    ;;
+esac
 if [[ $mode == --test ]]; then
   for stage in vert frag; do
     "$GLSLANG" -V "mesh.$stage" -o "$build/mesh.$stage.spv"

@@ -109,6 +109,29 @@ impl Window {
         Ok(value)
     }
 
+    pub(super) fn sample_capture(&self, id: usize, x: u32, y: u32) -> Result<u64, String> {
+        let Some(slot) = self.capture.snapshots.get(id) else {
+            return Ok(ERROR);
+        };
+        if x >= SIZE || y >= SIZE {
+            return Ok(ERROR);
+        }
+        if slot.serial == 0 || slot.serial > self.gpu.completed {
+            return Ok(0);
+        }
+        let sdl = &self.gpu.sdl;
+        let mapped = sdl.handle(
+            unsafe { (sdl.map)(self.gpu.device, slot.transfer, false) },
+            "map completed texture snapshot",
+        )?;
+        let mut rgba = unsafe { *mapped.cast::<[u8; 4]>().add((y * SIZE + x) as usize) };
+        unsafe { (sdl.unmap)(self.gpu.device, slot.transfer) };
+        if self.capture.format == BGRA8 {
+            rgba.swap(0, 2);
+        }
+        Ok(u64::from(u32::from_le_bytes(rgba)))
+    }
+
     pub(super) fn compare_captures(&self, left: usize, right: usize) -> Result<u64, String> {
         let available = |i: usize| {
             self.capture

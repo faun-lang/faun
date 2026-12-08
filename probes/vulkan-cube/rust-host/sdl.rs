@@ -147,6 +147,8 @@ symbols! {
     download_texture: (Handle, *const TextureRegion, *const TextureTransfer) = "SDL_DownloadFromGPUTexture";
 
     #[cfg(faun_native_window)]
+    texture_supports_format: (Handle, i32, i32, u32) -> bool = "SDL_GPUTextureSupportsFormat";
+    #[cfg(faun_native_window)]
     create_sampler: (Handle, *const crate::render_abi::SamplerInfo) -> Handle = "SDL_CreateGPUSampler";
     #[cfg(faun_native_window)]
     release_sampler: (Handle, Handle) = "SDL_ReleaseGPUSampler";
