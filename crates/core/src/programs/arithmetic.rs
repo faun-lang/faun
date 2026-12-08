@@ -208,6 +208,35 @@ pub fn odd_conversion() -> Program {
     program
 }
 
+/// A truncation to nine bits, converted again to a class it already fits,
+/// then read whole. The second conversion takes nothing off, so the first
+/// must, though the second keeps no more bits than it.
+#[must_use]
+pub fn narrows_before_a_conversion_that_keeps() -> Program {
+    let nine = Class::fixed(9);
+    let top = Class::Bounded(barb::Bounds {
+        low: 511,
+        high: Some(511),
+    });
+    let (mut program, main) = Program::new("main");
+    let check = program.declare("convert", &[Class::Word], &[Class::Word]);
+    program.define(check, |b, args| {
+        let low = b.convert(nine, args[0]);
+        let kept = b.convert(top, low);
+        let expected = b.constant(Class::Word, 511);
+        let equal = b.compare(Relation::Equal, kept, expected);
+        let one = b.constant(Class::Word, 1);
+        let failure = b.binary(Binary::Sub, one, equal);
+        b.ret(&[failure]);
+    });
+    program.define(main, |b, _| {
+        let input = b.constant(Class::Word, 1023);
+        let result = b.call(check, &[input]);
+        b.ret(&result);
+    });
+    program
+}
+
 /// Runtime word parameters narrowed to Fixed0 and promoted back to Word.
 /// Full-word comparisons check that both bytes are cleared even on the 6502.
 #[must_use]

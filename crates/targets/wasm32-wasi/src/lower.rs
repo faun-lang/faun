@@ -210,6 +210,8 @@ pub(crate) fn lower(program: &Program) -> Code {
     });
 
     let required_imports = plan.required_imports.clone();
+    let is_bounded = faun_core::ir::conversions_taking_nothing(program);
+    let bits_read = low_bits_read(program, &is_bounded);
     let mut state = Lowering {
         program,
         entry: program.entry(),
@@ -226,14 +228,14 @@ pub(crate) fn lower(program: &Program) -> Code {
         open_ifs: Vec::new(),
         loops: Vec::new(),
         imports: Vec::new(),
-        is_bounded: faun_core::ir::conversions_taking_nothing(program),
+        is_bounded,
         last_set: None,
         kept: Vec::new(),
         reads: Vec::new(),
         sets: Vec::new(),
         returned: None,
         is_read: read_anywhere(program),
-        bits_read: low_bits_read(program),
+        bits_read,
         stored_bits: stored_bits(program),
     };
 
@@ -280,23 +282,24 @@ fn tally(counts: &mut Vec<u32>, local: u32) {
 }
 
 fn stored_bits(program: &Program) -> Vec<u16> {
-    let mut stored = Vec::with_capacity(program.values_count());
-    for at in 0..program.values_count() {
-        let class = program.class(ValueId::at(at));
-        let bits = if class == Class::Natural {
-            WORD_BITS
-        } else {
-            bits(class)
-        };
-        stored.push(bits);
+    (0..program.values_count())
+        .map(|at| stored(program.class(ValueId::at(at))))
+        .collect()
+}
+
+/// The bits a value of `class` can have set where it is first written.
+fn stored(class: Class) -> u16 {
+    if class == Class::Natural {
+        WORD_BITS
+    } else {
+        bits(class)
     }
-    stored
 }
 
 /// Every transfer reads the whole word, because a comparison sees bits that a
 /// conversion would have removed. Every reader comes after what it reads,
 /// except a loop's transfer, so one backward pass sees all the others.
-fn low_bits_read(program: &Program) -> Vec<u16> {
+fn low_bits_read(program: &Program, is_bounded: &[bool]) -> Vec<u16> {
     let mut low = vec![0u16; program.values_count()];
     let mut ops = Vec::new();
     for function in program.functions() {
@@ -317,7 +320,7 @@ fn low_bits_read(program: &Program) -> Vec<u16> {
             .first()
             .map_or(WORD_BITS, |result| low[result.index()]);
         for OperandRead { value, bits } in
-            low_bits_of_operands(program, op, results, result_bits_read)
+            low_bits_of_operands(program, is_bounded, op, results, result_bits_read)
         {
             let read = &mut low[value.index()];
             *read = (*read).max(bits);
@@ -328,17 +331,24 @@ fn low_bits_read(program: &Program) -> Vec<u16> {
 
 fn low_bits_of_operands(
     program: &Program,
+    is_bounded: &[bool],
     op: &Op,
     results: &[ValueId],
     result_bits_read: u16,
 ) -> Vec<OperandRead> {
     let read = |value, bits| OperandRead { value, bits };
     match *op {
+        // A conversion that keeps its value as it is passes on what is read
+        // of it: it reads the bits above what it keeps too.
         Op::Convert { value } => {
-            vec![read(
-                value,
-                result_bits_read.min(bits(program.class(results[0]))),
-            )]
+            let kept = bits(program.class(results[0]));
+            let narrows = !is_bounded[results[0].index()] && kept < stored(program.class(value));
+            let bits = if narrows {
+                result_bits_read.min(kept)
+            } else {
+                result_bits_read
+            };
+            vec![read(value, bits)]
         }
         Op::Binary {
             op: Binary::Add | Binary::Sub | Binary::Mul | Binary::And | Binary::Or | Binary::Xor,

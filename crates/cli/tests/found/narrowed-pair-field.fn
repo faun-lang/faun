@@ -1,0 +1,15 @@
+# A pair of constants stored as one list element, read back through a fold
+# over nothing: wasm32 printed (383, 1). Reading the first field kept only
+# its nine bits for the conversion after it, which took nothing off, so
+# the field's mask was left out. Seed 2869.
+package {}
+
+import std.host {Host}
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  t = List.repeat(False, 0).fold(List.repeat((511, 1), n + 3).get(1).ok_or((0, 0)), |a, x| a)
+  host.println!("${t}")
+  host.exit!(0)
+)

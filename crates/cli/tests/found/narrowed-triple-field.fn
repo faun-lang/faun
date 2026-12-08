@@ -1,0 +1,16 @@
+# A tagged value, a count and an `Int` stored as one list element, read
+# back through a fold over nothing: wasm32 printed 1019 for the 507, the
+# tag's bit left above the field, as in narrowed-pair-field.
+package {}
+
+import std.host {Host}
+
+Fault = [Bad, Worse(Nat)]
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  t = List.repeat(False, 0).fold(List.repeat((Err(Bad), n, Int.of_nat(507)), n + 3).get(1).ok_or((Err(Worse(0)), 0, Int.of_nat(0))), |a, x| a)
+  host.println!("${t}")
+  host.exit!(0)
+)
