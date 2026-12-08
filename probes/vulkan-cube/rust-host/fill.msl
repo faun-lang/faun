@@ -1,0 +1,8 @@
+#include <metal_stdlib>
+using namespace metal;
+
+// SDL's Metal compute ABI places uniforms before storage buffers.
+kernel void main0(constant uint &scalar [[buffer(0)]],
+                  device uint4 &result [[buffer(1)]]) {
+    result = uint4(scalar, 0, 0, 0);
+}

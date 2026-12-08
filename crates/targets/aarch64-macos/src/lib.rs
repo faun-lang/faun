@@ -1,7 +1,7 @@
 //! `AArch64` machine code in a self-signed Mach-O image for macOS.
 //!
-//! dyld starts the image and loads libSystem, but the program calls nothing
-//! in it. The program makes system calls itself with `svc #0x80`. The
+//! dyld starts the image and loads libSystem. Only the optional NoGFX probe
+//! binds a target-owned adapter. The program makes system calls with `svc #0x80`. The
 //! crate's README says what differs from x86-64 and how the crate is
 //! measured.
 

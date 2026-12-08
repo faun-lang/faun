@@ -1,6 +1,6 @@
-//! The one experimental System V entry provided to native Faun binaries.
+//! The one experimental C ABI entry provided to native Faun binaries.
 
-use crate::{graph::Pass, sdl, spirv_words, word, Gpu, Issue, Stamp};
+use crate::{graph::Pass, sdl, word, Gpu, Issue, Stamp};
 
 fn submit(mut bytes: &[u8]) -> Result<u64, String> {
     let plan = crate::graph::decode(&mut bytes)?;
@@ -25,10 +25,20 @@ fn submit(mut bytes: &[u8]) -> Result<u64, String> {
         gpu.install_buffer(slot, sdl::COMPUTE_READ | sdl::COMPUTE_WRITE, 16)?;
     }
     gpu.staging = gpu.transfer(sdl::DOWNLOAD, 16)?;
-    let mix = include_bytes!(concat!(env!("FAUN_NOGFX_SHADER_DIR"), "/mix.spv"));
-    let fill = include_bytes!(concat!(env!("FAUN_NOGFX_SHADER_DIR"), "/fill.spv"));
-    gpu.register_words(4, &spirv_words(mix)?, 1, [2, 16, 16])?;
-    gpu.register_words(5, &spirv_words(fill)?, 1, [0, 0, 16])?;
+    #[cfg(target_os = "macos")]
+    {
+        use crate::Shader::Msl;
+        gpu.register_shader(4, Msl(include_bytes!("mix.msl")), 1, [2, 16, 16])?;
+        gpu.register_shader(5, Msl(include_bytes!("fill.msl")), 1, [0, 0, 16])?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        use crate::spirv_words;
+        let mix = include_bytes!(concat!(env!("FAUN_NOGFX_SHADER_DIR"), "/mix.spv"));
+        let fill = include_bytes!(concat!(env!("FAUN_NOGFX_SHADER_DIR"), "/fill.spv"));
+        gpu.register_words(4, &spirv_words(mix)?, 1, [2, 16, 16])?;
+        gpu.register_words(5, &spirv_words(fill)?, 1, [0, 0, 16])?;
+    }
     for (output, value) in [(3, 3), (4, 7)] {
         gpu.produce(
             &[Pass::Compute {
