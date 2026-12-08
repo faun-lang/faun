@@ -35,26 +35,26 @@ impl Spills {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-struct Words(Vec<u64>);
+pub(super) struct Words(Vec<u64>);
 
 impl Words {
-    fn empty(count: usize) -> Self {
+    pub(super) fn empty(count: usize) -> Self {
         Self(vec![0; count.div_ceil(64)])
     }
 
-    fn full(count: usize) -> Self {
+    pub(super) fn full(count: usize) -> Self {
         Self(vec![u64::MAX; count.div_ceil(64)])
     }
 
-    fn has(&self, at: usize) -> bool {
+    pub(super) fn has(&self, at: usize) -> bool {
         self.0[at / 64] & (1 << (at % 64)) != 0
     }
 
-    fn add(&mut self, at: usize) {
+    pub(super) fn add(&mut self, at: usize) {
         self.0[at / 64] |= 1 << (at % 64);
     }
 
-    fn meet(&mut self, other: &Self) {
+    pub(super) fn meet(&mut self, other: &Self) {
         for (word, other) in self.0.iter_mut().zip(&other.0) {
             *word &= other;
         }

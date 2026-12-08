@@ -13,6 +13,7 @@
 mod banks_tests;
 mod distance;
 mod spills;
+mod written;
 
 use std::collections::VecDeque;
 
@@ -976,7 +977,7 @@ impl<'a, R: Register> Allocator<'a, R> {
         if cfg!(debug_assertions) {
             self.verify_states()?;
         }
-        let stores = self.stores(&spills);
+        let stores = self.stores(&spills)?;
         let placed = self.placed()?;
         let operand_moves =
             collect_instruction_data(std::mem::take(&mut self.operand_moves), "operand move plan")?;
@@ -1043,7 +1044,7 @@ impl<'a, R: Register> Allocator<'a, R> {
         self.code.rare.get(block.index()).copied().unwrap_or(false)
     }
 
-    fn stores(&self, spills: &spills::Spills) -> Vec<Store<R>> {
+    fn stores(&self, spills: &spills::Spills) -> Result<Vec<Store<R>>, String> {
         let mut stores = Vec::new();
         let mut record_store = |point: Point, value: VReg| {
             if let Some(slot) = self.value_spills[value.index()]
@@ -1069,7 +1070,10 @@ impl<'a, R: Register> Allocator<'a, R> {
             }
         }
         stores.sort_by_key(|store| store.at.0);
-        stores
+        if cfg!(debug_assertions) {
+            self.verify_slots_written(&stores)?;
+        }
+        Ok(stores)
     }
 
     /// A block started from scratch would make every edge into it move
@@ -3789,6 +3793,19 @@ mod tests {
             assert_eq!(stored, [0, 0], "{rare:?}");
             assert!(blocks_spilling(&recorded, 0).is_empty(), "{rare:?}");
         }
+    }
+
+    #[test]
+    fn slot_read_without_its_store_is_rejected() {
+        let code = two_calls_on_arms(&[]);
+        let liveness = Liveness::build(&code).unwrap();
+        let mut allocator = Allocator::new(&code, &liveness).unwrap();
+        allocator.allocate_blocks().unwrap();
+        let spills = allocator.place_spills(&predecessors(&code, &liveness));
+        allocator.plan_edges(&spills).unwrap();
+        allocator.stores(&spills).unwrap();
+        let error = allocator.verify_slots_written(&[]).unwrap_err();
+        assert!(error.contains("did not write"), "{error}");
     }
 
     fn exit_laid_out_first() -> Code<Two> {
