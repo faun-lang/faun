@@ -460,7 +460,7 @@ impl Lowering<'_> {
     ) -> ReturnValue<LoweredValue> {
         if let Some(inputs) = modular {
             let [base, exp, modulus] = inputs.map(|atom| Self::scalar(locals, atom));
-            return ReturnValue::Value(LoweredValue::One(crate::ir::arithmetic::power_mod(
+            return ReturnValue::Value(LoweredValue::One(self.arithmetic().power_mod(
                 b,
                 self.width(expr),
                 base,

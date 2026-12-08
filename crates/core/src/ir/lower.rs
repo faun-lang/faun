@@ -853,6 +853,11 @@ struct Lowering<'a> {
 type Locals = [Option<LoweredValue>];
 
 impl Lowering<'_> {
+    fn arithmetic(&self) -> super::arithmetic::WordWidth {
+        let bits = u16::try_from(self.word_bytes * 8).expect("a word's width");
+        super::arithmetic::WordWidth::new(bits)
+    }
+
     /// Two scalar values with the same type may use different widths.
     fn carried(&self, ty: barb::TypeId, bounds: barb::Bounds) -> Carried {
         self.carries[ty.index()]

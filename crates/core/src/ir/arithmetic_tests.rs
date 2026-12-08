@@ -194,3 +194,39 @@ fn refines_bounds_after_early_exit() {
     let machine = lower_built(&program, &routines).unwrap();
     assert!((0..machine.values_count()).all(|at| machine.class(ValueId::at(at)) != Class::Natural));
 }
+
+/// A word and a number wider than one, at each narrow word: the sum is more
+/// than a word holds.
+#[test]
+fn evaluates_word_with_wider_number_at_the_wider() {
+    use super::split_tests::{Signature, pairs, program, same};
+    let wide = Class::fixed(40);
+    for word_bits in [16, 32] {
+        let arithmetic = arithmetic::WordWidth::new(word_bits);
+        for (op, result) in [
+            (barb::Operation::Add, Class::fixed(41)),
+            (barb::Operation::Mul, Class::fixed(56)),
+            (barb::Operation::Or, wide),
+            (barb::Operation::And, Class::fixed(16)),
+            (barb::Operation::Xor, wide),
+            (barb::Operation::Div, wide),
+            (barb::Operation::Mod, wide),
+        ] {
+            for params in [[wide, Class::Word], [Class::Word, wide]] {
+                let (p, test) = program(&params, &[result], |b, args| {
+                    vec![arithmetic.lower(b, op, result, args[0], args[1])]
+                });
+                let widths = params.map(|class| class.width().unwrap_or(16));
+                let cases: Vec<_> = pairs(widths[0], widths[1])
+                    .into_iter()
+                    .map(|(x, y)| vec![x, y])
+                    .collect();
+                let signature = Signature {
+                    params: &params,
+                    results: &[result],
+                };
+                same(&p, test, signature, &cases);
+            }
+        }
+    }
+}
