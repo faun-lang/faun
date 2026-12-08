@@ -3164,11 +3164,12 @@ impl Lowering<'_> {
     /// again without computing the value again first.
     fn release_last_reads(&mut self, region: RegionId, op: &Op, results: &[ValueId]) {
         let program = self.program;
-        // An address reached another way has read nothing yet.
-        let unbuilt = results
-            .first()
-            .is_some_and(|result| self.unbuilt[result.index()]);
-        if self.asm.has_unread_stores() && !unbuilt {
+        // An address reached another way has read nothing yet, nor has a
+        // sum halved where the shift after it is written.
+        let unread = results.first().is_some_and(|result| {
+            self.unbuilt[result.index()] || self.halved_sums[result.index()].is_some()
+        });
+        if self.asm.has_unread_stores() && !unread {
             let mut dead = Vec::new();
             for value in program.operands(op) {
                 if !self.read_once[value.index()] {

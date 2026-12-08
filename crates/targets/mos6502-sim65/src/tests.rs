@@ -151,6 +151,30 @@ fn byte_arm_result_read_in_full() {
     assert_eq!(shared::execute(&prepared), (0, "223\n".to_owned()));
 }
 
+/// A sum halved where it is shifted reads its operands there, after the
+/// sum itself is passed, so their stores stay until then.
+#[test]
+fn halved_sum_reads_operands_where_shifted() {
+    let (mut program, main) = Program::new("main");
+    let argument_count = faun_core::programs::declare_argument_count(&mut program);
+    let exit = TARGET.routines().declare(&mut program, "exit!");
+    program.define(main, |b, _| {
+        let count = b.call_one(argument_count, &[]);
+        let count = b.convert(Class::fixed(4), count);
+        let operand = Class::fixed(5);
+        let fifteen = b.constant(operand, 15);
+        let left = b.binary_at(operand, Binary::Add, count, fifteen);
+        let fourteen = b.constant(operand, 14);
+        let right = b.binary_at(operand, Binary::Add, count, fourteen);
+        let sum = b.binary_at(Class::fixed(6), Binary::Add, left, right);
+        let halved = b.shift(Class::fixed(6), Direction::Down, sum, 1);
+        let status = b.convert(Class::Word, halved);
+        b.call(exit, &[status]);
+    });
+    // The one argument is the program's name: (16 + 15) / 2.
+    assert_eq!(shared::status(&program), 15);
+}
+
 #[test]
 fn byte_arm_result_in_pair_read_in_full() {
     use faun_core::ir::Direction;

@@ -1,0 +1,15 @@
+# A sum of two word counts halved at once: the 6502 halves it where it
+# shifts, but let go of both counts' stores at the sum, before reading
+# them, and printed 76 where the count of a U32 zero halved is 16
+# (fuzzer seed 23913).
+package {}
+
+import std.host {Host}
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  v = (U32.wrap(0) << n).trailing_zeros().shift_right(1)
+  host.println!("${v}")
+  host.exit!(0)
+)
