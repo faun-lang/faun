@@ -1,0 +1,94 @@
+package {}
+
+import std.host {Chunk.*}
+
+View = {x: Nat, y: Nat, layer: U8}
+initial : View
+initial = {x: 400, y: 375, layer: 0}
+
+distance(x, center) -> x.max(center) - x.min(center)
+
+terrain(x, y) -> (
+  dx = distance(x, 32)
+  dy = distance(y, 24)
+  shape = dx * dx + 2 * dy * dy + (x * 7 + y * 13) % 41
+  terrain_at(shape, x, y)
+)
+
+terrain_at(shape, _, _) if shape >= 305 -> 0
+terrain_at(shape, _, _) if shape >= 245 -> 1
+terrain_at(_, x, y) if (x + y / 3) % 11 == 0 | (y + x / 4) % 13 == 0 -> 3
+terrain_at(_, _, _) -> 2
+
+survey(x, y) -> (
+  base = terrain(x, y)
+  line = x % 8 == 0 | y % 6 == 0
+  (base != 0 & line).select(3, base)
+)
+
+material(layer, tile) -> (
+  x = tile % 64
+  y = tile / 64
+  U8.wrap((layer == 0).select(terrain(x, y), survey(x, y)))
+)
+
+color(0) -> (25, 94, 150)
+color(1) -> (234, 196, 110)
+color(2) -> (51, 151, 94)
+color(_) -> (171, 95, 78)
+
+texel(page, at) -> (
+  x = at % 8
+  y = at / 8
+  (red, green, blue) = color(page)
+  ripple = ((x * 3 + y * 5 + page) % 7 == 0).select(20, 0)
+  [U8.wrap(red + ripple), U8.wrap(green + ripple), U8.wrap(blue + ripple), 255]
+)
+
+scene : List(U8)
+scene = ['N', 'G', 'M', '1',
+  *List.range(2).flat_map(|layer| List.range(64 * 48).map(|at| material(layer, at)))
+].concat(List.range(4).flat_map(|page| List.range(64).flat_map(|at| texel(page, at))))
+
+move : (View, U8) -> View
+move({x, y, layer}, 'L') -> {x: x - 32, y, layer}
+move({x, y, layer}, 'R') -> {x: (x + 32).min(1000), y, layer}
+move({x, y, layer}, 'U') -> {x, y: y - 32, layer}
+move({x, y, layer}, 'D') -> {x, y: (y + 32).min(800), layer}
+move({x, y, layer}, 'T') -> {x, y, layer: 1 - layer}
+move(_, '0') -> initial
+move(view, _) -> view
+
+view_bytes({x, y, layer}) -> (
+  (x_low, x_high) = U16.wrap(x).le_bytes()
+  (y_low, y_high) = U16.wrap(y).le_bytes()
+  [x_low, x_high, y_low, y_high, layer]
+)
+
+main!(host) -> (
+  sent = host.stdout.write_all!(scene)
+  next!(host, initial, sent)
+)
+
+next!(host, _, Err(_)) -> host.exit!(1)
+next!(host, view, Ok(_)) -> (
+  input = host.stdin.read!(1)
+  event!(host, view, input)
+)
+
+event!(host, _, Ok(End)) -> host.exit!(0)
+event!(host, _, Ok(Data(['q']))) -> host.exit!(0)
+event!(host, view, Ok(Data([key]))) -> (
+  next = move(view, key)
+  sent = host.stdout.write_all!(view_bytes(next))
+  next!(host, next, sent)
+)
+event!(host, _, _) -> host.exit!(1)
+
+expect scene.len() == 7172
+expect material(0, 0) == 0
+expect material(0, 32 + 24 * 64) == 2
+expect material(1, 32 + 24 * 64) == 3
+expect view_bytes(move(initial, 'R')) == [176, 1, 119, 1, 0]
+expect view_bytes(move(initial, 'T')) == [144, 1, 119, 1, 1]
+expect move({x: 990, y: 0, layer: 0}, 'R').x == 1000
