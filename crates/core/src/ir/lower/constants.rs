@@ -780,12 +780,12 @@ impl Lowering<'_> {
             for (leaf, &class) in leaves.into_iter().zip(classes) {
                 out.push(match leaf {
                     Some(leaf) => leaf,
-                    None if class == Class::Buffer => {
+                    None if matches!(class, Class::Buffer | Class::Cell) => {
                         let empty = b.shape(&[]);
                         KnownLeaf::Object(b.known_object(crate::ir::Known {
-                            tag: None,
+                            tag: (class == Class::Cell).then_some(0),
                             shape: empty,
-                            count: 0,
+                            count: u32::from(class == Class::Cell),
                             leaves: KnownLeaves::new(Vec::new()),
                         }))
                     }

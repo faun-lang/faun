@@ -1,0 +1,29 @@
+# `n` cards moved between two piles, one at a time: each move returns both
+# piles in `Ok`, or `Err` once the pile it takes from is spent.
+package {}
+
+import std.host {Host}
+
+Fault = [Spent]
+
+# The first of `from` that is not zero put onto `onto`, one larger.
+moved : (List(Nat), List(Nat)) -> Result((List(Nat), List(Nat)), Fault)
+moved([], _) -> Err(Spent)
+moved([0, *rest], onto) -> moved(rest, onto)
+moved([first, *rest], onto) -> Ok((rest, [(first + 1) % 5, *onto]))
+
+# `rounds` moves, the piles changing places after each, and dealt again
+# once a pile is spent.
+dealt : (Nat, List(Nat), List(Nat), Nat) -> Nat
+dealt(0, from, onto, sum) -> sum + from.len() + 2 * onto.len()
+dealt(rounds, from, onto, sum) -> moved(from, onto) is (
+  Ok((rest, more)) then dealt(rounds - 1, more, rest, (sum + more.get(0).ok_or(0)) % 65521)
+  Err(_) then dealt(rounds - 1, [1, 2, 3, 4, 5, 6], [], sum + 1)
+)
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  host.println!("${dealt(n, List.range(n % 7 + 5), [], 0)}")
+  host.exit!(0)
+)
