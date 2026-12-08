@@ -149,3 +149,10 @@ checks that the renderer gets depth, winding, and texture wrap right. Its
 verification deliberately makes the wrong sampler and sidedness choices
 and checks that the fixture detects them. The GPU-driven variant compares
 fixed material-table pages and indirect draws against the direct renderer.
+
+## Persistent particle simulation
+
+The [particle simulation](particles/README.md) uses two persistent GPU
+buffers and takes a snapshot without stopping subsequent simulation steps.
+It tests logical versions separately from physical buffers, and uses a
+dedicated readback slot with an explicit busy outcome.
