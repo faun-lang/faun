@@ -171,3 +171,61 @@ fn distinguishes_float_operand_order() {
     let optimized = checked(&p);
     assert_eq!(count(&optimized, |op| matches!(op, Op::Float { .. })), 2);
 }
+
+/// `first = value OP value`, a branch whose first arm computes the same
+/// again, then the same once more after the branch.
+fn repeated_around_a_branch(op: Binary) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let value = b.constant(Class::Word, 9);
+        let first = b.binary(op, value, value);
+        let chosen = b.if_(
+            first,
+            &[Class::Word],
+            |b| {
+                let inside = b.binary(op, value, value);
+                b.yield_(&[inside]);
+            },
+            |b| b.yield_(&[value]),
+        )[0];
+        let after = b.binary(op, value, value);
+        let both = b.binary(Binary::Xor, chosen, after);
+        b.ret(&[both]);
+    });
+    p
+}
+
+fn count_binary(p: &Program, wanted: Binary) -> usize {
+    count(p, |op| matches!(*op, Op::Binary { op, .. } if op == wanted))
+}
+
+/// Holding a sum across a branch costs a register for what one
+/// instruction computes again.
+#[test]
+fn computes_a_sum_again_past_a_branch() {
+    let optimized = checked(&repeated_around_a_branch(Binary::Add));
+    assert_eq!(count_binary(&optimized, Binary::Add), 3);
+}
+
+#[test]
+fn shares_a_product_with_the_region_around() {
+    let optimized = checked(&repeated_around_a_branch(Binary::Mul));
+    assert_eq!(count_binary(&optimized, Binary::Mul), 1);
+}
+
+#[test]
+fn shares_comparisons_with_equal_natural_constants() {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let value = b.constant(Class::Word, 9);
+        let wide = b.convert(Class::Natural, value);
+        let limit = b.constant(Class::Natural, 1 << 47);
+        let first = b.compare(super::Relation::Less, wide, limit);
+        let limit = b.constant(Class::Natural, 1 << 47);
+        let second = b.compare(super::Relation::Less, wide, limit);
+        let sum = b.binary(Binary::Add, first, second);
+        b.ret(&[sum]);
+    });
+    let optimized = checked(&p);
+    assert_eq!(count(&optimized, |op| matches!(op, Op::Compare { .. })), 1);
+}
