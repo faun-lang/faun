@@ -404,6 +404,6 @@ fn excludes_nested_region_operands() {
     uses.clear();
     ownership::deep_uses(&p, loop_, &mut uses);
     assert_eq!(uses, [zero, one, zero, one, zero]);
-    let live = ownership::Liveness::of(&p, body);
+    let live = ownership::Liveness::of(&p, body, &ownership::Addresses::of(&p));
     assert!(!live.last_times(one, 3, 1), "the loop reads one twice");
 }
