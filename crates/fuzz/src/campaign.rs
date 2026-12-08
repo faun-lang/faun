@@ -22,7 +22,7 @@ pub(crate) struct Campaign {
     pub(crate) known: Known,
 }
 
-/// The ways of failing already reported: each the start of a way as the
+/// The ways of failing already reported: each a part of a way as the
 /// summary prints it, read from a `# fails: ` line of a program in `known`.
 pub(crate) struct Known(Vec<String>);
 
@@ -48,7 +48,7 @@ impl Known {
     fn ways(&self, disagreements: &[Disagreement]) -> Vec<String> {
         let known = disagreements.iter().map(|found| {
             let way = found.way();
-            self.0.iter().find(|known| way.starts_with(known.as_str()))
+            self.0.iter().find(|known| way.contains(known.as_str()))
         });
         known
             .collect::<Option<Vec<_>>>()
@@ -259,7 +259,7 @@ mod tests {
     /// A program is known only where every way it fails is.
     #[test]
     fn known_only_where_every_way_is() {
-        let known = Known(vec!["Wrong on x86_64-linux: the build stopped".to_owned()]);
+        let known = Known(vec!["the build stopped".to_owned()]);
         let stopped = crashed("the build stopped: panicked at 3");
         let other = crashed("a signal stopped it");
         assert_eq!(known.ways(std::slice::from_ref(&stopped)).len(), 1);

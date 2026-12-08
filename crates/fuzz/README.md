@@ -89,7 +89,7 @@ a cliff such as #306's, which no single compiler's runs disagree about.
 
 `known` holds programs that still fail, each with a comment saying how;
 one moves to `crates/cli/tests/found` when it is fixed. A program there
-with a line `# fails: WAY`, WAY being the start of a way as the summary
+with a line `# fails: TEXT`, TEXT being part of a way as the summary
 prints it, makes a run count a program that fails only so apart, as
 known: it is neither written down nor a failure of the run. `--known DIR`
 reads another directory.

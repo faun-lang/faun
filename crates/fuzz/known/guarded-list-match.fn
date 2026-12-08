@@ -5,7 +5,7 @@
 # length" (crates/core/src/ir/lower/matches.rs). Where the tree is a
 # constant, Barb's evaluator panics "an exhaustive match" instead. With the
 # schedule skipped it prints False. Seed 447.
-# fails: Unchecked on interpreter: panicked: internal error: entered unreachable code: sequence representation
+# fails: sequence representation must be a buffer, start offset and length
 package {}
 
 import std.host {Host}

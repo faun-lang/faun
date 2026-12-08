@@ -1,0 +1,30 @@
+# Known failure, found by the fuzzer and not yet fixed: two matches on the
+# same word, one inside the other's arm; with Barb's schedule run every build
+# panics "a value written before it is read" (crates/core/src/ir/rewrite.rs,
+# from `merge_ifs::Merge::arm` copying a value before its definition). With
+# the schedule skipped it prints Ok(0). Seed 1838.
+# fails: a value written before it is read
+package {}
+
+import std.host {Host}
+import std {Succ}
+
+Fault = [Bad, Worse(Nat)]
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  v63 = U32.of_u8(List.range(n).map(|x64| (False, 0, 0)).fold(U8.wrap(1), |a65, x66| U8.wrap(0)))
+  v69 = ((v63 is (
+    1 then (True, 0)
+    m83 then (False, 0)
+  )) is (
+    (c84, c85) then (v63 is (
+      1 then c84.select(Ok(0), Ok(c85))
+      m86 then Ok(c85)
+    ))
+  ))
+  p2 = v69
+  host.println!("${p2}")
+  host.exit!(0)
+)
