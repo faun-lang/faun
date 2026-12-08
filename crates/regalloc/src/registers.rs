@@ -27,7 +27,7 @@ use distance::Distances;
 use super::parallel_copy::{
     self, Copy as ParallelCopy, CopySource, Move as CopyMove, Place, TransitionCost,
 };
-use super::{FrameSlot, FunctionId, RegSet, Register};
+use super::{FrameOrder, FrameSlot, FunctionId, RegSet, Register};
 use barb::index::{BitSet, Pool, Range, index};
 
 index!(pub VReg, BlockId, InstId);
@@ -276,6 +276,9 @@ pub struct Allocation<R> {
     /// contains it from then on. Every other value is written where it goes
     /// into memory, and only where no path there has written it already.
     pub stores: Vec<Store<R>>,
+    /// How often each function's slots are read and written, most first,
+    /// as numbered from slot one.
+    slot_uses: Vec<Vec<u32>>,
     occupancy: Vec<Occupancy>,
     index: Index,
 }
@@ -981,7 +984,8 @@ impl<'a, R: Register> Allocator<'a, R> {
         if cfg!(debug_assertions) {
             self.verify_states()?;
         }
-        let stores = self.stores(&spills)?;
+        let mut stores = self.stores(&spills)?;
+        let slot_uses = self.order_slots(&mut stores);
         let placed = self.placed()?;
         let operand_moves =
             collect_instruction_data(std::mem::take(&mut self.operand_moves), "operand move plan")?;
@@ -1001,6 +1005,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             edges: self.edges,
             spill_slots,
             stores,
+            slot_uses,
         };
         allocation.index = Index::new(&allocation, self.liveness.points());
         Ok(PlacedAllocation {
@@ -3274,6 +3279,22 @@ impl<R: Register> Allocation<R> {
             .map(|store| (store.register, store.slot))
     }
 
+    /// Where `owner`'s slots go in its frame, and the `saved` registers it
+    /// keeps for its caller, each written and read `uses` times in all.
+    #[must_use]
+    pub fn frame_order(&self, owner: FunctionId, saved: u32, uses: u32) -> FrameOrder {
+        let slots = self.spill_slots.get(owner.index()).copied().unwrap_or(0);
+        let ordered = self
+            .slot_uses
+            .get(owner.index())
+            .map_or(&[][..], Vec::as_slice);
+        let hotter = (0..slots.saturating_sub(1))
+            .zip(ordered)
+            .take_while(|&(_, &slot)| slot > uses)
+            .count();
+        FrameOrder::new(slots, saved, u32::try_from(hotter).unwrap_or(slots))
+    }
+
     #[must_use]
     pub fn transitions_at(&self, point: Point) -> &[Transition<R>] {
         let at = point.index();
@@ -3626,6 +3647,51 @@ mod tests {
             let (_, allocation) = allocate(&two_rounds(again)).unwrap();
             assert_eq!(allocation.spill_slots, [slots], "{again}");
         }
+    }
+
+    /// The value defined first is read once at the end, and the one defined
+    /// later is read again after each of two rounds of pressure.
+    fn read_late_and_often() -> Code<Two> {
+        let mut code = defines_then_reads(0, &[]);
+        code.values = 8;
+        code.blocks = Pool::default();
+        for at in 0..3 {
+            append(&mut code, &[], Some(VReg::at(at)));
+        }
+        append(&mut code, &[VReg::at(2)], None);
+        append(&mut code, &[VReg::at(1)], None);
+        append(&mut code, &[], Some(VReg::at(3)));
+        for round in [4, 6] {
+            append(&mut code, &[], Some(VReg::at(round)));
+            append(&mut code, &[], Some(VReg::at(round + 1)));
+            append(&mut code, &[VReg::at(round + 1)], None);
+            append(&mut code, &[VReg::at(round)], None);
+            append(&mut code, &[VReg::at(3)], None);
+        }
+        append(&mut code, &[VReg::at(0)], None);
+        close(&mut code, 0, Terminator::Halt);
+        code
+    }
+
+    #[test]
+    fn slot_used_most_is_numbered_first() {
+        let (_, allocation) = allocate(&read_late_and_often()).unwrap();
+        let slot = |value: usize| {
+            let transitions = allocation.transitions.iter();
+            let mut moved = transitions.filter(|transition| transition.value == VReg::at(value));
+            moved.find_map(|transition| match (transition.from, transition.to) {
+                (Location::Spill(SpillSlot(slot)), _) | (_, Location::Spill(SpillSlot(slot))) => {
+                    Some(slot)
+                }
+                _ => None,
+            })
+        };
+        assert_eq!(
+            [slot(3), slot(0)],
+            [Some(1), Some(2)],
+            "{:?}",
+            allocation.transitions
+        );
     }
 
     fn value_live_across_loop() -> Code<Two> {

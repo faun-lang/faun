@@ -6,10 +6,16 @@
 //! block's start, to its last read. A block parameter takes the slot of an
 //! argument passed to it where it can, so the edge moves nothing. Edges are
 //! planned after this, so their moves see the shared slots.
+//!
+//! Once every move is known, the slots are numbered again from the one
+//! read and written most, which is what decides how long its offsets are.
+
+use std::cmp::Reverse;
 
 use super::spills::Words;
 use super::{
-    Allocator, BlockPoints, FrameSlot, LiveSpan, Location, Register, SpillSlot, VReg, edges, span,
+    Allocator, BlockPoints, CopyMove, CopySource, FrameSlot, LiveSpan, Location, Place, Point,
+    Register, SpillSlot, Store, VReg, edges, place, span,
 };
 
 impl<R: Register> Allocator<'_, R> {
@@ -28,6 +34,80 @@ impl<R: Register> Allocator<'_, R> {
             first = end;
         }
         self.renumber(&Renumbering(numbers));
+    }
+
+    /// Returns how often each function's slots are used, in their new order.
+    pub(super) fn order_slots(&mut self, stores: &mut [Store<R>]) -> Vec<Vec<u32>> {
+        let uses = self.slot_uses(stores);
+        let mut numbers = Vec::with_capacity(uses.len());
+        let mut ordered = Vec::with_capacity(uses.len());
+        for uses in &uses {
+            let mut order: Vec<_> = (1..uses.len()).collect();
+            order.sort_by_key(|&slot| Reverse(uses[slot]));
+            let mut renumbered = vec![0; uses.len()];
+            for (at, &slot) in (1..).zip(&order) {
+                renumbered[slot] = at;
+            }
+            numbers.push(renumbered);
+            ordered.push(order.iter().map(|&slot| uses[slot]).collect());
+        }
+        let numbers = Renumbering(numbers);
+        self.renumber(&numbers);
+        for store in stores {
+            let owner = self.owner_of(store.at);
+            store.slot = SpillSlot(numbers.slot(owner, store.slot.0));
+        }
+        for edge in &mut self.edge_moves {
+            let owner = self.code.blocks[edge.from].owner.index();
+            for movement in &mut edge.moves {
+                *movement = movement.with_frame_slots(|slot| numbers.frame_slot(owner, slot));
+            }
+        }
+        ordered
+    }
+
+    fn owner_of(&self, point: Point) -> usize {
+        self.code.blocks[self.liveness.block_at(point)]
+            .owner
+            .index()
+    }
+
+    /// How many moves and stores read or write each slot of each function.
+    fn slot_uses(&self, stores: &[Store<R>]) -> Vec<Vec<u32>> {
+        let mut uses: Vec<_> = (self.next_spill.iter())
+            .map(|&slots| vec![0; index(slots)])
+            .collect();
+        let at_stores = stores
+            .iter()
+            .map(|store| (store.at, Place::Frame(FrameSlot::at(store.slot.0))));
+        let at_transitions = (self.transitions.iter()).flat_map(|transition| {
+            [transition.from, transition.to].map(|to| (transition.at, place(to)))
+        });
+        for (at, used) in at_stores.chain(at_transitions) {
+            count_use(&mut uses[self.owner_of(at)], used);
+        }
+        for points in self
+            .liveness
+            .blocks
+            .iter()
+            .flat_map(|layout| &layout.instructions)
+        {
+            let moves = self.operand_moves[points.instruction.index()]
+                .iter()
+                .flatten();
+            for movement in moves {
+                count_move(&mut uses[self.owner_of(points.early)], *movement);
+            }
+        }
+        for edge in &self.edge_moves {
+            for &movement in &edge.moves {
+                count_move(
+                    &mut uses[self.code.blocks[edge.from].owner.index()],
+                    movement,
+                );
+            }
+        }
+        uses
     }
 
     /// Returns each old slot's new number, slot zero staying where it is.
@@ -163,6 +243,18 @@ impl Renumbering {
             Location::Spill(SpillSlot(slot)) => Location::Spill(SpillSlot(self.slot(owner, slot))),
             Location::Register(_) => location,
         }
+    }
+}
+
+fn count_move<R: Register>(uses: &mut [u32], movement: CopyMove<R>) {
+    let CopySource::Place(source) = movement.source();
+    count_use(uses, source);
+    count_use(uses, movement.destination());
+}
+
+fn count_use<R: Register>(uses: &mut [u32], place: Place<R>) {
+    if let Place::Frame(slot) = place {
+        uses[index(slot.number())] += 1;
     }
 }
 

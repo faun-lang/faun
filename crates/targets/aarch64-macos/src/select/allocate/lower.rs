@@ -17,12 +17,12 @@ use crate::machine::{IndexScale, SelectOp, ZeroTest};
 use crate::select::{Arm64, BlockId, Extra, Immediate, Opcode, Selected, Terminator, VReg};
 use barb::float::Format;
 use faun_core::ir::{Direction, Offset, Width};
-use faun_regalloc::FrameSlot;
 use faun_regalloc::FunctionId;
 use faun_regalloc::lowering::{Assigned, Side, Uses};
 use faun_regalloc::parallel_copy::{CopySource, Move as CopyMove, MovePlan, Place};
 use faun_regalloc::registers::SpillSlot;
 use faun_regalloc::selection::Machine as _;
+use faun_regalloc::{FrameOrder, FrameSlot};
 
 type PlannedMove = CopyMove<Reg>;
 
@@ -100,6 +100,7 @@ enum Keeping {
 struct Frame {
     /// This counts words and lies at the bottom of the frame.
     outgoing: u32,
+    order: FrameOrder,
     /// This is a multiple of sixteen.
     bytes: u32,
     /// This counts words of arguments in the caller's frame.
@@ -574,19 +575,19 @@ impl<'a> Lowering<'a> {
 
     fn layout_frames(&self) -> Result<Vec<Frame>, String> {
         let areas = self.code.call_areas()?;
+        let orders = self.code.frame_orders(&self.saved);
         areas
             .iter()
-            .enumerate()
-            .map(|(owner, area)| {
-                let words = u64::from(area.outgoing)
-                    + u64::from(self.allocation.spill_slots[owner])
-                    + u64::try_from(self.saved[owner].len()).expect("a few registers");
+            .zip(orders)
+            .map(|(area, order)| {
+                let words = u64::from(area.outgoing) + u64::from(order.words());
                 let bytes = (words * 8).div_ceil(16) * 16;
                 if bytes >= 1 << 24 {
                     return Err("aarch64 stack frame is too large".to_owned());
                 }
                 Ok(Frame {
                     outgoing: area.outgoing,
+                    order,
                     bytes: u32::try_from(bytes).expect("a checked frame"),
                     incoming: area.incoming,
                 })
@@ -605,8 +606,8 @@ impl<'a> Lowering<'a> {
             .is_some_and(|function| self.frames[function].incoming == 0)
     }
 
-    fn slot_offset(&self, owner: FunctionId, slot: u32) -> i64 {
-        i64::from(self.frames[owner.index()].outgoing + slot) * 8
+    fn word_offset(&self, owner: FunctionId, word: u32) -> i64 {
+        i64::from(self.frames[owner.index()].outgoing + word) * 8
     }
 
     fn open_frame(&mut self, owner: FunctionId) {
@@ -628,11 +629,11 @@ impl<'a> Lowering<'a> {
     }
 
     fn keep_for_caller(&mut self, owner: FunctionId, keeping: Keeping) {
-        let first = self.spill_slots(owner);
+        let order = self.frames[owner.index()].order;
         let saved = self.saved.get(owner.index()).cloned().unwrap_or_default();
         let mut at = 0;
         while at < saved.len() {
-            let offset = self.slot_offset(owner, first + u32::try_from(at).expect("few"));
+            let offset = self.word_offset(owner, order.saved(u32::try_from(at).expect("few")));
             if at + 1 < saved.len() && offset % 8 == 0 && (-512..504).contains(&offset) {
                 let offset = i32::try_from(offset).expect("small");
                 let (first, second) = (saved[at], saved[at + 1]);
@@ -680,10 +681,6 @@ impl<'a> Lowering<'a> {
             || calls > usize::from(self.tail_calls[layout.block.index()])
     }
 
-    fn spill_slots(&self, owner: FunctionId) -> u32 {
-        self.allocation.spill_slots[owner.index()]
-    }
-
     fn emit_stores(&mut self, point: Point) {
         let stores: Vec<_> = self.allocation.stores_at(point).collect();
         if stores.is_empty() {
@@ -691,13 +688,13 @@ impl<'a> Lowering<'a> {
         }
         let owner = self.code.owner_at(point);
         for (reg, SpillSlot(slot)) in stores {
-            let offset = self.slot_offset(owner, slot);
+            let offset = self.frame_offset(owner, FrameSlot::at(slot));
             self.asm.store(MemWidth::B64, reg, Reg::SP, offset);
         }
     }
 
     fn frame_offset(&self, owner: FunctionId, slot: FrameSlot) -> i64 {
-        self.slot_offset(owner, slot.number())
+        self.word_offset(owner, self.frames[owner.index()].order.slot(slot))
     }
 
     fn emit_plan(&mut self, plan: &MovePlan<Reg>, at: Point) {
