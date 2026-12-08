@@ -226,7 +226,8 @@ impl Expr {
             Ty::Result(value) => construct("Ok", vec![Self::least(value, types)]),
             Ty::Fault => construct("Bad", Vec::new()),
             Ty::Named(declared) => {
-                let fields = &types[*declared].variants[0];
+                // A type the shrinker dropped has no fields left to write.
+                let fields = types.get(*declared).map_or(&[][..], |ty| &ty.variants[0]);
                 let fields = fields.iter().map(|field| Self::least(field, types));
                 construct(&constructor_name(*declared, 0), fields.collect())
             }

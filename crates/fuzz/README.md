@@ -68,3 +68,6 @@ typed program (`src/shrink.rs`), so what it leaves still type-checks.
 A finding that is fixed becomes a program in `crates/cli/tests/found`,
 which the test suite runs on every target: `NAME.fn`, and `NAME.out` with
 the argument on its first line and the output after it.
+
+`known` holds programs that still fail, each with a comment saying how;
+one moves to `crates/cli/tests/found` when it is fixed.
