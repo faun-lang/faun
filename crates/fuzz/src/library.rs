@@ -470,6 +470,11 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry("{0}.take({1})", cut),
     entry("{0}.drop({1})", cut),
     entry("{0}.step_by({1})", cut),
+    // A list cut, often past its end, and then added to.
+    entry("[{2}, *{0}.drop({1})]", replaced),
+    entry("{0}.drop({1}).prepend({2})", replaced),
+    entry("{0}.drop({1}).append({2})", replaced),
+    entry("{0}.take({1}).append({2})", replaced),
     entry("{0}.put({1}, {2})", replaced),
     entry("{0}.update({1}, {2})", updated),
     entry("{0}.zip({1})", zipped),

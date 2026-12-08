@@ -14,7 +14,7 @@ impl Generator {
     pub(super) fn step(&mut self, ty: &Ty, carried: &str, scope: &Scope, depth: usize) -> Expr {
         let seeing = scope.with(carried, ty);
         let unchanged = Expr::var(carried, ty.clone());
-        if self.rng.chance(20)
+        if self.rng.chance(35)
             && let Some(passed) = self.passed_on(&unchanged, scope, depth)
         {
             return passed;
