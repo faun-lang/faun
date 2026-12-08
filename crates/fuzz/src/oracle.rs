@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::reference::{self, Limits, Lowered, Schedule};
+use crate::reference::{self, Limits, Schedule};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Machine {
@@ -40,6 +40,9 @@ pub(crate) enum Favour {
     Speed,
     Small,
 }
+
+/// The ways each machine's image is built: dropping one is dropping it here.
+const FAVOURS: [Favour; 2] = [Favour::Speed, Favour::Small];
 
 /// One way of running a program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -212,7 +215,6 @@ pub(crate) struct Sizes {
 /// A program in its own directory, with what has been built of it so far.
 pub(crate) struct Subject {
     directory: PathBuf,
-    lowered: Option<Result<Lowered, Observation>>,
     images: HashMap<Configuration, Result<PathBuf, Observation>>,
 }
 
@@ -229,7 +231,6 @@ impl Subject {
         fs::write(directory.join("main.fn"), source).expect("the source can be written");
         Self {
             directory: directory.to_owned(),
-            lowered: None,
             images: HashMap::new(),
         }
     }
@@ -299,7 +300,7 @@ impl Oracle {
             Observation::Rejected(message) if message.contains("cannot infer") => {
                 report.skips.push(Skip::NotInferred);
             }
-            Observation::Rejected(_) | Observation::Crashed(_) => {
+            Observation::Rejected(_) | Observation::Crashed(_) | Observation::TimedOut => {
                 report.disagreements.push(Disagreement {
                     difference: Difference::Unchecked,
                     size,
@@ -329,9 +330,7 @@ impl Oracle {
             .machines
             .iter()
             .filter(|&&machine| machine != Machine::Mos || size == sizes.small)
-            .flat_map(|&machine| {
-                [Favour::Speed, Favour::Small].map(|favour| Configuration::Built(machine, favour))
-            });
+            .flat_map(|&machine| FAVOURS.map(|favour| Configuration::Built(machine, favour)));
         std::iter::once(Configuration::Interpreted(Schedule::Run))
             .chain(built)
             .filter(|&configuration| configuration != reference)
@@ -360,16 +359,13 @@ impl Oracle {
         size: u64,
     ) -> Observation {
         match configuration {
-            Configuration::Interpreted(schedule) => {
-                let source = subject.source();
-                let lowered = subject
-                    .lowered
-                    .get_or_insert_with(|| reference::lower(&source));
-                match lowered {
-                    Ok(lowered) => reference::run(lowered, schedule, size, self.limits),
-                    Err(observation) => observation.clone(),
-                }
-            }
+            Configuration::Interpreted(schedule) => reference::observed(
+                &subject.source(),
+                schedule,
+                size,
+                self.limits,
+                self.patience,
+            ),
             Configuration::Built(machine, favour) => {
                 let image = subject
                     .images

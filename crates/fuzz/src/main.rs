@@ -32,6 +32,9 @@ fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let outcome = match arguments.split_first() {
         Some((command, [seed])) if command == "show" => show(seed),
+        Some((command, [source, schedule, size, fuel])) if command == "interpret" => {
+            interpret(source, schedule, size, fuel)
+        }
         Some((command, options)) if command == "run" => Options::read(options).and_then(run),
         Some((command, options)) if command == "compare" => {
             Options::read(options).and_then(compare)
@@ -49,6 +52,16 @@ fn show(seed: &str) -> Result<ExitCode, String> {
     print!("{}", generate::generate(seed).render());
     let sizes = campaign::sizes(seed);
     eprintln!("sizes {} and {}", sizes.small, sizes.large);
+    Ok(ExitCode::SUCCESS)
+}
+
+/// What a run starts to evaluate one program apart from itself.
+fn interpret(source: &str, schedule: &str, size: &str, fuel: &str) -> Result<ExitCode, String> {
+    let schedule = match schedule {
+        "run" => reference::Schedule::Run,
+        _ => reference::Schedule::Skipped,
+    };
+    reference::interpret(source.as_ref(), schedule, number(size)?, number(fuel)?);
     Ok(ExitCode::SUCCESS)
 }
 
@@ -128,7 +141,7 @@ fn run(mut options: Options) -> Result<ExitCode, String> {
             machines: machines.map_or_else(|| Ok(Machine::ALL.to_vec()), |names| named(&names))?,
             limits: reference::Limits {
                 fuel: 20_000_000,
-                output: 1 << 20,
+                output: reference::Limits::OUTPUT,
             },
             patience: Duration::from_mins(1),
             memory: options.memory()?,
@@ -136,7 +149,6 @@ fn run(mut options: Options) -> Result<ExitCode, String> {
         seeds: options.seeds()?,
     };
     options.finish()?;
-    reference::prepare();
     let started = Instant::now();
     let summary = campaign.run();
     print!("{}", described(&summary, started.elapsed()));

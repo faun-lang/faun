@@ -248,7 +248,13 @@ impl Generator {
 
     /// Down a count, a value carried and returned at zero.
     fn count_carrying(&mut self, name: String) -> (Helper, Vec<Parameter>) {
-        let (result, rest) = (self.types().any(2), self.rest());
+        // A list carried down a count is what a caller's loop passes on.
+        let result = if self.rng.chance(50) {
+            Ty::list(self.types().element())
+        } else {
+            self.types().any(2)
+        };
+        let rest = self.rest();
         let (left, carried) = (self.name("k"), self.name("a"));
         let scope = rest.scope().with_small(&left);
         let next = self.step(&result, &carried, &scope, 3);

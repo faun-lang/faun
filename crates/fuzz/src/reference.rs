@@ -4,15 +4,17 @@
 //! the two is the schedule's and one from a target is the backend's.
 
 use std::cell::Cell;
+use std::io::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
+use std::time::Duration;
 
 use faun_core::ir::evaluate::{self, Error, Host, HostResult, Memory};
 use faun_core::targets::Target;
 use faun_x86_64_linux::X86_64Linux;
 use num_bigint::BigUint;
 
-use crate::oracle::{NOT_LOWERED, Observation};
+use crate::oracle::{BUILD_MEMORY, NOT_LOWERED, Observation, finished, limited};
 
 static STANDARD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/standard.snapshot"));
 
@@ -31,6 +33,10 @@ pub(crate) struct Lowered(barb::Program);
 pub(crate) struct Limits {
     pub(crate) fuel: u64,
     pub(crate) output: usize,
+}
+
+impl Limits {
+    pub(crate) const OUTPUT: usize = 1 << 20;
 }
 
 thread_local! {
@@ -68,8 +74,70 @@ pub(crate) fn lower(source: &Path) -> Result<Lowered, Observation> {
     }
 }
 
+/// What the program at `source` prints and exits with, given `size` as its
+/// argument: evaluated by this command run again, so that a compiler that
+/// never ends, or takes all the memory there is, is stopped and reported.
+pub(crate) fn observed(
+    source: &Path,
+    schedule: Schedule,
+    size: u64,
+    limits: Limits,
+    patience: Duration,
+) -> Observation {
+    let this = std::env::current_exe().expect("the command has a path");
+    let mut command = limited(&this, BUILD_MEMORY);
+    let schedule = match schedule {
+        Schedule::Skipped => "skipped",
+        Schedule::Run => "run",
+    };
+    command.arg("interpret").arg(source).arg(schedule);
+    command.args([size, limits.fuel].map(|number| number.to_string()));
+    let Some(done) = finished(&mut command, patience) else {
+        return Observation::TimedOut;
+    };
+    let (head, output) = match done.stdout.iter().position(|&byte| byte == b'\n') {
+        Some(end) => (&done.stdout[..end], done.stdout[end + 1..].to_vec()),
+        None => (&done.stdout[..], Vec::new()),
+    };
+    let head = String::from_utf8_lossy(head);
+    match head.split_once(' ').unwrap_or((&head, "")) {
+        ("ran", status) => Observation::Ran {
+            status: status.parse().unwrap_or(-1),
+            output,
+        },
+        ("rejected", message) => Observation::Rejected(message.to_owned()),
+        ("over", _) => Observation::OverLimit,
+        ("crashed", message) => Observation::Crashed(message.to_owned()),
+        _ => Observation::Crashed(format!("the interpreter stopped: {:?}", done.status)),
+    }
+}
+
+/// The `interpret` command: evaluates the program and writes what
+/// [`observed`] reads, a line saying how it ended and then what it printed.
+pub(crate) fn interpret(source: &Path, schedule: Schedule, size: u64, fuel: u64) {
+    prepare();
+    let limits = Limits {
+        fuel,
+        output: Limits::OUTPUT,
+    };
+    let observation = match lower(source) {
+        Ok(lowered) => run(&lowered, schedule, size, limits),
+        Err(observation) => observation,
+    };
+    let one_line = |message: &str| message.replace('\n', " | ");
+    let mut out = std::io::stdout().lock();
+    let _ = match &observation {
+        Observation::Ran { status, output } => {
+            writeln!(out, "ran {status}").and_then(|()| out.write_all(output))
+        }
+        Observation::Rejected(message) => writeln!(out, "rejected {}", one_line(message)),
+        Observation::Crashed(message) => writeln!(out, "crashed {}", one_line(message)),
+        _ => writeln!(out, "over"),
+    };
+}
+
 /// What the program prints and exits with, given `size` as its argument.
-pub(crate) fn run(lowered: &Lowered, schedule: Schedule, size: u64, limits: Limits) -> Observation {
+fn run(lowered: &Lowered, schedule: Schedule, size: u64, limits: Limits) -> Observation {
     let barb = lowered.0.clone();
     catching(|| evaluated(barb, schedule, size, limits))
         .unwrap_or_else(|panic| Observation::Crashed(panic_message(panic.as_ref())))
