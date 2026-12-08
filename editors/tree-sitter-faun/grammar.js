@@ -84,8 +84,16 @@ module.exports = grammar({
   // lines end apart from items', since a line beginning `if` goes on with
   // a clause above it and begins a block's next line. The scanner never
   // returns `_unfinished_choice`: where the parser accepts it, a line
-  // beginning `if` continues the conditions before it.
-  externals: $ => [$._newline, $.effect_identifier, $._block_newline, $._unfinished_choice],
+  // beginning `if` continues the conditions before it. `_splice_content` is
+  // empty: the scanner returns it after `${` only where no string, brace or
+  // comment stands before the next `}`.
+  externals: $ => [
+    $._newline,
+    $.effect_identifier,
+    $._block_newline,
+    $._unfinished_choice,
+    $._splice_content,
+  ],
 
   extras: $ => [/\s/, $.comment],
 
@@ -482,9 +490,8 @@ module.exports = grammar({
 
     rest: $ => seq('*', optional($._expression)),
 
-    // Strings: text, escapes, and `${…}` splices of ordinary expressions. The
-    // compiler refuses a string, a brace or a comment in a splice, so a
-    // splice ends at its first `}`; here one still reads as an expression.
+    // Strings: text, escapes, and `${…}` splices. A splice ends at its first
+    // `}` and holds no string, brace or comment, which the scanner checks.
 
     string: $ => seq(
       '"',
@@ -503,6 +510,7 @@ module.exports = grammar({
 
     interpolation: $ => seq(
       token.immediate(prec(1, '${')),
+      $._splice_content,
       $._expression,
       optional($.width),
       '}',
