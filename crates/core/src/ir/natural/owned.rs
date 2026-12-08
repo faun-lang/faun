@@ -8,7 +8,7 @@
 //! program's blocks over all of it, and leave no room between them for a
 //! large one.
 
-use super::heap::{Arena, SizeClasses, block_size, claiming, coalescing};
+use super::heap::{Allocator, Arena, SizeClasses, SizeWord, claiming, coalescing};
 use super::{
     A, Binary, Builder, DataId, FunctionId, Heap, Offset, Program, ValueId, W, Width, add, address,
     declare, eq, lt, number, size64, sub,
@@ -117,32 +117,17 @@ pub(super) fn allocator(
     heap: Heap,
     arena: Arena,
     classes: Option<SizeClasses>,
-) -> Result<FunctionId, String> {
+) -> Result<Allocator, String> {
     let region = Region::append(p, heap, arena.word)?;
     let search = Search {
         region,
         coalesce: coalescing(p),
         extend: extending(p, region, arena),
         classes,
+        sizes: arena.sizes,
     };
     let claim = claiming(p, arena.word);
-    let allocate = declare(p, "nat.allocate", &[W], &[A]);
-    p.define(allocate, |b, args| {
-        let cap = args[0];
-        let nil = number(b, 0);
-        let is_empty = eq(b, cap, nil);
-        b.exit_if(is_empty, |b| {
-            let empty = b.address_of(arena.empty);
-            b.ret(&[empty]);
-        });
-        // Far below what could wrap: no request that large is met.
-        let limit = number(b, arena.max / 4);
-        let huge = lt(b, limit, cap);
-        b.fail_if(huge, arena.fail);
-        let requested = block_size(b, cap, arena.word);
-        if let Some(classes) = classes {
-            classes.take(b, requested, cap, claim);
-        }
+    let found = |b: &mut Builder<'_>, requested: ValueId, cap: ValueId| {
         let base = region.start(b);
         let found = search.find(b, base, requested);
         let at = address(b, base, found);
@@ -151,8 +136,13 @@ pub(super) fn allocator(
         let after = add(b, found, taken);
         region.set_next_search(b, after);
         b.ret(&[at]);
-    });
-    Ok(allocate)
+    };
+    let allocator = Allocator {
+        allocate: declare(p, "nat.allocate", &[W], &[A]),
+        search: Allocator::search(p, classes, arena.sizes),
+        claim,
+    };
+    Ok(allocator.define(p, arena, classes, found))
 }
 
 #[derive(Clone, Copy)]
@@ -161,6 +151,7 @@ struct Search {
     coalesce: FunctionId,
     extend: FunctionId,
     classes: Option<SizeClasses>,
+    sizes: SizeWord,
 }
 
 impl Search {
@@ -182,6 +173,7 @@ impl Search {
             let live = lt(b, nil, refs);
             b.exit_if(live, |b| {
                 let size = b.load(Width::Word, at, Offset::Words(0));
+                let size = self.sizes.size(b, size);
                 let next = add(b, offset, size);
                 b.continue_(&[next, wrapped, used]);
             });

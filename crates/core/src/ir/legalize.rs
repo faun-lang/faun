@@ -74,8 +74,10 @@ pub fn legalize(source: &Program, config: Config) -> Result<Program, String> {
     let mut output = skeleton(source);
     output.runtime_cells |= has_cells;
     output.runtime_naturals |= has_naturals;
-    let library = natural::append(&mut output, config, needs)?;
-    let pass = prepare_pass(source, &mut output, config, library, divisors)?;
+    let cells = CellPlan::of(source, config);
+    let library = natural::append(&mut output, config, needs, cells.size_word())?;
+    let planned = cells.lay_out(source, &mut output, config.word_bits)?;
+    let pass = prepare_pass(source, &mut output, config, library, divisors, planned)?;
     pass.define_bodies(&mut output);
     validate_between_passes(&output)
         .map_err(|error| format!("after natural legalization: {error}"))?;
@@ -90,9 +92,12 @@ fn prepare_pass<'a>(
     config: Config,
     library: Library,
     divisors: BTreeMap<ValueId, Word>,
+    Planned {
+        shapes,
+        plan,
+        owned,
+    }: Planned,
 ) -> Result<Pass<'a>, String> {
-    let owned = ownership::owned_parameters(source);
-    let (shapes, plan) = Shapes::planned(source, output, config, &owned)?;
     let remaining = plan.remaining_claims(source, &shapes.packed);
     let ManagedRuntime { cells, sequences } = managed_runtime(
         output,
@@ -418,19 +423,103 @@ impl CellDescriptors {
         }
         Self { bytes, distances }
     }
+}
 
-    /// The cell header of a program whose cells name these descriptors.
-    fn header(&self, source: &Program, word_bits: u16) -> cell::Header {
-        let most_tag = shapes_of(source, |op| match op {
+/// What is decided of a program's cells before any routine is written,
+/// since the allocator's depend on the header.
+struct CellPlan {
+    packed: Vec<Packed>,
+    owned: Vec<Vec<bool>>,
+    plan: Plan,
+    described: CellDescriptors,
+    header: cell::Header,
+    /// Whether any cell is built with a count, in a block of the heap.
+    counted: bool,
+}
+
+impl CellPlan {
+    fn of(source: &Program, config: Config) -> Self {
+        let packed = packed(source, config.word_bits);
+        let owned = ownership::owned_parameters(source);
+        let candidates = region::Candidates {
+            packed: &packed,
+            owned: &owned,
+            allowed: None,
+        };
+        let plan = Plan::for_heap(source, candidates, config.word_bits, config.heap);
+        let counted: BTreeSet<ShapeId> = plan.counted_shapes(source).collect();
+        let fields = counted.iter().map(|shape| packed[shape.index()].size).max();
+        let described = CellDescriptors::of(counted.clone(), &packed, config.word_bits);
+        let greatest_tag = shapes_of(source, |op| match op {
             Op::Cell { tag, .. } => Some(tag),
             _ => None,
         })
         .into_iter()
         .chain(source.known.pool.iter().filter_map(|known| known.tag))
         .max();
-        let most = u64::from(most_tag.unwrap_or(0)).max(size64(self.bytes.len()));
-        cell::Header::of(word_bits, most)
+        let needs = cell::Needs {
+            fields: fields.unwrap_or(0),
+            greatest_tag: u64::from(greatest_tag.unwrap_or(0)),
+            greatest_distance: described.distances.iter().copied().max().unwrap_or(0),
+            nested: counted
+                .iter()
+                .any(|&shape| source.shaped(shape).contains(&Class::Cell)),
+            region_nodes: plan.has_headed_nodes(),
+        };
+        Self {
+            packed,
+            owned,
+            plan,
+            header: cell::Header::of(config.word_bits, needs),
+            described,
+            counted: fields.is_some(),
+        }
     }
+
+    /// The shapes laid out in `output`, with the plan they follow.
+    fn lay_out(
+        self,
+        source: &Program,
+        output: &mut Program,
+        word_bits: u16,
+    ) -> Result<Planned, String> {
+        let Self {
+            packed,
+            plan,
+            owned,
+            described,
+            header,
+            ..
+        } = self;
+        plan.assert_uncounted(source);
+        let cells = Cells { described, header };
+        Ok(Planned {
+            shapes: Shapes::of(source, output, word_bits, packed, cells)?,
+            plan,
+            owned,
+        })
+    }
+
+    /// How the allocator reads word 0 of a block in use: as a size alone
+    /// where no block is a cell's.
+    const fn size_word(&self) -> natural::SizeWord {
+        if self.counted {
+            self.header.size_word()
+        } else {
+            natural::SizeWord::Whole
+        }
+    }
+}
+
+struct Planned {
+    shapes: Shapes,
+    plan: Plan,
+    owned: Vec<Vec<bool>>,
+}
+
+struct Cells {
+    described: CellDescriptors,
+    header: cell::Header,
 }
 
 /// Every shape a program holds laid out, and the descriptor of each whose
@@ -458,26 +547,6 @@ struct Shapes {
 }
 
 impl Shapes {
-    /// The shapes with the region plan, which says which cells a release
-    /// can free.
-    fn planned(
-        source: &Program,
-        output: &mut Program,
-        config: Config,
-        owned: &[Vec<bool>],
-    ) -> Result<(Self, Plan), String> {
-        let packed = packed(source, config.word_bits);
-        let candidates = region::Candidates {
-            packed: &packed,
-            owned,
-            allowed: None,
-        };
-        let plan = Plan::for_heap(source, candidates, config.word_bits, config.heap);
-        plan.assert_uncounted(source);
-        let shapes = Self::of(source, output, config.word_bits, packed, &plan)?;
-        Ok((shapes, plan))
-    }
-
     /// How the generic release finds the claims a cell holds, where every
     /// cell the program allocates holds `remaining` or each its own.
     const fn cell_release<'a>(&self, remaining: Option<&'a [(u64, u64)]>) -> cell::Release<'a> {
@@ -497,14 +566,14 @@ impl Shapes {
         output: &mut Program,
         word_bits: u16,
         packed: Vec<Packed>,
-        plan: &Plan,
+        Cells { described, header }: Cells,
     ) -> Result<Self, String> {
         // What any object holds lies past a header of six words at most,
         // and what a target reaches from an address is an `i32` away.
-        let header = 6 * u64::from(word_bits / 8);
+        let most_header = 6 * u64::from(word_bits / 8);
         if packed
             .iter()
-            .any(|packed| i32::try_from(packed.size + header).is_err())
+            .any(|packed| i32::try_from(packed.size + most_header).is_err())
         {
             return Err("an object's fields do not fit the target".into());
         }
@@ -517,9 +586,6 @@ impl Shapes {
             })
             .collect();
         let empties = empties(source, output, &packed, word_bits);
-        let counted = plan.counted_shapes(source).collect();
-        let described = CellDescriptors::of(counted, &packed, word_bits);
-        let header = described.header(source, word_bits);
         let CellDescriptors { bytes, distances } = described;
         let cell_descriptors = distances
             .iter()
