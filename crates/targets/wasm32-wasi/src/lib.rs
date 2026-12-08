@@ -70,6 +70,8 @@ struct Code {
     bodies: Vec<Body>,
     entry: usize,
     data: Vec<Segment>,
+    /// Where the globals end, which the segments need not reach.
+    memory_end: u32,
     /// The WASI functions the module calls, in index order.
     imports: Vec<&'static str>,
     has_memory: bool,
