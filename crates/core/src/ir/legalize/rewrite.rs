@@ -1553,6 +1553,18 @@ impl Pass<'_> {
                 b.float(float, &operands)
             }
             Op::Count { count, value } => b.count(count, v(value)),
+            Op::Block { block, operands } => {
+                let operands: Vec<_> = self
+                    .source
+                    .values(operands)
+                    .iter()
+                    .map(|&old| v(old))
+                    .collect();
+                match b.block(block, &operands) {
+                    Some(index) => index,
+                    None => return Vec::new(),
+                }
+            }
             // A shift is never over a natural, so there is no helper for it
             // and nothing to choose between here.
             Op::Shift {

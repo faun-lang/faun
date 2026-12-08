@@ -148,6 +148,12 @@ pub trait Target: fmt::Debug {
         self.cheap_high_product_bits()
     }
 
+    /// Which block operations the target selects; the rest are written out
+    /// as loops before it reads the program.
+    fn blocks(&self) -> crate::ir::block::Native {
+        crate::ir::block::Native::Nothing
+    }
+
     /// A target that keeps digit carry in its flags provides
     /// [`crate::ir::natural::DIGIT_RUNS`].
     fn runs_digits(&self) -> bool {
@@ -249,7 +255,7 @@ fn runtime_config(target: &(impl Target + ?Sized)) -> crate::ir::natural::Config
 }
 
 /// The passes [`Target::prepare`] runs, in order.
-pub const PREPARATION_PASSES: [&str; 18] = [
+pub const PREPARATION_PASSES: [&str; 19] = [
     "shifts",
     "split",
     "fit",
@@ -259,6 +265,7 @@ pub const PREPARATION_PASSES: [&str; 18] = [
     "legalize",
     "high-products",
     "digit-shifts",
+    "blocks",
     "final-fronts",
     "final-simplify",
     "final-common",
@@ -275,7 +282,7 @@ fn prepare_watching<T: Target + ?Sized>(
     program: &Program,
     watch: Watch<'_>,
 ) -> Result<Program, String> {
-    let [_, _, _, _, _, _, legal, products, digits, ..] = PREPARATION_PASSES;
+    let [_, _, _, _, _, _, legal, ..] = PREPARATION_PASSES;
     let [.., remainders, steady, counters, rotate] = PREPARATION_PASSES;
     let program = &fitted(target, program, watch)?;
     let mut prepared = crate::ir::legalize(program, runtime_config(target))?;
@@ -284,21 +291,7 @@ fn prepare_watching<T: Target + ?Sized>(
     let word_bits = target.word();
     prepared.bind_layout(Layout { word_bits })?;
     watch(legal, &prepared);
-    // Targets without a double-width multiply use half-word products.
-    let prepared = if target.multiplies_wide() {
-        prepared
-    } else {
-        crate::ir::expand_high_products(&prepared, target.word())
-    };
-    watch(products, &prepared);
-    // Targets without register shifts move natural digits one bit at a time.
-    let prepared = if target.shifts_by_register() {
-        prepared
-    } else {
-        let word = target.word();
-        crate::ir::expand_shifts(&prepared, word, word, RegisterShifts::Unavailable)
-    };
-    watch(digits, &prepared);
+    let prepared = expanded(target, prepared, watch);
     let prepared = optimized(target, &prepared, watch);
     // Sharing a variable quotient in the digit runtime raises wasm32 fuel.
     let prepared = if target.multiplies_faster_than_it_divides() {
@@ -375,6 +368,38 @@ fn fitted<T: Target + ?Sized>(
     let program = crate::ir::lower_word_comparisons(&program, target.word()).unwrap_or(program);
     watch(comparisons, &program);
     Ok(program)
+}
+
+/// `prepared` with what `target` has no instruction for written out: a
+/// product's high word, a shift of a natural's digits and block operations.
+fn expanded<T: Target + ?Sized>(target: &T, prepared: Program, watch: Watch<'_>) -> Program {
+    let [_, _, _, _, _, _, _, products, digits, blocks, ..] = PREPARATION_PASSES;
+    // Targets without a double-width multiply use half-word products.
+    let prepared = if target.multiplies_wide() {
+        prepared
+    } else {
+        crate::ir::expand_high_products(&prepared, target.word())
+    };
+    watch(products, &prepared);
+    // Targets without register shifts move natural digits one bit at a time.
+    let prepared = if target.shifts_by_register() {
+        prepared
+    } else {
+        let word = target.word();
+        crate::ir::expand_shifts(&prepared, word, word, RegisterShifts::Unavailable)
+    };
+    watch(digits, &prepared);
+    let prepared = crate::ir::block::expand_blocks(&prepared, target.blocks(), block_words(target));
+    watch(blocks, &prepared);
+    prepared
+}
+
+fn block_words(target: &(impl Target + ?Sized)) -> crate::ir::block::Words {
+    let word_bits = target.word();
+    match target.word_access() {
+        WordAccess::Anywhere => crate::ir::block::Words::Anywhere { word_bits },
+        WordAccess::Aligned => crate::ir::block::Words::Aligned { word_bits },
+    }
 }
 
 fn register_shifts(target: &(impl Target + ?Sized)) -> RegisterShifts {

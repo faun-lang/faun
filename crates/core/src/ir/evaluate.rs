@@ -10,6 +10,7 @@ use num_bigint::BigUint;
 use number::Number;
 use stack::Stack;
 
+mod block;
 mod number;
 mod stack;
 
@@ -1184,6 +1185,15 @@ impl<H: Host> Machine<'_, H> {
                 address,
                 offset,
             } => self.load(width, address, offset)?,
+            Op::Block { block, operands } => {
+                let &[first, second, third] = self.ids(operands)? else {
+                    return Err(invalid("a block operation's operands"));
+                };
+                return match self.block(block, [first, second, third])? {
+                    Some(index) => self.bind(results, &[index]),
+                    None => self.bind(results, &[]),
+                };
+            }
             Op::Store {
                 width,
                 address,

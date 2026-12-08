@@ -1,0 +1,482 @@
+//! Block memory: a copy, fill, comparison or search of a run of bytes as
+//! one operation, [`super::Op::Block`].
+//!
+//! Targets with string, bulk or wide instructions select it, and for any
+//! other [`expand_blocks`] writes it out as the loops the shared runtime
+//! always wrote. Passes read a copy or a fill as a store to its whole run
+//! and the others as loads of theirs. The operation moves bytes only:
+//! copying elements that hold claims is a copy and then a walk taking
+//! claims, as `seq.copy` is.
+
+use super::rewrite::{self, Pass, Rebuild};
+use super::{Binary, Builder, Class, Offset, Op, Program, Relation, ValueId, Width};
+
+/// What a target does with block operations itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Native {
+    /// Every one is written out.
+    Nothing,
+    /// Copies and fills are selected, and comparisons and searches written
+    /// out.
+    Moves,
+}
+
+/// `program` with each block operation the target does not select written
+/// out as loops, a word at a time where `words` allows.
+#[must_use]
+pub fn expand_blocks(program: &Program, native: Native, words: Words) -> Program {
+    if !program.ops.iter().any(|op| matches!(op, Op::Block { .. })) {
+        return program.clone();
+    }
+    rewrite::rebuild(program, &mut Expansion { native, words })
+}
+
+struct Expansion {
+    native: Native,
+    words: Words,
+}
+
+impl Pass for Expansion {
+    fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
+        let Op::Block { block, operands } = op else {
+            return false;
+        };
+        let operands = rebuild.args(operands);
+        if self.native == Native::Moves && block.writes() {
+            return short(b, block, &operands, self.words);
+        }
+        if let Some(index) = write_out(b, block, &operands, self.words) {
+            rebuild.stands_for(results[0], index);
+        }
+        true
+    }
+}
+
+/// What the operation does, and what is known of its runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Block {
+    pub kind: BlockKind,
+    /// Both addresses and the count of bytes are multiples of this width.
+    pub unit: Width,
+}
+
+/// The operands of each kind are in the order they are listed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BlockKind {
+    /// `(source, destination, bytes)`.
+    Copy(Overlap),
+    /// `(destination, bytes, byte)`.
+    Fill,
+    /// `(left, right, bytes)`, returning the index of the first byte that
+    /// differs, or `bytes` where none does.
+    Difference,
+    /// `(start, bytes, byte)`, returning the index of the first byte that
+    /// matches `byte`, or `bytes` where none does.
+    Find(Match),
+}
+
+/// How a searched byte matches the operand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Match {
+    Equal,
+    /// Above an operand below 128, as a byte past ASCII is above 127.
+    Above,
+}
+
+/// How a copy's source and destination may lie.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Overlap {
+    Disjoint,
+    /// The destination is at or below the source, and the bytes are copied
+    /// from the lowest up, as moving a run towards its buffer's front needs.
+    Downward,
+}
+
+impl std::fmt::Display for Block {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kind = match self.kind {
+            BlockKind::Copy(Overlap::Disjoint) => "copy",
+            BlockKind::Copy(Overlap::Downward) => "copy_down",
+            BlockKind::Fill => "fill",
+            BlockKind::Difference => "difference",
+            BlockKind::Find(Match::Equal) => "find",
+            BlockKind::Find(Match::Above) => "find_above",
+        };
+        match self.unit {
+            Width::Byte => formatter.write_str(kind),
+            unit => write!(formatter, "{kind}.{unit:?}"),
+        }
+    }
+}
+
+impl Block {
+    #[must_use]
+    pub const fn new(kind: BlockKind) -> Self {
+        Self {
+            kind,
+            unit: Width::Byte,
+        }
+    }
+
+    /// The class each operand must fit.
+    #[must_use]
+    pub const fn operand_classes(self) -> [Class; 3] {
+        const BYTE: Class = Class::fixed(8);
+        match self.kind {
+            BlockKind::Copy(_) | BlockKind::Difference => {
+                [Class::Address, Class::Address, Class::Word]
+            }
+            BlockKind::Fill | BlockKind::Find(_) => [Class::Address, Class::Word, BYTE],
+        }
+    }
+
+    #[must_use]
+    pub const fn returns_index(self) -> bool {
+        matches!(self.kind, BlockKind::Difference | BlockKind::Find(_))
+    }
+
+    #[must_use]
+    pub const fn writes(self) -> bool {
+        matches!(self.kind, BlockKind::Copy(_) | BlockKind::Fill)
+    }
+
+    /// The operand holding the count of bytes.
+    #[must_use]
+    pub const fn count_operand(self) -> usize {
+        match self.kind {
+            BlockKind::Copy(_) | BlockKind::Difference => 2,
+            BlockKind::Fill | BlockKind::Find(_) => 1,
+        }
+    }
+}
+
+/// `block` over `operands` as a loop of loads and stores a word at a time
+/// where `words` allows and a byte at a time after, returning the index
+/// where it returns one.
+///
+/// # Panics
+/// If `operands` are not the three `block` takes.
+pub fn write_out(
+    b: &mut Builder<'_>,
+    block: Block,
+    operands: &[ValueId],
+    words: Words,
+) -> Option<ValueId> {
+    let &[first, second, third] = operands else {
+        panic!("a block operation takes three operands");
+    };
+    match block.kind {
+        BlockKind::Copy(_) => {
+            copy(b, [first, second], third, words);
+            None
+        }
+        BlockKind::Fill => {
+            fill(b, first, second, third);
+            None
+        }
+        BlockKind::Difference => Some(scan(b, Scan::Difference(first, second), third, words)),
+        BlockKind::Find(matching) => {
+            Some(scan(b, Scan::Find(first, third, matching), second, words))
+        }
+    }
+}
+
+/// A copy or a fill of a known count of at most two words, written as the
+/// loads and then the stores of at most two pieces, which may overlap:
+/// fewer instructions than a target's loop or string instruction starts
+/// with. Whether it was.
+fn short(b: &mut Builder<'_>, block: Block, operands: &[ValueId], words: Words) -> bool {
+    let &[first, second, third] = operands else {
+        return false;
+    };
+    let count = b.constant_value(block_count(block, [first, second, third]));
+    let Some(bytes) = count.filter(|&bytes| bytes <= 2 * words.bytes()) else {
+        return false;
+    };
+    let Some((width, piece)) = piece(bytes, words.bytes()) else {
+        return true;
+    };
+    let starts = [0, bytes - piece];
+    let pieces = if piece == bytes {
+        &starts[..1]
+    } else {
+        &starts[..]
+    };
+    let (to, values) = match block.kind {
+        BlockKind::Copy(_) => {
+            let values: Vec<_> = pieces
+                .iter()
+                .map(|&at| b.load(width, first, Offset::Bytes(offset_of(at))))
+                .collect();
+            (second, values)
+        }
+        BlockKind::Fill => {
+            let byte = b.convert(Class::Word, third);
+            let ones = b.constant(Class::Word, ones_of(piece));
+            let repeated = b.binary(Binary::Mul, byte, ones);
+            (first, vec![repeated; pieces.len()])
+        }
+        BlockKind::Difference | BlockKind::Find(_) => return false,
+    };
+    for (&at, value) in pieces.iter().zip(values) {
+        b.store(width, to, Offset::Bytes(offset_of(at)), value);
+    }
+    true
+}
+
+const fn block_count(block: Block, operands: [ValueId; 3]) -> ValueId {
+    operands[block.count_operand()]
+}
+
+/// The widest width no wider than a word whose bytes, twice over, cover
+/// `bytes`, and its count of bytes; none for an empty run.
+fn piece(bytes: u64, word: u64) -> Option<(Width, u64)> {
+    let widths = [
+        (Width::Byte, 1),
+        (Width::Bits16, 2),
+        (Width::Bits32, 4),
+        (Width::Word, word),
+    ];
+    widths
+        .into_iter()
+        .filter(|&(_, piece)| piece <= word && piece <= bytes)
+        .find(|&(_, piece)| 2 * piece >= bytes)
+}
+
+fn ones_of(bytes: u64) -> u64 {
+    (0..bytes).fold(0, |ones, _| ones << 8 | 1)
+}
+
+fn offset_of(at: u64) -> i32 {
+    i32::try_from(at).expect("an offset within two words")
+}
+
+/// Whether a target copies a word at a time, and the width of its word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Words {
+    /// The target loads a word from any address.
+    Anywhere { word_bits: u16 },
+    /// The target loads only aligned words, so a copy tests its addresses.
+    Aligned { word_bits: u16 },
+}
+
+impl Words {
+    fn bytes(self) -> u64 {
+        match self {
+            Self::Anywhere { word_bits } | Self::Aligned { word_bits } => u64::from(word_bits / 8),
+        }
+    }
+}
+
+/// A word loop and then a byte loop, as `seq.move` has always run: the
+/// bytes are read and written from the lowest up, which a copy downward
+/// within one run needs.
+fn copy(b: &mut Builder<'_>, [source, dest]: [ValueId; 2], bytes: ValueId, words: Words) {
+    let word = words.bytes();
+    let zero = b.constant(Class::Word, 0);
+    let whole = b.constant(Class::Word, word);
+    let tail = b.binary(Binary::Mod, bytes, whole);
+    let whole_bytes = b.binary(Binary::Sub, bytes, tail);
+    let whole_bytes = match words {
+        Words::Anywhere { .. } => whole_bytes,
+        Words::Aligned { .. } => {
+            let aligned = are_aligned(b, [source, dest], word);
+            b.if_(
+                aligned,
+                &[Class::Word],
+                |b| b.yield_(&[whole_bytes]),
+                |b| b.yield_(&[zero]),
+            )[0]
+        }
+    };
+    let run = |b: &mut Builder<'_>, from: ValueId, to: ValueId, width: Width, step: u64| {
+        b.loop_(&[from], &[], |b, state| {
+            let at = state[0];
+            let done = b.compare(Relation::Equal, at, to);
+            b.exit_if(done, |b| b.break_(&[]));
+            let read = offset(b, source, at);
+            let value = b.load(width, read, Offset::Words(0));
+            let write = offset(b, dest, at);
+            b.store(width, write, Offset::Words(0), value);
+            let step = b.constant(Class::Word, step);
+            let next = b.binary(Binary::Add, at, step);
+            b.continue_(&[next]);
+        });
+    };
+    run(b, zero, whole_bytes, Width::Word, word);
+    run(b, whole_bytes, bytes, Width::Byte, 1);
+}
+
+fn fill(b: &mut Builder<'_>, dest: ValueId, bytes: ValueId, byte: ValueId) {
+    let zero = b.constant(Class::Word, 0);
+    b.loop_(&[zero], &[], |b, state| {
+        let at = state[0];
+        let done = b.compare(Relation::Equal, at, bytes);
+        b.exit_if(done, |b| b.break_(&[]));
+        let write = offset(b, dest, at);
+        b.store(Width::Byte, write, Offset::Words(0), byte);
+        let one = b.constant(Class::Word, 1);
+        let next = b.binary(Binary::Add, at, one);
+        b.continue_(&[next]);
+    });
+}
+
+#[derive(Clone, Copy)]
+enum Scan {
+    Difference(ValueId, ValueId),
+    Find(ValueId, ValueId, Match),
+}
+
+/// The first index below `bytes` where the scan stops, or `bytes`: whole
+/// words passed over first where the target reads them anywhere, then
+/// bytes from the word where one might stop.
+fn scan(b: &mut Builder<'_>, scan: Scan, bytes: ValueId, words: Words) -> ValueId {
+    let zero = b.constant(Class::Word, 0);
+    let from = match words {
+        Words::Anywhere { word_bits } if word_bits >= 32 => scan_words(b, scan, bytes, word_bits),
+        Words::Anywhere { .. } | Words::Aligned { .. } => zero,
+    };
+    b.loop_(&[from], &[Class::Word], |b, state| {
+        let at = state[0];
+        let done = b.compare(Relation::Equal, at, bytes);
+        b.exit_if(done, |b| b.break_(&[at]));
+        let (left, right) = match scan {
+            Scan::Difference(left, right) => {
+                let left = byte_at(b, left, at);
+                (left, byte_at(b, right, at))
+            }
+            Scan::Find(start, byte, _) => (byte_at(b, start, at), byte),
+        };
+        let stop = match scan {
+            Scan::Difference(..) => {
+                let same = b.compare(Relation::Equal, left, right);
+                let zero = b.constant(Class::Word, 0);
+                b.compare(Relation::Equal, same, zero)
+            }
+            Scan::Find(.., Match::Equal) => b.compare(Relation::Equal, left, right),
+            Scan::Find(.., Match::Above) => b.compare(Relation::Less, right, left),
+        };
+        b.exit_if(stop, |b| b.break_(&[at]));
+        let one = b.constant(Class::Word, 1);
+        let next = b.binary(Binary::Add, at, one);
+        b.continue_(&[next]);
+    })[0]
+}
+
+/// The index of the first whole word where the scan might stop, or of the
+/// last bytes, fewer than a word.
+fn scan_words(b: &mut Builder<'_>, scan: Scan, bytes: ValueId, word_bits: u16) -> ValueId {
+    let word = u64::from(word_bits / 8);
+    let ones = (u64::MAX / 0xff) >> (64 - u32::from(word_bits));
+    let pattern = repeated(b, scan, ones);
+    let zero = b.constant(Class::Word, 0);
+    b.loop_(&[zero], &[Class::Word], |b, state| {
+        let at = state[0];
+        let rest = b.binary(Binary::Sub, bytes, at);
+        let whole = b.constant(Class::Word, word);
+        let short = b.compare(Relation::Less, rest, whole);
+        b.exit_if(short, |b| b.break_(&[at]));
+        let stops = stops_in_word(
+            b,
+            scan,
+            at,
+            Pattern {
+                word: pattern,
+                ones,
+            },
+        );
+        b.exit_if(stops, |b| b.break_(&[at]));
+        let whole = b.constant(Class::Word, word);
+        let next = b.binary(Binary::Add, at, whole);
+        b.continue_(&[next]);
+    })[0]
+}
+
+#[derive(Clone, Copy)]
+struct Pattern {
+    /// The search's operand in every byte of a word, where there is one.
+    word: Option<ValueId>,
+    /// A one in every byte of a word.
+    ones: u64,
+}
+
+fn repeated(b: &mut Builder<'_>, scan: Scan, ones: u64) -> Option<ValueId> {
+    let byte = match scan {
+        Scan::Find(_, byte, Match::Equal) => b.convert(Class::Word, byte),
+        // Each byte's low seven bits plus `127 - bound` carry into its high
+        // bit exactly where the byte is above the bound.
+        Scan::Find(_, bound, Match::Above) => {
+            let bound = b.convert(Class::Word, bound);
+            let most = b.constant(Class::Word, 0x7f);
+            b.binary(Binary::Sub, most, bound)
+        }
+        Scan::Difference(..) => return None,
+    };
+    let ones = b.constant(Class::Word, ones);
+    Some(b.binary(Binary::Mul, byte, ones))
+}
+
+/// Whether the word at `at` holds a byte where the scan stops.
+fn stops_in_word(b: &mut Builder<'_>, scan: Scan, at: ValueId, pattern: Pattern) -> ValueId {
+    let zero = b.constant(Class::Word, 0);
+    let highs = b.constant(Class::Word, pattern.ones * 0x80);
+    let none = match (scan, pattern.word) {
+        (Scan::Difference(left, right), _) => {
+            let left = word_at(b, left, at);
+            let right = word_at(b, right, at);
+            b.compare(Relation::Equal, left, right)
+        }
+        // A byte of `x` is zero exactly where its high bit is clear in
+        // `(x & lows) + lows | x`.
+        (Scan::Find(start, _, Match::Equal), Some(repeated)) => {
+            let x = word_at(b, start, at);
+            let x = b.binary(Binary::Xor, x, repeated);
+            let lows = b.constant(Class::Word, pattern.ones * 0x7f);
+            let marked = raised(b, x, lows, pattern.ones);
+            let high = b.binary(Binary::And, marked, highs);
+            b.compare(Relation::Equal, high, highs)
+        }
+        (Scan::Find(start, _, Match::Above), Some(gaps)) => {
+            let x = word_at(b, start, at);
+            let marked = raised(b, x, gaps, pattern.ones);
+            let high = b.binary(Binary::And, marked, highs);
+            b.compare(Relation::Equal, high, zero)
+        }
+        (Scan::Find(..), None) => unreachable!("a search has a pattern"),
+    };
+    b.compare(Relation::Equal, none, zero)
+}
+
+/// `(x & 0x7f7f…) + added | x`, where no byte of `added` is above 0x7f, so
+/// no byte carries into the next.
+fn raised(b: &mut Builder<'_>, x: ValueId, added: ValueId, ones: u64) -> ValueId {
+    let lows = b.constant(Class::Word, ones * 0x7f);
+    let low = b.binary(Binary::And, x, lows);
+    let sum = b.binary(Binary::Add, low, added);
+    b.binary(Binary::Or, sum, x)
+}
+
+fn word_at(b: &mut Builder<'_>, start: ValueId, at: ValueId) -> ValueId {
+    let address = offset(b, start, at);
+    b.load(Width::Word, address, Offset::Words(0))
+}
+
+fn byte_at(b: &mut Builder<'_>, start: ValueId, at: ValueId) -> ValueId {
+    let address = offset(b, start, at);
+    b.load_as(Width::Byte, address, Offset::Words(0), Class::fixed(8))
+}
+
+fn offset(b: &mut Builder<'_>, start: ValueId, at: ValueId) -> ValueId {
+    let start = b.convert(Class::Word, start);
+    let address = b.binary(Binary::Add, start, at);
+    b.convert(Class::Address, address)
+}
+
+fn are_aligned(b: &mut Builder<'_>, addresses: [ValueId; 2], word: u64) -> ValueId {
+    let [first, second] = addresses.map(|address| b.convert(Class::Word, address));
+    let either = b.binary(Binary::Or, first, second);
+    let mask = b.constant(Class::Word, word - 1);
+    let past = b.binary(Binary::And, either, mask);
+    let zero = b.constant(Class::Word, 0);
+    b.compare(Relation::Equal, past, zero)
+}

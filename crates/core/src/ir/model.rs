@@ -559,6 +559,12 @@ pub enum Op {
         then_region: RegionId,
         else_region: RegionId,
     },
+    /// A run of bytes copied, filled, compared or searched; see
+    /// [`super::block`].
+    Block {
+        block: super::block::Block,
+        operands: Range,
+    },
     /// Each `Continue` supplies the next iteration’s state.
     Loop {
         initial: Range,

@@ -61,6 +61,7 @@
 
 mod accumulate;
 mod arithmetic;
+pub mod block;
 mod bounds;
 mod builder;
 mod cell;
@@ -147,6 +148,8 @@ pub type Watch<'a> = &'a mut dyn FnMut(&'static str, &Program);
 
 #[cfg(test)]
 mod arithmetic_tests;
+#[cfg(test)]
+mod block_tests;
 #[cfg(test)]
 mod bounds_tests;
 #[cfg(test)]

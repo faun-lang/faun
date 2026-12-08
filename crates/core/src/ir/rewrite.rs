@@ -459,6 +459,9 @@ impl<'a> Rebuild<'a> {
             }
             Op::Float { float, operands } => vec![b.float(float, &self.args(operands))],
             Op::Count { count, value } => vec![b.count(count, self.value(value))],
+            Op::Block { block, operands } => {
+                b.block(block, &self.args(operands)).into_iter().collect()
+            }
             Op::Convert { value } => {
                 vec![b.convert(self.source.class(results[0]), self.value(value))]
             }
