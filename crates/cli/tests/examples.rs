@@ -574,6 +574,9 @@ fn reports_signal_exit() {
     use std::time::{Duration, Instant};
 
     let package = support::Package::new("signalled", WAITS);
+    let entry = package.entry();
+    let package_name = entry.parent().unwrap().file_name().unwrap();
+    let package_name = package_name.to_str().unwrap().to_owned();
     let mut faun = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
         .arg("run")
         .arg(package.entry())
@@ -584,7 +587,7 @@ fn reports_signal_exit() {
         .unwrap();
     let deadline = Instant::now() + Duration::from_mins(1);
     let started = poll_until(deadline, || {
-        find_running_program(faun.id()).map_or_else(
+        find_running_program(faun.id(), &package_name).map_or_else(
             || faun.try_wait().unwrap().map(Err),
             |program| Some(Ok(program)),
         )
@@ -622,10 +625,11 @@ fn poll_until<T>(deadline: std::time::Instant, mut poll: impl FnMut() -> Option<
 }
 
 /// A child counts only once its first argument is the image `faun` wrote,
-/// so `faun` about to become the program is not taken for it.
+/// named after the package, so `faun` about to become the program is not
+/// taken for it.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-fn find_running_program(faun: u32) -> Option<u32> {
-    let image = format!("faun-run-{faun}/program");
+fn find_running_program(faun: u32, package: &str) -> Option<u32> {
+    let image = format!("faun-run-{faun}/{package}");
     for entry in std::fs::read_dir("/proc").ok()? {
         let Ok(entry) = entry else {
             continue;
