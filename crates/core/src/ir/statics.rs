@@ -70,13 +70,27 @@ struct ObjectLayout {
     addresses: Vec<u64>,
 }
 
+/// Where each object lies, as its address is held: with its code, where
+/// it is a cell whose address holds one.
 fn locations(
+    source: &Program,
+    header: super::cell::Header,
     datum: DataId,
     offsets: HashMap<KnownId, u64>,
-) -> impl Iterator<Item = (KnownId, StaticLocation)> {
-    offsets
-        .into_iter()
-        .map(move |(id, offset)| (id, StaticLocation { datum, offset }))
+) -> impl Iterator<Item = (KnownId, StaticLocation)> + '_ {
+    offsets.into_iter().map(move |(id, offset)| {
+        let offset = offset + code(source, header, id);
+        (id, StaticLocation { datum, offset })
+    })
+}
+
+/// The code the address of the known object `id` holds.
+fn code(source: &Program, header: super::cell::Header, id: KnownId) -> u64 {
+    source
+        .known(id)
+        .tag
+        .and_then(|tag| header.code(tag, 0))
+        .unwrap_or(0)
 }
 
 impl Statics {
@@ -103,7 +117,7 @@ impl Statics {
             let ObjectLayout { bytes, offsets, .. } = lay(source, packed, header, &plain);
             pad(output, Origin::Data, word_bits);
             let datum = output.intern(&bytes);
-            places.extend(locations(datum, offsets));
+            places.extend(locations(source, header, datum, offsets));
         }
         if arena_objects.order.is_empty() {
             return Ok(Self {
@@ -118,13 +132,14 @@ impl Statics {
         // The arena starts on a word, as every object in it does.
         pad(output, Origin::Globals, word_bits);
         let arena = output.global(&layout.bytes);
-        places.extend(locations(arena, layout.offsets));
+        places.extend(locations(source, header, arena, layout.offsets));
         let relocation = (!layout.addresses.is_empty())
             .then(|| relocation_table(output, arena, &layout.addresses, word_bits));
         Ok(Self { places, relocation })
     }
 
-    /// Where the known object `id` lies.
+    /// Where the known object `id` lies, with its code where it is a cell
+    /// whose address holds it.
     pub(super) fn address(&self, b: &mut Builder, id: KnownId) -> ValueId {
         let StaticLocation { datum, offset } = self.places[&id];
         let datum = b.address_of(datum);
@@ -221,7 +236,7 @@ fn has_address(source: &Program, known: &Known, word_bits: u16) -> bool {
 
 /// Pad the data or the globals to a word, so what is placed next starts on
 /// one.
-fn pad(output: &mut Program, origin: Origin, word_bits: u16) {
+pub(super) fn pad(output: &mut Program, origin: Origin, word_bits: u16) {
     let word = usize::from(word_bits / 8);
     let len = match origin {
         Origin::Data => output.data().len(),
@@ -343,7 +358,11 @@ impl Laying<'_> {
     /// How many bytes `known` takes, rounded to a word.
     fn size(&self, known: &Known) -> u64 {
         let packed = &self.packed[known.shape.index()];
-        let laid = if known.tag.is_some() {
+        let laid = if known.tag.is_some() && self.header.is_in_address() {
+            // A cell holding nothing is followed by a word of ones, so that
+            // its count reads as all ones past where its address points.
+            self.header.fields() + packed.size.max(self.word)
+        } else if known.tag.is_some() {
             self.header.fields() + packed.size
         } else {
             let header = super::sequence::Header::of(packed).words();
@@ -361,8 +380,11 @@ impl Laying<'_> {
         }
     }
 
-    fn cell_header(&mut self, at: u64, tag: u32) {
-        let laid = self.header.known(tag);
+    fn cell_header(&mut self, at: u64, tag: u32, empty: bool) {
+        let mut laid = self.header.known(tag);
+        if empty {
+            laid.resize(laid.len() + usize::try_from(self.word).expect("few"), 0xff);
+        }
         let from = usize::try_from(at).expect("an offset fits");
         self.bytes[from..from + laid.len()].copy_from_slice(&laid);
     }
@@ -372,7 +394,7 @@ impl Laying<'_> {
         let all = self.packed;
         let packed = &all[known.shape.index()];
         let (payload, stride) = if let Some(tag) = known.tag {
-            self.cell_header(at, tag);
+            self.cell_header(at, tag, packed.size == 0 && self.header.is_in_address());
             (at + self.header.fields(), 0)
         } else {
             let header = super::sequence::Header::of(packed);
@@ -418,7 +440,9 @@ impl Laying<'_> {
         offsets: &HashMap<KnownId, u64>,
     ) -> EncodedLeaf {
         match leaf {
-            KnownLeaf::Object(id) => EncodedLeaf::Relocation(offsets[id]),
+            KnownLeaf::Object(id) => {
+                EncodedLeaf::Relocation(offsets[id] + code(self.source, self.header, *id))
+            }
             KnownLeaf::Number(n) if class == Class::Natural => {
                 if *n < natural::half(self.word_bits) {
                     EncodedLeaf::Bits(n * 2)

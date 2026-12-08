@@ -132,7 +132,7 @@ pub(super) fn allocator(
         coalesce: coalescing(p),
         extend: extending(p, region, arena),
         classes,
-        sizes: arena.sizes,
+        sizes: arena.sizes(),
     };
     let claim = claiming(p, arena.word);
     let found = |b: &mut Builder<'_>, requested: ValueId, cap: ValueId| {
@@ -147,7 +147,7 @@ pub(super) fn allocator(
     };
     let allocator = Allocator {
         allocate: declare(p, "nat.allocate", &[W], &[A]),
-        search: Allocator::search(p, classes, arena.sizes),
+        search: Allocator::search(p, classes, arena.cells),
         rover: None,
     };
     Ok(allocator.define(p, arena, classes, found))
