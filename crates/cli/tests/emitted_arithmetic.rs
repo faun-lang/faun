@@ -196,3 +196,115 @@ fn natural_split_into_words_leaves_no_division_unread() {
     assert_eq!(main.count("call nat.div_word"), 1, "{main:?}");
     assert_eq!(main.count(", 256)"), 1, "{main:?}");
 }
+
+/// `total` walks a range, which counts what is left down beside the number
+/// it is at; `kept` counts down the same way, and reads what is left.
+fn counted_down(target: &str) -> Emitted {
+    Emitted::of_target(
+        Stage::Target,
+        target,
+        "
+        total : Nat -> Nat
+        total(n) -> List.range(n).fold(0, |sum, i| sum + i * i % 7)
+
+        kept : (Nat, Nat, Nat) -> Nat
+        kept(at, 0, sum) -> sum
+        kept(at, left, sum) -> kept(at + 1, left - 1, sum + left * at % 7)
+
+        main!(host) -> host.exit!(U8.wrap(total(host.args.len() + 100) + kept(0, host.args.len() + 50, 0)))
+        ",
+    )
+}
+
+/// Only the test reads what is left, so the walk asks whether the number
+/// it is at has reached where it ends.
+#[test]
+fn walk_counts_once_where_one_count_says_when_to_stop() {
+    let emitted = counted_down("x86_64-linux");
+    let total = emitted.function("range_from.forward+List.fold.counted.asked");
+    assert_eq!(total.count_in_loops("4294967295 = Sub "), 0, "{total:?}");
+    let kept = emitted.function("kept.counted.asked");
+    assert_eq!(kept.count_in_loops("4294967295 = Sub "), 1, "{kept:?}");
+}
+
+/// A 16-bit machine counts down to zero for less than it compares two
+/// words, so there the walk keeps both counts.
+#[test]
+fn walk_on_a_sixteen_bit_machine_counts_down() {
+    let emitted = counted_down("mos6502-sim65");
+    let total = emitted.function("range_from.forward+List.fold.counted.asked");
+    assert_eq!(total.count_in_loops("0..255 = Sub "), 1, "{total:?}");
+}
+
+/// `walk` adds the `term` of each step's elements to its sum, the elements
+/// of a list of `element`.
+fn summed_terms(element: &str, term: &str) -> Emitted {
+    Emitted::of(
+        Stage::Target,
+        &format!(
+            "
+        walk : (List({element}), Nat) -> Nat
+        walk([a, b, c, d, *rest], sum) -> walk(rest, sum + {term})
+        walk(_, sum) -> sum
+
+        main!(host) -> (
+          elements = List.range(host.args.len() * 4 + 40).map(|i| {element}.wrap(i * 7919))
+          host.exit!(U8.wrap(walk(elements, 0)))
+        )
+        "
+        ),
+    )
+}
+
+/// A byte times 256 is below a word, and so is the sum of four such terms,
+/// so the four are added as words and the total to the sum once.
+#[test]
+fn bounded_products_are_summed_as_words_before_the_natural() {
+    let emitted = summed_terms(
+        "U8",
+        "a.to_nat() + b.to_nat() * 256 + c.to_nat() * 65536 + d.to_nat() * 16777216",
+    );
+    let main = emitted.function("main!");
+    assert_eq!(main.count("call nat.mul"), 0, "{main:?}");
+    assert_eq!(main.count_in_loops("call nat.add"), 2, "{main:?}");
+}
+
+/// The product of two 64-bit numbers can be wider than a word.
+#[test]
+fn product_wider_than_a_word_is_a_natural_product() {
+    let emitted = summed_terms("U64", "a.to_nat() * b.to_nat() + c.to_nat() + d.to_nat()");
+    let main = emitted.function("main!");
+    assert_eq!(main.count_in_loops("call nat.mul"), 1, "{main:?}");
+}
+
+/// `dot` reads `xs` and `ys` at each number of `List.range(count)`.
+fn dotted(count: &str) -> Emitted {
+    Emitted::of(
+        Stage::Target,
+        &format!(
+            "
+        dot : (List(U8), List(U8)) -> Nat
+        dot(xs, ys) -> List.range({count}).fold(0, |sum, i| sum + xs.get(i).ok_or(0).to_nat() * ys.get(i).ok_or(0).to_nat())
+
+        main!(host) -> (
+          xs = List.range(host.args.len() + 40).map(|i| U8.wrap(i * 7))
+          ys = List.range(host.args.len() + 30).map(|i| U8.wrap(i * 5))
+          host.exit!(U8.wrap(dot(xs, ys)))
+        )
+        "
+        ),
+    )
+}
+
+/// Counted from zero up to `xs.len()`, the number is below it each round,
+/// so only reading `ys`, which may be shorter, asks.
+#[test]
+fn read_at_a_number_below_the_length_it_counts_to_is_not_checked() {
+    let counted = dotted("xs.len()")
+        .function("main!")
+        .count_in_loops("= Less ");
+    let beyond = dotted("xs.len() + 1")
+        .function("main!")
+        .count_in_loops("= Less ");
+    assert_eq!(counted + 1, beyond);
+}

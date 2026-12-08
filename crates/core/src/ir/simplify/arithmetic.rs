@@ -29,7 +29,9 @@ struct Sum {
     right: ValueId,
 }
 
-struct NaturalSum {
+/// A natural sum of a natural and a bounded number, in the new program.
+#[derive(Clone, Copy)]
+pub(super) struct NaturalSum {
     natural: ValueId,
     machine: ValueId,
 }
@@ -802,7 +804,7 @@ impl Simplify {
     /// Combining two widened word terms avoids a second natural addition when
     /// the inner sum has no other users.
     pub(super) fn regrouped(
-        &self,
+        &mut self,
         rebuild: &rewrite::Rebuild<'_>,
         b: &mut Builder,
         sum: ValueId,
@@ -814,43 +816,69 @@ impl Simplify {
             return false;
         }
         let Some((sum, q)) = self
-            .natural_and_small(source, sum)
-            .zip(self.widened_word(source, q))
+            .natural_and_small(rebuild, sum)
+            .zip(self.small_word(rebuild, q))
         else {
             return false;
         };
-        let p = sum.machine;
-        let high = |value: ValueId| source.class(value).facts().and_then(|facts| facts.high);
-        let Some(most) = high(p).zip(high(q)).and_then(|(p, q)| p.checked_add(q)) else {
+        let Some(small) = narrow(b, Binary::Add, sum.machine, q) else {
             return false;
         };
-        if most >= 1 << 62 {
-            return false;
-        }
-        let bounded = Class::Bounded(Bounds {
-            low: 0,
-            high: Some(most),
+        let widened = b.convert(Class::Natural, small);
+        let total = b.binary_at(Class::Natural, Binary::Add, sum.natural, widened);
+        self.sums[result.index()] = Some(NaturalSum {
+            natural: sum.natural,
+            machine: small,
         });
-        let [p, q] = [rebuild.value(p), rebuild.value(q)].map(|value| {
-            if b.class(value) == bounded {
-                value
-            } else {
-                b.convert(bounded, value)
-            }
-        });
-        let small = b.binary_at(bounded, Binary::Add, p, q);
-        let small = b.convert(Class::Natural, small);
-        let total = b.binary_at(
-            Class::Natural,
-            Binary::Add,
-            rebuild.value(sum.natural),
-            small,
-        );
         rebuild.stands_for(result, total);
         true
     }
 
-    fn natural_and_small(&self, source: &Program, sum: ValueId) -> Option<NaturalSum> {
+    /// A product of two numbers whose bounds keep it within a word, as a
+    /// product of those numbers converted.
+    pub(super) fn narrowed_product(
+        &mut self,
+        rebuild: &rewrite::Rebuild<'_>,
+        b: &mut Builder,
+        left: ValueId,
+        right: ValueId,
+        result: ValueId,
+    ) -> bool {
+        if rebuild.source().class(result) != Class::Natural {
+            return false;
+        }
+        let Some((p, q)) = self
+            .small_word(rebuild, left)
+            .zip(self.small_word(rebuild, right))
+        else {
+            return false;
+        };
+        let Some(product) = narrow(b, Binary::Mul, p, q) else {
+            return false;
+        };
+        let fits = b
+            .class(product)
+            .facts()
+            .and_then(Bounds::width)
+            .is_some_and(|bits| bits <= self.word.bits());
+        if !fits {
+            return false;
+        }
+        self.small[result.index()] = Some(product);
+        rebuild.stands_for(result, b.convert(Class::Natural, product));
+        true
+    }
+
+    /// A natural sum of a natural and a bounded number, each as the new
+    /// program has it: one this pass wrote, or one it copied.
+    fn natural_and_small(
+        &self,
+        rebuild: &rewrite::Rebuild<'_>,
+        sum: ValueId,
+    ) -> Option<NaturalSum> {
+        if let Some(written) = self.sums[sum.index()] {
+            return Some(written);
+        }
         let (
             Op::Binary {
                 op: Binary::Add,
@@ -863,20 +891,27 @@ impl Simplify {
         else {
             return None;
         };
-        match (
-            self.widened_word(source, left),
-            self.widened_word(source, right),
+        let (natural, machine) = match (
+            self.small_word(rebuild, left),
+            self.small_word(rebuild, right),
         ) {
-            (Some(machine), None) => Some(NaturalSum {
-                natural: right,
-                machine,
-            }),
-            (None, Some(machine)) => Some(NaturalSum {
-                natural: left,
-                machine,
-            }),
-            _ => None,
-        }
+            (Some(machine), None) => (right, machine),
+            (None, Some(machine)) => (left, machine),
+            _ => return None,
+        };
+        Some(NaturalSum {
+            natural: rebuild.value(natural),
+            machine,
+        })
+    }
+
+    /// The bounded number the new program has `value`, a natural, as a
+    /// conversion of.
+    fn small_word(&self, rebuild: &rewrite::Rebuild<'_>, value: ValueId) -> Option<ValueId> {
+        self.small[value.index()].or_else(|| {
+            self.widened_word(rebuild.source(), value)
+                .map(|from| rebuild.value(from))
+        })
     }
 
     pub(super) fn widened_word(&self, source: &Program, value: ValueId) -> Option<ValueId> {
@@ -1180,4 +1215,31 @@ impl Simplify {
         let number = self.known(source, mask)? + 1u32;
         (number.count_ones() == 1).then(|| number.bits() - 1)
     }
+}
+
+/// `op` of two bounded numbers at a class bounding its result, where that
+/// is within the limit a wide number is held to.
+fn narrow(b: &mut Builder, op: Binary, p: ValueId, q: ValueId) -> Option<ValueId> {
+    let high = |value: ValueId| b.class(value).facts().and_then(|facts| facts.high);
+    let (p_high, q_high) = (high(p)?, high(q)?);
+    let most = match op {
+        Binary::Add => p_high.checked_add(q_high)?,
+        Binary::Mul => p_high.checked_mul(q_high)?,
+        _ => return None,
+    };
+    if most >= 1 << 62 {
+        return None;
+    }
+    let bounded = Class::Bounded(Bounds {
+        low: 0,
+        high: Some(most),
+    });
+    let [p, q] = [p, q].map(|value| {
+        if b.class(value) == bounded {
+            value
+        } else {
+            b.convert(bounded, value)
+        }
+    });
+    Some(b.binary_at(bounded, op, p, q))
 }

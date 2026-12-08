@@ -836,6 +836,49 @@ fn avoids_expanding_large_or_deep_helpers() {
     );
 }
 
+/// `walker` calls itself, and `wide`, which calls `walker` back where
+/// `back` says, from `sites` places: `wide` is far past what a copy may
+/// cost.
+fn walking(sites: usize, back: bool) -> Program {
+    let (mut program, ty, _, _) = super::tests::types();
+    let zero = program.intern_number(ty, 0).unwrap();
+    let walker = program.declare("walker", &[], ty);
+    let wide = program.declare("wide", &[], ty);
+    program.define(wide, |b, _| {
+        for _ in 0..1000 {
+            b.known(zero);
+        }
+        if back {
+            b.call(walker, &[])
+        } else {
+            b.known(zero)
+        }
+    });
+    program.define(walker, |b, _| {
+        b.call(walker, &[]);
+        let mut result = b.known(zero);
+        for _ in 0..sites {
+            result = b.call(wide, &[]);
+        }
+        result
+    });
+    program
+}
+
+/// Called from one place, in a definition kept whole that it calls back,
+/// `wide` is moved there whatever it costs: nothing is copied, and the two
+/// are one definition calling itself.
+#[test]
+fn moves_a_definition_called_once_into_a_breaker_it_calls() {
+    for (sites, back, left) in [(1, true, 0), (2, true, 2), (1, false, 1)] {
+        let mut program = walking(sites, back);
+        normalize_with_limits(&mut program, InlineLimits::default());
+        let walker = named(&program, "walker");
+        let wide = named(&program, "wide");
+        assert_eq!(calls_to(&program, walker, wide), left, "{sites} {back}");
+    }
+}
+
 #[test]
 fn checks_constructor_size_before_concatenating() {
     let (mut program, ty, _, _) = super::tests::types();

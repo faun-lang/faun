@@ -979,28 +979,62 @@ impl Library {
         then: BufferSlice,
     ) -> [ValueId; 2] {
         let one = number(b, 1);
-        let zero = number(b, 0);
         let refs = b.load(Width::Word, first.buffer, Offset::Words(1));
         let first_alone = b.compare(Relation::Equal, refs, one);
-        let capacity = Header::of(element).capacity(b, first.buffer, self.word_bits);
         let end = b.binary(Binary::Add, first.start, first.len);
-        let past = b.binary(Binary::Add, end, then.len);
-        let short = b.compare(Relation::Less, capacity, past);
-        let fits = b.binary(Binary::Sub, one, short);
-        let after = b.binary(Binary::Mul, first_alone, fits);
+        let after = b.both(first_alone, |b| {
+            let capacity = Header::of(element).capacity(b, first.buffer, self.word_bits);
+            let past = b.binary(Binary::Add, end, then.len);
+            let short = b.compare(Relation::Less, capacity, past);
+            b.binary(Binary::Sub, one, short)
+        });
+        let joined = b.if_(
+            after,
+            &[A, W],
+            |b| {
+                // Slots holding claims are claimed by the extending routine.
+                if element.managed().next().is_some() {
+                    let joined = self.joined(b, element, first, then);
+                    b.yield_(&joined);
+                    return;
+                }
+                let into = self.element(b, first.buffer, element, end);
+                let from = self.element(b, then.buffer, element, then.start);
+                let moved = BufferMove::new(from, then.len, into);
+                self.copy(b, element, moved, first.buffer);
+                b.call(self.release, &[then.buffer]);
+                b.yield_(&[first.buffer, first.start]);
+            },
+            |b| {
+                let joined = self.joined_elsewhere(b, element, first, then);
+                b.yield_(&joined);
+            },
+        );
+        [joined[0], joined[1]]
+    }
+
+    /// `first` and `then` joined where `first` has no room after it: before
+    /// `then`, where nothing else holds that and it has room or is the
+    /// longer, and otherwise in a copy of `first` with room.
+    fn joined_elsewhere(
+        &self,
+        b: &mut Builder<'_>,
+        element: &Packed,
+        first: BufferSlice,
+        then: BufferSlice,
+    ) -> [ValueId; 2] {
+        let one = number(b, 1);
+        let zero = number(b, 0);
         let refs = b.load(Width::Word, then.buffer, Offset::Words(1));
         let then_alone = b.compare(Relation::Equal, refs, one);
         let cramped = b.compare(Relation::Less, then.start, first.len);
         let roomy = b.binary(Binary::Sub, one, cramped);
         // Equal lengths extend the first sequence so streamed chunks grow one
-        // end
-        // without leaving blocks of each size behind.
+        // end without leaving blocks of each size behind.
         let longer = b.compare(Relation::Less, first.len, then.len);
         let either = b.binary(Binary::Add, roomy, longer);
         let grows = b.compare(Relation::Less, zero, either);
-        let no_after = b.binary(Binary::Sub, one, after);
-        let free = b.binary(Binary::Mul, no_after, then_alone);
-        let before = b.binary(Binary::Mul, free, grows);
+        let before = b.binary(Binary::Mul, then_alone, grows);
         let joined = b.if_(
             before,
             &[A, W],
