@@ -17,11 +17,10 @@ use faun_regalloc::FunctionId;
 use faun_regalloc::registers::{self, Code};
 use lower::COPY_SCRATCH;
 
-pub(super) use registers::{BlockPoints, InstPoints, Liveness, Point, place};
+pub(super) use registers::{BlockPoints, InstPoints, Liveness, Point};
 
 type Allocation = registers::Allocation<Reg>;
 type Location = registers::Location<Reg>;
-type Transition = registers::Transition<Reg>;
 
 /// Nothing outside the program calls into it, so no register needs
 /// preserving for a caller. `r11` and `rsp` have their own jobs, and `rbx`
