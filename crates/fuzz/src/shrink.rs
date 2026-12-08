@@ -136,7 +136,7 @@ fn candidates(expr: &Expr, types: &[Declared]) -> Vec<Expr> {
     let least = Expr::least(&expr.ty, types);
     let is_literal = matches!(
         expr.kind,
-        Kind::Number(_) | Kind::Truth(_) | Kind::Lambda(..)
+        Kind::Number(_) | Kind::Truth(_) | Kind::Text(_) | Kind::Lambda(..)
     );
     if !is_literal && *expr != least {
         smaller.push(least);
@@ -193,7 +193,7 @@ fn without<T: Clone>(items: &[T], dropped: usize) -> Vec<T> {
 
 fn children(expr: &Expr) -> Vec<&Expr> {
     match &expr.kind {
-        Kind::Number(_) | Kind::Truth(_) | Kind::Var(_) => Vec::new(),
+        Kind::Number(_) | Kind::Truth(_) | Kind::Text(_) | Kind::Var(_) => Vec::new(),
         Kind::Apply(_, parts)
         | Kind::Call(_, parts)
         | Kind::Tuple(parts)
@@ -217,7 +217,7 @@ fn children(expr: &Expr) -> Vec<&Expr> {
 
 fn children_mut(expr: &mut Expr) -> Vec<&mut Expr> {
     match &mut expr.kind {
-        Kind::Number(_) | Kind::Truth(_) | Kind::Var(_) => Vec::new(),
+        Kind::Number(_) | Kind::Truth(_) | Kind::Text(_) | Kind::Var(_) => Vec::new(),
         Kind::Apply(_, parts)
         | Kind::Call(_, parts)
         | Kind::Tuple(parts)

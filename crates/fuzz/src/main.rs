@@ -13,7 +13,7 @@ mod rng;
 mod shrink;
 
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -135,16 +135,27 @@ fn run(mut options: Options) -> Result<ExitCode, String> {
         .path("--faun")
         .unwrap_or_else(|| beside.with_file_name("faun"));
     match options.path("--incumbent") {
-        Some(incumbent) => compare(options, faun, incumbent),
-        None => check(options, faun),
+        Some(incumbent) => compare(options, &faun, &incumbent),
+        None => check(options, &faun),
     }
 }
 
-fn check(mut options: Options, faun: PathBuf) -> Result<ExitCode, String> {
+/// A copy of the compiler at `faun` in `work`, so that a build of the
+/// checkout during a run neither removes it nor changes it.
+fn kept(faun: &Path, work: &Path, name: &str) -> Result<PathBuf, String> {
+    let copy = work.join(name);
+    std::fs::create_dir_all(work)
+        .and_then(|()| std::fs::copy(faun, &copy))
+        .map_err(|error| format!("{} cannot be copied: {error}", faun.display()))?;
+    Ok(copy)
+}
+
+fn check(mut options: Options, faun: &Path) -> Result<ExitCode, String> {
     let machines = options.take("--targets");
+    let seeds = options.seeds()?;
     let campaign = Campaign {
         oracle: Oracle {
-            faun,
+            faun: kept(faun, &seeds.work, "faun")?,
             machines: machines.map_or_else(|| Ok(Machine::ALL.to_vec()), |names| named(&names))?,
             limits: reference::Limits {
                 fuel: 20_000_000,
@@ -153,7 +164,7 @@ fn check(mut options: Options, faun: PathBuf) -> Result<ExitCode, String> {
             patience: Duration::from_mins(1),
             memory: options.memory()?,
         },
-        seeds: options.seeds()?,
+        seeds,
         known: Known::read(
             &options
                 .path("--known")
@@ -169,22 +180,22 @@ fn check(mut options: Options, faun: PathBuf) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     println!("findings in {}", campaign.seeds.findings.display());
+    if summary.written == campaign::WRITTEN_AT_MOST {
+        println!("only the first {} were written", campaign::WRITTEN_AT_MOST);
+    }
     Ok(ExitCode::FAILURE)
 }
 
-fn compare(
-    mut options: Options,
-    candidate: PathBuf,
-    incumbent: PathBuf,
-) -> Result<ExitCode, String> {
+fn compare(mut options: Options, candidate: &Path, incumbent: &Path) -> Result<ExitCode, String> {
+    let seeds = options.seeds()?;
     let comparison = Comparison {
-        candidate,
-        incumbent,
+        candidate: kept(candidate, &seeds.work, "candidate")?,
+        incumbent: kept(incumbent, &seeds.work, "incumbent")?,
         measurer: Measurer::find()?,
         size: options.number("--size", 200)?,
         factor: options.number("--factor", 2)?,
         memory: options.memory()?,
-        seeds: options.seeds()?,
+        seeds,
     };
     options.finish()?;
     let compared = comparison.run();

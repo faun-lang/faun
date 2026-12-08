@@ -59,7 +59,7 @@ impl Types<'_> {
     pub(crate) fn any(&mut self, depth: usize) -> Ty {
         let named = 12 * usize::from(self.declared > 0);
         let nested = usize::from(depth > 0);
-        let weights = [30, 26, 8, named, 14 * nested, 7 * nested, 5 * nested];
+        let weights = [30, 26, 8, named, 14 * nested, 7 * nested, 5 * nested, 6, 8];
         match self.rng.weighted(&weights) {
             0 => Ty::Nat,
             1 => Ty::Word(self.word()),
@@ -70,7 +70,9 @@ impl Types<'_> {
                 let parts = 2 + self.rng.below(2);
                 Ty::Tuple((0..parts).map(|_| self.any(depth - 1)).collect())
             }
-            _ => Ty::result(self.any(depth - 1)),
+            6 => Ty::result(self.any(depth - 1)),
+            7 => Ty::Int,
+            _ => Ty::Str,
         }
     }
 
@@ -156,7 +158,11 @@ fn fitted(wanted: &Ty, _: &mut Types<'_>) -> Option<Vec<Slot>> {
 }
 
 fn compared(wanted: &Ty, types: &mut Types<'_>) -> Option<Vec<Slot>> {
-    let number = types.number();
+    let number = match types.rng.below(5) {
+        0 => Ty::Int,
+        1 => Ty::Str,
+        _ => types.number(),
+    };
     (*wanted == Ty::Bool).then(|| vec![value(&number), value(&number)])
 }
 
@@ -370,6 +376,44 @@ fn each_mapped(wanted: &Ty, types: &mut Types<'_>) -> Option<Vec<Slot>> {
     Some(vec![list_of(&from), change])
 }
 
+fn integer(wanted: &Ty, _: &mut Types<'_>) -> Option<Vec<Slot>> {
+    (*wanted == Ty::Int).then(|| vec![value(wanted), value(wanted)])
+}
+
+fn integer_unary(wanted: &Ty, _: &mut Types<'_>) -> Option<Vec<Slot>> {
+    (*wanted == Ty::Int).then(|| vec![value(wanted)])
+}
+
+fn of_integer(wanted: &Ty, _: &mut Types<'_>, result: &Ty) -> Option<Vec<Slot>> {
+    (wanted == result).then(|| vec![Slot::Value(Ty::Int)])
+}
+
+fn text(wanted: &Ty, _: &mut Types<'_>) -> Option<Vec<Slot>> {
+    (*wanted == Ty::Str).then(|| vec![value(wanted), value(wanted)])
+}
+
+fn text_unary(wanted: &Ty, _: &mut Types<'_>) -> Option<Vec<Slot>> {
+    (*wanted == Ty::Str).then(|| vec![value(wanted)])
+}
+
+fn text_counted(wanted: &Ty, _: &mut Types<'_>) -> Option<Vec<Slot>> {
+    (*wanted == Ty::Str).then(|| vec![value(wanted), Slot::Count])
+}
+
+fn of_text(wanted: &Ty, _: &mut Types<'_>, result: &Ty) -> Option<Vec<Slot>> {
+    (wanted == result).then(|| vec![Slot::Value(Ty::Str)])
+}
+
+fn of_texts(wanted: &Ty, _: &mut Types<'_>, result: &Ty) -> Option<Vec<Slot>> {
+    (wanted == result).then(|| vec![Slot::Value(Ty::Str), Slot::Value(Ty::Str)])
+}
+
+/// Any value that is written out as a string.
+fn stringified(wanted: &Ty, types: &mut Types<'_>) -> Option<Vec<Slot>> {
+    let shown = types.any(1);
+    (*wanted == Ty::Str).then(|| vec![value(&shown)])
+}
+
 pub(crate) const ENTRIES: &[Entry] = &[
     entry("({0} + {1})", arithmetic),
     entry("({0} - {1})", arithmetic),
@@ -486,4 +530,49 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry("{0}.and_then({1})", chained),
     entry("({0} | {1})", either),
     entry("{0}.try_map({1})", each_mapped),
+    entry("({0} + {1})", integer),
+    entry("({0} - {1})", integer),
+    entry("({0} * {1})", integer),
+    entry("({0} / {1})", integer),
+    entry("({0} % {1})", integer),
+    entry("{0}.min({1})", integer),
+    entry("{0}.max({1})", integer),
+    entry("{0}.neg()", integer_unary),
+    entry("{0}.pow({1} % 4)", |wanted, _| {
+        (*wanted == Ty::Int).then(|| vec![value(wanted), Slot::Value(Ty::Nat)])
+    }),
+    entry("Int.of_nat({0})", |wanted, _| {
+        (*wanted == Ty::Int).then(|| vec![Slot::Value(Ty::Nat)])
+    }),
+    entry("{0}.abs()", |wanted, types| {
+        of_integer(wanted, types, &Ty::Nat)
+    }),
+    entry("{0}.is_negative()", |wanted, types| {
+        of_integer(wanted, types, &Ty::Bool)
+    }),
+    growing("{0}.concat({1})", text),
+    growing("{0}.repeat({1})", text_counted),
+    growing("{0}.pad_end({1})", text_counted),
+    entry("{0}.trim()", text_unary),
+    entry("{0}.drop_prefix({1})", text),
+    entry("{0}.drop_suffix({1})", text),
+    entry("{0}.to_str()", stringified),
+    entry("{0}.len()", |wanted, types| {
+        of_text(wanted, types, &Ty::Nat)
+    }),
+    entry("{0}.is_empty()", |wanted, types| {
+        of_text(wanted, types, &Ty::Bool)
+    }),
+    entry("{0}.starts_with({1})", |wanted, types| {
+        of_texts(wanted, types, &Ty::Bool)
+    }),
+    entry("{0}.ends_with({1})", |wanted, types| {
+        of_texts(wanted, types, &Ty::Bool)
+    }),
+    entry("{0}.split({1})", |wanted, types| {
+        of_texts(wanted, types, &Ty::list(Ty::Str))
+    }),
+    entry("{0}.lines()", |wanted, types| {
+        of_text(wanted, types, &Ty::list(Ty::Str))
+    }),
 ];

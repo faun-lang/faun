@@ -178,6 +178,9 @@ impl Generator {
         if depth == 0 {
             return self.leaf(ty, scope);
         }
+        if *ty == Ty::Nat && self.rng.chance(4) {
+            return self.wide_with_word(scope, depth);
+        }
         for _ in 0..3 {
             let made = match self.rng.weighted(&[20, 36, 12, 6, 8, 6, 7, 5]) {
                 0 => self.variable(ty, scope),
@@ -240,8 +243,9 @@ impl Generator {
     fn constructed(&mut self, ty: &Ty, scope: &Scope, depth: usize) -> Expr {
         let inner = depth.saturating_sub(1);
         let kind = match ty {
-            Ty::Nat | Ty::Word(_) => Kind::Number(self.number(ty)),
+            Ty::Nat | Ty::Int | Ty::Word(_) => Kind::Number(self.number(ty)),
             Ty::Bool => Kind::Truth(self.rng.chance(50)),
+            Ty::Str => Kind::Text(self.text()),
             Ty::List(element) => return self.listed(element, scope, depth),
             Ty::Tuple(parts) => Kind::Tuple(
                 parts
@@ -425,14 +429,14 @@ impl Generator {
         let taken: Vec<_> = scope
             .variables
             .iter()
-            .filter(|(_, found)| !matches!(found, Ty::Bool | Ty::Fault))
+            .filter(|(_, found)| !matches!(found, Ty::Bool | Ty::Fault | Ty::Int | Ty::Str))
             .collect();
         let value = if !taken.is_empty() && self.rng.chance(65) {
             let (name, found) = self.rng.pick(&taken);
             Expr::var(name, found.clone())
         } else {
             let made = self.types().any(1);
-            if matches!(made, Ty::Bool) {
+            if matches!(made, Ty::Bool | Ty::Int | Ty::Str) {
                 return None;
             }
             self.expr(&made, scope, depth - 1)
@@ -490,7 +494,7 @@ impl Generator {
     fn patterns(&mut self, taken: &Ty, typed: bool) -> Vec<(Pattern, bool)> {
         match taken {
             Ty::Nat | Ty::Word(_) => self.numerals(taken),
-            Ty::Bool | Ty::Fault => vec![(Pattern::Wildcard, true)],
+            Ty::Bool | Ty::Fault | Ty::Int | Ty::Str => vec![(Pattern::Wildcard, true)],
             Ty::List(_) => {
                 let first = Pattern::Bind(self.name("h"));
                 let rest = Pattern::Bind(self.name("t"));

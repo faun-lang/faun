@@ -39,8 +39,10 @@ impl Word {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Ty {
     Nat,
+    Int,
     Word(Word),
     Bool,
+    Str,
     List(Box<Self>),
     Tuple(Vec<Self>),
     /// `Result` of the type and the program's `Fault` row.
@@ -62,8 +64,8 @@ impl Ty {
     /// Whether no value of the type can grow: it holds no list and no tree.
     pub(crate) fn is_flat(&self) -> bool {
         match self {
-            Self::Nat | Self::Word(_) | Self::Bool | Self::Fault => true,
-            Self::List(_) | Self::Named(_) => false,
+            Self::Nat | Self::Int | Self::Word(_) | Self::Bool | Self::Fault => true,
+            Self::List(_) | Self::Named(_) | Self::Str => false,
             Self::Tuple(parts) => parts.iter().all(Self::is_flat),
             Self::Result(value) => value.is_flat(),
         }
@@ -76,8 +78,10 @@ impl Ty {
     pub(crate) fn render(&self) -> String {
         match self {
             Self::Nat => "Nat".to_owned(),
+            Self::Int => "Int".to_owned(),
             Self::Word(word) => word.name().to_owned(),
             Self::Bool => "Bool".to_owned(),
+            Self::Str => "Str".to_owned(),
             Self::List(element) => format!("List({})", element.render()),
             Self::Tuple(parts) => format!("({})", joined(parts.iter().map(Self::render))),
             Self::Result(value) => format!("Result({}, {FAULT})", value.render()),
@@ -119,6 +123,7 @@ pub(crate) struct Expr {
 pub(crate) enum Kind {
     Number(u128),
     Truth(bool),
+    Text(&'static str),
     Var(String),
     /// A library function or an operator: its text, with `{0}`, `{1}` where
     /// its operands go and `{T}` where its own type's name goes.
@@ -217,8 +222,9 @@ impl Expr {
     pub(crate) fn least(ty: &Ty, types: &[Declared]) -> Self {
         let construct = |name: &str, fields| Kind::Construct(name.to_owned(), fields);
         let kind = match ty {
-            Ty::Nat | Ty::Word(_) => Kind::Number(0),
+            Ty::Nat | Ty::Int | Ty::Word(_) => Kind::Number(0),
             Ty::Bool => Kind::Truth(false),
+            Ty::Str => Kind::Text(""),
             Ty::List(element) => Kind::Apply(EMPTY, vec![Self::least(element, types)]),
             Ty::Tuple(parts) => {
                 Kind::Tuple(parts.iter().map(|part| Self::least(part, types)).collect())
@@ -340,6 +346,7 @@ pub(crate) fn render(expr: &Expr, depth: usize) -> String {
     match &expr.kind {
         Kind::Number(value) => render_number(&expr.ty, *value),
         Kind::Truth(truth) => if *truth { "True" } else { "False" }.to_owned(),
+        Kind::Text(text) => format!("\"{text}\""),
         Kind::Var(name) => name.clone(),
         Kind::Apply(template, operands) => render_apply(&expr.ty, template, operands, depth),
         Kind::Call(name, operands) => {
@@ -374,6 +381,7 @@ fn render_all(parts: &[Expr], depth: usize) -> String {
 fn render_number(ty: &Ty, value: u128) -> String {
     match ty {
         Ty::Word(word) => format!("{}.wrap({value})", word.name()),
+        Ty::Int => format!("Int.of_nat({value})"),
         _ => value.to_string(),
     }
 }
@@ -381,7 +389,7 @@ fn render_number(ty: &Ty, value: u128) -> String {
 /// A numeral where what is around it decides its type.
 fn render_bare(expr: &Expr, depth: usize) -> String {
     match expr.kind {
-        Kind::Number(value) => value.to_string(),
+        Kind::Number(value) if expr.ty != Ty::Int => value.to_string(),
         _ => render(expr, depth),
     }
 }
