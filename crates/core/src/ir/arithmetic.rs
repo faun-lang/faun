@@ -3,17 +3,6 @@
 use super::{Binary, Builder, Class, Relation, ValueId};
 use barb::Operation;
 
-pub(super) fn widest(a: Class, b: Class) -> Class {
-    match (a, b) {
-        (Class::Natural, _) | (_, Class::Natural) => Class::Natural,
-        (Class::Word, _) | (_, Class::Word) => Class::Word,
-        // What either can be, which is narrower than the wider of the two
-        // wherever the two say more than a width does.
-        (Class::Bounded(a), Class::Bounded(b)) => Class::Bounded(a.or(b)),
-        _ => a,
-    }
-}
-
 /// The width of a target's word, which decides where arithmetic is evaluated.
 ///
 /// A class is chosen before anything is split into words, and a bounded
@@ -31,6 +20,29 @@ impl WordWidth {
 
     fn is_wider(self, bounds: barb::Bounds) -> bool {
         bounds.width().is_some_and(|bits| bits > self.bits)
+    }
+
+    /// The class of a slot or a join that receives either of two values.
+    ///
+    /// [`Class::fits`] knows no target and reads any bounded number as a
+    /// word, so a word beside a number wider than one is said here.
+    pub(super) fn widest(self, a: Class, b: Class) -> Class {
+        match (a, b) {
+            (Class::Natural, _) | (_, Class::Natural) => Class::Natural,
+            (Class::Word, Class::Bounded(wide)) | (Class::Bounded(wide), Class::Word)
+                if self.is_wider(wide) =>
+            {
+                Class::Bounded(barb::Bounds {
+                    low: 0,
+                    high: wide.high,
+                })
+            }
+            (Class::Word, _) | (_, Class::Word) => Class::Word,
+            // What either can be, which is narrower than the wider of the two
+            // wherever the two say more than a width does.
+            (Class::Bounded(a), Class::Bounded(b)) => Class::Bounded(a.or(b)),
+            _ => a,
+        }
     }
 
     /// A class with room for every value either of two can be.
@@ -70,7 +82,7 @@ impl WordWidth {
     /// One already narrow enough is read as it stands: a class is what a
     /// value can be, so anything that fits is already something this reads.
     /// Only a value that does not fit is converted.
-    fn at(self, b: &mut Builder, value: ValueId, class: Class) -> ValueId {
+    pub(super) fn at(self, b: &mut Builder, value: ValueId, class: Class) -> ValueId {
         if self.has_room(class, b.class(value)) {
             value
         } else {
@@ -79,27 +91,20 @@ impl WordWidth {
     }
 }
 
-fn at(b: &mut Builder, value: ValueId, class: Class) -> ValueId {
-    if b.class(value).fits(class) {
-        value
-    } else {
-        b.convert(class, value)
-    }
-}
-
-pub(super) fn compare(
-    b: &mut Builder,
-    relation: Relation,
-    left: ValueId,
-    right: ValueId,
-) -> ValueId {
-    let class = widest(b.class(left), b.class(right));
-    let left = at(b, left, class);
-    let right = at(b, right, class);
-    b.compare(relation, left, right)
-}
-
 impl WordWidth {
+    pub(super) fn compare(
+        self,
+        b: &mut Builder,
+        relation: Relation,
+        left: ValueId,
+        right: ValueId,
+    ) -> ValueId {
+        let class = self.widest(b.class(left), b.class(right));
+        let left = self.at(b, left, class);
+        let right = self.at(b, right, class);
+        b.compare(relation, left, right)
+    }
+
     /// The room the operands of `op` need where its result is `result`.
     fn brought(self, b: &Builder, op: Operation, result: Class, operands: [ValueId; 2]) -> Class {
         let [left, right] = operands.map(|operand| b.class(operand));
@@ -130,7 +135,7 @@ impl WordWidth {
         right: ValueId,
     ) -> ValueId {
         if op == Operation::Monus {
-            return monus(b, result, left, right);
+            return self.monus(b, result, left, right);
         }
         if op == Operation::Pow {
             return shifted_one(b, result, left, right)
@@ -198,7 +203,7 @@ impl WordWidth {
         b.loop_(&[one, base, exponent], &[result], |b, state| {
             let [built, base, exponent] = [state[0], state[1], state[2]];
             let zero = b.constant(counted, 0);
-            let done = compare(b, Relation::Equal, exponent, zero);
+            let done = self.compare(b, Relation::Equal, exponent, zero);
             b.exit_if(done, |b| b.break_(&[built]));
             let two = b.constant(Class::fixed(2), 2);
             let low = self.lower(b, Operation::Mod, bit, exponent, two);
@@ -213,7 +218,7 @@ impl WordWidth {
                 |b| b.yield_(&[built]),
             )[0];
             let rest = self.lower(b, Operation::Div, counted, exponent, two);
-            let last = compare(b, Relation::Equal, rest, zero);
+            let last = self.compare(b, Relation::Equal, rest, zero);
             let base = b.if_(
                 last,
                 &[result],
@@ -273,20 +278,22 @@ impl WordWidth {
     }
 }
 
-/// A monus reads its operands as a comparison does, and answers at the
-/// class the tier above proved, which may be narrower than either operand:
-/// the result is never more than `left`. Only a natural's monus answers a
-/// natural, so a machine answer to one is converted afterwards.
-fn monus(b: &mut Builder, result: Class, left: ValueId, right: ValueId) -> ValueId {
-    let class = widest(b.class(left), b.class(right));
-    let left = at(b, left, class);
-    let right = at(b, right, class);
-    let natural = class == Class::Natural;
-    if natural == (result == Class::Natural) {
-        return b.binary_at(result, Binary::Monus, left, right);
+impl WordWidth {
+    /// A monus reads its operands as a comparison does, and answers at the
+    /// class the tier above proved, which may be narrower than either operand:
+    /// the result is never more than `left`. Only a natural's monus answers a
+    /// natural, so a machine answer to one is converted afterwards.
+    fn monus(self, b: &mut Builder, result: Class, left: ValueId, right: ValueId) -> ValueId {
+        let class = self.widest(b.class(left), b.class(right));
+        let left = self.at(b, left, class);
+        let right = self.at(b, right, class);
+        let natural = class == Class::Natural;
+        if natural == (result == Class::Natural) {
+            return b.binary_at(result, Binary::Monus, left, right);
+        }
+        let computed = b.binary_at(class, Binary::Monus, left, right);
+        self.at(b, computed, result)
     }
-    let computed = b.binary_at(class, Binary::Monus, left, right);
-    at(b, computed, result)
 }
 
 /// Two to the power of `exponent`, which is one moved up `exponent` places:

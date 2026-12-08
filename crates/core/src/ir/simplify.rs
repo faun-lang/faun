@@ -93,7 +93,9 @@ impl rewrite::Pass for Simplify {
             let bounded = if b.class(left).fits(class) && b.class(right).fits(class) {
                 b.binary_at(class, Binary::Sub, left, right)
             } else {
-                let wide = super::arithmetic::widest(b.class(left), b.class(right));
+                let word_bits = self.immediate_bits.unwrap_or(WORD_FLOOR);
+                let word = super::arithmetic::WordWidth::new(word_bits);
+                let wide = word.widest(b.class(left), b.class(right));
                 let bounded = b.binary_at(wide, Binary::Sub, left, right);
                 b.convert(class, bounded)
             };
