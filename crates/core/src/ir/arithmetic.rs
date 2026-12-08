@@ -127,8 +127,14 @@ impl WordWidth {
         } else {
             self.room(result, brought)
         };
-        let left = self.at(b, left, class);
-        let right = self.at(b, right, class);
+        // What the result can be says nothing of what an operand can be,
+        // which may be below the result's least: a divisor is.
+        let operands = match class {
+            Class::Bounded(bounds) => Class::Bounded(barb::Bounds { low: 0, ..bounds }),
+            other => other,
+        };
+        let left = self.at(b, left, operands);
+        let right = self.at(b, right, operands);
         // An operand may be narrower than the width the result is evaluated
         // at, so the width is said rather than taken from whichever operand
         // happens to be on the left.

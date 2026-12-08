@@ -234,6 +234,35 @@ fn evaluates_word_with_wider_number_at_the_wider() {
     }
 }
 
+/// A wide number divided by a word: the quotient's least is past what the
+/// word can be, and the divisor keeps its own values all the same.
+#[test]
+fn divides_by_a_word_below_the_quotients_least() {
+    use super::split_tests::{Signature, program, same};
+    let dividend: u64 = 140_737_488_355_333;
+    let wide = Class::Bounded(barb::Bounds::at(dividend));
+    for word_bits in [16, 32] {
+        let arithmetic = WordWidth::new(word_bits);
+        let quotient = Class::Bounded(barb::Bounds {
+            low: dividend / ((1u64 << word_bits) - 1),
+            high: Some(dividend),
+        });
+        let params = [wide, Class::Word];
+        let (p, test) = program(&params, &[quotient], |b, args| {
+            vec![arithmetic.lower(b, barb::Operation::Div, quotient, args[0], args[1])]
+        });
+        let cases: Vec<_> = [1u64, 2, 3, 0xffff]
+            .into_iter()
+            .map(|divisor| vec![BigUint::from(dividend), BigUint::from(divisor)])
+            .collect();
+        let signature = Signature {
+            params: &params,
+            results: &[quotient],
+        };
+        same(&p, test, signature, &cases);
+    }
+}
+
 #[test]
 fn joins_word_with_wider_number_at_the_wider() {
     let zero = Class::Bounded(barb::Bounds::at(0));
