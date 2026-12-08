@@ -56,3 +56,38 @@ The test checks 3,072 tile centers over three captures: chunks 0/1, chunks
 uses the replacement data. Extra raster work makes actual overlap observable
 on software Vulkan. The check also works if the old fence has already
 signaled, since collection and the decision to reuse are explicit.
+
+## Terrain picking on the same GPU queue
+
+The combined probe picks a height out of the exact GPU buffer used to
+draw the terrain. The Faun app chooses a visible chunk and declares
+compute and readback passes using the same plan as the uploads and draws.
+The adapter extends the slot's last use through the pick. Faun may retire
+the mapping immediately, but it cannot reuse that storage just because
+the old draw completed.
+
+```sh
+FAUN=/path/to/faun ./check-combined.sh
+```
+
+The script moves the camera and submits a partial frame with the old
+pick fence still pending on software Vulkan. After the pick completes,
+the replacement upload reuses the slot. The test waits for that copy
+before mapping the old readback, which still reports the old height.
+Faun rejects the old revision and accepts the new chunk's height. It
+also skips a second pick while the one download slot is occupied.
+
+The direct reference skips planner round trips and supplies the same
+scripted requests directly to the same adapter and shaders. All three
+image signatures, the final BMP, and all 3,072 tile-center samples agree.
+Both paths record eight submissions and copies, seven input buffer
+bindings, six scripted fence checkpoints, and zero device-wide waits
+before teardown. The Faun plan exchanges 164 control bytes with the
+temporary process adapter. Capture copies and the scripted checkpoints
+are test instrumentation. Counts are not performance timings; these
+fixtures do not compare hardware performance or validate Metal runtime.
+
+The two workloads share a real resource on one host, but their passes
+still go through fixture-specific pipelines and separate submissions.
+This does not yet test a general executor combining arbitrary workloads
+into one command buffer, compiler-emitted effects, or raw GPU addresses.
