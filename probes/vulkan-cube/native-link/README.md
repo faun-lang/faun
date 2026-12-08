@@ -31,6 +31,35 @@ graphics API.
 The harness checks the dynamic dependency and symbol relocation, then
 runs the Faun executable itself with no runner. Removing the companion
 library must cause a loader error. A normal program retains the old
-loader-free ELF path. This demonstrates native linking on Linux software
-Vulkan; the Faun compiler's Mach-O output, Metal integration, and native
-resource handles are not part of this probe.
+loader-free ELF path. This demonstrates native linking on Linux software Vulkan. The
+Apple Silicon variant below shares the plan but not the loader. Neither
+probe adds native Faun resource handles.
+
+## Apple Silicon
+
+```sh
+./check-metal.sh
+```
+
+This uses the same `mix.fn` on a native Apple Silicon Mac. It needs Rust,
+the Xcode Command Line Tools, and SDL3 (`brew install sdl3 pkgconf` if
+missing). It does not install packages. Set `FAUN` to skip building the
+compiler, or `FAUN_NOGFX_SDL_DYLIB` to select an absolute SDL library path.
+
+The Mach-O emitter adds one eager, two-level dyld binding in writable
+data for `_faun_nogfx_submit_probe`, from an executable-relative dylib.
+Ordinary images do not gain this dependency. The call uses x0/x1 for the
+borrowed span and x0 for its answer. The compiler accounts for caller-saved
+registers and supplies an aligned Darwin frame record at the boundary.
+The MSL shaders use SDL's documented uniform/read/write binding order.
+
+The harness checks loading and the calling convention separately with a
+small library that validates the borrowed bytes and clobbers volatile
+registers. It then switches to the Rust/SDL/Metal library and checks the
+same GPU results as Linux. Both execute from an unrelated working
+directory. The graphics-free loader check can also run alone:
+`FAUN=/abs/path/to/faun ./check-darwin-abi.sh`.
+
+Linux checks validated the Mach-O entry, bind table, instructions, and
+signature page hashes, and cross-compiled the Rust adapter to an arm64
+Darwin object. That is not dyld or Metal runtime evidence.

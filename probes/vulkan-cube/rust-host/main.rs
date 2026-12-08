@@ -83,9 +83,16 @@ struct Gpu<'a> {
     fences: VecDeque<Handle>,
 }
 
+enum Shader<'a> {
+    Spirv(&'a [u32]),
+    #[cfg(all(target_os = "macos", faun_native_import))]
+    Msl(&'a [u8]),
+}
+
 impl<'a> Gpu<'a> {
     fn open(sdl: &'a Sdl) -> Result<Self, String> {
         unsafe {
+            #[cfg(not(all(target_os = "macos", faun_native_import)))]
             (sdl.hint)(c"SDL_VIDEO_DRIVER".as_ptr(), c"offscreen".as_ptr());
             if !(sdl.init)(sdl::VIDEO) {
                 return Err(sdl.fail("init video"));
@@ -105,9 +112,13 @@ impl<'a> Gpu<'a> {
             completed: 0,
             fences: VecDeque::new(),
         };
+        #[cfg(all(target_os = "macos", faun_native_import))]
+        let (format, driver) = (sdl::MSL, c"metal");
+        #[cfg(not(all(target_os = "macos", faun_native_import)))]
+        let (format, driver) = (sdl::SPIRV, c"vulkan");
         gpu.device = sdl.handle(
-            unsafe { (sdl.create)(sdl::SPIRV, true, c"vulkan".as_ptr()) },
-            "open Vulkan",
+            unsafe { (sdl.create)(format, true, driver.as_ptr()) },
+            "open GPU device",
         )?;
         Ok(gpu)
     }
@@ -158,6 +169,16 @@ impl<'a> Gpu<'a> {
         &mut self,
         id: usize,
         code: &[u32],
+        threads: u32,
+        layout: [u32; 3],
+    ) -> Result<(), String> {
+        self.register_shader(id, Shader::Spirv(code), threads, layout)
+    }
+
+    fn register_shader(
+        &mut self,
+        id: usize,
+        code: Shader<'_>,
         threads: u32,
         layout: [u32; 3],
     ) -> Result<(), String> {
@@ -266,12 +287,17 @@ impl<'a> Gpu<'a> {
         Ok(())
     }
 
-    fn pipeline(&self, code: &[u32], threads: u32, reads: u32) -> Result<Handle, String> {
+    fn pipeline(&self, shader: Shader<'_>, threads: u32, reads: u32) -> Result<Handle, String> {
+        let (code, code_size, entrypoint, format) = match shader {
+            Shader::Spirv(code) => (code.as_ptr().cast(), code.len() * 4, c"main", sdl::SPIRV),
+            #[cfg(all(target_os = "macos", faun_native_import))]
+            Shader::Msl(code) => (code.as_ptr(), code.len(), c"main0", sdl::MSL),
+        };
         let info = sdl::PipelineInfo {
-            code_size: code.len() * 4,
-            code: code.as_ptr().cast(),
-            entrypoint: c"main".as_ptr(),
-            format: sdl::SPIRV,
+            code_size,
+            code,
+            entrypoint: entrypoint.as_ptr(),
+            format,
             samplers: 0,
             read_textures: 0,
             read_buffers: reads,

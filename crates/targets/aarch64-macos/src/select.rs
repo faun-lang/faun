@@ -36,6 +36,8 @@ pub(crate) enum Extra {
     PollerWait,
     /// Sets what a signal does, from the bytes it is passed.
     SignalAction,
+    /// The target-owned graphics adapter, with the Darwin calling convention.
+    Nogfx,
 }
 
 pub(crate) type Opcode = selection::Opcode<Extra>;
@@ -45,6 +47,7 @@ pub(crate) const ARGUMENT_COUNT: Opcode = Opcode::Target(Extra::ArgumentCount);
 pub(crate) const ARGUMENT_ARRAY: Opcode = Opcode::Target(Extra::ArgumentArray);
 pub(crate) const POLLER_CHANGE: Opcode = Opcode::Target(Extra::PollerChange);
 pub(crate) const POLLER_WAIT: Opcode = Opcode::Target(Extra::PollerWait);
+pub(crate) const NOGFX: Opcode = Opcode::Target(Extra::Nogfx);
 pub(crate) const SIGNAL_ACTION: Opcode = Opcode::Target(Extra::SignalAction);
 
 /// The selected program, and the global where the start stores the argument
@@ -158,6 +161,7 @@ trait Described: Copy {
 impl Described for Opcode {
     fn performing(routine: &str) -> Option<Self> {
         Some(match routine {
+            "nogfx_submit_probe!" => NOGFX,
             "write!" => Self::WriteFd,
             "read!" => Self::ReadFd,
             "open!" => Self::OpenAt,
@@ -180,6 +184,7 @@ impl Described for Opcode {
         matches!(
             self,
             Self::Call
+                | NOGFX
                 | Self::WriteFd
                 | Self::ReadFd
                 | Self::OpenAt
@@ -213,6 +218,7 @@ impl Described for Opcode {
     fn result_constraint(self) -> Constraint {
         match self {
             Self::Call
+            | NOGFX
             | Self::WriteFd
             | Self::ReadFd
             | Self::OpenAt
@@ -284,7 +290,7 @@ impl Placed for Inst {
         }
         let use_at = at.checked_sub(def)?;
         let constraint = match self.opcode {
-            Opcode::Call | Opcode::Digits => abi_register(use_at).map(Constraint::Fixed)?,
+            Opcode::Call | NOGFX | Opcode::Digits => abi_register(use_at).map(Constraint::Fixed)?,
             op if let Some(reg) = op.kernel_operand(use_at) => Constraint::Fixed(reg),
             _ => Constraint::Any,
         };
@@ -339,7 +345,7 @@ impl Placed for Inst {
 
     fn clobbers(self) -> faun_regalloc::RegSet {
         match self.opcode {
-            Opcode::Call => call_clobbers(),
+            Opcode::Call | NOGFX => call_clobbers(),
             Opcode::Digits => faun_regalloc::RegSet::of(&(0..8).map(Reg::x).collect::<Vec<_>>()),
             op if op.is_call() => kernel_clobbers(),
             _ => faun_regalloc::RegSet::EMPTY,

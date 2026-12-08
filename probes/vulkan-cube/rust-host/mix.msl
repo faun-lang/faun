@@ -1,0 +1,10 @@
+#include <metal_stdlib>
+using namespace metal;
+
+// Uniforms, then readonly storage buffers, then writable storage buffers.
+kernel void main0(constant uint2 &stamp [[buffer(0)]],
+                  const device uint4 &left [[buffer(1)]],
+                  const device uint4 &right [[buffer(2)]],
+                  device uint4 &result [[buffer(3)]]) {
+    result = uint4(stamp.x, stamp.y, left.x + 2 * right.x, 1);
+}

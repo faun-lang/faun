@@ -16,7 +16,9 @@ Requires Faun, SDL 3.2+ development files, a C compiler, `pkg-config`, and
 and an explicit compute shader with SDL's Metal buffer order.
 Linux software Vulkan
 was tested in a window and offscreen. The Apple Silicon and WASI controllers
-build, and the shaders translate to MSL. Metal runtime was not run.
+build. The combined and direct runs also passed on Apple Silicon with
+Metal validation enabled: all 3,072 tile-center samples matched per run,
+and all three image signatures agreed with software Vulkan and WebGPU.
 
 ## Two lifetimes, one upload budget
 
@@ -86,7 +88,7 @@ bindings, six scripted fence checkpoints, and zero device-wide waits
 before teardown. The Faun plan exchanges 182 control bytes with the
 temporary process adapter. Capture copies and the scripted checkpoints
 are test instrumentation. Counts are not performance timings; these
-fixtures do not compare hardware performance or validate Metal runtime.
+fixtures do not compare hardware performance.
 
 The two workloads share a real resource on one host, but their passes
 still go through fixture-specific pipelines and separate submissions.

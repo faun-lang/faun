@@ -1,0 +1,16 @@
+package {}
+
+main!(host) -> check!(host, host.args.len() >= 2, host.args.len() == 3)
+
+check!(host, a, b) -> (
+  input = a.select([19, 32, 73], [19, 41, 73])
+  expected = b.select(250, 246)
+  answer = host.nogfx_probe!(input)
+  second = host.nogfx_probe!([19, 32, 73])
+  result = answer + second + b.select(4, 0)
+  printed = host.println!("${result}")
+  finish!(host, result == expected, printed)
+)
+
+finish!(host, True, Ok(_)) -> host.exit!(0)
+finish!(host, _, _) -> host.exit!(1)

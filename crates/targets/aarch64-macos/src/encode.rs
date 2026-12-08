@@ -28,6 +28,8 @@ pub(crate) struct Code {
     pub(crate) words: Vec<u32>,
     /// Each index is the `adrp` word of an `adrp` and `add` pair.
     pub(crate) relocs: Vec<Reloc>,
+    /// Word index of each import-slot address calculation.
+    pub(crate) nogfx: Vec<usize>,
     /// Each function with its start word, in order.
     pub(crate) functions: Vec<FunctionStart>,
 }
@@ -55,6 +57,7 @@ pub(crate) fn encode(allocated: &Allocated) -> Code {
     let label_word = |label: Label| starts[allocated.label_position(label)];
     let mut words_out = Vec::with_capacity(at);
     let mut relocs = Vec::new();
+    let mut nogfx = Vec::new();
     for (index, inst) in insts.iter().enumerate() {
         let here = starts[index];
         let offset = |label: Label| {
@@ -115,6 +118,10 @@ pub(crate) fn encode(allocated: &Allocated) -> Code {
                 });
                 words_out.extend(words(*inst));
             }
+            Inst::Nogfx => {
+                nogfx.push(here + 2);
+                words_out.extend(words(*inst));
+            }
             _ => words_out.extend(words(*inst)),
         }
         debug_assert_eq!(words_out.len(), starts[index + 1]);
@@ -135,6 +142,7 @@ pub(crate) fn encode(allocated: &Allocated) -> Code {
     Code {
         words: words_out,
         relocs,
+        nogfx,
         functions,
     }
 }
@@ -422,6 +430,14 @@ pub(crate) fn words(inst: Inst) -> Vec<u32> {
         Inst::Svc => vec![0xD400_1001],
         Inst::Raw(word) => vec![word],
         Inst::Return => vec![0xD65F_03C0],
+        Inst::Nogfx => vec![
+            0xA9BF_7BFD, // stp x29, x30, [sp, #-16]!
+            0x9100_03FD, // mov x29, sp
+            0,           // adrp x16, import slot page (Mach-O relocation)
+            0,           // ldr x16, [x16, import slot page offset] (Mach-O relocation)
+            0xD63F_0200, // blr x16
+            0xA8C1_7BFD, // ldp x29, x30, [sp], #16
+        ],
         Inst::Call { .. }
         | Inst::Jump { .. }
         | Inst::JumpIf { .. }
