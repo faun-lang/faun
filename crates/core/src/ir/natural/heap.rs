@@ -680,6 +680,17 @@ impl Rover {
         Start { at, offset, size }
     }
 
+    /// Start the search at `block`, a block just freed, where it lies
+    /// before where the search starts, in the same arena.
+    pub(super) fn resume_at(self, b: &mut Builder<'_>, block: ValueId) {
+        let named = b.convert(W, block);
+        let Behind { offset, behind } = self.behind(b, named);
+        b.when(behind, |b| {
+            let kept = b.address_of(self.kept_at);
+            b.store(Width::Word, kept, Offset::Words(1), offset);
+        });
+    }
+
     fn forget_freed(self, b: &mut Builder<'_>) {
         if let Some(freed) = self.freed {
             freed.forget(b);

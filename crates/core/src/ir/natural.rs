@@ -334,6 +334,14 @@ impl Library {
         self.rover.map(|rover| rover.extending(program))
     }
 
+    /// Start the search at `block`, just freed, where it lies before where
+    /// the search starts and the heap grows.
+    pub(super) fn resume_at(&self, b: &mut Builder<'_>, block: ValueId) {
+        if let Some(rover) = self.rover {
+            rover.resume_at(b, block);
+        }
+    }
+
     pub(super) fn small(&self, b: &mut Builder<'_>, n: u64) -> Option<ValueId> {
         (n < self.half).then(|| small(b, n))
     }

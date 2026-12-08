@@ -1155,6 +1155,37 @@ fn takes_a_freed_large_block_before_the_free_end() {
     }
 }
 
+/// Blocks freed together, as a region frees its chunks, start the search at
+/// the lowest of them that lies before where it started: a block freed
+/// after it, above it, does not move it on.
+#[test]
+fn search_starts_at_the_lowest_block_freed_together() {
+    for bits in [32, 64] {
+        let word = u64::from(bits / 8);
+        let conf = growing_heap(bits);
+        let (mut p, lib, allocate) = allocating(conf);
+        let check = p.declare("check", &[], &[WORD]);
+        p.define(check, |b, _| {
+            let large = 60;
+            let blocks = [(); 2].map(|()| block_of(b, allocate, large, word));
+            let kept = block_of(b, allocate, 4, word);
+            for block in blocks {
+                let free = b.constant(WORD, 0);
+                b.store(super::Width::Word, block, super::Offset::Words(1), free);
+                lib.resume_at(b, block);
+            }
+            let again = [(); 2].map(|()| block_of(b, allocate, large, word));
+            let same = [0, 1].map(|at| b.compare(Relation::Equal, again[at], blocks[at]));
+            for block in again.into_iter().chain([kept]) {
+                b.call(lib.release, &[block]);
+            }
+            let both = all(b, &same);
+            b.ret(&[both]);
+        });
+        returns_one(&p, check, conf);
+    }
+}
+
 /// A block grows where it lies over the whole free block after it where
 /// what would remain is less than the smallest block, but not past it.
 #[test]
