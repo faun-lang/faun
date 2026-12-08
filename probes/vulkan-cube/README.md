@@ -128,3 +128,10 @@ vectors and an explicit layout, rather than porting the host runtime to the
 GPU. Workgroup storage, atomics and barriers need separate semantics and
 uniformity checks; unbounded recursion, heap lists and arbitrary precision
 numbers should not silently enter that subset.
+
+## Texture viewer
+
+The [texture viewer](viewer/README.md) exercises file hot reload, Faun-owned
+pan and zoom, and replacement of a shared image with two older submissions
+still in flight. Its regression test uses three per-frame captures rather
+than checking only the last image.
