@@ -12,6 +12,7 @@
 use super::{Body, CALL, Code, DROP, END, I32, I32_CONST, I64, Segment};
 use crate::WORD_BITS;
 use barb::float::{Float, Format, Operation};
+use faun_core::ir::word_rotates::{self as rotates, Rotate};
 use faun_core::ir::{
     Binary, Class, DataId, Direction, Exit, FunctionId, Offset, Op, Origin, Program, Range,
     RegionId, Relation, Terminator, ValueId, Width,
@@ -75,6 +76,7 @@ const I32_OR: u8 = 0x72;
 const I32_XOR: u8 = 0x73;
 const I32_SHL: u8 = 0x74;
 const I32_SHR_U: u8 = 0x76;
+const I32_ROTL: u8 = 0x77;
 const I64_EXTEND_I32_U: u8 = 0xAD;
 const I32_EQZ: u8 = 0x45;
 const I64_CONST: u8 = 0x42;
@@ -262,6 +264,7 @@ pub(crate) fn lower(program: &Program) -> Code {
         returned: None,
         result_types: Vec::new(),
         is_read: read_anywhere(program),
+        rotates: rotates::Plan::of_widths(program, WORD_BITS, &[32, 64]),
         bits_read,
         stored_bits: stored_bits(program),
     };
@@ -665,6 +668,7 @@ struct Lowering<'a> {
     /// What the body being written returns.
     result_types: Vec<ValueType>,
     is_read: Vec<bool>,
+    rotates: rotates::Plan,
     bits_read: Vec<u16>,
     /// The bits above this count are zero.
     stored_bits: Vec<u16>,
@@ -834,6 +838,14 @@ impl Lowering<'_> {
     )]
     fn instruction(&mut self, op: &Op, results: &[ValueId], position: Position) {
         let program = self.program;
+        if let [result] = *results {
+            if self.rotates.omitted.contains(&result) {
+                return;
+            }
+            if let Some(&rotate) = self.rotates.roots.get(&result) {
+                return self.rotate(rotate, result);
+            }
+        }
         match op {
             Op::NaturalConstant(_) => unreachable!("target acceptance rejects arbitrary precision"),
             Op::Float { float, operands } => {
@@ -998,6 +1010,21 @@ impl Lowering<'_> {
                 self.repeat(program.values(*initial), *body, results);
             }
         }
+    }
+
+    fn rotate(&mut self, Rotate { value, bits, count }: Rotate, result: ValueId) {
+        let at = if bits > WORD_BITS {
+            ValueType::I64
+        } else {
+            ValueType::I32
+        };
+        self.push_as(value, at);
+        match count {
+            rotates::Count::Immediate(by) => self.constant(at, by.into()),
+            rotates::Count::Register(by) => self.push_as(by, at),
+        }
+        self.body.byte(at.opcode(I32_ROTL));
+        self.set_from(at, result);
     }
 
     fn load_at(&mut self, width: Width, address: ValueId, offset: Offset, result: ValueId) {
@@ -1818,6 +1845,29 @@ mod tests {
 
         let code = lower(&program);
         assert_eq!(code.imports, ["proc_exit"]);
+    }
+
+    /// `x << 7` made at 64 bits, its low word added to its high word, is
+    /// `x` rotated by seven; added to a word further down it is not.
+    #[test]
+    fn rotates_word_shifted_at_64_bits() {
+        let rotated = |high_shift: u16| {
+            let program = entry(|b| {
+                let word = b.constant(Class::fixed(32), 0x8000_0001);
+                let up = b.shift(Class::fixed(64), Direction::Up, word, 7);
+                let low = b.convert(Class::fixed(32), up);
+                let down = b.shift(Class::fixed(64), Direction::Down, up, high_shift);
+                let high = b.convert(Class::fixed(32), down);
+                let sum = b.binary(Binary::Add, low, high);
+                let byte = b.convert(Class::fixed(8), sum);
+                b.ret(&[byte]);
+            });
+            let body = lower(&program).bodies[0].code.clone();
+            // i32.const 7, i32.rotl
+            body.windows(3).any(|w| w == [0x41, 0x07, I32_ROTL])
+        };
+        assert!(rotated(32));
+        assert!(!rotated(31));
     }
 
     #[test]

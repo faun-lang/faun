@@ -127,7 +127,7 @@ struct Operation {
 
 /// Each `U64` operation once, every operand read at run time, about the
 /// edges of 32 and 64 bits; some keep their operands in a list or a record.
-const OPERATIONS: [Operation; 20] = [
+const OPERATIONS: [Operation; 21] = [
     Operation {
         faun: "a + b",
         rust: |a, b, _| a.wrapping_add(b).into(),
@@ -172,6 +172,13 @@ const OPERATIONS: [Operation; 20] = [
         faun: "a.count_ones() + a.leading_zeros() * 100 + a.trailing_zeros() * 10000",
         rust: |a, _, _| {
             (a.count_ones() + a.leading_zeros() * 100 + a.trailing_zeros() * 10000).into()
+        },
+    },
+    Operation {
+        faun: "U32.wrap(a).rotate_left(s) + U32.wrap(b)",
+        rust: |a, b, s| {
+            let low = |x: u64| u32::try_from(x & 0xFFFF_FFFF).expect("a low word");
+            low(a).rotate_left(s).wrapping_add(low(b)).into()
         },
     },
     Operation {
