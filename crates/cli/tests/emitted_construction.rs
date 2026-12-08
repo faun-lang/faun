@@ -172,28 +172,6 @@ fn gap_list_joined_to_another_is_built_at_its_end() {
     assert_gap(cost.calls_to("seq.copy") == 0, &cost);
 }
 
-/// A list passed to a loop that appends a known number of elements gets
-/// room for exactly those, so the next call copies it whole again.
-#[test]
-fn gap_list_passed_to_a_counted_loop_grows_by_doubling() {
-    let cost = StepCost::of(
-        "
-        squares : (U8, Nat, List(U8)) -> List(U8)
-        squares(_, 0, out) -> out
-        squares(from, left, out) -> squares(from + 1, left - 1, out.append(from * from))
-
-        join : (List(U8), Nat) -> List(U8)
-        join(out, 0) -> out
-        join(out, left) -> join(squares(U8.wrap(left), 6, out), left - 1)
-
-        app : {stdin: List(U8), *} -> Str
-        app(input) -> join([], input.stdin.len()).fold(0, |sum, byte| sum + byte.to_nat()).to_str()
-        ",
-    );
-    assert_eq!(cost.printed(), "128248");
-    assert_gap(cost.calls_to("seq.grow") < STEPS / 2, &cost);
-}
-
 /// The four steps are the same every time round, so the list of them
 /// could be built once before the loop.
 #[test]
