@@ -37,6 +37,8 @@ const SYS_OPENAT: u64 = 463;
 const SYS_SELECT: u64 = 93;
 const SYS_KEVENT: u64 = 363;
 const SYS_FSTAT64: u64 = 339;
+/// What `write_pieces!` is bound to in the selector's table of system calls.
+const SYS_WRITEV: u64 = 121;
 /// A `struct kevent` is 32 bytes.
 const KEVENT_SHIFT: u8 = 5;
 const SYS_GETTIMEOFDAY: u64 = 116;
@@ -244,18 +246,16 @@ impl<'a> Lowering<'a> {
         self.asm.finish()
     }
 
-    fn has_any_opcode(&self, opcodes: &[Opcode]) -> bool {
-        self.selected
-            .instructions
-            .iter()
-            .any(|inst| opcodes.contains(&inst.opcode))
-    }
-
     /// Ignoring `SIGPIPE` makes a write to a reader-less pipe return `EPIPE`.
     ///
     /// Darwin's `sigaction` reads a handler, a trampoline, a mask and flags.
     fn ignore_broken_pipes(&mut self) {
-        if !self.has_any_opcode(&[Opcode::WriteFd]) {
+        let writes = self.selected.instructions.iter().any(|inst| {
+            inst.opcode == Opcode::WriteFd
+                || (inst.opcode == Opcode::Syscall
+                    && inst.immediate == Immediate::Integer(SYS_WRITEV))
+        });
+        if !writes {
             return;
         }
         self.asm.add_imm(Reg::SP, Reg::SP, -32, RegisterWidth::Word);
