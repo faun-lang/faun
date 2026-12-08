@@ -18,15 +18,17 @@ use super::{Builder, Class, Exit, Op, Program, RegionId, ValueId};
 
 /// `source` with each conversion of a natural its loop never changes read
 /// from one conversion before the loop, for a target whose word is
-/// `word_bits` wide.
+/// `word_bits` wide. Guarded list builds move here while ownership is implicit.
 #[must_use]
 pub(super) fn steady_words(source: &Program, word_bits: u16) -> Program {
-    let found = Found::of(source, word_bits);
+    let hoisted = super::rotate::hoist_lists(source, word_bits);
+    let program = hoisted.as_ref().unwrap_or(source);
+    let found = Found::of(program, word_bits);
     if found.loops.is_empty() {
-        return source.clone();
+        return hoisted.unwrap_or_else(|| source.clone());
     }
     rewrite::rebuild(
-        source,
+        program,
         &mut SteadyWords {
             found,
             words: HashMap::default(),
