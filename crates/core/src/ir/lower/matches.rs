@@ -554,14 +554,15 @@ impl Lowering<'_> {
 
     /// Whether a call of `function` at `expr`, not iterating, does not
     /// come back where it is written: a held loop, its call of the function
-    /// holding it, and a call never made.
+    /// holding it, a call never made, and a loop no path leaves.
     fn stays(&self, function: barb::FnId, expr: barb::ExprId) -> bool {
         self.enclosing_loop(function).is_some()
             || self.onward.borrow().contains(&expr)
-            || matches!(
-                self.callees.get(function.index()),
-                Some(Callee::NeverCalled(_))
-            )
+            || match self.callees.get(function.index()) {
+                Some(Callee::NeverCalled(_)) => true,
+                Some(Callee::Inline { .. }) => !self.leaves(function),
+                _ => false,
+            }
     }
 
     fn expression_result(
