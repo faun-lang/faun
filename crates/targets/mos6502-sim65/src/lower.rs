@@ -117,7 +117,7 @@ fn nested(op: &Op) -> Vec<RegionId> {
 fn byte_reads(program: &Program, ops: &[(&Op, &[ValueId])], address: ValueId) -> Option<Vec<u8>> {
     let mut offsets = Vec::new();
     let mut reached = |width: Width, offset: Offset| {
-        let first = displacement(offset);
+        let first = u8::try_from(displacement(offset)).ok()?;
         offsets.push(first);
         match width {
             Width::Byte => {}
@@ -3164,11 +3164,12 @@ impl Lowering<'_> {
     /// again without computing the value again first.
     fn release_last_reads(&mut self, region: RegionId, op: &Op, results: &[ValueId]) {
         let program = self.program;
-        // An address reached another way has read nothing yet.
-        let unbuilt = results
-            .first()
-            .is_some_and(|result| self.unbuilt[result.index()]);
-        if self.asm.has_unread_stores() && !unbuilt {
+        // An address reached another way has read nothing yet, nor has a
+        // sum halved where the shift after it is written.
+        let unread = results.first().is_some_and(|result| {
+            self.unbuilt[result.index()] || self.halved_sums[result.index()].is_some()
+        });
+        if self.asm.has_unread_stores() && !unread {
             let mut dead = Vec::new();
             for value in program.operands(op) {
                 if !self.read_once[value.index()] {
@@ -3746,12 +3747,20 @@ impl Lowering<'_> {
     /// Returns the pair that reaches `address`, with the offset in `Y`, which
     /// is set after anything that might use it.
     fn reaching(&mut self, address: ValueId, offset: Offset) -> u8 {
-        let at = displacement(offset);
+        let [at, pages] = displacement(offset).to_le_bytes();
         let Some(reached) = self.reached[address.index()] else {
-            let base = self.pointer(address);
+            let base = if pages == 0 {
+                self.pointer(address)
+            } else {
+                self.paged(address, pages)
+            };
             self.asm.ldy_imm(at);
             return base;
         };
+        assert_eq!(
+            pages, 0,
+            "an address reached through `Y` is read within its reach"
+        );
         // `Y` may still contain the index from the last byte reached with
         // it, and then only steps to this one.
         let named = u32::try_from(reached.index.index()).expect("fewer values") << 3
@@ -3779,6 +3788,17 @@ impl Lowering<'_> {
             _ => self.index_y(reached, named, past),
         }
         reached.pair
+    }
+
+    /// `address` moved up `pages` of 256 bytes, in `PTR`: `Y` reaches only
+    /// the first 256 bytes past a pointer.
+    fn paged(&mut self, address: ValueId, pages: u8) -> u8 {
+        self.read(PTR, address);
+        self.asm.clc();
+        self.asm.lda_zp(PTR + 1);
+        self.asm.adc_imm(pages);
+        self.asm.sta_zp(PTR + 1);
+        PTR
     }
 
     fn index_y(&mut self, reached: Reached, named: u32, past: u8) {
@@ -5003,10 +5023,10 @@ fn bits(class: Class) -> u16 {
     class.bits(WORD_BITS)
 }
 
-fn displacement(offset: Offset) -> u8 {
+fn displacement(offset: Offset) -> u16 {
     let bytes = match offset {
         Offset::Bytes(bytes) => bytes,
         Offset::Words(words) => words * WORD,
     };
-    u8::try_from(bytes).expect("an offset a single index register can reach")
+    u16::try_from(bytes).expect("an offset at or past its address, within memory")
 }
