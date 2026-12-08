@@ -1,12 +1,12 @@
 use super::super::CtorId;
 use super::super::numeric::{Function, Site, Statement};
 use super::super::octagon::{Intervals, Octagon, Zone};
-use super::{Solution, WIDEN, solve};
+use super::{NotSettled, Solution, WIDEN, solve, solve_within};
 use crate::Bounds;
 use crate::facts::Operation;
 use crate::numeric::{
-    ArithmeticRecognition, Arm, Block, Call, CallExit, CallRecognition, ComparisonTags, Evaluation,
-    Field, FieldBinding, Kind, MatchImplications, Numeric, Term, Test, Var,
+    ArithmeticRecognition, Arm, Block, Built, Call, CallExit, CallRecognition, ComparisonTags,
+    Evaluation, Field, FieldBinding, Kind, MatchImplications, Numeric, Term, Test, Var,
 };
 
 /// Whether `tight` proves at least what `loose` does: every bound it
@@ -668,4 +668,112 @@ fn reuses_duplicate_countdown_analysis() {
     let solution = solve::<Octagon>(&program);
     // One doubled sixteen times.
     assert_eq!(solution.result_bounds[0], Some(Bounds::at(1 << 16)));
+}
+
+/// A constant holding `value`, which may be no number at all.
+fn holding(terms: &mut Terms, value: Bounds) -> Term {
+    terms.term(Kind::Const {
+        value,
+        exact: None,
+        stores: Vec::new(),
+        resets: Vec::new(),
+        record: None,
+    })
+}
+
+/// A record of constructor zero around `number`, in slot zero.
+fn record_of(terms: &mut Terms, number: Var) -> Term {
+    terms.term(Kind::Build {
+        ctor: 0,
+        args: vec![number],
+        slots: 0,
+        built: Built::Tag(0),
+    })
+}
+
+/// The arm of constructor zero, binding slot zero at site five.
+fn reading_slot(tail: Term) -> Arm {
+    let field = Field::Slot {
+        slot: 0,
+        tags: None,
+        within: None,
+    };
+    Arm {
+        ctor: 0,
+        test: Test::Wrapper,
+        fields: vec![FieldBinding { site: 5, field }],
+        body: Block {
+            statements: Vec::new(),
+            tail,
+        },
+    }
+}
+
+/// `main(record)`: builds a record around each of two numbers that can be
+/// nothing, spelled differently, into the slot it then reads from the one
+/// passed.
+fn rebuilding_nothing() -> Numeric {
+    let mut terms = Terms(0);
+    // Values: 0 record, 1 and 2 nothing, 3 and 4 records, 5 the field.
+    let capped = Bounds {
+        low: 9,
+        high: Some(3),
+    };
+    let records = vec![
+        holding(&mut terms, capped),
+        holding(&mut terms, Bounds::NOTHING),
+        record_of(&mut terms, 1),
+        record_of(&mut terms, 2),
+    ];
+    let read = reading_slot(terms.term(Kind::Copy(5)));
+    let main = Block {
+        statements: statements(records, 1),
+        tail: terms.term(Kind::Match {
+            on: 0,
+            arms: vec![read],
+            implications: MatchImplications::Ignore,
+        }),
+    };
+    Numeric {
+        functions: vec![Function {
+            counts: vec![false],
+            entry_inputs: Some(vec![Bounds::ANY]),
+            evaluation: Evaluation::Body(main),
+        }],
+        slots: 1,
+        terms: terms.0,
+        ..Numeric::default()
+    }
+}
+
+/// One spelling of nothing stored over another is no growth, so the
+/// definition that builds both into a slot it reads is not walked again.
+#[test]
+fn settles_slot_built_with_nothing_twice() {
+    let program = rebuilding_nothing();
+    for solution in [solve::<Octagon>(&program), solve::<Intervals>(&program)] {
+        assert!(solution.walks[0] <= 2, "{:?}", solution.walks);
+    }
+}
+
+/// Widening everything after a few walks, fewer than the climb takes,
+/// settles, proving no more than widening only what grew often.
+#[test]
+fn widens_everything_past_its_walks() {
+    let patient = solve::<Octagon>(&climbing());
+    assert!(patient.walks.iter().sum::<usize>() > 4);
+    let hasty = solve_within::<Octagon>(&climbing(), 4).expect("settles widened");
+    assert!(proves_at_least(&patient, &hasty));
+    let n = hasty.parameter_bounds[0]
+        .clone()
+        .expect("parameter bounds must be available")[0];
+    assert_eq!((n.low, n.high), (0, Some(1000)));
+}
+
+#[test]
+fn stops_when_out_of_walks() {
+    assert_eq!(
+        solve_within::<Octagon>(&climbing(), 0).map(|solution| solution.walks),
+        Err(NotSettled)
+    );
 }

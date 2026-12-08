@@ -26,6 +26,16 @@ use walk::walk;
 
 const WIDEN: usize = 8;
 
+/// The walks, for each definition and besides, after which every bound
+/// that grows is widened. The programs in this repository take under
+/// twenty walks a definition.
+const WALKS_PER_FUNCTION: usize = 256;
+const WALKS: usize = 1024;
+
+/// Widening everything settles in a number of walks the thresholds bound,
+/// unless a stored bound is replaced by one that does not contain it.
+const WIDENED_WALKS: usize = 4;
+
 /// Each narrowing pass propagates a tighter bound one call further.
 const NARROWINGS: usize = 8;
 
@@ -60,53 +70,28 @@ pub(super) struct Solution {
 }
 
 #[must_use]
+pub(super) fn solve<D: Domain>(numeric: &Numeric) -> Solution {
+    let walks = numeric.functions.len() * WALKS_PER_FUNCTION + WALKS;
+    solve_within::<D>(numeric, walks).unwrap_or_else(|NotSettled| {
+        panic!("bounds did not settle: a stored bound was replaced by one not containing it")
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NotSettled;
+
+/// [`solve`], widening every bound that grows after `walks` walks, and
+/// stopping [`WIDENED_WALKS`] times as many after that.
 #[expect(
     clippy::too_many_lines,
-    reason = "the climb, the narrowing and the walk reading what was handed, in order"
+    reason = "the narrowing and the walk reading what was passed, in order"
 )]
-pub(super) fn solve<D: Domain>(numeric: &Numeric) -> Solution {
+fn solve_within<D: Domain>(numeric: &Numeric, walks: usize) -> Result<Solution, NotSettled> {
     let plan = Plan::<D>::new(numeric);
     let mut stored = Propagation::<D>::start(numeric);
     let count = numeric.functions.len();
-
-    // Settling recursive bounds first avoids revisiting callers at each step.
-    let mut waiting: BTreeSet<(usize, usize)> = (0..count).map(|at| (plan.rank[at], at)).collect();
-    let mut after = (0, 0);
-    loop {
-        let next = waiting.range(after..).next().copied();
-        let Some(next) = next.or_else(|| {
-            stored.grown.sweep += 1;
-            waiting.first().copied()
-        }) else {
-            break;
-        };
-        waiting.remove(&next);
-        let round = next.0;
-        if !plan.goes_round[round] {
-            after = (round, next.1 + 1);
-            let grown = once(numeric, &plan, &mut stored, next.1);
-            waiting.extend(grown.into_iter().map(|at| (plan.rank[at], at)));
-            continue;
-        }
-        stored.grown.enter(round);
-        let mut at = next.1;
-        loop {
-            let grown = once(numeric, &plan, &mut stored, at);
-            waiting.extend(grown.into_iter().map(|at| (plan.rank[at], at)));
-            let mut next = waiting.range((round, at + 1)..(round + 1, 0)).next();
-            if next.is_none() {
-                stored.grown.again();
-                next = waiting.range((round, 0)..(round + 1, 0)).next();
-            }
-            let Some(&next) = next else {
-                break;
-            };
-            waiting.remove(&next);
-            at = next.1;
-        }
-        stored.grown.round = None;
-        after = (round + 1, 0);
-    }
+    stored.grown.patience = walks;
+    climb(numeric, &plan, &mut stored)?;
 
     // Narrowing can recover bounds lost to widening, such as a divisor's
     // upper bound on the remainder.
@@ -172,7 +157,7 @@ pub(super) fn solve<D: Domain>(numeric: &Numeric) -> Solution {
         });
         result_bounds[at] = Some(result_bounds[at].map_or(computed, |stored| stored.or(computed)));
     }
-    Solution {
+    Ok(Solution {
         terms: stored.terms,
         matched: stored.matched,
         arguments,
@@ -181,7 +166,69 @@ pub(super) fn solve<D: Domain>(numeric: &Numeric) -> Solution {
         slots: stored.fields,
         #[cfg(test)]
         walks: plan.walks.into_inner(),
+    })
+}
+
+/// Walk every definition until nothing it reads grows, recursive call
+/// groups first so that callers are not revisited at each step.
+fn climb<D: Domain>(
+    numeric: &Numeric,
+    plan: &Plan<D>,
+    stored: &mut Propagation<D>,
+) -> Result<(), NotSettled> {
+    let count = numeric.functions.len();
+    let mut waiting: BTreeSet<(usize, usize)> = (0..count).map(|at| (plan.rank[at], at)).collect();
+    let mut after = (0, 0);
+    loop {
+        let next = waiting.range(after..).next().copied();
+        let Some(next) = next.or_else(|| {
+            stored.grown.sweep += 1;
+            waiting.first().copied()
+        }) else {
+            return Ok(());
+        };
+        waiting.remove(&next);
+        let round = next.0;
+        if plan.goes_round[round] {
+            go_round(numeric, plan, stored, &mut waiting, next)?;
+            after = (round + 1, 0);
+        } else {
+            after = (round, next.1 + 1);
+            stored.grown.walk()?;
+            let grown = once(numeric, plan, stored, next.1);
+            waiting.extend(grown.into_iter().map(|at| (plan.rank[at], at)));
+        }
     }
+}
+
+/// Walk the recursive call group of `first`, starting there, until nothing
+/// in it is waiting.
+fn go_round<D: Domain>(
+    numeric: &Numeric,
+    plan: &Plan<D>,
+    stored: &mut Propagation<D>,
+    waiting: &mut BTreeSet<(usize, usize)>,
+    first: (usize, usize),
+) -> Result<(), NotSettled> {
+    let (round, mut at) = first;
+    stored.grown.enter(round);
+    loop {
+        stored.grown.walk()?;
+        let grown = once(numeric, plan, stored, at);
+        waiting.extend(grown.into_iter().map(|at| (plan.rank[at], at)));
+        let mut next = waiting.range((round, at + 1)..(round + 1, 0)).next();
+        if next.is_none() {
+            stored.grown.again();
+            next = waiting.range((round, 0)..(round + 1, 0)).next();
+        }
+        let Some(&next) = next else {
+            break;
+        };
+        waiting.remove(&next);
+        at = next.1;
+    }
+    stored.grown.round = None;
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -875,6 +922,10 @@ struct Growth {
     results: Vec<Grown>,
     fields: Vec<Grown>,
     sweep: usize,
+    /// How many walks there have been, and how many before every bound
+    /// that grows is widened, however rarely it grew.
+    walks: usize,
+    patience: usize,
     /// The round being gone round, if one is.
     round: Option<Round>,
     /// How many times a round has been gone round, all told.
@@ -924,6 +975,20 @@ impl Grown {
 }
 
 impl Growth {
+    /// Count one more walk, where another is allowed.
+    const fn walk(&mut self) -> Result<(), NotSettled> {
+        self.walks += 1;
+        if self.walks > self.patience.saturating_mul(1 + WIDENED_WALKS) {
+            Err(NotSettled)
+        } else {
+            Ok(())
+        }
+    }
+
+    const fn widens_all(&self) -> bool {
+        self.walks > self.patience
+    }
+
     /// Start iterating the round at `rank`.
     const fn enter(&mut self, rank: usize) {
         self.round = Some(Round {
@@ -975,7 +1040,8 @@ impl Growth {
             GrowthKey::Result(at) => self.results[at],
             GrowthKey::Field(slot) => self.fields[slot],
         };
-        grown.sweeps >= WIDEN
+        self.widens_all()
+            || grown.sweeps >= WIDEN
             || self
                 .round
                 .is_some_and(|round| round.at == grown.round && grown.times >= WIDEN)
@@ -1053,6 +1119,8 @@ impl<D: Domain> Propagation<D> {
                 results: vec![Grown::NEVER; count],
                 fields: vec![Grown::NEVER; numeric.slots],
                 sweep: 0,
+                walks: 0,
+                patience: usize::MAX,
                 round: None,
                 rounds: 0,
             },
@@ -1075,6 +1143,12 @@ impl<D: Domain> Propagation<D> {
             }
         }
         for SlotBounds { slot, bounds } in found.resets {
+            // Replacing a wider bound could alternate with what widens it.
+            let bounds = if self.grown.widens_all() {
+                self.fields[slot].map_or(bounds, |stored| stored.or(bounds))
+            } else {
+                bounds
+            };
             if self.fields[slot] != Some(bounds) {
                 self.fields[slot] = Some(bounds);
                 again.extend_from_slice(&plan.readers[slot]);
@@ -1314,10 +1388,11 @@ fn settle_stopping(
     // thing found is what is held, however late it is found.
     let before = match *stored {
         Some(before) if !before.is_nothing() => before,
+        // Nothing has many spellings, and one replacing another is no change.
+        Some(_) if found.is_nothing() => return false,
         _ => {
-            let changed = *stored != Some(found);
             *stored = Some(found);
-            return changed;
+            return true;
         }
     };
     if found.within(before) {
