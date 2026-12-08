@@ -4176,6 +4176,42 @@ mod tests {
         }
     }
 
+    /// `v0` and `v1` live across a call on each arm of a branch.
+    fn calls_on_both_arms() -> Code<Two> {
+        let mut code = defines_then_reads(0, &[]);
+        code.values = 2;
+        code.blocks = Pool::default();
+        let jump = Terminator::Jump {
+            target: BlockId::at(3),
+            args: Range::EMPTY,
+        };
+        append(&mut code, &[], Some(VReg::at(0)));
+        append(&mut code, &[], Some(VReg::at(1)));
+        close(&mut code, 0, branch_on_v1(1, 2));
+        for _ in 0..2 {
+            let start = code.order.len();
+            call(&mut code);
+            close(&mut code, start, jump);
+        }
+        let end = code.order.len();
+        append(&mut code, &[VReg::at(0), VReg::at(1)], None);
+        close(&mut code, end, Terminator::Halt);
+        code
+    }
+
+    #[test]
+    fn value_spilled_on_every_path_is_stored_where_defined() {
+        let recorded = allocate_recording(&calls_on_both_arms()).unwrap();
+        let stored: Vec<_> = recorded
+            .allocation
+            .stores
+            .iter()
+            .map(|store| recorded.liveness.block_at(store.at).index())
+            .collect();
+        assert_eq!(stored, [0, 0]);
+        assert!(blocks_spilling(&recorded, 0).is_empty());
+    }
+
     #[test]
     fn slot_read_without_its_store_is_rejected() {
         let code = two_calls_on_arms(&[], true);
