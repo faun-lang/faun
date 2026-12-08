@@ -380,6 +380,14 @@ impl<D: Domain> FunctionWalk<'_, D> {
             Kind::Call(Call {
                 args, recognition, ..
             }) => {
+                // Past climbing, an operand that holds nothing is never
+                // reached and has no bounds to relate by. Climbing keeps
+                // relating it, since that moves where bounds are widened.
+                if self.phase != Phase::Widening
+                    && args.iter().any(|&arg| self.state.values[arg].is_nothing())
+                {
+                    return;
+                }
                 let stored = |at: usize| self.state.values[args[at]];
                 let operation = recognition
                     .arithmetic
@@ -505,8 +513,11 @@ impl<D: Domain> FunctionWalk<'_, D> {
 
     #[expect(clippy::too_many_lines, reason = "one arm for each kind of term")]
     fn term(&mut self, term: &Term) -> Bounds {
+        // A term passed a value that holds nothing is never evaluated, so
+        // it is passed nothing: what its other arguments hold says nothing.
         if let Some(arguments) = &mut self.arguments
             && let Kind::Call(Call { args, .. }) | Kind::Build { args, .. } = &term.kind
+            && args.iter().all(|&arg| !self.state.values[arg].is_nothing())
         {
             let found = &mut arguments[term.expr];
             found.resize(args.len(), Bounds::NOTHING);
