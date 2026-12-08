@@ -297,3 +297,8 @@ the history. What they taught:
 - **Reading through renaming conversions was worse.** Keying an address and the word converted from it as one value, and writing each conversion again, ran `fasta` 13.8% more instructions on x86-64.
 - **A remainder beside its quotient is a product and a difference**, on a target that multiplies in hardware. On the 6502, where a product is a loop as a division is, the `walk` probes ran 29% more cycles, and on wasm32 `count-u64` 24% more fuel in the natural runtime's division of digits, so it is for targets with a wide multiply only.
 - **What is left of blur** is a mask after each conversion of the word, nine reads each with its bounds check, and conditions joined by `&` each set to 0 or 1 and tested again.
+
+## Asking whether a natural is an object
+
+- **The test copied the natural first.** A conversion to one bit that only a branch reads was a copy to a second register and a mask of the copy, on x86-64. Testing the value where it is, one instruction for two, runs the suite 0.6% fewer instructions and the probes 3.3% fewer (`state` 10%, `power` 11%, `walk` 7%), in images 0.4% smaller, with no cell worse. The Goose `sum` runs 8.0% fewer and `records` 3.8% fewer.
+- **What is left of `sum`'s 23 instructions a number**: the sum, the index and the count are each stored to the stack every time round, because a call on the cold path (the sum outgrowing a word) is in the loop, and whether the sum is an object is asked again after the addition to give it up.
