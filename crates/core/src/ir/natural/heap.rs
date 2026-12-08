@@ -484,11 +484,19 @@ impl Allocator {
 
 /// Where the search starts: `kept_at` names an arena, zero for the first,
 /// which is `heap`, and an offset in it.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Rover {
     heap: DataId,
     kept_at: DataId,
     word: usize,
+}
+
+/// The block where the search starts, and how far into its arena it lies.
+struct Start {
+    at: ValueId,
+    offset: ValueId,
+    /// The size of the block before it.
+    size: ValueId,
 }
 
 /// What a block taken from the heap's free end holds beside its count.
@@ -561,6 +569,68 @@ impl Rover {
             b.store(Width::Word, kept, Offset::Words(1), after);
             b.ret(&[at]);
         });
+    }
+
+    /// `nat.extend(block, cap)`: make the block at `block`, whose word 0 is
+    /// its size, hold `cap` bytes, more than it does, where it lies, and
+    /// return whether it could.
+    /// It can where it ends where the search starts and the free block there
+    /// leaves at least the smallest block once the front it needs is taken;
+    /// what is left begins with its size alone, and the search starts after
+    /// the block. Word 2 is the caller's to write.
+    pub(super) fn extending(self, p: &mut Program) -> FunctionId {
+        let f = declare(p, "nat.extend", &[A, W], &[W]);
+        p.define(f, |b, args| {
+            let (block, cap) = (args[0], args[1]);
+            let nil = number(b, 0);
+            let one = number(b, 1);
+            let after = self.free_after(b, block);
+            let requested = block_size(b, cap, self.word);
+            // A request so large it wraps is smaller than the block.
+            let short = lt(b, after.size, requested);
+            b.exit_unless(short, |b| b.ret(&[nil]));
+            let more = sub(b, requested, after.size);
+            let room = b.load(Width::Word, after.at, Offset::Words(0));
+            let needed = number(b, SMALLEST_BLOCK * size64(self.word) - 1);
+            let needed = add(b, more, needed);
+            let fits = lt(b, needed, room);
+            b.exit_unless(fits, |b| b.ret(&[nil]));
+            let rest = sub(b, room, more);
+            let tail = address(b, after.at, more);
+            b.store(Width::Word, tail, Offset::Words(0), rest);
+            b.store(Width::Word, tail, Offset::Words(1), nil);
+            b.store(Width::Word, tail, Offset::Words(2), nil);
+            b.store(Width::Word, block, Offset::Words(0), requested);
+            let resumed = add(b, after.offset, more);
+            let kept = b.address_of(self.kept_at);
+            b.store(Width::Word, kept, Offset::Words(1), resumed);
+            b.ret(&[one]);
+        });
+        f
+    }
+
+    /// The free block `block` ends at, where the search starts there, and
+    /// otherwise a return of zero.
+    fn free_after(self, b: &mut Builder<'_>, block: ValueId) -> Start {
+        let nil = number(b, 0);
+        let kept = b.address_of(self.kept_at);
+        let named = b.load(Width::Word, kept, Offset::Words(0));
+        // The first arena holds no blocks.
+        b.exit_unless(named, |b| b.ret(&[nil]));
+        let arena = b.convert(A, named);
+        let offset = b.load(Width::Word, kept, Offset::Words(1));
+        let size = b.load(Width::Word, block, Offset::Words(0));
+        let past = address(b, block, size);
+        let at = address(b, arena, offset);
+        let (past, starts) = (b.convert(W, past), b.convert(W, at));
+        let last = eq(b, past, starts);
+        b.exit_unless(last, |b| b.ret(&[nil]));
+        let end = b.load(Width::Word, arena, Offset::Words(1));
+        let at_end = eq(b, offset, end);
+        b.exit_if(at_end, |b| b.ret(&[nil]));
+        let refs = b.load(Width::Word, at, Offset::Words(1));
+        b.exit_if(refs, |b| b.ret(&[nil]));
+        Start { at, offset, size }
     }
 
     /// The arena `named` names, where zero is the first.
