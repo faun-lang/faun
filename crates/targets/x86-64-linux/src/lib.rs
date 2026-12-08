@@ -73,7 +73,7 @@ impl Target for X86_64Linux {
 
     /// Copies and fills by moves, a loop or a string instruction.
     fn blocks(&self) -> faun_core::ir::block::Native {
-        faun_core::ir::block::Native::Moves
+        faun_core::ir::block::Native::Moves(faun_core::ir::block::Placement::Shared)
     }
 
     fn counts(&self) -> barb::Counts {

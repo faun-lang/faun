@@ -53,6 +53,7 @@ fn cost(source: &barb::Program) -> Cost {
         size_classes: false,
         word_access: natural::WordAccess::Anywhere,
         tail_calls: natural::TailCalls::Called,
+        blocks: block::Native::Nothing,
     };
     let scalar = legalize(&machine, config).unwrap();
     let result = evaluate::evaluate(
@@ -254,6 +255,7 @@ fn releases_last_use_in_each_branch() {
         size_classes: false,
         word_access: natural::WordAccess::Anywhere,
         tail_calls: natural::TailCalls::Called,
+        blocks: block::Native::Nothing,
     };
     let scalar = legalize(&p, config).unwrap();
     let release = scalar
@@ -404,6 +406,7 @@ pub(super) fn run_machine_counting(
         size_classes: false,
         word_access: natural::WordAccess::Anywhere,
         tail_calls: natural::TailCalls::Called,
+        blocks: block::Native::Nothing,
     };
     let scalar = legalize(machine, config).unwrap();
     let result = evaluate::evaluate(&scalar, scalar.entry(), &[], fuel, &mut RejectHost).unwrap();

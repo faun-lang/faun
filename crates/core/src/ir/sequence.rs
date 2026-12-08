@@ -16,7 +16,6 @@ use runtime::copy_run;
 use runtime::define_after;
 use runtime::define_copies;
 use runtime::define_grow;
-use runtime::define_move;
 use runtime::define_own;
 use runtime::define_release;
 use runtime::define_reserve;
@@ -27,11 +26,12 @@ use runtime::element_at;
 use runtime::in_place;
 use runtime::scalar_width;
 use runtime::scalar_workspace;
-use runtime::{CopyOrder, Destination, ElementLayout, Runtime, Walkers, room_for};
+use runtime::{CopyOrder, Destination, ElementLayout, Mover, Runtime, Walkers, room_for};
 pub(super) use runtime::{acquire_input, allocate, input_storage};
 
 use std::collections::BTreeMap;
 
+use super::block::Overlap;
 use super::cell::{Claims, Families, Family, Last, Releases, byte_offset, number};
 use super::natural::{Helper, Library as NaturalLibrary, SmallPaths};
 use super::packing::Packed;
@@ -189,8 +189,7 @@ pub(super) struct Library {
     /// `seq.grow.n(object, start, len, total)` for each layout and placement.
     grows: BTreeMap<(Placed, Key), FunctionId>,
     copies: Option<Copies>,
-    /// `seq.move(source, dest, bytes)`, front to back.
-    moving: FunctionId,
+    moving: Mover,
     word_bits: u16,
     claims: Claims,
     giving: SmallPaths,
@@ -576,6 +575,31 @@ impl Library {
         [room, front]
     }
 
+    /// `count` elements of one scalar each, `stride` bytes apart, copied
+    /// front to back from `from` to `to`.
+    fn copy_forward(
+        &self,
+        b: &mut Builder<'_>,
+        width: Width,
+        stride: u64,
+        run: BufferMove,
+        overlap: Overlap,
+    ) {
+        // A loop of whole elements here costs less than a call to a shared
+        // copy: fannkuch-redux ran 1.8% more instructions with the call.
+        match self.moving {
+            Mover::Block => {
+                let step = number(b, stride);
+                let bytes = b.binary(Binary::Mul, run.count, step);
+                self.moving
+                    .copy(b, BufferMove::new(run.from, bytes, run.to), overlap);
+            }
+            Mover::Shared { .. } | Mover::Routine(_) => {
+                copy_run(b, width, stride, run, CopyOrder::Forward);
+            }
+        }
+    }
+
     pub(super) fn copied_width(&self, element: &Packed) -> Option<Width> {
         if self.giving == SmallPaths::Call
             || self.word_bits < 64
@@ -634,13 +658,8 @@ impl Library {
         let rest = self.element(b, buffer, element.packed, start);
         let after = b.binary(Binary::Add, front, count);
         let after = self.element(b, fresh, element.packed, after);
-        copy_run(
-            b,
-            width,
-            element.packed.size,
-            BufferMove::new(rest, len, after),
-            CopyOrder::Forward,
-        );
+        let run = BufferMove::new(rest, len, after);
+        self.copy_forward(b, width, element.packed.size, run, Overlap::Disjoint);
         let last = element.held.last();
         self.claims.release(b, super::packing::BUFFER, buffer, last);
         [fresh, front]
@@ -1155,7 +1174,8 @@ impl Library {
     ) {
         let stride = number(b, element.packed.size);
         let bytes = b.binary(Binary::Mul, count, stride);
-        b.call(self.moving, &[from, to, bytes]);
+        self.moving
+            .copy(b, BufferMove::new(from, bytes, to), Overlap::Disjoint);
         if let Some(walkers) = self.walkers.get(&key(element)) {
             b.call(walkers.claim, &[to, count]);
         }
@@ -1174,18 +1194,14 @@ impl Library {
         let written = b.binary(Binary::Add, front, to);
         let written = self.element(b, owned, element.packed, written);
         if let Some(width) = self.copied_width(element.packed) {
-            copy_run(
-                b,
-                width,
-                element.packed.size,
-                BufferMove::new(read, count, written),
-                CopyOrder::Forward,
-            );
+            let run = BufferMove::new(read, count, written);
+            self.copy_forward(b, width, element.packed.size, run, Overlap::Downward);
             return [owned, front];
         }
         let stride = number(b, element.packed.size);
         let bytes = b.binary(Binary::Mul, count, stride);
-        b.call(self.moving, &[read, written, bytes]);
+        let run = BufferMove::new(read, bytes, written);
+        self.moving.copy(b, run, Overlap::Downward);
         [owned, front]
     }
 
@@ -1453,7 +1469,7 @@ pub(super) fn append(
         extend: extend_where_appended(program, naturals, needed),
         small: (config.heap.is_requested() && word_bits == 64)
             .then(|| scalar_workspace(program, naturals.require(Helper::Allocate))),
-        moving: define_move(program, word_bits, config.word_access),
+        moving: Mover::of(program, config),
         word_bits,
     };
     let held = objects.held_elements();

@@ -263,6 +263,8 @@ pub(crate) struct Called {
     pub(crate) status: u32,
     pub(crate) written: String,
     pub(crate) stored_bytes: u64,
+    /// Block copies run.
+    pub(crate) copies: u64,
     calls: BTreeMap<String, u64>,
 }
 
@@ -293,6 +295,7 @@ pub(crate) fn run_counting_calls(entry: &std::path::Path, input: &[u8]) -> Calle
         status,
         calls,
         stored_bytes,
+        copies,
         ..
     } = try_run_spending(&mut barb, &mut streams, 100_000_000)
         .unwrap_or_else(|error| panic!("{error:?}"));
@@ -300,6 +303,7 @@ pub(crate) fn run_counting_calls(entry: &std::path::Path, input: &[u8]) -> Calle
         status,
         written: String::from_utf8(streams.output).expect("text written"),
         stored_bytes,
+        copies,
         calls,
     }
 }
@@ -588,6 +592,7 @@ struct Spent {
     fuel: u64,
     calls: BTreeMap<String, u64>,
     stored_bytes: u64,
+    copies: u64,
 }
 
 fn try_run_spending(
@@ -624,6 +629,7 @@ fn try_run_spending(
         fuel: fuel - evaluation.fuel_remaining,
         calls,
         stored_bytes: evaluation.counts.stored_bytes,
+        copies: evaluation.counts.copies,
     })
 }
 

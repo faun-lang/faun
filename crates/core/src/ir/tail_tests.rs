@@ -23,6 +23,7 @@ fn config(tail_calls: TailCalls) -> Config {
         size_classes: false,
         word_access: WordAccess::Anywhere,
         tail_calls,
+        blocks: super::block::Native::Nothing,
     }
 }
 
