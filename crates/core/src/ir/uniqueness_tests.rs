@@ -1,0 +1,76 @@
+use super::*;
+use crate::ir::{BufferPosition, BufferSlice, Offset, Width, validate};
+
+#[derive(Clone, Copy, Debug)]
+enum Replacement {
+    SameElement,
+    Shared,
+    DifferentIndex,
+    InterveningStore,
+}
+
+fn replacement(case: Replacement) -> Program {
+    let (mut program, main) = Program::new("main");
+    program.define(main, |b, _| {
+        let class = Class::fixed(8);
+        let shape = b.shape(&[class; 2]);
+        let zero = b.constant(Class::Word, 0);
+        let one = b.constant(Class::Word, 1);
+        let two = b.constant(Class::Word, 2);
+        let [three, four] = [3, 4].map(|value| b.constant(class, value));
+        let empty = b.buffer_empty(shape);
+        let [buffer, start] =
+            b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &[four, three]);
+        let [buffer, start] =
+            b.buffer_push(BufferSlice::new(buffer, start, one), shape, &[three, four]);
+        let at = b.binary(Binary::Add, start, one);
+        let position = BufferPosition::new(buffer, at);
+        let first = b.buffer_field(class, shape, position, 0);
+        if matches!(case, Replacement::InterveningStore) {
+            let address = b.buffer_at(position, shape);
+            b.store(Width::Byte, address, Offset::Bytes(0), three);
+        }
+        let index = if matches!(case, Replacement::DifferentIndex) {
+            zero
+        } else {
+            one
+        };
+        let sequence = BufferSlice::new(buffer, start, two);
+        let [written, front] = b.buffer_replace(sequence, index, shape, &[first, four]);
+        let at = b.binary(Binary::Add, front, index);
+        let read = BufferPosition::new(written, at);
+        let value = b.buffer_field(class, shape, read, 0);
+        if matches!(case, Replacement::Shared) {
+            let old = b.buffer_field(class, shape, position, 0);
+            let both = b.binary(Binary::Add, value, old);
+            b.ret(&[both]);
+            return;
+        }
+        b.ret(&[value]);
+    });
+    program
+}
+
+#[test]
+fn keeps_fields_only_in_the_unmodified_destination() {
+    for (case, expected) in [
+        (Replacement::SameElement, Some([0].as_slice())),
+        (Replacement::Shared, None),
+        (Replacement::DifferentIndex, Some([].as_slice())),
+        (Replacement::InterveningStore, Some([].as_slice())),
+    ] {
+        let program = replacement(case);
+        validate(&program).unwrap();
+        let body = program.function(program.entry()).body().unwrap();
+        let result = program
+            .walk(body)
+            .find_map(|(op, results)| matches!(op, Op::BufferReplace { .. }).then(|| results[0]))
+            .unwrap();
+        let unique = unique(&program, &ownership::owned_parameters(&program), &|_| true);
+        assert_eq!(
+            unique.replaced.get(&result).map(Vec::as_slice),
+            expected,
+            "{case:?}"
+        );
+    }
+}

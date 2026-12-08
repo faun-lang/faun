@@ -167,7 +167,7 @@ fn changed_field_of_node_is_the_only_one_stored() {
 
 /// A body is stored as its four numbers, 16 bytes. Changing `x` stores 4.
 #[test]
-fn gap_changed_field_of_list_element_is_the_only_one_stored() {
+fn changed_field_of_list_element_is_the_only_one_stored() {
     let cost = StepCost::of(
         "
         Body = {x: U32, y: U32, vx: U32, vy: U32}
@@ -189,7 +189,7 @@ fn gap_changed_field_of_list_element_is_the_only_one_stored() {
     );
     assert_eq!(cost.printed(), "48708");
     assert_eq!(cost.allocations(), 0, "{cost:?}");
-    assert_gap(cost.stored_bytes() == 4 * STEPS, &cost);
+    assert_eq!(cost.stored_bytes(), 4 * STEPS, "{cost:?}");
 }
 
 /// `tally` replaces one of 1000 counts a step. `signature` and `step` say
