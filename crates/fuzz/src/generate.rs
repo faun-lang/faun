@@ -178,6 +178,9 @@ impl Generator {
         if depth == 0 {
             return self.leaf(ty, scope);
         }
+        if *ty == Ty::Nat && self.rng.chance(4) {
+            return self.wide_with_word(scope, depth);
+        }
         for _ in 0..3 {
             let made = match self.rng.weighted(&[20, 36, 12, 6, 8, 6, 7, 5]) {
                 0 => self.variable(ty, scope),
