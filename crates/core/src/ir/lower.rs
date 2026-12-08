@@ -461,11 +461,13 @@ fn never_called(machine: &mut Program) -> FunctionId {
 const FLAT_LEAVES: usize = 32;
 
 /// The most leaves a sum holds by value, its tag among them. Every
-/// constructor fills every slot, so a wider sum costs more to build and to
-/// carry than its cell does: at 32, perft's image was 6% larger on x86-64 and
-/// 17% on the 6502 and ran no faster, and below 8 fannkuch-redux allocates
-/// every permutation. From 8 to 12 the suite scores the same.
-const TAGGED_LEAVES: usize = 8;
+/// constructor fills every slot, so a wide sum built on many paths costs
+/// more code than its cell: from 18 leaves perft, gzip and png grow up to 1%
+/// and run no faster. Below 12 a scanner's state of ten numbers is a cell
+/// made every step, and runs up to twice as long. Leaves are the measure
+/// on every target: counted in bytes or in the words a call carries, the
+/// same sweep admitted the wide sums and scored worse.
+const TAGGED_LEAVES: usize = 12;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Storage {
