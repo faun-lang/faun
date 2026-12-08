@@ -226,17 +226,23 @@ impl<'a> Lowering<'a> {
     }
 
     fn program_uses(&self) -> ProgramUses {
-        let uses = |opcodes: &[Opcode]| {
+        let uses = |wanted: &dyn Fn(Opcode, Immediate) -> bool| {
             self.liveness.blocks.iter().any(|layout| {
                 layout.instructions.iter().any(|points| {
-                    opcodes.contains(&self.selected.instructions[points.instruction].opcode)
+                    let instruction = &self.selected.instructions[points.instruction];
+                    wanted(instruction.opcode, instruction.immediate)
                 })
             })
         };
+        // A write of several pieces is a numbered call where the system has one.
+        let pieces = self.system.number("write_pieces!").map(Immediate::Integer);
         ProgramUses {
-            clock: uses(&[Opcode::Clock]),
+            clock: uses(&|opcode, _| opcode == Opcode::Clock),
             recursion: self.code.can_recurse(),
-            writes: uses(&[Opcode::WriteFd]),
+            writes: uses(&|opcode, immediate| {
+                opcode == Opcode::WriteFd
+                    || (opcode == Opcode::Syscall && Some(immediate) == pieces)
+            }),
         }
     }
 

@@ -376,9 +376,10 @@ closed explicitly. No buffer type is built.
 ## Files
 
 Built: opening a name with a mode, confined to the directory the program
-starts in, and a linear file with partial reads and writes and a close.
-Linux, macOS, WASI and Windows enforce the confinement in the system.
-sim65 checks names textually. Nothing else in this section is built.
+starts in, and a linear file with partial reads and writes, reads onto a
+list, writes of several pieces at once, its size, and a close. Linux, macOS,
+WASI and Windows enforce the confinement in the system. sim65 checks names
+textually, and has no size. Nothing else in this section is built.
 
 - **A mode is a sum, not a record of flags.** Each mode maps to one fixed
   set of flags per target.
@@ -386,6 +387,33 @@ sim65 checks names textually. Nothing else in this section is built.
   leaks into every child once processes exist.
 - **Reads and writes are partial.** Reading to the end and writing all of a
   list are Faun loops.
+
+### Why does a read fill onto a list?
+
+A read is `read`, `fd_read` or `ReadFile`: the system copies up to a count
+of bytes into memory the caller owns, after what is there. The primitive
+says the same: the list it is passed, followed by what was read, and how many
+came. Where nothing else holds the list and it has room, the bytes land after
+it in place; otherwise it grows first, as a push does. A fresh chunk is a
+read onto `[]`. The reverse costs a copy of every byte: reading whole input
+in fresh chunks joins each onto the growing list.
+
+A file's size is a hint, never the end. A file can change while it is
+read, and one the system makes as it is read, such as under `/proc`, says
+zero.
+
+A failed read returns the list unchanged beside the error. A read loop that
+meets an error keeps what it read.
+
+### Why a write of several pieces?
+
+`writev` on Linux and macOS and `fd_write` on WASI take several runs of bytes
+in one call. A writer flushing what it holds, or a line and its end, then
+needs no copy into one list first. The pairs of addresses and lengths are in
+the caller's frame, for 64 pieces at most a call. More pieces is a partial
+write, as a write that takes fewer bytes is, and the loop that writes them all
+is Faun. Windows and sim65 write each piece in turn, in Faun, while each goes
+whole.
 
 ### Why directory capabilities?
 

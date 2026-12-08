@@ -6,7 +6,7 @@ package {
   },
 }
 
-import shared.types {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant, Change.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, dbg_hidden}
+import shared.types {Bytes, Chunk, Appended, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant, Change.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, dbg_hidden}
 import shared.streams {finish!, serve_stdin!}
 import streams {Stdin.*, Stdout.*, Stderr.*, Files.*, File, dbg_shown}
 import shared.arguments {texts, not_text}
@@ -15,7 +15,7 @@ import clocks {WallClock.*, Monotonic.*}
 import network {Listen.*, TcpListener, TcpStream, Signals.*, Watcher, Stops, start_watcher!}
 import system {argument_count, argument, stop, exit!}
 
-export {Host, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, WallClock, Listen, Signals, TcpListener, TcpStream, Watcher, Stops, Change.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
+export {Host, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, WallClock, Listen, Signals, TcpListener, TcpStream, Watcher, Stops, Change.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, Bytes, Chunk, Appended, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
 
 # A program is `start!` of its `main!`, so what `main!` takes is said here. This is
 # not exported: whoever called it would have a `Host`.

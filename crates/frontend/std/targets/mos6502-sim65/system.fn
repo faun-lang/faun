@@ -2,24 +2,39 @@
 # A definition without a body is one the system provides, and the rest is Faun.
 #
 # Most answer a number: how many bytes moved, a descriptor or an error, as
-# `outcome` reads it. Bytes are passed where they lie, and a read fills a list
-# of its own, returned beside its number.
+# `outcome` reads it. Bytes are passed where they lie, and a read fills the
+# room after the list it is passed, returned beside its number.
 
 import shared.types {Mode.*, OpenError, ReadError, WriteError, CloseError}
 
-export {Handle, Stream, input, output, errors, longest_read, outcome, opened, is_passing, open!, path, flags, rights, exit!, stop, argument_count, argument, open_error, read_error, write_error, close_error}
+export {Handle, Stream, input, output, errors, longest_read, longest_append, outcome, opened, is_passing, open!, path, flags, rights, exit!, stop, argument_count, argument, open_error, read_error, write_error, close_error}
 
 # Something open, by sim65's number for it, until it is closed.
 Handle : [Handle(U16)].(
-  read! : (Handle, Nat) => (List(U8), Nat)
+  read! : (Handle, List(U8), Nat) => (List(U8), Nat)
   write! : (Handle, List(U8)) => Nat
   close! : Handle => Nat
+
+  # Some of the bytes of `pieces`: each in turn, while each goes whole, as
+  # sim65 writes one at a time.
+  write_pieces! : (Handle, List(List(U8))) => Nat
+  write_pieces!(handle, pieces) -> pieces_written!(handle, pieces, 0)
+
+  # sim65 says nothing of a file's size.
+  size! : Handle => Result(Nat, Nat)
+  size!(_) -> Err(1)
 )
 
 # One of the streams a program starts with, which it never closes.
 Stream : [Stream(U16)].(
-  read! : (Stream, Nat) => (List(U8), Nat)
+  read! : (Stream, List(U8), Nat) => (List(U8), Nat)
   write! : (Stream, List(U8)) => Nat
+
+  write_pieces! : (Stream, List(List(U8))) => Nat
+  write_pieces!(stream, pieces) -> pieces_written!(stream, pieces, 0)
+
+  size! : Stream => Result(Nat, Nat)
+  size!(_) -> Err(1)
 )
 
 input : Stream
@@ -56,9 +71,33 @@ handled : Result(Nat, Nat) -> Result(Handle, Nat)
 handled(Ok(number)) -> Ok(Handle(U16.of_nat(number)))
 handled(Err(code)) -> Err(code)
 
-# The most bytes one read asks for.
+# How many bytes writing `pieces` in turn moves after `went` did: until one
+# does not go whole, or `longest_read` went, which keeps the count below an
+# error. An error is returned only where nothing went before it.
+pieces_written! : (w, List(List(U8)), Nat) => Nat where
+  w.write! : (w, List(U8)) => Nat
+pieces_written!(_, [], went) -> went
+pieces_written!(_, _, went) if went >= longest_read then went
+pieces_written!(output, [piece, *rest], went) -> (
+  answer = output.write!(piece)
+  piece_written!(output, rest, went, piece.len(), answer)
+)
+
+piece_written! : (w, List(List(U8)), Nat, Nat, Nat) => Nat where
+  w.write! : (w, List(U8)) => Nat
+piece_written!(output, rest, went, len, answer) -> outcome(answer) is (
+  Err(_) if went == 0 then answer
+  Err(_) then went
+  Ok(moved) if moved < len then went + moved
+  Ok(moved) then pieces_written!(output, rest, went + moved)
+)
+
+# The most bytes one read asks for, and one read onto a list.
 longest_read : Nat
 longest_read = 1024
+
+longest_append : Nat
+longest_append = 1024
 
 # No error here says only to ask again.
 is_passing : Nat -> Bool

@@ -441,6 +441,7 @@ impl<'a> Walk<'a> {
                     self.ops[at].op,
                     Op::BufferReplace { .. }
                         | Op::BufferMove { .. }
+                        | Op::BufferReserve { .. }
                         | Op::BufferPush { .. }
                         | Op::BufferAppend { .. }
                 ) =>

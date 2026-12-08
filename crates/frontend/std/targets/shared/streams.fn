@@ -1,9 +1,9 @@
 # Reading a stream to its end and writing all of what it is given, over any type
 # that reads or writes some.
 
-import types {Chunk, ReadError, WriteError, SendError}
+import types {Chunk, Appended, ReadError, WriteError, SendError}
 
-export {filled, read_chunks!, read_text!, read_lines!, write_everything!, send_everything!, finish!, serve_stdin!}
+export {filled, appended, read_chunks!, read_text!, read_lines!, write_everything!, write_every_piece!, send_everything!, finish!, serve_stdin!}
 
 # What a read returns, from the bytes the target filled and what it said:
 # none is the end, since a read asked for none never reaches the target.
@@ -11,6 +11,13 @@ filled : (List(U8), Result(Nat, e)) -> Result(Chunk, e)
 filled(_, Err(error)) -> Err(error)
 filled([], Ok(_)) -> Ok(End)
 filled(bytes, Ok(_)) -> Ok(Data(bytes))
+
+# What a read onto bytes returns beside them, from what the target said:
+# none is the end, since a read asked for none never reaches the target.
+appended : Result(Nat, e) -> Result(Appended, e)
+appended(Err(error)) -> Err(error)
+appended(Ok(0)) -> Ok(End)
+appended(Ok(count)) -> Ok(More(count))
 
 # Every byte to the end, after `read`. Each chunk continues the end of what
 # came before, in place where there is room. A stream that never ends is
@@ -78,6 +85,37 @@ write_on! : (w, List(U8), Nat, Nat) => Result({}, WriteError) where
   w.write! : (w, List(U8)) => Result(Nat, WriteError)
 write_on!(_, _, _, 0) -> Err(Other(5))
 write_on!(output, bytes, left, went) -> write_rest!(output, bytes, left - went)
+
+# All of the bytes of `pieces`, in order: how many that is.
+write_every_piece! : (w, List(List(U8))) => Result(Nat, WriteError) where
+  w.write_pieces! : (w, List(List(U8))) => Result(Nat, WriteError)
+write_every_piece!(output, pieces) -> (
+  wrote = write_pieces_left!(output, pieces)
+  wrote.map_ok(|_| pieces.fold(0, |total, piece| total + piece.len()))
+)
+
+# Write `pieces` until none are left. An empty piece is skipped, so the first
+# a write is passed has a byte, and a write that took none of it is an I/O
+# error, as for `write_on!`.
+write_pieces_left! : (w, List(List(U8))) => Result({}, WriteError) where
+  w.write_pieces! : (w, List(List(U8))) => Result(Nat, WriteError)
+write_pieces_left!(_, []) -> Ok({})
+write_pieces_left!(output, [[], *rest]) -> write_pieces_left!(output, rest)
+write_pieces_left!(output, pieces) -> (
+  wrote = output.write_pieces!(pieces)
+  went = wrote?
+  if went == 0 then Err(Other(5)) else write_pieces_left!(output, unwritten(pieces, went))
+)
+
+# What is left of `pieces` once `went` of their bytes are written.
+unwritten : (List(List(U8)), Nat) -> List(List(U8))
+unwritten([], _) -> []
+unwritten([piece, *rest], went)
+  if went >= piece.len() then unwritten(rest, went - piece.len())
+  else rest.prepend(piece.drop(went))
+expect unwritten([[1, 2], [3], [4, 5]], 4) == [[5]]
+expect unwritten([[1, 2], [3]], 1) == [[2], [3]]
+expect unwritten([[1]], 1) == []
 
 # All of `bytes` from `from` on.
 send_everything! : (w, List(U8), Nat) => Result({}, SendError) where

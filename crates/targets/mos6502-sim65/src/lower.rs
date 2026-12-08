@@ -4759,6 +4759,7 @@ impl Lowering<'_> {
             | Op::BufferMove { .. }
             | Op::BufferPrepend { .. }
             | Op::BufferExtend { .. }
+            | Op::BufferReserve { .. }
             | Op::BufferRoom { .. }
             | Op::BufferAt { .. }
             | Op::Keep { .. }

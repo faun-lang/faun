@@ -320,7 +320,8 @@ impl References<'_> {
             | Op::BufferReplace { operands, shape }
             | Op::BufferMove { operands, shape }
             | Op::BufferPrepend { operands, shape }
-            | Op::BufferExtend { operands, shape } => {
+            | Op::BufferExtend { operands, shape }
+            | Op::BufferReserve { operands, shape } => {
                 reference(&p.shapes, shape, "shape")?;
                 self.values(operands)?;
             }
@@ -640,6 +641,15 @@ impl Checker<'_> {
                 for count in &moved[3..] {
                     self.length(*count)?;
                 }
+                self.results(results, &[buffer, Class::Word])?;
+            }
+            Op::BufferReserve { operands, .. } => {
+                let operands = self.program.values(operands);
+                let Ok(reserved) = <[ValueId; 4]>::try_from(operands) else {
+                    return Err("a reservation names a sequence and a count".into());
+                };
+                let buffer = self.sequence([reserved[0], reserved[1], reserved[2]])?;
+                self.length(reserved[3])?;
                 self.results(results, &[buffer, Class::Word])?;
             }
             Op::BufferPrepend { operands, .. } | Op::BufferExtend { operands, .. } => {

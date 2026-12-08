@@ -1091,6 +1091,12 @@ impl Split {
                 };
                 returned.to_vec()
             }
+            Op::BufferReserve { operands, shape } => {
+                let split = split(b, shape)?.shape;
+                let o = rebuild.args(operands);
+                b.buffer_reserve(BufferSlice::new(o[0], o[1], o[2]), o[3], split)
+                    .to_vec()
+            }
             Op::BufferRoom { count, shape } => {
                 let split = split(b, shape)?.shape;
                 vec![b.buffer_room(rebuild.object_type(results[0]), v(count), split)]

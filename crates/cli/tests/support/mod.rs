@@ -741,6 +741,21 @@ impl Streams {
         Ok(bytes.len())
     }
 
+    /// Linux's `struct stat`, with only its size: of a file, or of what is
+    /// left of standard input, as a file redirected there says.
+    fn status(&mut self, fd: u64) -> Result<Vec<u8>, u64> {
+        let size = if fd == 0 {
+            self.input.len()
+        } else {
+            let name = self.find_open(fd).ok_or(9u64)?.name.clone();
+            self.files[&name].len()
+        };
+        let mut status = vec![0; 144];
+        let size = u64::try_from(size).expect("a size");
+        status[48..56].copy_from_slice(&size.to_le_bytes());
+        Ok(status)
+    }
+
     fn close(&mut self, fd: u64) -> Result<u64, u64> {
         let at = usize::try_from(fd.checked_sub(3).ok_or(9u64)?).map_err(|_| 9u64)?;
         if let Some(opened @ Some(_)) = self.open.get_mut(at) {
@@ -750,6 +765,27 @@ impl Streams {
         self.misused += 1;
         Err(9)
     }
+}
+
+/// How many bytes a routine filled at `at`, or its error.
+fn filled(memory: &mut Memory<'_>, at: u64, bytes: Result<Vec<u8>, u64>) -> Result<u64, u64> {
+    let bytes = bytes?;
+    memory.write(at, &bytes).map_err(|_| 14u64)?;
+    Ok(u64::try_from(bytes.len()).expect("a count"))
+}
+
+/// The bytes of `count` address and length pairs at `pairs`, each piece whole,
+/// as `writev` writes to a file.
+fn gathered(memory: &Memory<'_>, pairs: u64, count: u64) -> Result<Vec<u8>, Error> {
+    let mut bytes = Vec::new();
+    for at in 0..count {
+        let pair = memory.read(pairs + 16 * at, 16)?.to_vec();
+        let [address, len] =
+            [0, 8].map(|from| u64::from_le_bytes(pair[from..from + 8].try_into().expect("a word")));
+        let len = usize::try_from(len).expect("a count");
+        bytes.extend_from_slice(memory.read(address, len)?);
+    }
+    Ok(bytes)
 }
 
 impl Host for Streams {
@@ -763,12 +799,17 @@ impl Host for Streams {
         let count = |value: &BigUint| usize::try_from(word(value)).expect("a count");
         let result = match name {
             "exit!" => return Ok(HostResult::Halt(args.to_vec())),
-            "read!" => self
-                .read_from(word(&args[0]), count(&args[2]))
-                .and_then(|taken| {
-                    memory.write(word(&args[1]), &taken).map_err(|_| 14u64)?;
-                    Ok(u64::try_from(taken.len()).expect("a count"))
-                }),
+            "read!" => filled(
+                memory,
+                word(&args[1]),
+                self.read_from(word(&args[0]), count(&args[2])),
+            ),
+            "status!" => filled(memory, word(&args[1]), self.status(word(&args[0]))),
+            "write_pieces!" => {
+                let bytes = gathered(memory, word(&args[1]), word(&args[2]))?;
+                self.write_to(word(&args[0]), &bytes)
+                    .map(|written| u64::try_from(written).expect("a count"))
+            }
             // Never a short write.
             "write!" => {
                 let bytes = memory.read(word(&args[1]), count(&args[2]))?.to_vec();

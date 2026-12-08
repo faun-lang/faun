@@ -223,6 +223,7 @@ impl<'a> Walk<'a> {
             Op::BufferReplace { operands, shape } => self.write(operands, 4, shape, results),
             Op::BufferRoom { shape, .. } => self.join.store(results[0].index(), shape),
             Op::BufferMove { operands, shape }
+            | Op::BufferReserve { operands, shape }
             | Op::BufferPrepend { operands, shape }
             | Op::BufferExtend { operands, shape } => {
                 let operands = p.values(operands);

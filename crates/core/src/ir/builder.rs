@@ -245,6 +245,17 @@ impl Builder<'_> {
         self.two(Op::BufferExtend { operands, shape })
     }
 
+    /// The room after the sequence holds no initialized elements.
+    pub fn buffer_reserve(
+        &mut self,
+        BufferSlice { buffer, start, len }: BufferSlice,
+        count: ValueId,
+        shape: ShapeId,
+    ) -> [ValueId; 2] {
+        let operands = self.program.store_operands(&[buffer, start, len, count]);
+        self.two(Op::BufferReserve { operands, shape })
+    }
+
     /// The buffer has capacity but no initialized elements.
     pub fn buffer_room(&mut self, ty: TypeId, count: ValueId, shape: ShapeId) -> ValueId {
         self.push_one(Op::BufferRoom { count, shape }, Class::Buffer(ty))
@@ -285,7 +296,8 @@ impl Builder<'_> {
             | Op::BufferReplace { operands, .. }
             | Op::BufferMove { operands, .. }
             | Op::BufferPrepend { operands, .. }
-            | Op::BufferExtend { operands, .. } => operands.range().start,
+            | Op::BufferExtend { operands, .. }
+            | Op::BufferReserve { operands, .. } => operands.range().start,
             _ => unreachable!("only a sequence operation returns a buffer and a start"),
         }];
         let buffer = self.program.class(first);

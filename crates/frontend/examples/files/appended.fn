@@ -1,0 +1,47 @@
+# Reading onto a list and writing pieces. Two reads onto the same bytes each
+# return those bytes followed by what they read, so the first is not written
+# over by the second, though the second lands in place. Then the file's
+# size, what is left of it read onto the first two, and all of it written as
+# pieces, with no join.
+
+import std.host {Host, Files, File, IoError, Mode.*}
+
+appended! : Files => Result(Nat, IoError)
+appended!(files) -> (
+  source = files.open!("input.txt", Read)
+  file = source?
+  read = read!(file)
+  closed = file.close!()
+  _ = closed?
+  pieces = read?
+  target = files.open!("output.txt", Overwrite)
+  output = target?
+  wrote = output.write_all_pieces!(pieces)
+  done = output.close!()
+  _ = done?
+  wrote
+)
+
+read! : File => Result(List(List(U8)), IoError)
+read!(file) -> (
+  size = file.size!()?
+  file.read!(2)? is Data(first) else return Ok([])
+  (one, _) = file.read_onto!(first, 3)
+  (two, _) = file.read_onto!(first, 3)
+  rest = read_rest!(file, first)?
+  Ok([Nat.to_str(size).to_utf8(), one, two, rest])
+)
+
+read_rest! : (File, List(U8)) => Result(List(U8), IoError)
+read_rest!(file, bytes) -> (
+  (more, got) = file.read_onto!(bytes, 4)
+  got? is More(_) else return Ok(more)
+  read_rest!(file, more)
+)
+
+main! : Host => []
+main!(host) -> (
+  wrote = appended!(host.files)
+  host.println!("${wrote}")
+  host.exit!(0)
+)

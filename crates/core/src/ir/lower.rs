@@ -27,6 +27,7 @@ use externals::contract;
 use externals::declared_bounds;
 use externals::leaf_names;
 use externals::peeled;
+use externals::pieces_shaped;
 use externals::provided;
 mod calls;
 mod constants;
@@ -245,6 +246,7 @@ enum Callee {
 enum HostArgument {
     Value(Class),
     Bytes,
+    Pieces,
 }
 
 fn describe_host_arguments(arguments: &[HostArgument]) -> String {
@@ -255,6 +257,7 @@ fn describe_host_arguments(arguments: &[HostArgument]) -> String {
         .iter()
         .map(|arguments| match arguments {
             HostArgument::Bytes => "a byte string".to_owned(),
+            HostArgument::Pieces => "a list of byte strings".to_owned(),
             HostArgument::Value(class) => describe_classes(std::slice::from_ref(class)),
         })
         .collect::<Vec<_>>()

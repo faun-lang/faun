@@ -1,6 +1,6 @@
 # The types every target shares, and what they mean.
 
-export {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, Change.*, sockaddr, dbg_hidden}
+export {Bytes, Chunk, Appended, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, Change.*, sockaddr, dbg_hidden}
 
 # What a stream or a file moves.
 Bytes = List(U8)
@@ -8,6 +8,10 @@ Bytes = List(U8)
 # What one read returns: some bytes, or that the stream has ended and no
 # more will come.
 Chunk = [Data(List(U8)), End]
+
+# What one read onto bytes returns beside them: how many more came, or that
+# the stream has ended and no more will come.
+Appended = [More(Nat), End]
 
 # How a file is opened: to read it as it is; to write it from nothing, made
 # if it is not there; to write after what it holds, made if it is not there;

@@ -3,7 +3,7 @@ use super::{
     COUNTED, Carried, Class, FLAT_LEAVES, HostArgument, NamedParameter, Parameter, Routine,
     Routines, Storage, TAGGED_LEAVES, append_range, byte_element, byte_shaped, classes, counted,
     declared_bounds, describe_host_arguments, describe_parameters, is_intrinsic, leaf_names,
-    peeled, tagged, uninhabited, width,
+    peeled, pieces_shaped, tagged, uninhabited, width,
 };
 
 pub(super) struct Signature {
@@ -211,33 +211,49 @@ impl<'a> Demand<'a> {
         carried
             .into_iter()
             .zip(&required.parameters)
-            .map(|((ty, bounds), takes)| match takes {
-                Parameter::Bytes => {
-                    // The provider reads a contiguous run of bytes.
-                    let one_byte = |ty| {
-                        byte_element(self.program, self.facts, &self.carries, ty)
-                            .width()
-                            .is_some_and(|bits| (1..=8).contains(&bits))
-                    };
-                    if byte_shaped(self.program, *ty) && one_byte(*ty) {
-                        Ok(HostArgument::Bytes)
-                    } else {
-                        Err(format!(
-                            "`{name}` reads a byte string, and `{}` is not one",
-                            self.program.name(self.program.type_(*ty).name)
-                        ))
-                    }
-                }
-                Parameter::Scalar(_) => match self.carries[ty.index()].representation(*bounds) {
-                    Some(Carried::One(class)) => Ok(HostArgument::Value(class)),
-                    _ => Err(format!(
-                        "`{name}` reads {}, and `{}` is a product",
-                        describe_parameters(std::slice::from_ref(takes)),
-                        self.program.name(self.program.type_(*ty).name)
-                    )),
-                },
-            })
+            .map(|((ty, bounds), takes)| self.host_argument(name, *ty, *bounds, *takes))
             .collect()
+    }
+
+    /// What a routine named `name` is passed for a parameter of type `ty`,
+    /// where it takes `takes`.
+    fn host_argument(
+        &self,
+        name: &str,
+        ty: barb::TypeId,
+        bounds: barb::Bounds,
+        takes: Parameter,
+    ) -> Result<HostArgument, String> {
+        let type_name = || self.program.name(self.program.type_(ty).name);
+        match takes {
+            Parameter::Pieces if pieces_shaped(self.program, ty) => Ok(HostArgument::Pieces),
+            Parameter::Pieces => Err(format!(
+                "`{name}` reads byte strings, and `{}` is not a list of them",
+                type_name()
+            )),
+            Parameter::Bytes | Parameter::Onto => {
+                // The provider reads a contiguous run of bytes.
+                let one_byte = byte_element(self.program, self.facts, &self.carries, ty)
+                    .width()
+                    .is_some_and(|bits| (1..=8).contains(&bits));
+                if byte_shaped(self.program, ty) && one_byte {
+                    Ok(HostArgument::Bytes)
+                } else {
+                    Err(format!(
+                        "`{name}` reads a byte string, and `{}` is not one",
+                        type_name()
+                    ))
+                }
+            }
+            Parameter::Scalar(_) => match self.carries[ty.index()].representation(bounds) {
+                Some(Carried::One(class)) => Ok(HostArgument::Value(class)),
+                _ => Err(format!(
+                    "`{name}` reads {}, and `{}` is a product",
+                    describe_parameters(std::slice::from_ref(&takes)),
+                    type_name()
+                )),
+            },
+        }
     }
 
     pub(super) fn host_parameter_names(&self, id: barb::FnId) -> Vec<String> {

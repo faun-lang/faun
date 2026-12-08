@@ -483,7 +483,8 @@ impl Placing<'_> {
             Op::BufferPush { operands, .. }
             | Op::BufferAppend { operands, .. }
             | Op::BufferReplace { operands, .. }
-            | Op::BufferMove { operands, .. } => {
+            | Op::BufferMove { operands, .. }
+            | Op::BufferReserve { operands, .. } => {
                 let mut taken = Vec::new();
                 ownership::sequence_taken(&op, source.values(operands), &mut taken);
                 taken

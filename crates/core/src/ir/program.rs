@@ -316,6 +316,9 @@ impl Program {
             | Op::BufferExtend {
                 operands: fields, ..
             }
+            | Op::BufferReserve {
+                operands: fields, ..
+            }
             | Op::Call { args: fields, .. }
             | Op::Block {
                 operands: fields, ..

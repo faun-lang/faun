@@ -339,9 +339,9 @@ fn growths(
         Op::BufferExtend { operands, shape } if matches!(joins, JoinRoutines::Include) => {
             Some((Growth::Join, operands, shape))
         }
-        Op::BufferAppend { operands, shape } | Op::BufferExtend { operands, shape } => {
-            Some((Growth::Extend, operands, shape))
-        }
+        Op::BufferAppend { operands, shape }
+        | Op::BufferExtend { operands, shape }
+        | Op::BufferReserve { operands, shape } => Some((Growth::Extend, operands, shape)),
         Op::BufferReplace { operands, shape } | Op::BufferMove { operands, shape } => {
             Some((Growth::Replace, operands, shape))
         }
@@ -405,6 +405,7 @@ pub(super) fn packed(source: &Program, word_bits: u16) -> Vec<Packed> {
         | Op::BufferExtend { shape, .. }
         | Op::BufferReplace { shape, .. }
         | Op::BufferMove { shape, .. }
+        | Op::BufferReserve { shape, .. }
         | Op::BufferRoom { shape, .. } => Some(shape),
         _ => None,
     });

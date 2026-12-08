@@ -5,6 +5,7 @@
 mod support;
 
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 
 use support::{Directory, ExitedAmongFiles, Package};
 
@@ -66,6 +67,20 @@ fn lent_file_outlives_call() {
     } = support::run_with_files(&example("trickle.fn"), files);
     assert_eq!((status, written.as_str()), (0, "trickled\n"));
     assert_eq!(left["output.txt"], text);
+}
+
+/// A read onto bytes another value still holds copies them first, and one
+/// onto bytes nothing else holds lands in place.
+#[test]
+fn reads_onto_bytes_and_writes_pieces() {
+    let files = [("input.txt".to_owned(), b"abcdefghijklmnop".to_vec())].into();
+    let ExitedAmongFiles {
+        status,
+        written,
+        files: left,
+    } = support::run_with_files(&example("appended.fn"), files);
+    assert_eq!((status, written.as_str()), (0, "Ok(22)\n"));
+    assert_eq!(left["output.txt"], b"16abcdeabfghabijklmnop");
 }
 
 /// A branch that never returns is a path by which `main!` ends, so it
@@ -290,4 +305,36 @@ fn rejects_zero_byte_name() {
         ..
     } = support::run_with_files(&package.entry(), Directory::new());
     assert_eq!((status, left), (6, Directory::new()));
+}
+
+/// A write of several pieces to a pipe nobody reads returns `BrokenPipe`,
+/// as a write does, rather than ending the program with `SIGPIPE`.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn pieces_into_closed_pipe_return_broken_pipe() {
+    let package = Package::new(
+        "pieces-closed-pipe",
+        "import std.host {Host}
+
+         main! : Host => []
+         main!(host) -> (
+           wrote = host.stdout.write_all_pieces!([\"one\".to_utf8(), \"two\".to_utf8()])
+           host.exit!(if wrote == Err(BrokenPipe) then 0 else 1)
+         )",
+    );
+    let image = package.entry().with_file_name("image");
+    let built = Command::new(env!("CARGO_BIN_EXE_faun"))
+        .args(["build", "-o"])
+        .arg(&image)
+        .arg(package.entry())
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let mut child = Command::new(&image).stdout(Stdio::piped()).spawn().unwrap();
+    drop(child.stdout.take());
+    assert_eq!(child.wait().unwrap().code(), Some(0));
 }

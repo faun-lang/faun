@@ -2,7 +2,8 @@ use super::{
     Binary, BufferPosition, CallSite, Class, Fact, FunctionId, Known, Locals, Lowering, Parameter,
     Relation, Returns, Routine, RoutineArgument, Storage, ValueId, byte_element, met,
 };
-use crate::ir::{Builder, Offset, Width};
+use crate::ir::{Alignment, BufferSlice, Builder, Offset, Width};
+use crate::platform::PIECES;
 
 struct ByteRun {
     address: ValueId,
@@ -12,7 +13,8 @@ struct ByteRun {
 
 impl Lowering<'_> {
     /// Call what the target provides, as its contract says. Bytes are passed where
-    /// they lie, and a routine that returns some fills a buffer made for them.
+    /// they lie, and a routine that returns some fills a buffer made for them, or
+    /// the room after the bytes it is passed to fill onto.
     pub(super) fn outside(
         &self,
         b: &mut Builder,
@@ -21,23 +23,24 @@ impl Lowering<'_> {
         statics: &[Option<Fact>],
         (id, routine): (FunctionId, &Routine),
     ) -> Vec<ValueId> {
-        let mut args = Vec::new();
-        let mut buffers = Vec::new();
-        let carried = self.call_parameter_atoms(call);
-        for (&RoutineArgument { atom, ty }, takes) in carried.iter().zip(&routine.parameters) {
-            match takes {
-                Parameter::Scalar(_) => args.push(Self::scalar(locals, atom)),
-                Parameter::Bytes => {
-                    let run = self.run(b, atom, locals, statics, self.byte_element(ty));
-                    args.extend([run.address, run.len]);
-                    buffers.extend(run.buffer);
-                }
-            }
-        }
+        let Passed {
+            mut args,
+            buffers,
+            onto,
+        } = self.passed(b, call, locals, statics, routine);
         let results = if matches!(routine.returns, Returns::Filled(_)) {
             let count = args.pop().expect("there is room for some bytes");
             let bytes = self.filled_element(self.barb.function(call.function).result);
-            Self::filled(b, id, &args, count, bytes).to_vec()
+            let call = Fill {
+                routine: id,
+                leading: &args,
+                count,
+                bytes,
+            };
+            match onto {
+                Some(sequence) => Self::filled_onto(b, &call, sequence).to_vec(),
+                None => Self::filled(b, &call).to_vec(),
+            }
         } else {
             b.call(id, &args)
         };
@@ -48,6 +51,40 @@ impl Lowering<'_> {
             }
         }
         results
+    }
+
+    /// What a routine is passed for the arguments of `call`.
+    fn passed(
+        &self,
+        b: &mut Builder,
+        call: CallSite,
+        locals: &Locals,
+        statics: &[Option<Fact>],
+        routine: &Routine,
+    ) -> Passed {
+        let mut passed = Passed {
+            args: Vec::new(),
+            buffers: Vec::new(),
+            onto: None,
+        };
+        let carried = self.call_parameter_atoms(call);
+        for (&RoutineArgument { atom, ty }, takes) in carried.iter().zip(&routine.parameters) {
+            let run = match takes {
+                Parameter::Scalar(_) => {
+                    passed.args.push(Self::scalar(locals, atom));
+                    continue;
+                }
+                Parameter::Onto => {
+                    passed.onto = self.onto(b, atom, locals, statics);
+                    continue;
+                }
+                Parameter::Bytes => self.run(b, atom, locals, statics, self.byte_element(ty)),
+                Parameter::Pieces => self.pieces(b, atom, locals, ty),
+            };
+            passed.args.extend([run.address, run.len]);
+            passed.buffers.extend(run.buffer);
+        }
+        passed
     }
 
     /// The byte of an argument that its place in the arguments, and then a place in
@@ -164,6 +201,122 @@ impl Lowering<'_> {
         }
     }
 
+    /// The sequence a routine fills onto, or none where it is known to be
+    /// empty, which fills a buffer made for what is read as any filling
+    /// routine does.
+    fn onto(
+        &self,
+        b: &Builder,
+        atom: barb::Atom,
+        locals: &Locals,
+        statics: &[Option<Fact>],
+    ) -> Option<BufferSlice> {
+        let known = statics[atom.0.index()].as_ref().and_then(Fact::bytes);
+        if known.is_some_and(|Known { value, .. }| self.bytes(value).is_empty()) {
+            return None;
+        }
+        let lowered = locals[atom.0.index()]
+            .as_ref()
+            .expect("a sequence filled onto must have a representation");
+        let [buffer, first, len] = *lowered.values() else {
+            unreachable!("a byte string must have sequence representation");
+        };
+        (b.known_number(len) != Some(0)).then(|| BufferSlice::new(buffer, first, len))
+    }
+
+    /// The first [`PIECES`] byte strings of a list of them, as an array of
+    /// their addresses and lengths in this function's frame, and how many
+    /// it holds.
+    fn pieces(
+        &self,
+        b: &mut Builder,
+        atom: barb::Atom,
+        locals: &Locals,
+        ty: barb::TypeId,
+    ) -> ByteRun {
+        let lowered = locals[atom.0.index()]
+            .as_ref()
+            .expect("byte strings passed to a routine must have a representation");
+        let [buffer, first, len] = *lowered.values() else {
+            unreachable!("a list must have sequence representation");
+        };
+        let piece = self.piece(b, ty);
+        let word_bytes = u32::try_from(self.word_bytes).expect("a word of a few bytes");
+        let align = Alignment::new(word_bytes).expect("a word is a power of two bytes");
+        let pairs = b.frame(PIECES * 2 * word_bytes, align);
+        let len = word(b, len);
+        let most = b.constant(Class::Word, u64::from(PIECES));
+        let fewer = b.compare(Relation::Less, len, most);
+        let count = b.if_(
+            fewer,
+            &[Class::Word],
+            |b| b.yield_(&[len]),
+            |b| b.yield_(&[most]),
+        )[0];
+        let first = word(b, first);
+        let zero = b.constant(Class::Word, 0);
+        b.loop_(&[zero, pairs], &[], |b, state| {
+            let [at, pair] = [state[0], state[1]];
+            let more = b.compare(Relation::Less, at, count);
+            b.exit_unless(more, |b| b.break_(&[]));
+            let index = b.binary(Binary::Add, first, at);
+            Self::pair(b, &piece, BufferPosition::new(buffer, index), pair);
+            let one = b.constant(Class::Word, 1);
+            let next = b.binary(Binary::Add, at, one);
+            let stride = b.constant(Class::Word, u64::from(2 * word_bytes));
+            let following = b.binary(Binary::Add, pair, stride);
+            b.continue_(&[next, following]);
+        });
+        ByteRun {
+            address: pairs,
+            len: count,
+            buffer: Some(buffer),
+        }
+    }
+
+    /// Write the address and the length of the byte string at `place` at
+    /// `pair`.
+    fn pair(b: &mut Builder, piece: &Piece, place: BufferPosition, pair: ValueId) {
+        let fields: Vec<_> = (0..)
+            .zip(&piece.leaves)
+            .map(|(leaf, &class)| b.buffer_field(class, piece.shape, place, leaf))
+            .collect();
+        let [held, start, bytes] = fields[..] else {
+            unreachable!("a byte string has three leaves");
+        };
+        let address = b.buffer_at(BufferPosition::new(held, start), piece.bytes);
+        let bytes = word(b, bytes);
+        b.store(Width::Word, pair, Offset::Words(0), address);
+        b.store(Width::Word, pair, Offset::Words(1), bytes);
+    }
+
+    /// How a list of byte strings holds each: its leaves, and the shape of
+    /// its bytes.
+    fn piece(&self, b: &mut Builder, ty: barb::TypeId) -> Piece {
+        let list = super::peeled(self.barb, ty).expect("a list is not cyclic");
+        let barb::TypeShape::Sequence {
+            push, recursive, ..
+        } = barb::type_shape(self.barb, list)
+        else {
+            unreachable!("byte strings are passed as a list of them");
+        };
+        let at = usize::from(recursive == 0);
+        let leaves = self
+            .field_carried(push, at)
+            .map(|carried| self.classes(&carried).to_vec())
+            .expect("a byte string is carried");
+        let [_, _, _] = leaves[..] else {
+            unreachable!("a byte string is held as a buffer, a start and a length");
+        };
+        let shape = b.shape(&leaves);
+        let element = self.byte_element(self.barb.fields(push)[at]);
+        Piece {
+            leaves,
+            shape,
+            bytes: b.shape(&[element]),
+        }
+    }
+
     fn filled_element(&self, ty: barb::TypeId) -> Filled {
         let barb::TypeShape::Product { constructor } = barb::type_shape(self.barb, ty) else {
             unreachable!("a read routine must return a pair");
@@ -176,21 +329,38 @@ impl Lowering<'_> {
     }
 
     /// The reported byte count exceeds the supplied capacity only on refusal.
-    fn filled(
-        b: &mut Builder,
-        primitive: FunctionId,
-        leading: &[ValueId],
-        count: ValueId,
-        Filled { element, buffer }: Filled,
-    ) -> [ValueId; 4] {
-        let count = met(b, count, Class::Word);
-        let bytes = b.shape(&[element]);
-        let room = b.buffer_room(buffer, count, bytes);
+    fn filled(b: &mut Builder, call: &Fill<'_>) -> [ValueId; 4] {
+        let count = met(b, call.count, Class::Word);
+        let bytes = b.shape(&[call.bytes.element]);
+        let room = b.buffer_room(call.bytes.buffer, count, bytes);
         let start = b.constant(Class::Word, 0);
         let at = b.buffer_at(BufferPosition::new(room, start), bytes);
-        let mut args = leading.to_vec();
+        let [result, got] = Self::fill(b, call, at, count);
+        [room, start, got, result]
+    }
+
+    /// `sequence`, whose claim this takes, followed by what the routine
+    /// fills after it: in the room after it where nothing else holds its
+    /// buffer, as it grows when pushed to.
+    fn filled_onto(b: &mut Builder, call: &Fill<'_>, sequence: BufferSlice) -> [ValueId; 4] {
+        let count = met(b, call.count, Class::Word);
+        let bytes = b.shape(&[call.bytes.element]);
+        let [start, len] = [sequence.start, sequence.len].map(|value| word(b, value));
+        let held = BufferSlice::new(sequence.buffer, start, len);
+        let [room, start] = b.buffer_reserve(held, count, bytes);
+        let end = b.binary(Binary::Add, start, len);
+        let at = b.buffer_at(BufferPosition::new(room, end), bytes);
+        let [result, got] = Self::fill(b, call, at, count);
+        let longer = b.binary(Binary::Add, len, got);
+        [room, start, longer, result]
+    }
+
+    /// What the routine returns for room for `count` at `at`, and how many
+    /// bytes it filled: none where it returned an error.
+    fn fill(b: &mut Builder, call: &Fill<'_>, at: ValueId, count: ValueId) -> [ValueId; 2] {
+        let mut args = call.leading.to_vec();
         args.extend([at, count]);
-        let result = b.call_one(primitive, &args);
+        let result = b.call_one(call.routine, &args);
         let read_failed = b.compare(Relation::Less, count, result);
         let got = b.if_(
             read_failed,
@@ -201,7 +371,7 @@ impl Lowering<'_> {
             },
             |b| b.yield_(&[result]),
         )[0];
-        [room, start, got, result]
+        [result, got]
     }
 
     /// Read a compile-time byte string's encoding.
@@ -217,6 +387,39 @@ impl Lowering<'_> {
             .to_bytes()
             .expect("a byte string's elements are byte-wide naturals")
     }
+}
+
+/// A count as a word, however narrow it was held.
+fn word(b: &mut Builder, value: ValueId) -> ValueId {
+    if b.class(value) == Class::Word {
+        value
+    } else {
+        b.convert(Class::Word, value)
+    }
+}
+
+/// What a routine is passed: its arguments, the buffers they lie in, which
+/// must stay live until it returns, and the sequence it fills onto, if any.
+struct Passed {
+    args: Vec<ValueId>,
+    buffers: Vec<ValueId>,
+    onto: Option<BufferSlice>,
+}
+
+/// A call of a routine that fills bytes: the arguments before its room, and
+/// how many bytes there is room for.
+struct Fill<'a> {
+    routine: FunctionId,
+    leading: &'a [ValueId],
+    count: ValueId,
+    bytes: Filled,
+}
+
+/// How each byte string of a list of them is held.
+struct Piece {
+    leaves: Vec<Class>,
+    shape: crate::ir::ShapeId,
+    bytes: crate::ir::ShapeId,
 }
 
 /// The bytes a routine fills: what each is held as, and the type of the
