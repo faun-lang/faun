@@ -26,7 +26,7 @@ impl Scene {
         scene
     }
 
-    fn bind(&mut self, name: String, value: Expr, shown: Shown) {
+    pub(super) fn bind(&mut self, name: String, value: Expr, shown: Shown) {
         if shown == Shown::Yes {
             self.shown.push((name.clone(), value.ty.clone()));
         }
@@ -35,7 +35,7 @@ impl Scene {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Shown {
+pub(super) enum Shown {
     Yes,
     No,
 }
@@ -344,7 +344,7 @@ impl Generator {
     }
 
     /// An element of `list`, or another value where it has none there.
-    fn element_of(&mut self, list: &Expr, scope: &Scope) -> Expr {
+    pub(super) fn element_of(&mut self, list: &Expr, scope: &Scope) -> Expr {
         let Ty::List(element) = &list.ty else {
             unreachable!("only a list has elements")
         };

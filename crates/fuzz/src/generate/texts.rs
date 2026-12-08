@@ -1,0 +1,226 @@
+//! Lists of strings about as long as a list's slot holds inline: 23 bytes
+//! on a 64-bit word and 11 on a 32-bit one. A scene builds such a list,
+//! sorts, filters or cuts it, puts in strings shorter or longer, and keeps
+//! an element of it after the list is dropped.
+
+use super::cells::{Scene, Shown};
+use super::{Generator, Scope};
+use crate::program::{Expr, Kind, Pattern, SIZE, Ty};
+
+/// Strings of 10 to 13 bytes and of 22 to 25, some ending in a letter of
+/// two bytes, so that the inline limit falls inside it.
+pub(super) const NEAR_INLINE: [&str; 12] = [
+    "abcdefghij",
+    "abcdefghijk",
+    "abcdefghi\u{e9}",
+    "abcdefghijkl",
+    "abcdefghij\u{e9}",
+    "abcdefghijklm",
+    "abcdefghijklmnopqrstuv",
+    "abcdefghijklmnopqrstu\u{e9}",
+    "abcdefghijklmnopqrstuvw",
+    "abcdefghijklmnopqrstuv\u{e9}",
+    "abcdefghijklmnopqrstuvwx",
+    "abcdefghijklmnopqrstuvwxy",
+];
+
+/// Widths to pad to, in characters, on either side of each limit.
+const WIDTHS: [u128; 8] = [10, 11, 12, 13, 22, 23, 24, 25];
+
+/// What a string is cut at or tested for.
+const PIECES: [&str; 6] = ["e", "k", "w", " ", "\u{e9}", "abc"];
+
+/// How many strings a list starts with.
+const COUNTS: [u128; 6] = [1, 2, 3, 5, 9, 17];
+
+impl Generator {
+    /// A list of strings near the inline limit, changed once or twice, and
+    /// an element of it kept after it is dropped, or the list shown.
+    pub(super) fn inline_texts(&mut self, scope: &Scope) -> Scene {
+        let mut scene = Scene::default();
+        let built = self.near_inline_list();
+        let mut list = self.named(&mut scene, built, Shown::No);
+        let rounds = 1 + self.rng.below(2);
+        let keeps = self.rng.chance(60);
+        for round in 1..=rounds {
+            let changed = self.changed_texts(list);
+            let shown = if round == rounds && !keeps {
+                Shown::Yes
+            } else {
+                Shown::No
+            };
+            list = self.named(&mut scene, changed, shown);
+        }
+        if !keeps {
+            return scene;
+        }
+        let kept = self.element_of(&list, scope);
+        let kept = self.named(&mut scene, kept, Shown::Yes);
+        if self.rng.chance(50) {
+            let added = self.near_inline_text();
+            let longer = Expr::apply(Ty::Str, "{0}.concat({1})", vec![kept, added]);
+            self.named(&mut scene, longer, Shown::Yes);
+        }
+        scene
+    }
+
+    /// `value` bound in `scene` to a new name, and read by that name.
+    fn named(&mut self, scene: &mut Scene, value: Expr, shown: Shown) -> Expr {
+        let name = self.name("q");
+        let ty = value.ty.clone();
+        scene.bind(name.clone(), value, shown);
+        Expr::var(&name, ty)
+    }
+
+    fn near_inline_text(&mut self) -> Expr {
+        Expr::new(Ty::Str, Kind::Text(self.any_text(&NEAR_INLINE)))
+    }
+
+    fn any_text(&mut self, texts: &[&'static str]) -> &'static str {
+        texts[self.rng.below(texts.len())]
+    }
+
+    fn piece(&mut self) -> Expr {
+        Expr::new(Ty::Str, Kind::Text(self.any_text(&PIECES)))
+    }
+
+    fn near_inline_list(&mut self) -> Expr {
+        let texts = Ty::list(Ty::Str);
+        match self.rng.below(4) {
+            0 => {
+                let parts = (0..2 + self.rng.below(5))
+                    .map(|_| self.near_inline_text())
+                    .collect();
+                Expr::new(texts, Kind::List(parts))
+            }
+            1 => {
+                let parts = [(); 3].map(|()| self.near_inline_text()).to_vec();
+                let joined = Expr::apply(
+                    Ty::Str,
+                    "{0}.concat(\" \").concat({1}).concat(\" \").concat({2})",
+                    parts,
+                );
+                let piece = self.piece();
+                Expr::apply(texts, "{0}.split({1})", vec![joined, piece])
+            }
+            _ => {
+                let count = Expr::number(Ty::Nat, *self.rng.pick(&COUNTS));
+                let count = if self.rng.chance(30) {
+                    Expr::apply(Ty::Nat, "{0}.min({1})", vec![size(), count])
+                } else {
+                    count
+                };
+                let range = Expr::apply(Ty::list(Ty::Nat), "List.range({0})", vec![count]);
+                let each = self.name("x");
+                let made = self.near_inline_at(Expr::var(&each, Ty::Nat));
+                let change = Expr::new(
+                    Ty::Str,
+                    Kind::Lambda(vec![Pattern::Bind(each)], Box::new(made)),
+                );
+                Expr::apply(texts, "{0}.map({1})", vec![range, change])
+            }
+        }
+    }
+
+    /// A string near the inline limit that differs with `at`, a `Nat`.
+    fn near_inline_at(&mut self, at: Expr) -> Expr {
+        if self.rng.chance(50) {
+            return Expr::apply(
+                Ty::Str,
+                "{0}.to_str().concat({1})",
+                vec![at, self.near_inline_text()],
+            );
+        }
+        let width = Expr::number(Ty::Nat, *self.rng.pick(&WIDTHS));
+        let text = Expr::new(
+            Ty::Str,
+            Kind::Text(self.any_text(&["", "a", "\u{e9}t\u{e9}"])),
+        );
+        Expr::apply(
+            Ty::Str,
+            "{0}.pad_end(({1} % 4) + {2})",
+            vec![text, at, width],
+        )
+    }
+
+    /// `list` sorted, filtered, each element cut to a part of itself, or
+    /// some replaced by shorter or longer strings.
+    fn changed_texts(&mut self, list: Expr) -> Expr {
+        let texts = list.ty.clone();
+        let each = self.name("s");
+        let element = Expr::var(&each, Ty::Str);
+        let (template, body) = match self.rng.below(5) {
+            0 => return Expr::apply(texts, "{0}.sort()", vec![list]),
+            1 => ("{0}.filter({1})", self.tested(element)),
+            2 => ("{0}.map({1})", self.cut(element)),
+            3 if self.may_overwrite(&texts) => return self.replaced_in(list, &each),
+            _ => ("{0}.map({1})", self.resized(element)),
+        };
+        Expr::apply(texts, template, vec![list, lambda(&each, body)])
+    }
+
+    /// Whether `text` is long, short, even or begins or ends with a piece.
+    fn tested(&mut self, text: Expr) -> Expr {
+        let piece = self.piece();
+        match self.rng.below(5) {
+            0 => Expr::apply(Ty::Bool, "({0}.len() > 11)", vec![text]),
+            1 => Expr::apply(Ty::Bool, "({0}.len() < 23)", vec![text]),
+            2 => Expr::apply(Ty::Bool, "({0}.len() % 2 == 0)", vec![text]),
+            3 => Expr::apply(Ty::Bool, "{0}.ends_with({1})", vec![text, piece]),
+            _ => Expr::apply(Ty::Bool, "{0}.starts_with({1})", vec![text, piece]),
+        }
+    }
+
+    /// A part of `text`: what a split, a dropped prefix or suffix or a trim
+    /// leaves of it.
+    fn cut(&mut self, text: Expr) -> Expr {
+        if self.rng.chance(15) {
+            return Expr::apply(Ty::Str, "{0}.trim()", vec![text]);
+        }
+        let template = *self.rng.pick(&[
+            "{0}.split({1}).first().ok_or({0})",
+            "{0}.split({1}).last().ok_or({0})",
+            "{0}.drop_prefix({1})",
+            "{0}.drop_suffix({1})",
+        ]);
+        Expr::apply(Ty::Str, template, vec![text, self.piece()])
+    }
+
+    /// `list` with an element put in its place or changed where it lies.
+    fn replaced_in(&mut self, list: Expr, each: &str) -> Expr {
+        let texts = list.ty.clone();
+        let at = Expr::number(Ty::Nat, *self.rng.pick(&[0, 1, 2, 4, 16]));
+        if self.rng.chance(50) {
+            let other = self.near_inline_text();
+            return Expr::apply(texts, "{0}.put({1}, {2})", vec![list, at, other]);
+        }
+        let changed = self.resized(Expr::var(each, Ty::Str));
+        let change = lambda(each, changed);
+        Expr::apply(texts, "{0}.update({1}, {2})", vec![list, at, change])
+    }
+
+    /// `text` made a few bytes shorter or longer.
+    fn resized(&mut self, text: Expr) -> Expr {
+        match self.rng.below(3) {
+            0 => Expr::apply(Ty::Str, "{0}.concat(\"xy\")", vec![text]),
+            1 => Expr::apply(Ty::Str, "{0}.drop_prefix(\"ab\")", vec![text]),
+            _ => Expr::apply(
+                Ty::Str,
+                "{0}.concat({1})",
+                vec![text, self.near_inline_text()],
+            ),
+        }
+    }
+}
+
+fn lambda(parameter: &str, body: Expr) -> Expr {
+    let ty = body.ty.clone();
+    Expr::new(
+        ty,
+        Kind::Lambda(vec![Pattern::Bind(parameter.to_owned())], Box::new(body)),
+    )
+}
+
+fn size() -> Expr {
+    Expr::var(SIZE, Ty::Nat)
+}
