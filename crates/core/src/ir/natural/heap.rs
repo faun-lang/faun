@@ -196,6 +196,8 @@ pub(super) fn growing(
     let allocate = declare(p, "nat.allocate", &[W], &[A]);
     // Apart from the search, taking a listed block or the heap's free end
     // needs no frame.
+    // The search takes the capacity first, where the request leaves it, so
+    // a miss reaches it with nothing to move.
     let search = classes.map(|_| declare(p, "nat.search", &[W, W], &[A]));
     let found = |b: &mut Builder<'_>, requested: ValueId, cap: ValueId| {
         let nil = number(b, 0);
@@ -298,7 +300,7 @@ pub(super) fn growing(
                 b.store(Width::Word, kept, Offset::Words(0), nil);
                 b.store(Width::Word, kept, Offset::Words(1), start);
                 let again = match search {
-                    Some(search) => b.call_one(search, &[requested, cap]),
+                    Some(search) => b.call_one(search, &[cap, requested]),
                     None => b.call_one(allocate, &[cap]),
                 };
                 b.ret(&[again]);
@@ -462,10 +464,10 @@ impl Allocator {
             if let Some(rover) = rover {
                 rover.take(b, requested, Claimed::Block { cap: args[0] });
             }
-            let block = b.call_one(search, &[requested, args[0]]);
+            let block = b.call_one(search, &[args[0], requested]);
             b.ret(&[block]);
         });
-        p.define(search, |b, args| found(b, args[0], args[1]));
+        p.define(search, |b, args| found(b, args[1], args[0]));
         self
     }
 }
@@ -651,7 +653,7 @@ pub(super) fn cell_blocks(
             .expect("the allocator of cells enters the search");
         let header = number(b, size64(3 * word));
         let cap = sub(b, requested, header);
-        let block = b.call_one(search, &[requested, cap]);
+        let block = b.call_one(search, &[cap, requested]);
         let granted = b.load(Width::Word, block, Offset::Words(0));
         let rest = number(b, max & !size);
         let rest = b.binary(Binary::And, shared, rest);
