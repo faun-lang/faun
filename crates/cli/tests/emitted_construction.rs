@@ -194,9 +194,9 @@ fn gap_list_of_unchanging_values_is_built_once() {
 }
 
 /// `following` returns `Ok` of three values from a loop, and `walk`
-/// destructures it at once, so the three could be returned as they are.
+/// destructures it at once, so the three are returned as they are.
 #[test]
-fn gap_tagged_result_destructured_at_once_is_not_built() {
+fn tagged_result_destructured_at_once_is_not_built() {
     let cost = StepCost::of(
         "
         following : (List(U8), List(U8), Nat) -> Result((List(U8), List(U8), Nat), [Done])
@@ -220,5 +220,5 @@ fn gap_tagged_result_destructured_at_once_is_not_built() {
         ",
     );
     assert_eq!(cost.printed(), "15207");
-    assert_gap(cost.allocations() == 0, &cost);
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
 }

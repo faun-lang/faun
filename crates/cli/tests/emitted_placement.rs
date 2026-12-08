@@ -10,7 +10,6 @@
 
 mod support;
 
-use support::assert_gap;
 use support::emitted::{Emitted, Stage};
 use support::step_cost::{STEPS, StepCost};
 
@@ -188,10 +187,10 @@ const HALVES: &str = "
       each.id + U32.wrap(each.evens.get(at % 2).ok_or(0)) + U32.wrap(each.odds.get(at % 2).ok_or(0))
 ";
 
-/// A tagged value containing two lists is a cell today, so `Ok` of the
-/// halves is allocated at each call that returns it.
+/// A tagged value containing two lists is eight leaves with its tag, so
+/// `Ok` of the halves is no cell.
 #[test]
-fn gap_tagged_result_containing_two_lists_is_not_allocated() {
+fn tagged_result_containing_two_lists_is_not_allocated() {
     let cost = StepCost::of(&format!(
         "{HALVES}
         try_halves : (U32, Nat) -> Result(Halves, [Blank, Long(U32)])
@@ -218,7 +217,7 @@ fn gap_tagged_result_containing_two_lists_is_not_allocated() {
     ));
     assert_eq!(cost.printed(), "1019243120");
     assert!(cost.calls_to("try_halves") >= STEPS, "{cost:?}");
-    assert_gap(cost.calls_to("nat.allocate") == 0, &cost);
+    assert_eq!(cost.calls_to("nat.allocate"), 0, "{cost:?}");
 }
 
 /// A step builds two buffers, the halves, two calls down, and stores
@@ -436,4 +435,81 @@ fn tagged_value_is_returned_as_its_tag_and_fields() {
     for memory in ["load.", "store.", "call nat.", "call cell."] {
         assert_eq!(find.count(memory), 0, "{find:?}");
     }
+}
+
+/// `find` returns the subtree under a key in `Found`, three leaves with its
+/// tag, and `Missing` fills the subtree's slot with the cell of no fields.
+#[test]
+fn tagged_result_containing_a_tree_is_not_allocated() {
+    let cost = StepCost::of(
+        "
+        Tree : [Leaf, Node(Tree, Nat, Tree)]
+
+        Lookup : [Missing, Found(Tree, Nat)]
+
+        grown : (Tree, Nat) -> Tree
+        grown(Leaf, key) -> Node(Leaf, key, Leaf)
+        grown(Node(left, at, right), key) if key < at then Node(grown(left, key), at, right)
+        grown(Node(left, at, right), key) -> Node(left, at, grown(right, key))
+
+        size : Tree -> Nat
+        size(Leaf) -> 0
+        size(Node(left, _, right)) -> 1 + size(left) + size(right)
+
+        find : (Tree, Nat, Nat) -> Lookup
+        find(Leaf, _, _) -> Missing
+        find(Node(left, at, _), key, depth) if key == at then Found(left, depth)
+        find(Node(left, at, right), key, depth) ->
+          find(if key < at then left else right, key, depth + 1) is (
+            Found(under, deeper) then Found(under, deeper + depth)
+            Missing then Missing
+          )
+
+        walk : (Tree, Nat, Nat) -> Nat
+        walk(_, 0, sum) -> sum
+        walk(tree, left, sum) -> find(tree, left % 9, 0) is (
+          Found(under, depth) then walk(tree, left - 1, sum + depth + size(under))
+          Missing then walk(tree, left - 1, sum + 1)
+        )
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> walk([4, 2, 6, 1, 3, 5, 7].fold(Leaf, grown), input.stdin.len(), 0).to_str()
+        ",
+    );
+    assert_eq!(cost.printed(), "467");
+    assert!(cost.calls_to("find") >= STEPS, "{cost:?}");
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
+}
+
+/// `Wide` is ten leaves with its tag, past the eight a sum holds by value:
+/// every constructor would fill all ten, so it is a cell.
+#[test]
+fn tagged_result_wider_than_eight_leaves_is_a_cell() {
+    let cost = StepCost::of(
+        "
+        Thirds : [Short(Nat), Wide(List(U8), List(U8), List(U8))]
+
+        thirds : (List(U8), Nat, Nat) -> Thirds
+        thirds(all, at, 0) ->
+          if at > all.len() then Short(all.len())
+          else Wide(all.take(at), all.drop(at), all)
+        thirds(all, at, depth) -> thirds(all, at + 1, depth - 1) is (
+          Wide(front, back, whole) then Wide(back, front, whole)
+          Short(by) then Short(by + depth)
+        )
+
+        walk : (List(U8), Nat, Nat) -> Nat
+        walk(_, 0, sum) -> sum
+        walk(all, left, sum) -> thirds(all, left % 7, 2) is (
+          Wide(front, back, whole) then walk(all, left - 1, sum + front.len() * 3 + back.len() + whole.len())
+          Short(by) then walk(all, left - 1, sum + by)
+        )
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> walk([1, 2, 3, 4, 5, 6], input.stdin.len(), 0).to_str()
+        ",
+    );
+    assert_eq!(cost.printed(), "3388");
+    assert!(cost.calls_to("thirds") >= STEPS, "{cost:?}");
+    assert!(cost.calls_to("nat.allocate") >= STEPS, "{cost:?}");
 }
