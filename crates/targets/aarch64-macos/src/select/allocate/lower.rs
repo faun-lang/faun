@@ -14,7 +14,7 @@ use crate::machine::{
     logical_immediate,
 };
 use crate::machine::{IndexScale, SelectOp, ZeroTest};
-use crate::select::{Arm64, BlockId, Extra, Immediate, Opcode, Selected, Terminator, VReg};
+use crate::select::{Arm64, BlockId, Extra, Immediate, NOGFX, Opcode, Selected, Terminator, VReg};
 use barb::float::Format;
 use faun_core::ir::{Direction, Offset, Width};
 use faun_regalloc::FunctionId;
@@ -1128,6 +1128,7 @@ impl<'a> Lowering<'a> {
                     .ok_or_else(|| format!("aarch64 call has no body for {function:?}"))?;
                 self.asm.push(Inst::Call { target });
             }
+            (NOGFX, Immediate::None) => self.asm.push(Inst::Nogfx),
             (Opcode::WriteFd | Opcode::ReadFd | Opcode::CloseFd, _) => {
                 let number = match inst.opcode {
                     Opcode::WriteFd => SYS_WRITE,

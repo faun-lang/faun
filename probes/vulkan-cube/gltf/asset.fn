@@ -1,0 +1,456 @@
+package {
+  uses: {
+    json: "../../../crates/frontend/examples/libraries/json/src/json",
+    png: "../../../crates/frontend/examples/libraries/png/src/png"
+  }
+}
+
+import json {Json.*}
+import png {decode, read_info}
+
+export {import_glb, import_geometry, import_textured, import_png, Geometry, TexturedScene, Image, Material, Problem}
+
+Problem = [Invalid(Str)]
+Asset = {root: Json, bytes: List(U8)}
+Span = {offset: Nat, count: Nat, stride: Nat}
+
+need : (Bool, Str) -> Result({}, Problem)
+need(True, _) -> Ok({})
+need(False, why) -> Err(Invalid(why))
+
+member(root, key) -> root.get(key).err_as(Invalid(key))
+items(Array(xs)) -> Ok(xs)
+items(_) -> Err(Invalid("expected array"))
+array(root, key) -> member(root, key).and_then(items)
+optional_array(root, key) -> root.get(key).map_ok(items).ok_or(Ok([]))
+number(Int(n)) if n >= 0 then Ok(n.abs())
+number(_) -> Err(Invalid("expected nonnegative integer"))
+nat(root, key) -> member(root, key).and_then(number)
+opt_nat(root, key, default) -> root.get(key).map_ok(number).ok_or(Ok(default))
+opt_bool(root, key, default) -> root.get(key).map_ok(boolean).ok_or(Ok(default))
+boolean(Bool(flag)) -> Ok(flag)
+boolean(_) -> Err(Invalid("expected boolean"))
+at(xs, index) -> xs.get(index).err_as(Invalid("index out of bounds"))
+contains_no(root, key) -> need(root.get(key).is_err(), key.concat(" is not supported"))
+
+word(bytes, offset) -> (
+  a = at(bytes, offset)?
+  b = at(bytes, offset + 1)?
+  c = at(bytes, offset + 2)?
+  d = at(bytes, offset + 3)?
+  Ok(U32.of_le_bytes(a, b, c, d))
+)
+
+u32(n) -> (
+  (a, b, c, d) = U32.wrap(n).le_bytes()
+  [a, b, c, d]
+)
+
+chunks : List(U8) -> Result(Asset, Problem)
+chunks(bytes) -> (
+  _ = need(bytes.take(8) == [103, 108, 84, 70, 2, 0, 0, 0], "not GLB 2.0")?
+  declared = word(bytes, 8)?
+  json_size = word(bytes, 12)?.to_nat()
+  next = 20 + json_size
+  _ = need(declared.to_nat() == bytes.len() & next + 8 <= bytes.len(), "GLB size mismatch")?
+  _ = need(bytes.drop(16).take(4) == ['J','S','O','N'], "missing JSON chunk")?
+  _ = need(bytes.drop(next + 4).take(4) == [66,73,78,0], "missing BIN chunk")?
+  bin_size = word(bytes, next)?.to_nat()
+  _ = need(next + 8 + bin_size == bytes.len(), "BIN size mismatch")?
+  js = Str.from_utf8(bytes.drop(20).take(json_size)).err_as(Invalid("invalid JSON text"))?
+  root = Json.from_str(js).err_as(Invalid("invalid JSON"))?
+  extensions = optional_array(root, "extensionsRequired")?
+  _ = need(extensions.is_empty(), "required extensions are not supported")?
+  buffers = array(root, "buffers")?
+  _ = need(buffers.len() == 1, "expected one embedded buffer")?
+  def = at(buffers, 0)?
+  _ = contains_no(def, "uri")?
+  length = nat(def, "byteLength")?
+  _ = need(length <= bin_size & bin_size <= length + 3, "buffer length mismatch")?
+  Ok({root, bytes: bytes.drop(next + 8).take(length)})
+)
+
+view(asset, index) -> (
+  views = array(asset.root, "bufferViews")?
+  entry = at(views, index)?
+  buffer = nat(entry, "buffer")?
+  offset = opt_nat(entry, "byteOffset", 0)?
+  count = nat(entry, "byteLength")?
+  _ = need(buffer == 0 & offset + count <= asset.bytes.len(), "buffer view out of bounds")?
+  Ok({entry, offset, count})
+)
+
+access : (Asset, Nat, Nat, Str, Nat) -> Result(Span, Problem)
+access(asset, index, component, kind, unit) -> (
+  accessors = array(asset.root, "accessors")?
+  entry = at(accessors, index)?
+  _ = contains_no(entry, "sparse")?
+  actual = nat(entry, "componentType")?
+  shape = member(entry, "type")?
+  _ = need(actual == component & shape == Json.String(kind), "unsupported accessor format")?
+  view_id = nat(entry, "bufferView")?
+  source = view(asset, view_id)?
+  start = opt_nat(entry, "byteOffset", 0)?
+  count = nat(entry, "count")?
+  stride = opt_nat(source.entry, "byteStride", unit)?
+  _ = need(count > 0 & count <= 65535 & stride >= unit &
+    start + stride * (count - 1) + unit <= source.count, "accessor out of bounds")?
+  Ok({offset: source.offset + start, count, stride})
+)
+
+Image = {width: Nat, height: Nat, pixels: List(U8)}
+image : (Asset, Json) -> Result(Image, Problem)
+image(asset, entry) -> (
+  mime = member(entry, "mimeType")?
+  _ = need(mime == Json.String("image/png"), "only embedded PNG is supported")?
+  id = nat(entry, "bufferView")?
+  bytes = view(asset, id)?
+  import_png(asset.bytes.drop(bytes.offset).take(bytes.count))
+)
+
+import_png : List(U8) -> Result(Image, Problem)
+import_png(encoded) -> (
+  info = read_info(encoded).err_as(Invalid("invalid PNG header"))?
+  _ = need(info.width <= 1024 & info.height <= 1024, "PNG is too large")?
+  decoded = decode(encoded).err_as(Invalid("invalid PNG data"))?
+  rgba = decoded.to_rgba()
+  Ok({width: rgba.width(), height: rgba.height(), pixels: rgba.pixels()})
+)
+
+wrap_mode(10497) -> Ok(0)
+wrap_mode(33071) -> Ok(1)
+wrap_mode(33648) -> Ok(2)
+wrap_mode(_) -> Err(Invalid("unsupported sampler wrap"))
+
+tex_state(asset, index, images) -> (
+  textures = array(asset.root, "textures")?
+  tex = at(textures, index)?
+  source = nat(tex, "source")?
+  _ = need(source < images, "texture image index out of bounds")?
+  chosen = sampler(asset, tex)?
+  Ok({image: source + 1, s: chosen.s, t: chosen.t, mag: chosen.mag, min: chosen.min})
+)
+
+sampler(asset, tex) -> choose_sampler(asset, tex.get("sampler"))
+choose_sampler(_, Err(_)) -> Ok({s: 0, t: 0, mag: 9729, min: 9987})
+choose_sampler(asset, Ok(id)) -> (
+  index = number(id)?
+  samplers = array(asset.root, "samplers")?
+  chosen = at(samplers, index)?
+  s = opt_nat(chosen, "wrapS", 10497).and_then(wrap_mode)?
+  t = opt_nat(chosen, "wrapT", 10497).and_then(wrap_mode)?
+  mag = opt_nat(chosen, "magFilter", 9729)?
+  min = opt_nat(chosen, "minFilter", 9987)?
+  _ = need((mag == 9728 | mag == 9729) &
+    (min == 9728 | min == 9729 | (min >= 9984 & min <= 9987)), "unsupported sampler filter")?
+  Ok({s, t, mag, min})
+)
+
+scalar(Int(n)) -> Ok(F32.of_int(n))
+scalar(Float(x)) -> F32.from_str(x.to_str()).err_as(Invalid("number outside binary32"))
+scalar(_) -> Err(Invalid("expected number"))
+
+identity : List(F32)
+identity = [1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0]
+
+vector : (Json, Str, List(F32)) -> Result(List(F32), Problem)
+vector(node, name, default) -> (
+  floats = node.get(name).map_ok(|v| items(v).and_then(|xs| xs.try_map(scalar))).ok_or(Ok(default))?
+  _ = need(floats.len() == default.len() & floats.all(.is_finite()), "invalid vector")?
+  Ok(floats)
+)
+
+f32_bytes(f) -> u32(F32.to_bits(f).to_nat())
+
+Material = {image: Nat, s: Nat, t: Nat, mag: Nat, min: Nat, sided: Bool, factor: List(F32)}
+material : (Asset, Json, Nat) -> Result(Material, Problem)
+material(asset, entry, images) -> (
+  alpha = entry.get("alphaMode").ok_or(Json.String("OPAQUE"))
+  _ = need(alpha == Json.String("OPAQUE"), "only opaque materials are supported")?
+  pbr = entry.get("pbrMetallicRoughness").ok_or(Json.Object([]))
+  texture = mat_texture(asset, pbr.get("baseColorTexture"), images)?
+  factor = vector(pbr, "baseColorFactor", [1.0,1.0,1.0,1.0])?
+  sided = opt_bool(entry, "doubleSided", False)?
+  Ok({image: texture.image, s: texture.s, t: texture.t, mag: texture.mag, min: texture.min, sided, factor})
+)
+
+mat_texture(_, Err(_), _) -> Ok({image: 0, s: 0, t: 0, mag: 9729, min: 9729})
+mat_texture(asset, Ok(tex), images) -> (
+  uv = opt_nat(tex, "texCoord", 0)?
+  _ = need(uv == 0, "only TEXCOORD_0 is supported")?
+  index = nat(tex, "index")?
+  tex_state(asset, index, images)
+)
+
+read_float(bytes, offset) -> word(bytes, offset).map_ok(F32.of_bits)
+component(m, i) -> m.get(i).ok_or(0.0)
+product(left, right, row, col) ->
+  List.range(4).fold(0.0, |sum, k| sum + component(left, k * 4 + row) * component(right, col * 4 + k))
+combine(left, right) -> List.range(16).map(|index| product(left, right, index % 4, index / 4))
+transform(m, row, x, y, z) ->
+  component(m, row) * x + component(m, row + 4) * y + component(m, row + 8) * z + component(m, row + 12)
+
+mirrored(m) -> (
+  a = component(m, 0)
+  b = component(m, 4)
+  c = component(m, 8)
+  d = component(m, 1)
+  e = component(m, 5)
+  f = component(m, 9)
+  g = component(m, 2)
+  h = component(m, 6)
+  i = component(m, 10)
+  a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g) < 0.0
+)
+
+winding(False, i) -> i
+winding(True, i) if i % 3 == 1 then i + 1
+winding(True, i) if i % 3 == 2 then i - 1
+winding(True, i) -> i
+
+vertex(asset, pos, uv, matrix, i) -> (
+  start = pos.offset + i * pos.stride
+  tex = uv.offset + i * uv.stride
+  x = read_float(asset.bytes, start)?
+  y = read_float(asset.bytes, start + 4)?
+  z = read_float(asset.bytes, start + 8)?
+  u = tex_float(asset.bytes, uv.stride, tex)?
+  v = tex_float(asset.bytes, uv.stride, tex + 4)?
+  vs = [transform(matrix,0,x,y,z), transform(matrix,1,x,y,z), transform(matrix,2,x,y,z), u, v]
+  _ = need(vs.all(.is_finite()), "nonfinite vertex")?
+  Ok(vs.flat_map(f32_bytes))
+)
+
+tex_float(_, 0, _) -> Ok(0.0)
+tex_float(bytes, _, offset) -> read_float(bytes, offset)
+
+index(bytes, span, limit, i) -> (
+  start = span.offset + i * span.stride
+  a = at(bytes, start)?
+  b = at(bytes, start + 1)?
+  _ = need(U16.of_le_bytes(a,b).to_nat() < limit, "vertex index out of bounds")?
+  Ok([a,b])
+)
+
+primitive : (Asset, Json, List(F32), Nat) -> Result(List(U8), Problem)
+primitive(asset, p, matrix, material_count) -> (
+  mode = opt_nat(p, "mode", 4)?
+  _ = need(mode == 4, "only indexed triangles are supported")?
+  attrs = member(p, "attributes")?
+  pos_id = nat(attrs, "POSITION")?
+  ix_id = nat(p, "indices")?
+  pos = access(asset, pos_id, 5126, "VEC3", 12)?
+  uv = tex_span(asset, attrs.get("TEXCOORD_0"), pos.count)?
+  indices = access(asset, ix_id, 5123, "SCALAR", 2)?
+  mat = selected_material(p.get("material"), material_count)?
+  _ = check_uv(asset, mat, material_count, uv.stride)?
+  _ = need(uv.count == pos.count & indices.count % 3 == 0, "invalid primitive")?
+  data = List.range(pos.count).try_map(|i| vertex(asset, pos, uv, matrix, i))?
+  reverse = mirrored(matrix)
+  ix = List.range(indices.count).try_map(|i| index(asset.bytes, indices, pos.count, winding(reverse, i)))?
+  Ok([mat, pos.count, indices.count].flat_map(u32).concat(data.flat_map(|a| a)).concat(ix.flat_map(|a| a)))
+)
+
+selected_material(Err(_), count) -> Ok(count)
+selected_material(Ok(member), count) -> (
+  id = number(member)?
+  _ = need(id < count, "material index out of bounds")?
+  Ok(id)
+)
+
+check_uv(_, _, _, stride) if stride != 0 then Ok({})
+check_uv(_, mat, count, _) if mat == count then Ok({})
+check_uv(asset, mat, _, _) -> (
+  materials = array(asset.root, "materials")?
+  entry = at(materials, mat)?
+  pbr = entry.get("pbrMetallicRoughness").ok_or(Json.Object([]))
+  need(pbr.get("baseColorTexture").is_err(), "textured mesh has no TEXCOORD_0")
+)
+
+tex_span : (Asset, Result(Json, [Missing]), Nat) -> Result(Span, Problem)
+tex_span(_, Err(_), count) -> Ok({offset: 0, count, stride: 0})
+tex_span(asset, Ok(value), _) -> (
+  id = number(value)?
+  access(asset, id, 5126, "VEC2", 8)
+)
+
+node_matrix : Json -> Result(List(F32), Problem)
+node_matrix(node) -> (
+  _ = contains_no(node, "rotation")?
+  _ = contains_no(node, "scale")?
+  if node.get("matrix").is_ok() return vector(node, "matrix", identity)
+  t = vector(node, "translation", [0.0,0.0,0.0])?
+  Ok(identity.take(12).concat(t).append(1.0))
+)
+
+mesh : (Asset, Json, List(F32), Nat) -> Result(List(List(U8)), Problem)
+mesh(asset, node, matrix, material_count) -> node.get("mesh")
+  .map_ok(|id| mesh_at(asset, id, matrix, material_count)).ok_or(Ok([]))
+
+mesh_at : (Asset, Json, List(F32), Nat) -> Result(List(List(U8)), Problem)
+mesh_at(asset, id, matrix, material_count) -> (
+  i = number(id)?
+  meshes = array(asset.root, "meshes")?
+  m = at(meshes, i)?
+  ps = array(m, "primitives")?
+  ps.try_map(|p| primitive(asset, p, matrix, material_count))
+)
+
+NodeTask = (Json, List(F32))
+
+flatten : (Asset, List(Json), List(NodeTask), Nat, List(Nat), List(List(U8))) ->
+  Result(List(List(U8)), Problem)
+flatten(_, _, [], _, _, drawn) -> Ok(drawn.reverse())
+flatten(asset, nodes, [(id, parent), *remaining], material_count, seen, drawn) -> (
+  n = number(id)?
+  _ = need(!seen.contains(n), "scene repeats a node or contains a cycle")?
+  node = at(nodes, n)?
+  current = node_matrix(node)?
+  matrix = combine(parent, current)
+  here = mesh(asset, node, matrix, material_count)?
+  _ = need(drawn.len() + here.len() <= 64, "scene exceeds draw budget")?
+  children = optional_array(node, "children")?
+  _ = need(children.len() <= nodes.len(), "invalid child list")?
+  tasks = children.map(|child| (child, matrix)).concat(remaining)
+  flatten(asset, nodes, tasks, material_count, seen.prepend(n), here.reverse().concat(drawn))
+)
+
+scene : Asset -> Result(List(U8), Problem)
+scene(asset) -> (
+  source = scene_parts(asset)?
+  body = [source.images.len(), source.mats.len(), source.draws.len()].flat_map(u32)
+  Ok(['N','G','S','1', *body].concat(source.images.flat_map(pack_image))
+    .concat(source.mats.flat_map(pack_material)).concat(source.draws.flat_map(|a| a)))
+)
+pack_image(img) -> u32(img.width).concat(u32(img.height)).concat(img.pixels)
+pack_material(mat) -> (
+  header = [mat.image, mat.s, mat.t, mat.mag, mat.min, mat.sided.select(1, 0)]
+  header.flat_map(u32).concat(mat.factor.flat_map(f32_bytes))
+)
+
+scene_parts(asset) -> (
+  defs = optional_array(asset.root, "images")?
+  materials = optional_array(asset.root, "materials")?
+  _ = need(defs.len() <= 16 & materials.len() < 32, "scene exceeds material budget")?
+  images = defs.try_map(|img| image(asset, img))?
+  mats = materials.try_map(|mat| material(asset, mat, images.len()))?
+  empty = material(asset, Json.Object([]), images.len())?
+  draws = scene_draws(asset, mats.len())?
+  Ok({images, mats: mats.append(empty), draws})
+)
+
+scene_draws(asset, material_count) -> (
+  scenes = array(asset.root, "scenes")?
+  scene_id = opt_nat(asset.root, "scene", 0)?
+  root = at(scenes, scene_id)?
+  roots = array(root, "nodes")?
+  nodes = array(asset.root, "nodes")?
+  _ = need(nodes.len() <= 64 & roots.len() <= nodes.len(), "invalid scene node budget")?
+  draws = flatten(asset, nodes, roots.map(|id| (id, identity)), material_count, [], [])?
+  _ = need(draws.len() > 0 & draws.len() <= 64, "scene exceeds draw budget or is empty")?
+  Ok(draws)
+)
+
+Point = {x: F32, y: F32, z: F32}
+GeometryMesh = {vertices: List(U8), indices: List(U8)}
+Geometry = {meshes: List(GeometryMesh), low: Point, high: Point}
+
+# Reuse the checked traversal and primitive importer. Strip UVs on this
+# geometry-only path; textures have not been decoded and aren't sent to Rust.
+import_geometry : List(U8) -> Result(Geometry, Problem)
+import_geometry(bytes) -> (
+  asset = chunks(bytes)?
+  materials = optional_array(asset.root, "materials")?
+  _ = need(materials.len() < 32, "scene exceeds material budget")?
+  parts = scene_draws(asset, materials.len())?
+  batches = parts.try_map(geometry_part)?
+  points = batches.flat_map(|batch| batch.points)
+  meshes = batches.map(|batch| batch.mesh)
+  geometry_bounds(meshes, points)
+)
+
+geometry_part(packet) -> (
+  full = draw_parts(packet)?
+  vertices = full.points.flat_map(|point| [point.x,point.y,point.z].flat_map(f32_bytes))
+  Ok({mesh: {vertices, indices: full.mesh.indices}, points: full.points})
+)
+geometry_point(packet, at) -> (
+  x = read_float(packet, at)?
+  y = read_float(packet, at + 4)?
+  z = read_float(packet, at + 8)?
+  Ok({x,y,z})
+)
+
+geometry_bounds(_, []) -> Err(Invalid("empty geometry bounds"))
+geometry_bounds(meshes, [first,*tail]) -> (
+  bounds = tail.fold({low: first, high: first}, extend_bounds)
+  Ok({meshes, low: bounds.low, high: bounds.high})
+)
+extend_bounds({low, high}, point) -> {
+  low: {x: low.x.min(point.x), y: low.y.min(point.y), z: low.z.min(point.z)},
+  high: {x: high.x.max(point.x), y: high.y.max(point.y), z: high.z.max(point.z)}
+}
+
+TexturedMesh = {vertices: List(U8), indices: List(U8), material: Nat}
+TexturedScene = {images: List(Image), materials: List(Material), meshes: List(TexturedMesh), low: Point, high: Point}
+
+import_textured : List(U8) -> Result(TexturedScene, Problem)
+import_textured(bytes) -> (
+  asset = chunks(bytes)?
+  source = scene_parts(asset)?
+  parts = source.draws.try_map(draw_parts)?
+  bounds = geometry_bounds(parts.map(|part| part.mesh), parts.flat_map(|part| part.points))?
+  Ok({images: source.images, materials: source.mats, meshes: bounds.meshes, low: bounds.low, high: bounds.high})
+)
+
+draw_parts(packet) -> (
+  mat = word(packet, 0)?.to_nat()
+  count = word(packet, 4)?.to_nat()
+  index_count = word(packet, 8)?.to_nat()
+  _ = need(count > 0 & index_count > 0 & packet.len() == 12 + 20 * count + 2 * index_count, "invalid geometry batch")?
+  points = List.range(count).try_map(|i| geometry_point(packet, 12 + 20 * i))?
+  vertices = packet.drop(12).take(20 * count)
+  indices = packet.drop(12 + 20 * count)
+  Ok({mesh: {material: mat, vertices, indices}, points})
+)
+
+import_glb : List(U8) -> Result(List(U8), Problem)
+import_glb(bytes) -> chunks(bytes).and_then(scene)
+
+main!(host) -> (
+  input = host.stdin.read_to_end!()
+  checked = input.err_as(Invalid("read failed"))
+    .and_then(import_glb)
+  delivered!(host, checked)
+)
+
+delivered!(host, Ok(packet)) -> (
+  wrote = host.stdout.write_all!(packet)
+  host.exit!(status(wrote))
+)
+delivered!(host, Err(Invalid(why))) -> (
+  _said = host.stderr.write_all!(why.concat("\n").to_utf8())
+  host.exit!(1)
+)
+
+status(Ok(_)) -> 0
+status(Err(_)) -> 1
+
+expect chunks([]).map_ok(|_| 1) == Err(Invalid("not GLB 2.0"))
+expect u32(0x12345678) == [0x78,0x56,0x34,0x12]
+expect wrap_mode(33648) == Ok(2)
+expect combine(identity, identity) == identity
+
+expect selected_material(Ok(Json.Int(1)), 1) == Err(Invalid("material index out of bounds"))
+expect flatten({root: Json.Object([]), bytes: []}, [Json.Object([("children", Json.Array([Json.Int(0)]))])],
+  [(Json.Int(0), identity)], 0, [], []).map_ok(|_| 1) == Err(Invalid("scene repeats a node or contains a cycle"))
+
+expect !mirrored(identity)
+expect mirrored([-1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0])
+expect List.range(6).map(|i| winding(True, i)) == [0,2,1,3,5,4]
+
+geometry_fixture = [0,1,3].flat_map(u32).concat([1.0,2.0,-3.0,0.25,0.75].flat_map(f32_bytes))
+  .concat([0,0,0,0,0,0])
+expect geometry_part(geometry_fixture).map_ok(|part| part.mesh.vertices) ==
+  Ok([1.0,2.0,-3.0].flat_map(f32_bytes))
+expect geometry_part(geometry_fixture.take(32)).is_err()

@@ -1,0 +1,20 @@
+# Temporary, graphics-independent loader smoke test for the draft NoGFX spike.
+name: NoGFX Darwin ABI
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/nogfx-darwin.yml'
+      - 'crates/targets/aarch64-macos/**'
+      - 'probes/vulkan-cube/native-link/**'
+permissions:
+  contents: read
+jobs:
+  abi:
+    if: github.head_ref == 'spike/nogfx' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --locked -p faun
+      - run: FAUN="$PWD/target/debug/faun" ./probes/vulkan-cube/native-link/check-darwin-abi.sh

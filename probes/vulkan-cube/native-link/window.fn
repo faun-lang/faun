@@ -1,0 +1,336 @@
+package {}
+
+import std.host {Host}
+
+export {Event, Frame, PixelSize, Mesh, Pipeline, Upload, open!, event!, pixels!, frame_pixels!, present!, collect!, close!, abort!, mesh!, pipeline!, draw!, retire!, indexed_mesh!, depth_pipeline!, draw_indexed!,
+  TextureUpload, Texture, FinishTexture, Sampler, Wrap, Filter, MipFilter, TexturedDraw,
+  textured_mesh!, textured_pipeline!, begin_texture!, append_texture!, finish_texture!,
+  cancel_texture!, retire_texture!, sampler!, draw_textured!,
+  Instance, Instances, InstanceUpload, FinishInstances, InstancedDraw,
+  instanced_pipeline!, begin_instances!, append_instances!, finish_instances!,
+  cancel_instances!, retire_instances!, draw_instanced!,
+  DepthPipeline, ShadowPipeline, DepthPass, ShadowDraw,
+  shadow_depth_pipeline!, shadow_pipeline!, draw_shadowed!}
+
+Event = [Quiet, Closed, Resized, Redraw, Key(U32)]
+Frame = [Deferred, Presented(U64)]
+PixelSize = {width: U32, height: U32}
+Mesh : U32
+Pipeline : U32
+Upload = [UploadDeferred, Uploaded(Mesh, U64)]
+
+send! : (Host, List(U8)) => Result(U64, Str)
+send!(host, packet) -> (
+  value = host.nogfx_probe!(['W', *packet])
+  checked(value)
+)
+checked(0xffffffffffffffff) -> Err("window adapter failed")
+checked(value) -> Ok(value)
+
+open! : (Host, U16, U16) => Result({}, Str)
+open!(host, width, height) -> (
+  (a,b) = width.le_bytes()
+  (c,d) = height.le_bytes()
+  _ = send!(host, ['o',a,b,c,d])?
+  Ok({})
+)
+
+event! : Host => Result(Event, Str)
+event!(host) -> (
+  value = send!(host, ['e'])?
+  decode_event(value)
+)
+decode_event(0) -> Ok(Quiet)
+decode_event(1) -> Ok(Closed)
+decode_event(2) -> Ok(Resized)
+decode_event(4) -> Ok(Redraw)
+decode_event(value) -> (
+  (tag,a,b,c,d,_,_,_) = value.le_bytes()
+  (tag == 3).select(Ok(Key(U32.of_le_bytes(a,b,c,d))), Err("unknown window event"))
+)
+
+size(value) -> (
+  (a,b,c,d,e,f,g,h) = value.le_bytes()
+  {width: U32.of_le_bytes(a,b,c,d), height: U32.of_le_bytes(e,f,g,h)}
+)
+
+pixels! : Host => Result(PixelSize, Str)
+pixels!(host) -> (
+  value = send!(host, ['z'])?
+  Ok(size(value))
+)
+
+frame_pixels! : Host => Result(PixelSize, Str)
+frame_pixels!(host) -> (
+  value = send!(host, ['x'])?
+  Ok(size(value))
+)
+
+present! : (Host, U8, U8, U8) => Result(Frame, Str)
+present!(host, r, g, b) -> (
+  value = send!(host, ['f',r,g,b])?
+  Ok((value == 0).select(Deferred, Presented(value)))
+)
+
+collect! : Host => Result(U64, Str)
+collect!(host) -> send!(host, ['p'])
+
+close! : Host => Result(Bool, Str)
+close!(host) -> (
+  value = send!(host, ['q'])?
+  Ok(value != 0)
+)
+
+abort! : Host => Result(U64, Str)
+abort!(host) -> send!(host, ['a'])
+
+mesh! : (Host, List(U8)) => Result(Upload, Str)
+mesh!(host, bytes) -> (
+  value = send!(host, ['v', *bytes])?
+  decode_mesh(value)
+)
+decode_mesh(0) -> Ok(UploadDeferred)
+decode_mesh(value) -> (
+  (i,j,k,l,a,b,c,d) = value.le_bytes()
+  Ok(Uploaded(Mesh(U32.of_le_bytes(i,j,k,l)), U64.of_le_bytes(a,b,c,d,0,0,0,0)))
+)
+
+pipeline! : (Host, List(U8), List(U8)) => Result(Pipeline, Str)
+pipeline!(host, vs, fs) -> make_pipeline!(host, 'l', vs, fs)
+
+depth_pipeline! : (Host, List(U8), List(U8)) => Result(Pipeline, Str)
+depth_pipeline!(host, vs, fs) -> make_pipeline!(host, 'L', vs, fs)
+
+make_pipeline!(_, _, vs, fs) if vs.len() + fs.len() > 32764 then Err("shader pair is too large")
+make_pipeline!(host, kind, vs, fs) -> (
+  (a,b) = U16.wrap(vs.len()).le_bytes()
+  number = send!(host, [kind,a,b, *vs].concat(fs))?
+  Ok(Pipeline(U32.wrap(number.to_nat())))
+)
+
+draw! : (Host, Pipeline, Mesh, U8, U8, U8) => Result(Frame, Str)
+draw!(host, Pipeline(pipeline), Mesh(mesh), r, g, b) -> (
+  (p0,p1,p2,p3) = pipeline.le_bytes()
+  (m0,m1,m2,m3) = mesh.le_bytes()
+  value = send!(host, ['m',r,g,b,p0,p1,p2,p3,m0,m1,m2,m3])?
+  Ok((value == 0).select(Deferred, Presented(value)))
+)
+
+retire! : (Host, Mesh) => Result(Bool, Str)
+retire!(host, Mesh(mesh)) -> (
+  (a,b,c,d) = mesh.le_bytes()
+  value = send!(host, ['r',a,b,c,d])?
+  Ok(value == 1)
+)
+
+indexed_mesh! : (Host, List(U8), List(U8)) => Result(Upload, Str)
+indexed_mesh!(_, vertices, indices) if vertices.len() + indices.len() > 32764 then Err("mesh upload is too large")
+indexed_mesh!(host, vertices, indices) -> (
+  (a,b) = U16.wrap(vertices.len()).le_bytes()
+  value = send!(host, ['j',a,b,*vertices].concat(indices))?
+  decode_mesh(value)
+)
+
+draw_indexed! : (Host, Pipeline, List(Mesh), List(U8), U8, U8, U8) => Result(Frame, Str)
+draw_indexed!(_, _, meshes, uniform, _, _, _) if uniform.len() != 32 | meshes.is_empty() | meshes.len() > 16 then
+  Err("bad indexed draw packet")
+draw_indexed!(host, Pipeline(pipeline), meshes, uniform, r, g, b) -> (
+  (p0,p1,p2,p3) = pipeline.le_bytes()
+  value = send!(host, ['d',r,g,b,p0,p1,p2,p3,*uniform].concat(meshes.flat_map(mesh_bytes)))?
+  Ok((value == 0).select(Deferred, Presented(value)))
+)
+
+mesh_bytes(Mesh(mesh)) -> (
+  (a,b,c,d) = mesh.le_bytes()
+  [a,b,c,d]
+)
+
+# The upload handle cannot be bound as a texture before its full base level
+# is submitted. A deferred finish consumes nothing and can be retried.
+TextureUpload : U32
+Texture : U32.(
+  equals : (Texture, Texture) -> Bool
+)
+FinishTexture = [TextureDeferred, TextureReady(Texture, U64)]
+Sampler : U32
+Wrap = [Repeat, Clamp, Mirror]
+Filter = [Nearest, Linear]
+MipFilter = [NoMip, NearestMip, LinearMip]
+TexturedDraw = {pipeline: Pipeline, mesh: Mesh, texture: Texture, sampler: Sampler, factor: List(F32)}
+
+textured_mesh! : (Host, List(U8), List(U8)) => Result(Upload, Str)
+textured_mesh!(_, vertices, indices) if vertices.len() + indices.len() > 32764 then Err("mesh upload is too large")
+textured_mesh!(host, vertices, indices) -> (
+  (a,b) = U16.wrap(vertices.len()).le_bytes()
+  value = send!(host, ['J',a,b,*vertices].concat(indices))?
+  decode_mesh(value)
+)
+
+textured_pipeline! : (Host, List(U8), List(U8), Bool) => Result(Pipeline, Str)
+textured_pipeline!(host, vs, fs, cull_back) ->
+  make_pipeline!(host, cull_back.select('C', 'B'), vs, fs)
+
+begin_texture! : (Host, U16, U16, Bool) => Result(TextureUpload, Str)
+begin_texture!(host, width, height, mips) -> (
+  (a,b) = width.le_bytes()
+  (c,d) = height.le_bytes()
+  id = send!(host, ['T',a,b,c,d,mips.select(1, 0)])?
+  Ok(TextureUpload(U32.wrap(id.to_nat())))
+)
+
+append_texture! : (Host, TextureUpload, List(U8)) => Result({}, Str)
+append_texture!(_, _, bytes) if bytes.is_empty() | bytes.len() > 32762 then Err("bad texture upload slice")
+append_texture!(host, TextureUpload(id), bytes) -> (
+  (a,b,c,d) = id.le_bytes()
+  _ = send!(host, ['U',a,b,c,d,*bytes])?
+  Ok({})
+)
+
+finish_texture! : (Host, TextureUpload) => Result(FinishTexture, Str)
+finish_texture!(host, TextureUpload(id)) -> (
+  (a,b,c,d) = id.le_bytes()
+  serial = send!(host, ['S',a,b,c,d])?
+  Ok((serial == 0).select(TextureDeferred, TextureReady(Texture(id), serial)))
+)
+
+cancel_texture! : (Host, TextureUpload) => Result(Bool, Str)
+cancel_texture!(host, TextureUpload(id)) -> drop_texture!(host, 'X', id)
+
+retire_texture! : (Host, Texture) => Result(Bool, Str)
+retire_texture!(host, Texture(id)) -> drop_texture!(host, 'R', id)
+
+drop_texture!(host, kind, id) -> (
+  (a,b,c,d) = U32.le_bytes(id)
+  result = send!(host, [kind,a,b,c,d])?
+  Ok(result == 1)
+)
+
+wrap_byte(Repeat) -> 0
+wrap_byte(Clamp) -> 1
+wrap_byte(Mirror) -> 2
+filter_byte(Nearest) -> 0
+filter_byte(Linear) -> 1
+mip_byte(NoMip) -> 0
+mip_byte(NearestMip) -> 1
+mip_byte(LinearMip) -> 2
+
+sampler! : (Host, Wrap, Wrap, Filter, Filter, MipFilter) => Result(Sampler, Str)
+sampler!(host, u, v, min, mag, mip) -> (
+  id = send!(host, ['P',wrap_byte(u),wrap_byte(v),filter_byte(min),filter_byte(mag),mip_byte(mip)])?
+  Ok(Sampler(U32.wrap(id.to_nat())))
+)
+
+draw_textured! : (Host, List(TexturedDraw), List(U8), U8, U8, U8) => Result(Frame, Str)
+draw_textured!(_, draws, uniform, _, _, _) if uniform.len() != 32 | draws.is_empty() | draws.len() > 16 then
+  Err("bad textured draw packet")
+draw_textured!(host, draws, uniform, r, g, b) -> (
+  records = draws.try_map(draw_bytes)?
+  value = send!(host, ['D',r,g,b,*uniform].concat(records.flat_map(|bytes| bytes)))?
+  Ok((value == 0).select(Deferred, Presented(value)))
+)
+
+draw_bytes({pipeline: Pipeline(p), mesh: Mesh(m), texture: Texture(t), sampler: Sampler(s), factor}) if factor.len() == 4 then
+  Ok([p,m,t,s].flat_map(word_bytes).concat(factor.flat_map(|f| word_bytes(F32.to_bits(f)))))
+draw_bytes(_) -> Err("expected four material uniform lanes")
+word_bytes(word) -> (
+  (a,b,c,d) = U32.le_bytes(word)
+  [a,b,c,d]
+)
+
+# Three rows of an affine 3x4 transform and a linear RGBA multiplier.
+Lane = (F32, F32, F32, F32)
+Instance = {x: Lane, y: Lane, z: Lane, tint: Lane}
+Instances : U32
+InstanceUpload : U32
+FinishInstances = [InstancesDeferred, InstancesReady(Instances, U64)]
+InstancedDraw = {draw: TexturedDraw, instances: Instances, first: U32, count: U32}
+
+instanced_pipeline! : (Host, List(U8), List(U8), Bool) => Result(Pipeline, Str)
+instanced_pipeline!(host, vs, fs, cull_back) ->
+  make_pipeline!(host, cull_back.select('A', 'H'), vs, fs)
+
+begin_instances! : (Host, U16) => Result(InstanceUpload, Str)
+begin_instances!(host, count) -> (
+  (a,b) = count.le_bytes()
+  id = send!(host, ['n',a,b])?
+  Ok(InstanceUpload(U32.wrap(id.to_nat())))
+)
+
+append_instances! : (Host, InstanceUpload, List(Instance)) => Result({}, Str)
+append_instances!(_, _, rows) if rows.is_empty() | rows.len() > 511 then Err("bad instance upload slice")
+append_instances!(host, InstanceUpload(id), rows) -> (
+  bytes = rows.flat_map(instance_bytes)
+  _ = send!(host, ['N', *word_bytes(id)].concat(bytes))?
+  Ok({})
+)
+instance_bytes({x,y,z,tint}) -> [x,y,z,tint].flat_map(lane_bytes)
+lane_bytes((a,b,c,d)) -> [a,b,c,d].flat_map(|f| word_bytes(F32.to_bits(f)))
+
+finish_instances! : (Host, InstanceUpload) => Result(FinishInstances, Str)
+finish_instances!(host, InstanceUpload(id)) -> (
+  serial = send!(host, ['F', *word_bytes(id)])?
+  Ok((serial == 0).select(InstancesDeferred, InstancesReady(Instances(id), serial)))
+)
+
+cancel_instances! : (Host, InstanceUpload) => Result(Bool, Str)
+cancel_instances!(host, InstanceUpload(id)) -> drop_instance_stream!(host, 'G', id)
+
+retire_instances! : (Host, Instances) => Result(Bool, Str)
+retire_instances!(host, Instances(id)) -> drop_instance_stream!(host, 'g', id)
+
+drop_instance_stream!(host, kind, id) -> (
+  value = send!(host, [kind, *word_bytes(id)])?
+  Ok(value == 1)
+)
+
+draw_instanced! : (Host, List(InstancedDraw), List(U8), U8, U8, U8) => Result(Frame, Str)
+draw_instanced!(_, draws, uniform, _, _, _) if uniform.len() != 32 | draws.is_empty() | draws.len() > 16 then
+  Err("bad instanced draw packet")
+draw_instanced!(host, draws, uniform, r, g, b) -> (
+  records = draws.try_map(instanced_bytes)?
+  value = send!(host, ['Y',r,g,b,*uniform].concat(records.flat_map(|bytes| bytes)))?
+  Ok((value == 0).select(Deferred, Presented(value)))
+)
+instanced_bytes({draw, instances: Instances(id), first, count}) -> (
+  material = draw_bytes(draw)?
+  Ok(material.concat([id,first,count].flat_map(word_bytes)))
+)
+
+
+# The sampled depth belongs to this frame. A consumer cannot save a handle to
+# it, and supplying its producer is mandatory. The adapter records both passes
+# in order and fences the slot with the same serial as presentation.
+DepthPipeline : U32
+ShadowPipeline : U32
+DepthPass = {pipeline: DepthPipeline, meshes: List(Mesh), view: List(U8)}
+ShadowDraw = {pipeline: ShadowPipeline, mesh: Mesh, texture: Texture, sampler: Sampler, factor: List(F32)}
+
+shadow_depth_pipeline! : (Host, List(U8), List(U8)) => Result(DepthPipeline, Str)
+shadow_depth_pipeline!(host, vertex, fragment) -> (
+  pipeline = make_pipeline!(host, 'I', vertex, fragment)?
+  Ok(as_depth(pipeline))
+)
+as_depth(Pipeline(id)) -> DepthPipeline(id)
+
+shadow_pipeline! : (Host, List(U8), List(U8), Bool) => Result(ShadowPipeline, Str)
+shadow_pipeline!(host, vertex, fragment, cull) -> (
+  pipeline = make_pipeline!(host, cull.select('W', 'V'), vertex, fragment)?
+  Ok(as_shadow(pipeline))
+)
+as_shadow(Pipeline(id)) -> ShadowPipeline(id)
+
+draw_shadowed! : (Host, DepthPass, List(ShadowDraw), List(U8), U8, U8, U8) => Result(Frame, Str)
+draw_shadowed!(_, depth, draws, view, _, _, _)
+  if depth.view.len() != 32 | view.len() != 32 |
+     depth.meshes.is_empty() | depth.meshes.len() > 16 |
+     draws.is_empty() | draws.len() > 16 then Err("bad shadow frame")
+draw_shadowed!(host, {pipeline: DepthPipeline(producer), meshes, view: light}, draws, view, r, g, b) -> (
+  casters = meshes.flat_map(|Mesh(id)| word_bytes(id))
+  records = draws.try_map(shadow_draw_bytes)?
+  prefix = ['K',r,g,b, *word_bytes(producer)].concat(light)
+  value = send!(host, prefix.concat([U8.wrap(meshes.len()), *casters]).concat(view).concat(records.flat_map(|bytes| bytes)))?
+  Ok((value == 0).select(Deferred, Presented(value)))
+)
+
+shadow_draw_bytes({pipeline: ShadowPipeline(id), mesh, texture, sampler, factor}) ->
+  draw_bytes({pipeline: Pipeline(id), mesh, texture, sampler, factor})

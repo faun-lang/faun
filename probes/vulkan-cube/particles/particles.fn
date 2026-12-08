@@ -1,0 +1,88 @@
+package {}
+
+Bank = [A, B]
+Version = {bank: Bank, epoch: Nat}
+Shot = [NoShot, Snapshot(Version)]
+
+Plan : {read: Version, write: Version, shot: Shot}.(
+  build : (Version, Version, Version, Version, Shot) ->
+    Result(Plan, [AliasedStep, StaleRead, WrongWriteEpoch, WrongDrawVersion, WrongSnapshotVersion])
+  build(_, read, write, _, _) if read.bank == write.bank then Err(AliasedStep)
+  build(current, read, _, _, _) if current != read then Err(StaleRead)
+  build(current, _, write, _, _) if write.epoch != current.epoch + 1 | write.epoch > 0xffffffff then
+    Err(WrongWriteEpoch)
+  build(_, _, write, draws, _) if write != draws then Err(WrongDrawVersion)
+  build(_, _, write, _, Snapshot(snapshot)) if write != snapshot then Err(WrongSnapshotVersion)
+  build(_, read, write, _, shot) -> Ok(Plan({read, write, shot}))
+
+  packet : Plan -> List(U8)
+  packet(Plan({read, write, shot})) -> ['F', bank_id(read.bank), bank_id(write.bank), shot_flag(shot),
+                                       *word_bytes(write.epoch)]
+)
+
+bank_id(A) -> 0
+bank_id(B) -> 1
+other(A) -> B
+other(B) -> A
+shot_flag(NoShot) -> 0
+shot_flag(Snapshot(_)) -> 1
+
+word_bytes(n) -> (
+  (a, b, c, d) = U32.wrap(n).le_bytes()
+  [a,b,c,d]
+)
+
+particle(i) -> [i % 64 * 16 + 7, i / 64 * 16 + 7, 1 + i * 7 % 17, 1 + i * 11 % 13].flat_map(word_bytes)
+
+seed : List(U8)
+seed = ['N','G','P','2', *List.range(4096).flat_map(particle)]
+
+initial : Version
+initial = {bank: A, epoch: 0}
+
+advance : (Version, Bool) -> Result((Version, List(U8)), _)
+advance(current, capture) -> (
+  next = {bank: other(current.bank), epoch: current.epoch + 1}
+  shot = capture.select(Snapshot(next), NoShot)
+  frame = Plan.build(current, current, next, next, shot)?
+  Ok((next, frame.packet()))
+)
+
+main!(host) -> (
+  sent = host.stdout.write_all!(seed)
+  next!(host, initial, sent)
+)
+
+next!(host, _, Err(_)) -> host.exit!(1)
+next!(host, position, Ok(_)) -> (
+  input = host.stdin.read!(1)
+  event!(host, position, input)
+)
+
+event!(host, _, Ok(End)) -> host.exit!(0)
+event!(host, _, Ok(Data(['q']))) -> host.exit!(0)
+event!(host, position, Ok(Data([key]))) if key == 't' | key == 's' then
+  submit!(host, advance(position, key == 's'))
+event!(host, _, _) -> host.exit!(1)
+
+submit!(host, Err(_)) -> host.exit!(1)
+submit!(host, Ok((position, packet))) -> (
+  sent = host.stdout.write_all!(packet)
+  next!(host, position, sent)
+)
+
+second : Version
+second = {bank: B, epoch: 1}
+
+third : Version
+third = {bank: A, epoch: 2}
+
+expect seed.len() == 65540
+expect advance(initial, True) == Ok((second, ['F',0,1,1,1,0,0,0]))
+expect advance(second, False) == Ok((third, ['F',1,0,0,2,0,0,0]))
+expect Plan.build(initial, initial, third, third, NoShot).map_ok(Plan.packet) == Err(AliasedStep)
+expect Plan.build(third, initial, second, second, NoShot).map_ok(Plan.packet) == Err(StaleRead)
+expect Plan.build(second, second, third, initial, NoShot).map_ok(Plan.packet) == Err(WrongDrawVersion)
+expect Plan.build(second, second, third, third, Snapshot(initial)).map_ok(Plan.packet) == Err(WrongSnapshotVersion)
+expect Plan.build(initial, initial, {bank: B, epoch: 2}, second, NoShot).map_ok(Plan.packet) ==
+  Err(WrongWriteEpoch)

@@ -25,14 +25,16 @@ const DIGIT_CLOBBERS: [Reg; 8] = [
     Reg::R10,
 ];
 
-/// The one opcode only x86-64 selects: waiting for events on an epoll.
+/// Additional x86-64 operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Extra {
     EpollWait,
+    CallImported,
 }
 
 pub(crate) type Opcode = selection::Opcode<Extra>;
 pub(crate) const EPOLL_WAIT: Opcode = Opcode::Target(Extra::EpollWait);
+pub(crate) const CALL_IMPORTED: Opcode = Opcode::Target(Extra::CallImported);
 pub(crate) type Selected = selection::Selected<Extra, Reg>;
 
 /// x86-64 as the shared selector reads it, under the System V calling
@@ -64,6 +66,10 @@ impl Machine for X86<'_> {
         result: Option<ValueId>,
         args: &[ValueId],
     ) -> Result<(), String> {
+        if let Some(slot) = selector.machine.system.import(name) {
+            selector.emit(block, CALL_IMPORTED, result, args, Immediate::Data(slot));
+            return Ok(());
+        }
         let (opcode, immediate) = match selector.machine.system.number(name) {
             Some(number) => (Opcode::Syscall, Immediate::Integer(number)),
             None => (
@@ -185,6 +191,7 @@ impl Described for Opcode {
             Self::Divide
             | Self::Modulo
             | Self::Call
+            | CALL_IMPORTED
             | Self::Digits
             | Self::WriteFd
             | Self::ReadFd
@@ -210,7 +217,7 @@ impl Described for Opcode {
             Self::Digits => RegSet::of(&DIGIT_CLOBBERS),
             // A clock read may call the vDSO's `clock_gettime`, which follows
             // the C calling convention like any call.
-            Self::Call | Self::Clock => RegSet::of(&CALL_CLOBBERS),
+            Self::Call | CALL_IMPORTED | Self::Clock => RegSet::of(&CALL_CLOBBERS),
             Self::WriteFd | Self::ReadFd | Self::CloseFd | Self::Syscall => RegSet::of(&KERNEL),
             // The target writes the event count of `EpollWait`.
             Self::Random | EPOLL_WAIT => RegSet::of(&KERNEL).union(RegSet::of(&[Reg::Rdx])),
@@ -281,6 +288,10 @@ impl Placed for Inst {
         self.opcode == Opcode::Add && matches!(self.immediate, Immediate::Bits(bits) if bits > 32)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one operand contract for each opcode"
+    )]
     fn operand_spec(self, at: usize) -> Option<OperandSpec> {
         let def = usize::from(self.result.is_some());
         if at < def {
@@ -309,7 +320,9 @@ impl Placed for Inst {
                 Constraint::Tied(0)
             }
             op if let Some(reg) = op.arithmetic_operand(use_at) => Constraint::Fixed(reg),
-            Opcode::Call | Opcode::Digits => abi_register(use_at).map(Constraint::Fixed)?,
+            Opcode::Call | CALL_IMPORTED | Opcode::Digits => {
+                abi_register(use_at).map(Constraint::Fixed)?
+            }
             Opcode::Grow if use_at == 0 => Constraint::Fixed(Reg::Rsi),
             op if let Some(reg) = op.syscall_operand(use_at) => Constraint::Fixed(reg),
             Opcode::Exit if use_at == 0 => Constraint::Fixed(Reg::Rdi),

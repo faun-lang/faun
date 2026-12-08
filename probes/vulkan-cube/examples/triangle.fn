@@ -1,0 +1,19 @@
+package {
+  uses: {nogfx: "../nogfx"}
+}
+
+import nogfx {Draw, Frame}
+
+triangle!(stdout) -> (
+  frame = Frame.empty({red: 9, green: 14, blue: 22})
+    .draw(Draw.triangle({ x: 0.0, y: 0.0, scale: 1.0}))
+  frame.submit!(stdout)
+)
+
+main!(host) -> (
+  submitted = triangle!(host.stdout)
+  host.exit!(status(submitted))
+)
+
+status(Ok(_)) -> 0
+status(Err(_)) -> 1

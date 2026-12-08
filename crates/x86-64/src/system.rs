@@ -1,5 +1,6 @@
 use crate::emitter::Emitter;
 use crate::machine::Reg;
+use faun_core::ir::DataId;
 
 /// What the operating system does for a program, as code.
 ///
@@ -11,6 +12,11 @@ pub trait System {
     /// The number of a routine that only passes words to the system and
     /// returns a word, for [`Operation::Numbered`].
     fn number(&self, routine: &str) -> Option<u64>;
+
+    /// The loader-filled address slot for a target-owned `SysV` routine.
+    fn import(&self, _routine: &str) -> Option<DataId> {
+        None
+    }
 
     /// Writes what runs before the program.
     fn start(&mut self, uses: ProgramUses, out: &mut Emitter);

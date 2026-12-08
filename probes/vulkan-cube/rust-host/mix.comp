@@ -1,0 +1,11 @@
+#version 450
+
+layout(local_size_x = 1) in;
+layout(set = 0, binding = 0, std430) readonly buffer Left { uvec4 value; } left_data;
+layout(set = 0, binding = 1, std430) readonly buffer Right { uvec4 value; } right_data;
+layout(set = 1, binding = 0, std430) writeonly buffer Answer { uvec4 value; } answer;
+layout(set = 2, binding = 0) uniform Stamp { uint scene; uint ticket; } stamp;
+
+void main() {
+    answer.value = uvec4(stamp.scene, stamp.ticket, left_data.value.x + 2 * right_data.value.x, 1);
+}

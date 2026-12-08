@@ -1,0 +1,38 @@
+package {
+  uses: {nogfx: "../nogfx"}
+}
+
+import nogfx {Draw, Frame}
+
+draws(frame, 0, _) -> frame
+draws(frame, remaining, yaw) -> draws(
+  frame.draw(Draw.cube({yaw, pitch: 0.5, x: F32.of_nat(remaining) * 0.01, y: 0.0, scale: 0.65})),
+  remaining - 1,
+  yaw
+)
+
+frames!(_, 0, _) -> Ok({})
+frames!(stdout, remaining, count) -> (
+  yaw = F32.of_nat(remaining) * 0.037
+  frame = draws(Frame.empty({red: 9, green: 14, blue: 22}), count, yaw)
+  frame.submit!(stdout)?
+  frames!(stdout, remaining - 1, count)
+)
+
+run!(host, [_, frames, count]) -> (
+  n = Nat.from_str(frames)
+  d = Nat.from_str(count)
+  run_counts!(host, n, d)
+)
+run!(host, _) -> host.exit!(2)
+
+run_counts!(host, Ok(n), Ok(d)) if d <= 64 then (
+  submitted = frames!(host.stdout, n, d)
+  host.exit!(status(submitted))
+)
+run_counts!(host, _, _) -> host.exit!(2)
+
+status(Ok(_)) -> 0
+status(Err(_)) -> 1
+
+main!(host) -> run!(host, host.args)

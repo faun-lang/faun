@@ -1,0 +1,101 @@
+package {}
+
+export {Buffer, UploadSlot, DownloadSlot, Pipeline, Pass, Plan, PlanError}
+
+Buffer : Nat.(
+  at : Nat -> Buffer
+  at(i) -> Buffer(i)
+)
+UploadSlot : Nat.(
+  at : Nat -> UploadSlot
+  at(i) -> UploadSlot(i)
+)
+DownloadSlot : Nat.(
+  at : Nat -> DownloadSlot
+  at(i) -> DownloadSlot(i)
+)
+
+Pipeline : {id: Nat, inputs: Nat}.(
+  named : (Nat, Nat) -> Pipeline
+  named(id, inputs) -> Pipeline({id, inputs})
+)
+
+# Render targets are fixed by the probe adapter, not described by this plan.
+Pass = [Upload(UploadSlot, Buffer), Compute(Pipeline, List(Buffer), Buffer), Draw(List(Buffer)),
+        Readback(Buffer, DownloadSlot)]
+PlanError = [BadSlot, BadBinding, Alias, MissingInput, TooManyPasses]
+
+Access = {op: U8, reads: List(Nat), writes: List(Nat)}
+buffer_id(Buffer(i)) -> i
+access(Upload(UploadSlot(src), Buffer(dst))) -> {op: 'U', reads: [src], writes: [dst]}
+access(Compute(_, inputs, Buffer(dst))) -> {op: 'C', reads: inputs.map(buffer_id), writes: [dst]}
+access(Draw(inputs)) -> {op: 'D', reads: inputs.map(buffer_id), writes: []}
+access(Readback(Buffer(src), DownloadSlot(dst))) -> {op: 'R', reads: [src], writes: [dst]}
+
+device(i) -> i > 0 & i < 7
+valid_access({op: 'U', reads: [0], writes}) -> writes.all(device)
+valid_access({op: 'R', reads, writes: [7]}) -> reads.all(device)
+valid_access({op, reads, writes}) if op == 'C' | op == 'D' then reads.concat(writes).all(device)
+valid_access(_) -> False
+mask(ids) -> U8.wrap(List.range(8).fold(0, |m, i| if ids.contains(i) then m + 2.pow(i) else m))
+access_bytes({op, reads, writes}) -> [op, mask(reads), mask(writes)]
+describe(Compute(pipeline, inputs, output)) -> describe_compute(pipeline, inputs, output)
+describe(pass) -> access_bytes(access(pass))
+
+slots([]) -> []
+slots([buf, *rest]) -> [U8.wrap(buffer_id(buf)), *slots(rest)]
+
+describe_compute(Pipeline({id, inputs: _}), inputs, output) -> (
+  metadata = ['C', mask(inputs.map(buffer_id)), mask([buffer_id(output)])]
+  bound = [U8.wrap(id), U8.wrap(inputs.len()), *slots(inputs)]
+  metadata.concat(bound)
+)
+
+valid_binding(Compute(Pipeline({id, inputs: arity}), inputs, _)) ->
+  id > 0 & id < 256 & arity <= 8 & inputs.len() == arity
+valid_binding(_) -> True
+
+check(_, []) -> Ok({})
+check(_, [step, *_]) if !valid_access(step) then Err(BadSlot)
+check(ready, [{reads, writes, op: _}, *rest]) if reads.any(|i| writes.contains(i)) then Err(Alias)
+check(ready, [{reads, writes, op: _}, *rest]) if reads.any(|i| !ready.contains(i)) then Err(MissingInput)
+check(ready, [{reads: _, writes, op: _}, *rest]) -> check(ready.concat(writes), rest)
+
+Plan : List(Pass).(
+  build : (List(Buffer), List(UploadSlot), List(Pass)) -> Result(Plan, PlanError)
+  build(_, _, passes) if passes.len() > 8 then Err(TooManyPasses)
+  build(available, uploads, _) if available.any(|buf| !device(buffer_id(buf))) |
+    uploads.any(|UploadSlot(i)| i != 0) then Err(BadSlot)
+  build(_, _, passes) if passes.any(|pass| !valid_binding(pass)) then Err(BadBinding)
+  build(available, uploads, passes) -> (
+    steps = passes.map(access)
+    ready = available.map(buffer_id).concat(uploads.map(|UploadSlot(i)| i))
+    _checked = check(ready, steps)?
+    Ok(Plan(passes))
+  )
+
+  packet : Plan -> List(U8)
+  packet(Plan(steps)) -> [U8.wrap(steps.len()), *steps.flat_map(describe)]
+)
+
+a = Buffer.at(1)
+b = Buffer.at(2)
+c = Buffer.at(3)
+upload = UploadSlot.at(0)
+seed = Pipeline.named(1, 0)
+read = Pipeline.named(2, 1)
+pair = Pipeline.named(4, 2)
+
+expect Plan.build([], [upload], [Upload(upload, a), Draw([a])]).map_ok(Plan.packet) ==
+  Ok([2,'U',1,2,'D',2,0])
+expect Plan.build([], [], [Compute(seed, [], a), Compute(read, [a], b), Readback(b, DownloadSlot.at(7))])
+  .map_ok(Plan.packet) == Ok([3,'C',0,2,1,0,'C',2,4,2,1,1,'R',4,128])
+expect Plan.build([], [], [Draw([a]), Compute(seed, [], a)]).map_ok(Plan.packet) == Err(MissingInput)
+expect Plan.build([a], [], [Compute(read, [a], a)]).map_ok(Plan.packet) == Err(Alias)
+expect Plan.build([], [], [Compute(seed, [], Buffer.at(8))]).map_ok(Plan.packet) == Err(BadSlot)
+expect Plan.build([], [UploadSlot.at(1)], [Draw([a])]).map_ok(Plan.packet) == Err(BadSlot)
+expect Plan.build([Buffer.at(0)], [], []).map_ok(Plan.packet) == Err(BadSlot)
+expect Plan.build([a], [], [Compute(pair, [a], c)]).map_ok(Plan.packet) == Err(BadBinding)
+expect Plan.build([a,b], [], [Compute(pair, [a,b], c)]).map_ok(Plan.packet) == Ok([1,'C',6,8,4,2,1,2])
+expect Plan.build([a,b], [], [Compute(pair, [b,a], c)]).map_ok(Plan.packet) == Ok([1,'C',6,8,4,2,2,1])
+expect Plan.build([a], [], [Compute(pair, [a,a], c)]).map_ok(Plan.packet) == Ok([1,'C',2,8,4,2,1,1])

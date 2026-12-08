@@ -1,0 +1,72 @@
+package {}
+
+View = {x: Nat, y: Nat, span: Nat}
+initial : View
+initial = {x: 127, y: 127, span: 255}
+
+bounded : View -> View
+bounded({x, y, span}) -> (
+  half = span / 2
+  limit = 255 - span + half
+  {x: x.max(half).min(limit), y: y.max(half).min(limit), span}
+)
+
+move : (View, U8) -> View
+move(view, '0') -> initial
+move({x, y, span}, 'L') -> bounded({x: x - 12, y, span})
+move({x, y, span}, 'R') -> bounded({x: x + 12, y, span})
+move({x, y, span}, 'U') -> bounded({x, y: y - 12, span})
+move({x, y, span}, 'D') -> bounded({x, y: y + 12, span})
+move({x, y, span}, '+') -> bounded({x, y, span: (span * 3 / 4).max(32)})
+move({x, y, span}, '-') -> bounded({x, y, span: (span * 4 / 3).min(255)})
+move(view, _) -> view
+
+crop : View -> List(U8)
+crop({x, y, span}) -> [U8.wrap(x - span / 2), U8.wrap(y - span / 2), U8.wrap(span)]
+
+control!(host) -> loop!(host, initial)
+
+loop!(host, view) -> (
+  read = host.stdin.read!(1)
+  stepped!(host, view, read)
+)
+
+stepped!(host, _, Ok(Data(['q']))) -> host.exit!(0)
+stepped!(host, view, Ok(Data([key]))) -> (
+  next = move(view, key)
+  written = host.stdout.write_all!(crop(next))
+  continue!(host, next, written)
+)
+stepped!(host, _, Ok(End)) -> host.exit!(0)
+stepped!(host, _, _) -> host.exit!(1)
+
+continue!(host, view, Ok(_)) -> loop!(host, view)
+continue!(host, _, Err(_)) -> host.exit!(1)
+
+# A test stream drives the same GPU operations as the interactive viewer.
+# It keeps the old generation in two draws, then deliberately tries it again.
+script : List(U8)
+script = [
+  'N', 'G', 'T', '1',
+  'R', 0, 0, 'D', 1, 0, 'D', 1, 1,
+  'B', 0, 0, 'D', 2, 2, 'X', 1, 0,
+  'C', 0, 'R', 'C', 1, 'R', 'C', 2, 'B',
+]
+
+main!(host) -> main_mode!(host, host.args.get(1))
+
+main_mode!(host, Ok("test")) -> (
+  written = host.stdout.write_all!(script)
+  host.exit!(status(written))
+)
+main_mode!(host, _) -> control!(host)
+
+status(Ok(_)) -> 0
+status(Err(_)) -> 1
+
+expect crop(initial) == [0, 0, 255]
+expect crop(move(initial, '+')) == [32, 32, 191]
+expect crop(move(move(initial, '+'), 'L')) == [20, 32, 191]
+expect crop(move(move(initial, '+'), '0')) == [0, 0, 255]
+expect crop(move({x: 16, y: 16, span: 32}, 'L')) == [0, 0, 32]
+expect crop(move({x: 239, y: 239, span: 32}, 'D')) == [223, 223, 32]

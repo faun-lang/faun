@@ -1,0 +1,78 @@
+package {uses: {window: "window"}}
+
+import window {collect!, close!}
+import std.host {Host, Mode.*}
+
+export {check, read!, await_done!, control, camera, float_bytes, stop!, test_control!}
+
+check(True, _) -> Ok({})
+check(False, why) -> Err(why)
+read!(host, path) -> (
+  opened = host.files.open!(path, Read)
+  file_bytes!(opened)
+)
+file_bytes!(Err(_)) -> Err("open file")
+file_bytes!(Ok(file)) -> (
+  loaded = file.read_to_end!()
+  closed = file.close!()
+  _ = closed.err_as("close file")?
+  loaded.err_as("read file")
+)
+
+await_done!(_, _, 0) -> Err("GPU fence did not complete")
+await_done!(host, serial, budget) -> (
+  completed = collect!(host)?
+  done_more!(host, serial, budget, completed >= serial)
+)
+done_more!(_, _, _, True) -> Ok({})
+done_more!(host, serial, budget, False) -> (
+  _ = host.monotonic.sleep!(Duration.of_millis(1))
+  await_done!(host, serial, budget - 1)
+)
+
+control(80) -> 'L'
+control(79) -> 'R'
+control(82) -> 'U'
+control(81) -> 'D'
+control(46) -> '+'
+control(45) -> '-'
+control(74) -> '0'
+control(_) -> 0
+
+float_bytes(value) -> (
+  (a,b,c,d) = F32.to_bits(value).le_bytes()
+  [a,b,c,d]
+)
+
+camera(scene, view, extent) -> (
+  aspect = F32.of_nat(extent.width.to_nat().max(1)) / F32.of_nat(extent.height.to_nat().max(1))
+  size_x = (scene.high.x - scene.low.x) / aspect
+  size_y = scene.high.y - scene.low.y
+  size_z = scene.high.z - scene.low.z
+  width = size_x.max(size_y).max(size_z).max(0.001)
+  scale = 1.8 / width * F32.of_nat(view.zoom) / 128.0
+  center_x = scene.low.x * 0.5 + scene.high.x * 0.5
+  center_y = scene.low.y * 0.5 + scene.high.y * 0.5
+  center_z = scene.low.z * 0.5 + scene.high.z * 0.5
+  yaw = (F32.of_nat(view.yaw) - 128.0) * 0.024543693
+  pitch = (F32.of_nat(view.pitch) - 128.0) * 0.012271846
+  [center_x,center_y,center_z,scale,yaw,pitch,aspect,0.0].flat_map(float_bytes)
+)
+
+stop!(_, 0) -> Err("close timeout")
+stop!(host, budget) -> (
+  _ = collect!(host)?
+  closed = close!(host)?
+  stop_more!(host, budget, closed)
+)
+stop_more!(_, _, True) -> Ok({})
+stop_more!(host, budget, False) -> (
+  _ = host.monotonic.sleep!(Duration.of_millis(1))
+  stop!(host, budget - 1)
+)
+
+test_control! : (Host, U8, U8, U8) => Result({}, Str)
+test_control!(host, key, a, b) -> (
+  status = host.nogfx_probe!(['W','t',key,a,b])
+  check(status == 1, "test control")
+)

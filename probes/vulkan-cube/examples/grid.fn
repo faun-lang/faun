@@ -1,0 +1,36 @@
+package {
+  uses: {nogfx: "../nogfx"}
+}
+
+import nogfx {Indirect, Pass, Plan}
+
+passes(False, step) -> (
+  visible = Indirect.named(0)
+  [Pass.cull(visible, {candidates: 53, phase: U8.wrap(step)}), Pass.draw_indirect(visible)]
+)
+passes(True, step) -> (
+  left = Indirect.named(9)
+  right = Indirect.named(4)
+  [
+    Pass.cull(left, {candidates: 53, phase: U8.wrap(step)}),
+    Pass.cull(right, {candidates: 53, phase: U8.wrap(step + 4)}),
+    Pass.draw_indirect(right),
+    Pass.draw_indirect(left),
+  ]
+)
+
+animate!(_, _, 160) -> Ok({})
+animate!(output, pair, step) -> (
+  frame = Plan.build({red: 9, green: 14, blue: 22}, passes(pair, step))?
+  frame.submit!(output)?
+  animate!(output, pair, step + 1)
+)
+
+main!(host) -> (
+  pair = host.args.get(1) == Ok("pair")
+  submitted = animate!(host.stdout, pair, 0)
+  host.exit!(status(submitted))
+)
+
+status(Ok(_)) -> 0
+status(Err(_)) -> 1
