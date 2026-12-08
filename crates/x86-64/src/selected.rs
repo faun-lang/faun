@@ -142,7 +142,7 @@ impl Described for Opcode {
             "sleep!" => Self::Sleep,
             "clock!" => Self::Clock,
             "exit!" => Self::Exit,
-            "grow" => Self::Grow,
+            "grow" | "map" => Self::Grow,
             "events!" => EPOLL_WAIT,
             _ => return None,
         })

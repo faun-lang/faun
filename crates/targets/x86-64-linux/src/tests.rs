@@ -15,6 +15,7 @@ mod abi_tests;
 mod layout;
 mod runtime_lifetimes;
 mod runtime_naturals;
+mod system_memory;
 
 use faun_core as backend_core;
 #[path = "../../../core/tests/support/faun.rs"]
