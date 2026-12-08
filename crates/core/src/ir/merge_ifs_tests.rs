@@ -1,5 +1,8 @@
 use super::test_support::returned;
-use super::{Binary, Class, Op, Program, Relation, merge_ifs::merge_ifs, validate};
+use super::{
+    Binary, Builder, Class, Offset, Op, Program, Relation, ValueId, Width, merge_ifs::merge_ifs,
+    validate,
+};
 
 /// How many branches `p`'s entry holds.
 fn branches(p: &Program) -> usize {
@@ -296,4 +299,139 @@ fn keeps_branches_apart_around_a_natural_that_may_be_allocated() {
     validate(&merged).unwrap();
     assert_eq!(branches(&merged), 2);
     assert_eq!(returned(&merged, merged.entry()), [7u8.into()]);
+}
+
+/// How many branches `p`'s entry holds outside any other branch.
+fn outer_branches(p: &Program) -> usize {
+    let body = p.function(p.entry()).body().unwrap();
+    p.walk(body)
+        .filter(|(op, _)| matches!(op, Op::If { .. }))
+        .count()
+}
+
+/// What the second branch of [`tag_tested_twice`] tests.
+#[derive(Clone, Copy)]
+enum Second {
+    /// The low bit of `y` again, converted anew.
+    SameBit,
+    /// The low bit of `y`, the first branch testing the sum of both bits.
+    BitOfSum,
+    /// `y` itself, the first branch testing the sum of `x` and `y`.
+    WordOfSum,
+}
+
+/// A branch answering a number, then one answering nothing that stores 1
+/// to memory where its test holds and `otherwise` where it does not;
+/// `main` returns the number and what is stored.
+fn tag_tested_twice(second: Second, x: u64, y: u64, otherwise: Option<u64>) -> Program {
+    let (mut p, main) = Program::new("main");
+    // Read from memory, so that no conversion of them is a constant.
+    let numbers: Vec<u8> = [x, y].iter().flat_map(|n| n.to_le_bytes()).collect();
+    let numbers = p.global(&numbers);
+    let data = p.global(&[0; 8]);
+    p.define(main, |b, _| {
+        let at = b.address_of(data);
+        let numbers = b.address_of(numbers);
+        let x = b.load(Width::Word, numbers, Offset::Bytes(0));
+        let y = b.load(Width::Word, numbers, Offset::Bytes(8));
+        let tested = first_test(b, second, x, y);
+        let ten = b.constant(Class::Word, 10);
+        let twenty = b.constant(Class::Word, 20);
+        let first = b.if_(
+            tested,
+            &[Class::Word],
+            |b| b.yield_(&[ten]),
+            |b| b.yield_(&[twenty]),
+        );
+        let again = match second {
+            Second::SameBit | Second::BitOfSum => b.convert(Class::fixed(1), y),
+            Second::WordOfSum => y,
+        };
+        b.if_(
+            again,
+            &[],
+            |b| stored(b, at, 1),
+            |b| match otherwise {
+                Some(value) => stored(b, at, value),
+                None => b.yield_(&[]),
+            },
+        );
+        let stored = b.load(Width::Word, at, Offset::Bytes(0));
+        let sum = b.binary(Binary::Add, first[0], stored);
+        b.ret(&[sum]);
+    });
+    validate(&p).unwrap();
+    p
+}
+
+/// An arm storing `value` at `at`.
+fn stored(b: &mut Builder, at: ValueId, value: u64) {
+    let value = b.constant(Class::Word, value);
+    b.store(Width::Word, at, Offset::Bytes(0), value);
+    b.yield_(&[]);
+}
+
+/// What the first branch of [`tag_tested_twice`] tests.
+fn first_test(b: &mut Builder, second: Second, x: ValueId, y: ValueId) -> ValueId {
+    let bit = Class::fixed(1);
+    let y_bit = b.convert(bit, y);
+    match second {
+        Second::SameBit => y_bit,
+        Second::BitOfSum => {
+            let x_bit = b.convert(bit, x);
+            let x_bit = b.convert(Class::Word, x_bit);
+            b.binary(Binary::Add, x_bit, y_bit)
+        }
+        Second::WordOfSum => b.binary(Binary::Add, x, y),
+    }
+}
+
+/// Each case's merged program, after checking it returns what the
+/// program did.
+fn merged_alike(second: Second, otherwise: Option<u64>) -> Vec<Program> {
+    [(0, 0), (0, 1), (1, 0), (2, 3)]
+        .into_iter()
+        .map(|(x, y)| {
+            let p = tag_tested_twice(second, x, y, otherwise);
+            let merged = merge_ifs(&p, usize::MAX, 64);
+            validate(&merged).unwrap();
+            assert_eq!(returned(&merged, merged.entry()), returned(&p, p.entry()));
+            merged
+        })
+        .collect()
+}
+
+/// A release after a sum tests the tag the sum tested, converted anew.
+#[test]
+fn merges_branch_answering_nothing_on_the_same_conversion() {
+    for merged in merged_alike(Second::SameBit, None) {
+        assert_eq!(outer_branches(&merged), 1);
+        assert_eq!(branches(&merged), 1);
+    }
+}
+
+/// Where a sum of tags is zero each tag is, so the second branch goes in
+/// the first's first arm, still a branch.
+#[test]
+fn moves_branch_on_a_part_of_the_condition_into_its_first_arm() {
+    for merged in merged_alike(Second::BitOfSum, None) {
+        assert_eq!(outer_branches(&merged), 1);
+        assert_eq!(branches(&merged), 2);
+    }
+}
+
+/// Two words can sum to zero when neither is.
+#[test]
+fn keeps_branch_on_a_part_of_a_sum_that_can_wrap() {
+    for merged in merged_alike(Second::WordOfSum, None) {
+        assert_eq!(outer_branches(&merged), 2);
+    }
+}
+
+/// The second arm would be written in both merged arms.
+#[test]
+fn keeps_branch_on_a_part_whose_second_arm_does_something() {
+    for merged in merged_alike(Second::BitOfSum, Some(2)) {
+        assert_eq!(outer_branches(&merged), 2);
+    }
 }

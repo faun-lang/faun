@@ -16,11 +16,11 @@
 //! branch answered that only later arms of its run read is not answered by
 //! the merged branch, so nothing holds it longer than it was held.
 
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::model::Exit;
 use super::rewrite::{self, Pass, Rebuild};
-use super::{Builder, Class, Op, Program, RegionId, ValueId};
+use super::{Binary, Builder, Class, Op, Program, RegionId, ValueId};
 
 /// `source` with each run of branches on one condition merged into one.
 ///
@@ -41,7 +41,7 @@ pub fn merge_ifs(source: &Program, transfers: usize, word_bits: u16) -> Program 
         source,
         &mut Merge {
             runs,
-            merged: vec![false; source.values_count()],
+            merged: HashSet::default(),
             reads: reads(source),
         },
     )
@@ -56,9 +56,23 @@ struct Limits {
 }
 
 struct Branch {
+    test: Test,
     then_region: RegionId,
     else_region: RegionId,
     results: Vec<ValueId>,
+}
+
+/// What a branch of a run tests.
+#[derive(Clone, Copy)]
+enum Test {
+    /// The run's condition.
+    Same,
+    /// A part of the run's condition, false wherever the condition is. The
+    /// branch stays a branch in the merged first arm, testing the part
+    /// again from what it is made of so the part is not held past the
+    /// first test; its second arm, which does nothing, is all it adds to
+    /// the merged second.
+    Part(Name),
 }
 
 struct Run {
@@ -77,9 +91,9 @@ const GAP: usize = 8;
 
 /// Every run of two or more branches on one condition, each arm of which
 /// answers and which together answer at most `transfers` values, by the
-/// first branch's first result: a run whose first branch answers nothing is
-/// left as it is.
-fn runs(source: &Program, limits: Limits) -> HashMap<ValueId, Run> {
+/// first branch's first arm.
+fn runs(source: &Program, limits: Limits) -> HashMap<RegionId, Run> {
+    let conditions = Conditions::of(source);
     let mut found = HashMap::default();
     for (region, _) in source.regions.iter_enumerated() {
         let ops: Vec<_> = source.walk(region).collect();
@@ -89,47 +103,46 @@ fn runs(source: &Program, limits: Limits) -> HashMap<ValueId, Run> {
                 at += 1;
                 continue;
             };
-            let mut members = vec![at];
+            let mut members = vec![(at, Test::Same)];
             let mut branch_values = ops[at].1.len();
-            while let Some(next) = next_branch(
-                source,
-                &ops,
-                members[members.len() - 1],
-                condition,
-                limits.small,
-            ) && branch_values + ops[next].1.len() <= limits.transfers
+            let mut last = at;
+            while let Some((next, test)) =
+                next_branch(source, &conditions, &ops, last, condition, limits.small)
+                && branch_values + ops[next].1.len() <= limits.transfers
             {
                 branch_values += ops[next].1.len();
-                members.push(next);
+                members.push((next, test));
+                last = next;
             }
-            if members.len() > 1
-                && let Some(&first) = ops[at].1.first()
-            {
-                let branches = members
+            if members.len() > 1 {
+                let branches: Vec<Branch> = members
                     .iter()
-                    .map(|&member| arms(ops[member].0, ops[member].1))
+                    .map(|&(member, test)| arms(ops[member].0, ops[member].1, test))
                     .collect();
+                let first = branches[0].then_region;
                 let run = Run {
                     condition,
                     branches,
                 };
                 found.insert(first, run);
             }
-            at = members[members.len() - 1] + 1;
+            at = last + 1;
         }
     }
     found
 }
 
-/// The branch on `condition` after the one at `last`, with nothing between
-/// them but calculations it does not read: they give the same after it.
+/// The branch on `condition`, or on a part of it, after the one at `last`,
+/// with nothing between them but calculations it does not read: they give
+/// the same after it.
 fn next_branch(
     source: &Program,
+    conditions: &Conditions,
     ops: &[(&Op, &[ValueId])],
     last: usize,
     condition: ValueId,
     small: u64,
-) -> Option<usize> {
+) -> Option<(usize, Test)> {
     let gap = ops[last + 1..]
         .iter()
         .take(GAP + 1)
@@ -143,10 +156,8 @@ fn next_branch(
     else {
         return None;
     };
-    // A branch answering nothing has no result to mark it as merged.
-    if branch_on(source, ops[next].0) != Some(condition) || ops[next].1.is_empty() {
-        return None;
-    }
+    let tested = branch_on(source, ops[next].0)?;
+    let test = conditions.test(source, condition, tested, else_region)?;
     if gap > 0 {
         let mut read = HashMap::default();
         reads_within(source, then_region, &mut read);
@@ -168,7 +179,7 @@ fn next_branch(
             return None;
         }
     }
-    Some(next)
+    Some((next, test))
 }
 
 /// Whether `op` only computes: it stores nothing and cannot stop the
@@ -192,7 +203,7 @@ fn is_calculation(source: &Program, op: &Op, results: &[ValueId], small: u64) ->
 }
 
 /// A branch's arms and results.
-fn arms(op: &Op, results: &[ValueId]) -> Branch {
+fn arms(op: &Op, results: &[ValueId], test: Test) -> Branch {
     let Op::If {
         then_region,
         else_region,
@@ -202,6 +213,7 @@ fn arms(op: &Op, results: &[ValueId]) -> Branch {
         unreachable!("a run is of branches");
     };
     Branch {
+        test,
         then_region,
         else_region,
         results: results.to_vec(),
@@ -269,11 +281,134 @@ fn branch_on(source: &Program, op: &Op) -> Option<ValueId> {
     (results(then_region) && results(else_region)).then_some(condition)
 }
 
+/// What the conditions of branches are made of: the same value converted
+/// to one class twice is one condition, so a tag tested again after a
+/// branch on it is the same test, and a sum of tags is false only where
+/// each tag is.
+struct Conditions {
+    /// Each conversion's result, and the value converted.
+    converted: HashMap<ValueId, ValueId>,
+    /// Each sum or union that is zero only where both its parts are.
+    parts: HashMap<ValueId, [ValueId; 2]>,
+}
+
+impl Conditions {
+    fn of(source: &Program) -> Self {
+        let mut converted = HashMap::default();
+        let mut joined = Vec::new();
+        for (region, _) in source.regions.iter_enumerated() {
+            for (op, results) in source.walk(region) {
+                match (*op, results) {
+                    (Op::Convert { value }, &[result]) => {
+                        converted.insert(result, value);
+                    }
+                    (
+                        Op::Binary {
+                            op: op @ (Binary::Add | Binary::Or),
+                            left,
+                            right,
+                        },
+                        &[result],
+                    ) => joined.push((op, result, [left, right])),
+                    _ => {}
+                }
+            }
+        }
+        let mut conditions = Self {
+            converted,
+            parts: HashMap::default(),
+        };
+        for (op, result, [left, right]) in joined {
+            let high = |value| conditions.high(source, value);
+            let wraps = op == Binary::Add
+                && high(left)
+                    .zip(high(right))
+                    .and_then(|(left, right)| left.checked_add(right))
+                    .is_none();
+            if !wraps {
+                conditions.parts.insert(result, [left, right]);
+            }
+        }
+        conditions
+    }
+
+    /// The same name is the same bits.
+    fn name(&self, source: &Program, value: ValueId) -> Name {
+        let class = source.class(value);
+        match self.converted.get(&value) {
+            Some(&converted) => Name {
+                value: self.cast_from(source, converted),
+                class,
+            },
+            None => Name { value, class },
+        }
+    }
+
+    /// The value `value` is a cast of, between words and addresses.
+    fn cast_from(&self, source: &Program, mut value: ValueId) -> ValueId {
+        let is_word = |value| matches!(source.class(value), Class::Word | Class::Address);
+        while is_word(value)
+            && let Some(&converted) = self.converted.get(&value)
+            && is_word(converted)
+        {
+            value = converted;
+        }
+        value
+    }
+
+    /// The most `value` can be, where its class or a widening says.
+    fn high(&self, source: &Program, value: ValueId) -> Option<u64> {
+        if let Some(bounds) = source.class(value).facts() {
+            return bounds.high;
+        }
+        let &converted = self.converted.get(&value)?;
+        source.class(converted).facts()?.high
+    }
+
+    /// How a branch testing `tested`, whose second arm is `else_region`, can
+    /// join a run on `condition`.
+    fn test(
+        &self,
+        source: &Program,
+        condition: ValueId,
+        tested: ValueId,
+        else_region: RegionId,
+    ) -> Option<Test> {
+        if self.name(source, tested) == self.name(source, condition) {
+            return Some(Test::Same);
+        }
+        let part = self.part(source, condition, tested)?;
+        // The second arm would be written twice.
+        source
+            .walk(else_region)
+            .next()
+            .is_none()
+            .then_some(Test::Part(part))
+    }
+
+    /// The part of `condition` that tests what `tested` does.
+    fn part(&self, source: &Program, condition: ValueId, tested: ValueId) -> Option<Name> {
+        let tested = self.name(source, tested);
+        self.parts
+            .get(&condition)?
+            .iter()
+            .any(|&part| self.name(source, part) == tested)
+            .then_some(tested)
+    }
+}
+
+/// A value converted to a class, named by what it converts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Name {
+    value: ValueId,
+    class: Class,
+}
+
 struct Merge {
-    /// Each run, by its first branch's first result.
-    runs: HashMap<ValueId, Run>,
-    /// The results of branches already written as part of a run.
-    merged: Vec<bool>,
+    /// Each run, by its first branch's first arm.
+    runs: HashMap<RegionId, Run>,
+    /// The first arms of branches already written as part of a run.
+    merged: HashSet<RegionId>,
     /// How many times each value is read, anywhere.
     reads: Vec<u32>,
 }
@@ -301,23 +436,22 @@ impl Merge {
     /// on that side in order, then what they answered that `kept` says is
     /// read after the run.
     fn arm(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, run: &Run, kept: &[bool], arm: Arm) {
-        let source = rebuild.source();
         let mut branch_values = Vec::new();
         for branch in &run.branches {
-            let region = match arm {
-                Arm::Then => branch.then_region,
-                Arm::Else => branch.else_region,
-            };
-            for (op, known) in source.walk(region) {
-                if !self.op(rebuild, b, *op, known) {
-                    rebuild.copy(b, *op, known, self);
+            let values = match (arm, branch.test) {
+                (Arm::Then, Test::Part(part)) => {
+                    let mut tested = rebuild.value(part.value);
+                    if b.class(tested) == Class::Address {
+                        tested = b.convert(Class::Word, tested);
+                    }
+                    if b.class(tested) != part.class {
+                        tested = b.convert(part.class, tested);
+                    }
+                    self.branch(rebuild, b, branch, tested)
                 }
-            }
-            let terminator = source
-                .region(region)
-                .terminator
-                .expect("each merged arm must have a terminator");
-            let values = rebuild.args(terminator.values);
+                (Arm::Then, Test::Same) => self.copied(rebuild, b, branch.then_region),
+                (Arm::Else, _) => self.copied(rebuild, b, branch.else_region),
+            };
             // What a later arm reads of this branch is what this arm answered.
             for (&result, &value) in branch.results.iter().zip(&values) {
                 rebuild.stands_for(result, value);
@@ -331,17 +465,56 @@ impl Merge {
             .collect();
         b.yield_(&branch_values);
     }
+
+    /// `branch` as it was, testing `tested`, a value of the new program.
+    fn branch(
+        &mut self,
+        rebuild: &Rebuild<'_>,
+        b: &mut Builder,
+        branch: &Branch,
+        tested: ValueId,
+    ) -> Vec<ValueId> {
+        let classes = rebuild.classes(&branch.results);
+        let pass = std::cell::RefCell::new(&mut *self);
+        b.if_(
+            tested,
+            &classes,
+            |b| {
+                let values = pass.borrow_mut().copied(rebuild, b, branch.then_region);
+                b.yield_(&values);
+            },
+            |b| {
+                let values = pass.borrow_mut().copied(rebuild, b, branch.else_region);
+                b.yield_(&values);
+            },
+        )
+    }
+
+    /// What `region` does, written into `b`, and the values it answers.
+    fn copied(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, region: RegionId) -> Vec<ValueId> {
+        let source = rebuild.source();
+        for (op, known) in source.walk(region) {
+            if !self.op(rebuild, b, *op, known) {
+                rebuild.copy(b, *op, known, self);
+            }
+        }
+        let terminator = source
+            .region(region)
+            .terminator
+            .expect("each merged arm must have a terminator");
+        rebuild.args(terminator.values)
+    }
 }
 
 impl Pass for Merge {
-    fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
-        if !results.is_empty() && results.iter().all(|value| self.merged[value.index()]) {
+    fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, _: &[ValueId]) -> bool {
+        let Op::If { then_region, .. } = op else {
+            return false;
+        };
+        if self.merged.contains(&then_region) {
             return true;
         }
-        if !matches!(op, Op::If { .. }) {
-            return false;
-        }
-        let Some(run) = results.first().and_then(|first| self.runs.remove(first)) else {
+        let Some(run) = self.runs.remove(&then_region) else {
             return false;
         };
         let all: Vec<ValueId> = run
@@ -369,9 +542,8 @@ impl Pass for Merge {
         for (&was, now) in branch_values.iter().zip(fresh) {
             rebuild.stands_for(was, now);
         }
-        for was in all {
-            self.merged[was.index()] = true;
-        }
+        self.merged
+            .extend(run.branches[1..].iter().map(|branch| branch.then_region));
         true
     }
 }

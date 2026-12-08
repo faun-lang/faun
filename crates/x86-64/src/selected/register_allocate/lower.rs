@@ -336,6 +336,25 @@ impl<'a> Lowering<'a> {
         same_constants <= most
     }
 
+    /// Whether `left` is below `right` as the flags say, written already or
+    /// by a test cheaper than a comparison.
+    fn below_in_flags(
+        &mut self,
+        left_value: VReg,
+        left: Reg,
+        right: Reg,
+        bits: u16,
+    ) -> Option<Condition> {
+        if self.is_only_zero(left_value) && self.out.asm.fold_zero_below(left, right, bits) {
+            self.out.forget(left);
+            return Some(Condition::NotEqual);
+        }
+        self.out
+            .asm
+            .is_carry_of_sum(left, right, bits)
+            .then_some(Condition::Below)
+    }
+
     fn compare(&mut self, op: Opcode, left: Operand, right: Operand, bits: u16) -> Condition {
         let Operand {
             value: left_value,
@@ -346,11 +365,9 @@ impl<'a> Lowering<'a> {
             reg: right_reg,
         } = right;
         if op == Opcode::Below
-            && self.is_only_zero(left_value)
-            && self.out.asm.fold_zero_below(left, right_reg, bits)
+            && let Some(condition) = self.below_in_flags(left_value, left, right_reg, bits)
         {
-            self.out.forget(left);
-            return Condition::NotEqual;
+            return condition;
         }
         let unique = self.is_unique_constant(right);
         if unique && op == Opcode::Below && self.out.asm.fold_below_sign_bit(left, right_reg, bits)
