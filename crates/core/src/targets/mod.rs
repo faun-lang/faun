@@ -294,7 +294,14 @@ fn prepare_watching<T: Target + ?Sized>(
     watch(remainders, &prepared);
     let prepared = crate::ir::steady(&prepared);
     watch(steady, &prepared);
-    let prepared = crate::ir::counters(&prepared);
+    // A 16-bit machine decrements a count and tests it for zero in fewer
+    // cycles than it compares two words: the NES `touch` kernel ran 11%
+    // more cycles with one counter.
+    let prepared = if target.word() >= 32 {
+        crate::ir::counters(&prepared)
+    } else {
+        prepared
+    };
     watch(counters, &prepared);
     let prepared = crate::ir::rotate(&prepared);
     watch(rotate, &prepared);

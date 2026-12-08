@@ -199,9 +199,10 @@ fn natural_split_into_words_leaves_no_division_unread() {
 
 /// `total` walks a range, which counts what is left down beside the number
 /// it is at; `kept` counts down the same way, and reads what is left.
-fn counted_down() -> Emitted {
-    Emitted::of(
+fn counted_down(target: &str) -> Emitted {
+    Emitted::of_target(
         Stage::Target,
+        target,
         "
         total : Nat -> Nat
         total(n) -> List.range(n).fold(0, |sum, i| sum + i * i % 7)
@@ -219,11 +220,20 @@ fn counted_down() -> Emitted {
 /// it is at has reached where it ends.
 #[test]
 fn walk_counts_once_where_one_count_says_when_to_stop() {
-    let emitted = counted_down();
+    let emitted = counted_down("x86_64-linux");
     let total = emitted.function("range_from.forward+List.fold.counted.asked");
     assert_eq!(total.count_in_loops("4294967295 = Sub "), 0, "{total:?}");
     let kept = emitted.function("kept.counted.asked");
     assert_eq!(kept.count_in_loops("4294967295 = Sub "), 1, "{kept:?}");
+}
+
+/// A 16-bit machine counts down to zero for less than it compares two
+/// words, so there the walk keeps both counts.
+#[test]
+fn walk_on_a_sixteen_bit_machine_counts_down() {
+    let emitted = counted_down("mos6502-sim65");
+    let total = emitted.function("range_from.forward+List.fold.counted.asked");
+    assert_eq!(total.count_in_loops("0..255 = Sub "), 1, "{total:?}");
 }
 
 /// `walk` adds the `term` of each step's elements to its sum, the elements
