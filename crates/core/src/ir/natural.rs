@@ -864,9 +864,9 @@ pub(super) fn append(
             library.insert(Helper::Allocate, alloc);
         }
         if let SizeWord::Shared { size } = sizes {
-            library.shared_cell = Some(match classes.zip(allocator.search) {
-                Some((classes, search)) => {
-                    CellBlocks::Listed(cell_blocks(program, search, classes, arena, size))
+            library.shared_cell = Some(match classes.filter(|_| allocator.search.is_some()) {
+                Some(classes) => {
+                    CellBlocks::Listed(cell_blocks(program, allocator, classes, arena, size))
                 }
                 None if config.word_bits == 16 => CellBlocks::InPlace(alloc),
                 None => CellBlocks::Marked(marked_cell_blocks(program, alloc)),

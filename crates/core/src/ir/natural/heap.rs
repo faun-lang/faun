@@ -194,27 +194,21 @@ pub(super) fn growing(
     let coalesce = coalescing(p);
     let claim = claiming(p, word);
     let allocate = declare(p, "nat.allocate", &[W], &[A]);
-    let search = Allocator::search(p, classes, sizes);
+    // Apart from the search, taking a listed block or the heap's free end
+    // needs no frame.
+    let search = classes.map(|_| declare(p, "nat.search", &[W, W], &[A]));
     let found = |b: &mut Builder<'_>, requested: ValueId, cap: ValueId| {
         let nil = number(b, 0);
         let first = b.address_of(heap);
         let kept = b.address_of(kept_at);
         // An arena named by a word, where zero is the first.
         let arena_at = |b: &mut Builder<'_>, named: ValueId| {
-            let nil = number(b, 0);
-            let is_first = eq(b, named, nil);
-            b.if_(
-                is_first,
-                &[A],
-                |b| {
-                    let first = b.address_of(heap);
-                    b.yield_(&[first]);
-                },
-                |b| {
-                    let at = b.convert(A, named);
-                    b.yield_(&[at]);
-                },
-            )[0]
+            Rover {
+                heap,
+                kept_at,
+                word,
+            }
+            .arena(b, named)
         };
         let rover = b.load(Width::Word, kept, Offset::Words(0));
         let arena = arena_at(b, rover);
@@ -401,19 +395,24 @@ pub(super) fn growing(
     Allocator {
         allocate,
         search,
-        claim,
+        rover: Some(Rover {
+            heap,
+            kept_at,
+            word,
+        }),
     }
     .define(p, arena, classes, found)
 }
 
 /// The allocator's entries. Where blocks are kept on size lists and cells
 /// share word 0, the search is a routine of its own, entered where a list
-/// has no block, as the allocator of cells does too.
+/// has no block, as the allocator of cells does too. So it is on a heap
+/// that grows, whose free end is taken before the search is entered.
 #[derive(Clone, Copy)]
 pub(super) struct Allocator {
     pub(super) allocate: FunctionId,
     pub(super) search: Option<FunctionId>,
-    pub(super) claim: FunctionId,
+    pub(super) rover: Option<Rover>,
 }
 
 impl Allocator {
@@ -441,12 +440,13 @@ impl Allocator {
         let Self {
             allocate,
             search,
-            claim,
+            rover,
+            ..
         } = self;
         let enter = |b: &mut Builder<'_>, cap: ValueId| {
             let requested = arena.requested(b, cap);
             if let Some(classes) = classes {
-                classes.take(b, requested, cap, claim);
+                classes.take(b, requested, cap);
             }
             requested
         };
@@ -459,11 +459,102 @@ impl Allocator {
         };
         p.define(allocate, |b, args| {
             let requested = enter(b, args[0]);
+            if let Some(rover) = rover {
+                rover.take(b, requested, Claimed::Block { cap: args[0] });
+            }
             let block = b.call_one(search, &[requested, args[0]]);
             b.ret(&[block]);
         });
         p.define(search, |b, args| found(b, args[0], args[1]));
         self
+    }
+}
+
+/// Where the search starts: `kept_at` names an arena, zero for the first,
+/// which is `heap`, and an offset in it.
+#[derive(Clone, Copy)]
+pub(super) struct Rover {
+    heap: DataId,
+    kept_at: DataId,
+    word: usize,
+}
+
+/// What a block taken from the heap's free end holds beside its count.
+#[derive(Clone, Copy)]
+enum Claimed {
+    /// Its size, and the capacity asked for where a natural keeps its length.
+    Block { cap: ValueId },
+    /// The word 0 a cell that shares it asked for.
+    Cell { shared: ValueId },
+}
+
+impl Rover {
+    /// Return a block of `requested` bytes split from the front of the free
+    /// block where the search starts, where that leaves at least the
+    /// smallest block behind: the block the search would choose. A heap
+    /// that grows takes most of its blocks this way, with nothing to search
+    /// or join.
+    fn take(self, b: &mut Builder<'_>, requested: ValueId, claimed: Claimed) {
+        let kept = b.address_of(self.kept_at);
+        let named = b.load(Width::Word, kept, Offset::Words(0));
+        let arena = self.arena(b, named);
+        let offset = b.load(Width::Word, kept, Offset::Words(1));
+        let end = b.load(Width::Word, arena, Offset::Words(1));
+        let inside = lt(b, offset, end);
+        // One short of the bytes asked for and the smallest block.
+        let short = number(b, SMALLEST_BLOCK * size64(self.word) - 1);
+        let short = add(b, requested, short);
+        b.when(inside, |b| {
+            let at = address(b, arena, offset);
+            let refs = b.load(Width::Word, at, Offset::Words(1));
+            let nil = number(b, 0);
+            let free = eq(b, refs, nil);
+            b.when(free, |b| {
+                // A free block's word 0 is its size alone.
+                let size = b.load(Width::Word, at, Offset::Words(0));
+                let fits = lt(b, short, size);
+                b.exit_if(fits, |b| {
+                    let rest = sub(b, size, requested);
+                    let tail = address(b, at, requested);
+                    let nil = number(b, 0);
+                    b.store(Width::Word, tail, Offset::Words(0), rest);
+                    b.store(Width::Word, tail, Offset::Words(1), nil);
+                    b.store(Width::Word, tail, Offset::Words(2), nil);
+                    let one = number(b, 1);
+                    b.store(Width::Word, at, Offset::Words(1), one);
+                    match claimed {
+                        Claimed::Block { cap } => {
+                            b.store(Width::Word, at, Offset::Words(0), requested);
+                            set_length(b, at, cap);
+                        }
+                        Claimed::Cell { shared } => {
+                            b.store(Width::Word, at, Offset::Words(0), shared);
+                        }
+                    }
+                    let after = add(b, offset, requested);
+                    b.store(Width::Word, kept, Offset::Words(1), after);
+                    b.ret(&[at]);
+                });
+            });
+        });
+    }
+
+    /// The arena `named` names, where zero is the first.
+    fn arena(self, b: &mut Builder<'_>, named: ValueId) -> ValueId {
+        let nil = number(b, 0);
+        let is_first = eq(b, named, nil);
+        b.if_(
+            is_first,
+            &[A],
+            |b| {
+                let first = b.address_of(self.heap);
+                b.yield_(&[first]);
+            },
+            |b| {
+                let at = b.convert(A, named);
+                b.yield_(&[at]);
+            },
+        )[0]
     }
 }
 
@@ -541,7 +632,7 @@ pub(super) fn marked_cell_blocks(p: &mut Program, allocate: FunctionId) -> Funct
 /// it is claimed here with no split to try.
 pub(super) fn cell_blocks(
     p: &mut Program,
-    search: FunctionId,
+    allocator: Allocator,
     classes: SizeClasses,
     Arena { word, max, .. }: Arena,
     size: u64,
@@ -552,6 +643,12 @@ pub(super) fn cell_blocks(
         let mask = number(b, size);
         let requested = b.binary(Binary::And, shared, mask);
         classes.take_cell(b, requested, shared);
+        if let Some(rover) = allocator.rover {
+            rover.take(b, requested, Claimed::Cell { shared });
+        }
+        let search = allocator
+            .search
+            .expect("the allocator of cells enters the search");
         let header = number(b, size64(3 * word));
         let cap = sub(b, requested, header);
         let block = b.call_one(search, &[requested, cap]);
@@ -711,15 +808,10 @@ impl SizeClasses {
         });
     }
 
-    /// Answer a block of `requested` bytes from its size's list, claimed for
-    /// `cap` bytes, where the list has one.
-    pub(super) fn take(
-        self,
-        b: &mut Builder<'_>,
-        requested: ValueId,
-        cap: ValueId,
-        claim: FunctionId,
-    ) {
+    /// Return a block of `requested` bytes from its size's list, claimed for
+    /// `cap` bytes, where the list has one. A listed block is exactly that
+    /// large, so there is nothing to split.
+    pub(super) fn take(self, b: &mut Builder<'_>, requested: ValueId, cap: ValueId) {
         let class = self.class(b, requested);
         b.when(class.kept, |b| {
             let slot = self.listed(b, &class);
@@ -730,7 +822,9 @@ impl SizeClasses {
                 let block = b.convert(A, first);
                 let next = b.load(Width::Word, block, Offset::Words(2));
                 b.store(Width::Word, slot, Offset::Words(0), next);
-                b.call(claim, &[block, requested, cap]);
+                let one = number(b, 1);
+                b.store(Width::Word, block, Offset::Words(1), one);
+                set_length(b, block, cap);
                 b.ret(&[block]);
             });
         });
