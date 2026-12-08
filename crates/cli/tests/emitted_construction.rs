@@ -446,3 +446,33 @@ fn tagged_result_destructured_at_once_is_not_built() {
     assert_eq!(cost.printed(), "15207");
     assert_eq!(cost.allocations(), 0, "{cost:?}");
 }
+
+/// Each step appends a fresh word of five letters to a list of strings.
+/// Today the word is kept in a block of its own and the list stores a
+/// handle of three words for it: 204 bytes stored a step on x86-64. Kept
+/// in one block of bytes with an offset for each word, a word would need
+/// no block of its own, only a share of the block's and the offsets'
+/// growth.
+#[test]
+fn gap_list_of_strings_stores_its_words_in_one_block() {
+    let cost = StepCost::of(
+        "
+        spelled : Nat -> Str
+        spelled(seed) -> Str.from_ascii(List.range(5).map(|at| 'a' + U8.wrap((seed + at) % 26))).ok_or(\"\")
+
+        words : (List(Str), Nat) -> List(Str)
+        words(built, 0) -> built
+        words(built, left) -> words(built.append(spelled(left)), left - 1)
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          built = words([], input.stdin.len())
+          \"${built.len()} ${built.fold(0, |sum, word| sum + word.to_utf8().last().ok_or(0).to_nat())}\"
+        )
+        ",
+    );
+    assert_eq!(cost.printed(), "200 21918");
+    let blocks = cost.calls_to("nat.allocate");
+    assert!(blocks >= STEPS, "{cost:?}");
+    assert_gap(blocks < STEPS / 4, &cost);
+}
