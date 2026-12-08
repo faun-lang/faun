@@ -18,16 +18,8 @@ pub struct Residue {
     pub instructions: usize,
     pub regions: usize,
     pub conversions: usize,
-    /// A conversion to the class its operand already has.
-    pub identity_conversions: usize,
     /// A conversion between two ranges of one width, which no target encodes.
     pub restated_ranges: usize,
-    /// A conversion back to the class of a value whose conversion kept
-    /// every bit.
-    pub undone_conversions: usize,
-    /// A conversion of such a conversion to a third class, which one
-    /// conversion would replace.
-    pub chained_conversions: usize,
     /// A conversion of a constant, where the constant could have the class.
     pub converted_constants: usize,
     /// An instruction without effects whose results nothing reads.
@@ -56,14 +48,11 @@ pub struct Residue {
 
 impl Residue {
     /// The kinds a cleaned program has none of, by name.
-    pub const NAMES: [&str; 19] = [
+    pub const NAMES: [&str; 16] = [
         "instructions",
         "regions",
         "conversions",
-        "identity-conversions",
         "restated-ranges",
-        "undone-conversions",
-        "chained-conversions",
         "converted-constants",
         "unused-values",
         "repeated-constants",
@@ -80,15 +69,12 @@ impl Residue {
 
     /// Each count, in the order of [`Self::NAMES`].
     #[must_use]
-    pub const fn counts(&self) -> [usize; 19] {
+    pub const fn counts(&self) -> [usize; 16] {
         [
             self.instructions,
             self.regions,
             self.conversions,
-            self.identity_conversions,
             self.restated_ranges,
-            self.undone_conversions,
-            self.chained_conversions,
             self.converted_constants,
             self.unused_values,
             self.repeated_constants,
@@ -329,27 +315,15 @@ impl Count<'_> {
 
     fn conversion(&mut self, from: ValueId, to: ValueId) {
         let program = self.program;
-        let (source, class) = (program.class(from), program.class(to));
         self.residue.conversions += 1;
-        if source == class {
-            self.residue.identity_conversions += 1;
-        } else if let (Class::Bounded(source), Class::Bounded(class)) = (source, class)
+        if let (Class::Bounded(source), Class::Bounded(class)) =
+            (program.class(from), program.class(to))
             && source.width() == class.width()
         {
             self.residue.restated_ranges += 1;
         }
-        match self.wrote[from.index()] {
-            Some(Op::Convert { value: original })
-                if program.class(original).converts_through(source, class) =>
-            {
-                if program.class(original) == class {
-                    self.residue.undone_conversions += 1;
-                } else {
-                    self.residue.chained_conversions += 1;
-                }
-            }
-            Some(Op::Constant { .. }) => self.residue.converted_constants += 1,
-            _ => {}
+        if let Some(Op::Constant { .. }) = self.wrote[from.index()] {
+            self.residue.converted_constants += 1;
         }
     }
 

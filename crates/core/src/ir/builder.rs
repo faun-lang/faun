@@ -442,8 +442,26 @@ impl Builder<'_> {
         )
     }
 
+    /// `value` at `class`: `value` itself where it has the class, and
+    /// otherwise a conversion, of what `value` was converted from where
+    /// that conversion kept every bit.
     pub fn convert(&mut self, class: Class, value: ValueId) -> ValueId {
-        self.push_one(Op::Convert { value }, class)
+        let mut from = value;
+        while self.program.class(from) != class
+            && let Some(&original) = self.program.converted.get(&from)
+            && self
+                .program
+                .class(original)
+                .converts_through(self.program.class(from), class)
+        {
+            from = original;
+        }
+        if self.program.class(from) == class {
+            return from;
+        }
+        let result = self.push_one(Op::Convert { value: from }, class);
+        self.program.converted.insert(result, from);
+        result
     }
 
     pub fn call(&mut self, function: FunctionId, args: &[ValueId]) -> Vec<ValueId> {
