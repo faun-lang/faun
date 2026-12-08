@@ -155,14 +155,18 @@ feels(reading) -> reading is (
 expect [Celsius(31), Celsius(20), Celsius(3)].map(feels) == ["hot", "warm", "cold"]
 expect feels(Kelvin(301)) == "hot" & feels(Kelvin(3)) == "unknown" & feels(Missing) == "unknown"
 
-# An arm may return early in place of `then`, as an `if` line does.
+# An arm may return early in place of `then`, as an `if` line does. A
+# condition's result always follows `then`, so an arm that returns early on a
+# condition has a block.
 warmest : List(Reading) -> Result(Nat, [Unreadable])
 warmest([]) -> Ok(0)
 warmest([reading, *readings]) -> (
   c = reading is (
     Celsius(c) then c
-    Kelvin(k) if k < 273 return warmest(readings)
-      else k - 273
+    Kelvin(k) then (
+      if k < 273 return warmest(readings)
+      k - 273
+    )
     Missing return Err(Unreadable)
   )
   best = warmest(readings)?
@@ -229,13 +233,12 @@ allowed(n, open) -> (
 
 expect allowed(0, True) == Err(Missing) & allowed(3, True) == Ok(3) & allowed(3, False) == Err(Refused)
 
-# So may a branch of an `if` that is a line's whole value.
+# A branch of an `if` never returns early: the early return has its own
+# line, above the binding.
 priced : (Nat, Nat) -> Result(Nat, [SoldOut])
 priced(stock, price) -> (
-  discount =
-    if stock == 0 return Err(SoldOut)
-    if stock > 100 then price / 2
-    else 0
+  if stock == 0 return Err(SoldOut)
+  discount = if stock > 100 then price / 2 else 0
   Ok(price - discount)
 )
 
@@ -243,6 +246,6 @@ expect priced(0, 10) == Err(SoldOut) & priced(200, 10) == Ok(5) & priced(3, 10) 
 
 # In a lambda, `return` leaves the lambda.
 expect [0, 3, 200].map(|stock| (
-  left = if stock == 0 return "none" else stock
-  "${left} left"
+  if stock == 0 return "none"
+  "${stock} left"
 )) == ["none", "3 left", "200 left"]
