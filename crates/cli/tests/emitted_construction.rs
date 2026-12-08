@@ -194,11 +194,12 @@ fn list_pushed_after_an_element_is_built_after_it() {
         ",
     );
     assert_eq!(cost.printed(), "21074");
-    assert_eq!(cost.stored_bytes(), 88 * STEPS, "{cost:?}");
+    assert_eq!(cost.stored_bytes(), 56 * STEPS, "{cost:?}");
 }
 
 /// The list `squares` built is read again after the join, so it stays a
-/// list of its own and is copied to the end of `out`.
+/// list of its own and is copied to the end of `out`: a move each step
+/// beside the moves that grow a buffer.
 #[test]
 fn list_joined_and_read_again_is_built_apart() {
     let cost = StepCost::of(
@@ -218,7 +219,8 @@ fn list_joined_and_read_again_is_built_apart() {
         app(input) -> join([], input.stdin.len()).fold(0, |sum, byte| sum + byte.to_nat()).to_str()
         ",
     );
-    assert!(cost.calls_to("seq.copy") >= STEPS, "{cost:?}");
+    let copied = cost.calls_to("seq.move") - cost.calls_to("seq.grow");
+    assert!(copied >= STEPS, "{cost:?}");
 }
 
 /// A step adds one word to the text, and a word split from the text is a

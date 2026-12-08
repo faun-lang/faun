@@ -1,16 +1,16 @@
 //! Runtime support for sequence buffers.
 //! A slice shares its buffer and can change its start and length without
 //! copying.
-//! The buffer shares the natural allocator header. Word 2 is capacity,
-//! words 3 and 4 bound owned elements, word 5 is stride, and word 6 is the
-//! descriptor address or zero. Elements follow in [`super::packing`] layout.
+//! The buffer shares the natural allocator header, and word 2 is capacity.
+//! Where elements hold claims, words 3 and 4 bound the slots counted as
+//! holding them and word 5 is the descriptor address, or zero in the image.
+//! Elements follow in [`super::packing`] layout: see [`Header`].
 //! Only an unshared buffer permits writes in place.
 //! Growth at the front copies the sequence to the end of the new buffer.
 //! At least [`MINIMUM_CAPACITY`] elements keep copying bounded over repeated
 //! pushes.
 
 mod runtime;
-pub(in crate::ir) use runtime::StoredLayout;
 use runtime::copy_run;
 use runtime::define_after;
 use runtime::define_claims;
@@ -44,9 +44,83 @@ const W: Class = Class::Word;
 const CAPACITY: i32 = 2;
 const LOW: i32 = 3;
 const HIGH: i32 = 4;
-const STRIDE: i32 = 5;
-const DESCRIPTOR: i32 = 6;
-pub(super) const ELEMENTS: u64 = 7;
+const DESCRIPTOR: i32 = 5;
+
+/// What lies before a buffer's elements. The release knows no layout, so the
+/// top bit of the capacity says which header a buffer has. No buffer is half
+/// the address space, so no capacity needs that bit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Header {
+    /// The allocator's size and count, and the capacity.
+    Scalar,
+    /// Those, the slots counted as holding claims, and the descriptor.
+    Described,
+}
+
+impl Header {
+    pub(super) fn of(element: &Packed) -> Self {
+        if element.managed().next().is_some() {
+            Self::Described
+        } else {
+            Self::Scalar
+        }
+    }
+
+    pub(super) const fn words(self) -> u64 {
+        match self {
+            Self::Scalar => 3,
+            Self::Described => 6,
+        }
+    }
+
+    /// The header of a buffer laid out in the image holding `count`
+    /// elements: immortal, so nothing writes it, frees it or reads a
+    /// descriptor from it, and a copy's elements, immortal too, take no
+    /// claims.
+    pub(super) fn known(self, count: u64, word_bits: u16) -> Vec<u64> {
+        let immortal = u64::MAX >> (64 - word_bits);
+        match self {
+            Self::Scalar => vec![0, immortal, count],
+            Self::Described => {
+                let capacity = count | 1 << (word_bits - 1);
+                vec![0, immortal, capacity, 0, count, 0]
+            }
+        }
+    }
+
+    fn capacity(self, b: &mut Builder<'_>, buffer: ValueId, word_bits: u16) -> ValueId {
+        let word = b.load(Width::Word, buffer, Offset::Words(CAPACITY));
+        match self {
+            Self::Scalar => word,
+            Self::Described => {
+                let mask = number(b, (1 << (word_bits - 1)) - 1);
+                b.binary(Binary::And, word, mask)
+            }
+        }
+    }
+
+    fn store_capacity(
+        self,
+        b: &mut Builder<'_>,
+        buffer: ValueId,
+        capacity: ValueId,
+        word_bits: u16,
+    ) {
+        let word = match self {
+            Self::Scalar => capacity,
+            Self::Described => {
+                let mark = number(b, 1 << (word_bits - 1));
+                b.binary(Binary::Or, capacity, mark)
+            }
+        };
+        b.store(Width::Word, buffer, Offset::Words(CAPACITY), word);
+    }
+
+    fn is_described(b: &mut Builder<'_>, buffer: ValueId, word_bits: u16) -> ValueId {
+        let word = b.load(Width::Word, buffer, Offset::Words(CAPACITY));
+        b.shift(W, super::Direction::Down, word, word_bits - 1)
+    }
+}
 
 /// A minimum capacity avoids repeated copies of very short sequences.
 const MINIMUM_CAPACITY: u64 = 8;
@@ -167,7 +241,7 @@ impl Library {
         let one = number(b, 1);
         if element.managed().next().is_some() {
             let room = b.call_one(reserve, &[buffer, start, len]);
-            let front = started(b, BufferSlice::new(buffer, start, len), room, one);
+            let front = self.started(b, element, BufferSlice::new(buffer, start, len), room, one);
             return [room, front];
         }
         let refs = b.load(Width::Word, buffer, Offset::Words(1));
@@ -232,9 +306,15 @@ impl Library {
             )[0]
         };
         let zero = number(b, 0);
-        let front = started(b, BufferSlice::new(buffer, start, len), owned, zero);
+        let front = self.started(
+            b,
+            element,
+            BufferSlice::new(buffer, start, len),
+            owned,
+            zero,
+        );
         let at = b.binary(Binary::Add, front, index);
-        let written = self.element(b, owned, element.size, at);
+        let written = self.element(b, owned, element, at);
         [owned, front, written]
     }
 
@@ -260,7 +340,7 @@ impl Library {
             &[A],
             |b| {
                 let at = b.binary(Binary::Add, start, index);
-                let place = self.element(b, buffer, element.size, at);
+                let place = self.element(b, buffer, element, at);
                 for &(offset, kind) in &leaves {
                     let bytes = number(b, offset);
                     let leaf = byte_offset(b, place, bytes);
@@ -286,7 +366,7 @@ impl Library {
         index: ValueId,
     ) -> [ValueId; 3] {
         let at = b.binary(Binary::Add, start, index);
-        let written = self.element(b, buffer, element.size, at);
+        let written = self.element(b, buffer, element, at);
         [buffer, start, written]
     }
 
@@ -311,7 +391,13 @@ impl Library {
             |b| b.yield_(&[buffer, start]),
             |b| {
                 let fresh = b.call_one(own, &[buffer, start, len, zero]);
-                let front = started(b, BufferSlice::new(buffer, start, len), fresh, zero);
+                let front = self.started(
+                    b,
+                    element,
+                    BufferSlice::new(buffer, start, len),
+                    fresh,
+                    zero,
+                );
                 b.yield_(&[fresh, front]);
             },
         );
@@ -348,8 +434,9 @@ impl Library {
                 if self.copied_width(element).is_some() {
                     self.turn(b, element, from_run);
                 } else {
-                    let first = self.element(b, from, element.size, from_start);
-                    b.call(copies.reverse, &[first, count, from]);
+                    let first = self.element(b, from, element, from_start);
+                    let stride = number(b, element.size);
+                    b.call(copies.reverse, &[first, count, stride]);
                 }
                 b.call(self.release, &[buffer]);
                 b.yield_(&[from, from_start]);
@@ -378,12 +465,18 @@ impl Library {
         let copies = self.copies.expect("growing by a sequence copies one");
         let routine = self.routines[&(Growth::Prepend, key(element))];
         let room = b.call_one(routine, &[buffer, start, len, count]);
-        let front = started(b, BufferSlice::new(buffer, start, len), room, count);
-        let into = self.element(b, room, element.size, front);
+        let front = self.started(
+            b,
+            element,
+            BufferSlice::new(buffer, start, len),
+            room,
+            count,
+        );
+        let into = self.element(b, room, element, front);
         let one = number(b, 1);
         let past = b.binary(Binary::Add, from_start, count);
         let last = b.binary(Binary::Sub, past, one);
-        let last = self.element(b, from, element.size, last);
+        let last = self.element(b, from, element, last);
         if let Some(width) = self.copied_width(element) {
             copy_run(
                 b,
@@ -393,7 +486,12 @@ impl Library {
                 CopyOrder::Reverse,
             );
         } else {
-            b.call(copies.copy_reversed, &[last, into, count, room]);
+            let stride = number(b, element.size);
+            b.call(copies.copy_reversed, &[last, into, count, stride]);
+            if Header::of(element) == Header::Described {
+                let descriptor = b.load(Width::Word, room, Offset::Words(DESCRIPTOR));
+                b.call(self.runtime.claiming, &[into, count, descriptor]);
+            }
         }
         b.call(self.release, &[from]);
         [room, front]
@@ -446,8 +544,8 @@ impl Library {
         let one = number(b, 1);
         let past = b.binary(Binary::Add, from_start, count);
         let last = b.binary(Binary::Sub, past, one);
-        let last = self.element(b, buffer, element.size, last);
-        let into = self.element(b, fresh, element.size, front);
+        let last = self.element(b, buffer, element, last);
+        let into = self.element(b, fresh, element, front);
         copy_run(
             b,
             width,
@@ -455,9 +553,9 @@ impl Library {
             BufferMove::new(last, count, into),
             CopyOrder::Reverse,
         );
-        let rest = self.element(b, buffer, element.size, start);
+        let rest = self.element(b, buffer, element, start);
         let after = b.binary(Binary::Add, front, count);
-        let after = self.element(b, fresh, element.size, after);
+        let after = self.element(b, fresh, element, after);
         copy_run(
             b,
             width,
@@ -503,14 +601,15 @@ impl Library {
             len: count,
         }: BufferSlice,
     ) {
-        let first = self.element(b, buffer, element.size, from_start);
+        let first = self.element(b, buffer, element, from_start);
         let width = if element.size == u64::from(self.word_bits / 8) {
             Width::Word
         } else if let Some(width) = self.copied_width(element) {
             width
         } else {
             let copies = self.copies.expect("growing by a sequence copies one");
-            b.call(copies.reverse, &[first, count, buffer]);
+            let stride = number(b, element.size);
+            b.call(copies.reverse, &[first, count, stride]);
             return;
         };
         // An empty sequence leaves the last index below the first, avoiding an
@@ -518,7 +617,7 @@ impl Library {
         let one = number(b, 1);
         let past = b.binary(Binary::Add, from_start, count);
         let at = b.binary(Binary::Sub, past, one);
-        let last = self.element(b, buffer, element.size, at);
+        let last = self.element(b, buffer, element, at);
         let stride = number(b, element.size);
         b.loop_(&[first, last], &[], |b, state| {
             let (low, high) = (b.convert(W, state[0]), b.convert(W, state[1]));
@@ -678,7 +777,7 @@ impl Library {
             [result[0], result[1]]
         };
         let end = b.binary(Binary::Add, front, len);
-        let into = self.element(b, room, element.size, end);
+        let into = self.element(b, room, element, end);
         [room, front, into]
     }
 
@@ -758,13 +857,12 @@ impl Library {
         }: BufferSlice,
     ) -> [ValueId; 2] {
         let after = self.routines[&(Growth::Extend, key(element))];
-        let copies = self.copies.expect("growing by a sequence copies one");
         let room = b.call_one(after, &[first, first_start, first_len, then_len]);
         let start = kept_start(b, first, room, first_start);
         let end = b.binary(Binary::Add, start, first_len);
-        let into = self.element(b, room, element.size, end);
-        let from = self.element(b, then, element.size, then_start);
-        b.call(copies.copy, &[from, into, then_len, room]);
+        let into = self.element(b, room, element, end);
+        let from = self.element(b, then, element, then_start);
+        self.copy(b, element, BufferMove::new(from, then_len, into), room);
         b.call(self.release, &[then]);
         [room, start]
     }
@@ -795,7 +893,6 @@ impl Library {
         }: BufferSlice,
     ) -> [ValueId; 2] {
         let after = self.routines[&(Growth::Extend, key(element))];
-        let copies = self.copies.expect("growing by a sequence copies one");
         let inside = run_of(
             b,
             BufferSlice::new(first, first_start, first_len),
@@ -805,7 +902,7 @@ impl Library {
         let room = b.call_one(after, &[first, first_start, first_len, then_len]);
         let start = kept_start(b, first, room, first_start);
         let end = b.binary(Binary::Add, start, first_len);
-        let into = self.element(b, room, element.size, end);
+        let into = self.element(b, room, element, end);
         let source = b.if_(
             inside,
             &[A, W],
@@ -816,8 +913,8 @@ impl Library {
             },
             |b| b.yield_(&[then, then_start]),
         );
-        let from = self.element(b, source[0], element.size, source[1]);
-        b.call(copies.copy, &[from, into, then_len, room]);
+        let from = self.element(b, source[0], element, source[1]);
+        self.copy(b, element, BufferMove::new(from, then_len, into), room);
         self.release_where(b, inside, ClaimRelease::WhenFalse, then);
         [room, start]
     }
@@ -856,7 +953,7 @@ impl Library {
         let zero = number(b, 0);
         let refs = b.load(Width::Word, first.buffer, Offset::Words(1));
         let first_alone = b.compare(Relation::Equal, refs, one);
-        let capacity = b.load(Width::Word, first.buffer, Offset::Words(CAPACITY));
+        let capacity = Header::of(element).capacity(b, first.buffer, self.word_bits);
         let end = b.binary(Binary::Add, first.start, first.len);
         let past = b.binary(Binary::Add, end, then.len);
         let short = b.compare(Relation::Less, capacity, past);
@@ -908,19 +1005,38 @@ impl Library {
         }: BufferSlice,
     ) -> [ValueId; 2] {
         let before = self.routines[&(Growth::Prepend, key(element))];
-        let copies = self.copies.expect("growing by a sequence copies one");
         let room = b.call_one(before, &[then, then_start, then_len, first_len]);
-        let front = started(
+        let front = self.started(
             b,
+            element,
             BufferSlice::new(then, then_start, then_len),
             room,
             first_len,
         );
-        let into = self.element(b, room, element.size, front);
-        let from = self.element(b, first, element.size, first_start);
-        b.call(copies.copy, &[from, into, first_len, room]);
+        let into = self.element(b, room, element, front);
+        let from = self.element(b, first, element, first_start);
+        self.copy(b, element, BufferMove::new(from, first_len, into), room);
         b.call(self.release, &[first]);
         [room, front]
+    }
+
+    /// Copy `count` elements to `to`, which lies in `room`, a buffer nothing
+    /// else holds, taking another claim to what each holds.
+    fn copy(
+        &self,
+        b: &mut Builder<'_>,
+        element: &Packed,
+        BufferMove { from, count, to }: BufferMove,
+        room: ValueId,
+    ) {
+        if Header::of(element) == Header::Described {
+            let copies = self.copies.expect("growing by a sequence copies one");
+            b.call(copies.copy, &[from, to, count, room]);
+        } else {
+            let stride = number(b, element.size);
+            let bytes = b.binary(Binary::Mul, count, stride);
+            b.call(self.moving, &[from, to, bytes]);
+        }
     }
 
     pub(super) fn move_within(
@@ -932,9 +1048,9 @@ impl Library {
     ) -> [ValueId; 2] {
         let [owned, front] = self.own(b, element, sequence);
         let read = b.binary(Binary::Add, front, from);
-        let read = self.element(b, owned, element.size, read);
+        let read = self.element(b, owned, element, read);
         let written = b.binary(Binary::Add, front, to);
-        let written = self.element(b, owned, element.size, written);
+        let written = self.element(b, owned, element, written);
         if let Some(width) = self.copied_width(element) {
             copy_run(
                 b,
@@ -951,15 +1067,53 @@ impl Library {
         [owned, front]
     }
 
+    /// Where a sequence of `len` from `start` starts once `added` elements are
+    /// put before it and its buffer has become `room`: `added` before, in the
+    /// buffer it was, and otherwise as far from the new one's end as it is now
+    /// long, which is where growing leaves it.
+    fn started(
+        &self,
+        b: &mut Builder<'_>,
+        element: &Packed,
+        BufferSlice { buffer, start, len }: BufferSlice,
+        room: ValueId,
+        added: ValueId,
+    ) -> ValueId {
+        let was = b.convert(W, buffer);
+        let is = b.convert(W, room);
+        let same = b.compare(Relation::Equal, was, is);
+        b.if_(
+            same,
+            &[W],
+            |b| {
+                let front = b.binary(Binary::Sub, start, added);
+                b.yield_(&[front]);
+            },
+            |b| {
+                let capacity = Header::of(element).capacity(b, room, self.word_bits);
+                let longer = b.binary(Binary::Add, len, added);
+                let front = b.binary(Binary::Sub, capacity, longer);
+                b.yield_(&[front]);
+            },
+        )[0]
+    }
+
     pub(super) fn element(
         &self,
         b: &mut Builder<'_>,
         buffer: ValueId,
-        stride: u64,
+        element: &Packed,
         index: ValueId,
     ) -> ValueId {
-        let stride = number(b, stride);
-        element_at(b, buffer, stride, index, self.word_bits)
+        let stride = number(b, element.size);
+        element_at(
+            b,
+            buffer,
+            Header::of(element),
+            stride,
+            index,
+            self.word_bits,
+        )
     }
 }
 
@@ -1004,35 +1158,6 @@ fn kept_start(b: &mut Builder<'_>, buffer: ValueId, room: ValueId, start: ValueI
     )[0]
 }
 
-/// Where a sequence of `len` from `start` starts once `added` elements are
-/// put before it and its buffer has become `room`: `added` before, in the
-/// buffer it was, and otherwise as far from the new one's end as it is now
-/// long, which is where growing leaves it.
-fn started(
-    b: &mut Builder<'_>,
-    BufferSlice { buffer, start, len }: BufferSlice,
-    room: ValueId,
-    added: ValueId,
-) -> ValueId {
-    let was = b.convert(W, buffer);
-    let is = b.convert(W, room);
-    let same = b.compare(Relation::Equal, was, is);
-    b.if_(
-        same,
-        &[W],
-        |b| {
-            let front = b.binary(Binary::Sub, start, added);
-            b.yield_(&[front]);
-        },
-        |b| {
-            let capacity = b.load(Width::Word, room, Offset::Words(CAPACITY));
-            let longer = b.binary(Binary::Add, len, added);
-            let front = b.binary(Binary::Sub, capacity, longer);
-            b.yield_(&[front]);
-        },
-    )[0]
-}
-
 /// Declare the release routine, so cells and buffers can release one
 /// another before either is defined.
 pub(super) fn declare(program: &mut Program) -> FunctionId {
@@ -1067,7 +1192,7 @@ pub(super) fn append(
             .then(|| scalar_workspace(program, naturals.require(Helper::Allocate))),
         moving: define_move(program, word_bits, config.word_access),
         giving: program.declare("seq.give", &[A, W, W, W], &[]),
-        claiming: program.declare("seq.claim", &[A, W, W, W], &[]),
+        claiming: program.declare("seq.claim", &[A, W, W], &[]),
         carrying: program.declare("seq.carry", &[A, W, A, W], &[]),
         staling: program.declare("seq.stale", &[A, W, W], &[]),
     };

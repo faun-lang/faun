@@ -5,7 +5,7 @@
 
 mod support;
 
-use support::{MACHINES, Package, Ran, faun};
+use support::{Exited, MACHINES, Package, Ran, faun, run_file};
 
 const BIG: u128 = 1 << 70;
 const MODULUS: u128 = 1_000_003;
@@ -68,6 +68,68 @@ fn grown_lists_keep_each_claim_once() {
         assert_eq!(
             (status, stdout.trim()),
             (Some(0), expected(1).to_string().as_str()),
+            "{target}: {stderr}"
+        );
+    }
+}
+
+const STRINGS: &str = r#"
+    import std {Succ}
+
+    word : Nat -> Str
+    word(at) -> "w${at % 97}"
+
+    appended : (Nat, Nat, List(Str)) -> List(Str)
+    appended(0, _, words) -> words
+    appended(Succ(left), at, words) -> appended(left, at + 1, words.append(word(at)))
+
+    pushed : (Nat, Nat, List(Str)) -> List(Str)
+    pushed(0, _, words) -> words
+    pushed(Succ(left), at, words) -> pushed(left, at + 3, [word(at), *words])
+
+    weight : List(Str) -> Nat
+    weight(words) -> words.fold(0, |sum, each| (sum * 31 + each.len() + each.to_utf8().first().ok_or(0).to_nat()) % 1000003)
+
+    rounds : (Nat, Nat) -> Nat
+    rounds(0, sum) -> sum
+    rounds(Succ(left), sum) -> (
+      grown = appended(40, left, [])
+      fronted = pushed(40, left, [])
+      joined = fronted.concat(grown)
+      known = ["a", "bb", "ccc"].concat(grown).concat(["dddd"])
+      turned = joined.reverse()
+      changed = grown.put(3, word(left + 5))
+      regrown = grown.take(10).append("x")
+      rounds(left, (sum + weight(joined) + weight(known) + weight(turned) + weight(changed) + weight(regrown)) % 1000003)
+    )
+
+    main!(host) -> (
+      host.println!(rounds(120 + host.args.len(), 0).to_str())
+      host.exit!(0)
+    )
+"#;
+
+/// A list of strings holds a claim to each string's buffer, and a string's
+/// own buffer holds none, so the two have different headers. Each is grown
+/// at either end, joined, joined to a list in the image, turned round,
+/// written over and cut, and every target prints what the interpreter does.
+#[test]
+fn lists_of_strings_keep_each_claim_once() {
+    let package = Package::new("grown-strings", STRINGS);
+    let Exited {
+        status,
+        written: expected,
+    } = run_file(&package.entry(), &[]);
+    assert_eq!((status, expected.trim()), (0, "13212"));
+    for target in MACHINES {
+        let Ran {
+            status,
+            stdout,
+            stderr,
+        } = faun(&["run", "--target", target], &package.entry(), &[], b"");
+        assert_eq!(
+            (status, stdout),
+            (Some(0), expected.clone()),
             "{target}: {stderr}"
         );
     }

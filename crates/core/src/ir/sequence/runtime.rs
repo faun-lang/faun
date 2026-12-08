@@ -2,8 +2,8 @@ use crate::ir::natural::WordAccess;
 
 use super::{
     A, Binary, BufferMove, BufferSlice, Builder, CAPACITY, Claims, Copies, DESCRIPTOR, DataId,
-    ELEMENTS, FunctionId, HIGH, LOW, NATURAL, Offset, Packed, Placed, Program, Relation, STRIDE,
-    ValueId, W, Width, byte_offset, minimum_capacity, number,
+    FunctionId, HIGH, Header, LOW, NATURAL, Offset, Packed, Placed, Program, Relation, ValueId, W,
+    Width, byte_offset, minimum_capacity, number,
 };
 
 #[derive(Clone, Copy)]
@@ -17,7 +17,7 @@ pub(super) struct Runtime {
     pub(super) moving: FunctionId,
     /// `seq.give(object, descriptor, from, to)`.
     pub(super) giving: FunctionId,
-    /// `seq.claim(dest, count, stride, descriptor)`.
+    /// `seq.claim(dest, count, descriptor)`.
     pub(super) claiming: FunctionId,
     /// `seq.carry(buffer, start, dest, count)`.
     pub(super) carrying: FunctionId,
@@ -32,9 +32,15 @@ pub(super) struct ElementLayout<'a> {
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::ir) struct StoredLayout {
-    pub(in crate::ir) stride: ValueId,
-    pub(in crate::ir) descriptor: ValueId,
+struct StoredLayout {
+    stride: ValueId,
+    descriptor: ValueId,
+}
+
+struct Described {
+    stride: ValueId,
+    /// Where the descriptor lists the claims an element holds.
+    claims: ValueId,
 }
 
 pub(super) struct Destination {
@@ -151,7 +157,8 @@ impl Runtime {
         let least = number(b, minimum_capacity(element.size));
         let capacity = greater(b, doubled, least);
         let word_bytes = u64::from(self.word_bits() / 8);
-        let bytes = buffer_bytes(b, capacity, stride, word_bytes);
+        let header = Header::of(element);
+        let bytes = buffer_bytes(b, capacity, stride, header, word_bytes);
         let (fresh, capacity) = if let Some(small) = self.small
             && description.is_none()
             && matches!(element.size, 1 | 2 | 4 | 8)
@@ -162,9 +169,10 @@ impl Runtime {
         } else {
             (b.call_one(self.allocate, &[bytes]), capacity)
         };
-        b.store(Width::Word, fresh, Offset::Words(CAPACITY), capacity);
-        b.store(Width::Word, fresh, Offset::Words(STRIDE), stride);
-        b.store(Width::Word, fresh, Offset::Words(DESCRIPTOR), descriptor);
+        header.store_capacity(b, fresh, capacity, self.word_bits());
+        if description.is_some() {
+            b.store(Width::Word, fresh, Offset::Words(DESCRIPTOR), descriptor);
+        }
         Destination {
             fresh,
             capacity,
@@ -211,8 +219,9 @@ impl Runtime {
             b.store(Width::Word, fresh, Offset::Words(LOW), first);
             b.store(Width::Word, fresh, Offset::Words(HIGH), high);
         }
-        let from = element_at(b, object, stride, start, self.word_bits());
-        let to = element_at(b, fresh, stride, at, self.word_bits());
+        let header = Header::of(layout.element);
+        let from = element_at(b, object, header, stride, start, self.word_bits());
+        let to = element_at(b, fresh, header, stride, at, self.word_bits());
         let bytes = b.binary(Binary::Mul, len, stride);
         b.call(self.moving, &[from, to, bytes]);
         if layout.descriptor.is_some() {
@@ -328,11 +337,12 @@ pub(super) fn in_place(
 pub(super) fn element_at(
     b: &mut Builder<'_>,
     object: ValueId,
+    header: Header,
     stride: ValueId,
     index: ValueId,
     word_bits: u16,
 ) -> ValueId {
-    let header = number(b, ELEMENTS * u64::from(word_bits / 8));
+    let header = number(b, header.words() * u64::from(word_bits / 8));
     let skipped = b.binary(Binary::Mul, index, stride);
     let bytes = b.binary(Binary::Add, header, skipped);
     byte_offset(b, object, bytes)
@@ -347,7 +357,7 @@ const SCALAR_BUFFERS: u64 = 3;
 /// zero makes a slot available. Every other count has its normal ownership
 /// meaning, including in-place writes when only one sequence holds the slot.
 pub(super) fn scalar_workspace(p: &mut Program, heap: FunctionId) -> FunctionId {
-    let slot_bytes = ELEMENTS * 8 + SMALL_BYTES;
+    let slot_bytes = Header::Scalar.words() * 8 + SMALL_BYTES;
     let data = p.global(&vec![
         0;
         usize::try_from(slot_bytes * SCALAR_BUFFERS)
@@ -381,7 +391,7 @@ pub(super) fn scalar_workspace(p: &mut Program, heap: FunctionId) -> FunctionId 
 /// Two independent read destinations let a stream retain a tail from the
 /// preceding read. The kernel supplies their zeroed headers and payloads.
 pub(in crate::ir) fn input_storage(p: &mut Program, capacity: u64) -> DataId {
-    let bytes = (ELEMENTS * 8 + capacity).next_multiple_of(8);
+    let bytes = (Header::Scalar.words() * 8 + capacity).next_multiple_of(8);
     p.global(&vec![
         0;
         usize::try_from(2 * bytes).expect("bounded input size")
@@ -397,19 +407,13 @@ pub(in crate::ir) fn acquire_input(
     fresh: impl FnOnce(&mut Builder) -> ValueId,
 ) -> ValueId {
     let first = b.address_of(storage);
-    let offset = number(b, (ELEMENTS * 8 + limit).next_multiple_of(8));
+    let offset = number(b, (Header::Scalar.words() * 8 + limit).next_multiple_of(8));
     let second = byte_offset(b, first, offset);
-    // A reused slot must start with no owned elements or descriptor.
     let object = |b: &mut Builder, at: ValueId| {
         let one = number(b, 1);
-        let none = number(b, 0);
         let capacity = number(b, limit);
         b.store(Width::Word, at, Offset::Words(1), one);
         b.store(Width::Word, at, Offset::Words(CAPACITY), capacity);
-        b.store(Width::Word, at, Offset::Words(LOW), capacity);
-        b.store(Width::Word, at, Offset::Words(HIGH), none);
-        b.store(Width::Word, at, Offset::Words(STRIDE), one);
-        b.store(Width::Word, at, Offset::Words(DESCRIPTOR), none);
         b.yield_(&[at]);
     };
     let zero = number(b, 0);
@@ -442,31 +446,40 @@ fn allocated_stride(b: &mut Builder<'_>, stride: ValueId) -> ValueId {
     b.binary(Binary::Add, stride, none)
 }
 
-fn buffer_bytes(b: &mut Builder, capacity: ValueId, stride: ValueId, word_bytes: u64) -> ValueId {
+/// The words of a block the allocator counts itself.
+const BLOCK_WORDS: u64 = 3;
+
+/// The bytes a buffer asks the allocator for: its elements, and what its
+/// header has beyond the allocator's own words.
+fn buffer_bytes(
+    b: &mut Builder,
+    capacity: ValueId,
+    stride: ValueId,
+    header: Header,
+    word_bytes: u64,
+) -> ValueId {
     let each = allocated_stride(b, stride);
     let elements = b.binary(Binary::Mul, capacity, each);
-    let fixed = number(b, (ELEMENTS - 3) * word_bytes);
+    let fixed = (header.words() - BLOCK_WORDS) * word_bytes;
+    if fixed == 0 {
+        return elements;
+    }
+    let fixed = number(b, fixed);
     b.binary(Binary::Add, elements, fixed)
 }
 
-/// Allocate a buffer with room for `capacity` elements one `stride` apart,
-/// described by `descriptor`, holding none of them yet and claims for none.
-/// `allocate` takes the bytes after the header's third word.
+/// Allocate a buffer with room for `capacity` scalars one `stride` apart,
+/// holding none of them yet.
 pub(in crate::ir) fn allocate(
     b: &mut Builder<'_>,
     allocate: FunctionId,
-    StoredLayout { stride, descriptor }: StoredLayout,
+    stride: ValueId,
     capacity: ValueId,
     word_bytes: u64,
 ) -> ValueId {
-    let bytes = buffer_bytes(b, capacity, stride, word_bytes);
+    let bytes = buffer_bytes(b, capacity, stride, Header::Scalar, word_bytes);
     let object = b.call_one(allocate, &[bytes]);
-    let none = number(b, 0);
     b.store(Width::Word, object, Offset::Words(CAPACITY), capacity);
-    b.store(Width::Word, object, Offset::Words(LOW), capacity);
-    b.store(Width::Word, object, Offset::Words(HIGH), none);
-    b.store(Width::Word, object, Offset::Words(STRIDE), stride);
-    b.store(Width::Word, object, Offset::Words(DESCRIPTOR), descriptor);
     object
 }
 
@@ -534,8 +547,9 @@ pub(super) fn define_release(program: &mut Program, runtime: Runtime) {
         let one = number(b, 1);
         let last = b.compare(Relation::Equal, refs, one);
         b.when(last, |b| {
-            let descriptor = b.load(Width::Word, object, Offset::Words(DESCRIPTOR));
-            b.when(descriptor, |b| {
+            let described = Header::is_described(b, object, runtime.word_bits());
+            b.when(described, |b| {
+                let descriptor = b.load(Width::Word, object, Offset::Words(DESCRIPTOR));
                 let low = b.load(Width::Word, object, Offset::Words(LOW));
                 let high = b.load(Width::Word, object, Offset::Words(HIGH));
                 runtime.release_elements(b, object, descriptor, Span::new(low, high));
@@ -609,9 +623,9 @@ fn static_layout(
 pub(super) fn define_copies(program: &mut Program, runtime: Runtime, reversed: &[u64]) -> Copies {
     let copy = program.declare("seq.copy", &[A, A, W, A], &[]);
     define_copy(program, copy, runtime);
-    let copy_reversed = program.declare("seq.copy_reversed", &[A, A, W, A], &[]);
+    let copy_reversed = program.declare("seq.copy_reversed", &[A, A, W, W], &[]);
     define_copy_reversed(program, copy_reversed, runtime, reversed);
-    let reverse = program.declare("seq.reverse", &[A, W, A], &[]);
+    let reverse = program.declare("seq.reverse", &[A, W, W], &[]);
     define_reverse(program, reverse, runtime.word_bits());
     Copies {
         copy,
@@ -684,7 +698,7 @@ pub(super) fn define_after(
         let end = b.binary(Binary::Add, start, len);
         let past = b.binary(Binary::Add, end, count);
         b.exit_if(alone, |b| {
-            let capacity = b.load(Width::Word, object, Offset::Words(CAPACITY));
+            let capacity = Header::of(layout.element).capacity(b, object, runtime.word_bits());
             let short = b.compare(Relation::Less, capacity, past);
             b.exit_unless(short, |b| {
                 if layout.descriptor.is_some() {
@@ -721,7 +735,8 @@ pub(super) fn define_own(
                 |b| b.yield_(&[object, start]),
                 |b| {
                     let fresh = b.call_one(grow, &[object, start, len, len]);
-                    let capacity = b.load(Width::Word, fresh, Offset::Words(CAPACITY));
+                    let capacity =
+                        Header::of(layout.element).capacity(b, fresh, runtime.word_bits());
                     let first = b.binary(Binary::Sub, capacity, len);
                     b.yield_(&[fresh, first]);
                 },
@@ -738,38 +753,29 @@ pub(super) fn define_own(
     });
 }
 
-/// `seq.copy(source, dest, count, like)`: copy `count` elements of `like`'s
-/// layout, taking another claim to what each holds. A layout of scalars is
-/// a copy of bytes and nothing else.
+/// `seq.copy(source, dest, count, like)`: copy `count` elements of the
+/// layout `like`, a buffer naming a descriptor, holds, taking another claim
+/// to what each holds.
 fn define_copy(program: &mut Program, id: FunctionId, runtime: Runtime) {
     program.define(id, |b, args| {
         let (source, dest, count, like) = (args[0], args[1], args[2], args[3]);
-        let stride = b.load(Width::Word, like, Offset::Words(STRIDE));
         let described = b.load(Width::Word, like, Offset::Words(DESCRIPTOR));
+        let described = b.convert(A, described);
+        let stride = b.load(Width::Word, described, Offset::Words(0));
         let bytes = b.binary(Binary::Mul, count, stride);
         b.call(runtime.moving, &[source, dest, bytes]);
-        claim_run(
-            b,
-            runtime,
-            dest,
-            count,
-            StoredLayout {
-                stride,
-                descriptor: described,
-            },
-        );
+        let described = b.convert(W, described);
+        b.call(runtime.claiming, &[dest, count, described]);
         b.ret(&[]);
     });
 }
 
-/// `seq.copy_reversed(last, dest, count, like)`: copy `count` elements
-/// ending with the one at `last`, last first, taking another claim to what
-/// each holds.
+/// `seq.copy_reversed(last, dest, count, stride)`: copy `count` elements
+/// `stride` bytes apart ending with the one at `last`, last first. No claim
+/// is taken.
 fn define_copy_reversed(program: &mut Program, id: FunctionId, runtime: Runtime, strides: &[u64]) {
     program.define(id, |b, args| {
-        let (last, dest, count, like) = (args[0], args[1], args[2], args[3]);
-        let stride = b.load(Width::Word, like, Offset::Words(STRIDE));
-        let described = b.load(Width::Word, like, Offset::Words(DESCRIPTOR));
+        let (last, dest, count, stride) = (args[0], args[1], args[2], args[3]);
         let zero = number(b, 0);
         b.loop_(&[zero], &[], |b, state| {
             let at = state[0];
@@ -794,22 +800,12 @@ fn define_copy_reversed(program: &mut Program, id: FunctionId, runtime: Runtime,
             let next = b.binary(Binary::Add, at, one);
             b.continue_(&[next]);
         });
-        claim_run(
-            b,
-            runtime,
-            dest,
-            count,
-            StoredLayout {
-                stride,
-                descriptor: described,
-            },
-        );
         b.ret(&[]);
     });
 }
 
-/// `seq.reverse(first, count, like)`: turn round, where they lie, the
-/// `count` elements of `like`'s layout from `first`: the first and last
+/// `seq.reverse(first, count, stride)`: turn round, where they lie, the
+/// `count` elements `stride` bytes apart from `first`: the first and last
 /// exchanged, then the second and the one before the last, until they meet.
 /// Nothing is claimed or given up, since every element is still held once.
 /// One element of `stride` bytes moved from `read` to `write`: an element
@@ -878,8 +874,7 @@ fn each(b: &mut Builder<'_>, runtime: Runtime, copy: ElementCopy, widths: &[Chun
 fn define_reverse(program: &mut Program, id: FunctionId, word_bits: u16) {
     let word = u64::from(word_bits / 8);
     program.define(id, |b, args| {
-        let (first, count, like) = (args[0], args[1], args[2]);
-        let stride = b.load(Width::Word, like, Offset::Words(STRIDE));
+        let (first, count, stride) = (args[0], args[1], args[2]);
         let zero = number(b, 0);
         let empty = b.compare(Relation::Equal, count, zero);
         b.exit_if(empty, |b| b.ret(&[]));
@@ -937,25 +932,6 @@ fn exchange(
         let step = number(b, step);
         let next = b.binary(Binary::Add, at, step);
         b.continue_(&[next]);
-    });
-}
-
-/// Take another claim to what each of `count` elements from `dest` holds,
-/// as `described` lists, where it lists anything.
-fn claim_run(
-    b: &mut Builder<'_>,
-    runtime: Runtime,
-    dest: ValueId,
-    count: ValueId,
-    StoredLayout {
-        stride,
-        descriptor: described,
-    }: StoredLayout,
-) {
-    let zero = number(b, 0);
-    let none = b.compare(Relation::Equal, described, zero);
-    b.unless(none, |b| {
-        b.call(runtime.claiming, &[dest, count, stride, described]);
     });
 }
 
@@ -1037,34 +1013,45 @@ fn each_element(
     });
 }
 
+/// What the descriptor a buffer names, a word, says: how far apart its
+/// elements lie, and after that where each claim an element holds lies.
+fn described(b: &mut Builder<'_>, descriptor: ValueId, word_bits: u16) -> Described {
+    let at = b.convert(A, descriptor);
+    let stride = b.load(Width::Word, at, Offset::Words(0));
+    let word = number(b, u64::from(word_bits / 8));
+    Described {
+        stride,
+        claims: byte_offset(b, at, word),
+    }
+}
+
 /// The release routine requires a nonzero descriptor.
 pub(super) fn define_claims(program: &mut Program, runtime: Runtime) {
     let word_bits = runtime.word_bits();
     program.define(runtime.giving, |b, args| {
         let (object, descriptor, from, to) = (args[0], args[1], args[2], args[3]);
-        let descriptor = b.convert(A, descriptor);
-        let stride = b.load(Width::Word, object, Offset::Words(STRIDE));
+        let Described { stride, claims } = described(b, descriptor, word_bits);
         each_claim(
             b,
             runtime.claims,
             ClaimAction::Release,
-            descriptor,
+            claims,
             Span::new(from, to),
-            &|b, at| element_at(b, object, stride, at, word_bits),
+            &|b, at| element_at(b, object, Header::Described, stride, at, word_bits),
         );
         b.ret(&[]);
     });
     define_carry(program, runtime);
     define_stale(program, runtime);
     program.define(runtime.claiming, |b, args| {
-        let (dest, count, stride, descriptor) = (args[0], args[1], args[2], args[3]);
-        let descriptor = b.convert(A, descriptor);
+        let (dest, count, descriptor) = (args[0], args[1], args[2]);
+        let Described { stride, claims } = described(b, descriptor, word_bits);
         let zero = number(b, 0);
         each_claim(
             b,
             runtime.claims,
             ClaimAction::Retain,
-            descriptor,
+            claims,
             Span::new(zero, count),
             &|b, at| {
                 let distance = b.binary(Binary::Mul, at, stride);
@@ -1103,11 +1090,12 @@ fn define_carry(program: &mut Program, runtime: Runtime) {
             });
             b.yield_(&[]);
         });
-        let layout = StoredLayout {
-            stride: b.load(Width::Word, buffer, Offset::Words(STRIDE)),
-            descriptor: b.load(Width::Word, buffer, Offset::Words(DESCRIPTOR)),
-        };
-        claim_run(b, runtime, dest, count, layout);
+        // A buffer laid out in the image names no descriptor, and what its
+        // elements hold is never freed.
+        let descriptor = b.load(Width::Word, buffer, Offset::Words(DESCRIPTOR));
+        b.when(descriptor, |b| {
+            b.call(runtime.claiming, &[dest, count, descriptor]);
+        });
         b.ret(&[]);
     });
 }

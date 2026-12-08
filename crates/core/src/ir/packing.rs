@@ -266,6 +266,16 @@ impl Packed {
         Some(bytes)
     }
 
+    /// What a buffer of these elements names: how far apart they lie, then
+    /// their descriptor.
+    pub(super) fn buffer_descriptor(&self, word_bits: u16) -> Option<Vec<u8>> {
+        let described = self.descriptor(word_bits)?;
+        let word = usize::from(word_bits / 8);
+        let mut bytes = self.size.to_le_bytes()[..word].to_vec();
+        bytes.extend(described);
+        Some(bytes)
+    }
+
     /// Values follow the original leaf order.
     pub(super) fn lay(&self, values: &[u64], word_bits: u16) -> Vec<u8> {
         let mut laid = vec![0; usize::try_from(self.size).expect("a size fits the host")];

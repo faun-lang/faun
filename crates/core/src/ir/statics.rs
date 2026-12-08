@@ -343,9 +343,11 @@ impl Laying<'_> {
     /// How many bytes `known` takes, rounded to a word.
     fn size(&self, known: &Known) -> u64 {
         let packed = &self.packed[known.shape.index()];
-        let laid = match known.tag {
-            Some(_) => self.header.fields() + packed.size,
-            None => super::sequence::ELEMENTS * self.word + u64::from(known.count) * packed.size,
+        let laid = if known.tag.is_some() {
+            self.header.fields() + packed.size
+        } else {
+            let header = super::sequence::Header::of(packed).words();
+            header * self.word + u64::from(known.count) * packed.size
         };
         laid.next_multiple_of(self.word)
     }
@@ -367,19 +369,15 @@ impl Laying<'_> {
 
     /// Lay `known` out at `at`, each object it names where `offsets` says.
     fn object(&mut self, known: &Known, at: u64, offsets: &HashMap<KnownId, u64>) {
-        let immortal = u64::MAX >> (64 - self.word_bits);
         let all = self.packed;
         let packed = &all[known.shape.index()];
         let (payload, stride) = if let Some(tag) = known.tag {
             self.cell_header(at, tag);
             (at + self.header.fields(), 0)
         } else {
-            let count = u64::from(known.count);
-            // A buffer held in the image names no descriptor: nothing reads
-            // one from a buffer nothing else holds alone, and a copy takes
-            // its elements' from their shape.
-            self.words(at, &[0, immortal, count, 0, count, packed.size, 0]);
-            (at + super::sequence::ELEMENTS * self.word, packed.size)
+            let header = super::sequence::Header::of(packed);
+            self.words(at, &header.known(u64::from(known.count), self.word_bits));
+            (at + header.words() * self.word, packed.size)
         };
         let source = self.source;
         let classes = source.shaped(known.shape);
