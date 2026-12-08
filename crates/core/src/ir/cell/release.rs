@@ -3,9 +3,9 @@
 //!
 //! A routine reads a cell's count, and where its claim is the last it gives
 //! up what the cell's fields hold, at places known for the cell's shape,
-//! and the block. The last cell field goes after the block, as the
-//! routine's last call, so a target that jumps to a last call recurses
-//! down that field in no stack. It reads the tag, and the variant, only to choose among
+//! and the block. Where claims are counted in place, the last cell field
+//! goes after the block, as the routine's last call, so a target that
+//! jumps to a last call recurses down that field in no stack. It reads the tag, and the variant, only to choose among
 //! the shapes of its family: the shapes holding no claim first, as the
 //! cells most often given up, then each set of shapes holding claims in
 //! the same leaves. A family whose cells hold no claim has no routine.
@@ -240,7 +240,7 @@ struct Release<'a> {
 
 impl Release<'_> {
     fn define(&self, b: &mut Builder<'_>, object: ValueId, cases: &Cases) {
-        let mut arms: Vec<(&[Which], &[HeldLeaf])> = Vec::new();
+        let mut arms: Vec<Arm> = Vec::new();
         if !cases.plain.is_empty() {
             arms.push((&cases.plain, &[]));
         }
@@ -248,7 +248,7 @@ impl Release<'_> {
         let refs = b.load(Width::Word, object, Offset::Words(1));
         let one = number(b, 1);
         let last = b.compare(Relation::Equal, refs, one);
-        b.exit_if(last, |b| {
+        let choose = |b: &mut Builder<'_>| {
             let header = self.cells.header;
             let varies = arms
                 .iter()
@@ -259,34 +259,78 @@ impl Release<'_> {
                 tag: (arms.len() > 1).then(|| header.tag(b, object)),
                 variant: varies.then(|| header.variant(b, object)),
             };
-            self.choose(b, read, &arms);
-        });
+            match self.ending() {
+                Ending::Return => self.choose_and_return(b, read, &arms),
+                Ending::Join => self.choose(b, read, &arms),
+            }
+        };
+        match self.ending() {
+            Ending::Return => b.exit_if(last, choose),
+            Ending::Join => b.when(last, choose),
+        }
         b.call(self.claims.naturals, &[object]);
         b.ret(&[]);
     }
 
+    /// A target counting claims by calls is short of room for code, so
+    /// each case joins the others to free the block once.
+    const fn ending(&self) -> Ending {
+        if self.claims.counting.is_some() {
+            Ending::Return
+        } else {
+            Ending::Join
+        }
+    }
+
     /// Give up what the cell holds as the first of `arms` it is says, and
     /// return. It is one of them, so the last is not tested.
-    fn choose(&self, b: &mut Builder<'_>, read: Read, arms: &[(&[Which], &[HeldLeaf])]) {
+    fn choose_and_return(&self, b: &mut Builder<'_>, read: Read, arms: &[Arm]) {
         let (&(_, leaves), tested) = arms.split_last().expect("a family has a shape");
         for &(which, leaves) in tested {
             let is = read.is_one_of(b, which);
-            b.exit_if(is, |b| self.give_up(b, read.object, leaves));
+            b.exit_if(is, |b| self.give_up_and_return(b, read.object, leaves));
         }
-        self.give_up(b, read.object, leaves);
+        self.give_up_and_return(b, read.object, leaves);
+    }
+
+    /// The same, joining the cases where they end.
+    fn choose(&self, b: &mut Builder<'_>, read: Read, arms: &[Arm]) {
+        let Some((&(which, leaves), rest)) = arms.split_first() else {
+            return;
+        };
+        if rest.is_empty() {
+            self.give_up(b, read.object, leaves);
+            return;
+        }
+        let is = read.is_one_of(b, which);
+        b.if_(
+            is,
+            &[],
+            |b| {
+                self.give_up(b, read.object, leaves);
+                b.yield_(&[]);
+            },
+            |b| {
+                self.choose(b, read, rest);
+                b.yield_(&[]);
+            },
+        );
+    }
+
+    fn give_up(&self, b: &mut Builder<'_>, object: ValueId, leaves: &[HeldLeaf]) {
+        for leaf in leaves {
+            let value = self.load(b, object, leaf);
+            self.claims_of(leaf).release(b, leaf.kind, value);
+        }
     }
 
     /// Give up what the cell's `leaves` hold, then its block, and return.
     /// The last cell leaf is given up after the block, as the routine's
     /// last call.
-    fn give_up(&self, b: &mut Builder<'_>, object: ValueId, leaves: &[HeldLeaf]) {
+    fn give_up_and_return(&self, b: &mut Builder<'_>, object: ValueId, leaves: &[HeldLeaf]) {
         let values: Vec<ValueId> = leaves
             .iter()
-            .map(|leaf| {
-                let at = self.cells.header.fields() + leaf.offset;
-                let at = Offset::Bytes(i32::try_from(at).expect("checked object layout"));
-                b.load(Width::Word, object, at)
-            })
+            .map(|leaf| self.load(b, object, leaf))
             .collect();
         let tail = leaves.iter().rposition(|leaf| leaf.kind == CELL);
         for (at, (leaf, &value)) in leaves.iter().zip(&values).enumerate() {
@@ -309,6 +353,12 @@ impl Release<'_> {
         }
     }
 
+    fn load(&self, b: &mut Builder<'_>, object: ValueId, leaf: &HeldLeaf) -> ValueId {
+        let at = self.cells.header.fields() + leaf.offset;
+        let at = Offset::Bytes(i32::try_from(at).expect("checked object layout"));
+        b.load(Width::Word, object, at)
+    }
+
     /// What gives up the claim `leaf` holds.
     fn claims_of(&self, leaf: &HeldLeaf) -> Claims {
         Claims {
@@ -318,6 +368,18 @@ impl Release<'_> {
             ..self.claims
         }
     }
+}
+
+/// The shapes of a case and the leaves their cells hold claims in.
+type Arm<'a> = (&'a [Which], &'a [HeldLeaf]);
+
+/// How a case of a release routine ends.
+#[derive(Clone, Copy)]
+enum Ending {
+    /// It frees the block and returns, its last cell leaf given up last.
+    Return,
+    /// It joins the other cases, which then free the block.
+    Join,
 }
 
 /// What the release routine read of a cell to choose its case.
