@@ -10,7 +10,7 @@ use super::legalize::{immortal, packed};
 use super::ownership::{self, Liveness, managed};
 use super::region::{Candidates, Plan};
 use super::rewrite::{Declarations, Rebuild, skeleton};
-use super::{Class, Exit, FunctionId, Op, Program, RegionId, Terminator, ValueId};
+use super::{Binary, Class, Exit, FunctionId, Op, Program, RegionId, Terminator, ValueId};
 
 /// Make ownership transfers explicit before legalizing managed values.
 #[must_use]
@@ -634,8 +634,7 @@ impl super::rewrite::Pass for Elide {
     }
 }
 
-fn binary_bits(op: super::Binary, l: Option<u32>, r: Option<u32>) -> Option<u32> {
-    use super::Binary;
+fn binary_bits(op: Binary, l: Option<u32>, r: Option<u32>) -> Option<u32> {
     match op {
         Binary::Add => l.zip(r).map(|(l, r)| l.max(r) + 1),
         Binary::Mul => l.zip(r).map(|(l, r)| l + r),
@@ -671,35 +670,67 @@ fn yielded_bits(
 
 /// The inferred widths identify values that always fit as immediates.
 fn natural_bits(source: &Program) -> Vec<Option<u32>> {
+    let nonzero = nonzero(source);
     let mut bits: Vec<Option<u32>> = vec![None; source.values_count()];
     for function in source.functions() {
         if let Some(body) = function.body() {
-            region_bits(source, body, &mut bits);
+            region_bits(source, body, &nonzero, &mut bits);
         }
     }
     bits
 }
 
-fn region_bits(source: &Program, region: RegionId, bits: &mut Vec<Option<u32>>) {
-    for (op, results) in source.walk(region) {
-        let of = |bits: &Vec<Option<u32>>, value: ValueId| -> Option<u32> {
-            match source.class(value) {
-                Class::Natural => bits[value.index()],
-                class => class.width().map(u32::from),
-            }
+fn value_bits(source: &Program, bits: &[Option<u32>], value: ValueId) -> Option<u32> {
+    match source.class(value) {
+        Class::Natural => bits[value.index()],
+        class => class.width().map(u32::from),
+    }
+}
+
+/// The values no run makes zero: a constant above zero, one whose class
+/// starts above zero, and one converted from either.
+fn nonzero(source: &Program) -> Vec<bool> {
+    let above_zero =
+        |value: ValueId| matches!(source.class(value), Class::Bounded(bounds) if bounds.low > 0);
+    let mut nonzero: Vec<bool> = (0..source.values_count())
+        .map(|at| above_zero(ValueId::at(at)))
+        .collect();
+    let bodies = source.functions().iter().filter_map(super::Function::body);
+    for (op, results) in bodies.flat_map(|body| source.walk_within(body)) {
+        let made = match *op {
+            Op::Constant { value } => value > 0,
+            Op::Convert { value } => nonzero[value.index()],
+            _ => false,
         };
+        for &result in results {
+            nonzero[result.index()] |= made;
+        }
+    }
+    nonzero
+}
+
+fn region_bits(source: &Program, region: RegionId, nonzero: &[bool], bits: &mut Vec<Option<u32>>) {
+    for (op, results) in source.walk(region) {
         let width = match *op {
             Op::Constant { value } => Some(u64::BITS - value.leading_zeros()),
-            Op::Convert { value } => of(bits, value),
+            Op::Convert { value } => value_bits(source, bits, value),
             Op::Count { count, .. } => Some(u16::BITS - count.bits.leading_zeros()),
-            Op::Binary { op, left, right } => binary_bits(op, of(bits, left), of(bits, right)),
+            Op::Binary { op, left, right } => {
+                // A remainder by zero is the dividend, however narrow the divisor.
+                let divisor = if op == Binary::Mod && !nonzero[right.index()] {
+                    None
+                } else {
+                    value_bits(source, bits, right)
+                };
+                binary_bits(op, value_bits(source, bits, left), divisor)
+            }
             Op::If {
                 then_region,
                 else_region,
                 ..
             } => {
-                region_bits(source, then_region, bits);
-                region_bits(source, else_region, bits);
+                region_bits(source, then_region, nonzero, bits);
+                region_bits(source, else_region, nonzero, bits);
                 for (at, &result) in results.iter().enumerate() {
                     bits[result.index()] = yielded_bits(source, then_region, bits, at)
                         .zip(yielded_bits(source, else_region, bits, at))
@@ -708,7 +739,7 @@ fn region_bits(source: &Program, region: RegionId, bits: &mut Vec<Option<u32>>) 
                 continue;
             }
             Op::Loop { body, .. } => {
-                region_bits(source, body, bits);
+                region_bits(source, body, nonzero, bits);
                 None
             }
             _ => None,
