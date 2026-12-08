@@ -2981,6 +2981,10 @@
         },
         {
           "type": "SYMBOL",
+          "name": "_splice_content"
+        },
+        {
+          "type": "SYMBOL",
           "name": "_expression"
         },
         {
@@ -3108,6 +3112,10 @@
     {
       "type": "SYMBOL",
       "name": "_unfinished_choice"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_splice_content"
     }
   ],
   "inline": [],
