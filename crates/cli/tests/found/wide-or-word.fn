@@ -1,0 +1,13 @@
+# A number wider than a 32-bit word joined to a machine word: before #327
+# wasm32 and the 6502 kept only the word's bits.
+package {}
+
+import std.host {Host}
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  length = List.range(n).len()
+  host.println!("${6870046360 | length} ${6870046360 + length} ${6870046360 ^ length}")
+  host.exit!(0)
+)

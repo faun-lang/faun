@@ -8,3 +8,6 @@ target/
 # Each `just eval` writes a report here, in the main checkout.
 ratchet/reports/
 __pycache__/
+
+# What `just fuzz` found, unless `--findings` says where.
+fuzz-findings/

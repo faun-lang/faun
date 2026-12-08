@@ -1,0 +1,20 @@
+# A `Nat` wider than a word in a declared type whose other variant is a
+# list: wasm32 and the 6502 clamped it to a word, or refused the constant
+# (#341).
+package {}
+
+import std.host {Host}
+
+Held : [Listed(List(U16)), Counted(Nat)].(
+  to_str : Held -> Str
+)
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  constant = List.repeat(Listed([]), n).get(0).ok_or(Counted(8589934591))
+  computed = List.repeat(Listed([]), n).get(0).ok_or(Counted(8589934591 + n))
+  chosen = if n > 0 then Listed([]) else Counted(8589934591)
+  host.println!("${constant} ${computed} ${chosen}")
+  host.exit!(0)
+)
