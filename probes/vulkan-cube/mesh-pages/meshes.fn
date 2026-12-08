@@ -1,0 +1,43 @@
+package {}
+
+Mesh = {vertices: List((Nat, Nat)), indices: List(Nat)}
+
+quad(x, w) -> {vertices: [(x,45), (x + w,45), (x + w,86), (x,86)], indices: [0,1,2,0,2,3]}
+
+diamond : Mesh
+diamond = {vertices: [(64,37), (77,64), (64,91), (51,64)], indices: [0,1,2,0,2,3]}
+
+square : Mesh
+square = {
+  vertices: List.range(9).map(|i| (43 + i % 3 * 21, 32 + i / 3 * 32)),
+  indices: List.range(4).flat_map(|i| face(i + i / 2))
+}
+face(i) -> [i, i + 1, i + 4, i, i + 4, i + 3]
+
+word(n) -> (
+  (a, b, c, d) = U32.wrap(n).le_bytes()
+  [a,b,c,d]
+)
+half(n) -> (
+  (a, b) = U16.wrap(n).le_bytes()
+  [a,b]
+)
+vertex_bytes((x, y)) -> word(x).concat(word(y))
+mesh_bytes(mesh) -> (
+  header = [U8.wrap(mesh.vertices.len()), U8.wrap(mesh.indices.len())]
+  header.concat(mesh.vertices.flat_map(vertex_bytes)).concat(mesh.indices.flat_map(half))
+)
+packet = ['N','G','M','1', *[quad(8,27), diamond, quad(93,27), square].flat_map(mesh_bytes)]
+
+main!(host) -> (
+  sent = host.stdout.write_all!(packet)
+  finish!(host, sent)
+)
+finish!(host, Ok(_)) -> host.exit!(0)
+finish!(host, Err(_)) -> host.exit!(1)
+
+expect diamond.vertices.len() == 4
+expect square.vertices.len() == 9
+expect square.indices.len() == 24
+expect square.indices.all(|i| i < square.vertices.len())
+expect packet.len() == 264
