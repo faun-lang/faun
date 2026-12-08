@@ -204,6 +204,17 @@ fn byte_arm_result_in_pair_read_in_full() {
     assert_eq!(shared::status(&program), 1);
 }
 
+/// Choices, which preparation writes as short branches.
+#[test]
+fn runs_select_programs() {
+    for (name, program, status) in faun_core::programs::selects::narrow() {
+        let refused = TARGET.accepts(&program).unwrap_err();
+        assert!(refused.contains("chooses by a branch"), "{refused}");
+        let prepared = TARGET.prepare(&program).expect("a program that chooses");
+        assert_eq!(shared::execute(&prepared).0, i32::from(status), "{name}");
+    }
+}
+
 #[test]
 fn rejects_frame_slots() {
     let refused = TARGET

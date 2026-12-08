@@ -22,6 +22,9 @@ use crate::registers::{BlockId, InstId, OperandSpec, Rounds, Terminator, VReg};
 pub enum Opcode<X> {
     Constant,
     DataAddress,
+    /// Its second operand where its first is one, and its third where it is
+    /// zero.
+    Select,
     /// The address of a frame slot, whose offset in the function's locals
     /// its immediate gives in bytes.
     FrameAddress,

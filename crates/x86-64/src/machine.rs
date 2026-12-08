@@ -444,6 +444,12 @@ pub enum Inst {
         condition: Condition,
         dst: Reg,
     },
+    /// `cmov`: `src` into `dst` where `condition` holds.
+    MoveIf {
+        condition: Condition,
+        dst: Reg,
+        src: Reg,
+    },
     LoadDataAddress {
         dst: Reg,
         data: DataId,
@@ -549,6 +555,7 @@ impl Inst {
             | Self::BitScan { dst, src, .. }
             | Self::PopCount { dst, src, .. }
             | Self::MultiplyImmediate { dst, src, .. }
+            | Self::MoveIf { dst, src, .. }
             | Self::Alu { dst, src, .. } => !dst.is_xmm() && !src.is_xmm(),
             // `rsp` cannot be a scaled index register.
             Self::Scale { dst, src, .. } => !dst.is_xmm() && !src.is_xmm() && src != Reg::Rsp,
@@ -1297,6 +1304,14 @@ impl Assembler {
 
     pub fn set_if(&mut self, condition: Condition, dst: Reg) {
         self.push(Inst::SetIf { condition, dst });
+    }
+
+    pub fn move_if(&mut self, condition: Condition, dst: Reg, src: Reg) {
+        self.push(Inst::MoveIf {
+            condition,
+            dst,
+            src,
+        });
     }
 
     pub fn load_data_address(&mut self, dst: Reg, data: DataId) {

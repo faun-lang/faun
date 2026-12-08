@@ -50,6 +50,25 @@ fn runs_frame_programs() {
     }
 }
 
+/// Choices without a branch, as written and as preparation leaves them.
+#[test]
+fn runs_select_programs() {
+    use programs::selects;
+    let mut programs = selects::narrow().to_vec();
+    programs.push(("wide numbers", selects::chooses_wide_numbers(), 2));
+    programs.push(("frame slots", selects::chooses_frame_slots(), 21));
+    for (name, program, status) in programs {
+        let prepared = TARGET.prepare(&program).expect("a program that chooses");
+        for program in [program, prepared] {
+            assert_eq!(
+                execute(&program),
+                (i32::from(status), String::new()),
+                "{name}"
+            );
+        }
+    }
+}
+
 /// Slots that run out of room end the program as a deep stack of calls
 /// does, which is how the fuzzer and the ratchet recognize one.
 #[test]

@@ -50,6 +50,11 @@ impl Target for Aarch64Macos {
     /// Every `AArch64` processor has scalar binary32 and binary64
     /// arithmetic, correctly rounded to nearest-even with exceptions
     /// masked when a process starts.
+    /// `csel` chooses between two values.
+    fn chooses(&self) -> bool {
+        true
+    }
+
     fn floats(&self) -> bool {
         true
     }
