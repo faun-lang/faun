@@ -1,7 +1,7 @@
 use super::faun_core::targets::Target as _;
 use super::{
     Binary, Class, LADDER, Op, Program, TARGET, ValueId, bytes, execute, execute_counts,
-    expressions, faun_core, optimized, programs, read, read_unoptimized, status,
+    expressions, optimized, programs, read, read_unoptimized, status,
 };
 
 #[test]

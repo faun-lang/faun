@@ -420,7 +420,6 @@ fn landed_on(code: &Code<Inst>) -> Vec<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::machine::{Condition, Reg};
 
     fn jump(condition: Option<Condition>, target: Label) -> Inst {
         Inst::Jump { condition, target }

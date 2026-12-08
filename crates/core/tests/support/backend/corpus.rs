@@ -1,8 +1,6 @@
 use super::execution::PRODUCTS;
 use super::faun_core::targets::Target as _;
-use super::{
-    EXIT_ZERO, Program, TARGET, execute, execute_counts, faun_core, programs, read, status,
-};
+use super::{EXIT_ZERO, Program, TARGET, execute, execute_counts, programs, read, status};
 
 /// Every program here and what it leaves with. What a program answers is a
 /// fact about the program, so it is said once rather than once per

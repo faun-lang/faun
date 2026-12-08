@@ -3,7 +3,7 @@
 use barb::parameter;
 use num_bigint::BigUint;
 
-use super::evaluate::{self, Evaluation, Host, HostResult, Memory};
+use super::evaluate::{Evaluation, Host, HostResult, Memory};
 use super::natural::{Config, Heap, ReferenceCounts, WordAccess};
 use super::test_support::{live_objects, no_live_objects, word};
 use super::*;

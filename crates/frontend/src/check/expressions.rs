@@ -219,6 +219,10 @@ impl Checker<'_> {
         });
     }
 
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "predates the complexity limit and is still to split"
+    )]
     pub(super) fn infer_expr(
         &mut self,
         module: ModuleId,

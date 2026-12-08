@@ -4,7 +4,10 @@
 //! [`crate::callbacks`] lowers them. Reject recursively growing call types
 //! because another call would grow them again.
 
-#![allow(clippy::too_many_lines)]
+#![allow(
+    clippy::too_many_lines,
+    reason = "functions here predate the 40-line limit and are still to split"
+)]
 
 use crate::diagnostic::ModuleSite;
 use crate::literal::{IntegerLiteral, Notation, Sign};

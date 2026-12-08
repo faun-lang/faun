@@ -235,7 +235,6 @@ pub fn decimal(numeral: Numeral, source: &str) -> Result<(BigUint, u32), SyntaxE
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ast::{Numeral, NumeralKind, Span};
 
     #[test]
     fn decodes_escapes_and_borrows_plain_text() {

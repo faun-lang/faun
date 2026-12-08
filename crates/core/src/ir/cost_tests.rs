@@ -7,7 +7,7 @@
 use barb::constructor;
 use num_bigint::BigUint;
 
-use super::evaluate::{self, Counts, RejectHost};
+use super::evaluate::{Counts, RejectHost};
 use super::test_support::no_live_objects;
 use super::*;
 use crate::platform::Routines;
