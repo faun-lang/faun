@@ -667,9 +667,12 @@ impl Checker<'_> {
                 self.require(address, Class::Address)?;
                 // Even a byte load zero-extends to the width of a word.
                 let class = self.program.class(results[0]);
-                if matches!(class, Class::Bounded(_))
-                    && class.fits(Class::Word, self.program.word())
-                {
+                let loaded = if width == Width::Bits64 {
+                    Class::fixed(64)
+                } else {
+                    Class::Word
+                };
+                if matches!(class, Class::Bounded(_)) && class.fits(loaded, self.program.word()) {
                     self.results(results, &[class])?;
                 } else {
                     self.results(results, &[Class::Word])?;
@@ -999,13 +1002,19 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// A memory access cannot exceed the program's word width.
+    /// A memory access cannot exceed the program's word width, but for a
+    /// number held whole wider than one.
     fn width(&self, width: Width) -> Result<(), String> {
         match self.program.layout {
-            Some(layout) if width.bytes(layout.word_bits) > layout.word_bits / 8 => Err(format!(
-                "{width:?} is wider than a {} bit word",
-                layout.word_bits
-            )),
+            Some(layout)
+                if width != Width::Bits64
+                    && width.bytes(layout.word_bits) > layout.word_bits / 8 =>
+            {
+                Err(format!(
+                    "{width:?} is wider than a {} bit word",
+                    layout.word_bits
+                ))
+            }
             _ => Ok(()),
         }
     }
@@ -1014,9 +1023,12 @@ impl Checker<'_> {
         self.require(address, Class::Address)?;
         let actual = self.read(value)?;
         // Byte stores deliberately truncate words.
-        if !(actual.fits(Class::Word, self.program.word())
-            || width == Width::Word && actual == Class::Address)
-        {
+        let word = self.program.word();
+        let fits = match width {
+            Width::Bits64 => actual.fits(Class::fixed(64), word),
+            _ => actual.fits(Class::Word, word) || width == Width::Word && actual == Class::Address,
+        };
+        if !fits {
             return Err(format!("invalid stored class {actual:?}"));
         }
         Ok(())

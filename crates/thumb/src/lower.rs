@@ -683,6 +683,7 @@ impl Lowering<'_> {
             Width::Byte => Size::Byte,
             Width::Bits16 => Size::Half,
             Width::Bits32 | Width::Word => Size::Word,
+            Width::Bits64 => unreachable!("nothing is held wider than a word"),
         };
         match u32::try_from(offset) {
             Ok(offset) if offset < 32 * size.bytes() && offset.is_multiple_of(size.bytes()) => {

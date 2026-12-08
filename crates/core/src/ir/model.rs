@@ -208,6 +208,8 @@ pub enum Width {
     Byte,
     Bits16,
     Bits32,
+    /// Only where a word is narrower, for a number a target holds whole.
+    Bits64,
     Word,
 }
 
@@ -218,6 +220,7 @@ impl Width {
             Self::Byte => 1,
             Self::Bits16 => 2,
             Self::Bits32 => 4,
+            Self::Bits64 => 8,
             Self::Word => word_bits / 8,
         }
     }

@@ -649,15 +649,12 @@ const fn representation(class: Class) -> Class {
     }
 }
 
-fn check_classes(source: &Program, config: Config) -> Result<(), String> {
+fn check_classes(source: &Program) -> Result<(), String> {
     for class in source.classes.iter().chain(&source.signature) {
         if let Some(bits) = class.width()
-            && bits > config.word_bits
+            && bits > 64
         {
-            return Err(format!(
-                "a {bits}-bit number is held as words on a {}-bit target, which splitting does first",
-                config.word_bits
-            ));
+            return Err(format!("a {bits}-bit number has no machine representation"));
         }
     }
     for function in source.functions().iter().filter(|f| f.external().is_some()) {
@@ -720,7 +717,7 @@ fn inspect(
     config: Config,
     divisors: &BTreeMap<ValueId, Word>,
 ) -> Result<Needs, String> {
-    check_classes(source, config)?;
+    check_classes(source)?;
     let mut needs = Needs::default();
     if [Class::Cell, Class::Buffer]
         .iter()
@@ -771,6 +768,13 @@ fn conversion(from: Class, to: Class, word_bits: u16) -> Result<Option<Helper>, 
             return Err("addresses cannot be reinterpreted as naturals or vice versa".into());
         }
         (Class::Natural, Class::Natural) => None,
+        (Class::Natural, wide) | (wide, Class::Natural)
+            if wide.width().is_some_and(|bits| bits > word_bits) =>
+        {
+            return Err(
+                "a number wider than a word is converted to or from a natural by splitting".into(),
+            );
+        }
         (from, Class::Natural) if !always_small(from, word_bits) => Some(Helper::FromWord),
         (Class::Natural, _) => Some(Helper::ToWord),
         _ => None,

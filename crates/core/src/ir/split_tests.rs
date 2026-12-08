@@ -103,7 +103,7 @@ pub(super) fn same(
     cases: &[Vec<BigUint>],
 ) {
     for word_bits in [16, 32] {
-        let split = split(p, word_bits);
+        let split = split(p, word_bits, word_bits);
         super::validate(&split).unwrap_or_else(|error| panic!("{word_bits}: {error}"));
         let word = BigUint::from(1u8) << usize::from(word_bits);
         for case in cases {
@@ -292,7 +292,7 @@ fn starts_below_top_word_smaller_than_divisor() {
             results: &[a],
         };
         same(&p, test, signature, &cases);
-        let split = split(&p, 16);
+        let split = split(&p, 16, 16);
         let body = split.function(test).body().unwrap();
         let divides = |op: &Op| {
             matches!(
@@ -332,7 +332,7 @@ fn divides_by_converted_word_after_word_splitting() {
             };
             same(&p, test, signature, &cases);
             let natural = |class: &Class| *class == Class::Natural;
-            assert!(!split(&p, 16).classes.iter().any(natural));
+            assert!(!split(&p, 16, 16).classes.iter().any(natural));
         }
     }
 }
@@ -348,7 +348,7 @@ fn passes_no_low_word_unconverted() {
         let wide = b.constant(Class::fixed(33), 1 << 32);
         b.ret(&[wide]);
     });
-    let _ = split(&p, 16);
+    let _ = split(&p, 16, 16);
 }
 
 /// The same number converted to a word is its low word.
@@ -606,7 +606,7 @@ fn returns_wide_external_result_as_words() {
     );
     assert_eq!(whole, vec![BigUint::from(value + 1)]);
     for word_bits in [16, 32] {
-        let split = split(&p, word_bits);
+        let split = split(&p, word_bits, word_bits);
         super::validate(&split).unwrap_or_else(|error| panic!("{word_bits}: {error}"));
         let declared = split.function(routine);
         assert_eq!(split.signature(declared.params), &[Class::Word]);
@@ -720,7 +720,7 @@ fn passes_wide_external_argument_as_words() {
     });
     super::validate(&p).unwrap();
     for word_bits in [16, 32] {
-        let split = split(&p, word_bits);
+        let split = split(&p, word_bits, word_bits);
         super::validate(&split).unwrap_or_else(|error| panic!("{word_bits}: {error}"));
         let words = usize::from(64 / word_bits);
         let declared = split.function(routine);
@@ -736,5 +736,112 @@ fn passes_wide_external_argument_as_words() {
             word_bits,
         );
         assert_eq!(captured.0, expected, "{word_bits} bits");
+    }
+}
+
+/// A list whose elements are wider than a word is split though every value
+/// put in it fits a word, so no layout holds a leaf wider than its word.
+#[test]
+fn splits_shape_wider_than_a_word_of_narrow_values() {
+    let (p, _) = program(&[], &[Class::Word], |b, _| {
+        let elements = b.shape(&[Class::fixed(31)]);
+        let empty = b.buffer_empty(elements);
+        let none = b.constant(Class::Word, 0);
+        let thirteen = b.constant(Class::fixed(4), 13);
+        let [_, len] = b.buffer_push(BufferSlice::new(empty, none, none), elements, &[thirteen]);
+        vec![len]
+    });
+    let leaves = |p: &Program| {
+        let pushed = p
+            .functions()
+            .iter()
+            .filter_map(super::Function::body)
+            .flat_map(|body| p.every(body))
+            .find_map(|op| match *op {
+                Op::BufferPush { shape, .. } => Some(shape),
+                _ => None,
+            })
+            .expect("a push");
+        p.shaped(pushed).to_vec()
+    };
+    assert_eq!(leaves(&split(&p, 16, 16)), [Class::Word; 2]);
+    assert_eq!(leaves(&split(&p, 32, 32)), [Class::fixed(31)]);
+}
+
+/// A target holding 64 bits whole splits no such number, but converts one
+/// to and from a natural a word at a time, since a natural is made of words.
+#[test]
+fn converts_number_held_whole_through_words() {
+    let wide = Class::fixed(64);
+    let (p, test) = program(
+        &[wide, Class::Natural],
+        &[Class::Natural, wide, wide],
+        |b, args| {
+            let natural = b.convert(Class::Natural, args[0]);
+            let sum = b.binary(Binary::Add, natural, args[1]);
+            let square = b.binary(Binary::Mul, args[1], args[1]);
+            let modulus = b.natural(&(BigUint::from(1u8) << 64usize));
+            let kept = b.binary(Binary::Mod, square, modulus);
+            let back = b.convert(wide, kept);
+            let one = b.constant(wide, 1);
+            let next = b.binary(Binary::Add, args[0], one);
+            vec![sum, back, next]
+        },
+    );
+    let split = split(&p, 32, 64);
+    super::validate(&split).unwrap();
+    let held = |class: Class| class.width() == Some(64);
+    assert!(split.signature.iter().filter(|&&class| held(class)).count() == 3);
+    let big = BigUint::from(u64::MAX - 6);
+    let cases = [
+        [BigUint::from(0u8), BigUint::from(3u8)],
+        [
+            BigUint::from(0xFFFF_FFFFu32),
+            BigUint::from(0x1_0000_0001u64),
+        ],
+        [big, (BigUint::from(1u8) << 70usize) + 5u8],
+    ];
+    for case in cases {
+        assert_eq!(run(&split, test, &case, 32), run(&p, test, &case, 64));
+    }
+}
+
+/// A number held whole made from a natural and only ever read as a byte is
+/// the natural's byte: none of its words is made. Read whole as well, it is.
+#[test]
+fn reads_byte_of_natural_without_its_words() {
+    let wide = Class::fixed(64);
+    let byte = Class::fixed(8);
+    let built = |whole_too: bool| {
+        let results = if whole_too {
+            vec![byte, wide]
+        } else {
+            vec![byte]
+        };
+        program(&[Class::Natural], &results, |b, args| {
+            let number = b.convert(wide, args[0]);
+            let low = b.convert(byte, number);
+            if whole_too {
+                vec![low, number]
+            } else {
+                vec![low]
+            }
+        })
+    };
+    let shifts = |p: &Program| {
+        p.functions()
+            .iter()
+            .filter_map(super::Function::body)
+            .flat_map(|body| p.every(body))
+            .filter(|op| matches!(op, Op::Shift { .. }))
+            .count()
+    };
+    let case = [(BigUint::from(1u8) << 40usize) + 0x1234u32];
+    for whole_too in [false, true] {
+        let (p, test) = built(whole_too);
+        let split = split(&p, 32, 64);
+        super::validate(&split).unwrap();
+        assert_eq!(shifts(&split) > 0, whole_too);
+        assert_eq!(run(&split, test, &case, 32), run(&p, test, &case, 64));
     }
 }

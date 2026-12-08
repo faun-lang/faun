@@ -54,7 +54,14 @@ pub struct Plan {
 }
 
 impl Plan {
+    #[must_use]
     pub fn new(program: &Program, word_bits: u16) -> Self {
+        Self::of_widths(program, word_bits, &[8, 16, 32, 64])
+    }
+
+    /// Only rotates of one of `widths` bits, which a target has.
+    #[must_use]
+    pub fn of_widths(program: &Program, word_bits: u16, widths: &[u16]) -> Self {
         let mut defs = vec![None; program.values_count()];
         let mut joins = Vec::new();
         for body in program.functions().iter().filter_map(Function::body) {
@@ -84,10 +91,10 @@ impl Plan {
             right,
         } in joins
         {
-            if let Some(rotate) = shapes
+            let rotate = shapes
                 .join(left, right)
-                .or_else(|| shapes.join(right, left))
-            {
+                .or_else(|| shapes.join(right, left));
+            if let Some(rotate) = rotate.filter(|rotate| widths.contains(&rotate.bits)) {
                 plan.roots.insert(result, rotate);
             }
         }
@@ -191,7 +198,9 @@ impl Shapes<'_> {
         if self.bits(value) > bits {
             return None;
         }
-        if by == bits && bits < self.word_bits {
+        // The high part is a word above the low one where the shift was
+        // made in a word, or a number held whole, wider than the rotate.
+        if by == bits && bits < self.word_bits.max(self.bits(moved)) {
             if self.shifted(moved)? != shift {
                 return None;
             }

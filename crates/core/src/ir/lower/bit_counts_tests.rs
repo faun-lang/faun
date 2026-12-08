@@ -14,7 +14,7 @@ fn counted(count: barb::BitCount, plan: CountPlan, known: u16, value: u64) -> Bi
     let (whole, test) = program(&[Class::fixed(known)], &[Class::fixed(7)], |b, args| {
         vec![bits_counted(b, count, args[0], plan)]
     });
-    let mut words = split(&whole, plan.word);
+    let mut words = split(&whole, plan.word, plan.word);
     words
         .bind_layout(Layout {
             word_bits: plan.word,
