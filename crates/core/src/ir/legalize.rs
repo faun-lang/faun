@@ -278,11 +278,10 @@ fn skeleton(source: &Program) -> Program {
     super::rewrite::skeleton(source, declared)
 }
 
-/// An empty buffer of elements of `packed`, as the data holds it.
-fn empty(packed: &Packed, word_bits: u16) -> Vec<u8> {
+/// An empty buffer, whatever its elements, as the data holds it.
+fn empty(word_bits: u16) -> Vec<u8> {
     let word = usize::from(word_bits / 8);
-    sequence::Header::of(packed)
-        .known(0, word_bits)
+    sequence::Header::known(0, word_bits)
         .iter()
         .flat_map(|value: &u64| value.to_le_bytes()[..word].to_vec())
         .collect()
@@ -375,7 +374,7 @@ fn empties(
         .map(|at| {
             empty_shapes
                 .contains(&ShapeId::at(at))
-                .then(|| output.intern(&empty(&packed[at], word_bits)))
+                .then(|| output.intern(&empty(word_bits)))
         })
         .collect()
 }

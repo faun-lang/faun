@@ -1424,9 +1424,7 @@ impl Pass<'_> {
                     .filter(|room| size == 1 && room.bounds.contains_key(&count));
                 let count = word(b, v(count));
                 let stride = b.constant(Class::Word, size);
-                let fresh = |b: &mut Builder| {
-                    sequence::allocate(b, allocate, stride, count, self.word_bytes)
-                };
+                let fresh = |b: &mut Builder| sequence::allocate(b, allocate, stride, count);
                 if let Some(storage) = storage {
                     sequence::acquire_input(b, storage.data, storage.capacity, fresh)
                 } else {
