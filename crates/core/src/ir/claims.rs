@@ -448,6 +448,7 @@ impl Placing<'_> {
                 self.takes(b, op, results, scopes, site);
                 let fresh = self.rebuild.plain(b, op, results);
                 // A managed field read can outlive its source object.
+                // A borrowed read needs a claim only when a use takes ownership.
                 if matches!(op, Op::BufferField { .. } | Op::CellField { .. })
                     && managed(source.class(results[0]))
                     && !self.is_borrowed(results[0])
