@@ -312,6 +312,9 @@ impl Program {
                 operands: fields, ..
             }
             | Op::Call { args: fields, .. }
+            | Op::Block {
+                operands: fields, ..
+            }
             | Op::Float {
                 operands: fields, ..
             }

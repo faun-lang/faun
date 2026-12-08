@@ -67,6 +67,12 @@ impl Target for Wasm32Wasi {
         barb::Counts::ALL
     }
 
+    /// `memory.copy` and `memory.fill`; WebAssembly has no comparison or
+    /// search of memory.
+    fn blocks(&self) -> faun_core::ir::block::Native {
+        faun_core::ir::block::Native::Moves
+    }
+
     fn emit(&self, program: &Program) -> Vec<u8> {
         module::encode(&lower::lower(program))
     }

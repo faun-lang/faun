@@ -178,6 +178,15 @@ pub enum ScanDirection {
     Reverse,
 }
 
+/// A string instruction repeated `rcx` times, from `rdi` up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StringMove {
+    /// `rep movsb`, from `rsi` up.
+    Copy,
+    /// `rep stosb`, of `al`.
+    Fill,
+}
+
 /// The address is `base + index * 2^scale`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IndexedAddress {
@@ -392,6 +401,7 @@ pub enum Inst {
         right: Option<Reg>,
     },
     Syscall,
+    RepeatString(StringMove),
     /// A user program may not run `hlt`, so the processor faults and the
     /// kernel ends the program with `SIGSEGV`.
     Halt,
@@ -559,6 +569,7 @@ impl Inst {
             | Self::Divide(_)
             | Self::MultiplyWide
             | Self::Syscall
+            | Self::RepeatString(_)
             | Self::Halt
             | Self::Call { .. }
             | Self::Return
@@ -953,6 +964,10 @@ impl Assembler {
 
     pub fn syscall(&mut self) {
         self.push(Inst::Syscall);
+    }
+
+    pub fn repeat_string(&mut self, string: StringMove) {
+        self.push(Inst::RepeatString(string));
     }
 
     pub fn halt(&mut self) {

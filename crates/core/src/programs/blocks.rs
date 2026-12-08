@@ -1,0 +1,338 @@
+//! Block operations over runs of every length a target treats differently:
+//! empty, shorter than a word, a word and a byte either side of one or two,
+//! and longer, at addresses off a word's alignment.
+//!
+//! [`checked`] runs each case twice, its count once a constant and once
+//! read from memory, on a run of its own, and returns zero where every case
+//! leaves what [`expected`] works out, or the number of the first that does
+//! not.
+
+use crate::ir::block::{Block, BlockKind, Match, Overlap};
+use crate::ir::{Binary, Builder, Class, DataId, Offset, Program, Relation, ValueId, Width};
+
+/// What a case does, and where in its run.
+#[derive(Clone, Copy, Debug)]
+pub enum Case {
+    /// Copies `bytes` from `from` to `to`.
+    Copy {
+        from: u16,
+        to: u16,
+        bytes: u16,
+        overlap: Overlap,
+    },
+    Fill {
+        to: u16,
+        bytes: u16,
+        byte: u8,
+    },
+    /// The first difference of the run from `left` and the run from
+    /// `right`, where the byte at `changed` was made one more first.
+    Difference {
+        left: u16,
+        right: u16,
+        bytes: u16,
+        changed: u16,
+    },
+    Find {
+        start: u16,
+        bytes: u16,
+        byte: u8,
+        matching: Match,
+    },
+}
+
+/// The cases [`checked`] runs.
+#[must_use]
+pub fn cases() -> Vec<Case> {
+    const LENGTHS: [u16; 12] = [0, 1, 3, 7, 8, 9, 15, 16, 17, 31, 33, 40];
+    let copy = |from, to, bytes, overlap| Case::Copy {
+        from,
+        to,
+        bytes,
+        overlap,
+    };
+    let fill = |bytes, byte| Case::Fill { to: 3, bytes, byte };
+    let mut cases: Vec<_> = LENGTHS
+        .into_iter()
+        .flat_map(|bytes| [copy(1, 50, bytes, Overlap::Disjoint), fill(bytes, 0xab)])
+        .collect();
+    for bytes in [3, 9, 40, 300] {
+        cases.push(copy(5, 2, bytes, Overlap::Downward));
+        cases.push(copy(9, 9, bytes, Overlap::Downward));
+    }
+    cases.extend([copy(1, 302, 300, Overlap::Disjoint), fill(300, 7)]);
+    let differences = [
+        (0, 0),
+        (5, 2),
+        (8, 7),
+        (17, 9),
+        (40, 33),
+        (40, 40),
+        (300, 290),
+    ];
+    cases.extend(differences.map(|(bytes, changed)| Case::Difference {
+        left: 1,
+        right: 302,
+        bytes,
+        changed,
+    }));
+    let equal = [(0, 0), (40, 0xff), (40, 47), (9, 9), (40, 200), (300, 0)];
+    cases.extend(equal.map(|(bytes, byte)| find(bytes, byte, Match::Equal)));
+    cases.extend(
+        [(40, 127), (40, 90), (8, 0), (17, 120)]
+            .map(|(bytes, byte)| find(bytes, byte, Match::Above)),
+    );
+    cases
+}
+
+const fn find(bytes: u16, byte: u8, matching: Match) -> Case {
+    Case::Find {
+        start: 3,
+        bytes,
+        byte,
+        matching,
+    }
+}
+
+/// The bytes of the run a case works on: past every byte it reads or
+/// writes, so a write past its end would show.
+#[must_use]
+pub fn run_bytes(case: Case) -> usize {
+    let end = match case {
+        Case::Copy {
+            from, to, bytes, ..
+        } => from.max(to) + bytes,
+        Case::Fill { to, bytes, .. } => to + bytes,
+        Case::Difference { right, bytes, .. } => right + bytes.max(1),
+        Case::Find { start, bytes, .. } => start + bytes,
+    };
+    usize::from(end) + 8
+}
+
+/// The byte a run starts with at `at`: no two of 251 in a row alike, and
+/// some above 127.
+#[must_use]
+pub fn initial(at: usize) -> u8 {
+    u8::try_from(at * 5 % 251).unwrap_or(0)
+}
+
+/// What a case leaves: its run's checksum and the index it returns, or
+/// zero.
+#[must_use]
+pub fn expected(case: Case) -> (u64, u64) {
+    let mut run: Vec<u8> = (0..run_bytes(case)).map(initial).collect();
+    let at = |n: u16| usize::from(n);
+    let index = match case {
+        Case::Copy {
+            from, to, bytes, ..
+        } => {
+            run.copy_within(at(from)..at(from + bytes), at(to));
+            0
+        }
+        Case::Fill { to, bytes, byte } => {
+            run[at(to)..at(to + bytes)].fill(byte);
+            0
+        }
+        Case::Difference {
+            left,
+            right,
+            bytes,
+            changed,
+        } => {
+            run.copy_within(at(left)..at(left + bytes), at(right));
+            run[at(right + changed)] = run[at(right + changed)].wrapping_add(1);
+            let first = (0..bytes).find(|&i| run[at(left + i)] != run[at(right + i)]);
+            u64::from(first.unwrap_or(bytes))
+        }
+        Case::Find {
+            start,
+            bytes,
+            byte,
+            matching,
+        } => {
+            let hit = (0..bytes).find(|&i| match matching {
+                Match::Equal => run[at(start + i)] == byte,
+                Match::Above => run[at(start + i)] > byte,
+            });
+            u64::from(hit.unwrap_or(bytes))
+        }
+    };
+    (checksum(&run), index)
+}
+
+fn checksum(run: &[u8]) -> u64 {
+    run.iter()
+        .fold(0, |sum, &byte| (sum * 3 + u64::from(byte)) % 251)
+}
+
+/// A program running every case of [`cases`].
+#[must_use]
+pub fn checked() -> Program {
+    let (mut program, main) = Program::new("main");
+    let zero = program.global(&[0; 8]);
+    let cases: Vec<_> = [Count::Known, Count::Read(zero)]
+        .into_iter()
+        .flat_map(|count| cases().into_iter().map(move |case| (case, count)))
+        .map(|(case, count)| {
+            let run: Vec<u8> = (0..run_bytes(case)).map(initial).collect();
+            (case, count, program.global(&run))
+        })
+        .collect();
+    program.define(main, |b, _| {
+        for (number, &(case, count, run)) in (1..).zip(&cases) {
+            let start = b.address_of(run);
+            let wrong = check(b, case, start, count);
+            b.exit_if(wrong, |b| {
+                let number = b.constant(Class::Word, number);
+                b.ret(&[number]);
+            });
+        }
+        let zero = b.constant(Class::Word, 0);
+        b.ret(&[zero]);
+    });
+    program
+}
+
+/// Whether a case's count is a constant, or read from memory, which no
+/// pass can see through, as the sum of the constant and a zero there.
+#[derive(Clone, Copy)]
+enum Count {
+    Known,
+    Read(DataId),
+}
+
+/// An operand of a case's operation.
+#[derive(Clone, Copy)]
+enum Operand {
+    At(u16),
+    Bytes(u16),
+    Byte(u8),
+}
+
+/// Whether running `case` on its run from `start` leaves what it should not.
+fn check(b: &mut Builder<'_>, case: Case, start: ValueId, count: Count) -> ValueId {
+    if let Case::Difference {
+        left,
+        right,
+        bytes,
+        changed,
+    } = case
+    {
+        let copied = Case::Copy {
+            from: left,
+            to: right,
+            bytes,
+            overlap: Overlap::Disjoint,
+        };
+        run(b, copied, start, count);
+        let changed = address(b, start, right + changed);
+        let was = b.load(Width::Byte, changed, Offset::Bytes(0));
+        let one = b.constant(Class::Word, 1);
+        let more = b.binary(Binary::Add, was, one);
+        b.store(Width::Byte, changed, Offset::Bytes(0), more);
+    }
+    let index = run(b, case, start, count);
+    let (sum, wanted) = expected(case);
+    let checksum = checksum_of(b, start, run_bytes(case));
+    let failed = differs(b, checksum, sum);
+    let missed = differs(b, index, wanted);
+    b.binary(Binary::Or, failed, missed)
+}
+
+/// The operation `case` names, run on its run from `start`, and the index
+/// it returns, or zero.
+fn run(b: &mut Builder<'_>, case: Case, start: ValueId, count: Count) -> ValueId {
+    let (kind, operands) = operation(case);
+    let values = operands.map(|operand| match operand {
+        Operand::At(offset) => address(b, start, offset),
+        Operand::Bytes(bytes) => counted(b, bytes, count),
+        Operand::Byte(byte) => b.constant(Class::fixed(8), u64::from(byte)),
+    });
+    let index = b.block(Block::new(kind), &values);
+    index.unwrap_or_else(|| b.constant(Class::Word, 0))
+}
+
+/// What `case` runs, and its operands.
+const fn operation(case: Case) -> (BlockKind, [Operand; 3]) {
+    match case {
+        Case::Copy {
+            from,
+            to,
+            bytes,
+            overlap,
+        } => (
+            BlockKind::Copy(overlap),
+            [Operand::At(from), Operand::At(to), Operand::Bytes(bytes)],
+        ),
+        Case::Fill { to, bytes, byte } => (
+            BlockKind::Fill,
+            [Operand::At(to), Operand::Bytes(bytes), Operand::Byte(byte)],
+        ),
+        Case::Difference {
+            left, right, bytes, ..
+        } => (
+            BlockKind::Difference,
+            [Operand::At(left), Operand::At(right), Operand::Bytes(bytes)],
+        ),
+        Case::Find {
+            start: from,
+            bytes,
+            byte,
+            matching,
+        } => (
+            BlockKind::Find(matching),
+            [
+                Operand::At(from),
+                Operand::Bytes(bytes),
+                Operand::Byte(byte),
+            ],
+        ),
+    }
+}
+
+fn counted(b: &mut Builder<'_>, bytes: u16, count: Count) -> ValueId {
+    let known = b.constant(Class::Word, u64::from(bytes));
+    let Count::Read(zero) = count else {
+        return known;
+    };
+    let at = b.address_of(zero);
+    let zero = b.load(Width::Word, at, Offset::Bytes(0));
+    b.binary(Binary::Add, known, zero)
+}
+
+fn address(b: &mut Builder<'_>, start: ValueId, offset: u16) -> ValueId {
+    let start = b.convert(Class::Word, start);
+    let offset = b.constant(Class::Word, u64::from(offset));
+    let at = b.binary(Binary::Add, start, offset);
+    b.convert(Class::Address, at)
+}
+
+fn differs(b: &mut Builder<'_>, value: ValueId, wanted: u64) -> ValueId {
+    let wanted = b.constant(Class::Word, wanted);
+    let same = b.compare(Relation::Equal, value, wanted);
+    let zero = b.constant(Class::Word, 0);
+    b.compare(Relation::Equal, same, zero)
+}
+
+/// The run's bytes folded as [`checksum`] folds them.
+fn checksum_of(b: &mut Builder<'_>, start: ValueId, bytes: usize) -> ValueId {
+    let zero = b.constant(Class::Word, 0);
+    b.loop_(&[zero, zero], &[Class::Word], |b, state| {
+        let (at, sum) = (state[0], state[1]);
+        let end = b.constant(Class::Word, u64::try_from(bytes).expect("a short run"));
+        let done = b.compare(Relation::Equal, at, end);
+        b.exit_if(done, |b| b.break_(&[sum]));
+        let start = b.convert(Class::Word, start);
+        let address = b.binary(Binary::Add, start, at);
+        let address = b.convert(Class::Address, address);
+        let byte = b.load(Width::Byte, address, Offset::Bytes(0));
+        let three = b.constant(Class::Word, 3);
+        let tripled = b.binary(Binary::Mul, sum, three);
+        let added = b.binary(Binary::Add, tripled, byte);
+        let modulus = b.constant(Class::Word, 251);
+        let next_sum = b.binary(Binary::Mod, added, modulus);
+        let one = b.constant(Class::Word, 1);
+        let next = b.binary(Binary::Add, at, one);
+        b.continue_(&[next, next_sum]);
+    })[0]
+}

@@ -406,6 +406,7 @@ impl<'a> Count<'a> {
 fn has_effects(program: &Program, op: &Op) -> bool {
     match *op {
         Op::Call { function, .. } => !program.function(function).inert,
+        Op::Block { block, .. } => block.writes(),
         Op::Store { .. }
         | Op::Keep { .. }
         | Op::Claim { .. }

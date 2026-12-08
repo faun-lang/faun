@@ -12,6 +12,7 @@
 use super::{Body, CALL, Code, DROP, END, F64, I32, I32_CONST, I64, Segment};
 use crate::WORD_BITS;
 use barb::float::{Float, Format, Operation};
+use faun_core::ir::block::{Block, BlockKind};
 use faun_core::ir::word_rotates::{self as rotates, Rotate};
 use faun_core::ir::{
     Binary, Class, DataId, Direction, Exit, FrameLayout, FunctionId, Offset, Op, Origin, Program,
@@ -90,6 +91,11 @@ const I64_REINTERPRET_F64: u8 = 0xBD;
 const F32_REINTERPRET_I32: u8 = 0xBE;
 const F64_REINTERPRET_I64: u8 = 0xBF;
 const MEMORY_GROW: u8 = 0x40;
+/// The prefix of `memory.copy` and `memory.fill`, WebAssembly 2.0's bulk
+/// memory instructions, followed by each one's number.
+const BULK: u8 = 0xFC;
+const MEMORY_COPY: u32 = 10;
+const MEMORY_FILL: u32 = 11;
 
 const ALIGN: u32 = 4;
 
@@ -1068,6 +1074,7 @@ impl Lowering<'_> {
                 self.set_from(at, results[0]);
             }
             Op::Count { count, value } => self.bit_count(*count, *value, results[0]),
+            Op::Block { block, operands } => self.block(*block, program.values(*operands)),
             Op::Compare {
                 relation,
                 left,
@@ -1410,6 +1417,31 @@ impl Lowering<'_> {
         self.access(Width::Word, Offset::Bytes(0), LOADS);
         self.constant_i32(WORD);
         self.body.byte(I32_MUL);
+    }
+
+    /// `memory.copy` copies as if through a buffer, so a run moved within
+    /// itself is copied whichever way it overlaps.
+    fn block(&mut self, block: Block, operands: &[ValueId]) {
+        let &[first, second, third] = operands else {
+            unreachable!("a block operation takes three operands");
+        };
+        let (operands, instruction) = match block.kind {
+            BlockKind::Copy(_) => ([second, first, third], MEMORY_COPY),
+            BlockKind::Fill => ([first, third, second], MEMORY_FILL),
+            BlockKind::Difference | BlockKind::Find(_) => {
+                unreachable!("preparation writes out comparisons and searches")
+            }
+        };
+        for operand in operands {
+            self.push_as(operand, ValueType::I32);
+        }
+        self.body.byte(BULK);
+        self.body.uleb(instruction);
+        // A copy names the memory it writes and the one it reads.
+        if matches!(block.kind, BlockKind::Copy(_)) {
+            self.body.uleb(0);
+        }
+        self.body.uleb(0);
     }
 
     /// Turns a number of bytes on the stack into the address of that many more.

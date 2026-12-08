@@ -10,6 +10,7 @@
 //! alone lays the result out as bytes. Data addresses remain [`Reloc`]s until
 //! the target fills them in.
 
+mod blocks;
 mod emitter;
 mod encode;
 mod jumps;

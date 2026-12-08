@@ -63,6 +63,14 @@ impl Builder<'_> {
         result
     }
 
+    /// The number `value` is, where this builder made it as a constant.
+    pub(super) fn constant_value(&self, value: ValueId) -> Option<u64> {
+        match self.program.convertible.get(&value) {
+            Some(&Convertible::Constant(number)) => Some(number),
+            _ => None,
+        }
+    }
+
     pub fn natural(&mut self, value: &num_bigint::BigUint) -> ValueId {
         let data = self.program.intern(&value.to_bytes_le());
         self.push_one(Op::NaturalConstant(data), Class::Natural)
@@ -461,6 +469,19 @@ impl Builder<'_> {
             Op::Float { float, operands },
             Class::fixed(float.format.bits()),
         )
+    }
+
+    /// The index a comparison or a search returns, and nothing for a copy
+    /// or a fill.
+    pub fn block(&mut self, block: super::block::Block, operands: &[ValueId]) -> Option<ValueId> {
+        let operands = self.program.store_operands(operands);
+        let op = Op::Block { block, operands };
+        if block.returns_index() {
+            Some(self.push_one(op, Class::Word))
+        } else {
+            self.push(op, &[]);
+            None
+        }
     }
 
     pub fn count(&mut self, count: barb::BitCount, value: ValueId) -> ValueId {

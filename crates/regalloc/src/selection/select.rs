@@ -929,6 +929,19 @@ impl<M: Machine> Selector<'_, M> {
                         bits: source.class(results[0]).bits(M::WORD_BITS),
                     },
                 ),
+                SourceOp::Block {
+                    block: operation,
+                    operands,
+                } => {
+                    let operands = source.values(operands).to_vec();
+                    self.emit(
+                        block,
+                        Opcode::Block,
+                        results.first().copied(),
+                        &operands,
+                        Immediate::Block(operation),
+                    );
+                }
                 SourceOp::Count { count, value } => self.emit(
                     block,
                     Opcode::CountBits,

@@ -315,7 +315,7 @@ impl References<'_> {
                 reference(&p.shapes, shape, "shape")?;
                 self.values(operands)?;
             }
-            Op::Float { operands, .. } => self.values(operands)?,
+            Op::Float { operands, .. } | Op::Block { operands, .. } => self.values(operands)?,
             Op::If {
                 condition,
                 then_region,
@@ -751,6 +751,16 @@ impl Checker<'_> {
                 self.width(width)?;
                 self.store(width, address, value)?;
                 self.results(results, &[])?;
+            }
+            Op::Block { block, operands } => {
+                let operands = self.program.values(operands);
+                self.check_arguments(operands, &block.operand_classes(), "a block operation")?;
+                let returned: &[Class] = if block.returns_index() {
+                    &[Class::Word]
+                } else {
+                    &[]
+                };
+                self.results(results, returned)?;
             }
             Op::Call { function, .. } => {
                 self.call(*op, results)?;

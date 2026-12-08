@@ -885,6 +885,10 @@ impl<'a> Lowering<'a> {
                 crate::runs::emit(&mut self.out.asm, run);
                 self.out.forget_all();
             }
+            (Opcode::Block, Immediate::Block(block)) => {
+                crate::blocks::emit(&mut self.out.asm, block);
+                self.out.forget_all();
+            }
             (opcode, immediate) => {
                 let operation = match (opcode, immediate) {
                     (Opcode::WriteFd, Immediate::None) => Operation::WriteFd,

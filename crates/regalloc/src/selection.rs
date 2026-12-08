@@ -71,6 +71,9 @@ pub enum Opcode<X> {
     Grow,
     /// The natural runtime's loop over runs of digits.
     Digits,
+    /// A copy or a fill of a run of bytes, which a target selecting it
+    /// writes out as moves, a loop or a string instruction.
+    Block,
     Float,
     FloatNotAbove,
     Target(X),
@@ -114,6 +117,7 @@ pub enum Immediate {
     },
     Function(Callee),
     Run(Run),
+    Block(faun_core::ir::block::Block),
     Float(barb::float::Float),
     Count(barb::BitCount),
     /// A word slot in a call's area, where overflow arguments precede

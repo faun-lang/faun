@@ -598,3 +598,13 @@ fn counts_arguments() {
         [1, 4, 9]
     );
 }
+
+/// Every block operation, at every length a target treats differently,
+/// leaves what it means to, whether the target selects it or writes it out.
+#[test]
+fn runs_block_operations() {
+    let program = TARGET
+        .prepare(&programs::blocks::checked())
+        .expect("every target must support block operations");
+    assert_eq!(status(&program), 0);
+}
