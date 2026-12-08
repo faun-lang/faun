@@ -326,6 +326,9 @@ fn tags(program: &Program, operation: Operation) -> ComparisonTags {
 
 /// Fields reachable from these types were constructed outside the analysis.
 pub(super) fn unknown(program: &Program, roots: &[TypeId]) -> Vec<SlotBounds> {
+    if roots.is_empty() {
+        return Vec::new();
+    }
     let mut seeds = super::external_bounds::Seeds::new(program);
     for &root in roots {
         seeds.anything(root);
