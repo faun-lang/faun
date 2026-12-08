@@ -578,3 +578,40 @@ fn syscall_number(name: &str) -> Option<u64> {
         _ => return None,
     })
 }
+
+#[cfg(test)]
+mod division_tests {
+    use faun_core::ir::{Binary, Class, Offset, Program, Width};
+    use faun_core::targets::Target;
+
+    use super::select_and_allocate;
+    use crate::{Aarch64Macos, machine::Inst};
+
+    #[test]
+    fn quotient_and_remainder_share_one_umulh() {
+        let (mut program, entry) = Program::new("main");
+        let slot = program.global(&[0; 8]);
+        program.define(entry, |b, _| {
+            let address = b.address_of(slot);
+            let value = b.load(Width::Word, address, Offset::Words(0));
+            let divisor = b.constant(Class::Word, 7);
+            let quotient = b.binary(Binary::Div, value, divisor);
+            let remainder = b.binary(Binary::Mod, value, divisor);
+            let sum = b.binary(Binary::Add, quotient, remainder);
+            b.ret(&[sum]);
+        });
+        let prepared = Aarch64Macos.prepare(&program).unwrap();
+        let selected = select_and_allocate(&prepared, None).unwrap();
+        let instructions = selected.instructions();
+        let high_products = instructions
+            .iter()
+            .filter(|op| matches!(op, Inst::UMulHigh { .. }))
+            .count();
+        assert_eq!(high_products, 1, "{instructions:?}");
+        assert!(
+            !instructions
+                .iter()
+                .any(|op| matches!(op, Inst::UDiv { .. }))
+        );
+    }
+}

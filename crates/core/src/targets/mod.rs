@@ -134,6 +134,20 @@ pub trait Target: fmt::Debug {
         self.multiplies_wide()
     }
 
+    /// The largest operand width whose high product is available cheaply.
+    fn cheap_high_product_bits(&self) -> u16 {
+        if self.multiplies_wide() {
+            self.word()
+        } else {
+            0
+        }
+    }
+
+    /// The largest operand width where a reciprocal product pays for division.
+    fn reciprocal_division_bits(&self) -> u16 {
+        self.cheap_high_product_bits()
+    }
+
     /// A target that keeps digit carry in its flags provides
     /// [`crate::ir::natural::DIGIT_RUNS`].
     fn runs_digits(&self) -> bool {
@@ -286,6 +300,7 @@ fn prepare_watching<T: Target + ?Sized>(
     };
     watch(digits, &prepared);
     let prepared = optimized(target, &prepared, watch);
+    // Sharing a variable quotient in the digit runtime raises wasm32 fuel.
     let prepared = if target.multiplies_faster_than_it_divides() {
         crate::ir::remainders(&prepared, target.word())
     } else {
@@ -321,7 +336,12 @@ fn optimized<T: Target + ?Sized>(target: &T, program: &Program, watch: Watch<'_>
         word_bits: target.word(),
     };
     let names = [fronts, simplify, common, prune];
-    crate::ir::optimize_watched(program, None, Some(merging), names, watch)
+    let optimization = crate::ir::Optimization::Legalized {
+        constant_division_bits: target
+            .cheap_high_product_bits()
+            .min(target.reciprocal_division_bits()),
+    };
+    crate::ir::optimize_watched(program, optimization, Some(merging), names, watch)
 }
 
 /// `program` with what `target` cannot hold in a word or pass at a boundary

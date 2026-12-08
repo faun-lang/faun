@@ -125,7 +125,7 @@ pub use model::{
     Region, RegionId, Relation, Returns, ShapeId, Span, Terminator, Type, TypeId, ValueId, Width,
     WordWidth,
 };
-pub(crate) use optimize::{Merging, STEADY_WORDS, optimize_watched};
+pub(crate) use optimize::{Merging, Optimization, STEADY_WORDS, optimize_watched};
 pub use optimize::{optimize, optimize_lowered};
 pub use pretty::{Detail, Rendering};
 pub use program::Program;

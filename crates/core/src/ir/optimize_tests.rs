@@ -257,7 +257,7 @@ fn removes_unused_pure_branch() {
 #[test]
 fn runs_optimization_stages_independently() {
     let p = tagged([1, 0]);
-    let fused = super::simplify::simplify(&p, None);
+    let fused = super::simplify::simplify(&p, super::Optimization::Unspecified);
     assert_eq!(count(&fused, is_if), 2, "the tag is written and unread");
     let swept = super::prune::prune(&p);
     assert_eq!(count(&swept, is_if), 2, "nothing recognised it");
@@ -1290,7 +1290,7 @@ fn reads_no_guard_through_a_conversion_that_drops_bits() {
         )[0];
         b.ret(&[answer]);
     });
-    let simplified = super::simplify::simplify(&p, None);
+    let simplified = super::simplify::simplify(&p, super::Optimization::Unspecified);
     validate(&simplified).expect("a sound program");
     assert_eq!(returns(&simplified), BigUint::ZERO);
 }
@@ -1322,7 +1322,7 @@ fn reads_a_guard_through_an_address_read_as_a_word() {
         )[0];
         b.ret(&[answer]);
     });
-    let simplified = super::simplify::simplify(&p, None);
+    let simplified = super::simplify::simplify(&p, super::Optimization::Unspecified);
     validate(&simplified).expect("a sound program");
     assert_eq!(
         count(&simplified, |op| matches!(*op, Op::Compare { .. })),

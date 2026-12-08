@@ -35,6 +35,16 @@ impl Target for Wasm32Wasi {
         true
     }
 
+    fn cheap_high_product_bits(&self) -> u16 {
+        32
+    }
+
+    fn reciprocal_division_bits(&self) -> u16 {
+        // Widening multiplies are cheap, but a reciprocal costs at least
+        // as much fuel as native division at every width tested.
+        0
+    }
+
     fn word(&self) -> u16 {
         WORD_BITS
     }
