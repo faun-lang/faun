@@ -268,7 +268,7 @@ impl Pass<'_> {
         if let Some(&head) = self.root_heads.borrow().get(&old) {
             b.call(self.chunks.expect("region root").release, &[head]);
         } else {
-            let family = self.is_cell(old).then(|| self.families.of_value(old));
+            let family = self.families.find(old);
             let code = self.code_of(old);
             self.release(b, self.source.class(old), self.value(old), (family, code));
         }
@@ -300,7 +300,7 @@ impl Pass<'_> {
     fn prepend_own(
         &self,
         b: &mut Builder,
-        shape: ShapeId,
+        element: sequence::Element<'_>,
         onto: BufferSlice,
         from: BufferSlice,
     ) -> [ValueId; 2] {
@@ -308,17 +308,16 @@ impl Pass<'_> {
             .sequences
             .as_ref()
             .expect("buffer helpers were requested");
-        let element = self.shapes.packed(shape);
         let own = sequence::Library::own_front(b, onto, from);
         let joined = b.if_(
             own,
             &[Class::Address, Class::Word],
             |b| {
-                sequences.turn(b, element, from);
+                sequences.turn(b, element.packed, from);
                 b.yield_(&[from.buffer, from.start]);
             },
             |b| {
-                if sequences.copied_width(element).is_some() {
+                if sequences.copied_width(element.packed).is_some() {
                     let joined = sequences.prepend_fresh(b, element, onto, from);
                     b.yield_(&joined);
                     return;
@@ -333,12 +332,30 @@ impl Pass<'_> {
         [joined[0], joined[1]]
     }
 
-    fn is_cell(&self, old: ValueId) -> bool {
-        self.source.class(old).is_cell()
+    /// What gives up an object of `family`.
+    fn last(&self, family: Option<Family>) -> crate::ir::cell::Last {
+        self.cells
+            .as_ref()
+            .expect("cell helpers were requested")
+            .releases
+            .of(family)
     }
 
-    /// Give up a claim to `value`, of `class`; a cell's of `family`, and
-    /// whose address holds `code` where that is known.
+    /// What the elements of `shape` are in the buffer `old`.
+    fn element(&self, old: ValueId, shape: ShapeId) -> sequence::Element<'_> {
+        let sequences = self
+            .sequences
+            .as_ref()
+            .expect("buffer helpers were requested");
+        sequence::Element {
+            packed: self.shapes.packed(shape),
+            held: sequences.held(self.families.of_value(old), shape),
+        }
+    }
+
+    /// Give up a claim to `value`, of `class`; a cell's or a buffer's of
+    /// `family`, and a cell's whose address holds `code` where that is
+    /// known.
     fn release(
         &self,
         b: &mut Builder,
@@ -349,22 +366,13 @@ impl Pass<'_> {
         match class {
             Class::Natural => self.library.release_value(b, value),
             Class::Cell(_) => {
-                let last = self
-                    .cells
-                    .as_ref()
-                    .expect("cell helpers were requested")
-                    .releases
-                    .of(family);
+                let last = self.last(family).routine;
                 let to_block = last == self.library.release;
                 let object = self.shapes.header.counted(b, value, code, to_block);
                 self.library.release_object(b, object, last);
             }
             Class::Buffer(_) => {
-                let last = self
-                    .sequences
-                    .as_ref()
-                    .expect("buffer helpers were requested")
-                    .release;
+                let last = self.last(family).routine;
                 self.library
                     .release_object(b, natural::Counted::block(value), last);
             }
@@ -622,15 +630,15 @@ impl Pass<'_> {
         &self,
         b: &mut Builder,
         sequence: BufferSlice,
-        shape: ShapeId,
+        element: sequence::Element<'_>,
         claimed: &[ValueId],
     ) -> [ValueId; 2] {
-        let packed = self.shapes.packed(shape);
+        let packed = element.packed;
         let sequences = self
             .sequences
             .as_ref()
             .expect("buffer helpers were requested");
-        let [room, front] = sequences.room(b, packed, sequence);
+        let [room, front] = sequences.room(b, element, sequence);
         let element = sequences.element(b, room, packed, front);
         Self::store_leaves(b, Payload::new(element, 0), packed, claimed);
         [room, front]
@@ -643,18 +651,18 @@ impl Pass<'_> {
         b: &mut Builder,
         sequence: BufferSlice,
         ownership: BufferOwnership,
-        shape: ShapeId,
+        element: sequence::Element<'_>,
         claimed: &[ValueId],
     ) -> [ValueId; 2] {
-        let packed = self.shapes.packed(shape);
+        let packed = element.packed;
         let sequences = self
             .sequences
             .as_ref()
             .expect("buffer helpers were requested");
         let [room, start, element] = if matches!(ownership, BufferOwnership::Unique) {
-            sequences.after_unique(b, packed, sequence)
+            sequences.after_unique(b, element, sequence)
         } else {
-            sequences.after(b, packed, sequence)
+            sequences.after(b, element, sequence)
         };
         Self::store_leaves(b, Payload::new(element, 0), packed, claimed);
         [room, start]
@@ -682,11 +690,13 @@ impl Pass<'_> {
             .as_ref()
             .expect("buffer helpers were requested");
         let Some(unchanged) = self.unique.replaced.get(&result) else {
-            let [owned, front, element] = sequences.replace(b, packed, sequence, index);
+            let typed = self.element(operands[0], shape);
+            let [owned, front, element] = sequences.replace(b, typed, sequence, index);
             Self::store_leaves(b, Payload::new(element, 0), packed, &claimed);
             return [owned, front];
         };
-        let [owned, front, element] = sequences.replace_unique(b, packed, sequence, index);
+        let typed = self.element(operands[0], shape);
+        let [owned, front, element] = sequences.replace_unique(b, typed, sequence, index);
         let units = packed
             .units
             .iter()
@@ -727,16 +737,17 @@ impl Pass<'_> {
             .loops
             .get(&body)
             .map(|counted| counted.sequence);
+        let params = self.source.values(self.source.region(body).params);
         for &Owned { at, shape, by } in owning {
             if reserved == Some(at.buffer) {
                 continue;
             }
-            let packed = self.shapes.packed(shape);
+            let element = self.element(params[at.buffer], shape);
             let (start, len) = (word(b, initial[at.start]), word(b, initial[at.len]));
             let sequence = BufferSlice::new(initial[at.buffer], start, len);
             let [owned, front] = match by {
-                Rewrite::Replacing => sequences.own(b, packed, sequence),
-                Rewrite::Appending => sequences.own_to_append(b, packed, sequence),
+                Rewrite::Replacing => sequences.own(b, element, sequence),
+                Rewrite::Appending => sequences.own_to_append(b, element, sequence),
             };
             initial[at.buffer] = owned;
             initial[at.start] = if b.class(initial[at.start]) == Class::Word {
@@ -772,7 +783,9 @@ impl Pass<'_> {
         let (start, len) = (word(b, initial[at + 1]), word(b, initial[at + 2]));
         let count = word(b, initial[count]);
         let sequence = BufferSlice::new(initial[at], start, len);
-        let [room, front] = sequences.reserved(b, self.shapes.packed(shape), sequence, count, end);
+        let params = self.source.values(self.source.region(body).params);
+        let element = self.element(params[at], shape);
+        let [room, front] = sequences.reserved(b, element, sequence, count, end);
         initial[at] = room;
         initial[at + 1] = if b.class(initial[at + 1]) == Class::Word {
             front
@@ -1450,8 +1463,9 @@ impl Pass<'_> {
                     let sequence = BufferSlice::new(buffer, start, len);
                     return self.write_reserved(b, sequence, End::Front, shape, &claimed);
                 }
+                let element = self.element(operands[0], shape);
                 return self
-                    .push(b, BufferSlice::new(buffer, start, len), shape, &claimed)
+                    .push(b, BufferSlice::new(buffer, start, len), element, &claimed)
                     .to_vec();
             }
             Op::BufferAppend { operands, shape } => {
@@ -1469,8 +1483,9 @@ impl Pass<'_> {
                     BufferOwnership::Unknown
                 };
                 let sequence = BufferSlice::new(buffer, start, len);
+                let element = self.element(operands[0], shape);
                 return self
-                    .append(b, sequence, ownership, shape, &claimed)
+                    .append(b, sequence, ownership, element, &claimed)
                     .to_vec();
             }
             Op::BufferReplace { operands, shape } => {
@@ -1487,7 +1502,7 @@ impl Pass<'_> {
                     .expect("buffer helpers were requested")
                     .move_within(
                         b,
-                        self.shapes.packed(shape),
+                        self.element(operands[0], shape),
                         BufferSlice::new(buffer, start, len),
                         BufferMove::new(from, count, to),
                     )
@@ -1501,13 +1516,14 @@ impl Pass<'_> {
                 let onto = BufferSlice::new(buffer, start, len);
                 let reversed = BufferSlice::new(from, from_start, count);
                 if operands[0] == operands[3] {
-                    return self.prepend_own(b, shape, onto, reversed).to_vec();
+                    let element = self.element(operands[0], shape);
+                    return self.prepend_own(b, element, onto, reversed).to_vec();
                 }
                 return self
                     .sequences
                     .as_ref()
                     .expect("buffer helpers were requested")
-                    .prepend(b, self.shapes.packed(shape), onto, reversed)
+                    .prepend(b, self.element(operands[0], shape), onto, reversed)
                     .to_vec();
             }
             Op::BufferExtend { operands, shape } => {
@@ -1521,7 +1537,7 @@ impl Pass<'_> {
                     .expect("buffer helpers were requested")
                     .extend(
                         b,
-                        self.shapes.packed(shape),
+                        self.element(operands[0], shape),
                         BufferSlice::new(first, first_start, first_len),
                         BufferSlice::new(then, then_start, then_len),
                         if operands[0] == operands[3] {

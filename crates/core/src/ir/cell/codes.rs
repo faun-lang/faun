@@ -146,11 +146,7 @@ impl Tags {
                 };
                 let index = at % classes.len();
                 let leaf = u32::try_from(index).expect("a leaf index fits");
-                // Every cell a buffer holds is of one family.
-                let held = (known.tag.is_none() && classes[index].is_cell())
-                    .then(|| families.held())
-                    .flatten();
-                if let Some(child) = families.child(family, known.shape, leaf).or(held) {
+                if let Some(child) = families.child(family, known.shape, leaf) {
                     pending.push((object, child));
                 }
             }

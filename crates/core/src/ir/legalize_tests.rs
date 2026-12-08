@@ -1901,6 +1901,132 @@ fn frees_cells_a_buffer_holds() {
     }
 }
 
+/// The routines of `legalized` whose names start with `prefix`.
+fn routines(legalized: &Program, prefix: &str) -> usize {
+    legalized
+        .functions()
+        .iter()
+        .filter(|function| legalized.name(function.name).starts_with(prefix))
+        .count()
+}
+
+/// Trees of each type held in a list of their own: each list is given up
+/// by its own routine, which gives up its trees by their family's, so the
+/// two families stay apart, and nothing is left.
+#[test]
+fn frees_lists_of_two_types_each_by_its_own_routine() {
+    let (mut source, main) = test_support::program_with_params("main", &[("depth", Class::Word)]);
+    let expr = define_two_type_tree(&mut source, "expr", TwoTypes::number);
+    let named = define_two_type_tree(&mut source, "named", TwoTypes::leaf);
+    source.define(main, |b, args| {
+        let element = b.shape(&[Class::Cell(CELLS)]);
+        let zero = b.constant(Class::Word, 0);
+        let mut tags = zero;
+        for tree in [expr, named] {
+            let tree = b.call_one(tree, &[args[0]]);
+            let empty = b.buffer_empty(BUFFERS, element);
+            let list = b.buffer_push(BufferSlice::new(empty, zero, zero), element, &[tree]);
+            let first = b.buffer_field(Class::Cell(CELLS), element, BufferPosition::from(list), 0);
+            let tag = b.cell_tag(first);
+            tags = b.binary(Binary::Add, tags, tag);
+        }
+        b.ret(&[tags]);
+    });
+    for config in releasing_configs() {
+        let legalized = legalize(&source, config).unwrap();
+        assert_eq!(
+            routines(&legalized, "seq.release"),
+            2,
+            "{}",
+            legalized.render()
+        );
+        assert_eq!(
+            routines(&legalized, "cell.release"),
+            2,
+            "{}",
+            legalized.render()
+        );
+        let evaluation = run(&legalized, main, &[BigUint::from(2u8)], config.word_bits);
+        assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(2u8)]);
+        no_live_objects(&legalized, &evaluation, config);
+    }
+}
+
+/// A buffer of one element: a byte where `which` is zero, a natural too
+/// large to be an immediate where it is one, and otherwise two.
+fn one_of_three_buffers(b: &mut Builder<'_>, which: ValueId) -> ValueId {
+    let byte = b.shape(&[Class::fixed(8)]);
+    let natural = b.shape(&[Class::Natural]);
+    let pair = b.shape(&[Class::Natural, Class::Natural]);
+    let zero = b.constant(Class::Word, 0);
+    let one = b.constant(Class::Word, 1);
+    let large = |b: &mut Builder<'_>| {
+        let max = b.constant(Class::Natural, u64::MAX);
+        b.binary(Binary::Add, max, max)
+    };
+    let pushed = |b: &mut Builder<'_>, shape, leaves: &[ValueId]| {
+        let empty = b.buffer_empty(BUFFERS, shape);
+        let [list, _] = b.buffer_push(BufferSlice::new(empty, zero, zero), shape, leaves);
+        b.yield_(&[list]);
+    };
+    let is_bytes = b.compare(Relation::Equal, which, zero);
+    b.if_(
+        is_bytes,
+        &[Class::Buffer(BUFFERS)],
+        |b| {
+            let seven = b.constant(Class::fixed(8), 7);
+            pushed(b, byte, &[seven]);
+        },
+        |b| {
+            let is_naturals = b.compare(Relation::Equal, which, one);
+            let other = b.if_(
+                is_naturals,
+                &[Class::Buffer(BUFFERS)],
+                |b| {
+                    let leaf = large(b);
+                    pushed(b, natural, &[leaf]);
+                },
+                |b| {
+                    let leaves = [large(b), large(b)];
+                    pushed(b, pair, &leaves);
+                },
+            )[0];
+            b.yield_(&[other]);
+        },
+    )[0]
+}
+
+/// A buffer that is, by the path taken, a list of bytes, of naturals or of
+/// pairs of naturals: one family of three elements. Its release asks the
+/// buffer which it holds, and gives up a natural an element, two, or none.
+#[test]
+fn frees_a_buffer_that_is_one_of_three_elements() {
+    let (mut source, main) = test_support::program_with_params("main", &[("which", Class::Word)]);
+    source.define(main, |b, args| {
+        let either = one_of_three_buffers(b, args[0]);
+        let byte = b.shape(&[Class::fixed(8)]);
+        let zero = b.constant(Class::Word, 0);
+        let at = b.buffer_at(BufferPosition::new(either, zero), byte);
+        let read = b.load(Width::Byte, at, Offset::Words(0));
+        b.keep(either);
+        b.ret(&[read]);
+    });
+    for config in releasing_configs() {
+        let legalized = legalize(&source, config).unwrap();
+        assert_eq!(
+            routines(&legalized, "seq.release"),
+            1,
+            "{}",
+            legalized.render()
+        );
+        for which in [0u8, 1, 2] {
+            let evaluation = run(&legalized, main, &[BigUint::from(which)], config.word_bits);
+            evaluation.returned().unwrap();
+            no_live_objects(&legalized, &evaluation, config);
+        }
+    }
+}
+
 /// A cell holding no claim has no release routine: where its last claim
 /// goes, its block is freed.
 #[test]
