@@ -82,8 +82,10 @@ module.exports = grammar({
 
   // Where a line ends, and a name's `!`: see `src/scanner.c`. A block's
   // lines end apart from items', since a line beginning `if` goes on with
-  // a clause above it and begins a block's next line.
-  externals: $ => [$._newline, $.effect_identifier, $._block_newline],
+  // a clause above it and begins a block's next line. The scanner never
+  // returns `_unfinished_choice`: where the parser accepts it, a line
+  // beginning `if` continues the conditions before it.
+  externals: $ => [$._newline, $.effect_identifier, $._block_newline, $._unfinished_choice],
 
   extras: $ => [/\s/, $.comment],
 
@@ -93,12 +95,8 @@ module.exports = grammar({
 
   // `Name(a)` begins an alias or a declaration, and which only the `=` or
   // `:` after it says.
-  // A line end after an arm's guard begins the next arm or another guard,
-  // and a block's `if` line may begin an `if` that gives a value.
   conflicts: $ => [
     [$.type_parameters, $._primary],
-    [$.arm],
-    [$.if_line, $.guard],
   ],
 
   rules: {
@@ -201,12 +199,20 @@ module.exports = grammar({
       field('head', $._head),
       choice(
         seq('->', field('body', $._expression)),
-        seq(repeat1($.guard), optional($.otherwise)),
+        $._choice,
       ),
     ),
 
-    // A condition and its result, written alike for a value, a clause and an
-    // arm. Conditions are tried in order, and `otherwise` is what is left.
+    // Conditions tried in order, written alike for a value, a clause and an
+    // arm. With no `otherwise`, a clause or an arm continues with the next,
+    // and a block's line with the line below; the compiler rejects a value
+    // without one.
+    _choice: $ => prec.right(seq(
+      $.guard,
+      repeat(seq(optional($._unfinished_choice), $.guard)),
+      optional($.otherwise),
+    )),
+
     guard: $ => prec.right(seq(
       'if',
       field('condition', $._expression),
@@ -322,15 +328,7 @@ module.exports = grammar({
     _statement_line: $ => choice(
       $.binding,
       $.else_line,
-      $.if_line,
     ),
-
-    // A block's line: leave where the condition holds, else go on.
-    if_line: $ => prec.dynamic(1, seq(
-      'if',
-      field('condition', $._expression),
-      field('leave', $.return_expression),
-    )),
 
     return_expression: $ => prec.right(seq('return', field('value', $._expression))),
 
@@ -354,18 +352,13 @@ module.exports = grammar({
     // apiece. Arms no `is` takes are refused after parsing.
     arms: $ => seq('(', $.arm, repeat(seq($._block_newline, $.arm)), ')'),
 
-    // Its value after `then`, how it leaves, or its guards, which may go on
-    // over the lines below.
+    // Its value after `then`, how it leaves, or its guards.
     arm: $ => seq(
       field('pattern', $._expression),
       choice(
         seq('then', field('value', $._expression)),
         field('leave', $.return_expression),
-        seq(
-          $.guard,
-          repeat(seq(optional($._block_newline), $.guard)),
-          optional($.otherwise),
-        ),
+        $._choice,
       ),
     ),
 
@@ -441,11 +434,7 @@ module.exports = grammar({
     ),
 
     // Its `else` as far as an expression goes.
-    if_expression: $ => prec.right(seq(
-      $.guard,
-      repeat(seq(optional($._block_newline), $.guard)),
-      $.otherwise,
-    )),
+    if_expression: $ => $._choice,
 
     // A range's end may be negated, or `_` to leave that side open.
     range: $ => seq(

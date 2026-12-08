@@ -6,9 +6,11 @@
 // What is left is the next line's first token: a line break ends the line
 // unless that token carries it on, as `.`, an infix operator, `where`,
 // `then`, `else` or a closing bracket does, and `if` where items are
-// written, as a guard: a block's line beginning `if` begins an `if`, which
-// the parser says by asking for a block's line end. A `-` carries it on
-// only where space follows it; held to what follows, it negates.
+// written, as a guard, or where the conditions before it have no `else`
+// yet, which the parser says by accepting `UNFINISHED_CHOICE`. Any other
+// line of a block beginning `if` begins an `if`, which the parser says by
+// asking for a block's line end. A `-` carries a line on only where space
+// follows it; held to what follows, it negates.
 //
 // A name's trailing `!` makes it an effect's, unless it begins `!=`.
 //
@@ -16,7 +18,7 @@
 
 #include "tree_sitter/parser.h"
 
-enum TokenType { NEWLINE, EFFECT_IDENTIFIER, BLOCK_NEWLINE };
+enum TokenType { NEWLINE, EFFECT_IDENTIFIER, BLOCK_NEWLINE, UNFINISHED_CHOICE };
 
 void *tree_sitter_faun_external_scanner_create(void) { return NULL; }
 
@@ -53,9 +55,9 @@ static bool next_is_word(TSLexer *lexer, const char *word) {
   return !is_word_char(lexer->lookahead);
 }
 
-// Whether a line beginning here goes on with the line before, in a block
-// or where items are written.
-static bool continues_line(TSLexer *lexer, bool block) {
+// Whether a line beginning here continues the line before, as one beginning
+// `if` does only where `guard` is true.
+static bool continues_line(TSLexer *lexer, bool guard) {
   switch (lexer->lookahead) {
     case ')':
     case ']':
@@ -84,7 +86,7 @@ static bool continues_line(TSLexer *lexer, bool block) {
     case 'w':
       return next_is_word(lexer, "where");
     case 'i':
-      return !block && next_is_word(lexer, "if");
+      return guard && next_is_word(lexer, "if");
     case 't':
       return next_is_word(lexer, "then");
     case 'e':
@@ -97,7 +99,7 @@ static bool continues_line(TSLexer *lexer, bool block) {
 // From a line break: the break and the space after it, if the line ends. A
 // comment after that is left to be read as one, but looked past for the next
 // line's first token.
-static bool scan_newline(TSLexer *lexer, bool block) {
+static bool scan_newline(TSLexer *lexer, bool block, bool guard) {
   while (is_space(lexer->lookahead)) {
     lexer->advance(lexer, false);
   }
@@ -113,7 +115,7 @@ static bool scan_newline(TSLexer *lexer, bool block) {
       break;
     }
   }
-  if (lexer->eof(lexer) || continues_line(lexer, block)) {
+  if (lexer->eof(lexer) || continues_line(lexer, guard)) {
     return false;
   }
   lexer->result_symbol = block ? BLOCK_NEWLINE : NEWLINE;
@@ -146,7 +148,8 @@ bool tree_sitter_faun_external_scanner_scan(void *payload, TSLexer *lexer,
   }
   if (lexer->lookahead == '\n') {
     if (valid_symbols[NEWLINE] || valid_symbols[BLOCK_NEWLINE]) {
-      return scan_newline(lexer, !valid_symbols[NEWLINE]);
+      bool block = !valid_symbols[NEWLINE];
+      return scan_newline(lexer, block, !block || valid_symbols[UNFINISHED_CHOICE]);
     }
     while (is_space(lexer->lookahead)) {
       lexer->advance(lexer, true);

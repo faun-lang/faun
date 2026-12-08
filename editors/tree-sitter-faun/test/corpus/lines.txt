@@ -367,11 +367,12 @@ g(xs) -> (
       (identifier)
       (arguments
         (identifier)))
-    (block
-      (if_line
-        (identifier)
-        (return_expression
-          (number))))))
+    (tuple
+      (if_expression
+        (guard
+          (identifier)
+          (return_expression
+            (number)))))))
 
 ========================================
 Conditions are written alike for a value, a clause and an arm
@@ -433,11 +434,11 @@ h(x) -> x is (
               (number)))
           (otherwise
             (number))))
-      (if_line
-        (identifier)
-        (return_expression
-          (number)))
       (if_expression
+        (guard
+          (identifier)
+          (return_expression
+            (number)))
         (guard
           (identifier)
           (number))
