@@ -902,6 +902,17 @@ impl Checker<'_> {
         if !matches!(result_class, Class::Bounded(_) | Class::Word) {
             return Err("shift must be over a value the machine holds".into());
         }
+        // A machine shifts within the words that hold the value, and may
+        // take the distance modulo their width.
+        if let Some(layout) = self.program.layout {
+            let word = layout.word_bits;
+            let held = result_class.width().unwrap_or(word).div_ceil(word).max(1) * word;
+            if by >= held {
+                return Err(format!(
+                    "shift by {by} must move fewer places than the {held} bits it is held in"
+                ));
+            }
+        }
         self.require(value, result_class)
     }
 
