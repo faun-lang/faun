@@ -104,6 +104,103 @@ fn rejects_value_wider_than_use() {
     assert!(validate(&program).is_ok());
 }
 
+/// A number wider than the target's word reaches each place that holds one
+/// word: a result, an argument, a leaf, a branch's result, a loop's state, a
+/// length, a stored value and a word's operand. Each is rejected on a
+/// 32-bit word, and each is right where the number is converted to a word
+/// first, which says the bits above it go, or where the word is 64 bits.
+#[test]
+fn rejects_number_wider_than_word_held_in_one() {
+    for (expected, shape) in wide_in_word() {
+        let error = wide_in_word_at(32, shape, false).expect_err(expected);
+        assert!(error.contains(expected), "{expected}: {error}");
+        wide_in_word_at(32, shape, true)
+            .unwrap_or_else(|error| panic!("{expected}, converted: {error}"));
+        wide_in_word_at(64, shape, false)
+            .unwrap_or_else(|error| panic!("{expected}, 64 bits: {error}"));
+    }
+}
+
+type WideInWord = fn(&mut Builder, ValueId, FunctionId);
+
+/// Each place that holds one word, given a number, and what rejects it.
+#[expect(clippy::too_many_lines, reason = "one table of shapes")]
+fn wide_in_word() -> [(&'static str, WideInWord); 8] {
+    [
+        ("Return", |b, wide, _| b.ret(&[wide])),
+        ("calls `takes`", |b, wide, takes| {
+            b.call(takes, &[wide]);
+            returned(b);
+        }),
+        ("stored as a leaf", |b, wide, _| {
+            let shape = b.shape(&[Class::Word]);
+            b.cell(0, shape, &[wide]);
+            returned(b);
+        }),
+        ("Yield", |b, wide, _| {
+            let yes = b.constant(Class::Word, 1);
+            let word = b.constant(Class::Word, 2);
+            let joined = b.if_(
+                yes,
+                &[Class::Word],
+                |b| b.yield_(&[wide]),
+                |b| b.yield_(&[word]),
+            );
+            b.ret(&joined);
+        }),
+        ("Continue", |b, wide, _| {
+            let word = b.constant(Class::Word, 2);
+            let stopped = b.loop_(&[word], &[Class::Word], |b, state| {
+                let done = b.compare(Relation::Equal, state[0], state[0]);
+                b.exit_if(done, |b| b.break_(&[state[0]]));
+                b.continue_(&[wide]);
+            });
+            b.ret(&stopped);
+        }),
+        ("a buffer length must fit a word", |b, wide, _| {
+            let shape = b.shape(&[Class::Word]);
+            b.buffer_room(wide, shape);
+            returned(b);
+        }),
+        ("invalid stored class", |b, wide, _| {
+            let data = b.data(&[0; 8]);
+            let data = b.address_of(data);
+            b.store(Width::Word, data, Offset::Words(0), wide);
+            returned(b);
+        }),
+        ("read as Word", |b, wide, _| {
+            let word = b.constant(Class::Word, 2);
+            let sum = b.binary_at(Class::Word, Binary::Add, word, wide);
+            b.ret(&[sum]);
+        }),
+    ]
+}
+
+/// `shape` given a 33-bit number, in a program lowered for `word_bits`.
+fn wide_in_word_at(word_bits: u16, shape: WideInWord, converted: bool) -> Result<(), String> {
+    let (mut program, main) = Program::new("main");
+    program
+        .bind_word(WordWidth::new(word_bits))
+        .expect("a word the program allows");
+    let takes = program.declare("takes", &[Class::Word], &[]);
+    program.define(takes, |b, _| b.ret(&[]));
+    program.define(main, |b, _| {
+        let wide = b.constant(Class::fixed(33), 1 << 32);
+        let wide = if converted {
+            b.convert(Class::Word, wide)
+        } else {
+            wide
+        };
+        shape(b, wide, takes);
+    });
+    validate(&program)
+}
+
+fn returned(b: &mut Builder) {
+    let status = b.constant(Class::Word, 0);
+    b.ret(&[status]);
+}
+
 /// A machine may take a shift's distance modulo the width of what it
 /// shifts, so a distance of that width or more has no instruction.
 #[test]

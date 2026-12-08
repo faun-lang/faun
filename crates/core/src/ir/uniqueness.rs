@@ -462,7 +462,7 @@ impl<'a> Walk<'a> {
                     source.class(run[0]) == Class::Buffer
                         && run[1..]
                             .iter()
-                            .all(|&leaf| source.class(leaf).fits(Class::Word))
+                            .all(|&leaf| source.class(leaf).fits(Class::Word, source.word()))
                 });
                 if sequence && let Some(shape) = self.shape(param).filter(|&shape| ownable(shape)) {
                     shapes.insert((body, index), shape);

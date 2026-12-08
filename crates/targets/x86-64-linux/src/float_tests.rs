@@ -1,6 +1,6 @@
 use super::shared::status;
 use barb::float::{Float, Format, Operation};
-use faun_core::ir::{Binary, Builder, Class, Offset, Program, Relation, ValueId, Width};
+use faun_core::ir::{Binary, Builder, Class, Offset, Program, Relation, ValueId, Width, WordWidth};
 use faun_regalloc::FrameSlot;
 use faun_x86_64::{Allocated, Assembler, Inst, MemoryWidth, Reg, RegisterWidth};
 
@@ -168,6 +168,7 @@ fn multiply_by_two_becomes_addition() {
 )]
 fn float_spills_preserve_every_bit() {
     let (mut program, main) = Program::new("float spills");
+    program.bind_word(WordWidth::new(64)).unwrap();
     let buffer = program.global(&[0; 32 * 8]);
     let source = program.intern(
         &(1..=32u32)
@@ -302,6 +303,7 @@ fn float_loops_keep_live_inputs() {
 #[test]
 fn binary32_store_writes_four_bytes() {
     let (mut program, main) = Program::new("float store");
+    program.bind_word(WordWidth::new(64)).unwrap();
     let memory = program.global(&[0xA5; 8]);
     program.define(main, |b, _| {
         let address = b.address_of(memory);

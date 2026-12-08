@@ -119,7 +119,7 @@ pub use merge_ifs::merge_ifs;
 pub use model::{
     Binary, BufferMove, BufferPosition, BufferSlice, Class, DataId, Definition, Direction, Exit,
     Function, FunctionId, Known, KnownId, KnownLeaf, KnownLeaves, Offset, Op, Origin, Range,
-    Region, RegionId, Relation, Returns, ShapeId, Span, Terminator, ValueId, Width,
+    Region, RegionId, Relation, Returns, ShapeId, Span, Terminator, ValueId, Width, WordWidth,
 };
 pub(crate) use optimize::{STEADY_WORDS, optimize_watched};
 pub use optimize::{optimize, optimize_lowered};

@@ -43,8 +43,19 @@ const LONGEST_DIVIDED_BY_BITS: u16 = 16;
 
 /// Rebuild `source` so that nothing is held wider than a word of
 /// `word_bits`. A program with nothing that wide is returned as it stands.
+///
+/// # Panics
+/// If `source` was lowered for another word.
 #[must_use]
 pub fn split(source: &Program, word_bits: u16) -> Program {
+    let mut split = words_of(source, word_bits);
+    split
+        .bind_word(super::WordWidth::new(word_bits))
+        .unwrap_or_else(|error| panic!("split for another target: {error}"));
+    split
+}
+
+fn words_of(source: &Program, word_bits: u16) -> Program {
     let widths = Widths { word_bits };
     let wide = |class: &Class| widths.words(*class) > 1;
     if !source.classes.iter().any(wide) && !source.signature.iter().any(wide) {
@@ -298,7 +309,7 @@ impl Split {
         let mut out = Vec::new();
         for (&old, &class) in values.iter().zip(classes) {
             match self.widths.words(class) {
-                1 => out.push(rebuild.value(old)),
+                1 => out.push(self.narrow(rebuild, old)),
                 n => out.extend(self.words(rebuild, b, old, n)),
             }
         }
@@ -307,6 +318,26 @@ impl Split {
 
     fn wide(&self, rebuild: &Rebuild<'_>, value: ValueId) -> bool {
         self.widths.words(rebuild.source().class(value)) > 1
+    }
+
+    /// That `op` is copied as it stands, which reads a word of each operand.
+    fn copied(&self, rebuild: &Rebuild<'_>, op: Op) -> bool {
+        let source = rebuild.source();
+        assert!(
+            matches!(op, Op::Keep { .. }) || !source.operands(&op).any(|v| self.wide(rebuild, v)),
+            "a number wider than a word is read as one word, unconverted"
+        );
+        false
+    }
+
+    /// The old value `old`, which goes where one word does. A number wider
+    /// than a word gets there only by a conversion, which says which word.
+    fn narrow(&self, rebuild: &Rebuild<'_>, old: ValueId) -> ValueId {
+        assert!(
+            !self.wide(rebuild, old),
+            "a number wider than a word goes where one word does, unconverted"
+        );
+        rebuild.value(old)
     }
 
     /// A wide value held as a natural, most significant word first.
@@ -833,7 +864,7 @@ impl Split {
     )]
     fn shaped(&self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op) -> Option<Vec<ValueId>> {
         let source = rebuild.source();
-        let v = |old| rebuild.value(old);
+        let v = |old| self.narrow(rebuild, old);
         let split = |b: &mut Builder, shape| self.shape(b, source, shape);
         Some(match op {
             Op::Cell { tag, fields, shape } => {
@@ -1058,10 +1089,11 @@ impl Split {
         let classes = rebuild.classes(results);
         self.yields.push(classes.clone());
         let expanded = self.widths.expanded(&classes);
+        let condition = self.narrow(rebuild, condition);
         let returned = {
             let pass = std::cell::RefCell::new(&mut *self);
             b.if_(
-                rebuild.value(condition),
+                condition,
                 &expanded,
                 |b| rebuild.region(b, then_region, &[], &mut **pass.borrow_mut()),
                 |b| rebuild.region(b, else_region, &[], &mut **pass.borrow_mut()),
@@ -1089,7 +1121,7 @@ impl Split {
             .flat_map(|(&value, &class)| match self.widths.words(class) {
                 // A loop iterates at the classes it was written with.
                 1 => {
-                    let value = rebuild.value(value);
+                    let value = self.narrow(rebuild, value);
                     vec![if b.class(value) == class {
                         value
                     } else {
@@ -1143,7 +1175,7 @@ impl rewrite::Pass for Split {
             }
             _ => match self.rewritten(rebuild, b, op, results) {
                 Some(fresh) => fresh,
-                None => return false,
+                None => return self.copied(rebuild, op),
             },
         };
         let classes = rebuild.classes(results);

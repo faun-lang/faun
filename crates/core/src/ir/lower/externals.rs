@@ -15,6 +15,7 @@ pub(super) fn provided(
     required: &Routine,
     arguments: &[HostArgument],
     returns: &[Class],
+    word: crate::ir::WordWidth,
 ) -> Result<(), String> {
     let name = required.name.as_str();
     // Unlike internal range-proven narrowing, a host signature is not a
@@ -23,8 +24,8 @@ pub(super) fn provided(
     for (actual, &expected) in arguments.iter().zip(&required.parameters) {
         match (actual, expected) {
             (HostArgument::Bytes, Parameter::Bytes) => {}
-            (HostArgument::Value(actual), Parameter::Scalar(expected)) if actual.fits(expected) => {
-            }
+            (HostArgument::Value(actual), Parameter::Scalar(expected))
+                if actual.fits(expected, word) => {}
             (HostArgument::Value(actual), Parameter::Scalar(expected)) => {
                 return Err(format!(
                     "`{name}` requires {expected:?}, but its argument needs {actual:?}; host arguments must be proven to fit"

@@ -583,16 +583,19 @@ impl Class {
         matches!(self, Self::Bounded(_)) && self.width() == Some(64)
     }
 
-    /// A narrower value can be read at a wider class without conversion.
+    /// A narrower value can be read at a wider class without conversion,
+    /// and a word of `word` holds a number no wider than itself.
     #[must_use]
-    pub fn fits(self, expected: Self) -> bool {
+    pub fn fits(self, expected: Self, word: WordWidth) -> bool {
         match (self, expected) {
             (Self::Address, Self::Address)
             | (Self::Cell, Self::Cell)
             | (Self::Buffer, Self::Buffer)
             | (Self::Word, Self::Word)
             | (Self::Natural, Self::Natural) => true,
-            (Self::Bounded(facts), Self::Word) => matches!(facts.width(), Some(bits) if bits <= 64),
+            (Self::Bounded(facts), Self::Word) => {
+                matches!(facts.width(), Some(bits) if bits <= word.bits)
+            }
             // Equal storage widths can have different numeric ranges.
             (Self::Bounded(actual), Self::Bounded(expected)) => {
                 match (actual.width(), expected.width()) {
@@ -608,19 +611,45 @@ impl Class {
 
 impl Class {
     /// Whether converting a value of this class to `through` and then to
-    /// `to` is converting it to `to`: the first conversion keeps every bit,
-    /// and the second is one this class may be given.
+    /// `to` is converting it to `to`: the first conversion keeps every bit
+    /// in a word of `width`, and the second is one this class may be given.
     #[must_use]
-    pub fn converts_through(self, through: Self, to: Self) -> bool {
+    pub fn converts_through(self, through: Self, to: Self, width: WordWidth) -> bool {
         let word = |class| matches!(class, Self::Word | Self::Address);
         let number = |class| matches!(class, Self::Word | Self::Bounded(_));
         let kept = (word(self) && word(through))
             || (number(self) && through == Self::Natural)
-            || (number(self) && number(through) && self.fits(through));
+            || (number(self) && number(through) && self.fits(through, width));
         let allowed = self == to
             || (word(self) && word(to))
             || (number(self) && (number(to) || to == Self::Natural));
         kept && allowed
+    }
+}
+
+/// The width of a target's word, which decides where arithmetic is evaluated.
+///
+/// A class is chosen before anything is split into words, and a bounded
+/// number may be wider than a word. Evaluated at a word, a sum of one and a
+/// word would lose what the word does not hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WordWidth {
+    bits: u16,
+}
+
+impl WordWidth {
+    /// The narrowest word of any target, at which a program built for every
+    /// target is read.
+    pub const NARROWEST: Self = Self { bits: 16 };
+
+    #[must_use]
+    pub const fn new(bits: u16) -> Self {
+        Self { bits }
+    }
+
+    #[must_use]
+    pub const fn bits(self) -> u16 {
+        self.bits
     }
 }
 
