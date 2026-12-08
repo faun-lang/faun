@@ -4,7 +4,7 @@
 //! `m * d` is past `2^s`, `x / d` is `x * m / 2^s` for every `x` up to `most`
 //! where `e * most < 2^s`.
 
-use super::{Binary, Bounds, Builder, Class, Direction, Simplify, ValueId, rewrite};
+use super::{Binary, Bounds, Builder, Class, Direction, Relation, Simplify, ValueId, rewrite};
 
 /// A target with words this wide multiplies and shifts them faster than it
 /// divides.
@@ -126,6 +126,76 @@ impl Simplify {
             b.convert(class, answer)
         };
         rebuild.stands_for(result, answer);
+        true
+    }
+}
+
+impl Simplify {
+    /// The power of two above every number of `class`, where a natural
+    /// below it is an immediate on this target. Elsewhere testing against
+    /// it costs more than dividing naturals: on wasm32 the `cell-split`
+    /// probe burned 18% more fuel.
+    fn immediate_limit(&self, class: Class) -> Option<u64> {
+        let limit = class
+            .facts()?
+            .high?
+            .checked_add(1)?
+            .checked_next_power_of_two()?;
+        (limit <= crate::ir::natural::half(self.immediate_bits?)).then_some(limit)
+    }
+
+    /// A bounded number divided by a natural no bound is known of, without
+    /// dividing naturals: a divisor past the dividend's bound leaves a
+    /// quotient of zero and the dividend as remainder, and any other is a
+    /// machine number.
+    ///
+    /// The divisor is tested against a power of two, which legalization
+    /// reads off an immediate natural.
+    pub(super) fn divided_by_natural(
+        &self,
+        rebuild: &rewrite::Rebuild<'_>,
+        b: &mut Builder,
+        left: ValueId,
+        right: ValueId,
+        result: ValueId,
+        wanted: Divided,
+    ) -> bool {
+        let source = rebuild.source();
+        let Some(dividend) = self.widened_word(source, left) else {
+            return false;
+        };
+        let Some(limit) = self.immediate_limit(source.class(dividend)) else {
+            return false;
+        };
+        if source.class(right) != Class::Natural || source.class(result) != Class::Natural {
+            return false;
+        }
+        let narrow = upto(limit - 1);
+        let (dividend, divisor) = (rebuild.value(dividend), rebuild.value(right));
+        let limit = b.constant(Class::Natural, limit);
+        let is_machine_number = b.compare(Relation::Less, divisor, limit);
+        let computed = b.if_(
+            is_machine_number,
+            &[narrow],
+            |b| {
+                let divisor = b.convert(narrow, divisor);
+                let op = match wanted {
+                    Divided::Quotient => Binary::Div,
+                    Divided::Remainder => Binary::Mod,
+                };
+                let computed = b.binary_at(narrow, op, dividend, divisor);
+                b.yield_(&[computed]);
+            },
+            |b| {
+                let computed = match wanted {
+                    Divided::Quotient => b.constant(narrow, 0),
+                    Divided::Remainder => dividend,
+                };
+                b.yield_(&[computed]);
+            },
+        )[0];
+        let computed = b.convert(Class::Natural, computed);
+        rebuild.stands_for(result, computed);
         true
     }
 }
