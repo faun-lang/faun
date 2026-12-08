@@ -12,7 +12,7 @@ struct Step {
 /// What a fold over a list of `len` elements does with its `sum` each time:
 /// a product, a sum with a word or a remainder that crosses one, two or
 /// three 16-bit words, by divisors below and above half a word and a word.
-const STEPS: [Step; 9] = [
+const STEPS: [Step; 11] = [
     Step {
         faun: "(sum * 31 + list.len() + 102) % 65521",
         rust: |sum, len| (sum * 31 + len + 102) % 65521,
@@ -48,6 +48,14 @@ const STEPS: [Step; 9] = [
     Step {
         faun: "(sum * 70001 + 99) / (list.len() + 1) % 65521 + 3",
         rust: |sum, len| (sum * 70001 + 99) / (len + 1) % 65521 + 3,
+    },
+    Step {
+        faun: "(sum * 31 + 99) % (list.len() + 60000)",
+        rust: |sum, len| (sum * 31 + 99) % (len + 60000),
+    },
+    Step {
+        faun: "(sum * 100003 + list.len()) / 40000 % 65521 + list.len()",
+        rust: |sum, len| (sum * 100_003 + len) / 40000 % 65521 + len,
     },
 ];
 
