@@ -50,7 +50,7 @@ pub(crate) struct Merging {
 pub(crate) enum Optimization {
     Unspecified,
     Lowered(u16),
-    Legalized { constant_division: bool },
+    Legalized { constant_division_bits: u16 },
 }
 
 /// [`optimize`], passing each stage's name and result to `watch`: the four

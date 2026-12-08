@@ -35,9 +35,11 @@ pub(super) fn simplify(source: &Program, optimization: Optimization) -> Program 
         _ => None,
     };
     let word_bits = source.layout.map(|layout| layout.word_bits);
-    let constant_division = match optimization {
-        Optimization::Legalized { constant_division } => constant_division,
-        _ => word_bits == Some(64),
+    let constant_division_bits = match optimization {
+        Optimization::Legalized {
+            constant_division_bits,
+        } => constant_division_bits,
+        _ => 0,
     };
     let mut pass = Simplify {
         immediate_bits: lowered_for.or(word_bits),
@@ -46,7 +48,7 @@ pub(super) fn simplify(source: &Program, optimization: Optimization) -> Program 
         steps: vec![None; source.values_count()],
         folded: vec![None; source.values_count()],
         word_bits,
-        constant_division,
+        constant_division_bits,
         word: lowered_for.map_or_else(|| source.word(), super::WordWidth::new),
         uses: source.use_counts(),
         implied: guarded::implied(source),
@@ -62,7 +64,7 @@ struct Simplify {
     steps: Vec<Option<Step>>,
     folded: Vec<Option<u64>>,
     word_bits: Option<u16>,
-    constant_division: bool,
+    constant_division_bits: u16,
     /// The word whose classes the program reads at: see [`Program::word`].
     word: super::WordWidth,
     /// The target's word, known from lowering on, before a layout is.

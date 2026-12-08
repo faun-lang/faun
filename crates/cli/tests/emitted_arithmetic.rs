@@ -220,7 +220,7 @@ fn machine_divisors(target: &str, ty: &str) -> Emitted {
 
 #[test]
 fn machine_division_uses_a_reciprocal_for_constants() {
-    for target in ["x86_64-linux", "wasm32-wasi"] {
+    for target in ["x86_64-linux", "aarch64-macos"] {
         for ty in ["U8", "U16", "U32", "U64"] {
             let emitted = machine_divisors(target, ty);
             let main = emitted.function("main!");
@@ -235,11 +235,64 @@ fn machine_division_uses_a_reciprocal_for_constants() {
 }
 
 #[test]
+fn wasm_keeps_machine_division_at_every_width() {
+    for ty in ["U8", "U16", "U32", "U64"] {
+        let emitted = machine_divisors("wasm32-wasi", ty);
+        let main = emitted.function("main!");
+        assert_eq!(main.count_in_loops(" = Div "), 2, "{ty}: {main:?}");
+        assert_eq!(main.count_in_loops(" = Mod "), 1, "{ty}: {main:?}");
+    }
+}
+
+#[test]
 fn machine_division_stays_on_a_target_that_multiplies_in_software() {
     let emitted = machine_divisors("mos6502-sim65", "U16");
     let main = emitted.function("main!");
     assert_eq!(main.count_in_loops(" = Div "), 2, "{main:?}");
     assert_eq!(main.count_in_loops(" = Mod "), 1, "{main:?}");
+}
+
+#[test]
+fn thumb_keeps_machine_division() {
+    let emitted = Emitted::of_target(
+        Stage::Target,
+        "armv6m-mkr1010",
+        "
+        main!(host) -> (
+          x = host.bus.read32!(0)
+          host.exit!(U8.wrap(x / 7 + x % 5))
+        )
+        ",
+    );
+    let main = emitted.function("main!");
+    assert_eq!(main.count(" = Div "), 1, "{main:?}");
+    assert_eq!(main.count(" = Mod "), 1, "{main:?}");
+}
+
+#[test]
+fn bounded_natural_division_follows_target_policy() {
+    for (target, divisions) in [("x86_64-linux", 0), ("wasm32-wasi", 1)] {
+        let emitted = Emitted::of_target(
+            Stage::Target,
+            target,
+            "
+            main!(host) -> (
+              n = U64.wrap(Nat.from_str(host.args.get(1).ok_or(\"\")).ok_or(0))
+              x = n.to_nat()
+              host.exit!(U8.wrap(x / 7 + x % 7))
+            )
+            ",
+        );
+        let main = emitted.function("main!");
+        // wasm32 also divides once to unpack the U64 argument.
+        assert_eq!(main.count(" = Div "), divisions * 2, "{target}: {main:?}");
+        assert_eq!(main.count(" = Mod "), divisions, "{target}: {main:?}");
+        assert_eq!(
+            main.count(" = MulHigh "),
+            1 - divisions,
+            "{target}: {main:?}"
+        );
+    }
 }
 
 /// `total` walks a range, which counts what is left down beside the number
