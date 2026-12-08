@@ -1,0 +1,18 @@
+# A number proved to be zero from a list's length printed as nothing on the
+# 6502, and a list of one such number as an empty list.
+package {}
+
+import std.host {Host}
+
+nothing : (Nat, Bool) -> Nat
+nothing(0, _) -> 0
+nothing(_, _) -> 0
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  length = [n].drop(1).len()
+  zeros = [nothing(List.range(n).get(0).ok_or(0), False)]
+  host.println!("${length} ${zeros}")
+  host.exit!(0)
+)

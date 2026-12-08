@@ -13,6 +13,12 @@ cargo run --release -p faun-fuzz -- show 3094   # print a seed's program
 ```
 
 The run needs `wasmtime` and `sim65` on the `PATH`, as the dev shell has.
+Every build and every run of a generated program is given a time limit
+and an address-space limit, `--memory-mb`, 256 unless said; the reference
+is evaluated by the command run again, under the same limits, so a
+compiler that never ends is a finding. A long campaign on a shared
+machine is best run under a cap on real memory as well:
+`systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=0 -- just fuzz …`.
 It prints how many programs it compared, what it skipped and each way a
 program failed with the seeds that failed so, and exits with a failure if
 any did.
@@ -68,6 +74,15 @@ typed program (`src/shrink.rs`), so what it leaves still type-checks.
 A finding that is fixed becomes a program in `crates/cli/tests/found`,
 which the test suite runs on every target: `NAME.fn`, and `NAME.out` with
 the argument on its first line and the output after it.
+
+## Two compilers
+
+`just fuzz-compare --candidate FAUN --incumbent FAUN` builds the same
+programs for wasm32 with both and runs them at `--size` (200) under
+`eval/wasm.py`: a program whose output differs, or that takes over
+`--factor` (2) times the fuel or the memory with the candidate, is
+written down and shrunk. It finds a cliff such as #306's, which no
+single compiler's runs disagree about.
 
 `known` holds programs that still fail, each with a comment saying how;
 one moves to `crates/cli/tests/found` when it is fixed.

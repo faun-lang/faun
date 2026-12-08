@@ -110,6 +110,7 @@ test-std:
 fuzz *args:
     cargo build --release -q -p faun
     cargo build --release -q -p faun-fuzz
+    @echo "compiler: $(git rev-parse --short HEAD)$(git diff --quiet HEAD -- crates || echo ', with changes not committed')"
     target/release/faun-fuzz run "$@"
 
 # Build the same random programs for wasm32 with two compilers and flag each the candidate gives over `--factor` times the fuel or memory: `--candidate FAUN --incumbent FAUN`, compilers as `just eval` caches them
