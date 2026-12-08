@@ -895,8 +895,16 @@ impl Split {
             starts.push(at);
             at += u32::try_from(self.widths.words(class)).expect("few words");
         }
+        let slots: Vec<_> = source
+            .slots(shape)
+            .iter()
+            .map(|slot| super::Slot {
+                first: starts[usize::try_from(slot.first).expect("a leaf index")],
+                ..*slot
+            })
+            .collect();
         Some(SplitShape {
-            shape: b.shape(&self.widths.expanded(classes)),
+            shape: b.shape_with_slots(&self.widths.expanded(classes), &slots),
             starts,
         })
     }

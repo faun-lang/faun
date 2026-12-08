@@ -2,15 +2,22 @@
 //! A slice shares its buffer and can change its start and length without
 //! copying.
 //! The buffer shares the natural allocator header, and word 2 is capacity.
-//! Where elements hold claims, words 3 and 4 bound the slots counted as
-//! holding them and word 5 is the descriptor address, or zero in the image.
+//! Where elements hold claims, word 2 is zero, words 3 and 4 bound the
+//! slots counted as holding them, word 5 is the descriptor address, or
+//! zero in the image, and word 6 is the capacity.
 //! Elements follow in [`super::packing`] layout: see [`Header`].
+//! A sequence that is an element lies in a slot of three words: its buffer,
+//! start and length, or, for a short one of bytes that nothing else holds,
+//! the bytes themselves, the slot's last byte their count with its top bit
+//! set. One read out of such a slot is a view of the slot's buffer.
 //! Only an unshared buffer permits writes in place.
 //! Growth at the front copies the sequence to the end of the new buffer.
 //! At least [`MINIMUM_CAPACITY`] elements keep copying bounded over repeated
 //! pushes.
 
 mod runtime;
+use runtime::alone;
+use runtime::alone_before;
 use runtime::copy_run;
 use runtime::define_after;
 use runtime::define_claims;
@@ -25,14 +32,14 @@ use runtime::element_at;
 use runtime::in_place;
 use runtime::scalar_width;
 use runtime::scalar_workspace;
-use runtime::{CopyOrder, Destination, ElementLayout, Runtime, room_for};
+use runtime::{CopyOrder, Destination, ElementClaims, ElementLayout, Runtime, room_for};
 pub(super) use runtime::{acquire_input, allocate, input_storage};
 
 use std::collections::BTreeMap;
 
-use super::cell::{Claims, byte_offset, number};
-use super::natural::{Helper, Library as NaturalLibrary, SmallPaths};
-use super::packing::{BUFFER, HeldKinds, NATURAL, Packed};
+use super::cell::{Claims, byte_offset, number, text_is_inline};
+use super::natural::{Helper, Library as NaturalLibrary, SmallPaths, WordAccess};
+use super::packing::{BUFFER, HeldKinds, NATURAL, Packed, TEXT, inline_bytes};
 use super::{
     Binary, BufferMove, BufferSlice, Builder, Class, DataId, FunctionId, Offset, Program, Relation,
     ValueId, Width,
@@ -46,16 +53,22 @@ const LOW: i32 = 3;
 const HIGH: i32 = 4;
 const DESCRIPTOR: i32 = 5;
 
-/// What lies before a buffer's elements. The release knows no layout, so the
-/// top bit of the capacity says which header a buffer has. No buffer is half
-/// the address space, so no capacity needs that bit.
+/// What lies before a buffer's elements. The release knows no layout, so
+/// the capacity's word says which header a buffer has: zero, which no
+/// buffer of scalars made as the program runs has room for, is one whose
+/// elements hold claims.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Header {
     /// The allocator's size and count, and the capacity.
     Scalar,
-    /// Those, the slots counted as holding claims, and the descriptor.
+    /// Those with zero for the capacity, the slots counted as holding
+    /// claims, the descriptor, and the capacity. A sequence of bytes read
+    /// out of a slot holding it is a view of such a buffer, read as one of
+    /// scalars, and so finds no room after itself.
     Described,
 }
+
+const DESCRIBED_CAPACITY: i32 = 6;
 
 impl Header {
     pub(super) fn of(element: &Packed) -> Self {
@@ -69,7 +82,7 @@ impl Header {
     pub(super) const fn words(self) -> u64 {
         match self {
             Self::Scalar => 3,
-            Self::Described => 6,
+            Self::Described => 7,
         }
     }
 
@@ -81,44 +94,39 @@ impl Header {
         let immortal = u64::MAX >> (64 - word_bits);
         match self {
             Self::Scalar => vec![0, immortal, count],
-            Self::Described => {
-                let capacity = count | 1 << (word_bits - 1);
-                vec![0, immortal, capacity, 0, count, 0]
-            }
+            Self::Described => vec![0, immortal, 0, 0, count, 0, count],
         }
     }
 
-    fn capacity(self, b: &mut Builder<'_>, buffer: ValueId, word_bits: u16) -> ValueId {
-        let word = b.load(Width::Word, buffer, Offset::Words(CAPACITY));
-        match self {
-            Self::Scalar => word,
-            Self::Described => {
-                let mask = number(b, (1 << (word_bits - 1)) - 1);
-                b.binary(Binary::And, word, mask)
-            }
-        }
-    }
-
-    fn store_capacity(
-        self,
-        b: &mut Builder<'_>,
-        buffer: ValueId,
-        capacity: ValueId,
-        word_bits: u16,
-    ) {
-        let word = match self {
-            Self::Scalar => capacity,
-            Self::Described => {
-                let mark = number(b, 1 << (word_bits - 1));
-                b.binary(Binary::Or, capacity, mark)
-            }
+    fn capacity(self, b: &mut Builder<'_>, buffer: ValueId) -> ValueId {
+        let at = match self {
+            Self::Scalar => CAPACITY,
+            Self::Described => DESCRIBED_CAPACITY,
         };
-        b.store(Width::Word, buffer, Offset::Words(CAPACITY), word);
+        b.load(Width::Word, buffer, Offset::Words(at))
     }
 
-    fn is_described(b: &mut Builder<'_>, buffer: ValueId, word_bits: u16) -> ValueId {
+    fn store_capacity(self, b: &mut Builder<'_>, buffer: ValueId, capacity: ValueId) {
+        match self {
+            Self::Scalar => b.store(Width::Word, buffer, Offset::Words(CAPACITY), capacity),
+            Self::Described => {
+                let zero = number(b, 0);
+                b.store(Width::Word, buffer, Offset::Words(CAPACITY), zero);
+                b.store(
+                    Width::Word,
+                    buffer,
+                    Offset::Words(DESCRIBED_CAPACITY),
+                    capacity,
+                );
+            }
+        }
+    }
+
+    /// One where `buffer` is not one of scalars.
+    fn is_described(b: &mut Builder<'_>, buffer: ValueId) -> ValueId {
         let word = b.load(Width::Word, buffer, Offset::Words(CAPACITY));
-        b.shift(W, super::Direction::Down, word, word_bits - 1)
+        let zero = number(b, 0);
+        b.compare(Relation::Equal, word, zero)
     }
 }
 
@@ -163,6 +171,9 @@ pub(super) struct Library {
     claims: Claims,
     giving: SmallPaths,
     runtime: Runtime,
+    /// `seq.slot(buffer, start, len)`: the three words a slot holds of a
+    /// short sequence of bytes.
+    slot: Option<FunctionId>,
 }
 
 #[derive(Clone, Copy)]
@@ -241,11 +252,10 @@ impl Library {
         let one = number(b, 1);
         if element.managed().next().is_some() {
             let room = b.call_one(reserve, &[buffer, start, len]);
-            let front = self.started(b, element, BufferSlice::new(buffer, start, len), room, one);
+            let front = Self::started(b, element, BufferSlice::new(buffer, start, len), room, one);
             return [room, front];
         }
-        let refs = b.load(Width::Word, buffer, Offset::Words(1));
-        let alone = b.compare(Relation::Equal, refs, one);
+        let alone = alone_before(b, self.claims, element, buffer);
         let both = b.both(alone, |b| {
             let zero = number(b, 0);
             b.compare(Relation::Less, zero, start)
@@ -306,7 +316,7 @@ impl Library {
             )[0]
         };
         let zero = number(b, 0);
-        let front = self.started(
+        let front = Self::started(
             b,
             element,
             BufferSlice::new(buffer, start, len),
@@ -345,7 +355,13 @@ impl Library {
                     let bytes = number(b, offset);
                     let leaf = byte_offset(b, place, bytes);
                     let known = b.load(Width::Word, leaf, Offset::Words(0));
-                    self.claims.release(b, kind, known);
+                    if kind == TEXT && element.holds_bytes_at(offset) {
+                        let inline = text_is_inline(b, leaf, self.word_bits);
+                        b.unless(inline, |b| self.claims.release(b, BUFFER, known));
+                    } else {
+                        let kind = if kind == TEXT { BUFFER } else { kind };
+                        self.claims.release(b, kind, known);
+                    }
                 }
                 b.yield_(&[buffer]);
             },
@@ -381,9 +397,7 @@ impl Library {
         BufferSlice { buffer, start, len }: BufferSlice,
     ) -> [ValueId; 2] {
         let own = self.routines[&(Growth::Replace, key(element))];
-        let refs = b.load(Width::Word, buffer, Offset::Words(1));
-        let one = number(b, 1);
-        let alone = b.compare(Relation::Equal, refs, one);
+        let alone = alone(b, buffer);
         let zero = number(b, 0);
         let owned = b.if_(
             alone,
@@ -391,7 +405,7 @@ impl Library {
             |b| b.yield_(&[buffer, start]),
             |b| {
                 let fresh = b.call_one(own, &[buffer, start, len, zero]);
-                let front = self.started(
+                let front = Self::started(
                     b,
                     element,
                     BufferSlice::new(buffer, start, len),
@@ -413,9 +427,7 @@ impl Library {
         BufferSlice { buffer, start, len }: BufferSlice,
     ) -> [ValueId; 2] {
         let after = self.routines[&(Growth::Extend, key(element))];
-        let refs = b.load(Width::Word, buffer, Offset::Words(1));
-        let one = number(b, 1);
-        let alone = b.compare(Relation::Equal, refs, one);
+        let alone = alone(b, buffer);
         let zero = number(b, 0);
         let owned = b.if_(
             alone,
@@ -490,7 +502,7 @@ impl Library {
         let copies = self.copies.expect("growing by a sequence copies one");
         let routine = self.routines[&(Growth::Prepend, key(element))];
         let room = b.call_one(routine, &[buffer, start, len, count]);
-        let front = self.started(
+        let front = Self::started(
             b,
             element,
             BufferSlice::new(buffer, start, len),
@@ -513,7 +525,7 @@ impl Library {
         } else {
             let stride = number(b, element.size);
             b.call(copies.copy_reversed, &[last, into, count, stride]);
-            if Header::of(element) == Header::Described {
+            if Header::of(element) != Header::Scalar {
                 let descriptor = b.load(Width::Word, room, Offset::Words(DESCRIPTOR));
                 b.call(self.runtime.claiming, &[into, count, descriptor]);
             }
@@ -783,8 +795,7 @@ impl Library {
         } else {
             // The inline path requires scalar elements and an unshared buffer
             // with spare space.
-            let refs = b.load(Width::Word, sequence.buffer, Offset::Words(1));
-            let alone = b.compare(Relation::Equal, refs, one);
+            let alone = alone(b, sequence.buffer);
             let both = b.both(alone, |b| has_room_after(b, sequence));
             in_place_or_after(b, Growing { after, one }, sequence, both)
         };
@@ -846,8 +857,7 @@ impl Library {
             };
             b.yield_(&[fresh, front]);
         };
-        let refs = b.load(Width::Word, buffer, Offset::Words(1));
-        let alone = b.compare(Relation::Equal, refs, one);
+        let alone = alone_before(b, self.claims, element, buffer);
         let crowded = b.if_(
             alone,
             &[W],
@@ -983,7 +993,7 @@ impl Library {
         let first_alone = b.compare(Relation::Equal, refs, one);
         let end = b.binary(Binary::Add, first.start, first.len);
         let after = b.both(first_alone, |b| {
-            let capacity = Header::of(element).capacity(b, first.buffer, self.word_bits);
+            let capacity = Header::of(element).capacity(b, first.buffer);
             let past = b.binary(Binary::Add, end, then.len);
             let short = b.compare(Relation::Less, capacity, past);
             b.binary(Binary::Sub, one, short)
@@ -1025,8 +1035,7 @@ impl Library {
     ) -> [ValueId; 2] {
         let one = number(b, 1);
         let zero = number(b, 0);
-        let refs = b.load(Width::Word, then.buffer, Offset::Words(1));
-        let then_alone = b.compare(Relation::Equal, refs, one);
+        let then_alone = alone_before(b, self.claims, element, then.buffer);
         let cramped = b.compare(Relation::Less, then.start, first.len);
         let roomy = b.binary(Binary::Sub, one, cramped);
         // Equal lengths extend the first sequence so streamed chunks grow one
@@ -1069,7 +1078,7 @@ impl Library {
     ) -> [ValueId; 2] {
         let before = self.routines[&(Growth::Prepend, key(element))];
         let room = b.call_one(before, &[then, then_start, then_len, first_len]);
-        let front = self.started(
+        let front = Self::started(
             b,
             element,
             BufferSlice::new(then, then_start, then_len),
@@ -1092,13 +1101,13 @@ impl Library {
         BufferMove { from, count, to }: BufferMove,
         room: ValueId,
     ) {
-        if Header::of(element) == Header::Described {
-            let copies = self.copies.expect("growing by a sequence copies one");
-            b.call(copies.copy, &[from, to, count, room]);
-        } else {
+        if Header::of(element) == Header::Scalar {
             let stride = number(b, element.size);
             let bytes = b.binary(Binary::Mul, count, stride);
             b.call(self.moving, &[from, to, bytes]);
+        } else {
+            let copies = self.copies.expect("growing by a sequence copies one");
+            b.call(copies.copy, &[from, to, count, room]);
         }
     }
 
@@ -1135,7 +1144,6 @@ impl Library {
     /// buffer it was, and otherwise as far from the new one's end as it is now
     /// long, which is where growing leaves it.
     fn started(
-        &self,
         b: &mut Builder<'_>,
         element: &Packed,
         BufferSlice { buffer, start, len }: BufferSlice,
@@ -1153,7 +1161,7 @@ impl Library {
                 b.yield_(&[front]);
             },
             |b| {
-                let capacity = Header::of(element).capacity(b, room, self.word_bits);
+                let capacity = Header::of(element).capacity(b, room);
                 let longer = b.binary(Binary::Add, len, added);
                 let front = b.binary(Binary::Sub, capacity, longer);
                 b.yield_(&[front]);
@@ -1178,6 +1186,242 @@ impl Library {
             self.word_bits,
         )
     }
+}
+
+impl Library {
+    /// The three words of a slot holding the sequence of `len` bytes from
+    /// `start` of `buffer`, whose claim this takes.
+    ///
+    /// They are the bytes themselves where those fit and the slot would be
+    /// all that holds the buffer, or the buffer is another's slots, so that
+    /// no slot keeps a buffer for a few bytes of it: the claim is then
+    /// given up. Otherwise they are the buffer, the start and the length,
+    /// with the claim: a short run of a buffer something else holds too
+    /// stays a view of it, and costs no copy.
+    ///
+    /// # Panics
+    /// If no element of the program holds a sequence of bytes.
+    pub(super) fn text_slot(
+        &self,
+        b: &mut Builder<'_>,
+        BufferSlice { buffer, start, len }: BufferSlice,
+    ) -> [ValueId; 3] {
+        let slot = self.slot.expect("a program storing a sequence of bytes");
+        let most = number(b, inline_bytes(self.word_bits) + 1);
+        let short = b.compare(Relation::Less, len, most);
+        let copied = b.both(short, |b| {
+            let alone = alone(b, buffer);
+            b.if_(
+                alone,
+                &[W],
+                |b| b.yield_(&[alone]),
+                |b| {
+                    let slots = Header::is_described(b, buffer);
+                    b.yield_(&[slots]);
+                },
+            )[0]
+        });
+        let words = b.if_(
+            copied,
+            &[A, W, W],
+            |b| {
+                let words = b.call(slot, &[buffer, start, len]);
+                b.yield_(&words);
+            },
+            |b| b.yield_(&[buffer, start, len]),
+        );
+        [words[0], words[1], words[2]]
+    }
+}
+
+/// How many bytes a slot holds whose last word is `last`, which says it
+/// holds them.
+pub(super) fn inline_length(b: &mut Builder<'_>, last: ValueId, word_bits: u16) -> ValueId {
+    let marked = b.shift(W, super::Direction::Down, last, word_bits - 8);
+    let mask = number(b, 127);
+    b.binary(Binary::And, marked, mask)
+}
+
+/// `seq.slot(buffer, start, len)`: the three words of a slot holding the
+/// bytes themselves of the sequence of `len`, no more than fit, from
+/// `start` of `buffer`, whose claim this gives up.
+fn define_slot(program: &mut Program, runtime: Runtime, access: WordAccess) -> FunctionId {
+    let word_bits = runtime.word_bits();
+    let inline = define_inline(program, runtime, access);
+    let slot = program.declare("seq.slot", &[A, W, W], &[A, W, W]);
+    program.define(slot, |b, args| {
+        let (buffer, start, len) = (args[0], args[1], args[2]);
+        let header = number(b, Header::Scalar.words() * u64::from(word_bits / 8));
+        let first = b.binary(Binary::Add, header, start);
+        let bytes = byte_offset(b, buffer, first);
+        let words = b.call(inline, &[bytes, len]);
+        runtime.claims.release(b, BUFFER, buffer);
+        let held = b.convert(A, words[0]);
+        b.ret(&[held, words[1], words[2]]);
+    });
+    slot
+}
+
+/// `seq.inline(bytes, len)`: the three words of a slot holding the `len`
+/// bytes at `bytes`, no more than fit: the bytes in order, zeros after
+/// them, and in the last byte the length with its top bit set.
+///
+/// No byte past the last is read. Whole words are read from the first
+/// byte, and what is left from a word ending at the last byte, moved down;
+/// fewer bytes than a word are two narrower reads, one from each end.
+fn define_inline(program: &mut Program, runtime: Runtime, access: WordAccess) -> FunctionId {
+    let word_bits = runtime.word_bits();
+    let inline = program.declare("seq.inline", &[A, W], &[W, W, W]);
+    program.define(inline, |b, args| {
+        let (at, len) = (args[0], args[1]);
+        let mark = number(b, 1 << (word_bits - 1));
+        let length = b.shift(W, super::Direction::Up, len, word_bits - 8);
+        let marked = b.binary(Binary::Or, length, mark);
+        let words = if access == WordAccess::Anywhere {
+            bytes_in_words(b, at, len, word_bits)
+        } else {
+            bytes_as_words(b, at, len, word_bits)
+        };
+        let last = b.binary(Binary::Or, words[2], marked);
+        b.ret(&[words[0], words[1], last]);
+    });
+    inline
+}
+
+/// The `len` bytes at `at`, fewer than three words of them, as three
+/// words, zeros after the last, where a word is read from any address.
+fn bytes_in_words(b: &mut Builder<'_>, at: ValueId, len: ValueId, word_bits: u16) -> [ValueId; 3] {
+    let word = u64::from(word_bits / 8);
+    let zero = number(b, 0);
+    let rest = |b: &mut Builder<'_>, whole: u64| last_word(b, at, len, (whole + 1) * word);
+    let two = number(b, 2 * word);
+    let under_two = b.compare(Relation::Less, len, two);
+    let words = b.if_(
+        under_two,
+        &[W, W, W],
+        |b| {
+            let one = number(b, word);
+            let small = b.compare(Relation::Less, len, one);
+            let words = b.if_(
+                small,
+                &[W, W],
+                |b| {
+                    let first = few_bytes(b, at, len, word_bits);
+                    b.yield_(&[first, zero]);
+                },
+                |b| {
+                    let first = b.load(Width::Word, at, Offset::Words(0));
+                    let second = rest(b, 1);
+                    b.yield_(&[first, second]);
+                },
+            );
+            b.yield_(&[words[0], words[1], zero]);
+        },
+        |b| {
+            let first = b.load(Width::Word, at, Offset::Words(0));
+            let second = b.load(Width::Word, at, Offset::Words(1));
+            let third = rest(b, 2);
+            b.yield_(&[first, second, third]);
+        },
+    );
+    [words[0], words[1], words[2]]
+}
+
+/// The bytes past the first `before` of the `len` at `at`, which are at
+/// least a word and fewer than a word more than `before`: read in a word
+/// ending at the last byte, and moved down past the bytes before, to
+/// nothing where no byte is left.
+fn last_word(b: &mut Builder<'_>, at: ValueId, len: ValueId, before: u64) -> ValueId {
+    let word = number(b, u64::from(b.word().bits() / 8));
+    let from = b.binary(Binary::Sub, len, word);
+    let place = byte_offset(b, at, from);
+    let ending = b.load(Width::Word, place, Offset::Words(0));
+    // At least a byte and at most a word: a byte first, so that no shift
+    // is by a whole word.
+    let ending = b.shift(W, super::Direction::Down, ending, 8);
+    let full = number(b, before - 1);
+    let short = b.binary(Binary::Sub, full, len);
+    let eight = number(b, 8);
+    let bits = b.binary(Binary::Mul, short, eight);
+    b.binary(Binary::ShiftDown, ending, bits)
+}
+
+/// The `len` bytes at `at`, fewer than a word of them, as a word: the
+/// widest read that fits from the first byte, and the same ending at the
+/// last, which between them cover every byte.
+fn few_bytes(b: &mut Builder<'_>, at: ValueId, len: ValueId, word_bits: u16) -> ValueId {
+    let widths: &[(u64, Width)] = if word_bits == 64 {
+        &[(4, Width::Bits32), (2, Width::Bits16)]
+    } else {
+        &[(2, Width::Bits16)]
+    };
+    few_of(b, at, len, widths)
+}
+
+fn few_of(b: &mut Builder<'_>, at: ValueId, len: ValueId, widths: &[(u64, Width)]) -> ValueId {
+    let Some((&(bytes, width), narrower)) = widths.split_first() else {
+        let none = number(b, 0);
+        let empty = b.compare(Relation::Equal, len, none);
+        return b.if_(
+            empty,
+            &[W],
+            |b| b.yield_(&[none]),
+            |b| {
+                let byte = b.load(Width::Byte, at, Offset::Words(0));
+                b.yield_(&[byte]);
+            },
+        )[0];
+    };
+    let least = number(b, bytes);
+    let fewer = b.compare(Relation::Less, len, least);
+    b.if_(
+        fewer,
+        &[W],
+        |b| {
+            let few = few_of(b, at, len, narrower);
+            b.yield_(&[few]);
+        },
+        |b| {
+            let first = b.load(width, at, Offset::Words(0));
+            let from = b.binary(Binary::Sub, len, least);
+            let place = byte_offset(b, at, from);
+            let ending = b.load(width, place, Offset::Words(0));
+            let eight = number(b, 8);
+            let bits = b.binary(Binary::Mul, from, eight);
+            let ending = b.binary_at(W, Binary::ShiftUp, ending, bits);
+            let both = b.binary(Binary::Or, first, ending);
+            b.yield_(&[both]);
+        },
+    )[0]
+}
+
+/// The `len` bytes at `at`, no more than three words of them, as three
+/// words: read one at a time, the last first, each shifting those after
+/// it up a byte.
+fn bytes_as_words(b: &mut Builder<'_>, at: ValueId, len: ValueId, word_bits: u16) -> [ValueId; 3] {
+    let zero = number(b, 0);
+    let words = b.loop_(&[len, zero, zero, zero], &[W, W, W], |b, state| {
+        let (left, slot) = (state[0], [state[1], state[2], state[3]]);
+        let none = b.compare(Relation::Equal, left, zero);
+        b.exit_if(none, |b| b.break_(&slot));
+        let one = number(b, 1);
+        let left = b.binary(Binary::Sub, left, one);
+        let place = byte_offset(b, at, left);
+        let byte = b.load(Width::Byte, place, Offset::Words(0));
+        let carried = |b: &mut Builder<'_>, word: ValueId, below: ValueId| {
+            let up = b.shift(W, super::Direction::Up, word, 8);
+            let top = b.shift(W, super::Direction::Down, below, word_bits - 8);
+            b.binary(Binary::Or, up, top)
+        };
+        let next = [
+            carried(b, slot[0], zero),
+            carried(b, slot[1], slot[0]),
+            carried(b, slot[2], slot[1]),
+        ];
+        let first = b.binary(Binary::Or, next[0], byte);
+        b.continue_(&[left, first, next[1], next[2]]);
+    });
+    [words[0], words[1], words[2]]
 }
 
 fn run_of(
@@ -1274,28 +1518,16 @@ pub(super) fn append(
     config: super::natural::Config,
 ) -> Library {
     let word_bits = config.word_bits;
-    let runtime = Runtime {
-        claims: Claims {
-            word_bits,
-            retain: naturals.retain,
-            naturals: naturals.release,
-            cells,
-            buffers: Some(release),
-            counting: naturals.counting,
-            held,
-        },
-        release,
-        block: naturals.release,
-        allocate: naturals.require(Helper::Allocate),
-        extend: extend_where_appended(program, naturals, &needed),
-        small: (config.heap.is_requested() && word_bits == 64)
-            .then(|| scalar_workspace(program, naturals.require(Helper::Allocate))),
-        moving: define_move(program, word_bits, config.word_access),
-        giving: program.declare("seq.give", &[A, W, W, W], &[]),
-        claiming: program.declare("seq.claim", &[A, W, W], &[]),
-        carrying: program.declare("seq.carry", &[A, W, A, W], &[]),
-        staling: program.declare("seq.stale", &[A, W, W], &[]),
+    let claims = Claims {
+        word_bits,
+        retain: naturals.retain,
+        naturals: naturals.release,
+        cells,
+        buffers: Some(release),
+        counting: naturals.counting,
+        held,
     };
+    let runtime = runtime(program, claims, naturals, &needed, config);
     define_release(program, runtime);
     define_claims(program, runtime);
     let growths = define_growths(program, runtime, needed);
@@ -1310,9 +1542,38 @@ pub(super) fn append(
         claims: runtime.claims,
         giving: SmallPaths::from_config(config),
         runtime,
+        slot: held
+            .has_texts()
+            .then(|| define_slot(program, runtime, config.word_access)),
     };
     define_joins(program, &mut library, &joins);
     library
+}
+
+/// What every routine of the library calls, declared or defined.
+fn runtime(
+    program: &mut Program,
+    claims: Claims,
+    naturals: &NaturalLibrary,
+    needed: &[(Growth, Packed, Option<DataId>)],
+    config: super::natural::Config,
+) -> Runtime {
+    let word_bits = config.word_bits;
+    Runtime {
+        claims,
+        release: claims.buffers.expect("the buffers' release"),
+        block: naturals.release,
+        allocate: naturals.require(Helper::Allocate),
+        extend: extend_where_appended(program, naturals, needed),
+        small: (config.heap.is_requested() && word_bits == 64)
+            .then(|| scalar_workspace(program, naturals.require(Helper::Allocate))),
+        moving: define_move(program, word_bits, config.word_access),
+        giving: program.declare("seq.give", &[A, W, W, W], &[]),
+        claiming: program.declare("seq.claim", &[A, W, W], &[]),
+        carrying: program.declare("seq.carry", &[A, W, A, W], &[]),
+        staling: program.declare("seq.stale", &[A, W, W], &[]),
+        claimed: ElementClaims::of(needed.iter().map(|(_, element, _)| element)),
+    }
 }
 
 /// `nat.extend`, where a sequence grows at its end and the heap grows.

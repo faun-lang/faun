@@ -6,10 +6,11 @@ use super::{
 };
 use crate::ir::cell::{Built, Families, Family};
 use crate::ir::model::Comparison;
+use crate::ir::packing::{TextLeaf, TextPart};
 use crate::ir::reserved::{Counted, End};
 use crate::ir::reuse::{Reuse, Site};
 use crate::ir::uniqueness::{Owned, Rewrite};
-use crate::ir::{BufferMove, BufferPosition, BufferSlice, Relation};
+use crate::ir::{BufferMove, BufferPosition, BufferSlice, Direction, Relation};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
@@ -98,6 +99,28 @@ pub(super) struct Pass<'a> {
     /// The block kept at each place a cell is given up, as a word, which is
     /// zero where something else still holds the cell.
     pub(super) blocks: RefCell<HashMap<Site, Block>>,
+    /// The sequences of bytes read out of slots so far in the region being
+    /// written, so that reading one's buffer, start and length asks once
+    /// whether the slot holds the bytes.
+    pub(super) texts: RefCell<HashMap<TextRead, SlotRead>>,
+}
+
+/// What a slot read gave: the sequence's buffer, start and length, the
+/// element the slot lies in, and whether the slot holds the bytes.
+#[derive(Clone, Copy)]
+pub(super) struct SlotRead {
+    leaves: [ValueId; 3],
+    element: ValueId,
+    inline: ValueId,
+}
+
+/// A slot read: the element's buffer and index, and where the slot lies in
+/// the element.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct TextRead {
+    buffer: ValueId,
+    start: ValueId,
+    slot: u64,
 }
 
 /// A cell to build: its constructor, and which of its tag's shapes in its
@@ -523,6 +546,7 @@ impl Pass<'_> {
             .sequences
             .as_ref()
             .expect("buffer helpers were requested");
+        let claimed = &self.slotted(b, packed, claimed);
         let [room, front] = sequences.room(b, packed, sequence);
         let element = sequences.element(b, room, packed, front);
         Self::store_leaves(b, Payload::new(element, 0), packed, claimed);
@@ -544,6 +568,7 @@ impl Pass<'_> {
             .sequences
             .as_ref()
             .expect("buffer helpers were requested");
+        let claimed = &self.slotted(b, packed, claimed);
         let [room, start, element] = if matches!(ownership, BufferOwnership::Unique) {
             sequences.after_unique(b, packed, sequence)
         } else {
@@ -574,6 +599,7 @@ impl Pass<'_> {
             .sequences
             .as_ref()
             .expect("buffer helpers were requested");
+        let claimed = self.slotted(b, packed, &claimed);
         let Some(unchanged) = self.unique.replaced.get(&result) else {
             let [owned, front, element] = sequences.replace(b, packed, sequence, index);
             Self::store_leaves(b, Payload::new(element, 0), packed, &claimed);
@@ -583,16 +609,21 @@ impl Pass<'_> {
         let units = packed
             .units
             .iter()
-            .filter(|unit| !self.is_unchanged_unit(unit, self.source.shaped(shape), unchanged));
+            .filter(|unit| !self.is_unchanged_unit(unit, shape, unchanged));
         Self::store_units(b, Payload::new(element, 0), units, &claimed);
         [owned, front]
     }
 
-    fn is_unchanged_unit(&self, unit: &Unit, classes: &[Class], unchanged: &[usize]) -> bool {
+    fn is_unchanged_unit(&self, unit: &Unit, shape: ShapeId, unchanged: &[usize]) -> bool {
+        let classes = self.source.shaped(shape);
+        let packed = self.shapes.packed(shape);
         let bits = unit.width.bytes(self.word_bits()) * 8;
-        // A packed or padded store could clear bits the field reads did not see.
+        // A packed or padded store could clear bits the field reads did not
+        // see. A slot is stored whole: what it holds of the same start or
+        // length may be other words.
         unit.all(|leaf| {
             unchanged.binary_search(&leaf).is_ok()
+                && packed.text_leaf(leaf, self.word_bits()).is_none()
                 && (classes[leaf] == Class::fixed(bits)
                     || classes[leaf] == Class::Word && bits == self.word_bits())
         })
@@ -698,9 +729,149 @@ impl Pass<'_> {
             }
             End::Back => (start, b.binary(Binary::Add, start, len)),
         };
+        let claimed = &self.slotted(b, packed, claimed);
         let element = sequences.element(b, buffer, packed, at);
         Self::store_leaves(b, Payload::new(element, 0), packed, claimed);
         vec![buffer, front]
+    }
+
+    /// The leaves of an element of `packed`, with each sequence of bytes
+    /// as the three words its slot holds: the bytes themselves where they
+    /// fit. Read before the element's buffer is asked for, so that a
+    /// sequence read out of that buffer no longer holds it.
+    fn slotted(&self, b: &mut Builder, packed: &Packed, claimed: &[ValueId]) -> Vec<ValueId> {
+        let sequences = self
+            .sequences
+            .as_ref()
+            .expect("buffer helpers were requested");
+        let mut leaves = claimed.to_vec();
+        for first in packed.text_slots() {
+            let held = [leaves[first], leaves[first + 1], leaves[first + 2]];
+            let read = self
+                .texts
+                .borrow()
+                .iter()
+                .find(|(_, slot)| slot.leaves == held)
+                .map(|(read, slot)| (*read, *slot));
+            let slot = if let Some((read, slot)) = read {
+                self.slot_moved(b, read, slot)
+            } else {
+                let (start, len) = (word(b, held[1]), word(b, held[2]));
+                sequences.text_slot(b, BufferSlice::new(held[0], start, len))
+            };
+            leaves[first..first + 3].copy_from_slice(&slot);
+        }
+        leaves
+    }
+
+    /// The three words of the slot `read` was read from, to store in
+    /// another: the same words. Where they hold the bytes, the sequence
+    /// read out was a view of the slot's buffer, whose claim is given up.
+    fn slot_moved(&self, b: &mut Builder, read: TextRead, slot: SlotRead) -> [ValueId; 3] {
+        let word_bytes = u64::from(self.word_bits() / 8);
+        let at = |words: u64| {
+            Offset::Bytes(i32::try_from(read.slot + words * word_bytes).expect("checked layout"))
+        };
+        let words = b.if_(
+            slot.inline,
+            &[Class::Address, Class::Word, Class::Word],
+            |b| {
+                let first = b.load(Width::Word, slot.element, at(0));
+                let first = b.convert(Class::Address, first);
+                let second = b.load(Width::Word, slot.element, at(1));
+                let last = b.load(Width::Word, slot.element, at(2));
+                let sequences = self
+                    .sequences
+                    .as_ref()
+                    .expect("buffer helpers were requested");
+                self.library
+                    .release_object(b, slot.leaves[0], sequences.release);
+                b.yield_(&[first, second, last]);
+            },
+            |b| b.yield_(&slot.leaves),
+        );
+        [words[0], words[1], words[2]]
+    }
+
+    /// One leaf of the sequence of bytes the slot `text` of element `start`
+    /// of `buffer` holds. Bytes the slot holds itself are read where they
+    /// lie: the sequence is a view of `buffer`, starting as far past a
+    /// buffer of bytes' first element as the slot lies.
+    fn text_field(
+        &self,
+        b: &mut Builder,
+        BufferPosition { buffer, start }: BufferPosition,
+        packed: &Packed,
+        text: TextLeaf,
+    ) -> ValueId {
+        let read = TextRead {
+            buffer,
+            start,
+            slot: text.slot,
+        };
+        let known = self.texts.borrow().get(&read).copied();
+        let SlotRead { leaves, .. } = known.unwrap_or_else(|| {
+            let slot = self.text_leaves(b, read, packed);
+            self.texts.borrow_mut().insert(read, slot);
+            slot
+        });
+        match text.part {
+            TextPart::Buffer => leaves[0],
+            TextPart::Start => leaves[1],
+            TextPart::Length => leaves[2],
+        }
+    }
+
+    fn text_leaves(
+        &self,
+        b: &mut Builder,
+        TextRead {
+            buffer,
+            start,
+            slot,
+        }: TextRead,
+        packed: &Packed,
+    ) -> SlotRead {
+        let sequences = self
+            .sequences
+            .as_ref()
+            .expect("buffer helpers were requested");
+        let word_bits = self.word_bits();
+        let word_bytes = u64::from(word_bits / 8);
+        let start = word(b, start);
+        let element = sequences.element(b, buffer, packed, start);
+        let at = |words: u64| {
+            Offset::Bytes(i32::try_from(slot + words * word_bytes).expect("checked layout"))
+        };
+        // Read whole, the last word is the length of a sequence apart.
+        let last = b.load(Width::Word, element, at(2));
+        let inline = b.shift(Class::Word, Direction::Down, last, word_bits - 1);
+        let leaves = b.if_(
+            inline,
+            &[Class::Address, Class::Word, Class::Word],
+            |b| {
+                // As far past a buffer of bytes' first element as the slot.
+                let headers =
+                    sequence::Header::of(packed).words() - sequence::Header::Scalar.words();
+                let stride = b.constant(Class::Word, packed.size);
+                let before = b.binary(Binary::Mul, start, stride);
+                let within = b.constant(Class::Word, headers * word_bytes + slot);
+                let from = b.binary(Binary::Add, before, within);
+                let len = sequence::inline_length(b, last, word_bits);
+                b.yield_(&[buffer, from, len]);
+            },
+            |b| {
+                let held = b.load(Width::Word, element, at(0));
+                let held = b.convert(Class::Address, held);
+                let from = b.load(Width::Word, element, at(1));
+                b.yield_(&[held, from, last]);
+            },
+        );
+        SlotRead {
+            leaves: [leaves[0], leaves[1], leaves[2]],
+            element,
+            inline,
+        }
     }
 
     /// Read one leaf of element `start` of a buffer, holding a claim to it.
@@ -717,6 +888,10 @@ impl Pass<'_> {
             .sequences
             .as_ref()
             .expect("buffer helpers were requested");
+        let leaf = usize::try_from(index).expect("checked leaf index");
+        if let Some(text) = packed.text_leaf(leaf, self.word_bits()) {
+            return self.text_field(b, BufferPosition::new(buffer, start), packed, text);
+        }
         let start = word(b, start);
         let element = sequences.element(b, buffer, packed, start);
         self.load_leaf(
@@ -763,6 +938,14 @@ impl Pass<'_> {
             self.mapped(old, new);
         }
         self.free_unused(b, region);
+        // What an enclosing region read is still what its slots hold.
+        let outside = self.texts.borrow().clone();
+        self.region_ops(b, region);
+        self.texts.replace(outside);
+    }
+
+    fn region_ops(&self, b: &mut Builder, region: RegionId) {
+        let old = self.source.region(region);
         let ops: Vec<_> = self.source.walk(region).collect();
         let mut deferred = BTreeSet::new();
         let mut fused = BTreeMap::new();

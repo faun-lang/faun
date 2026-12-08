@@ -67,6 +67,15 @@ pub enum Heap {
     Globals { bytes: usize },
 }
 
+impl Config {
+    /// Whether a short sequence of bytes held in a buffer's element lies in
+    /// the element's own three words rather than in a buffer of its own:
+    /// where there is room for the code that reads one either way.
+    pub(super) const fn inline_texts(self) -> bool {
+        self.inline_small
+    }
+}
+
 impl Heap {
     pub(super) const fn is_requested(self) -> bool {
         matches!(self, Self::Requested { .. })

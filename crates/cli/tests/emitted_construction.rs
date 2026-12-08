@@ -475,3 +475,127 @@ fn list_of_strings_joined_asks_for_room_each_step() {
     );
     assert!(cost.calls_to("seq.after") >= STEPS, "{cost:?}");
 }
+
+/// `left` words in a list, each `letters` long and built in a buffer of
+/// its own, and the sum of their lengths and first letters.
+fn words_of(letters: usize) -> String {
+    format!(
+        "
+        word : (Nat, Nat) -> Str
+        word(seed, letters) ->
+          Str.from_ascii(List.range(letters).map(|at| 'a' + U8.wrap((seed + at) % 26))).ok_or(\"\")
+
+        words : (List(Str), Nat) -> List(Str)
+        words(list, 0) -> list
+        words(list, left) -> words(list.append(word(left, {letters})), left - 1)
+
+        weight : Str -> Nat
+        weight(word) -> word.len() + word.to_utf8().first().ok_or(0).to_nat()
+
+        weighed : List(Str) -> Nat
+        weighed(list) -> list.fold(0, |sum, word| sum + weight(word))
+        "
+    )
+}
+
+/// A word of seven letters lies in its element's three words: its own
+/// buffer, a short sequence's, is given back as it is stored, so 100 more
+/// words ask the heap for nothing but the list's growth.
+#[test]
+fn short_string_appended_lies_in_its_list() {
+    let cost = StepCost::of(&format!(
+        "{}
+        app : {{stdin: List(U8), *}} -> Str
+        app(input) -> (
+          list = words([], input.stdin.len())
+          (weighed(list) + weighed(list)).to_str()
+        )
+        ",
+        words_of(7)
+    ));
+    assert_eq!(cost.printed(), "46492");
+    assert_eq!(cost.calls_to("seq.slot"), STEPS, "{cost:?}");
+    assert_eq!(cost.calls_to("nat.allocate"), 0, "{cost:?}");
+}
+
+/// A word of 24 letters is one more than a slot holds: it keeps its buffer.
+#[test]
+fn string_longer_than_its_slot_keeps_its_buffer() {
+    let cost = StepCost::of(&format!(
+        "{}
+        app : {{stdin: List(U8), *}} -> Str
+        app(input) -> (
+          list = words([], input.stdin.len())
+          (weighed(list) + weighed(list)).to_str()
+        )
+        ",
+        words_of(24)
+    ));
+    assert_eq!(cost.printed(), "53292");
+    assert_eq!(cost.calls_to("seq.slot"), 0, "{cost:?}");
+    assert!(cost.calls_to("nat.allocate") >= STEPS, "{cost:?}");
+}
+
+/// A piece of a text something else holds stays a view of it, as it was:
+/// nothing is copied into the slot.
+#[test]
+fn piece_of_a_shared_text_stays_a_view() {
+    let cost = StepCost::of(
+        "
+        text : (List(U8), Nat) -> List(U8)
+        text(bytes, 0) -> bytes
+        text(bytes, left) -> text(bytes.append('a' + U8.wrap(left % 26)).append(' '), left - 1)
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          whole = Str.from_ascii(text([], input.stdin.len())).ok_or(\"\")
+          pieces = whole.split(\" \")
+          \"${pieces.len()} ${whole.len()}\"
+        )
+        ",
+    );
+    assert_eq!(cost.printed(), "201 400");
+    assert_eq!(cost.calls_to("seq.slot"), 0, "{cost:?}");
+}
+
+/// Reversing a list of short words moves each slot's three words: no
+/// word's bytes are read back out and stored again.
+#[test]
+fn short_strings_move_between_lists_as_their_slots() {
+    let cost = StepCost::of(&format!(
+        "{}
+        app : {{stdin: List(U8), *}} -> Str
+        app(input) -> (
+          list = words([], input.stdin.len())
+          turned = list.reverse()
+          first = turned.first().ok_or(\"\")
+          \"${{weighed(list)}} ${{first}} ${{turned.len()}}\"
+        )
+        ",
+        words_of(7)
+    ));
+    assert_eq!(cost.printed(), "23246 bcdefgh 200");
+    assert_eq!(cost.calls_to("seq.slot"), STEPS, "{cost:?}");
+}
+
+/// A short word read out of a list and kept after the list is dropped is
+/// still its letters: it holds the list's buffer, which lives as long.
+#[test]
+fn short_string_outlives_its_list() {
+    let cost = StepCost::of(&format!(
+        "{}
+        kept : Nat -> Str
+        kept(count) -> words([], count).get(count / 2).ok_or(\"\")
+
+        app : {{stdin: List(U8), *}} -> Str
+        app(input) -> (
+          word = kept(input.stdin.len())
+          again = words([], input.stdin.len())
+          longer = word.concat(\"!\")
+          \"${{word}} ${{longer}} ${{again.len()}}\"
+        )
+        ",
+        words_of(7)
+    ));
+    assert_eq!(cost.printed(), "wxyzabc wxyzabc! 200");
+}

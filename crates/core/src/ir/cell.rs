@@ -20,7 +20,7 @@ use super::natural::{
     CellBlocks, Counting, Helper, Library as NaturalLibrary, SizeWord, block_bytes,
     most_block_bytes,
 };
-use super::packing::{BUFFER, CELL, HeldKinds, NATURAL, Packed};
+use super::packing::{BUFFER, CELL, HeldKinds, NATURAL, Packed, TEXT};
 use super::{
     Binary, Builder, Class, Direction, FunctionId, Offset, Program, Relation, ValueId, Width,
 };
@@ -525,7 +525,29 @@ impl Claims {
             let kind = b.load(Width::Word, entry, Offset::Words(2));
             let place = byte_offset(b, at, leaf);
             let value = b.load(Width::Word, place, Offset::Words(0));
-            each(b, kind, value);
+            if self.held.has_texts() {
+                // A slot holding its bytes itself holds no claim.
+                let text = number(b, TEXT);
+                let is_text = b.compare(Relation::Equal, kind, text);
+                let held = b.if_(
+                    is_text,
+                    &[W, W],
+                    |b| {
+                        let inline = text_is_inline(b, place, self.word_bits);
+                        let one = number(b, 1);
+                        let claims = b.binary(Binary::Sub, one, inline);
+                        let buffer = number(b, BUFFER);
+                        b.yield_(&[buffer, claims]);
+                    },
+                    |b| {
+                        let one = number(b, 1);
+                        b.yield_(&[kind, one]);
+                    },
+                );
+                b.when(held[1], |b| each(b, held[0], value));
+            } else {
+                each(b, kind, value);
+            }
             let one = number(b, 1);
             let next = b.binary(Binary::Add, claim, one);
             b.continue_(&[next]);
@@ -564,6 +586,15 @@ pub(super) fn append(
         allocate: naturals.require(Helper::Allocate),
         releases: Releases::append(program, claims, cells),
     }
+}
+
+/// One where the slot of three words at `slot` holds its bytes itself:
+/// where the top bit of its last byte is set, which no length's is.
+pub(super) fn text_is_inline(b: &mut Builder<'_>, slot: ValueId, word_bits: u16) -> ValueId {
+    let last = i32::from(3 * (word_bits / 8) - 1);
+    let mark = b.load(Width::Byte, slot, Offset::Bytes(last));
+    let most = number(b, 127);
+    b.compare(Relation::Less, most, mark)
 }
 
 pub(super) fn number(b: &mut Builder<'_>, value: u64) -> ValueId {

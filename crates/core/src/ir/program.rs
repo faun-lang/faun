@@ -37,6 +37,9 @@ pub struct Program {
     /// Each shape reserves one class per leaf in `shaped`.
     pub(super) shapes: Pool<ShapeId, Range>,
     pub(super) shaped: Vec<Class>,
+    /// For each shape, the sequences an element of a buffer holds in its
+    /// leaves.
+    pub(super) slots: Vec<Vec<super::Slot>>,
     /// Rebuilt programs share known objects until one adds an object.
     pub(super) known: std::rc::Rc<Knowns>,
     pub(super) types: Types,
@@ -159,20 +162,25 @@ impl Program {
     /// Every read of an object must use its construction shape. A shape is a
     /// layout: objects of two types laid out alike share one.
     pub fn shape(&mut self, classes: &[Class]) -> ShapeId {
+        self.shape_with_slots(classes, &[])
+    }
+
+    /// The shape of a buffer's element holding the sequences `slots` in
+    /// its leaves.
+    pub fn shape_with_slots(&mut self, classes: &[Class], slots: &[super::Slot]) -> ShapeId {
         let erased: std::borrow::Cow<'_, [Class]> = if classes.iter().any(|class| class.is_object())
         {
             classes.iter().map(|class| class.erased()).collect()
         } else {
             classes.into()
         };
-        if let Some(found) = self
-            .shapes
-            .ids()
-            .find(|&id| self.shaped[self.shapes[id].range()] == *erased)
-        {
+        if let Some(found) = self.shapes.ids().find(|&id| {
+            self.shaped[self.shapes[id].range()] == *erased && self.slots[id.index()] == slots
+        }) {
             return found;
         }
         let range = append_range(&mut self.shaped, &erased);
+        self.slots.push(slots.to_vec());
         self.shapes.push(range)
     }
 
@@ -190,6 +198,12 @@ impl Program {
 
     pub fn type_ids(&self) -> impl Iterator<Item = super::TypeId> + use<> {
         self.types.pool.ids()
+    }
+
+    /// The sequences an element of `shape` holds in its leaves.
+    #[must_use]
+    pub fn slots(&self, shape: ShapeId) -> &[super::Slot] {
+        &self.slots[shape.index()]
     }
 
     /// Read the leaves in storage order.
