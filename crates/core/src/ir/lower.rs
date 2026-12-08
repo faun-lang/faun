@@ -694,10 +694,14 @@ fn met(b: &mut super::Builder, arg: ValueId, required: Class) -> ValueId {
 }
 
 /// Arms that return a value agree on its type.
-fn widest(lowered: ReturnValue<Carried>, other: ReturnValue<Carried>) -> ReturnValue<Carried> {
+fn widest(
+    word: super::arithmetic::WordWidth,
+    lowered: ReturnValue<Carried>,
+    other: ReturnValue<Carried>,
+) -> ReturnValue<Carried> {
     match (lowered.into_option(), other.into_option()) {
         (Some(Carried::One(lowered)), Some(Carried::One(other))) => {
-            ReturnValue::Value(Carried::One(super::arithmetic::widest(lowered, other)))
+            ReturnValue::Value(Carried::One(word.widest(lowered, other)))
         }
         (Some(flat @ Carried::Flat(_)), Some(Carried::Flat(_))) => ReturnValue::Value(flat),
         (Some(_), Some(_)) => unreachable!("all arms of a match must return the same type"),
@@ -714,6 +718,7 @@ struct TagArm {
 // Returning arms of a well-typed match agree on whether they carry a value.
 // Keeping each suffix width preserves narrower joins.
 fn tag_plan(
+    word: super::arithmetic::WordWidth,
     arms: impl Iterator<Item = barb::Arm>,
     mut result: impl FnMut(barb::Body) -> ReturnValue<Carried>,
 ) -> Vec<TagArm> {
@@ -725,7 +730,7 @@ fn tag_plan(
         .collect();
     let mut suffix = ReturnValue::Never;
     for arm in planned.iter_mut().rev() {
-        suffix = widest(arm.suffix, suffix);
+        suffix = widest(word, arm.suffix, suffix);
         arm.suffix = suffix;
     }
     planned

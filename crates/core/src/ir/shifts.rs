@@ -176,7 +176,12 @@ impl Expand {
         let class = shift.class;
         let bits = class.width().unwrap_or(self.word_bits);
         let width = b.constant(Class::fixed(16), u64::from(bits));
-        let near = super::arithmetic::compare(b, Relation::Less, count, width);
+        let near = super::arithmetic::WordWidth::new(self.word_bits).compare(
+            b,
+            Relation::Less,
+            count,
+            width,
+        );
         b.if_(
             near,
             &[class],

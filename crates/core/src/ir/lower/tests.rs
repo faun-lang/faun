@@ -39,7 +39,8 @@ fn plans_tag_suffix_joins_in_one_visit() {
             },
         });
         let mut visits = 0;
-        let plan = tag_plan(arms, |body| {
+        let word = crate::ir::arithmetic::WordWidth::new(64);
+        let plan = tag_plan(word, arms, |body| {
             visits += 1;
             expected[body.tail.index()]
         });
@@ -50,7 +51,10 @@ fn plans_tag_suffix_joins_in_one_visit() {
             // The old emission recomputed this left fold at every suffix.
             assert_eq!(
                 planned.suffix,
-                expected[at..].iter().copied().fold(Never, widest)
+                expected[at..]
+                    .iter()
+                    .copied()
+                    .fold(Never, |joined, each| widest(word, joined, each))
             );
         }
     }
