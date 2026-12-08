@@ -34,10 +34,8 @@ clause's guards or an arm's guards.
   condition is true the next clause or arm is tried.
 - **Adjacent clauses with the same head may write the head once,** with a
   condition on each line below it.
-- **A result follows `then`,** or `return`, which returns from the function.
-  An `if` may return early where it is a line's whole value, and not inside
-  a larger expression. A clause has no `return`, since its result is already
-  the function's result.
+- **A result follows `then`,** and is never a `return`. An early return is
+  a [line of its own](#leaving-lines) or an arm's whole result.
 - **An `if` needs parentheses** as a condition, or straight after `then` or
   `return`. There is no `else if`: the next condition is a plain `if`.
 - **An arm's first condition is on its pattern's line.** Elsewhere line
@@ -64,7 +62,8 @@ its line where it fits, and two or more have a line each.
   `then`, and every arm has the same type.
 - **An arm may return early,** `P return value`, which adds nothing to the
   arms' type. That is allowed only where the `is` is a line's value, a
-  binding's value or a body's result.
+  binding's value or a body's result. An arm with conditions returns early
+  from a block: `P then (`, a line `if c return value`, and its value.
 
 Which of clauses, arms and `if … then … else` to write where is for a
 [lint](../lints.md), not the compiler.
@@ -92,9 +91,9 @@ It may stand wherever an expression may.
 - **`if condition return value`** returns where the condition is true. The
   names the condition binds are in scope in the returned value only.
 
-Besides these lines, `return` is only the result of an `if` or an arm that
-is a line's whole value. So every exit from a body is a `return` or a `?`
-that no larger expression hides.
+Besides these lines, `return` is only the whole result of an arm, where its
+`is` is a line's whole value. So every exit from a body is a `return` or a
+`?` that no larger expression hides.
 
 ## Coverage
 
@@ -329,8 +328,8 @@ meant both an assumption and an early return.
 
 ### Why no `return` expression?
 
-So every exit is easy to see. `return` is the result of a condition or an
-arm that is a line's whole value, and nothing else. A `return` anywhere in
+So every exit is easy to see. `return` ends a leaving line or is the whole
+result of an arm, and nothing else. A `return` anywhere in
 an expression, or `??` with an exit as Zig's `orelse` is, `v = x ?? return
 0`, would let an exit hide inside an operand. `??` would also serve only a
 `Result`, as a second way to write what an `else` line writes.
@@ -338,6 +337,20 @@ an expression, or `??` with an exit as Zig's `orelse` is, `v = x ?? return
 Syntax is spent on what a method cannot do: returning from a clause, or
 bringing names into scope. Choosing a value is a method's job, so a default
 for a failed `Result` is `ok_or`, not an operator.
+
+### Why is `return` not a condition's result?
+
+So an early return is spelled one way, at the start of a line, and a value
+never hides one. For a day a `return` could stand wherever a `then` could:
+`discount = if stock == 0 return Err(SoldOut) else 0`, and after an arm's
+guard. Nothing but the examples written to show the form used it, since the
+line `if stock == 0 return Err(SoldOut)` above the binding says the same
+and reads better. The rule is now the same for a value, a clause and an
+arm: none has a `return` among its results.
+
+The cost is that an arm may return, `P return x`, and an arm with a
+condition may not. Its recourse is a block in the arm, or the test on a
+line before the `is`.
 
 ### Why not `let … else`, as Rust has?
 
@@ -529,6 +542,9 @@ block returns `{}`, and points at its last line.
   reads came to be a warning, where binding again unread had been an error.
 - **2026-12-07:** conditions came to be written one way: `then` after a
   guard, shared heads, no `else if`, and parentheses around a nested `if`.
+- **2026-12-08:** `return` as one of a condition's results was removed, a
+  day after a value's `if` gained it; an arm's guard had taken one since
+  10-16. An early return has one spelling, and no value hides control flow.
 
 ## Related
 
