@@ -404,6 +404,31 @@ impl Library {
         [owned[0], owned[1]]
     }
 
+    /// [`Self::own`], for scalar elements to be appended after: a copy is
+    /// made as appending makes one, at the start of its room.
+    pub(super) fn own_to_append(
+        &self,
+        b: &mut Builder<'_>,
+        element: &Packed,
+        BufferSlice { buffer, start, len }: BufferSlice,
+    ) -> [ValueId; 2] {
+        let after = self.routines[&(Growth::Extend, key(element))];
+        let refs = b.load(Width::Word, buffer, Offset::Words(1));
+        let one = number(b, 1);
+        let alone = b.compare(Relation::Equal, refs, one);
+        let zero = number(b, 0);
+        let owned = b.if_(
+            alone,
+            &[A, W],
+            |b| b.yield_(&[buffer, start]),
+            |b| {
+                let fresh = b.call_one(after, &[buffer, start, len, zero]);
+                b.yield_(&[fresh, zero]);
+            },
+        );
+        [owned[0], owned[1]]
+    }
+
     /// The `count` elements from `from_start` of `from`, last first, put
     /// before the sequence of `len` from `start` of `buffer`, the claims to
     /// both of which this takes: the buffer and where the joined sequence
@@ -747,36 +772,39 @@ impl Library {
         &self,
         b: &mut Builder<'_>,
         element: &Packed,
-        BufferSlice { buffer, start, len }: BufferSlice,
+        sequence: BufferSlice,
     ) -> [ValueId; 3] {
         let after = self.routines[&(Growth::Extend, key(element))];
         let one = number(b, 1);
         let [room, front] = if element.managed().next().is_some() {
-            let room = b.call_one(after, &[buffer, start, len, one]);
-            [room, kept_start(b, buffer, room, start)]
+            let room = b.call_one(after, &[sequence.buffer, sequence.start, sequence.len, one]);
+            [room, kept_start(b, sequence.buffer, room, sequence.start)]
         } else {
             // The inline path requires scalar elements and an unshared buffer
             // with spare space.
-            let refs = b.load(Width::Word, buffer, Offset::Words(1));
+            let refs = b.load(Width::Word, sequence.buffer, Offset::Words(1));
             let alone = b.compare(Relation::Equal, refs, one);
-            let both = b.both(alone, |b| {
-                let capacity = b.load(Width::Word, buffer, Offset::Words(CAPACITY));
-                let end = b.binary(Binary::Add, start, len);
-                b.compare(Relation::Less, end, capacity)
-            });
-            let result = b.if_(
-                both,
-                &[A, W],
-                |b| b.yield_(&[buffer, start]),
-                |b| {
-                    let room = b.call_one(after, &[buffer, start, len, one]);
-                    let zero = number(b, 0);
-                    b.yield_(&[room, zero]);
-                },
-            );
-            [result[0], result[1]]
+            let both = b.both(alone, |b| has_room_after(b, sequence));
+            in_place_or_after(b, Growing { after, one }, sequence, both)
         };
-        let end = b.binary(Binary::Add, front, len);
+        let end = b.binary(Binary::Add, front, sequence.len);
+        let into = self.element(b, room, element, end);
+        [room, front, into]
+    }
+
+    /// [`Self::after`], for scalar elements in a buffer known to be one
+    /// nothing else holds, so nothing asks.
+    pub(super) fn after_unique(
+        &self,
+        b: &mut Builder<'_>,
+        element: &Packed,
+        sequence: BufferSlice,
+    ) -> [ValueId; 3] {
+        let after = self.routines[&(Growth::Extend, key(element))];
+        let one = number(b, 1);
+        let room = has_room_after(b, sequence);
+        let [room, front] = in_place_or_after(b, Growing { after, one }, sequence, room);
+        let end = b.binary(Binary::Add, front, sequence.len);
         let into = self.element(b, room, element, end);
         [room, front, into]
     }
@@ -1143,6 +1171,41 @@ fn run_of(
 /// Where a sequence of `start` in `buffer` starts once room after it is
 /// made in `room`: where it did, in the same buffer, and at the start of a
 /// new one it was copied to.
+/// Whether the buffer has a slot after the sequence.
+fn has_room_after(b: &mut Builder<'_>, BufferSlice { buffer, start, len }: BufferSlice) -> ValueId {
+    let capacity = b.load(Width::Word, buffer, Offset::Words(CAPACITY));
+    let end = b.binary(Binary::Add, start, len);
+    b.compare(Relation::Less, end, capacity)
+}
+
+/// The extending routine, and the one element it is asked room for.
+#[derive(Clone, Copy)]
+struct Growing {
+    after: FunctionId,
+    one: ValueId,
+}
+
+/// The buffer and its start where `fits`, and otherwise one `after` makes
+/// with room for one more, the sequence at its start.
+fn in_place_or_after(
+    b: &mut Builder<'_>,
+    Growing { after, one }: Growing,
+    BufferSlice { buffer, start, len }: BufferSlice,
+    fits: ValueId,
+) -> [ValueId; 2] {
+    let result = b.if_(
+        fits,
+        &[A, W],
+        |b| b.yield_(&[buffer, start]),
+        |b| {
+            let room = b.call_one(after, &[buffer, start, len, one]);
+            let zero = number(b, 0);
+            b.yield_(&[room, zero]);
+        },
+    );
+    [result[0], result[1]]
+}
+
 fn kept_start(b: &mut Builder<'_>, buffer: ValueId, room: ValueId, start: ValueId) -> ValueId {
     let was = b.convert(W, buffer);
     let is = b.convert(W, room);

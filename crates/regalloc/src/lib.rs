@@ -5,6 +5,9 @@
 //! operands: [`parallel_copy`] orders them, and [`lowering`] says where they
 //! go and where each function's frame is open.
 
+pub mod layout;
+#[cfg(test)]
+mod layout_tests;
 pub mod lowering;
 pub mod parallel_copy;
 pub mod registers;

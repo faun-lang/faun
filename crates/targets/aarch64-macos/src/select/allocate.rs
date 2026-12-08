@@ -8,6 +8,7 @@ use crate::machine::{Allocated, COPY, Reg};
 use barb::index::Range;
 use faun_regalloc as codegen;
 use faun_regalloc::FunctionId;
+use faun_regalloc::layout;
 use faun_regalloc::registers::{self, Code};
 
 pub(super) use registers::{BlockPoints, InstPoints, Liveness, Point};
@@ -28,7 +29,8 @@ fn allocatable_registers() -> Vec<Reg> {
 pub(super) fn allocate(selected: &Selected, entry: FunctionId) -> Result<Allocated, String> {
     let code = selected.code();
     let (liveness, allocation) = registers::allocate(&code)?;
-    lower::lower(selected, &liveness, &allocation, entry)
+    let order = layout::order(&code);
+    lower::lower(selected, &liveness, &allocation, &order, entry)
 }
 
 impl Selected {

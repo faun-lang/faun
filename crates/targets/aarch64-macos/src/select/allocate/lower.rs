@@ -85,9 +85,10 @@ pub(super) fn lower(
     selected: &Selected,
     liveness: &Liveness,
     allocation: &Allocation,
+    order: &[BlockId],
     entry: FunctionId,
 ) -> Result<crate::machine::Allocated, String> {
-    Lowering::new(selected, liveness, allocation).run(entry)
+    Lowering::new(selected, liveness, allocation, order).run(entry)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,6 +120,7 @@ struct Lowering<'a> {
     selected: &'a Selected,
     liveness: &'a Liveness,
     allocation: &'a Allocation,
+    order: &'a [BlockId],
     code: Assigned<'a, Extra, Reg>,
     asm: Builder,
     block_labels: Vec<Label>,
@@ -141,7 +143,12 @@ struct Lowering<'a> {
 }
 
 impl<'a> Lowering<'a> {
-    fn new(selected: &'a Selected, liveness: &'a Liveness, allocation: &'a Allocation) -> Self {
+    fn new(
+        selected: &'a Selected,
+        liveness: &'a Liveness,
+        allocation: &'a Allocation,
+        order: &'a [BlockId],
+    ) -> Self {
         let mut asm = Builder::default();
         let block_labels: Vec<_> = (0..selected.blocks.len()).map(|_| asm.label()).collect();
         let function_slots = selected
@@ -158,6 +165,7 @@ impl<'a> Lowering<'a> {
             selected,
             liveness,
             allocation,
+            order,
             code: Assigned {
                 target: Arm64::NAME,
                 selected,
@@ -205,9 +213,10 @@ impl<'a> Lowering<'a> {
         for function in self.selected.functions.iter().rev() {
             starts[function.entry.index()] = Some(function.source);
         }
-        for (at, layout) in self.liveness.blocks.iter().enumerate() {
+        for (at, &id) in self.order.iter().enumerate() {
+            let layout = &self.liveness.blocks[id.index()];
             let block = self.selected.blocks[layout.block];
-            let next = self.liveness.blocks.get(at + 1).map(|layout| layout.block);
+            let next = self.order.get(at + 1).copied();
             self.asm.bind(self.block_labels[layout.block.index()]);
             self.pending_comparison = None;
             if let Some(function) = starts[layout.block.index()] {

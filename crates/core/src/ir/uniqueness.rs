@@ -1,9 +1,15 @@
 //! Prove that sequence buffers have no other owners so legalization can omit
 //! runtime uniqueness checks.
 //!
-//! A loop that rewrites its buffer can establish uniqueness on entry and reuse
-//! it on each iteration. Only plain elements qualify because replacing them
-//! releases no claims.
+//! A loop that rewrites or appends to its buffer can establish uniqueness on
+//! entry and reuse it on each iteration. Only plain elements qualify because
+//! replacing them releases no claims, and appending them writes none.
+//!
+//! A buffer's count changes only where a value holding it is claimed or
+//! given up, which ownership shows as a use of that value. Appending returns
+//! a buffer nothing else holds, even where it grows the buffer. So a buffer
+//! nothing else holds on entry, carried round only from one append to the
+//! next, is one nothing else holds every time round.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -13,8 +19,10 @@ use super::{Class, Exit, Op, Program, RegionId, ShapeId, ValueId};
 #[derive(Default)]
 pub(super) struct Unique {
     pub(super) replaced: HashSet<ValueId>,
-    /// The carried start and length occupy the two positions after the buffer.
-    pub(super) owned: HashMap<RegionId, Vec<(usize, ShapeId)>>,
+    /// Appends to a buffer nothing else holds.
+    pub(super) appended: HashSet<ValueId>,
+    /// Each loop's buffers made ones nothing else holds on entry.
+    pub(super) owned: HashMap<RegionId, Vec<Owned>>,
 }
 
 pub(super) fn unique(
@@ -23,7 +31,7 @@ pub(super) fn unique(
     plain: &dyn Fn(ShapeId) -> bool,
 ) -> Unique {
     // Establish uniqueness with the same copy routine as replacement for that
-    // layout.
+    // layout, or as appending where the loop appends to the buffer itself.
     let replaced: HashSet<ShapeId> = source
         .functions()
         .iter()
@@ -52,6 +60,25 @@ pub(super) fn unique(
         }
     }
     found
+}
+
+/// A loop's buffer made one nothing else holds on entry.
+#[derive(Clone, Copy)]
+pub(super) struct Owned {
+    /// Its position in the loop's state. The carried start and length
+    /// occupy the two positions after it.
+    pub(super) at: usize,
+    pub(super) shape: ShapeId,
+    pub(super) by: Rewrite,
+}
+
+/// What a loop does to the buffer it owns, which says where a copy puts
+/// the elements: at the end of its room for replacing, as a replacement
+/// copies, and at the start for appending, as an append does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Rewrite {
+    Replacing,
+    Appending,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -392,7 +419,7 @@ impl<'a> Walk<'a> {
                     shape,
                     ..
                 } if read == buffer => Some(shape),
-                Op::BufferReplace { operands, shape }
+                Op::BufferReplace { operands, shape } | Op::BufferAppend { operands, shape }
                     if self.source.values(operands)[0] == buffer =>
                 {
                     Some(shape)
@@ -409,7 +436,7 @@ impl<'a> Walk<'a> {
     ) {
         // Start by assuming carried buffers are unique. Remove invalid
         // assumptions until the set stabilizes.
-        let shapes = self.candidates(ownable);
+        let shapes = self.candidates(plain, ownable);
         let mut carried: Carried = shapes.keys().copied().collect();
         loop {
             let mut known = Fresh::default();
@@ -430,29 +457,58 @@ impl<'a> Walk<'a> {
                 values: initial,
             } = self.initial(body);
             let entered = initial[index];
-            if !(self.fresh(entered, &carried, &mut known) && self.moved(entered, site)) {
-                found
-                    .owned
-                    .entry(body)
-                    .or_default()
-                    .push((index, shapes[&(body, index)]));
+            if self.fresh(entered, &carried, &mut known) && self.moved(entered, site) {
+                continue;
             }
+            let param = self.source.values(self.source.region(body).params)[index];
+            let by = self.rewrite(param);
+            // An empty list in the image has no room, so its first append
+            // makes the buffer one nothing else holds.
+            if by == Rewrite::Appending && self.is_empty_list(entered) {
+                continue;
+            }
+            found.owned.entry(body).or_default().push(Owned {
+                at: index,
+                shape: shapes[&(body, index)],
+                by,
+            });
         }
+        self.written_in_place(plain, &carried, &mut known, found);
+    }
+
+    /// Each replacement and append written in place, its buffer one
+    /// nothing else holds.
+    fn written_in_place(
+        &self,
+        plain: &dyn Fn(ShapeId) -> bool,
+        carried: &Carried,
+        known: &mut Fresh,
+        found: &mut Unique,
+    ) {
         for Instruction { op, results, site } in &self.ops {
-            if let Op::BufferReplace { operands, shape } = *op {
-                let buffer = self.source.values(operands)[0];
-                if plain(shape)
-                    && self.fresh(buffer, &carried, &mut known)
-                    && self.moved(buffer, *site)
-                {
-                    found.replaced.insert(results[0]);
-                }
+            let (Op::BufferReplace { operands, shape } | Op::BufferAppend { operands, shape }) =
+                *op
+            else {
+                continue;
+            };
+            let buffer = self.source.values(operands)[0];
+            if plain(shape) && self.fresh(buffer, carried, known) && self.moved(buffer, *site) {
+                let unique = if matches!(op, Op::BufferAppend { .. }) {
+                    &mut found.appended
+                } else {
+                    &mut found.replaced
+                };
+                unique.insert(results[0]);
             }
         }
     }
 
     /// The buffer parameter must be followed by its start and length.
-    fn candidates(&self, ownable: &dyn Fn(ShapeId) -> bool) -> HashMap<(RegionId, usize), ShapeId> {
+    fn candidates(
+        &self,
+        plain: &dyn Fn(ShapeId) -> bool,
+        ownable: &dyn Fn(ShapeId) -> bool,
+    ) -> HashMap<(RegionId, usize), ShapeId> {
         let source = self.source;
         let mut shapes = HashMap::default();
         for &body in self.loops.keys() {
@@ -464,12 +520,39 @@ impl<'a> Walk<'a> {
                             .iter()
                             .all(|&leaf| source.class(leaf).fits(Class::Word, source.word()))
                 });
-                if sequence && let Some(shape) = self.shape(param).filter(|&shape| ownable(shape)) {
+                let appends = || self.writes(param, |op| matches!(op, Op::BufferAppend { .. }));
+                let owns = |shape: ShapeId| ownable(shape) || plain(shape) && appends();
+                if sequence && let Some(shape) = self.shape(param).filter(|&shape| owns(shape)) {
                     shapes.insert((body, index), shape);
                 }
             }
         }
         shapes
+    }
+
+    fn rewrite(&self, buffer: ValueId) -> Rewrite {
+        let appends = self.writes(buffer, |op| matches!(op, Op::BufferAppend { .. }));
+        let replaces = self.writes(buffer, |op| matches!(op, Op::BufferReplace { .. }));
+        if appends && !replaces {
+            Rewrite::Appending
+        } else {
+            Rewrite::Replacing
+        }
+    }
+
+    /// Whether an instruction `kind` says of writes `buffer`.
+    fn writes(&self, buffer: ValueId, kind: impl Fn(Op) -> bool) -> bool {
+        self.ops.iter().any(|instruction| match instruction.op {
+            op @ (Op::BufferAppend { operands, .. } | Op::BufferReplace { operands, .. }) => {
+                kind(op) && self.source.values(operands)[0] == buffer
+            }
+            _ => false,
+        })
+    }
+
+    fn is_empty_list(&self, value: ValueId) -> bool {
+        matches!(self.defs.get(&value), Some(&Def::Result(at, 0))
+            if matches!(self.ops[at].op, Op::BufferEmpty { .. }))
     }
 
     /// A read-only loop cannot benefit from copying its input on entry.

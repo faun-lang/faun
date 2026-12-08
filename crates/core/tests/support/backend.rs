@@ -176,7 +176,7 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("the count under a guard", [144, 48, 170]),
     ("the count and more", [147, 53, 173]),
     ("a shared intermediate", [154, 61, 185]),
-    ("a count down", [173, 89, 241]),
+    ("a count down", [171, 89, 241]),
     ("a greeting", [178, 51, 140]),
     // Built at the tier a target reads, as the rest are.
     ("two and two", [132, 40, 99]),
@@ -188,7 +188,7 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("a computed length", [236, 110, 168]),
     ("eight bits", [133, 49, 104]),
     ("a flag", [205, 90, 131]),
-    ("a carried total", [148, 75, 152]),
+    ("a carried total", [146, 75, 152]),
     ("a step first", [201, 79, 168]),
     ("a long arm", [265, 559, 237]),
     // The examples.
@@ -201,7 +201,7 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("width", [151, 55, 176]),
     ("argc", [159, 61, 189]),
     ("expressions", [155, 59, 182]),
-    ("hello", [227, 190, 254]),
+    ("hello", [229, 190, 254]),
     // One runtime call, full-result comparison, startup and image headers:
     // these detect reintroduced value-counting regions above the targets.
     ("runtime Mul", [164, 209, 142]),

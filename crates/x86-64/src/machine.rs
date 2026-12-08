@@ -588,7 +588,10 @@ impl Allocated {
         self.code.insts()
     }
 
-    pub(crate) fn label_position(&self, label: Label) -> usize {
+    /// # Panics
+    /// Never: finishing checked that every label is bound.
+    #[must_use]
+    pub fn label_position(&self, label: Label) -> usize {
         self.code
             .position(label)
             .expect("finishing checked every label is bound")

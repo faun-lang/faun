@@ -14,6 +14,7 @@ use crate::{Options, System};
 use barb::index::Range;
 use faun_regalloc as codegen;
 use faun_regalloc::FunctionId;
+use faun_regalloc::layout;
 use faun_regalloc::registers::{self, Code};
 use lower::COPY_SCRATCH;
 
@@ -65,7 +66,18 @@ pub(super) fn allocate(
 ) -> Result<Allocated, String> {
     let code = code(selected, options.frame_pointers);
     let (liveness, allocation) = registers::allocate(&code)?;
-    lower::lower(selected, &liveness, &allocation, entry, options, system)
+    let order = layout::order(&code);
+    lower::lower(
+        lower::Assignment {
+            selected,
+            liveness: &liveness,
+            allocation: &allocation,
+            order: &order,
+        },
+        entry,
+        options,
+        system,
+    )
 }
 
 fn code(selected: &Selected, frame_pointers: FramePointers) -> Code<Reg> {
