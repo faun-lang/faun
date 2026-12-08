@@ -1,0 +1,207 @@
+//! Tests of where reference counts are placed, read from `faun emit
+//! claims`: a value without a count has no `claim` or `release`, a
+//! parameter only read is borrowed, and a value is released after its
+//! last use.
+//!
+//! A case is one test: a small program, the function to read, and the
+//! instructions it must or must not contain. A test named `gap_` checks a
+//! behaviour the compiler lacks, through `assert_gap`.
+
+mod support;
+
+use support::assert_gap;
+use support::emitted::{Emitted, Function, Stage};
+
+fn counts(function: &Function) -> usize {
+    function.count("claim ") + function.count("release ")
+}
+
+const TREE: &str = "
+    Tree : [Leaf, Node(Tree, U32, Tree)]
+
+    build : (Nat, U32) -> Tree
+    build(0, _) -> Leaf
+    build(depth, key) -> Node(build(depth - 1, key * 2), key, build(depth - 1, key * 2 + 1))
+
+    total : Tree -> U32
+    total(Leaf) -> 0
+    total(Node(left, key, right)) -> total(left) + key + total(right)
+";
+
+#[test]
+fn records_of_numbers_are_not_counted() {
+    let emitted = Emitted::of(
+        Stage::Claims,
+        "
+        Body = {x: U32, y: U32, vx: U32, vy: U32}
+
+        center : (Body, Body) -> Body
+        center(a, b) -> {x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, vx: a.vx, vy: b.vy}
+
+        merged : (Nat, Body) -> Body
+        merged(0, body) -> body
+        merged(depth, body) -> center(merged(depth - 1, {x: body.y, *body}), merged(depth - 1, {y: body.x + 1, *body}))
+
+        main!(host) -> (
+          n = U32.wrap(host.args.len())
+          body = merged(host.args.len() + 3, {x: n, y: n * 3, vx: n + 1, vy: n + 2})
+          host.exit!(U8.wrap(body.x + body.y + body.vx + body.vy))
+        )
+        ",
+    );
+    let merged = emitted.function("merged");
+    assert_eq!(counts(merged), 0, "{merged:?}");
+    assert_eq!(merged.count("= cell "), 0, "{merged:?}");
+}
+
+#[test]
+fn nat_fitting_a_word_is_not_counted() {
+    let emitted = Emitted::of(
+        Stage::Claims,
+        "
+        mixed : (Nat, Nat) -> Nat
+        mixed(0, seed) -> seed % 251
+        mixed(depth, seed) -> (mixed(depth - 1, seed * 7 % 1009) + mixed(depth - 1, (seed + 3) % 1009)) % 1009
+
+        main!(host) -> host.exit!(U8.wrap(mixed(host.args.len() + 3, 5)))
+        ",
+    );
+    let mixed = emitted.function("mixed");
+    assert!(!mixed.signature().contains("natural"), "{mixed:?}");
+    assert_eq!(counts(mixed), 0, "{mixed:?}");
+}
+
+/// A `Nat` with no bound may be too large for a word, so it has a count.
+#[test]
+fn unbounded_nat_is_counted() {
+    let emitted = Emitted::of(
+        Stage::Claims,
+        "
+        grown : (Nat, Nat) -> Nat
+        grown(0, seed) -> seed
+        grown(depth, seed) -> grown(depth - 1, seed * seed) + grown(depth - 1, seed + 3)
+
+        main!(host) -> host.exit!(U8.wrap(grown(host.args.len() + 3, 5)))
+        ",
+    );
+    let grown = emitted.function("grown");
+    assert!(grown.signature().contains("natural"), "{grown:?}");
+    assert!(grown.count("release ") > 0, "{grown:?}");
+}
+
+#[test]
+fn read_only_cell_parameter_is_borrowed() {
+    let emitted = Emitted::of(
+        Stage::Claims,
+        &format!(
+            "{TREE}
+            repeated : (Tree, Nat) -> U32
+            repeated(_, 0) -> 1
+            repeated(tree, depth) -> repeated(tree, depth - 1) * 3 + total(tree) + repeated(tree, depth - 1)
+
+            main!(host) -> host.exit!(U8.wrap(repeated(build(host.args.len() + 3, 1), 3)))
+            "
+        ),
+    );
+    for name in ["total", "repeated"] {
+        let function = emitted.function(name);
+        assert_eq!(counts(function), 0, "{function:?}");
+    }
+}
+
+#[test]
+fn read_only_list_parameter_is_borrowed() {
+    let emitted = Emitted::of(
+        Stage::Claims,
+        "
+        between : (List(U32), Nat, Nat) -> U32
+        between(values, from, to) ->
+          if from + 1 >= to then values.get(from).ok_or(0)
+          else between(values, from, (from + to) / 2) + between(values, (from + to) / 2, to)
+
+        repeated : (List(U32), Nat) -> U32
+        repeated(_, 0) -> 1
+        repeated(values, depth) -> repeated(values, depth - 1) * 3 + between(values, 0, values.len()) + repeated(values, depth - 1)
+
+        main!(host) -> (
+          values = List.range(host.args.len() + 9).map(|at| U32.wrap(at * at))
+          host.exit!(U8.wrap(repeated(values, 3)))
+        )
+        ",
+    );
+    for name in ["between", "repeated"] {
+        let function = emitted.function(name);
+        assert_eq!(counts(function), 0, "{function:?}");
+    }
+}
+
+/// The row is read from a list the function borrows, which outlives the
+/// read, so the row needs no count of its own.
+#[test]
+fn gap_row_read_from_borrowed_list_is_borrowed() {
+    let emitted = Emitted::of(
+        Stage::Claims,
+        "
+        sum : (List(List(U8)), Nat, Nat) -> U8
+        sum(rows, from, to) ->
+          if from + 1 >= to then rows.get(from / 8).ok_or([]).get(from % 8).ok_or(0)
+          else sum(rows, from, (from + to) / 2) + sum(rows, (from + to) / 2, to)
+
+        main!(host) -> (
+          rows = List.range(8).map(|y| List.range(8).map(|x| U8.wrap(x * y + host.args.len())))
+          host.exit!(sum(rows, 0, 64))
+        )
+        ",
+    );
+    let sum = emitted.function("sum");
+    assert_gap(counts(sum) == 0, sum);
+}
+
+/// The key is read from a cell the function borrows.
+#[test]
+fn gap_nat_read_from_borrowed_cell_is_borrowed() {
+    let emitted = Emitted::of(
+        Stage::Claims,
+        "
+        Tree : [Leaf, Node(Tree, Nat, Tree)]
+
+        build : (Nat, Nat) -> Tree
+        build(0, _) -> Leaf
+        build(depth, key) -> Node(build(depth - 1, key * key), key, build(depth - 1, key * key + 1))
+
+        deepest : Tree -> Nat
+        deepest(Leaf) -> 0
+        deepest(Node(left, key, right)) -> deepest(left).max(key).max(deepest(right))
+
+        main!(host) -> host.exit!(U8.wrap(deepest(build(host.args.len() + 3, 3))))
+        ",
+    );
+    let deepest = emitted.function("deepest");
+    assert_gap(deepest.count("claim ") == 0, deepest);
+}
+
+#[test]
+fn value_is_released_after_its_last_use() {
+    let emitted = Emitted::of(
+        Stage::Claims,
+        &format!(
+            "{TREE}
+            spun : U32 -> U32
+            spun(seed) -> if seed < 2 then seed else spun(seed / 2) + spun(seed / 3)
+
+            measured : Nat -> U32
+            measured(0) -> 1
+            measured(depth) -> (
+              tree = build(depth, 1)
+              sum = total(tree)
+              spun(sum) + measured(depth - 1) * measured(depth - 1)
+            )
+
+            main!(host) -> host.exit!(U8.wrap(measured(host.args.len() + 3)))
+            "
+        ),
+    );
+    let measured = emitted.function("measured");
+    assert_eq!(measured.count("release "), 1, "{measured:?}");
+    assert!(measured.has_before("release ", "call spun"), "{measured:?}");
+}
