@@ -827,7 +827,7 @@ fn runs_written_examples() {
 
 /// Every program whose size is recorded, in the order `SIZES` holds them.
 /// The ladder says what the whole compiler does, so it is measured as the
-/// compiler builds it; the rest as a target favouring size writes them.
+/// compiler builds it; the rest as a target writes them.
 #[test]
 fn matches_recorded_image_sizes() {
     let column = match TARGET.name() {

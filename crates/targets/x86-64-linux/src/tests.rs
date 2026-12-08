@@ -1,5 +1,5 @@
 //! Target-specific limits; conformance cases and size baselines are shared.
-use faun_core::targets::{Favour, Target};
+use faun_core::targets::Target;
 use faun_x86_64::{Allocated, FramePointers, Options};
 
 use crate::X86_64Linux;
@@ -27,18 +27,14 @@ const TARGET: X86_64Linux = X86_64Linux;
 const RUNNER: Option<&str> = None;
 
 fn allocate(program: &faun_core::ir::Program) -> Result<Allocated, String> {
-    allocate_with(program, Favour::Speed, FramePointers::Omitted)
+    allocate_with(program, FramePointers::Omitted)
 }
 
 fn allocate_with(
     program: &faun_core::ir::Program,
-    favour: Favour,
     frame_pointers: FramePointers,
 ) -> Result<Allocated, String> {
-    let options = Options {
-        favour,
-        frame_pointers,
-    };
+    let options = Options { frame_pointers };
     let mut program = program.clone();
     let mut linux = crate::linux_for(&mut program);
     faun_x86_64::allocate(&program, options, &mut linux)
@@ -280,56 +276,49 @@ fn run_comparisons(left: Operand, right: Operand) -> i32 {
     shared::status(&p)
 }
 
-/// The early return touches no callee-saved register, so favouring speed it
-/// returns without saving one; favouring size, the frame opens at the start.
+/// The early return touches no callee-saved register, so it returns without
+/// saving one.
 #[test]
 fn early_return_saves_no_registers() {
-    use faun_core::targets::Favour;
     use faun_x86_64::Inst;
     let program = TARGET.prepare(&faun_core::programs::recurses()).unwrap();
-    let first = |favour| {
-        let allocated = allocate_with(&program, favour, FramePointers::Omitted).unwrap();
-        let (_, start) = allocated
-            .functions()
-            .find(|&(function, _)| function != program.entry())
-            .unwrap();
-        allocated.instructions()[start]
-    };
-    assert!(!matches!(first(Favour::Speed), Inst::OpenFrame { .. }));
-    assert!(matches!(first(Favour::Size), Inst::OpenFrame { .. }));
+    let allocated = allocate(&program).unwrap();
+    let (_, start) = allocated
+        .functions()
+        .find(|&(function, _)| function != program.entry())
+        .unwrap();
+    let first = allocated.instructions()[start];
+    assert!(!matches!(first, Inst::OpenFrame { .. }));
 }
 
 /// The entry pushes nothing because Linux starts it with `rbp` zero, which
 /// ends the chain.
 #[test]
 fn kept_frame_pointers_chain_frames() {
-    use faun_core::targets::Favour;
     use faun_x86_64::{Inst, Reg, RegisterWidth};
     let program = TARGET.prepare(&faun_core::programs::recurses()).unwrap();
-    for favour in [Favour::Speed, Favour::Size] {
-        let allocated = allocate_with(&program, favour, FramePointers::Kept).unwrap();
-        let code = allocated.instructions();
-        for (function, start) in allocated.functions() {
-            if function == program.entry() {
-                assert_ne!(code[start], Inst::PushRegister { src: Reg::Rbp });
-            } else {
-                assert_eq!(
-                    code[start..start + 2],
-                    [
-                        Inst::PushRegister { src: Reg::Rbp },
-                        Inst::Move {
-                            dst: Reg::Rbp,
-                            src: Reg::Rsp,
-                            width: RegisterWidth::Word,
-                        },
-                    ]
-                );
-            }
+    let allocated = allocate_with(&program, FramePointers::Kept).unwrap();
+    let code = allocated.instructions();
+    for (function, start) in allocated.functions() {
+        if function == program.entry() {
+            assert_ne!(code[start], Inst::PushRegister { src: Reg::Rbp });
+        } else {
+            assert_eq!(
+                code[start..start + 2],
+                [
+                    Inst::PushRegister { src: Reg::Rbp },
+                    Inst::Move {
+                        dst: Reg::Rbp,
+                        src: Reg::Rsp,
+                        width: RegisterWidth::Word,
+                    },
+                ]
+            );
         }
-        for (at, inst) in code.iter().enumerate() {
-            if *inst == Inst::Return {
-                assert_eq!(code[at - 1], Inst::Pop { dst: Reg::Rbp }, "{favour:?}");
-            }
+    }
+    for (at, inst) in code.iter().enumerate() {
+        if *inst == Inst::Return {
+            assert_eq!(code[at - 1], Inst::Pop { dst: Reg::Rbp });
         }
     }
 }
@@ -338,7 +327,7 @@ fn kept_frame_pointers_chain_frames() {
 /// the stack one word further up.
 #[test]
 fn chained_frames_keep_program_output() {
-    use faun_core::targets::{Favour, SymbolTable};
+    use faun_core::targets::SymbolTable;
     let mut programs = vec![
         faun_core::programs::recurses(),
         faun_core::programs::values_survive_a_call(),
@@ -361,7 +350,7 @@ fn chained_frames_keep_program_output() {
                     .as_nanos()
             ));
             std::fs::create_dir_all(&dir).unwrap();
-            let image = TARGET.emit_with(&program, Favour::Speed, symbols);
+            let image = TARGET.emit_with(&program, symbols);
             let path = TARGET.write(&image, &dir.join("program")).unwrap();
             let output = std::process::Command::new(&path).output().unwrap();
             std::fs::remove_dir_all(&dir).unwrap();

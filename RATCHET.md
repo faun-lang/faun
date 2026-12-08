@@ -12,14 +12,13 @@ The ratchet is a benchmark suite for the compiler: the frontend, Barb, the backe
 
 **Spelling families** are probes named `family-spelling`, such as `count-fold` and `count-filter`: one computation written each way one naturally writes it, sharing their sizes and their twin. A family's **spread** on a target, its worst spelling's measure over its best's, is a cliff, a spelling that loses an optimisation another keeps, and is reported beside the probes.
 
-**A cell** is one program on one target. The targets are x86-64 Linux, wasm32 WASI and the 6502 under sim65. Each cell has five measures, and lower is better in each:
+**A cell** is one program on one target. The targets are x86-64 Linux, wasm32 WASI and the 6502 under sim65. Each cell has four measures, and lower is better in each:
 
 | Metric  | x86-64 Linux            | wasm32 WASI    | 6502 sim65    |
 | ------- | ----------------------- | -------------- | ------------- |
 | speed   | instructions            | fuel           | cycles        |
 | memory  | resident memory         | memory touched | bytes written |
 | size    | image bytes             | module bytes   | image bytes   |
-| small   | the same, `--small`     | the same       | the same      |
 | compile | compiler's instructions | the same       | the same      |
 
 A 6502 program too large for the machine counts by where its image would end. Each target measures at its own input size, in `eval/ratchet.py`'s table or a probe's `sizes`. `just eval --time CPU` also times the x86-64 images, pinned to that CPU, since instructions are not seconds.

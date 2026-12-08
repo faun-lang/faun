@@ -2,7 +2,7 @@
 
 Each side is a checkout directory, built in place, or a git revision, exported
 into a cache and built there; no git worktrees are created. Both compile the
-suite's programs for every target, favouring speed and favouring size. A
+suite's programs for every target. A
 program must print what its C twin prints, and is then measured beside it: the
 instructions, fuel or cycles it ran, the memory it used, and the bytes of its
 image. Beside the suite are the probes: each a natural Faun program and its
@@ -42,23 +42,23 @@ CACHE = Path(os.environ.get("RATCHET_CACHE", Path.home() / ".cache/faun-ratchet"
 TRUNK = os.environ.get("RATCHET_TRUNK", "origin/main")
 # The log's series: bumped where what is measured, or how it is scored,
 # changes, so that rows of one series compare.
-SERIES = 18
+SERIES = 19
 
 X86, WASM, MOS = "x86_64-linux", "wasm32-wasi", "mos6502-sim65"
 TARGETS = (X86, WASM, MOS)
 # What is measured of a program: how long it ran, in the target's own steady
-# count; its peak memory; its image built for speed; its image built `--small`;
-# and the instructions the compiler ran to build both.
-METRICS = ("speed", "memory", "size", "small", "compile")
+# count; its peak memory; its image; and the instructions the compiler ran to
+# build it.
+METRICS = ("speed", "memory", "size", "compile")
 UNITS = {
-    X86: ("instructions", "KiB resident", "bytes", "bytes", "instructions"),
-    WASM: ("fuel", "bytes of linear memory touched", "bytes", "bytes", "instructions"),
-    MOS: ("cycles", "bytes written", "bytes", "bytes", "instructions"),
+    X86: ("instructions", "KiB resident", "bytes", "instructions"),
+    WASM: ("fuel", "bytes of linear memory touched", "bytes", "instructions"),
+    MOS: ("cycles", "bytes written", "bytes", "instructions"),
 }
 
 # The rules RATCHET.md states. Each metric of each target weighs the same, and
 # compiling, which runs on this machine whatever the target, is one more group.
-WEIGHTS = {"speed": 1, "memory": 1, "size": 1, "small": 1, "compile": 1}
+WEIGHTS = {"speed": 1, "memory": 1, "size": 1, "compile": 1}
 WORST = 1.10  # a cell more than 10% worse is flagged
 COMPILE_WORST = 1.25  # and a build taking a quarter more instructions
 # A memory this little larger is not past that, however small it was: four
@@ -109,7 +109,7 @@ PROBE = "probe-"  # what a probe's workload name starts with
 # What a spelling's measure is held against in its family: the four each
 # target measures. Compiling is one group across targets, and its counts
 # vary by a percent, so a spread of them says nothing of a spelling.
-SPREAD = ("speed", "memory", "size", "small")
+SPREAD = ("speed", "memory", "size")
 
 
 class Workload(NamedTuple):
@@ -450,7 +450,7 @@ def c_build(target, workload, directory, reference):
     twin is Faun, built by the reference side's compiler."""
     if workload.probe:
         image, status, _, _ = faun_build(
-            reference, target, False, workload, directory, "twin.fn"
+            reference, target, workload, directory, "twin.fn"
         )
         return image, status
     directory.mkdir(parents=True, exist_ok=True)
@@ -508,11 +508,11 @@ class Oracle:
         return self.known[key]
 
 
-def faun_build(side, target, small, workload, directory, file="main.fn"):
+def faun_build(side, target, workload, directory, file="main.fn"):
     """Build a workload, answering its image or why there is none, and its
     size: for a 6502 image past the machine's 64 KiB, where it would end."""
     directory.mkdir(parents=True, exist_ok=True)
-    command = faun_command(side.binary, target, small)
+    command = faun_command(side.binary, target)
     source = workload.home / file
     command += [source, "-o", directory / workload.name]
     # The compiler is measured as a program is: its instructions, its time
@@ -542,49 +542,38 @@ def faun_build(side, target, small, workload, directory, file="main.fn"):
     return image, "ok", image.stat().st_size, taken
 
 
-def faun_command(binary, target, small):
+def faun_command(binary, target):
     """The compiler's command building for a target. Every target has one
     backend, so none is named."""
-    command = [binary, "build", f"--target={target}"]
-    return command + ["--small"] if small else command
+    return [binary, "build", f"--target={target}"]
 
 
 def faun_cell(side, label, target, workload, check, oracle, work, file="main.fn"):
-    """Build a workload both ways for one target, hold both images to the
-    oracle at a seeded size, and measure the one built for speed at the
-    target's size. A probe's twin, `twin.fn`, is held the same way."""
+    """Build a workload for one target, hold its image to the oracle at a
+    seeded size, and measure it at the target's size. A probe's twin,
+    `twin.fn`, is held the same way."""
     directory = work / label / target
     if file != "main.fn":
         directory = directory / Path(file).stem
-    cell = {"status": "ok"}
-    images, builds = {}, {}
-    for metric, small in (("size", False), ("small", True)):
-        image, status, size, builds[metric] = faun_build(
-            side, target, small, workload, directory / metric, file
-        )
-        cell[metric] = size
-        if image is None:
-            cell["status"] = status
-        else:
-            images[metric] = image
-            cell[f"{metric}_sha256"] = sha(image)
-    counts = [build.get("instructions", -1) for build in builds.values()]
-    if all(count > 0 for count in counts):
-        cell["compile"] = sum(counts)
-        cell["compile_ns"] = sum(build["ns"] for build in builds.values())
-        cell["compile_rss_kib"] = max(build["rss_kib"] for build in builds.values())
-    if cell["status"] != "ok":
+    image, status, size, build = faun_build(
+        side, target, workload, directory / "size", file
+    )
+    cell = {"status": status, "size": size}
+    if build.get("instructions", -1) > 0:
+        cell["compile"] = build["instructions"]
+        cell["compile_ns"] = build["ns"]
+        cell["compile_rss_kib"] = build["rss_kib"]
+    if image is None:
         return cell
+    cell["size_sha256"] = sha(image)
     arguments, stdin, expected = oracle.case(workload, check)
-    for metric, image in images.items():
-        said = run(target, image, arguments, stdin, image.with_suffix(".check"))
-        if said["status"] == "ok" and said["stdout"] != expected["stdout"]:
-            said["status"] = "wrong output"
-        if said["status"] != "ok":
-            cell["status"] = f"{metric} image at {check}: {said['status']}"
-            return cell
+    said = run(target, image, arguments, stdin, image.with_suffix(".check"))
+    if said["status"] == "ok" and said["stdout"] != expected["stdout"]:
+        said["status"] = "wrong output"
+    if said["status"] != "ok":
+        cell["status"] = f"size image at {check}: {said['status']}"
+        return cell
     arguments, stdin, expected = oracle.case(workload, workload.sizes[target])
-    image = images["size"]
     said = run(target, image, arguments, stdin, image.with_suffix(".out"))
     if said["status"] == "ok" and said["stdout"] != expected["stdout"]:
         said["status"] = "wrong output"
@@ -632,23 +621,10 @@ def c_cell(target, workload, oracle, work):
         said["status"] = "wrong output"
     if said["status"] != "ok":
         return {"status": said["status"]}
-    size = small = image.stat().st_size
-    if workload.probe:
-        # A Faun twin has its own image built `--small`; a C twin's is the one.
-        built = faun_build(
-            oracle.reference,
-            target,
-            True,
-            workload,
-            work / "c" / target / "small",
-            "twin.fn",
-        )
-        small = built[2]
     measures = {k: said.get(k) for k in ("speed", "memory", "ns")}
     return {
         "status": "ok",
-        "size": size,
-        "small": small,
+        "size": image.stat().st_size,
         "image": str(image),
     } | measures
 
@@ -1234,7 +1210,7 @@ def family_standing(report, target):
     spelling's measure over the best's, and for speed and memory the worst
     spelling, a cliff to close."""
     cells = {c["workload"]: c for c in report["cells"] if c["target"] == target}
-    rows = [["Family", "Speed", "Slowest", "Memory", "Most", "Size", "Small"]]
+    rows = [["Family", "Speed", "Slowest", "Memory", "Most", "Size"]]
     for name, spellings in families(cells).items():
         members = {s: cells[s] for s in spellings}
         row = [name]
@@ -1268,7 +1244,7 @@ def standing(report, target, probing):
     if not cells:
         return []
     name, twin = ("Probe", "vs") if probing else ("Program", "vs C")
-    rows = [[name, "Speed", twin, "Memory", twin, "Size", twin, "Small"]]
+    rows = [[name, "Speed", twin, "Memory", twin, "Size", twin]]
     ratios, failing = {"speed": [], "memory": [], "size": []}, []
     for cell in cells:
         ours, c = cell["candidate"], cell["c"]
@@ -1290,7 +1266,6 @@ def standing(report, target, probing):
         row += [
             f"{ours['size']:,}",
             times(ours["size"], c.get("size")),
-            f"{ours['small']:,}",
         ]
         rows.append(row)
         for metric, held in ratios.items():
@@ -1298,7 +1273,7 @@ def standing(report, target, probing):
                 held.append(ours[metric] / c[metric])
     means = {metric: geomean(held) for metric, held in ratios.items()}
     mean = ["geometric mean", ""] + [times(means["speed"], 1), ""]
-    rows.append(mean + [times(means["memory"], 1), "", times(means["size"], 1), ""])
+    rows.append(mean + [times(means["memory"], 1), "", times(means["size"], 1)])
     widths = [max(len(row[at]) for row in rows) for at in range(len(rows[0]))]
     rows.insert(1, ["-" * width for width in widths])
     heading = f"Probes, {target}" if probing else target

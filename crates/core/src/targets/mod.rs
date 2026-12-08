@@ -14,13 +14,14 @@ use std::path::{Path, PathBuf};
 use crate::ir::natural::{Heap, ReferenceCounts, WordAccess};
 use crate::ir::{Budget, Class, Layout, Op, Program, RegisterShifts, Returns, ValueId, Watch};
 
-/// Choose speed or size where a build can trade one for the other.
-/// Size builds compare the images with and without a sequence join routine.
+/// How much room a target has for a program's code. Where it is scarce the
+/// shared runtime calls a routine for what it otherwise does inline, and
+/// leaves out what only saves time.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Favour {
+pub enum CodeSpace {
     #[default]
-    Speed,
-    Size,
+    Ample,
+    Scarce,
 }
 
 /// A backend supplies everything below the IR.
@@ -69,8 +70,8 @@ pub trait Target: fmt::Debug {
 
     /// Emitting symbols also enables frame pointers where the target supports
     /// them.
-    fn emit_with(&self, program: &Program, favour: Favour, symbols: SymbolTable) -> Vec<u8> {
-        let _ = (favour, symbols);
+    fn emit_with(&self, program: &Program, symbols: SymbolTable) -> Vec<u8> {
+        let _ = symbols;
         self.emit(program)
     }
 
@@ -105,10 +106,8 @@ pub trait Target: fmt::Debug {
         }
     }
 
-    /// What to favour in the shared runtime when a build asks for `asked`. A
-    /// target short of room for code always favours size.
-    fn runtime_favour(&self, asked: Favour) -> Favour {
-        asked
+    fn code_space(&self) -> CodeSpace {
+        CodeSpace::Ample
     }
 
     fn word_access(&self) -> WordAccess {
@@ -141,36 +140,20 @@ pub trait Target: fmt::Debug {
     /// # Errors
     /// Reports invalid IR, unsupported representations or target constraints.
     fn compile_machine_ir(&self, program: &Program) -> Result<Vec<u8>, String> {
-        self.compile_machine_ir_with(program, Favour::Speed, SymbolTable::Omitted)
+        self.compile_machine_ir_with(program, SymbolTable::Omitted)
     }
 
-    /// [`Self::compile_machine_ir`], favouring speed or size where they
-    /// pull apart, with symbols as [`Self::emit_with`] writes them.
+    /// [`Self::compile_machine_ir`], with symbols as [`Self::emit_with`]
+    /// writes them.
     ///
     /// # Errors
     /// Reports invalid IR, unsupported representations or target constraints.
     fn compile_machine_ir_with(
         &self,
         program: &Program,
-        favour: Favour,
         symbols: SymbolTable,
     ) -> Result<Vec<u8>, String> {
-        let image = self.emit_with(&self.prepare_favouring(program, favour)?, favour, symbols);
-        if favour == Favour::Speed {
-            return Ok(image);
-        }
-        // The smaller sequence join strategy depends on how often a program
-        // joins.
-        let faster = self.emit_with(
-            &prepare_counting(self, program, Favour::Speed, ReferenceCounts::Calls)?,
-            Favour::Size,
-            symbols,
-        );
-        Ok(if faster.len() < image.len() {
-            faster
-        } else {
-            image
-        })
+        Ok(self.emit_with(&self.prepare(program)?, symbols))
     }
 
     /// Fit boundaries to [`Self::budget`] before legalizing target
@@ -181,20 +164,7 @@ pub trait Target: fmt::Debug {
     /// # Errors
     /// Reports invalid IR or an unsupported representation.
     fn prepare(&self, program: &Program) -> Result<Program, String> {
-        self.prepare_favouring(program, Favour::Speed)
-    }
-
-    /// [`Self::prepare`], favouring speed or size where they pull apart.
-    ///
-    /// # Errors
-    /// Reports invalid IR or a representation this target cannot safely emit.
-    fn prepare_favouring(&self, program: &Program, favour: Favour) -> Result<Program, String> {
-        let reference_counts = if favour == Favour::Speed {
-            ReferenceCounts::Inline
-        } else {
-            ReferenceCounts::Calls
-        };
-        prepare_counting(self, program, favour, reference_counts)
+        prepare_watching(self, program, &mut |_, _| {})
     }
 
     /// [`Self::prepare`], passing each of [`PREPARATION_PASSES`] and the
@@ -203,11 +173,7 @@ pub trait Target: fmt::Debug {
     /// # Errors
     /// Reports invalid IR or a representation this target cannot safely emit.
     fn prepare_watched(&self, program: &Program, watch: Watch<'_>) -> Result<Program, String> {
-        let prepare = Preparation {
-            favour: Favour::Speed,
-            reference_counts: ReferenceCounts::Inline,
-        };
-        prepare_watching(self, program, prepare, watch)
+        prepare_watching(self, program, watch)
     }
 
     /// Acceptance checks widths using this target's word size.
@@ -243,25 +209,21 @@ pub trait Target: fmt::Debug {
     }
 }
 
-fn runtime_config(
-    target: &(impl Target + ?Sized),
-    favour: Favour,
-    reference_counts: ReferenceCounts,
-) -> crate::ir::natural::Config {
-    let speed = target.runtime_favour(favour) == Favour::Speed;
+fn runtime_config(target: &(impl Target + ?Sized)) -> crate::ir::natural::Config {
+    let ample = target.code_space() == CodeSpace::Ample;
     crate::ir::natural::Config {
         word_bits: target.word(),
         heap: target.heap(),
-        inline_small: speed,
+        inline_small: ample,
         // The call for reference counts is smaller than the inline common case.
-        reference_counts: if speed {
-            reference_counts
+        reference_counts: if ample {
+            ReferenceCounts::Inline
         } else {
             ReferenceCounts::Calls
         },
-        join_routines: speed && target.budget().carries(6, 2),
+        join_routines: ample && target.budget().carries(6, 2),
         digit_runs: target.runs_digits(),
-        size_classes: speed,
+        size_classes: ample,
         word_access: target.word_access(),
     }
 }
@@ -285,38 +247,15 @@ pub const PREPARATION_PASSES: [&str; 15] = [
     "rotate",
 ];
 
-#[derive(Clone, Copy)]
-struct Preparation {
-    favour: Favour,
-    reference_counts: ReferenceCounts,
-}
-
-fn prepare_counting<T: Target + ?Sized>(
-    target: &T,
-    program: &Program,
-    favour: Favour,
-    reference_counts: ReferenceCounts,
-) -> Result<Program, String> {
-    let prepare = Preparation {
-        favour,
-        reference_counts,
-    };
-    prepare_watching(target, program, prepare, &mut |_, _| {})
-}
-
 fn prepare_watching<T: Target + ?Sized>(
     target: &T,
     program: &Program,
-    prepare: Preparation,
     watch: Watch<'_>,
 ) -> Result<Program, String> {
     let [_, _, _, _, _, legal, products, digits, schedule @ ..] = PREPARATION_PASSES;
     let [fronts, simplify, common, prune, remainders, steady, rotate] = schedule;
     let program = &fitted(target, program, watch)?;
-    let mut prepared = crate::ir::legalize(
-        program,
-        runtime_config(target, prepare.favour, prepare.reference_counts),
-    )?;
+    let mut prepared = crate::ir::legalize(program, runtime_config(target))?;
     // Known word constants need the target width even without layout-dependent
     // runtime objects.
     let word_bits = target.word();

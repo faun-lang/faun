@@ -178,12 +178,11 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("a shared intermediate", [154, 61, 185]),
     ("a count down", [173, 89, 241]),
     ("a greeting", [178, 51, 140]),
-    // Built at the tier a target reads, and written favouring size, as
-    // the rest are.
+    // Built at the tier a target reads, as the rest are.
     ("two and two", [132, 40, 99]),
     ("hello world", [179, 61, 141]),
     ("a call", [141, 78, 113]),
-    ("recursion", [303, 260, 141]),
+    ("recursion", [302, 260, 141]),
     ("values across a call", [233, 390, 168]),
     ("a global", [224, 118, 148]),
     ("a computed length", [236, 110, 168]),
@@ -381,14 +380,8 @@ fn optimized(program: &Program) -> Program {
     faun_core::ir::optimize(program)
 }
 
-/// The image `program` makes favouring size, which the sizes recorded
-/// here hold to: a build favouring speed may spend bytes on it.
 pub(super) fn bytes(program: &Program) -> Vec<u8> {
-    TARGET.emit_with(
-        program,
-        faun_core::targets::Favour::Size,
-        faun_core::targets::SymbolTable::Omitted,
-    )
+    TARGET.emit(program)
 }
 
 pub(super) fn wide(value: u64) -> Program {
