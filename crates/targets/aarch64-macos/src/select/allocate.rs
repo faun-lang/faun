@@ -4,7 +4,7 @@
 mod lower;
 
 use super::{Immediate, Inst, OperandSpec, Placed, RESULT_REGISTERS, Selected};
-use crate::machine::{Allocated, COPY, Reg};
+use crate::machine::{ADDRESS_SCRATCH, Allocated, COPY, Reg};
 use barb::index::Range;
 use faun_regalloc as codegen;
 use faun_regalloc::FunctionId;
@@ -63,6 +63,11 @@ impl Selected {
             copy_scratch: Some(COPY),
             rare: self.rare_blocks(),
             rounds: self.rounds.clone(),
+            calls: Some(registers::Calls {
+                sites: self.call_sites(),
+                unsaved: super::call_clobbers(),
+                always: codegen::RegSet::of(&[COPY, ADDRESS_SCRATCH]),
+            }),
         }
     }
 }

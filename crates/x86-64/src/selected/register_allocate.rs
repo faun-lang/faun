@@ -112,6 +112,11 @@ fn code(selected: &Selected, frame_pointers: FramePointers) -> Code<Reg> {
         copy_scratch: Some(COPY_SCRATCH),
         rare: selected.rare_blocks(),
         rounds: selected.rounds.clone(),
+        calls: Some(registers::Calls {
+            sites: selected.call_sites(),
+            unsaved: Opcode::Call.clobbers(),
+            always: codegen::RegSet::of(&[COPY_SCRATCH]),
+        }),
     }
 }
 
@@ -218,37 +223,62 @@ mod tests {
         assert!(allocation.spill_slots.iter().any(|&slots| slots > 0));
     }
 
-    #[test]
-    fn calls_split_values_around_clobbers() {
+    /// Seven values live across a call to `helper`, more than the registers
+    /// a callee saves, and `helper` either returns a constant or, calling
+    /// itself, may write every register a call may.
+    fn values_across_call(recursive: bool) -> Program {
         let (mut program, main) = Program::new("main");
-        let helper = program.declare("helper", &[], &[Class::Word]);
-        program.define(helper, |builder, _| {
-            let result = builder.constant(Class::Word, 3);
-            builder.ret(&[result]);
+        let helper = program.declare("helper", &[Class::Word], &[Class::Word]);
+        program.define(helper, |builder, args| {
+            if !recursive {
+                let result = builder.constant(Class::Word, 3);
+                builder.ret(&[result]);
+                return;
+            }
+            let zero = builder.constant(Class::Word, 0);
+            let done = builder.compare(Relation::Equal, args[0], zero);
+            let result = builder.if_(
+                done,
+                &[Class::Word],
+                |builder| builder.yield_(&[zero]),
+                |builder| {
+                    let one = builder.constant(Class::Word, 1);
+                    let less = builder.binary(Binary::Sub, args[0], one);
+                    let called = builder.call_one(helper, &[less]);
+                    builder.yield_(&[called]);
+                },
+            );
+            builder.ret(&result);
         });
-        // More values are live across the call than a call leaves
-        // registers for, so some are stored in memory.
         program.define(main, |builder, _| {
             let one = builder.constant(Class::Word, 1);
-            let across: Vec<_> = (0..8)
+            let across: Vec<_> = (0..7)
                 .map(|at| {
                     let other = builder.constant(Class::Word, at);
                     builder.binary(Binary::Add, one, other)
                 })
                 .collect();
-            let mut sum = builder.call_one(helper, &[]);
+            let mut sum = builder.call_one(helper, &[one]);
             for value in across {
                 sum = builder.binary(Binary::Add, sum, value);
             }
             builder.ret(&[sum]);
         });
-        let selected = select(&program, &NoSystem).unwrap();
-        let (_, allocation) =
-            registers::allocate(&code(&selected, FramePointers::Omitted)).unwrap();
-        assert!(allocation.transitions.iter().any(|transition| {
-            matches!(transition.from, Location::Register(_))
-                && matches!(transition.to, Location::Spill(_))
-        }));
+        program
+    }
+
+    #[test]
+    fn calls_split_only_values_in_registers_the_callee_destroys() {
+        for (recursive, spills) in [(true, true), (false, false)] {
+            let selected = select(&values_across_call(recursive), &NoSystem).unwrap();
+            let (_, allocation) =
+                registers::allocate(&code(&selected, FramePointers::Omitted)).unwrap();
+            let spilled = allocation.transitions.iter().any(|transition| {
+                matches!(transition.from, Location::Register(_))
+                    && matches!(transition.to, Location::Spill(_))
+            });
+            assert_eq!(spilled, spills, "recursive {recursive}");
+        }
     }
 
     #[test]
@@ -484,17 +514,33 @@ mod tests {
         }
     }
 
-    #[test]
-    fn value_across_call_stays_callee_saved() {
+    /// `helper` keeps its argument across a call to `inner`, which returns a
+    /// constant or, calling itself, may write every register a call may.
+    fn argument_across_call(recursive: bool) -> Vec<crate::machine::Inst> {
         let (mut program, main) = Program::new("main");
         let helper = program.declare("helper", &[Class::Word], &[Class::Word]);
-        let inner = program.declare("inner", &[], &[Class::Word]);
-        program.define(inner, |builder, _| {
-            let result = builder.constant(Class::Word, 3);
-            builder.ret(&[result]);
+        let inner = program.declare("inner", &[Class::Word], &[Class::Word]);
+        program.define(inner, |builder, args| {
+            let three = builder.constant(Class::Word, 3);
+            if !recursive {
+                builder.ret(&[three]);
+                return;
+            }
+            let done = builder.compare(Relation::Less, args[0], three);
+            let result = builder.if_(
+                done,
+                &[Class::Word],
+                |builder| builder.yield_(&[three]),
+                |builder| {
+                    let less = builder.binary(Binary::Sub, args[0], three);
+                    let called = builder.call_one(inner, &[less]);
+                    builder.yield_(&[called]);
+                },
+            );
+            builder.ret(&result);
         });
         program.define(helper, |builder, args| {
-            let result = builder.call_one(inner, &[]);
+            let result = builder.call_one(inner, &[args[0]]);
             let sum = builder.binary(Binary::Add, args[0], result);
             builder.ret(&[sum]);
         });
@@ -504,17 +550,29 @@ mod tests {
             builder.ret(&[result]);
         });
         let allocated = crate::selected::select_and_allocate(&program).unwrap();
-        let instructions = allocated.instructions();
-        // In `helper`, the argument outlives the call to `inner` in a
-        // callee-saved register, which `helper` saves on entry and restores
-        // before `ret`.
-        assert!(!instructions.iter().any(|inst| matches!(
-            inst,
-            crate::machine::Inst::StoreFrame { src, .. } if !lower::CALLEE_SAVED.contains(src)
-        )));
-        assert!(instructions.iter().any(|inst| matches!(
-            inst,
-            crate::machine::Inst::StoreFrame { src, .. } if lower::CALLEE_SAVED.contains(src)
-        )));
+        allocated.instructions().to_vec()
+    }
+
+    /// Across a call that may write every register a call may, the argument
+    /// stays in a register `helper` saves on entry and restores before `ret`.
+    /// Across one to a leaf, it stays in a register the leaf does not write,
+    /// and nothing is saved.
+    #[test]
+    fn value_across_call_stays_where_the_callee_leaves_it() {
+        let stored = |instructions: &[crate::machine::Inst], saved: bool| {
+            instructions.iter().any(|inst| {
+                matches!(
+                    inst,
+                    crate::machine::Inst::StoreFrame { src, .. }
+                        if lower::CALLEE_SAVED.contains(src) == saved
+                )
+            })
+        };
+        let recursive = argument_across_call(true);
+        assert!(!stored(&recursive, false));
+        assert!(stored(&recursive, true));
+        let leaf = argument_across_call(false);
+        assert!(!stored(&leaf, false));
+        assert!(!stored(&leaf, true));
     }
 }

@@ -191,6 +191,39 @@ struct Selector<'a> {
     locals: FrameLayout,
 }
 
+fn push_block(code: &mut registers::Code<Reg>, draft: &BlockDraft) {
+    let specs: Vec<OperandSpec> = draft
+        .constraints
+        .iter()
+        .map(|&constraint| spec(Role::Def, constraint))
+        .collect();
+    append(&mut code.block_param_specs, &specs);
+    code.blocks.push(Block {
+        owner: draft.owner,
+        params: append(&mut code.block_params, &draft.params),
+        instructions: append(&mut code.order, &draft.instructions),
+        terminator: draft.terminator.expect("every block is terminated"),
+    });
+}
+
+/// Each call of a function of the program, and what calls destroy.
+fn calls(instructions: &Pool<InstId, Inst>) -> registers::Calls {
+    let sites = (instructions.iter().enumerate())
+        .filter_map(|(at, inst)| match inst.operation {
+            Operation::Call(callee) => Some(registers::CallSite {
+                instruction: InstId::at(at),
+                callee: owner_of(callee),
+            }),
+            _ => None,
+        })
+        .collect();
+    registers::Calls {
+        sites,
+        unsaved: RegSet::of(&CALL_REGISTERS),
+        always: RegSet::of(&[crate::assembler::SCRATCH]),
+    }
+}
+
 pub(crate) fn owner_of(function: FunctionId) -> Owner {
     Owner::at(function.index())
 }
@@ -699,20 +732,10 @@ impl Selector<'_> {
             copy_scratch: Some(crate::assembler::SCRATCH),
             rare: vec![false; self.blocks.len()],
             rounds: Vec::new(),
+            calls: Some(calls(&self.instructions)),
         };
         for draft in self.blocks {
-            let specs: Vec<OperandSpec> = draft
-                .constraints
-                .iter()
-                .map(|&constraint| spec(Role::Def, constraint))
-                .collect();
-            append(&mut code.block_param_specs, &specs);
-            code.blocks.push(Block {
-                owner: draft.owner,
-                params: append(&mut code.block_params, &draft.params),
-                instructions: append(&mut code.order, &draft.instructions),
-                terminator: draft.terminator.expect("every block is terminated"),
-            });
+            push_block(&mut code, &draft);
         }
         Selected {
             reads: reads(&code),

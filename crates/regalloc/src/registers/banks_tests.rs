@@ -51,6 +51,7 @@ fn code(values: usize) -> Code<Reg> {
         copy_scratch: Some(Reg::Copy),
         rare: Vec::new(),
         rounds: Vec::new(),
+        calls: None,
     }
 }
 
