@@ -4,8 +4,10 @@
 # its closed row with a rigid tail where the value matched is a constructor
 # of a declared type written in place. The same match checks on a variable
 # bound to `A1(13)`, on a call returning a `T1`, or where `f9` is matched
-# rather than returned. Unmarked, since a generated program the frontend
-# rejects is otherwise the generator's mistake.
+# rather than returned. Seed 4170 meets it on a lambda's parameter whose
+# type comes from a constructor written in place (`Ok(A0(f16))`). Unmarked,
+# since a generated program the frontend rejects is otherwise the
+# generator's mistake.
 package {}
 
 import std.host {Host}

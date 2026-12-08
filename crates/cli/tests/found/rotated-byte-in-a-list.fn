@@ -1,13 +1,9 @@
-# Known failure, found by the fuzzer and not yet fixed: lowering rejects the
-# program with "`stop` reads a byte string, and `List<U8>` is not one", on
-# both interpreter runs, so nothing is compared. Seed 74; 1 program in 130.
-# fails: Unchecked on interpreter: not lowered: ` reads a byte string, and ` is not one
+# A byte rotated by the size, kept in a list only on one branch and then
+# searched: before #349 lowering read the list as a byte string and every
+# target's build stopped with "`stop` reads a byte string".
 package {}
 
 import std.host {Host}
-import std {Succ}
-
-Fault = [Bad, Worse(Nat)]
 
 main! : Host => []
 main!(host) -> (
