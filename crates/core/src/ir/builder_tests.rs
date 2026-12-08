@@ -90,3 +90,62 @@ fn returns_value_already_at_class() {
             .is_empty()
     );
 }
+
+/// The instruction that wrote what `main` returns, built by `build`.
+fn written(build: impl FnOnce(&mut super::Builder) -> ValueId) -> (Op, Class) {
+    let (mut program, main) = Program::new("main");
+    let mut returned = None;
+    program.define(main, |b, _| {
+        let value = build(b);
+        returned = Some(value);
+        let zero = b.constant(Class::Word, 0);
+        b.ret(&[zero]);
+    });
+    let returned = returned.expect("the body was built");
+    let body = program.function(main).body().unwrap();
+    let (op, _) = program
+        .walk(body)
+        .find(|(_, results)| *results == [returned])
+        .expect("an instruction wrote the value");
+    (*op, program.class(returned))
+}
+
+#[test]
+fn writes_converted_constant_as_constant() {
+    let digit = Class::Bounded(barb::Bounds {
+        low: 0,
+        high: Some(9),
+    });
+    for (from, number, to) in [
+        (Class::fixed(1), 1, Class::Word),
+        (Class::Word, 7, digit),
+        (Class::fixed(8), 200, Class::fixed(32)),
+    ] {
+        let (op, class) = written(|b| {
+            let constant = b.constant(from, number);
+            b.convert(to, constant)
+        });
+        assert_eq!((op, class), (Op::Constant { value: number }, to));
+    }
+}
+
+#[test]
+fn converts_constant_its_class_does_not_hold() {
+    let digit = Class::Bounded(barb::Bounds {
+        low: 0,
+        high: Some(9),
+    });
+    for (from, number, to) in [
+        (Class::Word, 12, digit),
+        (Class::Word, 300, Class::fixed(8)),
+        (Class::fixed(32), 70_000, Class::Word),
+        (Class::Word, 0, Class::Address),
+        (Class::Word, 10, Class::Natural),
+    ] {
+        let (op, _) = written(|b| {
+            let constant = b.constant(from, number);
+            b.convert(to, constant)
+        });
+        assert!(matches!(op, Op::Convert { .. }), "{number} to {to:?}");
+    }
+}

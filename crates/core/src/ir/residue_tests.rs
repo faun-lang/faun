@@ -12,17 +12,23 @@ fn counted(build: impl FnOnce(&mut Builder) -> ValueId) -> Residue {
 
 #[test]
 fn counts_range_restated_at_one_width() {
-    let residue = counted(|b| {
-        let digit = barb::Bounds {
-            low: 0,
-            high: Some(9),
-        };
-        let word = b.constant(Class::Word, 7);
-        let low = b.convert(Class::fixed(4), word);
-        let restated = b.convert(Class::Bounded(digit), low);
-        b.convert(Class::Word, restated)
+    let digit = Class::Bounded(barb::Bounds {
+        low: 0,
+        high: Some(9),
     });
-    assert_eq!(residue.conversions, 3);
+    let (mut program, main) = Program::new_with_params("main", &[("value", Class::Word)]);
+    program.define(main, |b, params| {
+        let low = b.convert(Class::fixed(4), params[0]);
+        let restated = b.convert(digit, low);
+        let ten = b.constant(Class::Word, 10);
+        let ten = b.convert(Class::Natural, ten);
+        let below = b.convert(Class::Natural, restated);
+        let below = b.compare(super::Relation::Less, below, ten);
+        b.ret(&[below]);
+    });
+    validate(&program).unwrap();
+    let residue = Residue::of(&program);
+    assert_eq!(residue.conversions, 4);
     assert_eq!(residue.restated_ranges, 1);
     assert_eq!(residue.converted_constants, 1);
 }
