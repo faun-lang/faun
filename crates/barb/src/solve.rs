@@ -28,6 +28,12 @@ use walk::walk;
 
 const WIDEN: usize = 8;
 
+/// A solve that only climbs widens sooner: what it is for, a field's width,
+/// rounds a bound up to a word anyway. Widening after two growths, not
+/// eight, took 1% off png's build and 2% off gzip's, and changed one width
+/// in gzip, whose image got smaller.
+const CLIMBED_WIDEN: usize = 2;
+
 /// The walks, for each definition and besides, after which every bound
 /// that grows is widened. The programs in this repository take under
 /// twenty walks a definition.
@@ -117,6 +123,9 @@ fn solve_within<D: Domain>(
     let plan = Plan::<D>::new(numeric);
     let mut stored = Propagation::<D>::start(numeric, &plan);
     stored.grown.patience = walks;
+    if effort == Effort::Climbed {
+        stored.grown.widen = CLIMBED_WIDEN;
+    }
     climb(numeric, &plan, &mut stored)?;
     if effort == Effort::Climbed {
         return Ok(trusted(numeric, &plan, stored));
@@ -1110,6 +1119,8 @@ struct Growth {
     /// that grows is widened, however rarely it grew.
     walks: usize,
     patience: usize,
+    /// How many times a bound grows before it is widened.
+    widen: usize,
     /// The round being gone round, if one is.
     round: Option<Round>,
     /// How many times a round has been gone round, all told.
@@ -1216,7 +1227,7 @@ impl Growth {
         }
     }
 
-    /// Whether `stored` has grown often enough to be widened: in [`WIDEN`]
+    /// Whether `stored` has grown often enough to be widened: in `widen`
     /// sweeps, or as many times round the round iterating.
     fn wide(&self, stored: GrowthKey) -> bool {
         let grown = match stored {
@@ -1225,10 +1236,10 @@ impl Growth {
             GrowthKey::Field(slot) => self.fields[slot],
         };
         self.widens_all()
-            || grown.sweeps >= WIDEN
+            || grown.sweeps >= self.widen
             || self
                 .round
-                .is_some_and(|round| round.at == grown.round && grown.times >= WIDEN)
+                .is_some_and(|round| round.at == grown.round && grown.times >= self.widen)
     }
 
     /// Count that `stored` grew: once a sweep, and, where the round going
@@ -1298,6 +1309,7 @@ impl<D: Domain> Propagation<D> {
                 sweep: 0,
                 walks: 0,
                 patience: usize::MAX,
+                widen: WIDEN,
                 round: None,
                 rounds: 0,
             },
