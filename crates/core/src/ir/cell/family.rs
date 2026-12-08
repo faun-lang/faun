@@ -1,27 +1,27 @@
-//! The cells each cell or buffer value can be, found before any routine is
-//! written, so that a cell is given up by code that knows its fields.
-//! Enter through [`Families::of`].
+//! The objects each cell or buffer value can be, found before any routine
+//! is written, so that an object is given up by code that knows what it
+//! holds. Enter through [`Families::of`].
 //!
-//! Values that flow into one another (arguments and parameters, results,
-//! branches, loops, fields and elements) are joined, as type inference
-//! joins types, into a family. A family is closed: the validator lets no
-//! cell in from outside, so every cell of one is built by an [`Op::Cell`]
-//! in it or laid out before the program runs and never freed.
+//! A family is a type of cells or of buffers, read from the classes of the
+//! values that build and read them, joined with another where the two must
+//! be given up by one routine: where objects of one family and shape hold
+//! objects of two types at one leaf. A family is closed: every cell of one
+//! is built by an [`Op::Cell`] of its type or laid out before the program
+//! runs and never freed.
 //!
 //! A cell built in a region is not counted, and never given up alone, so
 //! its family does not list its shape.
 //!
-//! A family usually holds one type's cells, but a by-value union can carry
-//! two types' cells in one value, so one tag can be built of two shapes.
-//! Such cells say which in their header: their variant.
+//! One type can be two source types' cells, where a slot of a sum held by
+//! value carries both, so one tag can be built of two shapes. Such cells
+//! say which in their header: their variant.
 //!
 //! A buffer's family lists the shapes of the elements written to its
-//! buffers, so that a buffer too is given up by code that knows what its
-//! elements hold.
+//! buffers.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::super::{Class, Exit, FunctionId, Op, Program, RegionId, ShapeId, ValueId};
+use super::super::{Class, FunctionId, Op, Program, ShapeId, ValueId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(in crate::ir) struct Family(usize);
@@ -40,7 +40,7 @@ pub(in crate::ir) struct Built {
     pub shape: ShapeId,
 }
 
-/// The family of every cell and buffer value of a program.
+/// The family of every type of cells and of buffers in a program.
 pub(in crate::ir) struct Families {
     of_value: Vec<Option<Family>>,
     /// Ordered by tag, then shape, which numbers the variants.
@@ -52,24 +52,17 @@ pub(in crate::ir) struct Families {
 impl Families {
     /// `regional` says which functions build their cells in a region.
     pub(in crate::ir) fn of(p: &Program, regional: &dyn Fn(FunctionId) -> bool) -> Self {
-        let mut walk = Walk {
-            p,
-            join: Join::with_values(p),
-            results: BTreeMap::new(),
-            counted: true,
-        };
+        let mut join = Join::new(p.type_ids().count());
         for (id, function) in p.functions.iter_enumerated() {
-            if let Some(body) = function.body() {
-                walk.counted = !regional(id);
-                let exits = Exits {
-                    function: id,
-                    yields: &[],
-                    repeats: None,
-                };
-                walk.region(body, exits);
+            let Some(body) = function.body() else {
+                continue;
+            };
+            let counted = !regional(id);
+            for (op, results) in p.walk_within(body) {
+                join.op(p, *op, results, counted);
             }
         }
-        walk.join.finish(p)
+        join.finish(p)
     }
 
     /// The family of `value`, a cell or a buffer.
@@ -77,8 +70,7 @@ impl Families {
         self.of_value[value.index()].expect("a cell or buffer value has a family")
     }
 
-    /// The family of `value`, where it is a cell or a buffer the program
-    /// walks to.
+    /// The family of `value`, where it is a cell or a buffer.
     pub(in crate::ir) fn find(&self, value: ValueId) -> Option<Family> {
         self.of_value[value.index()]
     }
@@ -138,226 +130,9 @@ impl Families {
     }
 }
 
-/// Where a region's values go when it ends.
-#[derive(Clone, Copy)]
-struct Exits<'a> {
-    function: FunctionId,
-    /// The results of the branch whose arm this is.
-    yields: &'a [ValueId],
-    /// The innermost loop's parameters and results.
-    repeats: Option<(&'a [ValueId], &'a [ValueId])>,
-}
-
-struct Walk<'a> {
-    p: &'a Program,
-    join: Join,
-    results: BTreeMap<FunctionId, Vec<usize>>,
-    /// Whether the function walked builds counted cells.
-    counted: bool,
-}
-
-impl<'a> Walk<'a> {
-    fn region(&mut self, region: RegionId, exits: Exits<'a>) {
-        let p = self.p;
-        for (op, results) in p.walk(region) {
-            self.op(*op, results, exits);
-        }
-        let Some(terminator) = p.region(region).terminator else {
-            return;
-        };
-        let values = p.values(terminator.values);
-        match terminator.exit {
-            Exit::Yield => self.join_all(values, exits.yields),
-            Exit::Continue => {
-                let (params, _) = exits.repeats.expect("a continue is within a loop");
-                self.join_all(values, params);
-            }
-            Exit::Break => {
-                let (_, results) = exits.repeats.expect("a break is within a loop");
-                self.join_all(values, results);
-            }
-            Exit::Return => {
-                let returned = self.returned(exits.function);
-                for (&value, node) in values.iter().zip(returned) {
-                    self.join_value(value, node);
-                }
-            }
-            Exit::TailCall(callee) => {
-                self.call(callee, values, &[]);
-                let returned = self.returned(exits.function);
-                let classes = p.signature(p.function(callee).returns.classes());
-                for ((mine, theirs), &class) in
-                    returned.into_iter().zip(self.returned(callee)).zip(classes)
-                {
-                    if is_object(class) {
-                        self.join.union(mine, theirs);
-                    }
-                }
-            }
-        }
-    }
-
-    fn op(&mut self, op: Op, results: &'a [ValueId], exits: Exits<'a>) {
-        let p = self.p;
-        match op {
-            Op::Cell { tag, fields, shape } => {
-                let cell = results[0].index();
-                if self.counted && !fields.is_empty() {
-                    self.join.build(cell, Built { tag, shape });
-                }
-                self.leaves(cell, shape, p.values(fields));
-            }
-            Op::CellField { cell, index, shape }
-            | Op::BufferField {
-                buffer: cell,
-                index,
-                shape,
-                ..
-            } if is_object(p.class(results[0])) => {
-                let leaf = self.join.child(cell.index(), shape, index);
-                self.join_value(results[0], leaf);
-            }
-            Op::BufferPush { operands, shape } | Op::BufferAppend { operands, shape } => {
-                self.write(operands, 3, shape, results);
-            }
-            Op::BufferReplace { operands, shape } => self.write(operands, 4, shape, results),
-            Op::BufferRoom { shape, .. } => self.join.store(results[0].index(), shape),
-            Op::BufferMove { operands, shape }
-            | Op::BufferPrepend { operands, shape }
-            | Op::BufferExtend { operands, shape } => {
-                let operands = p.values(operands);
-                self.join.store(operands[0].index(), shape);
-                for &value in operands.iter().chain(results) {
-                    self.join_value(value, operands[0].index());
-                }
-            }
-            Op::Convert { .. } | Op::Select { .. } => self.pass(op, results[0]),
-            Op::Call { function, args } => self.call(function, p.values(args), results),
-            Op::If { .. } | Op::Loop { .. } => self.nest(op, results, exits),
-            _ => {}
-        }
-    }
-
-    /// A value that is another, or one of two.
-    fn pass(&mut self, op: Op, result: ValueId) {
-        match op {
-            Op::Convert { value } => self.join_value(result, value.index()),
-            Op::Select {
-                then, otherwise, ..
-            } => {
-                self.join_value(result, then.index());
-                self.join_value(result, otherwise.index());
-            }
-            _ => unreachable!("only a conversion or a choice passes a value on"),
-        }
-    }
-
-    /// The regions of a branch or a loop, which pass their values to
-    /// `results`.
-    fn nest(&mut self, op: Op, results: &'a [ValueId], exits: Exits<'a>) {
-        let p = self.p;
-        match op {
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => {
-                let arms = Exits {
-                    yields: results,
-                    ..exits
-                };
-                self.region(then_region, arms);
-                self.region(else_region, arms);
-            }
-            Op::Loop { initial, body } => {
-                let params = p.values(p.region(body).params);
-                self.join_all(p.values(initial), params);
-                let repeats = Exits {
-                    yields: &[],
-                    repeats: Some((params, results)),
-                    ..exits
-                };
-                self.region(body, repeats);
-            }
-            _ => unreachable!("only a branch or a loop holds regions"),
-        }
-    }
-
-    /// A buffer written with an element of `shape`, whose leaves follow
-    /// the first `skip` operands.
-    fn write(
-        &mut self,
-        operands: super::super::Range,
-        skip: usize,
-        shape: ShapeId,
-        results: &[ValueId],
-    ) {
-        let operands = self.p.values(operands);
-        let buffer = operands[0].index();
-        self.join_value(results[0], buffer);
-        self.join.store(buffer, shape);
-        self.leaves(buffer, shape, &operands[skip..]);
-    }
-
-    /// Join each object among `values`, the leaves of an object of `shape`
-    /// at `node`, with what its leaf holds.
-    fn leaves(&mut self, node: usize, shape: ShapeId, values: &[ValueId]) {
-        for (index, &value) in values.iter().enumerate() {
-            if is_object(self.p.class(value)) {
-                let index = u32::try_from(index).expect("a leaf index fits 32 bits");
-                let leaf = self.join.child(node, shape, index);
-                self.join_value(value, leaf);
-            }
-        }
-    }
-
-    fn call(&mut self, function: FunctionId, args: &[ValueId], results: &[ValueId]) {
-        let p = self.p;
-        let Some(body) = p.function(function).body() else {
-            assert!(
-                !args.iter().chain(results).any(|&v| is_object(p.class(v))),
-                "a cell or buffer never crosses to an external function"
-            );
-            return;
-        };
-        self.join_all(args, p.values(p.region(body).params));
-        let returned = self.returned(function);
-        for (&value, node) in results.iter().zip(returned) {
-            self.join_value(value, node);
-        }
-    }
-
-    /// A node for each result of `function`.
-    fn returned(&mut self, function: FunctionId) -> Vec<usize> {
-        let p = self.p;
-        let classes = p.signature(p.function(function).returns.classes());
-        let join = &mut self.join;
-        self.results
-            .entry(function)
-            .or_insert_with(|| classes.iter().map(|_| join.node()).collect())
-            .clone()
-    }
-
-    fn join_all(&mut self, from: &[ValueId], to: &[ValueId]) {
-        for (&from, &to) in from.iter().zip(to) {
-            self.join_value(from, to.index());
-        }
-    }
-
-    fn join_value(&mut self, value: ValueId, node: usize) {
-        if is_object(self.p.class(value)) {
-            self.join.union(value.index(), node);
-        }
-    }
-}
-
-const fn is_object(class: Class) -> bool {
-    matches!(class, Class::Cell(_) | Class::Buffer(_))
-}
-
-/// A union-find whose classes each record the cells built in them, the
-/// shapes of the elements written to them, and a class per leaf of what
-/// they hold. Joining two joins their leaves.
+/// A union-find over types whose classes each record the cells built in
+/// them, the shapes of the elements written to them, and a class per leaf
+/// of what they hold. Joining two joins their leaves.
 struct Join {
     parent: Vec<usize>,
     built: Vec<BTreeSet<Built>>,
@@ -366,27 +141,88 @@ struct Join {
 }
 
 impl Join {
-    /// A node for each value, its own index.
-    fn with_values(p: &Program) -> Self {
-        let mut join = Self {
-            parent: Vec::new(),
-            built: Vec::new(),
-            elements: Vec::new(),
-            children: Vec::new(),
-        };
-        for _ in 0..p.values_count() {
-            join.node();
+    fn new(types: usize) -> Self {
+        Self {
+            parent: (0..types).collect(),
+            built: vec![BTreeSet::new(); types],
+            elements: vec![BTreeSet::new(); types],
+            children: vec![BTreeMap::new(); types],
         }
-        join
     }
 
-    fn node(&mut self) -> usize {
-        let node = self.parent.len();
-        self.parent.push(node);
-        self.built.push(BTreeSet::new());
-        self.elements.push(BTreeSet::new());
-        self.children.push(BTreeMap::new());
-        node
+    fn op(&mut self, p: &Program, op: Op, results: &[ValueId], counted: bool) {
+        match op {
+            Op::Cell { tag, fields, shape } => {
+                let ty = object_type(p.class(results[0]));
+                if counted && !fields.is_empty() {
+                    let root = self.find(ty);
+                    self.built[root].insert(Built { tag, shape });
+                }
+                self.leaves(p, ty, shape, p.values(fields));
+            }
+            Op::CellField { cell, index, shape }
+            | Op::BufferField {
+                buffer: cell,
+                index,
+                shape,
+                ..
+            } => {
+                let ty = object_type(p.class(cell));
+                self.child(ty, (shape, index), p.class(results[0]));
+            }
+            Op::BufferPush { operands, shape } | Op::BufferAppend { operands, shape } => {
+                self.write(p, p.values(operands), 3, shape);
+            }
+            Op::BufferReplace { operands, shape } => self.write(p, p.values(operands), 4, shape),
+            Op::BufferRoom { shape, .. } => self.store(object_type(p.class(results[0])), shape),
+            Op::BufferMove { operands, shape } => {
+                self.store(object_type(p.class(p.values(operands)[0])), shape);
+            }
+            Op::BufferPrepend { operands, shape } | Op::BufferExtend { operands, shape } => {
+                let operands = p.values(operands);
+                let ty = object_type(p.class(operands[0]));
+                self.union(ty, object_type(p.class(operands[3])));
+                self.store(ty, shape);
+            }
+            _ => {}
+        }
+    }
+
+    /// A buffer written with an element of `shape`, whose leaves follow
+    /// the first `skip` operands.
+    fn write(&mut self, p: &Program, operands: &[ValueId], skip: usize, shape: ShapeId) {
+        let ty = object_type(p.class(operands[0]));
+        self.store(ty, shape);
+        self.leaves(p, ty, shape, &operands[skip..]);
+    }
+
+    /// That objects of type `parent` and `shape` hold `values` at their
+    /// leaves.
+    fn leaves(&mut self, p: &Program, parent: usize, shape: ShapeId, values: &[ValueId]) {
+        for (index, &value) in (0..).zip(values) {
+            self.child(parent, (shape, index), p.class(value));
+        }
+    }
+
+    /// That elements of `shape` are written to the buffers of type `ty`.
+    fn store(&mut self, ty: usize, shape: ShapeId) {
+        let root = self.find(ty);
+        self.elements[root].insert(shape);
+    }
+
+    /// That objects of type `parent` hold a `class` at `leaf`.
+    fn child(&mut self, parent: usize, leaf: (ShapeId, u32), class: Class) {
+        if !class.is_object() {
+            return;
+        }
+        let child = object_type(class);
+        let root = self.find(parent);
+        match self.children[root].get(&leaf) {
+            Some(&existing) => self.union(existing, child),
+            None => {
+                self.children[root].insert(leaf, child);
+            }
+        }
     }
 
     fn find(&mut self, mut node: usize) -> usize {
@@ -395,27 +231,6 @@ impl Join {
             node = self.parent[node];
         }
         node
-    }
-
-    fn build(&mut self, node: usize, built: Built) {
-        let root = self.find(node);
-        self.built[root].insert(built);
-    }
-
-    /// That elements of `shape` are written to the buffers of `node`.
-    fn store(&mut self, node: usize, shape: ShapeId) {
-        let root = self.find(node);
-        self.elements[root].insert(shape);
-    }
-
-    fn child(&mut self, node: usize, shape: ShapeId, index: u32) -> usize {
-        let root = self.find(node);
-        if let Some(&child) = self.children[root].get(&(shape, index)) {
-            return child;
-        }
-        let child = self.node();
-        self.children[root].insert((shape, index), child);
-        child
     }
 
     fn union(&mut self, a: usize, b: usize) {
@@ -441,14 +256,17 @@ impl Join {
         }
     }
 
-    /// Number the classes that hold any object, in the order first met.
+    /// Number the families of the objects the program has, in the order
+    /// first met, then the families their leaves hold.
     fn finish(mut self, p: &Program) -> Families {
         let mut number = BTreeMap::new();
         let mut order = Vec::new();
         let of_value = (0..p.values_count())
             .map(|at| {
-                is_object(p.class(ValueId::at(at)))
-                    .then(|| self.number(&mut number, &mut order, at))
+                let class = p.class(ValueId::at(at));
+                class
+                    .is_object()
+                    .then(|| self.number(&mut number, &mut order, object_type(class)))
             })
             .collect();
         let mut next = 0;
@@ -484,12 +302,20 @@ impl Join {
         &mut self,
         number: &mut BTreeMap<usize, usize>,
         order: &mut Vec<usize>,
-        node: usize,
+        ty: usize,
     ) -> Family {
-        let root = self.find(node);
+        let root = self.find(ty);
         Family(*number.entry(root).or_insert_with(|| {
             order.push(root);
             order.len() - 1
         }))
     }
+}
+
+/// The type of a cell's or a buffer's class, as a node of the join.
+fn object_type(class: Class) -> usize {
+    class
+        .object_type()
+        .expect("a cell's or a buffer's class")
+        .index()
 }
