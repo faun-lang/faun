@@ -1,0 +1,18 @@
+# How many of `n` codes from 0 to 6 are the code two before them: two
+# numbers compared.
+package {}
+
+import std.host {Host}
+
+repeats : (List(U8), U8, U8, Nat) -> Nat
+repeats([], _, _, count) -> count
+repeats([code, *rest], before, last, count) ->
+  repeats(rest, last, code, if code == before then count + 1 else count)
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  codes = List.range(n).map(|i| U8.wrap((i * i + i / 3) % 7))
+  host.println!("${repeats(codes, 0, 1, 0)} ${codes.len()}")
+  host.exit!(0)
+)

@@ -670,3 +670,68 @@ fn recognizes_naturals_rebuilt_as_another_type() {
     assert_eq!(ran.status, Some(0), "{}", ran.stderr);
     assert_eq!(ran.stdout.trim(), "7 14 8 3");
 }
+
+const COMPARISONS: &str = r#"
+Note : [A, B, C, D].(
+  equals : (Note, Note) -> Bool
+)
+
+at : Nat -> Note
+at(0) -> A
+at(1) -> B
+at(2) -> C
+at(_) -> D
+
+same : (Note, Note) -> Bool
+same(A, A) -> True
+same(B, B) -> True
+same(C, C) -> True
+same(D, D) -> True
+same(_, _) -> False
+
+differs : (Note, Note) -> Bool
+differs(left, right) -> left != right
+
+close : (Note, Note) -> Bool
+close(A, B) -> True
+close(A, A) -> True
+close(B, B) -> True
+close(C, C) -> True
+close(D, D) -> True
+close(_, _) -> False
+
+main!(host) -> (
+  from = host.args.len()
+  pairs = List.range(5).map(|n| (at(from + n - 1), at((n * 2 + 1) % 5)))
+  host.println!("${pairs.map(|(l, r)| same(l, r))} ${pairs.map(|(l, r)| differs(l, r))} ${pairs.map(|(l, r)| close(l, r))}")
+  host.exit!(0)
+)
+"#;
+
+/// `same` and the equality `differs` negates compare two cases; `close`
+/// also holds of two different ones, and runs its body.
+#[test]
+fn recognizes_comparisons_of_cases() {
+    let package = Package::new("compared-cases", COMPARISONS);
+    let optimized = optimize_package(&package);
+    let (program, facts) = (optimized.program(), optimized.facts());
+    let compared: Vec<&str> = program
+        .function_ids()
+        .filter(|&id| {
+            matches!(
+                facts.tag_conversion(id),
+                Some(barb::TagConversion::Same { .. })
+            )
+        })
+        .map(|id| program.name(program.function(id).name))
+        .collect();
+    assert!(compared.contains(&"same"), "{compared:?}");
+    assert!(compared.contains(&"Note.equals"), "{compared:?}");
+    assert!(!compared.contains(&"close"), "{compared:?}");
+    let ran = support::faun(&["run"], &package.entry(), &[], b"");
+    assert_eq!(ran.status, Some(0), "{}", ran.stderr);
+    assert_eq!(
+        ran.stdout.trim(),
+        "[False, False, False, False, True] [True, True, True, True, False] [True, False, False, False, True]"
+    );
+}
