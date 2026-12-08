@@ -259,6 +259,53 @@ pub fn adds_constants_to_zero() -> Program {
     program
 }
 
+/// A word narrowed to a byte in one arm of a branch, where the word and the
+/// branch's result are each still needed after a call. Returns the number
+/// of inputs whose low byte did not come back.
+///
+/// A target with few registers keeps both in memory, and must write the
+/// byte to the result although nothing about it changed.
+#[must_use]
+pub fn narrows_across_calls() -> Program {
+    let byte = Class::fixed(8);
+    let (mut program, main) = Program::new("main");
+    let same = program.declare("same", &[Class::Word], &[Class::Word]);
+    program.define(same, |b, args| b.ret(&[args[0]]));
+    let check = program.declare("narrow", &[Class::Word, Class::Word], &[Class::Word]);
+    program.define(check, |b, args| {
+        let word = b.call_one(same, &[args[0]]);
+        let narrows = b.call_one(same, &[args[1]]);
+        let narrowed = b.if_(
+            narrows,
+            &[byte],
+            |b| {
+                let low = b.convert(byte, word);
+                b.yield_(&[low]);
+            },
+            |b| {
+                let other = b.constant(byte, 3);
+                b.yield_(&[other]);
+            },
+        );
+        let expected = b.call_one(same, &[args[0]]);
+        let expected = b.convert(byte, expected);
+        let equal = b.compare(Relation::Equal, narrowed[0], expected);
+        b.ret(&[equal]);
+    });
+    program.define(main, |b, _| {
+        let inputs = [4, 200, 255, 256 + 7, 65535];
+        let narrows = b.constant(Class::Word, 1);
+        let mut failures = b.constant(Class::Word, 5);
+        for input in inputs {
+            let input = b.constant(Class::Word, input);
+            let equal = b.call_one(check, &[input, narrows]);
+            failures = b.binary(Binary::Sub, failures, equal);
+        }
+        b.ret(&[failures]);
+    });
+    program
+}
+
 /// A value added to itself, where the low byte carries into the high one.
 ///
 /// A doubling is a shift, and a target that says so has to put the bit

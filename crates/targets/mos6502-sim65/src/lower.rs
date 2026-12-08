@@ -3977,7 +3977,13 @@ impl Lowering<'_> {
             // Fixed0 has exactly one inhabitant: reduction modulo one.
             self.asm.lda_imm(0);
         } else {
-            if kept >= stored_bits && matches!(from, Operand::Zp { at, .. } if at == dest) {
+            // A result kept in the frame is not yet there: `dest` is then
+            // the pair it passes through, where a framed operand is read too.
+            let lives_at_dest = matches!(self.source[result.index()], Source::Home(_));
+            if kept >= stored_bits
+                && lives_at_dest
+                && matches!(from, Operand::Zp { at, .. } if at == dest)
+            {
                 return;
             }
             self.load(from.byte(0));

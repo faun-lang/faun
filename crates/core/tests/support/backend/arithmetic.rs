@@ -461,6 +461,7 @@ fn computes_arithmetic_at_odd_width_boundaries() {
     assert_eq!(status(&programs::arithmetic::odd_conversion()), 0);
     assert_eq!(status(&programs::arithmetic::zero_conversion()), 0);
     assert_eq!(status(&programs::arithmetic::adds_constants_to_zero()), 0);
+    assert_eq!(status(&programs::arithmetic::narrows_across_calls()), 0);
     assert_eq!(status(&programs::arithmetic::preserves_host_count()), 0);
 }
 
