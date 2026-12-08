@@ -92,7 +92,9 @@ impl Program {
     fn cell_borrows(&self) -> Vec<bool> {
         if self.ops.iter().any(|op| matches!(op, Op::CellField { .. })) {
             let owned = super::ownership::owned_parameters(self);
-            super::ownership::borrowed_cells(self, &owned)
+            let borrows = super::ownership::Borrows::of(self, &owned);
+            let immortal = super::legalize::immortal(self);
+            super::ownership::Unclaimed::of(self, &owned, &borrows, immortal).into_borrowed()
         } else {
             Vec::new()
         }
