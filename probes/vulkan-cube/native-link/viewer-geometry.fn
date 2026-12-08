@@ -1,10 +1,9 @@
 package {uses: {window: "window", orbit: "../gltf/orbit", asset: "../gltf/asset", common: "viewer-common"}}
 
-import std.host {Host}
 import common {check, read!, await_done!, control, camera, float_bytes, stop!, test_control!}
-import window {open!, event!, pixels!, frame_pixels!, collect!, close!, abort!, indexed_mesh!, depth_pipeline!, draw_indexed!}
+import window {open!, event!, pixels!, frame_pixels!, collect!, abort!, indexed_mesh!, depth_pipeline!, draw_indexed!}
 import orbit {initial, move}
-import asset {import_geometry, Geometry}
+import asset {import_geometry}
 
 main!(host) -> (
   result = launch!(host, host.args.drop(1))

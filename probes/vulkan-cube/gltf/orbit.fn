@@ -1,6 +1,5 @@
 package {}
 
-import std.host {Chunk.*}
 export {initial, move, angles}
 
 View = {yaw: Nat, pitch: Nat, zoom: Nat}

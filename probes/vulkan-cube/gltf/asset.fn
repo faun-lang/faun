@@ -429,7 +429,7 @@ delivered!(host, Ok(packet)) -> (
   host.exit!(status(wrote))
 )
 delivered!(host, Err(Invalid(why))) -> (
-  said = host.stderr.write_all!(why.concat("\n").to_utf8())
+  _said = host.stderr.write_all!(why.concat("\n").to_utf8())
   host.exit!(1)
 )
 

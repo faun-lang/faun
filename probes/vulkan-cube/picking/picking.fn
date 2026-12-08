@@ -1,6 +1,5 @@
 package {uses: {gpu: "../gpu-plan"}}
 
-import std.host {Chunk.*}
 import gpu {Buffer, DownloadSlot, Pipeline, Plan}
 
 Stamp = {scene: Nat, ticket: Nat}

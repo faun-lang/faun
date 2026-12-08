@@ -1,7 +1,5 @@
 package {}
 
-import std.host {Chunk.*}
-
 Bank = [A, B]
 Version = {bank: Bank, epoch: Nat}
 Shot = [NoShot, Snapshot(Version)]
