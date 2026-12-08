@@ -322,14 +322,14 @@ fn guards_immediate_natural_decoding() {
     }
 }
 
-/// A call that does not come back ends its region, so a claim the caller
-/// still holds when it is made is never released after it: the call reads
-/// a cell it borrows and leaves the program, and nothing follows it. The
-/// 6502 hands every argument past its fourth over in a cell, so a function
-/// taking five that never comes back, as md5's loop over its input does,
-/// is called this way.
+/// A call that does not come back ends its region, so nothing follows it,
+/// and the function it calls owns the cell it reads: the caller's release
+/// after the call would never run, and the cell would still be claimed when
+/// the program leaves. The 6502 hands every argument past its fourth over
+/// in a cell, so a function taking five that never comes back, as md5's
+/// loop over its input does, is called this way.
 #[test]
-fn skips_releases_after_nonreturning_call() {
+fn releases_what_a_nonreturning_call_reads() {
     let (mut p, main) = Program::new("main");
     let exit = crate::platform::Routines::builtin().declare(&mut p, "exit!");
     let leave = p.declare_never("leave", &[Class::Cell]);
@@ -354,6 +354,7 @@ fn skips_releases_after_nonreturning_call() {
         };
         let result = evaluate::evaluate(&legalized, main, &[], config, &mut host).unwrap();
         assert_eq!(result.halted().unwrap(), [BigUint::from(42u8)]);
+        assert_eq!(natural::live_objects(&legalized, &result), Some(0));
     }
 }
 
