@@ -24,7 +24,17 @@ use super::{Program, common, prune, simplify};
 /// same thing afterwards. Data, globals, names and function IDs do.
 #[must_use]
 pub fn optimize(program: &Program) -> Program {
-    prune::prune(&common::common(&simplify::simplify(
-        &super::fronts::fronts(program),
-    )))
+    scheduled(program, None)
+}
+
+/// [`optimize`], for a program just lowered for a target whose word is
+/// `word_bits` wide, which no layout says yet.
+#[must_use]
+pub fn optimize_lowered(program: &Program, word_bits: u16) -> Program {
+    scheduled(program, Some(word_bits))
+}
+
+fn scheduled(program: &Program, lowered_for: Option<u16>) -> Program {
+    let simplified = simplify::simplify(&super::fronts::fronts(program), lowered_for);
+    prune::prune(&common::common(&simplified))
 }
