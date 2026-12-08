@@ -149,7 +149,10 @@ impl<'a> Gpu<'a> {
         )
     }
 
-    fn build(&mut self, scene: u32) -> Result<(), String> {
+    fn build(&mut self, scene: u32, graph: &[u8]) -> Result<(), String> {
+        if graph != [b'C', 0, 2] {
+            return Err("invalid declared tree build".into());
+        }
         let sdl = self.sdl;
         let commands = sdl.handle(unsafe { (sdl.commands)(self.device) }, "get commands")?;
         unsafe { sdl::compute(sdl, commands, self.build, &[], self.tree, [scene, 0, 0, 0]) };
@@ -160,9 +163,15 @@ impl<'a> Gpu<'a> {
         Ok(())
     }
 
-    fn submit(&mut self, stamp: Stamp, point: Point) -> Result<Issue, String> {
-        if self.pending.is_some() {
+    fn submit(&mut self, stamp: Stamp, point: Point, graph: &[u8]) -> Result<Issue, String> {
+        if graph.is_empty() {
             return Ok(Issue::Busy);
+        }
+        if graph != [b'C', 2, 4, b'R', 4, 128] {
+            return Err("invalid declared query/readback order or access".into());
+        }
+        if self.pending.is_some() {
+            return Err("query plan tried to reuse an occupied readback slot".into());
         }
         if self.scene != Some(stamp.scene) {
             return Err("query does not name the built scene".into());
@@ -295,6 +304,21 @@ impl Controller {
         Ok(plan)
     }
 
+    fn graph(&mut self, kind: u8, slot_free: bool) -> Result<Vec<u8>, String> {
+        let mut message = [0; 13];
+        message[..2].copy_from_slice(&[kind, u8::from(slot_free)]);
+        self.0.stdin.as_mut().unwrap().write_all(&message).map_err(|e| e.to_string())?;
+        let pipe = self.0.stdout.as_mut().unwrap();
+        let mut count = [0; 1];
+        pipe.read_exact(&mut count).map_err(|e| e.to_string())?;
+        if count[0] > 2 {
+            return Err("unexpected pass count for picking".into());
+        }
+        let mut bytes = vec![0; usize::from(count[0]) * 3];
+        pipe.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+        Ok(bytes)
+    }
+
     fn move_scene(&mut self) -> Result<Plan, String> {
         let mut message = [0; 13];
         message[0] = b'm';
@@ -354,22 +378,27 @@ fn reference(scene: u32, point: Point) -> u32 {
 fn verify(gpu: &mut Gpu<'_>, controller: &mut Controller) -> Result<(), String> {
     let point = Point { x: 7, y: 14 };
     let old = controller.pick(point)?;
-    if gpu.submit(old.stamp, point).is_ok() {
+    let query = controller.graph(b'g', true)?;
+    if gpu.submit(old.stamp, point, &query).is_ok() {
         return Err("query without an explicit tree build was accepted".into());
     }
-    gpu.build(old.stamp.scene)?;
-    if !matches!(gpu.submit(old.stamp, point)?, Issue::Submitted)
-        || !matches!(gpu.submit(old.stamp, point)?, Issue::Busy)
+    gpu.build(old.stamp.scene, &controller.graph(b'b', true)?)?;
+    if !matches!(gpu.submit(old.stamp, point, &query)?, Issue::Submitted) {
+        return Err("available readback slot did not accept request".into());
+    }
+    let skipped = controller.graph(b'g', gpu.pending.is_none())?;
+    if !skipped.is_empty() || !matches!(gpu.submit(old.stamp, point, &skipped)?, Issue::Busy)
+        || gpu.submit(old.stamp, point, &query).is_ok()
     {
         return Err("readback slot admitted two requests".into());
     }
     let moved = controller.move_scene()?;
-    gpu.build(moved.stamp.scene)?;
+    gpu.build(moved.stamp.scene, &controller.graph(b'b', true)?)?;
     let answer = await_test_result(gpu)?;
     if answer.hit != 1 || controller.complete(&answer)?.selected != OBJECTS {
         return Err("Faun accepted a stale selection".into());
     }
-    println!("Rust held the readback slot; Faun rejected the stale hit after a new tree build.");
+    println!("Faun emitted the build and query/readback passes, skipped a busy slot, and rejected the stale hit.");
 
     let mut hits = 0;
     let mut visits = 0;
@@ -377,7 +406,7 @@ fn verify(gpu: &mut Gpu<'_>, controller: &mut Controller) -> Result<(), String> 
     for i in 0..256 {
         if i == 128 {
             let moved = controller.move_scene()?;
-            gpu.build(moved.stamp.scene)?;
+            gpu.build(moved.stamp.scene, &controller.graph(b'b', true)?)?;
         }
         let scene = gpu.scene.unwrap();
         let cell = i % 32;
@@ -387,7 +416,8 @@ fn verify(gpu: &mut Gpu<'_>, controller: &mut Controller) -> Result<(), String> 
             y: (8 + cell / 8 * 30 + scene as usize % 2 * 3 + dy) as u8,
         };
         let plan = controller.pick(point)?;
-        if !matches!(gpu.submit(plan.stamp, point)?, Issue::Submitted) {
+        let graph = controller.graph(b'g', gpu.pending.is_none())?;
+        if !matches!(gpu.submit(plan.stamp, point, &graph)?, Issue::Submitted) {
             return Err("free readback slot rejected a query".into());
         }
         let answer = await_test_result(gpu)?;

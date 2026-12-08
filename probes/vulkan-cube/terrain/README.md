@@ -20,8 +20,9 @@ run.
 ## Two lifetimes, one upload budget
 
 The SDL adapter has two 4 KiB GPU slots and one 4 KiB CPU-visible staging
-buffer. It attempts at most one upload per tick and draws whatever is
-resident. If a slot is busy, missing terrain shows the background; moving
+buffer. The adapter reports which slots and staging are safe to reuse.
+Faun chooses which mappings to retire, attempts at most one upload per
+tick, and declares which slots to draw through the shared GPU plan. If a slot is busy, missing terrain shows the background; moving
 the camera does not wait. Each tick uses the latest view, so obsolete missing
 chunks do not build up in a queue.
 

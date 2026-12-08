@@ -184,3 +184,33 @@ The [Rust host probe](rust-host/README.md) runs the same Faun picking program
 and compute shaders through a dynamically loaded SDL interface without a C
 build. Rust owns resource and fence handling; the controller still decides
 whether a hit is current.
+
+## Shared Faun GPU plan
+
+The terrain and Rust picking probes now use [one plan](gpu-plan.fn) to
+declare ordered uploads, compute passes, draws and readbacks. For example,
+terrain chooses a slot and requests an upload before drawing it; picking
+requests compute on a previously built tree, then readback of the answer.
+The plan checks that reads have data from an import or earlier pass and
+rejects read/write aliasing of the same slot within a pass.
+
+Terrain's Faun controller now chooses uploads and evictions from adapter
+completion feedback, rather than asking the adapter to make those decisions.
+The picking controller emits the passes and skips busy staging; it still
+decides whether an answer is current. The adapters check the actual bindings,
+translate passes, and track fences. The original C picker is the comparison
+path, using the same controller and shaders.
+
+```sh
+FAUN=/path/to/faun RUSTC=/path/to/rustc ./check-shared.sh
+```
+
+This is a shared contract for two workloads, not a universal executor:
+each fixture still has a different host adapter, fixed kernels and
+storage, one queue, and a process protocol. Slot masks are not buffer
+ranges or texture subresources. The plan does not introspect shader
+layout or prove what a shader touches, and it does not track physical GPU
+lifetime across submits. The next stress case is a single frame containing
+both streamed terrain and picking on one host, with a replaced chunk and
+a readback still pending. No hardware performance or second-backend
+runtime claim follows from these tests.
