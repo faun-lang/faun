@@ -126,7 +126,10 @@ app : {args: List(Str)} -> Str
 app(input) -> (
   input.args is [_, pattern, *texts] else return "usage: regex PATTERN TEXT..."
   parse(pattern) is Ok(regex) else return "error: `${pattern}` is not a pattern"
-  texts.map(|text| "${if regex.matches(text) then "yes" else "no "}  ${text}").join("\n")
+  texts.map(|text| (
+    found = if regex.matches(text) then "yes" else "no "
+    "${found}  ${text}"
+  )).join("\n")
 )
 
 main!(host) -> host.run!(app)

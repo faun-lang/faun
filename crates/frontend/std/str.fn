@@ -255,9 +255,12 @@ then_cmp : (Order, List(U8), List(U8)) -> Order
 then_cmp(Eq, left, right) -> bytes_cmp(left, right)
 then_cmp(decided, _, _) -> decided
 
-expect "plain".to_str() == "\"plain\"" & "${"plain"}" == "plain"
+expect (
+  plain = "plain"
+  plain.to_str() == "\"plain\"" & "${plain}" == "plain"
+)
 expect "say \"hi\"\\".to_str() == "\"say \\\"hi\\\"\\\\\""
 expect "a\tb\n\u{1}".to_str() == "\"a\\tb\\n\\u{01}\"" & "\${x} $5".to_str() == "\"\\\${x} $5\""
-expect ["a", "b, c"].to_str() == "[\"a\", \"b, c\"]" & "${("é", 1)}" == "(\"é\", 1)"
+expect ["a", "b, c"].to_str() == "[\"a\", \"b, c\"]" & ("é", 1).to_str() == "(\"é\", 1)"
 expect ["pear", "fig", "apple"].sort() == ["apple", "fig", "pear"]
 expect Str.hex([0x0f, 0xa0, 0x00, 0xff]) == "0fa000ff" & Str.hex([]) == ""

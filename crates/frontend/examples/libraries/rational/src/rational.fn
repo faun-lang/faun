@@ -129,7 +129,8 @@ Rational : {num: Int, den: Nat}.(
     whole = digits / scale
     if places == 0 return "${sign}${whole}"
     fraction = (digits % scale).to_str().pad_start(places).to_utf8().map(|byte| if byte == ' ' then '0' else byte)
-    "${sign}${whole}.${Str.from_ascii(fraction).ok_or("")}"
+    places_text = Str.from_ascii(fraction).ok_or("")
+    "${sign}${whole}.${places_text}"
   )
 
   # The continued fraction, `[a0; a1, a2, ...]`: the integer part, then

@@ -15,7 +15,10 @@ ParserError : [
   ParserTrailingInput
 ].(
   to_str : ParserError -> Str
-  to_str(ParserExpectedByte(byte)) -> "expected byte `${Str.from_utf8([byte]).ok_or("�")}`"
+  to_str(ParserExpectedByte(byte)) -> (
+    written = Str.from_utf8([byte]).ok_or("�")
+    "expected byte `${written}`"
+  )
   to_str(ParserExpectedNat) -> "expected a natural number"
   to_str(ParserTrailingInput) -> "unexpected input after parsed value"
 

@@ -70,7 +70,9 @@ const SOURCE: &str = r#"
             Wide(front, back, all) then total(front) + back.len() + all.len()
           ))
           tabled = table.drop(n - 1).map(depth).fold(0, |sum, each| sum * 100 + each)
-          host.println!("${tabled} ${cuts.map(score).map(|each| each.to_str()).join(",")} ${found} ${missing} ${wider.map(|each| each.to_str()).join(",")}")
+          scores = cuts.map(score).map(|each| each.to_str()).join(",")
+          widths = wider.map(|each| each.to_str()).join(",")
+          host.println!("${tabled} ${scores} ${found} ${missing} ${widths}")
           host.exit!(0)
         )
         "#;

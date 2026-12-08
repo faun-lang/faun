@@ -25,7 +25,7 @@ warning: this binding of `doubled` is unused
 warning: this binding of `written` is unused
   --> a_name_nothing_reads.fn:15:3
    |
-15 |   written = host.println!("${sum({x: 1, y: 2})}")
+15 |   written = host.println!(sum({x: 1, y: 2}).to_str())
    |   ^^^^^^^
    |
    = help: name it `_written`

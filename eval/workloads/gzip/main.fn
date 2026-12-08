@@ -16,7 +16,10 @@ import gzip {compress, decompress, Level}
 
 report : List(U8) -> Str
 report(input) -> decompress(compress(input, Level.default)) is (
-  Ok(back) then "length ${back.len()}\ncrc32 ${crc32(back)}\nround trip ${if back == input then "matched" else "differed"}"
+  Ok(back) then (
+    trip = if back == input then "matched" else "differed"
+    "length ${back.len()}\ncrc32 ${crc32(back)}\nround trip ${trip}"
+  )
   Err(_) then "round trip failed"
 )
 

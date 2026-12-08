@@ -110,7 +110,8 @@ fn word_run_join_keeps_claims() {
           doubled = words.concat(words)
           front = words.drop(1).concat(words.take(2))
           grown = grow(words, input.stdin.len())
-          "${doubled.join(",")} ${front.join(",")} ${grown.join(",")}"
+          joined = [doubled, front, grown].map(|run| run.join(","))
+          joined.join(" ")
         )
 
         main!(host) -> host.run_stdin!(app)

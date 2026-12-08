@@ -110,7 +110,10 @@ colouring(regions, borders, colours) -> regions
 # Each region and the colour the model gives it.
 legend : Model((Region, Colour)) -> Str
 legend(model) -> regions
-  .map(|region| "${region:<4}${colour_of(model, region).map_ok(Colour.to_str).ok_or("any")}")
+  .map(|region| (
+    colour = colour_of(model, region).map_ok(Colour.to_str).ok_or("any")
+    "${region:<4}${colour}"
+  ))
   .join("\n")
 
 colour_of : (Model((Region, Colour)), Region) -> Result(Colour, [NotFound])

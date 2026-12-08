@@ -32,7 +32,8 @@ route(from, to) -> (
   cost = paths.cost(to)?
   stops = paths.path(to)?
   names = stops.map(name)
-  Ok("${names.join(" -> ")} (${cost})")
+  route = names.join(" -> ")
+  Ok("${route} (${cost})")
 )
 
 expect route(0, 4) == Ok("Ashby -> Crewe -> Dover -> Exeter (20)")
