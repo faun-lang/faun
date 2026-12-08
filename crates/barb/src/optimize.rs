@@ -116,7 +116,8 @@ fn lowered(program: Program, target: &Target) -> Optimized {
 /// 19. Reachability sweep.
 /// 20. Runs a walk copies from a list onto an accumulator counted as
 ///     parts of the list, with a sweep of the walks that replaces.
-/// 21. Effect-safe cleanup.
+/// 21. Accumulators returned only reversed built forwards.
+/// 22. Effect-safe cleanup.
 ///
 /// Recognized induction equations are left intact. Cleanup removes aliases
 /// and unused pure bindings while preserving observable calls. Inlining and
@@ -152,5 +153,6 @@ pub(crate) fn schedule(program: &mut Program) {
     if super::slice::slices(program) == super::slice::Slices::Written {
         super::sweep::sweep(program);
     }
+    super::reversed::unreversed(program);
     super::cleanup::cleanup(program);
 }
