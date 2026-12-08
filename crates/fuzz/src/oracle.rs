@@ -156,6 +156,9 @@ pub(crate) enum Skip {
     /// Lowering needed what Barb's schedule recognizes, so the reference
     /// ran it.
     ScheduleNeeded,
+    /// The 6502 ran out of heap or stack past size 0, where x86-64 and
+    /// wasm32 printed what the reference did: its 64 KiB is the limit.
+    SmallMachineFull,
 }
 
 /// What a build says of a program the machine has no room for.
@@ -249,11 +252,17 @@ impl Oracle {
             let Some((reference, expected)) = self.expected(&mut subject, size, &mut report) else {
                 continue;
             };
+            let mut agreed = Vec::new();
             for configuration in self.configurations(reference, size, sizes) {
                 let observed = self.observe(&mut subject, configuration, size);
                 report.compared += 1;
                 match difference(&expected, &observed) {
                     Some(Err(skip)) => report.skips.push(skip),
+                    Some(Ok(Difference::Exhausted))
+                        if is_small_machine_full(configuration, size, &agreed) =>
+                    {
+                        report.skips.push(Skip::SmallMachineFull);
+                    }
                     Some(Ok(difference)) => report.disagreements.push(Disagreement {
                         difference,
                         size,
@@ -262,7 +271,7 @@ impl Oracle {
                         expected: expected.clone(),
                         observed,
                     }),
-                    None => {}
+                    None => agreed.push(configuration),
                 }
             }
         }
@@ -427,6 +436,20 @@ impl Oracle {
     }
 }
 
+/// Whether a full heap or stack seen in `configuration` at `size` is the
+/// 6502's limit: past size 0, after x86-64 and wasm32 agreed with the
+/// reference.
+fn is_small_machine_full(
+    configuration: Configuration,
+    size: u64,
+    agreed: &[Configuration],
+) -> bool {
+    let others = [Machine::X86, Machine::Wasm].map(Configuration::Built);
+    configuration == Configuration::Built(Machine::Mos)
+        && size > 0
+        && others.iter().all(|other| agreed.contains(other))
+}
+
 /// How `observed` differs from what the reference printed, or why it is
 /// not compared; `None` where they agree.
 fn difference(expected: &Observation, observed: &Observation) -> Option<Result<Difference, Skip>> {
@@ -508,7 +531,7 @@ fn collected(stream: Option<impl Read + Send + 'static>) -> JoinHandle<Vec<u8>> 
 
 #[cfg(test)]
 mod tests {
-    use super::{Machine, Observation, Oracle, Subject};
+    use super::{Configuration, Machine, Observation, Oracle, Subject, is_small_machine_full};
     use crate::generate::generate;
     use crate::reference;
     use std::time::Duration;
@@ -540,6 +563,17 @@ mod tests {
             ),
             "{observed}"
         );
+    }
+
+    /// A full 6502 is its limit only past size 0 and where the other
+    /// machines printed what the reference did.
+    #[test]
+    fn full_6502_skipped_only_where_others_agree() {
+        let [x86, wasm, mos] = Machine::ALL.map(Configuration::Built);
+        assert!(is_small_machine_full(mos, 3, &[x86, wasm]));
+        assert!(!is_small_machine_full(mos, 0, &[x86, wasm]));
+        assert!(!is_small_machine_full(mos, 3, &[x86]));
+        assert!(!is_small_machine_full(x86, 3, &[x86, wasm]));
     }
 
     /// A program the frontend rejects is the generator's mistake.
