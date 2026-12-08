@@ -263,6 +263,7 @@ fn runtime_config(target: &(impl Target + ?Sized)) -> crate::ir::natural::Config
         size_classes: ample,
         word_access: target.word_access(),
         tail_calls: target.tail_calls(),
+        blocks: target.blocks(),
     }
 }
 

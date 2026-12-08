@@ -46,6 +46,7 @@ fn encodes_empty_cell_without_allocation() {
             size_classes: false,
             word_access: WordAccess::Anywhere,
             tail_calls: TailCalls::Called,
+            blocks: block::Native::Nothing,
         };
         let legalized = legalize(&source, config).unwrap();
         let allocations = allocations_in(&legalized, &[main, identity]);
@@ -251,6 +252,7 @@ fn matches_arithmetic_across_immediate_boundary() {
                 size_classes: false,
                 word_access: WordAccess::Anywhere,
                 tail_calls: TailCalls::Called,
+                blocks: block::Native::Nothing,
             };
             let scalar = legalize(&p, config).expect("legalized");
             for &x in &values {
@@ -708,6 +710,7 @@ const fn fixed_heap(word_bits: u16, heap_bytes: usize) -> Config {
         size_classes: false,
         word_access: WordAccess::Anywhere,
         tail_calls: TailCalls::Called,
+        blocks: block::Native::Nothing,
     }
 }
 
@@ -772,6 +775,7 @@ fn rejects_natural_host_arguments_as_addresses() {
             size_classes: false,
             word_access: WordAccess::Anywhere,
             tail_calls: TailCalls::Called,
+            blocks: block::Native::Nothing,
         },
     )
     .unwrap_err();
@@ -819,6 +823,7 @@ fn halts_on_exhaustion_after_prior_effects() {
                 size_classes: false,
                 word_access: WordAccess::Anywhere,
                 tail_calls: TailCalls::Called,
+                blocks: block::Native::Nothing,
             },
         )
         .unwrap();
@@ -905,6 +910,7 @@ fn omits_runtime_sections_for_scalar_code() {
             size_classes: false,
             word_access: WordAccess::Anywhere,
             tail_calls: TailCalls::Called,
+            blocks: block::Native::Nothing,
         },
     )
     .unwrap();
@@ -1054,11 +1060,9 @@ fn copies_aliased_prefix_before_reversing() {
     no_live_objects(&legalized, &evaluation, config);
 }
 
-/// Words moved towards the front of a list nothing else holds are copied
-/// where the move is, front to back, each read before it is written over,
-/// with no routine called; a target short of room for code calls the routine.
-#[test]
-fn moves_overlapping_words_within_buffer() {
+/// Four words in a list nothing else holds, three moved one place towards
+/// its front, and the list read back as decimal digits: 2344.
+fn moved_within() -> (Program, FunctionId) {
     let (mut source, main) = test_support::program("main");
     source.define(main, |b, _| {
         let word = b.shape(&[Class::Word]);
@@ -1083,6 +1087,34 @@ fn moves_overlapping_words_within_buffer() {
         }
         b.ret(&[result]);
     });
+    (source, main)
+}
+
+/// The same move, where the target selects block copies, is one block copy
+/// downward and no call to `seq.move`, which the interpreter checks writes
+/// at or below what it reads.
+#[test]
+fn moves_overlapping_words_by_a_block_copy() {
+    let (source, main) = moved_within();
+    let config = Config {
+        blocks: block::Native::Moves(block::Placement::Inline),
+        ..fixed_heap(64, 4096)
+    };
+    let legalized = legalize(&source, config).unwrap();
+    let evaluation = run(&legalized, main, &[], 64);
+    assert_eq!(evaluation.returned(), Some(&[BigUint::from(2344u16)][..]));
+    assert_eq!(calls_to(&legalized, &evaluation, "seq.move"), 0);
+    let wanted = block::Block::new(block::BlockKind::Copy(block::Overlap::Downward));
+    let copies = |op: &Op| matches!(op, Op::Block { block, .. } if *block == wanted);
+    assert!(legalized.ops.iter().any(copies));
+}
+
+/// Words moved towards the front of a list nothing else holds are copied
+/// where the move is, front to back, each read before it is written over,
+/// with no routine called; a target short of room for code calls the routine.
+#[test]
+fn moves_overlapping_words_within_buffer() {
+    let (source, main) = moved_within();
     let mut moves = Vec::new();
     for inline_small in [true, false] {
         let config = Config {
@@ -1231,6 +1263,7 @@ const GROWING_HEAP: Config = Config {
     size_classes: false,
     word_access: WordAccess::Anywhere,
     tail_calls: TailCalls::Called,
+    blocks: block::Native::Nothing,
 };
 
 fn builds_in_a_region(legalized: &Program) -> bool {

@@ -197,5 +197,6 @@ fn config(word_bits: u16) -> Config {
         size_classes: false,
         word_access: faun_core::ir::natural::WordAccess::Anywhere,
         tail_calls: faun_core::ir::natural::TailCalls::Called,
+        blocks: faun_core::ir::block::Native::Nothing,
     }
 }

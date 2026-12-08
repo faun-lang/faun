@@ -1,4 +1,4 @@
-use super::block::{Native, Words, expand_blocks};
+use super::block::{Native, Placement, Words, expand_blocks};
 use super::evaluate::{self, Config, RejectHost};
 use super::{Op, Program};
 use crate::programs::blocks;
@@ -39,7 +39,7 @@ fn writes_out_every_case_as_loops_at_each_word() {
 #[test]
 fn keeps_copies_and_fills_for_a_target_that_selects_them() {
     let words = Words::Anywhere { word_bits: 64 };
-    let expanded = expand_blocks(&blocks::checked(), Native::Moves, words);
+    let expanded = expand_blocks(&blocks::checked(), Native::Moves(Placement::Inline), words);
     let kept = expanded
         .ops
         .iter()

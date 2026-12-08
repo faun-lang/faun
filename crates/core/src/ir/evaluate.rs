@@ -82,6 +82,8 @@ pub struct Counts {
     pub calls: Vec<u64>,
     pub stores: u64,
     pub stored_bytes: u64,
+    /// Block copies run.
+    pub copies: u64,
 }
 
 impl Counts {

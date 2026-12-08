@@ -18,7 +18,23 @@ pub enum Native {
     Nothing,
     /// Copies and fills are selected, and comparisons and searches written
     /// out.
-    Moves,
+    Moves(Placement),
+}
+
+/// Where a copy or a fill whose count is not known to be short is placed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Placement {
+    /// Where it is needed: its selection is a few instructions.
+    Inline,
+    /// Once, in a routine every use calls: its selection is long enough
+    /// that a copy at every use would grow an image by a tenth.
+    Shared,
+}
+
+/// The longest copy or fill of a known count written as loads and stores.
+#[must_use]
+pub fn is_short(bytes: u64, word_bits: u16) -> bool {
+    bytes <= 2 * u64::from(word_bits / 8)
 }
 
 /// `program` with each block operation the target does not select written
@@ -42,7 +58,7 @@ impl Pass for Expansion {
             return false;
         };
         let operands = rebuild.args(operands);
-        if self.native == Native::Moves && block.writes() {
+        if matches!(self.native, Native::Moves(_)) && block.writes() {
             return short(b, block, &operands, self.words);
         }
         if let Some(index) = write_out(b, block, &operands, self.words) {
