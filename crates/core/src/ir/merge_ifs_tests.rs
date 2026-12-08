@@ -177,6 +177,52 @@ fn keeps_branches_apart_where_the_second_reads_what_is_between() {
     assert_eq!(returned(&merged, merged.entry()), [17u8.into()]);
 }
 
+/// Three branches on `below`, a sum after the first, the third reading the
+/// sum or not. The third follows the second straight away, but merged it
+/// would stand before the sum too.
+fn branches_past_an_earlier_sum(third_reads_sum: bool) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let three = b.constant(Class::Word, 3);
+        let four = b.constant(Class::Word, 4);
+        let below = b.compare(Relation::Less, three, four);
+        let choose = |b: &mut Builder, yes, no| {
+            b.if_(
+                below,
+                &[Class::Word],
+                |b| b.yield_(&[yes]),
+                |b| b.yield_(&[no]),
+            )[0]
+        };
+        let first = choose(b, three, four);
+        let between = b.binary(Binary::Add, first, four);
+        let second = choose(b, four, first);
+        let third = choose(b, if third_reads_sum { between } else { three }, second);
+        let sum = b.binary(Binary::Add, between, third);
+        b.ret(&[sum]);
+    });
+    validate(&p).unwrap();
+    p
+}
+
+#[test]
+fn merges_a_third_branch_reading_nothing_between() {
+    let p = branches_past_an_earlier_sum(false);
+    let merged = merge_ifs(&p, usize::MAX, 64);
+    validate(&merged).unwrap();
+    assert_eq!(branches(&merged), 1);
+    assert_eq!(returned(&merged, merged.entry()), [10u8.into()]);
+}
+
+#[test]
+fn keeps_apart_a_third_branch_reading_what_is_between_earlier_ones() {
+    let p = branches_past_an_earlier_sum(true);
+    let merged = merge_ifs(&p, usize::MAX, 64);
+    validate(&merged).unwrap();
+    assert_eq!(branches(&merged), 2);
+    assert_eq!(returned(&merged, merged.entry()), [14u8.into()]);
+}
+
 /// What a call does must stay before the second branch.
 #[test]
 fn keeps_branches_apart_around_a_call() {

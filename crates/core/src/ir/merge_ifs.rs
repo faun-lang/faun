@@ -103,17 +103,8 @@ fn runs(source: &Program, limits: Limits) -> HashMap<RegionId, Run> {
                 at += 1;
                 continue;
             };
-            let mut members = vec![(at, Test::Same)];
-            let mut branch_values = ops[at].1.len();
-            let mut last = at;
-            while let Some((next, test)) =
-                next_branch(source, &conditions, &ops, last, condition, limits.small)
-                && branch_values + ops[next].1.len() <= limits.transfers
-            {
-                branch_values += ops[next].1.len();
-                members.push((next, test));
-                last = next;
-            }
+            let members = members(source, &conditions, &ops, at, condition, limits);
+            let last = members.last().map_or(at, |&(member, _)| member);
             if members.len() > 1 {
                 let branches: Vec<Branch> = members
                     .iter()
@@ -132,14 +123,44 @@ fn runs(source: &Program, limits: Limits) -> HashMap<RegionId, Run> {
     found
 }
 
+/// The branches of the run on `condition` whose first is at `first`, with
+/// how each tests the condition.
+fn members(
+    source: &Program,
+    conditions: &Conditions,
+    ops: &[(&Op, &[ValueId])],
+    first: usize,
+    condition: ValueId,
+    limits: Limits,
+) -> Vec<(usize, Test)> {
+    let mut members = vec![(first, Test::Same)];
+    let mut branch_values = ops[first].1.len();
+    let mut last = first;
+    while let Some((next, test)) = next_branch(
+        source,
+        conditions,
+        ops,
+        [first, last],
+        condition,
+        limits.small,
+    ) && branch_values + ops[next].1.len() <= limits.transfers
+    {
+        branch_values += ops[next].1.len();
+        members.push((next, test));
+        last = next;
+    }
+    members
+}
+
 /// The branch on `condition`, or on a part of it, after the one at `last`,
-/// with nothing between them but calculations it does not read: they give
-/// the same after it.
+/// with nothing between them but calculations. The merged branch stands
+/// where the run's `first` did, before every calculation of the run, so
+/// the branch must read none of them: they give the same after it.
 fn next_branch(
     source: &Program,
     conditions: &Conditions,
     ops: &[(&Op, &[ValueId])],
-    last: usize,
+    [first, last]: [usize; 2],
     condition: ValueId,
     small: u64,
 ) -> Option<(usize, Test)> {
@@ -158,28 +179,29 @@ fn next_branch(
     };
     let tested = branch_on(source, ops[next].0)?;
     let test = conditions.test(source, condition, tested, else_region)?;
-    if gap > 0 {
-        let mut read = HashMap::default();
-        reads_within(source, then_region, &mut read);
-        reads_within(source, else_region, &mut read);
-        let between = &ops[last + 1..next];
-        let results = between
-            .iter()
-            .flat_map(|&(_, results)| results.iter().copied());
-        // An arm may give up a natural, which what is between must not
-        // then read.
-        let naturals = between
-            .iter()
-            .flat_map(|&(op, _)| source.operands(op))
-            .filter(|&value| source.class(value) == Class::Natural);
-        if results
-            .chain(naturals)
-            .any(|value| read.contains_key(&value))
-        {
-            return None;
-        }
+    let between: Vec<_> = ops[first + 1..next]
+        .iter()
+        .filter(|&&(op, _)| !matches!(op, Op::If { .. }))
+        .collect();
+    if between.is_empty() {
+        return Some((next, test));
     }
-    Some((next, test))
+    let mut read = HashMap::default();
+    reads_within(source, then_region, &mut read);
+    reads_within(source, else_region, &mut read);
+    let results = between
+        .iter()
+        .flat_map(|&&(_, results)| results.iter().copied());
+    // An arm may give up a natural, which what is between must not then
+    // read.
+    let naturals = between
+        .iter()
+        .flat_map(|&&(op, _)| source.operands(op))
+        .filter(|&value| source.class(value) == Class::Natural);
+    let reads_between = results
+        .chain(naturals)
+        .any(|value| read.contains_key(&value));
+    (!reads_between).then_some((next, test))
 }
 
 /// Whether `op` only computes: it stores nothing and cannot stop the

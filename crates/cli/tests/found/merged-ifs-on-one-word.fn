@@ -1,9 +1,7 @@
-# Known failure, found by the fuzzer and not yet fixed: two matches on the
-# same word, one inside the other's arm; with Barb's schedule run every build
-# panics "a value written before it is read" (crates/core/src/ir/rewrite.rs,
-# from `merge_ifs::Merge::arm` copying a value before its definition). With
-# the schedule skipped it prints Ok(0). Seed 1838.
-# fails: a value written before it is read
+# Three branches on one word, a test of the first's answer between the
+# first two, and the third, straight after the second, reading that test:
+# merged with the other two, the third stood before the test, and every
+# build panicked "a value written before it is read". Seed 1838.
 package {}
 
 import std.host {Host}
