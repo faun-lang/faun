@@ -72,6 +72,11 @@ impl Pass for Expand {
             return false;
         };
         let class = rebuild.source().class(results[0]);
+        if class.width() == Some(0) {
+            let zero = b.constant(class, 0);
+            rebuild.stands_for(results[0], zero);
+            return true;
+        }
         let operands = Operands::new(left, right);
         if class == Class::Natural {
             return self.natural(rebuild, b, op, operands, results[0]);

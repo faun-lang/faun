@@ -2,7 +2,26 @@ use barb::Bounds;
 use num_bigint::BigUint;
 
 use super::{RegisterShifts, expand_shifts};
+use crate::ir::test_support::returned;
 use crate::ir::{Binary, Class, Program, evaluate, validate};
+
+/// A value of no bits is zero, moved any distance either way.
+#[test]
+fn moves_zero_width_value_any_distance() {
+    for op in [Binary::ShiftUp, Binary::ShiftDown] {
+        let (mut p, main) = Program::new("main");
+        p.define(main, |b, _| {
+            let zero = b.constant(Class::fixed(0), 0);
+            let count = b.constant(Class::Word, 3);
+            let moved = b.binary_at(Class::fixed(0), op, zero, count);
+            let answer = b.convert(Class::Word, moved);
+            b.ret(&[answer]);
+        });
+        let expanded = expand_shifts(&p, 8, 8, RegisterShifts::Unavailable);
+        validate(&expanded).unwrap();
+        assert_eq!(returned(&expanded, main), [BigUint::ZERO], "{op:?}");
+    }
+}
 
 /// Moved a place at a time, one goes up through numbers below the least
 /// of the result, and the count goes down to zero below its own.
