@@ -364,10 +364,6 @@
         {
           "type": "else_line",
           "named": true
-        },
-        {
-          "type": "if_line",
-          "named": true
         }
       ]
     }
@@ -1055,32 +1051,6 @@
           "named": true
         }
       ]
-    }
-  },
-  {
-    "type": "if_line",
-    "named": true,
-    "fields": {
-      "condition": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "_expression",
-            "named": true
-          }
-        ]
-      },
-      "leave": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "return_expression",
-            "named": true
-          }
-        ]
-      }
     }
   },
   {
