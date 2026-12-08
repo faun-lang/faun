@@ -60,6 +60,9 @@ struct Paired {
     steps: Vec<bool>,
     /// Each constant read only by steps and tests that go, which goes too.
     unread: Vec<bool>,
+    /// Each comparison of a count done with where it ends, made where the
+    /// count left is not zero, which holds.
+    below: Vec<bool>,
 }
 
 impl Paired {
@@ -71,6 +74,7 @@ impl Paired {
             tests: HashMap::default(),
             steps: vec![false; source.values_count()],
             unread: vec![false; source.values_count()],
+            below: vec![false; source.values_count()],
         };
         let bodies = source
             .functions()
@@ -78,15 +82,16 @@ impl Paired {
             .filter_map(super::Function::body)
             .flat_map(|body| source.walk_within(body))
             .filter_map(|(op, _)| match *op {
-                Op::Loop { body, .. } => Some(body),
+                Op::Loop { initial, body } => Some((initial, body)),
                 _ => None,
             });
-        for body in bodies {
+        for (initial, body) in bodies {
             let reading = Reading {
                 source,
                 definitions: &definitions,
                 uses: &uses,
                 body,
+                initial: source.values(initial),
                 rounds: continues(source, body),
             };
             let pairs = reading.pairs(&mut paired);
@@ -147,6 +152,7 @@ struct Reading<'a> {
     definitions: &'a [Option<Op>],
     uses: &'a [usize],
     body: RegionId,
+    initial: &'a [ValueId],
     rounds: Vec<Vec<ValueId>>,
 }
 
@@ -169,15 +175,41 @@ impl Reading<'_> {
             let Some(done) = done else {
                 continue;
             };
+            let pair = Pair { left, done };
+            self.answer_below(pair, &tests, paired);
             for test in tests {
                 paired.tests.insert(test, params[left]);
             }
             for round in &self.rounds {
                 paired.steps[round[left].index()] = true;
             }
-            pairs.push(Pair { left, done });
+            pairs.push(pair);
         }
         pairs
+    }
+
+    /// Answer each comparison of the count done of `pair` with where it
+    /// ends, made where one of `tests` has failed: the count done is below.
+    fn answer_below(&self, pair: Pair, tests: &[ValueId], paired: &mut Paired) {
+        if !self.is_exact(pair.left) || !self.is_exact(pair.done) {
+            return;
+        }
+        let Some(end) = self.end(pair.left, pair.done) else {
+            return;
+        };
+        let done = self.source.values(self.source.region(self.body).params)[pair.done];
+        self.within_untested(self.body, tests, false, &mut |op, results| {
+            if let Op::Compare {
+                relation: Relation::Less,
+                left,
+                right,
+            } = *op
+                && left == done
+                && self.is_at_most(end, right)
+            {
+                paired.below[results[0].index()] = true;
+            }
+        });
     }
 
     /// The constant every round steps parameter `at` by with `operation`,
@@ -239,6 +271,74 @@ impl Reading<'_> {
         (self.uses[param.index()] == tests.len() + steps && !tests.is_empty()).then_some(tests)
     }
 
+    /// Whether parameter `at` and each step of it are numbers held exactly:
+    /// bounded, and not wrapping at the word.
+    fn is_exact(&self, at: usize) -> bool {
+        let param = self.source.values(self.source.region(self.body).params)[at];
+        let exact = |value: ValueId| {
+            let class = self.source.class(value);
+            matches!(class, Class::Bounded(_)) && !class.wraps()
+        };
+        exact(param) && self.rounds.iter().all(|round| exact(round[at]))
+    }
+
+    /// Where the count done ends, as the loop is started: what is left,
+    /// where the count done starts at zero.
+    fn end(&self, left: usize, done: usize) -> Option<ValueId> {
+        (self.constant(self.initial[done]) == Some(0)).then_some(self.initial[left])
+    }
+
+    /// Whether `end` is no more than `value`: it is `value`, or conversions
+    /// of it, each of which keeps at most its low bits.
+    fn is_at_most(&self, mut end: ValueId, value: ValueId) -> bool {
+        loop {
+            if end == value {
+                return true;
+            }
+            match self.definitions[end.index()] {
+                Some(Op::Convert { value: from }) => end = from,
+                _ => return false,
+            }
+        }
+    }
+
+    /// Pass `found` each instruction of `region` where one of `tests` has
+    /// failed: in the arm of a branch on it that it failed, or after a
+    /// branch on it whose other arm does not come back, within loops and
+    /// branches.
+    fn within_untested(
+        &self,
+        region: RegionId,
+        tests: &[ValueId],
+        mut untested: bool,
+        found: &mut dyn FnMut(&Op, &[ValueId]),
+    ) {
+        for (op, results) in self.source.walk(region) {
+            if untested {
+                found(op, results);
+            }
+            match *op {
+                Op::If {
+                    condition,
+                    then_region,
+                    else_region,
+                } => {
+                    self.within_untested(then_region, tests, untested, found);
+                    let tested = tests.contains(&condition);
+                    self.within_untested(else_region, tests, untested || tested, found);
+                    let comes_back = self
+                        .source
+                        .region(then_region)
+                        .terminator
+                        .is_some_and(|terminator| terminator.exit == Exit::Yield);
+                    untested = untested || (tested && !comes_back);
+                }
+                Op::Loop { body, .. } => self.within_untested(body, tests, untested, found),
+                _ => {}
+            }
+        }
+    }
+
     fn constant(&self, value: ValueId) -> Option<u64> {
         match self.definitions[value.index()] {
             Some(Op::Constant { value }) => Some(value),
@@ -272,6 +372,17 @@ impl Pass for Counters {
     fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
         match op {
             Op::Loop { initial, body } => self.loop_(rebuild, b, initial, body, results),
+            Op::Compare { .. } if self.paired.below[results[0].index()] => {
+                rebuild.stands_for(results[0], b.constant(Class::Word, 1));
+                true
+            }
+            Op::If {
+                condition,
+                then_region,
+                ..
+            } if self.paired.below[condition.index()] => {
+                self.taken(rebuild, b, then_region, results)
+            }
             Op::Compare { .. } => {
                 let Some(left) = self.paired.tests.get(&results[0]) else {
                     return false;
@@ -303,6 +414,34 @@ impl Pass for Counters {
 }
 
 impl Counters {
+    /// The arm a branch known to take it takes, written in its place: what
+    /// it yields is what the branch returns.
+    fn taken(
+        &mut self,
+        rebuild: &Rebuild<'_>,
+        b: &mut Builder,
+        arm: RegionId,
+        results: &[ValueId],
+    ) -> bool {
+        let source = rebuild.source();
+        let region = source.region(arm);
+        let Some(terminator) = region.terminator else {
+            return false;
+        };
+        if terminator.exit != Exit::Yield || !source.values(region.params).is_empty() {
+            return false;
+        }
+        for (op, written) in source.walk(arm) {
+            if !Pass::op(self, rebuild, b, *op, written) {
+                rebuild.copy(b, *op, written, self);
+            }
+        }
+        for (&result, &value) in results.iter().zip(source.values(terminator.values)) {
+            rebuild.stands_for(result, rebuild.value(value));
+        }
+        true
+    }
+
     /// Write the loop of `body` without the counts left its pairs replace,
     /// or copy it where it has none.
     fn loop_(

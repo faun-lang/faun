@@ -113,3 +113,71 @@ fn count_of_a_natural_is_carried() {
     let value = counters(&walked(Class::Natural, 5, 4, ONCE));
     assert_eq!(carried(&value), [3]);
 }
+
+/// A walk over six numbers from `from`, each round adding 1 where the count
+/// done is below six, as a read checked against a list's length is: the
+/// six it is compared with is the one it counts down from.
+fn checked(from: u64) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let class = Class::fixed(16);
+        let from = b.constant(class, from);
+        let count = b.constant(class, 6);
+        let zero = b.constant(Class::Word, 0);
+        let result = b.loop_(&[from, count, zero], &[Class::Word], |b, now| {
+            let (at, left, sum) = (now[0], now[1], now[2]);
+            let none = b.constant(class, 0);
+            let done = b.compare(Relation::Equal, left, none);
+            b.exit_if(done, |b| b.break_(&[sum]));
+            let below = b.compare(Relation::Less, at, count);
+            let one = b.constant(class, 1);
+            let counted = b.if_(
+                below,
+                &[Class::Word],
+                |b| {
+                    let one = b.constant(Class::Word, 1);
+                    b.yield_(&[one]);
+                },
+                |b| b.yield_(&[zero]),
+            );
+            let next = b.binary(Binary::Add, at, one);
+            let fewer = b.binary(Binary::Sub, left, one);
+            let sum = b.binary_at(Class::Word, Binary::Add, sum, counted[0]);
+            b.continue_(&[next, fewer, sum]);
+        });
+        b.ret(&result);
+    });
+    p
+}
+
+fn comparisons(p: &Program) -> usize {
+    let entry = p.function(p.entry()).body().unwrap();
+    p.every(entry)
+        .filter(|op| {
+            matches!(
+                op,
+                Op::Compare {
+                    relation: Relation::Less,
+                    ..
+                }
+            )
+        })
+        .count()
+}
+
+#[test]
+fn count_done_from_zero_is_below_where_it_ends() {
+    let source = checked(0);
+    let value = counters(&source);
+    validate(&value).unwrap();
+    assert_eq!(comparisons(&value), 0);
+    assert_eq!(returned(&value, value.entry()), [6u8.into()]);
+}
+
+/// From 3, the count done passes 6 before the walk ends.
+#[test]
+fn count_done_from_elsewhere_is_compared() {
+    let value = counters(&checked(3));
+    assert_eq!(comparisons(&value), 1);
+    assert_eq!(returned(&value, value.entry()), [3u8.into()]);
+}

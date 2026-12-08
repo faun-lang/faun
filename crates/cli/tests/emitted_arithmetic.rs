@@ -266,3 +266,35 @@ fn product_wider_than_a_word_is_a_natural_product() {
     let main = emitted.function("main!");
     assert_eq!(main.count_in_loops("call nat.mul"), 1, "{main:?}");
 }
+
+/// `dot` reads `xs` and `ys` at each number of `List.range(count)`.
+fn dotted(count: &str) -> Emitted {
+    Emitted::of(
+        Stage::Target,
+        &format!(
+            "
+        dot : (List(U8), List(U8)) -> Nat
+        dot(xs, ys) -> List.range({count}).fold(0, |sum, i| sum + xs.get(i).ok_or(0).to_nat() * ys.get(i).ok_or(0).to_nat())
+
+        main!(host) -> (
+          xs = List.range(host.args.len() + 40).map(|i| U8.wrap(i * 7))
+          ys = List.range(host.args.len() + 30).map(|i| U8.wrap(i * 5))
+          host.exit!(U8.wrap(dot(xs, ys)))
+        )
+        "
+        ),
+    )
+}
+
+/// Counted from zero up to `xs.len()`, the number is below it each round,
+/// so only reading `ys`, which may be shorter, asks.
+#[test]
+fn read_at_a_number_below_the_length_it_counts_to_is_not_checked() {
+    let counted = dotted("xs.len()")
+        .function("main!")
+        .count_in_loops("= Less ");
+    let beyond = dotted("xs.len() + 1")
+        .function("main!")
+        .count_in_loops("= Less ");
+    assert_eq!(counted + 1, beyond);
+}

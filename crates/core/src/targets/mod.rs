@@ -251,8 +251,8 @@ pub const PREPARATION_PASSES: [&str; 18] = [
     "final-merge-ifs",
     "final-prune",
     "remainders",
-    "counters",
     "steady",
+    "counters",
     "rotate",
 ];
 
@@ -262,7 +262,7 @@ fn prepare_watching<T: Target + ?Sized>(
     watch: Watch<'_>,
 ) -> Result<Program, String> {
     let [_, _, _, _, _, _, legal, products, digits, ..] = PREPARATION_PASSES;
-    let [.., remainders, counters, steady, rotate] = PREPARATION_PASSES;
+    let [.., remainders, steady, counters, rotate] = PREPARATION_PASSES;
     let program = &fitted(target, program, watch)?;
     let mut prepared = crate::ir::legalize(program, runtime_config(target))?;
     // Known word constants need the target width even without layout-dependent
@@ -292,10 +292,10 @@ fn prepare_watching<T: Target + ?Sized>(
         prepared
     };
     watch(remainders, &prepared);
-    let prepared = crate::ir::counters(&prepared);
-    watch(counters, &prepared);
     let prepared = crate::ir::steady(&prepared);
     watch(steady, &prepared);
+    let prepared = crate::ir::counters(&prepared);
+    watch(counters, &prepared);
     let prepared = crate::ir::rotate(&prepared);
     watch(rotate, &prepared);
     crate::ir::validate(&prepared).map_err(|error| format!("after rotating loops: {error}"))?;
