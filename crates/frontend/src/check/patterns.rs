@@ -201,7 +201,10 @@ impl Checker<'_> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "predates the limit on parameters"
+    )]
     pub(super) fn pattern(
         &mut self,
         module: ModuleId,

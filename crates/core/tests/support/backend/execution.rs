@@ -1,7 +1,7 @@
 use super::faun_core::targets::Target as _;
 use super::{
     Binary, Class, Directory, Op, Program, TARGET, ValueId, execute_among, execute_counts,
-    execute_with_input, faun, faun_core, programs, read, status,
+    execute_with_input, faun, programs, read, status,
 };
 
 /// Every way a file is opened, beneath where the program runs, as

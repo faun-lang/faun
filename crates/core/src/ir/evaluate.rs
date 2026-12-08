@@ -892,6 +892,10 @@ impl<H: Host> Machine<'_, H> {
     )]
     /// Run an instruction that neither branches nor calls, binding what it
     /// returns to `results`.
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "predates the complexity limit and is still to split"
+    )]
     fn scalar(&mut self, op: Op, results: Range) -> Result<(), Error> {
         let value = match op {
             Op::Constant { value } => self.constant(self.result_class(results)?, value)?,

@@ -82,8 +82,11 @@ fn run(path: &Path, argc: u16) -> (i32, u64) {
         .args((1..argc).map(|_| "dummy"))
         .output()
         .expect("sim65 on the path");
-    let text = String::from_utf8_lossy(&output.stderr).into_owned()
-        + &String::from_utf8_lossy(&output.stdout);
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
     let status = output
         .status
         .code()

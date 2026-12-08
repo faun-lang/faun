@@ -2,7 +2,10 @@
 //! which checks the tiers above a target whatever any one backend supports.
 
 // Each test crate that includes this module uses only part of it.
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "each test binary uses a different part of this support module"
+)]
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

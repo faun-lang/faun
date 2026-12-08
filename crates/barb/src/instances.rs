@@ -342,7 +342,6 @@ fn canonical_classes(
     let Emitted {
         program: first,
         classes,
-        ..
     } = emit(program, found, &identity);
     // Width analysis only needs intervals, which are cheaper than relations.
     let recognised = first.recognition().into_owned();

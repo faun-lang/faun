@@ -1,7 +1,7 @@
 //! Packing what crosses a boundary preserves what a program answers.
 use num_bigint::BigUint;
 
-use super::evaluate::{self, RejectHost};
+use super::evaluate::RejectHost;
 use super::*;
 use crate::programs::abi::{self, Transfer};
 
