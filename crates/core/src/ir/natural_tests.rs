@@ -1022,6 +1022,76 @@ fn reuses_and_coalesces_blocks_before_growth() {
     }
 }
 
+/// A heap that grows passes out each block from the front of the free
+/// block where the search starts, so blocks asked for in turn lie end to
+/// end; a request that would leave less than the smallest block behind is
+/// the search's, which takes the free block whole rather than growing.
+#[test]
+fn splits_blocks_from_where_the_search_starts() {
+    for bits in [32, 64] {
+        let word = u64::from(bits / 8);
+        let conf = Config {
+            heap: natural::Heap::Requested { first_bytes: 1024 },
+            size_classes: true,
+            word_access: natural::WordAccess::Anywhere,
+            ..config(bits)
+        };
+        let fixture = program(conf, Needs::from([Helper::Allocate]));
+        let mut p = fixture.program;
+        let lib = fixture.library;
+        let allocate = lib.require(Helper::Allocate);
+        let check = p.declare("check", &[], &[WORD]);
+        p.define(check, |b, _| {
+            let end_to_end = blocks_end_to_end(b, &lib, allocate, word);
+            b.ret(&[end_to_end]);
+        });
+        let ObservedRun { evaluation, .. } = run(&p, check, &[], bits);
+        assert_eq!(
+            evaluation.returned().unwrap(),
+            [BigUint::from(1u8)],
+            "{bits}"
+        );
+        let taken = evaluation.globals.len() - p.globals().len();
+        assert!(
+            taken < 2048,
+            "{taken} bytes: a second arena for {bits} bits"
+        );
+    }
+}
+
+/// Ask for blocks of four words, five, and the rest of a first arena of
+/// 1024 bytes, `word` bytes a word, and answer whether each lies where the
+/// one before ends.
+fn blocks_end_to_end(
+    b: &mut Builder<'_>,
+    lib: &Library,
+    allocate: FunctionId,
+    word: u64,
+) -> ValueId {
+    // A block of `words` words, header and all.
+    let allocate_words = |b: &mut Builder<'_>, words: u64| {
+        let bytes = b.constant(WORD, words * word - (4 * word - 1));
+        b.call_one(allocate, &[bytes])
+    };
+    let first = allocate_words(b, 4);
+    let second = allocate_words(b, 5);
+    // The rest of the arena, after its header of two words.
+    let last = allocate_words(b, 1024 / word - 2 - 4 - 5);
+    let end_to_end = |b: &mut Builder<'_>, block: ValueId, next: ValueId, words: u64| {
+        let block = b.convert(WORD, block);
+        let bytes = b.constant(WORD, words * word);
+        let end = b.binary(Binary::Add, block, bytes);
+        let next = b.convert(WORD, next);
+        b.compare(Relation::Equal, end, next)
+    };
+    let after_first = end_to_end(b, first, second, 4);
+    let after_second = end_to_end(b, second, last, 5);
+    for block in [first, second, last] {
+        b.call(lib.release, &[block]);
+    }
+    b.binary(Binary::And, after_first, after_second)
+}
+
 struct Region {
     address: ValueId,
     bytes: u64,
