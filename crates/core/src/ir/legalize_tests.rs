@@ -1059,3 +1059,33 @@ fn builds_tree_whose_branches_store_every_child_in_a_region() {
         assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(7 * leaves)]);
     }
 }
+
+/// A cell's tag and its descriptor's distance share a word where each fits
+/// half of one. A tag of 300 does not fit a byte, so on a 16-bit word each
+/// then takes a word. Either way the cell is read, and frees what it
+/// holds when it is released.
+#[test]
+fn reads_and_frees_cells_whatever_their_header() {
+    for (word_bits, tag) in [(16, 3_u32), (16, 300), (32, 300), (64, 300)] {
+        let (mut source, main) = Program::new("main");
+        source.define(main, |b, _| {
+            let boxed = b.shape(&[Class::Natural]);
+            let pair = b.shape(&[Class::Cell, Class::fixed(8)]);
+            let max = b.constant(Class::Natural, u64::MAX);
+            let large = b.binary(Binary::Add, max, max);
+            let inner = b.cell(tag, boxed, &[large]);
+            let nine = b.constant(Class::fixed(8), 9);
+            let outer = b.cell(tag + 1, pair, &[inner, nine]);
+            let read = b.cell_tag(outer);
+            let field = b.cell_field(Class::fixed(8), pair, outer, 1);
+            let field = b.convert(Class::Word, field);
+            let sum = b.binary(Binary::Add, read, field);
+            b.ret(&[sum]);
+        });
+        let config = fixed_heap(word_bits, 512);
+        let legalized = legalize(&source, config).unwrap();
+        let evaluation = run(&legalized, main, &[], word_bits);
+        assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(tag + 10)]);
+        no_live_objects(&legalized, &evaluation, config);
+    }
+}
