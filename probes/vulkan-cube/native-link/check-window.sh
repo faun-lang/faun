@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 die() { printf '%s\n' "$*" >&2; exit 1; }
-[[ $# -le 2 ]] || die "Usage: $0 [--window|--test] [FILE.glb]"
+[[ $# -le 2 ]] || die "Usage: $0 [--window|--test|--capture] [FILE.glb]"
 mode=${1:---test}
-[[ $mode == --window || $mode == --test ]] || die "Expected --window or --test."
+[[ $mode == --window || $mode == --test || $mode == --capture ]] || die "Expected --window, --test or --capture."
 asset=${2:-}
+[[ $mode != --capture || -n $asset ]] || die "--capture needs a GLB fixture."
 [[ -z $asset || $asset == /* ]] || asset="$PWD/$asset"
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 repo=$(cd ../../.. && pwd)
@@ -55,9 +56,11 @@ case "$(uname -s)/$(uname -m)" in
 esac
 cfg=(--cfg faun_native_import --cfg faun_native_window)
 args=()
-if [[ $mode == --test ]]; then
+if [[ $mode != --window ]]; then
   cfg+=(--cfg faun_window_test)
-  args+=(--test)
+  args+=("$mode")
+fi
+if [[ $mode == --test ]]; then
   for stage in vert frag; do
     "$GLSLANG" -V "mesh.$stage" -o "$build/mesh.$stage.spv"
     if [[ $backend == metal ]]; then
@@ -70,11 +73,19 @@ fi
 if [[ -n $asset ]]; then
   cp "$asset" "$build/scene.glb"
   for stage in vert frag; do
-    "$GLSLANG" -V -I../gltf "geometry.$stage" -o "$build/geometry.$stage.spv"
+    "$GLSLANG" -V -I../gltf "../gltf/scene.$stage" -o "$build/scene.$stage.spv"
     if [[ $backend == metal ]]; then
-      "${SPIRV_CROSS:-spirv-cross}" "$build/geometry.$stage.spv" --msl --output "$build/geometry.$stage.bin"
+      "${SPIRV_CROSS:-spirv-cross}" "$build/scene.$stage.spv" --msl --output "$build/scene.$stage.bin"
     else
-      mv "$build/geometry.$stage.spv" "$build/geometry.$stage.bin"
+      mv "$build/scene.$stage.spv" "$build/scene.$stage.bin"
+    fi
+    if [[ $mode == --test ]]; then
+      "$GLSLANG" -V -I../gltf "geometry.$stage" -o "$build/geometry.$stage.spv"
+      if [[ $backend == metal ]]; then
+        "${SPIRV_CROSS:-spirv-cross}" "$build/geometry.$stage.spv" --msl --output "$build/geometry.$stage.bin"
+      else
+        mv "$build/geometry.$stage.spv" "$build/geometry.$stage.bin"
+      fi
     fi
   done
 fi
@@ -84,6 +95,10 @@ if [[ $mode == --test || -z $asset ]]; then
   (cd "$build" && PATH=/nonexistent ./viewer "${args[@]}")
 fi
 if [[ -n $asset ]]; then
-  PATH=/nonexistent "$faun" build "${target_flags[@]}" viewer-geometry.fn -o "$build/geometry"
-  (cd "$build" && PATH=/nonexistent ./geometry "${args[@]}" scene.glb)
+  if [[ $mode == --test ]]; then
+    PATH=/nonexistent "$faun" build "${target_flags[@]}" viewer-geometry.fn -o "$build/geometry"
+    (cd "$build" && PATH=/nonexistent ./geometry "${args[@]}" scene.glb)
+  fi
+  PATH=/nonexistent "$faun" build "${target_flags[@]}" viewer-textured.fn -o "$build/textured"
+  (cd "$build" && PATH=/nonexistent ./textured "${args[@]}" scene.glb)
 fi

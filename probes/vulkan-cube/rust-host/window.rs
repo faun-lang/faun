@@ -3,7 +3,7 @@ use crate::{render_abi::ColorTarget, Gpu, Sdl};
 use crate::sdl::{self, Handle, TransferLocation, Region};
 use crate::render_abi::{
     BufferBinding, ColorDescription, DepthTarget, GraphicsInfo, ShaderInfo, TextureInfo,
-    VertexAttribute, VertexBufferDesc, D32_FLOAT,
+    VertexAttribute, VertexBufferDesc, D32_FLOAT, SampleBinding,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -11,8 +11,12 @@ use std::{
     rc::Rc,
 };
 
+mod texture;
+use texture::Texture;
+
 const FRAME_LIMIT: u64 = 2;
 const RESOURCE_LIMIT: usize = 16; // bounded spike, handles are never reused
+const UV_VERTEX_SIZE: usize = 20;
 const VERTEX_SIZE: usize = 12; // three little-endian F32 components
 
 const ERROR: u64 = u64::MAX;
@@ -86,17 +90,28 @@ struct Mesh {
     vertices: u32,
     index: Option<(Handle, u32)>,
     last_use: u64,
+    textured: bool,
 }
 
 #[derive(Clone, Copy)]
 struct Pipeline {
     handle: Handle,
     depth: bool,
+    textured: bool,
 }
 
-struct Draw {
+struct DrawItem {
     pipeline: Pipeline,
-    meshes: Vec<usize>,
+    mesh: usize,
+    sample: Option<Sample>,
+}
+struct Sample {
+    texture: usize,
+    sampler: usize,
+    factor: [u8; 16],
+}
+struct Draw {
+    items: Vec<DrawItem>,
     uniform: Option<[u8; 32]>,
 }
 
@@ -115,6 +130,8 @@ struct Window {
     extent: (u32, u32),
     meshes: Vec<Option<Mesh>>,
     pipelines: Vec<Pipeline>,
+    textures: Vec<Option<Texture>>,
+    samplers: Vec<Handle>,
     depth: [DepthSlot; FRAME_LIMIT as usize],
 }
 
@@ -165,6 +182,8 @@ impl Window {
             extent: (0, 0),
             meshes: Vec::new(),
             pipelines: Vec::new(),
+            textures: Vec::new(),
+            samplers: Vec::new(),
             depth: Default::default(),
         };
         if id == 0
@@ -201,8 +220,11 @@ impl Window {
                 self.present(
                     [*r, *g, *b],
                     Some(Draw {
-                        pipeline,
-                        meshes: vec![index],
+                        items: vec![DrawItem {
+                            pipeline,
+                            mesh: index,
+                            sample: None,
+                        }],
                         uniform: None,
                     }),
                 )
@@ -210,22 +232,40 @@ impl Window {
             [b'd', r, g, b, p0, p1, p2, p3, data @ ..] => {
                 self.draw_indexed([*r, *g, *b], [*p0, *p1, *p2, *p3], data)
             }
-            [b'v', bytes @ ..] => self.upload_mesh(bytes, &[]),
-            [b'j', lo, hi, bytes @ ..] => {
+            [b'D', r, g, b, data @ ..] => self.draw_textured([*r, *g, *b], data),
+            [b'T', wa, wb, ha, hb, mips @ (0 | 1)] => self.new_texture(
+                u16::from_le_bytes([*wa, *wb]).into(),
+                u16::from_le_bytes([*ha, *hb]).into(),
+                *mips != 0,
+            ),
+            [b'U', a, b, c, d, bytes @ ..] => self.append_texture([*a, *b, *c, *d], bytes),
+            [b'S', a, b, c, d] => self.seal_texture([*a, *b, *c, *d]),
+            [kind @ (b'R' | b'X'), a, b, c, d] => {
+                self.retire_texture([*a, *b, *c, *d], *kind == b'X')
+            }
+            [b'P', u, v, min, mag, mip] => self.sampler(*u, *v, *min, *mag, *mip),
+            [b'v', bytes @ ..] => self.upload_mesh(bytes, &[], false),
+            [kind @ (b'j' | b'J'), lo, hi, bytes @ ..] => {
                 let split = usize::from(u16::from_le_bytes([*lo, *hi]));
                 match bytes.split_at_checked(split) {
                     Some((vertices, indices)) if !indices.is_empty() => {
-                        self.upload_mesh(vertices, indices)
+                        self.upload_mesh(vertices, indices, *kind == b'J')
                     }
                     _ => Ok(ERROR),
                 }
             }
-            [kind @ (b'l' | b'L'), lo, hi, shaders @ ..] => {
+            [kind @ (b'l' | b'L' | b'C' | b'B'), lo, hi, shaders @ ..] => {
                 let len = usize::from(u16::from_le_bytes([*lo, *hi]));
                 let Some((vertex, fragment)) = shaders.split_at_checked(len) else {
                     return Ok(ERROR);
                 };
-                self.pipeline(vertex, fragment, *kind == b'L')
+                self.pipeline(
+                    vertex,
+                    fragment,
+                    *kind != b'l',
+                    matches!(kind, b'C' | b'B'),
+                    *kind == b'C',
+                )
             }
             [b'r', a, b, c, d] => match self.slot([*a, *b, *c, *d]) {
                 Some(index) => self.retire_mesh(index),
@@ -296,6 +336,7 @@ impl Window {
             return Ok(ERROR);
         };
         if !pipeline.depth
+            || pipeline.textured
             || !uniform
                 .chunks_exact(4)
                 .all(|value| f32::from_le_bytes(value.try_into().unwrap()).is_finite())
@@ -314,17 +355,74 @@ impl Window {
                 .meshes
                 .get(index)
                 .and_then(Option::as_ref)
-                .is_some_and(|mesh| mesh.index.is_some())
+                .is_some_and(|mesh| mesh.index.is_some() && !mesh.textured)
             {
                 return Ok(ERROR);
             }
-            indices.push(index);
+            indices.push(DrawItem {
+                pipeline,
+                mesh: index,
+                sample: None,
+            });
         }
         self.present(
             color,
             Some(Draw {
+                items: indices,
+                uniform: Some(uniform.try_into().unwrap()),
+            }),
+        )
+    }
+
+    fn draw_textured(&mut self, color: [u8; 3], data: &[u8]) -> Result<u64, String> {
+        let Some((uniform, draws)) = data.split_at_checked(32) else {
+            return Ok(ERROR);
+        };
+        if draws.is_empty()
+            || draws.len() % 32 != 0
+            || draws.len() > RESOURCE_LIMIT * 32
+            || !finite_floats(uniform)
+        {
+            return Ok(ERROR);
+        }
+        let mut items = Vec::with_capacity(draws.len() / 32);
+        for entry in draws.chunks_exact(32) {
+            let [Some(pipeline), Some(mesh), Some(texture), Some(sampler)] =
+                [0, 4, 8, 12].map(|i| self.slot(entry[i..i + 4].try_into().unwrap()))
+            else {
+                return Ok(ERROR);
+            };
+            let Some(&pipeline) = self.pipelines.get(pipeline).filter(|p| p.textured) else {
+                return Ok(ERROR);
+            };
+            if !self
+                .meshes
+                .get(mesh)
+                .and_then(Option::as_ref)
+                .is_some_and(|mesh| mesh.textured)
+                || !matches!(
+                    self.textures.get(texture),
+                    Some(Some(Texture::Resident { .. }))
+                )
+                || sampler >= self.samplers.len()
+                || !finite_floats(&entry[16..])
+            {
+                return Ok(ERROR);
+            }
+            items.push(DrawItem {
                 pipeline,
-                meshes: indices,
+                mesh,
+                sample: Some(Sample {
+                    texture,
+                    sampler,
+                    factor: entry[16..].try_into().unwrap(),
+                }),
+            });
+        }
+        self.present(
+            color,
+            Some(Draw {
+                items,
                 uniform: Some(uniform.try_into().unwrap()),
             }),
         )
@@ -400,7 +498,10 @@ impl Window {
             flags: [0; 4],
         };
         let depth_index = (self.gpu.submitted % FRAME_LIMIT) as usize;
-        let depth = if draw.as_ref().is_some_and(|draw| draw.pipeline.depth) {
+        let depth = if draw
+            .as_ref()
+            .is_some_and(|draw| draw.items[0].pipeline.depth)
+        {
             let handle = match self.depth_target(depth_index, (width, height)) {
                 Ok(handle) => handle,
                 Err(error) => {
@@ -435,11 +536,27 @@ impl Window {
             return Err(error);
         }
         if let Some(draw) = &draw {
-            unsafe {
-                (sdl.bind_graphics)(pass, draw.pipeline.handle);
-            }
-            for &index in &draw.meshes {
-                let mesh = self.meshes[index].as_ref().expect("preflight mesh");
+            let mut previous = ptr::null_mut();
+            for item in &draw.items {
+                let mesh = self.meshes[item.mesh].as_ref().expect("preflight mesh");
+                if previous != item.pipeline.handle {
+                    unsafe { (sdl.bind_graphics)(pass, item.pipeline.handle) };
+                    previous = item.pipeline.handle;
+                }
+                if let Some(sample) = &item.sample {
+                    let Some(Texture::Resident { handle, .. }) = self.textures[sample.texture]
+                    else {
+                        unreachable!("preflight texture");
+                    };
+                    let binding = SampleBinding {
+                        texture: handle,
+                        sampler: self.samplers[sample.sampler],
+                    };
+                    unsafe {
+                        (sdl.fragment_uniform)(commands, 0, sample.factor.as_ptr().cast(), 16);
+                        (sdl.bind_fragment_samples)(pass, 0, &binding, 1);
+                    }
+                }
                 unsafe {
                     (sdl.bind_vertex_buffer)(
                         pass,
@@ -468,8 +585,15 @@ impl Window {
             self.depth[depth_index].last_use = serial;
         }
         if let Some(draw) = draw {
-            for index in draw.meshes {
-                self.meshes[index]
+            for item in draw.items {
+                if let Some(sample) = item.sample {
+                    if let Some(Texture::Resident { last_use, .. }) =
+                        &mut self.textures[sample.texture]
+                    {
+                        *last_use = serial;
+                    }
+                }
+                self.meshes[item.mesh]
                     .as_mut()
                     .expect("submitted mesh")
                     .last_use = serial;
@@ -479,12 +603,22 @@ impl Window {
         Ok(serial)
     }
 
-    fn upload_mesh(&mut self, vertices: &[u8], indices: &[u8]) -> Result<u64, String> {
-        let vertex_count = vertices.len() / VERTEX_SIZE;
+    fn upload_mesh(
+        &mut self,
+        vertices: &[u8],
+        indices: &[u8],
+        textured: bool,
+    ) -> Result<u64, String> {
+        let stride = if textured {
+            UV_VERTEX_SIZE
+        } else {
+            VERTEX_SIZE
+        };
+        let vertex_count = vertices.len() / stride;
         if self.meshes.len() == RESOURCE_LIMIT
             || self.gpu.submitted >= u64::from(u32::MAX)
             || vertices.is_empty()
-            || vertices.len() % VERTEX_SIZE != 0
+            || vertices.len() % stride != 0
             || indices.is_empty() && vertex_count % 3 != 0
             || indices.len() % 6 != 0
             || !vertices
@@ -592,6 +726,7 @@ impl Window {
             vertices: vertex_count as u32,
             index,
             last_use: serial,
+            textured,
         }));
         Ok(id | (serial << 32))
     }
@@ -614,40 +749,62 @@ impl Window {
         Ok(1)
     }
 
-    fn pipeline(&mut self, vertex: &[u8], fragment: &[u8], depth: bool) -> Result<u64, String> {
+    fn pipeline(
+        &mut self,
+        vertex: &[u8],
+        fragment: &[u8],
+        depth: bool,
+        textured: bool,
+        cull: bool,
+    ) -> Result<u64, String> {
         if self.pipelines.len() == RESOURCE_LIMIT || vertex.is_empty() || fragment.is_empty() {
             return Ok(ERROR);
         }
         let sdl = &self.gpu.sdl;
-        let vertex = self.shader(vertex, 0, u32::from(depth))?;
-        let pipeline = self.shader(fragment, 1, 0).and_then(|fragment| {
-            let color = ColorDescription::with_format(unsafe {
-                (sdl.swapchain_format)(self.gpu.device, self.window)
+        let vertex = self.shader(vertex, 0, u32::from(depth), 0)?;
+        let pipeline = self
+            .shader(fragment, 1, u32::from(textured), u32::from(textured))
+            .and_then(|fragment| {
+                let color = ColorDescription::with_format(unsafe {
+                    (sdl.swapchain_format)(self.gpu.device, self.window)
+                });
+                let binding = VertexBufferDesc {
+                    slot: 0,
+                    pitch: if textured {
+                        UV_VERTEX_SIZE
+                    } else {
+                        VERTEX_SIZE
+                    } as u32,
+                    rate: 0,
+                    step: 0,
+                };
+                let attrs = [
+                    VertexAttribute {
+                        location: 0,
+                        slot: 0,
+                        format: 11,
+                        offset: 0,
+                    },
+                    VertexAttribute {
+                        location: 1,
+                        slot: 0,
+                        format: 10,
+                        offset: 12,
+                    },
+                ]; // FLOAT3, FLOAT2
+                let info = GraphicsInfo::triangles(vertex, fragment, &color)
+                    .with_vertices(&binding, &attrs[..if textured { 2 } else { 1 }]);
+                let info = if depth { info.with_depth() } else { info };
+                let info = if cull { info.cull_back() } else { info };
+                let result = sdl.handle(
+                    unsafe { (sdl.create_graphics)(self.gpu.device, &info) },
+                    "create mesh pipeline",
+                );
+                unsafe {
+                    (sdl.release_shader)(self.gpu.device, fragment);
+                }
+                result
             });
-            let binding = VertexBufferDesc {
-                slot: 0,
-                pitch: VERTEX_SIZE as u32,
-                rate: 0,
-                step: 0,
-            };
-            let attr = VertexAttribute {
-                location: 0,
-                slot: 0,
-                format: 11,
-                offset: 0,
-            }; // FLOAT3
-            let info =
-                GraphicsInfo::triangles(vertex, fragment, &color).with_vertices(&binding, &attr);
-            let info = if depth { info.with_depth() } else { info };
-            let result = sdl.handle(
-                unsafe { (sdl.create_graphics)(self.gpu.device, &info) },
-                "create mesh pipeline",
-            );
-            unsafe {
-                (sdl.release_shader)(self.gpu.device, fragment);
-            }
-            result
-        });
         unsafe {
             (sdl.release_shader)(self.gpu.device, vertex);
         }
@@ -655,11 +812,18 @@ impl Window {
         self.pipelines.push(Pipeline {
             handle: pipeline?,
             depth,
+            textured,
         });
         Ok(index)
     }
 
-    fn shader(&self, bytes: &[u8], stage: i32, uniforms: u32) -> Result<Handle, String> {
+    fn shader(
+        &self,
+        bytes: &[u8],
+        stage: i32,
+        uniforms: u32,
+        samplers: u32,
+    ) -> Result<Handle, String> {
         #[cfg(target_os = "linux")]
         let words = crate::spirv_words(bytes)?;
         #[cfg(target_os = "linux")]
@@ -674,7 +838,7 @@ impl Window {
             entrypoint: entrypoint.as_ptr(),
             format,
             stage,
-            samplers: 0,
+            samplers,
             storage_textures: 0,
             storage_buffers: 0,
             uniforms,
@@ -731,6 +895,14 @@ impl Drop for Window {
             for pipeline in &self.pipelines {
                 (sdl.release_graphics)(self.gpu.device, pipeline.handle);
             }
+            for texture in self.textures.iter().flatten() {
+                if let Texture::Resident { handle, .. } = texture {
+                    (sdl.release_texture)(self.gpu.device, *handle);
+                }
+            }
+            for &sampler in &self.samplers {
+                (sdl.release_sampler)(self.gpu.device, sampler);
+            }
             for depth in &self.depth {
                 if !depth.handle.is_null() {
                     (sdl.release_texture)(self.gpu.device, depth.handle);
@@ -744,4 +916,10 @@ impl Drop for Window {
 
 fn pack_extent((width, height): (u32, u32)) -> u64 {
     u64::from(width) | (u64::from(height) << 32)
+}
+
+fn finite_floats(bytes: &[u8]) -> bool {
+    bytes
+        .chunks_exact(4)
+        .all(|value| f32::from_le_bytes(value.try_into().unwrap()).is_finite())
 }

@@ -1,0 +1,205 @@
+package {uses: {window: "window", orbit: "../gltf/orbit", asset: "../gltf/asset", common: "viewer-common"}}
+
+import window {open!, event!, pixels!, frame_pixels!, collect!, abort!, textured_mesh!, textured_pipeline!,
+  begin_texture!, append_texture!, finish_texture!, cancel_texture!, retire_texture!, sampler!, draw_textured!}
+import orbit {initial, move}
+import asset {import_textured}
+import common {check, read!, await_done!, control, camera, stop!, test_control!}
+
+main!(host) -> (
+  result = launch!(host, host.args.drop(1))
+  finish!(host, result)
+)
+finish!(host, Ok(_)) -> host.exit!(0)
+finish!(host, Err(reason)) -> (
+  _ = abort!(host)
+  _ = host.println!("native textured glTF failed: ${reason}")
+  host.exit!(1)
+)
+
+launch!(host, ["--test", path]) -> run!(host, path, True, False)
+launch!(host, [path]) -> run!(host, path, False, False)
+launch!(host, ["--capture", path]) -> run!(host, path, True, True)
+launch!(_, _) -> Err("expected [--test|--capture] FILE.glb")
+asset_error(Invalid(why)) -> why
+
+run!(host, path, test, capture) -> (
+  bytes = read!(host, path)?
+  scene = import_textured(bytes).map_err(asset_error)?
+  _ = check(scene.meshes.len() <= 16, "glTF exceeds the native draw budget")?
+  vertex = read!(host, "scene.vert.bin")?
+  fragment = read!(host, "scene.frag.bin")?
+  _ = open!(host, 800, 720)?
+  culled = textured_pipeline!(host, vertex, fragment, True)?
+  two_sided = textured_pipeline!(host, vertex, fragment, False)?
+  _ = test_cancel!(host, test)?
+  images = scene.images.prepend({width: 1, height: 1, pixels: [255,255,255,255]})
+  textures = upload_images!(host, images, [])?
+  materials = make_materials!(host, culled, two_sided, textures, scene.materials, [])?
+  draws = upload_meshes!(host, scene.meshes, materials, [])?
+  _ = host.println!("Textured glTF: ${draws.len()} indexed batches, ${textures.len()} textures including white, ${materials.len()} material bindings.")
+  go!(host, {draws, scene}, test, capture)
+)
+
+test_cancel!(_, False) -> Ok({})
+test_cancel!(host, True) -> (
+  pending = begin_texture!(host, 1, 1, False)?
+  early = finish_texture!(host, pending)
+  _ = check(early.is_err(), "incomplete texture upload was accepted")?
+  oversized = append_texture!(host, pending, [1,2,3,4,5])
+  _ = check(oversized.is_err(), "oversized texture slice was accepted")?
+  _ = append_texture!(host, pending, [1,2,3,4])?
+  dropped = cancel_texture!(host, pending)?
+  _ = check(dropped, "could not cancel staged upload")?
+  stale = append_texture!(host, pending, [1])
+  check(stale.is_err(), "cancelled upload handle still accepted bytes")
+)
+
+upload_images!(_, [], images) -> Ok(images.reverse())
+upload_images!(host, [image,*tail], images) -> (
+  pending = begin_texture!(host, U16.wrap(image.width), U16.wrap(image.height), image.width.max(image.height) > 1)?
+  _ = stream!(host, pending, image.pixels)?
+  texture = finish_upload!(host, pending, 5000)?
+  upload_images!(host, tail, images.prepend(texture))
+)
+stream!(_, _, []) -> Ok({})
+stream!(host, upload, bytes) -> (
+  _ = append_texture!(host, upload, bytes.take(24576))?
+  stream!(host, upload, bytes.drop(24576))
+)
+finish_upload!(_, _, 0) -> Err("texture upload queue stayed full")
+finish_upload!(host, upload, budget) -> (
+  result = finish_texture!(host, upload)?
+  finish_more!(host, upload, budget, result)
+)
+finish_more!(_, _, _, TextureReady(texture, _)) -> Ok(texture)
+finish_more!(host, upload, budget, TextureDeferred) -> (
+  _ = collect!(host)?
+  _ = host.monotonic.sleep!(Duration.of_millis(1))
+  finish_upload!(host, upload, budget - 1)
+)
+
+wrap(0) -> Repeat
+wrap(1) -> Clamp
+wrap(_) -> Mirror
+filter(True) -> Linear
+filter(False) -> Nearest
+mipmap(n) if n < 9984 -> NoMip
+mipmap(n) if n < 9986 -> NearestMip
+mipmap(_) -> LinearMip
+make_materials!(_, _, _, _, [], materials) -> Ok(materials.reverse())
+make_materials!(host, culled, two_sided, textures, [mat,*tail], materials) -> (
+  next = material!(host, culled, two_sided, textures, mat)?
+  make_materials!(host, culled, two_sided, textures, tail, materials.prepend(next))
+)
+
+material!(host, culled, two_sided, textures, mat) -> (
+  texture = textures.get(mat.image).err_as("missing base-color image")?
+  min = filter(mat.min == 9729 | mat.min == 9985 | mat.min == 9987)
+  mag = filter(mat.mag == 9729)
+  sampler = sampler!(host, wrap(mat.s), wrap(mat.t), min, mag, mipmap(mat.min))?
+  Ok({pipeline: mat.sided.select(two_sided, culled), texture, sampler, factor: mat.factor})
+)
+
+upload_meshes!(_, [], _, draws) -> Ok(draws.reverse())
+upload_meshes!(host, [part,*tail], materials, draws) -> (
+  material = materials.get(part.material).err_as("missing material")?
+  mesh = upload_mesh!(host, part, 5000)?
+  draw = {pipeline: material.pipeline, mesh, texture: material.texture, sampler: material.sampler, factor: material.factor}
+  upload_meshes!(host, tail, materials, draws.prepend(draw))
+)
+upload_mesh!(_, _, 0) -> Err("mesh upload queue stayed full")
+upload_mesh!(host, part, budget) -> (
+  uploaded = textured_mesh!(host, part.vertices, part.indices)?
+  mesh_more!(host, part, budget, uploaded)
+)
+mesh_more!(_, _, _, Uploaded(mesh, _)) -> Ok(mesh)
+mesh_more!(host, part, budget, UploadDeferred) -> (
+  _ = collect!(host)?
+  _ = host.monotonic.sleep!(Duration.of_millis(1))
+  upload_mesh!(host, part, budget - 1)
+)
+
+frame!(host, world, view) -> (
+  extent = pixels!(host)?
+  draw_textured!(host, world.draws, camera(world.scene, view, extent), 18, 23, 33)
+)
+go!(host, world, False, _) -> loop!(host, world, initial, True)
+go!(host, world, True, capture) -> scene_test!(host, world, capture)
+
+loop!(host, world, view, dirty) -> (
+  event = event!(host)?
+  act!(host, world, view, dirty, event)
+)
+act!(host, _, _, _, Closed) -> stop!(host, 5000)
+act!(host, _, _, _, Key(41)) -> stop!(host, 5000)
+act!(host, world, view, _, Key(code)) -> loop!(host, world, move(view, control(code)), True)
+act!(host, world, view, _, Resized) -> loop!(host, world, view, True)
+act!(host, world, view, _, Redraw) -> loop!(host, world, view, True)
+act!(host, world, view, dirty, Quiet) -> (
+  _ = collect!(host)?
+  redraw!(host, world, view, dirty)
+)
+redraw!(host, world, view, False) -> (
+  _ = host.monotonic.sleep!(Duration.of_millis(8))
+  loop!(host, world, view, False)
+)
+redraw!(host, world, view, True) -> (
+  result = frame!(host, world, view)?
+  _ = host.monotonic.sleep!(Duration.of_millis(8))
+  loop!(host, world, view, result == Deferred)
+)
+
+await_frame!(_, _, _, 0) -> Err("textured frame timed out")
+await_frame!(host, world, view, budget) -> (
+  frame = frame!(host, world, view)?
+  frame_more!(host, world, view, budget, frame)
+)
+frame_more!(_, _, _, _, Presented(serial)) -> Ok(serial)
+frame_more!(host, world, view, budget, Deferred) -> (
+  _ = collect!(host)?
+  _ = host.monotonic.sleep!(Duration.of_millis(1))
+  await_frame!(host, world, view, budget - 1)
+)
+
+scene_test!(host, world, capture) -> (
+  original = pixels!(host)?
+  first = await_frame!(host, world, initial, 5000)?
+  _ = await_done!(host, first, 5000)?
+  _ = checkpoint!(host, capture, "Textured front ready.")?
+  view = move(initial, 'R')
+  second = await_frame!(host, world, view, 5000)?
+  third = await_frame!(host, world, view, 5000)?
+  _ = check(third == second + 1, "expected two uncollected textured frames")?
+  draw = world.draws.first().err_as("missing test draw")?
+  retired = retire_texture!(host, draw.texture)?
+  _ = check(!retired, "retired sampled texture before its frame fence was collected")?
+  _ = test_control!(host, 'r', 120, 75)?
+  next = frame!(host, world, view)?
+  _ = check(next == Deferred, "textured resize bypassed the frame limit")?
+  _ = await_done!(host, third, 5000)?
+  resized = pixels!(host)?
+  fourth = await_frame!(host, world, view, 5000)?
+  actual = frame_pixels!(host)?
+  _ = check(actual == resized & actual.width != original.width, "resized textured extent")?
+  _ = await_done!(host, fourth, 5000)?
+  _ = checkpoint!(host, capture, "Textured resize ready.")?
+  retired = retire_texture!(host, draw.texture)?
+  _ = check(retired, "completed texture did not retire")?
+  stale = frame!(host, world, initial)
+  _ = check(stale.is_err(), "retired texture accepted by draw")?
+  _ = host.println!("Native textured glTF passed: upload, cancellation, resize and texture retirement.")
+  stop!(host, 5000)
+)
+
+# Only the X11 pixel verifier uses the handshake; ordinary tests never
+# block on stdin or depend on timing a screen grab.
+checkpoint!(_, False, _) -> Ok({})
+checkpoint!(host, True, message) -> (
+  _ = host.println!(message)
+  received = host.stdin.read!(1)
+  input = received.err_as("capture acknowledgement missing")?
+  capture_ack(input)
+)
+capture_ack(Data(['y'])) -> Ok({})
+capture_ack(_) -> Err("expected capture acknowledgement")

@@ -145,6 +145,19 @@ symbols! {
     end_render: (Handle) = "SDL_EndGPURenderPass";
     upload: (Handle, *const TransferLocation, *const Region, bool) = "SDL_UploadToGPUBuffer";
     download_texture: (Handle, *const TextureRegion, *const TextureTransfer) = "SDL_DownloadFromGPUTexture";
+
+    #[cfg(faun_native_window)]
+    create_sampler: (Handle, *const crate::render_abi::SamplerInfo) -> Handle = "SDL_CreateGPUSampler";
+    #[cfg(faun_native_window)]
+    release_sampler: (Handle, Handle) = "SDL_ReleaseGPUSampler";
+    #[cfg(faun_native_window)]
+    bind_fragment_samples: (Handle, u32, *const crate::render_abi::SampleBinding, u32) = "SDL_BindGPUFragmentSamplers";
+    #[cfg(faun_native_window)]
+    fragment_uniform: (Handle, u32, *const c_void, u32) = "SDL_PushGPUFragmentUniformData";
+    #[cfg(faun_native_window)]
+    upload_texture: (Handle, *const TextureTransfer, *const TextureRegion, bool) = "SDL_UploadToGPUTexture";
+    #[cfg(faun_native_window)]
+    mipmaps: (Handle, Handle) = "SDL_GenerateMipmapsForGPUTexture";
     create_pipeline: (Handle, *const PipelineInfo) -> Handle = "SDL_CreateGPUComputePipeline";
     release_pipeline: (Handle, Handle) = "SDL_ReleaseGPUComputePipeline";
     commands: (Handle) -> Handle = "SDL_AcquireGPUCommandBuffer";

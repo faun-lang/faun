@@ -11,11 +11,12 @@ reference, not the API we intend to expose. A game is not required.
 ./probes/vulkan-cube/native-link/check-window.sh --test /path/to/TextureSettingsTest.glb
 ```
 
+Get the pinned fixture using the [glTF probe instructions](../gltf/README.md).
 Use an active desktop display, or Xvfb on Linux. Omit the asset path for
 the SDL frame and GPU mesh tests on their own. The script installs
 nothing. It needs the same native SDL and Rust toolchain as the terrain
 probe, glslang, and SPIRV-Cross on macOS. Use `--window` without an asset to try the basic window and orbit controls
-with an orbit-driven clear color. With an asset, it runs the geometry
+with an orbit-driven clear color. With an asset, it runs the textured
 viewer described below.
 
 - `window.fn` exposes effects for window lifetime, events and pixel extent,
@@ -46,11 +47,9 @@ different, headless path.
 
 ## Second slice: indexed glTF and depth
 
-With an asset path, `--window` now opens the native **untextured** geometry
-viewer. Orbit with the arrow keys, zoom with +/- and reset with Home.
-`--test FILE.glb` runs the original window and mesh smokes, a depth-order
-fixture, and the GLB scene with orbit and resize. Without an asset, the
-original window/mesh modes remain available.
+The indexed geometry smoke draws the GLB scene untextured, with an
+overlapping-triangle depth fixture, orbit, and resize. It still runs in
+`--test FILE.glb` before the textured viewer.
 
 Faun reuses the checked scene traversal, keeps transformed positions and
 u16 indices, computes scene bounds and camera uniforms, and chooses the GPU
@@ -72,15 +71,53 @@ frame used the resized extent. The arm64 Mac executable, host object, and
 MSL shaders build; this window/geometry path is not yet hardware-tested on
 Metal.
 
+## Third slice: textures and materials
+
+```sh
+./probes/vulkan-cube/native-link/check-window.sh --window /path/to/TextureSettingsTest.glb
+```
+
+Arrow keys orbit, +/- zoom, Home resets, and Escape closes. The asset subset
+is opaque, indexed triangle GLBs with embedded PNG base color and
+`TEXCOORD_0`. This path applies base-color factors and double-sided settings;
+it is not a lit PBR renderer and does not support alpha modes, normal maps,
+or arbitrary vertex layouts. Faun still owns GLB import, camera, material
+selection and draw order. Rust sees positions/UVs, indices, shader bytes,
+RGBA8 sRGB pixels, sampler settings, and uniform bytes, not glTF.
+
+Upload handles are distinct from drawable texture handles. Faun appends
+bounded slices of RGBA8 pixels; the host submits one copy (plus mip
+generation where requested) only when the full image is present. Finish
+returns a fence serial or defers without discarding staging. A draw can
+reference an already-submitted upload on the same GPU queue without a CPU
+wait. Retiring a texture defers until its last referencing submission is
+collected. Handles are not recycled within a window. Current probe limits:
+16 draws/meshes, 32 texture handles and 32 sampler handles per window,
+1024×1024 per image, 8 MiB of concurrent CPU texture staging, and calls
+bounded by the existing 32 KiB native effect. Large assets and parallel,
+reusable staging are not covered.
+
+On X11/software Vulkan, the actual 800×720 presented frame matched the
+original renderer pixel for pixel. All eight fixture panels passed, six
+turned red with deliberately incorrect wrap/culling, and reversing draw
+order left the frame unchanged. The smoke also checks incomplete, oversized
+and cancelled uploads, resize with two uncollected frames, and rejection
+of a retired texture handle. To repeat the pixel comparison on X11 or Xvfb,
+with ImageMagick's `import` and `convert` available:
+
+```sh
+python3 -B probes/vulkan-cube/native-link/verify-textured.py /path/to/TextureSettingsTest.glb
+```
+
+The Apple Silicon executable and Rust object cross-build and the shaders
+translate to Metal. The windowed path still needs a physical Metal run.
+
 ## Next renderer slices
 
-1. Add sRGB texture uploads, mip generation, sampler bindings and per-draw
-   material data. Match the existing eight-panel textured fixture and
-   direct reference captures before adding more rendering features.
-2. Exercise texture replacement with two frames outstanding. Verify known
-   image samples on physical Vulkan and Metal, and measure CPU preparation,
-   upload bytes, and GPU time separately. Then exercise instancing, a
-   shadow pass and a post-process through the same APIs.
+1. Run this same textured smoke on physical Metal and Vulkan.
+2. Exercise live texture replacement with two frames outstanding and measure
+   CPU preparation, upload bytes, and GPU time separately. Then exercise
+   instancing, a shadow pass and a post-process through the same APIs.
 
 The design keeps SDL, the C ABI and raw GPU handles on the host side.
 Faun owns the scene, validates asset data, chooses passes, and decides when
