@@ -714,21 +714,20 @@ impl Split {
             let words = self.words(rebuild, b, value, n);
             return vec![self.natural(b, &words)];
         }
-        if from == Class::Natural {
-            let words = self.natural_words(b, rebuild.value(value), own);
-            return self.result(b, &words, class);
-        }
-        let mut words = self.words(rebuild, b, value, own);
+        let mut words = if from == Class::Natural {
+            self.natural_words(b, rebuild.value(value), own)
+        } else {
+            self.words(rebuild, b, value, own)
+        };
         // Read at a narrower width, a number is what that width holds of
         // it: the top word keeps only the bits the class has.
         if own > 1
             && let Some(bits) = class.width()
         {
-            let spare = u16::try_from(own).expect("few words") * self.word_bits() - bits;
-            if spare > 0 {
-                let top = words[own - 1];
-                let kept = b.shift(W, Direction::Up, top, spare);
-                words[own - 1] = b.shift(W, Direction::Down, kept, spare);
+            let top_bits = bits - u16::try_from(own - 1).expect("few words") * self.word_bits();
+            if top_bits < self.word_bits() {
+                let mask = b.constant(W, (1 << top_bits) - 1);
+                words[own - 1] = b.binary(Binary::And, words[own - 1], mask);
             }
         }
         self.result(b, &words, class)

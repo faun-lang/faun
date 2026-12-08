@@ -2,7 +2,7 @@
 //! the unreduced power.
 mod support;
 
-use support::{Counted, Package, run_counting_fuel};
+use support::{Counted, MACHINES, Package, Ran, faun, run_counting_fuel};
 
 #[test]
 fn reduces_large_powers_early() {
@@ -95,4 +95,79 @@ fn moves_bit_without_multiplying() {
     assert_eq!(far.written.trim(), "False True False True");
     assert_eq!(past.written.trim(), "False False False True");
     assert!(far.fuel < near.fuel + 100, "{} {}", near.fuel, far.fuel);
+}
+
+/// `base` to the power of `exponent`, modulo two to the power of `bits`.
+fn power_modulo(base: u128, exponent: u128, bits: u32) -> u128 {
+    let mask = (1 << bits) - 1;
+    (0..exponent).fold(1 & mask, |power, _| (power * (base & mask)) & mask)
+}
+
+/// A program printing, for each argument `n`, powers of it and of three
+/// reduced modulo `m`.
+fn powers_modulo(m: u128) -> Package {
+    Package::new(
+        "wide-modular-powers",
+        &format!(
+            "import std.host {{Host}}\n\n\
+             main! : Host => []\n\
+             main!(host) -> (\n  \
+             host.args.drop(1).each!(|arg| (\n    \
+             n = Nat.from_str(arg).ok_or(0)\n    \
+             e = n % 97\n    \
+             host.println!(\"${{n.pow(e % 4) % {m}}} ${{n.pow(3) % {m}}} \
+             ${{3.pow(e) % {m}}} ${{(n.pow(e) % {m}).pow(2) % {m}}}\")\n  \
+             ))\n  \
+             host.exit!(0)\n\
+             )\n"
+        ),
+    )
+}
+
+/// What [`powers_modulo`] prints for `n`, modulo two to the power of `bits`.
+fn expected_powers(n: u128, bits: u32) -> String {
+    let e = n % 97;
+    let power = power_modulo(n, e, bits);
+    format!(
+        "{} {} {} {}",
+        power_modulo(n, e % 4, bits),
+        power_modulo(n, 3, bits),
+        power_modulo(3, e, bits),
+        power_modulo(power, 2, bits)
+    )
+}
+
+/// A power reduced modulo a power of two wider than a 16-bit or a 32-bit
+/// word, where that is not a whole number of words, answers on every target
+/// what it does where a word holds it.
+#[test]
+fn reduces_powers_modulo_wide_powers_of_two_on_every_target() {
+    let arguments: [u128; 4] = [3, 0xffff_ffff, 13_648_691_821_763, u64::MAX.into()];
+    let passed: Vec<_> = arguments.iter().map(u128::to_string).collect();
+    let passed: Vec<_> = passed.iter().map(String::as_str).collect();
+    std::thread::scope(|scope| {
+        for bits in [17, 24, 33, 40, 47, 49, 63] {
+            let passed = &passed;
+            scope.spawn(move || {
+                let package = powers_modulo(1 << bits);
+                let expected: Vec<_> = arguments
+                    .iter()
+                    .map(|&n| expected_powers(n, bits))
+                    .collect();
+                for target in MACHINES {
+                    let Ran {
+                        status,
+                        stdout,
+                        stderr,
+                    } = faun(&["run", "--target", target], &package.entry(), passed, b"");
+                    let printed: Vec<_> = stdout.lines().map(str::to_owned).collect();
+                    assert_eq!(
+                        (status, printed),
+                        (Some(0), expected.clone()),
+                        "{target}, modulo 2^{bits}: {stderr}"
+                    );
+                }
+            });
+        }
+    });
 }

@@ -61,10 +61,11 @@ fn split_args(values: &[BigUint], classes: &[Class], word_bits: u16) -> Vec<BigU
     values
         .iter()
         .zip(classes)
-        .flat_map(|(value, &class)| {
-            (0..words_of(class, word_bits))
+        .flat_map(|(value, &class)| match class {
+            Class::Natural => vec![value.clone()],
+            _ => (0..words_of(class, word_bits))
                 .map(|at| (value >> (at * usize::from(word_bits))) & &mask)
-                .collect::<Vec<_>>()
+                .collect(),
         })
         .collect()
 }
@@ -402,6 +403,40 @@ fn preserves_conversions_after_word_splitting() {
             Signature {
                 params: &[a],
                 results: &[result],
+            },
+            &cases,
+        );
+    }
+}
+
+/// Read at a fixed width, a natural is what that width holds of it, whether
+/// the width is a whole number of words or not, and read back it is that.
+#[test]
+fn reads_natural_at_fixed_widths_after_word_splitting() {
+    let naturals: Vec<BigUint> = [
+        BigUint::default(),
+        BigUint::from(1u8),
+        BigUint::from(0xffff_ffffu32),
+        BigUint::from(13_648_691_821_763u64).pow(3),
+        BigUint::from(3u8).pow(100),
+    ]
+    .into_iter()
+    .chain([9, 16, 17, 33, 64].map(|bits| (BigUint::from(1u8) << bits) - 1u8))
+    .collect();
+    for bits in [9, 15, 17, 24, 31, 32, 33, 40, 47, 48, 49, 63, 64] {
+        let class = Class::fixed(bits);
+        let results = [class, Class::Natural];
+        let (p, test) = program(&[Class::Natural], &results, |b, args| {
+            let read = b.convert(class, args[0]);
+            vec![read, b.convert(Class::Natural, read)]
+        });
+        let cases: Vec<_> = naturals.iter().map(|n| vec![n.clone()]).collect();
+        same(
+            &p,
+            test,
+            Signature {
+                params: &[Class::Natural],
+                results: &results,
             },
             &cases,
         );
