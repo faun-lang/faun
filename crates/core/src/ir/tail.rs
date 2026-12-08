@@ -8,13 +8,14 @@
 //! such calls holds one frame however long it runs.
 //!
 //! A call stays a call where its caller would still have work after it:
-//! giving up a claim to what it passes to a borrowed parameter, or a region
-//! the call reads. So too where the function returns other than its caller.
+//! giving up a claim to what it passes to a borrowed parameter, a region
+//! the call reads, or a slot of its own frame that it lends. So too where the function returns other than its caller.
 
 use super::ownership::{Addresses, Borrows, managed};
 use super::region::Plan;
 use super::{
-    Exit, Function, FunctionId, Op, Program, Range, RegionId, Returns, Terminator, ValueId,
+    Class, Exit, Function, FunctionId, Op, Program, Range, RegionId, Returns, Slot, Terminator,
+    ValueId,
 };
 
 /// `source` with each call in tail position that leaves its caller nothing
@@ -171,6 +172,7 @@ impl Finder<'_> {
             && p.values(args).iter().zip(owned).all(|(&arg, &owned)| {
                 !self.plan.roots.contains(&arg)
                     && !self.addresses.is_in_buffer(arg)
+                    && p.class(arg) != Class::Frame(Slot::Own)
                     && (owned || !managed(p.class(arg)) || self.lent.is(arg))
             })
     }

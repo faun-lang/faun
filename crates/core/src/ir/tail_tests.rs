@@ -4,11 +4,13 @@ use super::evaluate::{self, RejectHost};
 use super::natural::{Config, Heap, ReferenceCounts, TailCalls, WordAccess};
 use super::test_support::{CELLS, no_live_objects, program};
 use super::{
-    Binary, Builder, Class, Exit, FunctionId, Op, Program, RegionId, Relation, Returns, ValueId,
+    Alignment, Binary, Builder, Class, Exit, FunctionId, Offset, Op, Program, RegionId, Relation,
+    Returns, Slot, ValueId, Width,
 };
 
 const WORD: Class = Class::Word;
 const CELL: Class = Class::Cell(CELLS);
+const BORROWED: Class = Class::Frame(Slot::Borrowed);
 
 fn config(tail_calls: TailCalls) -> Config {
     Config {
@@ -425,4 +427,65 @@ fn validation_rejects_a_tail_call_to_an_external() {
         });
     });
     assert!(error.contains("external"), "{error}");
+}
+
+/// `reading` loads a word from the slot it is lent; `lending` writes `word`
+/// into a slot of its own frame, or passes on the one it was lent.
+fn lent_slot(own: bool) -> (Program, FunctionId) {
+    let (mut p, main) = program("main");
+    let reading = p.declare("reading", &[BORROWED], &[WORD]);
+    let lending = p.declare("lending", &[BORROWED], &[WORD]);
+    p.define(reading, |b, args| {
+        let value = b.load(Width::Word, args[0], Offset::Bytes(0));
+        b.ret(&[value]);
+    });
+    p.define(lending, |b, args| {
+        let slot = if own {
+            let slot = b.frame(8, Alignment::new(8).unwrap());
+            let five = word(b, 5);
+            b.store(Width::Word, slot, Offset::Bytes(0), five);
+            slot
+        } else {
+            args[0]
+        };
+        let value = b.call_one(reading, &[slot]);
+        b.ret(&[value]);
+    });
+    p.define(main, |b, _| {
+        let slot = b.frame(8, Alignment::new(8).unwrap());
+        let five = word(b, 5);
+        b.store(Width::Word, slot, Offset::Bytes(0), five);
+        let value = b.call_one(lending, &[slot]);
+        b.ret(&[value]);
+    });
+    (p, reading)
+}
+
+#[test]
+fn passes_on_a_slot_it_was_lent_but_not_its_own() {
+    let (borrowed, reading) = lent_slot(false);
+    assert_eq!(jumped(&borrowed), (vec![BigUint::from(5u8)], vec![reading]));
+    let (own, _) = lent_slot(true);
+    assert_eq!(jumped(&own), (vec![BigUint::from(5u8)], vec![]));
+}
+
+#[test]
+fn validation_rejects_a_tail_call_lending_its_own_slot() {
+    let error = rejected(|p, main| {
+        let reading = p.declare("reading", &[BORROWED], &[WORD]);
+        let lending = p.declare("lending", &[], &[WORD]);
+        p.define(reading, |b, args| {
+            let value = b.load(Width::Word, args[0], Offset::Bytes(0));
+            b.ret(&[value]);
+        });
+        p.define(lending, |b, _| {
+            let slot = b.frame(8, Alignment::new(8).unwrap());
+            b.tail_call(reading, &[slot]);
+        });
+        p.define(main, |b, _| {
+            let value = b.call_one(lending, &[]);
+            b.ret(&[value]);
+        });
+    });
+    assert!(error.contains("lending a slot"), "{error}");
 }

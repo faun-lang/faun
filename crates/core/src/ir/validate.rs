@@ -883,6 +883,12 @@ impl Checker<'_> {
         if !returns {
             return Err(format!("{what}, which returns other than its caller"));
         }
+        if p.values(args)
+            .iter()
+            .any(|&arg| p.class(arg) == Class::Frame(Slot::Own))
+        {
+            return Err(format!("{what}, lending a slot of the frame it leaves"));
+        }
         self.check_arguments(p.values(args), p.signature(callee.params), &what)
     }
 
