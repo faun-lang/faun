@@ -11,6 +11,10 @@ This note owns the grammar's goals and the comma rule. The
   parsing, error recovery and better error messages.
 - Few keywords.
 
+The syntax crate's README lists these as
+[grammar invariants](../../crates/syntax/README.md#grammar-invariants), each
+with the test that guards it.
+
 ## Commas
 
 Peers are separated by commas in every sequence written between delimiters:
@@ -48,8 +52,8 @@ with a message of its own:
 - Arms anywhere but after `is`.
 - A binding or a line that returns early as a tuple's member or an arm's
   pattern.
-- An `is` tested again or compared, an `if` as an operand without
-  parentheses, `expect` in a body, and a one-member tuple.
+- An `is` tested again or compared, and a one-member tuple.
+- A line's head that does not fit the line, such as `f(x) = …`.
 
 ## Rationale
 

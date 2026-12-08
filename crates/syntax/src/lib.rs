@@ -9,6 +9,27 @@
 //! where [`lex::comments`] finds them. [`parse_lenient`] serves tools that
 //! read a file while it is being written.
 
+/// Defines an enum and, for a test to pin, `ALL`: its variants in order.
+macro_rules! listed {
+    (
+        $(#[$meta:meta])*
+        $visibility:vis enum $name:ident {
+            $($(#[$doc:meta])* $variant:ident,)+
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        $visibility enum $name {
+            $($(#[$doc])* $variant,)+
+        }
+
+        #[cfg(test)]
+        impl $name {
+            pub(crate) const ALL: &[Self] = &[$(Self::$variant,)+];
+        }
+    };
+}
+
 pub mod ast;
 mod error;
 mod foreign;
@@ -25,8 +46,13 @@ mod tests;
 #[cfg(test)]
 mod ebnf;
 
+/// What a test that pins a grammar invariant says when it fails.
+#[cfg(test)]
+const INVARIANT: &str = "this changes a grammar invariant: \
+    update the README section and this number on purpose";
+
 pub use ast::{Module, Span};
-pub use error::{Advice, Advised, ErrorDetails, SyntaxError};
+pub use error::{Advice, Advised, ErrorDetails, LateCheck, SyntaxError};
 
 /// Parsing skips the rest of a file once it has this many syntax errors.
 pub const ERRORS_SHOWN: usize = grammar::ERRORS_SHOWN;
