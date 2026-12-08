@@ -8,6 +8,7 @@
 //! outside every bracket but a method block's `.(` and a plain `(`.
 //! Adjacency is decided here, so the grammar reads kinds alone, and space
 //! never chooses between two readings: each spelling has one, or none.
+//! `Context` lists every such decision.
 
 // Token recognition is clearer as one exhaustive byte match than as
 // forwarding helpers cut to satisfy a line-count heuristic.
@@ -17,6 +18,37 @@
 )]
 
 use super::ast::Span;
+
+listed! {
+    /// What the lexer decides from a token's surroundings, which the grammar
+    /// therefore never states. [`Lexer::holds`] has the condition of each.
+    enum Context {
+        /// `(` touching an operand opens a call's arguments, or a type's.
+        Call,
+        /// `.` touching a member after a call's `(` or a `,` begins a section.
+        Section,
+        /// `.`, `..`, `.*` and `?` touch what they join.
+        Joined,
+        /// A prefix `-` or `!`, a rest's `*` and a pattern's `==` touch what
+        /// they take, and an infix one is spaced alike on both sides.
+        Spacing,
+        /// `!` touching a lowercase name is part of the name, unless it
+        /// begins `!=`.
+        EffectMark,
+        /// A line break ends a line between a token that can end one and a
+        /// token that can begin one, outside a splice and every bracket but
+        /// `.(` and a plain `(`.
+        LineEnd,
+        /// A line beginning `-` with space after it continues the line before.
+        LeadingMinus,
+        /// A line beginning `if` continues the line before where items are
+        /// written, or where that line has an `if` with no `else` or `return`.
+        LeadingIf,
+        /// Inside a string's `${`, tokens are ordinary up to the `}` that no
+        /// `{` inside opened.
+        Splice,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -316,17 +348,15 @@ impl Lexer<'_> {
                 }
                 b'}' => {
                     self.at += 1;
-                    match self.modes.last_mut() {
-                        Some(Mode::Splice { depth }) if *depth == 0 => {
-                            self.modes.pop();
-                            self.push(Kind::SpliceEnd, start);
-                            self.string();
-                        }
-                        Some(Mode::Splice { depth }) => {
+                    if self.holds(Context::Splice, Kind::RBrace) {
+                        self.modes.pop();
+                        self.push(Kind::SpliceEnd, start);
+                        self.string();
+                    } else {
+                        if let Some(Mode::Splice { depth }) = self.modes.last_mut() {
                             *depth -= 1;
-                            self.push(Kind::RBrace, start);
                         }
-                        None => self.push(Kind::RBrace, start),
+                        self.push(Kind::RBrace, start);
                     }
                 }
                 b'{' => {
@@ -415,23 +445,61 @@ impl Lexer<'_> {
     }
 
     fn classify(&self, kind: Kind) -> Kind {
-        let operand = self.last.is_some_and(Kind::can_end_line);
-        let (before, after) = (self.space_before, self.space_after());
         match kind {
-            Kind::LParen if operand && !before => Kind::CallParen,
-            // A section's dot begins an argument, after a call's `(` or a
-            // `,`, and touches the member it reads from the argument.
-            Kind::Dot if !after && matches!(self.last, Some(Kind::CallParen | Kind::Comma)) => {
-                Kind::Dot
+            Kind::LParen if self.holds(Context::Call, kind) => Kind::CallParen,
+            Kind::Dot if self.holds(Context::Section, kind) => Kind::Dot,
+            Kind::Dot | Kind::DotDot | Kind::DotStar | Kind::Question
+                if !self.holds(Context::Joined, kind) =>
+            {
+                Kind::Detached
             }
-            Kind::Dot if before && !self.newline_before || after => Kind::Detached,
-            Kind::DotDot if before || after => Kind::Detached,
-            Kind::DotStar | Kind::Question if before => Kind::Detached,
-            // A prefix touches its operand. An infix `-` has an operand
-            // before it, and the same spacing on both sides.
-            Kind::Minus | Kind::Star | Kind::EqEq if operand && before && !after => Kind::Apart,
-            Kind::Minus | Kind::Bang | Kind::Star | Kind::EqEq if !operand && after => Kind::Apart,
+            Kind::Minus | Kind::Bang | Kind::Star | Kind::EqEq
+                if !self.holds(Context::Spacing, kind) =>
+            {
+                Kind::Apart
+            }
             kind => kind,
+        }
+    }
+
+    /// Whether `rule` holds for the token of `kind` being read. Every decision
+    /// made from what surrounds a token is an arm here.
+    #[inline]
+    fn holds(&self, rule: Context, kind: Kind) -> bool {
+        let operand = || self.last.is_some_and(Kind::can_end_line);
+        let before = self.space_before;
+        let bracket = self.brackets.last().copied();
+        let items = bracket.is_none_or(|bracket| bracket == Bracket::Items);
+        match rule {
+            Context::Call => operand() && !before,
+            Context::Section => {
+                !self.space_after() && matches!(self.last, Some(Kind::CallParen | Kind::Comma))
+            }
+            Context::Joined => match kind {
+                Kind::Dot => !(before && !self.newline_before || self.space_after()),
+                Kind::DotDot => !(before || self.space_after()),
+                _ => !before,
+            },
+            Context::Spacing => {
+                if operand() {
+                    kind == Kind::Bang || !before || self.space_after()
+                } else {
+                    !self.space_after()
+                }
+            }
+            Context::EffectMark => {
+                self.bytes.get(self.at) == Some(&b'!') && self.bytes.get(self.at + 1) != Some(&b'=')
+            }
+            Context::LineEnd => {
+                self.modes.is_empty()
+                    && (items || matches!(bracket, Some(Bracket::Lines(_))))
+                    && kind != Kind::Eof
+                    && operand()
+                    && !kind.can_continue_line()
+            }
+            Context::LeadingMinus => self.space_after(),
+            Context::LeadingIf => items || bracket == Some(Bracket::Lines(Choice::Unfinished)),
+            Context::Splice => matches!(self.modes.last(), Some(Mode::Splice { depth: 0 })),
         }
     }
 
@@ -441,21 +509,13 @@ impl Lexer<'_> {
             .is_none_or(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | b'#'))
     }
 
-    /// A line beginning `if` continues the line before where items are
-    /// written, as a guard, and where that line has an `if` with no `else`
-    /// yet, as its next condition. So the parser never looks past a line end
-    /// to find a choice's next condition. An `if … return …` line is whole.
+    /// A line beginning `if` continues a guard or an unfinished choice, so
+    /// the parser never looks past a line end to find a choice's next
+    /// condition. An `if … return …` line is whole.
     fn is_line_end_before(&self, kind: Kind) -> bool {
-        let bracket = self.brackets.last().copied();
-        let items = bracket.is_none_or(|bracket| bracket == Bracket::Items);
-        let lines = self.modes.is_empty() && (items || matches!(bracket, Some(Bracket::Lines(_))));
-        let touching_minus = kind == Kind::Minus && !self.space_after();
-        let unfinished = bracket == Some(Bracket::Lines(Choice::Unfinished));
-        let guard = kind == Kind::KwIf && (items || unfinished);
-        lines
-            && kind != Kind::Eof
-            && self.last.is_some_and(Kind::can_end_line)
-            && (!kind.can_continue_line() && !guard && (kind != Kind::Minus || touching_minus))
+        self.holds(Context::LineEnd, kind)
+            && !(kind == Kind::Minus && self.holds(Context::LeadingMinus, kind))
+            && !(kind == Kind::KwIf && self.holds(Context::LeadingIf, kind))
     }
 
     fn skip_space(&mut self) {
@@ -656,8 +716,7 @@ impl Lexer<'_> {
         if kind != Kind::Ident {
             return kind;
         }
-        // A trailing `!` is the effect colour, unless it begins `!=`.
-        if self.bytes.get(self.at) == Some(&b'!') && self.bytes.get(self.at + 1) != Some(&b'=') {
+        if self.holds(Context::EffectMark, kind) {
             self.at += 1;
             return Kind::EffectIdent;
         }
@@ -774,9 +833,33 @@ static WORD: [bool; 256] = {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::INVARIANT;
 
     fn kinds(src: &str) -> Vec<Kind> {
         lex(src).unwrap().into_iter().map(|t| t.kind).collect()
+    }
+
+    #[test]
+    fn context_rules_are_the_listed_nine() {
+        let names: Vec<String> = Context::ALL
+            .iter()
+            .map(|rule| format!("{rule:?}"))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Call",
+                "Section",
+                "Joined",
+                "Spacing",
+                "EffectMark",
+                "LineEnd",
+                "LeadingMinus",
+                "LeadingIf",
+                "Splice"
+            ],
+            "{INVARIANT}"
+        );
     }
 
     #[test]

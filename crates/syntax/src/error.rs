@@ -36,6 +36,50 @@ pub trait Advised: Sized {
     }
 }
 
+listed! {
+    /// A form the written grammar reads and a check after it rejects, each
+    /// with a message of its own. A pattern is read as an expression, and a
+    /// line's head as a name and a call, before either's role is known.
+    pub enum LateCheck {
+        /// `_`, `==name`, a range, `[*front, last]` or a `*` alone, as a value.
+        PatternAsValue,
+        /// An expression that spells no pattern, as a pattern.
+        ValueAsPattern,
+        /// A range pattern with no ends, or its larger end first.
+        UselessRange,
+        /// Arms that no `is` takes.
+        ArmsWithoutIs,
+        /// A binding or an early return as a tuple's member or an arm's
+        /// pattern.
+        LineAsMember,
+        /// An `is` tested again or compared.
+        TestOfTest,
+        /// `(a,)`, as a value or a type.
+        OneMemberTuple,
+        /// A block's line whose value nothing reads.
+        DiscardedValue,
+        /// `a is B | C`, where `| C` is outside the test.
+        UngroupedAlternative,
+        /// `?` on the right of `&` or `|`.
+        TryOnRightSide,
+        /// An arm that returns early where its `is` is not a line's value.
+        ReturnInsideExpression,
+        /// A clause or a value whose head cannot be one: `f() -> …`,
+        /// `f(x) = …`, `f! = …`, an effect passed to a pure function.
+        ClauseHead,
+        /// A signature that names parameters or has a method block.
+        SignatureHead,
+        /// A type whose head or body cannot be a type's.
+        TypeHead,
+        /// A method block's line that is no method, or an `expect` there
+        /// with no method above it.
+        MethodBlockLine,
+        /// An escape, a character or an exponent that the lexer reads and
+        /// decoding rejects.
+        Literal,
+    }
+}
+
 /// Why a line could not be parsed, or could not be made an item.
 ///
 /// It is boxed so that a parser that can fail with it returns a value no
@@ -48,6 +92,8 @@ pub struct ErrorDetails {
     pub span: Span,
     pub message: String,
     pub advice: Advice,
+    /// `None` where the written grammar rejects the line too.
+    pub late: Option<LateCheck>,
 }
 
 impl SyntaxError {
@@ -56,7 +102,14 @@ impl SyntaxError {
             span,
             message: message.into(),
             advice: Advice::default(),
+            late: None,
         }))
+    }
+
+    pub(crate) fn late(check: LateCheck, span: Span, message: impl Into<String>) -> Self {
+        let mut error = Self::new(span, message);
+        error.late = Some(check);
+        error
     }
 
     #[must_use]

@@ -25,7 +25,8 @@ sequence, and `faun_driver::platform` reads a `Platform` off a target.
 Names, types, the coverage of clauses and arms, that functions stay second
 class, that each resource is consumed exactly once, effects, and that
 `main!` and the host meet the application's ABI. The
-[notes](../../notes/README.md) own the rules.
+[notes](../../notes/README.md) own the rules. What the syntax itself must
+keep is listed under [grammar invariants](../syntax/README.md#grammar-invariants).
 
 ## What it lowers to Barb
 

@@ -6,6 +6,8 @@
 //! for programs written to probe each rule. This keeps the file and the
 //! parser from drifting apart unnoticed.
 
+use super::INVARIANT;
+use super::error::LateCheck;
 use super::lex::{self, Kind, Token};
 use std::collections::HashMap;
 use std::path::Path;
@@ -767,4 +769,265 @@ fn reports_ll1_conflicts_and_unused_rules() {
     );
     let unused = Grammar::read("file = NAME ; other = TYPE ;");
     assert_eq!(unused.unreached(), ["other"]);
+}
+
+/// One program for each check, which the written grammar reads.
+const LATE: &[(LateCheck, &str)] = &[
+    (LateCheck::PatternAsValue, "f(x) -> [_, ==x, 1..3]\n"),
+    (LateCheck::PatternAsValue, "f(x) -> [*x, 1]\n"),
+    (LateCheck::PatternAsValue, "f(x) -> {a: 1, *}\n"),
+    (LateCheck::ValueAsPattern, "f(x + 1) -> x\n"),
+    (LateCheck::ValueAsPattern, "f(x) -> x is 1.5\n"),
+    (
+        LateCheck::ValueAsPattern,
+        "f(x) -> (\n  {a.b: c, *d} = x\n  c\n)\n",
+    ),
+    (LateCheck::UselessRange, "f(3..1) -> 1\n"),
+    (LateCheck::UselessRange, "f(_.._) -> 1\n"),
+    (LateCheck::ArmsWithoutIs, "f(x) -> (A then 1)\n"),
+    (LateCheck::LineAsMember, "f(x) -> (a = 1, 2)\n"),
+    (
+        LateCheck::LineAsMember,
+        "f(x) -> x is (if a return 1 then 2)\n",
+    ),
+    (LateCheck::TestOfTest, "f(x) -> x is A is B\n"),
+    (LateCheck::TestOfTest, "f(x) -> x is A == y\n"),
+    (LateCheck::OneMemberTuple, "f(x) -> (x,)\n"),
+    (LateCheck::OneMemberTuple, "f : (Nat,)\n"),
+    (LateCheck::DiscardedValue, "f(x) -> (\n  x + 1\n  x\n)\n"),
+    (LateCheck::UngroupedAlternative, "f(x) -> x is A | B\n"),
+    (LateCheck::TryOnRightSide, "f(x) -> x | g(x)?\n"),
+    (
+        LateCheck::ReturnInsideExpression,
+        "f(x) -> 1 + (x is (A return 1\n  B then 2))\n",
+    ),
+    (LateCheck::ClauseHead, "f() -> 1\n"),
+    (LateCheck::ClauseHead, "f -> 1\n"),
+    (LateCheck::ClauseHead, "f(x) = 1\n"),
+    (LateCheck::ClauseHead, "f! = 1\n"),
+    (LateCheck::ClauseHead, "f(g!) -> 1\n"),
+    (LateCheck::SignatureHead, "f(x) : Nat\n"),
+    (LateCheck::SignatureHead, "f : Nat.(\n  g : Nat\n)\n"),
+    (LateCheck::TypeHead, "T(A) : Nat\n"),
+    (LateCheck::TypeHead, "T : Nat -> Nat\n"),
+    (LateCheck::TypeHead, "T : Nat where Eq(a)\n"),
+    (LateCheck::TypeHead, "T : [A, *]\n"),
+    (LateCheck::TypeHead, "T = where Eq(a)\n"),
+    (LateCheck::MethodBlockLine, "T : Nat.(\n  import a\n)\n"),
+    (LateCheck::MethodBlockLine, "T : Nat.(\n  expect 1\n)\n"),
+    (LateCheck::Literal, "f(x) -> \"\\q\"\n"),
+    (LateCheck::Literal, "f(x) -> '\\u{110000}'\n"),
+    (LateCheck::Literal, "f(x) -> 1.5e99999\n"),
+];
+
+fn first_error(source: &str) -> Option<super::ErrorDetails> {
+    let errors = super::parse(source).err()?;
+    errors
+        .into_iter()
+        .next()
+        .map(super::SyntaxError::into_inner)
+}
+
+#[test]
+fn late_checks_are_the_listed_sixteen() {
+    let names: Vec<String> = LateCheck::ALL
+        .iter()
+        .map(|check| format!("{check:?}"))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "PatternAsValue",
+            "ValueAsPattern",
+            "UselessRange",
+            "ArmsWithoutIs",
+            "LineAsMember",
+            "TestOfTest",
+            "OneMemberTuple",
+            "DiscardedValue",
+            "UngroupedAlternative",
+            "TryOnRightSide",
+            "ReturnInsideExpression",
+            "ClauseHead",
+            "SignatureHead",
+            "TypeHead",
+            "MethodBlockLine",
+            "Literal",
+        ],
+        "{INVARIANT}"
+    );
+}
+
+#[test]
+fn each_late_check_rejects_what_the_grammar_reads() {
+    let grammar = Grammar::read(GRAMMAR);
+    for check in LateCheck::ALL {
+        assert!(
+            LATE.iter().any(|(sampled, _)| sampled == check),
+            "{check:?} has a program"
+        );
+    }
+    for &(check, source) in LATE {
+        let tokens = lex::lex(source).expect("a small source");
+        assert!(grammar.reads(&tokens).is_ok(), "the grammar reads {source}");
+        let error = first_error(source).unwrap_or_else(|| panic!("{source} is rejected"));
+        assert_eq!(error.late, Some(check), "{source}: {}", error.message);
+    }
+}
+
+/// Where the written grammar reads a program that is rejected, the error is
+/// one of the listed checks.
+#[test]
+fn only_late_checks_reject_what_the_grammar_reads() {
+    let grammar = Grammar::read(GRAMMAR);
+    let programs = repository_programs()
+        .into_iter()
+        .map(|file| file.source)
+        .chain(REJECTED.iter().map(|&source| source.to_owned()));
+    for source in programs {
+        let Some(error) = first_error(&source) else {
+            continue;
+        };
+        let tokens = lex::lex(&source).expect("a small source");
+        assert!(
+            grammar.reads(&tokens).is_err() || error.late.is_some(),
+            "{}: {source}",
+            error.message
+        );
+    }
+}
+
+const TREE_SITTER: &str = include_str!("../../../editors/tree-sitter-faun/src/grammar.json");
+
+/// The grammar's spellings between quotes, each once, without the quotes.
+fn spellings() -> Vec<&'static str> {
+    let mut spellings: Vec<&str> = words(GRAMMAR)
+        .into_iter()
+        .filter_map(|word| word.strip_prefix('"')?.strip_suffix('"'))
+        .collect();
+    spellings.sort_unstable();
+    spellings.dedup();
+    spellings
+}
+
+#[test]
+fn keywords_are_the_listed_ten() {
+    let keywords: Vec<&str> = spellings()
+        .into_iter()
+        .filter(|spelling| spelling.starts_with(|c: char| c.is_ascii_lowercase()))
+        .collect();
+    assert_eq!(
+        keywords,
+        [
+            "else", "expect", "export", "if", "import", "is", "package", "return", "then", "where"
+        ],
+        "{INVARIANT}"
+    );
+    for keyword in keywords {
+        let kind = lex::lex(keyword).expect("a small source")[0].kind;
+        assert_ne!(
+            kind,
+            Kind::Ident,
+            "the lexer reads `{keyword}` as a keyword"
+        );
+    }
+}
+
+#[test]
+fn operators_and_their_levels_are_counted() {
+    let spellings = spellings();
+    let punctuation = spellings
+        .iter()
+        .filter(|spelling| !spelling.starts_with(|c: char| c.is_ascii_lowercase() || c == '_'));
+    assert_eq!(punctuation.count(), 33, "{INVARIANT}");
+    let mut levels: Vec<u8> = spellings
+        .iter()
+        .filter_map(|spelling| super::grammar::precedence(terminal(&format!("\"{spelling}\""))))
+        .collect();
+    assert_eq!(levels.len(), 17, "infix operators: {INVARIANT}");
+    levels.sort_unstable();
+    levels.dedup();
+    assert_eq!(levels.len(), 7, "precedence levels: {INVARIANT}");
+}
+
+/// A rule ends with `;`, and an alternative is a rule or a `|` at any depth.
+/// The grammar may shrink without a word, but it grows only on purpose.
+#[test]
+fn grammar_is_no_larger_than_pinned() {
+    let words = words(GRAMMAR);
+    let count = |word: &str| words.iter().filter(|&&found| found == word).count();
+    let productions = count(";");
+    let alternatives = productions + count("|");
+    assert!(productions <= 59, "{productions} productions: {INVARIANT}");
+    assert!(
+        alternatives <= 137,
+        "{alternatives} alternatives: {INVARIANT}"
+    );
+}
+
+/// Lines of `grammar.json` between the line `"key": open` and the next line
+/// at that depth.
+fn tree_sitter_section(key: &str) -> impl Iterator<Item = &'static str> {
+    TREE_SITTER
+        .lines()
+        .skip_while(move |line| !line.starts_with(&format!("  \"{key}\": ")))
+        .skip(1)
+        .take_while(|line| line.starts_with("   "))
+}
+
+#[test]
+fn tree_sitter_declares_one_conflict() {
+    let conflicts = tree_sitter_section("conflicts").filter(|line| *line == "    [");
+    assert_eq!(conflicts.count(), 1, "{INVARIANT}");
+    let rules = tree_sitter_section("rules")
+        .filter(|line| line.starts_with("    \"") && line.ends_with(": {"))
+        .count();
+    assert!(rules <= 82, "{rules} tree-sitter rules: {INVARIANT}");
+    assert!(rules > 40, "the rules of `grammar.json` are found");
+}
+
+/// Commas, operators and words stand between operands everywhere, so the
+/// lexer can read a `(`, `-` or `*` by whether an operand ends before it.
+#[test]
+fn operands_stand_side_by_side_only_in_an_import() {
+    let grammar = Grammar::read(GRAMMAR);
+    let begins_operand = |kind: Kind| {
+        super::grammar::can_begin_expr(kind)
+            && !matches!(kind, Kind::Minus | Kind::Bang | Kind::EqEq | Kind::KwIf)
+    };
+    let mut pairs = Vec::new();
+    for (body, &follow) in grammar.rules.iter().zip(&grammar.follow) {
+        grammar.visit(body, follow, &mut |node, after| {
+            let Node::Token(terminal) = node else {
+                return;
+            };
+            let ends = grammar.terminals[*terminal];
+            if !ends.can_end_line() {
+                return;
+            }
+            for (next, &begins) in grammar.terminals.iter().enumerate() {
+                if after.has(Some(next)) && begins_operand(begins) {
+                    pairs.push(format!("{ends:?} {begins:?}"));
+                }
+            }
+        });
+    }
+    pairs.sort_unstable();
+    pairs.dedup();
+    assert_eq!(pairs, ["Ident LBrace"], "{INVARIANT}");
+}
+
+#[test]
+fn indentation_changes_no_token() {
+    for SourceFile { path, source } in repository_programs() {
+        let flush: String = source
+            .lines()
+            .flat_map(|line| [line.trim_start_matches([' ', '\t']), "\n"])
+            .collect();
+        let kinds = |text: &str| -> Vec<Kind> {
+            let tokens = lex::lex(text).expect("a small source");
+            tokens.into_iter().map(|token| token.kind).collect()
+        };
+        assert_eq!(kinds(&source), kinds(&flush), "{path}: {INVARIANT}");
+    }
 }

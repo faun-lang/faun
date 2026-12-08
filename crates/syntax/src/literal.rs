@@ -9,7 +9,7 @@ use std::borrow::Cow;
 use num_bigint::BigUint;
 
 use super::ast::{Numeral, NumeralKind, Span};
-use super::error::{Advised, SyntaxError};
+use super::error::{Advised, LateCheck, SyntaxError};
 use super::lex::{Kind, Token};
 
 /// Decode raw string text, allocating only when it contains an escape.
@@ -44,7 +44,7 @@ pub fn decode_text(text: &str) -> Result<Cow<'_, str>, SyntaxError> {
             },
             Some(other) => return Err(unknown_escape(escape(chars.as_str()), other)),
             None => {
-                return Err(SyntaxError::new(
+                return Err(malformed(
                     escape(""),
                     "this text cannot end with a backslash",
                 ));
@@ -54,8 +54,12 @@ pub fn decode_text(text: &str) -> Result<Cow<'_, str>, SyntaxError> {
     Ok(Cow::Owned(out))
 }
 
+fn malformed(span: Span, message: impl Into<String>) -> SyntaxError {
+    SyntaxError::late(LateCheck::Literal, span, message)
+}
+
 fn unknown_escape(span: Span, escaped: char) -> SyntaxError {
-    SyntaxError::new(span, format!("unknown escape `\\{escaped}`"))
+    malformed(span, format!("unknown escape `\\{escaped}`"))
         .note(r#"the escapes are `\n`, `\r`, `\t`, `\0`, `\\`, `\"`, `\'`, `\$` and `\u{…}`"#)
         .help(r"write `\\` for a backslash")
 }
@@ -68,13 +72,13 @@ enum UnicodeError {
 impl UnicodeError {
     fn at(self, span: Span) -> SyntaxError {
         match self {
-            Self::Malformed => SyntaxError::new(
+            Self::Malformed => malformed(
                 span,
                 r"this `\u` escape needs one to six hexadecimal digits in braces",
             )
             .help(r"write the character's code: `\u{e9}`"),
             Self::NotScalar(code) => {
-                SyntaxError::new(span, format!("`\\u{{{code:x}}}` is not a character"))
+                malformed(span, format!("`\\u{{{code:x}}}` is not a character"))
             }
         }
     }
@@ -110,13 +114,13 @@ fn unicode(chars: &mut std::str::Chars<'_>) -> Result<char, UnicodeError> {
 pub fn magnitude(numeral: Numeral, source: &str) -> Result<BigUint, SyntaxError> {
     let text = numeral.text(source);
     match numeral.kind {
-        NumeralKind::Decimal => Err(SyntaxError::new(
+        NumeralKind::Decimal => Err(malformed(
             numeral.span,
             format!("`{text}` is a decimal, not an integer"),
         )),
         NumeralKind::Number => {
             BigUint::parse_bytes(numeral.digits(source).as_bytes(), numeral.radix(source))
-                .ok_or_else(|| SyntaxError::new(numeral.span, format!("`{text}` is not a numeral")))
+                .ok_or_else(|| malformed(numeral.span, format!("`{text}` is not a numeral")))
         }
         NumeralKind::Character => {
             character(numeral.span, text).map(|value| BigUint::from(u32::from(value)))
@@ -134,7 +138,7 @@ pub fn scalar(numeral: Numeral, source: &str) -> Result<char, SyntaxError> {
 }
 
 fn character(span: Span, text: &str) -> Result<char, SyntaxError> {
-    let not_one = || SyntaxError::new(span, format!("`{text}` is not one character"));
+    let not_one = || malformed(span, format!("`{text}` is not one character"));
     let inner = text
         .strip_prefix('\'')
         .and_then(|text| text.strip_suffix('\''))
@@ -204,7 +208,7 @@ pub fn decimal(numeral: Numeral, source: &str) -> Result<(BigUint, u32), SyntaxE
     let (whole, fraction) = significand.split_once('.').unwrap_or((significand, ""));
     let digits: String = whole.chars().chain(fraction.chars()).collect();
     let digits = BigUint::parse_bytes(digits.as_bytes(), 10)
-        .ok_or_else(|| SyntaxError::new(numeral.span, format!("`{text}` is not a decimal")))?;
+        .ok_or_else(|| malformed(numeral.span, format!("`{text}` is not a decimal")))?;
     let (negative, magnitude) = exponent.strip_prefix('-').map_or_else(
         || (false, exponent.trim_start_matches('+')),
         |rest| (true, rest),
@@ -219,7 +223,7 @@ pub fn decimal(numeral: Numeral, source: &str) -> Result<(BigUint, u32), SyntaxE
                 start: numeral.span.end - length,
                 end: numeral.span.end,
             };
-            SyntaxError::new(span, format!("this exponent is outside ±{EXPONENT_LIMIT}"))
+            malformed(span, format!("this exponent is outside ±{EXPONENT_LIMIT}"))
                 .note("a float that far from 1 rounds to zero or infinity")
         })?;
     let places = u32::try_from(fraction.len()).expect("a source is below 4 GiB");
