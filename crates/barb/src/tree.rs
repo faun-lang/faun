@@ -38,6 +38,20 @@ fn scalar(program: &Program, ty: TypeId, remaining: usize) -> bool {
     }
 }
 
+/// Whether a reader may return `ty`: a scalar, or a sum of scalars, as a
+/// reader that can fail returns.
+fn read(program: &Program, ty: TypeId) -> bool {
+    let limit = program.types().len();
+    scalar(program, ty, limit)
+        || matches!(type_shape(program, ty), TypeShape::Sum)
+            && program.ctors(ty).iter().all(|ctor| {
+                let fields = program.types_of(ctor.fields).iter();
+                fields
+                    .into_iter()
+                    .all(|&field| scalar(program, field, limit))
+            })
+}
+
 fn tree(program: &Program, ty: TypeId) -> bool {
     let mut recursive = false;
     let valid = program.ctors(ty).iter().all(|ctor| {
@@ -62,7 +76,7 @@ fn candidate(program: &Program, id: FnId) -> Option<(TreeRole, TypeId)> {
             .all(|&ty| scalar(program, ty, program.types().len()))
     {
         Some((TreeRole::Builder, result))
-    } else if scalar(program, result, program.types().len()) {
+    } else if read(program, result) {
         let trees: Vec<_> = params
             .iter()
             .copied()

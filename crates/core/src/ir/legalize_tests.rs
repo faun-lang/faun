@@ -958,6 +958,50 @@ fn builds_tree_carried_unchanged_by_a_loop_in_a_region() {
     }
 }
 
+/// A second holder of a root would release its chunks a second time.
+#[test]
+fn builds_claimed_tree_in_cells() {
+    let (mut source, main) = Program::new("main");
+    let (build_tree, sum) = define_tree(&mut source);
+    source.define(main, |b, _| {
+        let depth = b.constant(Class::Word, 3);
+        let root = b.call_one(build_tree, &[depth]);
+        b.claim(root);
+        let total = b.call_one(sum, &[root]);
+        b.release(root);
+        b.ret(&[total]);
+    });
+    let legalized = legalize(&source, GROWING_HEAP).unwrap();
+    assert!(!builds_in_a_region(&legalized));
+    let evaluation = run(&legalized, main, &[], 64);
+    assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(56_u32)]);
+}
+
+#[test]
+#[should_panic(expected = "a region node has no count, but `made` counts one")]
+fn rejects_release_of_region_node_by_its_constructor() {
+    let (mut source, main) = Program::new("main");
+    let build_tree = source.declare("made", &[Class::Word], &[Class::Cell]);
+    let sum = source.declare("sum", &[Class::Cell], &[Class::Word]);
+    source.define(build_tree, |b, args| {
+        let one = b.constant(Class::Word, 1);
+        let less = b.binary(Binary::Sub, args[0], one);
+        let left = b.call_one(build_tree, &[less]);
+        b.release(left);
+        let node = b.shape(&[Class::Cell]);
+        let tree = b.cell(1, node, &[left]);
+        b.ret(&[tree]);
+    });
+    define_sum(&mut source, sum);
+    source.define(main, |b, _| {
+        let depth = b.constant(Class::Word, 3);
+        let root = b.call_one(build_tree, &[depth]);
+        let total = b.call_one(sum, &[root]);
+        b.ret(&[total]);
+    });
+    let _ = legalize(&source, GROWING_HEAP);
+}
+
 /// A tree a region constructor builds may hold objects laid out before the
 /// program runs: each read where it lies, its fields where any object's
 /// are, and freed with nothing when the region is.

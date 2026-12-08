@@ -1,0 +1,58 @@
+# `n` sums of digits, negations and groups, each evaluated as it is parsed,
+# with no tree built. One text in eight ends inside a group.
+package {}
+
+import std.host {Host}
+
+Problem = [Stopped]
+
+Parsed = Result((U32, List(U8)), Problem)
+
+sum : List(U8) -> Parsed
+sum(text) -> (
+  (first, rest) = factor(text)?
+  more(first, rest)
+)
+
+more : (U32, List(U8)) -> Parsed
+more(left, ['+', *rest]) -> (
+  (right, rest) = factor(rest)?
+  more(left + right, rest)
+)
+more(left, rest) -> Ok((left, rest))
+
+factor : List(U8) -> Parsed
+factor(['-', *rest]) -> (
+  (inner, rest) = factor(rest)?
+  Ok((100 - inner, rest))
+)
+factor(['(', *rest]) -> sum(rest)? is (
+  (inner, [')', *rest]) then Ok((inner, rest))
+  _ then Err(Stopped)
+)
+factor([digit, *rest]) if digit.is_digit() then Ok((U32.of_u8(digit - '0'), rest))
+factor(_) -> Err(Stopped)
+
+# The text `seed` picks: `d+-(d+d)+d`, cut short where `seed` divides by 8.
+written : U32 -> List(U8)
+written(seed) -> (
+  text = [digit(seed), '+', '-', '(', digit(seed >> 3), '+', digit(seed >> 6), ')', '+', digit(seed >> 9)]
+  if seed % 8 == 0 then text.take(6) else text
+)
+
+digit : U32 -> U8
+digit(seed) -> '0' + U8.wrap(seed % 10)
+
+worth : U32 -> U32
+worth(seed) -> sum(written(seed)) is (
+  Ok((value, [])) then value
+  _ then 1
+)
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  total = List.range(n).fold(0, |total, at| (total + worth(U32.wrap(at) * 2654435761)) % 65521)
+  host.println!("${total}")
+  host.exit!(0)
+)
