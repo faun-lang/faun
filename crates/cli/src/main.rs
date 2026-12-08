@@ -7,6 +7,7 @@
 
 mod args;
 mod bundle;
+mod emit;
 mod fetch;
 
 use std::fs;
@@ -14,10 +15,9 @@ use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, ExitCode};
 
-use args::{Color, Command, Invocation, OnWarnings, Reports, Stage};
+use args::{Color, Command, Invocation, OnWarnings, Reports};
 use faun_aarch64_macos::Aarch64Macos;
 use faun_armv6m_mkr1010::Armv6mMkr1010;
-use faun_core::ir::Residue;
 use faun_core::targets::{Favour, SymbolTable, Target};
 use faun_frontend::diagnostic::Diagnostic;
 use faun_frontend::packages::{DependencyScope, Packages};
@@ -109,7 +109,8 @@ fn run_command(command: Command, reports: Reports) -> Result<ExitCode, Diagnosti
             target,
             stage,
             source,
-        } => emit(stage, &source, target).map(|()| ExitCode::SUCCESS),
+            view,
+        } => emit::emit(stage, &source, target, &view).map(|()| ExitCode::SUCCESS),
         Command::Bundle {
             target,
             source,
@@ -420,47 +421,6 @@ fn execute<T>(
     });
     fs::remove_dir_all(&directory).map_err(|error| file_error("remove", &directory, &error))?;
     outcome
-}
-
-fn emit(stage: Stage, source: &Path, target: &dyn Target) -> Result<(), Diagnostic> {
-    let barb = faun_frontend::lower_to_barb_using(
-        source,
-        &faun_driver::platform(target),
-        &resolve_packages(source)?,
-    )?
-    .output;
-    let barb = faun_driver::optimize(barb, target);
-    let machine = || faun_driver::lower_to_machine_ir(&barb, target);
-    let text = match stage {
-        Stage::Barb => barb.render(),
-        Stage::Machine => machine()?.render(),
-        Stage::Claims => faun_core::ir::elide_claims(
-            &faun_core::ir::place_claims(&machine()?, target.word(), target.heap()),
-            target.word(),
-        )
-        .render(),
-        Stage::Target => target.render(&target.prepare(&machine()?).map_err(Diagnostic::new)?),
-        Stage::Residue => residue(&barb, target)?,
-    };
-    print!("{text}");
-    Ok(())
-}
-
-/// A table of what each machine IR pass left behind: a row for each pass,
-/// a column for each kind.
-fn residue(barb: &barb::Optimized, target: &dyn Target) -> Result<String, Diagnostic> {
-    use std::fmt::Write as _;
-
-    let mut table = format!("pass\t{}\n", Residue::NAMES.join("\t"));
-    let mut row = |pass: &'static str, program: &faun_core::ir::Program| {
-        let counts = Residue::of(program).counts().map(|count| count.to_string());
-        let _ = writeln!(table, "{pass}\t{}", counts.join("\t"));
-    };
-    let machine = faun_driver::lower_to_machine_ir_watched(barb, target, &mut row)?;
-    target
-        .prepare_watched(&machine, &mut row)
-        .map_err(Diagnostic::new)?;
-    Ok(table)
 }
 
 fn resolve_packages(source: &Path) -> Result<Packages, Diagnostic> {

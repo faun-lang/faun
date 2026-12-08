@@ -82,12 +82,6 @@ pub trait Target: fmt::Debug {
         write_image(output, "", image, false)
     }
 
-    /// Render the prepared machine IR if the target has no readable image
-    /// format.
-    fn render(&self, program: &Program) -> String {
-        program.render()
-    }
-
     /// Check ABI, logical entry, and representation limits after scalar class
     /// checks.
     ///

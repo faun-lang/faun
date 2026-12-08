@@ -6,9 +6,11 @@ use std::path::{Path, PathBuf};
 use bpaf::{
     Args, Doc, OptionParser, ParseFailure, Parser, choice, construct, long, positional, short,
 };
+use faun_core::ir::Detail;
 use faun_core::targets::{Favour, SymbolTable, Target};
 use faun_frontend::platform::DebugMode;
 
+use crate::emit::{Reach, Shown, View};
 use crate::{NATIVE, TARGETS};
 
 #[derive(Clone, Debug)]
@@ -41,6 +43,7 @@ pub(crate) enum Command {
         target: &'static dyn Target,
         stage: Stage,
         source: PathBuf,
+        view: View,
     },
     Bundle {
         target: &'static dyn Target,
@@ -346,14 +349,61 @@ fn emit() -> impl Parser<Invocation> {
             _ => Err("expected barb, machine, claims, target or residue"),
         });
     let source = positional::<PathBuf>("PATH").help("The source file to compile");
+    let view = view();
     with_color(construct!(Command::Emit {
         target,
+        view,
         stage,
         source,
     }))
     .to_options()
     .descr("Print an intermediate stage of a program")
     .command("emit")
+}
+
+fn view() -> impl Parser<View> {
+    let only = long("only")
+        .help("Print one definition, by name, in place of the whole program")
+        .argument::<String>("NAME")
+        .optional();
+    let reach = switched(
+        "callees",
+        "With `--only`, also print every definition it calls",
+        [Reach::Itself, Reach::Callees],
+    );
+    let detail = switched(
+        "compact",
+        "Write constants where they are read, and leave out conversions that restate a value",
+        [Detail::Full, Detail::Compact],
+    );
+    let after = long("after")
+        .help("Print machine IR as the pass of this name returned it; `faun emit residue` lists the passes")
+        .argument::<String>("PASS")
+        .optional();
+    let shown = switched(
+        "changes",
+        "With `--after`, print the lines the pass removed and added, in place of its result",
+        [Shown::Result, Shown::Changes],
+    );
+    construct!(View {
+        only,
+        reach,
+        detail,
+        after,
+        shown,
+    })
+}
+
+/// A switch that chooses the second of two values where it is given.
+fn switched<T: Copy + 'static>(
+    name: &'static str,
+    help: &'static str,
+    [unset, set]: [T; 2],
+) -> impl Parser<T> {
+    long(name)
+        .help(help)
+        .switch()
+        .map(move |given| if given { set } else { unset })
 }
 
 fn bundle() -> impl Parser<Invocation> {
