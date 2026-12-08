@@ -1255,7 +1255,14 @@ impl<'a, R: Register> Allocator<'a, R> {
             let Some(Location::Register(current)) = self.placement.get(value) else {
                 continue;
             };
-            if !disturbed.contains(current)
+            // A join is no loop: there a register counts only if the value
+            // lives across what overwrites it.
+            let overwritten = if self.loop_heads[layout.block.index()] {
+                disturbed
+            } else {
+                RegSet(disturbed.0 & self.hazards[value.index()].0)
+            };
+            if !overwritten.contains(current)
                 || fixed_reads.contains(&FixedRead {
                     value,
                     register: current,
@@ -1270,7 +1277,8 @@ impl<'a, R: Register> Allocator<'a, R> {
         }
     }
 
-    /// A predecessor that is not yet allocated branches back to the head.
+    /// A predecessor that is not yet allocated branches back to the head, or
+    /// is an arm laid out after a join that is allocated first.
     fn loop_end(&self, predecessors: &[Predecessor]) -> Option<usize> {
         predecessors
             .iter()
@@ -3824,6 +3832,43 @@ mod tests {
             transition.value == VReg::at(0) && liveness.block_at(transition.at).index() == 1
         });
         assert!(!reloaded_in_loop, "{:?}", allocation.transitions);
+    }
+
+    /// A join, block 2, is reached from block 1 and from block 3, laid out
+    /// after it, and passes `v0` to a call that overwrites `B`.
+    fn join_before_its_arm() -> Code<Two> {
+        let mut code = defines_then_reads(0, &[]);
+        code.values = 2;
+        code.blocks = Pool::default();
+        let jump = |target| Terminator::Jump {
+            target: BlockId::at(target),
+            args: Range::EMPTY,
+        };
+        append(&mut code, &[], Some(VReg::at(1)));
+        append(&mut code, &[], Some(VReg::at(0)));
+        close(&mut code, 0, branch_on_v1(1, 3));
+        let start = code.order.len();
+        close(&mut code, start, jump(2));
+        append(&mut code, &[VReg::at(0)], None);
+        let id = *code.order.last().expect("the call");
+        code.instructions[id].clobbers = RegSet::of(&[Two::B]);
+        close(&mut code, start, Terminator::Halt);
+        let start = code.order.len();
+        close(&mut code, start, jump(2));
+        code
+    }
+
+    /// The join keeps `v0` where block 1 leaves it, since `v0` does not live
+    /// across the call.
+    #[test]
+    fn join_keeps_a_value_read_by_its_call() {
+        let code = join_before_its_arm();
+        let Recorded {
+            liveness, states, ..
+        } = allocate_recording(&code).unwrap();
+        let left = states.location(&liveness, liveness.blocks[1].terminator, VReg::at(0));
+        let joined = states.location(&liveness, liveness.blocks[2].entry, VReg::at(0));
+        assert_eq!(joined, left);
     }
 
     /// `v0` is defined before a loop and read after it, where two more values
