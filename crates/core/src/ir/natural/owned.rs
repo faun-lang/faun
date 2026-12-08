@@ -140,7 +140,7 @@ pub(super) fn allocator(
     let allocator = Allocator {
         allocate: declare(p, "nat.allocate", &[W], &[A]),
         search: Allocator::search(p, classes, arena.sizes),
-        claim,
+        rover: None,
     };
     Ok(allocator.define(p, arena, classes, found))
 }
