@@ -5,7 +5,9 @@
 //! caller provides. Moves stay symbolic: the later allocated lowering chooses
 //! how a stack-to-stack move expands and its scratch register.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
+
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::{FrameSlot, Register};
 
@@ -297,9 +299,9 @@ impl<R: Register> Planning<R> {
                 origin: CopyId(u32::try_from(at).map_err(|_| PlanError::TooManyCopies)?),
             });
         }
-        let mut reader_counts: HashMap<u64, usize> = HashMap::new();
-        let mut readers: HashMap<u64, Vec<usize>> = HashMap::new();
-        let mut writer: HashMap<u64, usize> = HashMap::new();
+        let mut reader_counts: HashMap<u64, usize> = HashMap::default();
+        let mut readers: HashMap<u64, Vec<usize>> = HashMap::default();
+        let mut writer: HashMap<u64, usize> = HashMap::default();
         for (at, copy) in pending.iter().enumerate() {
             let CopySource::Place(source) = copy.source;
             *reader_counts.entry(key(source)).or_insert(0) += 1;
@@ -421,7 +423,7 @@ fn validate<R: Register>(copies: &[Copy<R>]) -> Result<(), PlanError<R>> {
         }
         return Ok(());
     }
-    let mut written = HashSet::with_capacity(copies.len());
+    let mut written = HashSet::with_capacity_and_hasher(copies.len(), rustc_hash::FxBuildHasher);
     for copy in copies {
         if !written.insert(key(copy.destination)) {
             return Err(PlanError::DuplicateDestination(copy.destination));
