@@ -2,8 +2,10 @@
 //!
 //! A new target of that kind provides a description of itself rather than an
 //! allocator. Enter at [`registers`]. An allocation leaves moves on edges and
-//! operands, and [`parallel_copy`] performs them.
+//! operands: [`parallel_copy`] orders them, and [`lowering`] says where they
+//! go and where each function's frame is open.
 
+pub mod lowering;
 pub mod parallel_copy;
 pub mod registers;
 pub mod selection;
