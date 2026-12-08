@@ -9,7 +9,7 @@ use faun_core::ir::{Program, ValueId, Width};
 
 use faun_regalloc::RegSet;
 use faun_regalloc::registers;
-pub(crate) use faun_regalloc::registers::{BlockId, InstId, Role, Timing, VReg};
+pub(crate) use faun_regalloc::registers::{BlockId, Role, Timing, VReg};
 use faun_regalloc::selection::{self, Immediate, Machine, Selector, owner_of};
 
 /// A digit run overwrites its argument registers, its result register and

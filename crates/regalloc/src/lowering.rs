@@ -7,11 +7,12 @@
 use crate::FunctionId;
 use crate::parallel_copy::{self, Copy as ParallelCopy, CopySource, Move, MovePlan, Place};
 use crate::registers::{
-    Allocation, BlockId, BlockPoints, InstPoints, Liveness, Location, Point, Transition, place,
-    successors,
+    Allocation, BlockId, BlockPoints, InstId, InstPoints, Liveness, Location, Point, Terminator,
+    Transition, VReg, place, successors,
 };
 use crate::selection::{Immediate, Opcode, Selected};
 use crate::{RegSet, Register};
+use barb::index::Range;
 
 /// Selected code with the allocation of its registers.
 #[derive(Debug)]
@@ -21,6 +22,7 @@ pub struct Assigned<'a, X, R: 'static> {
     pub selected: &'a Selected<X, R>,
     pub liveness: &'a Liveness,
     pub allocation: &'a Allocation<R>,
+    pub uses: Uses,
     /// Where a cycle of moves among registers is broken.
     pub copy_scratch: R,
     pub callee_saved: &'static [R],
@@ -140,6 +142,19 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
             }
         }
         Ok(areas)
+    }
+
+    /// Whether `result`, which the last instruction of a block writes, is
+    /// read only by the branch that ends the block.
+    #[must_use]
+    pub fn is_branch_only_result(&self, points: &InstPoints, result: VReg) -> bool {
+        let block = self.selected.blocks[self.liveness.block_at(points.late)];
+        let is_last = self.selected.order[block.instructions.range()]
+            .last()
+            .is_some_and(|&instruction| instruction == points.instruction);
+        let is_condition =
+            matches!(block.terminator, Terminator::Branch { condition, .. } if condition == result);
+        is_last && is_condition && self.uses.reads(result) == 1
     }
 
     /// The moves before an instruction: the transitions at its early point
@@ -333,4 +348,87 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
 
 const fn copy_of<R: Register>(transition: Transition<R>) -> ParallelCopy<R> {
     ParallelCopy::between(place(transition.from), place(transition.to))
+}
+
+/// Where each value is defined and how often it is read.
+///
+/// This is gathered once so that a query about one value does not cost as
+/// much as the whole program.
+#[derive(Debug)]
+pub struct Uses {
+    definitions: Vec<Option<InstId>>,
+    blocks: Vec<Option<BlockId>>,
+    operands: Vec<u32>,
+    branches: Vec<u32>,
+}
+
+impl Uses {
+    #[must_use]
+    pub fn of<X, R>(selected: &Selected<X, R>) -> Self {
+        let mut uses = Self {
+            definitions: vec![None; selected.widths.len()],
+            blocks: vec![None; selected.instructions.len()],
+            operands: vec![0; selected.widths.len()],
+            branches: vec![0; selected.widths.len()],
+        };
+        for (at, instruction) in selected.instructions.iter().enumerate() {
+            if let Some(result) = instruction.result {
+                uses.definitions[result.index()].get_or_insert_with(|| InstId::at(at));
+            }
+        }
+        // Selection rewrites operands by appending new ones, and the old ones
+        // read nothing. Counting them would make a number with one reader look
+        // shared, and would materialize a condition only a branch tests.
+        let mut read = |range: Range| {
+            for &operand in &selected.operands[range.range()] {
+                uses.operands[operand.index()] += 1;
+            }
+        };
+        for (id, block) in selected.blocks.iter_enumerated() {
+            for &instruction in &selected.order[block.instructions.range()] {
+                uses.blocks[instruction.index()].get_or_insert(id);
+                read(selected.instructions[instruction].operands);
+            }
+            match block.terminator {
+                Terminator::Jump { args, .. } => read(args),
+                Terminator::Branch {
+                    condition,
+                    then_args,
+                    else_args,
+                    ..
+                } => {
+                    uses.branches[condition.index()] += 1;
+                    read(then_args);
+                    read(else_args);
+                }
+                Terminator::Return { values, .. } => read(values),
+                Terminator::Halt => {}
+            }
+        }
+        uses
+    }
+
+    /// The instruction that writes `value`, where one does.
+    #[must_use]
+    pub fn definition(&self, value: VReg) -> Option<InstId> {
+        self.definitions[value.index()]
+    }
+
+    /// The block `instruction` is in, where it is in one.
+    #[must_use]
+    pub fn block_of(&self, instruction: InstId) -> Option<BlockId> {
+        self.blocks[instruction.index()]
+    }
+
+    /// How many operands of instructions, jumps and returns read `value`.
+    #[must_use]
+    pub fn operand_reads(&self, value: VReg) -> u32 {
+        self.operands[value.index()]
+    }
+
+    /// How many operands read `value` and how many branches test it.
+    #[must_use]
+    pub fn reads(&self, value: VReg) -> u32 {
+        self.operands[value.index()] + self.branches[value.index()]
+    }
 }

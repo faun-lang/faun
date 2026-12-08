@@ -14,14 +14,13 @@ use crate::machine::{
     logical_immediate,
 };
 use crate::machine::{IndexScale, SelectOp, ZeroTest};
-use crate::select::{Arm64, BlockId, Extra, Immediate, InstId, Opcode, Selected, Terminator, VReg};
+use crate::select::{Arm64, BlockId, Extra, Immediate, Opcode, Selected, Terminator, VReg};
 use barb::float::Format;
-use barb::index::Range;
 use faun_core::ir::{Direction, Offset, Width};
 use faun_core::targets::Favour;
 use faun_regalloc::FrameSlot;
 use faun_regalloc::FunctionId;
-use faun_regalloc::lowering::{Assigned, Side};
+use faun_regalloc::lowering::{Assigned, Side, Uses};
 use faun_regalloc::parallel_copy::{CopySource, Move as CopyMove, MovePlan, Place};
 use faun_regalloc::registers::SpillSlot;
 use faun_regalloc::selection::Machine as _;
@@ -109,55 +108,6 @@ struct Frame {
     incoming: u32,
 }
 
-struct Uses {
-    definitions: Vec<Option<InstId>>,
-    operands: Vec<u32>,
-}
-
-impl Uses {
-    fn new(selected: &Selected) -> Self {
-        let mut uses = Self {
-            definitions: vec![None; selected.widths.len()],
-            operands: vec![0; selected.widths.len()],
-        };
-        for (at, instruction) in selected.instructions.iter().enumerate() {
-            if let Some(result) = instruction.result {
-                uses.definitions[result.index()].get_or_insert_with(|| InstId::at(at));
-            }
-        }
-        let mut conditions = Vec::new();
-        let mut read = |range: Range| {
-            for &operand in &selected.operands[range.range()] {
-                uses.operands[operand.index()] += 1;
-            }
-        };
-        for block in &selected.blocks {
-            for &instruction in &selected.order[block.instructions.range()] {
-                read(selected.instructions[instruction].operands);
-            }
-            match block.terminator {
-                Terminator::Jump { args, .. } => read(args),
-                Terminator::Branch {
-                    condition,
-                    then_args,
-                    else_args,
-                    ..
-                } => {
-                    read(then_args);
-                    read(else_args);
-                    conditions.push(condition);
-                }
-                Terminator::Return { values, .. } => read(values),
-                Terminator::Halt => {}
-            }
-        }
-        for condition in conditions {
-            uses.operands[condition.index()] += 1;
-        }
-        uses
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 struct ExtractedBit {
     length: usize,
@@ -174,7 +124,6 @@ struct Lowering<'a> {
     asm: Builder,
     block_labels: Vec<Label>,
     function_labels: Vec<Option<Label>>,
-    uses: Uses,
     /// This is indexed by value. A folded constant is never written, because
     /// its only reader takes it into its own instruction.
     folded: Vec<bool>,
@@ -206,7 +155,6 @@ impl<'a> Lowering<'a> {
         for function in &selected.functions {
             function_labels[function.source.index()] = Some(block_labels[function.entry.index()]);
         }
-        let uses = Uses::new(selected);
         Self {
             selected,
             liveness,
@@ -216,6 +164,7 @@ impl<'a> Lowering<'a> {
                 selected,
                 liveness,
                 allocation,
+                uses: Uses::of(selected),
                 copy_scratch: COPY,
                 callee_saved: &CALLEE_SAVED,
             },
@@ -223,7 +172,6 @@ impl<'a> Lowering<'a> {
             block_labels,
             function_labels,
             folded: Vec::new(),
-            uses,
             pending_comparison: None,
             extracted_bit: None,
             saved: Vec::new(),
@@ -502,7 +450,7 @@ impl<'a> Lowering<'a> {
                     _ => None,
                 };
                 if let Some(value) = candidate
-                    && self.uses.operands[value.index()] == 1
+                    && self.code.uses.reads(value) == 1
                 {
                     folded[value.index()] = true;
                 }
@@ -512,7 +460,7 @@ impl<'a> Lowering<'a> {
     }
 
     fn constant(&self, value: VReg) -> Option<u64> {
-        let definition = self.uses.definitions[value.index()]?;
+        let definition = self.code.uses.definition(value)?;
         let inst = self.selected.instructions[definition];
         match (inst.opcode, inst.immediate) {
             (Opcode::Constant, Immediate::Integer(number)) => Some(number),
@@ -596,7 +544,7 @@ impl<'a> Lowering<'a> {
 
     fn significant_bits_within(&self, value: VReg, depth: u8) -> u16 {
         let width = self.selected.widths[value.index()];
-        let Some(definition) = self.uses.definitions[value.index()] else {
+        let Some(definition) = self.code.uses.definition(value) else {
             return width;
         };
         if depth == 0 {
@@ -631,16 +579,6 @@ impl<'a> Lowering<'a> {
             _ => width,
         };
         found.min(width)
-    }
-
-    fn is_branch_only_result(&self, points: &InstPoints, result: VReg) -> bool {
-        let block = self.selected.blocks[self.liveness.block_at(points.late)];
-        let is_last = self.selected.order[block.instructions.range()]
-            .last()
-            .is_some_and(|&instruction| instruction == points.instruction);
-        let is_condition =
-            matches!(block.terminator, Terminator::Branch { condition, .. } if condition == result);
-        is_last && is_condition && self.uses.operands[result.index()] == 1
     }
 
     fn layout_frames(&self) -> Result<Vec<Frame>, String> {
@@ -1052,7 +990,7 @@ impl<'a> Lowering<'a> {
                     }
                 };
                 let value = inst.result.expect("a compared result");
-                if self.is_branch_only_result(points, value) {
+                if self.code.is_branch_only_result(points, value) {
                     self.pending_comparison = Some((value, cond));
                 } else {
                     self.asm.set_if(cond, result()?);
@@ -1820,7 +1758,7 @@ impl<'a> Lowering<'a> {
                             bit,
                         }),
                     ) if length == self.asm.code.insts().len()
-                        && self.uses.operands[value.index()] == 1
+                        && self.code.uses.reads(value) == 1
                         && matches!(
                             self.asm.last(),
                             Some(Inst::LogicImm { dst, .. } | Inst::Bitfield { dst, .. })

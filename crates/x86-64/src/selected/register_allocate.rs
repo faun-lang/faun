@@ -167,7 +167,7 @@ mod tests {
         let (_, allocation) =
             registers::allocate(&code(&selected, FramePointers::Omitted)).unwrap();
         assert_eq!(
-            allocation.operands[selected.instructions[super::super::InstId::at(divide)]
+            allocation.operands[selected.instructions[registers::InstId::at(divide)]
                 .operands
                 .range()],
             [Location::Register(Reg::Rax), Location::Register(Reg::Rcx)]
