@@ -762,3 +762,49 @@ fn every_call_passes_what_its_callee_holds() {
     let optimized = faun_driver::optimize(program, &X86_64Linux);
     assert_eq!(barb::test_support::unheld_call(&optimized, &target), None);
 }
+
+/// A call in code never reached passes nothing, so what its other
+/// arguments are said to hold is not held against its callee: a case of
+/// `T1` never built, whose text printing it escapes, and a list of more
+/// elements than any can have, flattened.
+#[test]
+fn calls_never_reached_pass_nothing() {
+    let never_built = r#"
+        T0 : [A0(Nat), C0(T0, Str)].(
+          to_str : T0 -> Str
+        )
+
+        T1 : [A1(List(Bool)), B1(Str), D1(T1, T1)].(
+          to_str : T1 -> Str
+        )
+
+        main!(host) -> (
+          n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+          built = C0(A0(n), "abc")
+          host.println!("${built}")
+          walked = D1(A1([]), A1(List.range(n).map(|x| False)))
+          host.println!("${walked}")
+          host.exit!(0)
+        )
+    "#;
+    let too_long = r#"
+        main!(host) -> (
+          n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+          l = (n is (
+            140737488355328 then [List.range(n).map(|x| "abc")].flatten()
+            _ then []
+          ))
+          host.println!(l.first().ok_or("none"))
+          host.exit!(0)
+        )
+    "#;
+    for source in [never_built, too_long] {
+        let package = Package::new("unreached", source);
+        let program =
+            faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
+                .unwrap();
+        let target = faun_core::ir::barb_target(&program, &X86_64Linux.routines());
+        let optimized = faun_driver::optimize(program, &X86_64Linux);
+        assert_eq!(barb::test_support::unheld_call(&optimized, &target), None);
+    }
+}
