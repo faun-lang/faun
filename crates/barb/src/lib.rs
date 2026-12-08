@@ -51,6 +51,7 @@ mod packs;
 mod pretty;
 mod program;
 mod ranges;
+mod replaced;
 mod reversed;
 mod rotation;
 mod rules;
@@ -92,6 +93,7 @@ pub use counting::{BitCount, Count, Counts};
 pub use external_bounds::ExternalValueBounds;
 pub use facts::{Facts, Operation, SequenceOperation};
 pub use float_compare::FloatComparison;
+pub use replaced::Replaced;
 pub use rotation::Rotation;
 pub(crate) use split::Counted;
 pub use split::{AS_LENGTH, TOO_LONG};
@@ -202,5 +204,7 @@ mod library_tests;
 mod normalization_tests;
 #[cfg(test)]
 mod optimization_tests;
+#[cfg(test)]
+mod replaced_tests;
 #[cfg(test)]
 mod tests;
