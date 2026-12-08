@@ -1023,6 +1023,17 @@ impl Assembler {
         }
     }
 
+    /// Whether the instruction just written added `addend` into `sum`, so
+    /// the carry says `sum` is below `addend`, as a comparison would.
+    pub(crate) fn is_carry_of_sum(&self, sum: Reg, addend: Reg, bits: u16) -> bool {
+        let len = self.code.insts().len();
+        matches!(
+            self.code.insts().last(),
+            Some(&Inst::Alu { op: Alu::Add, dst, src, bits: width })
+                if dst == sum && src == addend && dst != src && width == bits
+        ) && !self.code.labelled_from(len)
+    }
+
     /// An unsigned word is below its high bit alone when its sign bit is clear.
     ///
     /// The caller checks that the comparison is the only use of the constant.
@@ -1725,5 +1736,20 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// After `add` the carry says whether the sum is below what was added;
+    /// a comparison with anything else, or after a label, is still written.
+    #[test]
+    fn reads_the_carry_of_a_sum_as_a_comparison() {
+        let mut builder = Assembler::default();
+        builder.alu(Alu::Add, Reg::R14, Reg::Rdi, 64);
+        assert!(builder.is_carry_of_sum(Reg::R14, Reg::Rdi, 64));
+        assert!(!builder.is_carry_of_sum(Reg::Rdi, Reg::R14, 64));
+        assert!(!builder.is_carry_of_sum(Reg::R14, Reg::Rsi, 64));
+        assert!(!builder.is_carry_of_sum(Reg::R14, Reg::Rdi, 32));
+        let after = builder.label();
+        builder.bind(after);
+        assert!(!builder.is_carry_of_sum(Reg::R14, Reg::Rdi, 64));
     }
 }
