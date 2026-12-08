@@ -885,6 +885,8 @@ const ROUNDS: usize = 32;
 ///
 /// If the layout does not settle, which is a fault in this target.
 pub(crate) fn lower(program: &Program, machine: Machine) -> Result<Code, String> {
+    // The plan depends on the program alone, so every round shares it.
+    let mut planned = plan_frames(program, machine)?;
     let start = machine.heap_start(program, usize::from(machine.data_start()));
     let mut heap = u16::try_from(start).map_err(|_| too_large(machine, start))?;
     if heap > machine.frames_top() {
@@ -897,8 +899,7 @@ pub(crate) fn lower(program: &Program, machine: Machine) -> Result<Code, String>
     // steps that set it can only remove a call, never add one, so the first
     // round decides this once.
     let mut stack = StackPointer::Set;
-    // The plan depends on the program alone, so every round shares it.
-    let planned = plan_program(program, machine)?;
+    planned.place_code()?;
     for _ in 0..ROUNDS {
         let code = assemble(&planned, heap, stack)?;
         if stack == StackPointer::Set && !code.pushes {
@@ -917,23 +918,24 @@ pub(crate) fn lower(program: &Program, machine: Machine) -> Result<Code, String>
     panic!("the layout did not settle in {ROUNDS} rounds")
 }
 
-/// This does not prove recursion stack depth or image/stack separation.
-pub(crate) fn check_frames(program: &Program, machine: Machine) -> Result<(), String> {
+/// Each called function's frame, planned before any address is known. This
+/// does not prove recursion stack depth or image/stack separation.
+fn plan_frames(program: &Program, machine: Machine) -> Result<Lowering<'_>, String> {
     let mut state = Lowering::new(program, machine, Assembler::new(0));
     state.needs = reads(program);
     for (at, function) in program.functions().iter().enumerate() {
-        let Some(body) = function.body().filter(|_| state.called[at]) else {
-            continue;
-        };
-        state.plan(body).map_err(|error| {
+        let body = function.body().filter(|_| state.called[at]);
+        let plan = body.map(|body| state.plan(body)).transpose();
+        let plan = plan.map_err(|error| {
             format!(
                 "{} function `{}`: {error}",
                 machine.name(),
                 program.name(function.name)
             )
         })?;
+        state.plans.push(plan);
     }
-    Ok(())
+    Ok(state)
 }
 
 /// Where calls cannot recurse, nothing checks the stack at run time, and
@@ -983,43 +985,6 @@ fn too_large(machine: Machine, end: usize) -> String {
         machine.name(),
         machine.image_limit()
     )
-}
-
-fn plan_program(program: &Program, machine: Machine) -> Result<Lowering<'_>, String> {
-    // The data sits at the front of the image and the code after it, so the
-    // code's addresses depend on how much data there is.
-    let blob = machine.origin(program);
-    let origin = u16::try_from(blob).map_err(|_| too_large(machine, blob))?;
-
-    let mut state = Lowering::new(program, machine, Assembler::new(origin));
-    state.starts = (0..program.functions().len())
-        .map(|_| state.asm.label())
-        .collect();
-    if machine.has_streams() {
-        // The simulator's hooks read where their argument stack is, though no
-        // instruction here does.
-        state.asm.read_outside(CSP);
-        state.asm.read_outside(CSP + 1);
-    }
-    state.needs = reads(program);
-    state.plans = program
-        .functions()
-        .iter()
-        .enumerate()
-        .map(|(at, function)| {
-            function
-                .body()
-                .filter(|_| state.called[at])
-                .map(|body| state.plan(body).expect("accepted frame size"))
-        })
-        .collect();
-    state.split = Some(MemorySplit::new(
-        program,
-        machine,
-        &state.frame_sizes(),
-        origin,
-    ));
-    Ok(state)
 }
 
 fn assemble(planned: &Lowering, heap: u16, stack: StackPointer) -> Result<Code, String> {
@@ -1163,6 +1128,31 @@ impl Lowering<'_> {
             .iter()
             .map(|plan| plan.as_ref().map_or(0, |plan| u32::from(plan.frame)))
             .collect()
+    }
+
+    fn place_code(&mut self) -> Result<(), String> {
+        let (program, machine) = (self.program, self.machine);
+        // The data sits at the front of the image and the code after it, so
+        // the code's addresses depend on how much data there is.
+        let blob = machine.origin(program);
+        let origin = u16::try_from(blob).map_err(|_| too_large(machine, blob))?;
+        self.asm = Assembler::new(origin);
+        self.starts = (0..program.functions().len())
+            .map(|_| self.asm.label())
+            .collect();
+        if machine.has_streams() {
+            // The simulator's hooks read where their argument stack is, though
+            // no instruction here does.
+            self.asm.read_outside(CSP);
+            self.asm.read_outside(CSP + 1);
+        }
+        self.split = Some(MemorySplit::new(
+            program,
+            machine,
+            &self.frame_sizes(),
+            origin,
+        ));
+        Ok(())
     }
 
     const fn memory(&self) -> MemorySplit {

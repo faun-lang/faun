@@ -31,7 +31,7 @@ use super::sequence::{self, Growth, Library as SequenceLibrary};
 use super::word_comparisons::{Word, word_values};
 use super::{
     Binary, Builder, Class, DataId, Exit, Offset, Op, Origin, Program, RegionId, ShapeId,
-    Terminator, ValueId, Width, validate,
+    Terminator, ValueId, Width, validate_between_passes,
 };
 
 /// Rebuild a validated program with naturals represented by immutable objects.
@@ -52,12 +52,12 @@ use super::{
 /// exceeding the layout. A fixed width wider than the word is held as words,
 /// which [`crate::ir::split`] makes it before this runs.
 pub fn legalize(source: &Program, config: Config) -> Result<Program, String> {
-    validate(source)?;
+    validate_between_passes(source)?;
     let placed = super::claims::elide(
         &super::claims::place(source, config.word_bits, config.heap),
         config.word_bits,
     );
-    validate(&placed).map_err(|error| format!("after placing claims: {error}"))?;
+    validate_between_passes(&placed).map_err(|error| format!("after placing claims: {error}"))?;
     let source = &placed;
     if !matches!(config.word_bits, 16 | 32 | 64) {
         return Err("natural representation needs a 16, 32, or 64 bit word".into());
@@ -77,7 +77,8 @@ pub fn legalize(source: &Program, config: Config) -> Result<Program, String> {
     let library = natural::append(&mut output, config, needs)?;
     let pass = prepare_pass(source, &mut output, config, library, divisors)?;
     pass.define_bodies(&mut output);
-    validate(&output).map_err(|error| format!("after natural legalization: {error}"))?;
+    validate_between_passes(&output)
+        .map_err(|error| format!("after natural legalization: {error}"))?;
     Ok(output)
 }
 
@@ -744,7 +745,7 @@ mod tests {
             .layout(),
         )
         .unwrap();
-        validate(&p).unwrap();
+        super::super::validate(&p).unwrap();
         p
     }
 
