@@ -10,12 +10,13 @@
 //! A parameter is owned when its function takes a claim to it somewhere:
 //! the caller then hands over a claim, moving its own where the call is the
 //! argument's last use. A parameter nothing consumes is borrowed, so reading
-//! one costs its caller nothing. Owning is decided to a fixed point, since
-//! passing a parameter on to an owned one consumes it.
+//! one costs its caller nothing, except where the function never returns.
+//! Owning is decided to a fixed point, since passing a parameter on to an
+//! owned one consumes it.
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::{Class, FunctionId, Op, Program, RegionId, ValueId};
+use super::{Class, Function, FunctionId, Op, Program, RegionId, Returns, ValueId};
 
 /// Whether a value's class carries a reference count.
 pub(super) const fn managed(class: Class) -> bool {
@@ -108,7 +109,7 @@ pub(super) fn owned_parameters(source: &Program) -> Vec<Vec<bool>> {
     let mut owned: Vec<Vec<bool>> = source
         .functions()
         .iter()
-        .map(|function| vec![false; function.params.len()])
+        .map(|function| owned_at_first(source, function))
         .collect();
     let wanted = super::reuse::wanted(source);
     loop {
@@ -142,6 +143,17 @@ pub(super) fn owned_parameters(source: &Program) -> Vec<Vec<bool>> {
             return owned;
         }
     }
+}
+
+/// A function that never returns owns every managed parameter: its
+/// caller's release after the call would never run.
+fn owned_at_first(source: &Program, function: &Function) -> Vec<bool> {
+    let never = function.body().is_some() && matches!(function.returns, Returns::Never);
+    let params = source.signature(function.params);
+    params
+        .iter()
+        .map(|&class| never && managed(class))
+        .collect()
 }
 
 /// Values that need no claim of their own.
