@@ -205,8 +205,8 @@ const SIZES: &[(&str, [usize; 3])] = &[
     // One runtime call, full-result comparison, startup and image headers:
     // these detect reintroduced value-counting regions above the targets.
     ("runtime Mul", [164, 209, 142]),
-    ("runtime Div", [196, 247, 150]),
-    ("runtime Mod", [194, 245, 148]),
+    ("runtime Div", [194, 247, 150]),
+    ("runtime Mod", [192, 245, 148]),
 ];
 
 /// The `crates` directory, found from whichever crate includes this file:

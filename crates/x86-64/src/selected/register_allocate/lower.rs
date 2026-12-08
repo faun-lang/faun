@@ -15,10 +15,10 @@ use crate::selected::{
 };
 use crate::{Operation, Options, ProgramUses, System};
 use faun_core::ir::{Direction, Offset, Width};
-use faun_regalloc::FunctionId;
 use faun_regalloc::lowering::{Assigned, Side, Uses};
 use faun_regalloc::registers::SpillSlot;
 use faun_regalloc::selection::Machine as _;
+use faun_regalloc::{FrameOrder, FunctionId};
 
 pub(super) const COPY_SCRATCH: Reg = Reg::R11;
 
@@ -110,11 +110,13 @@ struct Lowering<'a> {
 }
 
 /// The outgoing call area starts at rsp, followed by allocator spill slots
-/// and saved registers. Incoming values lie above this frame and the return
-/// address. No call area overlaps a live spill or its caller's incoming area.
+/// and saved registers in their order. Incoming values lie above this frame
+/// and the return address. No call area overlaps a live spill or its
+/// caller's incoming area.
 #[derive(Clone, Copy, Default)]
 struct Frame {
     outgoing: u32,
+    order: FrameOrder,
     words: u32,
     incoming: u32,
 }
@@ -382,13 +384,12 @@ impl<'a> Lowering<'a> {
     /// a separate area in each activation.
     fn layout_frames(&self) -> Result<Vec<Frame>, String> {
         let areas = self.code.call_areas()?;
+        let orders = self.code.frame_orders(&self.saved);
         areas
             .iter()
-            .enumerate()
-            .map(|(owner, area)| {
-                let words = u64::from(area.outgoing)
-                    + u64::from(self.allocation.spill_slots[owner])
-                    + u64::try_from(self.saved[owner].len()).expect("a few registers");
+            .zip(orders)
+            .map(|(area, order)| {
+                let words = u64::from(area.outgoing) + u64::from(order.words());
                 // The return address and a chained frame pointer sit above
                 // the local frame. The incoming area must fit too, not just
                 // the sub rsp immediate.
@@ -399,6 +400,7 @@ impl<'a> Lowering<'a> {
                 }
                 Ok(Frame {
                     outgoing: area.outgoing,
+                    order,
                     words: u32::try_from(words).expect("a checked frame"),
                     incoming: area.incoming,
                 })
@@ -420,7 +422,8 @@ impl<'a> Lowering<'a> {
     }
 
     fn local_slot(&self, owner: FunctionId, slot: FrameSlot) -> FrameSlot {
-        FrameSlot::at(self.frames[owner.index()].outgoing + slot.number())
+        let frame = self.frames[owner.index()];
+        FrameSlot::at(frame.outgoing + frame.order.slot(slot))
     }
 
     fn close_frame(&mut self, owner: FunctionId) {
@@ -440,27 +443,18 @@ impl<'a> Lowering<'a> {
     }
 
     fn keep_for_caller(&mut self, owner: FunctionId, keeping: Keeping) {
-        let first = self.spill_slots(owner);
+        let frame = self.frames[owner.index()];
         let saved = self.saved.get(owner.index()).cloned().unwrap_or_default();
-        for (at, reg) in (first..).zip(saved) {
+        for (at, reg) in (0..).zip(saved) {
+            let slot = FrameSlot::at(frame.outgoing + frame.order.saved(at));
             match keeping {
-                Keeping::Save => {
-                    self.out
-                        .asm
-                        .store_slot(reg, self.local_slot(owner, FrameSlot::at(at)));
-                }
+                Keeping::Save => self.out.asm.store_slot(reg, slot),
                 Keeping::Restore => {
-                    self.out
-                        .asm
-                        .load_slot(reg, self.local_slot(owner, FrameSlot::at(at)));
+                    self.out.asm.load_slot(reg, slot);
                     self.out.forget(reg);
                 }
             }
         }
-    }
-
-    fn spill_slots(&self, owner: FunctionId) -> u32 {
-        self.allocation.spill_slots[owner.index()]
     }
 
     fn emit_stores(&mut self, point: Point) {
