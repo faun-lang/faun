@@ -221,7 +221,8 @@ enum Bracket {
     Joined,
 }
 
-/// Whether the line being read has an `if` whose `else` is not yet written.
+/// Whether the line being read has an `if` with neither an `else` nor a
+/// `return` after it yet.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Choice {
     Unfinished,
@@ -304,7 +305,7 @@ impl Lexer<'_> {
                     self.plain(kind, start);
                     match kind {
                         Kind::KwIf => self.set_choice(Choice::Unfinished),
-                        Kind::KwElse => self.set_choice(Choice::Finished),
+                        Kind::KwElse | Kind::KwReturn => self.set_choice(Choice::Finished),
                         _ => {}
                     }
                 }
@@ -443,7 +444,7 @@ impl Lexer<'_> {
     /// A line beginning `if` continues the line before where items are
     /// written, as a guard, and where that line has an `if` with no `else`
     /// yet, as its next condition. So the parser never looks past a line end
-    /// to find a choice's next condition.
+    /// to find a choice's next condition. An `if … return …` line is whole.
     fn is_line_end_before(&self, kind: Kind) -> bool {
         let bracket = self.brackets.last().copied();
         let items = bracket.is_none_or(|bracket| bracket == Bracket::Items);
@@ -872,7 +873,7 @@ mod tests {
         let cases = [
             ("f(n)\nif a then b\nif c then d", 0),
             ("(x = if a then b\nif c then d\nelse e\nx)", 1),
-            ("(if a return b\nif c return d\ne)", 1),
+            ("(if a return b\nif c return d\ne)", 2),
             ("(p if a then b\nif c then d\nq then e)", 1),
             ("(if a then b else c\nif d return e\nf)", 2),
             ("(x = a\nif c return d\nx)", 2),

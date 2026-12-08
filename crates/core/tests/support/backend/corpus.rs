@@ -483,8 +483,10 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
            step = x is (
              0 return 9
              1 return picked(xs)
-             n if n > 2 return n
-             n then n
+             n then (
+               if n > 2 return n
+               n
+             )
            )
            x is (
              2 return step * 10

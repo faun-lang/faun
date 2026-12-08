@@ -367,12 +367,11 @@ g(xs) -> (
       (identifier)
       (arguments
         (identifier)))
-    (tuple
-      (if_expression
-        (guard
-          (identifier)
-          (return_expression
-            (number)))))))
+    (block
+      (if_line
+        (identifier)
+        (return_expression
+          (number))))))
 
 ========================================
 Conditions are written alike for a value, a clause and an arm
@@ -385,12 +384,12 @@ f(x)
 g(x) -> (
   y =
     if a then 1
-    if b return 2
+    if b then 2
     else 3
   if a return 4
   if a then 1
   if b then 2
-  else return 3
+  else 3
 )
 h(x) -> x is (
   A if a then 1
@@ -430,15 +429,14 @@ h(x) -> x is (
             (number))
           (guard
             (identifier)
-            (return_expression
-              (number)))
+            (number))
           (otherwise
             (number))))
+      (if_line
+        (identifier)
+        (return_expression
+          (number)))
       (if_expression
-        (guard
-          (identifier)
-          (return_expression
-            (number)))
         (guard
           (identifier)
           (number))
@@ -446,8 +444,7 @@ h(x) -> x is (
           (identifier)
           (number))
         (otherwise
-          (return_expression
-            (number))))))
+          (number)))))
   (clause
     (call_expression
       (identifier)

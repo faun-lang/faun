@@ -204,9 +204,8 @@ module.exports = grammar({
     ),
 
     // Conditions tried in order, written alike for a value, a clause and an
-    // arm. With no `otherwise`, a clause or an arm continues with the next,
-    // and a block's line with the line below; the compiler rejects a value
-    // without one.
+    // arm. With no `otherwise`, a clause or an arm continues with the next;
+    // the compiler rejects a value without one.
     _choice: $ => prec.right(seq(
       $.guard,
       repeat(seq(optional($._unfinished_choice), $.guard)),
@@ -216,16 +215,11 @@ module.exports = grammar({
     guard: $ => prec.right(seq(
       'if',
       field('condition', $._expression),
-      choice(
-        seq('then', field('value', $._expression)),
-        field('leave', $.return_expression),
-      ),
+      'then',
+      field('value', $._expression),
     )),
 
-    otherwise: $ => prec.right(seq(
-      'else',
-      choice(field('value', $._expression), field('leave', $.return_expression)),
-    )),
+    otherwise: $ => prec.right(seq('else', field('value', $._expression))),
 
     // After a value's name, `=` gives the value: a definition of no
     // parameters.
@@ -328,6 +322,14 @@ module.exports = grammar({
     _statement_line: $ => choice(
       $.binding,
       $.else_line,
+      $.if_line,
+    ),
+
+    // A block's line: leave where the condition holds, else go on.
+    if_line: $ => seq(
+      'if',
+      field('condition', $._expression),
+      field('leave', $.return_expression),
     ),
 
     return_expression: $ => prec.right(seq('return', field('value', $._expression))),

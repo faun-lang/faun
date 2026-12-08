@@ -870,34 +870,16 @@
             }
           },
           {
-            "type": "CHOICE",
-            "members": [
-              {
-                "type": "SEQ",
-                "members": [
-                  {
-                    "type": "STRING",
-                    "value": "then"
-                  },
-                  {
-                    "type": "FIELD",
-                    "name": "value",
-                    "content": {
-                      "type": "SYMBOL",
-                      "name": "_expression"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "FIELD",
-                "name": "leave",
-                "content": {
-                  "type": "SYMBOL",
-                  "name": "return_expression"
-                }
-              }
-            ]
+            "type": "STRING",
+            "value": "then"
+          },
+          {
+            "type": "FIELD",
+            "name": "value",
+            "content": {
+              "type": "SYMBOL",
+              "name": "_expression"
+            }
           }
         ]
       }
@@ -913,25 +895,12 @@
             "value": "else"
           },
           {
-            "type": "CHOICE",
-            "members": [
-              {
-                "type": "FIELD",
-                "name": "value",
-                "content": {
-                  "type": "SYMBOL",
-                  "name": "_expression"
-                }
-              },
-              {
-                "type": "FIELD",
-                "name": "leave",
-                "content": {
-                  "type": "SYMBOL",
-                  "name": "return_expression"
-                }
-              }
-            ]
+            "type": "FIELD",
+            "name": "value",
+            "content": {
+              "type": "SYMBOL",
+              "name": "_expression"
+            }
           }
         ]
       }
@@ -1602,6 +1571,35 @@
         {
           "type": "SYMBOL",
           "name": "else_line"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "if_line"
+        }
+      ]
+    },
+    "if_line": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "if"
+        },
+        {
+          "type": "FIELD",
+          "name": "condition",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_expression"
+          }
+        },
+        {
+          "type": "FIELD",
+          "name": "leave",
+          "content": {
+            "type": "SYMBOL",
+            "name": "return_expression"
+          }
         }
       ]
     },
