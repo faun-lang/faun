@@ -1,10 +1,8 @@
-# Known failure, found by the fuzzer and not yet fixed: x86-64 and wasm32
-# reject the program "after rotating loops: repeat_onto.counted.asked region
-# does not come back but has a terminator"; the 6502 builds it and prints
-# False, as the interpreter does with the schedule skipped. Likely
-# `remainders`, the one late pass x86-64 and wasm32 run and the 6502 does
-# not; the check after rotating loops is the first to see it. Seed 6522.
-# fails: region does not come back but has a terminator
+# A list built only past a length no list may have: Barb's ranges, for
+# code that never runs, left the count's loop no way out, and the length
+# check's other arm stops the program. Lowering took that arm for one that
+# comes back, so x86-64 and wasm32 rejected the program: "region does not
+# come back but has a terminator". Seed 6522.
 package {}
 
 import std.host {Host}

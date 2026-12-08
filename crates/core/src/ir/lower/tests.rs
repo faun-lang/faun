@@ -555,6 +555,25 @@ fn ignores_parameter_reads_after_nonreturning_call() {
     );
 }
 
+/// A match each of whose arms stops the program for a list too long to
+/// build, answering a number: the match answers nowhere, and nothing after
+/// it is written.
+#[test]
+fn answers_nowhere_where_every_arm_is_too_long() {
+    let mut source = barb::Program::default();
+    let nat = declare_natural(&mut source);
+    let choice = declare_tag_choice(&mut source);
+    let too_long = source.declare(barb::TOO_LONG, &[], nat);
+    let main = source.declare_named("main", &[parameter("choice", choice)], nat);
+    source.define(main, |b, args| {
+        b.match_(args[0], choice, |b, _, _| b.call(too_long, &[]))
+    });
+    source.set_entry(main);
+    barb::test_support::validate(&source).unwrap();
+    let machine = lower_built(&source, &Routines::default()).unwrap();
+    crate::ir::validate(&machine).unwrap();
+}
+
 #[test]
 fn preserves_external_parameter_names() {
     let mut source = barb::Program::default();
