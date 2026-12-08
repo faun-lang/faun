@@ -110,6 +110,26 @@ fn reports_stack_overflow_from_globals_or_its_frame() {
     }
 }
 
+/// Frame slots, as written and as preparation leaves them.
+#[test]
+fn runs_frame_programs() {
+    for (name, program, status) in faun_core::programs::frames::all() {
+        let prepared = TARGET
+            .prepare(&program)
+            .expect("a program with frame slots");
+        for program in [program, prepared] {
+            let expected = (i32::from(status), String::new());
+            assert_eq!(shared::execute(&program), expected, "{name}");
+        }
+    }
+}
+
+#[test]
+fn reports_stack_overflow_with_frame_slots() {
+    let program = faun_core::programs::frames::recurses_without_end();
+    assert_eq!(shared::execute(&program).0, 3);
+}
+
 #[test]
 fn accepts_wide_and_narrow_programs() {
     assert!(TARGET.accepts(&wide(70_000)).is_ok());

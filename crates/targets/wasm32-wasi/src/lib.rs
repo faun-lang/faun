@@ -82,6 +82,9 @@ struct Code {
     data: Vec<Segment>,
     /// Where the globals end, which the segments need not reach.
     memory_end: u32,
+    /// Where the stack of frame slots begins, below which it grows, where
+    /// a body has slots.
+    stack_top: Option<u32>,
     /// The WASI functions the module calls, in index order.
     imports: Vec<&'static str>,
     has_memory: bool,

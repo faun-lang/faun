@@ -17,7 +17,7 @@ use crate::{Operation, Options, ProgramUses, System};
 use faun_core::ir::{Direction, Offset, Width};
 use faun_regalloc::lowering::{Assigned, Side, Uses};
 use faun_regalloc::registers::SpillSlot;
-use faun_regalloc::selection::Machine as _;
+use faun_regalloc::selection::{Lends, Machine as _};
 use faun_regalloc::{FrameOrder, FunctionId};
 
 pub(super) const COPY_SCRATCH: Reg = Reg::R11;
@@ -115,15 +115,19 @@ struct Lowering<'a> {
     saved: Vec<Vec<Reg>>,
     frames: Vec<Frame>,
     opened: Vec<bool>,
+    /// Whether the last call emitted passes the address of a local, so that
+    /// it stays a call.
+    lends_frame: bool,
 }
 
-/// The outgoing call area starts at rsp, followed by allocator spill slots
-/// and saved registers in their order. Incoming values lie above this frame
-/// and the return address. No call area overlaps a live spill or its
-/// caller's incoming area.
+/// The outgoing call area starts at rsp, followed by the locals, then
+/// allocator spill slots and saved registers in their order. Incoming values
+/// lie above this frame and the return address. No call area overlaps a
+/// live spill or its caller's incoming area.
 #[derive(Clone, Copy, Default)]
 struct Frame {
     outgoing: u32,
+    locals: u32,
     order: FrameOrder,
     words: u32,
     incoming: u32,
@@ -162,6 +166,7 @@ impl<'a> Lowering<'a> {
             saved: Vec::new(),
             opened: Vec::new(),
             frames: Vec::new(),
+            lends_frame: false,
         }
     }
 
@@ -405,11 +410,14 @@ impl<'a> Lowering<'a> {
     fn layout_frames(&self) -> Result<Vec<Frame>, String> {
         let areas = self.code.call_areas()?;
         let orders = self.code.frame_orders(&self.saved);
+        let locals = self.code.locals();
         areas
             .iter()
             .zip(orders)
-            .map(|(area, order)| {
-                let words = u64::from(area.outgoing) + u64::from(order.words());
+            .zip(locals)
+            .map(|((area, order), locals)| {
+                let locals = locals.div_ceil(8);
+                let words = u64::from(area.outgoing) + u64::from(locals) + u64::from(order.words());
                 // The return address and a chained frame pointer sit above
                 // the local frame. The incoming area must fit too, not just
                 // the sub rsp immediate.
@@ -420,6 +428,7 @@ impl<'a> Lowering<'a> {
                 }
                 Ok(Frame {
                     outgoing: area.outgoing,
+                    locals,
                     order,
                     words: u32::try_from(words).expect("a checked frame"),
                     incoming: area.incoming,
@@ -435,6 +444,9 @@ impl<'a> Lowering<'a> {
     /// A jump leaves the caller's caller's frame where the target expects its
     /// caller's, so the target must read no arguments from it.
     fn can_tail_call(&self, label: Label) -> bool {
+        if self.lends_frame {
+            return false;
+        }
         self.function_labels
             .iter()
             .position(|&start| start == Some(label))
@@ -443,7 +455,7 @@ impl<'a> Lowering<'a> {
 
     fn local_slot(&self, owner: FunctionId, slot: FrameSlot) -> FrameSlot {
         let frame = self.frames[owner.index()];
-        FrameSlot::at(frame.outgoing + frame.order.slot(slot))
+        FrameSlot::at(frame.outgoing + frame.locals + frame.order.slot(slot))
     }
 
     fn close_frame(&mut self, owner: FunctionId) {
@@ -466,7 +478,7 @@ impl<'a> Lowering<'a> {
         let frame = self.frames[owner.index()];
         let saved = self.saved.get(owner.index()).cloned().unwrap_or_default();
         for (at, reg) in (0..).zip(saved) {
-            let slot = FrameSlot::at(frame.outgoing + frame.order.saved(at));
+            let slot = FrameSlot::at(frame.outgoing + frame.locals + frame.order.saved(at));
             match keeping {
                 Keeping::Save => self.out.asm.store_slot(reg, slot),
                 Keeping::Restore => {
@@ -586,6 +598,13 @@ impl<'a> Lowering<'a> {
             }
             (Opcode::DataAddress, Immediate::Data(data)) => {
                 self.out.load_data_address(result()?, data);
+            }
+            (Opcode::FrameAddress, Immediate::Integer(offset)) => {
+                let owner = self.code.owner_at(points.late);
+                let frame = self.frames[owner.index()];
+                let plus = u64::from(frame.outgoing) * 8 + offset;
+                let plus = i32::try_from(plus).map_err(|_| "x86 local is out of reach")?;
+                self.out.asm.add3(result()?, Reg::Rsp, None, plus);
             }
             (Opcode::Add, Immediate::Bits(bits)) if bits > 32 => {
                 let source = self.selected.operands[inst.operands.range()][1];
@@ -841,13 +860,14 @@ impl<'a> Lowering<'a> {
                 by,
                 bits,
             ),
-            (Opcode::Call, Immediate::Function(function)) => {
+            (Opcode::Call, Immediate::Function(callee)) => {
                 let target = self
                     .function_labels
-                    .get(function.index())
+                    .get(callee.function.index())
                     .and_then(|label| *label)
-                    .ok_or_else(|| format!("x86 call has no body for {function:?}"))?;
+                    .ok_or_else(|| format!("x86 call has no body for {callee:?}"))?;
                 self.out.asm.call(target);
+                self.lends_frame = callee.lends == Lends::Frame;
                 self.out.forget_all();
             }
             (Opcode::Exit, Immediate::None) => {

@@ -14,8 +14,8 @@ use crate::WORD_BITS;
 use barb::float::{Float, Format, Operation};
 use faun_core::ir::word_rotates::{self as rotates, Rotate};
 use faun_core::ir::{
-    Binary, Class, DataId, Direction, Exit, FunctionId, Offset, Op, Origin, Program, Range,
-    RegionId, Relation, Terminator, ValueId, Width,
+    Binary, Class, DataId, Direction, Exit, FrameLayout, FunctionId, Offset, Op, Origin, Program,
+    Range, RegionId, Relation, Terminator, ValueId, Width,
 };
 use faun_core::platform::WideFloat;
 use faun_core::targets::bytes::{Bytes, len32};
@@ -105,6 +105,16 @@ const I32_LT_U: u8 = 0x49;
 const I32_GE_U: u8 = 0x4F;
 const SELECT: u8 = 0x1B;
 const EMPTY: u8 = 0x40;
+const GLOBAL_GET: u8 = 0x23;
+const GLOBAL_SET: u8 = 0x24;
+/// The global that holds where the stack of frame slots ends.
+const STACK_POINTER: u32 = 0;
+
+/// The bytes of linear memory frame slots may take, below the stack's top.
+/// Only the pages written count, and a frame's slots are far smaller than
+/// what the engine's own stack keeps for a call, so recursion runs out of
+/// that stack first, and this one only where most of a frame is slots.
+const STACK_BYTES: u32 = 1 << 20;
 
 const fn float_opcode(float: Float) -> u8 {
     let binary32 = match float.operation {
@@ -250,7 +260,9 @@ pub(crate) fn lower(program: &Program) -> Code {
         program,
         entry: program.entry(),
         role: FunctionRole::Entry,
+        function: program.entry(),
         frame: Frame::default(),
+        stack: None,
         iovecs: vec![None; plan.iovec_count],
         sleep_scratch,
         arguments,
@@ -296,14 +308,42 @@ pub(crate) fn lower(program: &Program) -> Code {
         state.imports.push("proc_exit");
     }
 
-    let bodies = state.bodies();
+    let globals_end = data_start + state.globals_offset() + len32(program.globals().len());
+    let has_slots = state
+        .plan
+        .functions
+        .iter()
+        .flatten()
+        .any(|frame| frame.slots.is_some());
+    state.stack = has_slots.then(|| Stack {
+        start: globals_end.next_multiple_of(16),
+        deep: len32(state.imports.len()) + len32(state.plan.functions.iter().flatten().count()),
+    });
+    let mut bodies = state.bodies();
+    let memory_end = state.stack.map_or(globals_end, |stack| {
+        bodies.push(Body {
+            params: Vec::new(),
+            returns: Vec::new(),
+            locals: 0,
+            wides: 0,
+            doubles: 0,
+            code: {
+                let mut code = Bytes::default();
+                code.byte(CALL);
+                code.uleb(stack.deep);
+                code.finish()
+            },
+        });
+        stack.start + STACK_BYTES
+    });
 
     Code {
         data: state.segments(data_start),
-        memory_end: data_start + state.globals_offset() + len32(program.globals().len()),
+        memory_end,
+        stack_top: state.stack.map(|_| memory_end),
         // WASI will not run a module that imports anything and exports no
         // memory, even when no import reads memory.
-        has_memory: !state.imports.is_empty(),
+        has_memory: !state.imports.is_empty() || state.stack.is_some(),
         entry: state.entry.index(),
         imports: state.imports,
         bodies,
@@ -499,6 +539,8 @@ fn regions_within(program: &Program, region: RegionId) -> Vec<RegionId> {
 struct Frame {
     /// An index among emitted bodies, which external functions do not occupy.
     index: u32,
+    /// Present where the body has frame slots.
+    slots: Option<Slots>,
     /// How many `i32` locals the body was planned, its parameters among them.
     words: u32,
     /// How many `i64` locals follow them, and how many `f64` locals follow
@@ -507,8 +549,27 @@ struct Frame {
     doubles: u32,
 }
 
+/// A body's frame slots: the `i32` local that holds where they begin, and
+/// how many bytes the stack moves down to make room for them.
+#[derive(Clone, Copy)]
+struct Slots {
+    base: u32,
+    bytes: u32,
+}
+
+/// The region of memory below `start` holds no frame slots. Running out of
+/// it calls `deep`, which calls itself until the engine's stack runs out:
+/// a deep stack ends the program as it does where it holds no slot.
+#[derive(Clone, Copy)]
+struct Stack {
+    start: u32,
+    deep: u32,
+}
+
 struct Plan {
     source: Vec<Source>,
+    /// By function.
+    layouts: Vec<FrameLayout>,
     /// See [`local_types`].
     types: Vec<ValueType>,
     locals: u32,
@@ -524,6 +585,7 @@ impl Plan {
     fn new(program: &Program, bits_read: &[u16]) -> Self {
         let mut plan = Self {
             source: vec![Source::Local(0); program.values_count()],
+            layouts: Vec::new(),
             types: local_types(program, bits_read),
             locals: 0,
             wides: 0,
@@ -535,28 +597,45 @@ impl Plan {
         let mut index = 0;
         for function in program.functions() {
             let frame = function.body().map(|body| {
-                plan.locals = 0;
-                plan.wides = 0;
-                plan.doubles = 0;
-                // Parameters are the first locals, whatever their types.
-                for &param in program.values(program.region(body).params) {
-                    plan.source[param.index()] = Source::Local(plan.locals);
-                    plan.types[param.index()] = ValueType::of(program.class(param));
-                    plan.locals += 1;
-                }
-                plan.plan_ops(program, body);
-                let frame = Frame {
-                    index,
-                    words: plan.locals,
-                    wides: plan.wides,
-                    doubles: plan.doubles,
-                };
+                let frame = plan.plan_body(program, body, index);
                 index += 1;
                 frame
             });
+            if frame.is_none() {
+                plan.layouts.push(FrameLayout::default());
+            }
             plan.functions.push(frame);
         }
         plan
+    }
+
+    fn plan_body(&mut self, program: &Program, body: RegionId, index: u32) -> Frame {
+        self.locals = 0;
+        self.wides = 0;
+        self.doubles = 0;
+        // Parameters are the first locals, whatever their types.
+        for &param in program.values(program.region(body).params) {
+            self.source[param.index()] = Source::Local(self.locals);
+            self.types[param.index()] = ValueType::of(program.class(param));
+            self.locals += 1;
+        }
+        self.plan_ops(program, body);
+        let layout = FrameLayout::of(program, body);
+        let slots = (layout.bytes() > 0).then(|| {
+            self.locals += 1;
+            Slots {
+                base: self.locals - 1,
+                bytes: layout.bytes().next_multiple_of(8),
+            }
+        });
+        self.layouts.push(layout);
+        Frame {
+            index,
+            slots,
+            words: self.locals,
+            wides: self.wides,
+            doubles: self.doubles,
+        }
     }
 
     fn plan_call(&mut self, performed: Option<Performed>) {
@@ -707,7 +786,10 @@ struct Lowering<'a> {
     entry: FunctionId,
     role: FunctionRole,
     /// Of the body being written.
+    function: FunctionId,
     frame: Frame,
+    /// Present where a body has frame slots.
+    stack: Option<Stack>,
     plan: Plan,
     body: Bytes,
     /// Absent where a call's contents were not known.
@@ -802,14 +884,11 @@ impl Lowering<'_> {
                 continue;
             };
             self.role = FunctionRole::at(id, self.entry);
+            self.function = FunctionId::at(id);
             self.frame = self.plan.functions[id].expect("a body has a frame");
             self.result_types = self.types(function.returns.classes());
             self.body = Bytes::default();
-            if self.role == FunctionRole::Entry
-                && let Some(cell) = self.arguments
-            {
-                self.keep_arguments(cell);
-            }
+            self.begin_body();
             self.region(body);
             // Wasm does not infer that both branches return, or that a
             // void host import never returns.
@@ -932,6 +1011,15 @@ impl Lowering<'_> {
                 unreachable!("target preparation legalizes abstract cells")
             }
             Op::Constant { .. } | Op::AddressOf(_) => {}
+            Op::Frame { .. } => {
+                let offset = self.plan.layouts[self.function.index()].offset(results[0]);
+                self.frame_base();
+                if offset > 0 {
+                    self.constant_i32(offset.cast_signed());
+                    self.body.byte(I32_ADD);
+                }
+                self.set(results[0]);
+            }
             Op::Binary { op, left, right } => {
                 let at = if matches!(op, Binary::ShiftUp | Binary::ShiftDown) {
                     self.widest_class(&[*left, results[0]])
@@ -1243,6 +1331,7 @@ impl Lowering<'_> {
                     for (at, &value) in values.iter().enumerate() {
                         self.push_as(value, self.result_types[at]);
                     }
+                    self.leave_frame();
                     self.ret();
                 }
             }
@@ -1691,6 +1780,63 @@ impl Lowering<'_> {
             end: self.body.len(),
             local: index,
         });
+    }
+
+    /// What a body does before its own instructions.
+    fn begin_body(&mut self) {
+        if self.role == FunctionRole::Entry
+            && let Some(cell) = self.arguments
+        {
+            self.keep_arguments(cell);
+        }
+        if let Some(slots) = self.frame.slots {
+            self.enter_frame(slots);
+        }
+    }
+
+    /// Moves the stack down past the body's slots, where the stack has room.
+    fn enter_frame(&mut self, Slots { base, bytes }: Slots) {
+        let stack = self.stack.expect("a stack where a body has slots");
+        self.body.byte(GLOBAL_GET);
+        self.body.uleb(STACK_POINTER);
+        self.constant_i32((stack.start + bytes).cast_signed());
+        self.body.byte(I32_LT_U);
+        self.body.byte(IF);
+        self.body.byte(EMPTY);
+        self.call(stack.deep);
+        self.body.byte(END);
+        self.body.byte(GLOBAL_GET);
+        self.body.uleb(STACK_POINTER);
+        self.constant_i32(bytes.cast_signed());
+        self.body.byte(I32_SUB);
+        tally(&mut self.sets, base);
+        tally(&mut self.reads, base);
+        self.body.byte(LOCAL_TEE);
+        self.body.uleb(base);
+        self.body.byte(GLOBAL_SET);
+        self.body.uleb(STACK_POINTER);
+    }
+
+    /// Moves the stack back up past the body's slots. Every way out of a
+    /// body that has them but the program's end takes this path: a return,
+    /// and a call that takes the place of one.
+    fn leave_frame(&mut self) {
+        let Some(Slots { bytes, .. }) = self.frame.slots else {
+            return;
+        };
+        self.frame_base();
+        self.constant_i32(bytes.cast_signed());
+        self.body.byte(I32_ADD);
+        self.body.byte(GLOBAL_SET);
+        self.body.uleb(STACK_POINTER);
+    }
+
+    /// Pushes where the body's slots begin.
+    fn frame_base(&mut self) {
+        let Slots { base, .. } = self.frame.slots.expect("a body with slots");
+        tally(&mut self.reads, base);
+        self.body.byte(LOCAL_GET);
+        self.body.uleb(base);
     }
 
     fn ret(&mut self) {

@@ -181,7 +181,7 @@ impl Walk<'_> {
         let bits = |class: Class| match class {
             Class::Word | Class::Address => Some(word),
             Class::Bounded(_) => class.width(),
-            Class::Natural | Class::Cell(_) | Class::Buffer(_) => None,
+            Class::Natural | Class::Cell(_) | Class::Buffer(_) | Class::Frame(_) => None,
         };
         let (from, to) = (self.program.class(value), self.program.class(result));
         to == Class::Natural

@@ -389,7 +389,12 @@ fn read(
 fn bytes_of(class: Class, word_bits: u16) -> u64 {
     let word = u64::from(word_bits / 8);
     match class {
-        Class::Cell(_) | Class::Buffer(_) | Class::Natural | Class::Word | Class::Address => word,
+        Class::Cell(_)
+        | Class::Buffer(_)
+        | Class::Natural
+        | Class::Word
+        | Class::Address
+        | Class::Frame(_) => word,
         Class::Bounded(_) => match class.width() {
             Some(0) => 0,
             Some(bits) if bits > word_bits => 8,

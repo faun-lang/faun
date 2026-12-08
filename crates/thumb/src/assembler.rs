@@ -210,6 +210,11 @@ pub enum Inst {
         reg: Reg,
         offset: u32,
     },
+    /// `dst` is low, and `offset` a multiple of four up to 1020.
+    StackAddress {
+        dst: Reg,
+        offset: u32,
+    },
     /// `bytes` is a multiple of four up to 508.
     MoveStack {
         op: Sum,
@@ -757,6 +762,7 @@ fn half_word(inst: &Inst) -> u16 {
         Inst::Return => 0x4770,
         Inst::MaskInterrupts => 0xB672,
         Inst::WaitForInterrupt => 0xBF30,
+        Inst::StackAddress { dst, offset } => 0xA800 | dst.bits() << 8 | scaled(offset, 4, 255),
         ref memory => memory_half_word(memory),
     }
 }

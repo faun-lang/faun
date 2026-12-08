@@ -151,6 +151,9 @@ pub enum Class {
     /// A value known to be zero remains a scalar even at zero bits.
     Bounded(Bounds),
     Address,
+    /// The address of a frame slot. It lives no longer than the activation
+    /// whose frame holds it, so it is never stored, returned or converted.
+    Frame(super::Slot),
 }
 
 impl std::fmt::Debug for Class {
@@ -162,6 +165,7 @@ impl std::fmt::Debug for Class {
             Self::Word => formatter.write_str("Word"),
             Self::Bounded(bounds) => formatter.debug_tuple("Held").field(bounds).finish(),
             Self::Address => formatter.write_str("Address"),
+            Self::Frame(slot) => write!(formatter, "Frame({slot:?})"),
         }
     }
 }
@@ -193,8 +197,27 @@ impl Class {
     pub const fn facts(self) -> Option<Bounds> {
         match self {
             Self::Bounded(facts) => Some(facts),
-            Self::Cell(_) | Self::Buffer(_) | Self::Natural | Self::Word | Self::Address => None,
+            Self::Cell(_)
+            | Self::Buffer(_)
+            | Self::Natural
+            | Self::Word
+            | Self::Address
+            | Self::Frame(_) => None,
         }
+    }
+
+    /// A number, of any width: not an object or an address.
+    #[must_use]
+    pub const fn is_number(self) -> bool {
+        match self {
+            Self::Natural | Self::Word | Self::Bounded(_) => true,
+            Self::Cell(_) | Self::Buffer(_) | Self::Address | Self::Frame(_) => false,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_frame(self) -> bool {
+        matches!(self, Self::Frame(_))
     }
 
     #[must_use]
@@ -218,7 +241,7 @@ impl Class {
     pub const fn object_type(self) -> Option<TypeId> {
         match self {
             Self::Cell(ty) | Self::Buffer(ty) => Some(ty),
-            Self::Natural | Self::Word | Self::Bounded(_) | Self::Address => None,
+            Self::Natural | Self::Word | Self::Bounded(_) | Self::Address | Self::Frame(_) => None,
         }
     }
 
@@ -512,6 +535,14 @@ pub enum Op {
         function: FunctionId,
         args: Range,
     },
+    /// The address of `bytes` bytes of the frame of the function it is in:
+    /// the same place each time it runs, until the function returns. Each
+    /// run leaves what the slot holds undefined until it is written, so a
+    /// pass may copy the operation.
+    Frame {
+        bytes: u32,
+        align: super::Alignment,
+    },
     /// Native IEEE 754 operations may produce any NaN representation.
     Float {
         float: barb::float::Float,
@@ -635,7 +666,7 @@ impl Class {
             Self::Bounded(facts) => facts
                 .width()
                 .expect("a number with no greatest has no fixed width"),
-            Self::Cell(_) | Self::Buffer(_) | Self::Word | Self::Address => word,
+            Self::Cell(_) | Self::Buffer(_) | Self::Word | Self::Address | Self::Frame(_) => word,
             Self::Natural => panic!("an arbitrary-precision integer has no fixed width"),
         }
     }
@@ -644,7 +675,12 @@ impl Class {
     pub fn width(self) -> Option<u16> {
         match self {
             Self::Bounded(facts) => facts.width(),
-            Self::Cell(_) | Self::Buffer(_) | Self::Natural | Self::Word | Self::Address => None,
+            Self::Cell(_)
+            | Self::Buffer(_)
+            | Self::Natural
+            | Self::Word
+            | Self::Address
+            | Self::Frame(_) => None,
         }
     }
 
@@ -663,6 +699,8 @@ impl Class {
         match (self, expected) {
             (Self::Cell(actual), Self::Cell(expected))
             | (Self::Buffer(actual), Self::Buffer(expected)) => actual == expected,
+            // An own slot is lent only by a call: see `Slot`.
+            (Self::Frame(actual), Self::Frame(expected)) => actual == expected,
             (Self::Address, Self::Address)
             | (Self::Word, Self::Word)
             | (Self::Natural, Self::Natural) => true,

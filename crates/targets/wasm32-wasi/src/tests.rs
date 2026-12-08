@@ -33,6 +33,42 @@ fn zero_exit_compiles_like_empty_program() {
     assert_eq!(bytes(&written), bytes(&programs::empty()));
 }
 
+/// Frame slots, as written and as preparation leaves them.
+#[test]
+fn runs_frame_programs() {
+    for (name, program, status) in programs::frames::all() {
+        let prepared = TARGET
+            .prepare(&program)
+            .expect("a program with frame slots");
+        for program in [program, prepared] {
+            assert_eq!(
+                execute(&program),
+                (i32::from(status), String::new()),
+                "{name}"
+            );
+        }
+    }
+}
+
+/// Slots that run out of room end the program as a deep stack of calls
+/// does, which is how the fuzzer and the ratchet recognize one.
+#[test]
+fn reports_a_deep_stack_of_frame_slots() {
+    let dir = std::env::temp_dir().join(format!("faun-deep-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a scratch directory");
+    let image = TARGET.emit(&programs::frames::recurses_without_end());
+    let path = TARGET
+        .write(&image, &dir.join("program"))
+        .expect("somewhere to write it");
+    let output = std::process::Command::new("wasmtime")
+        .arg(&path)
+        .output()
+        .expect("wasmtime on the path, as in the dev shell");
+    std::fs::remove_dir_all(&dir).expect("the scratch directory to go");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("call stack exhausted"), "{said}");
+}
+
 #[test]
 fn runs_multivalue_function_and_region_abis() {
     assert_eq!(status(&programs::abi::function(7, 3)), 0);

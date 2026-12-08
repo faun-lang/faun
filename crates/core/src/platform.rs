@@ -395,6 +395,7 @@ pub fn describe_classes(classes: &[Class]) -> String {
             Class::Natural => "an arbitrary-precision natural".to_owned(),
             Class::Word => "a word".to_owned(),
             Class::Address => "an address".to_owned(),
+            Class::Frame(_) => "the address of a frame slot".to_owned(),
             Class::Bounded(_) => class.width().map_or_else(
                 || "a number with no greatest".to_owned(),
                 |bits| format!("{bits} bits"),

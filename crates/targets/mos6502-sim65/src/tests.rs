@@ -205,6 +205,14 @@ fn byte_arm_result_in_pair_read_in_full() {
 }
 
 #[test]
+fn rejects_frame_slots() {
+    let refused = TARGET
+        .accepts(&faun_core::programs::frames::lends_a_slot())
+        .unwrap_err();
+    assert!(refused.contains("`Op::Frame`"), "{refused}");
+}
+
+#[test]
 fn rejects_values_wider_than_16_bits() {
     assert!(TARGET.accepts(&wide(4)).is_ok());
     let refused = TARGET.accepts(&wide(70_000)).unwrap_err();

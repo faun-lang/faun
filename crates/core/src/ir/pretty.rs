@@ -364,6 +364,7 @@ impl<'a> Printer<'a> {
             Op::Constant { value, .. } => format!("const {value}"),
             Op::NaturalConstant(data) => format!("natural d{}", data.index()),
             Op::AddressOf(data) => format!("address d{}", data.index()),
+            Op::Frame { bytes, align } => format!("frame {bytes} align {}", align.bytes()),
             Op::Cell { tag, fields, shape } => {
                 format!(
                     "cell {tag}({}) as s{}",
@@ -529,6 +530,8 @@ fn class(class: Class) -> String {
         Class::Natural => "natural".to_owned(),
         Class::Word => "word".to_owned(),
         Class::Address => "address".to_owned(),
+        Class::Frame(super::Slot::Own) => "frame".to_owned(),
+        Class::Frame(super::Slot::Borrowed) => "borrowed frame".to_owned(),
         // What is known, not how wide it makes the value. A width rounds
         // the greatest up to the next power of two and says nothing of the
         // least, so it hides what this tier was told.

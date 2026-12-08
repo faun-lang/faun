@@ -81,6 +81,11 @@ impl Builder<'_> {
         self.push_one(Op::AddressOf(data), Class::Address)
     }
 
+    /// The address of `bytes` bytes of this function's frame.
+    pub fn frame(&mut self, bytes: u32, align: super::Alignment) -> ValueId {
+        self.push_one(Op::Frame { bytes, align }, Class::Frame(super::Slot::Own))
+    }
+
     /// Construction borrows its fields.
     pub fn cell(&mut self, ty: TypeId, tag: u32, shape: ShapeId, fields: &[ValueId]) -> ValueId {
         let fields = self.program.store_operands(fields);
@@ -726,6 +731,8 @@ fn holds(class: Class, number: u64) -> bool {
                 && bounds.high.is_none_or(|high| number <= high)
         }
         Class::Word => number < 1 << 16,
-        Class::Cell(_) | Class::Buffer(_) | Class::Natural | Class::Address => false,
+        Class::Cell(_) | Class::Buffer(_) | Class::Natural | Class::Address | Class::Frame(_) => {
+            false
+        }
     }
 }

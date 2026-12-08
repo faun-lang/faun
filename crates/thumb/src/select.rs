@@ -9,8 +9,8 @@
 use crate::assembler::{Literal, Reg, Section};
 use barb::index::{Pool, Range};
 use faun_core::ir::{
-    Binary, Direction, Exit, FunctionId, Offset, Op, Origin, Program, RegionId, Relation,
-    Terminator as SourceTerminator, ValueId, Width,
+    Binary, Direction, Exit, FrameLayout, FunctionId, Offset, Op, Origin, Program, RegionId,
+    Relation, Terminator as SourceTerminator, ValueId, Width,
 };
 use faun_regalloc::registers::{self, BlockId, Constraint, InstId, Role, Timing, VReg};
 use faun_regalloc::{FunctionId as Owner, RegSet};
@@ -76,6 +76,8 @@ pub(crate) enum Operation {
         offset: i32,
     },
     Call(FunctionId),
+    /// The address of a local, this many bytes into the function's locals.
+    FrameAddress(u32),
     /// A call's result after the first, which must be named straight after
     /// the call.
     CallResult(usize),
@@ -185,6 +187,8 @@ struct Selector<'a> {
     instructions: Pool<InstId, Inst>,
     blocks: Pool<BlockId, BlockDraft>,
     functions: Vec<registers::Function>,
+    /// The locals of the function being selected.
+    locals: FrameLayout,
 }
 
 pub(crate) fn owner_of(function: FunctionId) -> Owner {
@@ -204,6 +208,7 @@ pub(crate) fn select(source: &Program) -> Selected {
         instructions: Pool::default(),
         blocks: Pool::default(),
         functions: Vec::new(),
+        locals: FrameLayout::default(),
     };
     for at in 0..source.functions().len() {
         selector.function(FunctionId::at(at));
@@ -282,6 +287,7 @@ impl Selector<'_> {
             return;
         };
         let owner = owner_of(id);
+        self.locals = FrameLayout::of(source, body);
         let params = source.values(source.region(body).params);
         let in_registers = params.len().min(CALL_REGISTERS.len());
         let entry = self.block(owner, &params[..in_registers]);
@@ -452,9 +458,19 @@ impl Selector<'_> {
         targets
     }
 
+    #[expect(clippy::too_many_lines, reason = "one arm per operation")]
     fn operation(&mut self, block: BlockId, op: &Op, results: &[ValueId]) {
         match *op {
             Op::Constant { .. } | Op::AddressOf(_) => {}
+            Op::Frame { .. } => {
+                let offset = self.locals.offset(results[0]);
+                self.emit(
+                    block,
+                    Operation::FrameAddress(offset),
+                    Some(results[0]),
+                    &[],
+                );
+            }
             Op::Binary { op, left, right } => self.binary(block, op, [left, right], results[0]),
             Op::Compare {
                 relation,
