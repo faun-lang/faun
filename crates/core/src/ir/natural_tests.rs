@@ -502,16 +502,22 @@ fn check_and_release(b: &mut Builder<'_>, lib: &Library, held: &Held, wrong: Val
     wrong
 }
 
-/// Take blocks of many sizes and release them in any order, and return how
-/// many words of them another block wrote.
-fn use_randomly(b: &mut Builder<'_>, lib: &Library, random: &mut Random, word: u64) -> ValueId {
-    const MOST_HELD_WORDS: u64 = 120;
+/// Take blocks of up to `largest` words and many sizes, release them in any
+/// order, and return how many words of them another block wrote.
+fn use_randomly(
+    b: &mut Builder<'_>,
+    lib: &Library,
+    random: &mut Random,
+    word: u64,
+    largest: u64,
+) -> ValueId {
+    let most_held_words = 5 * largest;
     let mut held: Vec<Held> = Vec::new();
     let mut wrong = b.constant(WORD, 0);
     for mark in 1..=150 {
-        let words = 1 + random.below(24);
+        let words = 1 + random.below(largest);
         let holding: u64 = held.iter().map(|held| held.words + 3).sum();
-        if holding + words + 3 > MOST_HELD_WORDS || (random.below(3) == 0 && !held.is_empty()) {
+        if holding + words + 3 > most_held_words || (random.below(3) == 0 && !held.is_empty()) {
             let count = u64::try_from(held.len()).unwrap();
             let at = usize::try_from(random.below(count)).unwrap();
             wrong = check_and_release(b, lib, &held.swap_remove(at), wrong);
@@ -551,7 +557,40 @@ fn keeps_blocks_apart_under_random_use() {
         let (mut p, lib) = (fixture.program, fixture.library);
         let mut random = Random(seed * 0x9E37_79B9);
         p.define(fixture.entry, |b, _| {
-            let wrong = use_randomly(b, &lib, &mut random, word);
+            let wrong = use_randomly(b, &lib, &mut random, word, 24);
+            b.ret(&[wrong]);
+        });
+        let ObservedRun { evaluation, .. } = run(&p, fixture.entry, &[], bits);
+        let outcome = evaluation.returned().map(<[BigUint]>::to_vec);
+        assert_eq!(
+            outcome,
+            Some(vec![BigUint::ZERO]),
+            "{bits} bits, seed {seed}"
+        );
+    }
+}
+
+/// Blocks too large for a size list are freed and taken again, so the
+/// search often starts at one freed behind it.
+#[test]
+fn keeps_blocks_apart_in_a_heap_that_grows() {
+    for (bits, seed) in [32, 64]
+        .into_iter()
+        .flat_map(|bits| (1..=40).map(move |seed| (bits, seed)))
+    {
+        let word = u64::from(bits / 8);
+        let conf = Config {
+            heap: natural::Heap::Requested {
+                first_bytes: usize::try_from(128 * word).unwrap(),
+            },
+            size_classes: true,
+            ..config(bits)
+        };
+        let fixture = program(conf, Needs::from([Helper::Allocate]));
+        let (mut p, lib) = (fixture.program, fixture.library);
+        let mut random = Random(seed * 0x9E37_79B9);
+        p.define(fixture.entry, |b, _| {
+            let wrong = use_randomly(b, &lib, &mut random, word, 80);
             b.ret(&[wrong]);
         });
         let ObservedRun { evaluation, .. } = run(&p, fixture.entry, &[], bits);
@@ -1056,6 +1095,142 @@ fn splits_blocks_from_where_the_search_starts() {
             taken < 2048,
             "{taken} bytes: a second arena for {bits} bits"
         );
+    }
+}
+
+/// A heap that grows from a first arena of 4096 bytes, with size lists.
+fn growing_heap(bits: u16) -> Config {
+    Config {
+        heap: natural::Heap::Requested { first_bytes: 4096 },
+        size_classes: true,
+        word_access: natural::WordAccess::Anywhere,
+        ..config(bits)
+    }
+}
+
+/// A program of `config` that allocates, its library and allocator.
+fn allocating(config: Config) -> (Program, Library, FunctionId) {
+    let fixture = program(config, Needs::from([Helper::Allocate]));
+    let allocate = fixture.library.require(Helper::Allocate);
+    (fixture.program, fixture.library, allocate)
+}
+
+/// A block too large for a size list, freed before where the search starts,
+/// is taken again for a request it fits rather than the heap's free end;
+/// for a request larger than it, the free end is taken. One with room to
+/// split is split, and the next request continues in it.
+#[test]
+fn takes_a_freed_large_block_before_the_free_end() {
+    for bits in [32, 64] {
+        let word = u64::from(bits / 8);
+        let conf = growing_heap(bits);
+        let (mut p, lib, allocate) = allocating(conf);
+        let check = p.declare("check", &[], &[WORD]);
+        p.define(check, |b, _| {
+            let large = 80;
+            let first = block_of(b, allocate, large, word);
+            let kept = block_of(b, allocate, 4, word);
+            b.call(lib.release, &[first]);
+            let again = block_of(b, allocate, large, word);
+            let reused = b.compare(Relation::Equal, again, first);
+            b.call(lib.release, &[again]);
+            let larger = block_of(b, allocate, large + 1, word);
+            let (kept_at, larger_at) = (b.convert(WORD, kept), b.convert(WORD, larger));
+            let past = b.compare(Relation::Less, kept_at, larger_at);
+            b.call(lib.release, &[larger]);
+            let front = block_of(b, allocate, large / 2, word);
+            let back = block_of(b, allocate, large / 2, word);
+            let (front_at, back_at) = (b.convert(WORD, front), b.convert(WORD, back));
+            let bytes = b.constant(WORD, large / 2 * word);
+            let front_end = b.binary(Binary::Add, front_at, bytes);
+            let continued = b.compare(Relation::Equal, front_end, back_at);
+            let in_larger = b.compare(Relation::Equal, front, larger);
+            for block in [kept, front, back] {
+                b.call(lib.release, &[block]);
+            }
+            let all = all(b, &[reused, past, in_larger, continued]);
+            b.ret(&[all]);
+        });
+        returns_one(&p, check, conf);
+    }
+}
+
+/// A block grows where it lies over the whole free block after it where
+/// what would remain is less than the smallest block, but not past it.
+#[test]
+fn block_grows_over_the_whole_free_block_after_it() {
+    for bits in [32, 64] {
+        let word = u64::from(bits / 8);
+        let conf = growing_heap(bits);
+        let (mut p, lib, allocate) = allocating(conf);
+        let extend = lib.define_extend(&mut p).unwrap();
+        let check = p.declare("check", &[], &[WORD]);
+        p.define(check, |b, _| {
+            let half = 40;
+            let whole = block_of(b, allocate, 2 * half, word);
+            let kept = block_of(b, allocate, 4, word);
+            // The front of the freed block, with the rest free after it and
+            // the search starting there.
+            b.call(lib.release, &[whole]);
+            let front = block_of(b, allocate, half, word);
+            let grown = [2 * half + 1, 2 * half - 1].map(|words| {
+                let bytes = b.constant(WORD, (words - 3) * word);
+                b.call_one(extend, &[front, bytes])
+            });
+            let one = b.constant(WORD, 1);
+            let past = b.binary(Binary::Sub, one, grown[0]);
+            for block in [front, kept] {
+                b.call(lib.release, &[block]);
+            }
+            let both = b.binary(Binary::And, past, grown[1]);
+            b.ret(&[both]);
+        });
+        returns_one(&p, check, conf);
+    }
+}
+
+/// A block grown where it lies over a free block remembered as freed
+/// leaves nothing remembered: what the free block's header was is now
+/// inside the grown block, and here says free.
+#[test]
+fn block_grown_over_a_freed_block_is_forgotten() {
+    for bits in [32, 64] {
+        let word = u64::from(bits / 8);
+        let conf = growing_heap(bits);
+        let (mut p, lib, allocate) = allocating(conf);
+        let extend = lib.define_extend(&mut p).unwrap();
+        let check = p.declare("check", &[], &[WORD]);
+        p.define(check, |b, _| {
+            let (large, later, grown) = (40, 50, 65);
+            let whole = block_of(b, allocate, 2 * large, word);
+            let second = block_of(b, allocate, later, word);
+            let kept = block_of(b, allocate, 4, word);
+            // The freed block's halves are taken in turn, the second by the
+            // search, which then starts at the second block, then freed.
+            b.call(lib.release, &[whole]);
+            let front = block_of(b, allocate, large, word);
+            let first = block_of(b, allocate, large, word);
+            b.call(lib.release, &[second]);
+            let bytes = b.constant(WORD, (grown - 3) * word);
+            b.call(extend, &[first, bytes]);
+            let at = i32::try_from(large).unwrap();
+            for (offset, value) in [(0, later * word), (1, 0)] {
+                let value = b.constant(WORD, value);
+                b.store(
+                    super::Width::Word,
+                    first,
+                    super::Offset::Words(at + offset),
+                    value,
+                );
+            }
+            let other = block_of(b, allocate, large, word);
+            let apart = blocks_apart(b, (first, grown), (other, large), word);
+            for block in [front, first, kept, other] {
+                b.call(lib.release, &[block]);
+            }
+            b.ret(&[apart]);
+        });
+        returns_one(&p, check, conf);
     }
 }
 

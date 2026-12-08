@@ -1,5 +1,5 @@
 use super::{
-    A, Binary, Builder, DataId, FunctionId, Offset, Program, ValueId, W, Width, add, address,
+    A, Binary, Builder, DataId, FunctionId, Heap, Offset, Program, ValueId, W, Width, add, address,
     declare, eq, header, lt, number, set_length, size64, sub,
 };
 
@@ -199,6 +199,12 @@ pub(super) fn growing(
     header(&mut state, 2, 1, word);
     header(&mut state, 3, size64(first_bytes), word);
     let kept_at = p.global(&state);
+    let rover = Rover {
+        heap,
+        kept_at,
+        word,
+        freed: classes.and_then(|classes| classes.freed),
+    };
     p.kept_heap = Some(KeptHeap::new(Place::Arenas { first: heap }, arena, classes));
     let grow = p.external("grow", &[W], crate::ir::Returns::Values(&[A]));
     let coalesce = coalescing(p);
@@ -210,18 +216,12 @@ pub(super) fn growing(
     // a miss reaches it with nothing to move.
     let search = classes.map(|_| declare(p, "nat.search", &[W, W], &[A]));
     let found = |b: &mut Builder<'_>, requested: ValueId, cap: ValueId| {
+        rover.forget_freed(b);
         let nil = number(b, 0);
         let first = b.address_of(heap);
         let kept = b.address_of(kept_at);
         // An arena named by a word, where zero is the first.
-        let arena_at = |b: &mut Builder<'_>, named: ValueId| {
-            Rover {
-                heap,
-                kept_at,
-                word,
-            }
-            .arena(b, named)
-        };
+        let arena_at = |b: &mut Builder<'_>, named: ValueId| rover.arena(b, named);
         let rover = b.load(Width::Word, kept, Offset::Words(0));
         let arena = arena_at(b, rover);
         let offset = b.load(Width::Word, kept, Offset::Words(1));
@@ -407,11 +407,7 @@ pub(super) fn growing(
     Allocator {
         allocate,
         search,
-        rover: Some(Rover {
-            heap,
-            kept_at,
-            word,
-        }),
+        rover: Some(rover),
     }
     .define(p, arena, classes, found)
 }
@@ -458,7 +454,11 @@ impl Allocator {
         let enter = |b: &mut Builder<'_>, cap: ValueId| {
             let requested = arena.requested(b, cap);
             if let Some(classes) = classes {
-                classes.take(b, requested, cap);
+                classes.take(b, requested, cap, |b| {
+                    if let Some(rover) = rover {
+                        rover.take_freed(b, requested, cap);
+                    }
+                });
             }
             requested
         };
@@ -489,6 +489,40 @@ pub(super) struct Rover {
     heap: DataId,
     kept_at: DataId,
     word: usize,
+    freed: Option<Freed>,
+}
+
+/// The last block too large for a size list freed since the last search,
+/// in a global word, or zero. A block may lie inside another only once the
+/// search has joined it to the free block before it, or a block grown where
+/// it lies has taken it: each forgets it.
+#[derive(Clone, Copy, Debug)]
+struct Freed(DataId);
+
+impl Freed {
+    fn load(self, b: &mut Builder<'_>) -> ValueId {
+        let slot = b.address_of(self.0);
+        b.load(Width::Word, slot, Offset::Words(0))
+    }
+
+    fn remember(self, b: &mut Builder<'_>, block: ValueId) {
+        let slot = b.address_of(self.0);
+        let named = b.convert(W, block);
+        b.store(Width::Word, slot, Offset::Words(0), named);
+    }
+
+    fn forget(self, b: &mut Builder<'_>) {
+        let slot = b.address_of(self.0);
+        let nil = number(b, 0);
+        b.store(Width::Word, slot, Offset::Words(0), nil);
+    }
+}
+
+/// How far a block lies into the arena where the search starts, and
+/// whether that is before where it starts.
+struct Behind {
+    offset: ValueId,
+    behind: ValueId,
 }
 
 /// The block where the search starts, and how far into its arena it lies.
@@ -575,9 +609,10 @@ impl Rover {
     /// its size, hold `cap` bytes, more than it does, where it lies, and
     /// return whether it could.
     /// It can where it ends where the search starts and the free block there
-    /// leaves at least the smallest block once the front it needs is taken;
-    /// what is left begins with its size alone, and the search starts after
-    /// the block. Word 2 is the caller's to write.
+    /// has the room. It takes the front it needs where that leaves at least
+    /// the smallest block, which begins with its size alone, and the whole
+    /// free block otherwise; the search starts after the block. Word 2 is
+    /// the caller's to write.
     pub(super) fn extending(self, p: &mut Program) -> FunctionId {
         let f = declare(p, "nat.extend", &[A, W], &[W]);
         p.define(f, |b, args| {
@@ -594,7 +629,18 @@ impl Rover {
             let needed = number(b, SMALLEST_BLOCK * size64(self.word) - 1);
             let needed = add(b, more, needed);
             let fits = lt(b, needed, room);
-            b.exit_unless(fits, |b| b.ret(&[nil]));
+            b.exit_unless(fits, |b| {
+                let short = lt(b, room, more);
+                b.exit_if(short, |b| b.ret(&[nil]));
+                let whole = add(b, after.size, room);
+                b.store(Width::Word, block, Offset::Words(0), whole);
+                let resumed = add(b, after.offset, room);
+                let kept = b.address_of(self.kept_at);
+                b.store(Width::Word, kept, Offset::Words(1), resumed);
+                self.forget_freed(b);
+                let one = number(b, 1);
+                b.ret(&[one]);
+            });
             let rest = sub(b, room, more);
             let tail = address(b, after.at, more);
             b.store(Width::Word, tail, Offset::Words(0), rest);
@@ -604,6 +650,7 @@ impl Rover {
             let resumed = add(b, after.offset, more);
             let kept = b.address_of(self.kept_at);
             b.store(Width::Word, kept, Offset::Words(1), resumed);
+            self.forget_freed(b);
             b.ret(&[one]);
         });
         f
@@ -631,6 +678,76 @@ impl Rover {
         let refs = b.load(Width::Word, at, Offset::Words(1));
         b.exit_if(refs, |b| b.ret(&[nil]));
         Start { at, offset, size }
+    }
+
+    fn forget_freed(self, b: &mut Builder<'_>) {
+        if let Some(freed) = self.freed {
+            freed.forget(b);
+        }
+    }
+
+    /// Take the large block freed where it is free, has `requested` bytes
+    /// and lies before where the search starts, in the same arena, and
+    /// forget it. Next-fit would reach that hole only after all the memory
+    /// ahead, untouched too. A block with room to split starts the search,
+    /// whose free block the fast path splits, so later requests continue in
+    /// the hole; one it fits whole is returned, claimed for `cap` bytes, the
+    /// search stays where it was, and the block after it is remembered.
+    fn take_freed(self, b: &mut Builder<'_>, requested: ValueId, cap: ValueId) {
+        let Some(freed) = self.freed else {
+            return;
+        };
+        let named = freed.load(b);
+        b.when(named, |b| {
+            freed.forget(b);
+            // Before where the search starts, the block's header is read
+            // safely.
+            let Behind { offset, behind } = self.behind(b, named);
+            b.when(behind, |b| {
+                let block = b.convert(A, named);
+                let refs = b.load(Width::Word, block, Offset::Words(1));
+                b.unless(refs, |b| {
+                    let size = b.load(Width::Word, block, Offset::Words(0));
+                    let short = number(b, SMALLEST_BLOCK * size64(self.word) - 1);
+                    let short = add(b, requested, short);
+                    let splits = lt(b, short, size);
+                    b.if_(
+                        splits,
+                        &[],
+                        |b| {
+                            let kept = b.address_of(self.kept_at);
+                            b.store(Width::Word, kept, Offset::Words(1), offset);
+                            b.yield_(&[]);
+                        },
+                        |b| {
+                            let small = lt(b, size, requested);
+                            b.exit_unless(small, |b| {
+                                let one = number(b, 1);
+                                b.store(Width::Word, block, Offset::Words(1), one);
+                                set_length(b, block, cap);
+                                let after = address(b, block, size);
+                                freed.remember(b, after);
+                                b.ret(&[block]);
+                            });
+                            b.yield_(&[]);
+                        },
+                    );
+                });
+            });
+        });
+    }
+
+    /// How far `named`, an address, lies into the arena where the search
+    /// starts, and whether that is before where it starts. The first arena,
+    /// named zero, holds no blocks, and no block lies within its header's
+    /// bytes past address zero.
+    fn behind(self, b: &mut Builder<'_>, named: ValueId) -> Behind {
+        let kept = b.address_of(self.kept_at);
+        let arena = b.load(Width::Word, kept, Offset::Words(0));
+        let from = b.load(Width::Word, kept, Offset::Words(1));
+        let offset = sub(b, named, arena);
+        let behind = lt(b, offset, from);
+        Behind { offset, behind }
     }
 
     /// The arena `named` names, where zero is the first.
@@ -775,16 +892,25 @@ pub(super) struct SizeClasses {
     /// Gives every listed block back to the search, and answers whether
     /// there were any.
     flush: FunctionId,
+    /// Where the heap grows, the last block freed too large for a list.
+    freed: Option<Freed>,
 }
 
 impl SizeClasses {
-    pub(super) fn append(p: &mut Program, word: usize, max: u64, sizes: SizeWord) -> Self {
+    pub(super) fn append(
+        p: &mut Program,
+        word: usize,
+        max: u64,
+        sizes: SizeWord,
+        heap: Heap,
+    ) -> Self {
         let padding = (word - p.globals().len() % word) % word;
         if padding != 0 {
             p.global(&vec![0; padding]);
         }
         let classes = usize::try_from(SIZE_CLASSES).expect("a few classes");
         let heads = p.global(&vec![0; classes * word]);
+        let freed = heap.is_requested().then(|| Freed(p.global(&vec![0; word])));
         let flush = Self::flushing(p, heads, word);
         Self {
             heads,
@@ -792,6 +918,7 @@ impl SizeClasses {
             listed: max - 1,
             sizes,
             flush,
+            freed,
         }
     }
 
@@ -861,7 +988,8 @@ impl SizeClasses {
     }
 
     /// Put the block at `block`, whose last claim is going, on its size's
-    /// list, and return, where it has one.
+    /// list, and return, where it has one. Where the heap grows, a block
+    /// larger is remembered for the search to start at.
     pub(super) fn put(self, b: &mut Builder<'_>, block: ValueId) {
         let size = b.load(Width::Word, block, Offset::Words(0));
         let size = self.sizes.size(b, size);
@@ -879,6 +1007,13 @@ impl SizeClasses {
             b.store(Width::Word, block, Offset::Words(1), listed);
             b.ret(&[]);
         });
+        // A buffer slot outside the heap counts its size as zero, which is
+        // below the lists too.
+        if let Some(freed) = self.freed {
+            let smallest = number(b, SMALLEST_BLOCK * size64(self.word));
+            let slot = lt(b, size, smallest);
+            b.unless(slot, |b| freed.remember(b, block));
+        }
     }
 
     /// Return a block of exactly `requested` bytes from its size's list,
@@ -904,24 +1039,40 @@ impl SizeClasses {
 
     /// Return a block of `requested` bytes from its size's list, claimed for
     /// `cap` bytes, where the list has one. A listed block is exactly that
-    /// large, so there is nothing to split.
-    pub(super) fn take(self, b: &mut Builder<'_>, requested: ValueId, cap: ValueId) {
+    /// large, so there is nothing to split. A size too large for a list
+    /// passes to `larger`.
+    pub(super) fn take(
+        self,
+        b: &mut Builder<'_>,
+        requested: ValueId,
+        cap: ValueId,
+        larger: impl FnOnce(&mut Builder<'_>),
+    ) {
         let class = self.class(b, requested);
-        b.when(class.kept, |b| {
-            let slot = self.listed(b, &class);
-            let first = b.load(Width::Word, slot, Offset::Words(0));
-            let nil = number(b, 0);
-            let any = lt(b, nil, first);
-            b.exit_if(any, |b| {
-                let block = b.convert(A, first);
-                let next = b.load(Width::Word, block, Offset::Words(2));
-                b.store(Width::Word, slot, Offset::Words(0), next);
-                let one = number(b, 1);
-                b.store(Width::Word, block, Offset::Words(1), one);
-                set_length(b, block, cap);
-                b.ret(&[block]);
-            });
-        });
+        b.if_(
+            class.kept,
+            &[],
+            |b| {
+                let slot = self.listed(b, &class);
+                let first = b.load(Width::Word, slot, Offset::Words(0));
+                let nil = number(b, 0);
+                let any = lt(b, nil, first);
+                b.exit_if(any, |b| {
+                    let block = b.convert(A, first);
+                    let next = b.load(Width::Word, block, Offset::Words(2));
+                    b.store(Width::Word, slot, Offset::Words(0), next);
+                    let one = number(b, 1);
+                    b.store(Width::Word, block, Offset::Words(1), one);
+                    set_length(b, block, cap);
+                    b.ret(&[block]);
+                });
+                b.yield_(&[]);
+            },
+            |b| {
+                larger(b);
+                b.yield_(&[]);
+            },
+        );
     }
 }
 

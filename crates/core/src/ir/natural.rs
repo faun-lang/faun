@@ -851,7 +851,7 @@ pub(super) fn append(
     });
     let classes = config
         .size_classes
-        .then(|| SizeClasses::append(program, word, max, sizes));
+        .then(|| SizeClasses::append(program, word, max, sizes, config.heap));
     let CountRoutines {
         retain,
         release,
