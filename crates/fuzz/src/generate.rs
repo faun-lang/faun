@@ -12,6 +12,7 @@ mod digest;
 mod helpers;
 mod numbers;
 mod steps;
+mod texts;
 
 use std::collections::HashMap;
 
@@ -218,6 +219,7 @@ impl Generator {
                 0..=2 => self.shared_trees(&scope),
                 3 => Some(self.kept_element(&scope)),
                 4 => Some(self.appended_while_held(&scope)),
+                5 => Some(self.inline_texts(&scope)),
                 _ => None,
             };
             let scene = scene.unwrap_or_else(|| {
@@ -598,7 +600,7 @@ impl Generator {
             Ty::Nat | Ty::Word(_) => self.numerals(taken),
             Ty::Bool | Ty::Fault | Ty::Int | Ty::Str => vec![(Pattern::Wildcard, true)],
             Ty::List(_) => {
-                let first = Pattern::Bind(self.name("h"));
+                let first = Pattern::Bind(self.name("e"));
                 let rest = Pattern::Bind(self.name("t"));
                 let front = Pattern::Front(Box::new(first), Box::new(rest));
                 vec![(Pattern::Empty, false), (front, false)]
@@ -757,6 +759,7 @@ mod tests {
             ("a shared tree", "  s"),
             ("a kept element", "  l"),
             ("a held list grown", ").fold(l"),
+            ("strings near the inline limit", "  q"),
             ("a record taken apart", "{a: c"),
         ];
         for (shape, text) in shapes {

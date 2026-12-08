@@ -47,7 +47,12 @@ deep tree, hundreds of nodes for each unit of size, is never printed or
 passed to a helper, only matched at its top, so that what can run out of
 stack is its release alone. Another scene keeps an element of a list,
 often a string, after the list is dropped, and adds to it; a third grows
-a list in a loop while something else still holds it.
+a list in a loop while something else still holds it. A fourth builds a
+list of strings of 10 to 13 bytes or 22 to 25, about what a list's slot
+holds inline on a 32-bit or a 64-bit word (`src/generate/texts.rs`),
+then sorts or filters it, cuts each string to a part of itself, or puts
+in shorter and longer ones, and keeps an element after the list is
+dropped. Half the strings a program writes out are of those lengths.
 
 About one program in eight is small enough for the 6502 to hold and
 prints nothing: it exits with a status from 16 to 115 computed from
