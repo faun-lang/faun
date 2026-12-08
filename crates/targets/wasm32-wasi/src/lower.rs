@@ -220,7 +220,9 @@ enum Source {
     reason = "memory scratch and import indices must be planned before bodies"
 )]
 pub(crate) fn lower(program: &Program) -> Code {
-    let plan = Plan::new(program);
+    let is_bounded = faun_core::ir::conversions_taking_nothing(program);
+    let bits_read = low_bits_read(program, &is_bounded);
+    let plan = Plan::new(program, &bits_read);
 
     let mut data_start = IOVECS + IOVEC_LEN * len32(plan.iovec_count);
     // WASI reads and writes a sleep's subscription, event and count of
@@ -238,8 +240,6 @@ pub(crate) fn lower(program: &Program) -> Code {
     });
 
     let required_imports = plan.required_imports.clone();
-    let is_bounded = faun_core::ir::conversions_taking_nothing(program);
-    let bits_read = low_bits_read(program, &is_bounded);
     let mut state = Lowering {
         program,
         entry: program.entry(),
@@ -457,6 +457,9 @@ struct Frame {
 
 struct Plan {
     source: Vec<Source>,
+    /// A number wider than a word is held in an `i64` where more than its
+    /// low word is read, and otherwise in an `i32`.
+    types: Vec<ValueType>,
     locals: u32,
     wides: u32,
     iovec_count: usize,
@@ -466,9 +469,16 @@ struct Plan {
 
 impl Plan {
     /// Local numbering restarts in each body, with parameters first.
-    fn new(program: &Program) -> Self {
+    fn new(program: &Program, bits_read: &[u16]) -> Self {
+        let types = (0..program.values_count())
+            .map(|at| match ValueType::of(program.class(ValueId::at(at))) {
+                ValueType::I64 if bits_read[at] <= WORD_BITS => ValueType::I32,
+                held => held,
+            })
+            .collect();
         let mut plan = Self {
             source: vec![Source::Local(0); program.values_count()],
+            types,
             locals: 0,
             wides: 0,
             iovec_count: 0,
@@ -483,6 +493,7 @@ impl Plan {
                 // Parameters are the first locals, whatever their types.
                 for &param in program.values(program.region(body).params) {
                     plan.source[param.index()] = Source::Local(plan.locals);
+                    plan.types[param.index()] = ValueType::of(program.class(param));
                     plan.locals += 1;
                 }
                 plan.plan_ops(program, body);
@@ -532,7 +543,7 @@ impl Plan {
 
     fn plan_region(&mut self, program: &Program, region: RegionId) {
         for &param in program.values(program.region(region).params) {
-            self.give_local(program, param);
+            self.give_local(param);
         }
         self.plan_ops(program, region);
     }
@@ -546,7 +557,7 @@ impl Plan {
                 Op::AddressOf(data) => self.source[results[0].index()] = Source::Addr(data),
                 _ => {
                     for &result in results {
-                        self.give_local(program, result);
+                        self.give_local(result);
                     }
                 }
             }
@@ -570,8 +581,8 @@ impl Plan {
         }
     }
 
-    fn give_local(&mut self, program: &Program, value: ValueId) {
-        self.source[value.index()] = match ValueType::of(program.class(value)) {
+    fn give_local(&mut self, value: ValueId) {
+        self.source[value.index()] = match self.types[value.index()] {
             ValueType::I32 => {
                 self.locals += 1;
                 Source::Local(self.locals - 1)
@@ -879,7 +890,11 @@ impl Lowering<'_> {
             }
             Op::Constant { .. } | Op::AddressOf(_) => {}
             Op::Binary { op, left, right } => {
-                let at = self.widest(&[*left, *right, results[0]]);
+                let at = if matches!(op, Binary::ShiftUp | Binary::ShiftDown) {
+                    self.widest_class(&[*left, results[0]])
+                } else {
+                    self.widest(&[*left, *right, results[0]])
+                };
                 let opcode = match op {
                     Binary::Add => I32_ADD,
                     Binary::Sub => I32_SUB,
@@ -912,7 +927,7 @@ impl Lowering<'_> {
                 value,
                 by,
             } => {
-                let at = self.widest(&[*value, results[0]]);
+                let at = self.widest_class(&[*value, results[0]]);
                 self.push_as(*value, at);
                 self.constant(at, u64::from(*by));
                 self.body.byte(at.opcode(match direction {
@@ -1031,7 +1046,7 @@ impl Lowering<'_> {
         self.push(address);
         if width == Width::Bits64 {
             self.access_wide(I64_LOAD, offset);
-            self.set(result);
+            self.set_from(ValueType::I64, result);
         } else {
             self.access(width, offset, LOADS);
             self.set_from(ValueType::I32, result);
@@ -1351,7 +1366,7 @@ impl Lowering<'_> {
                     format: Format::Binary64,
                 }));
                 self.body.byte(I64_REINTERPRET_F64);
-                self.set(results[0]);
+                self.set_from(ValueType::I64, results[0]);
             }
             // Not above is true of an unordered pair, as greater is not.
             WideFloat::NotAbove => {
@@ -1465,7 +1480,7 @@ impl Lowering<'_> {
         self.body.byte(DROP); // The zeros already report the error.
         self.constant_i32(NWRITTEN);
         self.access_wide(I64_LOAD, Offset::Bytes(0));
-        self.set(results[0]);
+        self.set_from(ValueType::I64, results[0]);
     }
 
     /// The deadline is `args[1]`. Of the one event `poll_oneoff` returns,
@@ -1536,7 +1551,14 @@ impl Lowering<'_> {
     }
 
     fn type_of(&self, value: ValueId) -> ValueType {
-        ValueType::of(self.program.class(value))
+        self.plan.types[value.index()]
+    }
+
+    /// The type a shift computes at, whose distance may pass 32 bits: that
+    /// of the widest class, whatever bits of the result are read.
+    fn widest_class(&self, values: &[ValueId]) -> ValueType {
+        let classes = values.iter().map(|&value| self.program.class(value));
+        classes.map(ValueType::of).max().unwrap_or(ValueType::I32)
     }
 
     /// The type an instruction on `values` computes at: `i64` where any is
