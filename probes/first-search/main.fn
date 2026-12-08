@@ -1,0 +1,22 @@
+# The first of every way to choose, for each of `n` seeds: a search that
+# returns all its results, the first branch's before the second's, read
+# only for the first. Each search has 1024 results.
+package {}
+
+import std.host {Host}
+
+choices : (List(Nat), List(Nat)) -> List(List(Nat))
+choices([], chosen) -> [chosen]
+choices([item, *rest], chosen) -> choices(rest, [item, *chosen])
+  .concat(choices(rest, [item + 1, *chosen]))
+
+first_sum : (List(Nat), Nat) -> Nat
+first_sum(items, seed) -> choices(items, [seed]).first().ok_or([]).fold(0, |total, x| total + x)
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  items = List.range(10)
+  host.println!("${List.range(n).fold(0, |total, seed| (total + first_sum(items, seed)) % 65521)}")
+  host.exit!(0)
+)
