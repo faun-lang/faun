@@ -1045,14 +1045,14 @@ impl Pass<'_> {
         if let Some(&tag) = self.tags.borrow().of_cell.get(&cell) {
             return self.shapes.header.code(tag, 0);
         }
-        if self
-            .families
-            .find(cell)
-            .is_some_and(|family| self.shapes.codes.is_plain(family))
-        {
-            return Some(0);
-        }
-        None
+        self.family_code(self.families.find(cell))
+    }
+
+    /// The code every cell of `family` that is read or counted holds,
+    /// where that is known: zero where its cells lie at their addresses.
+    fn family_code(&self, family: Option<Family>) -> Option<u64> {
+        let plain = family.is_some_and(|family| self.shapes.codes.is_plain(family));
+        (plain && self.shapes.codes.is_by_tag()).then_some(0)
     }
 
     /// Give up a cell of `shape`, keeping its block for one built later
@@ -1163,7 +1163,7 @@ impl Pass<'_> {
                 );
                 let family = self.families.of_value(cell);
                 let child = self.families.child(family, shape, index);
-                self.release(b, class, value, (child, None));
+                self.release(b, class, value, (child, self.family_code(child)));
             }
         }
     }
