@@ -64,7 +64,34 @@ impl Types {
         std::rc::Rc::make_mut(&mut self.pool).push(super::Type {
             name: name.into(),
             holds,
+            members: Box::default(),
         })
+    }
+
+    /// A slot type of `members`, named for them.
+    fn declare_slot(&mut self, members: &[super::TypeId]) -> super::TypeId {
+        let names: Vec<&str> = members.iter().map(|&ty| &*self.pool[ty].name).collect();
+        let slot = super::Type {
+            name: names.join(" | ").into(),
+            holds: self.pool[members[0]].holds,
+            members: members.into(),
+        };
+        std::rc::Rc::make_mut(&mut self.pool).push(slot)
+    }
+
+    /// Whether an object of type `actual` may be one of type `expected`:
+    /// the two are one type, or one is a slot type the other is a member
+    /// of, or both are slot types sharing a member.
+    fn overlap(&self, actual: super::TypeId, expected: super::TypeId) -> bool {
+        if actual == expected {
+            return true;
+        }
+        let members = |ty: super::TypeId| match self.pool.get(ty).map(|ty| &*ty.members) {
+            None | Some([]) => vec![ty],
+            Some(members) => members.to_vec(),
+        };
+        let expected = members(expected);
+        members(actual).iter().any(|ty| expected.contains(ty))
     }
 
     /// The type of the cells a run of values of `classes` is packed in, one
@@ -189,6 +216,28 @@ impl Program {
     /// A new type of cells or buffers, named for reading.
     pub fn declare_type(&mut self, name: &str, holds: super::Holds) -> super::TypeId {
         self.types.declare(name, holds)
+    }
+
+    /// A new slot type: a value of it is an object of one of `members`,
+    /// two or more types of one kind that are built.
+    pub fn declare_slot(&mut self, members: &[super::TypeId]) -> super::TypeId {
+        self.types.declare_slot(members)
+    }
+
+    /// Whether a value of class `actual` may be read as `expected`: as
+    /// [`Class::fits`] says, or a cell or buffer whose type is the other's,
+    /// a slot type the other is a member of, or a member of the other. A
+    /// value read from a slot as a member is narrowed: a match arm reads it
+    /// so where it has tested the tag.
+    #[must_use]
+    pub fn fits(&self, actual: Class, expected: Class) -> bool {
+        match (actual, expected) {
+            (Class::Cell(actual), Class::Cell(expected))
+            | (Class::Buffer(actual), Class::Buffer(expected)) => {
+                self.types.overlap(actual, expected)
+            }
+            _ => actual.fits(expected, self.word()),
+        }
     }
 
     /// # Panics

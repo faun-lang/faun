@@ -42,6 +42,25 @@ impl Builder<'_> {
         self.program.class(value)
     }
 
+    /// Whether a value of class `actual` may be read as `expected`: see
+    /// [`Program::fits`].
+    #[must_use]
+    pub fn fits(&self, actual: Class, expected: Class) -> bool {
+        self.program.fits(actual, expected)
+    }
+
+    /// A type an object of type `ty` is built as: its first member where it
+    /// is a slot type, and otherwise itself.
+    #[must_use]
+    pub fn built_type(&self, ty: TypeId) -> TypeId {
+        self.program
+            .type_(ty)
+            .members
+            .first()
+            .copied()
+            .unwrap_or(ty)
+    }
+
     /// The word of the program being built: see [`Program::word`].
     #[must_use]
     pub fn word(&self) -> super::WordWidth {
@@ -523,6 +542,10 @@ impl Builder<'_> {
     /// bit.
     pub fn convert(&mut self, class: Class, value: ValueId) -> ValueId {
         let mut from = value;
+        // An object is read as its slot's type, or as a member of it, as it is.
+        if class.is_object() && self.fits(self.class(value), class) {
+            return value;
+        }
         loop {
             if self.program.class(from) == class {
                 return from;
