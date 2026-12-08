@@ -141,3 +141,10 @@ than checking only the last image.
 The [tile map](tilemap/README.md) compares one texture array with four
 different-size textures. Both share the same Faun controller, map, and
 materials and produce the same pixels with one instanced scene draw.
+
+## Small glTF viewer
+
+The [glTF viewer](gltf/README.md) imports a Khronos test asset in Faun and
+checks that the renderer gets depth, winding, and texture wrap right. Its
+verification deliberately makes the wrong sampler and sidedness choices
+and checks that the fixture detects them.
