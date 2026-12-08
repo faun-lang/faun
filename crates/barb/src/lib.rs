@@ -183,6 +183,43 @@ pub mod test_support {
     pub fn walk_floats(program: &mut Program) {
         program.walk_floats();
     }
+
+    /// A call passed more than its callee's parameter bounds hold, where
+    /// there is one, said in a line.
+    ///
+    /// A parameter held to `target`'s longest list is a length the solver
+    /// caps there, whatever a call is said to pass. A definition with no
+    /// body, or answered as an arithmetic operation, has bounds of its own
+    /// and is not checked.
+    #[must_use]
+    pub fn unheld_call(optimized: &Optimized, target: &Target) -> Option<String> {
+        let (program, facts) = (optimized.program(), optimized.facts());
+        let longest = super::Bounds {
+            low: 0,
+            high: Some(target.longest),
+        };
+        (0..program.exprs_count()).find_map(|at| {
+            let id = super::ExprId::at(at);
+            let super::Expr::Call(callee, _) = program.expr(id) else {
+                return None;
+            };
+            if program.function(callee).body().is_none() || facts.operation(callee).is_some() {
+                return None;
+            }
+            let held = facts.parameter_bounds(callee);
+            let (at, (passed, held)) = (facts.argument_bounds(id).iter().zip(held))
+                .map(|(&passed, &held)| match held.high {
+                    Some(high) if high == target.longest => (passed.and(longest), held),
+                    _ => (passed, held),
+                })
+                .enumerate()
+                .find(|(_, (passed, held))| !passed.within(*held))?;
+            let name = program.name(program.function(callee).name);
+            Some(format!(
+                "{name} is passed {passed:?} as parameter {at}, which holds {held:?}"
+            ))
+        })
+    }
 }
 
 #[cfg(test)]
