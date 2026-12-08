@@ -76,6 +76,20 @@ pub struct Move<R> {
 }
 
 impl<R: Register> Move<R> {
+    #[must_use]
+    pub(crate) fn with_frame_slots(self, rename: impl Fn(FrameSlot) -> FrameSlot) -> Self {
+        let renamed = |place| match place {
+            Place::Frame(slot) => Place::Frame(rename(slot)),
+            Place::Register(_) => place,
+        };
+        let CopySource::Place(source) = self.source;
+        Self {
+            source: CopySource::Place(renamed(source)),
+            destination: renamed(self.destination),
+            origin: self.origin,
+        }
+    }
+
     pub const fn source(self) -> CopySource<R> {
         self.source
     }

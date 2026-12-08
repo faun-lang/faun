@@ -11,7 +11,7 @@ use crate::registers::{
     Transition, VReg, place, successors,
 };
 use crate::selection::{Immediate, Opcode, Selected};
-use crate::{RegSet, Register};
+use crate::{FrameOrder, RegSet, Register};
 use barb::index::Range;
 
 /// Selected code with the allocation of its registers.
@@ -113,6 +113,25 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
                     .copied()
                     .filter(|&reg| used[owner].contains(reg))
                     .collect()
+            })
+            .collect()
+    }
+
+    /// Where each function's slots and `saved` registers go in its frame.
+    /// A saved register is written once and read at each return.
+    #[must_use]
+    pub fn frame_orders(&self, saved: &[Vec<R>]) -> Vec<FrameOrder> {
+        let mut uses = vec![1; saved.len()];
+        for block in &self.selected.blocks {
+            if matches!(block.terminator, Terminator::Return { .. }) {
+                uses[block.owner.index()] += 1;
+            }
+        }
+        (saved.iter().zip(uses).enumerate())
+            .map(|(owner, (saved, uses))| {
+                let saved = u32::try_from(saved.len()).unwrap_or(u32::MAX);
+                self.allocation
+                    .frame_order(FunctionId::at(owner), saved, uses)
             })
             .collect()
     }

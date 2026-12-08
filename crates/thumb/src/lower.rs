@@ -16,7 +16,7 @@ use faun_regalloc::parallel_copy::{self, Copy as ParallelCopy, CopySource, Move,
 use faun_regalloc::registers::{
     self, BlockId, BlockPoints, InstPoints, Liveness, Location, Point, SpillSlot, VReg, place,
 };
-use faun_regalloc::{FunctionId as Owner, RegSet};
+use faun_regalloc::{FrameOrder, FrameSlot, FunctionId as Owner, RegSet};
 
 type Allocation = registers::Allocation<Reg>;
 type Transition = registers::Transition<Reg>;
@@ -53,6 +53,7 @@ pub enum StackUse {
 struct Frame {
     outgoing: u32,
     slots: u32,
+    order: FrameOrder,
     saved: Vec<Reg>,
     links: bool,
     is_entry: bool,
@@ -154,6 +155,7 @@ fn frames(
     for (at, frame) in frames.iter_mut().enumerate() {
         frame.is_entry = at == program.entry().index();
         frame.slots = allocation.spill_slots.get(at).copied().unwrap_or(0);
+        frame.order = allocation.frame_order(Owner::at(at), 0, 0);
         if !frame.is_entry {
             frame.saved = CALLEE_SAVED
                 .into_iter()
@@ -349,7 +351,8 @@ impl Lowering<'_> {
     }
 
     fn slot_offset(&self, owner: Owner, slot: u32) -> u32 {
-        (self.frames[owner.index()].outgoing + slot) * WORD_BYTES
+        let frame = &self.frames[owner.index()];
+        (frame.outgoing + frame.order.slot(FrameSlot::at(slot))) * WORD_BYTES
     }
 
     fn incoming_offset(&self, owner: Owner, slot: u32) -> u32 {

@@ -57,3 +57,63 @@ impl FrameSlot {
         self.0
     }
 }
+
+/// Where a function's spill slots and the registers it saves for its caller
+/// lie in its frame, in words past its outgoing area.
+///
+/// The slots read and written most come first, so that they take the
+/// shortest offsets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameOrder {
+    slots: u32,
+    saved: u32,
+    saved_at: u32,
+}
+
+impl FrameOrder {
+    pub(crate) const fn new(slots: u32, saved: u32, saved_at: u32) -> Self {
+        Self {
+            slots,
+            saved,
+            saved_at,
+        }
+    }
+
+    /// Slot zero breaks cycles of copies and is seldom used, so it is last.
+    #[must_use]
+    pub const fn slot(self, slot: FrameSlot) -> u32 {
+        let at = match slot.number().checked_sub(1) {
+            Some(at) => at,
+            None => self.slots.saturating_sub(1),
+        };
+        if at < self.saved_at {
+            at
+        } else {
+            at + self.saved
+        }
+    }
+
+    /// The word of the saved register at position `at`.
+    #[must_use]
+    pub const fn saved(self, at: u32) -> u32 {
+        self.saved_at + at
+    }
+
+    #[must_use]
+    pub const fn words(self) -> u32 {
+        self.slots + self.saved
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_order_puts_saved_registers_among_slots_and_slot_zero_last() {
+        let order = FrameOrder::new(4, 2, 1);
+        let words: Vec<_> = (0..4).map(|slot| order.slot(FrameSlot::at(slot))).collect();
+        assert_eq!(words, [5, 0, 3, 4]);
+        assert_eq!([order.saved(0), order.saved(1), order.words()], [1, 2, 6]);
+    }
+}
