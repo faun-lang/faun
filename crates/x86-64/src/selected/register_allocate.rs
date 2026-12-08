@@ -451,17 +451,15 @@ mod tests {
             .collect()
     }
 
+    /// A store beside a call costs little against the call, however often
+    /// the call runs.
     #[test]
     fn loop_stores_nothing_on_the_path_that_calls_nothing() {
-        let stores = stores_before_calls(&loop_calling_on_two_arms(true));
-        assert!(!stores.is_empty());
-        assert!(stores.iter().all(|&before_call| before_call), "{stores:?}");
-    }
-
-    #[test]
-    fn loop_stores_once_what_calls_run_often_spill() {
-        let stores = stores_before_calls(&loop_calling_on_two_arms(false));
-        assert!(stores.contains(&false), "{stores:?}");
+        for cold in [true, false] {
+            let stores = stores_before_calls(&loop_calling_on_two_arms(cold));
+            assert!(!stores.is_empty());
+            assert!(stores.iter().all(|&before_call| before_call), "{stores:?}");
+        }
     }
 
     #[test]
