@@ -94,3 +94,17 @@ The [Rust host](../rust-host/README.md#one-host-for-both-workloads) also runs
 this scene with the same signatures and work counts as the direct C path.
 Neither variant tests a general executor combining arbitrary workloads
 into one command buffer, compiler-emitted effects, or raw GPU addresses.
+
+## Apple Silicon Mac check
+
+From the repository root, run:
+
+```sh
+./probes/vulkan-cube/terrain/check-metal.sh
+```
+
+The script works when launched from fish. It builds Faun locally and
+runs both Metal paths. It does not install packages by default. Pass
+`--install` to opt into installing the test dependencies with Homebrew.
+It still requires Rust via rustup and the Xcode Command Line Tools.
+Both runs should report 3,072 matching samples, with no diff.
