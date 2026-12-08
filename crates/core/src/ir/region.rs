@@ -689,6 +689,7 @@ impl Chunks {
                 // A chunk is exclusively owned from allocation to here.
                 let free = b.constant(W, 0);
                 b.store(Width::Word, block, Offset::Words(1), free);
+                library.resume_at(b, block);
                 b.continue_(&[next]);
             });
         });
