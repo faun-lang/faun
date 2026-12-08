@@ -8,8 +8,8 @@ use barb::index::append_range;
 
 use super::rewrite::Declarations;
 use super::{
-    Builder, DataId, Exit, FunctionId, Op, Origin, Program, RegionId, Returns, Terminator, ValueId,
-    rewrite,
+    Builder, DataId, Exit, FunctionId, Op, Origin, Program, RegionId, Returns, Span, Terminator,
+    ValueId, rewrite,
 };
 
 #[must_use]
@@ -30,8 +30,47 @@ pub(crate) fn prune(source: &Program) -> Program {
 const ALIGNED: u32 = 16;
 
 /// Preserve data IDs and existing alignment up to `ALIGNED` so surviving
-/// references stay valid.
+/// references stay valid. Globals whose bytes are all zero follow the
+/// others, so an image need hold only the first part: the rest is zeros the
+/// loader supplies.
 fn pack(program: &mut Program) {
+    let named = named(program);
+    let zeroed = zeroed(program);
+    let (mut data, mut globals) = (Vec::new(), Vec::new());
+    let mut spans: Vec<Span> = program.spans.iter().copied().collect();
+    for pass in [false, true] {
+        for (at, span) in spans.iter_mut().enumerate() {
+            if zeroed[at] != pass {
+                continue;
+            }
+            if !named[at] {
+                *span = Span {
+                    origin: span.origin,
+                    start: 0,
+                    len: 0,
+                };
+                continue;
+            }
+            let (from, to) = match span.origin {
+                Origin::Data => (&program.data, &mut data),
+                Origin::Globals => (&program.globals, &mut globals),
+            };
+            let alignment = 1 << span.start.trailing_zeros().min(ALIGNED.trailing_zeros());
+            to.resize(to.len().next_multiple_of(alignment), 0);
+            let (start, len) = range(span);
+            span.start = u32::try_from(to.len()).expect("no longer than it was");
+            to.extend_from_slice(&from[start..start + len]);
+        }
+    }
+    for (slot, span) in program.spans.iter_mut().zip(spans) {
+        *slot = span;
+    }
+    program.data = data;
+    program.globals = globals;
+}
+
+/// Which data an instruction addresses.
+fn named(program: &Program) -> Vec<bool> {
     let mut named = vec![false; program.spans.len()];
     for function in program.functions() {
         let Some(body) = function.body() else {
@@ -43,32 +82,25 @@ fn pack(program: &mut Program) {
             }
         }
     }
-    if named.iter().all(|&named| named) {
-        return;
-    }
-    let (mut data, mut globals) = (Vec::new(), Vec::new());
-    for (span, named) in program.spans.iter_mut().zip(named) {
-        let (from, to) = match span.origin {
-            Origin::Data => (&program.data, &mut data),
-            Origin::Globals => (&program.globals, &mut globals),
-        };
-        if !named {
-            *span = super::Span {
-                origin: span.origin,
-                start: 0,
-                len: 0,
-            };
-            continue;
-        }
-        let alignment = 1 << span.start.trailing_zeros().min(ALIGNED.trailing_zeros());
-        to.resize(to.len().next_multiple_of(alignment), 0);
-        let start = usize::try_from(span.start).expect("a validated datum offset");
-        let len = usize::try_from(span.len).expect("a validated datum length");
-        span.start = u32::try_from(to.len()).expect("no longer than it was");
-        to.extend_from_slice(&from[start..start + len]);
-    }
-    program.data = data;
-    program.globals = globals;
+    named
+}
+
+/// Which data are globals of nothing but zeros.
+fn zeroed(program: &Program) -> Vec<bool> {
+    let zero = |span: &Span| {
+        let (start, len) = range(span);
+        span.origin == Origin::Globals
+            && program.globals[start..start + len]
+                .iter()
+                .all(|&byte| byte == 0)
+    };
+    program.spans.iter().map(zero).collect()
+}
+
+fn range(span: &Span) -> (usize, usize) {
+    let start = usize::try_from(span.start).expect("a validated datum offset");
+    let len = usize::try_from(span.len).expect("a validated datum length");
+    (start, len)
 }
 
 /// Rebuild the signature pool so unused classes do not survive through old

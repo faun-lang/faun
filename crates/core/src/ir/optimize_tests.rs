@@ -1331,3 +1331,44 @@ fn reads_a_guard_through_an_address_read_as_a_word() {
     );
     assert_eq!(returns(&simplified), BigUint::from(1u8));
 }
+
+/// Reads a word from each of a zeroed global, a written one and a constant.
+fn reads_globals(zeroed: &[u8], written: &[u8]) -> (Program, [super::DataId; 3]) {
+    use super::{Offset, Width};
+    let (mut p, main) = Program::new("main");
+    let first = p.global(zeroed);
+    let second = p.global(written);
+    let constant = p.intern(&[5, 0, 0, 0, 0, 0, 0, 0]);
+    p.define(main, |b, _| {
+        let mut sum = b.constant(Class::Word, 0);
+        for data in [first, second, constant] {
+            let at = b.address_of(data);
+            let word = b.load(Width::Word, at, Offset::Words(0));
+            sum = b.binary(Binary::Add, sum, word);
+        }
+        b.ret(&[sum]);
+    });
+    (p, [first, second, constant])
+}
+
+#[test]
+fn moves_zeroed_globals_after_written_ones() {
+    let (p, [zeroed, written, constant]) = reads_globals(&[0; 24], &[7, 0, 0, 0, 0, 0, 0, 0]);
+    let packed = super::prune::prune(&p);
+    validate(&packed).expect("a sound program");
+    assert_eq!(packed.datum(written).start, 0);
+    assert_eq!(packed.datum(zeroed).start, 16, "aligned as it was");
+    assert_eq!(packed.datum(constant), p.datum(constant));
+    assert_eq!(returns(&packed), BigUint::from(12u8));
+}
+
+#[test]
+fn keeps_the_order_of_globals_all_written() {
+    let (p, [first, second, _]) = reads_globals(&[1; 24], &[7, 0, 0, 0, 0, 0, 0, 0]);
+    let packed = super::prune::prune(&p);
+    assert_eq!(
+        (packed.datum(first).start, packed.datum(second).start),
+        (0, 24)
+    );
+    assert_eq!(packed.globals(), p.globals());
+}
