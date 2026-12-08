@@ -1,5 +1,6 @@
 use super::{TARGET, shared};
 use faun_core::ir::{Binary, Class, FunctionId, Program, ShapeId};
+use faun_core::programs::{self, CELLS};
 use faun_core::targets::Target;
 use faun_core::{ir, targets};
 
@@ -7,7 +8,7 @@ use faun_core::{ir, targets};
 mod fixture;
 
 const W: Class = Class::Word;
-const C: Class = Class::Cell;
+const C: Class = Class::Cell(CELLS);
 
 #[test]
 fn nested_loops_reuse_tiny_heap() {
@@ -29,11 +30,11 @@ fn spine(p: &mut Program) -> Spine {
                 let one = b.constant(W, 1);
                 let depth = b.binary(Binary::Sub, args[0], one);
                 let next = b.call_one(build, &[depth, args[1]]);
-                let root = b.cell(1, node, &[next]);
+                let root = b.cell(CELLS, 1, node, &[next]);
                 b.yield_(&[root]);
             },
             |b| {
-                let root = b.cell(0, leaf, &[args[1]]);
+                let root = b.cell(CELLS, 0, leaf, &[args[1]]);
                 b.yield_(&[root]);
             },
         )[0];
@@ -85,7 +86,7 @@ fn sum(p: &mut Program, leaf: ShapeId, node: ShapeId) -> FunctionId {
 
 #[test]
 fn regions_survive_loop_and_early_return() {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = programs::program("main");
     let Spine { build, read, .. } = spine(&mut p);
     p.define(main, |b, _| {
         let depth = b.constant(W, 512);
@@ -126,7 +127,7 @@ fn regions_survive_loop_and_early_return() {
 
 #[test]
 fn returned_child_survives_new_construction() {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = programs::program("main");
     let Spine { build, read, child } = spine(&mut p);
     p.define(main, |b, _| {
         let depth = b.constant(W, 210);
@@ -162,11 +163,11 @@ fn chain(p: &mut Program, empty: u32, link: u32) -> Chain {
                 let one = b.constant(W, 1);
                 let shorter = b.binary(Binary::Sub, args[0], one);
                 let child = b.call_one(build, &[shorter]);
-                let node = b.cell(link, pair, &[args[0], child]);
+                let node = b.cell(CELLS, link, pair, &[args[0], child]);
                 b.yield_(&[node]);
             },
             |b| {
-                let leaf = b.cell(empty, nil, &[]);
+                let leaf = b.cell(CELLS, empty, nil, &[]);
                 b.yield_(&[leaf]);
             },
         )[0];
@@ -204,7 +205,7 @@ fn weight(p: &mut Program, empty: u32, pair: ShapeId) -> FunctionId {
 #[test]
 fn nullable_regions_preserve_tags_and_fields() {
     for (empty, link) in [(0, 1), (1, 0), (19, 7)] {
-        let (mut p, main) = Program::new("main");
+        let (mut p, main) = programs::program("main");
         let Chain { build, read } = chain(&mut p, empty, link);
         p.define(main, |b, _| {
             let length = b.constant(W, 600);
@@ -228,13 +229,13 @@ fn nullable_regions_preserve_tags_and_fields() {
 
 #[test]
 fn ordinary_cell_reader_keeps_tagged_layout() {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = programs::program("main");
     let Chain { build, read } = chain(&mut p, 2, 8);
     let nil = p.shape(&[]);
     p.define(main, |b, _| {
         let length = b.constant(W, 4);
         let chain = b.call_one(build, &[length]);
-        let ordinary = b.cell(2, nil, &[]);
+        let ordinary = b.cell(CELLS, 2, nil, &[]);
         let a = b.call_one(read, &[ordinary]);
         let total = b.call_one(read, &[chain]);
         let result = b.binary(Binary::Add, a, total);
@@ -248,7 +249,7 @@ fn ordinary_cell_reader_keeps_tagged_layout() {
 
 #[test]
 fn payload_only_and_tagged_trees_coexist() {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = programs::program("main");
     let Chain {
         build: compact,
         read: weight,

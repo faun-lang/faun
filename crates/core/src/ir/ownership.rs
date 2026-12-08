@@ -20,7 +20,7 @@ use super::{Class, Function, FunctionId, Op, Program, RegionId, Returns, ValueId
 
 /// Whether a value's class carries a reference count.
 pub(super) const fn managed(class: Class) -> bool {
-    matches!(class, Class::Cell | Class::Buffer | Class::Natural)
+    matches!(class, Class::Cell(_) | Class::Buffer(_) | Class::Natural)
 }
 
 /// Every value an instruction reads, including everything read inside the
@@ -307,7 +307,7 @@ impl Unclaimed {
 /// Whether a value of `class` is the address of a counted block, which a
 /// natural only sometimes is.
 const fn held_by_address(class: Class) -> bool {
-    matches!(class, Class::Cell | Class::Buffer)
+    matches!(class, Class::Cell(_) | Class::Buffer(_))
 }
 
 /// What an instruction building a sequence from `operands` takes a claim

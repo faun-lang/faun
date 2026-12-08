@@ -6,6 +6,7 @@ use barb::Bounds;
 
 use super::test_support::returned;
 use super::{Binary, Class, Op, Program, Relation, Returns, ValueId, evaluate, optimize, validate};
+use crate::ir::test_support::{self, CELLS};
 
 const BIT: Class = Class::fixed(1);
 
@@ -42,7 +43,7 @@ const fn is_if(op: &Op) -> bool {
 }
 
 fn tagged([then_tag, else_tag]: [u64; 2]) -> Program {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let three = opaque(b, 3);
         let five = b.constant(Class::Word, 5);
@@ -119,7 +120,7 @@ fn skips_fusing_noncomparison_tag() {
 /// Another user of the tag still needs it after the branch rewrite.
 #[test]
 fn keeps_comparison_tag_with_other_uses() {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let three = opaque(b, 3);
         let five = b.constant(Class::Word, 5);
@@ -151,7 +152,7 @@ fn keeps_comparison_tag_with_other_uses() {
 #[test]
 fn emits_constant_at_read_width() {
     let wide = Class::fixed(9);
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let narrow = b.constant(Class::fixed(3), 5);
         let read = b.convert(wide, narrow);
@@ -180,7 +181,7 @@ fn emits_constant_at_read_width() {
 #[test]
 fn folds_constant_narrowing() {
     let narrow = Class::fixed(3);
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let wide = b.constant(Class::fixed(9), 13);
         let read = b.convert(narrow, wide);
@@ -196,7 +197,7 @@ fn folds_constant_narrowing() {
 
 #[test]
 fn removes_only_unused_values() {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let kept = b.constant(Class::Word, 7);
         let dead = b.constant(Class::Word, 9);
@@ -211,7 +212,7 @@ fn removes_only_unused_values() {
 
 #[test]
 fn preserves_effectful_branch_without_results() {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     let note = p.external("note", &[Class::Word], Returns::Values(&[]));
     p.define(main, |b, _| {
         let zero = b.constant(Class::Word, 0);
@@ -239,7 +240,7 @@ fn preserves_effectful_branch_without_results() {
 
 #[test]
 fn removes_unused_pure_branch() {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let zero = b.constant(Class::Word, 0);
         let one = b.constant(Class::Word, 1);
@@ -305,7 +306,7 @@ fn skips_offset_combination_past_the_word() {
 
 #[test]
 fn combines_offsets_only_at_same_width() {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let narrow = Class::fixed(3);
         let start = unknown(b, narrow, 1);
@@ -324,7 +325,7 @@ fn combines_offsets_only_at_same_width() {
 
 #[test]
 fn keeps_shared_intermediate_offset() {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let start = unknown(b, WIDE, 0);
         let one = b.constant(WIDE, 1);
@@ -341,7 +342,7 @@ fn keeps_shared_intermediate_offset() {
 
 #[test]
 fn leaves_dynamic_offsets_unchanged() {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let start = unknown(b, WIDE, 1);
         let one = b.constant(WIDE, 1);
@@ -359,7 +360,7 @@ fn leaves_dynamic_offsets_unchanged() {
 #[test]
 fn shifts_for_power_of_two_product() {
     for (by, shifts, adds) in [(2u64, 1, 0), (8, 1, 0), (3, 0, 0), (1, 0, 0)] {
-        let (mut p, main) = Program::new("main");
+        let (mut p, main) = test_support::program("main");
         p.define(main, |b, _| {
             let start = unknown(b, WIDE, 1);
             let places = b.constant(WIDE, by);
@@ -379,7 +380,7 @@ fn shifts_for_power_of_two_product() {
 fn shifts_for_power_of_two_quotient() {
     // An eight-place shift fits a nine-bit result, while nine places does not.
     for (by, shifts) in [(2u64, 1), (256, 1), (512, 0), (6, 0)] {
-        let (mut p, main) = Program::new("main");
+        let (mut p, main) = test_support::program("main");
         p.define(main, |b, _| {
             let start = unknown(b, WIDE, 384);
             let places = b.constant(WIDE, by);
@@ -403,7 +404,7 @@ fn shifted_quotient_of_one_reaches_zero() {
         (Binary::Mod, 0, 0),
         (Binary::Mod, 1, 1),
     ] {
-        let (mut p, main) = Program::new("main");
+        let (mut p, main) = test_support::program("main");
         p.define(main, |b, _| {
             let one = b.constant(Class::Bounded(Bounds::at(1)), 1);
             let one = b.convert(Class::Natural, one);
@@ -472,7 +473,7 @@ fn folds_constant_arithmetic() {
         (Binary::Mod, 300, 0),
         (Binary::Mod, 300, 7),
     ] {
-        let (mut p, main) = Program::new("main");
+        let (mut p, main) = test_support::program("main");
         p.define(main, |b, _| {
             let left = b.constant(WIDE, x);
             let right = b.constant(WIDE, y);
@@ -497,7 +498,7 @@ fn folds_constant_arithmetic() {
         (Binary::Mul, 1, true),
         (Binary::Div, 1, false),
     ] {
-        let (mut p, main) = Program::new("main");
+        let (mut p, main) = test_support::program("main");
         p.define(main, |b, _| {
             let held = unknown(b, WIDE, 300);
             let known = b.constant(WIDE, known);
@@ -523,7 +524,7 @@ fn folds_constant_arithmetic() {
 #[test]
 fn skips_folding_out_of_range_sum() {
     let narrow = Class::fixed(3);
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let left = b.constant(narrow, 6);
         let right = b.constant(narrow, 5);
@@ -551,7 +552,7 @@ const fn is_shift(op: &Op) -> bool {
 }
 
 fn stepped(class: Class, by: &[u64]) -> Program {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     let by = by.to_vec();
     p.define(main, |b, _| {
         let mut held = unknown(b, class, 3);
@@ -655,7 +656,7 @@ fn preserves_mask_with_gap() {
 #[test]
 fn compares_operands_for_zero_difference() {
     for value in [100u64, 200, 201, 300] {
-        let (mut p, main) = Program::new("main");
+        let (mut p, main) = test_support::program("main");
         p.define(main, |b, _| {
             let class = Class::fixed(9);
             let held = unknown(b, class, value);
@@ -686,7 +687,7 @@ fn compares_operands_for_zero_difference() {
 
 #[test]
 fn removes_lossless_conversion() {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let held = b.constant(Class::fixed(3), 5);
         let wider = b.convert(Class::fixed(9), held);
@@ -724,7 +725,7 @@ fn folds_u64_arithmetic_with_wraparound() {
 }
 
 fn exact_then_low(op: Binary, left: u64, right: u64) -> Program {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let wide = Class::fixed(64);
         let left = unknown(b, wide, left);
@@ -784,7 +785,7 @@ enum Remainder {
 }
 
 fn natural_remainder(bits: u16, value: &BigUint, result: Remainder) -> Program {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let zero = b.constant(Class::Word, 0);
         let one = b.constant(Class::Word, 1);
@@ -828,7 +829,7 @@ enum MaskPosition {
 }
 
 fn masked(mask: u64, value: u64, position: MaskPosition) -> Program {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let class = Class::fixed(9);
         let held = unknown(b, class, value);
@@ -846,7 +847,7 @@ fn masked(mask: u64, value: u64, position: MaskPosition) -> Program {
 }
 
 fn remainder(by: u64, value: u64) -> Program {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let class = Class::fixed(9);
         let held = unknown(b, class, value);
@@ -860,12 +861,12 @@ fn remainder(by: u64, value: u64) -> Program {
 
 #[test]
 fn projects_temporary_product_without_allocation() {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         // The boxed pair uses fourteen leaves.
         let shape = b.shape(&[Class::Word; 14]);
         let fields: Vec<_> = (0..14).map(|n| b.constant(Class::Word, n)).collect();
-        let pair = b.cell(0, shape, &fields);
+        let pair = b.cell(CELLS, 0, shape, &fields);
         let first = b.cell_field(Class::Word, shape, pair, 0);
         let last = b.cell_field(Class::Word, shape, pair, 13);
         let answer = b.binary(Binary::Add, first, last);
@@ -884,10 +885,10 @@ fn projects_temporary_product_without_allocation() {
 
 #[test]
 fn folds_tag_of_constructed_cell() {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let shape = b.shape(&[]);
-        let cell = b.cell(7, shape, &[]);
+        let cell = b.cell(CELLS, 7, shape, &[]);
         let tag = b.cell_tag(cell);
         b.ret(&[tag]);
     });
@@ -904,11 +905,11 @@ fn folds_tag_of_constructed_cell() {
 
 #[test]
 fn preserves_forwarded_managed_field() {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let shape = b.shape(&[Class::Natural]);
         let number = b.natural(&(BigUint::from(1u8) << 128usize));
-        let cell = b.cell(0, shape, &[number]);
+        let cell = b.cell(CELLS, 0, shape, &[number]);
         let field = b.cell_field(Class::Natural, shape, cell, 0);
         let difference = b.binary(Binary::Monus, field, number);
         let answer = b.convert(Class::Word, difference);
@@ -939,7 +940,7 @@ fn preserves_eager_calls_when_forwarding_field() {
         }
     }
 
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     let record = p.external("record", &[Class::Word], Returns::Values(&[Class::Word]));
     p.define(main, |b, _| {
         let shape = b.shape(&[Class::Word; 2]);
@@ -947,7 +948,7 @@ fn preserves_eager_calls_when_forwarding_field() {
         let two = b.constant(Class::Word, 2);
         let first = b.call_one(record, &[one]);
         let second = b.call_one(record, &[two]);
-        let cell = b.cell(0, shape, &[first, second]);
+        let cell = b.cell(CELLS, 0, shape, &[first, second]);
         let field = b.cell_field(Class::Word, shape, cell, 0);
         b.ret(&[field]);
     });
@@ -965,13 +966,13 @@ fn preserves_eager_calls_when_forwarding_field() {
 
 #[test]
 fn projects_cell_returned_by_call() {
-    let (mut p, main) = Program::new("main");
-    let identity = p.declare("identity", &[Class::Cell], &[Class::Cell]);
+    let (mut p, main) = test_support::program("main");
+    let identity = p.declare("identity", &[Class::Cell(CELLS)], &[Class::Cell(CELLS)]);
     p.define(identity, |b, args| b.ret(&[args[0]]));
     p.define(main, |b, _| {
         let shape = b.shape(&[Class::Word]);
         let number = b.constant(Class::Word, 42);
-        let cell = b.cell(0, shape, &[number]);
+        let cell = b.cell(CELLS, 0, shape, &[number]);
         let returned = b.call_one(identity, &[cell]);
         let field = b.cell_field(Class::Word, shape, returned, 0);
         b.ret(&[field]);
@@ -986,7 +987,7 @@ mod prepend_tests;
 
 #[test]
 fn folds_branch_on_known_condition() {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.bind_layout(super::Layout { word_bits: 64 })
         .expect("a layout the program allows");
     let note = p.external("note", &[Class::Word], Returns::Values(&[]));
@@ -1025,7 +1026,7 @@ fn folds_branch_on_known_condition() {
 )]
 fn folds_low_bits_and_inverse_of_left_shift() {
     for (class, bits) in [(Class::fixed(8), 1), (Class::fixed(8), 2), (Class::Word, 1)] {
-        let (mut p, main) = Program::new("main");
+        let (mut p, main) = test_support::program("main");
         p.bind_layout(super::Layout { word_bits: 64 })
             .expect("a layout the program allows");
         p.define(main, |b, _| {
@@ -1070,8 +1071,10 @@ fn folds_low_bits_and_inverse_of_left_shift() {
 
 #[test]
 fn folds_constant_address_offset() {
-    let (mut p, main) =
-        Program::new_with_params("main", &[("start", Class::Word), ("index", Class::Word)]);
+    let (mut p, main) = test_support::program_with_params(
+        "main",
+        &[("start", Class::Word), ("index", Class::Word)],
+    );
     p.bind_layout(super::Layout { word_bits: 64 })
         .expect("a layout the program allows");
     p.define(main, |b, args| {
@@ -1108,7 +1111,7 @@ fn folds_constant_address_offset() {
 
 #[test]
 fn shifts_word_for_proven_power_of_two_divisor() {
-    let (mut p, main) = Program::new_with_params("main", &[("x", Class::Word)]);
+    let (mut p, main) = test_support::program_with_params("main", &[("x", Class::Word)]);
     p.bind_layout(super::Layout { word_bits: 64 })
         .expect("a layout the program allows");
     p.define(main, |b, args| {
@@ -1139,7 +1142,7 @@ fn folds_twos_complement_negation() {
         low: 0,
         high: Some(u64::MAX),
     });
-    let (mut p, main) = Program::new_with_params("main", &[("x", word)]);
+    let (mut p, main) = test_support::program_with_params("main", &[("x", word)]);
     p.bind_layout(super::Layout { word_bits: 64 })
         .expect("a layout the program allows");
     p.define(main, |b, args| {
@@ -1168,7 +1171,7 @@ fn folds_twos_complement_negation() {
 
 #[test]
 fn reuses_comparison_from_enclosing_branch() {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let (a, len) = (opaque(b, 3), opaque(b, 5));
         let within = b.compare(Relation::Less, a, len);
@@ -1204,7 +1207,7 @@ fn reuses_comparison_from_enclosing_branch() {
 
 #[test]
 fn uses_subtraction_when_branch_proves_no_saturation() {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let n = opaque(b, 9);
         let two = b.constant(Class::Word, 2);
@@ -1244,7 +1247,7 @@ fn uses_subtraction_when_branch_proves_no_saturation() {
 fn folds_zero_width_arithmetic() {
     let zero = Class::fixed(0);
     let byte = Class::fixed(8);
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let nothing = unknown(b, zero, 0);
         let count = unknown(b, byte, 6);

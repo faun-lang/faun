@@ -1,6 +1,7 @@
 //! Preserve sequence order and live snapshots when fusing short prepends.
 
 use super::{BigUint, Binary, Class, Op, Program, count, returns, settled};
+use crate::ir::test_support::{self, BUFFERS};
 use crate::ir::{BufferPosition, BufferSlice};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -39,12 +40,12 @@ fn prepends_reversed_fresh_elements_directly() {
 }
 
 fn reversed_group(size: u64, skip: u64, len: u64, ownership: Ownership) -> Program {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let shape = b.shape(&[Class::Word]);
         let zero = b.constant(Class::Word, 0);
         let one = b.constant(Class::Word, 1);
-        let empty = b.buffer_empty(shape);
+        let empty = b.buffer_empty(BUFFERS, shape);
         let nine = b.constant(Class::Word, 9);
         let [dest, start] = b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &[nine]);
         let (mut group, mut first) = (empty, zero);

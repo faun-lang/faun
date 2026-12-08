@@ -227,7 +227,7 @@ impl Pass<'_> {
     fn retained(&self, b: &mut Builder, class: Class, value: ValueId) -> ValueId {
         match class {
             Class::Natural => self.library.retain_value(b, value),
-            Class::Cell | Class::Buffer => self.library.retain_object(b, value),
+            Class::Cell(_) | Class::Buffer(_) => self.library.retain_object(b, value),
             _ => value,
         }
     }
@@ -263,7 +263,7 @@ impl Pass<'_> {
                     return;
                 }
                 // Held twice now, the front is not turned where it lies.
-                self.retained(b, Class::Buffer, onto.buffer);
+                self.library.retain_object(b, onto.buffer);
                 let joined = sequences.prepend_copied(b, element, onto, from);
                 b.yield_(&joined);
             },
@@ -272,20 +272,20 @@ impl Pass<'_> {
     }
 
     fn is_cell(&self, old: ValueId) -> bool {
-        self.source.class(old) == Class::Cell
+        self.source.class(old).is_cell()
     }
 
     /// Give up a claim to `value`, of `class`; a cell's of `family`.
     fn release(&self, b: &mut Builder, class: Class, value: ValueId, family: Option<Family>) {
         let last = match class {
             Class::Natural => return self.library.release_value(b, value),
-            Class::Cell => self
+            Class::Cell(_) => self
                 .cells
                 .as_ref()
                 .expect("cell helpers were requested")
                 .releases
                 .of(family),
-            Class::Buffer => {
+            Class::Buffer(_) => {
                 self.sequences
                     .as_ref()
                     .expect("buffer helpers were requested")
@@ -1393,7 +1393,7 @@ impl Pass<'_> {
             Op::Convert { value } => {
                 let class = self.source.class(results[0]);
                 match (self.source.class(value), class) {
-                    (Class::Natural, Class::Natural) | (Class::Cell, Class::Cell) => v(value),
+                    (Class::Natural, Class::Natural) | (Class::Cell(_), Class::Cell(_)) => v(value),
                     // A number narrower than half a word is an immediate.
                     (from, Class::Natural) if always_small(from, self.word_bits()) => {
                         let number = word(b, v(value));

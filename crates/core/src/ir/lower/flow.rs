@@ -1,6 +1,6 @@
 use super::{
     Callee, Class, FunctionIds, LoopBody, LoweredValue, Lowering, Program, ReturnTo, ReturnValue,
-    Round, Storage, ValueId, calls_of, counted, met, returned, tail_calls, tails,
+    Round, ValueId, calls_of, met, returned, tail_calls, tails,
 };
 use crate::ir::Builder;
 
@@ -29,7 +29,7 @@ impl Lowering<'_> {
             };
             let value = self.barb.constant(literal);
             let ty = value.owner();
-            if self.carries[ty.index()] != Storage::Seq {
+            if !self.is_sequence(ty) {
                 break;
             }
             let barb::TypeShape::Sequence { element, .. } = barb::type_shape(self.barb, ty) else {
@@ -40,7 +40,7 @@ impl Lowering<'_> {
             }
             let bounds = self.facts.expression_bounds(binding);
             let lowered = self.lower_static_value(b, self.carried(ty, bounds), value);
-            prefix.push(counted(b, lowered, bounds));
+            prefix.push(self.known_length(b, lowered, bounds));
         }
         let run = body.bindings.range();
         body.bindings = barb::Range::of(run.start + prefix.len(), run.len() - prefix.len());

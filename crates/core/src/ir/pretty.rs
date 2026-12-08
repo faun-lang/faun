@@ -87,6 +87,7 @@ impl Program {
         if rendering.functions.is_none() {
             self.render_data(&mut out);
         }
+        self.render_types(&mut out);
         self.render_shapes(&mut out);
         for id in self.functions.ids().filter(|&id| selected(id)) {
             let _ = writeln!(out, "{}", self.declaration(id));
@@ -191,6 +192,13 @@ impl Program {
             super::ownership::Unclaimed::of(self, &owned, &borrows, immortal).into_borrowed()
         } else {
             Vec::new()
+        }
+    }
+
+    /// Each type of cells or buffers, by the source types it holds.
+    fn render_types(&self, out: &mut String) {
+        for ty in self.type_ids() {
+            let _ = writeln!(out, "t{} = {}", ty.index(), self.type_(ty).name);
         }
     }
 
@@ -307,7 +315,7 @@ impl<'a> Printer<'a> {
     fn note(&self, op: Op, results: &[ValueId]) -> &'static str {
         let program = self.program;
         match op {
-            Op::CellField { .. } if program.class(results[0]) == Class::Cell => {
+            Op::CellField { .. } if program.class(results[0]).is_cell() => {
                 if self.borrowed[results[0].index()] {
                     "  # borrowed from caller through immutable cells"
                 } else {
@@ -514,8 +522,10 @@ fn restates(from: Class, to: Class) -> bool {
 
 fn class(class: Class) -> String {
     match class {
-        Class::Cell => "cell".to_owned(),
-        Class::Buffer => "buffer".to_owned(),
+        Class::Cell(ty) if ty == super::TypeId::ERASED => "cell".to_owned(),
+        Class::Buffer(ty) if ty == super::TypeId::ERASED => "buffer".to_owned(),
+        Class::Cell(ty) => format!("cell t{}", ty.index()),
+        Class::Buffer(ty) => format!("buffer t{}", ty.index()),
         Class::Natural => "natural".to_owned(),
         Class::Word => "word".to_owned(),
         Class::Address => "address".to_owned(),

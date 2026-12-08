@@ -347,6 +347,7 @@ fn restores_local_scope_after_nonreturning_binding() {
         facts: &facts,
         carries: demand.carries,
         leaves: demand.leaves,
+        sequences: demand.sequences.into_values().collect(),
         takes: demand.takes,
         callees: vec![],
         error: std::cell::RefCell::default(),
@@ -769,12 +770,13 @@ fn boxes_wide_and_recursive_products() {
     barb::test_support::validate(&source).unwrap();
 
     let machine = lower_built(&source, &Routines::default()).unwrap();
-    let mut expected = vec![Class::Cell];
-    expected.extend(vec![Class::Natural; FLAT_LEAVES]);
-    expected.push(Class::Cell);
-    assert_eq!(
-        machine.signature(machine.function(machine.entry()).params),
-        expected
+    let params = machine.signature(machine.function(machine.entry()).params);
+    assert_eq!(params.len(), FLAT_LEAVES + 2);
+    assert!(params[0].is_cell() && params[FLAT_LEAVES + 1].is_cell());
+    assert!(
+        params[1..=FLAT_LEAVES]
+            .iter()
+            .all(|&class| class == Class::Natural)
     );
     assert_eq!(
         machine.parameter_names(machine.entry()).nth(1),
@@ -1211,8 +1213,8 @@ fn lays_out_known_spine_of_wide_steps_as_cells() {
         let function = machine.function(named(&machine, name));
         machine.signature(function.params).to_vec()
     };
-    assert_eq!(held("last"), [Class::Cell]);
-    assert_eq!(held("first")[0], Class::Buffer);
+    assert!(matches!(held("last")[..], [class] if class.is_cell()));
+    assert!(held("first")[0].is_buffer());
     assert_eq!(
         run(&machine, named(&machine, "of_steps")),
         [BigUint::from(6u8)]

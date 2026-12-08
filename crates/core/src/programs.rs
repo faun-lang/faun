@@ -23,12 +23,43 @@ pub mod external;
 
 use crate::ir::Class::Word;
 use crate::ir::{
-    Binary, Builder, Class, FunctionId, Offset, Program, Relation, Returns, ValueId, Width,
+    Binary, Builder, Class, FunctionId, Offset, Program, Relation, Returns, TypeId, ValueId, Width,
 };
 use barb::constructor;
 use barb::parameter;
 
 const MESSAGE: &[u8] = b"Hello, World!\n";
+
+/// The type of every cell a test builds by hand.
+pub const CELLS: TypeId = TypeId(0);
+
+/// The type of every buffer a test builds by hand.
+pub const BUFFERS: TypeId = TypeId(1);
+
+/// A program of an entry named `entry`, whose cells are of [`CELLS`] and
+/// whose buffers are of [`BUFFERS`].
+#[must_use]
+pub fn program(entry: &str) -> (Program, FunctionId) {
+    program_with_params(entry, &[])
+}
+
+/// [`program`], with an entry taking `params`.
+///
+/// # Panics
+/// Never: a new program has no types before these.
+#[must_use]
+pub fn program_with_params(entry: &str, params: &[(&str, Class)]) -> (Program, FunctionId) {
+    let (mut program, entry) = Program::new_with_params(entry, params);
+    assert_eq!(
+        program.declare_type("Cells", crate::ir::Holds::Cells),
+        CELLS
+    );
+    assert_eq!(
+        program.declare_type("List(Cells)", crate::ir::Holds::Elements),
+        BUFFERS
+    );
+    (program, entry)
+}
 
 /// Declare the target's `write!`: a descriptor, and an address and a length.
 pub fn declare_write(program: &mut Program) -> FunctionId {

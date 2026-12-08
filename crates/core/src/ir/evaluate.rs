@@ -399,7 +399,7 @@ impl<H: Host> Machine<'_, H> {
     fn width(&self, class: Class) -> Result<Option<u16>, Error> {
         match class {
             Class::Natural => Ok(None),
-            Class::Cell | Class::Buffer | Class::Word | Class::Address => {
+            Class::Cell(_) | Class::Buffer(_) | Class::Word | Class::Address => {
                 Ok(Some(self.config.word_bits))
             }
             // A target may hold a number wider than its word whole.

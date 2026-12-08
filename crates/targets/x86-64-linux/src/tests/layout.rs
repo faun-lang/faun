@@ -1,11 +1,12 @@
 use crate::X86_64Linux;
 use faun_core::ir::BufferPosition;
-use faun_core::ir::{Class, Program, legalize, natural::Config};
+use faun_core::ir::{Class, legalize, natural::Config};
+use faun_core::programs::{self, BUFFERS};
 use faun_core::targets::Target;
 
 #[test]
 fn rejects_foreign_runtime_layouts() {
-    let (mut program, main) = Program::new("seven");
+    let (mut program, main) = programs::program("seven");
     program.define(main, |b, _| {
         let seven = b.constant(Class::Natural, 7);
         let status = b.convert(Class::Word, seven);
@@ -129,13 +130,13 @@ main!(host) -> (
 #[test]
 fn buffer_room_covers_parameter_range() {
     use faun_core::ir::{Offset, Width};
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = programs::program("main");
     let byte = Class::fixed(8);
     let narrow = Class::Bounded(barb::Bounds::at(128));
-    let reserve = p.declare("reserve", &[narrow], &[Class::Buffer]);
+    let reserve = p.declare("reserve", &[narrow], &[Class::Buffer(BUFFERS)]);
     p.define(reserve, |b, args| {
         let shape = b.shape(&[byte]);
-        let buf = b.buffer_room(args[0], shape);
+        let buf = b.buffer_room(BUFFERS, args[0], shape);
         b.ret(&[buf]);
     });
     p.define(main, |b, _| {

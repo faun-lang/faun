@@ -1,6 +1,6 @@
 use super::{
     Binary, BufferSlice, COUNTED, Carried, Class, Locals, LoweredValue, Lowering, Storage, ValueId,
-    met, sequence_run, tagged,
+    counted, met, tagged,
 };
 use crate::ir::Builder;
 
@@ -30,7 +30,7 @@ impl Lowering<'_> {
                     .expect("a transparent field to carry a value"),
             );
         }
-        if self.carries[owner.index()] == Storage::Seq {
+        if self.is_sequence(owner) {
             return Some(self.construct_sequence(b, ctor, args, locals));
         }
         if let Storage::Tagged(run) = self.carries[owner.index()] {
@@ -49,7 +49,7 @@ impl Lowering<'_> {
             }
             Carried::One(class) => class,
         };
-        if class == Class::Cell {
+        if class.is_cell() {
             return Some(LoweredValue::One(self.object(b, ctor, args, locals)));
         }
         if tagged(self.barb, owner) {
@@ -71,7 +71,8 @@ impl Lowering<'_> {
         let mut fields = Vec::new();
         self.field_values(b, ctor, args, locals, &mut fields);
         let shape = self.cell_shape(b, ctor);
-        b.cell(self.barb.tag(ctor), shape, &fields)
+        let ty = self.cells(self.barb.ctor(ctor).owner);
+        b.cell(ty, self.barb.tag(ctor), shape, &fields)
     }
 
     /// A tagged union of `ctor`, whose fields' leaves are `fields`: its tag,
@@ -96,8 +97,8 @@ impl Lowering<'_> {
                 value.unwrap_or_else(|| {
                     let empty = b.shape(&[]);
                     match class {
-                        Class::Buffer => b.buffer_empty(empty),
-                        Class::Cell => b.cell(0, empty, &[]),
+                        Class::Buffer(ty) => b.buffer_empty(ty, empty),
+                        Class::Cell(ty) => b.cell(ty, 0, empty, &[]),
                         _ => b.constant(class, 0),
                     }
                 })
@@ -113,16 +114,14 @@ impl Lowering<'_> {
     /// in order: each class has its own slots, filled from the first.
     pub(super) fn slots(&self, ctor: barb::CtorId, run: barb::Range) -> Vec<usize> {
         let classes = &self.leaves[run.range()];
-        let first = |class: Class| classes.iter().position(|&slot| slot == class);
-        let mut next = COUNTED.map(|class| first(class).unwrap_or(classes.len()));
+        let first = |kind| classes.iter().position(|&slot| counted(slot) == Some(kind));
+        let mut next: [usize; COUNTED] =
+            std::array::from_fn(|kind| first(kind).unwrap_or(classes.len()));
         let mut scalar = 1;
         let mut slots = Vec::new();
         for carried in self.fields_carried(ctor).flatten() {
             for &class in self.classes(&carried) {
-                let slot = COUNTED
-                    .iter()
-                    .position(|&counted| counted == class)
-                    .map_or(&mut scalar, |kind| &mut next[kind]);
+                let slot = counted(class).map_or(&mut scalar, |kind| &mut next[kind]);
                 slots.push(*slot);
                 *slot += 1;
             }
@@ -152,12 +151,15 @@ impl Lowering<'_> {
         let values = if ctor == empty {
             let shape = self.element_shape(b, push, usize::from(recursive == 0));
             let none = b.constant(Class::Word, 0);
-            [b.buffer_empty(shape), none, none]
+            [b.buffer_empty(self.buffer(owner), shape), none, none]
         } else {
             self.pushed(b, ctor, recursive, args, locals)
         };
+        let Storage::Seq(leaves) = self.carries[owner.index()] else {
+            unreachable!("a sequence is held as one");
+        };
         LoweredValue::Flat {
-            leaves: sequence_run(),
+            leaves,
             values: values.as_slice().into(),
         }
     }

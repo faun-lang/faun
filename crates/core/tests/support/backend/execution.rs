@@ -1,3 +1,4 @@
+use super::faun_core::programs::CELLS;
 use super::faun_core::targets::Target as _;
 use super::{
     Binary, Class, Directory, Op, Program, TARGET, ValueId, execute, execute_among, execute_counts,
@@ -35,8 +36,8 @@ fn opens_files_relative_to_working_directory() {
     reason = "one cross-target fixture covers allocation, tags, fields, calls, release, and execution"
 )]
 fn passes_managed_products_through_calls_and_matches() {
-    let (mut machine, main) = Program::new("main");
-    let value = machine.declare("value", &[Class::Cell], &[Class::Word]);
+    let (mut machine, main) = programs::program("main");
+    let value = machine.declare("value", &[Class::Cell(CELLS)], &[Class::Word]);
     machine.define(value, |b, params| {
         let tag = b.cell_tag(params[0]);
         let expected = b.constant(Class::Word, 1);
@@ -60,7 +61,7 @@ fn passes_managed_products_through_calls_and_matches() {
     machine.define(main, |b, _| {
         let field = b.constant(Class::Word, 42);
         let word = b.shape(&[Class::Word]);
-        let cell = b.cell(1, word, &[field]);
+        let cell = b.cell(CELLS, 1, word, &[field]);
         let result = b.call_one(value, &[cell]);
         b.call(exit, &[result]);
     });
@@ -93,9 +94,9 @@ fn passes_managed_products_through_calls_and_matches() {
 /// alive. The two calls still share one inner cell after forwarding.
 #[test]
 fn preserves_managed_fields_across_calls() {
-    let (mut machine, main) = Program::new("main");
+    let (mut machine, main) = programs::program("main");
     let argument_count = programs::declare_argument_count(&mut machine);
-    let read = machine.declare("read", &[Class::Cell], &[Class::Word]);
+    let read = machine.declare("read", &[Class::Cell(CELLS)], &[Class::Word]);
     machine.define(read, |b, args| {
         let shape = b.shape(&[Class::Word]);
         let value = b.cell_field(Class::Word, shape, args[0], 0);
@@ -103,12 +104,12 @@ fn preserves_managed_fields_across_calls() {
     });
     machine.define(main, |b, _| {
         let word = b.shape(&[Class::Word]);
-        let cells = b.shape(&[Class::Cell; 2]);
+        let cells = b.shape(&[Class::Cell(CELLS); 2]);
         let count = b.call_one(argument_count, &[]);
-        let inner = b.cell(7, word, &[count]);
-        let outer = b.cell(0, cells, &[inner, inner]);
-        let left = b.cell_field(Class::Cell, cells, outer, 0);
-        let right = b.cell_field(Class::Cell, cells, outer, 1);
+        let inner = b.cell(CELLS, 7, word, &[count]);
+        let outer = b.cell(CELLS, 0, cells, &[inner, inner]);
+        let left = b.cell_field(Class::Cell(CELLS), cells, outer, 0);
+        let right = b.cell_field(Class::Cell(CELLS), cells, outer, 1);
         let first = b.call_one(read, &[left]);
         let second = b.call_one(read, &[right]);
         let sum = b.binary(Binary::Add, first, second);
@@ -492,13 +493,13 @@ fn packs_values_across_wide_boundaries() {
 /// but every occurrence of the same managed value still owns its claim.
 #[test]
 fn preserves_managed_aliases_across_wide_calls() {
-    let (mut program, main) = Program::new("main");
-    let wide = program.declare("wide", &[Class::Cell; 8], &[Class::Cell; 4]);
+    let (mut program, main) = programs::program("main");
+    let wide = program.declare("wide", &[Class::Cell(CELLS); 8], &[Class::Cell(CELLS); 4]);
     program.define(wide, |b, args| b.ret(&[args[7], args[0], args[6], args[1]]));
     program.define(main, |b, _| {
         let word = b.shape(&[Class::Word]);
         let value = b.constant(Class::Word, 21);
-        let cell = b.cell(0, word, &[value]);
+        let cell = b.cell(CELLS, 0, word, &[value]);
         let first = b.call(wide, &[cell; 8]);
         let second = b.call(wide, &[first[3]; 8]);
         let left = b.cell_field(Class::Word, word, first[0], 0);
@@ -580,7 +581,7 @@ fn reads_zero_width_values() {
 
 #[test]
 fn counts_arguments() {
-    let (mut program, main) = Program::new("main");
+    let (mut program, main) = programs::program("main");
     let argument_count = programs::declare_argument_count(&mut program);
     let exit = TARGET.routines().declare(&mut program, "exit!");
     program.define(main, |b, _| {

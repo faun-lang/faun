@@ -1,5 +1,6 @@
 use super::tests::{World, host};
 use super::*;
+use crate::ir::test_support::CELLS;
 use crate::platform::Routines;
 use barb::constructor;
 use barb::fixture::Library;
@@ -728,7 +729,7 @@ fn preserves_cell_field_class_in_projection() {
                 high: Some(511)
             }),
             Class::fixed(0),
-            Class::Cell
+            Class::Cell(CELLS)
         ],
         "{rendered}"
     );

@@ -96,3 +96,5 @@ pub(super) fn heap_blocks(p: &Program, globals: &[u8], config: Config) -> Vec<He
     }
     blocks
 }
+
+pub(super) use crate::programs::{BUFFERS, CELLS, program, program_with_params};

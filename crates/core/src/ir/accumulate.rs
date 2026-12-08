@@ -220,7 +220,7 @@ impl Plan {
         };
         let params = source.region(self.looped.unwrap_or(self.body)).params;
         let mut passed = source.values(args).iter().zip(source.values(params));
-        passed.all(|(&arg, &param)| source.class(param) != Class::Cell || arg == param)
+        passed.all(|(&arg, &param)| !source.class(param).is_cell() || arg == param)
     }
 }
 

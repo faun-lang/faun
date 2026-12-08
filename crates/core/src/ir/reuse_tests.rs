@@ -6,6 +6,7 @@ use num_bigint::BigUint;
 use super::cost_tests::run_machine_counting;
 use super::natural::ReferenceCounts;
 use super::*;
+use crate::ir::test_support::CELLS;
 
 /// What `stepped` does with the pair it takes apart.
 #[derive(Clone, Copy)]
@@ -35,18 +36,22 @@ enum Holder {
 /// The first of a pair of cells is taken out by `stepped` and, as `way`
 /// says, put back in a pair, dropped, or returned early in a smaller cell.
 fn stepped(way: Way, holder: Holder) -> Program {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     let step = step(&mut p);
     call_step(&mut p, main, step, way, holder);
     p
 }
 
 fn step(p: &mut Program) -> FunctionId {
-    let step = p.declare("stepped", &[Class::Cell, Class::Word], &[Class::Cell]);
+    let step = p.declare(
+        "stepped",
+        &[Class::Cell(CELLS), Class::Word],
+        &[Class::Cell(CELLS)],
+    );
     p.define(step, |b, args| {
-        let (one, two) = (b.shape(&[Class::Word]), b.shape(&[Class::Cell; 2]));
-        let first = b.cell_field(Class::Cell, two, args[0], 0);
-        let second = b.cell_field(Class::Cell, two, args[0], 1);
+        let (one, two) = (b.shape(&[Class::Word]), b.shape(&[Class::Cell(CELLS); 2]));
+        let first = b.cell_field(Class::Cell(CELLS), two, args[0], 0);
+        let second = b.cell_field(Class::Cell(CELLS), two, args[0], 1);
         let is = |b: &mut Builder, way: Way| {
             let way = way.number(b);
             b.compare(Relation::Equal, args[1], way)
@@ -56,14 +61,14 @@ fn step(p: &mut Program) -> FunctionId {
         let rebuilds = is(b, Way::Rebuilds);
         let built = b.if_(
             rebuilds,
-            &[Class::Cell],
+            &[Class::Cell(CELLS)],
             |b| {
-                let pair = b.cell(0, two, &[second, first]);
+                let pair = b.cell(CELLS, 0, two, &[second, first]);
                 b.yield_(&[pair]);
             },
             |b| {
                 let five = b.constant(Class::Word, 5);
-                let small = b.cell(1, one, &[five]);
+                let small = b.cell(CELLS, 1, one, &[five]);
                 b.yield_(&[small]);
             },
         );
@@ -74,22 +79,22 @@ fn step(p: &mut Program) -> FunctionId {
 
 fn call_step(p: &mut Program, main: FunctionId, step: FunctionId, way: Way, holder: Holder) {
     p.define(main, |b, _| {
-        let (one, two) = (b.shape(&[Class::Word]), b.shape(&[Class::Cell; 2]));
+        let (one, two) = (b.shape(&[Class::Word]), b.shape(&[Class::Cell(CELLS); 2]));
         let leaf = |b: &mut Builder, value| {
             let value = b.constant(Class::Word, value);
-            b.cell(1, one, &[value])
+            b.cell(CELLS, 1, one, &[value])
         };
         let leaves = [3, 4].map(|value| leaf(b, value));
-        let pair = b.cell(0, two, &leaves);
+        let pair = b.cell(CELLS, 0, two, &leaves);
         let how = way.number(b);
         let left = b.call_one(step, &[pair, how]);
         let left = match way {
-            Way::Rebuilds => b.cell_field(Class::Cell, two, left, 0),
+            Way::Rebuilds => b.cell_field(Class::Cell(CELLS), two, left, 0),
             Way::Forgets | Way::Returns => left,
         };
         let mut answer = b.cell_field(Class::Word, one, left, 0);
         if matches!(holder, Holder::CallerToo) {
-            let first = b.cell_field(Class::Cell, two, pair, 0);
+            let first = b.cell_field(Class::Cell(CELLS), two, pair, 0);
             let kept = b.cell_field(Class::Word, one, first, 0);
             let ten = b.constant(Class::Word, 10);
             let kept = b.binary(Binary::Mul, kept, ten);
@@ -130,8 +135,8 @@ fn frees_block_on_other_ways_out() {
 /// one block however long it runs.
 #[test]
 fn rebuilds_one_block_round_loop() {
-    let (mut p, main) = Program::new("main");
-    let count = p.declare("counted", &[Class::Cell], &[Class::Word]);
+    let (mut p, main) = test_support::program("main");
+    let count = p.declare("counted", &[Class::Cell(CELLS)], &[Class::Word]);
     p.define(count, |b, args| {
         b.loop_(args, &[], |b, state| {
             let two = b.shape(&[Class::Word; 2]);
@@ -141,14 +146,14 @@ fn rebuilds_one_block_round_loop() {
             let one = b.constant(Class::Word, 1);
             let fewer = b.binary(Binary::Sub, left, one);
             let more = b.binary(Binary::Add, sum, left);
-            let next = b.cell(0, two, &[fewer, more]);
+            let next = b.cell(CELLS, 0, two, &[fewer, more]);
             b.continue_(&[next]);
         });
     });
     p.define(main, |b, _| {
         let two = b.shape(&[Class::Word; 2]);
         let start = [100, 0].map(|value| b.constant(Class::Word, value));
-        let start = b.cell(0, two, &start);
+        let start = b.cell(CELLS, 0, two, &start);
         let sum = b.call_one(count, &[start]);
         b.ret(&[sum]);
     });

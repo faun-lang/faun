@@ -11,8 +11,8 @@ pub(super) const BUFFER: u64 = 3;
 pub(super) const fn kind(class: Class) -> u64 {
     match class {
         Class::Natural => NATURAL,
-        Class::Cell => CELL,
-        Class::Buffer => BUFFER,
+        Class::Cell(_) => CELL,
+        Class::Buffer(_) => BUFFER,
         _ => SCALAR,
     }
 }
@@ -389,7 +389,7 @@ fn read(
 fn bytes_of(class: Class, word_bits: u16) -> u64 {
     let word = u64::from(word_bits / 8);
     match class {
-        Class::Cell | Class::Buffer | Class::Natural | Class::Word | Class::Address => word,
+        Class::Cell(_) | Class::Buffer(_) | Class::Natural | Class::Word | Class::Address => word,
         Class::Bounded(_) => match class.width() {
             Some(0) => 0,
             Some(bits) if bits > word_bits => 8,
@@ -448,7 +448,7 @@ mod tests {
             Class::fixed(12),
             Class::fixed(32),
             Class::Word,
-            Class::Cell,
+            Class::Cell(crate::ir::TypeId::ERASED),
             Class::Natural,
         ];
         for word_bits in [16, 32, 64] {
@@ -506,9 +506,19 @@ mod tests {
     #[test]
     fn records_claim_locations_in_descriptor() {
         assert_eq!(Packed::of(&[Class::fixed(8)], 16).descriptor(16), None);
-        let packed = Packed::of(&[Class::fixed(8), Class::Cell], 16);
+        let packed = Packed::of(
+            &[Class::fixed(8), Class::Cell(crate::ir::TypeId::ERASED)],
+            16,
+        );
         assert_eq!(packed.descriptor(16), Some(vec![1, 0, 0, 0, 2, 0]));
-        let packed = Packed::of(&[Class::Cell, Class::fixed(16), Class::Buffer], 64);
+        let packed = Packed::of(
+            &[
+                Class::Cell(crate::ir::TypeId::ERASED),
+                Class::fixed(16),
+                Class::Buffer(crate::ir::TypeId::ERASED),
+            ],
+            64,
+        );
         let mut expected = Vec::new();
         for word in [2u64, 0, CELL, 8, BUFFER] {
             expected.extend_from_slice(&word.to_le_bytes());

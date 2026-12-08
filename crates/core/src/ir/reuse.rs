@@ -14,7 +14,7 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::{Class, Exit, FunctionId, Op, Program, RegionId, ShapeId, ValueId};
+use super::{Exit, FunctionId, Op, Program, RegionId, ShapeId, ValueId};
 
 /// Where a cell is given up: a region, and the instruction's place in it.
 pub(super) type Site = (RegionId, usize);
@@ -259,7 +259,7 @@ impl<'a> Wanted<'a> {
     fn last_uses(&mut self, region: RegionId) {
         let mut last = HashMap::default();
         let source = self.source;
-        let is_cell = |&value: &ValueId| source.class(value) == Class::Cell;
+        let is_cell = |&value: &ValueId| source.class(value).is_cell();
         for (at, (op, _)) in source.walk(region).enumerate() {
             if matches!(op, Op::Claim { .. } | Op::Release { .. }) {
                 continue;
@@ -322,7 +322,10 @@ impl<'a> Wanted<'a> {
 
     fn pass(&mut self, from: &[ValueId], into: &[ValueId]) {
         for (&from, &into) in from.iter().zip(into) {
-            if [from, into].map(|value| self.source.class(value)) == [Class::Cell; 2] {
+            if [from, into]
+                .iter()
+                .all(|&value| self.source.class(value).is_cell())
+            {
                 self.becomes[into.index()].push(from);
             }
         }
@@ -335,7 +338,7 @@ impl<'a> Wanted<'a> {
         let params = source.values(source.region(region).params);
         let results = source.walk(region).flat_map(|(_, results)| results);
         for &value in params.iter().chain(results) {
-            if source.class(value) == Class::Cell {
+            if source.class(value).is_cell() {
                 self.found[value.index()] = self.rebuilt(region, value, None);
             }
         }

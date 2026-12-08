@@ -635,7 +635,7 @@ impl<'a> Walk<'a> {
                     continue;
                 }
                 let sequence = params.get(index..index + 3).is_some_and(|run| {
-                    source.class(run[0]) == Class::Buffer
+                    source.class(run[0]).is_buffer()
                         && run[1..]
                             .iter()
                             .all(|&leaf| source.class(leaf).fits(Class::Word, source.word()))

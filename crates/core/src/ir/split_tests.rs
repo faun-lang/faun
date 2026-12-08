@@ -6,6 +6,7 @@ use num_bigint::BigUint;
 
 use super::evaluate::{self, RejectHost};
 use super::{Binary, Builder, Class, Direction, FunctionId, Op, Program, Relation, ValueId, split};
+use crate::ir::test_support::{self, BUFFERS, CELLS};
 
 /// A program whose entry answers zero, and a function `test` taking and
 /// answering `params` and `results`, whose body `body` writes.
@@ -14,7 +15,7 @@ pub(super) fn program(
     results: &[Class],
     body: impl FnOnce(&mut Builder, &[ValueId]) -> Vec<ValueId>,
 ) -> (Program, FunctionId) {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let zero = b.constant(Class::Word, 0);
         b.ret(&[zero]);
@@ -343,7 +344,7 @@ fn divides_by_converted_word_after_word_splitting() {
 #[test]
 #[should_panic(expected = "a number wider than a word goes where one word does")]
 fn passes_no_low_word_unconverted() {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let wide = b.constant(Class::fixed(33), 1 << 32);
         b.ret(&[wide]);
@@ -498,7 +499,7 @@ fn passes_split_values_through_regions_calls_and_fields() {
 /// A function taking a `wide` number and a count, iterating a loop with
 /// it, through an `if` and a call, into a cell and a buffer and out.
 fn crossing(wide: Class) -> (Program, FunctionId) {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let zero = b.constant(Class::Word, 0);
         b.ret(&[zero]);
@@ -514,10 +515,10 @@ fn crossing(wide: Class) -> (Program, FunctionId) {
         // Into a cell beside a word, and a buffer, and back.
         let shape = b.shape(&[Class::Word, wide]);
         let seven = b.constant(Class::Word, 7);
-        let cell = b.cell(1, shape, &[seven, looped]);
+        let cell = b.cell(CELLS, 1, shape, &[seven, looped]);
         let value = b.cell_field(wide, shape, cell, 1);
         let elements = b.shape(&[wide]);
-        let empty = b.buffer_empty(elements);
+        let empty = b.buffer_empty(BUFFERS, elements);
         let none = b.constant(Class::Word, 0);
         let pushed = b.buffer_push(BufferSlice::new(empty, none, none), elements, &[value]);
         let read = b.buffer_field(wide, elements, pushed.into(), 0);
@@ -636,7 +637,7 @@ fn returns_wide_external_result_as_words() {
 /// A program whose `test` answers one more than `clock!`, which answers
 /// a number of `wide`: the program, the routine, and `test`.
 fn one_after_the_clock(wide: Class) -> (Program, FunctionId, FunctionId) {
-    let (mut p, entry) = Program::new("main");
+    let (mut p, entry) = test_support::program("main");
     p.define(entry, |b, _| {
         let zero = b.constant(Class::Word, 0);
         b.ret(&[zero]);
@@ -701,7 +702,7 @@ impl evaluate::Host for ArgumentHost {
 fn passes_wide_external_argument_as_words() {
     let wide = Class::fixed(64);
     let deadline = 0x0123_4567_89ab_cdef_u64;
-    let (mut p, entry) = Program::new("main");
+    let (mut p, entry) = test_support::program("main");
     p.define(entry, |b, _| {
         let zero = b.constant(Class::Word, 0);
         b.ret(&[zero]);
@@ -745,7 +746,7 @@ fn passes_wide_external_argument_as_words() {
 fn splits_shape_wider_than_a_word_of_narrow_values() {
     let (p, _) = program(&[], &[Class::Word], |b, _| {
         let elements = b.shape(&[Class::fixed(31)]);
-        let empty = b.buffer_empty(elements);
+        let empty = b.buffer_empty(BUFFERS, elements);
         let none = b.constant(Class::Word, 0);
         let thirteen = b.constant(Class::fixed(4), 13);
         let [_, len] = b.buffer_push(BufferSlice::new(empty, none, none), elements, &[thirteen]);

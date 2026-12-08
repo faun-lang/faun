@@ -39,11 +39,41 @@ pub struct Program {
     pub(super) shaped: Vec<Class>,
     /// Rebuilt programs share known objects until one adds an object.
     pub(super) known: std::rc::Rc<Knowns>,
+    pub(super) types: Types,
     /// What wrote each constant and conversion, so that a builder
     /// converting one again writes the constant or converts the original.
     pub(super) convertible: rustc_hash::FxHashMap<ValueId, Convertible>,
     /// Where the allocator keeps its blocks, for a test to read after a run.
     pub(super) kept_heap: Option<super::natural::KeptHeap>,
+}
+
+/// What each cell and buffer type holds. Rebuilt programs share the table
+/// until one adds a type.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Types {
+    pool: std::rc::Rc<Pool<super::TypeId, super::Type>>,
+}
+
+impl Types {
+    pub(super) fn get(&self, ty: super::TypeId) -> Option<&super::Type> {
+        self.pool.get(ty)
+    }
+
+    pub(super) fn declare(&mut self, name: &str, holds: super::Holds) -> super::TypeId {
+        std::rc::Rc::make_mut(&mut self.pool).push(super::Type {
+            name: name.into(),
+            holds,
+        })
+    }
+
+    /// The type of the cells a run of values of `classes` is packed in, one
+    /// for each run, so that each leaf keeps its type.
+    pub(super) fn packed(&mut self, classes: &[Class]) -> super::TypeId {
+        let name = format!("packed {classes:?}");
+        self.pool
+            .position(|ty| *ty.name == *name)
+            .unwrap_or_else(|| self.declare(&name, super::Holds::Cells))
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -126,17 +156,40 @@ impl Program {
         append_range(&mut self.operands, values)
     }
 
-    /// Every read of an object must use its construction shape.
+    /// Every read of an object must use its construction shape. A shape is a
+    /// layout: objects of two types laid out alike share one.
     pub fn shape(&mut self, classes: &[Class]) -> ShapeId {
+        let erased: std::borrow::Cow<'_, [Class]> = if classes.iter().any(|class| class.is_object())
+        {
+            classes.iter().map(|class| class.erased()).collect()
+        } else {
+            classes.into()
+        };
         if let Some(found) = self
             .shapes
             .ids()
-            .find(|&id| &self.shaped[self.shapes[id].range()] == classes)
+            .find(|&id| self.shaped[self.shapes[id].range()] == *erased)
         {
             return found;
         }
-        let range = append_range(&mut self.shaped, classes);
+        let range = append_range(&mut self.shaped, &erased);
         self.shapes.push(range)
+    }
+
+    /// A new type of cells or buffers, named for reading.
+    pub fn declare_type(&mut self, name: &str, holds: super::Holds) -> super::TypeId {
+        self.types.declare(name, holds)
+    }
+
+    /// # Panics
+    /// If `ty` is not one of this program's types.
+    #[must_use]
+    pub fn type_(&self, ty: super::TypeId) -> &super::Type {
+        &self.types.pool[ty]
+    }
+
+    pub fn type_ids(&self) -> impl Iterator<Item = super::TypeId> + use<> {
+        self.types.pool.ids()
     }
 
     /// Read the leaves in storage order.

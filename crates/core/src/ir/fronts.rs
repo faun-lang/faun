@@ -79,7 +79,7 @@ fn plain(source: &Program, shape: super::ShapeId) -> bool {
     source
         .shaped(shape)
         .iter()
-        .all(|&class| !matches!(class, Class::Natural | Class::Cell | Class::Buffer))
+        .all(|&class| !matches!(class, Class::Natural | Class::Cell(_) | Class::Buffer(_)))
 }
 
 /// Whether a join of what `front` built, answered at `start`, and a run of
@@ -166,9 +166,10 @@ fn written(
         fields: &fields,
         shape,
     };
+    let classes = [b.class(buffer), Class::Word];
     let result = b.if_(
         lies,
-        &[Class::Buffer, Class::Word],
+        &classes,
         |b| {
             let from = b.binary(super::Binary::Sub, start, one);
             let total = b.binary(super::Binary::Add, built, rest);

@@ -1,4 +1,5 @@
 use super::*;
+use crate::ir::test_support::{self, BUFFERS};
 use crate::ir::{BufferPosition, BufferSlice, Offset, Width, validate};
 
 #[derive(Clone, Copy, Debug)]
@@ -10,7 +11,7 @@ enum Replacement {
 }
 
 fn replacement(case: Replacement) -> Program {
-    let (mut program, main) = Program::new("main");
+    let (mut program, main) = test_support::program("main");
     program.define(main, |b, _| {
         let class = Class::fixed(8);
         let shape = b.shape(&[class; 2]);
@@ -18,7 +19,7 @@ fn replacement(case: Replacement) -> Program {
         let one = b.constant(Class::Word, 1);
         let two = b.constant(Class::Word, 2);
         let [three, four] = [3, 4].map(|value| b.constant(class, value));
-        let empty = b.buffer_empty(shape);
+        let empty = b.buffer_empty(BUFFERS, shape);
         let [buffer, start] =
             b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &[four, three]);
         let [buffer, start] =

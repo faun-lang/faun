@@ -14,6 +14,7 @@
 
 use barb::index::append_range;
 
+use super::program::Types;
 use super::rewrite::{self, Declarations, Rebuild};
 use super::{Builder, Class, Exit, FunctionId, Op, Program, Terminator, ValueId};
 
@@ -118,9 +119,10 @@ fn declarations(source: &Program, budget: Budget) -> Declarations {
         let packs = function.external().is_none() && id != entry;
         let (params, names) = if packs && params.len() > budget.params {
             let kept = budget.params - 1;
-            let mut classes = params[..kept].to_vec();
-            classes.push(Class::Cell);
-            (classes, names[..=kept].to_vec())
+            (
+                classes(&mut declared.types, params, budget.params),
+                names[..=kept].to_vec(),
+            )
         } else {
             (params.to_vec(), names.to_vec())
         };
@@ -129,7 +131,7 @@ fn declarations(source: &Program, budget: Budget) -> Declarations {
         if let super::Returns::Values(returns) = function.returns {
             let returns = source.signature(returns);
             let returns = if packs {
-                classes(returns, budget.results)
+                classes(&mut declared.types, returns, budget.results)
             } else {
                 returns.to_vec()
             };
@@ -167,7 +169,8 @@ impl Fit {
             .collect();
         let old = rebuild.classes(results);
         let initial = pack(b, &rebuild.args(initial), limit);
-        let carried = b.loop_(&initial, &classes(&old, limit), |b, params| {
+        let packed = classes(b.types(), &old, limit);
+        let carried = b.loop_(&initial, &packed, |b, params| {
             let params = unpack(b, params, &state, limit);
             rebuild.region(b, body, &params, self);
         });
@@ -192,10 +195,11 @@ impl rewrite::Pass for Fit {
                 else_region,
             } if results.len() > limit => {
                 let old = rebuild.classes(results);
+                let packed = classes(b.types(), &old, limit);
                 let pass = std::cell::RefCell::new(self);
                 let carried = b.if_(
                     rebuild.value(condition),
-                    &classes(&old, limit),
+                    &packed,
                     |b| rebuild.region(b, then_region, &[], &mut **pass.borrow_mut()),
                     |b| rebuild.region(b, else_region, &[], &mut **pass.borrow_mut()),
                 );
@@ -254,12 +258,14 @@ impl rewrite::Pass for Fit {
 }
 
 /// The classes a run takes once packed to `limit`.
-fn classes(classes: &[Class], limit: usize) -> Vec<Class> {
+fn classes(types: &mut Types, classes: &[Class], limit: usize) -> Vec<Class> {
     if classes.len() <= limit {
         return classes.to_vec();
     }
-    let mut packed = classes[..limit - 1].to_vec();
-    packed.push(Class::Cell);
+    let (kept, rest) = classes.split_at(limit - 1);
+    let crossed: Vec<Class> = rest.iter().copied().map(crossing).collect();
+    let mut packed = kept.to_vec();
+    packed.push(Class::Cell(types.packed(&crossed)));
     packed
 }
 
@@ -286,7 +292,8 @@ fn pack(b: &mut Builder, values: &[ValueId], limit: usize) -> Vec<ValueId> {
     let mut packed = kept.to_vec();
     let classes: Vec<_> = rest.iter().map(|&value| crossing(b.class(value))).collect();
     let shape = b.shape(&classes);
-    packed.push(b.cell(0, shape, rest));
+    let ty = b.types().packed(&classes);
+    packed.push(b.cell(ty, 0, shape, rest));
     packed
 }
 

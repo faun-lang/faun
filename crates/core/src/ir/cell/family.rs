@@ -317,11 +317,11 @@ impl<'a> Walk<'a> {
 
 fn is_cell_leaf(p: &Program, shape: ShapeId, index: u32) -> bool {
     let index = usize::try_from(index).expect("a leaf index fits the host");
-    p.shaped(shape)[index] == Class::Cell
+    p.shaped(shape)[index].is_cell()
 }
 
 const fn is_object(class: Class) -> bool {
-    matches!(class, Class::Cell | Class::Buffer)
+    matches!(class, Class::Cell(_) | Class::Buffer(_))
 }
 
 /// A union-find whose classes each record the cells built in them and a
@@ -351,7 +351,7 @@ impl Join {
     fn node(&mut self, class: Class) -> usize {
         let node = self.parent.len();
         self.parent.push(node);
-        self.buffer.push(class == Class::Buffer);
+        self.buffer.push(class.is_buffer());
         self.built.push(BTreeSet::new());
         self.children.push(BTreeMap::new());
         node
@@ -376,7 +376,7 @@ impl Join {
             return child;
         }
         // Its class is joined in from the values that reach it.
-        let child = self.node(Class::Cell);
+        let child = self.node(Class::Cell(super::super::TypeId::ERASED));
         self.children[root].insert((shape, index), child);
         child
     }

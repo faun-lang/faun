@@ -10,6 +10,7 @@ use num_bigint::BigUint;
 use super::evaluate::{Counts, RejectHost};
 use super::test_support::no_live_objects;
 use super::*;
+use crate::ir::test_support::{BUFFERS, CELLS};
 use crate::platform::Routines;
 
 const HEAP_BYTES: usize = 1 << 20;
@@ -217,7 +218,7 @@ fn owns_only_consumed_parameters() {
     reason = "one fixture builds the branch, legalizes it, and finds each arm"
 )]
 fn releases_last_use_in_each_branch() {
-    let (mut p, main) = Program::new_with_params("main", &[("argc", Class::Word)]);
+    let (mut p, main) = test_support::program_with_params("main", &[("argc", Class::Word)]);
     p.define(main, |b, params| {
         let count = params[0];
         let value = b.convert(Class::Natural, count);
@@ -316,13 +317,13 @@ fn releases_in(
     reason = "one program built, forked, and read back from each fork"
 )]
 fn pushes(n: u64) -> Program {
-    let (mut p, main) = Program::new("main");
+    let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
-        let pairs = b.shape(&[Class::Word, Class::Cell]);
-        let empty = b.buffer_empty(pairs);
+        let pairs = b.shape(&[Class::Word, Class::Cell(CELLS)]);
+        let empty = b.buffer_empty(BUFFERS, pairs);
         let zero = b.constant(Class::Word, 0);
         let limit = b.constant(Class::Word, n);
-        let sequence = [Class::Buffer, Class::Word, Class::Word];
+        let sequence = [Class::Buffer(BUFFERS), Class::Word, Class::Word];
         let built = b.loop_(&[empty, zero, zero], &sequence, |b, state| {
             let (buffer, start, len) = (state[0], state[1], state[2]);
             let done = b.compare(Relation::Equal, len, limit);
@@ -333,7 +334,7 @@ fn pushes(n: u64) -> Program {
                 |b| b.yield_(&[]),
             );
             let word = b.shape(&[Class::Word]);
-            let boxed = b.cell(0, word, &[len]);
+            let boxed = b.cell(CELLS, 0, word, &[len]);
             let [grown, earlier] =
                 b.buffer_push(BufferSlice::new(buffer, start, len), pairs, &[len, boxed]);
             let one = b.constant(Class::Word, 1);
@@ -343,15 +344,20 @@ fn pushes(n: u64) -> Program {
         let (buffer, start, len) = (built[0], built[1], built[2]);
         let seven = b.constant(Class::Word, 7);
         let (none, word) = (b.shape(&[]), b.shape(&[Class::Word]));
-        let mark = b.cell(1, none, &[]);
+        let mark = b.cell(CELLS, 1, none, &[]);
         let [left, left_start] =
             b.buffer_push(BufferSlice::new(buffer, start, len), pairs, &[seven, mark]);
-        let mark = b.cell(1, none, &[]);
+        let mark = b.cell(CELLS, 1, none, &[]);
         let right = b.buffer_push(BufferSlice::new(buffer, start, len), pairs, &[seven, mark]);
         let a = b.buffer_field(Class::Word, pairs, BufferPosition::new(left, left_start), 0);
         let c = b.buffer_field(Class::Word, pairs, right.into(), 0);
         let past = b.binary(Binary::Add, left_start, len);
-        let last = b.buffer_field(Class::Cell, pairs, BufferPosition::new(left, past), 1);
+        let last = b.buffer_field(
+            Class::Cell(CELLS),
+            pairs,
+            BufferPosition::new(left, past),
+            1,
+        );
         let last = b.cell_field(Class::Word, word, last, 0);
         let first = b.buffer_field(Class::Word, pairs, BufferPosition::new(buffer, start), 0);
         let sum = b.binary(Binary::Add, a, c);
@@ -436,32 +442,32 @@ fn calls_runtime_only_to_free_inline_claims() {
 /// one held twice, whose fields are claimed. It answers three, four and
 /// three, read out of what each left: 10.
 fn destructured() -> Program {
-    let (mut p, main) = Program::new("main");
-    let wrap = p.declare("wrap", &[Class::Cell], &[Class::Cell]);
+    let (mut p, main) = test_support::program("main");
+    let wrap = p.declare("wrap", &[Class::Cell(CELLS)], &[Class::Cell(CELLS)]);
     p.define(wrap, |b, args| {
-        let one = b.shape(&[Class::Cell]);
-        let wrapped = b.cell(0, one, &[args[0]]);
+        let one = b.shape(&[Class::Cell(CELLS)]);
+        let wrapped = b.cell(CELLS, 0, one, &[args[0]]);
         b.ret(&[wrapped]);
     });
     p.define(main, |b, _| {
         let word = b.shape(&[Class::Word]);
-        let pair = b.shape(&[Class::Cell, Class::Cell, Class::Word]);
+        let pair = b.shape(&[Class::Cell(CELLS), Class::Cell(CELLS), Class::Word]);
         let three = b.constant(Class::Word, 3);
         let four = b.constant(Class::Word, 4);
         let built = |b: &mut Builder<'_>, first: ValueId| {
-            let y = b.cell(0, word, &[first]);
-            let z = b.cell(0, word, &[four]);
-            b.cell(0, pair, &[y, z, three])
+            let y = b.cell(CELLS, 0, word, &[first]);
+            let z = b.cell(CELLS, 0, word, &[four]);
+            b.cell(CELLS, 0, pair, &[y, z, three])
         };
         let once = built(b, three);
-        let first = b.cell_field(Class::Cell, pair, once, 0);
+        let first = b.cell_field(Class::Cell(CELLS), pair, once, 0);
         let a = b.cell_field(Class::Word, word, first, 0);
         let twice = built(b, a);
         let wrapped = b.call_one(wrap, &[twice]);
-        let second = b.cell_field(Class::Cell, pair, twice, 1);
+        let second = b.cell_field(Class::Cell(CELLS), pair, twice, 1);
         let c = b.cell_field(Class::Word, word, second, 0);
-        let boxed = b.shape(&[Class::Cell]);
-        let inner = b.cell_field(Class::Cell, boxed, wrapped, 0);
+        let boxed = b.shape(&[Class::Cell(CELLS)]);
+        let inner = b.cell_field(Class::Cell(CELLS), boxed, wrapped, 0);
         let d = b.cell_field(Class::Word, pair, inner, 2);
         let sum = b.binary(Binary::Add, a, c);
         let sum = b.binary(Binary::Add, sum, d);

@@ -1,7 +1,6 @@
 use super::{
     Binary, BufferSlice, CallSite, Callee, Carried, Class, Fact, Known, Locals, LoweredValue,
-    Lowering, PrependOrder, Relation, ReturnValue, ValueId, below, bits_counted, met, sequence_run,
-    width,
+    Lowering, PrependOrder, Relation, ReturnValue, ValueId, below, bits_counted, met, width,
 };
 use crate::ir::Builder;
 
@@ -380,6 +379,10 @@ impl Lowering<'_> {
         };
         let sequence = self.barb.params(function)[0];
         let shape = self.sequence_shape(b, sequence);
+        let leaves = locals[onto.0.index()]
+            .as_ref()
+            .expect("a prepended sequence is carried")
+            .leaves();
         let lowered = |atom: barb::Atom| {
             let values = locals[atom.0.index()]
                 .as_ref()
@@ -395,7 +398,7 @@ impl Lowering<'_> {
         };
         let len = b.binary_at(Class::Word, Binary::Add, onto.len, from.len);
         LoweredValue::Flat {
-            leaves: sequence_run(),
+            leaves,
             values: [buffer, first, len].as_slice().into(),
         }
     }
@@ -412,10 +415,10 @@ impl Lowering<'_> {
         let &[sequence, count] = self.barb.atoms(arguments) else {
             unreachable!("a drop is of a sequence and a count");
         };
-        let values = locals[sequence.0.index()]
+        let sequence = locals[sequence.0.index()]
             .as_ref()
-            .expect("a dropped sequence is carried")
-            .values();
+            .expect("a dropped sequence is carried");
+        let (leaves, values) = (sequence.leaves(), sequence.values());
         let (buffer, first, len) = (values[0], values[1], values[2]);
         let count = Self::scalar(locals, count);
         if b.class(count).fits(Class::Word, b.word()) {
@@ -426,7 +429,7 @@ impl Lowering<'_> {
             };
             let later = b.binary(Binary::Add, first, skipped);
             return LoweredValue::Flat {
-                leaves: sequence_run(),
+                leaves,
                 values: [buffer, later, rest].as_slice().into(),
             };
         }
@@ -434,7 +437,7 @@ impl Lowering<'_> {
         let later = b.binary(Binary::Add, first, skipped);
         let rest = b.binary_at(Class::Word, Binary::Sub, len, skipped);
         LoweredValue::Flat {
-            leaves: sequence_run(),
+            leaves,
             values: [buffer, later, rest].as_slice().into(),
         }
     }
@@ -450,14 +453,14 @@ impl Lowering<'_> {
         let &[sequence, count] = self.barb.atoms(arguments) else {
             unreachable!("a take is of a sequence and a count");
         };
-        let values = locals[sequence.0.index()]
+        let sequence = locals[sequence.0.index()]
             .as_ref()
-            .expect("a taken sequence is carried")
-            .values();
+            .expect("a taken sequence is carried");
+        let (leaves, values) = (sequence.leaves(), sequence.values());
         let (buffer, first, len) = (values[0], values[1], values[2]);
         let kept = Self::skipped(b, Self::scalar(locals, count), len, None);
         LoweredValue::Flat {
-            leaves: sequence_run(),
+            leaves,
             values: [buffer, first, kept].as_slice().into(),
         }
     }
@@ -482,11 +485,11 @@ impl Lowering<'_> {
         else {
             unreachable!("an append is to a sequence");
         };
-        let &[buffer, first, len] = locals[sequence.0.index()]
+        let sequence = locals[sequence.0.index()]
             .as_ref()
-            .expect("an appended sequence is carried")
-            .values()
-        else {
+            .expect("an appended sequence is carried");
+        let leaves = sequence.leaves();
+        let &[buffer, first, len] = sequence.values() else {
             unreachable!("sequence representation must be a buffer, start offset and length");
         };
         let element = usize::from(recursive == 0);
@@ -497,7 +500,7 @@ impl Lowering<'_> {
         let one = b.constant(Class::Word, 1);
         let longer = b.binary_at(Class::Word, Binary::Add, len, one);
         LoweredValue::Flat {
-            leaves: sequence_run(),
+            leaves,
             values: [written, start, longer].as_slice().into(),
         }
     }
@@ -515,11 +518,11 @@ impl Lowering<'_> {
         else {
             unreachable!("a replacement is of a sequence");
         };
-        let &[buffer, first, len] = locals[sequence.0.index()]
+        let sequence = locals[sequence.0.index()]
             .as_ref()
-            .expect("a replaced sequence is carried")
-            .values()
-        else {
+            .expect("a replaced sequence is carried");
+        let leaves = sequence.leaves();
+        let &[buffer, first, len] = sequence.values() else {
             unreachable!("sequence representation must be a buffer, start offset and length");
         };
         let element = usize::from(recursive == 0);
@@ -531,9 +534,10 @@ impl Lowering<'_> {
             b.buffer_replace(sequence, index, shape, &fields).to_vec()
         } else {
             let within = b.compare(Relation::Less, index, len);
+            let classes = [b.class(buffer), Class::Word];
             b.if_(
                 within,
-                &[Class::Buffer, Class::Word],
+                &classes,
                 |b| {
                     let written = b.buffer_replace(sequence, index, shape, &fields);
                     b.yield_(&written);
@@ -542,7 +546,7 @@ impl Lowering<'_> {
             )
         };
         LoweredValue::Flat {
-            leaves: sequence_run(),
+            leaves,
             values: [written[0], written[1], len].as_slice().into(),
         }
     }

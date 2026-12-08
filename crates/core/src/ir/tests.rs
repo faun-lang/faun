@@ -1,4 +1,5 @@
 use super::*;
+use crate::ir::test_support::{BUFFERS, CELLS};
 use barb::constructor;
 use barb::parameter;
 
@@ -77,7 +78,7 @@ pub(super) fn machine(
 #[test]
 fn rejects_value_wider_than_use() {
     let narrow = |bits| {
-        let (mut program, main) = Program::new("main");
+        let (mut program, main) = test_support::program("main");
         let accepts_value = program.declare("takes", &[Class::fixed(8)], &[]);
         program.define(accepts_value, |b, _| b.ret(&[]));
         program.define(main, |b, _| {
@@ -96,7 +97,7 @@ fn rejects_value_wider_than_use() {
 
     // The entry leaves with a word, and a byte is a word with nothing above
     // its eight bits.
-    let (mut program, main) = Program::new("main");
+    let (mut program, main) = test_support::program("main");
     program.define(main, |b, _| {
         let byte = b.constant(Class::fixed(8), 250);
         b.ret(&[byte]);
@@ -134,7 +135,7 @@ fn wide_in_word() -> [(&'static str, WideInWord); 8] {
         }),
         ("stored as a leaf", |b, wide, _| {
             let shape = b.shape(&[Class::Word]);
-            b.cell(0, shape, &[wide]);
+            b.cell(CELLS, 0, shape, &[wide]);
             returned(b);
         }),
         ("Yield", |b, wide, _| {
@@ -159,7 +160,7 @@ fn wide_in_word() -> [(&'static str, WideInWord); 8] {
         }),
         ("a buffer length must fit a word", |b, wide, _| {
             let shape = b.shape(&[Class::Word]);
-            b.buffer_room(wide, shape);
+            b.buffer_room(BUFFERS, wide, shape);
             returned(b);
         }),
         ("invalid stored class", |b, wide, _| {
@@ -178,7 +179,7 @@ fn wide_in_word() -> [(&'static str, WideInWord); 8] {
 
 /// `shape` given a 33-bit number, in a program lowered for `word_bits`.
 fn wide_in_word_at(word_bits: u16, shape: WideInWord, converted: bool) -> Result<(), String> {
-    let (mut program, main) = Program::new("main");
+    let (mut program, main) = test_support::program("main");
     program
         .bind_word(WordWidth::new(word_bits))
         .expect("a word the program allows");
@@ -206,7 +207,7 @@ fn returned(b: &mut Builder) {
 #[test]
 fn rejects_shift_past_words_holding_value() {
     let shift_byte = |word_bits, by| {
-        let (mut program, main) = Program::new("main");
+        let (mut program, main) = test_support::program("main");
         program
             .bind_layout(Layout { word_bits })
             .expect("a layout the program allows");
@@ -233,7 +234,7 @@ fn rejects_shift_past_words_holding_value() {
 #[test]
 fn rejects_operand_wider_than_instruction() {
     let try_copy = |left: Class, right: Class| {
-        let (mut program, main) = Program::new("main");
+        let (mut program, main) = test_support::program("main");
         program.define(main, |b, _| {
             let left = b.constant(left, 1);
             let right = b.constant(right, 1);
@@ -264,7 +265,7 @@ fn bounds_instruction_size() {
 #[test]
 fn validates_internal_call_arity_and_classes() {
     let bad = |args: usize, class: Class| {
-        let (mut program, main) = Program::new("main");
+        let (mut program, main) = test_support::program("main");
         let identity = program.declare("takes_one", &[Class::Word], &[Class::Word]);
         program.define(identity, |b, params| b.ret(&[params[0]]));
         program.define(main, |b, _| {
@@ -289,7 +290,7 @@ fn validates_internal_call_arity_and_classes() {
 /// thing saying what it reads.
 #[test]
 fn validates_platform_call_contract() {
-    let (mut program, main) = Program::new("main");
+    let (mut program, main) = test_support::program("main");
     let exit = crate::platform::Routines::builtin().declare(&mut program, "exit!");
     program.define(main, |b, _| {
         b.call(exit, &[]);
@@ -306,7 +307,7 @@ fn validates_platform_call_contract() {
 /// and the mistake is in the saying rather than in any of the three.
 #[test]
 fn rejects_instructions_after_terminal_routine() {
-    let (mut program, main) = Program::new("main");
+    let (mut program, main) = test_support::program("main");
     let exit = crate::platform::Routines::builtin().declare(&mut program, "exit!");
     program.define(main, |b, _| {
         let status = b.constant(Class::Word, 0);
@@ -318,7 +319,7 @@ fn rejects_instructions_after_terminal_routine() {
     let error = validate(&program).unwrap_err();
     assert!(error.contains("does not come back"), "{error}");
 
-    let (mut program, main) = Program::new("main");
+    let (mut program, main) = test_support::program("main");
     let exit = crate::platform::Routines::builtin().declare(&mut program, "exit!");
     program.define(main, |b, _| {
         let status = b.constant(Class::Word, 0);

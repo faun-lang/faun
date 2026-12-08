@@ -71,7 +71,7 @@ impl Simplify {
                 Some(_) => number,
                 None => return false,
             },
-            Class::Cell | Class::Buffer | Class::Natural => return false,
+            Class::Cell(_) | Class::Buffer(_) | Class::Natural => return false,
         };
         if let Some(facts) = class.facts()
             && (kept < facts.low || facts.high.is_some_and(|high| kept > high))
@@ -1104,7 +1104,7 @@ impl Simplify {
             Class::Bounded(_) => return Some(rebuild.value(value)),
             Class::Word => return Some(b.convert(wide, rebuild.value(value))),
             Class::Natural => {}
-            Class::Cell | Class::Buffer | Class::Address => return None,
+            Class::Cell(_) | Class::Buffer(_) | Class::Address => return None,
         }
         let stands = |b: &mut Builder| Some(b.convert(wide, rebuild.value(value)));
         let Some(depth) = depth.checked_sub(1) else {
