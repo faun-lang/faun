@@ -197,9 +197,47 @@ fn list_pushed_after_an_element_is_built_after_it() {
     assert_eq!(cost.stored_bytes(), 56 * STEPS, "{cost:?}");
 }
 
+/// Nothing is allocated between the appends, so the text is the last
+/// block each time it is full and grows where it lies: past its first few
+/// hundred bytes, nothing is copied.
+#[test]
+fn text_appended_alone_grows_where_it_lies() {
+    let cost = StepCost::of(
+        "
+        spelled : (List(U8), Nat) -> List(U8)
+        spelled(text, 0) -> text
+        spelled(text, left) -> spelled(if left % 3 == 0 then text.append('a').append('b').append('c').append('d') else text.append('c').append('d').append('e'), left - 1)
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> spelled([], input.stdin.len()).fold(0, |sum, byte| sum + byte.to_nat()).to_str()
+        ",
+    );
+    assert_eq!(cost.printed(), "66204");
+    assert_eq!(cost.calls_to("seq.move"), 0, "{cost:?}");
+    assert!(cost.calls_to("nat.extend") > 0, "{cost:?}");
+}
+
+/// Each step allocates a string after the list, so the list is never the
+/// last block when it is full, and grows by a copy.
+#[test]
+fn list_with_blocks_after_it_grows_by_a_copy() {
+    let cost = StepCost::of(
+        "
+        named : (List(Str), Nat) -> List(Str)
+        named(names, 0) -> names
+        named(names, left) -> named(names.append(left.to_str()), left - 1)
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> named([], input.stdin.len()).fold(0, |sum, name| sum + name.len()).to_str()
+        ",
+    );
+    assert_eq!(cost.printed(), "492");
+    assert!(cost.calls_to("seq.grow") > 0, "{cost:?}");
+}
+
 /// The list `squares` built is read again after the join, so it stays a
 /// list of its own and is copied to the end of `out`: a move each step
-/// beside the moves that grow a buffer.
+/// beside the moves of a buffer grown by a copy rather than where it lies.
 #[test]
 fn list_joined_and_read_again_is_built_apart() {
     let cost = StepCost::of(
@@ -219,7 +257,8 @@ fn list_joined_and_read_again_is_built_apart() {
         app(input) -> join([], input.stdin.len()).fold(0, |sum, byte| sum + byte.to_nat()).to_str()
         ",
     );
-    let copied = cost.calls_to("seq.move") - cost.calls_to("seq.grow");
+    let copied =
+        cost.calls_to("seq.move") + cost.calls_to("nat.extend") - cost.calls_to("seq.grow");
     assert!(copied >= STEPS, "{cost:?}");
 }
 

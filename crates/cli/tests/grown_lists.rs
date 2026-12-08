@@ -175,3 +175,61 @@ fn list_shared_on_entry_to_an_appending_loop_is_copied() {
         );
     }
 }
+
+const TEXTS: &str = r#"
+    import std {Succ}
+
+    spelled : (List(U8), Nat, Nat) -> List(U8)
+    spelled(text, 0, _) -> text
+    spelled(text, Succ(left), seed) -> (
+      letter = 'a' + U8.wrap(seed % 26)
+      spelled(if seed % 5 == 0 then text.append(' ') else text.append(letter), left, (seed * 7 + 3) % 1009)
+    )
+
+    named : (List(Str), Nat) -> List(Str)
+    named(names, 0) -> names
+    named(names, Succ(left)) -> named(names.append(left.to_str()), left)
+
+    weight : List(Str) -> Nat
+    weight(words) -> words.fold(0, |sum, each| (sum * 31 + each.len()) % 1000003)
+
+    rounds : (Nat, Nat) -> Nat
+    rounds(0, sum) -> sum
+    rounds(Succ(left), sum) -> (
+      text = Str.from_ascii(spelled([], 600 + left * 37, left)).ok_or("")
+      words = text.split(" ").filter(|word| !word.is_empty())
+      names = named([], 50 + left)
+      rounds(left, (sum + weight(words) + weight(names) + text.len()) % 1000003)
+    )
+
+    main!(host) -> (
+      host.println!(rounds(20 + host.args.len(), 0).to_str())
+      host.exit!(0)
+    )
+"#;
+
+/// A text built by appends, and the list of its words, are each the last
+/// block when full, so where the heap grows they are made larger where they
+/// lie; a list of numbers' names is not, and is copied. Each round frees
+/// them all before the next builds them longer.
+#[test]
+fn buffers_grown_where_they_lie_keep_the_heap_whole() {
+    let package = Package::new("grown-texts", TEXTS);
+    let Exited {
+        status,
+        written: expected,
+    } = run_file(&package.entry(), &[]);
+    assert_eq!((status, expected.trim()), (0, "469833"));
+    for target in MACHINES {
+        let Ran {
+            status,
+            stdout,
+            stderr,
+        } = faun(&["run", "--target", target], &package.entry(), &[], b"");
+        assert_eq!(
+            (status, stdout),
+            (Some(0), expected.clone()),
+            "{target}: {stderr}"
+        );
+    }
+}

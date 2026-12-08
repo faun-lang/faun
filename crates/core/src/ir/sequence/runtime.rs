@@ -13,6 +13,8 @@ pub(super) struct Runtime {
     pub(super) block: FunctionId,
     pub(super) allocate: FunctionId,
     pub(super) small: Option<FunctionId>,
+    /// `nat.extend(block, cap)`, where the heap grows.
+    pub(super) extend: Option<FunctionId>,
     /// `seq.move(source, dest, bytes)`.
     pub(super) moving: FunctionId,
     /// `seq.give(object, descriptor, from, to)`.
@@ -24,6 +26,11 @@ pub(super) struct Runtime {
     /// `seq.stale(object, from, to)`.
     pub(super) staling: FunctionId,
 }
+
+/// Below this, a buffer grows by a copy without asking to grow where it
+/// lies: a block this small is seldom the last made, and its size's list
+/// takes it back. Asking for every buffer cost Goose `respond` 2% more.
+const IN_PLACE_BYTES: u64 = 256;
 
 #[derive(Clone, Copy)]
 pub(super) struct ElementLayout<'a> {
@@ -41,6 +48,13 @@ struct Described {
     stride: ValueId,
     /// Where the descriptor lists the claims an element holds.
     claims: ValueId,
+}
+
+/// How many elements a grown buffer holds, and how many it has room for.
+#[derive(Clone, Copy)]
+struct Room {
+    total: ValueId,
+    capacity: ValueId,
 }
 
 pub(super) struct Destination {
@@ -141,21 +155,18 @@ impl Runtime {
         );
     }
 
-    /// Scalar layouts can use a fixed slot before asking the arena to grow.
+    /// A buffer of `layout` with room for `capacity` elements. Scalar
+    /// layouts can use a fixed slot before asking the arena to grow.
     pub(super) fn destination(
         self,
         b: &mut Builder,
-        total: ValueId,
+        capacity: ValueId,
         ElementLayout {
             element,
             descriptor: description,
         }: ElementLayout<'_>,
     ) -> Destination {
         let layout @ StoredLayout { stride, descriptor } = static_layout(b, element, description);
-        let two = number(b, 2);
-        let doubled = b.binary(Binary::Mul, total, two);
-        let least = number(b, minimum_capacity(element.size));
-        let capacity = greater(b, doubled, least);
         let word_bytes = u64::from(self.word_bits() / 8);
         let header = Header::of(element);
         let bytes = buffer_bytes(b, capacity, stride, header, word_bytes);
@@ -180,12 +191,11 @@ impl Runtime {
         }
     }
 
-    /// A buffer of `layout` with room for `total` elements and as many
-    /// again, and at least [`MINIMUM_CAPACITY`], holding the `len` elements
-    /// from `start` of `object` where `placed` says, with claims to what
-    /// they hold; the `total` less `len` beside them are counted as holding
-    /// claims and free to write. `object` is given up.
-    pub(super) fn grown(
+    /// Return `object` made larger where it lies, where nothing else holds
+    /// it, its sequence starts at its first element and it is the heap's
+    /// last block: with room for `total` elements as a new buffer would
+    /// have, and the slots past the sequence counted as holding claims.
+    fn grow_in_place(
         self,
         b: &mut Builder<'_>,
         BufferSlice {
@@ -193,7 +203,57 @@ impl Runtime {
             start,
             len,
         }: BufferSlice,
-        total: ValueId,
+        Room { total, capacity }: Room,
+        ElementLayout {
+            element,
+            descriptor,
+        }: ElementLayout<'_>,
+        extend: FunctionId,
+    ) {
+        let header = Header::of(element);
+        let word_bits = self.word_bits();
+        let stride = number(b, element.size);
+        let bytes = buffer_bytes(b, capacity, stride, header, u64::from(word_bits / 8));
+        let fewer = number(b, IN_PLACE_BYTES.div_ceil(element.size.max(1)) - 1);
+        let large = b.compare(Relation::Less, fewer, total);
+        let first = b.both(large, |b| {
+            let zero = number(b, 0);
+            b.compare(Relation::Equal, start, zero)
+        });
+        let alone = b.both(first, |b| {
+            let refs = b.load(Width::Word, object, Offset::Words(1));
+            let one = number(b, 1);
+            b.compare(Relation::Equal, refs, one)
+        });
+        b.when(alone, |b| {
+            let grown = b.call_one(extend, &[object, bytes]);
+            b.exit_if(grown, |b| {
+                header.store_capacity(b, object, capacity, word_bits);
+                if descriptor.is_some() {
+                    self.claim_slots(b, object, Span::new(len, total), End::Last);
+                }
+                b.ret(&[object]);
+            });
+        });
+    }
+
+    /// A buffer of `layout` with room for `total` elements and as many
+    /// again, and at least [`MINIMUM_CAPACITY`], holding the `len` elements
+    /// from `start` of `object` where `placed` says, with claims to what
+    /// they hold; the `total` less `len` beside them are counted as holding
+    /// claims and free to write. `object` is given up.
+    fn grown(
+        self,
+        b: &mut Builder<'_>,
+        BufferSlice {
+            buffer: object,
+            start,
+            len,
+        }: BufferSlice,
+        Room {
+            total,
+            capacity: room,
+        }: Room,
         layout: ElementLayout<'_>,
         placed: Placed,
     ) -> ValueId {
@@ -201,7 +261,7 @@ impl Runtime {
             fresh,
             capacity,
             layout: stored,
-        } = self.destination(b, total, layout);
+        } = self.destination(b, room, layout);
         let stride = stored.stride;
         // Use the buffer end or element count directly to avoid recomputing the
         // end.
@@ -284,6 +344,15 @@ pub(super) fn copy_run(
         let next = [b.convert(A, from), b.convert(A, to)];
         b.continue_(&next);
     });
+}
+
+/// Room for `total` elements and as many again, and at least
+/// [`MINIMUM_CAPACITY`].
+pub(super) fn room_for(b: &mut Builder<'_>, total: ValueId, element: &Packed) -> ValueId {
+    let two = number(b, 2);
+    let doubled = b.binary(Binary::Mul, total, two);
+    let least = number(b, minimum_capacity(element.size));
+    greater(b, doubled, least)
 }
 
 fn greater(b: &mut Builder<'_>, left: ValueId, right: ValueId) -> ValueId {
@@ -1135,7 +1204,16 @@ pub(super) fn define_grow(
 ) {
     program.define(id, |b, args| {
         let sequence = BufferSlice::new(args[0], args[1], args[2]);
-        let fresh = runtime.grown(b, sequence, args[3], layout, placed);
+        let room = Room {
+            total: args[3],
+            capacity: room_for(b, args[3], layout.element),
+        };
+        if placed == Placed::AtStart
+            && let Some(extend) = runtime.extend
+        {
+            runtime.grow_in_place(b, sequence, room, layout, extend);
+        }
+        let fresh = runtime.grown(b, sequence, room, layout, placed);
         b.ret(&[fresh]);
     });
 }

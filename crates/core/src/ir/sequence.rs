@@ -25,7 +25,7 @@ use runtime::element_at;
 use runtime::in_place;
 use runtime::scalar_width;
 use runtime::scalar_workspace;
-use runtime::{CopyOrder, Destination, ElementLayout, Runtime};
+use runtime::{CopyOrder, Destination, ElementLayout, Runtime, room_for};
 pub(super) use runtime::{acquire_input, allocate, input_storage};
 
 use std::collections::BTreeMap;
@@ -555,11 +555,12 @@ impl Library {
             .copied_width(element)
             .expect("a fresh buffer is filled here only for an element copied here");
         let total = b.binary(Binary::Add, len, count);
+        let room = room_for(b, total, element);
         let Destination {
             fresh, capacity, ..
         } = self.runtime.destination(
             b,
-            total,
+            room,
             ElementLayout {
                 element,
                 descriptor: None,
@@ -1234,7 +1235,7 @@ pub(super) fn append(
     naturals: &NaturalLibrary,
     cells: cell::Library,
     held: HeldKinds,
-    needed: impl IntoIterator<Item = (Growth, Packed, Option<DataId>)>,
+    needed: Vec<(Growth, Packed, Option<DataId>)>,
     config: super::natural::Config,
 ) -> Library {
     let word_bits = config.word_bits;
@@ -1251,6 +1252,7 @@ pub(super) fn append(
         release,
         block: naturals.release,
         allocate: naturals.require(Helper::Allocate),
+        extend: extend_where_appended(program, naturals, &needed),
         small: (config.heap.is_requested() && word_bits == 64)
             .then(|| scalar_workspace(program, naturals.require(Helper::Allocate))),
         moving: define_move(program, word_bits, config.word_access),
@@ -1276,6 +1278,19 @@ pub(super) fn append(
     };
     define_joins(program, &mut library, &joins);
     library
+}
+
+/// `nat.extend`, where a sequence grows at its end and the heap grows.
+fn extend_where_appended(
+    program: &mut Program,
+    naturals: &NaturalLibrary,
+    needed: &[(Growth, Packed, Option<DataId>)],
+) -> Option<FunctionId> {
+    needed
+        .iter()
+        .any(|(growth, ..)| matches!(growth, Growth::Extend | Growth::Join))
+        .then(|| naturals.define_extend(program))
+        .flatten()
 }
 
 struct GrowthRoutines {
