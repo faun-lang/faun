@@ -425,16 +425,28 @@ impl Oracle {
         let Some(done) = finished(&mut command, self.patience) else {
             return Observation::TimedOut;
         };
+        let errors = String::from_utf8_lossy(&done.stderr);
+        if machine == Machine::Wasm && errors.contains(WASM_STACK_FULL) {
+            return Observation::Ran {
+                status: STACK_FULL,
+                output: done.stdout,
+            };
+        }
         if let Some(status) = done.status {
             return Observation::Ran {
                 status,
                 output: done.stdout,
             };
         }
-        let errors = String::from_utf8_lossy(&done.stderr);
         Observation::Crashed(format!("a signal stopped it: {}", first_error(&errors)))
     }
 }
+
+/// The status of a full stack, as the other machines' runtimes exit.
+const STACK_FULL: i32 = 3;
+
+/// What `wasmtime` says of a module whose stack is full.
+const WASM_STACK_FULL: &str = "call stack exhausted";
 
 /// Whether a full heap or stack seen in `configuration` at `size` is the
 /// 6502's limit: past size 0, after x86-64 and wasm32 agreed with the

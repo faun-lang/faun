@@ -61,6 +61,9 @@ larger one the 6502 is not given. A difference is one of:
 | Exhausted  | a full heap or stack (status 2 or 3) on one machine only   |
 | Unchecked  | the frontend or the reference itself failed on the program |
 
+A wasm32 module whose stack is full traps; it is taken as status 3, as
+the other machines' runtimes exit.
+
 A run is skipped, and counted, where the 6502 has no room for the image,
 where the 6502 runs out of heap or stack past size 0 and x86-64 and
 wasm32 printed what the reference did, where the reference passes its
