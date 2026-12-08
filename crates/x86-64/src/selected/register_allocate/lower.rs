@@ -75,15 +75,22 @@ struct Operand {
     reg: Reg,
 }
 
+/// Selected code, its allocation, and the order its blocks are written in.
+#[derive(Clone, Copy)]
+pub(super) struct Assignment<'a> {
+    pub(super) selected: &'a Selected,
+    pub(super) liveness: &'a Liveness,
+    pub(super) allocation: &'a Allocation,
+    pub(super) order: &'a [BlockId],
+}
+
 pub(super) fn lower(
-    selected: &Selected,
-    liveness: &Liveness,
-    allocation: &Allocation,
+    assignment: Assignment<'_>,
     entry: FunctionId,
     options: Options,
     system: &mut dyn System,
 ) -> Result<Allocated, String> {
-    let mut lowering = Lowering::new(selected, liveness, allocation, system);
+    let mut lowering = Lowering::new(assignment, system);
     lowering.frame_pointers = options.frame_pointers;
     lowering.run(entry)
 }
@@ -92,6 +99,7 @@ struct Lowering<'a> {
     selected: &'a Selected,
     liveness: &'a Liveness,
     allocation: &'a Allocation,
+    order: &'a [BlockId],
     code: Assigned<'a, Extra, Reg>,
     out: Emitter,
     system: &'a mut dyn System,
@@ -122,35 +130,23 @@ struct Frame {
 }
 
 impl<'a> Lowering<'a> {
-    fn new(
-        selected: &'a Selected,
-        liveness: &'a Liveness,
-        allocation: &'a Allocation,
-        system: &'a mut dyn System,
-    ) -> Self {
+    fn new(assignment: Assignment<'a>, system: &'a mut dyn System) -> Self {
+        let selected = assignment.selected;
         let mut out = Emitter::default();
         let block_labels: Vec<_> = (0..selected.blocks.len())
             .map(|_| out.asm.label())
             .collect();
-        let function_slots = selected
-            .functions
-            .iter()
-            .map(|function| function.source.index())
-            .max()
-            .map_or(0, |last| last + 1);
-        let mut function_labels = vec![None; function_slots];
-        for function in &selected.functions {
-            function_labels[function.source.index()] = Some(block_labels[function.entry.index()]);
-        }
+        let function_labels = function_labels(selected, &block_labels);
         Self {
             selected,
-            liveness,
-            allocation,
+            liveness: assignment.liveness,
+            allocation: assignment.allocation,
+            order: assignment.order,
             code: Assigned {
                 target: X86::NAME,
                 selected,
-                liveness,
-                allocation,
+                liveness: assignment.liveness,
+                allocation: assignment.allocation,
                 uses: Uses::of(selected),
                 copy_scratch: COPY_SCRATCH,
                 callee_saved: &CALLEE_SAVED,
@@ -186,9 +182,10 @@ impl<'a> Lowering<'a> {
         for function in self.selected.functions.iter().rev() {
             starts[function.entry.index()] = Some(*function);
         }
-        for (at, layout) in self.liveness.blocks.iter().enumerate() {
+        for (at, &id) in self.order.iter().enumerate() {
+            let layout = &self.liveness.blocks[id.index()];
             let block = self.selected.blocks[layout.block];
-            let next = self.liveness.blocks.get(at + 1).map(|layout| layout.block);
+            let next = self.order.get(at + 1).copied();
             self.out.asm.bind(self.block_labels[layout.block.index()]);
             self.out.forget_all();
             self.pending_condition = None;
@@ -272,7 +269,7 @@ impl<'a> Lowering<'a> {
             })
             .count();
         self.exit_epilogue = (exits + returns > 1).then(|| self.out.asm.label());
-        self.final_block = self.liveness.blocks.last().map(|layout| layout.block);
+        self.final_block = self.order.last().copied();
     }
 
     fn significant_bits(&self, value: VReg) -> u16 {
@@ -1150,6 +1147,21 @@ impl<'a> Lowering<'a> {
         }
         Ok(())
     }
+}
+
+/// Each function's label, by its number.
+fn function_labels(selected: &Selected, block_labels: &[Label]) -> Vec<Option<Label>> {
+    let slots = selected
+        .functions
+        .iter()
+        .map(|function| function.source.index())
+        .max()
+        .map_or(0, |last| last + 1);
+    let mut labels = vec![None; slots];
+    for function in &selected.functions {
+        labels[function.source.index()] = Some(block_labels[function.entry.index()]);
+    }
+    labels
 }
 
 const fn memory_width(width: Width) -> MemoryWidth {
