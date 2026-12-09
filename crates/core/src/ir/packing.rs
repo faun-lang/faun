@@ -128,6 +128,7 @@ pub(super) struct Packed {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct StoredField {
     pub(super) index: usize,
+    pub(super) length: usize,
     pub(super) form: StoredList,
 }
 
@@ -148,7 +149,7 @@ impl Packed {
             let index = slot.field.index;
             let view = ByteView {
                 address: values[index],
-                len: values[index + 1],
+                len: values[slot.field.length],
             };
             slot.field.form.store(b, object, at + slot.offset, view);
         }
@@ -157,10 +158,13 @@ impl Packed {
     pub(super) fn storing(classes: &[Class], word_bits: u16, stored: &[StoredField]) -> Self {
         let mut ordinary = classes.to_vec();
         for field in stored {
-            ordinary[field.index..field.index + 2].fill(Class::fixed(0));
+            ordinary[field.index] = Class::fixed(0);
+            ordinary[field.length] = Class::fixed(0);
         }
         let mut layout = Self::plain(&ordinary, word_bits);
-        let mut end = layout.size;
+        let mut end = layout.units.last().map_or(0, |unit| {
+            unit.offset + u64::from(unit.width.bytes(word_bits))
+        });
         for &field in stored {
             layout.stored.push(StoredSlot { field, offset: end });
             end += u64::from(field.form.bytes());
@@ -181,7 +185,7 @@ impl Packed {
             let form = slot.field.form;
             if index == slot.field.index {
                 Some(form.read_address(b, object, offset))
-            } else if index == slot.field.index + 1 {
+            } else if index == slot.field.length {
                 let offset = i32::try_from(offset).expect("checked object layout");
                 Some(form.read_length(b, object, offset))
             } else {

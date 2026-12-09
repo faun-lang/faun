@@ -1,6 +1,6 @@
 use super::{
     Binary, BufferPosition, Callee, Carried, Class, Fact, Locals, LoweredValue, Lowering, Relation,
-    ReturnValue, Storage, TagArm, ValueId, met, reachable, tag_plan, uninhabited, widest, width,
+    ReturnValue, Storage, TagArm, ValueId, reachable, tag_plan, uninhabited, widest, width,
     yielded,
 };
 use crate::ir::Builder;
@@ -299,19 +299,10 @@ impl Lowering<'_> {
                     return LoweredValue::of(carried, &fields);
                 }
                 let shape = self.element_shape(b, ctor, at);
-                if self.stored.field(ctor, at).is_some() {
-                    let read = |b: &mut Builder, class, leaf| {
-                        b.buffer_field(class, shape, BufferPosition::new(buffer, first), leaf)
-                    };
-                    return Self::view_at(b, carried, read, &mut 0);
-                }
-                let values: Vec<_> = (0u32..)
-                    .zip(self.classes(&carried))
-                    .map(|(leaf, &class)| {
-                        b.buffer_field(class, shape, BufferPosition::new(buffer, first), leaf)
-                    })
-                    .collect();
-                LoweredValue::of(carried, &values)
+                self.read_field(b, ctor, at, 0, |b, class, leaf| {
+                    b.buffer_field(class, shape, BufferPosition::new(buffer, first), leaf)
+                })
+                .expect("a carried element has leaves")
             });
             locals.push(field);
             statics.push(None);
@@ -361,7 +352,7 @@ impl Lowering<'_> {
                     .iter()
                     .map(|&class| {
                         let slot = *slots.next().expect("a slot per leaf");
-                        met(b, values[slot], class)
+                        Self::keep_local(b, values[slot], class)
                     })
                     .collect();
                 LoweredValue::of(carried, &leaves)
@@ -383,21 +374,16 @@ impl Lowering<'_> {
         let shape = self.cell_shape(b, ctor);
         for (at, carried) in self.fields_carried(ctor).enumerate() {
             let field = carried.map(|carried| {
-                if self.stored.field(ctor, at).is_some() {
-                    let read =
-                        |b: &mut Builder, class, leaf| b.cell_field(class, shape, scrutinee, leaf);
-                    return Self::view_at(b, carried, read, &mut index);
-                }
-                let values: Vec<_> = self
-                    .classes(&carried)
-                    .iter()
-                    .map(|&class| {
-                        let field = b.cell_field(class, shape, scrutinee, index);
-                        index += 1;
-                        field
-                    })
-                    .collect();
-                LoweredValue::of(carried, &values)
+                let field = self.read_field(b, ctor, at, index, |b, class, leaf| {
+                    b.cell_field(class, shape, scrutinee, leaf)
+                });
+                let count = if self.stored.field(ctor, at).is_some() {
+                    2
+                } else {
+                    self.classes(&carried).len()
+                };
+                index += u32::try_from(count).expect("a shape has a few leaves");
+                field.expect("a carried field has leaves")
             });
             locals.push(field);
             statics.push(None);

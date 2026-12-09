@@ -1,5 +1,6 @@
 use crate::ir::data_layout::{Aggregate, Cause, aggregate, by_value_sum, flat_product, represent};
 
+use super::tagged_text::{DenseTag, DenseTags, Fields, TextSlot, ordered_leaves};
 use super::typing::{Declared, Typing};
 use super::{
     COUNTED, Carried, Class, HostArgument, NamedParameter, Parameter, Routine, Routines, Storage,
@@ -24,6 +25,8 @@ pub(in crate::ir) struct Demand<'a> {
     // Every lowered introduction must demand its type before use.
     pub(in crate::ir) carries: Vec<Storage>,
     pub(in crate::ir) leaves: Vec<Class>,
+    pub(super) dense_tags: DenseTags,
+    stored: Option<&'a crate::ir::data_layout::StoredLists>,
     typing: Typing,
     /// The leaves of the sequences of each type of buffer, one run each.
     pub(super) sequences: std::collections::BTreeMap<crate::ir::TypeId, barb::Range>,
@@ -32,9 +35,42 @@ pub(in crate::ir) struct Demand<'a> {
     pub(in crate::ir) rejected: Option<Vec<Option<(Aggregate, Cause)>>>,
 }
 
+#[derive(Default)]
 struct SumSlots {
     scalars: Vec<Class>,
     slots: [Vec<Vec<Class>>; COUNTED],
+}
+
+struct ArmSlots<'a> {
+    joined: &'a mut SumSlots,
+    scalar: usize,
+    managed: [usize; COUNTED],
+    word: crate::ir::WordWidth,
+}
+
+impl ArmSlots<'_> {
+    fn place(&mut self, class: Class) -> Result<(), Cause> {
+        if let Some(kind) = counted(class) {
+            let slots = &mut self.joined.slots[kind];
+            match slots.get_mut(self.managed[kind]) {
+                Some(slot) => slot.push(class),
+                None => slots.push(vec![class]),
+            }
+            self.managed[kind] += 1;
+            return Ok(());
+        }
+        // An address has no safe inactive value.
+        if !matches!(class, Class::Bounded(_) | Class::Word) {
+            return Err(Cause::InactiveAddress);
+        }
+        let scalars = &mut self.joined.scalars;
+        match scalars.get_mut(self.scalar) {
+            Some(slot) => *slot = self.word.widest(*slot, class),
+            None => scalars.push(class),
+        }
+        self.scalar += 1;
+        Ok(())
+    }
 }
 
 impl<'a> Demand<'a> {
@@ -45,6 +81,34 @@ impl<'a> Demand<'a> {
         entry: barb::FnId,
         reporting: bool,
     ) -> Result<Self, String> {
+        Self::with_storage(program, facts, routines, entry, reporting, None)
+    }
+
+    pub(super) fn with_bounded_fields(
+        self,
+        stored: &'a crate::ir::data_layout::StoredLists,
+    ) -> Result<Self, String> {
+        if !stored.has_flat(self.program, &self.carries) {
+            return Ok(self);
+        }
+        Self::with_storage(
+            self.program,
+            self.facts,
+            self.routines,
+            self.program.entry(),
+            self.rejected.is_some(),
+            Some(stored),
+        )
+    }
+
+    fn with_storage(
+        program: &'a barb::Program,
+        facts: &'a barb::Facts,
+        routines: &'a Routines,
+        entry: barb::FnId,
+        reporting: bool,
+        stored: Option<&'a crate::ir::data_layout::StoredLists>,
+    ) -> Result<Self, String> {
         let mut demand = Self {
             program,
             facts,
@@ -54,6 +118,8 @@ impl<'a> Demand<'a> {
             takes: read_before_walking(program, facts, routines),
             carries: vec![Storage::Undemanded; program.types().len()],
             leaves: Vec::new(),
+            dense_tags: DenseTags::new(),
+            stored,
             typing: Typing::new(program),
             sequences: std::collections::BTreeMap::new(),
             types: Vec::new(),
@@ -413,15 +479,17 @@ impl<'a> Demand<'a> {
                 self.type_(field)?;
             }
         }
-        let SumSlots { scalars, slots } = match self.sum_slots(&ctors) {
-            Ok(slots) => slots,
-            Err(cause) => return Ok(Err(cause)),
-        };
-        if let Err(cause) =
-            by_value_sum(1 + scalars.len() + slots.iter().map(Vec::len).sum::<usize>())
-        {
-            return Ok(Err(cause));
-        }
+        Ok(self.tag_layout(ty, &ctors))
+    }
+
+    fn tag_layout(&mut self, ty: barb::TypeId, ctors: &[barb::CtorId]) -> Result<Storage, Cause> {
+        let layouts = self.text_fields().map_or_else(Vec::new, |fields| {
+            ctors.iter().map(|&ctor| fields.arm(ctor)).collect()
+        });
+        let text = layouts.iter().map(Vec::len).sum::<usize>();
+        let SumSlots { scalars, slots } =
+            self.sum_slots(ctors, if text == 0 { &[] } else { &layouts })?;
+        by_value_sum(1 + scalars.len() + slots.iter().map(Vec::len).sum::<usize>() + 3 * text)?;
         let most = u64::try_from(ctors.len() - 1).expect("a sane constructor count");
         let mut leaves = vec![Class::Bounded(barb::Bounds {
             low: 0,
@@ -434,48 +502,59 @@ impl<'a> Demand<'a> {
                 _ => self.typing.slot(carried),
             });
         }
-        Ok(Ok(Storage::Tagged(append_range(&mut self.leaves, &leaves))))
+        if text != 0 {
+            let fields = self.text_fields().expect("dense text is enabled");
+            let plan = DenseTag::place(&fields, ctors, &layouts, &mut leaves);
+            self.dense_tags.insert(ty, plan);
+        }
+        Ok(Storage::Tagged(append_range(&mut self.leaves, &leaves)))
     }
 
-    fn sum_slots(&self, ctors: &[barb::CtorId]) -> Result<SumSlots, Cause> {
+    fn text_fields(&self) -> Option<Fields<'_>> {
+        Some(Fields {
+            program: self.program,
+            facts: self.facts,
+            carries: &self.carries,
+            leaves: &self.leaves,
+            stored: self.stored?,
+            tags: &self.dense_tags,
+        })
+    }
+
+    fn sum_slots(
+        &self,
+        ctors: &[barb::CtorId],
+        layouts: &[Vec<TextSlot>],
+    ) -> Result<SumSlots, Cause> {
         let word = crate::ir::WordWidth::new(self.routines.word());
-        let mut scalars: Vec<Class> = Vec::new();
         // What each constructor holds in each slot of each kind holding a
         // claim.
-        let mut slots: [Vec<Vec<Class>>; COUNTED] = Default::default();
-        for &ctor in ctors {
-            let mut scalar = 0;
-            let mut here = [0; COUNTED];
+        let mut joined = SumSlots::default();
+        for (arm, &ctor) in ctors.iter().enumerate() {
+            let mut next = ArmSlots {
+                joined: &mut joined,
+                scalar: 0,
+                managed: [0; COUNTED],
+                word,
+            };
+            if let Some(layout) = layouts.get(arm) {
+                let fields = self.text_fields().expect("dense text is enabled");
+                for (_, class) in ordered_leaves(&fields.leaf_classes(ctor), layout) {
+                    next.place(class)?;
+                }
+                continue;
+            }
             for at in 0..self.program.fields(ctor).len() {
-                let Some(carried) =
+                if let Some(carried) =
                     field_carried(self.program, self.facts, &self.carries, ctor, at)
-                else {
-                    continue;
-                };
-                for &class in classes(&self.leaves, &carried) {
-                    if let Some(kind) = counted(class) {
-                        match slots[kind].get_mut(here[kind]) {
-                            Some(slot) => slot.push(class),
-                            None => slots[kind].push(vec![class]),
-                        }
-                        here[kind] += 1;
-                        continue;
-                    }
-                    match class {
-                        Class::Bounded(_) | Class::Word => {
-                            match scalars.get_mut(scalar) {
-                                Some(slot) => *slot = word.widest(*slot, class),
-                                None => scalars.push(class),
-                            }
-                            scalar += 1;
-                        }
-                        // An address has no safe inactive value.
-                        _ => return Err(Cause::InactiveAddress),
+                {
+                    for &class in classes(&self.leaves, &carried) {
+                        next.place(class)?;
                     }
                 }
             }
         }
-        Ok(SumSlots { scalars, slots })
+        Ok(joined)
     }
 
     fn type_fields(&mut self, ty: barb::TypeId) -> Result<(), String> {
