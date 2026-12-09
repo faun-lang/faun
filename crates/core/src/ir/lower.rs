@@ -904,7 +904,11 @@ fn returned(
 }
 
 fn returned_count(b: &mut super::Builder, value: ValueId, class: Class) {
-    let fit = if matches!(b.class(value), Class::Word | Class::Bounded(_)) {
+    let actual = b.class(value);
+    let fit = if matches!(actual, Class::Word | Class::Bounded(_))
+        && !b.fits(actual, class)
+        && class.width().is_some_and(|bits| (33..64).contains(&bits))
+    {
         b.fit_word(class, value)
     } else {
         met(b, value, class)

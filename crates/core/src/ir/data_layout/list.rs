@@ -57,8 +57,12 @@ impl StoredList {
         slot: ValueId,
         offset: u64,
     ) -> ValueId {
-        let offset = number(b, offset + u64::from(self.prefix()));
+        let offset = number(b, self.address_offset(offset));
         byte_offset(b, slot, offset)
+    }
+
+    pub(in crate::ir) fn address_offset(self, slot: u64) -> u64 {
+        slot + u64::from(self.prefix())
     }
 
     pub(in crate::ir) fn read_length(self, b: &mut Builder, slot: ValueId, offset: i32) -> ValueId {
