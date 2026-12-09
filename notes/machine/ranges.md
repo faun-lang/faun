@@ -31,6 +31,8 @@ it. Fields are global and relate to nothing.
   it. A tokenizer moves one byte from remaining input to the current run,
   or consumes a separator and resets the run. Returning a slice proves
   that the separator edge can only shorten the remaining input.
+  If an accumulator grows by at least as many bytes as its position
+  advances, the buffer length also bounds the position.
 - A loop that consumes one item and builds one per call returns the
   counted length, subject to the target's maximum sequence length.
   The result bound follows called definitions and length-preserving
@@ -40,7 +42,7 @@ it. Fields are global and relate to nothing.
   external results also give bounds on the fields of the particular call.
 - For naturals with `low < high`, the midpoint `(low + high) / 2` is at
   least `low` and below `high`. These are the bounds a binary search needs.
-- The argument reader keeps its one required symbolic offset. A subtraction
+- The argument reader uses `i < count` to prove `i + 1 <= count`. A subtraction
   can also read a chain of additions by constants back to its source, so
   a later guard on the source bounds the earlier shifted operand.
 

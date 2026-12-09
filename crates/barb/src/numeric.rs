@@ -380,7 +380,9 @@ impl Numeric {
     }
 
     pub(super) fn limit_sequence_results(&mut self, program: &Program) {
-        let Some(limit) = self.pushed.and_then(|bounds| bounds.high) else {
+        // A returned sequence has a buffer on the target even where a
+        // forwarded count never builds the sequence it represents.
+        let Some(limit) = self.length.and_then(|bounds| bounds.high) else {
             return;
         };
         self.result_length_limits = program

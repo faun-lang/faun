@@ -1404,3 +1404,19 @@ fn guarded_source_bounds_an_earlier_shift_by_a_constant() {
     let variable = solve::<Differences<true>>(&offset_example(None));
     assert_eq!(variable.result_bounds[0], Some(Bounds::ANY));
 }
+
+#[test]
+fn only_returned_lists_inherit_the_target_length_limit() {
+    let (mut program, nat, _, list) = crate::tests::types();
+    program.declare("list", &[], list);
+    program.declare("count", &[], nat);
+    let mut numeric = Numeric {
+        length: Some(Bounds {
+            low: 0,
+            high: Some(255),
+        }),
+        ..Numeric::default()
+    };
+    numeric.limit_sequence_results(&program);
+    assert_eq!(numeric.result_length_limits, [Some(255), None]);
+}

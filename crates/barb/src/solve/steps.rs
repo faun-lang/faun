@@ -86,7 +86,7 @@ pub(super) fn stepped(
                 Some(Moved {
                     param,
                     by: 0,
-                    upper_only: false,
+                    limit: OffsetLimit::Exact,
                     cap: None,
                 })
             })
@@ -104,7 +104,7 @@ impl Loop {
         let moves = |param: usize| -> Option<Vec<Moved>> {
             calls
                 .iter()
-                .map(|call| call[param].filter(|moved| moved.param == param && !moved.upper_only))
+                .map(|call| call[param].filter(|moved| moved.param == param && moved.is_exact()))
                 .collect()
         };
         let counters: Vec<Counter> = (0..params)
@@ -328,19 +328,30 @@ enum Cap {
 struct Moved {
     param: usize,
     by: Bound,
-    upper_only: bool,
+    limit: OffsetLimit,
     /// Where the last move up was building or appending, which caps it.
     cap: Option<Cap>,
 }
 
 const CONSTANT: usize = usize::MAX;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OffsetLimit {
+    Exact,
+    AtMost,
+    AtLeast,
+}
+
 impl Moved {
+    const fn is_exact(self) -> bool {
+        matches!(self.limit, OffsetLimit::Exact)
+    }
+
     fn constant(value: u64) -> Self {
         Self {
             param: CONSTANT,
             by: Bound::from(value),
-            upper_only: false,
+            limit: OffsetLimit::Exact,
             cap: None,
         }
     }
@@ -500,6 +511,12 @@ impl Scan<'_> {
             } => self.shifted(args[0], 1, Some(Cap::Length)),
             CallRecognition {
                 arithmetic: None,
+                sequence: Some(SequenceOperation::Prepend | SequenceOperation::ReverseOnto),
+            } if self.direct.is_some() => self
+                .growing_concat(args[0], args[1])
+                .or_else(|| self.growing_concat(args[1], args[0])),
+            CallRecognition {
+                arithmetic: None,
                 sequence: Some(SequenceOperation::Length | SequenceOperation::Replace),
             } if self.direct.is_some() => self.moved[args[0]],
             _ if self.direct.is_some_and(|functions| {
@@ -517,6 +534,23 @@ impl Scan<'_> {
         }
     }
 
+    fn growing_concat(&self, base: usize, added: usize) -> Option<Moved> {
+        let start = self.moved[base]?;
+        if start.param == CONSTANT || start.limit == OffsetLimit::AtMost {
+            return None;
+        }
+        let count = self.moved[added].filter(|added| added.param == CONSTANT && added.is_exact());
+        let moved = self.shifted(base, count.map_or(0, |count| count.by), Some(Cap::Length))?;
+        Some(Moved {
+            limit: if count.is_some() {
+                moved.limit
+            } else {
+                OffsetLimit::AtLeast
+            },
+            ..moved
+        })
+    }
+
     fn slice_moves(
         &self,
         callee: usize,
@@ -528,10 +562,13 @@ impl Scan<'_> {
             .flatten()
             .filter_map(|piece| {
                 let moved = self.moved[args[piece.parameter]]?;
+                if moved.limit == OffsetLimit::AtLeast {
+                    return None;
+                }
                 Some((
                     piece.fields.as_ref(),
                     Moved {
-                        upper_only: true,
+                        limit: OffsetLimit::AtMost,
                         ..moved
                     },
                 ))
@@ -555,7 +592,7 @@ impl Scan<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cap, Caps, Loop, Moved};
+    use super::{Cap, Caps, Loop, Moved, OffsetLimit};
     use crate::Bounds;
     use crate::octagon::{Bound, INFINITE, Sign, node};
 
@@ -569,7 +606,7 @@ mod tests {
                         by.map(|by| Moved {
                             param,
                             by,
-                            upper_only: false,
+                            limit: OffsetLimit::Exact,
                             cap,
                         })
                     })
@@ -708,7 +745,7 @@ mod tests {
     fn reset_bounds_the_run_after_a_multi_byte_separator() {
         let options = [&[Some(-1), Some(1)][..], &[Some(-3), None]];
         let mut edges = moves(&options, None);
-        edges[1][0].as_mut().unwrap().upper_only = true;
+        edges[1][0].as_mut().unwrap().limit = OffsetLimit::AtMost;
         edges[1][1] = Some(Moved::constant(0));
         let stepping = Loop::new(&edges, 2, Caps::default(), true).unwrap();
         let pair = &stepping.pairs[0];
@@ -722,6 +759,27 @@ mod tests {
 
         // Restarting at four after consuming three can grow the potential.
         edges[1][1] = Some(Moved::constant(4));
+        assert!(
+            Loop::new(&edges, 2, Caps::default(), true)
+                .is_none_or(|stepping| stepping.pairs.is_empty())
+        );
+    }
+
+    #[test]
+    fn growing_buffer_bounds_a_counter_only_if_it_keeps_up() {
+        let mut edges = moves(&[&[Some(1), Some(1)]], None);
+        edges[0][1].as_mut().unwrap().limit = OffsetLimit::AtLeast;
+        let stepping = Loop::new(&edges, 2, Caps::default(), true).unwrap();
+        let pair = &stepping.pairs[0];
+        let entry = pair
+            .entry::<crate::octagon::Intervals>(&[Bounds::at(1), Bounds::at(1)], None)
+            .unwrap();
+        assert_eq!(
+            pair.bounds(&entry, Bounds::ANY, bounds(1, 16)).0,
+            bounds(0, 16)
+        );
+
+        edges[0][1].as_mut().unwrap().by = 0;
         assert!(
             Loop::new(&edges, 2, Caps::default(), true)
                 .is_none_or(|stepping| stepping.pairs.is_empty())

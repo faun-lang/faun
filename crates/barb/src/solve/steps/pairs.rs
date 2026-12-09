@@ -3,7 +3,7 @@
 use crate::Bounds;
 use crate::octagon::{Bound, Domain, INFINITE, Sign, node};
 
-use super::{CONSTANT, Moved};
+use super::{CONSTANT, Moved, OffsetLimit};
 use crate::solve::Thresholds;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,7 +37,7 @@ pub(super) fn find(calls: &[Vec<Option<Moved>>], params: usize) -> Vec<Pair> {
         .map(|param| {
             calls.iter().all(|call| {
                 call[param]
-                    .is_some_and(|moved| moved.param == param && moved.by == 0 && !moved.upper_only)
+                    .is_some_and(|moved| moved.param == param && moved.by == 0 && moved.is_exact())
             })
         })
         .collect();
@@ -65,7 +65,7 @@ impl Pair {
         let mut resets = Vec::new();
         for call in calls {
             let [left, right] = [call[first]?, call[second]?];
-            if left.upper_only || right.upper_only {
+            if !left.is_exact() || !right.is_exact() {
                 return None;
             }
             if left.param != first || right.param != second {
@@ -105,32 +105,21 @@ impl Pair {
         second: usize,
         stable: &[bool],
     ) -> Option<Self> {
-        // Require a paired translation to supply coefficients. The other edges
-        // may shrink further, including by throwing away one operand.
-        let (left, right) = calls.iter().find_map(|call| {
-            let [a, b] = [call[first]?, call[second]?];
-            if a.param != first || b.param != second || a.upper_only || b.upper_only {
-                return None;
-            }
-            coefficients(a.by, b.by).filter(|&(_, right)| right > 0)
+        // An opposing translation supplies a candidate sum. A sequence that
+        // grows by a bounded amount can also bound a position by order.
+        let (left, right) = potential_ratios(calls, first, second).find(|&(a, b)| {
+            calls.iter().all(|call| {
+                change(call[first], first, a)
+                    .zip(change(call[second], second, b))
+                    .and_then(|(left, right)| left.checked_add(right))
+                    .is_some_and(|by| by <= 0)
+            })
         })?;
-        let upper_change = |param, moved: Moved| {
-            // Resetting a natural to c grows it by at most c.
-            (moved.param == param || moved.param == CONSTANT).then_some(moved.by)
-        };
-        let (left_bound, right_bound) = (Bound::from(left), Bound::from(right));
-        for call in calls {
-            let a = upper_change(first, call[first]?)?.checked_mul(left_bound)?;
-            let b = upper_change(second, call[second]?)?.checked_mul(right_bound)?;
-            if a.checked_add(b)? > 0 {
-                return None;
-            }
-        }
         Some(Self {
             first,
             second,
-            left: left_bound,
-            right: right_bound,
+            left: Bound::from(left),
+            right: Bound::from(right),
             upper_only: true,
             resets: Vec::new(),
             anchors: Self::anchors(left, right, stable),
@@ -165,12 +154,19 @@ impl Pair {
             span.low = -INFINITE;
         }
         if let Some(relations) = relations
-            && self.left == 1
-            && self.right == -1
+            && self.left == -self.right
+            && self.left.abs() == 1
         {
-            let left = node(self.first, Sign::Positive);
-            let right = node(self.second, Sign::Positive);
-            span.low = span.low.max(-relations.get(right, left));
+            let (first, second) = if self.left > 0 {
+                (self.first, self.second)
+            } else {
+                (self.second, self.first)
+            };
+            let left = node(first, Sign::Positive);
+            let right = node(second, Sign::Positive);
+            if !self.upper_only {
+                span.low = span.low.max(-relations.get(right, left));
+            }
             span.high = span.high.min(relations.get(left, right));
         }
         for &[a, b] in &self.resets {
@@ -262,13 +258,16 @@ impl Pair {
         &self,
         starting: &PairBounds,
     ) -> Option<(Option<Bound>, Option<Bound>)> {
-        let span = starting.span;
-        (self.left == 1 && self.right == -1).then(|| {
-            (
-                (span.low > -INFINITE).then_some(span.low),
-                (span.high < INFINITE).then_some(span.high),
-            )
-        })
+        let Span { low, high } = starting.span;
+        let (low, high) = match (self.left, self.right) {
+            (1, -1) => (low, high),
+            (-1, 1) => (-high, -low),
+            _ => return None,
+        };
+        Some((
+            (low > -INFINITE).then_some(low),
+            (high < INFINITE).then_some(high),
+        ))
     }
 
     pub(crate) fn bounds(&self, starting: &PairBounds, a: Bounds, b: Bounds) -> (Bounds, Bounds) {
@@ -281,6 +280,41 @@ impl Pair {
                 .operand(Span::scaled(a, self.left), self.right),
         )
     }
+}
+
+fn potential_ratios(
+    calls: &[Vec<Option<Moved>>],
+    first: usize,
+    second: usize,
+) -> impl Iterator<Item = (i64, i64)> + '_ {
+    let opposing = calls.iter().find_map(|call| {
+        let [a, b] = [call[first]?, call[second]?];
+        if a.param != first || b.param != second || !a.is_exact() || !b.is_exact() {
+            return None;
+        }
+        coefficients(a.by, b.by).filter(|&(_, right)| right > 0)
+    });
+    let ordered = [(1, -1), (-1, 1)].into_iter().filter(move |&(a, _)| {
+        let length = if a < 0 { first } else { second };
+        calls
+            .iter()
+            .any(|call| call[length].is_some_and(|moved| moved.limit == OffsetLimit::AtLeast))
+    });
+    opposing.into_iter().chain(ordered)
+}
+
+fn change(moved: Option<Moved>, param: usize, coefficient: i64) -> Option<Bound> {
+    let moved = moved?;
+    if moved.param == CONSTANT && coefficient > 0 && moved.limit != OffsetLimit::AtLeast {
+        return moved.by.checked_mul(Bound::from(coefficient));
+    }
+    if moved.param != param
+        || (coefficient > 0 && moved.limit == OffsetLimit::AtLeast)
+        || (coefficient < 0 && moved.limit == OffsetLimit::AtMost)
+    {
+        return None;
+    }
+    moved.by.checked_mul(Bound::from(coefficient))
 }
 
 impl Span {
