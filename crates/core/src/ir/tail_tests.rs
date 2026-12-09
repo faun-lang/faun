@@ -190,10 +190,11 @@ fn walks_handing_on_a_borrowed_chain_become_their_callees() {
 }
 
 /// `looped` written as the loop its call to itself becomes, which steps to
-/// a field of its chain, and so holds a claim to it each round. It gives the
-/// claim up after calling `skipping`, which only borrows the chain.
+/// a field of its chain, and so holds a claim to it each round. It passes
+/// the claim to `skipping`, which then owns the chain, and so passes its
+/// own to `looped`.
 #[test]
-fn gap_a_loop_holding_its_chain_keeps_its_call() {
+fn a_loop_holding_its_chain_passes_its_claim_on() {
     let (mut p, main) = program("main");
     let looped = p.declare("looped", &[CELL, WORD], &[WORD]);
     let skipping = p.declare("skipping", &[CELL, WORD], &[WORD]);
@@ -216,8 +217,9 @@ fn gap_a_loop_holding_its_chain_keeps_its_call() {
         b.ret(&sum);
     });
     walking(&mut p, main, looped, 10_000);
-    let (_, calls) = jumped(&p);
-    assert_eq!(calls, [looped], "only skipping becomes looped");
+    let (_, mut calls) = jumped(&p);
+    calls.sort();
+    assert_eq!(calls, [looped, skipping]);
 }
 
 /// `building(n, chain)` links `n` onto what it was given and hands it to
@@ -294,6 +296,18 @@ fn keeps_a_call_its_caller_releases_after() {
     let (value, calls) = jumped(&p);
     assert_eq!(value, [BigUint::from(7u8)]);
     assert!(calls.is_empty());
+}
+
+/// `boxing(n, box)` and `unboxing(n, box)` each read the word in the box
+/// they are given and pass the other a new box of another size: in a cycle
+/// of tail calls the box passes with its claim, which the one given it gives
+/// up.
+#[test]
+fn passes_a_box_it_built_to_a_function_that_reads_it() {
+    let program = crate::programs::tails::passes_boxes_by_turns(10_000);
+    let (value, calls) = jumped(&program);
+    assert_eq!(value, [BigUint::from(15_000u64 % 97)]);
+    assert_eq!(calls.len(), 2);
 }
 
 /// `counted(n)` gives up a cell it built before handing on a word, so the
