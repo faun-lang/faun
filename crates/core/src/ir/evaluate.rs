@@ -1206,6 +1206,14 @@ impl<H: Host> Machine<'_, H> {
                 let sequence = [Number::from(self.buffers.len()), Number::ZERO];
                 return self.bind(results, &sequence);
             }
+            Op::BufferConcat { operands, .. } => {
+                let mut elements = Vec::new();
+                for part in self.ids(operands)?.chunks_exact(3) {
+                    elements.extend_from_slice(self.elements(Sequence::read(part))?);
+                }
+                self.buffers.push(elements);
+                Number::from(self.buffers.len())
+            }
             Op::BufferField {
                 buffer,
                 start,

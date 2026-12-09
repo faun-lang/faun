@@ -734,6 +734,63 @@ impl Library {
         }
     }
 
+    pub(super) fn concat_bytes(
+        &self,
+        b: &mut Builder<'_>,
+        element: Element<'_>,
+        parts: &[BufferSlice],
+        empty: ValueId,
+        fail: FunctionId,
+    ) -> ValueId {
+        let zero = number(b, 0);
+        let mut ends = Vec::with_capacity(parts.len());
+        ends.push(zero);
+        let mut total = parts[0].len;
+        for part in &parts[1..] {
+            let end = b.binary(Binary::Add, total, part.len);
+            let wrapped = b.compare(Relation::Less, end, total);
+            b.fail_if(wrapped, fail);
+            ends.push(total);
+            total = end;
+        }
+        let copy = |b: &mut Builder<'_>| self.copy_parts(b, element, parts, &ends, total);
+        if b.constant_value(parts[0].len).is_some_and(|len| len > 0) {
+            return copy(b);
+        }
+        let some = b.compare(Relation::Less, zero, total);
+        b.if_(
+            some,
+            &[A],
+            |b| {
+                let buffer = copy(b);
+                b.yield_(&[buffer]);
+            },
+            |b| b.yield_(&[empty]),
+        )[0]
+    }
+
+    fn copy_parts(
+        &self,
+        b: &mut Builder<'_>,
+        element: Element<'_>,
+        parts: &[BufferSlice],
+        ends: &[ValueId],
+        total: ValueId,
+    ) -> ValueId {
+        let layout = ElementLayout {
+            element,
+            walkers: None,
+        };
+        let fresh = self.runtime.destination(b, total, layout).fresh;
+        for (part, &at) in parts.iter().zip(ends) {
+            let from = element.address(b, part.buffer, part.start, self.word_bits);
+            let into = element.address(b, fresh, at, self.word_bits);
+            self.moving
+                .copy(b, BufferMove::new(from, part.len, into), Overlap::Disjoint);
+        }
+        fresh
+    }
+
     /// [`Library::extend`] written out, `joining` saying how two sequences
     /// neither of which is empty are joined.
     fn extended(
