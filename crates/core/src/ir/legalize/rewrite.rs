@@ -1056,8 +1056,18 @@ impl Pass<'_> {
         let element = if self.is_destination_buffer(source) {
             region::Buffers::field(b, buffer, start)
         } else {
-            self.list_form(source)
-                .read(b, buffer, packed, start, self.shapes.header.word_bits())
+            let form = self.list_form(source);
+            if let Some(offset) = packed.address_offset(index) {
+                let stride = b.constant(Class::Word, form.step(packed));
+                let skipped = b.binary(Binary::Mul, start, stride);
+                let at = crate::ir::cell::byte_offset(b, buffer, skipped);
+                let offset = b.constant(
+                    Class::Word,
+                    form.header(packed).words() * self.word_bytes + offset,
+                );
+                return crate::ir::cell::byte_offset(b, at, offset);
+            }
+            form.read(b, buffer, packed, start, self.shapes.header.word_bits())
         };
         self.load_leaf(
             b,
