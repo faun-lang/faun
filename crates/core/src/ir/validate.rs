@@ -452,7 +452,7 @@ impl Checker<'_> {
 
     fn require(&self, value: ValueId, expected: Class) -> Result<(), String> {
         let actual = self.read(value)?;
-        if !actual.fits(expected, self.program.word()) {
+        if !self.program.fits(actual, expected) {
             return Err(format!("{actual:?} read as {expected:?}"));
         }
         Ok(())
@@ -658,7 +658,8 @@ impl Checker<'_> {
                     return Err("a prepend names two sequences".into());
                 };
                 let buffer = self.sequence([both[0], both[1], both[2]])?;
-                if self.sequence([both[3], both[4], both[5]])? != buffer {
+                let other = self.sequence([both[3], both[4], both[5]])?;
+                if !self.program.fits(other, buffer) {
                     return Err("two sequences joined are of different types".into());
                 }
                 self.results(results, &[buffer, Class::Word])?;

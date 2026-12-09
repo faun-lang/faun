@@ -25,7 +25,7 @@ pub(super) struct Demand<'a> {
     typing: Typing,
     /// The leaves of the sequences of each type of buffer, one run each.
     pub(super) sequences: std::collections::BTreeMap<crate::ir::TypeId, barb::Range>,
-    /// The types of cells and buffers, joined once every type is demanded.
+    /// The types of cells and buffers, once every type is demanded.
     pub(super) types: Vec<Declared>,
 }
 
@@ -63,25 +63,8 @@ impl<'a> Demand<'a> {
         }
         demand.discover_parameters();
         demand.represent_parameters()?;
-        demand.finish_types();
+        demand.types = std::mem::take(&mut demand.typing.declared);
         Ok(demand)
-    }
-
-    /// Number the types as joined, in every class written so far.
-    fn finish_types(&mut self) {
-        let finished = std::mem::take(&mut self.typing).finish();
-        for class in &mut self.leaves {
-            *class = finished.class(*class);
-        }
-        for storage in &mut self.carries {
-            if let Storage::Cell(ty) = *storage {
-                *storage = match finished.class(Class::Cell(ty)) {
-                    Class::Cell(ty) => Storage::Cell(ty),
-                    _ => unreachable!("a cell's type is of cells"),
-                };
-            }
-        }
-        self.types = finished.declared;
     }
 
     fn represent_parameters(&mut self) -> Result<(), String> {
@@ -405,10 +388,9 @@ impl<'a> Demand<'a> {
         }
         let word = crate::ir::WordWidth::new(self.routines.word());
         let mut scalars: Vec<Class> = Vec::new();
-        // Each slot of each kind holding a claim, and the objects two
-        // constructors hold in one slot, whose types the slot joins.
-        let mut slots: [Vec<Class>; COUNTED] = Default::default();
-        let mut shared = Vec::new();
+        // What each constructor holds in each slot of each kind holding a
+        // claim.
+        let mut slots: [Vec<Vec<Class>>; COUNTED] = Default::default();
         for &ctor in &ctors {
             let mut scalar = 0;
             let mut here = [0; COUNTED];
@@ -420,10 +402,9 @@ impl<'a> Demand<'a> {
                 };
                 for &class in classes(&self.leaves, &carried) {
                     if let Some(kind) = counted(class) {
-                        match slots[kind].get(here[kind]) {
-                            Some(&slot) if slot != class => shared.push((slot, class)),
-                            Some(_) => {}
-                            None => slots[kind].push(class),
+                        match slots[kind].get_mut(here[kind]) {
+                            Some(slot) => slot.push(class),
+                            None => slots[kind].push(vec![class]),
                         }
                         here[kind] += 1;
                         continue;
@@ -445,16 +426,18 @@ impl<'a> Demand<'a> {
         if 1 + scalars.len() + slots.iter().map(Vec::len).sum::<usize>() > TAGGED_LEAVES {
             return Ok(None);
         }
-        for (slot, class) in shared {
-            self.typing.join(slot, class);
-        }
         let most = u64::try_from(ctors.len() - 1).expect("a sane constructor count");
         let mut leaves = vec![Class::Bounded(barb::Bounds {
             low: 0,
             high: Some(most),
         })];
         leaves.extend(scalars);
-        leaves.extend(slots.into_iter().flatten());
+        for carried in slots.iter().flatten() {
+            leaves.push(match carried[0] {
+                Class::Natural => Class::Natural,
+                _ => self.typing.slot(carried),
+            });
+        }
         Ok(Some(Storage::Tagged(append_range(
             &mut self.leaves,
             &leaves,
