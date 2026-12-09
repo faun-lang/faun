@@ -1,0 +1,193 @@
+mod support;
+
+use std::cmp::Ordering;
+use std::fmt::Write as _;
+
+use support::emitted::{Emitted, Stage};
+use support::{Package, faun, run_file};
+
+const BELOW_ZERO: &str = "
+    main!(host) -> (
+      n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(0)
+      x = F32.of_bits(U32.wrap(n))
+      host.exit!(if x.cmp(0.0) == Lt then 13 else 17)
+    )
+";
+
+#[test]
+fn float_order_below_positive_zero_tests_one_interval() {
+    for target in ["x86_64-linux", "aarch64-macos", "wasm32-wasi"] {
+        let emitted = Emitted::of_target(Stage::Target, target, BELOW_ZERO);
+        let main = emitted.function("main!");
+        assert_eq!(main.count("2139095041"), 1, "{target}: {main:?}");
+        assert_eq!(main.count("2143289344"), 0, "{target}: {main:?}");
+    }
+}
+
+#[test]
+fn unordered_float_comparison_does_not_use_the_total_order_interval() {
+    let source = BELOW_ZERO.replace("x.cmp(0.0) == Lt", "x.partial_cmp(0.0) == Ok(Lt)");
+    let emitted = Emitted::of(Stage::Target, &source);
+    let main = emitted.function("main!");
+    assert_eq!(main.count("2139095041"), 0, "{main:?}");
+    let package = Package::new("partial-float-order", &source);
+    let ran = faun(&["run"], &package.entry(), &["2147483648"], b"");
+    assert_eq!(ran.status, Some(17), "{}", ran.stderr);
+}
+
+struct Format {
+    bits: u16,
+    one: u64,
+    infinity: u64,
+    quiet: u64,
+}
+
+impl Format {
+    const fn sign(&self) -> u64 {
+        1 << (self.bits - 1)
+    }
+
+    fn patterns(&self) -> Vec<u64> {
+        [
+            0,
+            1,
+            self.one - 1,
+            self.one,
+            self.one + 1,
+            self.infinity - 1,
+            self.infinity,
+            self.infinity + 1,
+            self.quiet,
+        ]
+        .into_iter()
+        .flat_map(|raw| [raw, raw | self.sign()])
+        .collect()
+    }
+
+    const fn rank(&self, raw: u64) -> u64 {
+        let magnitude = raw & (self.sign() - 1);
+        if magnitude > self.infinity {
+            u64::MAX
+        } else if raw != magnitude {
+            self.sign() - 1 - magnitude
+        } else {
+            self.sign() + magnitude
+        }
+    }
+}
+
+fn comparisons(left: &str, right: &str) -> String {
+    [
+        format!("({left} < {right}).to_nat()"),
+        format!("({left} <= {right}).to_nat()"),
+        format!("({left} == {right}).to_nat()"),
+        format!("({left} != {right}).to_nat()"),
+        format!("({left} > {right}).to_nat()"),
+        format!("({left} >= {right}).to_nat()"),
+        format!("({left}.cmp({right}) == Lt).to_nat()"),
+        format!("({left}.cmp({right}) == Eq).to_nat()"),
+        format!("({left}.cmp({right}) == Gt).to_nat()"),
+    ]
+    .join(", ")
+}
+
+fn program(format: &Format) -> String {
+    let bits = format.bits;
+    let patterns = format.patterns();
+    let test = comparisons("x", "y");
+    let mut source = format!(
+        "\n    dynamic : (F{bits}, F{bits}) -> List(Nat)
+    dynamic(x, y) -> [{test}]
+    constant : (F{bits}) -> List(Nat)
+    constant(x) -> ["
+    );
+    for index in [0, 1, 6, 7, 12, 13, 16, 17] {
+        let threshold = format!("F{bits}.of_bits({})", patterns[index]);
+        write!(
+            source,
+            "{}, {}, ",
+            comparisons("x", &threshold),
+            comparisons(&threshold, "x")
+        )
+        .unwrap();
+    }
+    writeln!(
+        source,
+        "]
+    app : {{stdin: List(U8), *}} -> Str
+    app(input) -> (
+      patterns = {patterns:?}
+      values = input.stdin.map(|i| F{bits}.of_bits(U{bits}.wrap(patterns.get(i.to_nat()).ok_or(0))))
+      fixed = values.flat_map(constant)
+      varying = values.flat_map(|x| values.flat_map(|y| dynamic(x, y)))
+      fixed.concat(varying).map(.to_str()).join(\"\")
+    )
+    main!(host) -> host.run_stdin!(app)"
+    )
+    .unwrap();
+    source
+}
+
+fn append_expected(result: &mut String, order: Ordering) {
+    for yes in [
+        order.is_lt(),
+        order.is_le(),
+        order.is_eq(),
+        order.is_ne(),
+        order.is_gt(),
+        order.is_ge(),
+        order.is_lt(),
+        order.is_eq(),
+        order.is_gt(),
+    ] {
+        result.push(if yes { '1' } else { '0' });
+    }
+}
+
+fn expected(format: &Format) -> String {
+    let patterns = format.patterns();
+    let mut result = String::new();
+    for &left in &patterns {
+        for index in [0, 1, 6, 7, 12, 13, 16, 17] {
+            let order = format.rank(left).cmp(&format.rank(patterns[index]));
+            append_expected(&mut result, order);
+            append_expected(&mut result, order.reverse());
+        }
+    }
+    for &left in &patterns {
+        for &right in &patterns {
+            append_expected(&mut result, format.rank(left).cmp(&format.rank(right)));
+        }
+    }
+    result.push('\n');
+    result
+}
+
+#[test]
+fn float_order_agrees_with_the_interpreter_on_boundary_patterns() {
+    for format in [
+        Format {
+            bits: 32,
+            one: 0x3f80_0000,
+            infinity: 0x7f80_0000,
+            quiet: 0x7fc0_0000,
+        },
+        Format {
+            bits: 64,
+            one: 0x3ff0_0000_0000_0000,
+            infinity: 0x7ff0_0000_0000_0000,
+            quiet: 0x7ff8_0000_0000_0000,
+        },
+    ] {
+        let package = Package::new("float-order", &program(&format));
+        let input: Vec<_> = (0..u8::try_from(format.patterns().len()).unwrap()).collect();
+        let reference = run_file(&package.entry(), &input);
+        assert_eq!(reference.status, 0);
+        assert_eq!(reference.written, expected(&format));
+        for target in ["x86_64-linux", "wasm32-wasi"] {
+            let ran = faun(&["run", "--target", target], &package.entry(), &[], &input);
+            assert_eq!(ran.status, Some(0), "{target}: {}", ran.stderr);
+            assert_eq!(ran.stdout, reference.written, "{target}");
+        }
+    }
+}
