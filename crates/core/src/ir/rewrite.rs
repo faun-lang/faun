@@ -413,6 +413,11 @@ impl<'a> Rebuild<'a> {
                 ];
                 vec![b.buffer_difference(runs, shape)]
             }
+            Op::BufferRepeat { operands, shape } => {
+                let ty = self.object_type(results[0]);
+                let o = self.args(operands);
+                vec![b.buffer_repeat(ty, o[0], &o[1..], shape)]
+            }
             Op::BufferRoom { count, shape } => {
                 let ty = self.object_type(results[0]);
                 vec![b.buffer_room(ty, self.value(count), shape)]

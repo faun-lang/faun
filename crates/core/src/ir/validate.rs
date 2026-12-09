@@ -322,7 +322,8 @@ impl References<'_> {
             | Op::BufferPrepend { operands, shape }
             | Op::BufferExtend { operands, shape }
             | Op::BufferReserve { operands, shape }
-            | Op::BufferDifference { operands, shape } => {
+            | Op::BufferDifference { operands, shape }
+            | Op::BufferRepeat { operands, shape } => {
                 reference(&p.shapes, shape, "shape")?;
                 self.values(operands)?;
             }
@@ -691,6 +692,21 @@ impl Checker<'_> {
                 self.require_object(buffer, Class::is_buffer)?;
                 self.length(start)?;
                 self.results(results, &[Class::Address])?;
+            }
+            Op::BufferRepeat { operands, shape } => {
+                let operands = self.program.values(operands);
+                let Some((&count, fields)) = operands.split_first() else {
+                    return Err("a repeat names a count".into());
+                };
+                self.length(count)?;
+                self.shaped(fields, shape)?;
+                if fields
+                    .iter()
+                    .any(|&field| super::ownership::managed(self.program.class(field)))
+                {
+                    return Err("a repeated element holds only scalars".into());
+                }
+                self.object(results, Class::is_buffer)?;
             }
             Op::BufferDifference { operands, .. } => {
                 let operands = self.program.values(operands);

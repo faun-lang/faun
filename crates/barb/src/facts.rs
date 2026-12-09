@@ -197,6 +197,7 @@ pub struct Facts {
     comparisons: Vec<Option<super::FloatComparison>>,
     pure: Vec<bool>,
     prefixes: Vec<bool>,
+    repeats: Vec<Option<super::Repeated>>,
 }
 
 impl Facts {
@@ -205,6 +206,13 @@ impl Facts {
     #[must_use]
     pub fn skips_common_prefix(&self, id: FnId) -> bool {
         self.prefixes.get(id.index()).copied().unwrap_or(false)
+    }
+
+    /// What the function puts before its sequence a counted number of
+    /// times, where that is all it does: see `repeat.rs`.
+    #[must_use]
+    pub fn repeated(&self, id: FnId) -> Option<super::Repeated> {
+        self.repeats.get(id.index()).copied().flatten()
     }
 
     /// Whether the function reaches no observable bodyless call.
@@ -362,6 +370,7 @@ pub(super) fn analyze(
     let comparisons = super::float_compare::analyze(program, &recognised.operations);
     let trees = super::tree::analyze(program, &recognised);
     let prefixes = super::prefix::analyze(program, &recognised.operations);
+    let repeats = super::repeat::analyze(program);
     Facts {
         recognised,
         ranges,
@@ -370,5 +379,6 @@ pub(super) fn analyze(
         comparisons,
         pure,
         prefixes,
+        repeats,
     }
 }

@@ -823,6 +823,42 @@ impl Pass<'_> {
         vec![buffer, front]
     }
 
+    /// A fresh buffer of `count` copies of a one-byte element, as one fill.
+    fn repeat(
+        &self,
+        b: &mut Builder,
+        count: ValueId,
+        fields: &[ValueId],
+        shape: ShapeId,
+    ) -> ValueId {
+        let allocate = self
+            .cells
+            .as_ref()
+            .expect("cell helpers were requested")
+            .allocate;
+        let sequences = self
+            .sequences
+            .as_ref()
+            .expect("buffer helpers were requested");
+        let packed = self.shapes.packed(shape);
+        assert_eq!(
+            packed.size, 1,
+            "lowering repeats only an element of one byte"
+        );
+        let stride = b.constant(Class::Word, 1);
+        let fresh = sequence::allocate(b, allocate, stride, count, self.word_bytes);
+        let zero = b.constant(Class::Word, 0);
+        let first = sequences.element(b, fresh, packed, zero);
+        let byte = packed
+            .units
+            .first()
+            .map_or(zero, |unit| unit.value(b, fields));
+        let byte = b.convert(Class::fixed(8), byte);
+        let fill = crate::ir::block::Block::new(crate::ir::block::BlockKind::Fill);
+        b.block(fill, &[first, count, byte]);
+        fresh
+    }
+
     /// The first of `count` element pairs of two runs whose bytes differ, as
     /// a block comparison of their bytes and that byte's element.
     fn difference(
@@ -1440,6 +1476,12 @@ impl Pass<'_> {
             }
             Op::BufferEmpty { shape } => self.shapes.empty(b, shape),
             Op::Known(id) => self.shapes.statics.address(b, id),
+            Op::BufferRepeat { operands, shape } => {
+                let operands = self.source.values(operands);
+                let count = word(b, v(operands[0]));
+                let fields: Vec<_> = operands[1..].iter().map(|&field| v(field)).collect();
+                self.repeat(b, count, &fields, shape)
+            }
             Op::BufferRoom { count, shape } => {
                 let allocate = self
                     .cells

@@ -490,6 +490,12 @@ pub enum Op {
         operands: Range,
         shape: ShapeId,
     },
+    /// A fresh buffer of `count` copies of one element of scalars: the
+    /// count, then the element's fields.
+    BufferRepeat {
+        operands: Range,
+        shape: ShapeId,
+    },
     /// Reserves empty storage for an external writer.
     BufferRoom {
         count: ValueId,

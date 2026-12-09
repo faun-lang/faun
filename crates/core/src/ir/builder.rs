@@ -275,6 +275,21 @@ impl Builder<'_> {
         self.two(Op::BufferReserve { operands, shape })
     }
 
+    /// A fresh buffer holding `count` copies of the element `fields`.
+    pub fn buffer_repeat(
+        &mut self,
+        ty: TypeId,
+        count: ValueId,
+        fields: &[ValueId],
+        shape: ShapeId,
+    ) -> ValueId {
+        let operands: Vec<_> = std::iter::once(count)
+            .chain(fields.iter().copied())
+            .collect();
+        let operands = self.program.store_operands(&operands);
+        self.push_one(Op::BufferRepeat { operands, shape }, Class::Buffer(ty))
+    }
+
     /// The buffer has capacity but no initialized elements.
     pub fn buffer_room(&mut self, ty: TypeId, count: ValueId, shape: ShapeId) -> ValueId {
         self.push_one(Op::BufferRoom { count, shape }, Class::Buffer(ty))

@@ -807,6 +807,7 @@ impl<M: Machine> Selector<'_, M> {
                 | SourceOp::BufferRoom { .. }
                 | SourceOp::BufferAt { .. }
                 | SourceOp::BufferDifference { .. }
+                | SourceOp::BufferRepeat { .. }
                 | SourceOp::Keep { .. }
                 | SourceOp::Claim { .. }
                 | SourceOp::Release { .. }

@@ -1089,7 +1089,116 @@ impl Lowering<'_> {
         if self.facts.skips_common_prefix(id) {
             self.skip_common_prefix(b, self.barb.params(id)[0], &mut locals);
         }
+        if let Some(repeated) = self.facts.repeated(id) {
+            self.repeat_onto_nothing(b, id, repeated, &mut locals);
+        }
         locals
+    }
+
+    /// A repetition onto an empty sequence as one fresh buffer filled with
+    /// the element, and nothing left to repeat: `f(x, n, [])` is
+    /// `f(x, 0, [x, x, ...])`. Only for an element of one byte-wide scalar,
+    /// which a fill writes.
+    fn repeat_onto_nothing(
+        &self,
+        b: &mut super::Builder,
+        id: barb::FnId,
+        repeated: barb::Repeated,
+        locals: &mut [Option<LoweredValue>],
+    ) {
+        let &[_, _, list_type] = self.barb.params(id) else {
+            return;
+        };
+        let [element, Some(LoweredValue::One(count)), Some(list)] = locals else {
+            return;
+        };
+        let &[buffer, start, len] = list.values() else {
+            return;
+        };
+        if !counts_down_to_zero(b, *count) {
+            return;
+        }
+        let Some(field) = self.repeated_byte(b, id, repeated, element.as_ref()) else {
+            return;
+        };
+        let fields = [field];
+        let shape = self.sequence_shape(b, list_type);
+        let classes = [*count, buffer, start, len].map(|value| b.class(value));
+        let ty = classes[1]
+            .object_type()
+            .expect("a sequence is held in a buffer");
+        let count_now = *count;
+        let empty = onto_nothing(b, count_now, len);
+        let chosen = b.if_(
+            empty,
+            &classes,
+            |b| {
+                let fresh = b.buffer_repeat(ty, count_now, &fields, shape);
+                let none = b.constant(classes[0], 0);
+                let zero = b.constant(classes[2], 0);
+                let filled = b.convert(classes[3], count_now);
+                b.yield_(&[none, fresh, zero, filled]);
+            },
+            |b| b.yield_(&[count_now, buffer, start, len]),
+        );
+        *count = chosen[0];
+        *list = LoweredValue::Flat {
+            leaves: list.leaves(),
+            values: chosen[1..].into(),
+        };
+    }
+
+    /// The one byte-wide scalar a repetition puts before its sequence, at
+    /// the class the sequence holds it at.
+    fn repeated_byte(
+        &self,
+        b: &mut super::Builder,
+        id: barb::FnId,
+        repeated: barb::Repeated,
+        element: Option<&LoweredValue>,
+    ) -> Option<ValueId> {
+        let &[element_type, _, list_type] = self.barb.params(id) else {
+            return None;
+        };
+        let &[leaf] = &self.element_classes(list_type)[..] else {
+            return None;
+        };
+        if !leaf.width().is_some_and(|bits| (1..=8).contains(&bits)) {
+            return None;
+        }
+        let field = match repeated {
+            barb::Repeated::Parameter => element?.values().to_vec(),
+            barb::Repeated::Constant(constant) => {
+                let carried = self.carried(element_type, barb::Bounds::ANY);
+                let value = self.lower_static_value(b, carried, self.barb.constant(constant));
+                value.values().to_vec()
+            }
+        };
+        let &[field] = &field[..] else {
+            return None;
+        };
+        let held = |n: u64| {
+            leaf.facts()
+                .is_some_and(|bounds| n >= bounds.low && bounds.high.is_none_or(|high| n <= high))
+        };
+        match b.constant_value(field) {
+            Some(n) if held(n) => Some(b.constant(leaf, n)),
+            _ if b.class(field).fits(leaf, b.word()) => Some(b.convert(leaf, field)),
+            _ => None,
+        }
+    }
+
+    fn element_classes(&self, ty: barb::TypeId) -> Vec<Class> {
+        let owner = peeled(self.barb, ty).expect("a sequence is not cyclic");
+        let barb::TypeShape::Sequence {
+            push, recursive, ..
+        } = barb::type_shape(self.barb, owner)
+        else {
+            return Vec::new();
+        };
+        self.field_carried(push, usize::from(recursive == 0))
+            .map(|carried| self.classes(&carried).to_vec())
+            .unwrap_or_default()
     }
 
     /// Two sequence parameters with their common first elements dropped,
@@ -1191,4 +1300,25 @@ impl Lowering<'_> {
         }
         self.body_expr(b, body.tail, modular.at(bindings.len()), locals, statics)
     }
+}
+
+/// Whether a repetition of `count` is onto an empty sequence of `len`, and
+/// puts something there: a buffer of no elements is the empty one, which is
+/// never written.
+fn onto_nothing(b: &mut super::Builder, count: ValueId, len: ValueId) -> ValueId {
+    let zero = b.constant(b.class(len), 0);
+    let empty = b.compare(Relation::Equal, len, zero);
+    b.both(empty, |b| {
+        let none = b.constant(b.class(count), 0);
+        let repeated = b.compare(Relation::Equal, count, none);
+        let one = b.constant(Class::Word, 1);
+        b.binary(Binary::Xor, repeated, one)
+    })
+}
+
+/// Whether a repetition's count is held in a word and may be zero: nothing
+/// is left to repeat once the fill is made.
+fn counts_down_to_zero(b: &super::Builder, count: ValueId) -> bool {
+    let class = b.class(count);
+    class.fits(Class::Word, b.word()) && class.facts().is_none_or(|bounds| bounds.low == 0)
 }
