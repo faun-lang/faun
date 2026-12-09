@@ -3,9 +3,8 @@ Types
 Nat: scalar
   Why: scalar width follows the value's bounds
 Tree: cell, 2 bytes. image constructor 0 holds 0 bytes, header 4 bytes: block size, count. Tag: in the address (low bits used: 1)
-  Why: aggregate uses an indirect representation
+  Why: aggregate uses an indirect representation, and program tags and variants fit the aligned address.
   Skipped by-value sum: a field refers back to the type
-    Why: program tags and variants fit the aligned address
   heap constructor 1 holds 4 bytes, header 4 bytes: block size, count. Tag: in the address (low bits used: 1)
     Why: program tags and variants fit the aligned address
     Skipped region: target heap has fixed space

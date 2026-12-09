@@ -91,7 +91,7 @@ pub(crate) fn lower_reporting(
     transfer_facts(&mut machine, program, &callees, facts);
     if let Some(report) = report {
         super::data_layout::describe_values(report, &demand, &machine, routines.word());
-        report.trace_families(program, facts);
+        report.trace_families(program, facts, routines.length().high);
         for (id, callee) in program.function_ids().zip(&callees) {
             if let Callee::Function(machine_id) = *callee
                 && program.function(id).body().is_some()

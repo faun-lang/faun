@@ -3,8 +3,7 @@ Types
 Event: tag and shared fields, 3 bytes. Tag comes first
   Why: acyclic sum fits the slot limit
 List<Event>: three words (buffer, start, length), 24 bytes. heap element holds 2 bytes, header 24 bytes: block size, count, capacity
-  Why: slices share a buffer
-    Why: bit packing reduces element stride
+  Why: slices share a buffer, and bit packing reduces element stride.
   image element holds 2 bytes, header 24 bytes: block size, count, capacity
     Why: bit packing reduces element stride
 Nat: scalar

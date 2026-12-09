@@ -1,23 +1,20 @@
 Target x86_64-linux
 Types
 List<Str>: three words (buffer, start, length), 24 bytes. heap element holds 24 bytes, header 48 bytes: block size, count, capacity and flag, first live slot, end of live slots, variant
-  Why: slices share a buffer
-    Why: fields have independent byte positions
+  Why: slices share a buffer, and fields have independent byte positions.
     Skipped bit packing: bit packing leaves the stride unchanged
   image element holds 24 bytes, header 48 bytes: block size, count, capacity and flag, first live slot, end of live slots, variant
     Why: fields have independent byte positions
     Skipped bit packing: bit packing leaves the stride unchanged
 List<U8>: three words (buffer, start, length), 24 bytes. image element holds 1 byte, header 24 bytes: block size, count, capacity
-  Why: slices share a buffer
-    Why: fields have independent byte positions
+  Why: slices share a buffer, and fields have independent byte positions.
     Skipped bit packing: no runtime writes to this shape
 Nat: scalar
   Why: scalar width follows the value's bounds
 Result<Str, [OutOfBounds]>: tag and shared fields, 25 bytes. Tag comes first
   Why: acyclic sum fits the slot limit
 Str: three words (buffer, start, length), 24 bytes. image element holds 1 byte, header 24 bytes: block size, count, capacity
-  Why: slices share a buffer
-    Why: fields have independent byte positions
+  Why: slices share a buffer, and fields have independent byte positions.
     Skipped bit packing: no runtime writes to this shape
 U8: scalar
   Why: scalar width follows the value's bounds

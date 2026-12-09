@@ -19,14 +19,14 @@ pub(super) use assess::{BufferFacts, ShownFamily, assess};
 use graph::{Evidence, Graph, Node, Place, Site};
 pub(super) use summary::{Family, SiteLabel};
 
-pub(super) fn analyze(program: &Program, facts: &Facts) -> Vec<Family> {
+pub(super) fn analyze(program: &Program, facts: &Facts, length_limit: Option<u64>) -> Vec<Family> {
     let mut flow = Flow::new(program, facts);
     for id in program.function_ids() {
         if facts.is_called(id) || program.entry() == id {
             flow.function(id);
         }
     }
-    summary::summarize(program, flow.graph)
+    summary::summarize(program, flow.graph, length_limit)
 }
 
 #[derive(Clone, Copy)]

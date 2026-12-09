@@ -118,7 +118,11 @@ enum OriginKind {
     Opaque,
 }
 
-pub(super) fn summarize(program: &Program, mut graph: Graph) -> Vec<Family> {
+pub(super) fn summarize(
+    program: &Program,
+    mut graph: Graph,
+    length_limit: Option<u64>,
+) -> Vec<Family> {
     let mut states: BTreeMap<_, State> = BTreeMap::new();
     for (root, ty) in graph.members() {
         states.entry(root).or_default().types.insert(ty);
@@ -145,7 +149,7 @@ pub(super) fn summarize(program: &Program, mut graph: Graph) -> Vec<Family> {
             if state.places.is_empty() {
                 return None;
             }
-            Some(state.describe(program, &states, graph.joined(root)))
+            Some(state.describe(program, &states, graph.joined(root), length_limit))
         })
         .collect();
     families.sort_by(|a, b| a.places.cmp(&b.places));
@@ -185,6 +189,7 @@ impl State {
         program: &Program,
         states: &BTreeMap<Node, Self>,
         joined: Option<Site>,
+        length_limit: Option<u64>,
     ) -> Family {
         let at = |site| SiteLabel::from_barb(program, site);
         let unknown = || {
@@ -201,7 +206,7 @@ impl State {
             places: self.place_names(program),
             types: self.types.clone(),
             bounds: self
-                .lengths()
+                .lengths(length_limit)
                 .map(|(max, site)| Length { max, at: at(site) })
                 .map_err(|site| site.map_or_else(unknown, at)),
             fixed: self.fixed().map_err(|site| site.map_or_else(unknown, at)),
@@ -244,10 +249,13 @@ impl State {
             .map(|origin| origin.site)
     }
 
-    fn lengths(&self) -> Result<(u64, Site), Option<Site>> {
+    fn lengths(&self, length_limit: Option<u64>) -> Result<(u64, Site), Option<Site>> {
         let mut longest = None;
         for &(bounds, site) in &self.stores {
             let high = bounds.high.ok_or(Some(site))?;
+            if Some(high) == length_limit && bounds.low != high {
+                return Err(Some(site));
+            }
             if longest.is_none_or(|(old, _)| old < high) {
                 longest = Some((high, site));
             }

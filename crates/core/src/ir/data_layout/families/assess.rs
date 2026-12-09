@@ -214,7 +214,7 @@ fn write_facts(out: &mut Formatter<'_>, family: &Family, activity: &Activity) ->
     } else if let Ok(length) = &family.bounds {
         writeln!(out, "  Stored length: at most {}", length.max)?;
     } else {
-        writeln!(out, "  Stored length: unknown")?;
+        writeln!(out, "  Stored length: no bound known")?;
     }
     if let Ok(constants) = family.constants {
         writeln!(out, "  Distinct constants: {constants}")?;
