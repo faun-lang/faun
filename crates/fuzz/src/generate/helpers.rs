@@ -129,7 +129,13 @@ impl Generator {
     /// each call the last thing its caller does. The second is called from
     /// two places, so it is never moved into the first and made one loop.
     fn walks_by_turns(&mut self, name: String) -> (Helper, Helper, Vec<Parameter>) {
-        let (element, result, rest) = (self.types().element(), self.types().any(2), self.rest());
+        let element = self.types().element();
+        let result = if self.rng.chance(35) {
+            Ty::Str
+        } else {
+            self.types().any(2)
+        };
+        let rest = self.rest();
         let other = format!("{name}b");
         let first = self.turn([&other, &other], &element, &result, &rest);
         let second = self.turn([&name, &other], &element, &result, &rest);

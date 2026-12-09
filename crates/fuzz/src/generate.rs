@@ -760,6 +760,7 @@ mod tests {
             ("a kept element", "  l"),
             ("a held list grown", ").fold(l"),
             ("strings near the inline limit", "  q"),
+            ("a short piece grown by one byte", ".append('!')"),
             ("a record taken apart", "{a: c"),
         ];
         for (shape, text) in shapes {
