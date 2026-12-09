@@ -1,0 +1,639 @@
+//! Carry the address read and written at a unit counter through the loop.
+
+use rustc_hash::{FxHashMap as Map, FxHashSet as Set};
+
+use super::{Reading, definitions};
+use crate::ir::rewrite::{self, Pass, Rebuild};
+use crate::ir::steady::{continues, started};
+use crate::ir::{
+    Binary, Builder, Class, Direction, Exit, Offset, Op, Program, Range, RegionId, Relation,
+    Terminator, ValueId,
+};
+
+pub(super) fn carry(source: &Program) -> Option<Program> {
+    let definitions = definitions(source);
+    let uses = source.use_counts();
+    let mut cursors = Map::default();
+    for function in source.functions() {
+        let Some(body) = function.body() else {
+            continue;
+        };
+        for op in source.every(body) {
+            let Op::Loop { initial, body } = *op else {
+                continue;
+            };
+            let reading = Reading {
+                source,
+                definitions: &definitions,
+                uses: &uses,
+                body,
+                initial: source.values(initial),
+                rounds: continues(source, body),
+            };
+            if let Some(cursor) = LoopRead::of(&reading).cursor() {
+                cursors.insert(body, cursor);
+            }
+        }
+    }
+    (!cursors.is_empty()).then(|| {
+        rewrite::rebuild(
+            source,
+            &mut Carry {
+                cursors,
+                open: Vec::new(),
+            },
+        )
+    })
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+struct Base {
+    terms: Vec<(ValueId, u64)>,
+    stride: u64,
+}
+
+impl Base {
+    fn add(&mut self, value: ValueId, times: u64) {
+        match self.terms.binary_search_by_key(&value, |&(value, _)| value) {
+            Ok(at) => self.terms[at].1 = self.terms[at].1.wrapping_add(times),
+            Err(at) => self.terms.insert(at, (value, times)),
+        }
+    }
+
+    fn invariant(&self, rebuild: &Rebuild<'_>, b: &mut Builder) -> ValueId {
+        let mut address = b.constant(Class::Word, 0);
+        for &(value, times) in &self.terms {
+            let value = scale(b, rebuild.value(value), times);
+            address = if b.known_number(address) == Some(0) {
+                value
+            } else {
+                b.binary_at(Class::Word, Binary::Add, address, value)
+            };
+        }
+        address
+    }
+
+    fn address(&self, b: &mut Builder, base: ValueId, index: ValueId) -> ValueId {
+        let offset = scale(b, index, self.stride);
+        if b.known_number(offset) == Some(0) {
+            base
+        } else {
+            b.binary(Binary::Add, base, offset)
+        }
+    }
+}
+
+#[derive(Default)]
+struct Affine {
+    base: Base,
+    offset: u64,
+}
+
+/// A memory operand before applying the cursor.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Access {
+    address: ValueId,
+    offset: Offset,
+}
+
+#[derive(Default)]
+struct Slots {
+    loads: Map<Access, Slot>,
+    stores: Map<Access, Slot>,
+}
+
+struct Slot {
+    displacement: i32,
+    address_offset: u64,
+}
+
+impl Slots {
+    fn shares_slot(&self) -> bool {
+        self.stores.values().any(|stored| {
+            self.loads
+                .values()
+                .any(|loaded| loaded.displacement == stored.displacement)
+        })
+    }
+
+    fn addresses(&self, b: &mut Builder, cursor: ValueId) -> Map<u64, ValueId> {
+        // An address addition wraps; a memory displacement may trap on overflow.
+        let mut offsets: Vec<_> = self
+            .loads
+            .values()
+            .chain(self.stores.values())
+            .map(|slot| slot.address_offset)
+            .collect();
+        offsets.sort_unstable();
+        offsets.dedup();
+        offsets
+            .into_iter()
+            .map(|offset| {
+                let address = if offset == 0 {
+                    cursor
+                } else {
+                    let bytes = word_constant(b, offset);
+                    b.binary(Binary::Add, cursor, bytes)
+                };
+                (offset, b.convert(Class::Address, address))
+            })
+            .collect()
+    }
+}
+
+struct Cursor {
+    at: usize,
+    base: Base,
+    slots: Slots,
+    dead: Set<ValueId>,
+    end: Option<End>,
+}
+
+struct End {
+    test: ValueId,
+    limit: ValueId,
+}
+
+struct LoopRead<'a> {
+    reading: &'a Reading<'a>,
+    local: Set<ValueId>,
+    loads: Vec<Access>,
+    stores: Vec<Access>,
+    tests: Vec<(ValueId, ValueId, ValueId)>,
+}
+
+impl<'a> LoopRead<'a> {
+    fn of(reading: &'a Reading<'a>) -> Self {
+        let source = reading.source;
+        let mut found = Self {
+            reading,
+            local: source
+                .values(source.region(reading.body).params)
+                .iter()
+                .copied()
+                .collect(),
+            loads: Vec::new(),
+            stores: Vec::new(),
+            tests: Vec::new(),
+        };
+        let mut regions = vec![reading.body];
+        while let Some(region) = regions.pop() {
+            for (op, results) in source.walk(region) {
+                found.local.extend(results);
+                match *op {
+                    Op::If {
+                        then_region,
+                        else_region,
+                        ..
+                    } => regions.extend([then_region, else_region]),
+                    Op::Load {
+                        address, offset, ..
+                    } => found.loads.push(Access { address, offset }),
+                    Op::Store {
+                        address, offset, ..
+                    } => found.stores.push(Access { address, offset }),
+                    Op::Compare {
+                        relation: Relation::Equal,
+                        left,
+                        right,
+                    } => {
+                        found.tests.push((results[0], left, right));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        found
+    }
+
+    fn cursor(&self) -> Option<Cursor> {
+        if self.loads.is_empty() || self.stores.is_empty() {
+            return None;
+        }
+        let params = self
+            .reading
+            .source
+            .values(self.reading.source.region(self.reading.body).params);
+        params.iter().enumerate().find_map(|(at, &index)| {
+            if self.reading.stepped(at, Binary::Add) != Some(1) {
+                return None;
+            }
+            let mut slots = Map::<Base, Slots>::default();
+            self.group(index, &mut slots);
+            let (base, slots) = slots
+                .into_iter()
+                .filter(|(base, slots)| !base.terms.is_empty() && slots.shares_slot())
+                .max_by(|(base, slots), (other, other_slots)| {
+                    (
+                        slots.loads.len() + slots.stores.len(),
+                        base.stride,
+                        &base.terms,
+                    )
+                        .cmp(&(
+                            other_slots.loads.len() + other_slots.stores.len(),
+                            other.stride,
+                            &other.terms,
+                        ))
+                })?;
+            let (dead, end) = self.replaced(at, index, &base, &slots);
+            if end.is_none() && base.terms.len() == 1 && base.stride <= 8 {
+                return None;
+            }
+            Some(Cursor {
+                at,
+                base,
+                slots,
+                dead,
+                end,
+            })
+        })
+    }
+
+    fn group(&self, index: ValueId, slots: &mut Map<Base, Slots>) {
+        let mut record = |access: Access, store| {
+            let mut affine = Affine::default();
+            let word = self.reading.source.word().bits();
+            if !self.affine(access.address, index, 1, &mut affine, 8)
+                || affine.base.stride == 0
+                || affine.base.stride > u64::from(i32::MAX.cast_unsigned())
+            {
+                return;
+            }
+            let offset = match access.offset {
+                Offset::Bytes(bytes) => i64::from(bytes),
+                Offset::Words(words) => i64::from(words) * i64::from(word / 8),
+            };
+            let Ok(offset) = i32::try_from(affine.offset.cast_signed().wrapping_add(offset)) else {
+                return;
+            };
+            let group = slots.entry(affine.base).or_default();
+            let matched = if store {
+                &mut group.stores
+            } else {
+                &mut group.loads
+            };
+            matched.insert(
+                access,
+                Slot {
+                    displacement: offset,
+                    address_offset: affine.offset,
+                },
+            );
+        };
+        for &load in &self.loads {
+            record(load, false);
+        }
+        for &store in &self.stores {
+            record(store, true);
+        }
+    }
+
+    fn affine(
+        &self,
+        value: ValueId,
+        index: ValueId,
+        times: u64,
+        out: &mut Affine,
+        depth: u8,
+    ) -> bool {
+        if value == index {
+            out.base.stride = out.base.stride.wrapping_add(times);
+            return true;
+        }
+        if let Some(number) = self.reading.constant(value) {
+            out.offset = out.offset.wrapping_add(number.wrapping_mul(times));
+            return true;
+        }
+        let class = self.reading.source.class(value);
+        if !self.local.contains(&value) {
+            if !matches!(class, Class::Address)
+                && !class.fits(Class::Word, self.reading.source.word())
+            {
+                return false;
+            }
+            out.base.add(value, times);
+            return true;
+        }
+        if depth == 0
+            || !(class == Class::Address || class.fits(Class::Word, self.reading.source.word()))
+        {
+            return false;
+        }
+        self.operation(value, index, times, out, depth - 1)
+    }
+
+    fn operation(
+        &self,
+        value: ValueId,
+        index: ValueId,
+        times: u64,
+        out: &mut Affine,
+        depth: u8,
+    ) -> bool {
+        let Some(op) = self.reading.definitions[value.index()] else {
+            return false;
+        };
+        let mut add = |value, times| self.affine(value, index, times, out, depth);
+        match op {
+            Op::Binary {
+                op: Binary::Add,
+                left,
+                right,
+            } => add(left, times) && add(right, times),
+            Op::Binary {
+                op: Binary::Sub,
+                left,
+                right,
+            } => add(left, times) && add(right, times.wrapping_neg()),
+            Op::Binary {
+                op: Binary::Mul,
+                left,
+                right,
+            } => [left, right]
+                .into_iter()
+                .zip([right, left])
+                .find_map(|(value, factor)| {
+                    self.reading.constant(factor).map(|factor| (value, factor))
+                })
+                .is_some_and(|(value, factor)| add(value, times.wrapping_mul(factor))),
+            Op::Shift {
+                direction: Direction::Up,
+                value,
+                by,
+            } => 1u64
+                .checked_shl(u32::from(by))
+                .is_some_and(|factor| add(value, times.wrapping_mul(factor))),
+            Op::Convert { value: original } if self.keeps(original, value) => add(original, times),
+            _ => false,
+        }
+    }
+
+    fn keeps(&self, from: ValueId, to: ValueId) -> bool {
+        let p = self.reading.source;
+        let bits = |value| match p.class(value) {
+            Class::Address | Class::Word => Some(p.word().bits()),
+            class => class.width(),
+        };
+        bits(from)
+            .zip(bits(to))
+            .is_some_and(|(from, to)| from <= to)
+    }
+
+    fn replaced(
+        &self,
+        at: usize,
+        index: ValueId,
+        base: &Base,
+        slots: &Slots,
+    ) -> (Set<ValueId>, Option<End>) {
+        let mut reads = Map::<ValueId, usize>::default();
+        let mut dead = Set::default();
+        for (accesses, group) in [(&self.loads, &slots.loads), (&self.stores, &slots.stores)] {
+            for access in accesses {
+                if group.contains_key(access) {
+                    self.forget(access.address, &mut reads, &mut dead);
+                }
+            }
+        }
+        if self
+            .reading
+            .rounds
+            .iter()
+            .any(|round| self.reading.uses[round[at].index()] != 1)
+        {
+            return (dead, None);
+        }
+        let all = reads.get(&index).copied().unwrap_or(0) + self.reading.rounds.len() + 1;
+        let end = (all == self.reading.uses[index.index()])
+            .then(|| self.end(index, base))
+            .flatten();
+        if end.is_some() {
+            dead.extend(self.reading.rounds.iter().map(|round| round[at]));
+        }
+        (dead, end)
+    }
+
+    fn forget(&self, value: ValueId, reads: &mut Map<ValueId, usize>, dead: &mut Set<ValueId>) {
+        let count = reads.entry(value).or_default();
+        *count += 1;
+        if *count != self.reading.uses[value.index()] || !self.local.contains(&value) {
+            return;
+        }
+        let operands: &[ValueId] = match self.reading.definitions[value.index()] {
+            Some(Op::Binary {
+                ref left,
+                ref right,
+                ..
+            }) => &[*left, *right],
+            Some(Op::Shift { ref value, .. } | Op::Convert { ref value }) => &[*value],
+            _ => return,
+        };
+        dead.insert(value);
+        for &operand in operands {
+            self.forget(operand, reads, dead);
+        }
+    }
+
+    fn end(&self, index: ValueId, base: &Base) -> Option<End> {
+        let p = self.reading.source;
+        // Multiplication by the stride is injective modulo the word on this width.
+        let bits = p.word().bits() - u16::try_from(base.stride.trailing_zeros()).ok()?;
+        let fits = |value| {
+            p.class(value).fits(Class::fixed(bits), p.word())
+                || (bits == p.word().bits() && p.class(value).fits(Class::Word, p.word()))
+        };
+        let (test, limit) = self.tests.iter().find_map(|&(test, left, right)| {
+            match (left == index, right == index) {
+                (true, false) => Some((test, right)),
+                (false, true) => Some((test, left)),
+                _ => None,
+            }
+        })?;
+        (fits(index) && fits(limit) && !self.local.contains(&limit)).then_some(End { test, limit })
+    }
+}
+
+struct Carry {
+    cursors: Map<RegionId, Cursor>,
+    open: Vec<Option<Open>>,
+}
+
+struct Open {
+    body: RegionId,
+    address: ValueId,
+    end: Option<ValueId>,
+    step: ValueId,
+    addresses: Map<u64, ValueId>,
+}
+
+impl Pass for Carry {
+    fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
+        if let Op::Loop { initial, body } = op {
+            self.loop_(rebuild, b, initial, body, results);
+            return true;
+        }
+        for open in self.open.iter().rev().flatten() {
+            let cursor = &self.cursors[&open.body];
+            if results
+                .first()
+                .is_some_and(|value| cursor.dead.contains(value))
+            {
+                return true;
+            }
+            if let Some(end) = open.end
+                && cursor.end.as_ref().is_some_and(|old| results == [old.test])
+            {
+                let test = b.compare(Relation::Equal, open.address, end);
+                rebuild.stands_for(results[0], test);
+                return true;
+            }
+            if open.access(rebuild, b, cursor, op, results) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn exit(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, terminator: Terminator) -> bool {
+        let Some(Some(open)) = self.open.last() else {
+            return false;
+        };
+        if terminator.exit != Exit::Continue {
+            return false;
+        }
+        let cursor = &self.cursors[&open.body];
+        let mut next: Vec<_> = rebuild
+            .source()
+            .values(terminator.values)
+            .iter()
+            .enumerate()
+            .filter(|&(at, _)| cursor.end.is_none() || at != cursor.at)
+            .map(|(_, &value)| rebuild.value(value))
+            .collect();
+        next.push(b.binary(Binary::Add, open.address, open.step));
+        b.continue_(&next);
+        true
+    }
+}
+
+impl Carry {
+    fn loop_(
+        &mut self,
+        rebuild: &Rebuild<'_>,
+        b: &mut Builder,
+        initial: Range,
+        body: RegionId,
+        results: &[ValueId],
+    ) {
+        let Some(cursor) = self.cursors.get(&body) else {
+            self.open.push(None);
+            rebuild.copy(b, Op::Loop { initial, body }, results, self);
+            self.open.pop();
+            return;
+        };
+        let mut before = started(rebuild, b, initial, body);
+        let base = cursor.base.invariant(rebuild, b);
+        let address = cursor.base.address(b, base, before[cursor.at]);
+        let end = cursor
+            .end
+            .as_ref()
+            .map(|end| cursor.base.address(b, base, rebuild.value(end.limit)));
+        let step = b.constant(Class::Word, cursor.base.stride);
+        let replaced = end.map(|_| cursor.at);
+        if let Some(at) = replaced {
+            before.remove(at);
+        }
+        before.push(address);
+        let fresh = b.loop_(&before, &rebuild.classes(results), |b, params| {
+            let (&address, params) = params.split_last().expect("a cursor");
+            let addresses = self.cursors[&body].slots.addresses(b, address);
+            self.open.push(Some(Open {
+                body,
+                address,
+                end,
+                step,
+                addresses,
+            }));
+            let mut mapped = params.to_vec();
+            if let Some(at) = replaced {
+                mapped.insert(at, address);
+            }
+            rebuild.region(b, body, &mapped, self);
+            self.open.pop();
+        });
+        for (&was, now) in results.iter().zip(fresh) {
+            rebuild.stands_for(was, now);
+        }
+    }
+}
+
+impl Open {
+    fn access(
+        &self,
+        rebuild: &Rebuild<'_>,
+        b: &mut Builder,
+        cursor: &Cursor,
+        op: Op,
+        results: &[ValueId],
+    ) -> bool {
+        match op {
+            Op::Load {
+                width,
+                address,
+                offset,
+            } => {
+                let Some(slot) = cursor.slots.loads.get(&Access { address, offset }) else {
+                    return false;
+                };
+                let class = rebuild.source().class(results[0]);
+                let address = self.addresses[&slot.address_offset];
+                let value = b.load_as(width, address, offset, class);
+                rebuild.stands_for(results[0], value);
+            }
+            Op::Store {
+                width,
+                address,
+                offset,
+                value,
+            } => {
+                let Some(slot) = cursor.slots.stores.get(&Access { address, offset }) else {
+                    return false;
+                };
+                let address = self.addresses[&slot.address_offset];
+                b.store(width, address, offset, rebuild.value(value));
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+fn scale(b: &mut Builder, value: ValueId, times: u64) -> ValueId {
+    let value = b.convert(Class::Word, value);
+    let times = times & word_mask(b);
+    if let Some(value) = b.known_number(value) {
+        return word_constant(b, value.wrapping_mul(times));
+    }
+    match times {
+        1 => value,
+        0 => b.constant(Class::Word, 0),
+        times if times.is_power_of_two() => b.shift(
+            Class::Word,
+            Direction::Up,
+            value,
+            u16::try_from(times.trailing_zeros()).expect("a word shift"),
+        ),
+        times => {
+            let times = b.constant(Class::Word, times);
+            b.binary(Binary::Mul, value, times)
+        }
+    }
+}
+
+fn word_constant(b: &mut Builder, value: u64) -> ValueId {
+    b.constant(Class::Word, value & word_mask(b))
+}
+
+fn word_mask(b: &Builder) -> u64 {
+    u64::MAX >> (64 - b.word().bits())
+}

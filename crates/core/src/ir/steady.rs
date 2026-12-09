@@ -56,7 +56,11 @@ impl Found {
     fn of(source: &Program) -> Self {
         let mut found = Self {
             dropped: HashMap::default(),
-            same: vec![None; source.values_count()],
+            same: if source.word().bits() >= 32 {
+                forwarded(source)
+            } else {
+                vec![None; source.values_count()]
+            },
         };
         let loops: Vec<LoopEntry> = source
             .functions()
@@ -118,6 +122,37 @@ impl Found {
         }
         changed
     }
+}
+
+fn forwarded(source: &Program) -> Vec<Option<ValueId>> {
+    let mut same = vec![None; source.values_count()];
+    let yielded = |arm| {
+        let exit = source.region(arm).terminator?;
+        (exit.exit == Exit::Yield).then(|| source.values(exit.values))
+    };
+    for (region, _) in source.regions.iter_enumerated() {
+        for (op, results) in source.walk(region) {
+            let Op::If {
+                then_region,
+                else_region,
+                ..
+            } = *op
+            else {
+                continue;
+            };
+            let (then, otherwise) = (yielded(then_region), yielded(else_region));
+            let Some(first) = then.or(otherwise) else {
+                continue;
+            };
+            let second = otherwise.unwrap_or(first);
+            for (&result, (&first, &second)) in results.iter().zip(first.iter().zip(second)) {
+                if first == second {
+                    same[result.index()] = Some(first);
+                }
+            }
+        }
+    }
+    same
 }
 
 /// What each `Continue` of the loop of `body` hands it: those in its arms,

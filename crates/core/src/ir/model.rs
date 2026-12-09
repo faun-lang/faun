@@ -325,7 +325,7 @@ impl Width {
 }
 
 /// Word offsets use the target’s word size.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Offset {
     Bytes(i32),
     Words(i32),

@@ -1,6 +1,7 @@
 //! What x86-64 tells the shared selector, [`faun_regalloc::selection`]:
 //! its opcodes, and where each instruction's operands must or may be.
 
+mod invariants;
 mod register_allocate;
 
 use super::machine::Reg;
@@ -53,10 +54,11 @@ fn block_operand(immediate: Immediate, use_at: usize) -> Option<Reg> {
     registers.get(use_at).copied()
 }
 
-/// The one opcode only x86-64 selects: waiting for events on an epoll.
+/// Operations selected only on x86-64.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Extra {
     EpollWait,
+    FloatConstant,
     ScaledAdd,
 }
 
@@ -89,6 +91,7 @@ impl Machine for X86<'_> {
         selector
             .draft
             .schedule_byte_sums(Extra::ScaledAdd, &selector.preheaders);
+        invariants::hoist(selector);
     }
 
     fn external(
@@ -363,7 +366,7 @@ impl Placed for Inst {
     fn allowed(self, role: Role, use_at: usize) -> RegSet {
         match self.opcode {
             Opcode::FloatNotAbove if role == Role::Use => XMMS,
-            Opcode::Float => XMMS,
+            Opcode::Float | Opcode::Target(Extra::FloatConstant) => XMMS,
             // Every scalar already fits a word, so this conversion emits no
             // instruction and must not force an otherwise floating chain
             // through the integer bank.

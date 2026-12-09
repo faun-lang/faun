@@ -620,6 +620,11 @@ impl<'a> Lowering<'a> {
             (Opcode::DataAddress, Immediate::Data(data)) => {
                 self.out.load_data_address(result()?, data);
             }
+            (Opcode::Target(Extra::FloatConstant), Immediate::Integer(value)) => {
+                self.out.materialize(COPY_SCRATCH, value);
+                self.out
+                    .mov_reg(result()?, COPY_SCRATCH, RegisterWidth::Word);
+            }
             (Opcode::Select, Immediate::None) => {
                 let (condition, then, otherwise) = (reg(0)?, reg(1)?, reg(2)?);
                 let dst = result()?;

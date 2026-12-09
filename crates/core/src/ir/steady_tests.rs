@@ -54,3 +54,45 @@ fn reads_invariant_loop_state_from_entry() {
     assert_eq!(carried(&value), [2, 2]);
     assert_eq!(returned(&value, value.entry()), [105u8.into()]);
 }
+
+fn forwarded_state(changes: bool) -> Program {
+    let (mut program, main) = Program::new("main");
+    program
+        .bind_layout(super::Layout { word_bits: 64 })
+        .unwrap();
+    program.define(main, |b, _| {
+        let zero = b.constant(Class::Word, 0);
+        let one = b.constant(Class::Word, 1);
+        let two = b.constant(Class::Word, 2);
+        let result = b.loop_(&[zero, two], &[Class::Word], |b, now| {
+            let [step, state] = [now[0], now[1]];
+            let finished = b.compare(Relation::Equal, step, two);
+            b.exit_if(finished, |b| b.break_(&[state]));
+            let first = b.compare(Relation::Equal, step, zero);
+            let next = b.if_(
+                first,
+                &[Class::Word],
+                |b| b.yield_(&[state]),
+                |b| b.yield_(&[if changes { one } else { state }]),
+            );
+            let step = b.binary(Binary::Add, step, one);
+            b.continue_(&[step, next[0]]);
+        });
+        b.ret(&result);
+    });
+    program
+}
+
+#[test]
+fn loop_state_forwarded_by_every_arm_reads_from_entry() {
+    for (changes, parameters) in [(false, 1), (true, 2)] {
+        let source = forwarded_state(changes);
+        let value = steady(&source);
+        validate(&value).unwrap();
+        assert_eq!(carried(&value), [parameters]);
+        assert_eq!(
+            returned(&value, value.entry()),
+            returned(&source, source.entry())
+        );
+    }
+}
