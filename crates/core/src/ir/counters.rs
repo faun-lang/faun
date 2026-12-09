@@ -25,10 +25,17 @@ use super::{
     Binary, Builder, Class, Exit, Op, Program, Range, RegionId, Relation, Terminator, ValueId,
 };
 
+mod division;
+
 /// `source` with each loop's count of rounds left read from the count of
 /// rounds done, where nothing else reads it.
 #[must_use]
 pub fn counters(source: &Program) -> Program {
+    let paired = paired_counters(source);
+    division::carry(&paired).unwrap_or(paired)
+}
+
+fn paired_counters(source: &Program) -> Program {
     let paired = Paired::of(source);
     if paired.loops.is_empty() {
         return source.clone();
