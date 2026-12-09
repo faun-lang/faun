@@ -739,7 +739,6 @@ impl Library {
         b: &mut Builder<'_>,
         element: Element<'_>,
         parts: &[BufferSlice],
-        empty: ValueId,
         fail: Option<FunctionId>,
     ) -> ValueId {
         let zero = number(b, 0);
@@ -755,20 +754,7 @@ impl Library {
             ends.push(total);
             total = end;
         }
-        let copy = |b: &mut Builder<'_>| self.copy_parts(b, element, parts, &ends, total);
-        if b.constant_value(parts[0].len).is_some_and(|len| len > 0) {
-            return copy(b);
-        }
-        let some = b.compare(Relation::Less, zero, total);
-        b.if_(
-            some,
-            &[A],
-            |b| {
-                let buffer = copy(b);
-                b.yield_(&[buffer]);
-            },
-            |b| b.yield_(&[empty]),
-        )[0]
+        self.copy_parts(b, element, parts, &ends, total)
     }
 
     fn copy_parts(

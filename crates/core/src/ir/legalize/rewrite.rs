@@ -877,7 +877,6 @@ impl Pass<'_> {
                 )
             })
             .collect();
-        let empty = self.shapes.empty(b, shape);
         let most = u64::MAX >> (64 - self.word_bytes * 8);
         let fail = maximum
             .is_none_or(|maximum| maximum > most)
@@ -885,7 +884,7 @@ impl Pass<'_> {
         self.sequences
             .as_ref()
             .expect("buffer helpers were requested")
-            .concat_bytes(b, element, &parts, empty, fail)
+            .concat_bytes(b, element, &parts, fail)
     }
 
     /// One element written at `end` of a sequence a counted loop made room
