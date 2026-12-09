@@ -1,5 +1,6 @@
-//! A caller's chunk list. A node uses the run-cell offsets until its
-//! boundary claims can be moved to the destination.
+//! A caller's chunk list. A node gives its counted fields to the chunk.
+//! In the old count word it keeps the extent and three bits of address tag,
+//! so reset can walk the nodes without following any pointers into them.
 
 use super::{A, CAPACITY, CHUNK_WORDS, Helper, Library, W, request_chunk};
 use crate::ir::cell::byte_offset;
@@ -22,14 +23,14 @@ pub(in crate::ir) struct Destination {
 }
 
 impl Destination {
-    pub(in crate::ir) fn append(p: &mut Program, library: &Library) -> Self {
+    pub(in crate::ir) fn append(p: &mut Program, library: &Library, finalize: FunctionId) -> Self {
         let allocate = p.declare("destination.bump", &[DESCRIPTOR, W], &[A]);
         let grow = p.declare("destination.grow", &[DESCRIPTOR, W], &[A]);
         let reset = p.declare("destination.reset", &[DESCRIPTOR], &[]);
         p.mark_cold(grow);
         define_grow(p, grow, library.require(Helper::Allocate));
         define_bump(p, allocate, grow);
-        define_reset(p, reset, library);
+        define_reset(p, reset, library, finalize);
         Self { allocate, reset }
     }
 
@@ -75,7 +76,7 @@ fn reserve(b: &mut Builder, head: ValueId, room: ValueId, bytes: ValueId) {
     b.ret(&[node]);
 }
 
-fn define_reset(p: &mut Program, reset: FunctionId, library: &Library) {
+fn define_reset(p: &mut Program, reset: FunctionId, library: &Library, finalize: FunctionId) {
     p.define(reset, |b, args| {
         let first = b.load(Width::Word, args[0], HEAD);
         let zero = b.constant(W, 0);
@@ -84,6 +85,7 @@ fn define_reset(p: &mut Program, reset: FunctionId, library: &Library) {
             b.exit_unless(state[0], |b| b.ret(&[]));
             let head = b.convert(A, state[0]);
             let next = b.load(Width::Word, head, NEXT);
+            finish_nodes(b, state[0], head, finalize);
             let bias = b.constant(W, BIAS);
             let block = b.binary(Binary::Sub, state[0], bias);
             let block = b.convert(A, block);
@@ -91,5 +93,27 @@ fn define_reset(p: &mut Program, reset: FunctionId, library: &Library) {
             library.resume_at(b, block);
             b.continue_(&[next]);
         });
+    });
+}
+
+fn finish_nodes(b: &mut Builder, named: ValueId, head: ValueId, finalize: FunctionId) {
+    let room = b.load(Width::Word, head, ROOM);
+    let first = b.binary(Binary::Add, named, room);
+    let capacity = b.constant(W, CAPACITY);
+    let end = b.binary(Binary::Add, named, capacity);
+    b.loop_(&[first], &[], |b, state| {
+        let at = state[0];
+        let last = b.compare(Relation::Equal, at, end);
+        b.exit_if(last, |b| b.break_(&[]));
+        let node = b.convert(A, at);
+        let metadata = b.load(Width::Word, node, COUNT);
+        let mask = b.constant(W, 7);
+        let code = b.binary(Binary::And, metadata, mask);
+        let tagged = b.binary(Binary::Or, at, code);
+        let tagged = b.convert(A, tagged);
+        b.call(finalize, &[tagged]);
+        let bytes = b.binary(Binary::Xor, metadata, code);
+        let next = b.binary(Binary::Add, at, bytes);
+        b.continue_(&[next]);
     });
 }

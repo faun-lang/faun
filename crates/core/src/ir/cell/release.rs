@@ -25,6 +25,7 @@ use super::{A, Built, Cells, Claims, Families, Family, Last, number};
 pub(in crate::ir) struct Releases {
     by_family: Vec<FunctionId>,
     plain: Vec<bool>,
+    internal: Vec<bool>,
     block: FunctionId,
     buffers: Vec<(FunctionId, Family)>,
 }
@@ -38,12 +39,23 @@ impl Releases {
             return Last {
                 routine: self.block,
                 code: None,
+                internal: false,
             };
         };
         Last {
             routine: self.by_family[family.index()],
+            internal: self.internal[family.index()],
             code: self.plain[family.index()].then_some(0),
         }
+    }
+
+    pub(in crate::ir) fn destination_drop(&self) -> FunctionId {
+        let at = self
+            .internal
+            .iter()
+            .position(|&internal| internal)
+            .expect("a destination cell family");
+        self.by_family[at]
     }
 
     /// Each routine declared to give up buffers, and a family it gives up.
@@ -65,6 +77,10 @@ impl Releases {
                 .all()
                 .map(|family| cells.codes.is_plain(family))
                 .collect(),
+            internal: families
+                .all()
+                .map(|family| cells.regional(family))
+                .collect(),
             block,
             buffers: Vec::new(),
         };
@@ -75,15 +91,12 @@ impl Releases {
                 continue;
             }
             let release = Release {
-                regional: cells.regional(family),
                 cells,
                 claims,
                 releases: &releases,
             };
             let cases = Cases::of(cells, family);
-            program.define(routine, |b, args| {
-                release.define(b, args[0], (&cases, cells.codes.is_plain(family)));
-            });
+            release.define_family(program, routine, family, &cases);
         }
         releases
     }
@@ -151,6 +164,9 @@ impl Classes {
             .zip(&self.members)
             .map(|(&holds, &family)| {
                 holds.then(|| {
+                    if cells.regional(family) {
+                        return program.declare("destination.drop", &[A], &[]);
+                    }
                     let buffers = cells.families.elements(family).next().is_some();
                     let (kind, named) = if buffers {
                         ("seq", &mut named[1])
@@ -343,28 +359,67 @@ fn held_leaves(cells: Cells<'_>, family: Family, shape: ShapeId) -> Vec<HeldLeaf
         .iter()
         .enumerate()
         .filter(|(_, leaf)| leaf.kind != SCALAR)
-        .map(|(index, leaf)| HeldLeaf {
-            offset: leaf.offset,
-            kind: leaf.kind,
-            child: (leaf.kind != NATURAL)
+        .filter_map(|(index, leaf)| {
+            let child = (leaf.kind != NATURAL)
                 .then(|| {
                     let index = u32::try_from(index).expect("a leaf index fits 32 bits");
                     cells.families.child(family, shape, index)
                 })
-                .flatten(),
+                .flatten();
+            if child.is_some_and(|family| cells.regional(family)) {
+                return None;
+            }
+            Some(HeldLeaf {
+                offset: leaf.offset,
+                kind: leaf.kind,
+                child,
+            })
         })
         .collect()
 }
 
 /// The routine giving up the cells of one class of families.
 struct Release<'a> {
-    regional: bool,
     cells: Cells<'a>,
     claims: Claims,
     releases: &'a Releases,
 }
 
 impl Release<'_> {
+    fn define_family(
+        &self,
+        program: &mut Program,
+        routine: FunctionId,
+        family: Family,
+        cases: &Cases,
+    ) {
+        program.define(routine, |b, args| {
+            if self.cells.regional(family) {
+                self.finalize(b, args[0], cases);
+            } else {
+                self.define(b, args[0], (cases, self.cells.codes.is_plain(family)));
+            }
+        });
+    }
+
+    /// The destination is giving up its claims to this cell's counted fields.
+    fn finalize(&self, b: &mut Builder<'_>, cell: ValueId, cases: &Cases) {
+        let arms: Vec<Arm> = cases.plain.iter().chain(&cases.list).collect();
+        let header = self.cells.header;
+        let object = header.block(b, cell, None).at;
+        let varies = arms
+            .iter()
+            .flat_map(|arm| &arm.which)
+            .any(|w| w.variant.is_some());
+        let read = Read {
+            object,
+            tag: (arms.len() > 1).then(|| header.tag(b, cell)),
+            variant: varies.then(|| header.variant(b, cell)),
+        };
+        self.choose(b, read, &arms);
+        b.ret(&[]);
+    }
+
     /// The routine for `cases`, passed a cell: its block's address, and
     /// where the header says so its tag and variant. A `plain` family's
     /// cells that reach it lie at their addresses, or are laid out in the
@@ -472,12 +527,10 @@ impl Release<'_> {
                 self.release(b, leaf, value);
             }
         }
-        if !self.regional {
-            match (self.cells.runs, case.size) {
-                (Some(runs), Some(size)) => runs.free(b, object, size),
-                _ => {
-                    b.call(self.claims.naturals, &[object]);
-                }
+        match (self.cells.runs, case.size) {
+            (Some(runs), Some(size)) => runs.free(b, object, size),
+            _ => {
+                b.call(self.claims.naturals, &[object]);
             }
         }
         let Some(tail) = tail else {
@@ -485,7 +538,7 @@ impl Release<'_> {
             return;
         };
         let cell = b.convert(A, values[tail]);
-        let Last { routine, code } = self.releases.of(leaves[tail].child);
+        let Last { routine, code, .. } = self.releases.of(leaves[tail].child);
         let to_block = routine == self.claims.naturals;
         let child = self.cells.header.counted(b, cell, code, to_block);
         if let Some(counting) = self.claims.counting {

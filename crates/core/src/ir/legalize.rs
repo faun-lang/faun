@@ -170,13 +170,32 @@ struct ForestStorage {
 }
 
 impl ForestStorage {
-    fn append(output: &mut Program, library: &Library, plan: Forest) -> Self {
+    fn for_plan(
+        output: &mut Program,
+        library: &Library,
+        plan: Option<Forest>,
+        cells: Option<&CellLibrary>,
+    ) -> Option<Self> {
+        let plan = plan?;
+        let finalize = cells
+            .expect("a forest has cells")
+            .releases
+            .destination_drop();
+        Some(Self::append(output, library, plan, finalize))
+    }
+
+    fn append(
+        output: &mut Program,
+        library: &Library,
+        plan: Forest,
+        finalize: super::FunctionId,
+    ) -> Self {
         for &builder in &plan.builders {
             output.append_parameter(builder, "destination", Class::Frame(super::Slot::Borrowed));
         }
         Self {
             plan,
-            runtime: Destination::append(output, library),
+            runtime: Destination::append(output, library, finalize),
             handle: Cell::new(None),
         }
     }
@@ -208,10 +227,14 @@ fn prepare_pass<'a>(
     }: Preparation,
 ) -> Result<Pass<'a>, String> {
     let destination = forest.as_ref().map(|forest| forest.cell);
-    let runtime = shapes.cells(&families, destination);
-    let ManagedRuntime { cells, sequences } =
-        managed_runtime(output, source, &library, config, runtime);
-    let forest = forest.map(|plan| ForestStorage::append(output, &library, plan));
+    let ManagedRuntime { cells, sequences } = managed_runtime(
+        output,
+        source,
+        &library,
+        config,
+        shapes.cells(&families, destination),
+    );
+    let forest = ForestStorage::for_plan(output, &library, forest, cells.as_ref());
     let constants = constants(source, output, config)?;
     let chunks = (!plan.constructors.is_empty())
         .then(|| Chunks::append(output, &library, &plan, config.word_bits));

@@ -294,7 +294,7 @@ impl Pass<'_> {
             Class::Natural => {
                 self.library.retain_value(b, value);
             }
-            Class::Cell(_) => {
+            Class::Cell(_) if !self.last(self.families.find(old)).internal => {
                 let code = self.code_of(old);
                 let object = self.shapes.header.counted(b, value, code, true);
                 self.library.retain_object(b, object);
@@ -388,7 +388,11 @@ impl Pass<'_> {
         match class {
             Class::Natural => self.library.release_value(b, value),
             Class::Cell(_) => {
-                let last = self.last(family).routine;
+                let last = self.last(family);
+                if last.internal {
+                    return;
+                }
+                let last = last.routine;
                 let to_block = last == self.library.release;
                 let object = self.shapes.header.counted(b, value, code, to_block);
                 self.library.release_object(b, object, last);
@@ -468,8 +472,14 @@ impl Pass<'_> {
         let bytes = crate::ir::cell::Runs::cell_bytes(packed.size, self.word_bytes);
         let size = b.constant(Class::Word, bytes);
         let node = b.call_one(forest.runtime.allocate, &[forest.address(), size]);
-        let one = b.constant(Class::Word, 1);
-        b.store(Width::Word, node, Offset::Words(1), one);
+        let constructor = self.constructor(object, tag, shape);
+        let code = self
+            .shapes
+            .header
+            .code(tag, constructor.variant)
+            .expect("a destination uses address tags");
+        let metadata = b.constant(Class::Word, bytes | code);
+        b.store(Width::Word, node, Offset::Words(1), metadata);
         let values: Vec<_> = self
             .source
             .values(fields)
@@ -477,7 +487,7 @@ impl Pass<'_> {
             .map(|&field| self.value(field))
             .collect();
         Self::store_leaves(b, Payload::new(node, self.fields_at()), packed, &values);
-        self.tagged(b, node, self.constructor(object, tag, shape))
+        self.tagged(b, node, constructor)
     }
 
     fn new_cell(&self, b: &mut Builder, constructor: Constructor) -> ValueId {

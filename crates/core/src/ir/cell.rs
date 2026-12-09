@@ -661,6 +661,7 @@ const W: Class = Class::Word;
 /// address holds, where that is known.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Last {
+    pub internal: bool,
     pub routine: FunctionId,
     pub code: Option<u64>,
 }

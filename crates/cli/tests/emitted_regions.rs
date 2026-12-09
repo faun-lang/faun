@@ -460,6 +460,26 @@ fn forest_resets_after_its_last_read() {
 }
 
 #[test]
+fn forest_grows_its_buffer_without_counting_its_elements() {
+    let called = run_forest(
+        "
+        read = host.stdin.read_to_end!()
+        text = read.ok_or([])
+        forest(text, []) is Ok(forms) else return host.exit!(1)
+        host.println!(forms.map(weight).sum().to_str())
+        host.exit!(0)
+        ",
+        &[b'a'; 600],
+    );
+    assert_eq!(called.status, 0);
+    assert_eq!(called.written.trim(), "58200");
+    assert_eq!(called.calls_to("destination.bump"), 600);
+    assert_eq!(called.calls_to("destination.reset"), 1);
+    assert_eq!(called.calls_to("seq.claim"), 0);
+    assert_eq!(called.calls_to("seq.give"), 0);
+}
+
+#[test]
 fn failed_forest_resets_after_its_partial_result_is_dropped() {
     let called = run_forest(
         "
