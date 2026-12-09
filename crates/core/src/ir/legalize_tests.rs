@@ -4,7 +4,7 @@ use barb::parameter;
 use num_bigint::BigUint;
 
 use super::evaluate::{Evaluation, Host, HostResult, Memory};
-use super::natural::{Config, Heap, ReferenceCounts, TailCalls, WordAccess};
+use super::natural::{Config, Heap, ReferenceCounts, WordAccess};
 use super::test_support::{live_objects, no_live_objects, word};
 use super::*;
 use crate::ir::test_support::{BUFFERS, CELLS};
@@ -45,7 +45,6 @@ fn encodes_empty_cell_without_allocation() {
             digit_runs: false,
             size_classes: false,
             word_access: WordAccess::Anywhere,
-            tail_calls: TailCalls::Called,
             blocks: block::Native::Nothing,
         };
         let legalized = legalize(&source, config).unwrap();
@@ -251,7 +250,6 @@ fn matches_arithmetic_across_immediate_boundary() {
                 digit_runs: false,
                 size_classes: false,
                 word_access: WordAccess::Anywhere,
-                tail_calls: TailCalls::Called,
                 blocks: block::Native::Nothing,
             };
             let scalar = legalize(&p, config).expect("legalized");
@@ -430,7 +428,7 @@ fn counts_cell_fields_that_need_their_own_claim() {
         );
         for bits in [16, 32, 64] {
             let config = fixed_heap(bits, 512);
-            let placed = claims::place(&source, bits, config.heap, config.tail_calls);
+            let placed = claims::place(&source, bits, config.heap);
             check_field_claim(&placed, read, usage);
             let legalized = legalize(&source, config).unwrap();
             let number = BigUint::from((1u64 << (bits - 1)) + 23);
@@ -709,7 +707,6 @@ const fn fixed_heap(word_bits: u16, heap_bytes: usize) -> Config {
         digit_runs: false,
         size_classes: false,
         word_access: WordAccess::Anywhere,
-        tail_calls: TailCalls::Called,
         blocks: block::Native::Nothing,
     }
 }
@@ -774,7 +771,6 @@ fn rejects_natural_host_arguments_as_addresses() {
             digit_runs: false,
             size_classes: false,
             word_access: WordAccess::Anywhere,
-            tail_calls: TailCalls::Called,
             blocks: block::Native::Nothing,
         },
     )
@@ -822,7 +818,6 @@ fn halts_on_exhaustion_after_prior_effects() {
                 digit_runs: false,
                 size_classes: false,
                 word_access: WordAccess::Anywhere,
-                tail_calls: TailCalls::Called,
                 blocks: block::Native::Nothing,
             },
         )
@@ -909,7 +904,6 @@ fn omits_runtime_sections_for_scalar_code() {
             digit_runs: false,
             size_classes: false,
             word_access: WordAccess::Anywhere,
-            tail_calls: TailCalls::Called,
             blocks: block::Native::Nothing,
         },
     )
@@ -1262,7 +1256,6 @@ const GROWING_HEAP: Config = Config {
     digit_runs: false,
     size_classes: false,
     word_access: WordAccess::Anywhere,
-    tail_calls: TailCalls::Called,
     blocks: block::Native::Nothing,
 };
 

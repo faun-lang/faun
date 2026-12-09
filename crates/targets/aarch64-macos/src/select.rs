@@ -82,15 +82,20 @@ impl Machine for Arm64 {
 
     const NAME: &'static str = "aarch64";
     const WORD_BITS: u16 = WORD_BITS;
-    const ARG_COUNT: usize = ARG_COUNT;
+    const ARG_REGISTERS: &'static [Reg] = &[
+        Reg::x(0),
+        Reg::x(1),
+        Reg::x(2),
+        Reg::x(3),
+        Reg::x(4),
+        Reg::x(5),
+        Reg::x(6),
+        Reg::x(7),
+    ];
     const RESULT_REGISTERS: &'static [Reg] = &RESULT_REGISTERS;
     const EXIT_REGISTER: &'static [Reg] = &EXIT_REGISTER;
     const GPRS: faun_regalloc::RegSet = GPRS;
     const SCALARS: faun_regalloc::RegSet = SCALARS;
-
-    fn abi_register(at: usize) -> Option<Reg> {
-        abi_register(at)
-    }
 
     fn external(
         selector: &mut Selector<'_, Self>,

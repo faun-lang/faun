@@ -115,12 +115,12 @@ pub(super) fn narrow<R: Register>(
                 }
             }
         }
-        let mut written = calls.always;
-        for &function in &component {
-            written = written
+        let written = component.iter().fold(calls.always, |written, &function| {
+            written
+                .union(graph.destroyed_by_tails(function, &destroyed))
                 .union(RegSet(files.of(function).0 & calls.unsaved.0))
-                .union(overwritten(&narrowed, parts.part(function)));
-        }
+                .union(overwritten(&narrowed, parts.part(function)))
+        });
         for &function in &component {
             destroyed[function.index()] = written;
         }
@@ -248,6 +248,9 @@ fn named<R: Register>(code: &Code<R>, part: &Part) -> RegSet {
 /// Which functions call which, and in which instruction.
 struct Graph {
     sites: Vec<Vec<CallSite>>,
+    /// The functions each one becomes by a tail call, which destroy what
+    /// it destroys.
+    tails: Vec<Vec<FunctionId>>,
     called: Vec<bool>,
 }
 
@@ -261,7 +264,18 @@ impl Graph {
         }
         let count = super::function_count(code);
         let mut sites = vec![Vec::new(); count];
+        let mut tails = vec![Vec::new(); count];
         let mut called = vec![false; count];
+        for block in &code.blocks {
+            if let Terminator::Return {
+                becomes: Some(callee),
+                ..
+            } = block.terminator
+                && callee.index() < count
+            {
+                tails[block.owner.index()].push(callee);
+            }
+        }
         for &site in &calls.sites {
             if let Some(owner) = owners[site.instruction.index()]
                 && site.callee.index() < count
@@ -270,11 +284,42 @@ impl Graph {
                 called[site.callee.index()] = true;
             }
         }
-        Self { sites, called }
+        Self {
+            sites,
+            tails,
+            called,
+        }
     }
 
     fn sites(&self, function: FunctionId) -> &[CallSite] {
         &self.sites[function.index()]
+    }
+
+    fn tails(&self, function: FunctionId) -> &[FunctionId] {
+        &self.tails[function.index()]
+    }
+
+    /// What the functions `function` becomes by tail calls destroy.
+    fn destroyed_by_tails(&self, function: FunctionId, destroyed: &[RegSet]) -> RegSet {
+        self.tails(function)
+            .iter()
+            .fold(RegSet::EMPTY, |set, tail| {
+                set.union(destroyed[tail.index()])
+            })
+    }
+
+    /// The function `node` calls or becomes at place `at` of its calls
+    /// followed by its tail calls.
+    fn callee(&self, node: usize, at: usize) -> Option<usize> {
+        let sites = &self.sites[node];
+        sites.get(at).map_or_else(
+            || {
+                self.tails[node]
+                    .get(at - sites.len())
+                    .map(|tail| tail.index())
+            },
+            |site| Some(site.callee.index()),
+        )
     }
 
     fn room(&self, function: FunctionId) -> Room {
@@ -290,11 +335,10 @@ impl Graph {
     }
 
     fn is_recursive(&self, component: &[FunctionId]) -> bool {
+        let only = component[0];
         component.len() > 1
-            || self
-                .sites(component[0])
-                .iter()
-                .any(|site| site.callee == component[0])
+            || self.sites(only).iter().any(|site| site.callee == only)
+            || self.tails(only).contains(&only)
     }
 
     /// The strongly connected components, each after every one it calls.
@@ -333,9 +377,8 @@ impl Tarjan {
         self.enter(root);
         while let Some(top) = walk.last_mut() {
             let node = top.0;
-            if let Some(site) = graph.sites[node].get(top.1) {
+            if let Some(callee) = graph.callee(node, top.1) {
                 top.1 += 1;
-                let callee = site.callee.index();
                 if self.index[callee] == usize::MAX {
                     self.enter(callee);
                     walk.push((callee, 0));

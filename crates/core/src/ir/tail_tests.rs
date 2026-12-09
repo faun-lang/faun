@@ -1,7 +1,7 @@
 use num_bigint::BigUint;
 
 use super::evaluate::{self, RejectHost};
-use super::natural::{Config, Heap, ReferenceCounts, TailCalls, WordAccess};
+use super::natural::{Config, Heap, ReferenceCounts, WordAccess};
 use super::test_support::{CELLS, no_live_objects, program};
 use super::{
     Alignment, Binary, Builder, Class, Exit, FunctionId, Offset, Op, Program, RegionId, Relation,
@@ -12,9 +12,9 @@ const WORD: Class = Class::Word;
 const CELL: Class = Class::Cell(CELLS);
 const BORROWED: Class = Class::Frame(Slot::Borrowed);
 
-fn config(tail_calls: TailCalls) -> Config {
+fn config(word_bits: u16) -> Config {
     Config {
-        word_bits: 64,
+        word_bits,
         heap: Heap::Globals { bytes: 1 << 20 },
         inline_small: true,
         reference_counts: ReferenceCounts::Inline,
@@ -22,40 +22,44 @@ fn config(tail_calls: TailCalls) -> Config {
         digit_runs: false,
         size_classes: false,
         word_access: WordAccess::Anywhere,
-        tail_calls,
         blocks: super::block::Native::Nothing,
     }
 }
 
-fn fuel() -> evaluate::Config {
+fn fuel(word_bits: u16) -> evaluate::Config {
     evaluate::Config {
         fuel: 1_000_000_000,
+        word_bits,
         ..evaluate::Config::default()
     }
 }
 
-fn returned(p: &Program) -> Vec<BigUint> {
-    let evaluation = evaluate::evaluate(p, p.entry(), &[], fuel(), &mut RejectHost).unwrap();
-    evaluation.returned().unwrap().to_vec()
-}
-
-/// What `source` returns legalized with tail calls jumped to, which must be
-/// what it returns as written, and the tail calls the legalized program
-/// makes, by the function each becomes.
+/// What `source` returns legalized for a 64-bit and a 32-bit word, which
+/// must be what it returns as written, with no heap block left claimed, and
+/// the tail calls the legalized program makes, by the function each
+/// becomes.
 fn jumped(source: &Program) -> (Vec<BigUint>, Vec<FunctionId>) {
     super::validate(source).unwrap();
-    let expected = returned(source);
-    let jumping = config(TailCalls::Jumped);
-    let legalized = super::legalize(source, jumping).unwrap();
-    let evaluation =
-        evaluate::evaluate(&legalized, legalized.entry(), &[], fuel(), &mut RejectHost).unwrap();
-    assert_eq!(evaluation.returned().unwrap(), expected);
-    if legalized.runtime_cells {
-        no_live_objects(&legalized, &evaluation, jumping);
+    let evaluation = evaluate::evaluate(source, source.entry(), &[], fuel(64), &mut RejectHost);
+    let expected = evaluation.unwrap().returned().unwrap().to_vec();
+    let mut calls = Vec::new();
+    for bits in [64, 32] {
+        let legalized = super::legalize(source, config(bits)).unwrap();
+        let evaluation = evaluate::evaluate(
+            &legalized,
+            legalized.entry(),
+            &[],
+            fuel(bits),
+            &mut RejectHost,
+        )
+        .unwrap();
+        assert_eq!(evaluation.returned().unwrap(), expected, "at {bits} bits");
+        if legalized.runtime_cells {
+            no_live_objects(&legalized, &evaluation, config(bits));
+        }
+        calls = tail_calls(&legalized);
     }
-    let called = super::legalize(source, config(TailCalls::Called)).unwrap();
-    assert!(tail_calls(&called).is_empty(), "{}", called.render());
-    (expected, tail_calls(&legalized))
+    (expected, calls)
 }
 
 fn tail_calls(p: &Program) -> Vec<FunctionId> {
@@ -376,7 +380,8 @@ fn the_interpreter_returns_what_the_last_callee_returns() {
         b.ret(&[value]);
     });
     super::validate(&p).unwrap();
-    assert_eq!(returned(&p), [BigUint::from(0u8)]);
+    let evaluation = evaluate::evaluate(&p, p.entry(), &[], fuel(64), &mut RejectHost).unwrap();
+    assert_eq!(evaluation.returned().unwrap(), [BigUint::from(0u8)]);
 }
 
 fn rejected(build: impl FnOnce(&mut Program, FunctionId)) -> String {

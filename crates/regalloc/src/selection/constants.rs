@@ -182,9 +182,14 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
                     else_args: edge(self, else_args),
                 }
             }
-            Terminator::Return { values, registers } => Terminator::Return {
+            Terminator::Return {
+                values,
+                registers,
+                becomes,
+            } => Terminator::Return {
                 values: edge(self, values),
                 registers,
+                becomes,
             },
             Terminator::Halt => Terminator::Halt,
         }

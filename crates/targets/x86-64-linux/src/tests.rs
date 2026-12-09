@@ -769,7 +769,8 @@ const COUNTED_LOOPS: [&str; 2] = [
 ];
 
 /// A loop goes round by the branch that tests whether it is done: every
-/// jump to its head, the furthest any jump goes back, is conditional.
+/// jump to its head, the furthest any jump goes back within the function,
+/// is conditional. A jump out of it to an earlier function is a tail call.
 #[test]
 fn loops_go_round_on_their_test() {
     use faun_x86_64::Inst;
@@ -787,7 +788,9 @@ fn loops_go_round_on_their_test() {
             let end = starts.get(at + 1).map_or(code.len(), |&(_, end)| end);
             let backward: Vec<_> = (start..end)
                 .filter_map(|at| match code[at] {
-                    Inst::Jump { condition, target } if allocated.label_position(target) <= at => {
+                    Inst::Jump { condition, target }
+                        if (start..=at).contains(&allocated.label_position(target)) =>
+                    {
                         Some((allocated.label_position(target), condition))
                     }
                     _ => None,
