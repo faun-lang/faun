@@ -30,6 +30,28 @@ const SLOT_WORDS: u64 = 5;
 /// The words before a run's first cell.
 const RUN_WORDS: u64 = 4;
 
+#[derive(Clone, Copy, Debug)]
+enum Layout {
+    Cell,
+    Buffer { page: u64, aligned: FunctionId },
+}
+
+impl Layout {
+    const fn offset(self) -> i32 {
+        match self {
+            Self::Cell => 0,
+            Self::Buffer { .. } => 1,
+        }
+    }
+
+    const fn words(self) -> u64 {
+        match self {
+            Self::Cell => RUN_WORDS,
+            Self::Buffer { .. } => Runs::BUFFER_WORDS,
+        }
+    }
+}
+
 /// The cells of a program in runs: a slot in the globals for each size.
 #[derive(Clone, Debug)]
 pub(in crate::ir) struct Runs {
@@ -37,9 +59,12 @@ pub(in crate::ir) struct Runs {
     sizes: Vec<u64>,
     word: u64,
     take: FunctionId,
+    layout: Layout,
 }
 
 impl Runs {
+    pub(in crate::ir) const BUFFER_WORDS: u64 = RUN_WORDS + 1;
+
     /// Lay out a slot for each of `sizes`, in bytes, and define the routine
     /// taking a cell and `sweep`, declared before, giving back empty runs.
     /// `allocate` takes a block from the heap; `run` is the count that marks
@@ -50,6 +75,32 @@ impl Runs {
         word_bits: u16,
         heap: RunsHeap,
     ) -> Self {
+        Self::with_layout(program, sizes, word_bits, heap, Layout::Cell)
+    }
+
+    pub(in crate::ir) fn buffers(
+        program: &mut Program,
+        sizes: Vec<u64>,
+        word_bits: u16,
+        heap: RunsHeap,
+        (page, aligned): (u64, FunctionId),
+    ) -> Self {
+        Self::with_layout(
+            program,
+            sizes,
+            word_bits,
+            heap,
+            Layout::Buffer { page, aligned },
+        )
+    }
+
+    fn with_layout(
+        program: &mut Program,
+        sizes: Vec<u64>,
+        word_bits: u16,
+        heap: RunsHeap,
+        layout: Layout,
+    ) -> Self {
         let word = u64::from(word_bits / 8);
         let width = usize::from(word_bits / 8);
         let padding = program.globals().len().next_multiple_of(width) - program.globals().len();
@@ -58,18 +109,26 @@ impl Runs {
         }
         let mut bytes = Vec::new();
         for &size in &sizes {
-            let first = (RUN_WORDS * word + 16 * size).max(256);
+            let first = match layout {
+                Layout::Cell => (RUN_WORDS * word + 16 * size).max(256),
+                Layout::Buffer { .. } => 0,
+            };
             for value in [0, 0, 0, 0, first] {
                 bytes.extend_from_slice(&value.to_le_bytes()[..width]);
             }
         }
         let slots = program.global(&bytes);
-        let take = program.declare("cell.take", &[A, W], &[A]);
+        let name = match layout {
+            Layout::Cell => "cell.take",
+            Layout::Buffer { .. } => "buffer.take",
+        };
+        let take = program.declare(name, &[A, W], &[A]);
         let runs = Self {
             slots,
             sizes,
             word,
             take,
+            layout,
         };
         runs.define_take(program, heap);
         runs.define_sweep(program, heap);
@@ -80,6 +139,23 @@ impl Runs {
     /// a test walking the heap.
     pub(in crate::ir) const fn table(&self) -> (DataId, usize, u64) {
         (self.slots, self.sizes.len(), SLOT_WORDS * self.word)
+    }
+
+    pub(in crate::ir) fn take_buffer(
+        &self,
+        b: &mut Builder<'_>,
+        index: ValueId,
+        size: ValueId,
+    ) -> ValueId {
+        let base = b.address_of(self.slots);
+        let stride = number(b, SLOT_WORDS * self.word);
+        let bytes = b.binary(Binary::Mul, index, stride);
+        let slot = byte_offset(b, base, bytes);
+        b.call_one(self.take, &[slot, size])
+    }
+
+    pub(in crate::ir) fn free_buffer(b: &mut Builder<'_>, block: ValueId, slot: ValueId) {
+        Self::put(b, block, slot, 1);
     }
 
     /// The bytes a cell of `fields` bytes of fields takes: its count and
@@ -108,10 +184,14 @@ impl Runs {
     pub(in crate::ir) fn free(&self, b: &mut Builder<'_>, object: ValueId, size: u64) {
         let cell = self.cell_at(b, object);
         let slot = self.slot(b, size);
+        Self::put(b, cell, slot, 0);
+    }
+
+    fn put(b: &mut Builder<'_>, cell: ValueId, slot: ValueId, count: i32) {
         let head = b.load(Width::Word, slot, Offset::Words(HEAD));
         let nil = number(b, 0);
-        b.store(Width::Word, cell, Offset::Words(0), nil);
-        b.store(Width::Word, cell, Offset::Words(1), head);
+        b.store(Width::Word, cell, Offset::Words(count), nil);
+        b.store(Width::Word, cell, Offset::Words(count + 1), head);
         let named = b.convert(W, cell);
         b.store(Width::Word, slot, Offset::Words(HEAD), named);
     }
@@ -143,17 +223,22 @@ impl Runs {
     /// `cell.take(slot, size)`: the first free cell of the slot's size, or
     /// the next of the run being filled, or the first of a new run.
     fn define_take(&self, program: &mut Program, heap: RunsHeap) {
-        let run = program.declare("cell.run", &[A, W], &[A]);
+        let name = match self.layout {
+            Layout::Cell => "cell.run",
+            Layout::Buffer { .. } => "buffer.run",
+        };
+        let run = program.declare(name, &[A, W], &[A]);
         self.define_run(program, run, heap);
+        let count = self.layout.offset();
         program.define(self.take, |b, args| {
             let (slot, size) = (args[0], args[1]);
             let one = number(b, 1);
             let free = b.load(Width::Word, slot, Offset::Words(HEAD));
             b.exit_if(free, |b| {
                 let cell = b.convert(A, free);
-                let next = b.load(Width::Word, cell, Offset::Words(1));
+                let next = b.load(Width::Word, cell, Offset::Words(count + 1));
                 b.store(Width::Word, slot, Offset::Words(HEAD), next);
-                b.store(Width::Word, cell, Offset::Words(0), one);
+                b.store(Width::Word, cell, Offset::Words(count), one);
                 b.ret(&[cell]);
             });
             let filled = b.load(Width::Word, slot, Offset::Words(FILLED));
@@ -163,7 +248,7 @@ impl Runs {
             b.exit_unless(beyond, |b| {
                 b.store(Width::Word, slot, Offset::Words(FILLED), after);
                 let cell = b.convert(A, filled);
-                b.store(Width::Word, cell, Offset::Words(0), one);
+                b.store(Width::Word, cell, Offset::Words(count), one);
                 b.ret(&[cell]);
             });
             let cell = b.call_one(run, &[slot, size]);
@@ -178,10 +263,7 @@ impl Runs {
         program.define(run, |b, args| {
             let (slot, size) = (args[0], args[1]);
             let one = number(b, 1);
-            let bytes = b.load(Width::Word, slot, Offset::Words(NEXT_BYTES));
-            let header = number(b, 3 * word);
-            let capacity = b.binary(Binary::Sub, bytes, header);
-            let block = b.call_one(heap.allocate, &[capacity]);
+            let (block, bytes) = self.new_run(b, heap, slot);
             let marked = number(b, heap.run);
             b.store(Width::Word, block, Offset::Words(1), marked);
             b.store(Width::Word, block, Offset::Words(2), size);
@@ -192,24 +274,50 @@ impl Runs {
             let granted = b.load(Width::Word, block, Offset::Words(0));
             let end = b.binary(Binary::Add, named, granted);
             b.store(Width::Word, slot, Offset::Words(END), end);
-            let first = number(b, RUN_WORDS * word);
+            let first = number(b, self.layout.words() * word);
             let first = b.binary(Binary::Add, named, first);
             let after = b.binary(Binary::Add, first, size);
             b.store(Width::Word, slot, Offset::Words(FILLED), after);
-            let doubled = b.binary(Binary::Add, bytes, bytes);
-            let most = number(b, heap.most_run);
-            let small = b.compare(Relation::Less, doubled, most);
-            let next = b.if_(
-                small,
-                &[W],
-                |b| b.yield_(&[doubled]),
-                |b| b.yield_(&[bytes]),
-            )[0];
-            b.store(Width::Word, slot, Offset::Words(NEXT_BYTES), next);
+            if let Some(bytes) = bytes {
+                Self::grow_next_run(b, heap, slot, bytes);
+            }
             let cell = b.convert(A, first);
-            b.store(Width::Word, cell, Offset::Words(0), one);
+            b.store(Width::Word, cell, Offset::Words(self.layout.offset()), one);
             b.ret(&[cell]);
         });
+    }
+
+    fn new_run(
+        &self,
+        b: &mut Builder<'_>,
+        heap: RunsHeap,
+        slot: ValueId,
+    ) -> (ValueId, Option<ValueId>) {
+        if let Layout::Buffer { page, aligned } = self.layout {
+            let bytes = number(b, page);
+            let block = b.call_one(aligned, &[bytes]);
+            let slot = b.convert(W, slot);
+            b.store(Width::Word, block, Offset::Words(4), slot);
+            return (block, None);
+        }
+        let bytes = b.load(Width::Word, slot, Offset::Words(NEXT_BYTES));
+        let header = number(b, 3 * self.word);
+        let capacity = b.binary(Binary::Sub, bytes, header);
+        let block = b.call_one(heap.allocate, &[capacity]);
+        (block, Some(bytes))
+    }
+
+    fn grow_next_run(b: &mut Builder<'_>, heap: RunsHeap, slot: ValueId, bytes: ValueId) {
+        let doubled = b.binary(Binary::Add, bytes, bytes);
+        let most = number(b, heap.most_run);
+        let small = b.compare(Relation::Less, doubled, most);
+        let next = b.if_(
+            small,
+            &[W],
+            |b| b.yield_(&[doubled]),
+            |b| b.yield_(&[bytes]),
+        )[0];
+        b.store(Width::Word, slot, Offset::Words(NEXT_BYTES), next);
     }
 
     /// `cell.sweep()`: give every run but the newest of each size whose
@@ -220,6 +328,7 @@ impl Runs {
         let stride = SLOT_WORDS * self.word;
         let slots = self.slots;
         let word = self.word;
+        let layout = self.layout;
         program.define(heap.sweep, |b, _| {
             let nil = number(b, 0);
             let given = b.loop_(&[nil, nil], &[W], |b, state| {
@@ -231,7 +340,7 @@ impl Runs {
                 let bytes = number(b, stride);
                 let at = b.binary(Binary::Mul, index, bytes);
                 let slot = byte_offset(b, base, at);
-                let any = Sweep { slot, word }.size(b, any);
+                let any = Sweep { slot, word, layout }.size(b, any);
                 let one = number(b, 1);
                 let index = b.binary(Binary::Add, index, one);
                 b.continue_(&[index, any]);
@@ -246,6 +355,7 @@ impl Runs {
 struct Sweep {
     slot: ValueId,
     word: u64,
+    layout: Layout,
 }
 
 impl Sweep {
@@ -295,7 +405,7 @@ impl Sweep {
         let size = b.load(Width::Word, run, Offset::Words(2));
         let named = b.convert(W, run);
         let end = self.filled_to(b, run, newest);
-        let first = number(b, RUN_WORDS * self.word);
+        let first = number(b, self.layout.words() * self.word);
         let first = b.binary(Binary::Add, named, first);
         let nil = number(b, 0);
         let found = b.loop_(&[first, head, nil], &[W, W], |b, state| {
@@ -304,14 +414,19 @@ impl Sweep {
             let beyond = b.compare(Relation::Less, end, after);
             b.exit_if(beyond, |b| b.break_(&[head, live]));
             let cell = b.convert(A, at);
-            let count = b.load(Width::Word, cell, Offset::Words(0));
+            let count = b.load(Width::Word, cell, Offset::Words(self.layout.offset()));
             let nil = number(b, 0);
             let free = b.compare(Relation::Equal, count, nil);
             b.if_(
                 free,
                 &[],
                 |b| {
-                    b.store(Width::Word, cell, Offset::Words(1), head);
+                    b.store(
+                        Width::Word,
+                        cell,
+                        Offset::Words(self.layout.offset() + 1),
+                        head,
+                    );
                     b.continue_(&[after, at, live]);
                 },
                 |b| {

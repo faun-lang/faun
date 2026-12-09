@@ -783,6 +783,7 @@ pub(super) fn append(
     program: &mut Program,
     naturals: &NaturalLibrary,
     cells: Cells<'_>,
+    buffer_block: FunctionId,
 ) -> Library {
     let claims = Claims {
         header: cells.header,
@@ -792,7 +793,7 @@ pub(super) fn append(
     };
     Library {
         allocate: naturals.require(Helper::Allocate),
-        releases: Releases::append(program, claims, cells),
+        releases: Releases::append(program, claims, cells, buffer_block),
         claims,
     }
 }

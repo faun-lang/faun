@@ -171,7 +171,11 @@ fn tagged_result_containing_a_list_is_not_allocated() {
     assert_eq!(cost.printed(), "2158002172");
     assert!(cost.calls_to("try_row") >= STEPS, "{cost:?}");
     assert_eq!(cost.calls_to("seq.grow"), STEPS, "{cost:?}");
-    assert_eq!(cost.calls_to("nat.allocate"), 0, "{cost:?}");
+    assert_eq!(
+        cost.calls_to("nat.allocate") + cost.calls_to("buffer.allocate"),
+        0,
+        "{cost:?}"
+    );
 }
 
 /// `HALVES` is a record of two lists. `try_halves` returns `Ok` of one, and
@@ -217,7 +221,11 @@ fn tagged_result_containing_two_lists_is_not_allocated() {
     ));
     assert_eq!(cost.printed(), "1019243120");
     assert!(cost.calls_to("try_halves") >= STEPS, "{cost:?}");
-    assert_eq!(cost.calls_to("nat.allocate"), 0, "{cost:?}");
+    assert_eq!(
+        cost.calls_to("nat.allocate") + cost.calls_to("buffer.allocate"),
+        0,
+        "{cost:?}"
+    );
 }
 
 /// A step builds two buffers, the halves, two calls down, and stores
@@ -255,11 +263,11 @@ fn two_lists_in_a_record_from_a_call_are_built_once() {
         2 * STEPS + grown_list,
         "{cost:?}"
     );
-    assert_eq!(
-        cost.calls_to("nat.allocate"),
-        2 * STEPS + grown_list,
+    assert!(
+        (2 * STEPS..=2 * STEPS + grown_list).contains(&buffer_requests(&cost)),
         "{cost:?}"
     );
+    assert!(cost.calls_to("buffer.extent") < STEPS / 10, "{cost:?}");
     assert_eq!(
         cost.calls_to("seq.own") + cost.calls_to("seq.copy"),
         0,
@@ -328,9 +336,8 @@ fn list_in_a_record_from_a_call_is_built_once() {
     assert_eq!(cost.calls_to("named"), 3 * STEPS, "{cost:?}");
     let grown_list = 1;
     assert_eq!(cost.calls_to("seq.grow"), STEPS + grown_list, "{cost:?}");
-    assert_eq!(
-        cost.calls_to("nat.allocate"),
-        STEPS + grown_list,
+    assert!(
+        (STEPS..=STEPS + grown_list).contains(&buffer_requests(&cost)),
         "{cost:?}"
     );
     assert_eq!(
@@ -338,6 +345,11 @@ fn list_in_a_record_from_a_call_is_built_once() {
         0,
         "{cost:?}"
     );
+}
+
+fn buffer_requests(cost: &StepCost) -> u64 {
+    cost.calls_to("buffer.allocate")
+        .max(cost.calls_to("nat.allocate"))
 }
 
 #[test]
@@ -510,7 +522,7 @@ fn tagged_result_containing_three_lists_is_not_allocated() {
     );
     assert_eq!(cost.printed(), "3388");
     assert!(cost.calls_to("thirds") >= STEPS, "{cost:?}");
-    assert_eq!(cost.calls_to("nat.allocate"), 0, "{cost:?}");
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
 }
 
 /// A scanner's widest state is ten numbers and a tag. The loop stepping it
