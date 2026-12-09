@@ -260,10 +260,11 @@ fn summaries<D: Domain>(
         .iter()
         .enumerate()
         .map(|(at, entry)| {
-            started::<D>(&plan.layouts[at], entry).and_then(|state| match state {
-                InitialState::Reachable(state) => Some(state.values),
-                InitialState::Infeasible => None,
-            })
+            let InitialState::Reachable(mut state) = started::<D>(&plan.layouts[at], entry)? else {
+                return None;
+            };
+            plan.bound_ordered_parameters(at, entry, &mut state.values);
+            Some(state.values)
         })
         .collect();
     let mut result_bounds = stored.results.clone();
@@ -446,6 +447,18 @@ struct Plan<D> {
 }
 
 impl<D: Domain> Plan<D> {
+    fn bound_ordered_parameters(&self, at: usize, entry: &Entry, values: &mut [Bounds]) {
+        if D::DIRECT_FACTS
+            && let Some(stepping) = &self.loops[at]
+        {
+            for (pair, starting) in stepping.pairs.iter().zip(&entry.induction) {
+                if let Some(starting) = starting {
+                    pair.bound_ordered_parameters(starting, values);
+                }
+            }
+        }
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "the call graph, its rounds, the readers of each slot and each definition's packs, in one pass"

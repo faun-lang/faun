@@ -999,7 +999,9 @@ impl<D: Domain> FunctionWalk<'_, D> {
             arguments: self.arguments.as_deref_mut(),
             state,
         };
-        let taken = walk.state.values.clone();
+        let mut taken = walk.state.values.clone();
+        self.plan
+            .bound_ordered_parameters(callee, &entry, &mut taken);
         let WalkResult { computed, found } = walk.finish(body);
         let kept = Rc::new(Kept {
             callee,

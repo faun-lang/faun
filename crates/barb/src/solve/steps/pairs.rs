@@ -280,6 +280,24 @@ impl Pair {
                 .operand(Span::scaled(a, self.left), self.right),
         )
     }
+
+    pub(in crate::solve) fn bound_ordered_parameters(
+        &self,
+        starting: &PairBounds,
+        values: &mut [Bounds],
+    ) {
+        if !self.upper_only || self.left != -self.right {
+            return;
+        }
+        let a = values[self.first];
+        let b = values[self.second];
+        if a.is_nothing() || b.is_nothing() {
+            return;
+        }
+        let (first, second) = self.bounds(starting, a, b);
+        values[self.first] = a.and(first);
+        values[self.second] = b.and(second);
+    }
 }
 
 fn potential_ratios(

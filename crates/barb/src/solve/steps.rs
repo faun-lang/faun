@@ -774,10 +774,9 @@ mod tests {
         let entry = pair
             .entry::<crate::octagon::Intervals>(&[Bounds::at(1), Bounds::at(1)], None)
             .unwrap();
-        assert_eq!(
-            pair.bounds(&entry, Bounds::ANY, bounds(1, 16)).0,
-            bounds(0, 16)
-        );
+        let mut parameters = [Bounds::ANY, bounds(1, 16)];
+        pair.bound_ordered_parameters(&entry, &mut parameters);
+        assert_eq!(parameters, [bounds(0, 16), bounds(1, 16)]);
 
         edges[0][1].as_mut().unwrap().by = 0;
         assert!(
