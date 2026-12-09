@@ -21,6 +21,7 @@ use super::{
 use super::{PendingCall, RecordedBounds};
 
 mod grid;
+pub(super) use grid::has_coordinates;
 
 #[expect(
     clippy::too_many_lines,
@@ -109,6 +110,7 @@ const BACKWARD: usize = 4;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Said {
     Holds(Constraint),
+    Shift(Constraint),
     Within(usize, Bounds),
     Differ(usize, usize),
 }
@@ -136,7 +138,7 @@ fn join_said(first: &[Said], second: &[Said]) -> Vec<Said> {
                 }
                 _ => None,
             }),
-            Said::Differ(..) => second.contains(&said).then_some(said),
+            Said::Shift(_) | Said::Differ(..) => second.contains(&said).then_some(said),
         })
         .collect()
 }
@@ -300,13 +302,12 @@ impl<D: Domain> FunctionWalk<'_, D> {
     }
 
     fn define(&mut self, level: Var, term: &Term) {
-        let definition = (D::DIRECT_FACTS
-            .then(|| self.forwarded(term))
-            .flatten()
-            .map(Defined::Copy))
-        .or_else(|| defined_by(term));
+        let definition = defined_by(term);
         if D::DIRECT_FACTS {
             self.coordinates.record(level, definition);
+            if let Some(source) = self.forwarded(term) {
+                self.coordinates.forward(level, source);
+            }
         }
         self.defined.push(definition);
     }
@@ -328,7 +329,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         ) {
             return call.args.first().copied();
         }
-        let summary = self.plan.counted_results[call.callee].as_ref()?;
+        let summary = self.plan.extent_lengths.get(call.callee)?.as_ref()?;
         let same = summary.equal_argument(|param| {
             let value = self.state.values[*call.args.get(param)?];
             (value.high == Some(value.low)).then_some(Bound::from(value.low))
@@ -530,7 +531,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
             let holds = match said {
                 Said::Holds(constraint) => {
                     let (x, y) = constraint.variables();
-                    self.state.keep_shift(constraint);
                     if let Some(pair) = self.constraint_pack(constraint, x, y) {
                         self.state.fresh[x] = false;
                         self.state.fresh[y] = false;
@@ -539,6 +539,10 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     } else {
                         self.constrain(constraint)
                     }
+                }
+                Said::Shift(shift) => {
+                    self.state.keep_shift(shift);
+                    true
                 }
                 Said::Within(level, bounds) => self.narrow(level, bounds),
                 Said::Differ(a, b) => {
@@ -579,7 +583,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             .collect();
         said.extend(self.state.shifts.iter().filter_map(|&shift| {
             let (x, y) = shift.variables();
-            (x < level && y < level && !outer.shifts.contains(&shift)).then_some(Said::Holds(shift))
+            (x < level && y < level && !outer.shifts.contains(&shift)).then_some(Said::Shift(shift))
         }));
         for (pack, members) in outer.members.iter().enumerate() {
             let (now, before) = (&self.state.packs[pack], &outer.packs[pack]);
@@ -1198,7 +1202,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
 
     fn comparison(&self, op: Operation, tags: ComparisonTags, args: &[Var]) -> Implications {
         let mut implications = compared(op, tags, args);
-        if D::DIRECT_FACTS {
+        if D::DIRECT_FACTS && self.coordinates.has_pair() {
             // Keep the comparison of the underlying values even when the sums
             // themselves are local to a short-circuiting arm.
             for (_, said) in &mut implications {
@@ -1209,12 +1213,9 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     let (left, right) = constraint.variables();
                     let (a, more) = self.added_offset(left);
                     let (b, less) = self.added_offset(right);
-                    if a != left || b != right {
-                        said.push(Said::Holds(Constraint::difference(
-                            a,
-                            b,
-                            constraint.bound - Bound::from(more) + Bound::from(less),
-                        )));
+                    let bound = constraint.bound - Bound::from(more) + Bound::from(less);
+                    if bound < -1 && (a != left || b != right) && self.coordinates.contains(a) {
+                        said.push(Said::Shift(Constraint::difference(a, b, bound)));
                     }
                 }
             }
@@ -1449,7 +1450,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             return;
         };
         let before = |said: &Said| match *said {
-            Said::Holds(constraint) => {
+            Said::Holds(constraint) | Said::Shift(constraint) => {
                 let (x, y) = constraint.variables();
                 x < level && y < level
             }

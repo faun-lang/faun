@@ -136,11 +136,18 @@ impl Length {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Counts {
+    Ranges,
+    Extents,
+}
+
 pub(super) fn summaries(
     numeric: &Numeric,
     groups: &[Vec<FnId>],
     recursive: &[bool],
     loops: &[Option<Loop>],
+    counts: Counts,
 ) -> Vec<Option<Length>> {
     let mut summaries = vec![None; numeric.functions.len()];
     for group in groups {
@@ -154,6 +161,8 @@ pub(super) fn summaries(
         };
         let mut proof = Proof {
             summaries: &summaries,
+            numeric,
+            counts,
             id: at,
             hypothesis: None,
             values: function
@@ -168,6 +177,11 @@ pub(super) fn summaries(
             loops[at]
                 .as_ref()
                 .and_then(|stepping| proof.counted(body, stepping))
+                .or_else(|| {
+                    matches!(counts, Counts::Extents)
+                        .then(|| proof.preserves(body))
+                        .flatten()
+                })
         } else {
             proof.block(body, Proof::value)
         };
@@ -178,6 +192,8 @@ pub(super) fn summaries(
 
 struct Proof<'a> {
     summaries: &'a [Option<Length>],
+    numeric: &'a Numeric,
+    counts: Counts,
     id: usize,
     hypothesis: Option<Length>,
     values: Vec<Option<Length>>,
@@ -185,6 +201,28 @@ struct Proof<'a> {
 }
 
 impl Proof<'_> {
+    fn preserves(&mut self, body: &Block) -> Option<Length> {
+        for param in 0..self.values.len() {
+            if let Some(length) = self.values[param].clone() {
+                self.hypothesis = Some(length);
+                if self.block(body, Self::verifies) {
+                    return self.hypothesis.take();
+                }
+            }
+        }
+        None
+    }
+
+    fn diverges(&self, term: &Term) -> bool {
+        let Kind::Call(call) = &term.kind else {
+            return false;
+        };
+        call.exit == CallExit::Diverges
+            || matches!(self.counts, Counts::Extents)
+                && matches!(self.numeric.functions[call.callee].evaluation,
+                    Evaluation::Known(bounds) if bounds.is_nothing())
+    }
+
     fn counted(&mut self, body: &Block, stepping: &Loop) -> Option<Length> {
         for (count, built) in stepping.counted_returns() {
             if self.values[count].is_none()
@@ -221,13 +259,7 @@ impl Proof<'_> {
                 .iter()
                 .all(|arm| self.arm(*on, arm, |proof, body| proof.block(body, Self::verifies)));
         }
-        if matches!(
-            &tail.kind,
-            Kind::Call(Call {
-                exit: CallExit::Diverges,
-                ..
-            })
-        ) {
+        if self.diverges(tail) {
             return true;
         }
         let Some(expected) = self
@@ -258,13 +290,7 @@ impl Proof<'_> {
             Kind::Match { on, arms, .. } => {
                 let mut common = None;
                 for arm in arms {
-                    if matches!(
-                        &arm.body.tail.kind,
-                        Kind::Call(Call {
-                            exit: CallExit::Diverges,
-                            ..
-                        })
-                    ) {
+                    if self.diverges(&arm.body.tail) {
                         continue;
                     }
                     let next = self.arm(*on, arm, |proof, body| proof.block(body, Self::value))?;

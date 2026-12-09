@@ -1,10 +1,33 @@
 //! Relate flat positions to the coordinates that the program computes.
 
 use crate::facts::Operation;
-use crate::numeric::Var;
+use crate::numeric::{Evaluation, Kind, Numeric, Var};
 use crate::octagon::{Bound, Domain};
 
 use super::{Defined, FunctionWalk};
+
+pub(in crate::solve) fn has_coordinates(numeric: &Numeric) -> bool {
+    numeric.functions.iter().any(|function| {
+        let Evaluation::Body(body) = &function.evaluation else {
+            return false;
+        };
+        let (mut quotient, mut remainder) = (false, false);
+        super::super::visit(body, &mut |term| {
+            if let Kind::Call(call) = &term.kind {
+                match call
+                    .recognition
+                    .arithmetic
+                    .map(|arithmetic| arithmetic.operation)
+                {
+                    Some(Operation::Div) => quotient = true,
+                    Some(Operation::Mod) => remainder = true,
+                    _ => {}
+                }
+            }
+        });
+        quotient && remainder
+    })
+}
 
 #[derive(Clone, Copy)]
 struct Grid {
@@ -24,6 +47,7 @@ struct Offset {
 pub(super) struct Coordinates {
     divisions: Vec<Var>,
     remainders: Vec<Var>,
+    forwards: Vec<(Var, Var)>,
 }
 
 impl Coordinates {
@@ -35,7 +59,22 @@ impl Coordinates {
         }
     }
 
+    pub(super) fn forward(&mut self, value: Var, source: Var) {
+        self.forwards.push((value, source));
+    }
+
+    pub(super) const fn has_pair(&self) -> bool {
+        !self.divisions.is_empty() && !self.remainders.is_empty()
+    }
+
+    pub(super) fn contains(&self, value: Var) -> bool {
+        self.divisions.binary_search(&value).is_ok()
+            || self.remainders.binary_search(&value).is_ok()
+    }
+
     pub(super) fn truncate(&mut self, level: Var) {
+        self.forwards
+            .truncate(self.forwards.partition_point(|&(value, _)| value < level));
         self.divisions
             .truncate(self.divisions.partition_point(|&value| value < level));
         self.remainders
@@ -215,9 +254,18 @@ impl<D: Domain> FunctionWalk<'_, D> {
     }
 
     fn grid_source(&self, mut value: Var) -> Var {
-        while let Some(Defined::Copy(from)) = self.defined[value] {
-            value = from;
+        loop {
+            if let Some(Defined::Copy(from)) = self.defined[value] {
+                value = from;
+            } else if let Ok(at) = self
+                .coordinates
+                .forwards
+                .binary_search_by_key(&value, |&(at, _)| at)
+            {
+                value = self.coordinates.forwards[at].1;
+            } else {
+                return value;
+            }
         }
-        value
     }
 }

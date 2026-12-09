@@ -652,9 +652,7 @@ impl Reading<'_> {
                 sequence: self.recognised.sequences[called.index()],
             },
             float: self.float_bounds(called),
-            exit: if self.program.ctors(function.result).is_empty()
-                || super::split::never_returns(self.program, called)
-            {
+            exit: if self.program.ctors(function.result).is_empty() {
                 CallExit::Diverges
             } else {
                 CallExit::Returns

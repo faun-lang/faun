@@ -59,11 +59,7 @@ impl Simplify {
         };
         let result = results[0];
         let class = rebuild.source().class(result);
-        // Saturation can only produce zero. On 16-bit targets the bounded
-        // Monus compiles smaller than a widened Sub and a conversion.
-        let positive = self.immediate_bits.is_some_and(|bits| bits >= 32)
-            && class.facts().is_some_and(|facts| facts.low > 0);
-        if !self.implied.never_stops[result.index()] && !positive {
+        if !self.implied.never_stops[result.index()] {
             return false;
         }
         let (left, right) = (rebuild.value(left), rebuild.value(right));
@@ -71,10 +67,7 @@ impl Simplify {
             if b.class(left).fits(class, self.word) && b.class(right).fits(class, self.word) {
                 b.binary_at(class, Binary::Sub, left, right)
             } else {
-                let wide = self
-                    .word
-                    .widest(b.class(left), b.class(right))
-                    .down_to_zero();
+                let wide = self.word.widest(b.class(left), b.class(right));
                 let difference = b.binary_at(wide, Binary::Sub, left, right);
                 b.convert(class, difference)
             };

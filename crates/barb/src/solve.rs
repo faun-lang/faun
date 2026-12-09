@@ -433,6 +433,7 @@ struct Plan<D> {
     /// Where a definition steps its parameters, their closed forms.
     loops: Vec<Option<Loop>>,
     counted_results: Vec<Option<counted_result::Length>>,
+    extent_lengths: Vec<Option<counted_result::Length>>,
     /// Cached narrowing results require unchanged dependencies.
     walked: RefCell<Vec<Option<CachedWalk<D>>>>,
     specialized_sites: RefCell<Vec<bool>>,
@@ -595,7 +596,24 @@ impl<D: Domain> Plan<D> {
             })
             .collect();
         let counted_results = if D::DIRECT_FACTS {
-            counted_result::summaries(numeric, &rounds, &recursive, &loops)
+            counted_result::summaries(
+                numeric,
+                &rounds,
+                &recursive,
+                &loops,
+                counted_result::Counts::Ranges,
+            )
+        } else {
+            Vec::new()
+        };
+        let extent_lengths = if D::DIRECT_FACTS && walk::has_coordinates(numeric) {
+            counted_result::summaries(
+                numeric,
+                &rounds,
+                &recursive,
+                &loops,
+                counted_result::Counts::Extents,
+            )
         } else {
             Vec::new()
         };
@@ -655,6 +673,7 @@ impl<D: Domain> Plan<D> {
             reads,
             loops,
             counted_results,
+            extent_lengths,
             walked: RefCell::new(vec![None; count]),
             specialized_sites: RefCell::new(vec![false; numeric.terms]),
             kept: RefCell::new(vec![Vec::new(); count]),

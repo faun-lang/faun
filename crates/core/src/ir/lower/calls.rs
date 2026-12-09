@@ -835,6 +835,7 @@ fn coefficient_runs(
 ) -> impl Iterator<Item = &[barb::AffineTerm]> {
     terms.chunk_by(move |left, right| {
         matches!(class, Class::Bounded(_))
+            && class.width().is_some_and(|bits| bits <= 32)
             && left.coefficient > 1
             && left.coefficient == right.coefficient
     })
@@ -853,6 +854,7 @@ fn equal_scales_share_a_product_only_in_bounded_arithmetic() {
             .collect::<Vec<_>>()
     };
     assert_eq!(groups(Class::Bounded(barb::Bounds::at(255))), [1, 2, 1, 1]);
+    assert_eq!(groups(Class::fixed(48)), [1, 1, 1, 1, 1]);
     assert_eq!(groups(Class::Natural), [1, 1, 1, 1, 1]);
 }
 
