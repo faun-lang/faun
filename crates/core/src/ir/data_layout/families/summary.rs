@@ -7,10 +7,11 @@ use super::graph::{Evidence, Graph, Node, Place, Site};
 #[derive(Debug)]
 pub(in crate::ir::data_layout) struct Family {
     pub(super) places: Vec<String>,
+    pub(in crate::ir::data_layout) positions: Vec<(barb::CtorId, usize)>,
     pub(super) types: BTreeSet<TypeId>,
     pub(super) stored_types: BTreeSet<TypeId>,
-    pub(super) bounds: Result<Length, SiteLabel>,
-    pub(super) fixed: Result<u64, SiteLabel>,
+    pub(in crate::ir::data_layout) bounds: Result<Length, SiteLabel>,
+    pub(in crate::ir::data_layout) fixed: Result<u64, SiteLabel>,
     pub(super) constants: Result<usize, SiteLabel>,
     pub(super) same_source: Result<(), SiteLabel>,
     pub(super) peeled: Option<SiteLabel>,
@@ -218,6 +219,7 @@ impl State {
         let stored = origins.reaching(self.stores.iter().map(|store| (store.value, store.site)));
         Family {
             places: self.place_names(program),
+            positions: self.positions(),
             types: self.types.clone(),
             stored_types: self.places.iter().map(|place| place.ty).collect(),
             bounds: self
@@ -242,6 +244,13 @@ impl State {
                 .map(at)
                 .or_else(|| stored.is_empty().then(unknown)),
         }
+    }
+
+    fn positions(&self) -> Vec<(barb::CtorId, usize)> {
+        self.places
+            .iter()
+            .map(|place| (place.ctor, place.at))
+            .collect()
     }
 
     fn place_names(&self, program: &Program) -> Vec<String> {
