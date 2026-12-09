@@ -28,6 +28,12 @@ use walk::walk;
 
 const WIDEN: usize = 8;
 
+/// A solve that only climbs widens sooner: what it is for, a field's width,
+/// rounds a bound up to a word anyway. Widening after two growths, not
+/// eight, took 1% off png's build and 2% off gzip's, and changed one width
+/// in gzip, whose image got smaller.
+const CLIMBED_WIDEN: usize = 2;
+
 /// The walks, for each definition and besides, after which every bound
 /// that grows is widened. The programs in this repository take under
 /// twenty walks a definition.
@@ -77,8 +83,29 @@ pub(super) struct Solution {
 
 #[must_use]
 pub(super) fn solve<D: Domain>(numeric: &Numeric) -> Solution {
+    settled::<D>(numeric, Effort::Tightest)
+}
+
+/// [`solve`], stopping once climbing settles. What climbing finds is sound
+/// but coarser than narrowing gives: enough to choose a field's width,
+/// which only needs to land in the right word. Narrowing and walking
+/// small countdowns apart took a third of the interval solve's time on
+/// png, and changed no width in the programs measured.
+#[must_use]
+pub(super) fn climbed<D: Domain>(numeric: &Numeric) -> Solution {
+    settled::<D>(numeric, Effort::Climbed)
+}
+
+/// How far a solve goes past climbing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Effort {
+    Climbed,
+    Tightest,
+}
+
+fn settled<D: Domain>(numeric: &Numeric, effort: Effort) -> Solution {
     let walks = numeric.functions.len() * WALKS_PER_FUNCTION + WALKS;
-    solve_within::<D>(numeric, walks).unwrap_or_else(|NotSettled| {
+    solve_within::<D>(numeric, walks, effort).unwrap_or_else(|NotSettled| {
         panic!("bounds did not settle: a stored bound was replaced by one not containing it")
     })
 }
@@ -88,11 +115,21 @@ struct NotSettled;
 
 /// [`solve`], widening every bound that grows after `walks` walks, and
 /// stopping [`WIDENED_WALKS`] times as many after that.
-fn solve_within<D: Domain>(numeric: &Numeric, walks: usize) -> Result<Solution, NotSettled> {
+fn solve_within<D: Domain>(
+    numeric: &Numeric,
+    walks: usize,
+    effort: Effort,
+) -> Result<Solution, NotSettled> {
     let plan = Plan::<D>::new(numeric);
     let mut stored = Propagation::<D>::start(numeric, &plan);
     stored.grown.patience = walks;
+    if effort == Effort::Climbed {
+        stored.grown.widen = CLIMBED_WIDEN;
+    }
     climb(numeric, &plan, &mut stored)?;
+    if effort == Effort::Climbed {
+        return Ok(trusted(numeric, &plan, stored));
+    }
 
     // Narrowing can recover bounds lost to widening, such as a divisor's
     // upper bound on the remainder.
@@ -117,7 +154,11 @@ fn solve_within<D: Domain>(numeric: &Numeric, walks: usize) -> Result<Solution, 
     // Climbing on from it holds that again and keeps the rest it narrowed.
     stored.phase = Phase::Widening;
     let resumed = climb(numeric, &plan, &mut stored).map_or(climbed, |()| stored);
-    Ok(finished(numeric, &plan, resumed, LastWalk::Trusted).expect("a trusted walk is kept"))
+    Ok(trusted(numeric, &plan, resumed))
+}
+
+fn trusted<D: Domain>(numeric: &Numeric, plan: &Plan<D>, stored: Propagation<D>) -> Solution {
+    finished(numeric, plan, stored, LastWalk::Trusted).expect("a trusted walk is kept")
 }
 
 /// Whether [`finished`] checks the last walk against what it read.
@@ -1078,6 +1119,8 @@ struct Growth {
     /// that grows is widened, however rarely it grew.
     walks: usize,
     patience: usize,
+    /// How many times a bound grows before it is widened.
+    widen: usize,
     /// The round being gone round, if one is.
     round: Option<Round>,
     /// How many times a round has been gone round, all told.
@@ -1184,7 +1227,7 @@ impl Growth {
         }
     }
 
-    /// Whether `stored` has grown often enough to be widened: in [`WIDEN`]
+    /// Whether `stored` has grown often enough to be widened: in `widen`
     /// sweeps, or as many times round the round iterating.
     fn wide(&self, stored: GrowthKey) -> bool {
         let grown = match stored {
@@ -1193,10 +1236,10 @@ impl Growth {
             GrowthKey::Field(slot) => self.fields[slot],
         };
         self.widens_all()
-            || grown.sweeps >= WIDEN
+            || grown.sweeps >= self.widen
             || self
                 .round
-                .is_some_and(|round| round.at == grown.round && grown.times >= WIDEN)
+                .is_some_and(|round| round.at == grown.round && grown.times >= self.widen)
     }
 
     /// Count that `stored` grew: once a sweep, and, where the round going
@@ -1266,6 +1309,7 @@ impl<D: Domain> Propagation<D> {
                 sweep: 0,
                 walks: 0,
                 patience: usize::MAX,
+                widen: WIDEN,
                 round: None,
                 rounds: 0,
             },
