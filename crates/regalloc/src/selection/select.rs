@@ -35,6 +35,8 @@ pub trait Machine: Sized {
     const EXIT_REGISTER: &'static [Self::Reg];
     const GPRS: RegSet;
     const SCALARS: RegSet;
+    /// Whether an indexed memory operand can also hold a byte displacement.
+    const INDEX_DISPLACEMENT: bool = false;
 
     /// Selects a call of the routine `name`, which the program does not
     /// define.
@@ -262,6 +264,7 @@ struct ScaledSum {
     base: ValueId,
     index: ValueId,
     scale: u8,
+    displacement: i32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -269,6 +272,7 @@ struct AddressParts {
     base: ValueId,
     index: Option<ValueId>,
     scale: u8,
+    displacement: i32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -277,6 +281,7 @@ struct SummedAddress {
     sum: ValueId,
     left: ValueId,
     right: ValueId,
+    displacement: i32,
 }
 
 #[derive(Default)]
@@ -285,18 +290,19 @@ struct Reads {
     converted: rustc_hash::FxHashMap<ValueId, ValueId>,
     /// Contains only shifts small enough for an address to scale by.
     shifted: rustc_hash::FxHashMap<ValueId, (ValueId, u8)>,
-    addresses: Vec<ValueId>,
+    addresses: rustc_hash::FxHashMap<ValueId, Vec<Offset>>,
+    constants: rustc_hash::FxHashMap<ValueId, i32>,
 }
 
 impl Indexed {
-    fn of(source: &Program) -> Self {
+    fn of<M: Machine>(source: &Program) -> Self {
         let uses = source.use_counts();
         let read = Self::read(source);
         let mut found = Self {
             addresses: rustc_hash::FxHashMap::default(),
             absorbed: rustc_hash::FxHashSet::default(),
         };
-        let sums = found.sums(source, &read, &uses);
+        let sums = found.sums::<M>(source, &read, &uses);
         // A shift is folded only if every sum that reads it scales it in an
         // address. Otherwise it is computed anyway, and the address adds it
         // unscaled.
@@ -307,29 +313,28 @@ impl Indexed {
             sum,
             left,
             right,
+            displacement,
         } in sums
         {
-            let (base, shift) = match (folded(left), folded(right)) {
-                (_, true) => (left, right),
-                (true, false) => (right, left),
-                (false, false) => {
-                    found.addresses.insert(
-                        address,
-                        ScaledSum {
-                            base: left,
-                            index: right,
-                            scale: 0,
-                        },
-                    );
-                    found.absorbed.extend([sum, address]);
-                    continue;
-                }
+            let (base, shift) = if folded(right) {
+                (left, Some(right))
+            } else if folded(left) {
+                (right, Some(left))
+            } else {
+                (left, None)
             };
-            let (index, scale) = read.shifted[&shift];
-            found
-                .addresses
-                .insert(address, ScaledSum { base, index, scale });
-            found.absorbed.extend([sum, address, shift]);
+            let (index, scale) = shift.map_or((right, 0), |shift| read.shifted[&shift]);
+            found.addresses.insert(
+                address,
+                ScaledSum {
+                    base,
+                    index,
+                    scale,
+                    displacement,
+                },
+            );
+            found.absorbed.extend([sum, address]);
+            found.absorbed.extend(shift);
         }
         found
     }
@@ -349,55 +354,82 @@ impl Indexed {
         scaled
     }
 
-    fn sums(&mut self, source: &Program, read: &Reads, uses: &[usize]) -> Vec<SummedAddress> {
+    fn sums<M: Machine>(
+        &mut self,
+        source: &Program,
+        read: &Reads,
+        uses: &[usize],
+    ) -> Vec<SummedAddress> {
         let once = |value: ValueId| uses[value.index()] == 1;
         // Each load or store computes a shared address itself, as long as
         // nothing else reads it.
-        let mut times = rustc_hash::FxHashMap::<ValueId, usize>::default();
-        for &address in &read.addresses {
-            *times.entry(address).or_default() += 1;
-        }
         let mut sums = Vec::new();
-        for (address, times) in times {
-            if uses[address.index()] != times {
+        for (&address, offsets) in &read.addresses {
+            if uses[address.index()] != offsets.len() {
                 continue;
             }
             let Some(&sum) = read.converted.get(&address) else {
                 continue;
             };
-            let Some(&(left, right)) = read.sums.get(&sum).filter(|_| once(sum)) else {
+            let Some(&(mut left, mut right)) = read.sums.get(&sum).filter(|_| once(sum)) else {
                 continue;
             };
-            let mut unconvert = |value: ValueId| match read.converted.get(&value) {
-                Some(&inner) if Self::is_free_conversion(source, value, inner) => {
-                    if once(value) {
-                        self.absorbed.insert(value);
-                    }
-                    inner
-                }
-                _ => value,
-            };
+            let mut displacement = 0;
+            if M::INDEX_DISPLACEMENT
+                && let Some((base, extra, index, bytes)) =
+                    read.displaced(source, [left, right], offsets, uses, M::WORD_BITS)
+            {
+                self.absorbed.insert(extra);
+                (left, right, displacement) = (base, index, bytes);
+            }
             sums.push(SummedAddress {
                 address,
                 sum,
-                left: unconvert(left),
-                right: unconvert(right),
+                left: self.address_operand(source, read, uses, left),
+                right: self.address_operand(source, read, uses, right),
+                displacement,
             });
         }
         sums
     }
 
+    fn address_operand(
+        &mut self,
+        source: &Program,
+        read: &Reads,
+        uses: &[usize],
+        value: ValueId,
+    ) -> ValueId {
+        let Some(&inner) = read.converted.get(&value) else {
+            return value;
+        };
+        if !Self::is_free_conversion(source, value, inner) {
+            return value;
+        }
+        if uses[value.index()] == 1 {
+            self.absorbed.insert(value);
+        }
+        inner
+    }
+
     fn address(&self, address: ValueId) -> AddressParts {
         match self.addresses.get(&address) {
-            Some(&ScaledSum { base, index, scale }) => AddressParts {
+            Some(&ScaledSum {
+                base,
+                index,
+                scale,
+                displacement,
+            }) => AddressParts {
                 base,
                 index: Some(index),
                 scale,
+                displacement,
             },
             None => AddressParts {
                 base: address,
                 index: None,
                 scale: 0,
+                displacement: 0,
             },
         }
     }
@@ -416,40 +448,97 @@ impl Indexed {
                 continue;
             };
             for (op, results) in source.walk_within(body) {
-                match (op, results) {
-                    (
-                        &SourceOp::Binary {
-                            op: Binary::Add,
-                            left,
-                            right,
-                        },
-                        &[sum],
-                    ) => {
-                        read.sums.insert(sum, (left, right));
-                    }
-                    (&SourceOp::Convert { value }, &[result]) => {
-                        read.converted.insert(result, value);
-                    }
-                    (
-                        &SourceOp::Shift {
-                            direction: Direction::Up,
-                            value,
-                            by: by @ 0..=3,
-                        },
-                        &[result],
-                    ) => {
-                        read.shifted
-                            .insert(result, (value, u8::try_from(by).unwrap_or(0)));
-                    }
-                    (&(SourceOp::Load { address, .. } | SourceOp::Store { address, .. }), _) => {
-                        read.addresses.push(address);
-                    }
-                    _ => {}
-                }
+                read.record(op, results);
             }
         }
         read
     }
+}
+
+impl Reads {
+    fn record(&mut self, op: &SourceOp, results: &[ValueId]) {
+        match *op {
+            SourceOp::Binary {
+                op: Binary::Add,
+                left,
+                right,
+            } => {
+                self.sums.insert(results[0], (left, right));
+            }
+            SourceOp::Convert { value } => {
+                self.converted.insert(results[0], value);
+            }
+            SourceOp::Shift {
+                direction: Direction::Up,
+                value,
+                by: by @ 0..=3,
+            } => {
+                self.shifted
+                    .insert(results[0], (value, u8::try_from(by).unwrap_or(0)));
+            }
+            SourceOp::Load {
+                address, offset, ..
+            }
+            | SourceOp::Store {
+                address, offset, ..
+            } => {
+                self.addresses.entry(address).or_default().push(offset);
+            }
+            SourceOp::Constant { value } => {
+                if let Ok(bytes) = i8::try_from(value.cast_signed()) {
+                    self.constants.insert(results[0], i32::from(bytes));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Absorb a whole-word add that only feeds this address. Each memory
+    /// operand can grow by at most one byte, and the removed add saves at
+    /// least three even if the constant is already in a register.
+    fn displaced(
+        &self,
+        source: &Program,
+        [left, right]: [ValueId; 2],
+        offsets: &[Offset],
+        uses: &[usize],
+        word: u16,
+    ) -> Option<(ValueId, ValueId, ValueId, i32)> {
+        if offsets.len() > 3 {
+            return None;
+        }
+        for (base, extra) in [(left, right), (right, left)] {
+            if uses[extra.index()] != 1 || source.class(extra) != Class::Word {
+                continue;
+            }
+            let Some(&(a, b)) = self.sums.get(&extra) else {
+                continue;
+            };
+            for (index, constant) in [(a, b), (b, a)] {
+                let Some(&bytes) = self.constants.get(&constant) else {
+                    continue;
+                };
+                if offsets.iter().all(|&offset| {
+                    let displaced = displaced_offset(offset, bytes, word);
+                    matches!(displaced, Some(Offset::Bytes(offset)) if i8::try_from(offset).is_ok())
+                }) {
+                    return Some((base, extra, index, bytes));
+                }
+            }
+        }
+        None
+    }
+}
+
+fn displaced_offset(offset: Offset, displacement: i32, word: u16) -> Option<Offset> {
+    if displacement == 0 {
+        return Some(offset);
+    }
+    let bytes = match offset {
+        Offset::Bytes(bytes) => bytes,
+        Offset::Words(words) => words.checked_mul(i32::from(word / 8))?,
+    };
+    Some(Offset::Bytes(bytes.checked_add(displacement)?))
 }
 
 /// Selects every function of `source` for the machine `M`.
@@ -495,6 +584,13 @@ pub fn select<M: Machine>(source: &Program, machine: M) -> Result<Selection<M>, 
 }
 
 impl<'a, M: Machine> Selector<'a, M> {
+    fn memory_address(&self, address: ValueId, offset: Offset) -> (AddressParts, Offset) {
+        let parts = self.indexed.address(address);
+        let offset = displaced_offset(offset, parts.displacement, M::WORD_BITS)
+            .expect("the indexed address fits every reader's displacement");
+        (parts, offset)
+    }
+
     fn new(source: &'a Program, machine: M) -> Result<Self, String> {
         let mut widths = Vec::with_capacity(source.values_count());
         for at in 0..source.values_count() {
@@ -519,7 +615,7 @@ impl<'a, M: Machine> Selector<'a, M> {
                 functions: Vec::new(),
             },
             preheaders: Vec::new(),
-            indexed: Indexed::of(source),
+            indexed: Indexed::of::<M>(source),
             whole: faun_core::ir::conversions_taking_nothing(source),
             forwarded: vec![None; source.values_count()],
             passed_to_blocks: passed_to_blocks(source),
@@ -914,7 +1010,12 @@ impl<M: Machine> Selector<'_, M> {
                     address,
                     offset,
                 } => {
-                    let AddressParts { base, index, scale } = self.indexed.address(address);
+                    let (
+                        AddressParts {
+                            base, index, scale, ..
+                        },
+                        offset,
+                    ) = self.memory_address(address, offset);
                     let (base, offset) = M::memory_base(self, base, offset, index.is_some());
                     let operands: Vec<VReg> = std::iter::once(base)
                         .chain(index.map(|index| self.vreg(index)))
@@ -939,7 +1040,12 @@ impl<M: Machine> Selector<'_, M> {
                 } => {
                     // The value stays second, where a store's operand may be
                     // a float register. An index goes after it.
-                    let AddressParts { base, index, scale } = self.indexed.address(address);
+                    let (
+                        AddressParts {
+                            base, index, scale, ..
+                        },
+                        offset,
+                    ) = self.memory_address(address, offset);
                     let (base, offset) = M::memory_base(self, base, offset, index.is_some());
                     let operands: Vec<VReg> = [base, self.vreg(value)]
                         .into_iter()

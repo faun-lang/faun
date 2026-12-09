@@ -926,22 +926,47 @@ impl Assembler {
         let Some(immediate) = self.remove_written_constant(src, bits) else {
             return false;
         };
+        let src = self.multiply_source(dst, bits);
         self.push(match immediate {
             3 | 5 | 9 => Inst::Scale {
                 dst,
-                src: dst,
+                src,
                 times: u8::try_from(immediate).expect("a small multiplier"),
                 plus: 0,
                 bits,
             },
             _ => Inst::MultiplyImmediate {
                 dst,
-                src: dst,
+                src,
                 immediate,
                 bits,
             },
         });
         true
+    }
+
+    /// A copy immediately before a multiply can feed its source register
+    /// directly. A label can also reach the multiply with the copy skipped.
+    fn multiply_source(&mut self, dst: Reg, bits: u16) -> Reg {
+        let insts = self.code.insts();
+        let Some(&Inst::Move {
+            dst: copied,
+            src,
+            width,
+        }) = insts.last()
+        else {
+            return dst;
+        };
+        let at = insts.len() - 1;
+        if copied != dst
+            || width != RegisterWidth::Word
+            || bits <= 32
+            || self.code.labelled_from(at + 1)
+        {
+            return dst;
+        }
+        self.code.remove(at);
+        src
     }
 
     pub fn divide(&mut self, width: RegisterWidth) {
@@ -1722,6 +1747,50 @@ mod tests {
                 Inst::PushImmediate(1),
                 Inst::Pop { dst: Reg::R10 },
                 Inst::StoreFrame { src: Reg::R10, .. },
+            ]
+        ));
+    }
+
+    #[test]
+    fn multiply_uses_the_register_before_the_copy() {
+        let mut builder = Assembler::default();
+        builder.mov_reg(Reg::Rax, Reg::Rdx, RegisterWidth::Word);
+        builder.push_imm8(24);
+        builder.pop(Reg::Rcx);
+        assert!(builder.fold_multiply_immediate(Reg::Rax, Reg::Rcx, 64));
+        let program = builder.finish().unwrap();
+        assert!(matches!(
+            program.instructions(),
+            [Inst::MultiplyImmediate {
+                dst: Reg::Rax,
+                src: Reg::Rdx,
+                immediate: 24,
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn multiply_keeps_copy_where_a_jump_can_skip_it() {
+        let mut builder = Assembler::default();
+        let multiply = builder.label();
+        builder.jump_if(Condition::Equal, multiply);
+        builder.mov_reg(Reg::Rax, Reg::Rdx, RegisterWidth::Word);
+        builder.bind(multiply);
+        builder.push_imm8(24);
+        builder.pop(Reg::Rcx);
+        assert!(builder.fold_multiply_immediate(Reg::Rax, Reg::Rcx, 64));
+        let program = builder.finish().unwrap();
+        assert!(matches!(
+            program.instructions(),
+            [
+                Inst::Jump { .. },
+                Inst::Move { .. },
+                Inst::MultiplyImmediate {
+                    dst: Reg::Rax,
+                    src: Reg::Rax,
+                    ..
+                }
             ]
         ));
     }
