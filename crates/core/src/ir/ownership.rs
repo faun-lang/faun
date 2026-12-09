@@ -90,6 +90,10 @@ impl Addresses {
     pub(super) fn is_in_buffer(&self, value: ValueId) -> bool {
         self.0.contains_key(&value)
     }
+
+    pub(super) fn holder(&self, value: ValueId) -> Option<ValueId> {
+        self.0.get(&value).copied()
+    }
 }
 
 /// Where each value is read in one region: by which instruction last, with

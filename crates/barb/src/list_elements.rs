@@ -14,25 +14,28 @@ pub(super) struct ListElements {
 
 impl ListElements {
     pub(super) fn new(program: &Program) -> Self {
+        let lists: Vec<_> = (0..program.types().len())
+            .map(|at| list_of_lists(program, TypeId::at(at)))
+            .collect();
+        if lists.iter().all(Option::is_none) {
+            return Self::default();
+        }
         let mut result = Self {
             constructors: vec![None; program.ctors.len()],
             constants: vec![None; program.exprs_count()],
             results: program
                 .function_ids()
-                .map(|id| list_of_lists(program, program.function(id).result).is_some())
+                .map(|id| lists[program.function(id).result.index()].is_some())
                 .collect(),
         };
-        for at in 0..program.types().len() {
-            let ty = TypeId::at(at);
-            if let Some((nil, push, item)) = list_of_lists(program, ty) {
-                result.constructors[nil.index()] = Some(0);
-                result.constructors[push.index()] = Some(item);
-            }
+        for (nil, push, item) in lists.iter().copied().flatten() {
+            result.constructors[nil.index()] = Some(0);
+            result.constructors[push.index()] = Some(item);
         }
         for (at, bounds) in result.constants.iter_mut().enumerate() {
             if let Expr::Static(id) = program.expr(ExprId::at(at)) {
                 let value = program.constant(id);
-                if list_of_lists(program, value.owner()).is_some() {
+                if lists[value.owner().index()].is_some() {
                     *bounds = constant_elements(program, value);
                 }
             }

@@ -2,7 +2,7 @@ use barb::CtorId;
 
 use super::tagged_text::{Fields, TextSlot};
 use super::{Callee, Carried, Class, Locals, LoweredValue, Lowering};
-use crate::ir::data_layout::ByteView;
+use crate::ir::data_layout::{ByteView, StoredList};
 use crate::ir::packing::StoredField;
 use crate::ir::{BufferPosition, Builder, Relation, ShapeId, TypeId, ValueId};
 
@@ -113,8 +113,8 @@ impl Lowering<'_> {
         mut read: impl FnMut(&mut Builder, Class, u32) -> ValueId,
     ) -> Option<LoweredValue> {
         let carried = self.field_carried(ctor, at)?;
-        if self.stored.field(ctor, at).is_some() {
-            return Some(self.view_at(b, carried, read, &mut index));
+        if let Some(form) = self.stored.field(ctor, at) {
+            return Some(self.view_at(b, carried, read, index, form));
         }
         let layout = self.nested_text(ctor, at);
         let classes = self.classes(&carried);
@@ -124,6 +124,12 @@ impl Lowering<'_> {
                 read(b, Class::Address, index)
             } else if layout.iter().any(|slot| slot.start == leaf) {
                 b.constant(Class::Word, 0)
+            } else if let Some(len) = layout
+                .iter()
+                .find(|slot| slot.length == leaf)
+                .and_then(|slot| slot.form.exact_length())
+            {
+                b.constant(Class::Word, len)
             } else {
                 read(b, class, index)
             };
@@ -173,16 +179,19 @@ impl Lowering<'_> {
         }
     }
 
-    pub(super) fn view_at(
+    fn view_at(
         &self,
         b: &mut Builder,
         carried: Carried,
         mut read: impl FnMut(&mut Builder, Class, u32) -> ValueId,
-        index: &mut u32,
+        index: u32,
+        form: StoredList,
     ) -> LoweredValue {
-        let data = read(b, Class::Address, *index);
-        let len = read(b, Class::Word, *index + 1);
-        *index += 2;
+        let data = read(b, Class::Address, index);
+        let len = match form.exact_length() {
+            Some(len) => b.constant(Class::Word, len),
+            None => read(b, Class::Word, index + 1),
+        };
         let zero = b.constant(Class::Word, 0);
         let Class::Buffer(buffer) = self.classes(&carried)[0] else {
             unreachable!("text slice")

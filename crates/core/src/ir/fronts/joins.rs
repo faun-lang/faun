@@ -96,7 +96,7 @@ impl Joins {
                 .pieces
                 .iter()
                 .map(|piece| match piece {
-                    Piece::Borrowed(part) => {
+                    Piece::Borrowed { part, .. } => {
                         BufferSlice::new(value(part.buffer), value(part.start), value(part.len))
                     }
                     Piece::Static { ty, bytes } => literal(b, *ty, shape, bytes),
@@ -108,6 +108,7 @@ impl Joins {
                 })
                 .collect();
             let written = b.buffer_concat(&parts, shape, concat.maximum);
+            concat.keep_anchors(rebuild, b);
             let start = b.constant(Class::Word, 0);
             rebuild.stands_for(results[0], written);
             rebuild.stands_for(results[1], start);
@@ -199,10 +200,33 @@ struct Concat {
     maximum: Option<NonZeroU64>,
 }
 
+impl Concat {
+    fn keep_anchors(&self, rebuild: &Rebuild<'_>, b: &mut Builder<'_>) {
+        for piece in &self.pieces {
+            if let Piece::Borrowed {
+                anchor: Some(address),
+                ..
+            } = piece
+            {
+                b.keep(rebuild.value(*address));
+            }
+        }
+    }
+}
+
 enum Piece {
-    Borrowed(BufferSlice),
-    Static { ty: TypeId, bytes: Box<[u8]> },
-    Decimal { part: BufferSlice, decimal: Decimal },
+    Borrowed {
+        part: BufferSlice,
+        anchor: Option<ValueId>,
+    },
+    Static {
+        ty: TypeId,
+        bytes: Box<[u8]>,
+    },
+    Decimal {
+        part: BufferSlice,
+        decimal: Decimal,
+    },
 }
 
 fn literal(b: &mut Builder<'_>, ty: TypeId, shape: ShapeId, bytes: &[u8]) -> BufferSlice {
@@ -395,10 +419,24 @@ impl Scan<'_> {
             } else if let Some(decimal) = self.decimal(part, run) {
                 pieces.push(Piece::Decimal { part, decimal });
             } else {
-                pieces.push(Piece::Borrowed(part));
+                let anchor = self.copy_address(part.buffer);
+                pieces.push(Piece::Borrowed { part, anchor });
             }
         }
         pieces
+    }
+
+    /// Keep the holder alive through the writer if legalization can
+    /// replace the temporary copy with a view.
+    fn copy_address(&self, buffer: ValueId) -> Option<ValueId> {
+        let &Op::Call { function, args } = self.wrote.get(&buffer)? else {
+            return None;
+        };
+        self.source
+            .function(function)
+            .contract
+            .bounded_copy
+            .then(|| self.source.values(args)[0])
     }
 
     fn literal(&self, part: BufferSlice) -> Option<&[u8]> {
@@ -465,7 +503,8 @@ fn observable(source: &Program, op: Op) -> bool {
 fn effect_here(source: &Program, op: Op) -> bool {
     match op {
         Op::Call { function, .. } => {
-            source.function(function).contract.effects == Effects::Observable
+            let contract = &source.function(function).contract;
+            contract.effects == Effects::Observable && !contract.bounded_copy
         }
         Op::Block { block, .. } => block.writes(),
         Op::Store { .. } | Op::Claim { .. } | Op::Release { .. } => true,

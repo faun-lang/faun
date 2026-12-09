@@ -66,7 +66,7 @@ pub(super) fn fields(
         RelationalDomain::Octagons => climbed::<Intervals>(&numeric),
         RelationalDomain::Pentagons => climbed::<Intervals<true, true>>(&numeric),
     };
-    mapped(program, solved).fields
+    field_bounds(program, solved.slots)
 }
 
 fn numeric(
@@ -107,7 +107,20 @@ fn mapped(program: &Program, solution: Solution) -> Ranges {
             bounds.map_or_else(|| vec![Bounds::ANY; params], known)
         })
         .collect();
-    let mut fields: Vec<_> = solution.slots.into_iter().map(anything).collect();
+    Ranges {
+        terms: known(solution.terms),
+        matched: known(solution.matched),
+        arguments: solution.arguments.into_iter().map(known).collect(),
+        parameter_bounds,
+        called,
+        result_bounds: solution.result_bounds.into_iter().map(anything).collect(),
+        fields: field_bounds(program, solution.slots),
+        exact_differences: solution.exact_differences,
+    }
+}
+
+fn field_bounds(program: &Program, slots: Vec<Option<Bounds>>) -> Vec<Bounds> {
+    let mut fields: Vec<_> = slots.into_iter().map(anything).collect();
     // The spine's remaining length comes from the count, so it needs no
     // separate field bound.
     for ty in 0..program.types().len() {
@@ -118,16 +131,7 @@ fn mapped(program: &Program, solution: Solution) -> Ranges {
             fields[slot(program, cons, recursive)] = Bounds::ANY;
         }
     }
-    Ranges {
-        terms: known(solution.terms),
-        matched: known(solution.matched),
-        arguments: solution.arguments.into_iter().map(known).collect(),
-        parameter_bounds,
-        called,
-        result_bounds: solution.result_bounds.into_iter().map(anything).collect(),
-        fields,
-        exact_differences: solution.exact_differences,
-    }
+    fields
 }
 
 /// An unseen result is the solver's bottom value. Lowering needs an

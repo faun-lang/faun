@@ -299,6 +299,9 @@ impl Pass<'_> {
 
     /// Take another claim to `old`, of `class`.
     fn retained(&self, b: &mut Builder, class: Class, old: ValueId) {
+        if self.byte_borrows.contains(old) {
+            return;
+        }
         let value = self.value(old);
         match class {
             Class::Natural => {
@@ -1053,30 +1056,28 @@ impl Pass<'_> {
     ) -> ValueId {
         let packed = self.shapes.packed(shape);
         let start = word(b, start);
-        let element = if self.is_destination_buffer(source) {
-            region::Buffers::field(b, buffer, start)
+        let payload = if self.is_destination_buffer(source) {
+            Payload::new(region::Buffers::field(b, buffer, start), 0)
         } else {
             let form = self.list_form(source);
-            // Keep the text address separate where reads of the other leaves
-            // can call the reference-count runtime before the text is read.
-            if let Some(offset) = packed.address_offset(index)
-                && packed.managed().next().is_none()
-            {
+            // The length, address and scalar leaves can share the index
+            // calculation. Fold the header into each leaf's displacement.
+            if packed.has_stored() && packed.managed().next().is_none() {
                 let stride = b.constant(Class::Word, form.step(packed));
                 let skipped = b.binary(Binary::Mul, start, stride);
                 let at = crate::ir::cell::byte_offset(b, buffer, skipped);
-                let offset = b.constant(
-                    Class::Word,
-                    form.header(packed).words() * self.word_bytes + offset,
-                );
-                return crate::ir::cell::byte_offset(b, at, offset);
+                Payload::new(at, form.header(packed).words() * self.word_bytes)
+            } else {
+                // Keep the text address separate where reads of the other leaves
+                // can call the reference-count runtime before the text is read.
+                let element = form.read(b, buffer, packed, start, self.shapes.header.word_bits());
+                Payload::new(element, 0)
             }
-            form.read(b, buffer, packed, start, self.shapes.header.word_bits())
         };
         self.load_leaf(
             b,
             old_result,
-            Payload::new(element, 0),
+            payload,
             PackedField {
                 layout: packed,
                 index,

@@ -172,7 +172,42 @@ fn compares_bounded_fields_without_owning_them() {
         layout(source).contains("2 borrowed calls, 0 owned copies"),
         ENABLED
     );
-    assert!(!Emitted::of(Stage::Target, source).has("call bounded.own("));
+    assert_eq!(
+        Emitted::of(Stage::Target, source).count("call bounded.own("),
+        0
+    );
+}
+
+#[test]
+fn borrows_indexed_text_until_the_reader_finishes() {
+    for source in [
+        include_str!("../../../probes/strindex/main.fn"),
+        include_str!("../../../probes/recindex/main.fn"),
+        include_str!("../../../probes/tagindex/main.fn"),
+    ] {
+        assert_eq!(
+            Emitted::of(Stage::Target, source).count("call bounded.own("),
+            0
+        );
+    }
+}
+
+#[test]
+fn passes_a_view_to_the_shared_byte_writer() {
+    let source = TREE
+        .replace("edge : Tree -> Nat", "edge : Tree -> Str")
+        .replace("edge(Empty) -> 0", "edge(Empty) -> \"\"")
+        .replace(
+            "code.to_utf8().first().ok_or(0).to_nat()",
+            r#""[${code}:${code}:${code}:${code}:${code}]""#,
+        )
+        .replace("edge(tree).to_str()", "edge(tree)");
+    let target = Emitted::of(Stage::Target, &source);
+    if ENABLED {
+        assert_eq!(target.count("call seq.concat_bytes("), 1);
+    }
+    assert_eq!(target.count("call bounded.own("), 0);
+    assert_runs(&source, "96\n[CD2345:CD2345:CD2345:CD2345:CD2345]\n");
 }
 
 #[test]

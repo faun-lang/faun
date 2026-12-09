@@ -202,12 +202,6 @@ impl Packed {
         })
     }
 
-    pub(super) fn address_offset(&self, index: u32) -> Option<u64> {
-        let index = usize::try_from(index).expect("checked leaf index");
-        let slot = self.stored.iter().find(|slot| slot.field.index == index)?;
-        Some(slot.field.form.address_offset(slot.offset))
-    }
-
     pub(super) const fn has_stored(&self) -> bool {
         !self.stored.is_empty()
     }

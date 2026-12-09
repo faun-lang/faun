@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ir::{Class, Exit, FunctionId, Op, Passing, Program, RegionId, ShapeId, ValueId};
 
+mod local;
+
 /// Places where a byte view can use the ordinary reader's slice registers.
 #[derive(Default)]
 pub(in crate::ir) struct ByteBorrows(BTreeSet<ValueId>);
@@ -20,6 +22,7 @@ impl ByteBorrows {
         for (id, _) in source.regions.iter_enumerated() {
             check_uses(source, id, &copies, &readers, &mut borrowed);
         }
+        borrowed.extend(local::loans(source, &copies, &readers));
         Self(borrowed)
     }
 
@@ -42,15 +45,16 @@ fn check_uses(
                 kept.insert(value);
             }
             Op::Release { .. } => {}
+            Op::BufferConcat { shape, .. } | Op::BufferDifference { shape, .. }
+                if byte(source, shape) =>
+            {
+                check_anchors(source.operands(op), copies, &kept, borrowed, |_| true);
+            }
             Op::Call { function, args } => {
-                let args = source.values(args);
-                for (at, arg) in args.iter().enumerate() {
-                    if let Some(address) = copies.get(arg)
-                        && !(kept.contains(address) && readers.reads(function, at))
-                    {
-                        borrowed.remove(arg);
-                    }
-                }
+                let operands = source.values(args).iter().copied();
+                check_anchors(operands, copies, &kept, borrowed, |at| {
+                    readers.reads(function, at)
+                });
             }
             Op::Loop { initial, body } => {
                 let initial = source.values(initial);
@@ -72,6 +76,22 @@ fn check_uses(
     }
     for value in source.outgoing(region) {
         borrowed.remove(value);
+    }
+}
+
+fn check_anchors(
+    operands: impl Iterator<Item = ValueId>,
+    copies: &BTreeMap<ValueId, ValueId>,
+    kept: &BTreeSet<ValueId>,
+    borrowed: &mut BTreeSet<ValueId>,
+    reads: impl Fn(usize) -> bool,
+) {
+    for (at, operand) in operands.enumerate() {
+        if let Some(address) = copies.get(&operand)
+            && !(kept.contains(address) && reads(at))
+        {
+            borrowed.remove(&operand);
+        }
     }
 }
 
@@ -159,7 +179,7 @@ impl Readers {
             }
             Op::Loop { initial, body } => self.read_loop(p, p.values(initial), body, value),
             Op::BufferField { buffer, shape, .. } if buffer == value => byte(p, shape),
-            Op::BufferDifference { shape, .. } => {
+            Op::BufferDifference { shape, .. } | Op::BufferConcat { shape, .. } => {
                 !p.operands(op).any(|operand| operand == value) || byte(p, shape)
             }
             Op::Call { function, args } => p

@@ -38,6 +38,19 @@ impl StoredList {
         max + self.prefix()
     }
 
+    pub(in crate::ir) fn exact_length(self) -> Option<u64> {
+        match self {
+            Self::Bounded {
+                max,
+                length: StoredLength::Exact,
+            } => Some(u64::from(max)),
+            Self::Bounded {
+                length: StoredLength::InSlot,
+                ..
+            } => None,
+        }
+    }
+
     const fn prefix(self) -> u8 {
         match self {
             Self::Bounded {
@@ -61,7 +74,7 @@ impl StoredList {
         byte_offset(b, slot, offset)
     }
 
-    pub(in crate::ir) fn address_offset(self, slot: u64) -> u64 {
+    fn address_offset(self, slot: u64) -> u64 {
         slot + u64::from(self.prefix())
     }
 
@@ -75,12 +88,17 @@ impl StoredList {
     }
 
     pub(in crate::ir) fn store(self, b: &mut Builder, slot: ValueId, offset: u64, view: ByteView) {
+        let Self::Bounded { max, length } = self;
         if self.prefix() != 0 {
             let at = i32::try_from(offset).expect("checked object layout");
             b.store(Width::Byte, slot, Offset::Bytes(at), view.len);
         }
         let data = self.read_address(b, slot, offset);
-        view.copy_to(b, data);
+        let len = match length {
+            StoredLength::Exact => number(b, u64::from(max)),
+            StoredLength::InSlot => view.len,
+        };
+        ByteView { len, ..view }.copy_to(b, data);
     }
 }
 
@@ -100,13 +118,8 @@ impl ByteView {
 
     pub(in crate::ir) fn copy_to(self, b: &mut Builder, destination: ValueId) {
         use crate::ir::block::{Block, BlockKind, Overlap};
-        b.block(
-            Block {
-                kind: BlockKind::Copy(Overlap::Disjoint),
-                unit: Width::Byte,
-            },
-            &[self.address, destination, self.len],
-        );
+        let copy = Block::new(BlockKind::Copy(Overlap::DisjointShort));
+        b.block(copy, &[self.address, destination, self.len]);
     }
 }
 
