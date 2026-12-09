@@ -308,7 +308,7 @@ impl Pass<'_> {
             own,
             &[Class::Address, Class::Word],
             |b| {
-                sequences.turn(b, element.packed, from);
+                sequences.turn(b, element, from);
                 b.yield_(&[from.buffer, from.start]);
             },
             |b| {
@@ -567,7 +567,7 @@ impl Pass<'_> {
     /// Store each leaf of `packed` from `values`, the first `at` bytes past
     /// `object`.
     fn store_leaves(b: &mut Builder, payload: Payload, packed: &Packed, values: &[ValueId]) {
-        Self::store_units(b, payload, &packed.units, values);
+        packed.write(b, payload.object, payload.offset, values);
     }
 
     fn store_units<'u>(
@@ -814,14 +814,10 @@ impl Pass<'_> {
         b: &mut Builder,
         BufferSlice { buffer, start, len }: BufferSlice,
         end: End,
-        shape: ShapeId,
+        (shape, form): (ShapeId, super::ListForm),
         claimed: &[ValueId],
     ) -> Vec<ValueId> {
         let packed = self.shapes.packed(shape);
-        let sequences = self
-            .sequences
-            .as_ref()
-            .expect("buffer helpers were requested");
         let (front, at) = match end {
             End::Front => {
                 let one = b.constant(Class::Word, 1);
@@ -830,8 +826,8 @@ impl Pass<'_> {
             }
             End::Back => (start, b.binary(Binary::Add, start, len)),
         };
-        let element = sequences.element(b, buffer, packed, at);
-        Self::store_leaves(b, Payload::new(element, 0), packed, claimed);
+        let element = form.read(b, buffer, packed, at, self.shapes.header.word_bits());
+        form.write(b, element, packed, claimed);
         vec![buffer, front]
     }
 
@@ -841,17 +837,13 @@ impl Pass<'_> {
         b: &mut Builder,
         count: ValueId,
         fields: &[ValueId],
-        shape: ShapeId,
+        (shape, form): (ShapeId, super::ListForm),
     ) -> ValueId {
         let allocate = self
             .cells
             .as_ref()
             .expect("cell helpers were requested")
             .allocate;
-        let sequences = self
-            .sequences
-            .as_ref()
-            .expect("buffer helpers were requested");
         let packed = self.shapes.packed(shape);
         assert_eq!(
             packed.size, 1,
@@ -860,7 +852,7 @@ impl Pass<'_> {
         let stride = b.constant(Class::Word, 1);
         let fresh = sequence::allocate(b, allocate, stride, count, self.word_bytes);
         let zero = b.constant(Class::Word, 0);
-        let first = sequences.element(b, fresh, packed, zero);
+        let first = form.read(b, fresh, packed, zero, self.shapes.header.word_bits());
         let byte = packed
             .units
             .first()
@@ -876,17 +868,14 @@ impl Pass<'_> {
     fn difference(
         &self,
         b: &mut Builder,
-        runs: [BufferPosition; 2],
+        runs: [(BufferPosition, super::ListForm); 2],
         count: ValueId,
         shape: ShapeId,
     ) -> ValueId {
-        let sequences = self
-            .sequences
-            .as_ref()
-            .expect("buffer helpers were requested");
         let packed = self.shapes.packed(shape);
-        let [left, right] = runs
-            .map(|BufferPosition { buffer, start }| sequences.element(b, buffer, packed, start));
+        let [left, right] = runs.map(|(BufferPosition { buffer, start }, form)| {
+            form.read(b, buffer, packed, start, self.shapes.header.word_bits())
+        });
         let size = b.constant(Class::Word, packed.size);
         let bytes = b.binary(Binary::Mul, count, size);
         let block = crate::ir::block::Block::new(crate::ir::block::BlockKind::Difference);
@@ -905,17 +894,13 @@ impl Pass<'_> {
         &self,
         b: &mut Builder,
         old_result: ValueId,
-        BufferPosition { buffer, start }: BufferPosition,
+        (BufferPosition { buffer, start }, form): (BufferPosition, super::ListForm),
         shape: ShapeId,
         index: u32,
     ) -> ValueId {
         let packed = self.shapes.packed(shape);
-        let sequences = self
-            .sequences
-            .as_ref()
-            .expect("buffer helpers were requested");
         let start = word(b, start);
-        let element = sequences.element(b, buffer, packed, start);
+        let element = form.read(b, buffer, packed, start, self.shapes.header.word_bits());
         self.load_leaf(
             b,
             old_result,
@@ -1491,7 +1476,7 @@ impl Pass<'_> {
                 let operands = self.source.values(operands);
                 let count = word(b, v(operands[0]));
                 let fields: Vec<_> = operands[1..].iter().map(|&field| v(field)).collect();
-                self.repeat(b, count, &fields, shape)
+                self.repeat(b, count, &fields, (shape, self.list_form(results[0])))
             }
             Op::BufferRoom { count, shape } => {
                 let allocate = self
@@ -1537,6 +1522,11 @@ impl Pass<'_> {
                     .map(|&old| v(old))
                     .collect();
                 let runs = [0, 3].map(|at| BufferPosition::new(o[at], word(b, o[at + 1])));
+                let typed = self.source.values(operands);
+                let runs = [
+                    (runs[0], self.list_form(typed[0])),
+                    (runs[1], self.list_form(typed[3])),
+                ];
                 let [left, right] = [o[2], o[5]].map(|len| word(b, len));
                 let shorter = b.compare(Relation::Less, left, right);
                 let shorter = b.convert(Class::fixed(1), shorter);
@@ -1555,12 +1545,22 @@ impl Pass<'_> {
             }
             Op::BufferPush { operands, shape } => {
                 let operands = self.source.values(operands);
-                let buffer = v(operands[0]);
-                let (start, len) = (word(b, v(operands[1])), word(b, v(operands[2])));
-                let claimed: Vec<_> = operands[3..].iter().map(|&old| v(old)).collect();
+                let old = BufferSlice::read(operands);
+                let buffer = v(old.buffer);
+                let (start, len) = (word(b, v(old.start)), word(b, v(old.len)));
+                let claimed: Vec<_> = operands[old.operands().len()..]
+                    .iter()
+                    .map(|&old| v(old))
+                    .collect();
                 if self.reserved.written.contains(&results[0]) {
                     let sequence = BufferSlice::new(buffer, start, len);
-                    return self.write_reserved(b, sequence, End::Front, shape, &claimed);
+                    return self.write_reserved(
+                        b,
+                        sequence,
+                        End::Front,
+                        (shape, self.list_form(operands[0])),
+                        &claimed,
+                    );
                 }
                 let element = self.element(operands[0], shape);
                 return self
@@ -1569,12 +1569,22 @@ impl Pass<'_> {
             }
             Op::BufferAppend { operands, shape } => {
                 let operands = self.source.values(operands);
-                let buffer = v(operands[0]);
-                let (start, len) = (word(b, v(operands[1])), word(b, v(operands[2])));
-                let claimed: Vec<_> = operands[3..].iter().map(|&old| v(old)).collect();
+                let old = BufferSlice::read(operands);
+                let buffer = v(old.buffer);
+                let (start, len) = (word(b, v(old.start)), word(b, v(old.len)));
+                let claimed: Vec<_> = operands[old.operands().len()..]
+                    .iter()
+                    .map(|&old| v(old))
+                    .collect();
                 if self.reserved.written.contains(&results[0]) {
                     let sequence = BufferSlice::new(buffer, start, len);
-                    return self.write_reserved(b, sequence, End::Back, shape, &claimed);
+                    return self.write_reserved(
+                        b,
+                        sequence,
+                        End::Back,
+                        (shape, self.list_form(operands[0])),
+                        &claimed,
+                    );
                 }
                 let ownership = if self.unique.appended.contains(&results[0]) {
                     BufferOwnership::Unique
@@ -1672,7 +1682,10 @@ impl Pass<'_> {
             } => self.buffer_field(
                 b,
                 results[0],
-                BufferPosition::new(v(buffer), v(start)),
+                (
+                    BufferPosition::new(v(buffer), v(start)),
+                    self.list_form(buffer),
+                ),
                 shape,
                 index,
             ),
@@ -1883,31 +1896,5 @@ impl Pass<'_> {
             }
         };
         vec![one]
-    }
-}
-
-impl crate::ir::ListForm {
-    fn write(self, b: &mut Builder, at: ValueId, packed: &Packed, fields: &[ValueId]) {
-        match self {
-            Self::Slice => Pass::store_leaves(b, Payload::new(at, 0), packed, fields),
-        }
-    }
-
-    fn claim(self, b: &mut Builder, library: &Library, buffer: ValueId) {
-        match self {
-            Self::Slice => library.retain_object(b, natural::Counted::block(buffer)),
-        }
-    }
-
-    fn release(
-        self,
-        b: &mut Builder,
-        library: &Library,
-        buffer: ValueId,
-        last: crate::ir::FunctionId,
-    ) {
-        match self {
-            Self::Slice => library.release_object(b, natural::Counted::block(buffer), last),
-        }
     }
 }

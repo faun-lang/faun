@@ -5,7 +5,7 @@ use crate::ir::natural::WordAccess;
 use super::{
     A, Binary, BufferMove, BufferSlice, Builder, CAPACITY, Claims, Copies, Element, FunctionId,
     HIGH, Header, LOW, Offset, Packed, Placed, Program, Relation, VARIANT, ValueId, W, Width,
-    byte_offset, minimum_capacity, number,
+    byte_offset, element_at, minimum_capacity, number,
 };
 
 #[derive(Clone, Copy)]
@@ -190,8 +190,8 @@ impl Runtime {
         ElementLayout { element, walkers }: ElementLayout<'_>,
         extend: FunctionId,
     ) {
+        let header = element.header();
         let element = element.packed;
-        let header = super::ListForm::Slice.header(element);
         let word_bits = self.word_bits();
         let stride = number(b, element.size);
         let bytes = buffer_bytes(b, capacity, stride, header, u64::from(word_bits / 8));
@@ -253,7 +253,7 @@ impl Runtime {
             b.store(Width::Word, fresh, Offset::Words(LOW), first);
             b.store(Width::Word, fresh, Offset::Words(HIGH), high);
         }
-        let header = super::ListForm::Slice.header(element);
+        let header = layout.element.header();
         let from = element_at(b, object, header, stride, start, self.word_bits());
         let to = element_at(b, fresh, header, stride, at, self.word_bits());
         let bytes = b.binary(Binary::Mul, len, stride);
@@ -376,20 +376,6 @@ pub(super) fn in_place(
             b.yield_(&[ahead]);
         },
     )[0]
-}
-
-pub(super) fn element_at(
-    b: &mut Builder<'_>,
-    object: ValueId,
-    header: Header,
-    stride: ValueId,
-    index: ValueId,
-    word_bits: u16,
-) -> ValueId {
-    let header = number(b, header.words() * u64::from(word_bits / 8));
-    let skipped = b.binary(Binary::Mul, index, stride);
-    let bytes = b.binary(Binary::Add, header, skipped);
-    byte_offset(b, object, bytes)
 }
 
 const SMALL_BYTES: u64 = 256;

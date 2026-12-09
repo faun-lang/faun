@@ -153,17 +153,14 @@ impl Lowering<'_> {
         let values = if ctor == empty {
             let shape = self.element_shape(b, push, usize::from(recursive == 0));
             let none = b.constant(Class::Word, 0);
-            [b.buffer_empty(self.buffer(owner), shape), none, none]
+            BufferSlice::new(b.buffer_empty(self.buffer(owner), shape), none, none)
         } else {
             self.pushed(b, ctor, recursive, args, locals)
         };
         let Storage::Seq(leaves) = self.carries[owner.index()] else {
             unreachable!("a sequence is held as one");
         };
-        LoweredValue::Flat {
-            leaves,
-            values: values.as_slice().into(),
-        }
+        LoweredValue::list(leaves, b.list_form(values.buffer), values)
     }
 
     /// A sequence of `ctor`, which pushes its element before its rest,
@@ -176,24 +173,22 @@ impl Lowering<'_> {
         recursive: usize,
         args: barb::Range,
         locals: &Locals,
-    ) -> [ValueId; 3] {
+    ) -> BufferSlice {
         let atoms = self.barb.atoms(args);
         let rest = locals[atoms[recursive].0.index()]
             .as_ref()
             .expect("a sequence's rest is carried");
-        let &[buffer, first, len] = rest.values() else {
-            unreachable!("sequence representation must be a buffer, start offset and length");
-        };
+        let rest = b.list_slice(rest.values());
         let element = usize::from(recursive == 0);
         let fields = self.element_leaves(b, ctor, element, atoms[element], locals);
         let shape = self.element_shape(b, ctor, element);
-        let [pushed, earlier] = b.buffer_push(BufferSlice::new(buffer, first, len), shape, &fields);
+        let [pushed, earlier] = b.buffer_push(rest, shape, &fields);
         let one = b.constant(Class::Word, 1);
-        [
+        BufferSlice::new(
             pushed,
             earlier,
-            b.binary_at(Class::Word, Binary::Add, len, one),
-        ]
+            b.binary_at(Class::Word, Binary::Add, rest.len, one),
+        )
     }
 
     /// The leaves of `value`, an element of a sequence pushed by `ctor` as

@@ -1,0 +1,12 @@
+Stored list families
+Family 1
+  Places: {left: Str, right: Str}.left, {left: Str, right: Str}.right
+  First join: family.fn:11, definition of start main!
+  Stored length: always 1
+  Distinct constants: 2
+  A second claim may reach here: family.fn:11, definition of start main!
+  Unique: skipped — a second claim to this buffer type may reach the family (family.fn:11, definition of start main!)
+  Slices of one source: skipped — the slices do not have one outer list to hold their source (family.fn:11, definition of start main!)
+  Bounded: eligible
+  Fixed: eligible
+  Interned: eligible

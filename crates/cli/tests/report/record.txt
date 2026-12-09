@@ -1,39 +1,23 @@
 Target x86_64-linux
-Value layouts
-List<{x: U8, y: U8}>: slice, 24 bytes; tag: none; niches: none offered
-  leaves: List({x: U8, y: U8}), word, word
-  because slices share a buffer
-Nat: scalar; tag: see numeric class; niches: none offered
-  because scalar width follows the value's bounds
-Result<{x: U8, y: U8}, [OutOfBounds]>: by-value sum, 3 bytes; tag: first leaf; niches: none offered
-  leaves: 0..1, 0..255, 0..6
-  because acyclic sum fits the slot limit
-U8: scalar; tag: see numeric class; niches: none offered
-  because scalar width follows the value's bounds
-{x: U8, y: U8}: flat product, 2 bytes; tag: none; niches: none offered
-  leaves: 0..255, 0..6
-  because acyclic product fits the leaf limit
+Types
+List<{x: U8, y: U8}>: three words (buffer, start, length), 24 bytes. heap element holds 2 bytes, header 24 bytes: block size, count, capacity
+  Why: slices share a buffer
+    Why: fields have independent byte positions
+    Skipped bit packing: bit packing leaves the stride unchanged
+  image element holds 2 bytes, header 24 bytes: block size, count, capacity
+    Why: fields have independent byte positions
+    Skipped bit packing: bit packing leaves the stride unchanged
+Nat: scalar
+  Why: scalar width follows the value's bounds
+Result<{x: U8, y: U8}, [OutOfBounds]>: tag and shared fields, 3 bytes. Tag comes first
+  Why: acyclic sum fits the slot limit
+U8: scalar
+  Why: scalar width follows the value's bounds
+{x: U8, y: U8}: fields stored together, 2 bytes
+  Why: acyclic product fits the leaf limit
 
-Object storage
-List({x: U8, y: U8}): slice, 24 bytes; niches: none offered
-  heap element: 2 bytes payload, 24 bytes header; tag: none
-    header: block size, count, capacity
-    leaves: [scalar at byte 0 (load 1 bytes, shift 0), scalar at byte 1 (load 1 bytes, shift 0)]
-    because fields have independent byte positions
-    skipped bit packing: bit packing leaves the stride unchanged
-  image element: 2 bytes payload, 24 bytes header; tag: none
-    header: block size, count, capacity
-    leaves: [scalar at byte 0 (load 1 bytes, shift 0), scalar at byte 1 (load 1 bytes, shift 0)]
-    because fields have independent byte positions
-    skipped bit packing: bit packing leaves the stride unchanged
+Functions
+main!
+  result 1: word (copied at program entry)
 
-Function contracts
-start main!
-  result 1: word; entry ABI
-argument_count
-  result 1: 0..18446744073709551615; provider ABI
-exit!
-  parameter v0: word; provider ABI
-  never returns
-
-Barb variants
+Specialized functions

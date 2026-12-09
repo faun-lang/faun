@@ -1,0 +1,17 @@
+Pair = {left: Str, right: Str}
+
+read : (Str, Nat) -> Nat
+read(text, 0) -> text.len()
+read(text, n) -> read(text, n - 1)
+
+build : Nat -> List(Pair)
+build(0) -> []
+build(n) -> [{left: "a", right: "b"}, *build(n - 1)]
+
+main!(host) -> (
+  n = host.argument_count
+  pair = build(n + 1).get(n / 2).ok_or({left: "a", right: "b"})
+  left = read(pair.left, n)
+  right = read(pair.right, n)
+  host.exit!(U8.wrap(left + right))
+)

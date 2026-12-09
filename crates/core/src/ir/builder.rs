@@ -46,10 +46,22 @@ impl Builder<'_> {
         let Class::Buffer(ty) = self.class(buffer) else {
             unreachable!("a buffer has a list form");
         };
+        self.buffer_form(ty)
+    }
+
+    pub(super) fn buffer_form(&self, ty: TypeId) -> super::ListForm {
         let super::Holds::Elements(form) = self.program.type_(ty).holds else {
             unreachable!("a buffer holds elements");
         };
         form
+    }
+
+    pub(super) fn list_length(&self, leaves: &[ValueId]) -> ValueId {
+        *self.list_form(leaves[0]).length(leaves)
+    }
+
+    pub(super) fn list_slice(&mut self, leaves: &[ValueId]) -> BufferSlice {
+        self.list_form(leaves[0]).slice(self, leaves)
     }
 
     /// Whether a value of class `actual` may be read as `expected`: see
@@ -194,11 +206,11 @@ impl Builder<'_> {
     /// Returns the new buffer and start in that order.
     pub fn buffer_push(
         &mut self,
-        BufferSlice { buffer, start, len }: BufferSlice,
+        sequence: BufferSlice,
         shape: ShapeId,
         fields: &[ValueId],
     ) -> [ValueId; 2] {
-        let mut operands = vec![buffer, start, len];
+        let mut operands = sequence.operands().to_vec();
         operands.extend_from_slice(fields);
         let operands = self.program.store_operands(&operands);
         self.two(Op::BufferPush { operands, shape })
@@ -207,11 +219,11 @@ impl Builder<'_> {
     /// Returns the new buffer and start in that order.
     pub fn buffer_append(
         &mut self,
-        BufferSlice { buffer, start, len }: BufferSlice,
+        sequence: BufferSlice,
         shape: ShapeId,
         fields: &[ValueId],
     ) -> [ValueId; 2] {
-        let mut operands = vec![buffer, start, len];
+        let mut operands = sequence.operands().to_vec();
         operands.extend_from_slice(fields);
         let operands = self.program.store_operands(&operands);
         self.two(Op::BufferAppend { operands, shape })
