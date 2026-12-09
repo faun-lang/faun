@@ -1,0 +1,8 @@
+import std.host {Host, Writer}
+
+main! : Host => []
+main!(host) -> (
+  host.stdout.take!() is Ok(output) else return host.exit!(2)
+  (out, _) = Writer.new(output).write!("hi\n".to_utf8())
+  host.exit!(0)
+)

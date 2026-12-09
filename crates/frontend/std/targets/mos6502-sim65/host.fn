@@ -9,11 +9,12 @@ package {
 import shared.types {Bytes, Chunk, Appended, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, dbg_hidden}
 import shared.streams {finish!, serve_stdin!}
 import shared.reader {Reader, Line}
-import streams {Stdin.*, Stdout.*, Stderr.*, Files.*, File, dbg_shown}
+import shared.writer {Writer}
+import streams {Stdin.*, Stdout.*, Stderr.*, Files.*, File, Output, dbg_shown}
 import shared.arguments {texts, not_text}
 import system {argument_count, argument, stop, exit!}
 
-export {Host, Reader, Line, Stdin, Stdout, Stderr, Files, File, Bytes, Chunk, Appended, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError}
+export {Host, Reader, Line, Writer, Stdin, Stdout, Stderr, Files, File, Output, Bytes, Chunk, Appended, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError}
 
 # A program is `start!` of its `main!`, so what `main!` takes is said here. This is
 # not exported: whoever called it would have a `Host`.

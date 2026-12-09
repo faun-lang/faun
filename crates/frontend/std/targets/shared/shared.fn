@@ -7,5 +7,6 @@ import types
 import arguments
 import streams
 import reader
+import writer
 
-export {types, arguments, streams, reader}
+export {types, arguments, streams, reader, writer}

@@ -1,0 +1,12 @@
+import std.host {Host, Writer}
+
+main! : Host => []
+main!(host) -> (
+  host.stdout.take!() is Ok(output) else return host.exit!(2)
+  out = Writer.new(output)
+  (one, _) = out.write!("one\n".to_utf8())
+  (two, _) = out.write!("two\n".to_utf8())
+  _ = one.close!()
+  _ = two.close!()
+  host.exit!(0)
+)

@@ -1,0 +1,7 @@
+error: this value contains a `Writer` that is already consumed
+ --> a_writer_is_written_on_from_its_newest_state.fn:8:14
+  |
+7 |   (one, _) = out.write!("one\n".to_utf8())
+  |              --- consumed here
+8 |   (two, _) = out.write!("two\n".to_utf8())
+  |              ^^^ used again here

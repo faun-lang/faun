@@ -280,10 +280,10 @@ checked.
 
 ## Startup values and standard streams
 
-The arguments, `exit!`, the three standard streams, printing, the runners
-and a reader of lines are built on every target with an operating system
-and on sim65. The environment, buffering, terminals and the exit split are
-not built.
+The arguments, `exit!`, the three standard streams, printing, the runners,
+a reader of lines and a writer are built on every target with an operating
+system and on sim65. The environment, terminals and the exit split are not
+built.
 
 - **A startup value is read from `Host` as a field is.** The target
   produces one only if the program reads it, so an extra one costs nothing.
@@ -373,11 +373,34 @@ reader of it is not one either.
 
 ### Why does the host not buffer?
 
-Each write is one `write` syscall, one `fd_write` or one `WriteFile`.
-Buffering would be a Faun value threaded through the program, so its cost
-and its flush are visible. A buffer over a standard stream is not linear. A
-buffer around a file is linear by containment, and must be flushed and
-closed explicitly. No buffer type is built.
+Each write is one `write` syscall, one `fd_write` or one `WriteFile`. A
+buffer that the host kept, flushed when the program exits, is the C and
+Rust design: it needs a global in the runtime and an `exit!` that knows of
+it. Faun's buffer is a value instead, so its cost and its flush are
+visible.
+
+### Why is a writer a value?
+
+A writer holds a stream and the bytes written to it and not yet to the
+stream, up to 64 KiB, which it then writes with what is written next in one
+call of several pieces. Each write returns the writer to write on with and
+the error that write met, which a program in a hot loop may drop by name,
+`(out, _) = out.write!(bytes)`. A write that fails drops what waited, since
+it did not go, so no error is kept for later and nothing waits to be
+written again. `finish!` writes what waits and gives the stream back, and
+`close!` closes it too; each returns the first error it met.
+
+A writer of a resource is one too. A file is a resource, and standard
+output becomes one with `Stdout.take!`, which gives the writer a
+descriptor of its own for it (`fcntl` with `F_DUPFD_CLOEXEC` on Linux and
+macOS, `DuplicateHandle` on Windows). So the compiler rejects a program that
+drops a writer unfinished, that writes on with an older writer, or that
+exits while it holds one. Closing the taken descriptor leaves standard
+output open for `println!`. WASI and sim65 cannot duplicate a descriptor, so
+there a taken standard output writes to standard output, and closing it
+asks the system to close a descriptor no program has, which marks only the
+end. A million lines through a writer take 112 system calls, where
+`println!` takes a million.
 
 ### What is decided for what is not built?
 

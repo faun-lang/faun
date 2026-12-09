@@ -424,7 +424,8 @@ fn syscall_number(name: &str) -> Option<u64> {
         "bind!" => 49,
         "listen!" => 50,
         "option!" => 54,
-        "control!" => 72,
+        // `fcntl`: a duplicate is a command and its arguments as any other.
+        "control!" | "duplicate!" => 72,
         "watch!" => 233,
         "accept_from!" => 288,
         "signal_fd!" => 289,

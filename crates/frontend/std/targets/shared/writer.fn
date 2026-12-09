@@ -1,0 +1,66 @@
+# Writing a stream in large writes, through a value the program passes from
+# each write to the next.
+
+import types {WriteError, CloseError}
+
+export {Writer}
+
+# A stream, and the bytes written to the writer and not yet to the stream.
+# Each write returns the writer to write on with. A writer of a resource,
+# such as a file or a taken standard output, is one itself, so the compiler
+# rejects writing on with an older writer, and a program that ends without
+# finishing one.
+Writer(w) : {output: w, waiting: List(U8)}.(
+  # A writer to `output` that holds nothing.
+  new : w -> Writer(w)
+  new(output) -> Writer({output, waiting: []})
+
+  # `bytes` after what waits. Once 64 KiB would wait, what waits and `bytes`
+  # are written, in one call where the system writes several pieces at
+  # once, and the error that met is returned. What waited is dropped then,
+  # since it did not go, and the writer holds nothing.
+  write! : (Writer(w), List(U8)) => (Writer(w), Result({}, WriteError)) where
+    w.write_all_pieces! : (w, List(List(U8))) => Result(Nat, WriteError)
+  write!(Writer({output, waiting}), bytes)
+    if waiting.len() + bytes.len() < 65536 then (Writer({output, waiting: waiting.concat(bytes)}), Ok({}))
+    else written!(output, waiting, [bytes])
+
+  # What waits and each of `pieces` written now, in order, in one call where
+  # the system writes several pieces at once.
+  write_pieces! : (Writer(w), List(List(U8))) => (Writer(w), Result({}, WriteError)) where
+    w.write_all_pieces! : (w, List(List(U8))) => Result(Nat, WriteError)
+  write_pieces!(Writer({output, waiting}), pieces) -> written!(output, waiting, pieces)
+
+  # What waits written now.
+  flush! : Writer(w) => (Writer(w), Result({}, WriteError)) where
+    w.write_all_pieces! : (w, List(List(U8))) => Result(Nat, WriteError)
+  flush!(Writer({output, waiting})) -> written!(output, waiting, [])
+
+  # What waits written, and the stream, to write on with or to close.
+  finish! : Writer(w) => (w, Result({}, WriteError)) where
+    w.write_all_pieces! : (w, List(List(U8))) => Result(Nat, WriteError)
+  finish!(Writer({output, waiting})) -> (
+    wrote = output.write_all_pieces!([waiting])
+    (output, wrote.map_ok(|_| {}))
+  )
+
+  # What waits written, and the stream closed: the first error of the two.
+  close! : Writer(w) => Result({}, [BrokenPipe, NoSpace, Other(Nat)]) where
+    w.write_all_pieces! : (w, List(List(U8))) => Result(Nat, WriteError),
+    w.close! : w => Result({}, CloseError)
+  close!(writer) -> (
+    (output, wrote) = writer.finish!()
+    closed = output.close!()
+    _ = wrote?
+    closed
+  )
+)
+
+# `pieces` written after `waiting`, and a writer to `output` that holds
+# nothing, with room to fill where `waiting` had it.
+written! : (w, List(U8), List(List(U8))) => (Writer(w), Result({}, WriteError)) where
+  w.write_all_pieces! : (w, List(List(U8))) => Result(Nat, WriteError)
+written!(output, waiting, pieces) -> (
+  wrote = output.write_all_pieces!(pieces.prepend(waiting))
+  (Writer({output, waiting: waiting.take(0)}), wrote.map_ok(|_| {}))
+)

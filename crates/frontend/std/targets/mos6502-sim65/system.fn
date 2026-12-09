@@ -7,7 +7,7 @@
 
 import shared.types {Mode.*, OpenError, ReadError, WriteError, CloseError}
 
-export {Handle, Stream, input, output, errors, longest_read, longest_append, outcome, opened, is_passing, open!, path, flags, rights, exit!, stop, argument_count, argument, open_error, read_error, write_error, close_error}
+export {Handle, Held, held!, held_error, Stream, input, output, errors, longest_read, longest_append, outcome, opened, is_passing, open!, path, flags, rights, exit!, stop, argument_count, argument, open_error, read_error, write_error, close_error}
 
 # Something open, by sim65's number for it, until it is closed.
 Handle : [Handle(U16)].(
@@ -36,6 +36,30 @@ Stream : [Stream(U16)].(
   size! : Stream => Nat
   size!(_) -> 65535
 )
+
+# A stream held by one writer. The system has no descriptor of its own to
+# give for it, so a held stream writes to the stream, and closing it asks
+# the system to close a descriptor no program has, which marks only that
+# the program is done with it.
+Held : [Held(Handle, Stream)].(
+  write! : (Held, List(U8)) => Nat
+  write!(Held(_, stream), bytes) -> stream.write!(bytes)
+
+  write_pieces! : (Held, List(List(U8))) => Nat
+  write_pieces!(Held(_, stream), pieces) -> stream.write_pieces!(pieces)
+
+  close! : Held => Nat
+  close!(Held(mark, _)) -> (
+    mark.close!()
+    0
+  )
+)
+
+held! : Stream => Result(Held, Nat)
+held!(stream) -> Ok(Held(Handle(U16.of_nat(65535)), stream))
+
+held_error : Nat -> [TooManyOpen, Other(Nat)]
+held_error(code) -> Other(code)
 
 input : Stream
 input = Stream(0)
