@@ -7,7 +7,7 @@ mod report;
 
 pub use list::ListForm;
 pub(super) use list::{CAPACITY, Header, element_at};
-mod switches;
+pub(super) mod switches;
 
 pub use report::Report;
 pub(super) use report::describe_values;
