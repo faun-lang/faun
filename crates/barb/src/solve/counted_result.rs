@@ -162,7 +162,6 @@ pub(super) fn summaries(
         let mut proof = Proof {
             summaries: &summaries,
             numeric,
-            counts,
             id: at,
             hypothesis: None,
             values: function
@@ -193,7 +192,6 @@ pub(super) fn summaries(
 struct Proof<'a> {
     summaries: &'a [Option<Length>],
     numeric: &'a Numeric,
-    counts: Counts,
     id: usize,
     hypothesis: Option<Length>,
     values: Vec<Option<Length>>,
@@ -218,8 +216,7 @@ impl Proof<'_> {
             return false;
         };
         call.exit == CallExit::Diverges
-            || matches!(self.counts, Counts::Extents)
-                && matches!(self.numeric.functions[call.callee].evaluation,
+            || matches!(self.numeric.functions[call.callee].evaluation,
                     Evaluation::Known(bounds) if bounds.is_nothing())
     }
 
@@ -344,6 +341,14 @@ impl Proof<'_> {
             }
             (None, Some(SequenceOperation::Length | SequenceOperation::Replace)) => arg(0).cloned(),
             (None, Some(SequenceOperation::Append)) => arg(0)?.shift(1),
+            (None, None)
+                if matches!(
+                    self.numeric.functions[call.callee].evaluation,
+                    Evaluation::Capped(_)
+                ) =>
+            {
+                arg(0).cloned()
+            }
             (None, None) => {
                 let summary = if call.callee == self.id {
                     self.hypothesis.as_ref()?

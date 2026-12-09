@@ -33,6 +33,8 @@ pub(super) struct Numeric {
     pub length: Option<Bounds>,
     pub result_length_limits: Vec<Option<u64>>,
     pub slices: Vec<Vec<super::ReturnedPiece>>,
+    pub returned_lengths: Vec<super::returned_lengths::Lengths>,
+    pub list_elements: super::list_elements::ListElements,
     pub external_records: Vec<Option<ConstructorBounds>>,
     /// The limit applies if length arithmetic fits in the target word.
     pub pushed: Option<Bounds>,
@@ -318,6 +320,8 @@ pub(super) fn extract(
         length: assumed.length,
         result_length_limits: Vec::new(),
         slices: Vec::new(),
+        returned_lengths: Vec::new(),
+        list_elements: super::list_elements::ListElements::default(),
         external_records: Vec::new(),
         pushed: assumed.forwarded_length_bound.and(assumed.length),
         terms: program.exprs_count(),

@@ -29,6 +29,8 @@ pub struct ReturnedPiece {
     pub fields: Box<[ResultField]>,
     /// Zero-based parameter position in Barb, before flattening its arguments.
     pub parameter: usize,
+    /// The returned list has the same length as the parameter.
+    pub whole: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -75,7 +77,10 @@ enum Origin {
     #[default]
     Never,
     Unknown,
-    Parameter(usize),
+    Parameter {
+        at: usize,
+        whole: bool,
+    },
     // A missing constructor cannot have been returned.
     Constructed(Rc<BTreeMap<CtorId, Vec<Self>>>),
 }
@@ -89,7 +94,15 @@ impl Origin {
         match (&mut *self, other) {
             (_, Self::Never) => {}
             (result @ Self::Never, other) => *result = other,
-            (Self::Parameter(left), Self::Parameter(right)) if *left == right => {}
+            (
+                Self::Parameter { at, whole },
+                Self::Parameter {
+                    at: other,
+                    whole: full,
+                },
+            ) if *at == other => {
+                *whole &= full;
+            }
             (Self::Constructed(left), Self::Constructed(right)) => {
                 let cases = Rc::make_mut(left);
                 for (&ctor, fields) in right.iter() {
@@ -102,7 +115,7 @@ impl Origin {
 
     fn buffer(&self) -> Self {
         match self {
-            Self::Parameter(_) => self.clone(),
+            Self::Parameter { .. } => self.clone(),
             Self::Constructed(cases) if cases.len() == 1 => {
                 match cases.first_key_value().map(|(_, fields)| fields.as_slice()) {
                     Some([field]) => field.buffer(),
@@ -113,9 +126,19 @@ impl Origin {
         }
     }
 
+    fn shortened(self) -> Self {
+        match self {
+            Self::Parameter { at, .. } => Self::Parameter { at, whole: false },
+            other => other,
+        }
+    }
+
     fn substitute(&self, args: &[Atom], locals: &[Self]) -> Self {
         match self {
-            Self::Parameter(at) => locals[args[*at].0.index()].buffer(),
+            Self::Parameter { at, whole } => {
+                let source = locals[args[*at].0.index()].buffer();
+                if *whole { source } else { source.shortened() }
+            }
             Self::Constructed(cases) => Self::Constructed(Rc::new(
                 cases
                     .iter()
@@ -160,9 +183,10 @@ impl Origin {
 
     fn collect(&self, path: &mut Vec<ResultField>, pieces: &mut Vec<ReturnedPiece>) {
         match self {
-            Self::Parameter(parameter) => pieces.push(ReturnedPiece {
+            Self::Parameter { at, whole } => pieces.push(ReturnedPiece {
                 fields: Box::from(path.as_slice()),
-                parameter: *parameter,
+                parameter: *at,
+                whole: *whole,
             }),
             Self::Constructed(cases) => {
                 for (&constructor, fields) in cases.iter() {
@@ -218,7 +242,10 @@ impl Analysis<'_> {
         use super::SequenceOperation::{Drop, Take};
 
         if matches!((self.sequence_operation)(id), Some(Drop | Take)) {
-            return Origin::Parameter(0);
+            return Origin::Parameter {
+                at: 0,
+                whole: false,
+            };
         }
         let Some(body) = self.program.function(id).body() else {
             return Origin::Unknown;
@@ -238,7 +265,7 @@ impl Analysis<'_> {
             return Origin::Unknown;
         }
         match type_shape(self.program, ty) {
-            TypeShape::Sequence { .. } => Origin::Parameter(at),
+            TypeShape::Sequence { .. } => Origin::Parameter { at, whole: true },
             TypeShape::Wrapper { constructor, field } => {
                 path.push(ty);
                 let source = self.parameter(field, at, path);
@@ -331,7 +358,7 @@ impl Analysis<'_> {
             .map(|shape| shape.recursive);
         locals.extend((0..self.program.fields(ctor).len()).map(|at| {
             if tail == Some(at) {
-                source.clone()
+                source.clone().shortened()
             } else {
                 Origin::Unknown
             }
