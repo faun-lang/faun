@@ -92,13 +92,7 @@ pub(crate) fn lower_reporting(
     if let Some(report) = report {
         super::data_layout::describe_values(report, &demand, &machine, routines.word());
         report.trace_families(program, facts, routines.length().high);
-        for (id, callee) in program.function_ids().zip(&callees) {
-            if let Callee::Function(machine_id) = *callee
-                && program.function(id).body().is_some()
-            {
-                report.note_function(machine.name(machine.function(machine_id).name));
-            }
-        }
+        record_returned_pieces(optimized, &callees, &mut machine, report);
     }
 
     let lowering = lowering(demand, routines, callees, &mut machine);
@@ -109,6 +103,32 @@ pub(crate) fn lower_reporting(
     }
     validate_between_passes(&machine)?;
     Ok(constant_calls::replace_constant_calls(&machine))
+}
+
+fn record_returned_pieces(
+    optimized: &barb::Optimized,
+    callees: &[Callee],
+    machine: &mut Program,
+    report: &mut super::Report,
+) {
+    let program = optimized.program();
+    for (id, callee) in program.function_ids().zip(callees) {
+        if program.function(id).body().is_none() {
+            continue;
+        }
+        let pieces = optimized.returned_pieces(id);
+        match *callee {
+            Callee::Function(machine_id) => {
+                machine.functions[machine_id].contract.returned_pieces = pieces.into();
+                let name = machine.name(machine.functions[machine_id].name);
+                report.note_function(program, name, pieces);
+            }
+            Callee::Inline { .. } if !pieces.is_empty() => {
+                report.note_function(program, program.name(program.function(id).name), pieces);
+            }
+            _ => {}
+        }
+    }
 }
 
 fn lowering<'a>(

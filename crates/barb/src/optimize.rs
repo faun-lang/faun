@@ -1,7 +1,9 @@
 //! A deliberately small, bounded schedule, not a fixed-point optimizer,
 //! and what lowering for a target makes of what it leaves.
 
-use super::{Facts, InlineLimits, Program, Target};
+use std::cell::OnceCell;
+
+use super::{Facts, FnId, InlineLimits, Program, ReturnedPiece, Target};
 
 /// A program optimized for a target, with what is known of it there.
 ///
@@ -11,11 +13,16 @@ use super::{Facts, InlineLimits, Program, Target};
 pub struct Optimized {
     program: Program,
     facts: Facts,
+    pieces: OnceCell<Vec<Vec<ReturnedPiece>>>,
 }
 
 impl Optimized {
     pub(super) const fn new(program: Program, facts: Facts) -> Self {
-        Self { program, facts }
+        Self {
+            program,
+            facts,
+            pieces: OnceCell::new(),
+        }
     }
 
     /// The program, as lowering reads it.
@@ -28,6 +35,14 @@ impl Optimized {
     #[must_use]
     pub const fn facts(&self) -> &Facts {
         &self.facts
+    }
+
+    /// Which result lists keep an argument’s buffer, including constructor fields.
+    #[must_use]
+    pub fn returned_pieces(&self, id: FnId) -> &[ReturnedPiece] {
+        &self
+            .pieces
+            .get_or_init(|| super::pieces::analyze(&self.program, &self.facts))[id.index()]
     }
 
     /// The program in text, each definition recognized as an operation

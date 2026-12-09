@@ -10,10 +10,12 @@
 
 use super::{Function, Program, Returns};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Contract {
     pub effects: Effects,
     pub frequency: Frequency,
+    /// Buffer sources stated in Barb result paths and parameter positions.
+    pub(crate) returned_pieces: Box<[barb::ReturnedPiece]>,
 }
 
 /// What a call does besides compute its results.

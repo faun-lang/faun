@@ -48,6 +48,7 @@ mod octagon;
 mod once;
 mod optimize;
 mod packs;
+mod pieces;
 mod prefix;
 mod pretty;
 mod program;
@@ -117,6 +118,7 @@ pub(crate) use normalize::structural;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use optimize::schedule;
 pub use optimize::{Optimized, optimize};
+pub use pieces::{ResultField, ReturnedPiece};
 pub(crate) use program::shape;
 pub use program::{
     ConstructorDeclaration, NamedParameter, Program, constructor, parameter, type_shape,

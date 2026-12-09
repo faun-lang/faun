@@ -98,6 +98,29 @@ fn keeps_constant_strings_in_their_compiled_instance() {
 }
 
 #[test]
+fn reports_buffer_sources_for_each_returned_field() {
+    let output = report("x86_64-linux", "returned-pieces");
+    let functions = output
+        .split_once("\nFunctions\n")
+        .unwrap()
+        .1
+        .split_once("\nSpecialized functions\n")
+        .unwrap()
+        .0;
+    let mut name = "";
+    let mut pieces = String::new();
+    for line in functions.lines().filter(|line| !line.is_empty()) {
+        if !line.starts_with(' ') {
+            name = line;
+        } else if line.contains(" is a piece of parameter ") {
+            use std::fmt::Write as _;
+            writeln!(pieces, "{name}:{line}").unwrap();
+        }
+    }
+    assert_eq!(pieces, include_str!("report/returned-pieces.txt"));
+}
+
+#[test]
 fn shows_host_calls_on_request() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/report/tree.fn");
     let brief = report_file("x86_64-linux", &source, &[]);
