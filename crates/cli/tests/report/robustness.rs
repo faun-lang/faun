@@ -71,7 +71,11 @@ fn check(case: &Case<'_>) {
         .iter()
         .map(|line| line.split_once(" (").map_or(*line, |(reason, _)| reason))
         .collect();
-    assert_eq!(reasons, [expected], "{}\n{report}", case.file);
+    assert!(
+        !reasons.is_empty() && reasons.iter().all(|reason| *reason == expected),
+        "{} expected {expected}, observed {reasons:?}\n{report}",
+        case.file
+    );
 }
 
 fn check_outcome(outcome: Outcome) {

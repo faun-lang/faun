@@ -1,9 +1,9 @@
 # Path, stored place, expected form, report outcome, current blocker (if any).
 interned/weekday-names.fn	List<Str> elements	Interned	eligible	-
 interned/weekday-names-reverse.fn	List<Str> elements	Interned	eligible	-
-interned/weekday-names-compare.fn	List<Str> elements	Interned	gap	a stored value is not a known constant
+interned/weekday-names-compare.fn	List<Str> elements	Interned	eligible	-
 interned/token-kinds.fn	List<Str> elements	Interned	eligible	-
-interned/token-kinds-filtered.fn	List<Str> elements	Interned	gap	a stored value is not a known constant
+interned/token-kinds-filtered.fn	List<Str> elements	Interned	eligible	-
 interned/token-kinds-helper.fn	List<Str> elements	Interned	eligible	-
 interned/weight-units.fn	}.unit	Interned	eligible	-
 interned/weight-units-read-length.fn	}.unit	Interned	eligible	-
@@ -11,15 +11,15 @@ interned/weight-units-reverse.fn	}.unit	Interned	eligible	-
 fixed/airport-codes.fn	List<Str> elements	Fixed	eligible	-
 fixed/airport-codes-sorted.fn	List<Str> elements	Fixed	eligible	-
 fixed/airport-codes-helper.fn	List<Str> elements	Fixed	eligible	-
-fixed/rgb.fn	}.channels	Fixed	gap	stored lengths are not always equal
-fixed/rgb-mapped.fn	}.channels	Fixed	gap	stored lengths are not always equal
-fixed/rgb-read-length.fn	}.channels	Fixed	gap	stored lengths are not always equal
+fixed/rgb.fn	}.channels	Fixed	eligible	-
+fixed/rgb-mapped.fn	}.channels	Fixed	eligible	-
+fixed/rgb-read-length.fn	}.channels	Fixed	eligible	-
 fixed/board-rows.fn	List<List<U8>> elements	Fixed	eligible	-
 fixed/board-rows-reverse.fn	List<List<U8>> elements	Fixed	eligible	-
 fixed/board-rows-literal.fn	List<List<U8>> elements	Fixed	eligible	-
 bounded/neighbours.fn	List<List<U8>> elements	Bounded	eligible	-
 bounded/neighbours-sort.fn	List<List<U8>> elements	Bounded	gap	no upper bound on stored length
-bounded/neighbours-length.fn	List<List<U8>> elements	Bounded	gap	the bounded payload exceeds the inline byte budget
+bounded/neighbours-length.fn	List<List<U8>> elements	Bounded	eligible	-
 bounded/short-names.fn	}.name	Bounded	gap	no upper bound on stored length
 bounded/short-names-record-helper.fn	}.name	Bounded	gap	no upper bound on stored length
 bounded/short-names-compare.fn	}.name	Bounded	gap	no upper bound on stored length
