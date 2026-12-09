@@ -187,6 +187,27 @@ fn a_signed_decimal_with_a_second_reader_is_materialized() {
 }
 
 #[test]
+fn destination_decimals_write_zero_and_cross_the_word_boundary() {
+    let source = SIGNED_DECIMAL.replace(
+        "n = Int.from_utf8(host.args.get(1).ok_or([])).ok_or(0)",
+        "read = host.stdin.read_to_end!()\n      n = Int.from_utf8(read.ok_or([])).ok_or(0)",
+    );
+    let package = support::Package::new("destination-decimals", &source);
+    for text in [
+        "0",
+        "9",
+        "10",
+        "-10",
+        "9223372036854775807",
+        "-9223372036854775808",
+    ] {
+        let ran = support::run_file(&package.entry(), text.as_bytes());
+        assert_eq!(ran.status, 0);
+        assert_eq!(ran.written, format!("[{text} units]"));
+    }
+}
+
+#[test]
 fn decimal_pieces_with_another_reader_stay_materialized() {
     let source = DECIMAL.replace(
         "piece = n.to_str()",

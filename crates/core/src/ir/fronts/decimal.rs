@@ -82,11 +82,11 @@ pub(super) fn define_length(program: &mut Program) -> FunctionId {
             },
             pattern,
         );
-        let width = b.constant(word, 64);
-        let bits = b.binary(Binary::Sub, width, zeros);
         // At each possible bit length this equals floor(bits * log10(2)).
-        let factor = b.constant(word, 1233);
-        let logarithm = b.binary(Binary::Mul, bits, factor);
+        let factor = b.constant(word, 1233u64.wrapping_neg());
+        let discount = b.binary_at(word, Binary::Mul, zeros, factor);
+        let full = b.constant(word, 64 * 1233);
+        let logarithm = b.binary(Binary::Add, full, discount);
         let digits = b.shift(word, Direction::Down, logarithm, 12);
         let powers: Vec<_> = std::iter::once(0u64)
             .chain((1..20).map(|power| 10u64.pow(power)))
