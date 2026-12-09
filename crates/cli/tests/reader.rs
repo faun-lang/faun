@@ -1,5 +1,5 @@
-//! Reading standard input a line at a time through a reader, and whole: lines
-//! as `Str.lines` parts text, wherever the reads cut them.
+//! Reading standard input through a reader or whole. Lines match
+//! `Str.lines`, wherever the reads cut them.
 mod support;
 
 use support::{Exited, Package, run_counting_calls, run_file};
@@ -60,6 +60,31 @@ fn lines_span_reads() {
     assert!(text.len() > 3 * 65536);
     let Exited { status, written } = run_file(&package.entry(), text.as_bytes());
     assert_eq!((status, written), (0, expected(&text)));
+}
+
+#[test]
+fn chunk_limit_only_bounds_new_reads() {
+    let package = Package::new(
+        "reader-chunk-limit",
+        r#"import std.host {Reader}
+
+        main! : Host => []
+        main!(host) -> (
+          (started, empty) = Reader.new(host.stdin).next_chunk!(0)
+          (after_version, version) = started.next_chunk!(2)
+          (after_header, header) = after_version.next_line!()
+          (after_body, body) = after_header.next_chunk!(2)
+          (_, ended) = after_body.next_chunk!(2)
+          valid = empty == Ok(Data([]))
+            & version == Ok(Data("v1".to_utf8()))
+            & header == Ok(Line("header".to_utf8()))
+            & body == Ok(Data("payload".to_utf8()))
+            & ended == Ok(End)
+          host.exit!(if valid then 0 else 1)
+        )"#,
+    );
+    let Exited { status, written } = run_file(&package.entry(), b"v1header\npayload");
+    assert_eq!((status, written.as_str()), (0, ""));
 }
 
 /// Whole input from a file that says its size is read in two reads: one
