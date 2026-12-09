@@ -38,10 +38,24 @@ enum Layout {
 }
 
 impl Layout {
-    const fn offset(self) -> i32 {
+    const fn count_width(self) -> Width {
         match self {
-            Self::Cell => 0,
-            Self::Buffer => 1,
+            Self::Cell => Width::Word,
+            Self::Buffer => Width::Bits32,
+        }
+    }
+
+    const fn link_offset(self) -> Offset {
+        match self {
+            Self::Cell => Offset::Words(1),
+            Self::Buffer => Offset::Bytes(4),
+        }
+    }
+
+    const fn run_words(self) -> u64 {
+        match self {
+            Self::Cell => RUN_WORDS,
+            Self::Buffer => RUN_WORDS + 1,
         }
     }
 
@@ -146,20 +160,19 @@ impl Runs {
         index: ValueId,
         size: ValueId,
     ) -> ValueId {
+        let slot = self.buffer_slot(b, index);
+        b.call_one(self.take, &[slot, size])
+    }
+
+    pub(in crate::ir) fn buffer_slot(&self, b: &mut Builder<'_>, index: ValueId) -> ValueId {
         let base = b.address_of(self.slots);
         let stride = number(b, self.layout.slot_words() * self.word);
         let bytes = b.binary(Binary::Mul, index, stride);
-        let slot = byte_offset(b, base, bytes);
-        let block = b.call_one(self.take, &[slot, size]);
-        let slot = b.convert(W, slot);
-        let tag = number(b, super::super::natural::SizeWord::BUFFER_TAG);
-        let marked = b.binary(Binary::Or, slot, tag);
-        b.store(Width::Word, block, Offset::Words(0), marked);
-        block
+        byte_offset(b, base, bytes)
     }
 
     pub(in crate::ir) fn free_buffer(b: &mut Builder<'_>, block: ValueId, slot: ValueId) {
-        Self::put(b, block, slot, 1);
+        Self::put(b, block, slot, Layout::Buffer);
     }
 
     pub(in crate::ir) fn buffer_size(b: &mut Builder<'_>, slot: ValueId) -> ValueId {
@@ -192,14 +205,14 @@ impl Runs {
     pub(in crate::ir) fn free(&self, b: &mut Builder<'_>, object: ValueId, size: u64) {
         let cell = self.cell_at(b, object);
         let slot = self.slot(b, size);
-        Self::put(b, cell, slot, 0);
+        Self::put(b, cell, slot, Layout::Cell);
     }
 
-    fn put(b: &mut Builder<'_>, cell: ValueId, slot: ValueId, count: i32) {
+    fn put(b: &mut Builder<'_>, cell: ValueId, slot: ValueId, layout: Layout) {
         let head = b.load(Width::Word, slot, Offset::Words(HEAD));
         let nil = number(b, 0);
-        b.store(Width::Word, cell, Offset::Words(count), nil);
-        b.store(Width::Word, cell, Offset::Words(count + 1), head);
+        b.store(layout.count_width(), cell, Offset::Words(0), nil);
+        b.store(Width::Word, cell, layout.link_offset(), head);
         let named = b.convert(W, cell);
         b.store(Width::Word, slot, Offset::Words(HEAD), named);
     }
@@ -237,16 +250,16 @@ impl Runs {
         };
         let run = program.declare(name, &[A, W], &[A]);
         self.define_run(program, run, heap);
-        let count = self.layout.offset();
+        let layout = self.layout;
         program.define(self.take, |b, args| {
             let (slot, size) = (args[0], args[1]);
             let one = number(b, 1);
             let free = b.load(Width::Word, slot, Offset::Words(HEAD));
             b.exit_if(free, |b| {
                 let cell = b.convert(A, free);
-                let next = b.load(Width::Word, cell, Offset::Words(count + 1));
+                let next = b.load(Width::Word, cell, layout.link_offset());
                 b.store(Width::Word, slot, Offset::Words(HEAD), next);
-                b.store(Width::Word, cell, Offset::Words(count), one);
+                b.store(layout.count_width(), cell, Offset::Words(0), one);
                 b.ret(&[cell]);
             });
             let filled = b.load(Width::Word, slot, Offset::Words(FILLED));
@@ -256,7 +269,7 @@ impl Runs {
             b.exit_unless(beyond, |b| {
                 b.store(Width::Word, slot, Offset::Words(FILLED), after);
                 let cell = b.convert(A, filled);
-                b.store(Width::Word, cell, Offset::Words(count), one);
+                b.store(layout.count_width(), cell, Offset::Words(0), one);
                 b.ret(&[cell]);
             });
             let cell = b.call_one(run, &[slot, size]);
@@ -285,13 +298,13 @@ impl Runs {
             let granted = b.load(Width::Word, block, Offset::Words(0));
             let end = b.binary(Binary::Add, named, granted);
             b.store(Width::Word, slot, Offset::Words(END), end);
-            let first = number(b, RUN_WORDS * word);
+            let first = number(b, self.layout.run_words() * word);
             let first = b.binary(Binary::Add, named, first);
             let after = b.binary(Binary::Add, first, size);
             b.store(Width::Word, slot, Offset::Words(FILLED), after);
             Self::grow_next_run(b, heap, slot, bytes);
             let cell = b.convert(A, first);
-            b.store(Width::Word, cell, Offset::Words(self.layout.offset()), one);
+            b.store(self.layout.count_width(), cell, Offset::Words(0), one);
             b.ret(&[cell]);
         });
     }
@@ -394,7 +407,7 @@ impl Sweep {
         let size = b.load(Width::Word, run, Offset::Words(2));
         let named = b.convert(W, run);
         let end = self.filled_to(b, run, newest);
-        let first = number(b, RUN_WORDS * self.word);
+        let first = number(b, self.layout.run_words() * self.word);
         let first = b.binary(Binary::Add, named, first);
         let nil = number(b, 0);
         let found = b.loop_(&[first, head, nil], &[W, W], |b, state| {
@@ -403,19 +416,14 @@ impl Sweep {
             let beyond = b.compare(Relation::Less, end, after);
             b.exit_if(beyond, |b| b.break_(&[head, live]));
             let cell = b.convert(A, at);
-            let count = b.load(Width::Word, cell, Offset::Words(self.layout.offset()));
+            let count = b.load(self.layout.count_width(), cell, Offset::Words(0));
             let nil = number(b, 0);
             let free = b.compare(Relation::Equal, count, nil);
             b.if_(
                 free,
                 &[],
                 |b| {
-                    b.store(
-                        Width::Word,
-                        cell,
-                        Offset::Words(self.layout.offset() + 1),
-                        head,
-                    );
+                    b.store(Width::Word, cell, self.layout.link_offset(), head);
                     b.continue_(&[after, at, live]);
                 },
                 |b| {

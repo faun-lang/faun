@@ -267,7 +267,7 @@ fn two_lists_in_a_record_from_a_call_are_built_once() {
         (2 * STEPS..=2 * STEPS + grown_list).contains(&buffer_requests(&cost)),
         "{cost:?}"
     );
-    assert!(cost.calls_to("buffer.extent") < STEPS / 10, "{cost:?}");
+    assert!(cost.calls_to("buffer.run") < STEPS / 10, "{cost:?}");
     assert_eq!(
         cost.calls_to("seq.own") + cost.calls_to("seq.copy"),
         0,

@@ -1,8 +1,8 @@
 //! Runtime support for sequence buffers.
 //! A slice shares its buffer and can change its start and length without
 //! copying.
-//! The buffer keeps the natural allocator's header offsets. Word 2 is
-//! capacity, and word 0 distinguishes grouped buffers from scratch slots.
+//! The legacy header keeps the natural allocator's offsets, with capacity
+//! in word 2. A compact buffer starts at its four-byte count.
 //! Where elements hold claims, words 3 and 4 bound the slots counted as
 //! holding them, and word 5 says which of its family's elements a buffer
 //! holds, where the family has several.
@@ -13,9 +13,11 @@
 //! pushes.
 
 mod allocator;
+mod count;
 mod runtime;
 use super::data_layout::element_at;
-pub(super) use allocator::{Allocator, Hooks as AllocatorHooks};
+pub(super) use allocator::Allocator;
+pub(super) use count::BufferClaims;
 use runtime::copy_run;
 use runtime::define_after;
 use runtime::define_copies;
@@ -53,6 +55,61 @@ const LOW: i32 = 3;
 const HIGH: i32 = 4;
 const VARIANT: i32 = 5;
 
+impl Header {
+    fn capacity(
+        self,
+        b: &mut Builder<'_>,
+        buffer: ValueId,
+        stride: u64,
+        runtime: Runtime,
+    ) -> ValueId {
+        if self.compact() {
+            let size = runtime.block_size(b, buffer);
+            return self.slots(b, size, stride, runtime.word_bits());
+        }
+        let word = b.load(Width::Word, buffer, Offset::Words(CAPACITY));
+        if self == Self::Described {
+            let mask = number(b, (1 << (runtime.word_bits() - 1)) - 1);
+            return b.binary(Binary::And, word, mask);
+        }
+        word
+    }
+
+    fn slots(self, b: &mut Builder<'_>, size: ValueId, stride: u64, word_bits: u16) -> ValueId {
+        let bytes = number(b, self.bytes(u64::from(word_bits / 8)));
+        let available = b.binary(Binary::Monus, size, bytes);
+        let stride = number(b, stride.max(1));
+        b.binary(Binary::Div, available, stride)
+    }
+
+    fn store_capacity(
+        self,
+        b: &mut Builder<'_>,
+        buffer: ValueId,
+        capacity: ValueId,
+        word_bits: u16,
+    ) {
+        let word = match self {
+            Self::Scalar => capacity,
+            Self::Described => {
+                let mark = number(b, 1 << (word_bits - 1));
+                b.binary(Binary::Or, capacity, mark)
+            }
+            Self::CompactScalar(_) => return,
+            Self::CompactDescribed => return allocator::describe(b, buffer),
+        };
+        b.store(Width::Word, buffer, Offset::Words(CAPACITY), word);
+    }
+
+    fn is_described(b: &mut Builder<'_>, buffer: ValueId, runtime: Runtime) -> ValueId {
+        if runtime.compact() {
+            return allocator::described(b, buffer);
+        }
+        let word = b.load(Width::Word, buffer, Offset::Words(CAPACITY));
+        b.shift(W, super::Direction::Down, word, runtime.word_bits() - 1)
+    }
+}
+
 /// A minimum capacity avoids repeated copies of very short sequences.
 const MINIMUM_CAPACITY: u64 = 8;
 
@@ -72,6 +129,7 @@ const INLINE_GIVING: usize = 2;
 #[derive(Clone, Copy)]
 pub(super) struct Element<'a> {
     pub form: ListForm,
+    pub header: Header,
     pub packed: &'a Packed,
     pub held: &'a Held,
 }
@@ -102,6 +160,7 @@ impl Held {
 struct Key {
     form: ListForm,
     stride: u64,
+    header: Header,
     managed: Vec<(u64, u64)>,
     held: Held,
 }
@@ -182,18 +241,15 @@ impl Placed {
 }
 
 impl Element<'_> {
-    fn address(
+    pub(super) fn address(
         self,
         b: &mut Builder<'_>,
         buffer: ValueId,
         index: ValueId,
         word_bits: u16,
     ) -> ValueId {
-        self.form.read(b, buffer, self.packed, index, word_bits)
-    }
-
-    fn header(self) -> Header {
-        self.form.header(self.packed)
+        let stride = number(b, self.form.step(self.packed));
+        element_at(b, buffer, self.header, stride, index, word_bits)
     }
 
     /// What taking a claim to what an element holds depends on: how it is
@@ -209,6 +265,7 @@ fn key(element: Element<'_>) -> Key {
     Key {
         form: element.form,
         stride: element.form.step(packed),
+        header: element.header,
         managed: packed.managed().collect(),
         held: element.held.clone(),
     }
@@ -218,16 +275,34 @@ impl Library {
     pub(super) fn allocate(
         &self,
         b: &mut Builder<'_>,
-        stride: ValueId,
+        packed: &Packed,
         capacity: ValueId,
     ) -> ValueId {
+        let stride = number(b, packed.size);
+        let header = self.header(ListForm::Slice, packed);
         runtime::allocate(
             b,
             self.runtime.allocate,
             stride,
             capacity,
-            u64::from(self.word_bits / 8),
+            (header, self.word_bits),
         )
+    }
+
+    pub(super) fn header(&self, form: ListForm, packed: &Packed) -> Header {
+        form.header(packed, self.runtime.compact())
+    }
+
+    pub(super) const fn compact(&self) -> bool {
+        self.runtime.compact()
+    }
+
+    pub(super) fn take(&self, b: &mut Builder<'_>, buffer: ValueId) {
+        ListForm::Slice.claim(b, self.claims, buffer);
+    }
+
+    pub(super) fn give(&self, b: &mut Builder<'_>, buffer: ValueId, last: FunctionId) {
+        ListForm::Slice.release(b, self.claims, buffer, last);
     }
 
     /// What gives up a buffer of `family` holding elements of `shape`, and
@@ -264,7 +339,7 @@ impl Library {
             let front = self.started(b, element, BufferSlice::new(buffer, start, len), room, one);
             return [room, front];
         }
-        let refs = b.load(Width::Word, buffer, Offset::Words(1));
+        let refs = self.runtime.refs(b, buffer);
         let alone = b.compare(Relation::Equal, refs, one);
         let both = b.both(alone, |b| {
             let zero = number(b, 0);
@@ -279,7 +354,9 @@ impl Library {
             },
             |b| {
                 let room = b.call_one(reserve, &[buffer, start, len]);
-                let capacity = b.load(Width::Word, room, Offset::Words(CAPACITY));
+                let capacity = element
+                    .header
+                    .capacity(b, room, element.packed.size, self.runtime);
                 let longer = b.binary(Binary::Add, len, one);
                 let front = b.binary(Binary::Sub, capacity, longer);
                 b.yield_(&[room, front]);
@@ -313,7 +390,7 @@ impl Library {
         } else if element.packed.managed().next().is_some() {
             self.replace_existing(b, element, BufferSlice::new(buffer, start, len), index)
         } else {
-            let refs = b.load(Width::Word, buffer, Offset::Words(1));
+            let refs = self.runtime.refs(b, buffer);
             let one = number(b, 1);
             let alone = b.compare(Relation::Equal, refs, one);
             b.if_(
@@ -352,7 +429,7 @@ impl Library {
         index: ValueId,
     ) -> ValueId {
         let own = self.routines[&(Growth::Replace, key(element))];
-        let refs = b.load(Width::Word, buffer, Offset::Words(1));
+        let refs = self.runtime.refs(b, buffer);
         let one = number(b, 1);
         let alone = b.compare(Relation::Equal, refs, one);
         let leaves: Vec<(u64, u64)> = element.packed.managed().collect();
@@ -402,7 +479,7 @@ impl Library {
         BufferSlice { buffer, start, len }: BufferSlice,
     ) -> [ValueId; 2] {
         let own = self.routines[&(Growth::Replace, key(element))];
-        let refs = b.load(Width::Word, buffer, Offset::Words(1));
+        let refs = self.runtime.refs(b, buffer);
         let one = number(b, 1);
         let alone = b.compare(Relation::Equal, refs, one);
         let zero = number(b, 0);
@@ -434,7 +511,7 @@ impl Library {
         BufferSlice { buffer, start, len }: BufferSlice,
     ) -> [ValueId; 2] {
         let after = self.routines[&(Growth::Extend, key(element))];
-        let refs = b.load(Width::Word, buffer, Offset::Words(1));
+        let refs = self.runtime.refs(b, buffer);
         let one = number(b, 1);
         let alone = b.compare(Relation::Equal, refs, one);
         let zero = number(b, 0);
@@ -472,7 +549,12 @@ impl Library {
     ) -> [ValueId; 2] {
         let copies = self.copies.expect("growing by a sequence copies one");
         let from_run = BufferSlice::new(from, from_start, count);
-        let turned = in_place(b, BufferSlice::new(buffer, start, len), from_run);
+        let turned = in_place(
+            b,
+            BufferSlice::new(buffer, start, len),
+            from_run,
+            self.runtime,
+        );
         let joined = b.if_(
             turned,
             &[A, W],
@@ -608,6 +690,7 @@ impl Library {
                 element,
                 walkers: None,
             },
+            Placed::AtEnd,
         );
         let front = b.binary(Binary::Sub, capacity, total);
         let one = number(b, 1);
@@ -633,6 +716,7 @@ impl Library {
     }
 
     pub(super) fn own_front(
+        &self,
         b: &mut Builder<'_>,
         BufferSlice { buffer, start, .. }: BufferSlice,
         BufferSlice {
@@ -644,7 +728,7 @@ impl Library {
         let past = b.binary(Binary::Add, from_start, count);
         let adjoining = b.compare(Relation::Equal, past, start);
         b.both(adjoining, |b| {
-            let refs = b.load(Width::Word, buffer, Offset::Words(1));
+            let refs = self.runtime.refs(b, buffer);
             let one = number(b, 1);
             b.compare(Relation::Equal, refs, one)
         })
@@ -822,9 +906,11 @@ impl Library {
         } else {
             // The inline path requires scalar elements and an unshared buffer
             // with spare space.
-            let refs = b.load(Width::Word, sequence.buffer, Offset::Words(1));
+            let refs = self.runtime.refs(b, sequence.buffer);
             let alone = b.compare(Relation::Equal, refs, one);
-            let both = b.both(alone, |b| has_room_after(b, sequence));
+            let both = b.both(alone, |b| {
+                has_room_after(b, sequence, element, self.runtime)
+            });
             in_place_or_after(b, Growing { after, one }, sequence, both)
         };
         let end = b.binary(Binary::Add, front, sequence.len);
@@ -842,7 +928,7 @@ impl Library {
     ) -> [ValueId; 3] {
         let after = self.routines[&(Growth::Extend, key(element))];
         let one = number(b, 1);
-        let room = has_room_after(b, sequence);
+        let room = has_room_after(b, sequence, element, self.runtime);
         let [room, front] = in_place_or_after(b, Growing { after, one }, sequence, room);
         let end = b.binary(Binary::Add, front, sequence.len);
         let into = element.address(b, room, end, self.word_bits);
@@ -880,22 +966,21 @@ impl Library {
             let front = if back {
                 number(b, 0)
             } else {
-                let capacity = b.load(Width::Word, fresh, Offset::Words(CAPACITY));
+                let capacity = element
+                    .header
+                    .capacity(b, fresh, element.packed.size, self.runtime);
                 b.binary(Binary::Sub, capacity, len)
             };
             b.yield_(&[fresh, front]);
         };
-        let refs = b.load(Width::Word, buffer, Offset::Words(1));
+        let refs = self.runtime.refs(b, buffer);
         let alone = b.compare(Relation::Equal, refs, one);
         let crowded = b.if_(
             alone,
             &[W],
             |b| {
                 let short = if back {
-                    let capacity = b.load(Width::Word, buffer, Offset::Words(CAPACITY));
-                    let end = b.binary(Binary::Add, start, len);
-                    let past = b.binary(Binary::Add, end, count);
-                    b.compare(Relation::Less, capacity, past)
+                    self.short_after(b, BufferSlice::new(buffer, start, len), element, count)
                 } else {
                     b.compare(Relation::Less, start, count)
                 };
@@ -905,6 +990,24 @@ impl Library {
         )[0];
         let result = b.if_(crowded, &[A, W], moved, |b| b.yield_(&[buffer, start]));
         [result[0], result[1]]
+    }
+
+    fn short_after(
+        &self,
+        b: &mut Builder<'_>,
+        BufferSlice { buffer, start, len }: BufferSlice,
+        element: Element<'_>,
+        count: ValueId,
+    ) -> ValueId {
+        let capacity =
+            (!self.compact()).then(|| b.load(Width::Word, buffer, Offset::Words(CAPACITY)));
+        let end = b.binary(Binary::Add, start, len);
+        let past = b.binary(Binary::Add, end, count);
+        if let Some(capacity) = capacity {
+            b.compare(Relation::Less, capacity, past)
+        } else {
+            self.runtime.short(b, buffer, element, past)
+        }
     }
 
     /// Two sequences neither of which is empty, joined as
@@ -1027,11 +1130,14 @@ impl Library {
         then: BufferSlice,
     ) -> [ValueId; 2] {
         let one = number(b, 1);
-        let refs = b.load(Width::Word, first.buffer, Offset::Words(1));
+        let refs = self.runtime.refs(b, first.buffer);
         let first_alone = b.compare(Relation::Equal, refs, one);
         let end = b.binary(Binary::Add, first.start, first.len);
         let after = b.both(first_alone, |b| {
-            let capacity = element.header().capacity(b, first.buffer, self.word_bits);
+            let capacity =
+                element
+                    .header
+                    .capacity(b, first.buffer, element.packed.size, self.runtime);
             let past = b.binary(Binary::Add, end, then.len);
             let short = b.compare(Relation::Less, capacity, past);
             b.binary(Binary::Sub, one, short)
@@ -1073,7 +1179,7 @@ impl Library {
     ) -> [ValueId; 2] {
         let one = number(b, 1);
         let zero = number(b, 0);
-        let refs = b.load(Width::Word, then.buffer, Offset::Words(1));
+        let refs = self.runtime.refs(b, then.buffer);
         let then_alone = b.compare(Relation::Equal, refs, one);
         let cramped = b.compare(Relation::Less, then.start, first.len);
         let roomy = b.binary(Binary::Sub, one, cramped);
@@ -1195,7 +1301,9 @@ impl Library {
                 b.yield_(&[front]);
             },
             |b| {
-                let capacity = element.header().capacity(b, room, self.word_bits);
+                let capacity = element
+                    .header
+                    .capacity(b, room, element.packed.size, self.runtime);
                 let longer = b.binary(Binary::Add, len, added);
                 let front = b.binary(Binary::Sub, capacity, longer);
                 b.yield_(&[front]);
@@ -1231,7 +1339,20 @@ fn run_of(
 /// made in `room`: where it did, in the same buffer, and at the start of a
 /// new one it was copied to.
 /// Whether the buffer has a slot after the sequence.
-fn has_room_after(b: &mut Builder<'_>, BufferSlice { buffer, start, len }: BufferSlice) -> ValueId {
+fn has_room_after(
+    b: &mut Builder<'_>,
+    BufferSlice { buffer, start, len }: BufferSlice,
+    element: Element<'_>,
+    runtime: Runtime,
+) -> ValueId {
+    if runtime.compact() {
+        let end = b.binary(Binary::Add, start, len);
+        let one = number(b, 1);
+        let past = b.binary(Binary::Add, end, one);
+        let short = runtime.short(b, buffer, element, past);
+        let zero = number(b, 0);
+        return b.compare(Relation::Equal, short, zero);
+    }
     let capacity = b.load(Width::Word, buffer, Offset::Words(CAPACITY));
     let end = b.binary(Binary::Add, start, len);
     b.compare(Relation::Less, end, capacity)
@@ -1329,7 +1450,7 @@ impl Objects<'_> {
         // its block, whatever else its family's buffers hold.
         let family = self.holds_claims(shape).then_some(family);
         Held {
-            buffer: self.releases.of(family).routine,
+            buffer: self.claims.buffer_release(self.releases.of(family).routine),
             leaves,
             variant,
         }
@@ -1350,10 +1471,19 @@ impl<'a> Objects<'a> {
             .collect()
     }
 
-    fn element(self, held: &'a HeldElements, family: Family, shape: ShapeId) -> Element<'a> {
+    fn element(
+        self,
+        held: &'a HeldElements,
+        family: Family,
+        shape: ShapeId,
+        compact: bool,
+    ) -> Element<'a> {
+        let form = self.families.list_form(family).expect("a buffer family");
+        let packed = &self.packed[shape.index()];
         Element {
-            form: self.families.list_form(family).expect("a buffer family"),
-            packed: &self.packed[shape.index()],
+            form,
+            header: form.header(packed, compact),
+            packed,
             held: &held[&(family, shape)],
         }
     }
@@ -1370,7 +1500,7 @@ fn define_all_walkers(
     let mut walkers = BTreeMap::new();
     let mut takers = BTreeMap::new();
     for &(family, shape) in held.keys() {
-        let element = objects.element(held, family, shape);
+        let element = objects.element(held, family, shape, runtime.compact());
         if !objects.holds_claims(shape) || walkers.contains_key(&key(element)) {
             continue;
         }
@@ -1395,7 +1525,7 @@ fn define_releases(
         let elements: Vec<(Option<u64>, Walkers)> = objects
             .claimed(family)
             .map(|shape| {
-                let element = objects.element(held, family, shape);
+                let element = objects.element(held, family, shape, runtime.compact());
                 (element.held.variant, walkers[&key(element)])
             })
             .collect();
@@ -1431,7 +1561,12 @@ pub(super) fn append(
     define_releases(program, runtime, objects, (&held, &walkers));
     let elements: Vec<(Growth, Element<'_>)> = needed
         .iter()
-        .map(|&(growth, family, shape)| (growth, objects.element(&held, family, shape)))
+        .map(|&(growth, family, shape)| {
+            (
+                growth,
+                objects.element(&held, family, shape, runtime.compact()),
+            )
+        })
         .collect();
     let growths = define_growths(program, runtime, &walkers, &elements);
     let mut library = Library {
@@ -1469,14 +1604,15 @@ fn buffer_runtime(
     );
     Runtime {
         claims: objects.claims,
-        block: allocator.map_or(naturals.release, |blocks| blocks.release),
+        block: allocator.map_or(naturals.release, |blocks| blocks.claims.release),
+        size: allocator.map(|blocks| blocks.size),
         allocate,
         extend: allocator.map_or_else(
             || extend_where_appended(program, naturals, needed),
             |blocks| blocks.grow,
         ),
         small: (config.heap.is_requested() && word_bits == 64)
-            .then(|| scalar_workspace(program, allocate)),
+            .then(|| scalar_workspace(program, allocate, allocator.is_some())),
         moving: Mover::of(program, config),
         word_bits,
     }
@@ -1608,12 +1744,12 @@ fn define_growth(
     match (layout.element.form, growth) {
         (ListForm::Slice, Growth::Push) => {
             let id = program.declare(&format!("seq.reserve.{n}"), &[A, W, W], &[A]);
-            define_reserve(program, id, layout, grow);
+            define_reserve(program, id, layout, runtime, grow);
             id
         }
         (ListForm::Slice, Growth::Prepend) => {
             let id = program.declare(&format!("seq.room.{n}"), &[A, W, W, W], &[A]);
-            define_room(program, id, layout, grow);
+            define_room(program, id, layout, runtime, grow);
             id
         }
         (ListForm::Slice, Growth::Extend) => {

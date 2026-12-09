@@ -35,10 +35,6 @@ pub(in crate::ir) enum SizeWord {
 }
 
 impl SizeWord {
-    /// A group slot in a buffer's legacy size word, tagged in a bit that
-    /// neither an aligned heap size nor the cell's bit-zero tag sets.
-    pub(in crate::ir) const BUFFER_TAG: u64 = 2;
-
     /// The size of the block in use whose word 0 is `word`.
     pub(super) fn size(self, b: &mut Builder<'_>, word: ValueId) -> ValueId {
         let Self::Shared { size } = self else {
@@ -951,13 +947,6 @@ pub(super) struct SizeClasses {
     flush: FunctionId,
     /// Where the heap grows, the last block freed too large for a list.
     freed: Option<Freed>,
-    free_buffer: Option<FunctionId>,
-}
-
-#[derive(Clone, Copy, Default)]
-pub(in crate::ir) struct Maintenance {
-    pub sweep: Option<FunctionId>,
-    pub free_buffer: Option<FunctionId>,
 }
 
 impl SizeClasses {
@@ -967,7 +956,7 @@ impl SizeClasses {
         max: u64,
         sizes: SizeWord,
         heap: Heap,
-        maintenance: Maintenance,
+        sweep: Option<FunctionId>,
     ) -> Self {
         let padding = (word - p.globals().len() % word) % word;
         if padding != 0 {
@@ -976,7 +965,7 @@ impl SizeClasses {
         let classes = usize::try_from(SIZE_CLASSES).expect("a few classes");
         let heads = p.global(&vec![0; classes * word]);
         let freed = heap.is_requested().then(|| Freed(p.global(&vec![0; word])));
-        let flush = Self::flushing(p, heads, word, maintenance.sweep);
+        let flush = Self::flushing(p, heads, word, sweep);
         Self {
             heads,
             word,
@@ -984,7 +973,6 @@ impl SizeClasses {
             sizes,
             flush,
             freed,
-            free_buffer: maintenance.free_buffer,
         }
     }
 
@@ -1068,9 +1056,6 @@ impl SizeClasses {
     /// larger is remembered for the search to start at.
     pub(super) fn put(self, b: &mut Builder<'_>, block: ValueId, mapped: Option<Mapped>) {
         let size = b.load(Width::Word, block, Offset::Words(0));
-        if let Some(free) = self.free_buffer {
-            Self::put_buffer(b, block, size, free);
-        }
         let size = self.sizes.size(b, size);
         let class = self.class(b, size);
         b.exit_if(class.kept, |b| {
@@ -1096,15 +1081,6 @@ impl SizeClasses {
             let slot = lt(b, size, smallest);
             b.unless(slot, |b| freed.remember(b, block));
         }
-    }
-
-    fn put_buffer(b: &mut Builder<'_>, block: ValueId, first: ValueId, free: FunctionId) {
-        let tag = number(b, SizeWord::BUFFER_TAG);
-        let buffer = b.binary(Binary::And, first, tag);
-        b.exit_if(buffer, |b| {
-            b.call(free, &[block, first]);
-            b.ret(&[]);
-        });
     }
 
     /// Return a block of exactly `requested` bytes from its size's list,
@@ -1456,19 +1432,19 @@ impl Memory<'_> {
         if count == RunsHeap::run_count(kept.immortal)
             && let Some(runs) = kept.runs
         {
-            return self.claimed_cells(at, size, runs, 0);
+            return self.claimed_cells(at, size, runs, false);
         }
         if count == RunsHeap::buffer_count(kept.immortal)
             && let Some(runs) = kept.buffers
         {
-            return self.claimed_cells(at, size, runs, 1);
+            return self.claimed_cells(at, size, runs, true);
         }
         Some(usize::from(kept.is_claimed(count)))
     }
 
     /// How many cells of the run at `at`, `size` bytes, hold a claim: the
     /// newest run of its size is filled only to where its slot says.
-    fn claimed_cells(&self, at: u64, size: u64, runs: KeptRuns, count_word: u64) -> Option<usize> {
+    fn claimed_cells(&self, at: u64, size: u64, runs: KeptRuns, buffers: bool) -> Option<usize> {
         let word = size64(self.word);
         let cell = self.word(at + 2 * word)?;
         let slots = runs.slots_at?;
@@ -1480,10 +1456,10 @@ impl Memory<'_> {
             Some(filled) => filled?,
             None => at + size,
         };
-        let (mut next, mut claimed) = (at + 4 * word, 0);
-        let immortal = u64::MAX >> (64 - 8 * self.word);
+        let (mut next, mut claimed) = (at + (4 + u64::from(buffers)) * word, 0);
+        let immortal = u64::MAX >> if buffers { 32 } else { 64 - 8 * self.word };
         while cell > 0 && next + cell <= end {
-            let count = self.word(next + count_word * word)?;
+            let count = self.word(next)? & immortal;
             claimed += usize::from(count != 0 && count != immortal);
             next += cell;
         }
