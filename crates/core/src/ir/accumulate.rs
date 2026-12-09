@@ -559,6 +559,7 @@ const fn pure(op: &Op) -> bool {
             | Op::BufferPrepend { .. }
             | Op::BufferExtend { .. }
             | Op::BufferField { .. }
+            | Op::BufferDifference { .. }
             | Op::Binary { .. }
             | Op::Compare { .. }
             | Op::Shift { .. }

@@ -1097,6 +1097,13 @@ impl Split {
                 b.buffer_reserve(BufferSlice::new(o[0], o[1], o[2]), o[3], split)
                     .to_vec()
             }
+            Op::BufferRepeat { operands, shape } => {
+                let split = split(b, shape)?.shape;
+                let operands = source.values(operands);
+                let fields = self.fields(rebuild, b, &operands[1..], shape);
+                let ty = rebuild.object_type(results[0]);
+                vec![b.buffer_repeat(ty, v(operands[0]), &fields, split)]
+            }
             Op::BufferRoom { count, shape } => {
                 let split = split(b, shape)?.shape;
                 vec![b.buffer_room(rebuild.object_type(results[0]), v(count), split)]
@@ -1108,6 +1115,15 @@ impl Split {
             } => {
                 let split = split(b, shape)?.shape;
                 vec![b.buffer_at(BufferPosition::new(v(buffer), v(start)), split)]
+            }
+            Op::BufferDifference { operands, shape } => {
+                let split = split(b, shape)?.shape;
+                let o = rebuild.args(operands);
+                let runs = [
+                    BufferSlice::new(o[0], o[1], o[2]),
+                    BufferSlice::new(o[3], o[4], o[5]),
+                ];
+                vec![b.buffer_difference(runs, split)]
             }
             _ => return None,
         })

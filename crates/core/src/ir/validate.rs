@@ -321,7 +321,9 @@ impl References<'_> {
             | Op::BufferMove { operands, shape }
             | Op::BufferPrepend { operands, shape }
             | Op::BufferExtend { operands, shape }
-            | Op::BufferReserve { operands, shape } => {
+            | Op::BufferReserve { operands, shape }
+            | Op::BufferDifference { operands, shape }
+            | Op::BufferRepeat { operands, shape } => {
                 reference(&p.shapes, shape, "shape")?;
                 self.values(operands)?;
             }
@@ -690,6 +692,32 @@ impl Checker<'_> {
                 self.require_object(buffer, Class::is_buffer)?;
                 self.length(start)?;
                 self.results(results, &[Class::Address])?;
+            }
+            Op::BufferRepeat { operands, shape } => {
+                let operands = self.program.values(operands);
+                let Some((&count, fields)) = operands.split_first() else {
+                    return Err("a repeat names a count".into());
+                };
+                self.length(count)?;
+                self.shaped(fields, shape)?;
+                if fields
+                    .iter()
+                    .any(|&field| super::ownership::managed(self.program.class(field)))
+                {
+                    return Err("a repeated element holds only scalars".into());
+                }
+                self.object(results, Class::is_buffer)?;
+            }
+            Op::BufferDifference { operands, .. } => {
+                let operands = self.program.values(operands);
+                let Ok(both) = <[ValueId; 6]>::try_from(operands) else {
+                    return Err("a difference names two sequences".into());
+                };
+                let buffer = self.sequence([both[0], both[1], both[2]])?;
+                if self.sequence([both[3], both[4], both[5]])? != buffer {
+                    return Err("two sequences compared are of different types".into());
+                }
+                self.results(results, &[Class::Word])?;
             }
             Op::Keep { value } => {
                 if self.read(value)?.is_frame() {

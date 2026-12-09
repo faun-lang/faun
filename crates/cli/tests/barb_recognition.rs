@@ -808,3 +808,85 @@ fn calls_never_reached_pass_nothing() {
         assert_eq!(barb::test_support::unheld_call(&optimized, &target), None);
     }
 }
+
+/// Each walk's name, equations, the two lists it is called with, and
+/// whether it passes over their common prefix.
+const WALKS: [(&str, &str, &str, bool); 4] = [
+    (
+        "order",
+        r"
+        walk : (List(U8), List(U8)) -> Order
+        walk([], []) -> Eq
+        walk([], [_, *]) -> Lt
+        walk([_, *], []) -> Gt
+        walk([a, *left], [b, *right]) -> after(a.cmp(b), left, right)
+
+        after : (Order, List(U8), List(U8)) -> Order
+        after(Eq, left, right) -> walk(left, right)
+        after(decided, _, _) -> decided
+        ",
+        "input.stdin.take(3), input.stdin.drop(3)",
+        true,
+    ),
+    (
+        "equal",
+        r"
+        walk : (List(U8), List(U8)) -> Bool
+        walk([], []) -> True
+        walk([x, *left], [y, *right]) if x == y then walk(left, right)
+        walk(_, _) -> False
+        ",
+        "input.stdin.take(3), input.stdin.drop(3)",
+        true,
+    ),
+    (
+        "counted",
+        r"
+        walk : (List(U8), List(U8)) -> Nat
+        walk([x, *left], [y, *right]) if x == y then 1 + walk(left, right)
+        walk(_, _) -> 0
+        ",
+        "input.stdin.take(3), input.stdin.drop(3)",
+        false,
+    ),
+    (
+        "unequal",
+        r"
+        walk : (List(U8), List(U8)) -> Nat
+        walk([x, *left], [y, *right]) if x != y then walk(left, right)
+        walk(_, _) -> 0
+        ",
+        "input.stdin.take(3), input.stdin.drop(3)",
+        false,
+    ),
+];
+
+/// A function of two sequences passes over their common first elements
+/// only where equal first elements lead to the call on both rests and
+/// nothing else.
+#[test]
+fn recognizes_walks_past_common_prefixes() {
+    for (name, source, lists, recognized) in WALKS {
+        let package = Package::new(
+            &format!("prefix-{name}"),
+            &format!(
+                r#"
+            {source}
+            app : {{stdin: List(U8), *}} -> Str
+            app(input) -> "${{walk({lists})}}"
+
+            main!(host) -> host.run_stdin!(app)
+            "#
+            ),
+        );
+        let optimized = optimize_package(&package);
+        let (program, facts) = (optimized.program(), optimized.facts());
+        let walks: Vec<_> = program
+            .function_ids()
+            .filter(|&id| program.name(program.function(id).name).starts_with("walk"))
+            .map(|id| facts.skips_common_prefix(id))
+            .collect();
+        assert!(!walks.is_empty(), "{name}: walk is called");
+        assert!(walks.iter().all(|&walk| walk == recognized), "{name}");
+    }
+}

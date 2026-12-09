@@ -114,6 +114,17 @@ impl rewrite::Pass for Simplify {
         {
             return true;
         }
+        // No pair differs where one sequence is empty.
+        if let Op::BufferDifference { operands, .. } = op
+            && [2, 5].into_iter().any(|at| {
+                let len = rebuild.source().values(operands)[at];
+                b.constant_value(rebuild.value(len)) == Some(0)
+            })
+        {
+            self.folded[results[0].index()] = Some(0);
+            rebuild.stands_for(results[0], b.constant(Class::Word, 0));
+            return true;
+        }
         if let Op::Select {
             condition,
             then,

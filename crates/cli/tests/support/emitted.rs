@@ -84,6 +84,14 @@ impl Emitted {
             .any(|function| function.name() == name)
     }
 
+    /// Lines containing `pattern`, in every function.
+    pub(crate) fn count(&self, pattern: &str) -> usize {
+        self.functions
+            .iter()
+            .map(|function| function.count(pattern))
+            .sum()
+    }
+
     /// The one function named `name`.
     ///
     /// # Panics
