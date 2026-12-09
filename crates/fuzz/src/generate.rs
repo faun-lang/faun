@@ -12,6 +12,7 @@ mod digest;
 mod forests;
 mod helpers;
 mod numbers;
+mod recursive_map;
 mod steps;
 mod texts;
 
@@ -32,6 +33,10 @@ pub(crate) fn generate(seed: u64) -> Program {
     let mut forest = Rng::new(seed ^ 0x464f_5245_5354);
     if forest.chance(8) {
         return forests::generate(&mut forest);
+    }
+    let mut map = Rng::new(seed ^ 0x004d_4150_5452_4545);
+    if map.chance(8) {
+        return recursive_map::generate(&mut map);
     }
     let mut rng = Rng::new(seed);
     let profile = if rng.chance(12) {
