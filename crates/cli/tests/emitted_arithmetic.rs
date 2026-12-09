@@ -127,6 +127,55 @@ fn summed() -> Emitted {
     )
 }
 
+const BYTE_SUM: &str = "
+    total : (List(Nat), Nat) -> Nat
+    total([], sum) -> sum
+    total([term, *rest], sum) -> total(rest, sum + term.xor(7))
+
+    app : {stdin: List(U8), *} -> Str
+    app(input) -> (
+      terms = input.stdin.map(.to_nat())
+      total(terms, 0).to_str()
+    )
+    main!(host) -> host.run_stdin!(app)
+";
+
+#[test]
+fn bounded_terms_over_a_list_are_added_as_machine_numbers() {
+    let emitted = Emitted::of(Stage::Target, BYTE_SUM);
+    assert_eq!(emitted.count("call nat.add("), 0);
+    let package = support::Package::new("bounded-list-sum", BYTE_SUM);
+    let input = [0, 1, 127, 255];
+    let reference = support::run_file(&package.entry(), &input);
+    assert_eq!(reference.written, "381\n");
+    for target in ["x86_64-linux", "wasm32-wasi"] {
+        let ran = support::faun(&["run", "--target", target], &package.entry(), &[], &input);
+        assert_eq!(ran.status, Some(0), "{target}: {}", ran.stderr);
+        assert_eq!(ran.stdout, reference.written, "{target}");
+    }
+}
+
+#[test]
+fn list_sum_with_an_unbounded_initial_value_keeps_exact_addition() {
+    let source = BYTE_SUM.replace(
+        "total(terms, 0).to_str()",
+        "start = Nat.from_utf8(input.stdin).ok_or(0)\n      total(terms, start).to_str()",
+    );
+    let emitted = Emitted::of(Stage::Target, &source);
+    let main = emitted.function("main!");
+    assert!(main.count_in_loops("call nat.add(") > 0, "{main:?}");
+    let package = support::Package::new("unbounded-list-sum", &source);
+    let input = b"18446744073709551616";
+    let reference = support::run_file(&package.entry(), input);
+    let expected = input
+        .iter()
+        .fold(1u128 << 64, |sum, byte| sum + u128::from(byte ^ 7));
+    assert_eq!(reference.written, format!("{expected}\n"));
+    let ran = support::faun(&["run"], &package.entry(), &[], input);
+    assert_eq!(ran.status, Some(0), "{}", ran.stderr);
+    assert_eq!(ran.stdout, reference.written);
+}
+
 /// The sum consumes both naturals, and neither needs releasing where both
 /// are small: each release is in the branch the sum takes where one is not,
 /// and tests no tag where both are small. The claim taken on the number

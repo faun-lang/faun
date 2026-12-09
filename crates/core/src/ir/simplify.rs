@@ -2,6 +2,7 @@
 
 mod division;
 mod equality;
+mod float_order;
 mod float_sign;
 mod guarded;
 mod prepend;
@@ -138,6 +139,17 @@ impl rewrite::Pass for Simplify {
             return true;
         }
         if self.exact_difference(rebuild, b, op, results) {
+            return true;
+        }
+        if self.immediate_bits.is_some_and(|bits| bits >= 32)
+            && let Op::Compare {
+                relation,
+                left,
+                right,
+            } = op
+            && let Some(replacement) = self.wrote.float_order(rebuild, b, relation, [left, right])
+        {
+            rebuild.stands_for(results[0], replacement);
             return true;
         }
         if let Op::Compare { .. } = op
