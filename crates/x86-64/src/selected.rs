@@ -85,6 +85,12 @@ impl Machine for X86<'_> {
     const INDEX_DISPLACEMENT: bool = true;
     const SCALED_ADD: Option<Extra> = Some(Extra::ScaledAdd);
 
+    fn drafted(selector: &mut Selector<'_, Self>) {
+        selector
+            .draft
+            .schedule_byte_sums(Extra::ScaledAdd, &selector.preheaders);
+    }
+
     fn external(
         selector: &mut Selector<'_, Self>,
         block: BlockId,
@@ -620,8 +626,8 @@ mod tests {
             let data = program.intern(&[7, 5]);
             program.define(main, |b, _| {
                 let address = b.address_of(data);
-                let base = b.load(Width::Byte, address, Offset::Bytes(0));
-                let index = b.load(Width::Byte, address, Offset::Bytes(1));
+                let base = b.load_as(Width::Byte, address, Offset::Bytes(0), Class::fixed(8));
+                let index = b.load_as(Width::Byte, address, Offset::Bytes(1), Class::fixed(8));
                 let small = Class::fixed(16);
                 let scaled = b.shift(small, faun_core::ir::Direction::Up, index, 2);
                 let sum = b.binary_at(small, Binary::Add, base, scaled);
@@ -648,6 +654,83 @@ mod tests {
                 usize::from(shared)
             );
         }
+    }
+
+    #[test]
+    fn a_sum_releases_two_bytes_before_later_loads() {
+        for shared in [false, true] {
+            let program = narrow_sums_in_loop(shared);
+            let selected = select(&program, &NoSystem).unwrap();
+            let block = selected
+                .blocks
+                .iter()
+                .find(|block| {
+                    selected.order[block.instructions.range()]
+                        .iter()
+                        .filter(|&&id| selected.instructions[id].opcode == Opcode::Load)
+                        .count()
+                        == 4
+                })
+                .unwrap();
+            let operations = &selected.order[block.instructions.range()];
+            let first_sum = operations
+                .iter()
+                .position(|&id| {
+                    let inst = selected.instructions[id];
+                    inst.opcode == Opcode::Add && inst.immediate == Immediate::Bits(10)
+                })
+                .unwrap();
+            let third_load = operations
+                .iter()
+                .enumerate()
+                .filter(|&(_, &id)| selected.instructions[id].opcode == Opcode::Load)
+                .nth(2)
+                .unwrap()
+                .0;
+            assert_eq!(first_sum < third_load, !shared);
+        }
+    }
+
+    fn narrow_sums_in_loop(shared: bool) -> Program {
+        let (mut program, main) = Program::new("main");
+        let data = program.intern(&[1, 2, 3, 4]);
+        program.define(main, |b, _| {
+            let zero = b.constant(Class::Word, 0);
+            let one = b.constant(Class::Word, 1);
+            let bound = b.constant(Class::Word, 100);
+            let address = b.address_of(data);
+            let result = b.loop_(&[zero, zero], &[Class::Word; 2], |b, args| {
+                let again = b.compare(faun_core::ir::Relation::Less, args[0], bound);
+                let sum = b.if_(
+                    again,
+                    &[Class::Word],
+                    |b| {
+                        let sum = read_byte_sum(b, address, shared);
+                        b.yield_(&[sum]);
+                    },
+                    |b| b.break_(args),
+                )[0];
+                let next = b.binary(Binary::Add, args[0], one);
+                b.continue_(&[next, sum]);
+            });
+            b.ret(&[result[1]]);
+        });
+        program
+    }
+
+    fn read_byte_sum(b: &mut faun_core::ir::Builder, address: ValueId, shared: bool) -> ValueId {
+        let bytes = [0, 1, 2, 3].map(|at| b.load(Width::Byte, address, Offset::Bytes(at)));
+        let pair = Class::fixed(10);
+        let first = b.binary_at(pair, Binary::Add, bytes[0], bytes[1]);
+        let last = b.binary_at(pair, Binary::Add, bytes[2], bytes[3]);
+        let class = Class::fixed(12);
+        let sum = b.binary_at(class, Binary::Add, first, last);
+        let sum = if shared {
+            b.binary_at(class, Binary::Add, sum, bytes[0])
+        } else {
+            sum
+        };
+        b.convert(Class::Word, sum)
     }
 
     #[test]
