@@ -2173,3 +2173,52 @@ fn frees_families_alike_but_for_a_case_holding_nothing() {
         }
     }
 }
+
+fn append_to_target_length(b: &mut Builder<'_>, args: &[ValueId]) {
+    let element = b.shape(&[Class::Word]);
+    let [zero, one, seven] = [0, 1, 7].map(|n| b.constant(Class::Word, n));
+    let empty = b.buffer_empty(BUFFERS, element);
+    let [buffer, start] = b.buffer_append(BufferSlice::new(empty, zero, zero), element, &[seven]);
+    let last = b.loop_(&[buffer, start, one], &[Class::Word], |b, state| {
+        let sequence = BufferSlice::new(state[0], state[1], state[2]);
+        let masked = b.binary(Binary::Xor, sequence.len, args[1]);
+        let done = b.compare(Relation::Equal, masked, args[0]);
+        b.exit_if(done, |b| {
+            let end = b.binary(Binary::Add, sequence.start, sequence.len);
+            let at = b.binary(Binary::Sub, end, one);
+            let last = b.buffer_field(Class::Word, element, [sequence.buffer, at].into(), 0);
+            b.break_(&[last]);
+        });
+        let [buffer, start] = b.buffer_append(sequence, element, &[sequence.len]);
+        let length = b.binary(Binary::Add, sequence.len, one);
+        b.continue_(&[buffer, start, length]);
+    });
+    b.ret(&last);
+}
+
+#[test]
+fn append_loops_keep_the_block_end_across_iterations() {
+    let (mut source, main) = test_support::program_with_params(
+        "main",
+        &[("target", Class::Word), ("mask", Class::Word)],
+    );
+    source.define(main, append_to_target_length);
+    let config = Config {
+        heap: Heap::Requested { first_bytes: 65536 },
+        size_classes: true,
+        ..fixed_heap(64, 8192)
+    };
+    let legalized = legalize(&source, config).unwrap();
+    let evaluation = run(
+        &legalized,
+        main,
+        &[300u16.into(), 0u8.into()],
+        config.word_bits,
+    );
+    assert_eq!(evaluation.returned().unwrap(), &[299u16.into()]);
+    if data_layout::grouped_buffers(config) {
+        let calls = evaluation.counts.calls_to(&legalized, "buffer.size");
+        assert!(calls < 30, "{calls} calls to ask a buffer's size");
+    }
+    assert_eq!(natural::live_objects(&legalized, &evaluation), Some(0));
+}

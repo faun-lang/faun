@@ -12,7 +12,7 @@
 //! is one of those.
 
 mod rewrite;
-use rewrite::Pass;
+use rewrite::{AppendBounds, Pass};
 
 use std::{
     cell::{Cell, RefCell},
@@ -213,6 +213,7 @@ fn prepare_pass<'a>(
         divisors,
         values: vec![Cell::new(None); source.values_count()],
         reserved,
+        append_bounds: AppendBounds::default(),
     })
 }
 

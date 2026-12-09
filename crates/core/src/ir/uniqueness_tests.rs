@@ -1,6 +1,6 @@
 use super::*;
 use crate::ir::test_support::{self, BUFFERS};
-use crate::ir::{BufferPosition, BufferSlice, Offset, Width, validate};
+use crate::ir::{BufferPosition, BufferSlice, Offset, Relation, Width, validate};
 
 #[derive(Clone, Copy, Debug)]
 enum Replacement {
@@ -111,5 +111,36 @@ fn keeps_fields_only_in_the_unmodified_destination() {
             expected,
             "{case:?}"
         );
+    }
+}
+
+#[test]
+fn appending_loops_can_carry_bounds_only_for_their_own_buffer() {
+    for substitute in [false, true] {
+        let (mut program, main) = test_support::program("main");
+        program.define(main, |b, _| {
+            let shape = b.shape(&[Class::Word]);
+            let [zero, one, three] = [0, 1, 3].map(|n| b.constant(Class::Word, n));
+            let empty = b.buffer_empty(BUFFERS, shape);
+            let answer = b.loop_(&[empty, zero, zero], &[Class::Word], |b, state| {
+                let done = b.compare(Relation::Equal, state[2], three);
+                b.exit_if(done, |b| b.break_(&[state[2]]));
+                let sequence = BufferSlice::new(state[0], state[1], state[2]);
+                let [grown, front] = b.buffer_append(sequence, shape, &[state[2]]);
+                let [buffer, start] = if substitute {
+                    b.keep(grown);
+                    let fresh = b.buffer_empty(BUFFERS, shape);
+                    b.buffer_push(BufferSlice::new(fresh, zero, zero), shape, &[one])
+                } else {
+                    [grown, front]
+                };
+                let length = b.binary(Binary::Add, state[2], one);
+                b.continue_(&[buffer, start, length]);
+            });
+            b.ret(&answer);
+        });
+        validate(&program).unwrap();
+        let unique = unique(&program, &ownership::owned_parameters(&program), &|_| true);
+        assert_eq!(!unique.append_loops.is_empty(), !substitute);
     }
 }
