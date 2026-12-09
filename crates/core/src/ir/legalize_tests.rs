@@ -1717,23 +1717,25 @@ fn reads_and_frees_cells_whatever_their_header() {
 /// and `Leaf(Nat)` or `Pair(Named, Named)`. Both leaves have tag 0.
 #[derive(Clone, Copy)]
 struct TwoTypes {
+    ty: TypeId,
     number: ShapeId,
     leaf: ShapeId,
     node: ShapeId,
 }
 
 impl TwoTypes {
-    fn of(b: &mut Builder<'_>) -> Self {
+    fn of(b: &mut Builder<'_>, ty: TypeId) -> Self {
         Self {
+            ty,
             number: b.shape(&[Class::Word]),
             leaf: b.shape(&[Class::Natural]),
-            node: b.shape(&[Class::Cell(CELLS), Class::Cell(CELLS)]),
+            node: b.shape(&[Class::Cell(ty), Class::Cell(ty)]),
         }
     }
 
     fn number(self, b: &mut Builder<'_>) -> ValueId {
         let three = b.constant(Class::Word, 3);
-        b.cell(CELLS, 0, self.number, &[three])
+        b.cell(self.ty, 0, self.number, &[three])
     }
 
     /// A leaf holding a natural too large to be an immediate.
@@ -1744,7 +1746,7 @@ impl TwoTypes {
     fn leaf_tagged(self, b: &mut Builder<'_>, tag: u32) -> ValueId {
         let max = b.constant(Class::Natural, u64::MAX);
         let large = b.binary(Binary::Add, max, max);
-        b.cell(CELLS, tag, self.leaf, &[large])
+        b.cell(self.ty, tag, self.leaf, &[large])
     }
 }
 
@@ -1752,16 +1754,17 @@ impl TwoTypes {
 fn define_two_type_tree(
     source: &mut Program,
     name: &str,
+    ty: TypeId,
     leaf: fn(TwoTypes, &mut Builder<'_>) -> ValueId,
 ) -> FunctionId {
-    let tree = source.declare(name, &[Class::Word], &[Class::Cell(CELLS)]);
+    let tree = source.declare(name, &[Class::Word], &[Class::Cell(ty)]);
     source.define(tree, |b, args| {
-        let types = TwoTypes::of(b);
+        let types = TwoTypes::of(b, ty);
         let zero = b.constant(Class::Word, 0);
         let done = b.compare(Relation::Equal, args[0], zero);
         let built = b.if_(
             done,
-            &[Class::Cell(CELLS)],
+            &[Class::Cell(ty)],
             |b| {
                 let leaf = leaf(types, b);
                 b.yield_(&[leaf]);
@@ -1771,7 +1774,7 @@ fn define_two_type_tree(
                 let less = b.binary(Binary::Sub, args[0], one);
                 let left = b.call_one(tree, &[less]);
                 let right = b.call_one(tree, &[less]);
-                let node = b.cell(CELLS, 1, types.node, &[left, right]);
+                let node = b.cell(ty, 1, types.node, &[left, right]);
                 b.yield_(&[node]);
             },
         )[0];
@@ -1781,10 +1784,10 @@ fn define_two_type_tree(
 }
 
 /// `name(tree)`: how many leaves a tree of [`TwoTypes`] has.
-fn define_leaf_count(source: &mut Program, name: &str) -> FunctionId {
-    let count = source.declare(name, &[Class::Cell(CELLS)], &[Class::Word]);
+fn define_leaf_count(source: &mut Program, name: &str, ty: TypeId) -> FunctionId {
+    let count = source.declare(name, &[Class::Cell(ty)], &[Class::Word]);
     source.define(count, |b, args| {
-        let types = TwoTypes::of(b);
+        let types = TwoTypes::of(b, ty);
         let tag = b.cell_tag(args[0]);
         let zero = b.constant(Class::Word, 0);
         let leaf = b.compare(Relation::Equal, tag, zero);
@@ -1796,8 +1799,8 @@ fn define_leaf_count(source: &mut Program, name: &str) -> FunctionId {
                 b.yield_(&[one]);
             },
             |b| {
-                let left = b.cell_field(Class::Cell(CELLS), types.node, args[0], 0);
-                let right = b.cell_field(Class::Cell(CELLS), types.node, args[0], 1);
+                let left = b.cell_field(Class::Cell(ty), types.node, args[0], 0);
+                let right = b.cell_field(Class::Cell(ty), types.node, args[0], 1);
                 let left = b.call_one(count, &[left]);
                 let right = b.call_one(count, &[right]);
                 let total = b.binary(Binary::Add, left, right);
@@ -1830,10 +1833,11 @@ fn releasing_configs() -> impl Iterator<Item = Config> {
 #[test]
 fn frees_shared_trees_of_two_types_alike_in_shape() {
     let (mut source, main) = test_support::program_with_params("main", &[("depth", Class::Word)]);
-    let expr = define_two_type_tree(&mut source, "expr", TwoTypes::number);
-    let named = define_two_type_tree(&mut source, "named", TwoTypes::leaf);
-    let count_expr = define_leaf_count(&mut source, "count_expr");
-    let count_named = define_leaf_count(&mut source, "count_named");
+    let named_type = source.declare_type("Named", Holds::Cells);
+    let expr = define_two_type_tree(&mut source, "expr", CELLS, TwoTypes::number);
+    let named = define_two_type_tree(&mut source, "named", named_type, TwoTypes::leaf);
+    let count_expr = define_leaf_count(&mut source, "count_expr", CELLS);
+    let count_named = define_leaf_count(&mut source, "count_named", named_type);
     source.define(main, |b, args| {
         let expr = b.call_one(expr, &[args[0]]);
         let named = b.call_one(named, &[args[0]]);
@@ -1868,7 +1872,7 @@ fn frees_shared_trees_of_two_types_alike_in_shape() {
 fn frees_cells_whose_tag_is_built_of_two_shapes() {
     let (mut source, main) = test_support::program_with_params("main", &[("number", Class::Word)]);
     source.define(main, |b, args| {
-        let types = TwoTypes::of(b);
+        let types = TwoTypes::of(b, CELLS);
         let either = b.if_(
             args[0],
             &[Class::Cell(CELLS)],
@@ -1894,13 +1898,13 @@ fn frees_cells_whose_tag_is_built_of_two_shapes() {
     }
 }
 
-/// Trees of both types held in one list are one family, given up by the
-/// list as their variants say.
+/// Trees with leaves of two shapes held in one list are one family, given
+/// up by the list as their variants say.
 #[test]
 fn frees_cells_a_buffer_holds() {
     let (mut source, main) = test_support::program_with_params("main", &[("depth", Class::Word)]);
-    let expr = define_two_type_tree(&mut source, "expr", TwoTypes::number);
-    let named = define_two_type_tree(&mut source, "named", TwoTypes::leaf);
+    let expr = define_two_type_tree(&mut source, "expr", CELLS, TwoTypes::number);
+    let named = define_two_type_tree(&mut source, "named", CELLS, TwoTypes::leaf);
     source.define(main, |b, args| {
         let element = b.shape(&[Class::Cell(CELLS)]);
         let expr = b.call_one(expr, &[args[0]]);
@@ -1942,17 +1946,19 @@ fn routines(legalized: &Program, prefix: &str) -> usize {
 #[test]
 fn frees_lists_of_two_types_each_by_its_own_routine() {
     let (mut source, main) = test_support::program_with_params("main", &[("depth", Class::Word)]);
-    let expr = define_two_type_tree(&mut source, "expr", TwoTypes::number);
-    let named = define_two_type_tree(&mut source, "named", TwoTypes::leaf);
+    let named_type = source.declare_type("Named", Holds::Cells);
+    let named_list = source.declare_type("List(Named)", Holds::Elements);
+    let expr = define_two_type_tree(&mut source, "expr", CELLS, TwoTypes::number);
+    let named = define_two_type_tree(&mut source, "named", named_type, TwoTypes::leaf);
     source.define(main, |b, args| {
-        let element = b.shape(&[Class::Cell(CELLS)]);
         let zero = b.constant(Class::Word, 0);
         let mut tags = zero;
-        for tree in [expr, named] {
+        for (tree, ty, list) in [(expr, CELLS, BUFFERS), (named, named_type, named_list)] {
+            let element = b.shape(&[Class::Cell(ty)]);
             let tree = b.call_one(tree, &[args[0]]);
-            let empty = b.buffer_empty(BUFFERS, element);
+            let empty = b.buffer_empty(list, element);
             let list = b.buffer_push(BufferSlice::new(empty, zero, zero), element, &[tree]);
-            let first = b.buffer_field(Class::Cell(CELLS), element, BufferPosition::from(list), 0);
+            let first = b.buffer_field(Class::Cell(ty), element, BufferPosition::from(list), 0);
             let tag = b.cell_tag(first);
             tags = b.binary(Binary::Add, tags, tag);
         }
@@ -2096,12 +2102,12 @@ fn frees_families_alike_but_for_a_case_holding_nothing() {
     let (mut source, main) = test_support::program_with_params("main", &[("number", Class::Word)]);
     let leaf = source.declare("leaf", &[], &[Class::Cell(CELLS)]);
     source.define(leaf, |b, _| {
-        let cell = TwoTypes::of(b).leaf_tagged(b, 1);
+        let cell = TwoTypes::of(b, CELLS).leaf_tagged(b, 1);
         b.ret(&[cell]);
     });
     let either = source.declare("either", &[Class::Word], &[Class::Cell(CELLS)]);
     source.define(either, |b, args| {
-        let types = TwoTypes::of(b);
+        let types = TwoTypes::of(b, CELLS);
         let either = b.if_(
             args[0],
             &[Class::Cell(CELLS)],

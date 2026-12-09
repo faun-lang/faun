@@ -80,3 +80,40 @@ fn slot_holding_one_type_has_that_type() {
     let types = types(&tokens("Name(\"cd\")", false));
     assert!(types.iter().all(|name| !name.contains("left")), "{types:?}");
 }
+
+/// `A1` and `B1` are laid out alike and hold cells of two types at one
+/// leaf, so what that leaf holds is of a family of both. A cell read from
+/// it has each type's tags, and is found where its own type's cells lie.
+#[test]
+fn cell_read_from_a_leaf_holding_two_types_is_read_as_its_own() {
+    let package = Package::new(
+        "two-types-at-a-leaf",
+        r#"
+        T0 : [A0({a: Str, b: Nat}, List(U32)), B0(Result(Str, [Bad, Worse(Nat)])), D0(T0, Nat, T0)].(
+          to_str : T0 -> Str
+        )
+
+        T1 : [A1(U32, T0), B1(U32, T1), D1(Str)].(
+          to_str : T1 -> Str
+        )
+
+        main!(host) -> (
+          n = host.args.len() + 5
+          none = A0({a: "", b: 0}, List.repeat(U32.wrap(0), 0))
+          built = List.range(n).fold(none, |_, _| D0(none, 0, none))
+          host.println!("${built}")
+          one = List.range(1).fold(A1(U32.wrap(0), none), |_, _| B1(U32.wrap(0), A1(U32.wrap(0), none)))
+          last = List.range(n).fold(B1(U32.wrap(0), one), |each, _| each is (
+            B1(_, rest) then rest
+            other then other
+          ))
+          host.println!("${last}")
+          host.exit!(0)
+        )
+        "#,
+    );
+    let Ran { status, stdout, .. } = faun(&["run"], &package.entry(), &[], b"");
+    let expected = "A1(0, A0({a: \"\", b: 0}, []))";
+    assert_eq!(status, Some(0), "{stdout}");
+    assert_eq!(stdout.lines().last(), Some(expected));
+}
