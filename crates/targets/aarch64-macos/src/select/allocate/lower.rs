@@ -37,6 +37,9 @@ const SYS_OPENAT: u64 = 463;
 const SYS_SELECT: u64 = 93;
 const SYS_KEVENT: u64 = 363;
 const SYS_FSTAT64: u64 = 339;
+/// Darwin's `struct stat64`, and where in it the size is.
+const STAT64_BYTES: i64 = 144;
+const STAT64_SIZE: i64 = 96;
 /// What `write_pieces!` is bound to in the selector's table of system calls.
 const SYS_WRITEV: u64 = 121;
 /// A `struct kevent` is 32 bytes.
@@ -1223,12 +1226,15 @@ impl<'a> Lowering<'a> {
                 self.syscall_with_errno(SYS_KEVENT);
             }
             (Opcode::Target(Extra::PollerWait), _) => self.poller_wait(),
-            (Opcode::Target(Extra::FileStatus), _) => {
-                // `fstat64` returns zero where it filled the buffer, and a
-                // filling routine returns how many bytes it filled: as many
-                // as it was given room for.
-                self.asm.mov(Reg::x(3), Reg::x(2));
+            (Opcode::Target(Extra::FileSize), _) => {
+                // `fstat64` fills a `struct stat64` on the stack, and the
+                // routine returns the size it holds, or `-errno`.
+                self.asm
+                    .add_imm(Reg::SP, Reg::SP, -STAT64_BYTES, RegisterWidth::Word);
+                self.asm.mov(Reg::x(1), Reg::SP);
                 self.syscall_with_errno(SYS_FSTAT64);
+                self.asm
+                    .load(MemWidth::B64, Reg::x(3), Reg::SP, STAT64_SIZE);
                 self.asm.compare_imm(Reg::x(0), 0, RegisterWidth::Word);
                 self.asm.push(Inst::Select {
                     dst: Reg::x(0),
@@ -1238,6 +1244,8 @@ impl<'a> Lowering<'a> {
                     op: SelectOp::Copy,
                     width: RegisterWidth::Word,
                 });
+                self.asm
+                    .add_imm(Reg::SP, Reg::SP, STAT64_BYTES, RegisterWidth::Word);
             }
             (Opcode::Exit, _) => self.syscall(SYS_EXIT),
             (Opcode::Clock, _) => self.clock_named(),

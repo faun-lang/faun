@@ -14,15 +14,8 @@ Handle : [Handle(U32)].(
   read! : (Handle, List(U8), Nat) => (List(U8), Nat)
   write! : (Handle, List(U8)) => Nat
   write_pieces! : (Handle, List(List(U8))) => Nat
-  status! : (Handle, Nat) => (List(U8), Nat)
+  size! : Handle => Nat
   close! : Handle => Nat
-
-  # How many bytes the file holds, as WASI's `filestat` says, or the error.
-  size! : Handle => Result(Nat, Nat)
-  size!(handle) -> (
-    (status, answer) = handle.status!(filestat_bytes)
-    sized(status, answer)
-  )
 )
 
 # One of the streams a program starts with, which it never closes.
@@ -30,27 +23,9 @@ Stream : [Stream(U32)].(
   read! : (Stream, List(U8), Nat) => (List(U8), Nat)
   write! : (Stream, List(U8)) => Nat
   write_pieces! : (Stream, List(List(U8))) => Nat
-  status! : (Stream, Nat) => (List(U8), Nat)
-
-  size! : Stream => Result(Nat, Nat)
-  size!(stream) -> (
-    (status, answer) = stream.status!(filestat_bytes)
-    sized(status, answer)
-  )
+  size! : Stream => Nat
 )
 
-# WASI's `filestat`, and the size it holds, a 64-bit number at byte 32. The
-# target needs seven bytes more room than it fills, to fill eight aligned
-# bytes.
-filestat_bytes : Nat
-filestat_bytes = 71
-
-sized : (List(U8), Nat) -> Result(Nat, Nat)
-sized(status, answer) -> outcome(answer).map_ok(|_| filestat_size(status))
-
-filestat_size : List(U8) -> Nat
-filestat_size(status) -> [7, 6, 5, 4, 3, 2, 1, 0].fold(0, |size, k| size * 256 + status.get(32 + k).ok_or(0).to_nat())
-expect filestat_size(List.repeat(0, 32).concat([1, 2, 0, 0, 0, 0, 0, 0])) == 513
 
 input : Stream
 input = Stream(0)

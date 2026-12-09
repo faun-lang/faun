@@ -20,9 +20,9 @@ Handle : [Handle(U16)].(
   write_pieces! : (Handle, List(List(U8))) => Nat
   write_pieces!(handle, pieces) -> pieces_written!(handle, pieces, 0)
 
-  # sim65 says nothing of a file's size.
-  size! : Handle => Result(Nat, Nat)
-  size!(_) -> Err(1)
+  # sim65 says nothing of a file's size: error one.
+  size! : Handle => Nat
+  size!(_) -> 65535
 )
 
 # One of the streams a program starts with, which it never closes.
@@ -33,8 +33,8 @@ Stream : [Stream(U16)].(
   write_pieces! : (Stream, List(List(U8))) => Nat
   write_pieces!(stream, pieces) -> pieces_written!(stream, pieces, 0)
 
-  size! : Stream => Result(Nat, Nat)
-  size!(_) -> Err(1)
+  size! : Stream => Nat
+  size!(_) -> 65535
 )
 
 input : Stream

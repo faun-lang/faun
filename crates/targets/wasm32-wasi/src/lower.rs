@@ -40,7 +40,9 @@ const EVENT_BYTES: u32 = 32;
 const SLEEP_SCRATCH: u32 = SUBSCRIPTION_BYTES + EVENT_BYTES + 8;
 const SUBSCRIPTION_CLOCK_ABSTIME: i32 = 1;
 const IOVEC_LEN: u32 = 8;
-const FILESTAT_BYTES: i32 = 64;
+const FILESTAT_BYTES: u32 = 64;
+const FILESTAT_SIZE: i32 = 32;
+const LARGEST_SIZE: i64 = 2_147_479_552;
 
 const UNREACHABLE: u8 = 0x00;
 const BLOCK: u8 = 0x02;
@@ -84,6 +86,7 @@ const I32_ROTL: u8 = 0x77;
 const I64_EXTEND_I32_U: u8 = 0xAD;
 const I32_EQZ: u8 = 0x45;
 const I64_CONST: u8 = 0x42;
+const I64_LT_U: u8 = 0x54;
 const F64_CONST: u8 = 0x44;
 const I64_NE: u8 = 0x52;
 const I32_WRAP_I64: u8 = 0xA7;
@@ -199,7 +202,7 @@ pub(crate) enum Performed {
     Write,
     WritePieces,
     Read,
-    Status,
+    Size,
     Open,
     Close,
     Random,
@@ -218,7 +221,7 @@ impl Performed {
             "write!" => Self::Write,
             "write_pieces!" => Self::WritePieces,
             "read!" => Self::Read,
-            "status!" => Self::Status,
+            "size!" => Self::Size,
             "open!" => Self::Open,
             "close!" => Self::Close,
             "random!" => Self::Random,
@@ -262,6 +265,13 @@ pub(crate) fn lower(program: &Program) -> Code {
         at
     });
 
+    // WASI writes a `filestat` only eight-byte aligned.
+    let filestat_scratch = plan.required_imports.contains(&"fd_filestat_get").then(|| {
+        let at = data_start.next_multiple_of(8);
+        data_start = at + FILESTAT_BYTES;
+        at
+    });
+
     let arguments = plan.required_imports.contains(&"args_get").then(|| {
         let at = data_start.next_multiple_of(4);
         data_start = at + 4;
@@ -278,6 +288,7 @@ pub(crate) fn lower(program: &Program) -> Code {
         stack: None,
         iovecs: vec![None; plan.iovec_count],
         sleep_scratch,
+        filestat_scratch,
         arguments,
         plan,
         data_start,
@@ -663,7 +674,7 @@ impl Plan {
                 self.require("fd_read");
             }
             Some(Performed::WritePieces) => self.require("fd_write"),
-            Some(Performed::Status) => self.require("fd_filestat_get"),
+            Some(Performed::Size) => self.require("fd_filestat_get"),
             Some(Performed::Open) => self.require("path_open"),
             Some(Performed::Close) => self.require("fd_close"),
             Some(Performed::Random) => self.require("random_get"),
@@ -812,6 +823,7 @@ struct Lowering<'a> {
     iovecs: Vec<Option<Iovec>>,
     /// Present only where the program sleeps.
     sleep_scratch: Option<u32>,
+    filestat_scratch: Option<u32>,
     /// The cell holding where the arguments' addresses are.
     arguments: Option<i32>,
     next_iovec: usize,
@@ -1528,7 +1540,7 @@ impl Lowering<'_> {
             Performed::Write => self.stream("fd_write", args, results[0]),
             Performed::Read => self.stream("fd_read", args, results[0]),
             Performed::WritePieces => self.write_pieces(args, results[0]),
-            Performed::Status => self.status(args, results[0]),
+            Performed::Size => self.size(args[0], results[0]),
             Performed::Open => self.open_at(args, results[0]),
             Performed::Close => self.close_fd(args[0], results[0]),
             Performed::Random => self.random(args, results[0]),
@@ -1609,33 +1621,42 @@ impl Lowering<'_> {
         self.set_result_from_errno(result);
     }
 
-    /// `fd_filestat_get` fills a `filestat` only at an address eight bytes
-    /// align, so it fills one at the first such address in the room, and it
-    /// is copied to the room's start. A filling routine returns the bytes it
-    /// was given room for, which are seven more than a `filestat`.
-    fn status(&mut self, args: &[ValueId], result: ValueId) {
-        self.push(args[0]);
-        self.aligned(args[1]);
+    /// The size `fd_filestat_get` says, or `-errno`. A size that does not
+    /// fit a word is the most one read onto a list asks for, as no list
+    /// that large fits memory.
+    fn size(&mut self, fd: ValueId, result: ValueId) {
+        let at = self
+            .filestat_scratch
+            .expect("a size reserves its scratch")
+            .cast_signed();
+        self.push(fd);
+        self.constant_i32(at);
         let status = self
             .import("fd_filestat_get")
-            .expect("a status imports fd_filestat_get");
+            .expect("a size imports fd_filestat_get");
         self.call(status);
-        self.all_or_errno(args[2], result);
-        self.push(args[1]);
-        self.aligned(args[1]);
-        self.constant_i32(FILESTAT_BYTES);
-        self.body.byte(BULK);
-        self.body.uleb(MEMORY_COPY);
-        self.body.uleb(0);
-        self.body.uleb(0);
-    }
-
-    fn aligned(&mut self, address: ValueId) {
-        self.push(address);
-        self.constant_i32(7);
-        self.body.byte(I32_ADD);
-        self.constant_i32(-8);
-        self.body.byte(I32_AND);
+        self.set(result);
+        self.push(result);
+        self.constant_i32(0);
+        self.body.byte(I32_EQ);
+        self.body.byte(IF);
+        self.body.byte(I32);
+        self.open();
+        for _ in 0..2 {
+            self.constant_i32(at);
+            self.access_wide(I64_LOAD, Offset::Bytes(FILESTAT_SIZE));
+            self.body.byte(I64_CONST);
+            self.body.sleb64(LARGEST_SIZE);
+        }
+        self.body.byte(I64_LT_U);
+        self.body.byte(SELECT);
+        self.body.byte(I32_WRAP_I64);
+        self.body.byte(ELSE);
+        self.constant_i32(0);
+        self.push(result);
+        self.body.byte(I32_SUB);
+        self.close();
+        self.set(result);
     }
 
     /// The flags contain `path_open`'s open flags in their low byte and its

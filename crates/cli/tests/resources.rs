@@ -5,7 +5,7 @@
 mod support;
 
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use support::{Directory, ExitedAmongFiles, Package};
 
@@ -334,7 +334,10 @@ fn pieces_into_closed_pipe_return_broken_pipe() {
         "{}",
         String::from_utf8_lossy(&built.stderr)
     );
-    let mut child = Command::new(&image).stdout(Stdio::piped()).spawn().unwrap();
-    drop(child.stdout.take());
-    assert_eq!(child.wait().unwrap().code(), Some(0));
+    // The reading end is closed before the program starts, so its write
+    // cannot land in the pipe before it is.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let status = Command::new(&image).stdout(writer).status().unwrap();
+    assert_eq!(status.code(), Some(0));
 }
