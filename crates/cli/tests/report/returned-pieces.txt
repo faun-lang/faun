@@ -1,0 +1,5 @@
+List.drop_while:  result is a piece of parameter 1
+step:  result / Ok field 1 / Tuple field 1 is a piece of parameter 1
+step:  result / Ok field 1 / Tuple field 2 is a piece of parameter 1
+strip_prefix:  result / Ok field 1 is a piece of parameter 1
+trim_end:  result is a piece of parameter 1

@@ -17,7 +17,7 @@ use crate::targets::CallAbi;
 pub struct Report {
     abi: CallAbi,
     show_runtime: bool,
-    source_functions: BTreeSet<String>,
+    source_functions: BTreeMap<String, Vec<Piece>>,
     families: families::ReportFamilies,
     values: Vec<ValueLayout>,
     objects: Vec<ObjectLayout>,
@@ -72,6 +72,13 @@ struct Function {
     name: String,
     params: Vec<Parameter>,
     results: Option<Vec<Transfer>>,
+    pieces: Vec<Piece>,
+}
+
+#[derive(Clone, Debug)]
+struct Piece {
+    fields: Vec<String>,
+    parameter: usize,
 }
 
 #[derive(Debug)]
@@ -154,8 +161,17 @@ impl Report {
         self.show_runtime = true;
     }
 
-    pub(in crate::ir) fn note_function(&mut self, name: &str) {
-        self.source_functions.insert(name.to_owned());
+    pub(in crate::ir) fn note_function(
+        &mut self,
+        source: &barb::Program,
+        name: &str,
+        pieces: &[barb::ReturnedPiece],
+    ) {
+        let pieces = pieces
+            .iter()
+            .map(|piece| describe_piece(source, piece))
+            .collect();
+        self.source_functions.insert(name.to_owned(), pieces);
     }
 
     pub(crate) const fn call_abi(&mut self, abi: CallAbi) {
@@ -176,7 +192,11 @@ impl Report {
                 };
                 let name = program.name(function.name);
                 let mut contract = describe_contract(program, function, places);
-                contract.runtime = id != program.entry() && !self.source_functions.contains(name);
+                if let Some(pieces) = self.source_functions.get(name) {
+                    contract.pieces.clone_from(pieces);
+                } else {
+                    contract.runtime = id != program.entry();
+                }
                 if id == program.entry() {
                     name.strip_prefix("start ")
                         .unwrap_or(name)
@@ -257,6 +277,26 @@ impl Report {
     }
 }
 
+fn describe_piece(program: &barb::Program, piece: &barb::ReturnedPiece) -> Piece {
+    let fields = piece
+        .fields
+        .iter()
+        .map(|field| {
+            let constructor = program.name(program.ctor(field.constructor).name);
+            program
+                .field_name(field.constructor, field.index)
+                .map_or_else(
+                    || format!("{constructor} field {}", field.index + 1),
+                    |name| format!("{constructor}.{name}"),
+                )
+        })
+        .collect();
+    Piece {
+        fields,
+        parameter: piece.parameter,
+    }
+}
+
 fn describe_contract(
     program: &Program,
     function: &crate::ir::Function,
@@ -290,6 +330,7 @@ fn describe_contract(
         name: program.name(function.name).to_owned(),
         params,
         results,
+        pieces: Vec::new(),
     }
 }
 

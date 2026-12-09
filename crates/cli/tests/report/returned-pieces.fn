@@ -1,0 +1,32 @@
+prefix_count : (List(U8), Nat) -> Nat
+prefix_count([' ', *rest], count) -> prefix_count(rest, count + 1)
+prefix_count(_, count) -> count
+
+step : List(U8) -> Result((List(U8), List(U8)), [Done])
+step([]) -> Err(Done)
+step(['\t', *rest]) -> step(rest)
+step(bytes) -> (
+  length = prefix_count(bytes, 0)
+  Ok((bytes.take(length), bytes.drop(length + 1)))
+)
+
+choose : (List(U8), List(U8), Nat) -> List(U8)
+choose(bytes, _, 0) -> bytes
+choose(_, other, _) -> other
+
+or_fresh : (List(U8), Nat) -> List(U8)
+or_fresh(bytes, 0) -> bytes
+or_fresh(bytes, count) -> bytes.append(U8.wrap(count))
+
+main!(host) -> (
+  bytes = host.args.get(1).ok_or([])
+  other = host.args.get(2).ok_or([])
+  text = Str.from_utf8(bytes).ok_or("")
+  host.println!(text.trim())
+  (piece, rest) = step(bytes).ok_or(([], []))
+  kept = choose(piece, other, host.argument_count % 2)
+  longer = or_fresh(kept, host.argument_count % 3)
+  host.println!(text.split("  ").get(host.argument_count / 2).ok_or(""))
+  _ = host.stdout.write!(piece.concat(rest).concat(longer))
+  host.exit!(0)
+)
