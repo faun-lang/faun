@@ -1445,7 +1445,12 @@ impl Pass<'_> {
                 condition,
                 then,
                 otherwise,
-            } => b.select(v(condition), v(then), v(otherwise)),
+            } => b.select_at(
+                representation(self.source.class(results[0])),
+                v(condition),
+                v(then),
+                v(otherwise),
+            ),
             Op::Cell { tag, fields, shape }
                 if let Some(site) = self.reuse.built.get(&results[0]) =>
             {

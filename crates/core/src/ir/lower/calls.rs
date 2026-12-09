@@ -474,7 +474,7 @@ impl Lowering<'_> {
             start: first,
             len,
         } = b.list_slice(sequence.values());
-        let kept = Self::skipped(b, Self::scalar(locals, count), len, None);
+        let kept = Self::take_count(b, Self::scalar(locals, count), len);
         LoweredValue::list(
             leaves,
             b.list_form(buffer),
@@ -593,12 +593,8 @@ impl Lowering<'_> {
         len: ValueId,
         known: Option<u64>,
     ) -> ValueId {
-        let most = b.class(count).facts().and_then(|facts| facts.high);
-        let known = known.or_else(|| b.class(len).facts().map(|facts| facts.low));
-        if let (Some(most), Some(known)) = (most, known)
-            && most <= known
-        {
-            return met(b, count, Class::Word);
+        if let Some(count) = Self::known_count(b, count, len, known) {
+            return count;
         }
         let word = b.word();
         if let Class::Bounded(_) = b.class(count)
@@ -630,6 +626,40 @@ impl Lowering<'_> {
             |b| b.yield_(&[wide_count]),
         )[0];
         met(b, skipped, Class::Word)
+    }
+
+    fn take_count(b: &mut Builder, count: ValueId, len: ValueId) -> ValueId {
+        let class = b.class(count);
+        // A narrow result fits a subregister on a 64-bit target. The branch
+        // can forward a whole word or materialize a single known count.
+        if b.word().bits() != 64
+            || class.width().is_none_or(|bits| bits > 32)
+            || class
+                .facts()
+                .is_some_and(|bounds| bounds.high == Some(bounds.low))
+        {
+            return Self::skipped(b, count, len, None);
+        }
+        if let Some(count) = Self::known_count(b, count, len, None) {
+            return count;
+        }
+        let count = met(b, count, Class::Word);
+        let len = met(b, len, Class::Word);
+        let shorter = b.compare(Relation::Less, len, count);
+        let shorter = b.convert(Class::fixed(1), shorter);
+        // A minimum is at most its count operand, even on the length arm.
+        b.select_at(class.down_to_zero(), shorter, len, count)
+    }
+
+    fn known_count(
+        b: &mut Builder,
+        count: ValueId,
+        len: ValueId,
+        known: Option<u64>,
+    ) -> Option<ValueId> {
+        let most = b.class(count).facts()?.high?;
+        let known = known.or_else(|| b.class(len).facts().map(|facts| facts.low))?;
+        (most <= known).then(|| met(b, count, Class::Word))
     }
 
     /// How many elements a sequence holds, which is its length leaf.
