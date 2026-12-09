@@ -595,6 +595,18 @@ impl<D: Domain> FunctionWalk<'_, D> {
 
     #[expect(clippy::too_many_lines, reason = "one arm for each kind of term")]
     fn term(&mut self, term: &Term) -> Bounds {
+        self.result_implications = None;
+        self.result_record = None;
+        if D::DIRECT_FACTS
+            && let Kind::Call(call) = &term.kind
+            && call
+                .recognition
+                .arithmetic
+                .is_some_and(|recognized| recognized.operation == Operation::Monus)
+            && !self.refresh_offsets(&call.args)
+        {
+            return Bounds::NOTHING;
+        }
         // A term passed a value that holds nothing is never evaluated, so
         // it is passed nothing: what its other arguments hold says nothing.
         if self.arguments.is_some()
@@ -614,8 +626,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 }
             }
         }
-        self.result_implications = None;
-        self.result_record = None;
         match &term.kind {
             Kind::Copy(from) => {
                 self.result_implications.clone_from(&self.implied[*from]);
@@ -736,10 +746,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 Bounds::ANY
             }
             (None, None) => {
-                self.result_record = match &self.result_bounds[callee] {
-                    Shape::Unseen => Some(Rc::new(Record::empty())),
-                    shape => shape.record(),
-                };
+                self.result_record = self.called_record(callee);
                 self.results[callee].unwrap_or(Bounds::NOTHING)
             }
         };
@@ -785,6 +792,18 @@ impl<D: Domain> FunctionWalk<'_, D> {
             Bounds::NOTHING
         } else {
             computed
+        }
+    }
+
+    fn called_record(&self, callee: usize) -> Option<Rc<Record>> {
+        if D::DIRECT_FACTS
+            && let Some(Some(record)) = self.numeric.external_records.get(callee)
+        {
+            return Some(Rc::new(Record::of(record.ctor, record.fields.clone())));
+        }
+        match &self.result_bounds[callee] {
+            Shape::Unseen => Some(Rc::new(Record::empty())),
+            shape => shape.record(),
         }
     }
 
@@ -1087,6 +1106,36 @@ impl<D: Domain> FunctionWalk<'_, D> {
         } else {
             None
         }
+    }
+
+    fn refresh_offsets(&mut self, operands: &[Var]) -> bool {
+        operands.iter().all(|&operand| {
+            self.offset_bounds(operand)
+                .is_none_or(|bounds| self.narrow(operand, bounds))
+        })
+    }
+
+    /// A later guard can narrow the source after an addition was evaluated.
+    fn offset_bounds(&self, mut source: Var) -> Option<Bounds> {
+        let mut offset = 0u64;
+        let exact = |var: Var| self.exact[var].and_then(|known| u64::try_from(known).ok());
+        while let Some(defined) = self.defined[source] {
+            match defined {
+                Defined::Copy(from) => source = from,
+                Defined::Operation(Operation::Add, first, second) => {
+                    let Some((from, added)) = exact(second).map_or_else(
+                        || exact(first).map(|amount| (second, amount)),
+                        |amount| Some((first, amount)),
+                    ) else {
+                        break;
+                    };
+                    source = from;
+                    offset = offset.checked_add(added)?;
+                }
+                Defined::Operation(..) => break,
+            }
+        }
+        (offset != 0).then(|| self.state.values[source].plus(Bounds::at(offset)))
     }
 
     fn direct_result(

@@ -542,6 +542,7 @@ pub(super) trait Domain: Clone + std::fmt::Debug + PartialEq {
     /// The solver skips building a domain when it tracks intervals alone.
     const RELATES: bool = true;
     const DIRECT_FACTS: bool = false;
+    const DIRECT_QUEUE: bool = false;
     fn top(variables: usize) -> Self;
     fn get(&self, from: usize, to: usize) -> Bound;
     fn bounds(&self, variable: usize) -> Bounds;
@@ -686,10 +687,11 @@ impl Domain for Zone {
 
 /// Use intervals as a baseline when testing whether relations improve bounds.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Intervals<const DIRECT: bool = false>;
+pub(super) struct Intervals<const DIRECT: bool = false, const QUEUE: bool = false>;
 
-impl<const DIRECT: bool> Domain for Intervals<DIRECT> {
+impl<const DIRECT: bool, const QUEUE: bool> Domain for Intervals<DIRECT, QUEUE> {
     const DIRECT_FACTS: bool = DIRECT;
+    const DIRECT_QUEUE: bool = QUEUE;
     const RELATES: bool = false;
     fn top(_: usize) -> Self {
         Self

@@ -4,13 +4,13 @@ use super::{Bound, Constraint, Domain, INFINITE, Sign};
 use crate::Bounds;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Differences<const ORDER_ONLY: bool> {
+pub(crate) struct Differences<const ORDER_ONLY: bool, const QUEUE: bool = false> {
     side: usize,
     entries: Vec<Bound>,
     empty: bool,
 }
 
-impl<const ORDER_ONLY: bool> Differences<ORDER_ONLY> {
+impl<const ORDER_ONLY: bool, const QUEUE: bool> Differences<ORDER_ONLY, QUEUE> {
     fn between(&self, from: usize, to: usize) -> Bound {
         self.entries[from * self.side + to]
     }
@@ -128,8 +128,9 @@ impl<const ORDER_ONLY: bool> Differences<ORDER_ONLY> {
     }
 }
 
-impl<const ORDER_ONLY: bool> Domain for Differences<ORDER_ONLY> {
+impl<const ORDER_ONLY: bool, const QUEUE: bool> Domain for Differences<ORDER_ONLY, QUEUE> {
     const DIRECT_FACTS: bool = true;
+    const DIRECT_QUEUE: bool = QUEUE;
 
     fn top(variables: usize) -> Self {
         let side = variables + 1;

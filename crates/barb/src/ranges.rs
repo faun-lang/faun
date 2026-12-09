@@ -46,7 +46,7 @@ pub(super) fn analyze(
     let solved = measured(|| match RELATIONAL_DOMAIN {
         RelationalDomain::Octagons => solve::<Octagon>(&numeric),
         RelationalDomain::Zones => solve::<Differences<false>>(&numeric),
-        RelationalDomain::Pentagons => solve::<Differences<true>>(&numeric),
+        RelationalDomain::Pentagons => solve::<Differences<true, true>>(&numeric),
     });
     mapped(program, solved)
 }
@@ -59,9 +59,8 @@ pub(super) fn fields(
     let numeric = numeric(program, recognised, assumed);
     let solved = measured(|| match RELATIONAL_DOMAIN {
         RelationalDomain::Octagons => climbed::<Intervals>(&numeric),
-        RelationalDomain::Zones | RelationalDomain::Pentagons => {
-            climbed::<Intervals<true>>(&numeric)
-        }
+        RelationalDomain::Zones => climbed::<Intervals<true>>(&numeric),
+        RelationalDomain::Pentagons => climbed::<Intervals<true, true>>(&numeric),
     });
     mapped(program, solved).fields
 }
@@ -74,6 +73,8 @@ fn numeric(
     let mut numeric = super::numeric::extract(program, recognised, assumed);
     if !matches!(RELATIONAL_DOMAIN, RelationalDomain::Octagons) {
         numeric.limit_sequence_results(program);
+        numeric.read_external_records(program, assumed);
+        numeric.slices = super::pieces::analyze(program, &|id| recognised.sequences[id.index()]);
     }
     numeric
 }

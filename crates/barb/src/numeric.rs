@@ -32,6 +32,8 @@ pub(super) struct Numeric {
     pub tested: Vec<ParameterTest>,
     pub length: Option<Bounds>,
     pub result_length_limits: Vec<Option<u64>>,
+    pub slices: Vec<Vec<super::ReturnedPiece>>,
+    pub external_records: Vec<Option<ConstructorBounds>>,
     /// The limit applies if length arithmetic fits in the target word.
     pub pushed: Option<Bounds>,
     /// The solver indexes its findings by Barb term.
@@ -315,6 +317,8 @@ pub(super) fn extract(
         tested,
         length: assumed.length,
         result_length_limits: Vec::new(),
+        slices: Vec::new(),
+        external_records: Vec::new(),
         pushed: assumed.forwarded_length_bound.and(assumed.length),
         terms: program.exprs_count(),
     }
@@ -343,6 +347,38 @@ pub(super) fn unknown(program: &Program, roots: &[TypeId]) -> Vec<SlotBounds> {
 }
 
 impl Numeric {
+    pub(super) fn read_external_records(&mut self, program: &Program, assumed: &super::Assumed) {
+        let mut seeds = super::external_bounds::Seeds::new(program);
+        self.external_records = program
+            .function_ids()
+            .map(|id| {
+                let function = program.function(id);
+                if function.body().is_some() {
+                    return None;
+                }
+                let external = assumed.external_result(program, id);
+                let super::ExternalValueBounds::Fields(fields) = external.bounds else {
+                    return None;
+                };
+                let (super::TypeShape::Product { constructor }
+                | super::TypeShape::Wrapper { constructor, .. }) =
+                    super::type_shape(program, function.result)
+                else {
+                    return None;
+                };
+                let bounds = fields
+                    .iter()
+                    .zip(program.fields(constructor))
+                    .map(|(field, &ty)| seeds.value(ty, field, external.name))
+                    .collect();
+                Some(ConstructorBounds {
+                    ctor: constructor.index(),
+                    fields: bounds,
+                })
+            })
+            .collect();
+    }
+
     pub(super) fn limit_sequence_results(&mut self, program: &Program) {
         let Some(limit) = self.pushed.and_then(|bounds| bounds.high) else {
             return;

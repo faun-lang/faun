@@ -1,4 +1,4 @@
-//! Linear equalities preserved by constant translations on all back edges.
+//! Linear equalities and upper bounds preserved on recursive edges.
 
 use crate::Bounds;
 use crate::octagon::{Bound, Domain, INFINITE, Sign, node};
@@ -12,6 +12,7 @@ pub(crate) struct Pair {
     pub(crate) second: usize,
     left: Bound,
     right: Bound,
+    upper_only: bool,
     resets: Vec<[Moved; 2]>,
     anchors: Vec<usize>,
 }
@@ -34,15 +35,18 @@ pub(super) fn find(calls: &[Vec<Option<Moved>>], params: usize) -> Vec<Pair> {
     }
     let stable: Vec<_> = (0..params)
         .map(|param| {
-            calls
-                .iter()
-                .all(|call| call[param].is_some_and(|moved| moved.param == param && moved.by == 0))
+            calls.iter().all(|call| {
+                call[param]
+                    .is_some_and(|moved| moved.param == param && moved.by == 0 && !moved.upper_only)
+            })
         })
         .collect();
     let mut pairs = Vec::new();
     for first in 0..params {
         for second in first + 1..params {
-            if let Some(pair) = Pair::of(calls, first, second, &stable) {
+            if let Some(pair) = Pair::of(calls, first, second, &stable)
+                .or_else(|| Pair::potential(calls, first, second, &stable))
+            {
                 pairs.push(pair);
             }
         }
@@ -61,6 +65,9 @@ impl Pair {
         let mut resets = Vec::new();
         for call in calls {
             let [left, right] = [call[first]?, call[second]?];
+            if left.upper_only || right.upper_only {
+                return None;
+            }
             if left.param != first || right.param != second {
                 let from_entry = |moved: Moved| moved.param == CONSTANT || stable[moved.param];
                 if !from_entry(left) || !from_entry(right) {
@@ -71,15 +78,10 @@ impl Pair {
                 }
                 continue;
             }
-            let a = i64::from(i32::try_from(left.by).ok()?);
-            let b = i64::from(i32::try_from(right.by).ok()?);
-            match (a, b) {
-                (0, 0) => continue,
-                (0, _) | (_, 0) => return None,
-                _ => {}
+            if left.by == 0 && right.by == 0 {
+                continue;
             }
-            let divisor = gcd(a.abs(), b.abs());
-            let next = (b.abs() / divisor, -(a * b.signum()) / divisor);
+            let next = coefficients(left.by, right.by)?;
             if ratio.is_some_and(|ratio| ratio != next) {
                 return None;
             }
@@ -91,7 +93,46 @@ impl Pair {
             second,
             left: Bound::from(left),
             right: Bound::from(right),
+            upper_only: false,
             resets,
+            anchors: Self::anchors(left, right, stable),
+        })
+    }
+
+    fn potential(
+        calls: &[Vec<Option<Moved>>],
+        first: usize,
+        second: usize,
+        stable: &[bool],
+    ) -> Option<Self> {
+        // Require a paired translation to supply coefficients. The other edges
+        // may shrink further, including by throwing away one operand.
+        let (left, right) = calls.iter().find_map(|call| {
+            let [a, b] = [call[first]?, call[second]?];
+            if a.param != first || b.param != second || a.upper_only || b.upper_only {
+                return None;
+            }
+            coefficients(a.by, b.by).filter(|&(_, right)| right > 0)
+        })?;
+        let upper_change = |param, moved: Moved| {
+            // Resetting a natural to c grows it by at most c.
+            (moved.param == param || moved.param == CONSTANT).then_some(moved.by)
+        };
+        let (left_bound, right_bound) = (Bound::from(left), Bound::from(right));
+        for call in calls {
+            let a = upper_change(first, call[first]?)?.checked_mul(left_bound)?;
+            let b = upper_change(second, call[second]?)?.checked_mul(right_bound)?;
+            if a.checked_add(b)? > 0 {
+                return None;
+            }
+        }
+        Some(Self {
+            first,
+            second,
+            left: left_bound,
+            right: right_bound,
+            upper_only: true,
+            resets: Vec::new(),
             anchors: Self::anchors(left, right, stable),
         })
     }
@@ -120,6 +161,9 @@ impl Pair {
         let a = Span::scaled(a, self.left);
         let b = Span::scaled(b, self.right);
         let mut span = a.plus(b);
+        if self.upper_only {
+            span.low = -INFINITE;
+        }
         if let Some(relations) = relations
             && self.left == 1
             && self.right == -1
@@ -350,6 +394,16 @@ impl PairBounds {
         }
         grew
     }
+}
+
+fn coefficients(a: Bound, b: Bound) -> Option<(i64, i64)> {
+    let a = i64::from(i32::try_from(a).ok()?);
+    let b = i64::from(i32::try_from(b).ok()?);
+    if a == 0 || b == 0 {
+        return None;
+    }
+    let divisor = gcd(a.abs(), b.abs());
+    Some((b.abs() / divisor, -(a * b.signum()) / divisor))
 }
 
 const fn gcd(mut left: i64, mut right: i64) -> i64 {

@@ -502,6 +502,9 @@ impl<D: Domain> Plan<D> {
                 }
             }
         }
+        // Widening does not walk call contexts. Only their later cache keys
+        // need the dependencies inherited from callees.
+        let direct = D::DIRECT_QUEUE.then(|| (callers.clone(), readers.clone()));
         // Specialization inherits the callee's dependencies transitively.
         for at in 0..count {
             if counts_down[at].is_empty() {
@@ -548,6 +551,14 @@ impl<D: Domain> Plan<D> {
         let reads = (0..count)
             .map(|at| Reads::of(numeric, at, &dependencies))
             .collect();
+        if let Some((direct_callers, direct_readers)) = direct {
+            callers = direct_callers;
+            readers = direct_readers;
+            for each in &mut readers {
+                each.sort_unstable();
+                each.dedup();
+            }
+        }
         let caps = steps::Caps {
             pushed: numeric.pushed,
             length: numeric.length,
@@ -565,7 +576,7 @@ impl<D: Domain> Plan<D> {
                     at,
                     function.counts.len(),
                     caps,
-                    D::DIRECT_FACTS.then_some(&numeric.functions),
+                    D::DIRECT_FACTS.then_some(numeric),
                 ),
                 _ => None,
             })

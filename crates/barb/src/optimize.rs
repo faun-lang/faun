@@ -40,9 +40,9 @@ impl Optimized {
     /// Which result lists keep an argument’s buffer, including constructor fields.
     #[must_use]
     pub fn returned_pieces(&self, id: FnId) -> &[ReturnedPiece] {
-        &self
-            .pieces
-            .get_or_init(|| super::pieces::analyze(&self.program, &self.facts))[id.index()]
+        &self.pieces.get_or_init(|| {
+            super::pieces::analyze(&self.program, &|id| self.facts.sequence_operation(id))
+        })[id.index()]
     }
 
     /// The program in text, each definition recognized as an operation

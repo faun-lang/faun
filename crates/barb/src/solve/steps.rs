@@ -25,7 +25,7 @@
 use crate::Bounds;
 use crate::facts::{Operation, SequenceOperation};
 use crate::numeric::{
-    ArithmeticRecognition, Block, Built, Call, CallRecognition, Evaluation, Field, Function, Kind,
+    ArithmeticRecognition, Block, Built, Call, CallRecognition, Evaluation, Field, Kind, Numeric,
     Term, Test,
 };
 use crate::octagon::{Bound, INFINITE, Sign};
@@ -76,7 +76,7 @@ pub(super) fn stepped(
     at: usize,
     params: usize,
     caps: Caps,
-    direct: Option<&[Function]>,
+    direct: Option<&Numeric>,
 ) -> Option<Loop> {
     let mut scan = Scan {
         at,
@@ -86,11 +86,13 @@ pub(super) fn stepped(
                 Some(Moved {
                     param,
                     by: 0,
+                    upper_only: false,
                     cap: None,
                 })
             })
             .collect(),
         exact: vec![None; params],
+        fields: direct.map(|_| vec![Vec::new(); params]),
         calls: Vec::new(),
     };
     scan.block(body);
@@ -102,7 +104,7 @@ impl Loop {
         let moves = |param: usize| -> Option<Vec<Moved>> {
             calls
                 .iter()
-                .map(|call| call[param].filter(|moved| moved.param == param))
+                .map(|call| call[param].filter(|moved| moved.param == param && !moved.upper_only))
                 .collect()
         };
         let counters: Vec<Counter> = (0..params)
@@ -326,6 +328,7 @@ enum Cap {
 struct Moved {
     param: usize,
     by: Bound,
+    upper_only: bool,
     /// Where the last move up was building or appending, which caps it.
     cap: Option<Cap>,
 }
@@ -337,16 +340,24 @@ impl Moved {
         Self {
             param: CONSTANT,
             by: Bound::from(value),
+            upper_only: false,
             cap: None,
         }
     }
 }
 
+#[derive(Clone)]
+struct FieldMove {
+    field: super::super::ResultField,
+    moved: Moved,
+}
+
 struct Scan<'a> {
     at: usize,
-    direct: Option<&'a [Function]>,
+    direct: Option<&'a Numeric>,
     moved: Vec<Option<Moved>>,
     exact: Vec<Option<u128>>,
+    fields: Option<Vec<Vec<FieldMove>>>,
     calls: Vec<Vec<Option<Moved>>>,
 }
 
@@ -360,12 +371,22 @@ impl Scan<'_> {
                 Kind::Copy(from) => self.exact[from],
                 _ => None,
             };
+            let returned = self
+                .fields
+                .as_ref()
+                .map(|_| self.result_fields(&statement.term));
+            if let (Some(returned), Some(fields)) = (returned, &mut self.fields) {
+                fields.push(returned);
+            }
             self.moved.push(moved);
             self.exact.push(exact);
         }
         self.term(&block.tail);
         self.moved.truncate(level);
         self.exact.truncate(level);
+        if let Some(fields) = &mut self.fields {
+            fields.truncate(level);
+        }
     }
 
     /// A value moved down keeps its cap; one moved up has the cap of what
@@ -405,18 +426,32 @@ impl Scan<'_> {
 
     fn arm(&mut self, on: usize, arm: &crate::numeric::Arm) {
         let level = self.moved.len();
-        for binding in &arm.fields {
+        for (index, binding) in arm.fields.iter().enumerate() {
             let moved = match (arm.test, binding.field) {
                 (Test::Step(_), Field::Rest) => self.shifted(on, -1, None),
                 (_, Field::Whole) => self.moved[on],
-                _ => None,
+                _ => self.fields.as_ref().and_then(|fields| {
+                    fields[on]
+                        .iter()
+                        .find(|field| {
+                            field.field.constructor.index() == arm.ctor
+                                && field.field.index == index
+                        })
+                        .map(|field| field.moved)
+                }),
             };
+            if let Some(fields) = &mut self.fields {
+                fields.push(Vec::new());
+            }
             self.moved.push(moved);
             self.exact.push(None);
         }
         self.block(&arm.body);
         self.moved.truncate(level);
         self.exact.truncate(level);
+        if let Some(fields) = &mut self.fields {
+            fields.truncate(level);
+        }
     }
 
     fn constant(&self, var: usize) -> Option<Bound> {
@@ -437,6 +472,15 @@ impl Scan<'_> {
             self.calls.push(moves);
             return None;
         }
+        self.called(*callee, args, recognition)
+    }
+
+    fn called(
+        &self,
+        callee: usize,
+        args: &[usize],
+        recognition: &CallRecognition,
+    ) -> Option<Moved> {
         match recognition {
             CallRecognition {
                 arithmetic:
@@ -459,12 +503,52 @@ impl Scan<'_> {
                 sequence: Some(SequenceOperation::Length | SequenceOperation::Replace),
             } if self.direct.is_some() => self.moved[args[0]],
             _ if self.direct.is_some_and(|functions| {
-                matches!(functions[*callee].evaluation, Evaluation::Capped(_))
+                matches!(
+                    functions.functions[callee].evaluation,
+                    Evaluation::Capped(_)
+                )
             }) =>
             {
                 self.moved[args[0]]
             }
-            _ => None,
+            _ => self
+                .slice_moves(callee, args)
+                .find_map(|(path, moved)| path.is_empty().then_some(moved)),
+        }
+    }
+
+    fn slice_moves(
+        &self,
+        callee: usize,
+        args: &[usize],
+    ) -> impl Iterator<Item = (&[super::super::ResultField], Moved)> {
+        self.direct
+            .and_then(|numeric| numeric.slices.get(callee))
+            .into_iter()
+            .flatten()
+            .filter_map(|piece| {
+                let moved = self.moved[args[piece.parameter]]?;
+                Some((
+                    piece.fields.as_ref(),
+                    Moved {
+                        upper_only: true,
+                        ..moved
+                    },
+                ))
+            })
+    }
+
+    fn result_fields(&self, term: &Term) -> Vec<FieldMove> {
+        match &term.kind {
+            Kind::Copy(from) => self.fields.as_ref().expect("track returned fields")[*from].clone(),
+            Kind::Call(call) => self
+                .slice_moves(call.callee, &call.args)
+                .filter_map(|(path, moved)| {
+                    let &[field] = path else { return None };
+                    Some(FieldMove { field, moved })
+                })
+                .collect(),
+            _ => Vec::new(),
         }
     }
 }
@@ -481,7 +565,14 @@ mod tests {
             .map(|call| {
                 call.iter()
                     .enumerate()
-                    .map(|(param, by)| by.map(|by| Moved { param, by, cap }))
+                    .map(|(param, by)| {
+                        by.map(|by| Moved {
+                            param,
+                            by,
+                            upper_only: false,
+                            cap,
+                        })
+                    })
                     .collect()
             })
             .collect()
@@ -604,12 +695,36 @@ mod tests {
             Bounds::at(15)
         );
 
-        let other = moves(&[&[Some(-2), Some(3)], &[Some(-4), Some(5)]], None);
+        let other = moves(&[&[Some(-2), Some(3)], &[Some(-4), Some(7)]], None);
         assert!(
             Loop::new(&other, 2, Caps::default(), true)
                 .unwrap()
                 .pairs
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn reset_bounds_the_run_after_a_multi_byte_separator() {
+        let options = [&[Some(-1), Some(1)][..], &[Some(-3), None]];
+        let mut edges = moves(&options, None);
+        edges[1][0].as_mut().unwrap().upper_only = true;
+        edges[1][1] = Some(Moved::constant(0));
+        let stepping = Loop::new(&edges, 2, Caps::default(), true).unwrap();
+        let pair = &stepping.pairs[0];
+        let entry = pair
+            .entry::<crate::octagon::Intervals>(&[Bounds::at(100), Bounds::at(0)], None)
+            .unwrap();
+        assert_eq!(
+            pair.bounds(&entry, Bounds::at(2), Bounds::ANY).1,
+            bounds(0, 98)
+        );
+
+        // Restarting at four after consuming three can grow the potential.
+        edges[1][1] = Some(Moved::constant(4));
+        assert!(
+            Loop::new(&edges, 2, Caps::default(), true)
+                .is_none_or(|stepping| stepping.pairs.is_empty())
         );
     }
 

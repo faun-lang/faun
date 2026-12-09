@@ -1277,3 +1277,130 @@ fn midpoint_needs_ordered_endpoints() {
         assert_ne!(result.terms[reversed], Bounds::at(1));
     }
 }
+
+fn external_field(terms: &mut Terms) -> Term {
+    let field = terms.term(Kind::Copy(1));
+    terms.term(Kind::Match {
+        on: 0,
+        arms: vec![Arm {
+            ctor: 0,
+            test: Test::Tag(0),
+            fields: vec![FieldBinding {
+                site: 1,
+                field: Field::Slot {
+                    slot: 0,
+                    tags: None,
+                    within: None,
+                },
+            }],
+            body: Block {
+                statements: Vec::new(),
+                tail: field,
+            },
+        }],
+        implications: MatchImplications::Ignore,
+    })
+}
+
+fn external_record(known: Option<Bounds>) -> Numeric {
+    let mut terms = Terms(0);
+    let call = terms.call(1, Vec::new(), None);
+    let tail = external_field(&mut terms);
+    Numeric {
+        functions: vec![
+            Function {
+                counts: Vec::new(),
+                entry_inputs: Some(Vec::new()),
+                evaluation: Evaluation::Body(Block {
+                    statements: statements(vec![call], 0),
+                    tail,
+                }),
+            },
+            Function {
+                counts: Vec::new(),
+                entry_inputs: None,
+                evaluation: Evaluation::Known(Bounds::at(0)),
+            },
+        ],
+        outside: vec![crate::numeric::SlotBounds {
+            slot: 0,
+            bounds: Bounds::ANY,
+        }],
+        external_records: vec![
+            None,
+            known.map(|bounds| crate::numeric::ConstructorBounds {
+                ctor: 0,
+                fields: vec![bounds],
+            }),
+        ],
+        terms: terms.0,
+        slots: 1,
+        ..Numeric::default()
+    }
+}
+
+#[test]
+fn bounds_primitive_result_fields_from_the_contract() {
+    let word = Bounds {
+        low: 0,
+        high: Some(u64::MAX),
+    };
+    for (contract, expected) in [(Some(word), word), (None, Bounds::ANY)] {
+        let result = solve::<Differences<true>>(&external_record(contract));
+        assert_eq!(result.result_bounds[0], Some(expected));
+    }
+}
+
+fn offset_example(amount: Option<u64>) -> Numeric {
+    let mut terms = Terms(0);
+    let offset = match amount {
+        Some(amount) => terms.constant(amount),
+        None => terms.term(Kind::Copy(1)),
+    };
+    let sum = terms.call(ADD, vec![0, 2], Some(Operation::Add));
+    let five = terms.constant(5);
+    let small = terms.call(LESS, vec![0, 4], Some(less()));
+    let ten = terms.constant(10);
+    let subtraction = terms.call(3, vec![3, 6], Some(Operation::Monus));
+    let tail = terms.term(Kind::Match {
+        on: 5,
+        arms: vec![Arm {
+            ctor: 1,
+            test: Test::Tag(1),
+            fields: Vec::new(),
+            body: Block {
+                statements: statements(vec![ten], 6),
+                tail: subtraction,
+            },
+        }],
+        implications: MatchImplications::Ignore,
+    });
+    let mut program = remainder_check(Bounds::ANY);
+    program.functions[0].evaluation = Evaluation::Body(Block {
+        statements: statements(vec![offset, sum, five, small], 2),
+        tail,
+    });
+    program.functions[1].evaluation =
+        Evaluation::Operation(Operation::Add, ComparisonTags::default());
+    program.functions.push(Function {
+        counts: vec![true; 2],
+        entry_inputs: None,
+        evaluation: Evaluation::Operation(Operation::Monus, ComparisonTags::default()),
+    });
+    program.terms = terms.0;
+    program
+}
+
+#[test]
+fn guarded_source_bounds_an_earlier_shift_by_a_constant() {
+    let bounded = solve::<Differences<true>>(&offset_example(Some(20)));
+    assert_eq!(
+        bounded.result_bounds[0],
+        Some(Bounds {
+            low: 10,
+            high: Some(14)
+        })
+    );
+    let variable = solve::<Differences<true>>(&offset_example(None));
+    assert_eq!(variable.result_bounds[0], Some(Bounds::ANY));
+}
