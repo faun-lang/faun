@@ -4,6 +4,7 @@
 //! use the general heap, whose own words precede the buffer.
 
 use super::super::cell::Runs;
+use super::super::data_layout::BufferRequests;
 use super::super::natural::{Config, Helper, KeptRuns, Library, RunsHeap};
 use super::super::{Direction, FunctionId};
 use super::BufferClaims;
@@ -14,7 +15,7 @@ use super::{
 const GROUPS_PER_DOUBLING: u64 = 4;
 const _: () = assert!(GROUPS_PER_DOUBLING.is_power_of_two());
 const MOST_RUN: u64 = 8192;
-const POOLED_BYTES: u64 = 128;
+pub(in crate::ir) const POOLED_BYTES: u64 = 128;
 const HEAP_WORDS: u64 = 3;
 const GROUP_MASK: u64 = 127;
 const DESCRIBED: u64 = 128;
@@ -33,7 +34,7 @@ impl Allocator {
         program: &mut Program,
         library: &Library,
         config: Config,
-        sweep: FunctionId,
+        (sweep, start, requests): (Option<FunctionId>, Option<FunctionId>, BufferRequests),
     ) -> Self {
         let word = u64::from(config.word_bits / 8);
         let heap = HeapBlocks {
@@ -41,64 +42,110 @@ impl Allocator {
             allocate: library.require(Helper::Allocate),
             release: library.release,
         };
-        let groups = Groups::append(program, config, sweep, heap);
+        let pool = sweep.map(|sweep| Pool::append(program, config, sweep, heap, requests, start));
+        let groups = Groups { pool, heap };
         let size = groups.define_size(program);
         let free = groups.define_free(program);
+        let grow = if requests == BufferRequests::Variable {
+            library
+                .define_extend(program)
+                .map(|extend| heap.define_grow(program, extend, size))
+        } else {
+            None
+        };
         Self {
             allocate: groups.define_allocate(program),
             claims: BufferClaims::append(program, library, free),
-            grow: library
-                .define_extend(program)
-                .map(|extend| heap.define_grow(program, extend, size)),
+            grow,
             size,
         }
     }
 }
 
-struct Groups {
-    runs: Runs,
-    classes: ClassTable,
-    heap: HeapBlocks,
+enum Classes {
+    One(u64),
+    Variable(ClassTable),
 }
 
-impl Groups {
-    fn append(program: &mut Program, config: Config, sweep: FunctionId, heap: HeapBlocks) -> Self {
+struct Pool {
+    runs: Runs,
+    classes: Classes,
+}
+
+impl Pool {
+    fn append(
+        program: &mut Program,
+        config: Config,
+        sweep: FunctionId,
+        heap: HeapBlocks,
+        requests: BufferRequests,
+        start: Option<FunctionId>,
+    ) -> Self {
         let word = heap.word;
-        let sizes = group_sizes(word);
-        let classes = ClassTable::append(program, &sizes, word);
+        let mut sizes = group_sizes(word);
+        let classes = if let BufferRequests::OneSize(bytes) = requests {
+            let selected = sizes[sizes.partition_point(|&size| size <= bytes)];
+            sizes = vec![selected];
+            Classes::One(selected)
+        } else {
+            Classes::Variable(ClassTable::append(program, &sizes, word))
+        };
         let runs_heap = RunsHeap {
             allocate: heap.allocate,
             sweep,
             run: RunsHeap::buffer_count(u64::MAX >> (64 - config.word_bits)),
             most_run: MOST_RUN,
+            start,
         };
         let runs = Runs::buffers(program, sizes, config.word_bits, runs_heap);
         let (slots, count, stride) = runs.table();
         program.kept_heap = program
             .kept_heap
             .map(|kept| kept.with_buffer_runs(KeptRuns::new(slots, count, stride)));
-        Self {
-            runs,
-            classes,
-            heap,
-        }
+        Self { runs, classes }
     }
 
+    fn take(&self, b: &mut Builder<'_>, bytes: ValueId, heap: HeapBlocks) {
+        let class = match &self.classes {
+            Classes::One(size) => Group {
+                index: number(b, 0),
+                size: number(b, *size),
+            },
+            Classes::Variable(table) => {
+                let limit = number(b, POOLED_BYTES);
+                let fits = b.compare(Relation::Less, bytes, limit);
+                b.exit_unless(fits, |b| heap.fresh(b, bytes));
+                let one = number(b, 1);
+                let needed = b.binary(Binary::Add, bytes, one);
+                table.find(b, needed)
+            }
+        };
+        let block = self.runs.take_buffer(b, class.index, class.size);
+        let one = number(b, 1);
+        let which = b.binary(Binary::Add, class.index, one);
+        let at = preceding(b, block);
+        b.store(Width::Byte, at, Offset::Bytes(0), which);
+        b.ret(&[block]);
+    }
+
+    fn slot(&self, b: &mut Builder<'_>, group: ValueId) -> ValueId {
+        let one = number(b, 1);
+        let index = b.binary(Binary::Sub, group, one);
+        self.runs.buffer_slot(b, index)
+    }
+}
+
+struct Groups {
+    pool: Option<Pool>,
+    heap: HeapBlocks,
+}
+
+impl Groups {
     fn define_allocate(&self, program: &mut Program) -> FunctionId {
         let allocate = program.declare("buffer.allocate", &[W], &[A]);
-        program.define(allocate, |b, args| {
-            let bytes = args[0];
-            let limit = number(b, POOLED_BYTES);
-            let fits = b.compare(Relation::Less, bytes, limit);
-            b.exit_unless(fits, |b| self.heap.fresh(b, bytes));
-            let one = number(b, 1);
-            let needed = b.binary(Binary::Add, bytes, one);
-            let class = self.classes.find(b, needed);
-            let block = self.runs.take_buffer(b, class.index, class.size);
-            let which = b.binary(Binary::Add, class.index, one);
-            let at = preceding(b, block);
-            b.store(Width::Byte, at, Offset::Bytes(0), which);
-            b.ret(&[block]);
+        program.define(allocate, |b, args| match &self.pool {
+            Some(pool) => pool.take(b, args[0], self.heap),
+            None => self.heap.fresh(b, args[0]),
         });
         allocate
     }
@@ -107,21 +154,31 @@ impl Groups {
         let size = program.declare("buffer.size", &[A], &[W]);
         program.define(size, |b, args| {
             let block = args[0];
-            let group = group(b, block);
-            b.exit_unless(group, |b| {
-                let raw = self.heap.raw(b, block);
-                let physical = b.load(Width::Word, raw, Offset::Words(0));
-                let prefix = number(b, HEAP_WORDS * self.heap.word);
-                let bytes = b.binary(Binary::Sub, physical, prefix);
-                b.ret(&[bytes]);
+            let refs = b.load(Width::Bits32, block, Offset::Words(0));
+            let constant = number(b, super::count::CONSTANT);
+            let fixed = b.compare(Relation::Equal, refs, constant);
+            b.exit_if(fixed, |b| {
+                let nil = number(b, 0);
+                b.ret(&[nil]);
             });
+            let Some(pool) = &self.pool else {
+                self.heap.size(b, block);
+                return;
+            };
+            if let Classes::One(bytes) = pool.classes {
+                let room = number(b, bytes - 1);
+                b.ret(&[room]);
+                return;
+            }
+            let group = group(b, block);
+            b.exit_unless(group, |b| self.heap.size(b, block));
             let workspace = number(b, WORKSPACE);
             let fixed = b.compare(Relation::Equal, group, workspace);
             b.exit_if(fixed, |b| {
                 let bytes = number(b, 8 + super::runtime::SMALL_BYTES);
                 b.ret(&[bytes]);
             });
-            let slot = self.slot(b, group);
+            let slot = pool.slot(b, group);
             let physical = Runs::buffer_size(b, slot);
             let one = number(b, 1);
             let bytes = b.binary(Binary::Sub, physical, one);
@@ -134,12 +191,19 @@ impl Groups {
         let free = program.declare("buffer.free", &[A], &[]);
         program.define(free, |b, args| {
             let block = args[0];
-            let group = group(b, block);
-            b.exit_unless(group, |b| {
-                let raw = self.heap.raw(b, block);
-                b.call(self.heap.release, &[raw]);
+            let Some(pool) = &self.pool else {
+                self.heap.free(b, block);
+                return;
+            };
+            if let Classes::One(_) = pool.classes {
+                let zero = number(b, 0);
+                let slot = pool.runs.buffer_slot(b, zero);
+                Runs::free_buffer(b, block, slot);
                 b.ret(&[]);
-            });
+                return;
+            }
+            let group = group(b, block);
+            b.exit_unless(group, |b| self.heap.free(b, block));
             let workspace = number(b, WORKSPACE);
             let fixed = b.compare(Relation::Equal, group, workspace);
             b.exit_if(fixed, |b| {
@@ -147,17 +211,11 @@ impl Groups {
                 b.store(Width::Bits32, block, Offset::Words(0), zero);
                 b.ret(&[]);
             });
-            let slot = self.slot(b, group);
+            let slot = pool.slot(b, group);
             Runs::free_buffer(b, block, slot);
             b.ret(&[]);
         });
         free
-    }
-
-    fn slot(&self, b: &mut Builder<'_>, group: ValueId) -> ValueId {
-        let one = number(b, 1);
-        let index = b.binary(Binary::Sub, group, one);
-        self.runs.buffer_slot(b, index)
     }
 }
 
@@ -229,6 +287,20 @@ impl HeapBlocks {
         let prefix = number(b, HEAP_WORDS * self.word);
         let raw = b.binary(Binary::Sub, at, prefix);
         b.convert(A, raw)
+    }
+
+    fn size(self, b: &mut Builder<'_>, block: ValueId) {
+        let raw = self.raw(b, block);
+        let physical = b.load(Width::Word, raw, Offset::Words(0));
+        let prefix = number(b, HEAP_WORDS * self.word);
+        let bytes = b.binary(Binary::Sub, physical, prefix);
+        b.ret(&[bytes]);
+    }
+
+    fn free(self, b: &mut Builder<'_>, block: ValueId) {
+        let raw = self.raw(b, block);
+        b.call(self.release, &[raw]);
+        b.ret(&[]);
     }
 
     fn fresh(self, b: &mut Builder<'_>, bytes: ValueId) {
@@ -337,7 +409,12 @@ mod tests {
         let mut needs = natural::Needs::default();
         needs.insert(Helper::Allocate);
         let library = natural::append(&mut program, config, needs, None, Some(sweep)).unwrap();
-        let blocks = Allocator::append(&mut program, &library, config, sweep);
+        let blocks = Allocator::append(
+            &mut program,
+            &library,
+            config,
+            (Some(sweep), None, BufferRequests::Variable),
+        );
         Fixture {
             program,
             entry,

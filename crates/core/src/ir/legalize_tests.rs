@@ -2222,3 +2222,62 @@ fn append_loops_keep_the_block_end_across_iterations() {
     }
     assert_eq!(natural::live_objects(&legalized, &evaluation), Some(0));
 }
+
+fn buffer_requests_fixture(request: Option<bool>) -> (Program, FunctionId) {
+    let (mut source, main) = test_support::program_with_params(
+        "main",
+        &[("value", Class::fixed(8)), ("count", Class::Word)],
+    );
+    source.define(main, |b, args| {
+        let byte = b.shape(&[Class::fixed(8)]);
+        let zero = b.constant(Class::Word, 0);
+        let Some(variable) = request else {
+            let empty = b.buffer_empty(BUFFERS, byte);
+            b.keep(empty);
+            b.ret(&[zero]);
+            return;
+        };
+        let count = if variable {
+            args[1]
+        } else {
+            b.constant(Class::Word, 10)
+        };
+        let buffer = b.buffer_repeat(BUFFERS, count, &args[..1], byte);
+        let byte = b.buffer_field(Class::fixed(8), byte, [buffer, zero].into(), 0);
+        let answer = b.convert(Class::Word, byte);
+        b.ret(&[answer]);
+    });
+    (source, main)
+}
+
+#[test]
+fn buffer_runs_follow_the_programs_allocation_requests() {
+    let config = Config {
+        heap: Heap::Requested { first_bytes: 65536 },
+        size_classes: true,
+        ..fixed_heap(64, 8192)
+    };
+    for request in [Some(false), Some(true), None] {
+        let (source, main) = buffer_requests_fixture(request);
+        let legalized = legalize(&source, config).unwrap();
+        let result = run(
+            &legalized,
+            main,
+            &[7u8.into(), 12u8.into()],
+            config.word_bits,
+        );
+        let expected = if request.is_some() { 7u8 } else { 0u8 };
+        assert_eq!(result.returned().unwrap(), &[expected.into()]);
+        if data_layout::grouped_buffers(config) {
+            assert_eq!(
+                routines(&legalized, "buffer.allocate"),
+                usize::from(request.is_some())
+            );
+            assert_eq!(
+                routines(&legalized, "buffer.grow"),
+                usize::from(request == Some(true))
+            );
+        }
+        assert_eq!(natural::live_objects(&legalized, &result), Some(0));
+    }
+}

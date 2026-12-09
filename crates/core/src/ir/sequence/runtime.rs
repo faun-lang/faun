@@ -124,21 +124,7 @@ impl Runtime {
         let size = self
             .size
             .expect("the compact allocator says how much room a block has");
-        let refs = self.refs(b, buffer);
-        let constant = number(b, super::count::CONSTANT);
-        let fixed = b.compare(Relation::Equal, refs, constant);
-        b.if_(
-            fixed,
-            &[W],
-            |b| {
-                let nil = number(b, 0);
-                b.yield_(&[nil]);
-            },
-            |b| {
-                let bytes = b.call_one(size, &[buffer]);
-                b.yield_(&[bytes]);
-            },
-        )[0]
+        b.call_one(size, &[buffer])
     }
 
     pub(super) fn short(

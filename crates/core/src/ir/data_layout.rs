@@ -13,7 +13,7 @@ pub use report::Report;
 pub(super) use report::describe_values;
 pub(super) use switches::TAG_IN_ADDRESS;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::cell;
 use super::natural::{self, Config, Heap};
@@ -56,14 +56,89 @@ pub(super) enum Storage {
     Tagged(barb::Range),
 }
 
-
-
 pub(super) const fn grouped_buffers(config: Config) -> bool {
     switches::GROUPED_BUFFERS
         && config.word_bits >= 32
         && config.heap.is_requested()
         && config.size_classes
         && matches!(config.word_access, natural::WordAccess::Anywhere)
+}
+
+/// The requests that can reach the buffer allocator in this program.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum BufferRequests {
+    None,
+    OneSize(u64),
+    Variable,
+}
+
+impl BufferRequests {
+    fn of(source: &Program, packed: &[Packed], config: Config) -> Self {
+        if !grouped_buffers(config) {
+            return Self::None;
+        }
+        let constants: BTreeMap<_, _> = source
+            .functions()
+            .iter()
+            .filter_map(super::Function::body)
+            .flat_map(|body| source.walk_within(body))
+            .filter_map(|(op, results)| {
+                let Op::Constant { value } = *op else {
+                    return None;
+                };
+                Some((results[0], value))
+            })
+            .collect();
+        let mut sizes = Self::sizes(source, packed, &constants, config);
+        if let Some(first) = sizes.next() {
+            if let Some(bytes) = first
+                && sizes.all(|size| size == first)
+            {
+                return Self::OneSize(bytes);
+            }
+            return Self::Variable;
+        }
+        Self::None
+    }
+
+    fn sizes<'a>(
+        source: &'a Program,
+        packed: &'a [Packed],
+        constants: &'a BTreeMap<super::ValueId, u64>,
+        config: Config,
+    ) -> impl Iterator<Item = Option<u64>> + 'a {
+        let word = u64::from(config.word_bits / 8);
+        let max = u64::MAX >> (64 - config.word_bits);
+        source
+            .functions()
+            .iter()
+            .filter_map(super::Function::body)
+            .flat_map(|body| source.walk_within(body))
+            .filter_map(move |(op, _)| {
+                let (count, shape) = match *op {
+                    Op::BufferRoom { count, shape } => (count, shape),
+                    Op::BufferRepeat { operands, shape } => (source.values(operands)[0], shape),
+                    Op::BufferMove { .. }
+                    | Op::BufferReplace { .. }
+                    | Op::BufferReserve { .. }
+                    | Op::BufferPush { .. }
+                    | Op::BufferAppend { .. }
+                    | Op::BufferExtend { .. }
+                    | Op::BufferPrepend { .. } => return Some(None),
+                    _ => return None,
+                };
+                let bytes = constants.get(&count).and_then(|&count| {
+                    let element = &packed[shape.index()];
+                    let header = ListForm::Slice.header(element, true).bytes(word);
+                    element.size.max(1).checked_mul(count)?.checked_add(header)
+                });
+                Some(bytes.filter(|&bytes| bytes <= max))
+            })
+    }
+
+    pub(super) const fn compact(self) -> bool {
+        !matches!(self, Self::None)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -231,6 +306,7 @@ fn run_sizes(
 /// What is decided of a program's cells before any routine is written,
 /// since the allocator's depend on the header.
 pub(super) struct CellPlan {
+    pub(super) buffers: BufferRequests,
     pub(super) packed: Vec<Packed>,
     pub(super) packing: Vec<Packing>,
     pub(super) owned: Vec<Vec<bool>>,
@@ -275,6 +351,7 @@ impl CellPlan {
         let tags = cell::Header::choose(config.word_bits, needs);
         let run_sizes = run_sizes(tags.header, config, &counted, &packed);
         Self {
+            buffers: BufferRequests::of(source, &packed, config),
             packed,
             packing,
             owned,

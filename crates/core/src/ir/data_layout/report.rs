@@ -639,8 +639,7 @@ fn describe_shape(
         Holds::Elements(form) => {
             let reason = packing_reason(plan.packing[shape.shape.index()], &mut rejected);
             (
-                form.header(packed, super::grouped_buffers(config))
-                    .bytes(word),
+                form.header(packed, plan.buffers.compact()).bytes(word),
                 "none".to_owned(),
                 reason,
             )
@@ -662,7 +661,7 @@ fn describe_shape(
         size: packed.size,
         header,
         tag,
-        header_fields: header_fields(plan, holds, shape, packed, config),
+        header_fields: header_fields(plan, holds, shape, packed),
         fields: fields(packed, config.word_bits),
         reason,
         rejected,
@@ -751,10 +750,9 @@ fn header_fields(
     holds: Holds,
     shape: ObservedShape,
     packed: &Packed,
-    config: Config,
 ) -> &'static str {
     match holds {
-        Holds::Elements(form) => form.header(packed, super::grouped_buffers(config)).fields(),
+        Holds::Elements(form) => form.header(packed, plan.buffers.compact()).fields(),
         Holds::Cells if shape.storage == CellForm::NullableRegion => "none",
         Holds::Cells if shape.storage == CellForm::Region => {
             if plan.tags.header.is_in_address() {

@@ -277,6 +277,28 @@ impl Runs {
         });
     }
 
+    /// Where both cells and buffers use runs, share their cold path for
+    /// obtaining the next run and linking it into the group's list.
+    pub(in crate::ir) fn shared_start(
+        program: &mut Program,
+        allocate: FunctionId,
+        word: u64,
+    ) -> FunctionId {
+        let start = program.declare("heap.run", &[A, W, W, W, W], &[A]);
+        program.define(start, |b, args| {
+            let run = NewRun {
+                marked: RunValue::Passed(args[2]),
+                first: RunValue::Passed(args[3]),
+                most: RunValue::Passed(args[4]),
+                allocate,
+                word,
+            };
+            let first = run.start(b, args[0], args[1]);
+            b.ret(&[first]);
+        });
+        start
+    }
+
     /// `cell.run(slot, size)`: the first cell of a new run of the slot's
     /// size, which the slot fills next.
     fn define_run(&self, program: &mut Program, run: FunctionId, heap: RunsHeap) {
@@ -284,42 +306,25 @@ impl Runs {
         program.define(run, |b, args| {
             let (slot, size) = (args[0], args[1]);
             let one = number(b, 1);
-            let bytes = b.load(Width::Word, slot, Offset::Words(NEXT_BYTES));
-            let header = number(b, 3 * word);
-            let capacity = b.binary(Binary::Sub, bytes, header);
-            let block = b.call_one(heap.allocate, &[capacity]);
-            let marked = number(b, heap.run);
-            b.store(Width::Word, block, Offset::Words(1), marked);
-            b.store(Width::Word, block, Offset::Words(2), size);
-            let newest = b.load(Width::Word, slot, Offset::Words(NEWEST));
-            b.store(Width::Word, block, Offset::Words(3), newest);
-            let named = b.convert(W, block);
-            b.store(Width::Word, slot, Offset::Words(NEWEST), named);
-            let granted = b.load(Width::Word, block, Offset::Words(0));
-            let end = b.binary(Binary::Add, named, granted);
-            b.store(Width::Word, slot, Offset::Words(END), end);
-            let first = number(b, self.layout.run_words() * word);
-            let first = b.binary(Binary::Add, named, first);
-            let after = b.binary(Binary::Add, first, size);
-            b.store(Width::Word, slot, Offset::Words(FILLED), after);
-            Self::grow_next_run(b, heap, slot, bytes);
-            let cell = b.convert(A, first);
+            let first = self.layout.run_words() * word;
+            let cell = if let Some(start) = heap.start {
+                let flags = number(b, heap.run);
+                let first = number(b, first);
+                let limit = number(b, heap.most_run);
+                b.call_one(start, &[slot, size, flags, first, limit])
+            } else {
+                let run = NewRun {
+                    marked: RunValue::Fixed(heap.run),
+                    first: RunValue::Fixed(first),
+                    most: RunValue::Fixed(heap.most_run),
+                    allocate: heap.allocate,
+                    word,
+                };
+                run.start(b, slot, size)
+            };
             b.store(self.layout.count_width(), cell, Offset::Words(0), one);
             b.ret(&[cell]);
         });
-    }
-
-    fn grow_next_run(b: &mut Builder<'_>, heap: RunsHeap, slot: ValueId, bytes: ValueId) {
-        let doubled = b.binary(Binary::Add, bytes, bytes);
-        let most = number(b, heap.most_run);
-        let small = b.compare(Relation::Less, doubled, most);
-        let next = b.if_(
-            small,
-            &[W],
-            |b| b.yield_(&[doubled]),
-            |b| b.yield_(&[bytes]),
-        )[0];
-        b.store(Width::Word, slot, Offset::Words(NEXT_BYTES), next);
     }
 
     /// `cell.sweep()`: give every run but the newest of each size whose
@@ -349,6 +354,66 @@ impl Runs {
             })[0];
             b.ret(&[given]);
         });
+    }
+}
+
+enum RunValue {
+    Fixed(u64),
+    Passed(ValueId),
+}
+
+impl RunValue {
+    fn value(self, b: &mut Builder<'_>) -> ValueId {
+        match self {
+            Self::Fixed(value) => number(b, value),
+            Self::Passed(value) => value,
+        }
+    }
+}
+
+struct NewRun {
+    marked: RunValue,
+    first: RunValue,
+    most: RunValue,
+    allocate: FunctionId,
+    word: u64,
+}
+
+impl NewRun {
+    fn start(self, b: &mut Builder<'_>, slot: ValueId, size: ValueId) -> ValueId {
+        let bytes = b.load(Width::Word, slot, Offset::Words(NEXT_BYTES));
+        let header = number(b, 3 * self.word);
+        let capacity = b.binary(Binary::Sub, bytes, header);
+        let block = b.call_one(self.allocate, &[capacity]);
+        let marked = self.marked.value(b);
+        b.store(Width::Word, block, Offset::Words(1), marked);
+        b.store(Width::Word, block, Offset::Words(2), size);
+        let newest = b.load(Width::Word, slot, Offset::Words(NEWEST));
+        b.store(Width::Word, block, Offset::Words(3), newest);
+        let named = b.convert(W, block);
+        b.store(Width::Word, slot, Offset::Words(NEWEST), named);
+        let granted = b.load(Width::Word, block, Offset::Words(0));
+        let end = b.binary(Binary::Add, named, granted);
+        b.store(Width::Word, slot, Offset::Words(END), end);
+        let first = self.first.value(b);
+        let first = b.binary(Binary::Add, named, first);
+        let after = b.binary(Binary::Add, first, size);
+        b.store(Width::Word, slot, Offset::Words(FILLED), after);
+        Self::grow_next(b, self.most, slot, bytes);
+        b.convert(A, first)
+    }
+
+    fn grow_next(b: &mut Builder<'_>, most: RunValue, slot: ValueId, bytes: ValueId) {
+        let doubled = b.binary(Binary::Add, bytes, bytes);
+        let most = most.value(b);
+        let small = b.compare(Relation::Less, doubled, most);
+        let next = b.if_(
+            small,
+            &[W],
+            |b| b.yield_(&[doubled]),
+            |b| b.yield_(&[bytes]),
+        )[0];
+        b.store(Width::Word, slot, Offset::Words(NEXT_BYTES), next);
     }
 }
 

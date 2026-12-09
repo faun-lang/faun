@@ -2,10 +2,10 @@
 
 use std::rc::Rc;
 
-use crate::ir::cell::{byte_offset, number};
 use crate::ir::cell::Claims;
+use crate::ir::cell::{byte_offset, number};
 use crate::ir::packing::Packed;
-use crate::ir::{Binary, BufferSlice, Builder, Class, Offset, TypeId, ValueId, Width};
+use crate::ir::{Binary, BufferSlice, Builder, Class, Offset, TypeId, ValueId};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ListForm {
@@ -159,7 +159,6 @@ impl Header {
     pub(in crate::ir) const fn compact(self) -> bool {
         matches!(self, Self::CompactScalar(_) | Self::CompactDescribed)
     }
-
 }
 
 impl ListForm {
@@ -173,7 +172,14 @@ impl ListForm {
     ) -> ValueId {
         let stride = number(b, self.step(element));
         match self {
-            Self::Slice => element_at(b, buffer, self.header(element, compact), stride, index, word_bits),
+            Self::Slice => element_at(
+                b,
+                buffer,
+                self.header(element, compact),
+                stride,
+                index,
+                word_bits,
+            ),
         }
     }
 }

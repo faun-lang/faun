@@ -16,7 +16,7 @@ mod allocator;
 mod count;
 mod runtime;
 use super::data_layout::element_at;
-pub(super) use allocator::Allocator;
+pub(super) use allocator::{Allocator, POOLED_BYTES};
 pub(super) use count::BufferClaims;
 use runtime::copy_run;
 use runtime::define_after;
