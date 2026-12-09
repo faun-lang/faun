@@ -65,6 +65,7 @@ pub mod block;
 mod bounds;
 mod builder;
 mod cell;
+mod choices;
 mod claims;
 mod common;
 mod contract;
@@ -113,6 +114,7 @@ pub mod word_rotates;
 pub use accumulate::accumulate;
 pub use bounds::conversions_taking_nothing;
 pub use builder::Builder;
+pub use choices::choose;
 pub use claims::{elide as elide_claims, place as place_claims};
 pub use contract::{Contract, Effects, Frequency, Passing};
 pub use counters::counters;
@@ -159,6 +161,8 @@ mod block_tests;
 mod bounds_tests;
 #[cfg(test)]
 mod builder_tests;
+#[cfg(test)]
+mod choices_tests;
 #[cfg(test)]
 mod claims_tests;
 #[cfg(test)]

@@ -37,7 +37,8 @@ pub fn conversions_taking_nothing(program: &Program) -> Vec<bool> {
 struct Guards {
     constants: Vec<Option<u64>>,
     comparisons: Vec<Option<Comparison>>,
-    /// The greatest a value a load narrower than a word read can be.
+    /// The greatest a value a comparison, or a load narrower than a word,
+    /// yields can be.
     loaded: Vec<Option<u64>>,
 }
 
@@ -63,6 +64,7 @@ impl Guards {
                     } => {
                         comparisons[results[0].index()] =
                             Some(Comparison::new(relation, left, right));
+                        loaded[results[0].index()] = Some(1);
                     }
                     Op::Load { width, .. } => {
                         loaded[results[0].index()] = match width {

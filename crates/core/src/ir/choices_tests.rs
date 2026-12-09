@@ -1,0 +1,220 @@
+use super::evaluate::{Config, RejectHost, evaluate};
+use super::*;
+use num_bigint::BigUint;
+
+fn selects(p: &Program) -> usize {
+    p.ops
+        .iter()
+        .filter(|op| matches!(op, Op::Select { .. }))
+        .count()
+}
+
+fn returned(p: &Program, args: &[u64]) -> Vec<BigUint> {
+    let args: Vec<_> = args.iter().map(|&arg| BigUint::from(arg)).collect();
+    let evaluation = evaluate(p, p.entry(), &args, Config::default(), &mut RejectHost)
+        .unwrap_or_else(|error| panic!("{error}"));
+    evaluation.returned().expect("a return").to_vec()
+}
+
+/// The byte at `at` of a table of every byte, which no processor predicts.
+fn loaded(b: &mut Builder, table: DataId, at: ValueId) -> ValueId {
+    let start = b.address_of(table);
+    let start = b.convert(Class::Word, start);
+    let address = b.binary(Binary::Add, start, at);
+    let address = b.convert(Class::Address, address);
+    let byte = b.load(Width::Byte, address, Offset::Bytes(0));
+    b.convert(Class::fixed(8), byte)
+}
+
+fn every_byte() -> Vec<u8> {
+    (0..=255).collect()
+}
+
+/// What `body` computes, within a loop that runs once: a branch outside
+/// any loop is never chosen.
+fn looped(b: &mut Builder, class: Class, body: impl FnOnce(&mut Builder) -> ValueId) -> ValueId {
+    b.loop_(&[], &[class], |b, _| {
+        let value = body(b);
+        b.break_(&[value]);
+    })[0]
+}
+
+/// `x + 1` where `x`, a byte loaded from a table, is below `limit`, else
+/// `x`: an arm whose sum is narrowed by the test it would run without.
+fn bumped(limit: u64, place: Place) -> Program {
+    let byte = Class::fixed(8);
+    let (mut p, main) = Program::new_with_params("main", &[("at", Class::Word)]);
+    let table = p.global(&every_byte());
+    p.define(main, |b, args| {
+        let body = |b: &mut Builder| {
+            let x = loaded(b, table, args[0]);
+            let limit = b.constant(byte, limit);
+            let below = b.compare(Relation::Less, x, limit);
+            let chosen = b.if_(
+                below,
+                &[byte],
+                |b| {
+                    let one = b.constant(byte, 1);
+                    let sum = b.binary_at(byte, Binary::Add, x, one);
+                    b.yield_(&[sum]);
+                },
+                |b| b.yield_(&[x]),
+            );
+            b.convert(Class::Word, chosen[0])
+        };
+        let chosen = match place {
+            Place::InLoop => looped(b, Class::Word, body),
+            Place::Alone => body(b),
+        };
+        b.ret(&[chosen]);
+    });
+    p
+}
+
+#[derive(Clone, Copy)]
+enum Place {
+    InLoop,
+    Alone,
+}
+
+#[test]
+fn chooses_between_cheap_arms_at_classes_that_hold_them() {
+    let p = bumped(255, Place::InLoop);
+    validate(&p).unwrap_or_else(|error| panic!("{error}"));
+    let chosen = choose(&p);
+    validate(&chosen).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(selects(&chosen), 1);
+    for x in [0, 7, 254, 255] {
+        assert_eq!(returned(&chosen, &[x]), returned(&p, &[x]), "{x}");
+    }
+}
+
+#[test]
+fn keeps_a_branch_outside_any_loop() {
+    assert_eq!(selects(&choose(&bumped(255, Place::Alone))), 0);
+}
+
+/// Counting the odd bytes of a table leaves each iteration by one of two
+/// continues that differ only in the count.
+#[test]
+fn chooses_between_continues_that_differ_in_values() {
+    let (mut p, main) = Program::new_with_params("main", &[("n", Class::fixed(8))]);
+    let table = p.global(&every_byte());
+    p.define(main, |b, args| {
+        let zero = b.constant(Class::fixed(8), 0);
+        let counted = b.loop_(&[args[0], zero], &[Class::fixed(8)], |b, state| {
+            let (left, count) = (state[0], state[1]);
+            let done = b.compare(Relation::Equal, left, zero);
+            b.exit_if(done, |b| b.break_(&[count]));
+            let one = b.constant(Class::fixed(8), 1);
+            let next = b.binary(Binary::Sub, left, one);
+            let at = b.convert(Class::Word, left);
+            let byte = loaded(b, table, at);
+            let one_bit = b.constant(Class::fixed(8), 1);
+            let odd = b.binary(Binary::And, byte, one_bit);
+            let odd = b.convert(Class::fixed(1), odd);
+            b.if_(
+                odd,
+                &[],
+                |b| {
+                    let bumped = b.binary(Binary::Add, count, one);
+                    b.continue_(&[next, bumped]);
+                },
+                |b| b.continue_(&[next, count]),
+            );
+        });
+        let counted = b.convert(Class::Word, counted[0]);
+        b.ret(&[counted]);
+    });
+    validate(&p).unwrap_or_else(|error| panic!("{error}"));
+    let chosen = choose(&p);
+    validate(&chosen).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(selects(&chosen), 1);
+    for n in [0, 1, 9, 200] {
+        assert_eq!(returned(&chosen, &[n]), returned(&p, &[n]), "{n}");
+    }
+}
+
+/// A call may not finish, so an arm that makes one runs only where the
+/// branch takes it: choosing would run it on the other path too.
+#[test]
+fn keeps_the_branch_around_work_that_may_not_finish() {
+    let (mut p, main) = Program::new_with_params("main", &[("x", Class::Word)]);
+    let table = p.global(&every_byte());
+    let spin = p.declare("spin", &[Class::Word], &[Class::Word]);
+    p.define(spin, |b, args| {
+        let result = b.loop_(&[args[0]], &[Class::Word], |b, state| {
+            b.continue_(&[state[0]]);
+        });
+        b.ret(&result);
+    });
+    p.define(main, |b, args| {
+        let zero = b.constant(Class::Word, 0);
+        let byte = loaded(b, table, args[0]);
+        let byte = b.convert(Class::Word, byte);
+        let is_zero = b.compare(Relation::Equal, byte, zero);
+        let chosen = looped(b, Class::Word, |b| {
+            b.if_(
+                is_zero,
+                &[Class::Word],
+                |b| b.yield_(&[zero]),
+                |b| {
+                    let never = b.call(spin, &[args[0]]);
+                    b.yield_(&never);
+                },
+            )[0]
+        });
+        b.ret(&[chosen]);
+    });
+    let chosen = choose(&p);
+    assert_eq!(selects(&chosen), 0);
+    assert_eq!(returned(&chosen, &[0]), vec![BigUint::from(0u8)]);
+}
+
+/// Loading may fault where the test guarded the address.
+#[test]
+fn keeps_the_branch_around_a_load() {
+    let (mut p, main) = Program::new_with_params("main", &[("at", Class::Address)]);
+    let table = p.global(&every_byte());
+    p.define(main, |b, args| {
+        let zero = b.constant(Class::Word, 0);
+        let flag = loaded(b, table, zero);
+        let flag = b.convert(Class::Word, flag);
+        let null = b.compare(Relation::Equal, flag, zero);
+        let chosen = looped(b, Class::Word, |b| {
+            b.if_(
+                null,
+                &[Class::Word],
+                |b| b.yield_(&[zero]),
+                |b| {
+                    let loaded = b.load(Width::Word, args[0], Offset::Bytes(0));
+                    b.yield_(&[loaded]);
+                },
+            )[0]
+        });
+        b.ret(&[chosen]);
+    });
+    assert_eq!(selects(&choose(&p)), 0);
+}
+
+/// A test of a parameter is one a processor predicts, so the branch stays.
+#[test]
+fn keeps_a_branch_on_what_was_not_loaded() {
+    let byte = Class::fixed(8);
+    let (mut p, main) = Program::new_with_params("main", &[("x", byte)]);
+    p.define(main, |b, args| {
+        let limit = b.constant(byte, 200);
+        let below = b.compare(Relation::Less, args[0], limit);
+        let chosen = looped(b, byte, |b| {
+            b.if_(
+                below,
+                &[byte],
+                |b| b.yield_(&[args[0]]),
+                |b| b.yield_(&[limit]),
+            )[0]
+        });
+        let chosen = b.convert(Class::Word, chosen);
+        b.ret(&[chosen]);
+    });
+    assert_eq!(selects(&choose(&p)), 0);
+}
