@@ -216,7 +216,7 @@ impl<'a> Types<'a> {
             }
             Op::BufferReplace { operands, shape } => self.write(p.values(operands), 4, shape),
             Op::BufferRoom { shape, .. } => self.store(p.class(results[0]), shape),
-            Op::BufferMove { operands, shape } => {
+            Op::BufferMove { operands, shape } | Op::BufferReserve { operands, shape } => {
                 self.store(p.class(p.values(operands)[0]), shape);
             }
             Op::BufferPrepend { operands, shape } | Op::BufferExtend { operands, shape } => {
