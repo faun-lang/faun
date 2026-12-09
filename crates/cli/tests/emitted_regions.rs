@@ -77,6 +77,7 @@ fn expression_program(build: &str) -> StepCost {
 fn assert_in_a_region(cost: &StepCost) {
     assert_eq!(cost.calls_to("region.bump"), NODES * STEPS, "{cost:?}");
     assert_eq!(cost.calls_to("region.release"), STEPS, "{cost:?}");
+    assert_eq!(cost.calls_to("region.grow"), 0, "{cost:?}");
     // Each tree is built in the chunk the one before it gave up.
     assert_eq!(cost.allocations(), 0, "{cost:?}");
 }
@@ -97,6 +98,20 @@ fn tree_read_once_is_built_in_a_region() {
     );
     assert_in_a_region(&cost);
     assert_eq!(cost.printed(), "24000");
+}
+
+#[test]
+fn tree_that_fills_a_chunk_gets_another() {
+    let cost = tree_program(
+        "
+        step : U8 -> U32
+        step(byte) -> total(build(9, seed(byte)), 0)
+        ",
+    );
+    assert_eq!(cost.calls_to("region.bump"), 511 * STEPS, "{cost:?}");
+    assert!(cost.calls_to("region.grow") >= STEPS, "{cost:?}");
+    assert_eq!(cost.calls_to("region.release"), STEPS, "{cost:?}");
+    assert_eq!(cost.printed(), "26163200");
 }
 
 /// The loop over the passes carries the tree unchanged.

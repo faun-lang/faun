@@ -756,6 +756,37 @@ fn define_allocate(
     library: &Library,
     bump: Bump,
 ) {
+    let request = library.require(Helper::Allocate);
+    if bump.word == 4 {
+        define_joined_bump(p, allocate, head, request, bump);
+        return;
+    }
+    let grow = p.declare("region.grow", &[W], &[A]);
+    p.mark_cold(grow);
+    define_grow(p, grow, head, request, bump);
+    p.define(allocate, |b, args| {
+        let head_at = b.address_of(head);
+        let head = b.load(Width::Word, head_at, Offset::Words(0));
+        b.when(head, |b| {
+            let block = b.convert(A, head);
+            let room = b.load(Width::Word, block, ROOM);
+            let short = b.compare(Relation::Less, room, args[0]);
+            b.exit_unless(short, |b| reserve(b, block, room, args[0], bump));
+        });
+        let block = b.call_one(grow, args);
+        b.ret(&[block]);
+    });
+}
+
+// On wasm32 the miss is a call, and keeping the reservation shared also
+// saves a function's encoding.
+fn define_joined_bump(
+    p: &mut Program,
+    allocate: FunctionId,
+    head: DataId,
+    request: FunctionId,
+    bump: Bump,
+) {
     p.define(allocate, |b, args| {
         let head_at = b.address_of(head);
         let head = b.load(Width::Word, head_at, Offset::Words(0));
@@ -774,26 +805,54 @@ fn define_allocate(
             short,
             &[A, W],
             |b| {
-                // The allocator counts a block's first three words itself.
-                let bytes = b.constant(W, CAPACITY + (CHUNK_WORDS - 3) * bump.word);
-                let block = b.call_one(library.require(Helper::Allocate), &[bytes]);
-                b.store(Width::Word, block, NEXT, head);
-                let address = b.convert(W, block);
-                b.store(Width::Word, head_at, Offset::Words(0), address);
+                let block = request_chunk(b, request, bump.word);
+                link_chunk(b, block, head_at, head);
                 let room = b.constant(W, CAPACITY);
                 b.yield_(&[block, room]);
             },
             |b| b.yield_(&[current, room]),
         );
-        reserve(b, chunk[0], chunk[1], args[0], bump);
+        let left = reserve_room(b, chunk[0], chunk[1], args[0]);
+        let prefix = b.constant(W, CHUNK_WORDS * bump.word - bump.payload_offset);
+        let offset = b.binary(Binary::Add, prefix, left);
+        let result = super::cell::byte_offset(b, chunk[0], offset);
+        b.ret(&[result]);
     });
 }
 
-fn reserve(b: &mut Builder, block: ValueId, room: ValueId, bytes: ValueId, bump: Bump) {
+fn define_grow(p: &mut Program, grow: FunctionId, head: DataId, request: FunctionId, bump: Bump) {
+    p.define(grow, |b, args| {
+        let block = request_chunk(b, request, bump.word);
+        let head_at = b.address_of(head);
+        let previous = b.load(Width::Word, head_at, Offset::Words(0));
+        link_chunk(b, block, head_at, previous);
+        let room = b.constant(W, CAPACITY);
+        reserve(b, block, room, args[0], bump);
+    });
+}
+
+fn request_chunk(b: &mut Builder, request: FunctionId, word: u64) -> ValueId {
+    // The allocator counts a block's first three words itself.
+    let bytes = b.constant(W, CAPACITY + (CHUNK_WORDS - 3) * word);
+    b.call_one(request, &[bytes])
+}
+
+fn link_chunk(b: &mut Builder, block: ValueId, head_at: ValueId, previous: ValueId) {
+    b.store(Width::Word, block, NEXT, previous);
+    let address = b.convert(W, block);
+    b.store(Width::Word, head_at, Offset::Words(0), address);
+}
+
+fn reserve_room(b: &mut Builder, block: ValueId, room: ValueId, bytes: ValueId) -> ValueId {
     let left = b.binary(Binary::Sub, room, bytes);
     b.store(Width::Word, block, ROOM, left);
+    left
+}
+
+fn reserve(b: &mut Builder, block: ValueId, room: ValueId, bytes: ValueId, bump: Bump) {
+    let left = reserve_room(b, block, room, bytes);
+    let result = super::cell::byte_offset(b, block, left);
     let prefix = b.constant(W, CHUNK_WORDS * bump.word - bump.payload_offset);
-    let offset = b.binary(Binary::Add, prefix, left);
-    let result = super::cell::byte_offset(b, block, offset);
+    let result = super::cell::byte_offset(b, result, prefix);
     b.ret(&[result]);
 }
