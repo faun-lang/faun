@@ -3,7 +3,10 @@
 //! A closed octagon returns bounds with one matrix lookup. Integer closure
 //! follows Bagnara, Hill and Zaffanella (2008).
 
+mod differences;
+
 use crate::Bounds;
+pub(super) use differences::Differences;
 
 /// Use a signed type wide enough for differences of naturals below `2^64`.
 pub(super) type Bound = i128;
@@ -538,6 +541,8 @@ impl Octagon {
 pub(super) trait Domain: Clone + std::fmt::Debug + PartialEq {
     /// The solver skips building a domain when it tracks intervals alone.
     const RELATES: bool = true;
+    const DIRECT_FACTS: bool = false;
+    const DIRECT_QUEUE: bool = false;
     fn top(variables: usize) -> Self;
     fn get(&self, from: usize, to: usize) -> Bound;
     fn bounds(&self, variable: usize) -> Bounds;
@@ -682,9 +687,11 @@ impl Domain for Zone {
 
 /// Use intervals as a baseline when testing whether relations improve bounds.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Intervals;
+pub(super) struct Intervals<const DIRECT: bool = false, const QUEUE: bool = false>;
 
-impl Domain for Intervals {
+impl<const DIRECT: bool, const QUEUE: bool> Domain for Intervals<DIRECT, QUEUE> {
+    const DIRECT_FACTS: bool = DIRECT;
+    const DIRECT_QUEUE: bool = QUEUE;
     const RELATES: bool = false;
     fn top(_: usize) -> Self {
         Self
