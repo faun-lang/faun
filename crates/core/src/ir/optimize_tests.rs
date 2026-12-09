@@ -1298,6 +1298,61 @@ fn a_difference_can_exceed_an_independent_limit() {
     assert_eq!(returns(&held), BigUint::from(1u8));
 }
 
+#[test]
+fn a_positive_difference_cannot_saturate() {
+    for (word_bits, left, least, expected) in [(64, 7, 1, 2u8), (64, 3, 0, 0), (16, 7, 1, 2)] {
+        let (mut p, main) = test_support::program("main");
+        p.define(main, |b, _| {
+            let left = opaque(b, left);
+            let right = opaque(b, 5);
+            let class = Class::Bounded(Bounds {
+                low: least,
+                high: Some(255),
+            });
+            let difference = b.binary_at(class, Binary::Monus, left, right);
+            let result = b.convert(Class::Word, difference);
+            b.ret(&[result]);
+        });
+        let held = super::optimize_lowered(&p, word_bits);
+        assert_eq!(
+            count(&held, |op| matches!(
+                op,
+                Op::Binary {
+                    op: Binary::Monus,
+                    ..
+                }
+            )),
+            usize::from(least == 0 || word_bits == 16)
+        );
+        assert_eq!(returns(&held), BigUint::from(expected));
+    }
+}
+
+#[test]
+fn a_widened_difference_can_be_below_both_operands() {
+    let (mut p, main) = test_support::program("main");
+    p.bind_layout(super::Layout { word_bits: 64 }).unwrap();
+    p.define(main, |b, _| {
+        let left = unknown(
+            b,
+            Class::Bounded(Bounds {
+                low: 1001,
+                high: Some(1016),
+            }),
+            1001,
+        );
+        let right = b.constant(Class::Bounded(Bounds::at(1000)), 1000);
+        let class = Class::Bounded(Bounds {
+            low: 1,
+            high: Some(16),
+        });
+        let difference = b.binary_at(class, Binary::Monus, left, right);
+        let result = b.convert(Class::Word, difference);
+        b.ret(&[result]);
+    });
+    assert_eq!(returns(&settled(&p)), BigUint::from(1u8));
+}
+
 /// A shift and a sum of numbers no bits wide are the constant zero, which
 /// a target can hold at that width; a byte's shift beside them stays.
 #[test]

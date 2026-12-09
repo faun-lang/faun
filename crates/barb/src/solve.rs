@@ -1708,6 +1708,7 @@ fn started<D: Domain>(layout: &Layout, entry: &Entry) -> Option<InitialState<D>>
         members,
         fresh,
         narrowed: Vec::new(),
+        shifts: Vec::new(),
     };
     let holds = !empty && (0..layout.sizes.len()).all(|pack| state.sync(pack));
     Some(if holds {

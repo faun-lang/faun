@@ -113,6 +113,21 @@ impl Length {
             .unwrap_or(Bounds::ANY)
     }
 
+    pub(super) fn equal_argument(&self, known: impl Fn(Var) -> Option<Bound>) -> Option<Var> {
+        let mut offset = self.constant;
+        let mut argument = None;
+        for &(param, scale) in &self.terms {
+            if let Some(value) = known(param) {
+                offset = offset.checked_add(value.checked_mul(Bound::from(scale))?)?;
+            } else if scale == 1 && argument.is_none() {
+                argument = Some(param);
+            } else {
+                return None;
+            }
+        }
+        (offset == 0).then_some(argument).flatten()
+    }
+
     pub(super) fn related_to(&self) -> Option<(Var, Bound)> {
         let [(param, 1)] = self.terms.as_slice() else {
             return None;

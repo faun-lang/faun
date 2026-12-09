@@ -418,3 +418,75 @@ fn decimal_argument_has_no_startup_error_path() {
     );
     assert!(!emitted.has("stop"));
 }
+
+fn rectangular_grid(size: &str, row: &str) -> Emitted {
+    Emitted::of(
+        Stage::Target,
+        &format!(
+            "
+        main!(host) -> (
+          width = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(3)
+          height = Nat.from_utf8(host.args.get(2).ok_or([])).ok_or(5)
+          at = Nat.from_utf8(host.args.get(3).ok_or([])).ok_or(4)
+          count = Nat.from_utf8(host.args.get(4).ok_or([])).ok_or(0)
+          grid = List.repeat(U8.wrap(count), {size})
+          x = at % width
+          y = at / width
+          value = if x > 0 & x + 1 < width & y > 0 & {row} then (
+            center = grid.get(at).ok_or(247)
+            neighbor = grid.get(at + width + 1).ok_or(246)
+            center + neighbor
+          ) else 7
+          host.exit!(value)
+        )
+        "
+        ),
+    )
+}
+
+#[test]
+fn an_interior_neighbour_is_below_the_rectangular_extent() {
+    let grid = rectangular_grid("width * height", "y + 1 < height");
+    assert_eq!(grid.count("Yield(246)"), 0);
+    assert_eq!(grid.count("Yield(247)"), 0);
+}
+
+#[test]
+fn a_neighbour_outside_the_guard_keeps_its_check() {
+    let grid = rectangular_grid("width * height", "y < height");
+    assert_eq!(grid.count("Yield(246)"), 1);
+    assert_eq!(grid.count("Yield(247)"), 0);
+}
+
+#[test]
+fn an_independent_buffer_length_keeps_the_checks() {
+    let grid = rectangular_grid("count", "y + 1 < height");
+    assert_eq!(grid.count("Yield(246)"), 1);
+    assert_eq!(grid.count("Yield(247)"), 1);
+}
+
+#[test]
+fn the_quotient_of_a_position_below_a_product_is_below_the_height() {
+    let compared = |extent: &str| {
+        Emitted::of(
+            Stage::Target,
+            &format!(
+                "
+        main!(host) -> (
+          width = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(3)
+          height = Nat.from_utf8(host.args.get(2).ok_or([])).ok_or(5)
+          at = Nat.from_utf8(host.args.get(3).ok_or([])).ok_or(4)
+          length = Nat.from_utf8(host.args.get(4).ok_or([])).ok_or(20)
+          value = if width > 0 then (
+            if at < {extent} then (
+              if at / width < height then 7 else 246
+            ) else 8
+          ) else 8
+          host.exit!(value)
+        )"
+            ),
+        )
+    };
+    assert_eq!(compared("width * height").count("Yield(246)"), 0);
+    assert_eq!(compared("length").count("Yield(246)"), 1);
+}

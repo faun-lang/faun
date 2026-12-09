@@ -20,6 +20,8 @@ use super::{
 };
 use super::{PendingCall, RecordedBounds};
 
+mod grid;
+
 #[expect(
     clippy::too_many_lines,
     reason = "the cached start and the answers a definition gives without its body, each short"
@@ -83,6 +85,7 @@ pub(super) fn walk<D: Domain>(
         destructured: Vec::new(),
         result_bounds: &stored.result_shape,
         defined: vec![None; count],
+        coordinates: grid::Coordinates::default(),
         result_implications: None,
         exact: vec![None; count],
         state,
@@ -201,6 +204,7 @@ struct FunctionWalk<'a, D> {
     destructured: Vec<Destructured>,
     result_bounds: &'a [Shape],
     defined: Vec<Option<Defined>>,
+    coordinates: grid::Coordinates,
     result_implications: Option<Rc<Implications>>,
     exact: Vec<Option<u128>>,
     terms: &'a mut [Bounds],
@@ -284,7 +288,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             self.push(stored, place);
             self.implied.push(implied);
             self.records.push(record);
-            self.defined.push(defined_by(term));
+            self.define(level, term);
             self.exact.push(exact);
             self.relate(level, term);
             let stored = self.state.values[level];
@@ -293,6 +297,43 @@ impl<D: Domain> FunctionWalk<'_, D> {
         let stored = self.term(&block.tail);
         self.record(block.tail.expr, stored);
         stored
+    }
+
+    fn define(&mut self, level: Var, term: &Term) {
+        let definition = (D::DIRECT_FACTS
+            .then(|| self.forwarded(term))
+            .flatten()
+            .map(Defined::Copy))
+        .or_else(|| defined_by(term));
+        if D::DIRECT_FACTS {
+            self.coordinates.record(level, definition);
+        }
+        self.defined.push(definition);
+    }
+
+    fn forwarded(&self, term: &Term) -> Option<Var> {
+        let Kind::Call(call) = &term.kind else {
+            return None;
+        };
+        match call.recognition.sequence {
+            Some(SequenceOperation::Length | SequenceOperation::Replace) => {
+                return call.args.first().copied();
+            }
+            Some(_) => return None,
+            None => {}
+        }
+        if matches!(
+            self.numeric.functions[call.callee].evaluation,
+            Evaluation::Capped(_)
+        ) {
+            return call.args.first().copied();
+        }
+        let summary = self.plan.counted_results[call.callee].as_ref()?;
+        let same = summary.equal_argument(|param| {
+            let value = self.state.values[*call.args.get(param)?];
+            (value.high == Some(value.low)).then_some(Bound::from(value.low))
+        })?;
+        call.args.get(same).copied()
     }
 
     fn push(&mut self, stored: Bounds, place: Option<PackPosition>) {
@@ -489,6 +530,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             let holds = match said {
                 Said::Holds(constraint) => {
                     let (x, y) = constraint.variables();
+                    self.state.keep_shift(constraint);
                     if let Some(pair) = self.constraint_pack(constraint, x, y) {
                         self.state.fresh[x] = false;
                         self.state.fresh[y] = false;
@@ -535,6 +577,10 @@ impl<D: Domain> FunctionWalk<'_, D> {
             .filter(|&at| self.state.values[at] != outer.values[at])
             .map(|at| Said::Within(at, self.state.values[at]))
             .collect();
+        said.extend(self.state.shifts.iter().filter_map(|&shift| {
+            let (x, y) = shift.variables();
+            (x < level && y < level && !outer.shifts.contains(&shift)).then_some(Said::Holds(shift))
+        }));
         for (pack, members) in outer.members.iter().enumerate() {
             let (now, before) = (&self.state.packs[pack], &outer.packs[pack]);
             if Rc::ptr_eq(now, before) || now == before {
@@ -752,6 +798,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         };
         if D::DIRECT_FACTS && !computed.is_nothing() {
             computed = self.direct_result(arithmetic, call.recognition.sequence, args, computed);
+            computed = self.grid_result(arithmetic, call.recognition.sequence, args, computed);
         }
         // A remainder is below its divisor, so `n % 2^64` fits in a word.
         if matches!(
@@ -784,7 +831,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             tags,
         }) = arithmetic
         {
-            self.result_implications = Some(Rc::new(compared(compare, tags, args)));
+            self.result_implications = Some(Rc::new(self.comparison(compare, tags, args)));
         }
         let inputs = self.build_call_inputs(callee, args, stored);
         self.found.calls.push(PendingCall { callee, inputs });
@@ -991,6 +1038,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             destructured: Vec::new(),
             result_bounds: self.result_bounds,
             defined: vec![None; count],
+            coordinates: grid::Coordinates::default(),
             result_implications: None,
             exact: vec![None; count],
             phase: self.phase,
@@ -1118,7 +1166,12 @@ impl<D: Domain> FunctionWalk<'_, D> {
     }
 
     /// A later guard can narrow the source after an addition was evaluated.
-    fn offset_bounds(&self, mut source: Var) -> Option<Bounds> {
+    fn offset_bounds(&self, source: Var) -> Option<Bounds> {
+        let (source, offset) = self.added_offset(source);
+        (offset != 0).then(|| self.state.values[source].plus(Bounds::at(offset)))
+    }
+
+    fn added_offset(&self, mut source: Var) -> (Var, u64) {
         let mut offset = 0u64;
         let exact = |var: Var| self.exact[var].and_then(|known| u64::try_from(known).ok());
         while let Some(defined) = self.defined[source] {
@@ -1131,13 +1184,80 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     ) else {
                         break;
                     };
+                    let Some(total) = offset.checked_add(added) else {
+                        return (source, offset);
+                    };
+                    offset = total;
                     source = from;
-                    offset = offset.checked_add(added)?;
                 }
                 Defined::Operation(..) => break,
             }
         }
-        (offset != 0).then(|| self.state.values[source].plus(Bounds::at(offset)))
+        (source, offset)
+    }
+
+    fn comparison(&self, op: Operation, tags: ComparisonTags, args: &[Var]) -> Implications {
+        let mut implications = compared(op, tags, args);
+        if D::DIRECT_FACTS {
+            // Keep the comparison of the underlying values even when the sums
+            // themselves are local to a short-circuiting arm.
+            for (_, said) in &mut implications {
+                for at in 0..said.len() {
+                    let Said::Holds(constraint) = said[at] else {
+                        continue;
+                    };
+                    let (left, right) = constraint.variables();
+                    let (a, more) = self.added_offset(left);
+                    let (b, less) = self.added_offset(right);
+                    if a != left || b != right {
+                        said.push(Said::Holds(Constraint::difference(
+                            a,
+                            b,
+                            constraint.bound - Bound::from(more) + Bound::from(less),
+                        )));
+                    }
+                }
+            }
+        }
+        implications
+    }
+
+    fn grid_result(
+        &self,
+        arithmetic: Option<ArithmeticRecognition>,
+        sequence: Option<SequenceOperation>,
+        args: &[Var],
+        stored: Bounds,
+    ) -> Bounds {
+        let bounded = match (arithmetic, sequence, args) {
+            (None, Some(SequenceOperation::Drop), &[length, index])
+                if stored.low == 0 && self.below_product(index, length) =>
+            {
+                Bounds { low: 1, high: None }
+            }
+            (
+                Some(ArithmeticRecognition {
+                    operation: Operation::Monus,
+                    ..
+                }),
+                _,
+                &[left, right],
+            ) if stored.low == 0 => bounds_of(self.neighbour_difference(left, right), None),
+            (
+                Some(ArithmeticRecognition {
+                    operation: Operation::LessThan { .. },
+                    tags,
+                }),
+                _,
+                &[left, right],
+            ) if stored.high != Some(stored.low)
+                && (self.below_product(left, right) || self.quotient_below(left, right)) =>
+            {
+                Bounds::at(tags.yes)
+            }
+            _ => return stored,
+        };
+        stored.and(bounded)
     }
 
     fn direct_result(
@@ -1275,9 +1395,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     said.extend(self.collect_implications(&arm.body.tail, level));
                 }
             }
-            self.state.values.truncate(level);
-            self.state.places.truncate(level);
-            self.state.fresh.truncate(level);
+            self.state.truncate(level);
             if let Some(surviving) = &mut surviving {
                 surviving.join(&self.state);
             } else {
@@ -1295,6 +1413,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         self.implied.truncate(level);
         self.records.truncate(level);
         self.defined.truncate(level);
+        self.coordinates.truncate(level);
         self.exact.truncate(level);
         self.destructured
             .retain(|arm| arm.fields.iter().all(|&field| field < level));
