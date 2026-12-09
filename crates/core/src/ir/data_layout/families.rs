@@ -57,6 +57,7 @@ struct Flow<'a> {
     program: &'a Program,
     facts: &'a Facts,
     graph: Graph,
+    /// One interface per existing Barb instance.
     interfaces: Vec<Interface>,
     literals: BTreeMap<(TypeId, Box<[u8]>), usize>,
     list_fields: BTreeMap<TypeId, bool>,
@@ -76,7 +77,6 @@ impl<'a> Flow<'a> {
             .function_ids()
             .map(|id| flow.interface(id))
             .collect();
-        flow.join_variants();
         flow
     }
 
@@ -101,29 +101,6 @@ impl<'a> Flow<'a> {
             self.facts.result_bounds(id),
         );
         Interface { parameters, result }
-    }
-
-    fn join_variants(&mut self) {
-        let mut originals = BTreeMap::new();
-        for id in self.program.function_ids() {
-            let function = self.program.function(id);
-            let name = function
-                .variant
-                .as_ref()
-                .map_or(function.name, |variant| variant.original);
-            let site = Site::definition(id);
-            let interface = &self.interfaces[id.index()];
-            let values = interface.parameters.iter().chain([&interface.result]);
-            for (at, value) in values.enumerate() {
-                let Some(node) = value.node else { continue };
-                let key = (name, interface.parameters.len(), at);
-                if let Some(&other) = originals.get(&key) {
-                    self.graph.join(node, other, site);
-                } else {
-                    originals.insert(key, node);
-                }
-            }
-        }
     }
 
     fn function(&mut self, id: FnId) {
