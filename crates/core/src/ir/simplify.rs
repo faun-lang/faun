@@ -10,7 +10,7 @@ mod prepend;
 mod arithmetic;
 
 use division::Divided;
-use prepend::{Pushed, temporary_pushes};
+use prepend::{Pushed, appended_singletons, temporary_pushes};
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -44,16 +44,18 @@ pub(super) fn simplify(source: &Program, optimization: Optimization) -> Program 
     };
     let wrote = Wrote::of(source);
     let implied = guarded::implied(source, &wrote);
+    let uses = source.use_counts();
     let mut pass = Simplify {
         immediate_bits: lowered_for.or(word_bits),
         wrote,
-        pushes: temporary_pushes(source),
+        pushes: temporary_pushes(source, &uses),
+        singletons: appended_singletons(source, &uses),
         steps: vec![None; source.values_count()],
         folded: vec![None; source.values_count()],
         word_bits,
         constant_division_bits,
         word: lowered_for.map_or_else(|| source.word(), super::WordWidth::new),
-        uses: source.use_counts(),
+        uses,
         implied,
         small: vec![None; source.values_count()],
         sums: vec![None; source.values_count()],
@@ -64,6 +66,7 @@ pub(super) fn simplify(source: &Program, optimization: Optimization) -> Program 
 struct Simplify {
     wrote: Wrote,
     pushes: HashMap<ValueId, Pushed>,
+    singletons: HashMap<ValueId, Pushed>,
     steps: Vec<Option<Step>>,
     folded: Vec<Option<u64>>,
     word_bits: Option<u16>,
@@ -185,6 +188,9 @@ impl rewrite::Pass for Simplify {
             }
             Op::BufferPrepend { operands, shape } => {
                 self.prepend_elements(rebuild, b, operands, shape, results)
+            }
+            Op::BufferExtend { operands, shape } => {
+                self.append_singleton(rebuild, b, operands, shape, results)
             }
             Op::CellField { cell, index, shape } => {
                 let Some((

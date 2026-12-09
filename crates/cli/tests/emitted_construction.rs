@@ -33,6 +33,45 @@ const DECIMAL: &str = r#"
     )
     "#;
 
+const SINGLETON: &str = "
+    main!(host) -> (
+      bytes = host.args.get(1).ok_or([])
+      byte = U8.wrap(bytes.len() + 48)
+      piece = [byte]
+      host.stdout.write_all!(bytes.concat(piece))
+      host.exit!(0)
+    )
+    ";
+
+#[test]
+fn a_byte_joined_to_the_end_is_appended_without_a_temporary() {
+    let emitted = Emitted::of(Stage::Claims, SINGLETON);
+    let main = emitted.function("main!");
+    assert_eq!(main.count("= buffer_append "), 3);
+    assert_eq!(main.count("= buffer_push "), 0);
+    assert_eq!(main.count("= buffer_extend "), 0);
+}
+
+#[test]
+fn a_byte_piece_with_another_reader_stays_materialized() {
+    let source = SINGLETON.replace(
+        "piece = [byte]",
+        "piece = [byte]\n      host.stdout.write_all!(piece)",
+    );
+    let emitted = Emitted::of(Stage::Claims, &source);
+    assert!(emitted.function("main!").count("= buffer_extend ") > 0);
+}
+
+#[test]
+fn a_byte_piece_built_before_an_effect_stays_materialized() {
+    let source = SINGLETON.replace(
+        "piece = [byte]",
+        "piece = [byte]\n      host.print!(\"begin\")",
+    );
+    let emitted = Emitted::of(Stage::Claims, &source);
+    assert!(emitted.function("main!").count("= buffer_extend ") > 0);
+}
+
 #[test]
 fn bounded_decimals_are_written_in_the_join() {
     let emitted = Emitted::of(Stage::Target, DECIMAL);
