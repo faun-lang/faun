@@ -1,31 +1,29 @@
-//! Lists of strings about as long as a list's slot holds inline: 23 bytes
-//! on a 64-bit word and 11 on a 32-bit one. A scene builds such a list,
-//! sorts, filters or cuts it, puts in strings shorter or longer, and keeps
-//! an element of it after the list is dropped.
+//! Strings around the byte-list inline limits, 16 bytes on a 64-bit word
+//! and 8 on a 32-bit one. They can be kept in other values after their
+//! source has gone away.
 
 use super::cells::{Scene, Shown};
 use super::{Generator, Scope};
-use crate::program::{Expr, Kind, Pattern, SIZE, Ty};
+use crate::program::{Declared, Expr, Kind, Pattern, SIZE, Ty, constructor_name};
 
-/// Strings of 10 to 13 bytes and of 22 to 25, some ending in a letter of
-/// two bytes, so that the inline limit falls inside it.
+/// UTF-8 text immediately below, at, and above the inline limits.
 pub(super) const NEAR_INLINE: [&str; 12] = [
-    "abcdefghij",
-    "abcdefghijk",
-    "abcdefghi\u{e9}",
-    "abcdefghijkl",
-    "abcdefghij\u{e9}",
-    "abcdefghijklm",
-    "abcdefghijklmnopqrstuv",
-    "abcdefghijklmnopqrstu\u{e9}",
-    "abcdefghijklmnopqrstuvw",
-    "abcdefghijklmnopqrstuv\u{e9}",
+    "abcdefg",
+    "abcdefghi",
+    "abcdef\u{e9}",
+    "abcdefg\u{e9}",
+    "abcdefgh",
+    "abcdefghijklmno",
+    "abcdefghijklmnop",
+    "abcdefghijklmnopq",
+    "abcdefghijklm\u{e9}",
+    "abcdefghijklmn\u{e9}",
+    "abcdefghijklmno\u{e9}",
     "abcdefghijklmnopqrstuvwx",
-    "abcdefghijklmnopqrstuvwxy",
 ];
 
 /// Widths to pad to, in characters, on either side of each limit.
-const WIDTHS: [u128; 8] = [10, 11, 12, 13, 22, 23, 24, 25];
+const WIDTHS: [u128; 8] = [7, 8, 9, 14, 15, 16, 17, 18];
 
 /// What a string is cut at or tested for.
 const PIECES: [&str; 6] = ["e", "k", "w", " ", "\u{e9}", "abc"];
@@ -37,6 +35,9 @@ impl Generator {
     /// A list of strings near the inline limit, changed once or twice, and
     /// an element of it kept after it is dropped, or the list shown.
     pub(super) fn inline_texts(&mut self, scope: &Scope) -> Scene {
+        if self.rng.chance(25) {
+            return self.crosses_inline_limit();
+        }
         let mut scene = Scene::default();
         let built = self.near_inline_list();
         let mut list = self.named(&mut scene, built, Shown::No);
@@ -62,6 +63,52 @@ impl Generator {
             self.named(&mut scene, longer, Shown::Yes);
         }
         scene
+    }
+
+    fn crosses_inline_limit(&mut self) -> Scene {
+        let mut scene = Scene::default();
+        let base = Expr::number(Ty::Nat, *self.rng.pick(&[7, 15]));
+        let width = Expr::apply(Ty::Nat, "({0} % 3 + {1})", vec![size(), base]);
+        let built = Expr::apply(
+            Ty::Str,
+            r#"({0} % 10).to_str().concat("abcdefghijklmnopqrstuv")"#,
+            vec![size()],
+        );
+        let piece = Expr::apply(
+            Ty::Str,
+            r#"Str.from_utf8({0}.to_utf8().take({1})).ok_or("")"#,
+            vec![built, width],
+        );
+        let kept = self.named(&mut scene, piece, Shown::No);
+        let record = Expr::new(
+            Ty::Record(vec![Ty::Str, Ty::Nat]),
+            Kind::Record(vec![kept.clone(), size()]),
+        );
+        let tree = self.text_node(kept.clone());
+        let list = Expr::new(Ty::list(Ty::Str), Kind::List(vec![kept.clone()]));
+        for stored in [record, tree, list] {
+            self.named(&mut scene, stored, Shown::Yes);
+        }
+        let grown = Expr::apply(
+            Ty::Str,
+            r#"Str.from_utf8({0}.to_utf8().append('!')).ok_or("")"#,
+            vec![kept],
+        );
+        self.named(&mut scene, grown, Shown::Yes);
+        scene
+    }
+
+    fn text_node(&mut self, text: Expr) -> Expr {
+        let id = self.types.len();
+        let tree = Ty::Named(id);
+        self.types.push(Declared {
+            variants: vec![Vec::new(), vec![Ty::Str, tree.clone(), tree.clone()]],
+        });
+        let empty = Expr::least(&tree, &self.types);
+        Expr::new(
+            tree,
+            Kind::Construct(constructor_name(id, 1), vec![text, empty.clone(), empty]),
+        )
     }
 
     /// `value` bound in `scene` to a new name, and read by that name.
@@ -163,8 +210,8 @@ impl Generator {
     fn tested(&mut self, text: Expr) -> Expr {
         let piece = self.piece();
         match self.rng.below(5) {
-            0 => Expr::apply(Ty::Bool, "({0}.len() > 11)", vec![text]),
-            1 => Expr::apply(Ty::Bool, "({0}.len() < 23)", vec![text]),
+            0 => Expr::apply(Ty::Bool, "({0}.len() > 8)", vec![text]),
+            1 => Expr::apply(Ty::Bool, "({0}.len() < 16)", vec![text]),
             2 => Expr::apply(Ty::Bool, "({0}.len() % 2 == 0)", vec![text]),
             3 => Expr::apply(Ty::Bool, "{0}.ends_with({1})", vec![text, piece]),
             _ => Expr::apply(Ty::Bool, "{0}.starts_with({1})", vec![text, piece]),
