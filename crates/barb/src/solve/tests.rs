@@ -1,6 +1,6 @@
 use super::super::CtorId;
 use super::super::numeric::{Function, Site, Statement};
-use super::super::octagon::{Intervals, Octagon, Zone};
+use super::super::octagon::{Differences, Intervals, Octagon, Zone};
 use super::{Effort, NotSettled, Solution, WIDEN, climbed, solve, solve_within};
 use crate::Bounds;
 use crate::facts::{Operation, SequenceOperation};
@@ -1140,5 +1140,140 @@ fn relates_nothing_by_a_list_that_holds_nothing() {
             "{:?}",
             solution.parameter_bounds
         );
+    }
+}
+
+#[test]
+fn counted_returns_follow_every_push() {
+    let mut program = counting(16);
+    for result in [
+        solve::<Differences<false>>(&program),
+        solve::<Differences<true>>(&program),
+    ] {
+        assert_eq!(
+            result.result_bounds[0],
+            Some(Bounds {
+                low: 0,
+                high: Some(16)
+            })
+        );
+    }
+    let Evaluation::Body(body) = &mut program.functions[0].evaluation else {
+        panic!("the counted function has a body");
+    };
+    let Kind::Match { arms, .. } = &mut body.tail.kind else {
+        panic!("the counted function matches its count");
+    };
+    // The exit returns zero instead of the accumulator.
+    arms[0].body.tail.kind = Kind::Const {
+        value: Bounds::at(0),
+        exact: Some(0),
+        stores: Vec::new(),
+        resets: Vec::new(),
+        record: None,
+    };
+    assert_eq!(
+        solve::<Differences<true>>(&program).result_bounds[0],
+        Some(Bounds::at(0))
+    );
+}
+
+fn remainder_check(divisor: Bounds) -> Numeric {
+    let mut terms = Terms(0);
+    let modulo = terms.call(1, vec![0, 1], Some(Operation::Mod));
+    let less_than = terms.call(LESS, vec![2, 1], Some(less()));
+    let arithmetic = |op| Function {
+        counts: vec![true, true],
+        entry_inputs: None,
+        evaluation: Evaluation::Operation(op, ComparisonTags { yes: 1, no: 0 }),
+    };
+    Numeric {
+        functions: vec![
+            Function {
+                counts: vec![true, true],
+                entry_inputs: Some(vec![Bounds::ANY, divisor]),
+                evaluation: Evaluation::Body(Block {
+                    statements: statements(vec![modulo], 2),
+                    tail: less_than,
+                }),
+            },
+            arithmetic(Operation::Mod),
+            arithmetic(less()),
+        ],
+        terms: terms.0,
+        ..Numeric::default()
+    }
+}
+
+#[test]
+fn the_remainder_is_below_a_positive_divisor() {
+    let positive = remainder_check(Bounds { low: 1, high: None });
+    let possibly_zero = remainder_check(Bounds::ANY);
+    for result in [
+        solve::<Differences<false>>(&positive),
+        solve::<Differences<true>>(&positive),
+    ] {
+        assert_eq!(result.result_bounds[0], Some(Bounds::at(1)));
+    }
+    for result in [
+        solve::<Differences<false>>(&possibly_zero),
+        solve::<Differences<true>>(&possibly_zero),
+    ] {
+        assert_eq!(
+            result.result_bounds[0],
+            Some(Bounds::at(0).or(Bounds::at(1)))
+        );
+    }
+}
+
+fn midpoint_comparison(terms: &mut Terms, site: Site) -> Block {
+    let sum = terms.call(ADD, vec![0, 1], Some(Operation::Add));
+    let two = terms.constant(2);
+    let midpoint = terms.call(3, vec![3, 4], Some(Operation::Div));
+    Block {
+        statements: statements(vec![sum, two, midpoint], site),
+        tail: terms.call(LESS, vec![5, 1], Some(less())),
+    }
+}
+
+#[test]
+fn midpoint_needs_ordered_endpoints() {
+    let mut terms = Terms(0);
+    let order = terms.call(LESS, vec![0, 1], Some(less()));
+    let arms: Vec<_> = [0, 1]
+        .into_iter()
+        .map(|tag| Arm {
+            ctor: tag,
+            test: Test::Tag(u64::try_from(tag).unwrap()),
+            fields: Vec::new(),
+            body: midpoint_comparison(&mut terms, 3 + tag * 3),
+        })
+        .collect();
+    let reversed = arms[0].body.tail.expr;
+    let ordered = arms[1].body.tail.expr;
+    let body = Block {
+        statements: statements(vec![order], 2),
+        tail: terms.term(Kind::Match {
+            on: 2,
+            arms,
+            implications: MatchImplications::Ignore,
+        }),
+    };
+    let mut program = remainder_check(Bounds::ANY);
+    program.functions[0].evaluation = Evaluation::Body(body);
+    program.functions[1].evaluation =
+        Evaluation::Operation(Operation::Add, ComparisonTags::default());
+    program.functions.push(Function {
+        counts: vec![true, true],
+        entry_inputs: None,
+        evaluation: Evaluation::Operation(Operation::Div, ComparisonTags::default()),
+    });
+    program.terms = terms.0;
+    for result in [
+        solve::<Differences<false>>(&program),
+        solve::<Differences<true>>(&program),
+    ] {
+        assert_eq!(result.terms[ordered], Bounds::at(1));
+        assert_ne!(result.terms[reversed], Bounds::at(1));
     }
 }

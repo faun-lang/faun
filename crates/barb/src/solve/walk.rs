@@ -64,6 +64,7 @@ pub(super) fn walk<D: Domain>(
     let budget = Cell::new(SPECIALIZATION_BUDGET);
     let walk = FunctionWalk {
         id: at,
+        induction: &entry.induction,
         length: numeric.length,
         numeric,
         plan,
@@ -177,6 +178,7 @@ struct Destructured {
 
 struct FunctionWalk<'a, D> {
     id: usize,
+    induction: &'a [Option<super::steps::PairBounds>],
     length: Option<Bounds>,
     numeric: &'a Numeric,
     plan: &'a Plan<D>,
@@ -208,12 +210,48 @@ struct FunctionWalk<'a, D> {
 
 impl<D: Domain> FunctionWalk<'_, D> {
     fn finish(mut self, body: &Block) -> WalkResult<D> {
-        let computed = self.block(body);
+        let computed = if !D::DIRECT_FACTS || self.induction(true) {
+            self.block(body)
+        } else {
+            Bounds::NOTHING
+        };
         self.found.result_shape = self.result_record.take();
         WalkResult {
             computed,
             found: self.found,
         }
+    }
+
+    fn induction(&mut self, entry: bool) -> bool {
+        let Some(stepping) = &self.plan.loops[self.id] else {
+            return true;
+        };
+        for (pair, starting) in stepping.pairs.iter().zip(self.induction) {
+            let Some(starting) = starting else {
+                continue;
+            };
+            let (a, b) = (pair.first, pair.second);
+            if entry && let Some((least, most)) = pair.difference(starting) {
+                self.between(a, b, least, most);
+            }
+            if self.state.values[a].is_nothing() || self.state.values[b].is_nothing() {
+                continue;
+            }
+            let (first, second) = pair.bounds(starting, self.state.values[a], self.state.values[b]);
+            if !self.narrow(a, first) || !self.narrow(b, second) {
+                return false;
+            }
+            for (anchor, ceiling) in pair.ceilings(starting) {
+                let left = ceiling - Bound::from(self.state.values[b].low);
+                let right = ceiling - Bound::from(self.state.values[a].low);
+                if !self.constrain(Constraint::difference(a, anchor, left))
+                    || !self.constrain(Constraint::difference(b, anchor, right))
+                {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     fn layout(&self) -> &Layout {
@@ -378,7 +416,10 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 Built::Empty | Built::Tag(_) => {}
             },
             Kind::Call(Call {
-                args, recognition, ..
+                args,
+                recognition,
+                callee,
+                ..
             }) => {
                 // Past climbing, an operand that holds nothing is never
                 // reached and has no bounds to relate by. Climbing keeps
@@ -412,6 +453,28 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     (None, Some(SequenceOperation::Take)) => {
                         self.between(level, args[0], None, Some(0));
                         self.between(level, args[1], None, Some(0));
+                    }
+                    (Some(Operation::Mod), _) if D::DIRECT_FACTS && stored(1).low > 0 => {
+                        self.between(level, args[1], None, Some(-1));
+                    }
+                    (Some(Operation::Div), _) if D::DIRECT_FACTS => {
+                        if let Some((low, high)) = self.midpoint(args) {
+                            self.between(level, low, Some(0), None);
+                            self.between(level, high, None, Some(-1));
+                        }
+                    }
+                    (None, None) if D::DIRECT_FACTS => {
+                        if let Some((param, offset)) = self.plan.counted_results[*callee]
+                            .as_ref()
+                            .and_then(super::counted_result::Length::related_to)
+                        {
+                            self.between(level, args[param], Some(offset), Some(offset));
+                        } else if matches!(
+                            self.numeric.functions[*callee].evaluation,
+                            Evaluation::Capped(_)
+                        ) {
+                            self.between(level, args[0], Some(0), Some(0));
+                        }
                     }
                     _ => {}
                 }
@@ -648,6 +711,20 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 stored[0].and(*cap)
             }
             (None, None)
+                if D::DIRECT_FACTS
+                    && let Some(length) = &self.plan.counted_results[callee] =>
+            {
+                self.result_record = None;
+                let bounds = length.bounds(&stored);
+                if callee == self.id {
+                    bounds.and(
+                        length.induction_bounds(self.plan.loops[callee].as_ref(), self.induction),
+                    )
+                } else {
+                    bounds
+                }
+            }
+            (None, None)
                 if float.is_none()
                     && let Some((computed, record)) =
                         self.try_specialize_call(callee, args, &stored) =>
@@ -673,6 +750,9 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 self.results[callee].unwrap_or(Bounds::NOTHING)
             }
         };
+        if D::DIRECT_FACTS && !computed.is_nothing() {
+            computed = self.direct_result(arithmetic, call.recognition.sequence, args, computed);
+        }
         // A remainder is below its divisor, so `n % 2^64` fits in a word.
         if matches!(
             arithmetic,
@@ -823,6 +903,14 @@ impl<D: Domain> FunctionWalk<'_, D> {
         let inputs = self.unmodified_inputs(callee, args, stored.to_vec());
         let mut entry = Entry::new(args.len());
         entry.merge_inputs(&inputs, None, None);
+        if D::DIRECT_FACTS {
+            entry.merge_induction(
+                &inputs.values,
+                inputs.relations.as_ref(),
+                self.plan.loops[callee].as_ref(),
+                None,
+            );
+        }
         let read = self.plan.read(
             callee,
             Known {
@@ -852,6 +940,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         let count = state.values.len();
         let walk = FunctionWalk {
             id: callee,
+            induction: &entry.induction,
             length: self.length,
             numeric: self.numeric,
             plan: self.plan,
@@ -945,6 +1034,87 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 node(pair.second, Sign::Positive),
             ) <= 0
         })
+    }
+
+    fn difference(&self, first: Var, second: Var) -> Bound {
+        let a = self.state.values[first];
+        let b = self.state.values[second];
+        if a.is_nothing() || b.is_nothing() {
+            return INFINITE;
+        }
+        if first == second {
+            return 0;
+        }
+        let scalar = a
+            .high
+            .map_or(INFINITE, |high| Bound::from(high) - Bound::from(b.low));
+        self.common_pack(first, second).map_or(scalar, |pair| {
+            scalar.min(self.state.packs[pair.pack].get(
+                node(pair.first, Sign::Positive),
+                node(pair.second, Sign::Positive),
+            ))
+        })
+    }
+
+    fn midpoint(&self, args: &[Var]) -> Option<(Var, Var)> {
+        if self.exact[args[1]] != Some(2) {
+            return None;
+        }
+        let mut sum = args[0];
+        while let Some(Defined::Copy(from)) = self.defined[sum] {
+            sum = from;
+        }
+        let Some(Defined::Operation(Operation::Add, a, b)) = self.defined[sum] else {
+            return None;
+        };
+        if self.difference(a, b) < 0 {
+            Some((a, b))
+        } else if self.difference(b, a) < 0 {
+            Some((b, a))
+        } else {
+            None
+        }
+    }
+
+    fn direct_result(
+        &self,
+        arithmetic: Option<ArithmeticRecognition>,
+        sequence: Option<SequenceOperation>,
+        args: &[Var],
+        stored: Bounds,
+    ) -> Bounds {
+        let operation = arithmetic.map(|recognized| recognized.operation);
+        let bounds = match (operation, sequence) {
+            (Some(Operation::Div), _) => {
+                let Some((low, high)) = self.midpoint(args) else {
+                    return stored;
+                };
+                Bounds {
+                    low: self.state.values[low].low,
+                    high: self.state.values[high]
+                        .high
+                        .and_then(|high| high.checked_sub(1)),
+                }
+            }
+            (Some(Operation::Monus), _) | (None, Some(SequenceOperation::Drop)) => bounds_of(
+                Some((-self.difference(args[1], args[0])).max(0)),
+                Some(self.difference(args[0], args[1]).max(0)),
+            ),
+            (Some(Operation::LessThan { .. } | Operation::Equals { .. }), _) => {
+                let tags = arithmetic.expect("a comparison has tags").tags;
+                let x = self.difference(args[0], args[1]);
+                let y = self.difference(args[1], args[0]);
+                match operation {
+                    Some(Operation::LessThan { .. }) if x < 0 => Bounds::at(tags.yes),
+                    Some(Operation::LessThan { .. }) if y <= 0 => Bounds::at(tags.no),
+                    Some(Operation::Equals { .. }) if x < 0 || y < 0 => Bounds::at(tags.no),
+                    Some(Operation::Equals { .. }) if x == 0 && y == 0 => Bounds::at(tags.yes),
+                    _ => return stored,
+                }
+            }
+            _ => return stored,
+        };
+        stored.and(bounds)
     }
 
     fn related(&self, atoms: &[usize], values: &[Bounds]) -> D {
@@ -1149,7 +1319,10 @@ impl<D: Domain> FunctionWalk<'_, D> {
 
     fn enter(&mut self, on: Var, arm: &Arm) -> bool {
         self.state.narrowed.clear();
-        self.entered(on, arm) && self.backward()
+        self.entered(on, arm)
+            && (!D::DIRECT_FACTS || self.induction(false))
+            && self.backward()
+            && (!D::DIRECT_FACTS || self.induction(false))
     }
 
     fn backward(&mut self) -> bool {
@@ -1386,7 +1559,7 @@ fn by_bounds(constraint: Constraint, first: Bounds, second: Bounds) -> (Bounds, 
     )
 }
 
-fn bounds_of(least: Option<Bound>, most: Option<Bound>) -> Bounds {
+pub(super) fn bounds_of(least: Option<Bound>, most: Option<Bound>) -> Bounds {
     let low = least.map_or(0, |least| u64::try_from(least.max(0)).unwrap_or(u64::MAX));
     let high = match most {
         None => None,

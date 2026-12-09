@@ -49,6 +49,8 @@ pub(super) struct LayoutContext<'a> {
     pub id: usize,
     pub rounds: &'a [usize],
     pub recursion: Recursion,
+    pub direct_facts: bool,
+    pub result_parameters: &'a [Option<Var>],
 }
 
 #[derive(Clone, Copy)]
@@ -219,6 +221,9 @@ impl Relating<'_> {
         ) {
             self.group(args.iter().copied());
         }
+        if self.context.direct_facts && sequence == Some(SequenceOperation::Drop) {
+            self.group(args.iter().copied());
+        }
         let Some(site) = site else {
             return self.goes_round(callee, args);
         };
@@ -241,13 +246,30 @@ impl Relating<'_> {
                         | SequenceOperation::Drop
                 )
             );
-        if both || first {
-            self.edge(site, args[0]);
+        for &arg in args.iter().take(if both { 2 } else { usize::from(first) }) {
+            self.edge(site, arg);
         }
-        if both {
-            self.edge(site, args[1]);
+        if self.context.direct_facts {
+            self.direct_call(callee, args, operation, site);
         }
         self.goes_round(callee, args);
+    }
+
+    fn direct_call(
+        &mut self,
+        callee: usize,
+        args: &[Var],
+        operation: Option<Operation>,
+        site: Site,
+    ) {
+        match operation {
+            Some(Operation::Mod) => self.edge(site, args[1]),
+            Some(Operation::Div) if self.value(args[1]).is_none() => self.edge(site, args[0]),
+            None if let Some(Some(param)) = self.context.result_parameters.get(callee) => {
+                self.edge(site, args[*param]);
+            }
+            _ => {}
+        }
     }
 
     /// Recursive arguments need relations when they are stepped or compared as
@@ -257,6 +279,7 @@ impl Relating<'_> {
             id,
             rounds,
             recursion,
+            ..
         } = self.context;
         if recursion == Recursion::Recursive && rounds[callee] == rounds[id] {
             let counts = &self.functions[callee].counts;

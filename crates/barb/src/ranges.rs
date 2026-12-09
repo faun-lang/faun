@@ -5,11 +5,23 @@
 
 use super::ExternalValueBounds;
 use super::model::{CtorId, FnId, TypeId};
-use super::octagon::Octagon;
+use super::octagon::{Differences, Intervals, Octagon};
 use super::program::Program;
 use super::solve::{Solution, climbed, solve};
 use super::{Shape, shape};
 use crate::Bounds;
+
+#[expect(
+    dead_code,
+    reason = "the alternative domains are selected at compile time"
+)]
+enum RelationalDomain {
+    Octagons,
+    Zones,
+    Pentagons,
+}
+
+const RELATIONAL_DOMAIN: RelationalDomain = RelationalDomain::Octagons;
 
 const COUNT_SOLVER_INSTRUCTIONS: bool = option_env!("FAUN_SOLVER_PERF").is_some();
 
@@ -31,7 +43,12 @@ pub(super) fn analyze(
     assumed: &Assumed,
 ) -> Ranges {
     let numeric = super::numeric::extract(program, recognised, assumed);
-    mapped(program, measured(|| solve::<Octagon>(&numeric)))
+    let solved = measured(|| match RELATIONAL_DOMAIN {
+        RelationalDomain::Octagons => solve::<Octagon>(&numeric),
+        RelationalDomain::Zones => solve::<Differences<false>>(&numeric),
+        RelationalDomain::Pentagons => solve::<Differences<true>>(&numeric),
+    });
+    mapped(program, solved)
 }
 
 pub(super) fn fields(
@@ -40,7 +57,12 @@ pub(super) fn fields(
     assumed: &Assumed,
 ) -> Vec<Bounds> {
     let numeric = super::numeric::extract(program, recognised, assumed);
-    let solved = measured(|| climbed::<super::octagon::Intervals>(&numeric));
+    let solved = measured(|| match RELATIONAL_DOMAIN {
+        RelationalDomain::Octagons => climbed::<Intervals>(&numeric),
+        RelationalDomain::Zones | RelationalDomain::Pentagons => {
+            climbed::<Intervals<true>>(&numeric)
+        }
+    });
     mapped(program, solved).fields
 }
 

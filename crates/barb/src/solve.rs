@@ -16,6 +16,7 @@ use super::octagon::{Bound, Constraint, Domain, INFINITE, Sign, node};
 use super::packs::{Layout, LayoutContext, PackPosition, Recursion};
 use crate::Bounds;
 
+mod counted_result;
 mod state;
 mod steps;
 #[cfg(test)]
@@ -430,6 +431,7 @@ struct Plan<D> {
     reads: Vec<Reads>,
     /// Where a definition steps its parameters, their closed forms.
     loops: Vec<Option<Loop>>,
+    counted_results: Vec<Option<counted_result::Length>>,
     /// Cached narrowing results require unchanged dependencies.
     walked: RefCell<Vec<Option<CachedWalk<D>>>>,
     specialized_sites: RefCell<Vec<bool>>,
@@ -546,6 +548,47 @@ impl<D: Domain> Plan<D> {
         let reads = (0..count)
             .map(|at| Reads::of(numeric, at, &dependencies))
             .collect();
+        let caps = steps::Caps {
+            pushed: numeric.pushed,
+            length: numeric.length,
+        };
+        // The interval solve only picks field widths. There the closed forms'
+        // tighter bounds made callers climb longer than they saved: png took
+        // 0.7% longer to build, for images 0.4% smaller.
+        let loops: Vec<_> = numeric
+            .functions
+            .iter()
+            .enumerate()
+            .map(|(at, function)| match &function.evaluation {
+                Evaluation::Body(body) if relates || D::DIRECT_FACTS => steps::stepped(
+                    body,
+                    at,
+                    function.counts.len(),
+                    caps,
+                    D::DIRECT_FACTS.then_some(&numeric.functions),
+                ),
+                _ => None,
+            })
+            .collect();
+        let counted_results = if D::DIRECT_FACTS {
+            counted_result::summaries(numeric, &rounds, &recursive, &loops)
+        } else {
+            Vec::new()
+        };
+        let result_parameters: Vec<_> = counted_results
+            .iter()
+            .zip(&numeric.functions)
+            .map(|(length, function)| {
+                if matches!(function.evaluation, Evaluation::Capped(_)) {
+                    Some(0)
+                } else {
+                    length
+                        .as_ref()
+                        .and_then(counted_result::Length::related_to)
+                        .map(|(param, _)| param)
+                }
+            })
+            .collect();
         let layouts = numeric
             .functions
             .iter()
@@ -556,6 +599,8 @@ impl<D: Domain> Plan<D> {
                     body,
                     LayoutContext {
                         id: at,
+                        direct_facts: D::DIRECT_FACTS,
+                        result_parameters: &result_parameters,
                         rounds: &rank,
                         recursion: if recursive[at] {
                             Recursion::Recursive
@@ -572,24 +617,6 @@ impl<D: Domain> Plan<D> {
             each.sort_unstable();
             each.dedup();
         }
-        let caps = steps::Caps {
-            pushed: numeric.pushed,
-            length: numeric.length,
-        };
-        // The interval solve only picks field widths. There the closed forms'
-        // tighter bounds made callers climb longer than they saved: png took
-        // 0.7% longer to build, for images 0.4% smaller.
-        let loops = numeric
-            .functions
-            .iter()
-            .enumerate()
-            .map(|(at, function)| match &function.evaluation {
-                Evaluation::Body(body) if relates => {
-                    steps::stepped(body, at, function.counts.len(), caps)
-                }
-                _ => None,
-            })
-            .collect();
         let goes_round = rounds
             .iter()
             .map(|members| members.iter().any(|id| recursive[id.index()]))
@@ -603,6 +630,7 @@ impl<D: Domain> Plan<D> {
             counts_down,
             reads,
             loops,
+            counted_results,
             walked: RefCell::new(vec![None; count]),
             specialized_sites: RefCell::new(vec![false; numeric.terms]),
             kept: RefCell::new(vec![Vec::new(); count]),
@@ -948,6 +976,7 @@ struct Entry {
     /// The matrix has two nodes per parameter if there are at least two.
     side: usize,
     relations: Vec<Bound>,
+    induction: Vec<Option<steps::PairBounds>>,
 }
 
 impl Entry {
@@ -958,6 +987,7 @@ impl Entry {
             records: vec![Shape::Unseen; params],
             side,
             relations: vec![UNSAID; side * side],
+            induction: Vec::new(),
         }
     }
 
@@ -981,6 +1011,14 @@ impl Entry {
                 grew = true;
             }
         }
+        if !other.induction.is_empty() {
+            self.induction.resize(other.induction.len(), None);
+            for (stored, found) in self.induction.iter_mut().zip(&other.induction) {
+                if let Some(found) = found {
+                    grew |= found.clone().merge(stored, None);
+                }
+            }
+        }
         grew
     }
 
@@ -989,6 +1027,7 @@ impl Entry {
         let mut stored = Self::new(function.counts.len());
         if let Some(inputs) = &function.entry_inputs {
             let passed = Passed::new(stepping, false, inputs);
+            stored.merge_induction::<crate::octagon::Intervals>(inputs, None, stepping, None);
             for (at, &bounds) in inputs.iter().enumerate() {
                 stored.values[at] = Some(passed.value(at, bounds));
             }
@@ -1039,7 +1078,31 @@ impl Entry {
                 grew |= stored.take(found.as_ref(), widen);
             }
         }
+        if D::DIRECT_FACTS && !inputs.from_itself {
+            grew |=
+                self.merge_induction(&inputs.values, inputs.relations.as_ref(), stepping, widen);
+        }
         grew | self.merge_relations(inputs, widen, &passed)
+    }
+
+    fn merge_induction<D: Domain>(
+        &mut self,
+        values: &[Bounds],
+        relations: Option<&D>,
+        stepping: Option<&Loop>,
+        widen: Option<&Thresholds>,
+    ) -> bool {
+        let Some(stepping) = stepping.filter(|stepping| !stepping.pairs.is_empty()) else {
+            return false;
+        };
+        self.induction.resize(stepping.pairs.len(), None);
+        let mut grew = false;
+        for (pair, slot) in stepping.pairs.iter().zip(&mut self.induction) {
+            if let Some(span) = pair.entry(values, relations) {
+                grew |= span.merge(slot, widen);
+            }
+        }
+        grew
     }
 
     fn merge_relations<D: Domain>(
@@ -1541,6 +1604,9 @@ fn walk_narrowing<D: Domain>(
 /// call can pass a value past an entry's bound that the entry's relations
 /// rule out, which leaves the walk where it was.
 fn starts_alike<D: Domain>(layout: &Layout, first: &Entry, second: &Entry) -> bool {
+    if D::DIRECT_FACTS && first.induction != second.induction {
+        return false;
+    }
     match (started::<D>(layout, first), started::<D>(layout, second)) {
         (None, None) | (Some(InitialState::Infeasible), Some(InitialState::Infeasible)) => true,
         (Some(InitialState::Reachable(first)), Some(InitialState::Reachable(second))) => {
