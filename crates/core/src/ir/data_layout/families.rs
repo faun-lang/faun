@@ -1,5 +1,5 @@
 //! Trace possible list values through Barb's typed fields and calls.
-//! Each edge joins two places once. Evidence is read after the last join.
+//! Representation joins group places. Directed edges carry evidence to stores.
 
 mod assess;
 mod graph;
@@ -32,16 +32,16 @@ pub(super) fn analyze(program: &Program, facts: &Facts, length_limit: Option<u64
 #[derive(Clone, Copy)]
 struct Value {
     ty: TypeId,
-    list: Option<Node>,
+    node: Option<Node>,
     bounds: Bounds,
     tail_of: Option<Node>,
 }
 
 impl Value {
-    const fn new(ty: TypeId, list: Option<Node>, bounds: Bounds) -> Self {
+    const fn new(ty: TypeId, node: Option<Node>, bounds: Bounds) -> Self {
         Self {
             ty,
-            list,
+            node,
             bounds,
             tail_of: None,
         }
@@ -57,10 +57,9 @@ struct Flow<'a> {
     program: &'a Program,
     facts: &'a Facts,
     graph: Graph,
+    /// One interface per existing Barb instance.
     interfaces: Vec<Interface>,
-    fields: BTreeMap<(CtorId, usize), Node>,
     literals: BTreeMap<(TypeId, Box<[u8]>), usize>,
-    opaque: BTreeSet<TypeId>,
     list_fields: BTreeMap<TypeId, bool>,
 }
 
@@ -71,16 +70,13 @@ impl<'a> Flow<'a> {
             facts,
             graph: Graph::default(),
             interfaces: Vec::new(),
-            fields: BTreeMap::new(),
             literals: BTreeMap::new(),
-            opaque: BTreeSet::new(),
             list_fields: BTreeMap::new(),
         };
         flow.interfaces = program
             .function_ids()
             .map(|id| flow.interface(id))
             .collect();
-        flow.join_variants();
         flow
     }
 
@@ -107,29 +103,6 @@ impl<'a> Flow<'a> {
         Interface { parameters, result }
     }
 
-    fn join_variants(&mut self) {
-        let mut originals = BTreeMap::new();
-        for id in self.program.function_ids() {
-            let function = self.program.function(id);
-            let name = function
-                .variant
-                .as_ref()
-                .map_or(function.name, |variant| variant.original);
-            let site = Site::definition(id);
-            let interface = &self.interfaces[id.index()];
-            let values = interface.parameters.iter().chain([&interface.result]);
-            for (at, value) in values.enumerate() {
-                let Some(node) = value.list else { continue };
-                let key = (name, interface.parameters.len(), at);
-                if let Some(&other) = originals.get(&key) {
-                    self.graph.join(node, other, site);
-                } else {
-                    originals.insert(key, node);
-                }
-            }
-        }
-    }
-
     fn function(&mut self, id: FnId) {
         let function = self.program.function(id);
         if self.facts.sequence_operation(id).is_some() {
@@ -140,10 +113,10 @@ impl<'a> Flow<'a> {
         if id == self.program.entry() {
             for value in &locals {
                 let site = Site::definition(id);
-                if let Some(node) = value.list {
+                if let Some(node) = value.node {
                     self.graph.note(node, Evidence::Opaque, site);
                 }
-                self.opaque_fields(value.ty, site);
+                self.opaque_fields(*value, site, &mut BTreeMap::new());
             }
         }
         let value = self.body(id, body, &mut locals);
@@ -155,8 +128,12 @@ impl<'a> Flow<'a> {
     }
 
     fn value(&mut self, ty: TypeId, bounds: Bounds) -> Value {
-        let list = sequence(self.program, ty).map(|_| self.graph.node(ty));
-        Value::new(ty, list, bounds)
+        let stored = *self
+            .list_fields
+            .entry(ty)
+            .or_insert_with(|| contains_list_field(self.program, ty, &mut BTreeSet::new()));
+        let node = (stored || sequence(self.program, ty).is_some()).then(|| self.graph.node(ty));
+        Value::new(ty, node, bounds)
     }
 
     fn body(&mut self, id: FnId, body: Body, locals: &mut Vec<Value>) -> Value {
@@ -213,15 +190,23 @@ impl<'a> Flow<'a> {
     }
 
     fn connect(&mut self, a: Value, b: Value, site: Site) {
-        if let (Some(a), Some(b)) = (a.list, b.list) {
-            self.graph.join(a, b, site);
+        if let (Some(a), Some(b)) = (a.node, b.node) {
+            self.graph.flow(a, b, site);
+        }
+    }
+
+    fn share_elements(&mut self, a: Value, b: Value, site: Site) {
+        if let (Some(a), Some(b)) = (a.node, b.node) {
+            self.graph.share_fields(a, b, site);
         }
     }
 
     fn construct(&mut self, ctor: CtorId, fields: &[Value], bounds: Bounds, site: Site) -> Value {
         let ty = self.program.ctor(ctor).owner;
         let output = self.value(ty, bounds);
-        if let Some(node) = output.list {
+        if sequence(self.program, ty).is_some()
+            && let Some(node) = output.node
+        {
             match barb::type_shape(self.program, ty) {
                 TypeShape::Wrapper { .. } => {
                     if let Some(&inner) = fields.first() {
@@ -232,7 +217,9 @@ impl<'a> Flow<'a> {
                 TypeShape::Sequence {
                     empty, recursive, ..
                 } if empty != ctor => {
-                    if let Some(tail) = fields[recursive].list {
+                    let tail = fields[recursive];
+                    self.share_elements(tail, output, site);
+                    if let Some(tail) = tail.node {
                         self.graph.note(tail, Evidence::Grown, site);
                     }
                     self.graph.note(node, Evidence::Computed, site);
@@ -241,7 +228,7 @@ impl<'a> Flow<'a> {
                 _ => self.graph.note(node, Evidence::Computed, site),
             }
         }
-        self.write_fields(ctor, fields.iter().copied().enumerate(), site);
+        self.write_fields(output, ctor, fields.iter().copied().enumerate(), site);
         output
     }
 
@@ -263,7 +250,7 @@ impl<'a> Flow<'a> {
             let value = self.body(site.function, arm.body, locals);
             locals.truncate(base);
             if barb::type_shape(self.program, value.ty) != TypeShape::Uninhabited {
-                let join = *merged.get_or_insert(value);
+                let join = *merged.get_or_insert_with(|| self.value(value.ty, bounds));
                 self.connect(value, join, site);
             }
         }
@@ -282,63 +269,62 @@ impl<'a> Flow<'a> {
     ) -> Value {
         let bounds = self.facts.field_bounds(self.program, ctor, at);
         let mut value = self.value(ty, bounds);
-        let Some(node) = value.list else { return value };
-        if let Some(source) = parent.list {
+        let Some(node) = value.node else { return value };
+        if let Some(source) = parent.node {
             match barb::type_shape(self.program, parent.ty) {
-                TypeShape::Wrapper { .. } => {
-                    self.graph.join(source, node, site);
+                TypeShape::Wrapper { .. } if sequence(self.program, parent.ty).is_some() => {
+                    self.graph.flow(source, node, site);
                     return value;
                 }
                 TypeShape::Sequence { recursive, .. } if at == recursive => {
                     self.graph.note(node, Evidence::Slice(source), site);
+                    self.graph.share_fields(source, node, site);
                     value.tail_of = Some(source);
                     return value;
                 }
                 _ => {}
             }
         }
-        let field = self.place(ctor, at);
-        self.graph.join(field, node, site);
+        if let Some(owner) = parent.node {
+            let field = self.field(owner, ctor, at);
+            self.graph.flow(field, node, site);
+        } else {
+            self.graph.note(node, Evidence::Opaque, site);
+        }
         value
     }
 
     fn call(&mut self, id: FnId, args: &[Value], bounds: Bounds, site: Site) -> Value {
-        let interface = &self.interfaces[id.index()];
-        let operation = self.facts.sequence_operation(id);
-        // Lowering reads the length in the caller, so this has no shared list parameter.
-        if operation == Some(SequenceOperation::Length) {
-            return Value {
-                bounds,
-                ..interface.result
-            };
-        }
-        for (&actual, &formal) in args.iter().zip(&interface.parameters) {
-            if let (Some(actual), Some(formal)) = (actual.list, formal.list) {
-                self.graph.join(actual, formal, site);
-            }
-        }
-        let result = Value {
-            bounds,
-            ..interface.result
-        };
-        if let Some(operation) = operation {
+        let function = self.program.function(id);
+        // Sequence operations are lowered at each use, with no shared call interface.
+        if let Some(operation) = self.facts.sequence_operation(id) {
+            let result = self.value(function.result, bounds);
             self.sequence_call(args, result, operation, site);
-        } else if self.program.function(id).body().is_none() {
-            if let Some(result) = result.list {
-                self.graph.note(result, Evidence::Opaque, site);
-            }
-            self.opaque_fields(result.ty, site);
+            return result;
         }
+        if function.body().is_none() {
+            let result = self.value(function.result, bounds);
+            self.opaque_fields(result, site, &mut BTreeMap::new());
+            return result;
+        }
+        let interface = &self.interfaces[id.index()];
+        for (&actual, &formal) in args.iter().zip(&interface.parameters) {
+            if let (Some(actual), Some(formal)) = (actual.node, formal.node) {
+                self.graph.flow(actual, formal, site);
+            }
+        }
+        let result = self.value(function.result, bounds);
+        self.connect(self.interfaces[id.index()].result, result, site);
         result
     }
 
     fn sequence_call(&mut self, args: &[Value], result: Value, op: SequenceOperation, site: Site) {
         use SequenceOperation::{Append, Drop, Length, Prepend, Replace, ReverseOnto, Take};
-        let Some(output) = result.list else { return };
-        self.sequence_elements(args, result, op, site);
+        let Some(output) = result.node else { return };
+        self.share_elements(args[0], result, site);
         match op {
             Drop | Take => {
-                if let Some(source) = args[0].list {
+                if let Some(source) = args[0].node {
                     self.graph.note(output, Evidence::Slice(source), site);
                     if op == Drop {
                         self.graph.note(source, Evidence::Peeled, site);
@@ -347,7 +333,8 @@ impl<'a> Flow<'a> {
             }
             Append | Prepend | ReverseOnto | Replace => {
                 let at = usize::from(matches!(op, Prepend | ReverseOnto));
-                if let Some(input) = args[at].list {
+                self.share_elements(args[at], result, site);
+                if let Some(input) = args[at].node {
                     let evidence = if op == Replace {
                         Evidence::Indexed
                     } else {
@@ -356,82 +343,62 @@ impl<'a> Flow<'a> {
                     self.graph.note(input, evidence, site);
                 }
                 self.graph.note(output, Evidence::Computed, site);
+                self.sequence_store(args, result, op, site);
             }
             Length => {}
         }
     }
 
-    fn sequence_elements(
-        &mut self,
-        args: &[Value],
-        result: Value,
-        op: SequenceOperation,
-        site: Site,
-    ) {
-        use SequenceOperation::{Append, Drop, Length, Prepend, Replace, ReverseOnto, Take};
-        let Some((ctor, at, output)) = self.element_place(result.ty) else {
-            return;
-        };
-        let copied = match op {
-            Length => return,
-            Prepend | ReverseOnto => &args[..2],
-            Append | Drop | Replace | Take => &args[..1],
-        };
-        for input in copied {
-            if let Some((_, _, source)) = self.element_place(input.ty) {
-                self.graph.join(source, output, site);
-            }
-        }
+    fn sequence_store(&mut self, args: &[Value], result: Value, op: SequenceOperation, site: Site) {
         let item = match op {
-            Append => args.get(1),
-            Replace => args.get(2),
-            _ => None,
+            SequenceOperation::Append => args[1],
+            SequenceOperation::Replace => args[2],
+            _ => return,
         };
-        if let Some(&item) = item {
-            self.write_fields(ctor, std::iter::once((at, item)), site);
-        }
-    }
-
-    fn element_place(&mut self, ty: TypeId) -> Option<(CtorId, usize, Node)> {
         let TypeShape::Sequence {
             push, recursive, ..
-        } = barb::type_shape(self.program, sequence(self.program, ty)?)
+        } = barb::type_shape(self.program, result.ty)
         else {
-            return None;
+            return;
         };
-        let (at, &element) = self
-            .program
-            .fields(push)
-            .iter()
-            .enumerate()
-            .find(|&(at, _)| at != recursive)?;
-        sequence(self.program, element)?;
-        Some((push, at, self.place(push, at)))
+        self.write_fields(result, push, std::iter::once((1 - recursive, item)), site);
     }
 
     fn write_fields(
         &mut self,
+        output: Value,
         ctor: CtorId,
         fields: impl Iterator<Item = (usize, Value)>,
         site: Site,
     ) {
+        let Some(owner) = output.node else { return };
         for (at, value) in fields {
-            if let Some(node) = value.list
+            if let Some(node) = value.node
                 && is_stored(self.program, ctor, at)
             {
-                let field = self.place(ctor, at);
-                self.graph.join(field, node, site);
-                self.graph.note(field, Evidence::Stored(value.bounds), site);
+                let field = self.field(owner, ctor, at);
+                self.graph.flow(node, field, site);
+                if sequence(self.program, value.ty).is_some() {
+                    self.graph.note(
+                        field,
+                        Evidence::Stored {
+                            value: node,
+                            bounds: value.bounds,
+                        },
+                        site,
+                    );
+                }
             }
         }
     }
 
-    fn place(&mut self, ctor: CtorId, at: usize) -> Node {
+    fn field(&mut self, owner: Node, ctor: CtorId, at: usize) -> Node {
         let ty = self.program.fields(ctor)[at];
-        *self
-            .fields
-            .entry((ctor, at))
-            .or_insert_with(|| self.graph.place(Place { ctor, at, ty }))
+        self.graph.field(
+            owner,
+            Place { ctor, at, ty },
+            sequence(self.program, ty).is_some(),
+        )
     }
 
     fn constant(&mut self, constant: Constant<'_>, site: Site) -> Value {
@@ -447,21 +414,23 @@ impl<'a> Flow<'a> {
             _ => Bounds::ANY,
         };
         let result = self.value(ty, bounds);
-        if let Some(node) = result.list {
+        if sequence(self.program, ty).is_some()
+            && let Some(node) = result.node
+        {
             let encoded = if bounds.high == Some(0) {
                 &[][..]
             } else {
                 bare.encoded()
             };
             self.literal(node, bare.owner(), encoded, site);
-            self.constant_fields(bare, site);
+            self.constant_fields(result, bare, site);
         } else {
-            self.constant_fields(constant, site);
+            self.constant_fields(result, constant, site);
         }
         result
     }
 
-    fn constant_fields(&mut self, value: Constant<'_>, site: Site) {
+    fn constant_fields(&mut self, output: Value, value: Constant<'_>, site: Site) {
         if !*self.list_fields.entry(value.owner()).or_insert_with(|| {
             contains_list_field(self.program, value.owner(), &mut BTreeSet::new())
         }) {
@@ -470,7 +439,12 @@ impl<'a> Flow<'a> {
         match value.view() {
             ConstantView::Constructor(con) => {
                 let fields = con.fields();
-                self.constant_row(con.constructor(), fields.into_iter().enumerate(), site);
+                self.constant_row(
+                    output,
+                    con.constructor(),
+                    fields.into_iter().enumerate(),
+                    site,
+                );
             }
             ConstantView::Spine(spine) => {
                 let (TypeShape::Sequence {
@@ -487,7 +461,7 @@ impl<'a> Flow<'a> {
                         .into_iter()
                         .enumerate()
                         .map(|(at, field)| (at + usize::from(at >= recursive), field));
-                    self.constant_row(push, fields, site);
+                    self.constant_row(output, push, fields, site);
                 }
             }
             ConstantView::Natural(_) => {}
@@ -496,13 +470,14 @@ impl<'a> Flow<'a> {
 
     fn constant_row<'b>(
         &mut self,
+        output: Value,
         ctor: CtorId,
         fields: impl Iterator<Item = (usize, Constant<'b>)>,
         site: Site,
     ) {
         for (at, field) in fields {
             let value = self.constant(field, site);
-            self.write_fields(ctor, std::iter::once((at, value)), site);
+            self.write_fields(output, ctor, std::iter::once((at, value)), site);
         }
     }
 
@@ -512,21 +487,28 @@ impl<'a> Flow<'a> {
         self.graph.note(node, Evidence::Constant(id), site);
     }
 
-    fn opaque_fields(&mut self, ty: TypeId, site: Site) {
-        if !self.opaque.insert(ty) {
+    fn opaque_fields(&mut self, value: Value, site: Site, visited: &mut BTreeMap<TypeId, Node>) {
+        let Some(owner) = value.node else { return };
+        if let Some(&previous) = visited.get(&value.ty) {
+            self.graph.flow(previous, owner, site);
             return;
         }
-        for tag in 0..u32::try_from(self.program.ctors(ty).len()).expect("tag count") {
-            let ctor = self.program.ctor_at(ty, tag);
-            for (at, &field) in self.program.fields(ctor).iter().enumerate() {
-                if sequence(self.program, field).is_some() && is_stored(self.program, ctor, at) {
-                    let node = self.place(ctor, at);
-                    self.graph.note(node, Evidence::Opaque, site);
-                    self.graph.note(node, Evidence::Stored(Bounds::ANY), site);
+        visited.insert(value.ty, owner);
+        if sequence(self.program, value.ty).is_some() {
+            self.graph.note(owner, Evidence::Opaque, site);
+        }
+        for tag in 0..u32::try_from(self.program.ctors(value.ty).len()).expect("tag count") {
+            let ctor = self.program.ctor_at(value.ty, tag);
+            for (at, &ty) in self.program.fields(ctor).iter().enumerate() {
+                if !is_stored(self.program, ctor, at) {
+                    continue;
                 }
-                self.opaque_fields(field, site);
+                let field = self.value(ty, Bounds::ANY);
+                self.opaque_fields(field, site, visited);
+                self.write_fields(value, ctor, std::iter::once((at, field)), site);
             }
         }
+        visited.remove(&value.ty);
     }
 }
 

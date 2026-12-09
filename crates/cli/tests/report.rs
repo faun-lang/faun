@@ -79,6 +79,25 @@ fn reports_constants_that_distinguish_barb_copies() {
 }
 
 #[test]
+fn keeps_constant_strings_in_their_compiled_instance() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../frontend/examples/benchmarks-game/k-nucleotide/main.fn");
+    let text = report_file("x86_64-linux", &source, &[]);
+    let family = text
+        .split("\nFamily ")
+        .find(|family| {
+            family
+                .lines()
+                .any(|line| line == "  Places: List<Str> elements")
+        })
+        .expect("the string elements have a family of their own");
+    assert!(
+        family.lines().any(|line| line == "  Interned: eligible"),
+        "{family}"
+    );
+}
+
+#[test]
 fn shows_host_calls_on_request() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/report/tree.fn");
     let brief = report_file("x86_64-linux", &source, &[]);

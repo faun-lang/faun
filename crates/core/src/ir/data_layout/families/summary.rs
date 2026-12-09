@@ -99,19 +99,26 @@ pub(in crate::ir::data_layout) struct Rejection {
 struct State {
     places: Vec<Place>,
     types: BTreeSet<TypeId>,
-    stores: Vec<(Bounds, Site)>,
-    origins: Vec<Origin>,
+    stores: Vec<Store>,
     peeled: Option<Site>,
     indexed: Option<Site>,
     grown: Option<Site>,
     first: Option<Site>,
 }
 
+struct Store {
+    value: Node,
+    bounds: Bounds,
+    site: Site,
+}
+
+#[derive(Clone, Copy)]
 struct Origin {
     kind: OriginKind,
     site: Site,
 }
 
+#[derive(Clone, Copy)]
 enum OriginKind {
     Constant(usize),
     Slice(Node),
@@ -135,14 +142,23 @@ pub(super) fn summarize(
             .places
             .push(place);
     }
+    let mut origins = Origins {
+        inputs: std::mem::take(&mut graph.inputs),
+        sources: BTreeMap::new(),
+    };
     for event in std::mem::take(&mut graph.events) {
-        let root = graph.root(event.node);
-        let state = states.entry(root).or_default();
-        let evidence = match event.evidence {
-            Evidence::Slice(source) => Evidence::Slice(graph.root(source)),
-            other => other,
-        };
-        state.observe(evidence, event.site);
+        if let Some(kind) = OriginKind::of(event.evidence) {
+            origins.sources.entry(event.node).or_default().push(Origin {
+                kind,
+                site: event.site,
+            });
+        } else {
+            let root = graph.root(event.node);
+            states
+                .entry(root)
+                .or_default()
+                .observe(event.evidence, event.site);
+        }
     }
     let mut families: Vec<_> = states
         .iter()
@@ -150,7 +166,7 @@ pub(super) fn summarize(
             if state.places.is_empty() {
                 return None;
             }
-            Some(state.describe(program, &states, graph.joined(root), length_limit))
+            Some(state.describe(program, &origins, graph.joined(root), length_limit))
         })
         .collect();
     families.sort_by(|a, b| a.places.cmp(&b.places));
@@ -160,35 +176,31 @@ pub(super) fn summarize(
 impl State {
     fn observe(&mut self, evidence: Evidence, site: Site) {
         self.first.get_or_insert(site);
-        let kind = match evidence {
-            Evidence::Constant(id) => OriginKind::Constant(id),
-            Evidence::Slice(root) => OriginKind::Slice(root),
-            Evidence::Computed => OriginKind::Computed,
-            Evidence::Opaque => OriginKind::Opaque,
-            Evidence::Stored(bounds) => {
-                self.stores.push((bounds, site));
-                return;
+        match evidence {
+            Evidence::Stored { value, bounds } => {
+                self.stores.push(Store {
+                    value,
+                    bounds,
+                    site,
+                });
             }
             Evidence::Peeled => {
                 self.peeled.get_or_insert(site);
-                return;
             }
             Evidence::Indexed => {
                 self.indexed.get_or_insert(site);
-                return;
             }
             Evidence::Grown => {
                 self.grown.get_or_insert(site);
-                return;
             }
-        };
-        self.origins.push(Origin { kind, site });
+            _ => unreachable!("origins are collected at their producer"),
+        }
     }
 
     fn describe(
         &self,
         program: &Program,
-        states: &BTreeMap<Node, Self>,
+        origins: &Origins,
         joined: Option<Site>,
         length_limit: Option<u64>,
     ) -> Family {
@@ -203,6 +215,7 @@ impl State {
                 at,
             )
         };
+        let stored = origins.reaching(self.stores.iter().map(|store| (store.value, store.site)));
         Family {
             places: self.place_names(program),
             types: self.types.clone(),
@@ -212,24 +225,22 @@ impl State {
                 .map(|(max, site)| Length { max, at: at(site) })
                 .map_err(|site| site.map_or_else(unknown, at)),
             fixed: self.fixed().map_err(|site| site.map_or_else(unknown, at)),
-            constants: self
-                .constants()
+            constants: Origins::constants(&stored)
                 .map(|values| values.len())
                 .map_err(|site| site.map_or_else(unknown, at)),
-            same_source: self
-                .same_source(states)
+            same_source: origins
+                .same_source(&stored)
                 .map_err(|site| site.map_or_else(unknown, at)),
             peeled: self.peeled.map(at),
             indexed: self.indexed.map(at),
             grown: self.grown.map(at),
             joined: joined.map(at),
             element_places: self.places.iter().any(|p| is_element(program, *p)),
-            first_store: self.stores.first().map(|&(_, site)| at(site)),
+            first_store: self.stores.first().map(|store| at(store.site)),
             one_element_place: matches!(self.places.as_slice(), [p] if is_element(program, *p)),
-            opaque: self
-                .opaque()
+            opaque: Origins::opaque(&stored)
                 .map(at)
-                .or_else(|| self.origins.is_empty().then(unknown)),
+                .or_else(|| stored.is_empty().then(unknown)),
         }
     }
 
@@ -244,16 +255,9 @@ impl State {
         places
     }
 
-    fn opaque(&self) -> Option<Site> {
-        self.origins
-            .iter()
-            .find(|origin| matches!(origin.kind, OriginKind::Opaque | OriginKind::Slice(_)))
-            .map(|origin| origin.site)
-    }
-
     fn lengths(&self, length_limit: Option<u64>) -> Result<(u64, Site), Option<Site>> {
         let mut longest = None;
-        for &(bounds, site) in &self.stores {
+        for &Store { bounds, site, .. } in &self.stores {
             let high = bounds.high.ok_or(Some(site))?;
             if Some(high) == length_limit && bounds.low != high {
                 return Err(Some(site));
@@ -267,7 +271,7 @@ impl State {
 
     fn fixed(&self) -> Result<u64, Option<Site>> {
         let mut length = None;
-        for &(bounds, site) in &self.stores {
+        for &Store { bounds, site, .. } in &self.stores {
             if bounds.high != Some(bounds.low) || length.is_some_and(|other| other != bounds.low) {
                 return Err(Some(site));
             }
@@ -275,10 +279,58 @@ impl State {
         }
         length.ok_or(None)
     }
+}
 
-    fn constants(&self) -> Result<BTreeSet<usize>, Option<Site>> {
+impl OriginKind {
+    const fn of(evidence: Evidence) -> Option<Self> {
+        Some(match evidence {
+            Evidence::Constant(value) => Self::Constant(value),
+            Evidence::Slice(source) => Self::Slice(source),
+            Evidence::Computed => Self::Computed,
+            Evidence::Opaque => Self::Opaque,
+            _ => return None,
+        })
+    }
+}
+
+struct Origins {
+    inputs: Vec<Vec<(Node, Site)>>,
+    sources: BTreeMap<Node, Vec<Origin>>,
+}
+
+impl Origins {
+    fn reaching(&self, values: impl IntoIterator<Item = (Node, Site)>) -> Vec<Origin> {
+        let mut seen = BTreeSet::new();
+        let mut origins = Vec::new();
+        let mut upstream: Vec<_> = values.into_iter().collect();
+        while let Some((value, site)) = upstream.pop() {
+            if !seen.insert(value) {
+                continue;
+            }
+            let inputs = &self.inputs[value.index()];
+            if let Some(produced) = self.sources.get(&value) {
+                origins.extend(produced);
+            } else if inputs.is_empty() {
+                origins.push(Origin {
+                    kind: OriginKind::Opaque,
+                    site,
+                });
+            }
+            upstream.extend(inputs.iter().copied());
+        }
+        origins
+    }
+
+    fn opaque(origins: &[Origin]) -> Option<Site> {
+        origins
+            .iter()
+            .find(|origin| matches!(origin.kind, OriginKind::Opaque | OriginKind::Slice(_)))
+            .map(|origin| origin.site)
+    }
+
+    fn constants(origins: &[Origin]) -> Result<BTreeSet<usize>, Option<Site>> {
         let mut found = BTreeSet::new();
-        for origin in &self.origins {
+        for origin in origins {
             let OriginKind::Constant(id) = origin.kind else {
                 return Err(Some(origin.site));
             };
@@ -290,13 +342,14 @@ impl State {
         Ok(found)
     }
 
-    fn same_source(&self, states: &BTreeMap<Node, Self>) -> Result<(), Option<Site>> {
+    fn same_source(&self, origins: &[Origin]) -> Result<(), Option<Site>> {
         let mut source = None;
-        for origin in &self.origins {
-            let OriginKind::Slice(root) = origin.kind else {
+        for origin in origins {
+            let OriginKind::Slice(from) = origin.kind else {
                 return Err(Some(origin.site));
             };
-            let literals = states[&root].constants().map_err(|_| Some(origin.site))?;
+            let literals = Self::constants(&self.reaching([(from, origin.site)]))
+                .map_err(|_| Some(origin.site))?;
             let value = literals.first().copied().ok_or(Some(origin.site))?;
             if literals.len() != 1 || source.is_some_and(|other| other != value) {
                 return Err(Some(origin.site));
