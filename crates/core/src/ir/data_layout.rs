@@ -1,12 +1,17 @@
 //! Layout choices at source demand and after target fitting.
 //! Physical layouts use the surviving instructions, including statics.
 
+mod borrows;
 mod families;
 mod list;
 mod report;
+mod stored;
 
+pub(super) use borrows::ByteBorrows;
 pub use list::ListForm;
+pub(super) use list::{ByteView, StoredList};
 pub(super) use list::{CAPACITY, Header, element_at};
+pub(super) use stored::StoredLists;
 mod switches;
 
 pub use report::Report;
@@ -145,7 +150,15 @@ fn pack_shapes(
         .shape_ids()
         .map(|shape| {
             let classes = source.shaped(shape);
-            let (packed, choice) = pack_shape(classes, word_bits, built.contains(&shape));
+            let (packed, choice) = source.stored_lists.get(&shape).map_or_else(
+                || pack_shape(classes, word_bits, built.contains(&shape)),
+                |stored| {
+                    (
+                        Packed::storing(classes, word_bits, stored),
+                        Packing::Bytes(Cause::NoSavings),
+                    )
+                },
+            );
             if let Some(choices) = &mut choices {
                 choices.push(choice);
             }

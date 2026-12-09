@@ -144,6 +144,7 @@ pub(super) fn skeleton(source: &Program, declared: Declarations) -> Program {
         symbols: source.symbols.clone(),
         shapes: source.shapes.clone(),
         shaped: source.shaped.clone(),
+        stored_lists: source.stored_lists.clone(),
         known: source.known.clone(),
         types: declared.types,
         convertible: rustc_hash::FxHashMap::default(),
