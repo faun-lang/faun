@@ -2,7 +2,7 @@
 # target checks this, so a host whose method drifts from the others' fails
 # here, rather than in a program that ran on the others.
 
-import std.host {Host, Stdin, Stdout, Stderr, Files, File, Chunk, Appended, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError}
+import std.host {Host, Stdin, Stdout, Stderr, Files, File, Reader, Line, Chunk, Appended, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError}
 
 host_exit! : (Host, U8) => []
 host_exit!(host, status) -> host.exit!(status)
@@ -45,6 +45,21 @@ stdin_read!(input, count) -> input.read!(count)
 
 stdin_read_onto! : (Stdin, List(U8), Nat) => (List(U8), Result(Appended, ReadError))
 stdin_read_onto!(input, bytes, count) -> input.read_onto!(bytes, count)
+
+reader_new : Stdin -> Reader(Stdin)
+reader_new(input) -> Reader.new(input)
+
+reader_next_line! : Reader(Stdin) => (Reader(Stdin), Result(Line, ReadError))
+reader_next_line!(reader) -> reader.next_line!()
+
+reader_next_chunk! : (Reader(File), Nat) => (Reader(File), Result(Chunk, ReadError))
+reader_next_chunk!(reader, count) -> reader.next_chunk!(count)
+
+reader_fold_lines! : (Reader(Stdin), Nat) => (Reader(Stdin), Result(Nat, ReadError))
+reader_fold_lines!(reader, count) -> reader.fold_lines!(count, |n, _| n + 1)
+
+reader_into_parts : Reader(File) -> (File, List(U8))
+reader_into_parts(reader) -> reader.into_parts()
 
 stdin_read_to_end! : Stdin => Result(List(U8), ReadError)
 stdin_read_to_end!(input) -> input.read_to_end!()

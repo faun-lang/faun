@@ -2,7 +2,7 @@
 
 import std {Succ}
 import shared.types {Chunk, Appended, Mode, OpenError, ReadError, WriteError, CloseError}
-import shared.streams {filled, appended, read_chunks!, read_text!, read_lines!, write_everything!, write_every_piece!}
+import shared.streams {filled, appended, read_all!, read_text!, read_lines!, write_everything!, write_every_piece!}
 import system {Handle, input, longest_read, longest_append, outcome, opened, read_error, output, write_error, errors, path, open!, flags, rights, is_passing, open_error, close_error}
 
 export {Stdin.*, Stdout.*, Stderr.*, Files.*, File, dbg_shown}
@@ -30,7 +30,10 @@ Stdin : [Stdin].(
 
   # Every byte to the end.
   read_to_end! : Stdin => Result(List(U8), ReadError)
-  read_to_end!(stdin) -> read_chunks!(stdin, [])
+  read_to_end!(stdin) -> (
+    size = input.size!()
+    read_all!(stdin, hint(size), longest_read)
+  )
 
   # Every byte to the end, as text.
   read_to_str! : Stdin => Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
@@ -143,8 +146,8 @@ File : [File(Handle)].(
   # as one under `/proc`, may say zero, so it says how much room to make, not
   # where the end is.
   size! : File => Result(Nat, [Other(Nat)])
-  size!(File(handle)) -> (
-    size = handle.size!()
+  size!(file) -> (
+    size = size_of!(file)
     outcome(size).map_err(Other)
   )
 
@@ -173,7 +176,10 @@ File : [File(Handle)].(
 
   # Every byte to the end.
   read_to_end! : File => Result(List(U8), ReadError)
-  read_to_end!(file) -> read_chunks!(file, [])
+  read_to_end!(file) -> (
+    size = size_of!(file)
+    read_all!(file, hint(size), longest_read)
+  )
 
   # Every byte to the end, as text.
   read_to_str! : File => Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
@@ -191,6 +197,16 @@ File : [File(Handle)].(
   write_all_pieces! : (File, List(List(U8))) => Result(Nat, WriteError)
   write_all_pieces!(file, pieces) -> write_every_piece!(file, pieces)
 )
+
+# What the system says of the size of `file`: how many bytes, or an error.
+size_of! : File => Nat
+size_of!(File(handle)) -> handle.size!()
+
+# How much room to make for a stream the system said `size` of: what it
+# said, where that was a size, but no more than one read onto a list asks
+# for, and none where it was an error.
+hint : Nat -> Nat
+hint(size) -> longest_append - (longest_append - outcome(size).ok_or(0))
 
 # What `dbg(value)` is in a build asked for with `--debug`: `value`, after
 # writing it on standard error, behind `at`, which says where the `dbg` is
