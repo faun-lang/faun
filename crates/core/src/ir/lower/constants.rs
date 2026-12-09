@@ -53,22 +53,7 @@ impl Lowering<'_> {
     }
 
     pub(super) fn is_byte_sequence(&self, ty: barb::TypeId) -> bool {
-        if !self.is_sequence(ty) {
-            return false;
-        }
-        let Some(list) = peeled(self.barb, ty) else {
-            return false;
-        };
-        let barb::TypeShape::Sequence {
-            push, recursive, ..
-        } = barb::type_shape(self.barb, list)
-        else {
-            return false;
-        };
-        matches!(
-            self.field_carried(push, 1 - recursive),
-            Some(Carried::One(byte)) if byte.width().is_some_and(|bits| (1..=8).contains(&bits))
-        )
+        self.is_sequence(ty) && super::byte_stored(self.barb, self.facts, &self.carries, ty)
     }
 
     /// A body is known only when every required value is known.
@@ -203,7 +188,7 @@ impl Lowering<'_> {
         statics: &[Option<Fact>],
     ) -> Option<Rc<Formed>> {
         let owner = self.barb.ctor(ctor).owner;
-        if !self.carries[owner.index()].carried() {
+        if self.stored.stores_in(ctor) || !self.carries[owner.index()].carried() {
             return None;
         }
         if barb::single_field(self.barb, owner).is_some() {

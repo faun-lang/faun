@@ -43,10 +43,11 @@ impl Builder<'_> {
     }
 
     pub(super) fn list_form(&self, buffer: ValueId) -> super::ListForm {
-        let Class::Buffer(ty) = self.class(buffer) else {
-            unreachable!("a buffer has a list form");
-        };
-        self.buffer_form(ty)
+        match self.class(buffer) {
+            Class::Buffer(ty) => self.buffer_form(ty),
+            Class::Address => super::ListForm::Slice,
+            _ => unreachable!("a sequence has a buffer or a byte view"),
+        }
     }
 
     pub(super) fn buffer_form(&self, ty: TypeId) -> super::ListForm {
@@ -137,12 +138,29 @@ impl Builder<'_> {
 
     /// Construction borrows its fields.
     pub fn cell(&mut self, ty: TypeId, tag: u32, shape: ShapeId, fields: &[ValueId]) -> ValueId {
-        let fields = self.program.store_operands(fields);
-        self.push_one(Op::Cell { tag, fields, shape }, Class::Cell(ty))
+        let operands = self.program.store_operands(fields);
+        let cell = self.push_one(
+            Op::Cell {
+                tag,
+                fields: operands,
+                shape,
+            },
+            Class::Cell(ty),
+        );
+        self.keep_stored(shape, fields);
+        cell
     }
 
     pub fn shape(&mut self, classes: &[Class]) -> ShapeId {
         self.program.shape(classes)
+    }
+
+    pub(super) fn shape_storing(
+        &mut self,
+        classes: &[Class],
+        stored: &[super::packing::StoredField],
+    ) -> ShapeId {
+        self.program.shape_storing(classes, stored)
     }
 
     pub(super) fn define_routine(
@@ -155,6 +173,10 @@ impl Builder<'_> {
         let routine = self.program.declare(name, params, returns);
         self.program.define(routine, body);
         routine
+    }
+
+    pub(super) fn mark_bounded_copy(&mut self, routine: FunctionId) {
+        self.program.functions[routine].contract.bounded_copy = true;
     }
 
     pub(super) const fn types(&mut self) -> &mut super::program::Types {
@@ -225,7 +247,9 @@ impl Builder<'_> {
         let mut operands = sequence.operands().to_vec();
         operands.extend_from_slice(fields);
         let operands = self.program.store_operands(&operands);
-        self.two(Op::BufferPush { operands, shape })
+        let result = self.two(Op::BufferPush { operands, shape });
+        self.keep_stored(shape, fields);
+        result
     }
 
     /// Returns the new buffer and start in that order.
@@ -238,7 +262,9 @@ impl Builder<'_> {
         let mut operands = sequence.operands().to_vec();
         operands.extend_from_slice(fields);
         let operands = self.program.store_operands(&operands);
-        self.two(Op::BufferAppend { operands, shape })
+        let result = self.two(Op::BufferAppend { operands, shape });
+        self.keep_stored(shape, fields);
+        result
     }
 
     /// The replacement index must be below the sequence length.
@@ -252,7 +278,21 @@ impl Builder<'_> {
         let mut operands = vec![buffer, start, len, index];
         operands.extend_from_slice(fields);
         let operands = self.program.store_operands(&operands);
-        self.two(Op::BufferReplace { operands, shape })
+        let result = self.two(Op::BufferReplace { operands, shape });
+        self.keep_stored(shape, fields);
+        result
+    }
+
+    fn keep_stored(&mut self, shape: ShapeId, fields: &[ValueId]) {
+        let Some(stored) = self.program.stored_lists.get(&shape) else {
+            return;
+        };
+        let addresses: Vec<_> = stored.iter().map(|field| fields[field.index]).collect();
+        for address in addresses {
+            // The destination can consume its buffer before copying. If
+            // the source is in that buffer, its view still needs a claim.
+            self.keep(address);
+        }
     }
 
     /// The destination index must be at or before the source index.
@@ -352,6 +392,9 @@ impl Builder<'_> {
         BufferPosition { buffer, start }: BufferPosition,
         shape: ShapeId,
     ) -> ValueId {
+        if self.class(buffer) == Class::Address {
+            return super::cell::byte_offset(self, buffer, start);
+        }
         self.push_one(
             Op::BufferAt {
                 buffer,
@@ -418,6 +461,11 @@ impl Builder<'_> {
         BufferPosition { buffer, start }: BufferPosition,
         index: u32,
     ) -> ValueId {
+        if self.class(buffer) == Class::Address {
+            debug_assert_eq!(index, 0);
+            let at = self.buffer_at(BufferPosition::new(buffer, start), shape);
+            return self.load_as(Width::Byte, at, Offset::Bytes(0), class);
+        }
         self.push_one(
             Op::BufferField {
                 buffer,

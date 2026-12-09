@@ -60,6 +60,7 @@ enum BufferOwnership {
 }
 
 pub(super) struct Pass<'a> {
+    pub(super) byte_borrows: crate::ir::data_layout::ByteBorrows,
     pub(super) checked_words: crate::ir::bounds::CheckedWords,
     pub(super) read_room: Option<InputStorage>,
     pub(super) plan: Plan,
@@ -279,6 +280,9 @@ impl Pass<'_> {
     }
 
     fn release_value(&self, b: &mut Builder, old: ValueId) {
+        if self.byte_borrows.contains(old) {
+            return;
+        }
         if let Some(&head) = self.root_heads.borrow().get(&old) {
             b.call(self.chunks.expect("region root").release, &[head]);
         } else {
@@ -669,7 +673,11 @@ impl Pass<'_> {
             index,
         }: PackedField<'_>,
     ) -> ValueId {
-        let leaf = packed.leaves[usize::try_from(index).expect("checked leaf index")];
+        let index = usize::try_from(index).expect("checked leaf index");
+        if let Some(value) = packed.read_stored(b, object, at, index) {
+            return value;
+        }
+        let leaf = packed.leaves[index];
         let represented = representation(class);
         let Some(width) = leaf.width else {
             // What takes no room can only be zero.
@@ -2054,7 +2062,15 @@ impl Pass<'_> {
             Op::Call {
                 function,
                 args: operands,
-            } => return self.call(b, function, self.source.values(operands), results),
+            } => {
+                if let [result] = results
+                    && self.byte_borrows.contains(*result)
+                {
+                    let data = v(self.source.values(operands)[0]);
+                    return vec![super::super::data_layout::ByteView::slice_base(b, data)];
+                }
+                return self.call(b, function, self.source.values(operands), results);
+            }
             Op::If {
                 condition,
                 then_region,

@@ -23,6 +23,7 @@ mod externals;
 pub use externals::barb_target;
 use externals::byte_element;
 use externals::byte_shaped;
+pub(super) use externals::byte_stored;
 use externals::contract;
 use externals::declared_bounds;
 use externals::leaf_names;
@@ -39,6 +40,7 @@ mod flow;
 mod host_calls;
 mod matches;
 mod ranges;
+mod stored;
 mod typing;
 
 #[cfg(test)]
@@ -85,6 +87,13 @@ pub(crate) fn lower_reporting(
     let facts = optimized.facts();
     let entry = program.entry();
     let demand = Demand::discover(program, facts, routines, entry, report.is_some())?;
+    let stored = super::data_layout::StoredLists::choose(
+        program,
+        facts,
+        &demand.carries,
+        routines.word(),
+        routines.length().high,
+    );
     let (mut machine, main) = entry_program(program, &demand, routines)?;
     let entry_ids = FunctionIds {
         source: entry,
@@ -97,9 +106,12 @@ pub(crate) fn lower_reporting(
         report.trace_families(program, facts, routines.length().high);
         record_returned_pieces(optimized, &callees, &mut machine, report);
         report.note_destination_calls(program, optimized.destination_calls());
+        report.stored_lists = stored.describe(program);
+    } else if stored.has_bounded() {
+        record_borrowed_results(optimized, &callees, &mut machine);
     }
 
-    let lowering = lowering(demand, routines, callees, &mut machine);
+    let lowering = lowering(demand, routines, callees, &mut machine, stored);
     for (id, callee) in program.function_ids().zip(&lowering.callees) {
         if matches!(callee, Callee::Function(_)) && program.function(id).body().is_some() {
             lowering.function(&mut machine, id)?;
@@ -107,6 +119,15 @@ pub(crate) fn lower_reporting(
     }
     validate_between_passes(&machine)?;
     Ok(constant_calls::replace_constant_calls(&machine))
+}
+
+fn record_borrowed_results(optimized: &barb::Optimized, callees: &[Callee], machine: &mut Program) {
+    for (source, callee) in optimized.program().function_ids().zip(callees) {
+        if let Callee::Function(id) = *callee {
+            machine.functions[id].contract.returned_pieces =
+                optimized.returned_pieces(source).into();
+        }
+    }
 }
 
 fn record_returned_pieces(
@@ -149,6 +170,7 @@ fn lowering<'a>(
     routines: &Routines,
     callees: Vec<Callee>,
     machine: &mut Program,
+    stored: super::data_layout::StoredLists,
 ) -> Lowering<'a> {
     Lowering {
         floats: routines.floats(),
@@ -165,6 +187,8 @@ fn lowering<'a>(
         takes: demand.takes,
         callees,
         byte_equalities: std::cell::RefCell::default(),
+        stored,
+        byte_owners: std::cell::RefCell::default(),
         error: std::cell::RefCell::default(),
         formed_calls: std::cell::RefCell::default(),
         looping: std::cell::RefCell::default(),
@@ -909,6 +933,8 @@ struct Lowering<'a> {
     takes: Vec<Vec<bool>>,
     callees: Vec<Callee>,
     byte_equalities: std::cell::RefCell<BTreeMap<super::TypeId, FunctionId>>,
+    stored: super::data_layout::StoredLists,
+    byte_owners: std::cell::RefCell<BTreeMap<super::TypeId, FunctionId>>,
     /// Region callbacks return values, so lowering records a deferred layout
     /// error.
     error: std::cell::RefCell<Option<String>>,
@@ -1003,6 +1029,9 @@ impl Lowering<'_> {
     /// The shape an object of `ctor` is stored as: every leaf of every field
     /// that carries anything, in order.
     fn cell_shape(&self, b: &mut super::Builder, ctor: barb::CtorId) -> ShapeId {
+        if self.stored.stores_in(ctor) {
+            return self.stored_shape(b, ctor, 0..self.barb.fields(ctor).len());
+        }
         let leaves: Vec<Class> = self
             .fields_carried(ctor)
             .flatten()
@@ -1014,6 +1043,9 @@ impl Lowering<'_> {
     /// The shape of each element of the sequence `push` builds, whose
     /// element is its field `element`.
     fn element_shape(&self, b: &mut super::Builder, push: barb::CtorId, element: usize) -> ShapeId {
+        if self.stored.field(push, element).is_some() {
+            return self.stored_shape(b, push, element..element + 1);
+        }
         let leaves = self
             .field_carried(push, element)
             .map(|carried| self.classes(&carried).to_vec())
@@ -1305,6 +1337,7 @@ impl Lowering<'_> {
             return self.range_search(b, search, locals, statics);
         }
         self.lower_body(b, body, locals, statics)
+            .map(|value| self.own_bytes(b, value))
     }
 
     fn lower_body(

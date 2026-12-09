@@ -38,6 +38,8 @@ pub struct Program {
     /// Each shape reserves one class per leaf in `shaped`.
     pub(super) shapes: Pool<ShapeId, Range>,
     pub(super) shaped: Vec<Class>,
+    pub(super) stored_lists:
+        std::collections::BTreeMap<ShapeId, Box<[super::packing::StoredField]>>,
     /// Rebuilt programs share known objects until one adds an object.
     pub(super) known: std::rc::Rc<Knowns>,
     pub(super) types: Types,
@@ -196,21 +198,32 @@ impl Program {
     /// Every read of an object must use its construction shape. A shape is a
     /// layout: objects of two types laid out alike share one.
     pub fn shape(&mut self, classes: &[Class]) -> ShapeId {
+        self.shape_storing(classes, &[])
+    }
+
+    pub(super) fn shape_storing(
+        &mut self,
+        classes: &[Class],
+        stored: &[super::packing::StoredField],
+    ) -> ShapeId {
         let erased: std::borrow::Cow<'_, [Class]> = if classes.iter().any(|class| class.is_object())
         {
             classes.iter().map(|class| class.erased()).collect()
         } else {
             classes.into()
         };
-        if let Some(found) = self
-            .shapes
-            .ids()
-            .find(|&id| self.shaped[self.shapes[id].range()] == *erased)
-        {
+        if let Some(found) = self.shapes.ids().find(|&id| {
+            self.shaped[self.shapes[id].range()] == *erased
+                && self.stored_lists.get(&id).map_or(&[][..], |list| list) == stored
+        }) {
             return found;
         }
         let range = append_range(&mut self.shaped, &erased);
-        self.shapes.push(range)
+        let shape = self.shapes.push(range);
+        if !stored.is_empty() {
+            self.stored_lists.insert(shape, stored.into());
+        }
+        shape
     }
 
     /// A new type of cells or buffers, named for reading.

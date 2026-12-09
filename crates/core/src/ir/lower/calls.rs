@@ -109,6 +109,8 @@ impl Lowering<'_> {
         if let Some(result) = self.direct_byte_equality(b, expr, function, arguments, locals) {
             return ReturnValue::Value(result);
         }
+        let owned = self.arguments_with_owners(b, function, arguments, locals);
+        let locals = owned.as_ref().map_or(locals, |owned| &owned.locals);
         let (results, result_class) = match &self.callees[function.index()] {
             Callee::Instruction(operation) => {
                 // An operand the enclosing branch bounds is read at the
@@ -338,7 +340,13 @@ impl Lowering<'_> {
                     b.break_(&args);
                     return ReturnValue::Never;
                 }
-                (b.call(callee, &args), None)
+                let results = b.call(callee, &args);
+                if let Some(owned) = owned {
+                    for anchor in owned.anchors {
+                        b.keep(anchor);
+                    }
+                }
+                (results, None)
             }
             &Callee::AsLength(checked) => {
                 let args = self.call_arguments(function, arguments, locals);
