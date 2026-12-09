@@ -8,7 +8,6 @@ use rustc_hash::FxHashSet as HashSet;
 use super::Builder;
 use super::contract;
 use super::legalize::{immortal, packed};
-use super::natural::TailCalls;
 use super::ownership::{self, Liveness, managed};
 use super::region::{Candidates, Plan};
 use super::rewrite::{Declarations, Rebuild, skeleton};
@@ -16,12 +15,7 @@ use super::{Binary, Class, Exit, FunctionId, Op, Program, RegionId, Terminator, 
 
 /// Make ownership transfers explicit before legalizing managed values.
 #[must_use]
-pub fn place(
-    source: &Program,
-    word_bits: u16,
-    heap: super::natural::Heap,
-    tail_calls: TailCalls,
-) -> Program {
+pub fn place(source: &Program, word_bits: u16, heap: super::natural::Heap) -> Program {
     let source = &contract::decide_passing(source);
     let packed = packed(source, word_bits);
     let owned = contract::owned_parameters(source);
@@ -35,11 +29,8 @@ pub fn place(
             allowed: allowed.as_ref(),
         };
         let plan = Plan::for_heap(source, candidates, word_bits, heap);
-        let tailed = match tail_calls {
-            TailCalls::Jumped => &super::tail::made_exits(source, &owned, &plan),
-            TailCalls::Called => source,
-        };
-        let (placed, planned) = place_planned(tailed, &owned, plan);
+        let tailed = super::tail::made_exits(source, &owned, &plan);
+        let (placed, planned) = place_planned(&tailed, &owned, plan);
         if planned.is_empty() {
             return placed;
         }

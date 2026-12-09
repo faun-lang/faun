@@ -43,7 +43,6 @@ fn moves_claim_only_at_last_use() {
         &p,
         64,
         super::natural::Heap::Requested { first_bytes: 1024 },
-        super::natural::TailCalls::Called,
     );
     validate(&placed).unwrap();
     assert_eq!(counted(&p), (0, 0));
@@ -76,7 +75,6 @@ fn skips_claim_for_word_sized_natural() {
         &p,
         64,
         super::natural::Heap::Requested { first_bytes: 1024 },
-        super::natural::TailCalls::Called,
     );
     let elided = super::claims::elide(&placed, 64);
     validate(&elided).unwrap();
@@ -97,7 +95,6 @@ fn borrows_unchanged_loop_state() {
         &p,
         64,
         super::natural::Heap::Requested { first_bytes: 1024 },
-        super::natural::TailCalls::Called,
     );
     validate(&placed).unwrap();
     let body = placed.function(sum).body().unwrap();
@@ -181,7 +178,6 @@ fn shares_claim_for_self_prepend() {
         &p,
         64,
         super::natural::Heap::Requested { first_bytes: 1024 },
-        super::natural::TailCalls::Called,
     );
     validate(&placed).unwrap();
     assert_eq!(counted(&placed).0, 0);
@@ -245,7 +241,6 @@ fn borrows_element_of_borrowed_buffer() {
             &p,
             64,
             super::natural::Heap::Requested { first_bytes: 1024 },
-            super::natural::TailCalls::Called,
         );
         validate(&placed).unwrap();
         let body = placed.function(read).body().unwrap();
@@ -274,7 +269,6 @@ fn keeps_buffer_whose_address_a_nonreturning_call_reads() {
         &p,
         64,
         super::natural::Heap::Requested { first_bytes: 1024 },
-        super::natural::TailCalls::Called,
     );
     validate(&placed).unwrap();
     let body = placed.function(placed.entry()).body().unwrap();
@@ -341,7 +335,6 @@ fn counts_a_remainder_by_a_divisor_that_may_be_zero() {
             &p,
             64,
             super::natural::Heap::Requested { first_bytes: 1024 },
-            super::natural::TailCalls::Called,
         );
         counted(&super::claims::elide(&placed, 64)).1
     };

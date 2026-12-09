@@ -1,5 +1,6 @@
-//! The helpers a program defines before its `main!`: plain ones, and ones
-//! that recurse down a list, a tree or a count, so that each ends.
+//! The helpers a program defines before its `main!`: plain ones, ones that
+//! recurse down a list, a tree or a count, so that each ends, and pairs
+//! that walk a list by turns, each handing it to the other in tail position.
 
 use super::{Generator, Parameter, Profile, Scope, Signature};
 use crate::program::{Binding, Clause, Expr, Helper, Kind, Pattern, Ty, constructor_name};
@@ -38,11 +39,17 @@ impl Generator {
             Profile::Status => 1 + self.rng.below(3),
         };
         (0..count)
-            .map(|index| {
+            .flat_map(|index| {
                 let name = format!("h{index}");
                 self.deepest = 0;
+                let mut turning = None;
                 let (helper, parameters) = match self.rng.below(10) {
                     0..=3 => self.plain(name),
+                    4 if self.rng.chance(50) => {
+                        let (first, second, parameters) = self.walks_by_turns(name);
+                        turning = Some(second);
+                        (first, parameters)
+                    }
                     4 => self.walk_carrying(name),
                     5 => self.walk_returning(name),
                     6 | 7 => self.descent(name),
@@ -55,7 +62,7 @@ impl Generator {
                     result: helper.result.clone(),
                     loops: self.deepest,
                 });
-                helper
+                std::iter::once(helper).chain(turning)
             })
             .collect()
     }
@@ -115,6 +122,61 @@ impl Generator {
         ];
         let parameters = [list, result.clone()].into_iter().chain(rest.tys).collect();
         finished(name, parameters, result, clauses)
+    }
+
+    /// Down a list by turns: the first walk hands the rest to the second
+    /// whatever it finds, and the second hands it back or goes on itself,
+    /// each call the last thing its caller does. The second is called from
+    /// two places, so it is never moved into the first and made one loop.
+    fn walks_by_turns(&mut self, name: String) -> (Helper, Helper, Vec<Parameter>) {
+        let (element, result, rest) = (self.types().element(), self.types().any(2), self.rest());
+        let other = format!("{name}b");
+        let first = self.turn([&other, &other], &element, &result, &rest);
+        let second = self.turn([&name, &other], &element, &result, &rest);
+        let parameters = [Ty::list(element), result.clone()]
+            .into_iter()
+            .chain(rest.tys)
+            .collect();
+        let (first, callers) = finished(name, parameters, result, first);
+        let second = helper(
+            other,
+            first.parameters.clone(),
+            first.result.clone(),
+            second,
+        );
+        (first, second, callers)
+    }
+
+    /// The clauses of one walk of [`Self::walks_by_turns`], which calls
+    /// `next[0]` where a test on the element holds and `next[1]` otherwise.
+    fn turn(&mut self, next: [&str; 2], element: &Ty, result: &Ty, rest: &Rest) -> Vec<Clause> {
+        let (first, tail, carried) = (self.name("e"), self.name("t"), self.name("a"));
+        let list = Ty::list(element.clone());
+        let scope = rest.scope().with(&first, element);
+        let test = self.expr(&Ty::Bool, &scope.with(&carried, result), 2);
+        let mut call = |callee: &str| {
+            let step = self.step(result, &carried, &scope, 3);
+            let operands = [Expr::var(&tail, list.clone()), step]
+                .into_iter()
+                .chain(rest.operands())
+                .collect();
+            Expr::new(result.clone(), Kind::Call(callee.to_owned(), operands))
+        };
+        let (yes, no) = (call(next[0]), call(next[1]));
+        let front = Pattern::Front(
+            Box::new(Pattern::Bind(first)),
+            Box::new(Pattern::Bind(tail)),
+        );
+        vec![
+            self.returning_carried(Pattern::Empty, result, rest),
+            Clause {
+                patterns: clause_patterns(front, Some(&carried), rest),
+                body: Expr::new(
+                    result.clone(),
+                    Kind::If(Box::new(test), Box::new(yes), Box::new(no)),
+                ),
+            },
+        ]
     }
 
     fn returning_carried(&mut self, end: Pattern, result: &Ty, rest: &Rest) -> Clause {

@@ -24,7 +24,7 @@ mod tests;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use faun_core::ir::natural::{Heap, TailCalls};
+use faun_core::ir::natural::Heap;
 use faun_core::ir::{Budget, Op, Program};
 use faun_core::targets::{CodeSpace, Target, write_image};
 
@@ -94,10 +94,6 @@ pub struct Mos6502Sim65;
 impl Target for Mos6502Sim65 {
     fn name(&self) -> &'static str {
         "mos6502-sim65"
-    }
-
-    fn tail_calls(&self) -> TailCalls {
-        TailCalls::Jumped
     }
 
     fn word(&self) -> u16 {

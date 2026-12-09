@@ -146,6 +146,10 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
         for block in &self.selected.blocks {
             for &id in &self.selected.order[block.instructions.range()] {
                 let inst = self.selected.instructions[id];
+                if let Immediate::Function(callee) = inst.immediate {
+                    let outgoing = &mut areas[block.owner.index()].outgoing;
+                    *outgoing = (*outgoing).max(callee.area);
+                }
                 let Immediate::Slot(slot) = inst.immediate else {
                     continue;
                 };

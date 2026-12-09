@@ -11,7 +11,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::ir::natural::{Heap, ReferenceCounts, TailCalls, WordAccess};
+use crate::ir::natural::{Heap, ReferenceCounts, WordAccess};
 use crate::ir::{Budget, Class, Layout, Op, Program, RegisterShifts, Returns, ValueId, Watch};
 
 /// How much room a target has for a program's code. Where it is scarce the
@@ -117,10 +117,6 @@ pub trait Target: fmt::Debug {
 
     fn word_access(&self) -> WordAccess {
         WordAccess::Anywhere
-    }
-
-    fn tail_calls(&self) -> TailCalls {
-        TailCalls::Called
     }
 
     /// Targets without register shifts use a loop of one-bit shifts.
@@ -262,7 +258,6 @@ fn runtime_config(target: &(impl Target + ?Sized)) -> crate::ir::natural::Config
         digit_runs: target.runs_digits(),
         size_classes: ample,
         word_access: target.word_access(),
-        tail_calls: target.tail_calls(),
         blocks: target.blocks(),
     }
 }

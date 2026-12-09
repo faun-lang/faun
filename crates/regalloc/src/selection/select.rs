@@ -28,15 +28,13 @@ pub trait Machine: Sized {
     /// Starts each error the selector reports.
     const NAME: &'static str;
     const WORD_BITS: u16;
-    /// How many of a call's arguments travel in registers.
-    const ARG_COUNT: usize;
+    /// Where a call's first arguments travel, in order.
+    const ARG_REGISTERS: &'static [Self::Reg];
     const RESULT_REGISTERS: &'static [Self::Reg];
     /// Where the program's entry returns its exit status.
     const EXIT_REGISTER: &'static [Self::Reg];
     const GPRS: RegSet;
     const SCALARS: RegSet;
-
-    fn abi_register(at: usize) -> Option<Self::Reg>;
 
     /// Selects a call of the routine `name`, which the program does not
     /// define.
@@ -102,6 +100,8 @@ pub struct Selector<'a, M: Machine> {
     passed_to_blocks: Vec<bool>,
     /// The locals of the function being selected.
     locals: FrameLayout,
+    /// The words of stack arguments each function's caller reserves.
+    room: Vec<usize>,
 }
 
 /// The IR compares values stored at different widths as numbers, and the
@@ -483,7 +483,7 @@ pub fn select<M: Machine>(source: &Program, machine: M) -> Result<Selection<M>, 
         selector.draft.functions.push(Function {
             source: owner_of(source_id),
             entry: first,
-            stack_params: params.len().saturating_sub(M::ARG_COUNT),
+            stack_params: params.len().saturating_sub(M::ARG_REGISTERS.len()),
             stack_results: (function.returns.classes().len())
                 .saturating_sub(result_registers.len()),
             locals: selector.locals.bytes(),
@@ -524,6 +524,7 @@ impl<'a, M: Machine> Selector<'a, M> {
             forwarded: vec![None; source.values_count()],
             passed_to_blocks: passed_to_blocks(source),
             locals: FrameLayout::default(),
+            room: super::stack_argument_room(source, M::ARG_REGISTERS.len()),
             rotates: rotates::Plan::new(source, M::WORD_BITS),
         })
     }
@@ -531,15 +532,16 @@ impl<'a, M: Machine> Selector<'a, M> {
 
 impl<M: Machine> Selector<'_, M> {
     fn function_entry(&mut self, owner: Owner, params: &[ValueId]) -> Result<BlockId, String> {
-        let registers = params.len().min(M::ARG_COUNT);
+        let registers = params.len().min(M::ARG_REGISTERS.len());
         let block = self.block(owner, &params[..registers]);
         for (at, spec) in self.draft.blocks[block].param_specs.iter_mut().enumerate() {
-            spec.constraint = Constraint::Fixed(M::abi_register(at).ok_or_else(|| {
-                format!(
-                    "{} function has more parameters than argument registers",
-                    M::NAME
-                )
-            })?);
+            spec.constraint =
+                Constraint::Fixed(M::ARG_REGISTERS.get(at).copied().ok_or_else(|| {
+                    format!(
+                        "{} function has more parameters than argument registers",
+                        M::NAME
+                    )
+                })?);
         }
         for (slot, &value) in params[registers..].iter().enumerate() {
             self.emit(
@@ -702,6 +704,36 @@ impl<M: Machine> Selector<'_, M> {
 
     /// A value returned twice is copied for its second register, because a
     /// value is in one register at a time.
+    /// The arguments past the registers go where the caller's own came, in
+    /// the room its caller reserved for any function it becomes.
+    fn tail_call(
+        &mut self,
+        block: BlockId,
+        function: FunctionId,
+        args: &[ValueId],
+    ) -> Result<(), String> {
+        let registers = args.len().min(M::ARG_REGISTERS.len());
+        for (slot, &value) in args[registers..].iter().enumerate() {
+            self.emit(
+                block,
+                Opcode::StoreIncoming,
+                None,
+                &[value],
+                stack_slot::<M>(slot)?,
+            );
+        }
+        let values = self.return_values(block, &args[..registers]);
+        self.terminate(
+            block,
+            Terminator::Return {
+                values,
+                registers: M::ARG_REGISTERS,
+                becomes: Some(owner_of(function)),
+            },
+        );
+        Ok(())
+    }
+
     fn return_values(&mut self, block: BlockId, values: &[ValueId]) -> Range {
         let mut returned: Vec<VReg> = Vec::with_capacity(values.len());
         for &value in values {
@@ -1000,7 +1032,7 @@ impl<M: Machine> Selector<'_, M> {
                         continue;
                     }
                     {
-                        let registers = args.len().min(M::ARG_COUNT);
+                        let registers = args.len().min(M::ARG_REGISTERS.len());
                         for (slot, &value) in args[registers..].iter().enumerate() {
                             self.emit(
                                 block,
@@ -1010,6 +1042,11 @@ impl<M: Machine> Selector<'_, M> {
                                 stack_slot::<M>(slot)?,
                             );
                         }
+                        let stacked_results =
+                            results.len().saturating_sub(M::RESULT_REGISTERS.len());
+                        let room = self.room[function.index()];
+                        let area = u32::try_from(room + stacked_results)
+                            .map_err(|_| format!("{} call area is too large", M::NAME))?;
                         let lends = if args
                             .iter()
                             .any(|&arg| source.class(arg) == Class::Frame(Slot::Own))
@@ -1023,7 +1060,11 @@ impl<M: Machine> Selector<'_, M> {
                             Opcode::Call,
                             results.first().copied(),
                             &args[..registers],
-                            Immediate::Function(Callee { function, lends }),
+                            Immediate::Function(Callee {
+                                function,
+                                lends,
+                                area,
+                            }),
                         );
                         let register_results = results.len().min(M::RESULT_REGISTERS.len());
                         for (at, &value) in
@@ -1038,7 +1079,7 @@ impl<M: Machine> Selector<'_, M> {
                             );
                         }
                         for (at, &value) in results.iter().skip(register_results).enumerate() {
-                            let slot = args.len() - registers + at;
+                            let slot = room + at;
                             self.emit(
                                 block,
                                 Opcode::LoadOutgoing,
@@ -1162,12 +1203,7 @@ impl<M: Machine> Selector<'_, M> {
             }
             Exit::Return => {
                 let owner = self.draft.blocks[block].owner;
-                let arguments = self
-                    .source
-                    .function(source_function(owner))
-                    .params
-                    .len()
-                    .saturating_sub(M::ARG_COUNT);
+                let arguments = self.room[source_function(owner).index()];
                 let registers: &'static [M::Reg] = if source_function(owner) == self.source.entry()
                 {
                     M::EXIT_REGISTER
@@ -1190,12 +1226,11 @@ impl<M: Machine> Selector<'_, M> {
                     Terminator::Return {
                         values: in_registers,
                         registers,
+                        becomes: None,
                     },
                 );
             }
-            Exit::TailCall(_) => {
-                return Err(format!("{} does not select tail calls", M::NAME));
-            }
+            Exit::TailCall(function) => self.tail_call(block, function, values)?,
         }
         Ok(())
     }

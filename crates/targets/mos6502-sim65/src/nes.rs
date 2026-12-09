@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use faun_core::ir::natural::{Heap, TailCalls};
+use faun_core::ir::natural::Heap;
 use faun_core::ir::{Budget, Program};
 use faun_core::targets::{CodeSpace, Target, write_image};
 
@@ -84,10 +84,6 @@ pub struct Mos6502Nes;
 impl Target for Mos6502Nes {
     fn name(&self) -> &'static str {
         Machine::Nes.name()
-    }
-
-    fn tail_calls(&self) -> TailCalls {
-        TailCalls::Jumped
     }
 
     fn word(&self) -> u16 {

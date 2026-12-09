@@ -6,8 +6,8 @@
 //! written with instructions that leave them alone.
 
 use crate::assembler::{
-    Access, Alu, Assembler, Cond, HIGH_SCRATCH, Inst, Literal, LowRegs, Reg, SCRATCH, STACK, Size,
-    Sum,
+    Access, Alu, Assembler, Cond, HIGH_SCRATCH, Inst, LINK, Literal, LowRegs, Reg, SCRATCH, STACK,
+    Size, Sum,
 };
 use crate::select::{Operation, Selected, Terminator, owner_of};
 use faun_core::ir::{Direction, FrameLayout, FunctionId, Program, Width};
@@ -17,6 +17,7 @@ use faun_regalloc::parallel_copy::{self, Copy as ParallelCopy, CopySource, Move,
 use faun_regalloc::registers::{
     self, BlockId, BlockPoints, InstPoints, Liveness, Location, Point, SpillSlot, VReg, place,
 };
+use faun_regalloc::selection::stack_argument_room;
 use faun_regalloc::{FrameOrder, FrameSlot, FunctionId as Owner, RegSet};
 
 type Allocation = registers::Allocation<Reg>;
@@ -173,13 +174,16 @@ fn frames(
     frames
 }
 
-/// A callee writes every stacked result, including any its caller ignores.
+/// A callee writes every stacked result, including any its caller ignores,
+/// past the room for the stack arguments of any function it becomes.
 fn reserve_results(program: &Program, frames: &mut [Frame]) {
+    let room = stack_argument_room(program, crate::select::CALL_REGISTERS.len());
     for (at, function) in program.functions().iter().enumerate() {
-        for callee in callees(program, function.body()) {
-            let callee = program.function(callee);
+        for id in callees(program, function.body()) {
+            let callee = program.function(id);
             if callee.body().is_some() {
-                let words = stacked(callee.params.len()) + stacked(callee.returns.classes().len());
+                let room = u32::try_from(room[id.index()]).expect("a few words");
+                let words = room + stacked(callee.returns.classes().len());
                 frames[at].outgoing = frames[at].outgoing.max(words);
             }
         }
@@ -229,7 +233,13 @@ fn deepest(
         Depth::Unknown => depths[function.index()] = Depth::Open,
     }
     let mut below = 0;
-    for callee in callees(program, program.function(function).body()) {
+    let body = program.function(function).body();
+    // A tail call leaves this frame first, so counting it as a call
+    // overstates the depth, and never understates it.
+    let tails = body
+        .into_iter()
+        .flat_map(|body| program.tail_calls_within(body));
+    for callee in callees(program, body).chain(tails) {
         below = below.max(deepest(program, frames, callee, depths)?);
     }
     let bytes = frames[function.index()].bytes() + below;
@@ -287,6 +297,29 @@ impl Lowering<'_> {
             self.asm.push(Inst::Pop { regs });
         }
         self.asm.push(Inst::Return);
+    }
+
+    /// Close the frame and enter `target` with the link register as this
+    /// function found it. The saved link is read through the scratch
+    /// register, which nothing allocated holds, before the saved registers
+    /// come back.
+    fn close_frame_into(&mut self, owner: Owner, target: Label) {
+        let frame = &self.frames[owner.index()];
+        let regs = LowRegs::of(&frame.saved);
+        let saved = u32::try_from(frame.saved.len()).expect("a few registers");
+        let saves_link = frame.saves_link();
+        self.move_stack(Sum::Add, frame.opened_bytes());
+        if saves_link {
+            self.stack_load(SCRATCH, saved * WORD_BYTES);
+            self.asm.mov(LINK, SCRATCH);
+        }
+        if !regs.is_empty() {
+            self.asm.push(Inst::Pop { regs });
+        }
+        if saves_link {
+            self.move_stack(Sum::Add, WORD_BYTES);
+        }
+        self.asm.push(Inst::Jump { target });
     }
 
     fn move_stack(&mut self, op: Sum, bytes: u32) {
@@ -742,8 +775,14 @@ impl Lowering<'_> {
                 self.asm.bind(otherwise);
                 self.follow(layout.block, else_target, owner)
             }
-            Terminator::Return { values, .. } => {
-                if owner == self.entry_owner() {
+            Terminator::Return {
+                values, becomes, ..
+            } => {
+                if let Some(function) = becomes {
+                    let target =
+                        self.functions[function.index()].expect("a tail callee has a body");
+                    self.close_frame_into(owner, target);
+                } else if owner == self.entry_owner() {
                     if values.is_empty() {
                         self.asm.number(Reg::low(0), 0);
                     }

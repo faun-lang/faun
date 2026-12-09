@@ -88,10 +88,12 @@ pub enum Terminator<R: 'static> {
         else_args: Range,
     },
     /// `registers` names one register for each of `values`, at the same
-    /// position.
+    /// position. A function the block `becomes` is entered in place of
+    /// returning, with `values` as its arguments, once the frame is closed.
     Return {
         values: Range,
         registers: &'static [R],
+        becomes: Option<FunctionId>,
     },
     Halt,
 }
@@ -1889,7 +1891,9 @@ impl<'a, R: Register> Allocator<'a, R> {
                 self.put_in_some_register(condition, &protected, RegSet(!allowed.0))?;
                 protected.push(condition);
             }
-            Terminator::Return { values, registers } => {
+            Terminator::Return {
+                values, registers, ..
+            } => {
                 for (&value, &reg) in self.code.operands[values.range()].iter().zip(registers) {
                     self.put_in_register(value, reg, &protected)?;
                     protected.push(value);
@@ -2539,7 +2543,9 @@ impl<'a, R: Register> Allocator<'a, R> {
                 } => {
                     verify_allowed(self.location(layout.terminator, condition)?, allowed)?;
                 }
-                Terminator::Return { values, registers } => {
+                Terminator::Return {
+                    values, registers, ..
+                } => {
                     let values = &self.code.operands[values.range()];
                     if values.len() > registers.len() {
                         return Err("a return has more values than registers".to_owned());
@@ -2817,7 +2823,10 @@ fn preferred_registers<R: Register>(code: &Code<R>) -> Vec<Option<R>> {
         }
     }
     for block in &code.blocks {
-        let Terminator::Return { values, registers } = block.terminator else {
+        let Terminator::Return {
+            values, registers, ..
+        } = block.terminator
+        else {
             continue;
         };
         for (&value, &reg) in code.operands[values.range()].iter().zip(registers) {
@@ -4023,6 +4032,7 @@ mod tests {
             Terminator::Return {
                 values: Range::of(code.operands.len() - 1, 1),
                 registers: &[Two::B],
+                becomes: None,
             }
         } else {
             append(&mut code, &[VReg::at(0)], None);

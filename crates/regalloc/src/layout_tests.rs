@@ -35,6 +35,7 @@ fn terminator(to: &To) -> Terminator<Reg> {
         To::Return => Terminator::Return {
             values: Range::EMPTY,
             registers: &[],
+            becomes: None,
         },
     }
 }

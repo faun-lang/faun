@@ -153,7 +153,6 @@ pub(super) fn check(target: &dyn Target, runner: Option<&str>, exit: NestedExit)
             digit_runs: false,
             size_classes: false,
             word_access: super::ir::natural::WordAccess::Anywhere,
-            tail_calls: super::ir::natural::TailCalls::Called,
             blocks: target.blocks(),
         },
     )

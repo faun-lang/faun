@@ -3,10 +3,12 @@
 //! through [`Machine`].
 
 mod constants;
+mod room;
 mod rounds;
 mod select;
 mod thread;
 
+pub use room::stack_argument_room;
 pub use select::{Machine, Selected, Selection, Selector, owner_of, select, source_function, vreg};
 
 use barb::index::{Pool, Range};
@@ -133,6 +135,10 @@ pub enum Immediate {
 pub struct Callee {
     pub function: FunctionId,
     pub lends: Lends,
+    /// The words of its caller's outgoing area it may write: its stack
+    /// arguments and the room any function it becomes takes, then its
+    /// stack results.
+    pub area: u32,
 }
 
 /// What of its caller's frame a call passes.
@@ -145,11 +151,14 @@ pub enum Lends {
 }
 
 impl Callee {
+    /// A call of `function` that lends nothing and passes and returns all
+    /// it does in registers.
     #[must_use]
     pub const fn new(function: FunctionId) -> Self {
         Self {
             function,
             lends: Lends::Nothing,
+            area: 0,
         }
     }
 }

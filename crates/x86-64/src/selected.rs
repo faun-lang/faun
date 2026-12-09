@@ -4,7 +4,7 @@
 mod register_allocate;
 
 use super::machine::Reg;
-use crate::{ARG_COUNT, Options, System, WORD_BITS};
+use crate::{Options, System, WORD_BITS};
 use faun_core::ir::block::BlockKind;
 use faun_core::ir::{Program, ValueId, Width};
 
@@ -75,15 +75,12 @@ impl Machine for X86<'_> {
 
     const NAME: &'static str = "x86";
     const WORD_BITS: u16 = WORD_BITS;
-    const ARG_COUNT: usize = ARG_COUNT;
+    const ARG_REGISTERS: &'static [Reg] =
+        &[Reg::Rdi, Reg::Rsi, Reg::Rdx, Reg::Rcx, Reg::R8, Reg::R9];
     const RESULT_REGISTERS: &'static [Reg] = &RESULT_REGISTERS;
     const EXIT_REGISTER: &'static [Reg] = &EXIT_REGISTER;
     const GPRS: RegSet = GPRS;
     const SCALARS: RegSet = SCALARS;
-
-    fn abi_register(at: usize) -> Option<Reg> {
-        abi_register(at)
-    }
 
     fn external(
         selector: &mut Selector<'_, Self>,

@@ -54,7 +54,7 @@ use super::{
 pub fn legalize(source: &Program, config: Config) -> Result<Program, String> {
     validate_between_passes(source)?;
     let placed = super::claims::elide(
-        &super::claims::place(source, config.word_bits, config.heap, config.tail_calls),
+        &super::claims::place(source, config.word_bits, config.heap),
         config.word_bits,
     );
     validate_between_passes(&placed).map_err(|error| format!("after placing claims: {error}"))?;
@@ -952,7 +952,6 @@ mod tests {
                 digit_runs: false,
                 size_classes: false,
                 word_access: natural::WordAccess::Anywhere,
-                tail_calls: natural::TailCalls::Called,
                 blocks: crate::ir::block::Native::Nothing,
             }
             .layout(),

@@ -49,9 +49,6 @@ pub(crate) struct Extensions {
 /// rustc's do by default.
 pub(crate) const EXTENSIONS: Extensions = Extensions { popcnt: false };
 
-/// One per System V integer argument register.
-const ARG_COUNT: usize = 6;
-
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
     pub frame_pointers: FramePointers,

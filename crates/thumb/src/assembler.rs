@@ -41,6 +41,8 @@ pub(crate) const SCRATCH: Reg = Reg::low(7);
 /// instruction is addressed.
 pub(crate) const HIGH_SCRATCH: Reg = Reg(12);
 pub(crate) const STACK: Reg = Reg(13);
+/// Where a call leaves the address it returns to.
+pub(crate) const LINK: Reg = Reg(14);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
