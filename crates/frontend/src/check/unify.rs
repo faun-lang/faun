@@ -178,6 +178,9 @@ pub(super) struct Infer {
     subsuming: bool,
     /// Roll back bindings made during the outermost probe.
     trail: Vec<u32>,
+    /// Row tails marked produced or given a body's rest during a probe, so
+    /// that ending it forgets them without a walk of every tail ever marked.
+    marked: Vec<u32>,
     mode: BindingMode,
 }
 
@@ -220,18 +223,43 @@ impl Infer {
     /// Run a trial and undo its changes without cloning the unifier.
     pub(super) fn probe<T>(&mut self, trial: impl FnOnce(&mut Self) -> T) -> T {
         let variables = self.links.get_mut().len();
-        let (bound, outer) = (self.trail.len(), self.mode);
+        let (bound, marked, outer) = (self.trail.len(), self.marked.len(), self.mode);
         self.mode = BindingMode::Probe;
         let result = trial(self);
         for id in self.trail.drain(bound..) {
             self.links.get_mut()[index(id)] = None;
         }
         self.links.get_mut().truncate(variables);
-        // A later variable reuses a probe's number.
-        self.produced.retain(|id| index(*id) < variables);
-        self.body_rests.retain(|id, _| index(*id) < variables);
+        self.forget_marked_since(marked, variables);
+        if outer == BindingMode::Commit {
+            self.marked.clear();
+        }
         self.mode = outer;
         result
+    }
+
+    /// A later variable reuses a probe's number, so a tail made in the probe
+    /// is no longer produced or a body's rest. The tails made before it stay
+    /// marked for an outer probe to forget.
+    fn forget_marked_since(&mut self, start: usize, variables: usize) {
+        let mut kept = start;
+        for at in start..self.marked.len() {
+            let id = self.marked[at];
+            if index(id) < variables {
+                self.marked[kept] = id;
+                kept += 1;
+            } else {
+                self.produced.remove(&id);
+                self.body_rests.remove(&id);
+            }
+        }
+        self.marked.truncate(kept);
+    }
+
+    fn mark(&mut self, id: u32) {
+        if self.mode == BindingMode::Probe {
+            self.marked.push(id);
+        }
     }
 
     fn bind(&mut self, id: u32, ty: Ty) {
@@ -257,6 +285,7 @@ impl Infer {
     fn mark_produced(&mut self, tail: Ty) {
         if let View::Var(id) = tail.view() {
             self.produced.insert(id);
+            self.mark(id);
         }
     }
 
@@ -727,6 +756,7 @@ impl Infer {
                 let tail = self.fresh();
                 if let View::Var(id) = tail.view() {
                     self.body_rests.insert(id, Ty::rigid(rest));
+                    self.mark(id);
                 }
                 (rest, tail)
             })
@@ -912,6 +942,7 @@ impl<'de> Deserialize<'de> for Infer {
             links: RefCell::new(vec![None; variables]),
             next_rigid,
             trail: Vec::new(),
+            marked: Vec::new(),
             mode: BindingMode::Commit,
             produced: HashSet::default(),
             body_rests: HashMap::default(),
@@ -1016,3 +1047,31 @@ pub(super) const INCOMPATIBLE: &str = "incompatible types";
 /// Explain why independently quantified rigid tails cannot unify.
 pub(super) const OTHER_REST: &str =
     "each `*` in a signature stands for a different rest, which the caller chooses";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn produced_id(infer: &mut Infer) -> u32 {
+        match infer.fresh_produced().view() {
+            View::Var(id) => id,
+            _ => unreachable!("a fresh tail is a variable"),
+        }
+    }
+
+    #[test]
+    fn probe_forgets_only_its_own_produced_tails() {
+        let mut unifier = Infer::default();
+        let before = produced_id(&mut unifier);
+        let (outer, nested) = unifier.probe(|trial| {
+            let outer = produced_id(trial);
+            let nested = trial.probe(produced_id);
+            assert!(trial.is_produced(outer));
+            assert!(!trial.is_produced(nested));
+            (outer, nested)
+        });
+        assert!(unifier.is_produced(before));
+        assert!(!unifier.is_produced(outer));
+        assert!(!unifier.is_produced(nested));
+    }
+}
