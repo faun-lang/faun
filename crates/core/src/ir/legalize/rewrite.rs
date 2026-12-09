@@ -1057,7 +1057,11 @@ impl Pass<'_> {
             region::Buffers::field(b, buffer, start)
         } else {
             let form = self.list_form(source);
-            if let Some(offset) = packed.address_offset(index) {
+            // Keep the text address separate where reads of the other leaves
+            // can call the reference-count runtime before the text is read.
+            if let Some(offset) = packed.address_offset(index)
+                && packed.managed().next().is_none()
+            {
                 let stride = b.constant(Class::Word, form.step(packed));
                 let skipped = b.binary(Binary::Mul, start, stride);
                 let at = crate::ir::cell::byte_offset(b, buffer, skipped);
