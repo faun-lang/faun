@@ -771,6 +771,12 @@ impl Lowering<'_> {
         args: &mut [ValueId],
         required: &[Class],
     ) {
+        if b.word().bits() != 32 {
+            for (arg, &class) in args.iter_mut().zip(required) {
+                *arg = b.convert(class, *arg);
+            }
+            return;
+        }
         let bounds = self.facts.argument_bounds(expr);
         let mut next = 0;
         for (at, (&ty, &used)) in self

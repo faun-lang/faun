@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use barb::{CtorId, Facts, Program, TypeShape};
 
@@ -42,6 +42,7 @@ impl StoredLists {
             return Self::default();
         }
         let stores = families::evidence(program, facts, length_limit);
+        let constants = constant_slots(program, carries, stores.constants);
         let mut choices = BTreeMap::new();
         for (position, bound) in stores.positions {
             if !byte_stored(
@@ -55,7 +56,7 @@ impl StoredLists {
             let choice = decide(
                 bound,
                 length_limit,
-                stores.constants.get(&position),
+                constants.get(&position),
                 has_slot(program, carries, position),
             );
             choices.insert(position, choice);
@@ -163,4 +164,48 @@ fn has_slot(program: &Program, carries: &[Storage], (ctor, at): (CtorId, usize))
         Storage::Cell(_) | Storage::Flat(_) | Storage::Tagged(_)
     ) || matches!(barb::type_shape(program, ty), TypeShape::Sequence { recursive, .. }
             if recursive != at)
+}
+
+fn constant_slots(
+    program: &Program,
+    carries: &[Storage],
+    mut constants: BTreeMap<(CtorId, usize), SiteLabel>,
+) -> BTreeMap<(CtorId, usize), SiteLabel> {
+    let holders: Vec<_> = constants
+        .iter()
+        .filter_map(|(&(ctor, at), site)| {
+            let owner = program.ctor(ctor).owner;
+            matches!(carries[owner.index()], Storage::Cell(_) | Storage::Seq(_))
+                .then(|| (program.fields(ctor)[at], site.clone()))
+        })
+        .collect();
+    let mut visited = BTreeSet::new();
+    for (ty, site) in holders {
+        constant_flat_fields(program, carries, ty, &site, &mut visited, &mut constants);
+    }
+    constants
+}
+
+fn constant_flat_fields(
+    program: &Program,
+    carries: &[Storage],
+    ty: barb::TypeId,
+    site: &SiteLabel,
+    visited: &mut BTreeSet<barb::TypeId>,
+    constants: &mut BTreeMap<(CtorId, usize), SiteLabel>,
+) {
+    let Some(ty) = super::peeled(program, ty) else {
+        return;
+    };
+    if !matches!(carries[ty.index()], Storage::Flat(_) | Storage::Tagged(_)) || !visited.insert(ty)
+    {
+        return;
+    }
+    for tag in 0..program.ctors(ty).len() {
+        let ctor = program.ctor_at(ty, u32::try_from(tag).expect("constructor tag"));
+        for (at, &field) in program.fields(ctor).iter().enumerate() {
+            constants.entry((ctor, at)).or_insert_with(|| site.clone());
+            constant_flat_fields(program, carries, field, site, visited, constants);
+        }
+    }
 }

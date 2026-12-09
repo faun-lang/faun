@@ -242,7 +242,6 @@ fn prepare_pass<'a>(
     let constants = constants(source, output, config)?;
     let chunks = (!plan.constructors.is_empty())
         .then(|| Chunks::append(output, &library, &plan, config.word_bits));
-    let reserved = super::reserved::reserved(source, &|shape| shapes.plain(shape));
     Ok(Pass {
         unique: super::uniqueness::unique(source, &owned, &|shape| shapes.plain(shape)),
         reuse: reuse(source, &library, &shapes, &plan, destination),
@@ -262,6 +261,7 @@ fn prepare_pass<'a>(
         source,
         library,
         cells,
+        reserved: super::reserved::reserved(source, &|shape| shapes.plain(shape)),
         shapes,
         families,
         word_bytes: u64::from(config.word_bits / 8),
@@ -269,7 +269,6 @@ fn prepare_pass<'a>(
         constants,
         divisors,
         values: vec![Cell::new(None); source.values_count()],
-        reserved,
     })
 }
 

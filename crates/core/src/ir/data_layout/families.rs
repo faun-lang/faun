@@ -530,8 +530,7 @@ impl<'a> Flow<'a> {
         site: Site,
     ) {
         for (at, field) in fields {
-            if is_stored(self.program, ctor, at) && sequence(self.program, field.owner()).is_some()
-            {
+            if is_stored(self.program, ctor, at) {
                 self.constants
                     .entry((ctor, at))
                     .or_insert_with(|| SiteLabel::from_barb(self.program, site));
