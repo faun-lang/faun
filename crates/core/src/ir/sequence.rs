@@ -15,7 +15,7 @@
 mod allocator;
 mod runtime;
 use super::data_layout::element_at;
-pub(super) use allocator::Allocator;
+pub(super) use allocator::{Allocator, Hooks as AllocatorHooks};
 use runtime::copy_run;
 use runtime::define_after;
 use runtime::define_copies;
@@ -1286,7 +1286,6 @@ pub(super) struct Objects<'a> {
     pub families: &'a Families,
     pub releases: &'a Releases,
     pub packed: &'a [Packed],
-    pub buffer_block: FunctionId,
     pub claims: Claims,
 }
 
@@ -1328,13 +1327,9 @@ impl Objects<'_> {
             .collect();
         // A buffer known to hold elements holding nothing is given up as
         // its block, whatever else its family's buffers hold.
-        let buffer = if self.holds_claims(shape) {
-            self.releases.of(Some(family)).routine
-        } else {
-            self.buffer_block
-        };
+        let family = self.holds_claims(shape).then_some(family);
         Held {
-            buffer,
+            buffer: self.releases.of(family).routine,
             leaves,
             variant,
         }
@@ -1474,7 +1469,7 @@ fn buffer_runtime(
     );
     Runtime {
         claims: objects.claims,
-        block: objects.buffer_block,
+        block: allocator.map_or(naturals.release, |blocks| blocks.release),
         allocate,
         extend: allocator.map_or_else(
             || extend_where_appended(program, naturals, needed),

@@ -661,7 +661,7 @@ fn describe_shape(
         size: packed.size,
         header,
         tag,
-        header_fields: header_fields(plan, holds, shape, packed),
+        header_fields: header_fields(plan, holds, shape, packed, config),
         fields: fields(packed, config.word_bits),
         reason,
         rejected,
@@ -750,9 +750,10 @@ fn header_fields(
     holds: Holds,
     shape: ObservedShape,
     packed: &Packed,
+    config: Config,
 ) -> &'static str {
     match holds {
-        Holds::Elements(form) => form.header(packed).fields(),
+        Holds::Elements(form) => form.header_fields(packed, config, shape.storage),
         Holds::Cells if shape.storage == CellForm::NullableRegion => "none",
         Holds::Cells if shape.storage == CellForm::Region => {
             if plan.tags.header.is_in_address() {

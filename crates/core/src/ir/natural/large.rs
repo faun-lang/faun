@@ -14,7 +14,7 @@ use super::{
 use crate::ir::Returns;
 
 /// The least size of a mapped block. Below it a block stays in the heap.
-pub(in crate::ir) const LARGE_BYTES: u64 = 128 * 1024;
+pub(super) const LARGE_BYTES: u64 = 128 * 1024;
 /// A mapping's size is a whole number of these. A system with larger pages
 /// maps and unmaps whole pages of its own.
 const PAGE: u64 = 4096;

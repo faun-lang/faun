@@ -22,7 +22,7 @@ use std::{
 use num_bigint::BigUint;
 
 use super::cell::{self, Library as CellLibrary};
-use super::data_layout::{CellForm, CellPlan, ListForm, shapes_of};
+use super::data_layout::{CellForm, CellPlan, ListForm, grouped_buffers, shapes_of};
 use super::natural::{self, Config, Helper, Inline, Library, Needs};
 use super::ownership::managed;
 use super::packing::{Packed, Unit};
@@ -114,13 +114,19 @@ fn legalize_objects(
     }
     let runtime = mapped_where_buffers(source, config);
     let sweep = Sweeps::declare(&mut output, &cells, source, runtime);
-    let library = natural::append(&mut output, runtime, needs, cells.size_word(), sweep.all)?;
+    let library = natural::append(
+        &mut output,
+        runtime,
+        needs,
+        cells.size_word(),
+        sweep.maintenance(),
+    )?;
     let runs = sweep
         .cells
         .map(|sweep| cells.runs(&mut output, &library, sweep, config.word_bits));
     let allocator = sweep
         .buffers
-        .map(|sweep| sequence::Allocator::append(&mut output, &library, runtime, sweep));
+        .map(|hooks| sequence::Allocator::append(&mut output, &library, runtime, hooks));
     let planned = cells.lay_out(source, &mut output, config.word_bits, runs)?;
     let build = sequence::Build { config, allocator };
     let pass = prepare_pass(source, &mut output, build, library, divisors, planned)?;
@@ -133,7 +139,7 @@ fn legalize_objects(
 struct Sweeps {
     all: Option<super::FunctionId>,
     cells: Option<super::FunctionId>,
-    buffers: Option<super::FunctionId>,
+    buffers: Option<sequence::AllocatorHooks>,
 }
 
 impl Sweeps {
@@ -143,9 +149,9 @@ impl Sweeps {
             .as_ref()
             .ok()
             .map(|_| output.declare("cell.sweep", &[], &[Class::Word]));
-        let buffers = (sequence::Allocator::enabled(config) && has_class(source, Class::is_buffer))
-            .then(|| output.declare("buffer.sweep", &[], &[Class::Word]));
-        let all = match (cells, buffers) {
+        let buffers = (grouped_buffers(config) && has_class(source, Class::is_buffer))
+            .then(|| sequence::AllocatorHooks::declare(output));
+        let all = match (cells, buffers.map(|hooks| hooks.sweep)) {
             (Some(cells), Some(buffers)) => {
                 let all = output.declare("nat.sweep", &[], &[Class::Word]);
                 output.define(all, |b, _| {
@@ -162,6 +168,13 @@ impl Sweeps {
             all,
             cells,
             buffers,
+        }
+    }
+
+    fn maintenance(&self) -> natural::Maintenance {
+        natural::Maintenance {
+            sweep: self.all,
+            free_buffer: self.buffers.map(|hooks| hooks.free),
         }
     }
 }
@@ -333,17 +346,12 @@ fn managed_runtime(
 ) -> ManagedRuntime {
     let has_buffers = has_class(source, Class::is_buffer);
     let has_cells = has_class(source, Class::is_object);
-    let buffer_block = build
-        .allocator
-        .map_or(library.release, |allocator| allocator.release);
-    let cells =
-        has_cells.then(|| cell::append(output, library, shapes.cells(families), buffer_block));
+    let cells = has_cells.then(|| cell::append(output, library, shapes.cells(families)));
     let sequences = cells.as_ref().filter(|_| has_buffers).map(|cells| {
         let objects = sequence::Objects {
             families,
             releases: &cells.releases,
             packed: &shapes.packed,
-            buffer_block,
             claims: cells.claims,
         };
         let needed: Vec<_> = growths(source, families, JoinRoutines::of(build.config))

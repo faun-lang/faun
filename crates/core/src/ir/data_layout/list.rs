@@ -98,11 +98,15 @@ pub(in crate::ir) enum Header {
 }
 
 impl Header {
-    pub(in crate::ir) const fn fields(self) -> &'static str {
-        match self {
-            Self::Scalar => "block size, count, capacity",
-            Self::Described => {
+    pub(in crate::ir) const fn fields(self, grouped: bool) -> &'static str {
+        match (self, grouped) {
+            (Self::Scalar, false) => "block size, count, capacity",
+            (Self::Scalar, true) => "block size or group marker, count, capacity",
+            (Self::Described, false) => {
                 "block size, count, capacity and flag, first live slot, end of live slots, variant"
+            }
+            (Self::Described, true) => {
+                "block size or group marker, count, capacity and flag, first live slot, end of live slots, variant"
             }
         }
     }

@@ -56,6 +56,21 @@ pub(super) enum Storage {
     Tagged(barb::Range),
 }
 
+impl ListForm {
+    fn header_fields(self, element: &Packed, config: Config, storage: CellForm) -> &'static str {
+        let grouped = storage == CellForm::Counted && grouped_buffers(config);
+        self.header(element).fields(grouped)
+    }
+
+}
+
+pub(super) const fn grouped_buffers(config: Config) -> bool {
+    switches::GROUPED_BUFFERS
+        && config.word_bits >= 32
+        && config.heap.is_requested()
+        && config.size_classes
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum CellForm {
     Counted,

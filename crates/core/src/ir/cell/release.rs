@@ -51,12 +51,7 @@ impl Releases {
         &self.buffers
     }
 
-    pub(super) fn append(
-        program: &mut Program,
-        claims: Claims,
-        cells: Cells<'_>,
-        buffer_block: FunctionId,
-    ) -> Self {
+    pub(super) fn append(program: &mut Program, claims: Claims, cells: Cells<'_>) -> Self {
         let block = claims.naturals;
         let classes = Classes::of(cells);
         let routines = classes.declare(program, cells);
@@ -64,10 +59,7 @@ impl Releases {
         let mut releases = Self {
             by_family: families
                 .all()
-                .map(|family| {
-                    routines[classes.of[family.index()]]
-                        .unwrap_or_else(|| plain_release(families, family, block, buffer_block))
-                })
+                .map(|family| routines[classes.of[family.index()]].unwrap_or(block))
                 .collect(),
             plain: families
                 .all()
@@ -93,19 +85,6 @@ impl Releases {
             });
         }
         releases
-    }
-}
-
-fn plain_release(
-    families: &Families,
-    family: Family,
-    cell: FunctionId,
-    buffer: FunctionId,
-) -> FunctionId {
-    if families.elements(family).next().is_some() {
-        buffer
-    } else {
-        cell
     }
 }
 
