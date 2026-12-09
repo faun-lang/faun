@@ -27,14 +27,36 @@ fn interpolation_reserves_one_buffer() {
     let emitted = Emitted::of(Stage::Claims, INTERPOLATION);
     assert_eq!(emitted.count("= buffer_concat "), 1);
     assert_eq!(emitted.count("= buffer_extend "), 0);
+    let target = Emitted::of(Stage::Target, INTERPOLATION);
+    assert_eq!(target.function("main!").count("call seq.concat_bytes("), 1);
+    assert_eq!(target.function("main!").count("call seq.move("), 0);
+    assert_eq!(target.function("main!").count("frame 80 align 8"), 1);
 }
 
 #[test]
 fn only_unbounded_byte_sums_check_for_wrap() {
     let x86 = Emitted::of(Stage::Target, INTERPOLATION);
-    assert_eq!(x86.function("main!").count("call nat.fail("), 0);
+    assert_eq!(x86.function("seq.concat_bytes").count("call nat.fail("), 0);
     let wasm = Emitted::of_target(Stage::Target, "wasm32-wasi", INTERPOLATION);
-    assert!(wasm.function("main!").count("call nat.fail(") > 0);
+    assert!(wasm.function("seq.concat_bytes").count("call nat.fail(") > 0);
+}
+
+#[test]
+fn short_chain_keeps_a_join_routine_already_needed_elsewhere() {
+    let emitted = Emitted::of(
+        Stage::Claims,
+        r#"
+        main!(host) -> (
+          a = Str.from_utf8(host.args.get(1).ok_or([])).ok_or("")
+          b = Str.from_utf8(host.args.get(2).ok_or([])).ok_or("")
+          host.print!(a.concat(b))
+          host.print!("[${a} and ${b}]")
+          host.exit!(0)
+        )
+        "#,
+    );
+    assert_eq!(emitted.count("= buffer_concat "), 0);
+    assert_eq!(emitted.count("= buffer_extend "), 5);
 }
 
 #[test]

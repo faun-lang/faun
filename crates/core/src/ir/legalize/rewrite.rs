@@ -858,13 +858,7 @@ impl Pass<'_> {
         initial
     }
 
-    fn concat(
-        &self,
-        b: &mut Builder,
-        operands: crate::ir::Range,
-        shape: ShapeId,
-        maximum: Option<std::num::NonZeroU64>,
-    ) -> ValueId {
+    fn concat(&self, b: &mut Builder, operands: crate::ir::Range, shape: ShapeId) -> ValueId {
         let operands = self.source.values(operands);
         let element = self.element(operands[0], shape);
         let parts: Vec<_> = operands
@@ -877,14 +871,10 @@ impl Pass<'_> {
                 )
             })
             .collect();
-        let most = u64::MAX >> (64 - self.word_bytes * 8);
-        let fail = maximum
-            .is_none_or(|maximum| maximum.get() > most)
-            .then_some(self.library.fail);
         self.sequences
             .as_ref()
             .expect("buffer helpers were requested")
-            .concat_bytes(b, element, &parts, fail)
+            .concat_bytes(b, element, &parts)
     }
 
     /// One element written at `end` of a sequence a counted loop made room
@@ -1758,11 +1748,9 @@ impl Pass<'_> {
                     .to_vec();
             }
             Op::BufferConcat {
-                operands,
-                shape,
-                maximum,
+                operands, shape, ..
             } => {
-                return vec![self.concat(b, operands, shape, maximum)];
+                return vec![self.concat(b, operands, shape)];
             }
             Op::BufferExtend { operands, shape } => {
                 let operands = self.source.values(operands);

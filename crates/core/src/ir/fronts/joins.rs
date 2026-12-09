@@ -2,17 +2,18 @@
 
 use std::num::NonZeroU64;
 
-use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use rustc_hash::FxHashMap as HashMap;
 
 use super::super::rewrite::Rebuild;
 use super::super::{
-    Binary, BufferSlice, Builder, Effects, Op, Program, RegionId, ShapeId, ValueId,
+    Binary, BufferSlice, Builder, Class, Effects, Known, KnownLeaves, Op, Program, RegionId,
+    ShapeId, TypeId, ValueId,
 };
 
 #[derive(Default)]
 pub(super) struct Joins {
     joined: HashMap<ValueId, Concat>,
-    removed: HashSet<ValueId>,
+    removed: HashMap<ValueId, ValueId>,
 }
 
 impl Joins {
@@ -21,6 +22,7 @@ impl Joins {
         for (region, _) in source.regions.iter_enumerated() {
             joins.region(source, uses, region, sequence_limit);
         }
+        joins.keep_profitable(source);
         joins
     }
 
@@ -29,7 +31,7 @@ impl Joins {
     }
 
     pub(super) fn covers(&self, value: ValueId) -> bool {
-        self.joined.contains_key(&value) || self.removed.contains(&value)
+        self.joined.contains_key(&value) || self.removed.contains_key(&value)
     }
 
     pub(super) fn write(
@@ -42,19 +44,39 @@ impl Joins {
         if let Some(concat) = self.joined.get(&results[0]) {
             let value = |old| rebuild.value(old);
             let parts: Vec<_> = concat
-                .parts
+                .pieces
                 .iter()
-                .map(|part| {
-                    BufferSlice::new(value(part.buffer), value(part.start), value(part.len))
+                .map(|piece| match piece {
+                    Piece::Borrowed(part) => {
+                        BufferSlice::new(value(part.buffer), value(part.start), value(part.len))
+                    }
+                    Piece::Static { ty, bytes } => literal(b, *ty, shape, bytes),
                 })
                 .collect();
             let written = b.buffer_concat(&parts, shape, concat.maximum);
-            let start = b.constant(super::super::Class::Word, 0);
+            let start = b.constant(Class::Word, 0);
             rebuild.stands_for(results[0], written);
             rebuild.stands_for(results[1], start);
             return true;
         }
-        self.removed.contains(&results[0])
+        self.removed.contains_key(&results[0])
+    }
+
+    fn keep_profitable(&mut self, source: &Program) {
+        let keeps_join = source
+            .functions()
+            .iter()
+            .filter_map(super::super::Function::body)
+            .flat_map(|body| source.walk_within(body))
+            .any(|(op, results)| {
+                matches!(*op, Op::BufferExtend { .. }) && !self.covers(results[0])
+            });
+        if keeps_join {
+            // Even other shapes can share the same packed join routine.
+            // A short chain saves too little code to pay for a second one.
+            self.joined.retain(|_, concat| concat.runs >= 8);
+            self.removed.retain(|_, end| self.joined.contains_key(end));
+        }
     }
 
     fn region(
@@ -84,7 +106,7 @@ impl Joins {
             scan.note(op, results);
         }
         for end in scan.ends.iter().rev() {
-            if self.removed.contains(&end.buffer) {
+            if self.removed.contains_key(&end.buffer) {
                 continue;
             }
             let mut joined = Joined::default();
@@ -92,23 +114,57 @@ impl Joins {
                 scan.collect(part, end.run, &mut joined);
             }
             if joined.parts.len() >= 3 && scan.starts_with_literal(&joined.parts) {
-                let maximum = scan.maximum(&joined.parts, sequence_limit);
-                self.removed.extend(joined.removed);
-                self.joined.insert(
-                    end.buffer,
-                    Concat {
-                        parts: joined.parts,
-                        maximum,
-                    },
-                );
+                self.record(&scan, end.buffer, joined, sequence_limit);
             }
         }
+    }
+
+    fn record(
+        &mut self,
+        scan: &Scan<'_>,
+        end: ValueId,
+        joined: Joined,
+        sequence_limit: Option<u64>,
+    ) {
+        let concat = Concat {
+            pieces: scan.coalesced(&joined.parts),
+            runs: joined.parts.len(),
+            maximum: scan.maximum(&joined.parts, sequence_limit),
+        };
+        self.removed
+            .extend(joined.removed.into_iter().map(|part| (part, end)));
+        self.joined.insert(end, concat);
     }
 }
 
 struct Concat {
-    parts: Vec<BufferSlice>,
+    pieces: Vec<Piece>,
+    runs: usize,
     maximum: Option<NonZeroU64>,
+}
+
+enum Piece {
+    Borrowed(BufferSlice),
+    Static { ty: TypeId, bytes: Box<[u8]> },
+}
+
+fn literal(b: &mut Builder<'_>, ty: TypeId, shape: ShapeId, bytes: &[u8]) -> BufferSlice {
+    let count = u32::try_from(bytes.len()).expect("a short literal");
+    let buffer = b.known(
+        Known {
+            tag: None,
+            shape,
+            count,
+            leaves: KnownLeaves::Numbers {
+                bytes: bytes.into(),
+                width: 1,
+            },
+        },
+        ty,
+    );
+    let start = b.constant(Class::Word, 0);
+    let len = b.constant(Class::Word, u64::from(count));
+    BufferSlice::new(buffer, start, len)
 }
 
 #[derive(Default)]
@@ -197,6 +253,51 @@ impl Scan<'_> {
         let first = parts[0];
         matches!(self.wrote.get(&first.buffer), Some(Op::Known(_)))
             && self.number(first.len).is_some_and(|len| len > 0)
+    }
+
+    fn coalesced(&self, parts: &[BufferSlice]) -> Vec<Piece> {
+        let mut parts = parts.iter().copied().peekable();
+        let mut pieces = Vec::new();
+        while let Some(part) = parts.next() {
+            let following = |part: &BufferSlice| self.literal(*part);
+            if let Some((first, second)) = self.literal(part).zip(parts.peek().and_then(following))
+                && first.len() + second.len() <= 16
+            {
+                let Class::Buffer(ty) = self.source.class(part.buffer) else {
+                    unreachable!("a constant byte slice has a buffer");
+                };
+                let mut bytes = [first, second].concat();
+                parts.next();
+                while let Some(next) = parts.peek().and_then(following)
+                    && bytes.len() + next.len() <= 16
+                {
+                    bytes.extend_from_slice(next);
+                    parts.next();
+                }
+                pieces.push(Piece::Static {
+                    ty,
+                    bytes: bytes.into(),
+                });
+            } else {
+                pieces.push(Piece::Borrowed(part));
+            }
+        }
+        pieces
+    }
+
+    fn literal(&self, part: BufferSlice) -> Option<&[u8]> {
+        let Op::Known(id) = *self.wrote.get(&part.buffer)? else {
+            return None;
+        };
+        let known = self.source.known(id);
+        let KnownLeaves::Numbers { bytes, width: 1 } = &known.leaves else {
+            return None;
+        };
+        let count = u64::from(known.count);
+        (matches!(count, 1..=16)
+            && self.number(part.start) == Some(0)
+            && self.number(part.len) == Some(count))
+        .then_some(bytes.as_ref())
     }
 
     fn number(&self, value: ValueId) -> Option<u64> {
