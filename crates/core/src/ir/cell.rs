@@ -661,6 +661,7 @@ const W: Class = Class::Word;
 /// address holds, where that is known.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Last {
+    pub internal: bool,
     pub routine: FunctionId,
     pub code: Option<u64>,
 }
@@ -769,6 +770,7 @@ impl Claims {
 /// What a program's cells are, for writing their release routines.
 #[derive(Clone, Copy)]
 pub(super) struct Cells<'a> {
+    pub(super) destination: Option<super::TypeId>,
     pub header: Header,
     pub families: &'a Families,
     pub codes: &'a Codes,
@@ -779,6 +781,13 @@ pub(super) struct Cells<'a> {
 
 /// Append the routines that give up cells, and declare those that give up
 /// buffers, which [`super::sequence::append`] defines.
+impl Cells<'_> {
+    fn regional(self, family: Family) -> bool {
+        self.destination
+            .is_some_and(|ty| self.families.contains(family, ty))
+    }
+}
+
 pub(super) fn append(
     program: &mut Program,
     naturals: &NaturalLibrary,

@@ -858,6 +858,28 @@ impl Program {
         Ok(())
     }
 
+    pub(super) fn append_parameter(&mut self, id: FunctionId, name: &str, class: Class) {
+        let function = &self.functions[id];
+        let body = match function.definition {
+            Definition::Declared(body) | Definition::Body(body) => body,
+            Definition::External => panic!("a hidden parameter needs a function body"),
+        };
+        let mut classes = self.signature(function.params).to_vec();
+        classes.push(class);
+        let mut parameters = self.parameters[function.parameters.range()].to_vec();
+        let name = self.symbol(name);
+        parameters.push(Parameter {
+            name,
+            passing: Some(super::Passing::Borrowed),
+        });
+        let signature = self.sign(&classes);
+        let values = self.mint_from(signature);
+        let parameters = append_range(&mut self.parameters, &parameters);
+        self.functions[id].params = signature;
+        self.functions[id].parameters = parameters;
+        self.regions[body].params = values;
+    }
+
     fn sign(&mut self, classes: &[Class]) -> Range {
         append_range(&mut self.signature, classes)
     }

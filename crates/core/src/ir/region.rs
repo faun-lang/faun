@@ -5,11 +5,17 @@
 //! a loop. Its last use can therefore release all the storage without
 //! walking the nodes.
 
+#[path = "region/destination.rs"]
+mod destination;
+#[path = "region/forest.rs"]
+mod forest;
 #[path = "region/group.rs"]
 mod group;
 #[path = "region/nullable.rs"]
 mod nullable;
 
+pub(super) use destination::Destination;
+pub(super) use forest::Forest;
 pub(super) use group::Candidates;
 use group::Groups;
 
@@ -24,7 +30,7 @@ use super::{
 
 const W: Class = Class::Word;
 const A: Class = Class::Address;
-const CAPACITY: u64 = 4096;
+pub(super) const CAPACITY: u64 = 4096;
 
 /// A chunk is a block: its size and count, as every block's, then the
 /// bytes left to reserve and the next chunk. Reservations follow, taken

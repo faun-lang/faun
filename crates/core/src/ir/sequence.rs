@@ -91,6 +91,7 @@ impl Held {
         Last {
             routine: self.buffer,
             code: None,
+            internal: false,
         }
     }
 }
@@ -178,7 +179,7 @@ impl Placed {
     }
 }
 
-impl Element<'_> {
+impl<'a> Element<'a> {
     fn address(
         self,
         b: &mut Builder<'_>,
@@ -193,11 +194,18 @@ impl Element<'_> {
         self.form.header(self.packed)
     }
 
+    fn claims(self) -> impl Iterator<Item = ((u64, u64), Last)> + 'a {
+        self.packed
+            .managed()
+            .zip(self.held.leaves.iter().copied())
+            .filter(|(_, last)| !last.internal)
+    }
+
     /// What taking a claim to what an element holds depends on: how it is
     /// laid out, and the code the address of each cell it holds has.
     fn taken(self) -> (u64, Vec<(u64, u64)>, Vec<Option<u64>>) {
-        let codes = self.held.leaves.iter().map(|last| last.code).collect();
-        (self.packed.size, self.packed.managed().collect(), codes)
+        let (managed, codes) = self.claims().map(|(leaf, last)| (leaf, last.code)).unzip();
+        (self.packed.size, managed, codes)
     }
 }
 
@@ -206,7 +214,7 @@ fn key(element: Element<'_>) -> Key {
     Key {
         form: element.form,
         stride: element.form.step(packed),
-        managed: packed.managed().collect(),
+        managed: element.claims().map(|(leaf, _)| leaf).collect(),
         held: element.held.clone(),
     }
 }
@@ -241,7 +249,7 @@ impl Library {
     ) -> [ValueId; 2] {
         let reserve = self.routines[&(Growth::Push, key(element))];
         let one = number(b, 1);
-        if element.packed.managed().next().is_some() {
+        if element.claims().next().is_some() {
             let room = b.call_one(reserve, &[buffer, start, len]);
             let front = self.started(b, element, BufferSlice::new(buffer, start, len), room, one);
             return [room, front];
@@ -261,7 +269,7 @@ impl Library {
             },
             |b| {
                 let room = b.call_one(reserve, &[buffer, start, len]);
-                let capacity = b.load(Width::Word, room, Offset::Words(CAPACITY));
+                let capacity = element.header().capacity(b, room, self.word_bits);
                 let longer = b.binary(Binary::Add, len, one);
                 let front = b.binary(Binary::Sub, capacity, longer);
                 b.yield_(&[room, front]);
@@ -288,11 +296,9 @@ impl Library {
         index: ValueId,
     ) -> [ValueId; 3] {
         let own = self.routines[&(Growth::Replace, key(element))];
-        let owned = if self.giving == SmallPaths::Call
-            || element.packed.managed().count() > INLINE_GIVING
-        {
+        let owned = if self.giving == SmallPaths::Call || element.claims().count() > INLINE_GIVING {
             b.call_one(own, &[buffer, start, len, index])
-        } else if element.packed.managed().next().is_some() {
+        } else if element.claims().next().is_some() {
             self.replace_existing(b, element, BufferSlice::new(buffer, start, len), index)
         } else {
             let refs = b.load(Width::Word, buffer, Offset::Words(1));
@@ -337,14 +343,13 @@ impl Library {
         let refs = b.load(Width::Word, buffer, Offset::Words(1));
         let one = number(b, 1);
         let alone = b.compare(Relation::Equal, refs, one);
-        let leaves: Vec<(u64, u64)> = element.packed.managed().collect();
         b.if_(
             alone,
             &[A],
             |b| {
                 let at = b.binary(Binary::Add, start, index);
                 let place = element.address(b, buffer, at, self.word_bits);
-                for (&(offset, kind), &last) in leaves.iter().zip(&element.held.leaves) {
+                for ((offset, kind), last) in element.claims() {
                     let bytes = number(b, offset);
                     let leaf = byte_offset(b, place, bytes);
                     let known = b.load(Width::Word, leaf, Offset::Words(0));
@@ -798,7 +803,7 @@ impl Library {
     ) -> [ValueId; 3] {
         let after = self.routines[&(Growth::Extend, key(element))];
         let one = number(b, 1);
-        let [room, front] = if element.packed.managed().next().is_some() {
+        let [room, front] = if element.claims().next().is_some() {
             let room = b.call_one(after, &[sequence.buffer, sequence.start, sequence.len, one]);
             [room, kept_start(b, sequence.buffer, room, sequence.start)]
         } else {
@@ -806,7 +811,9 @@ impl Library {
             // with spare space.
             let refs = b.load(Width::Word, sequence.buffer, Offset::Words(1));
             let alone = b.compare(Relation::Equal, refs, one);
-            let both = b.both(alone, |b| has_room_after(b, sequence));
+            let both = b.both(alone, |b| {
+                has_room_after(b, sequence, element.header(), self.word_bits)
+            });
             in_place_or_after(b, Growing { after, one }, sequence, both)
         };
         let end = b.binary(Binary::Add, front, sequence.len);
@@ -824,7 +831,7 @@ impl Library {
     ) -> [ValueId; 3] {
         let after = self.routines[&(Growth::Extend, key(element))];
         let one = number(b, 1);
-        let room = has_room_after(b, sequence);
+        let room = has_room_after(b, sequence, element.header(), self.word_bits);
         let [room, front] = in_place_or_after(b, Growing { after, one }, sequence, room);
         let end = b.binary(Binary::Add, front, sequence.len);
         let into = element.address(b, room, end, self.word_bits);
@@ -862,7 +869,7 @@ impl Library {
             let front = if back {
                 number(b, 0)
             } else {
-                let capacity = b.load(Width::Word, fresh, Offset::Words(CAPACITY));
+                let capacity = element.header().capacity(b, fresh, self.word_bits);
                 b.binary(Binary::Sub, capacity, len)
             };
             b.yield_(&[fresh, front]);
@@ -874,7 +881,7 @@ impl Library {
             &[W],
             |b| {
                 let short = if back {
-                    let capacity = b.load(Width::Word, buffer, Offset::Words(CAPACITY));
+                    let capacity = element.header().capacity(b, buffer, self.word_bits);
                     let end = b.binary(Binary::Add, start, len);
                     let past = b.binary(Binary::Add, end, count);
                     b.compare(Relation::Less, capacity, past)
@@ -1023,7 +1030,7 @@ impl Library {
             &[A, W],
             |b| {
                 // Slots holding claims are claimed by the extending routine.
-                if element.packed.managed().next().is_some() {
+                if element.claims().next().is_some() {
                     let joined = self.joined(b, element, first, then);
                     b.yield_(&joined);
                     return;
@@ -1213,8 +1220,13 @@ fn run_of(
 /// made in `room`: where it did, in the same buffer, and at the start of a
 /// new one it was copied to.
 /// Whether the buffer has a slot after the sequence.
-fn has_room_after(b: &mut Builder<'_>, BufferSlice { buffer, start, len }: BufferSlice) -> ValueId {
-    let capacity = b.load(Width::Word, buffer, Offset::Words(CAPACITY));
+fn has_room_after(
+    b: &mut Builder<'_>,
+    BufferSlice { buffer, start, len }: BufferSlice,
+    header: Header,
+    word_bits: u16,
+) -> ValueId {
+    let capacity = header.capacity(b, buffer, word_bits);
     let end = b.binary(Binary::Add, start, len);
     b.compare(Relation::Less, end, capacity)
 }
@@ -1276,11 +1288,23 @@ impl Objects<'_> {
     fn claimed(self, family: Family) -> impl Iterator<Item = ShapeId> {
         self.families
             .elements(family)
-            .filter(move |shape| self.holds_claims(*shape))
+            .filter(move |shape| self.holds_claims(family, *shape))
     }
 
-    fn holds_claims(self, shape: ShapeId) -> bool {
-        self.packed[shape.index()].managed().next().is_some()
+    fn claims(self, family: Family, shape: ShapeId) -> impl Iterator<Item = Last> {
+        self.packed[shape.index()]
+            .leaves
+            .iter()
+            .enumerate()
+            .filter(|(_, leaf)| leaf.kind != super::packing::SCALAR)
+            .map(move |(index, _)| {
+                let index = u32::try_from(index).expect("a leaf index fits 32 bits");
+                self.releases.of(self.families.child(family, shape, index))
+            })
+    }
+
+    fn holds_claims(self, family: Family, shape: ShapeId) -> bool {
+        self.claims(family, shape).any(|last| !last.internal)
     }
 
     fn held(self, family: Family, shape: ShapeId) -> Held {
@@ -1289,26 +1313,17 @@ impl Objects<'_> {
         let alike = || {
             self.families
                 .elements_alike(family)
-                .filter(|shape| self.holds_claims(*shape))
+                .filter(|shape| self.holds_claims(family, *shape))
         };
         let several = alike().nth(1).is_some();
         let variant = alike()
             .position(|claimed| claimed == shape)
             .filter(|_| several)
             .map(|at| u64::try_from(at).expect("a variant fits a word"));
-        let leaves = self.packed[shape.index()]
-            .leaves
-            .iter()
-            .enumerate()
-            .filter(|(_, leaf)| leaf.kind != super::packing::SCALAR)
-            .map(|(index, _)| {
-                let index = u32::try_from(index).expect("a leaf index fits 32 bits");
-                self.releases.of(self.families.child(family, shape, index))
-            })
-            .collect();
+        let leaves = self.claims(family, shape).collect();
         // A buffer known to hold elements holding nothing is given up as
         // its block, whatever else its family's buffers hold.
-        let family = self.holds_claims(shape).then_some(family);
+        let family = self.holds_claims(family, shape).then_some(family);
         Held {
             buffer: self.releases.of(family).routine,
             leaves,
@@ -1352,7 +1367,7 @@ fn define_all_walkers(
     let mut takers = BTreeMap::new();
     for &(family, shape) in held.keys() {
         let element = objects.element(held, family, shape);
-        if !objects.holds_claims(shape) || walkers.contains_key(&key(element)) {
+        if !objects.holds_claims(family, shape) || walkers.contains_key(&key(element)) {
             continue;
         }
         let n = takers.len();
@@ -1383,7 +1398,7 @@ fn define_releases(
         let scalars = objects
             .families
             .elements(family)
-            .any(|shape| !objects.holds_claims(shape));
+            .any(|shape| !objects.holds_claims(family, shape));
         match objects.families.list_form(family).expect("a buffer family") {
             ListForm::Slice => define_release(program, runtime, release, (&elements, scalars)),
         }

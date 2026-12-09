@@ -61,6 +61,7 @@ pub(super) struct Pass<'a> {
     pub(super) checked_words: crate::ir::bounds::CheckedWords,
     pub(super) read_room: Option<InputStorage>,
     pub(super) plan: Plan,
+    pub(super) forest: Option<super::ForestStorage>,
     pub(super) chunks: Option<Chunks>,
     pub(super) cell_form: Cell<CellForm>,
     /// The chunks of each root's tree, as the word that heads their list.
@@ -230,6 +231,16 @@ impl Pass<'_> {
                 if entry {
                     self.shapes.statics.relocate(b);
                 }
+                if let Some(forest) = &self.forest {
+                    let handle = if entry {
+                        Some(region::Destination::open(b))
+                    } else if forest.plan.builders.contains(&id) {
+                        params.last().copied()
+                    } else {
+                        None
+                    };
+                    forest.handle.set(handle);
+                }
                 self.region(b, body, params);
             });
         }
@@ -268,6 +279,11 @@ impl Pass<'_> {
             let family = self.families.find(old);
             let code = self.code_of(old);
             self.release(b, self.source.class(old), self.value(old), (family, code));
+            if let Some(forest) = &self.forest
+                && forest.plan.root == old
+            {
+                b.call(forest.runtime.reset, &[forest.address()]);
+            }
         }
     }
 
@@ -278,7 +294,7 @@ impl Pass<'_> {
             Class::Natural => {
                 self.library.retain_value(b, value);
             }
-            Class::Cell(_) => {
+            Class::Cell(_) if !self.last(self.families.find(old)).internal => {
                 let code = self.code_of(old);
                 let object = self.shapes.header.counted(b, value, code, true);
                 self.library.retain_object(b, object);
@@ -372,7 +388,11 @@ impl Pass<'_> {
         match class {
             Class::Natural => self.library.release_value(b, value),
             Class::Cell(_) => {
-                let last = self.last(family).routine;
+                let last = self.last(family);
+                if last.internal {
+                    return;
+                }
+                let last = last.routine;
                 let to_block = last == self.library.release;
                 let object = self.shapes.header.counted(b, value, code, to_block);
                 self.library.release_object(b, object, last);
@@ -439,6 +459,37 @@ impl Pass<'_> {
     }
 
     /// A new block for a cell, holding its header.
+    fn forest_cell(
+        &self,
+        b: &mut Builder,
+        forest: &super::ForestStorage,
+        object: ValueId,
+        tag: u32,
+        shape: ShapeId,
+        fields: crate::ir::Range,
+    ) -> ValueId {
+        let packed = self.shapes.packed(shape);
+        let bytes = crate::ir::cell::Runs::cell_bytes(packed.size, self.word_bytes);
+        let size = b.constant(Class::Word, bytes);
+        let node = b.call_one(forest.runtime.allocate, &[forest.address(), size]);
+        let constructor = self.constructor(object, tag, shape);
+        let code = self
+            .shapes
+            .header
+            .code(tag, constructor.variant)
+            .expect("a destination uses address tags");
+        let metadata = b.constant(Class::Word, bytes | code);
+        b.store(Width::Word, node, Offset::Words(1), metadata);
+        let values: Vec<_> = self
+            .source
+            .values(fields)
+            .iter()
+            .map(|&field| self.value(field))
+            .collect();
+        Self::store_leaves(b, Payload::new(node, self.fields_at()), packed, &values);
+        self.tagged(b, node, constructor)
+    }
+
     fn new_cell(&self, b: &mut Builder, constructor: Constructor) -> ValueId {
         let block = self.new_block(b, constructor);
         if block.header == Written::No {
@@ -1010,9 +1061,7 @@ impl Pass<'_> {
                 }
                 Op::CellTag { .. } | Op::Constant { .. } => {}
                 Op::Release { value } if Some(value) == parent => {
-                    let plain = !self.plan.nullable.cells.contains_key(&value)
-                        && !self.root_heads.borrow().contains_key(&value)
-                        && !self.cell_form.get().is_regional();
+                    let plain = self.can_take_apart(value);
                     return plain.then_some(Destructure {
                         claims,
                         release: place,
@@ -1022,6 +1071,16 @@ impl Pass<'_> {
             }
         }
         None
+    }
+
+    fn can_take_apart(&self, value: ValueId) -> bool {
+        !self.plan.nullable.cells.contains_key(&value)
+            && !self.root_heads.borrow().contains_key(&value)
+            && !self.cell_form.get().is_regional()
+            && !self
+                .forest
+                .as_ref()
+                .is_some_and(|forest| forest.plan.holds(self.source.class(value)))
     }
 
     /// Give up a cell whose fields `claimed` were just read out of it and
@@ -1340,7 +1399,12 @@ impl Pass<'_> {
         olds: &[ValueId],
         results: &[ValueId],
     ) -> Vec<ValueId> {
-        let args: Vec<_> = olds.iter().map(|&old| self.value(old)).collect();
+        let mut args: Vec<_> = olds.iter().map(|&old| self.value(old)).collect();
+        if let Some(forest) = &self.forest
+            && forest.plan.builders.contains(&function)
+        {
+            args.push(forest.address());
+        }
         let passed = |old: &ValueId| self.root_heads.borrow().get(old).copied();
         let Some(&root) = results.iter().find(|root| self.plan.roots.contains(root)) else {
             let fresh = b.call(function, &args);
@@ -1451,6 +1515,13 @@ impl Pass<'_> {
                 v(then),
                 v(otherwise),
             ),
+            Op::Cell { tag, fields, shape }
+                if let Some(forest) = &self.forest
+                    && self.source.class(results[0]) == Class::Cell(forest.plan.cell)
+                    && !fields.is_empty() =>
+            {
+                self.forest_cell(b, forest, results[0], tag, shape, fields)
+            }
             Op::Cell { tag, fields, shape }
                 if let Some(site) = self.reuse.built.get(&results[0]) =>
             {

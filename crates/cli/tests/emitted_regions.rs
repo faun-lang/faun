@@ -404,3 +404,130 @@ fn parsed_tree_read_by_a_reader_of_counted_cells_is_built_in_cells() {
     assert_parsed_into_cells(&cost);
     assert_eq!(cost.printed(), "21400");
 }
+
+/// The list being built is fresh, and the parser returns a separate slice
+/// of the input. Nested forms own lists of their own.
+const FOREST: &str = "
+    Form : [Number(Nat), Nested(List(Form))]
+    Parsed = Result((Form, List(U8)), [Stopped])
+
+    form : List(U8) -> Parsed
+    form([]) -> Err(Stopped)
+    form(['(', *rest]) -> inside(rest, [])
+    form([byte, *rest]) -> Ok((Number(byte.to_nat()), rest))
+
+    inside : (List(U8), List(Form)) -> Parsed
+    inside([], _) -> Err(Stopped)
+    inside([')', *rest], found) -> Ok((Nested(found), rest))
+    inside(text, found) -> (
+      (next, rest) = form(text)?
+      inside(rest, found.append(next))
+    )
+
+    forest : (List(U8), List(Form)) -> Result(List(Form), [Stopped])
+    forest([], found) -> Ok(found)
+    forest(text, found) -> (
+      (next, rest) = form(text)?
+      forest(rest, found.append(next))
+    )
+
+    weight : Form -> Nat
+    weight(Number(n)) -> n
+    weight(Nested(children)) -> children.map(weight).sum() + 1
+";
+
+const FOREST_MAIN: &str = "
+    read = host.stdin.read_to_end!()
+    text = read.ok_or([])
+    forest(text, []) is Ok(forms) else return host.exit!(1)
+    host.println!(forms.map(weight).sum().to_str())
+    host.exit!(0)
+";
+
+fn forest_program(body: &str) -> support::Package {
+    support::Package::new("forest", &format!("{FOREST}\nmain!(host) -> ({body})"))
+}
+
+fn run_forest(body: &str, input: &[u8]) -> support::Called {
+    support::run_counting_calls(&forest_program(body).entry(), input)
+}
+
+#[test]
+fn forest_resets_after_its_last_read() {
+    let called = run_forest(FOREST_MAIN, b"(a(b))c");
+    assert_eq!(called.status, 0);
+    assert_eq!(called.written.trim(), "296");
+    assert_eq!(called.calls_to("destination.bump"), 5, "{called:?}");
+    assert_eq!(called.calls_to("destination.reset"), 1, "{called:?}");
+}
+
+#[test]
+fn forest_grows_its_buffer_without_counting_its_elements() {
+    let called = run_forest(FOREST_MAIN, &[b'a'; 600]);
+    assert_eq!(called.status, 0);
+    assert_eq!(called.written.trim(), "58200");
+    assert_eq!(called.calls_to("destination.bump"), 600);
+    assert_eq!(called.calls_to("destination.reset"), 1);
+    assert_eq!(called.calls_to("seq.claim"), 0);
+    assert_eq!(called.calls_to("seq.give"), 0);
+}
+
+#[test]
+fn failed_forest_resets_after_its_partial_result_is_dropped() {
+    let called = run_forest(FOREST_MAIN, b"a(b");
+    assert_eq!(called.status, 1);
+    assert_eq!(called.calls_to("destination.bump"), 2, "{called:?}");
+    assert_eq!(called.calls_to("destination.reset"), 1, "{called:?}");
+}
+
+#[test]
+fn forest_with_an_existing_accumulator_remains_counted() {
+    let body = FOREST_MAIN.replace("forest(text, [])", "forest(text, [Number(5)])");
+    let called = run_forest(&body, b"(a(b))c");
+    assert_eq!(called.status, 0);
+    assert_eq!(called.written.trim(), "301");
+    assert_eq!(called.calls_to("destination.bump"), 0, "{called:?}");
+}
+
+#[test]
+fn report_marks_the_allocated_forest_and_its_layout() {
+    let package = forest_program(FOREST_MAIN);
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
+        .arg("report")
+        .arg(package.entry())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        report.contains("built in a region owned here, reset at"),
+        "{report}"
+    );
+    assert!(
+        report.contains("extent and address tag for boundary cleanup"),
+        "{report}"
+    );
+}
+
+#[test]
+fn forest_with_a_member_read_after_the_root_remains_counted() {
+    let called = run_forest(
+        "
+        read = host.stdin.read_to_end!()
+        text = read.ok_or([])
+        forest(text, []) is Ok(forms) else return host.exit!(1)
+        kept = forms.first().ok_or(Number(0))
+        host.println!(forms.map(weight).sum().to_str())
+        host.println!(weight(kept).to_str())
+        host.exit!(0)
+        ",
+        b"(a(b))c",
+    );
+    assert_eq!(called.status, 0);
+    assert_eq!(called.written.trim(), "296\n197");
+    assert_eq!(called.calls_to("destination.bump"), 0, "{called:?}");
+}

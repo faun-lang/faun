@@ -152,6 +152,10 @@ impl Families {
             .unwrap_or(0)
     }
 
+    pub(in crate::ir) fn contains(&self, family: Family, ty: TypeId) -> bool {
+        self.members[family.index()].contains(&ty)
+    }
+
     /// The families an object of `family` may also be a value of: those
     /// with a type of its own, itself among them.
     pub(in crate::ir) fn overlapping(&self, family: Family) -> impl Iterator<Item = Family> + '_ {
