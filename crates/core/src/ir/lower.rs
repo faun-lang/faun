@@ -118,14 +118,23 @@ fn record_returned_pieces(
             continue;
         }
         let pieces = optimized.returned_pieces(id);
+        let destinations = optimized.destination_results(id);
         match *callee {
             Callee::Function(machine_id) => {
-                machine.functions[machine_id].contract.returned_pieces = pieces.into();
-                let name = machine.name(machine.functions[machine_id].name);
-                report.note_function(program, name, pieces);
+                let contract = &mut machine.functions[machine_id].contract;
+                contract.returned_pieces = pieces.into();
+                contract.destination_results = destinations.into();
+                let function = &machine.functions[machine_id];
+                report.note_function(
+                    program,
+                    machine.name(function.name),
+                    &function.contract.returned_pieces,
+                    &function.contract.destination_results,
+                );
             }
-            Callee::Inline { .. } if !pieces.is_empty() => {
-                report.note_function(program, program.name(program.function(id).name), pieces);
+            Callee::Inline { .. } if !pieces.is_empty() || !destinations.is_empty() => {
+                let name = program.name(program.function(id).name);
+                report.note_function(program, name, pieces, destinations);
             }
             _ => {}
         }

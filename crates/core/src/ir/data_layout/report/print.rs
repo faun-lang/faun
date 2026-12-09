@@ -43,12 +43,12 @@ impl Report {
             .iter()
             .map(|function| function.name.as_str())
             .collect();
-        for (name, pieces) in &self.source_functions {
-            if !pieces.is_empty() && !names.contains(name.as_str()) {
+        for (name, storage) in &self.source_functions {
+            if (!storage.pieces.is_empty() || !storage.destinations.is_empty())
+                && !names.contains(name.as_str())
+            {
                 writeln!(out, "{name}")?;
-                for piece in pieces {
-                    Display::fmt(piece, out)?;
-                }
+                storage.fmt(out)?;
             }
         }
         Ok(())
@@ -193,8 +193,17 @@ impl Display for Function {
                 Ok(())
             }
         }?;
+        self.storage.fmt(out)
+    }
+}
+
+impl Display for super::ResultStorage {
+    fn fmt(&self, out: &mut Formatter<'_>) -> fmt::Result {
         for piece in &self.pieces {
             Display::fmt(piece, out)?;
+        }
+        for destination in &self.destinations {
+            Display::fmt(destination, out)?;
         }
         Ok(())
     }
@@ -207,6 +216,23 @@ impl Display for super::Piece {
             write!(out, " / {field}")?;
         }
         writeln!(out, " is a piece of parameter {}", self.parameter + 1)
+    }
+}
+
+impl Display for super::Destination {
+    fn fmt(&self, out: &mut Formatter<'_>) -> fmt::Result {
+        write!(out, "  result")?;
+        for field in &self.fields {
+            write!(out, " / {field}")?;
+        }
+        if self.parameters.is_empty() {
+            return writeln!(out, " can be built in the caller's region");
+        }
+        write!(out, " may retain storage from")?;
+        for &parameter in &self.parameters {
+            write!(out, " parameter {}", parameter + 1)?;
+        }
+        writeln!(out)
     }
 }
 

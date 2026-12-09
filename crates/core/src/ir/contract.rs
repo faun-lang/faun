@@ -16,6 +16,7 @@ pub struct Contract {
     pub frequency: Frequency,
     /// Buffer sources stated in Barb result paths and parameter positions.
     pub(crate) returned_pieces: Box<[barb::ReturnedPiece]>,
+    pub(crate) destination_results: Box<[barb::DestinationResult]>,
 }
 
 /// What a call does besides compute its results.

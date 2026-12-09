@@ -16,5 +16,7 @@ U8: scalar
 Functions
 main!
   result 1: word (copied at program entry)
+events
+  result may retain storage from parameter 2
 
 Specialized functions

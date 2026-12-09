@@ -3,7 +3,7 @@
 
 use std::cell::OnceCell;
 
-use super::{Facts, FnId, InlineLimits, Program, ReturnedPiece, Target};
+use super::{DestinationResult, Facts, FnId, InlineLimits, Program, ReturnedPiece, Target};
 
 /// A program optimized for a target, with what is known of it there.
 ///
@@ -13,7 +13,7 @@ use super::{Facts, FnId, InlineLimits, Program, ReturnedPiece, Target};
 pub struct Optimized {
     program: Program,
     facts: Facts,
-    pieces: OnceCell<Vec<Vec<ReturnedPiece>>>,
+    storage: OnceCell<super::pieces::ResultStorage>,
 }
 
 impl Optimized {
@@ -21,7 +21,7 @@ impl Optimized {
         Self {
             program,
             facts,
-            pieces: OnceCell::new(),
+            storage: OnceCell::new(),
         }
     }
 
@@ -40,9 +40,18 @@ impl Optimized {
     /// Which result lists keep an argument’s buffer, including constructor fields.
     #[must_use]
     pub fn returned_pieces(&self, id: FnId) -> &[ReturnedPiece] {
-        &self.pieces.get_or_init(|| {
-            super::pieces::analyze(&self.program, &|id| self.facts.sequence_operation(id))
-        })[id.index()]
+        &self.result_storage().pieces[id.index()]
+    }
+
+    /// Fresh storage reachable through each result path, with its dependencies.
+    #[must_use]
+    pub fn destination_results(&self, id: FnId) -> &[DestinationResult] {
+        &self.result_storage().destinations[id.index()]
+    }
+
+    fn result_storage(&self) -> &super::pieces::ResultStorage {
+        self.storage
+            .get_or_init(|| super::pieces::result_storage(&self.program, &self.facts))
     }
 
     /// The program in text, each definition recognized as an operation
