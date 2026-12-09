@@ -134,6 +134,7 @@ fn pack_shapes(
         | Op::BufferAppend { shape, .. }
         | Op::BufferPrepend { shape, .. }
         | Op::BufferExtend { shape, .. }
+        | Op::BufferConcat { shape, .. }
         | Op::BufferReplace { shape, .. }
         | Op::BufferMove { shape, .. }
         | Op::BufferReserve { shape, .. }

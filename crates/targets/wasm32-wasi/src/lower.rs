@@ -1031,6 +1031,7 @@ impl Lowering<'_> {
             | Op::BufferPrepend { .. }
             | Op::BufferExtend { .. }
             | Op::BufferReserve { .. }
+            | Op::BufferConcat { .. }
             | Op::BufferRoom { .. }
             | Op::BufferAt { .. }
             | Op::BufferDifference { .. }

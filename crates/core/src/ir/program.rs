@@ -365,6 +365,9 @@ impl Program {
             | Op::BufferExtend {
                 operands: fields, ..
             }
+            | Op::BufferConcat {
+                operands: fields, ..
+            }
             | Op::BufferReserve {
                 operands: fields, ..
             }

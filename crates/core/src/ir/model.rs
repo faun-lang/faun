@@ -485,6 +485,11 @@ pub enum Op {
         operands: Range,
         shape: ShapeId,
     },
+    /// Borrows each byte slice and copies it in order to the start of a fresh buffer.
+    BufferConcat {
+        operands: Range,
+        shape: ShapeId,
+    },
     /// Operands are the buffer, start, length, and a count. Consumes the
     /// buffer claim and requires elements that own no claims. Returns a
     /// buffer nothing else holds, with room for `count` more elements after

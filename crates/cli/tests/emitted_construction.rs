@@ -13,6 +13,60 @@ use support::assert_gap;
 use support::emitted::{Emitted, Stage};
 use support::step_cost::{STEPS, StepCost};
 
+#[test]
+fn interpolation_reserves_one_buffer() {
+    let emitted = Emitted::of(
+        Stage::Claims,
+        r#"
+        main!(host) -> (
+          a = Str.from_utf8(host.args.get(1).ok_or([])).ok_or("")
+          b = Str.from_utf8(host.args.get(2).ok_or([])).ok_or("")
+          host.println!("[${a} and ${b}]")
+          host.exit!(0)
+        )
+        "#,
+    );
+    assert_eq!(emitted.count("= buffer_concat "), 1);
+    assert_eq!(emitted.count("= buffer_extend "), 0);
+}
+
+#[test]
+fn prefix_with_another_reader_is_kept() {
+    let emitted = Emitted::of(
+        Stage::Claims,
+        r#"
+        main!(host) -> (
+          text = Str.from_utf8(host.args.get(1).ok_or([])).ok_or("")
+          prefix = "[".concat(text)
+          full = prefix.concat("]").concat(text)
+          host.print!(prefix)
+          host.print!(full)
+          host.exit!(0)
+        )
+        "#,
+    );
+    assert_eq!(emitted.count("= buffer_concat "), 0);
+    assert_eq!(emitted.count("= buffer_extend "), 3);
+}
+
+#[test]
+fn concatenation_stays_before_an_effect() {
+    let emitted = Emitted::of(
+        Stage::Claims,
+        r#"
+        main!(host) -> (
+          text = Str.from_utf8(host.args.get(1).ok_or([])).ok_or("")
+          prefix = "[".concat(text)
+          host.print!("ready")
+          host.println!(prefix.concat("]"))
+          host.exit!(0)
+        )
+        "#,
+    );
+    assert_eq!(emitted.count("= buffer_concat "), 0);
+    assert_eq!(emitted.count("= buffer_extend "), 3);
+}
+
 /// x86-64 returns six results in registers, so a record of three numbers
 /// is returned in three of them and never built in memory.
 #[test]

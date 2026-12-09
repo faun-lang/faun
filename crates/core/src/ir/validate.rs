@@ -321,6 +321,7 @@ impl References<'_> {
             | Op::BufferMove { operands, shape }
             | Op::BufferPrepend { operands, shape }
             | Op::BufferExtend { operands, shape }
+            | Op::BufferConcat { operands, shape }
             | Op::BufferReserve { operands, shape }
             | Op::BufferDifference { operands, shape }
             | Op::BufferRepeat { operands, shape } => {
@@ -665,6 +666,9 @@ impl Checker<'_> {
                     return Err("two sequences joined are of different types".into());
                 }
                 self.results(results, &[buffer, Class::Word])?;
+            }
+            Op::BufferConcat { operands, shape } => {
+                self.concat(operands, shape, results)?;
             }
             Op::BufferField {
                 buffer,
@@ -1185,6 +1189,25 @@ impl Checker<'_> {
     }
 
     /// The class of a sequence's buffer.
+    fn concat(&self, operands: Range, shape: ShapeId, results: &[ValueId]) -> Result<(), String> {
+        let operands = self.program.values(operands);
+        let (parts, extra) = operands.as_chunks::<3>();
+        let Some((first, rest)) = parts.split_first() else {
+            return Err("a concatenation needs byte slices".into());
+        };
+        if !extra.is_empty() || !super::fronts::byte_shape(self.program, shape) {
+            return Err("a concatenation needs complete slices of bytes".into());
+        }
+        let buffer = self.sequence(*first)?;
+        for &part in rest {
+            let other = self.sequence(part)?;
+            if !self.program.fits(other, buffer) {
+                return Err("concatenated slices must have the same type".into());
+            }
+        }
+        self.results(results, &[buffer])
+    }
+
     fn sequence(&self, [buffer, start, len]: [ValueId; 3]) -> Result<Class, String> {
         let class = self.require_object(buffer, Class::is_buffer)?;
         self.length(start)?;
