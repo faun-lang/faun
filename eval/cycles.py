@@ -59,6 +59,8 @@ class Profile(NamedTuple):
 class Estimate(NamedTuple):
     estimated_cycles: int
     rep_bytes: int
+    last_level_misses: int
+    branch_mispredicts: int
 
 
 def may_have_rep(image):
@@ -134,7 +136,9 @@ def from_profile(image, lines):
     }
     baseline = sum(work[key] * weight for key, weight in WEIGHTS.items())
     extra, rep_bytes = instruction_cost(text, entry_offset, profile)
-    return Estimate(baseline + extra, rep_bytes)
+    return Estimate(
+        baseline + extra, rep_bytes, work["last_level_misses"], work["mispredicts"]
+    )
 
 
 def read_profile(lines, collect_details):

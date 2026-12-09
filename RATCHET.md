@@ -23,6 +23,15 @@ The ratchet is a benchmark suite for the compiler: the frontend, Barb, the backe
 
 A 6502 program too large for the machine counts by where its image would end. Each target measures at its own input size, in `eval/ratchet.py`'s table or a probe's `sizes`. `just eval --time CPU` also times the x86-64 images, pinned to that CPU, since instructions are not seconds.
 
+The x86-64 report records minor and major page faults from `wait4` for
+each image. The terminal table sums the faults over matched cells,
+separately for workloads and probes. These counts are diagnostic and
+carry no weight in the score.
+
+Where Callgrind profiles an image, the report also records simulated
+last-level misses and branch mispredicts. The terminal table sums each
+count over matched profiles. The counts carry no additional score weight.
+
 With Valgrind and `prlimit` on PATH, the JSON report also gives
 `estimated_cycles` for the suite's x86-64 Faun images. Use
 `just eval --cycles all` to include the probes and their reference twins,

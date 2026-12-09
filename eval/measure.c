@@ -2,7 +2,8 @@
 // peak resident kilobytes, the instructions it ran in user space, or -1
 // where the kernel will not count them, the nanoseconds of processor time
 // it was given, which waiting for a busy processor does not lengthen, and
-// the branches it took in user space, or -1, as the instructions.
+// the branches it took in user space, or -1, as the instructions. The last
+// two fields are the child's minor and major page faults.
 //
 //     measure SECONDS METRICS PROGRAM [ARGUMENT...]
 //
@@ -134,10 +135,10 @@ int main(int argc, char **argv) {
     FILE *metrics = fopen(argv[2], "w");
     if (!metrics) return 1;
     struct timeval user = usage.ru_utime, kernel = usage.ru_stime;
-    fprintf(metrics, "%lld %ld %lld %lld %lld\n",
+    fprintf(metrics, "%lld %ld %lld %lld %lld %ld %ld\n",
             (end.tv_sec - start.tv_sec) * 1000000000LL + end.tv_nsec - start.tv_nsec,
             peak < 0 ? usage.ru_maxrss : peak, instructions,
             (user.tv_sec + kernel.tv_sec) * 1000000000LL + (user.tv_usec + kernel.tv_usec) * 1000LL,
-            branches);
+            branches, usage.ru_minflt, usage.ru_majflt);
     return fclose(metrics) == 0 ? 0 : 1;
 }
