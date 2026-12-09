@@ -168,6 +168,21 @@ pub fn encode(program: &Allocated) -> Code {
             Inst::RepeatString(StringMove::Fill) => asm.fixed(&[0xF3, 0xAA]),
             Inst::Halt => asm.fixed(&[0xF4]),
             Inst::LoadStack { dst, displacement } => asm.slot(0x8B, dst, displacement),
+            Inst::CompareWordLoad {
+                left,
+                base,
+                displacement,
+            } => {
+                asm.step();
+                asm.emit_memory(&[0x3B], left, base, displacement);
+            }
+            Inst::CompareWordImmediate {
+                base,
+                displacement,
+                immediate,
+            } => {
+                asm.compare_word_immediate(base, displacement, immediate);
+            }
             Inst::LoadStackNarrow {
                 dst,
                 displacement,
@@ -676,6 +691,18 @@ impl RawEncoder {
     fn emit_memory_narrow(&mut self, opcode: &[u8], reg: Reg, base: Reg, disp: i32) {
         self.rex(RegisterWidth::Low32, Some(reg), base);
         self.emit_address(opcode, reg, base, disp);
+    }
+
+    fn compare_word_immediate(&mut self, base: Reg, disp: i32, immediate: i32) {
+        self.step();
+        // The reg field is the opcode extension /7.
+        if let Ok(short) = i8::try_from(immediate) {
+            self.emit_memory(&[0x83], Reg::Rdi, base, disp);
+            self.emit(&[short.cast_unsigned()]);
+        } else {
+            self.emit_memory(&[0x81], Reg::Rdi, base, disp);
+            self.emit(&immediate.to_le_bytes());
+        }
     }
 
     fn emit_address(&mut self, opcode: &[u8], reg: Reg, base: Reg, disp: i32) {

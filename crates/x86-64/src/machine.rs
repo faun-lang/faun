@@ -272,6 +272,16 @@ pub enum Inst {
         base: Reg,
         displacement: i32,
     },
+    CompareWordLoad {
+        left: Reg,
+        base: Reg,
+        displacement: i32,
+    },
+    CompareWordImmediate {
+        base: Reg,
+        displacement: i32,
+        immediate: i32,
+    },
     LoadIndexed {
         width: MemoryWidth,
         dst: Reg,
@@ -500,6 +510,8 @@ impl Inst {
                 !base.is_xmm()
                     && (!dst.is_xmm() || matches!(width, MemoryWidth::Bits32 | MemoryWidth::Word))
             }
+            Self::CompareWordLoad { left, base, .. } => !left.is_xmm() && !base.is_xmm(),
+            Self::CompareWordImmediate { base, .. } => !base.is_xmm(),
             // `rsp` cannot be an index register.
             Self::LoadIndexed {
                 width,
@@ -1239,6 +1251,82 @@ impl Assembler {
         true
     }
 
+    /// A word loaded only for a comparison can be read by the comparison.
+    /// An intervening LEA cannot change the base or depend on the load.
+    pub(crate) fn fold_word_load_compare(&mut self, left: Reg, right: Reg) -> bool {
+        if left == right {
+            return false;
+        }
+        let insts = self.code.insts();
+        let leap = if let Some(&Inst::Add3 {
+            dst, base, index, ..
+        }) = insts.last()
+            && dst != right
+            && base != right
+            && index != Some(right)
+        {
+            Some(dst)
+        } else {
+            None
+        };
+        let Some(at) = insts.len().checked_sub(1 + usize::from(leap.is_some())) else {
+            return false;
+        };
+        let Inst::Load {
+            width: MemoryWidth::Word,
+            dst,
+            base,
+            displacement,
+        } = insts[at]
+        else {
+            return false;
+        };
+        if dst != right || leap == Some(base) || self.code.labelled_from(at + 1) {
+            return false;
+        }
+        self.code.remove(at);
+        self.push(Inst::CompareWordLoad {
+            left,
+            base,
+            displacement,
+        });
+        true
+    }
+
+    pub(crate) fn fold_word_immediate_compare(&mut self, loaded: Reg) -> bool {
+        let insts = self.code.insts();
+        let [
+            ..,
+            Inst::Load {
+                width: MemoryWidth::Word,
+                dst,
+                base,
+                displacement,
+            },
+            Inst::AluImmediate {
+                op: Alu::Compare,
+                dst: compared,
+                bits: 64,
+                immediate,
+            },
+        ] = *insts
+        else {
+            return false;
+        };
+        let end = insts.len() - 1;
+        if dst != loaded || compared != loaded || self.code.labelled_from(end) {
+            return false;
+        }
+        self.code.remove(end);
+        self.code.remove(end - 1);
+        self.push(Inst::CompareWordImmediate {
+            base,
+            displacement,
+            immediate,
+        });
+        true
+    }
+
     /// Spills, reloads and moves of other registers may follow the constant,
     /// because an allocator often spills the register an operation is about
     /// to overwrite just before the operation.
@@ -1792,6 +1880,56 @@ mod tests {
                     ..
                 }
             ]
+        ));
+    }
+
+    #[test]
+    fn word_compare_reads_capacity_through_the_memory_operand() {
+        let mut builder = Assembler::default();
+        builder.load(MemoryWidth::Word, Reg::Rax, Reg::Rdi, 16);
+        builder.add3(Reg::Rcx, Reg::Rsi, Some(Reg::Rdx), 0);
+        assert!(builder.fold_word_load_compare(Reg::Rcx, Reg::Rax));
+        let program = builder.finish().unwrap();
+        assert!(matches!(
+            program.instructions(),
+            [
+                Inst::Add3 { dst: Reg::Rcx, .. },
+                Inst::CompareWordLoad {
+                    left: Reg::Rcx,
+                    base: Reg::Rdi,
+                    displacement: 16
+                }
+            ]
+        ));
+    }
+
+    #[test]
+    fn word_compare_keeps_read_if_address_changes() {
+        let mut builder = Assembler::default();
+        builder.load(MemoryWidth::Word, Reg::Rax, Reg::Rdi, 16);
+        builder.add3(Reg::Rdi, Reg::Rsi, Some(Reg::Rdx), 0);
+        assert!(!builder.fold_word_load_compare(Reg::Rdi, Reg::Rax));
+        let program = builder.finish().unwrap();
+        assert!(matches!(
+            program.instructions(),
+            [Inst::Load { .. }, Inst::Add3 { .. }]
+        ));
+    }
+
+    #[test]
+    fn word_compare_reads_count_through_the_memory_operand() {
+        let mut builder = Assembler::default();
+        builder.load(MemoryWidth::Word, Reg::Rax, Reg::Rdi, 8);
+        builder.alu_immediate(Alu::Compare, Reg::Rax, 1, 64);
+        assert!(builder.fold_word_immediate_compare(Reg::Rax));
+        let program = builder.finish().unwrap();
+        assert!(matches!(
+            program.instructions(),
+            [Inst::CompareWordImmediate {
+                base: Reg::Rdi,
+                displacement: 8,
+                immediate: 1
+            }]
         ));
     }
 
