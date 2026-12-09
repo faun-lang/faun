@@ -104,7 +104,7 @@ impl Tags {
                 match *op {
                     Op::Cell { tag, fields, .. } => {
                         if let Some(family) = families.find(results[0]) {
-                            tags.note(family, tag, !fields.is_empty());
+                            tags.note(families, family, tag, !fields.is_empty());
                         }
                     }
                     Op::Known(id) => {
@@ -119,10 +119,14 @@ impl Tags {
         tags
     }
 
-    fn note(&mut self, family: Family, tag: u32, has_fields: bool) {
-        self.all[family.index()].insert(tag);
-        if has_fields {
-            self.with_fields[family.index()].insert(tag);
+    /// Note a cell of `tag`, a value of `family`: it may be a value of any
+    /// family with a type of that one's, so each has the tag.
+    fn note(&mut self, families: &Families, family: Family, tag: u32, has_fields: bool) {
+        for family in families.overlapping(family) {
+            self.all[family.index()].insert(tag);
+            if has_fields {
+                self.with_fields[family.index()].insert(tag);
+            }
         }
     }
 
@@ -138,7 +142,7 @@ impl Tags {
             let known = source.known(id);
             let classes = source.shaped(known.shape);
             if let Some(tag) = known.tag {
-                self.note(family, tag, !classes.is_empty());
+                self.note(families, family, tag, !classes.is_empty());
             }
             for (at, leaf) in known.leaves.iter().enumerate() {
                 let KnownLeaf::Object(object) = leaf else {
