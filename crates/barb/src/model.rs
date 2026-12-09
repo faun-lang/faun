@@ -166,6 +166,62 @@ pub(super) struct Parameter {
     pub name: Symbol,
 }
 
+/// The declaration a surviving specialized copy came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Variant {
+    pub original: Symbol,
+    pub reason: VariantReason,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VariantReason {
+    NumericLayout,
+    Constants(std::rc::Rc<[(usize, ConstId)]>),
+    Generated,
+}
+
+impl VariantReason {
+    #[must_use]
+    pub fn describe(&self, program: &super::Program) -> String {
+        match self {
+            Self::NumericLayout => "numeric layout".to_owned(),
+            Self::Generated => "generated entry or loop".to_owned(),
+            Self::Constants(known) => {
+                let bindings = known
+                    .iter()
+                    .map(|&(at, value)| {
+                        format!("parameter {} = {}", at + 1, variant_value(program, value))
+                    })
+                    .collect::<Vec<_>>();
+                bindings.join(", ")
+            }
+        }
+    }
+}
+
+fn variant_value(program: &super::Program, value: ConstId) -> String {
+    let known = program.constant(value);
+    match known.view() {
+        super::ConstantView::Constructor(constructor) => {
+            let ctor = constructor.constructor();
+            let name = program.name(program.ctor(ctor).name);
+            if program.fields(ctor).is_empty() {
+                name.to_owned()
+            } else {
+                format!("{name} (constant {})", value.index())
+            }
+        }
+        super::ConstantView::Spine(_) if known.encoded().len() > 80 => {
+            format!(
+                "constant {} ({} encoded bytes)",
+                value.index(),
+                known.encoded().len()
+            )
+        }
+        _ => program.render_known(value),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Function {
     /// Diagnostic name; frontend declarations preserve the source spelling.
@@ -177,6 +233,7 @@ pub struct Function {
     pub(super) parameters: Range,
     pub result: TypeId,
     pub definition: Definition,
+    pub variant: Option<std::rc::Rc<Variant>>,
     /// The IEEE 754 operation its body computes, where its code is the
     /// standard's routine for one: see `floats::recognise`.
     pub(super) float: Option<crate::float::Float>,

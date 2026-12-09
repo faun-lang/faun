@@ -43,6 +43,10 @@ pub(crate) enum Command {
         /// The one definition to print, in place of the whole program.
         only: Option<String>,
     },
+    Report {
+        target: &'static dyn Target,
+        source: PathBuf,
+    },
     Bundle {
         target: &'static dyn Target,
         source: PathBuf,
@@ -154,6 +158,7 @@ fn parser() -> OptionParser<Invocation> {
         run().boxed(),
         test().boxed(),
         emit().boxed(),
+        report().boxed(),
         bundle().boxed(),
         fetch().boxed(),
         uses().boxed(),
@@ -352,6 +357,15 @@ fn emit() -> impl Parser<Invocation> {
     .to_options()
     .descr("Print an intermediate stage of a program")
     .command("emit")
+}
+
+fn report() -> impl Parser<Invocation> {
+    let target = target();
+    let source = positional::<PathBuf>("PATH").help("The source file to compile");
+    with_color(construct!(Command::Report { target, source }))
+        .to_options()
+        .descr("Report data layouts and function contracts")
+        .command("report")
 }
 
 fn bundle() -> impl Parser<Invocation> {

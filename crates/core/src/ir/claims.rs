@@ -7,7 +7,8 @@ use rustc_hash::FxHashSet as HashSet;
 
 use super::Builder;
 use super::contract;
-use super::legalize::{immortal, packed};
+use super::data_layout::{packed, regions};
+use super::legalize::immortal;
 use super::ownership::{self, Liveness, managed};
 use super::region::{Candidates, Plan};
 use super::rewrite::{Declarations, Rebuild, skeleton};
@@ -28,13 +29,13 @@ pub fn place(source: &Program, word_bits: u16, heap: super::natural::Heap) -> Pr
             owned: &owned,
             allowed: allowed.as_ref(),
         };
-        let plan = Plan::for_heap(source, candidates, word_bits, heap);
+        let plan = regions(source, candidates, word_bits, heap);
         let tailed = super::tail::made_exits(source, &owned, &plan);
         let (placed, planned) = place_planned(&tailed, &owned, plan);
         if planned.is_empty() {
             return placed;
         }
-        let after = Plan::for_heap(&placed, candidates, word_bits, heap);
+        let after = regions(&placed, candidates, word_bits, heap);
         if after.constructors == planned {
             return placed;
         }

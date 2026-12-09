@@ -339,7 +339,7 @@ fn restores_local_scope_after_nonreturning_binding() {
     barb::test_support::validate(&source).unwrap();
     let facts = barb::test_support::analyze(&source);
     let routines = Routines::default();
-    let demand = Demand::discover(&source, &facts, &routines, entry).unwrap();
+    let demand = Demand::discover(&source, &facts, &routines, entry, false).unwrap();
     let lowering = Lowering {
         floats: false,
         wide_not_above: None,

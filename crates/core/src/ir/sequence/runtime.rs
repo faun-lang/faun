@@ -147,12 +147,13 @@ impl Runtime {
         ElementLayout { element, walkers }: ElementLayout<'_>,
     ) -> Destination {
         let Element {
+            form,
             packed: element,
             held,
         } = element;
         let stride = number(b, element.size);
         let word_bytes = u64::from(self.word_bits() / 8);
-        let header = Header::of(element);
+        let header = form.header(element);
         let bytes = buffer_bytes(b, capacity, stride, header, word_bytes);
         let (fresh, capacity) = if let Some(small) = self.small
             && walkers.is_none()
@@ -190,7 +191,7 @@ impl Runtime {
         extend: FunctionId,
     ) {
         let element = element.packed;
-        let header = Header::of(element);
+        let header = super::ListForm::Slice.header(element);
         let word_bits = self.word_bits();
         let stride = number(b, element.size);
         let bytes = buffer_bytes(b, capacity, stride, header, u64::from(word_bits / 8));
@@ -252,7 +253,7 @@ impl Runtime {
             b.store(Width::Word, fresh, Offset::Words(LOW), first);
             b.store(Width::Word, fresh, Offset::Words(HIGH), high);
         }
-        let header = Header::of(element);
+        let header = super::ListForm::Slice.header(element);
         let from = element_at(b, object, header, stride, start, self.word_bits());
         let to = element_at(b, fresh, header, stride, at, self.word_bits());
         let bytes = b.binary(Binary::Mul, len, stride);
@@ -823,7 +824,7 @@ pub(super) fn define_after(
         let end = b.binary(Binary::Add, start, len);
         let past = b.binary(Binary::Add, end, count);
         b.exit_if(alone, |b| {
-            let header = Header::of(layout.element.packed);
+            let header = layout.element.form.header(layout.element.packed);
             let capacity = header.capacity(b, object, runtime.word_bits());
             let short = b.compare(Relation::Less, capacity, past);
             b.exit_unless(short, |b| {
@@ -861,7 +862,7 @@ pub(super) fn define_own(
                 |b| b.yield_(&[object, start]),
                 |b| {
                     let fresh = b.call_one(grow, &[object, start, len, len]);
-                    let header = Header::of(layout.element.packed);
+                    let header = layout.element.form.header(layout.element.packed);
                     let capacity = header.capacity(b, fresh, runtime.word_bits());
                     let first = b.binary(Binary::Sub, capacity, len);
                     b.yield_(&[fresh, first]);
@@ -1051,7 +1052,7 @@ fn each_claim(
     b: &mut Builder<'_>,
     claims: Claims,
     action: ClaimAction,
-    Element { packed, held }: Element<'_>,
+    Element { packed, held, .. }: Element<'_>,
     Span { from, to }: Span,
     place: &dyn Fn(&mut Builder<'_>, ValueId) -> ValueId,
 ) {
@@ -1100,7 +1101,7 @@ pub(super) fn define_takers(
     };
     program.define(takers.claim, |b, args| {
         let (dest, count) = (args[0], args[1]);
-        let stride = number(b, element.packed.size);
+        let stride = number(b, element.form.step(element.packed));
         let span = Span::new(number(b, 0), count);
         let place = |b: &mut Builder<'_>, at| {
             let distance = b.binary(Binary::Mul, at, stride);
@@ -1133,9 +1134,16 @@ pub(super) fn define_walkers(
     let word_bits = runtime.word_bits();
     program.define(walkers.give, |b, args| {
         let (object, span) = (args[0], Span::new(args[1], args[2]));
-        let stride = number(b, element.packed.size);
+        let stride = number(b, element.form.step(element.packed));
         let place = |b: &mut Builder<'_>, at| {
-            element_at(b, object, Header::Described, stride, at, word_bits)
+            element_at(
+                b,
+                object,
+                element.form.header(element.packed),
+                stride,
+                at,
+                word_bits,
+            )
         };
         let action = ClaimAction::Release;
         each_claim(b, runtime.claims, action, element, span, &place);

@@ -313,10 +313,16 @@ impl Cases {
 
 /// What the buffers of `family` hold.
 fn held_elements(cells: Cells<'_>, family: Family) -> Elements {
+    let Some(form) = cells.families.list_form(family) else {
+        return Elements {
+            holding: Vec::new(),
+            scalars: false,
+        };
+    };
     let shapes = || cells.families.elements(family);
     let holding: Vec<Element> = shapes()
         .map(|shape| Element {
-            size: cells.packed[shape.index()].size,
+            size: form.step(&cells.packed[shape.index()]),
             leaves: held_leaves(cells, family, shape),
         })
         .filter(|element| !element.leaves.is_empty())

@@ -48,15 +48,15 @@ pub(super) fn check(program: &Program) -> Result<(), String> {
 /// That a cell or buffer class names a type of `program`, of cells or of
 /// elements as it should.
 fn named(program: &Program, class: Class) -> Result<(), String> {
-    let (ty, holds) = match class {
-        Class::Cell(ty) => (ty, Holds::Cells),
-        Class::Buffer(ty) => (ty, Holds::Elements),
+    let (ty, buffer) = match class {
+        Class::Cell(ty) => (ty, false),
+        Class::Buffer(ty) => (ty, true),
         Class::Natural | Class::Word | Class::Bounded(_) | Class::Address | Class::Frame(_) => {
             return Ok(());
         }
     };
     match program.types.get(ty) {
-        Some(declared) if declared.holds == holds => Ok(()),
+        Some(declared) if matches!(declared.holds, Holds::Elements(_)) == buffer => Ok(()),
         Some(declared) => Err(format!("{class:?} names `{}`", declared.name)),
         None => Err(format!("{class:?} names no type")),
     }

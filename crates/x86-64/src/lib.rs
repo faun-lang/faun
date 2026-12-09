@@ -30,7 +30,7 @@ pub use machine::{
     Address, Allocated, Alu, Assembler, Condition, IndexedAddress, Inst, MemoryWidth, Reg,
     RegisterWidth, ScanDirection, ShiftDirection,
 };
-pub use selected::FramePointers;
+pub use selected::{CALL_ABI, FramePointers};
 pub use system::{Operation, ProgramUses, System};
 
 /// The width of every class except a fixed one.

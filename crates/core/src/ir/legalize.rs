@@ -22,6 +22,7 @@ use std::{
 use num_bigint::BigUint;
 
 use super::cell::{self, Library as CellLibrary};
+use super::data_layout::{CellForm, CellPlan, ListForm, shapes_of};
 use super::natural::{self, Config, Helper, Inline, Library, Needs};
 use super::ownership::managed;
 use super::packing::{Packed, Unit};
@@ -52,6 +53,14 @@ use super::{
 /// exceeding the layout. A fixed width wider than the word is held as words,
 /// which [`crate::ir::split`] makes it before this runs.
 pub fn legalize(source: &Program, config: Config) -> Result<Program, String> {
+    legalize_reporting(source, config, None)
+}
+
+pub(crate) fn legalize_reporting(
+    source: &Program,
+    config: Config,
+    mut report: Option<&mut super::Report>,
+) -> Result<Program, String> {
     validate_between_passes(source)?;
     let placed = super::claims::elide(
         &super::claims::place(source, config.word_bits, config.heap),
@@ -65,6 +74,9 @@ pub fn legalize(source: &Program, config: Config) -> Result<Program, String> {
     source.check_layout(config.layout())?;
     let divisors = word_values(source, config.word_bits);
     let needs = inspect(source, config, &divisors)?;
+    if let Some(report) = &mut report {
+        report.contracts(source);
+    }
     let has_naturals = has_class(source, |class| class == Class::Natural);
     let has_cells = has_class(source, Class::is_object);
     if !has_naturals && !has_cells {
@@ -74,10 +86,35 @@ pub fn legalize(source: &Program, config: Config) -> Result<Program, String> {
     let mut output = skeleton(source);
     output.runtime_cells |= has_cells;
     output.runtime_naturals |= has_naturals;
-    let cells = CellPlan::of(source, config);
+    legalize_objects(
+        source,
+        output,
+        config,
+        needs,
+        Legalization { divisors, report },
+    )
+}
+
+struct Legalization<'a> {
+    divisors: BTreeMap<ValueId, Word>,
+    report: Option<&'a mut super::Report>,
+}
+
+fn legalize_objects(
+    source: &Program,
+    mut output: Program,
+    config: Config,
+    needs: Needs,
+    Legalization { divisors, report }: Legalization<'_>,
+) -> Result<Program, String> {
+    let cells = CellPlan::of(source, config, report.is_some());
+    if let Some(report) = report {
+        report.objects(source, &cells, config);
+    }
     let sweep = cells
         .run_sizes
         .as_ref()
+        .ok()
         .map(|_| output.declare("cell.sweep", &[], &[Class::Word]));
     let runtime = mapped_where_buffers(source, config);
     let library = natural::append(&mut output, runtime, needs, cells.size_word(), sweep)?;
@@ -120,8 +157,7 @@ fn prepare_pass<'a>(
         checked_words: super::bounds::CheckedWords::of(source, config.word_bits),
         plan,
         chunks,
-        constructing: Cell::new(false),
-        nullable_builder: Cell::new(false),
+        cell_form: Cell::new(CellForm::Counted),
         root_heads: RefCell::default(),
         merging: RefCell::default(),
         owned,
@@ -293,7 +329,8 @@ fn skeleton(source: &Program) -> Program {
 /// An empty buffer of elements of `packed`, as the data holds it.
 fn empty(packed: &Packed, word_bits: u16) -> Vec<u8> {
     let word = usize::from(word_bits / 8);
-    sequence::Header::of(packed)
+    ListForm::Slice
+        .header(packed)
         .known(0, word_bits)
         .iter()
         .flat_map(|value: &u64| value.to_le_bytes()[..word].to_vec())
@@ -360,17 +397,6 @@ fn growths(
         .collect()
 }
 
-/// What `select` says of each instruction a program holds, each once.
-fn shapes_of<T: Ord>(source: &Program, select: impl Fn(Op) -> Option<T>) -> BTreeSet<T> {
-    source
-        .functions()
-        .iter()
-        .filter_map(super::Function::body)
-        .flat_map(|body| source.walk_within(body))
-        .filter_map(|(op, _)| select(*op))
-        .collect()
-}
-
 /// An empty buffer of each shape a program makes one of, in the output's
 /// data.
 fn empties(
@@ -392,125 +418,7 @@ fn empties(
         .collect()
 }
 
-/// Every shape a program holds laid out.
-pub(super) fn packed(source: &Program, word_bits: u16) -> Vec<Packed> {
-    // Small numbers are packed by their bits only in the elements of a
-    // sequence the program builds as it runs, where room is what every
-    // copy moves; a cell, or a table laid out in the image, keeps each
-    // in bytes of its own, read with nothing to undo.
-    let built = shapes_of(source, |op| match op {
-        Op::BufferPush { shape, .. }
-        | Op::BufferAppend { shape, .. }
-        | Op::BufferPrepend { shape, .. }
-        | Op::BufferExtend { shape, .. }
-        | Op::BufferReplace { shape, .. }
-        | Op::BufferMove { shape, .. }
-        | Op::BufferReserve { shape, .. }
-        | Op::BufferRoom { shape, .. }
-        | Op::BufferRepeat { shape, .. } => Some(shape),
-        _ => None,
-    });
-    source
-        .shape_ids()
-        .map(|shape| {
-            let classes = source.shaped(shape);
-            if built.contains(&shape) {
-                Packed::of(classes, word_bits)
-            } else {
-                Packed::plain(classes, word_bits)
-            }
-        })
-        .collect()
-}
-
-/// The greatest tag of any cell a program builds or lays out.
-fn greatest_tag(source: &Program) -> u64 {
-    let built = shapes_of(source, |op| match op {
-        Op::Cell { tag, .. } => Some(tag),
-        _ => None,
-    });
-    let known = source.known.pool.iter().filter_map(|known| known.tag);
-    u64::from(built.into_iter().chain(known).max().unwrap_or(0))
-}
-
-/// The bytes of each size of counted cell, where they are kept in runs:
-/// where a cell's address holds its tag, so its header is its count alone,
-/// and claims are counted in place.
-fn run_sizes(
-    header: cell::Header,
-    config: Config,
-    counted: &BTreeSet<ShapeId>,
-    packed: &[Packed],
-) -> Option<Vec<u64>> {
-    let in_runs = header.is_in_address()
-        && config.word_bits >= 32
-        && config.reference_counts == natural::ReferenceCounts::Inline
-        && !counted.is_empty();
-    let word = u64::from(config.word_bits / 8);
-    in_runs.then(|| {
-        let sizes: BTreeSet<u64> = counted
-            .iter()
-            .map(|shape| cell::Runs::cell_bytes(packed[shape.index()].size, word))
-            .collect();
-        sizes.into_iter().collect()
-    })
-}
-
-/// What is decided of a program's cells before any routine is written,
-/// since the allocator's depend on the header.
-struct CellPlan {
-    packed: Vec<Packed>,
-    owned: Vec<Vec<bool>>,
-    plan: Plan,
-    families: cell::Families,
-    header: cell::Header,
-    /// Whether any cell is built with a count, in a block of the heap.
-    counted: bool,
-    codes: cell::Codes,
-    /// The bytes of each size of counted cell, where the program keeps
-    /// them in runs: where a cell's address holds its tag, so its header
-    /// is its count alone, and claims are counted in place.
-    run_sizes: Option<Vec<u64>>,
-}
-
 impl CellPlan {
-    fn of(source: &Program, config: Config) -> Self {
-        let packed = packed(source, config.word_bits);
-        let owned = super::contract::owned_parameters(source);
-        let candidates = region::Candidates {
-            packed: &packed,
-            owned: &owned,
-            allowed: None,
-        };
-        let plan = Plan::for_heap(source, candidates, config.word_bits, config.heap);
-        let counted: BTreeSet<ShapeId> = plan.counted_shapes(source).collect();
-        let fields = counted.iter().map(|shape| packed[shape.index()].size).max();
-        let families = cell::Families::of(source, &|id| plan.constructors.contains(&id));
-        let codes = cell::Codes::of(source, &families);
-        let needs = cell::Needs {
-            fields: fields.unwrap_or(0),
-            greatest_tag: greatest_tag(source),
-            greatest_variant: families.greatest_variant(),
-            nested: counted
-                .iter()
-                .any(|&shape| source.shaped(shape).iter().any(|class| class.is_cell())),
-            region_nodes: plan.has_headed_nodes(),
-            flip: codes.flip,
-        };
-        let header = cell::Header::of(config.word_bits, needs);
-        let run_sizes = run_sizes(header, config, &counted, &packed);
-        Self {
-            packed,
-            owned,
-            plan,
-            header,
-            codes,
-            families,
-            counted: fields.is_some(),
-            run_sizes,
-        }
-    }
-
     /// The shapes laid out in `output`, with the plan they follow.
     fn lay_out(
         self,
@@ -524,14 +432,14 @@ impl CellPlan {
             plan,
             owned,
             families,
-            header,
+            tags,
             codes,
             ..
         } = self;
         plan.assert_uncounted(source);
         let laid = Laid {
             packed,
-            header,
+            header: tags.header,
             codes,
             runs,
         };
@@ -546,8 +454,8 @@ impl CellPlan {
     /// What word 0 of a counted cell holds, where any cell is counted and
     /// takes a block of the heap of its own.
     const fn size_word(&self) -> Option<natural::SizeWord> {
-        if self.counted && self.run_sizes.is_none() {
-            Some(self.header.size_word())
+        if self.counted && self.run_sizes.is_err() {
+            Some(self.tags.header.size_word())
         } else {
             None
         }

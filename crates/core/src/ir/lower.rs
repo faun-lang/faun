@@ -8,7 +8,7 @@
 mod bit_counts;
 use bit_counts::{CountMethod, CountPlan, bits_counted};
 mod demand;
-use demand::Demand;
+pub(super) use demand::Demand;
 use demand::field_carried;
 use demand::reachable;
 mod loops;
@@ -38,6 +38,9 @@ mod matches;
 mod ranges;
 mod typing;
 
+#[cfg(test)]
+use super::data_layout::FLAT_LEAVES;
+use super::data_layout::Storage;
 use super::{BufferPosition, BufferSlice};
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -67,10 +70,18 @@ mod tests;
 /// # Errors
 /// Returns an error if lowering cannot satisfy the target's routine contracts.
 pub fn lower(optimized: &barb::Optimized, routines: &Routines) -> Result<Program, String> {
+    lower_reporting(optimized, routines, None)
+}
+
+pub(crate) fn lower_reporting(
+    optimized: &barb::Optimized,
+    routines: &Routines,
+    report: Option<&mut super::Report>,
+) -> Result<Program, String> {
     let program = optimized.program();
     let facts = optimized.facts();
     let entry = program.entry();
-    let demand = Demand::discover(program, facts, routines, entry)?;
+    let demand = Demand::discover(program, facts, routines, entry, report.is_some())?;
     let (mut machine, main) = entry_program(program, &demand, routines)?;
     let entry_ids = FunctionIds {
         source: entry,
@@ -78,16 +89,35 @@ pub fn lower(optimized: &barb::Optimized, routines: &Routines) -> Result<Program
     };
     let callees = declare(&demand, routines, &mut machine, entry_ids)?;
     transfer_facts(&mut machine, program, &callees, facts);
+    if let Some(report) = report {
+        super::data_layout::describe_values(report, &demand, &machine, routines.word());
+    }
 
-    let lowering = Lowering {
+    let lowering = lowering(demand, routines, callees, &mut machine);
+    for (id, callee) in program.function_ids().zip(&lowering.callees) {
+        if matches!(callee, Callee::Function(_)) && program.function(id).body().is_some() {
+            lowering.function(&mut machine, id)?;
+        }
+    }
+    validate_between_passes(&machine)?;
+    Ok(constant_calls::replace_constant_calls(&machine))
+}
+
+fn lowering<'a>(
+    demand: Demand<'a>,
+    routines: &Routines,
+    callees: Vec<Callee>,
+    machine: &mut Program,
+) -> Lowering<'a> {
+    Lowering {
         floats: routines.floats(),
         wide_not_above: routines
             .wide_float(WideFloat::NotAbove)
-            .filter(|_| facts.compares_floats(barb::float::Format::Binary64))
-            .map(|routine| declare_inert(routine, &mut machine)),
+            .filter(|_| demand.facts.compares_floats(barb::float::Format::Binary64))
+            .map(|routine| declare_inert(routine, machine)),
         word_bytes: u64::from(routines.word() / 8),
-        barb: program,
-        facts,
+        barb: demand.program,
+        facts: demand.facts,
         carries: demand.carries,
         leaves: demand.leaves,
         sequences: demand.sequences.into_values().collect(),
@@ -98,14 +128,7 @@ pub fn lower(optimized: &barb::Optimized, routines: &Routines) -> Result<Program
         looping: std::cell::RefCell::default(),
         round: std::cell::RefCell::default(),
         onward: std::cell::RefCell::default(),
-    };
-    for (id, callee) in program.function_ids().zip(&lowering.callees) {
-        if matches!(callee, Callee::Function(_)) && program.function(id).body().is_some() {
-            lowering.function(&mut machine, id)?;
-        }
     }
-    validate_between_passes(&machine)?;
-    Ok(constant_calls::replace_constant_calls(&machine))
 }
 
 /// A machine program holding the entry, for the target `routines` are of.
@@ -475,41 +498,6 @@ fn never_called(machine: &mut Program) -> FunctionId {
     fail
 }
 
-/// The most leaves a product holds flat. Wider products remain cells to
-/// bound copying and register pressure; targets with smaller calling
-/// conventions pack the leaves at their boundaries.
-///
-/// A step of a machine emulator returning its state, its ports and what
-/// happened is some twenty leaves: held flat, rather than as a cell made and
-/// freed every step, it runs two and a half times as fast, and no benchmark
-/// of `just bench` changes by an instruction or a byte.
-const FLAT_LEAVES: usize = 32;
-
-/// The most leaves a sum holds by value, its tag among them. Every
-/// constructor fills every slot, so a wide sum built on many paths costs
-/// more code than its cell: from 18 leaves perft, gzip and png grow up to 1%
-/// and run no faster. Below 12 a scanner's state of ten numbers is a cell
-/// made every step, and runs up to twice as long. Leaves are the measure
-/// on every target: counted in bytes or in the words a call carries, the
-/// same sweep admitted the wide sums and scored worse.
-const TAGGED_LEAVES: usize = 12;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Storage {
-    Undemanded,
-    Erased,
-    Scalar,
-    Cell(super::TypeId),
-    /// A product held as its leaves: a run in the leaf pool, never empty.
-    Flat(barb::Range),
-    /// A sequence: a buffer, where in it the sequence starts, and a length,
-    /// as [`SEQUENCE_LEAVES`] says: a run in the leaf pool.
-    Seq(barb::Range),
-    /// A sum held as its tag and its slots: a run in the leaf pool, the tag
-    /// first, then machine numbers, then each class of [`COUNTED`] in turn.
-    Tagged(barb::Range),
-}
-
 /// How many kinds of class hold a claim: naturals, buffers and cells, the
 /// order a sum held by value lays out their slots in after its numbers.
 const COUNTED: usize = 3;
@@ -525,7 +513,6 @@ const fn counted(class: Class) -> Option<usize> {
     }
 }
 
-/// The leaves every sequence is held as, its buffer of its own type.
 const SEQUENCE_LEAVES: [Class; 3] = [
     Class::Buffer(super::TypeId::ERASED),
     Class::Word,

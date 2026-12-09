@@ -1947,7 +1947,7 @@ fn routines(legalized: &Program, prefix: &str) -> usize {
 fn frees_lists_of_two_types_each_by_its_own_routine() {
     let (mut source, main) = test_support::program_with_params("main", &[("depth", Class::Word)]);
     let named_type = source.declare_type("Named", Holds::Cells);
-    let named_list = source.declare_type("List(Named)", Holds::Elements);
+    let named_list = source.declare_type("List(Named)", Holds::Elements(ListForm::Slice));
     let expr = define_two_type_tree(&mut source, "expr", CELLS, TwoTypes::number);
     let named = define_two_type_tree(&mut source, "named", named_type, TwoTypes::leaf);
     source.define(main, |b, args| {

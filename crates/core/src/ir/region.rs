@@ -15,7 +15,7 @@ use group::Groups;
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use super::natural::{Heap, Helper, Library};
+use super::natural::{Helper, Library};
 use super::packing::Packed;
 use super::{
     Binary, Builder, Class, DataId, FunctionId, Offset, Op, Program, RegionId, Relation, Returns,
@@ -597,21 +597,6 @@ impl Plan {
                     "a region root has one holder, but `{name}` claims it"
                 );
             }
-        }
-    }
-
-    /// The plan for a heap that can grow, and an empty one for others. On
-    /// the 6502 a chunk would be a sixteenth of the machine.
-    pub(super) fn for_heap(
-        p: &Program,
-        candidates: Candidates,
-        word_bits: u16,
-        heap: Heap,
-    ) -> Self {
-        if heap.is_requested() && word_bits >= 32 {
-            Self::of(p, candidates)
-        } else {
-            Self::default()
         }
     }
 

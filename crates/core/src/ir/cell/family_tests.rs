@@ -113,7 +113,9 @@ fn lists_of_two_types_keep_their_cells_apart() {
         for tree in trees {
             let class = b.class(tree);
             let element = b.shape(&[class]);
-            let list = b.types().declare("List", Holds::Elements);
+            let list = b
+                .types()
+                .declare("List", Holds::Elements(crate::ir::ListForm::Slice));
             let empty = b.buffer_empty(list, element);
             let list = b.buffer_push(BufferSlice::new(empty, zero, zero), element, &[tree]);
             first = b.buffer_field(class, element, BufferPosition::from(list), 0);
@@ -143,7 +145,8 @@ fn lists_of_two_types_keep_their_cells_apart() {
 #[test]
 fn member_of_a_slot_keeps_a_family_of_its_own() {
     let (mut source, main) = Program::new_with_params("main", &[("which", Class::Word)]);
-    let [text, list] = ["Str", "List(Str)"].map(|name| source.declare_type(name, Holds::Elements));
+    let [text, list] = ["Str", "List(Str)"]
+        .map(|name| source.declare_type(name, Holds::Elements(crate::ir::ListForm::Slice)));
     let slot = source.declare_slot(&[text, list]);
     let mut seen = None;
     source.define(main, |b, args| {
