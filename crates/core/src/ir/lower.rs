@@ -120,7 +120,10 @@ fn entry_program(
         Program::new_with_params(program.name(program.function(entry).name), &borrowed);
     machine.bind_word(super::WordWidth::new(routines.word()))?;
     for declared in &demand.types {
-        machine.declare_type(&declared.name, declared.holds);
+        match declared {
+            typing::Declared::Built { name, holds } => machine.declare_type(name, *holds),
+            typing::Declared::Slot { members } => machine.declare_slot(members),
+        };
     }
     Ok((machine, main))
 }
@@ -709,7 +712,7 @@ impl<T> ReturnValue<T> {
 
 /// A value must fit the width that consumes it.
 fn met(b: &mut super::Builder, arg: ValueId, required: Class) -> ValueId {
-    if b.class(arg).fits(required, b.word()) {
+    if b.fits(b.class(arg), required) {
         arg
     } else {
         b.convert(required, arg)

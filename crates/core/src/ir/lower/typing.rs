@@ -3,12 +3,9 @@
 //! A source type whose values are cells is a type of cells, and a sequence
 //! type a type of buffers, named by its elements' type, since two sequences
 //! of one element are one buffer. Wrappers are read through. Where one slot
-//! of a sum held by value carries objects of two types, the two are joined
-//! into one: a value read from the slot may be either.
-//!
-//! Types are numbered as they are met and joined as the slots are laid out,
-//! so classes written before a join name a type joined since. [`Typing::finish`]
-//! numbers the joined types afresh, and says what each number became.
+//! of a sum held by value carries objects of two types, the slot has a type
+//! of its own, whose members they are: a value read from the slot may be
+//! either, and every other value keeps its own type.
 
 use super::{Class, peeled};
 use crate::ir::{Holds, TypeId};
@@ -17,41 +14,21 @@ use crate::ir::{Holds, TypeId};
 pub(super) struct Typing {
     /// The type of each source type met, by the source type it is held as.
     of: Vec<Option<TypeId>>,
-    /// Each type is joined to its parent's; a root is its own parent.
-    parent: Vec<usize>,
-    declared: Vec<Declared>,
+    pub(super) declared: Vec<Declared>,
 }
 
 /// A type as the machine program declares it.
 #[derive(Clone)]
-pub(super) struct Declared {
-    pub name: String,
-    pub holds: Holds,
-}
-
-/// The types once joined: what each type numbered so far became, and the
-/// types to declare, in order.
-pub(super) struct Finished {
-    became: Vec<TypeId>,
-    pub declared: Vec<Declared>,
-}
-
-impl Finished {
-    /// `class` with the type it names numbered as the program declares it.
-    pub(super) fn class(&self, class: Class) -> Class {
-        match class {
-            Class::Cell(ty) => Class::Cell(self.became[ty.index()]),
-            Class::Buffer(ty) => Class::Buffer(self.became[ty.index()]),
-            class => class,
-        }
-    }
+pub(super) enum Declared {
+    Built { name: String, holds: Holds },
+    Slot { members: Vec<TypeId> },
 }
 
 impl Typing {
     pub(super) fn new(program: &barb::Program) -> Self {
         Self {
             of: vec![None; program.types().len() * 2],
-            ..Self::default()
+            declared: Vec::new(),
         }
     }
 
@@ -82,51 +59,43 @@ impl Typing {
             Holds::Elements => format!("List({name})"),
         };
         let ty = TypeId::at(self.declared.len());
-        self.parent.push(ty.index());
-        self.declared.push(Declared { name, holds });
+        self.declared.push(Declared::Built { name, holds });
         self.of[at] = Some(ty);
         ty
     }
 
-    /// Say that a slot carries objects of both `a` and `b`'s types.
-    pub(super) fn join(&mut self, a: Class, b: Class) {
-        let (Some(a), Some(b)) = (a.object_type(), b.object_type()) else {
-            unreachable!("only objects are joined");
-        };
-        let (a, b) = (self.root(a.index()), self.root(b.index()));
-        if a != b {
-            let (first, second) = (a.min(b), a.max(b));
-            self.parent[second] = first;
-        }
-    }
-
-    fn root(&mut self, mut at: usize) -> usize {
-        while self.parent[at] != at {
-            self.parent[at] = self.parent[self.parent[at]];
-            at = self.parent[at];
-        }
-        at
-    }
-
-    /// Number each joined type once, in the order its first member was met,
-    /// named for its members.
-    pub(super) fn finish(mut self) -> Finished {
-        let mut became = Vec::with_capacity(self.declared.len());
-        let mut declared: Vec<Declared> = Vec::new();
-        let mut numbered = vec![None; self.declared.len()];
-        for at in 0..self.declared.len() {
-            let root = self.root(at);
-            let ty = *numbered[root].get_or_insert_with(|| {
-                declared.push(self.declared[root].clone());
-                TypeId::at(declared.len() - 1)
-            });
-            if root != at {
-                let name = &mut declared[ty.index()].name;
-                name.push_str(" | ");
-                name.push_str(&self.declared[at].name);
+    /// The class of a slot carrying objects of each of `carried`, all cells
+    /// or all buffers: theirs where they are of one type, and otherwise of
+    /// the slot type whose members their types are.
+    pub(super) fn slot(&mut self, carried: &[Class]) -> Class {
+        let mut members: Vec<TypeId> = Vec::new();
+        for class in carried {
+            let ty = class.object_type().expect("a slot carries objects");
+            match &self.declared[ty.index()] {
+                Declared::Slot { members: inner } => members.extend(inner),
+                Declared::Built { .. } => members.push(ty),
             }
-            became.push(ty);
         }
-        Finished { became, declared }
+        members.sort_unstable();
+        members.dedup();
+        let ty = match *members {
+            [only] => only,
+            _ => self.slot_type(members),
+        };
+        match carried[0] {
+            Class::Cell(_) => Class::Cell(ty),
+            _ => Class::Buffer(ty),
+        }
+    }
+
+    fn slot_type(&mut self, members: Vec<TypeId>) -> TypeId {
+        let existing = self.declared.iter().position(
+            |declared| matches!(declared, Declared::Slot { members: other } if *other == members),
+        );
+        let at = existing.unwrap_or_else(|| {
+            self.declared.push(Declared::Slot { members });
+            self.declared.len() - 1
+        });
+        TypeId::at(at)
     }
 }

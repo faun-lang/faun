@@ -16,13 +16,18 @@ impl TypeId {
 /// What the cells or buffers of one type hold.
 ///
 /// A shape says how one object is laid out, and a type says which objects
-/// a value may be: the cells one source type's constructors build, joined
-/// with another's where one slot of a sum held by value carries both, or
-/// the buffers one sequence type's elements are put in.
+/// a value may be: the cells one source type's constructors build, or the
+/// buffers one sequence type's elements are put in. A slot type is built
+/// as nothing itself: a value of one is an object of one of its members,
+/// as where one slot of a sum held by value carries a string in one
+/// constructor and a list in another.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Type {
     pub name: Box<str>,
     pub holds: Holds,
+    /// The types a value of a slot type may be, in order; none for a type
+    /// that is built.
+    pub members: Box<[TypeId]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

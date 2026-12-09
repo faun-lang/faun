@@ -97,8 +97,8 @@ impl Lowering<'_> {
                 value.unwrap_or_else(|| {
                     let empty = b.shape(&[]);
                     match class {
-                        Class::Buffer(ty) => b.buffer_empty(ty, empty),
-                        Class::Cell(ty) => b.cell(ty, 0, empty, &[]),
+                        Class::Buffer(ty) => b.buffer_empty(b.built_type(ty), empty),
+                        Class::Cell(ty) => b.cell(b.built_type(ty), 0, empty, &[]),
                         // A field this constructor lacks is a number of its
                         // class all the same, since packing reads it.
                         _ => b.constant(class, class.facts().map_or(0, |bounds| bounds.low)),
