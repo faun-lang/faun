@@ -25,6 +25,8 @@
 //! was: which they are is asked where it runs, and only runs of a buffer of
 //! elements holding no claims are written so.
 
+mod joins;
+
 use super::{BufferMove, BufferSlice};
 use rustc_hash::FxHashMap as HashMap;
 
@@ -37,8 +39,24 @@ struct BuiltFront {
 }
 
 /// Rewrite every such front in `source`.
-pub(super) fn fronts(source: &Program) -> Program {
+pub(super) fn fronts(
+    source: &Program,
+    word_bits: Option<u16>,
+    sequence_limit: Option<u64>,
+) -> Program {
     let uses = source.use_counts();
+    let joins = match word_bits {
+        Some(word_bits @ (32 | 64)) => joins::Joins::of(source, &uses, sequence_limit, word_bits),
+        _ => joins::Joins::default(),
+    };
+    let found = rebuilt_fronts(source, &uses, &joins);
+    if found.is_empty() && joins.is_empty() {
+        return source.clone();
+    }
+    rewrite::rebuild(source, &mut Fronts { found, joins })
+}
+
+fn rebuilt_fronts(source: &Program, uses: &[usize], joins: &joins::Joins) -> HashMap<ValueId, Op> {
     let mut built: HashMap<ValueId, BuiltFront> = HashMap::default();
     let mut found: HashMap<ValueId, Op> = HashMap::default();
     for function in source.functions() {
@@ -58,7 +76,9 @@ pub(super) fn fronts(source: &Program) -> Program {
                     },
                 );
             }
-            if let Op::BufferExtend { operands, .. } = *op {
+            if let Op::BufferExtend { operands, .. } = *op
+                && !joins.covers(results[0])
+            {
                 let operands = source.values(operands);
                 if let Some(&front) = built.get(&operands[0])
                     && rebuilt(source, front, operands)
@@ -68,10 +88,11 @@ pub(super) fn fronts(source: &Program) -> Program {
             }
         }
     }
-    if found.is_empty() {
-        return source.clone();
-    }
-    rewrite::rebuild(source, &mut Fronts { found })
+    found
+}
+
+pub(super) fn byte_shape(source: &Program, shape: super::ShapeId) -> bool {
+    matches!(source.shaped(shape), [class] if matches!(class.width(), Some(1..=8)))
 }
 
 /// Whether elements of `shape` hold no claims.
@@ -99,6 +120,7 @@ fn rebuilt(
 struct Fronts {
     /// The push or append building each front, by the buffer it answers.
     found: HashMap<ValueId, Op>,
+    joins: joins::Joins,
 }
 
 impl rewrite::Pass for Fronts {
@@ -117,6 +139,9 @@ impl rewrite::Pass for Fronts {
                 true
             }
             Op::BufferExtend { operands, shape } => {
+                if self.joins.write(rebuild, b, shape, results) {
+                    return true;
+                }
                 let source = rebuild.source();
                 let operands = source.values(operands).to_vec();
                 let Some(&front) = self.found.get(&operands[0]) else {

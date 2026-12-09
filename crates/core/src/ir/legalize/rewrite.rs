@@ -923,6 +923,25 @@ impl Pass<'_> {
         initial
     }
 
+    fn concat(&self, b: &mut Builder, operands: crate::ir::Range, shape: ShapeId) -> ValueId {
+        let operands = self.source.values(operands);
+        let element = self.element(operands[0], shape);
+        let parts: Vec<_> = operands
+            .chunks_exact(3)
+            .map(|part| {
+                BufferSlice::new(
+                    self.value(part[0]),
+                    word(b, self.value(part[1])),
+                    word(b, self.value(part[2])),
+                )
+            })
+            .collect();
+        self.sequences
+            .as_ref()
+            .expect("buffer helpers were requested")
+            .concat_bytes(b, element, &parts)
+    }
+
     /// One element written at `end` of a sequence a counted loop made room
     /// for before it began.
     fn write_reserved(
@@ -1819,6 +1838,11 @@ impl Pass<'_> {
                     .expect("buffer helpers were requested")
                     .prepend(b, self.element(operands[0], shape), onto, reversed)
                     .to_vec();
+            }
+            Op::BufferConcat {
+                operands, shape, ..
+            } => {
+                return vec![self.concat(b, operands, shape)];
             }
             Op::BufferExtend { operands, shape } => {
                 let operands = self.source.values(operands);

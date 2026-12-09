@@ -28,7 +28,7 @@ use super::ownership::managed;
 use super::packing::{Packed, Unit};
 use super::region::{self, Chunks, Destination, Forest, Plan};
 use super::reuse::Reuse;
-use super::sequence::{self, Growth, Library as SequenceLibrary};
+use super::sequence::{self, ByteConcat, Growth, Library as SequenceLibrary};
 use super::word_comparisons::{Word, word_values};
 use super::{
     Binary, Builder, Class, DataId, Exit, Offset, Op, Origin, Program, RegionId, ShapeId,
@@ -411,9 +411,34 @@ fn managed_runtime(
         let needed: Vec<_> = growths(source, runtime.families, JoinRoutines::of(config))
             .into_iter()
             .collect();
-        sequence::append(output, library, cells.claims, objects, &needed, config)
+        let concat = concat_check(source, config.word_bits);
+        sequence::append(
+            output,
+            library,
+            cells.claims,
+            objects,
+            &needed,
+            config,
+            concat,
+        )
     });
     ManagedRuntime { cells, sequences }
+}
+
+/// The one byte concatenation routine checks sums if any caller lacks a
+/// bound that fits the target word.
+fn concat_check(source: &Program, word_bits: u16) -> ByteConcat {
+    let most = u64::MAX >> (64 - word_bits);
+    let mut concat = ByteConcat::Unused;
+    for op in &source.ops {
+        if let Op::BufferConcat { maximum, .. } = op {
+            if maximum.is_none_or(|maximum| maximum.get() > most) {
+                return ByteConcat::Checked;
+            }
+            concat = ByteConcat::Bounded;
+        }
+    }
+    concat
 }
 
 /// Whether any value or signature in `source` is held at a class `is`

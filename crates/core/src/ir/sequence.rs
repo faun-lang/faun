@@ -15,6 +15,7 @@ mod runtime;
 use super::data_layout::element_at;
 use runtime::copy_run;
 use runtime::define_after;
+use runtime::define_concat;
 use runtime::define_copies;
 use runtime::define_grow;
 use runtime::define_own;
@@ -37,8 +38,8 @@ use super::cell::{Claims, Families, Family, Last, Releases, byte_offset, number}
 use super::natural::{Helper, Library as NaturalLibrary, SmallPaths};
 use super::packing::Packed;
 use super::{
-    Binary, BufferMove, BufferSlice, Builder, Class, FunctionId, Offset, Program, Relation,
-    ShapeId, ValueId, Width,
+    Alignment, Binary, BufferMove, BufferSlice, Builder, Class, FunctionId, Offset, Program,
+    Relation, ShapeId, ValueId, Width,
 };
 
 const A: Class = Class::Address;
@@ -117,12 +118,34 @@ pub(super) enum Growth {
     Join,
 }
 
+pub(super) enum ByteConcat {
+    Unused,
+    Bounded,
+    Checked,
+}
+
+impl ByteConcat {
+    fn define(
+        self,
+        program: &mut Program,
+        runtime: Runtime,
+        fail: FunctionId,
+    ) -> Option<FunctionId> {
+        match self {
+            Self::Unused => None,
+            Self::Bounded => Some(define_concat(program, runtime, None)),
+            Self::Checked => Some(define_concat(program, runtime, Some(fail))),
+        }
+    }
+}
+
 pub(super) struct Library {
     held: BTreeMap<(Family, ShapeId), Held>,
     walkers: BTreeMap<Key, Walkers>,
     routines: BTreeMap<(Growth, Key), FunctionId>,
     /// `seq.grow.n(object, start, len, total)` for each layout and placement.
     grows: BTreeMap<(Placed, Key), FunctionId>,
+    concat: Option<FunctionId>,
     copies: Option<Copies>,
     moving: Mover,
     word_bits: u16,
@@ -732,6 +755,28 @@ impl Library {
                 self.extended(b, element, first, then, joining)
             }
         }
+    }
+
+    pub(super) fn concat_bytes(
+        &self,
+        b: &mut Builder<'_>,
+        element: Element<'_>,
+        parts: &[BufferSlice],
+    ) -> ValueId {
+        let word_bytes = u32::from(self.word_bits / 8);
+        let words = u32::try_from(parts.len() * 2).expect("the piece table fits a frame");
+        let align = Alignment::new(word_bytes).expect("words are a power of two bytes");
+        let descriptors = b.frame(words * word_bytes, align);
+        for (at, part) in (0..).step_by(2).zip(parts) {
+            let from = element.address(b, part.buffer, part.start, self.word_bits);
+            b.store(Width::Word, descriptors, Offset::Words(at), from);
+            b.store(Width::Word, descriptors, Offset::Words(at + 1), part.len);
+        }
+        let bytes = number(b, u64::from(words * word_bytes));
+        b.call_one(
+            self.concat.expect("byte concatenation was requested"),
+            &[descriptors, bytes],
+        )
     }
 
     /// [`Library::extend`] written out, `joining` saying how two sequences
@@ -1415,6 +1460,7 @@ pub(super) fn append(
     objects: Objects<'_>,
     needed: &[(Growth, Family, ShapeId)],
     config: super::natural::Config,
+    concat: ByteConcat,
 ) -> Library {
     let word_bits = config.word_bits;
     let runtime = Runtime {
@@ -1439,6 +1485,7 @@ pub(super) fn append(
         held: BTreeMap::new(),
         walkers,
         copies: copies_needed(program, runtime, &growths.routines),
+        concat: concat.define(program, runtime, naturals.fail),
         routines: growths.routines,
         grows: growths.grows,
         moving: runtime.moving,

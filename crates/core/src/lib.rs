@@ -89,7 +89,10 @@ fn lower_watching(
     let names = [fronts, simplify, common, prune];
     let optimized = ir::optimize_watched(
         &lowered,
-        ir::Optimization::Lowered(routines.word()),
+        ir::Optimization::Lowered {
+            word_bits: routines.word(),
+            sequence_limit: routines.length().high,
+        },
         None,
         names,
         watch,
