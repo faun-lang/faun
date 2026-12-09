@@ -72,6 +72,35 @@ fn a_byte_piece_built_before_an_effect_stays_materialized() {
     assert!(emitted.function("main!").count("= buffer_extend ") > 0);
 }
 
+const MAPPED_BYTE: &str = "
+    to_byte : U8 -> List(U8)
+    to_byte(byte) -> [U8.wrap(byte.to_nat() + 1)]
+    main!(host) -> (
+      input = host.args.get(1).ok_or([])
+      output = input.map(to_byte).join([','])
+      host.stdout.write_all!(output)
+      host.exit!(0)
+    )
+    ";
+
+#[test]
+fn a_mapped_byte_piece_is_appended_after_the_first_iteration() {
+    let emitted = Emitted::of(Stage::Claims, MAPPED_BYTE);
+    let main = emitted.function("main!");
+    assert_eq!(main.count("= buffer_append "), 3);
+    assert_eq!(main.count("= buffer_extend "), 1);
+}
+
+#[test]
+fn a_mapped_piece_of_unproven_length_stays_materialized() {
+    let source = MAPPED_BYTE.replace(
+        "[U8.wrap(byte.to_nat() + 1)]",
+        "if byte == 0 then [] else [U8.wrap(byte.to_nat() + 1), byte]",
+    );
+    let emitted = Emitted::of(Stage::Claims, &source);
+    assert_eq!(emitted.function("main!").count("= buffer_extend "), 2);
+}
+
 #[test]
 fn bounded_decimals_are_written_in_the_join() {
     let emitted = Emitted::of(Stage::Target, DECIMAL);

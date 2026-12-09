@@ -10,7 +10,7 @@ mod prepend;
 mod arithmetic;
 
 use division::Divided;
-use prepend::{Pushed, appended_singletons, temporary_pushes};
+use prepend::{Pushed, Singletons, temporary_pushes};
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -47,9 +47,9 @@ pub(super) fn simplify(source: &Program, optimization: Optimization) -> Program 
     let uses = source.use_counts();
     let mut pass = Simplify {
         immediate_bits: lowered_for.or(word_bits),
-        wrote,
         pushes: temporary_pushes(source, &uses),
-        singletons: appended_singletons(source, &uses),
+        singletons: Singletons::of(source, &wrote, &uses),
+        wrote,
         steps: vec![None; source.values_count()],
         folded: vec![None; source.values_count()],
         word_bits,
@@ -66,7 +66,7 @@ pub(super) fn simplify(source: &Program, optimization: Optimization) -> Program 
 struct Simplify {
     wrote: Wrote,
     pushes: HashMap<ValueId, Pushed>,
-    singletons: HashMap<ValueId, Pushed>,
+    singletons: Singletons,
     steps: Vec<Option<Step>>,
     folded: Vec<Option<u64>>,
     word_bits: Option<u16>,
@@ -94,6 +94,15 @@ struct Step {
 }
 
 impl rewrite::Pass for Simplify {
+    fn exit(
+        &mut self,
+        rebuild: &rewrite::Rebuild<'_>,
+        b: &mut Builder,
+        end: super::Terminator,
+    ) -> bool {
+        self.singletons.start_piece(rebuild, b, end)
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one arm per shape the pass recognises"
