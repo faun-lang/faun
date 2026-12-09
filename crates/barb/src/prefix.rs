@@ -11,6 +11,7 @@
 //! known and calls to recognized operations, so a skipped round can have
 //! had no effect and cannot have failed to finish.
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use super::facts::Operation;
@@ -19,47 +20,101 @@ use super::program::Program;
 use super::{TypeShape, type_shape};
 use crate::constant::ConstantView;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Prefix {
+    pub(super) skips: bool,
+    pub(super) equality: Option<SequenceEquality>,
+}
+
+/// The result for equal sequences and those for the four ways to differ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SequenceEquality {
+    pub equal: CtorId,
+    pub different: [CtorId; 4],
+}
+
 /// For each function, whether it passes over its two sequences' common
 /// first elements.
-pub(super) fn analyze(program: &Program, operations: &[Option<Operation>]) -> Vec<bool> {
+pub(super) fn analyze(program: &Program, operations: &[Option<Operation>]) -> Vec<Prefix> {
     (0..program.functions().len())
-        .map(|at| skips_common_prefix(program, FnId::at(at), operations))
+        .map(|at| prefix(program, FnId::at(at), operations))
         .collect()
 }
 
-fn skips_common_prefix(program: &Program, id: FnId, operations: &[Option<Operation>]) -> bool {
+fn prefix(program: &Program, id: FnId, operations: &[Option<Operation>]) -> Prefix {
     let function = program.function(id);
     let (Some(body), &[left, right]) = (function.body(), program.params(id)) else {
-        return false;
+        return Prefix::default();
     };
     let TypeShape::Sequence {
-        push, recursive, ..
+        empty,
+        push,
+        recursive,
+        element,
     } = type_shape(program, left)
     else {
-        return false;
+        return Prefix::default();
     };
     if left != right {
-        return false;
+        return Prefix::default();
     }
-    let mut proof = Proof {
-        program,
-        id,
-        operations,
-        locals: Vec::new(),
-        known: HashMap::new(),
-        applied: HashMap::new(),
-        symbols: 0,
-        rests: [Symbol(0); 2],
+    let shape = Sequence {
+        empty,
+        push,
+        recursive,
     };
-    let [left, right, head] = [proof.fresh(), proof.fresh(), proof.fresh()];
-    proof.rests = [proof.fresh(), proof.fresh()];
-    for (sequence, rest) in [left, right].into_iter().zip(proof.rests) {
-        let mut fields = vec![Value::Opaque(head); 2];
-        fields[recursive] = Value::Opaque(rest);
-        proof.known.insert(sequence, (push, fields));
+    let proof = Proof::new(program, id, operations);
+    let skips = matches!(
+        proof.clone().run(body, shape, Pair::Heads(Ordering::Equal)),
+        Some(Value::Recursed)
+    );
+    let equality = if skips && has_natural_elements(program, element) {
+        equality(&proof, body, shape)
+    } else {
+        None
+    };
+    Prefix { skips, equality }
+}
+
+fn has_natural_elements(program: &Program, mut element: super::TypeId) -> bool {
+    for _ in 0..program.types().len() {
+        match type_shape(program, element) {
+            TypeShape::Wrapper { field, .. } => element = field,
+            TypeShape::Natural { .. } => return true,
+            _ => return false,
+        }
     }
-    proof.locals = vec![Value::Opaque(left), Value::Opaque(right)];
-    matches!(proof.body(body), Some(Value::Recursed))
+    false
+}
+
+fn equality(proof: &Proof<'_>, body: Body, shape: Sequence) -> Option<SequenceEquality> {
+    let eval = |pair| match proof.clone().run(body, shape, pair)? {
+        Value::Built(ctor, fields) if fields.is_empty() => Some(ctor),
+        _ => None,
+    };
+    let equal = eval(Pair::Empty)?;
+    let different = [
+        eval(Pair::LeftEmpty)?,
+        eval(Pair::RightEmpty)?,
+        eval(Pair::Heads(Ordering::Less))?,
+        eval(Pair::Heads(Ordering::Greater))?,
+    ];
+    (!different.contains(&equal)).then_some(SequenceEquality { equal, different })
+}
+
+#[derive(Clone, Copy)]
+struct Sequence {
+    empty: CtorId,
+    push: CtorId,
+    recursive: usize,
+}
+
+#[derive(Clone, Copy)]
+enum Pair {
+    Empty,
+    LeftEmpty,
+    RightEmpty,
+    Heads(Ordering),
 }
 
 /// A value the body computes, as far as the proof knows it. Two opaque
@@ -75,6 +130,7 @@ enum Value {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Symbol(u32);
 
+#[derive(Clone)]
 struct Proof<'a> {
     program: &'a Program,
     id: FnId,
@@ -87,9 +143,68 @@ struct Proof<'a> {
     applied: HashMap<(FnId, Vec<Value>), Symbol>,
     symbols: u32,
     rests: [Symbol; 2],
+    heads: Option<ComparedHeads>,
+}
+
+#[derive(Clone, Copy)]
+struct ComparedHeads {
+    left: Symbol,
+    right: Symbol,
+    order: Ordering,
 }
 
 impl Proof<'_> {
+    fn run(mut self, body: Body, shape: Sequence, pair: Pair) -> Option<Value> {
+        let [left, right, head] = [self.fresh(), self.fresh(), self.fresh()];
+        let other = match pair {
+            Pair::Heads(order) if order != Ordering::Equal => {
+                let right = self.fresh();
+                self.heads = Some(ComparedHeads {
+                    left: head,
+                    right,
+                    order,
+                });
+                right
+            }
+            _ => head,
+        };
+        self.rests = [self.fresh(), self.fresh()];
+        self.sequence(
+            left,
+            head,
+            self.rests[0],
+            shape,
+            matches!(pair, Pair::Empty | Pair::LeftEmpty),
+        );
+        self.sequence(
+            right,
+            other,
+            self.rests[1],
+            shape,
+            matches!(pair, Pair::Empty | Pair::RightEmpty),
+        );
+        self.locals = vec![Value::Opaque(left), Value::Opaque(right)];
+        self.body(body)
+    }
+
+    fn sequence(
+        &mut self,
+        sequence: Symbol,
+        head: Symbol,
+        rest: Symbol,
+        shape: Sequence,
+        is_empty: bool,
+    ) {
+        let value = if is_empty {
+            (shape.empty, Vec::new())
+        } else {
+            let mut fields = vec![Value::Opaque(head); 2];
+            fields[shape.recursive] = Value::Opaque(rest);
+            (shape.push, fields)
+        };
+        self.known.insert(sequence, value);
+    }
+
     const fn fresh(&mut self) -> Symbol {
         self.symbols += 1;
         Symbol(self.symbols)
@@ -171,6 +286,19 @@ impl Proof<'_> {
         };
         let count = self.program.fields(arm.ctor).len();
         let fields: Vec<_> = (0..count).map(|_| Value::Opaque(self.fresh())).collect();
+        if let [Value::Opaque(field)] = fields.as_slice()
+            && matches!(
+                type_shape(self.program, self.program.ctor(arm.ctor).owner),
+                TypeShape::Wrapper { .. }
+            )
+            && let Some(heads) = &mut self.heads
+        {
+            if heads.left == symbol {
+                heads.left = *field;
+            } else if heads.right == symbol {
+                heads.right = *field;
+            }
+        }
         self.known.insert(symbol, (arm.ctor, fields.clone()));
         Some((arm.ctor, fields))
     }
@@ -184,15 +312,56 @@ impl Proof<'_> {
         if args.contains(&Value::Recursed) {
             return None;
         }
-        let same = matches!(&args[..], [a, b] if a == b);
-        match operation {
-            Operation::Equals { yes, .. } if same => Some(Value::Built(yes, Vec::new())),
-            Operation::LessThan { no, .. } if same => Some(Value::Built(no, Vec::new())),
-            _ => {
-                let fresh = self.fresh();
-                let symbol = *self.applied.entry((callee, args)).or_insert(fresh);
-                Some(Value::Opaque(symbol))
+        if let Some(order) = self.compared(&args) {
+            let decided = match operation {
+                Operation::Equals { yes, no } => {
+                    Some(if order == Ordering::Equal { yes } else { no })
+                }
+                Operation::LessThan { yes, no } => {
+                    Some(if order == Ordering::Less { yes } else { no })
+                }
+                _ => None,
+            };
+            if let Some(ctor) = decided {
+                return Some(Value::Built(ctor, Vec::new()));
             }
+        }
+        let fresh = self.fresh();
+        let symbol = *self.applied.entry((callee, args)).or_insert(fresh);
+        Some(Value::Opaque(symbol))
+    }
+
+    fn compared(&self, args: &[Value]) -> Option<Ordering> {
+        let [left, right] = args else { return None };
+        if left == right {
+            return Some(Ordering::Equal);
+        }
+        let (Value::Opaque(left), Value::Opaque(right)) = (left, right) else {
+            return None;
+        };
+        let heads = self.heads?;
+        if (*left, *right) == (heads.left, heads.right) {
+            Some(heads.order)
+        } else if (*left, *right) == (heads.right, heads.left) {
+            Some(heads.order.reverse())
+        } else {
+            None
+        }
+    }
+}
+
+impl<'a> Proof<'a> {
+    fn new(program: &'a Program, id: FnId, operations: &'a [Option<Operation>]) -> Self {
+        Self {
+            program,
+            id,
+            operations,
+            locals: Vec::new(),
+            known: HashMap::new(),
+            applied: HashMap::new(),
+            symbols: 0,
+            rests: [Symbol(0); 2],
+            heads: None,
         }
     }
 }

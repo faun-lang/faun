@@ -48,7 +48,7 @@ fn block_operand(immediate: Immediate, use_at: usize) -> Option<Reg> {
     let registers = match block.kind {
         BlockKind::Copy(_) => [Reg::Rsi, Reg::Rdi, Reg::Rcx],
         BlockKind::Fill => [Reg::Rdi, Reg::Rcx, Reg::Rax],
-        BlockKind::Difference | BlockKind::Find(_) => return None,
+        BlockKind::Difference | BlockKind::Equal | BlockKind::Find(_) => return None,
     };
     registers.get(use_at).copied()
 }

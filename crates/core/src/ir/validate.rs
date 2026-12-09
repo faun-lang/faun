@@ -816,12 +816,7 @@ impl Checker<'_> {
             Op::Block { block, operands } => {
                 let operands = self.program.values(operands);
                 self.check_arguments(operands, &block.operand_classes(), "a block operation")?;
-                let returned: &[Class] = if block.returns_index() {
-                    &[Class::Word]
-                } else {
-                    &[]
-                };
-                self.results(results, returned)?;
+                self.results(results, block.result().as_slice())?;
             }
             Op::Call { function, .. } => {
                 self.call(*op, results)?;

@@ -352,6 +352,7 @@ fn restores_local_scope_after_nonreturning_binding() {
         callees: vec![],
         error: std::cell::RefCell::default(),
         formed_calls: std::cell::RefCell::default(),
+        byte_equalities: std::cell::RefCell::default(),
         looping: std::cell::RefCell::default(),
         round: std::cell::RefCell::default(),
         onward: std::cell::RefCell::default(),

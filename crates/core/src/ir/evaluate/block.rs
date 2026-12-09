@@ -20,7 +20,7 @@ impl<H: Host> Machine<'_, H> {
         let misaligned = match block.kind {
             BlockKind::Copy(_) => !aligned(&[first, second, third]),
             BlockKind::Fill => !aligned(&[first, second]),
-            BlockKind::Difference | BlockKind::Find(_) => false,
+            BlockKind::Difference | BlockKind::Equal | BlockKind::Find(_) => false,
         };
         if misaligned {
             return Err(invalid("a block operation off its stated alignment"));
@@ -37,6 +37,11 @@ impl<H: Host> Machine<'_, H> {
                 let right = self.memory.read(second, length(third)?)?;
                 let at = left.iter().zip(right).position(|(a, b)| a != b);
                 Ok(Some(index(at, third)))
+            }
+            BlockKind::Equal => {
+                let left = self.memory.read(first, length(third)?)?;
+                let right = self.memory.read(second, length(third)?)?;
+                Ok(Some(Number::from(u64::from(left == right))))
             }
             BlockKind::Find(matching) => self.find(matching, first, second, third).map(Some),
         }

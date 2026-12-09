@@ -29,6 +29,7 @@ use externals::leaf_names;
 use externals::peeled;
 use externals::pieces_shaped;
 use externals::provided;
+mod byte_equality;
 mod calls;
 mod constants;
 mod construct;
@@ -151,6 +152,7 @@ fn lowering<'a>(
         sequences: demand.sequences.into_values().collect(),
         takes: demand.takes,
         callees,
+        byte_equalities: std::cell::RefCell::default(),
         error: std::cell::RefCell::default(),
         formed_calls: std::cell::RefCell::default(),
         looping: std::cell::RefCell::default(),
@@ -891,6 +893,7 @@ struct Lowering<'a> {
     sequences: Vec<barb::Range>,
     takes: Vec<Vec<bool>>,
     callees: Vec<Callee>,
+    byte_equalities: std::cell::RefCell<BTreeMap<super::TypeId, FunctionId>>,
     /// Region callbacks return values, so lowering records a deferred layout
     /// error.
     error: std::cell::RefCell<Option<String>>,

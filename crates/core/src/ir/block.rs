@@ -9,7 +9,7 @@
 //! claims, as `seq.copy` is.
 
 use super::rewrite::{self, Pass, Rebuild};
-use super::{Binary, Builder, Class, Offset, Op, Program, Relation, ValueId, Width};
+use super::{Binary, Builder, Class, FunctionId, Offset, Op, Program, Relation, ValueId, Width};
 
 /// What a target does with block operations itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,12 +44,60 @@ pub fn expand_blocks(program: &Program, native: Native, words: Words) -> Program
     if !program.ops.iter().any(|op| matches!(op, Op::Block { .. })) {
         return program.clone();
     }
-    rewrite::rebuild(program, &mut Expansion { native, words })
+    let shared_comparison = matches!(words, Words::Anywhere { word_bits: 32 | 64 })
+        && [BlockKind::Equal, BlockKind::Difference]
+            .iter()
+            .all(|&kind| {
+                program
+                    .ops
+                    .iter()
+                    .any(|op| matches!(op, Op::Block { block, .. } if block.kind == kind))
+            });
+    rewrite::rebuild(
+        program,
+        &mut Expansion {
+            native,
+            words,
+            shared_comparison: shared_comparison.then_some(SharedComparison {
+                words,
+                difference: None,
+            }),
+        },
+    )
 }
 
 struct Expansion {
     native: Native,
     words: Words,
+    shared_comparison: Option<SharedComparison>,
+}
+
+struct SharedComparison {
+    words: Words,
+    difference: Option<FunctionId>,
+}
+
+impl SharedComparison {
+    fn compare(&mut self, b: &mut Builder, operands: &[ValueId], kind: BlockKind) -> ValueId {
+        let difference = *self.difference.get_or_insert_with(|| {
+            let words = self.words;
+            b.define_routine(
+                "block.difference",
+                &[Class::Address, Class::Address, Class::Word],
+                &[Class::Word],
+                |b, args| {
+                    let index = shared_difference(b, [args[0], args[1]], args[2], words);
+                    b.ret(&[index]);
+                },
+            )
+        });
+        let at = b.call_one(difference, operands);
+        if kind == BlockKind::Equal {
+            b.compare(Relation::Equal, at, operands[2])
+        } else {
+            at
+        }
+    }
 }
 
 impl Pass for Expansion {
@@ -61,7 +109,14 @@ impl Pass for Expansion {
         if matches!(self.native, Native::Moves(_)) && block.writes() {
             return short(b, block, &operands, self.words);
         }
-        if let Some(index) = write_out(b, block, &operands, self.words) {
+        let result = if let Some(shared) = &mut self.shared_comparison
+            && matches!(block.kind, BlockKind::Equal | BlockKind::Difference)
+        {
+            Some(shared.compare(b, &operands, block.kind))
+        } else {
+            write_out(b, block, &operands, self.words)
+        };
+        if let Some(index) = result {
             rebuild.stands_for(results[0], index);
         }
         true
@@ -86,6 +141,8 @@ pub enum BlockKind {
     /// `(left, right, bytes)`, returning the index of the first byte that
     /// differs, or `bytes` where none does.
     Difference,
+    /// `(left, right, bytes)`, returning one if the bytes are equal.
+    Equal,
     /// `(start, bytes, byte)`, returning the index of the first byte that
     /// matches `byte`, or `bytes` where none does.
     Find(Match),
@@ -115,6 +172,7 @@ impl std::fmt::Display for Block {
             BlockKind::Copy(Overlap::Downward) => "copy_down",
             BlockKind::Fill => "fill",
             BlockKind::Difference => "difference",
+            BlockKind::Equal => "equal",
             BlockKind::Find(Match::Equal) => "find",
             BlockKind::Find(Match::Above) => "find_above",
         };
@@ -139,7 +197,7 @@ impl Block {
     pub const fn operand_classes(self) -> [Class; 3] {
         const BYTE: Class = Class::fixed(8);
         match self.kind {
-            BlockKind::Copy(_) | BlockKind::Difference => {
+            BlockKind::Copy(_) | BlockKind::Difference | BlockKind::Equal => {
                 [Class::Address, Class::Address, Class::Word]
             }
             BlockKind::Fill | BlockKind::Find(_) => [Class::Address, Class::Word, BYTE],
@@ -147,8 +205,11 @@ impl Block {
     }
 
     #[must_use]
-    pub const fn returns_index(self) -> bool {
-        matches!(self.kind, BlockKind::Difference | BlockKind::Find(_))
+    pub const fn result(self) -> Option<Class> {
+        match self.kind {
+            BlockKind::Difference | BlockKind::Equal | BlockKind::Find(_) => Some(Class::Word),
+            BlockKind::Copy(_) | BlockKind::Fill => None,
+        }
     }
 
     #[must_use]
@@ -160,7 +221,7 @@ impl Block {
     #[must_use]
     pub const fn count_operand(self) -> usize {
         match self.kind {
-            BlockKind::Copy(_) | BlockKind::Difference => 2,
+            BlockKind::Copy(_) | BlockKind::Difference | BlockKind::Equal => 2,
             BlockKind::Fill | BlockKind::Find(_) => 1,
         }
     }
@@ -191,6 +252,7 @@ pub fn write_out(
             None
         }
         BlockKind::Difference => Some(scan(b, Scan::Difference(first, second), third, words)),
+        BlockKind::Equal => Some(equal(b, [first, second], third, words)),
         BlockKind::Find(matching) => {
             Some(scan(b, Scan::Find(first, third, matching), second, words))
         }
@@ -232,7 +294,7 @@ fn short(b: &mut Builder<'_>, block: Block, operands: &[ValueId], words: Words) 
             let repeated = b.binary(Binary::Mul, byte, ones);
             (first, vec![repeated; pieces.len()])
         }
-        BlockKind::Difference | BlockKind::Find(_) => return false,
+        BlockKind::Difference | BlockKind::Equal | BlockKind::Find(_) => return false,
     };
     for (&at, value) in pieces.iter().zip(values) {
         b.store(width, to, Offset::Bytes(offset_of(at)), value);
@@ -335,6 +397,90 @@ fn fill(b: &mut Builder<'_>, dest: ValueId, bytes: ValueId, byte: ValueId) {
         let next = b.binary(Binary::Add, at, one);
         b.continue_(&[next]);
     });
+}
+
+fn equal(b: &mut Builder<'_>, runs: [ValueId; 2], bytes: ValueId, words: Words) -> ValueId {
+    let zero = b.constant(Class::Word, 0);
+    let Words::Anywhere { word_bits: 32 | 64 } = words else {
+        return equal_run(b, runs, [zero, bytes], Width::Byte, 1);
+    };
+    let step = words.bytes();
+    let whole = whole_words(b, bytes, step);
+    let same = equal_run(b, runs, [zero, whole], Width::Word, step);
+    b.both(same, |b| equal_run(b, runs, [whole, bytes], Width::Byte, 1))
+}
+
+fn equal_run(
+    b: &mut Builder<'_>,
+    runs: [ValueId; 2],
+    [start, end]: [ValueId; 2],
+    width: Width,
+    step: u64,
+) -> ValueId {
+    b.loop_(&[start], &[Class::Word], |b, state| {
+        let at = state[0];
+        let done = b.compare(Relation::Equal, at, end);
+        b.exit_if(done, |b| {
+            let yes = b.constant(Class::Word, 1);
+            b.break_(&[yes]);
+        });
+        let [left, right] = runs.map(|base| {
+            let address = offset(b, base, at);
+            b.load(width, address, Offset::Words(0))
+        });
+        let same = b.compare(Relation::Equal, left, right);
+        b.exit_unless(same, |b| {
+            let no = b.constant(Class::Word, 0);
+            b.break_(&[no]);
+        });
+        let step = b.constant(Class::Word, step);
+        let next = b.binary(Binary::Add, at, step);
+        b.continue_(&[next]);
+    })[0]
+}
+
+fn shared_difference(
+    b: &mut Builder<'_>,
+    runs: [ValueId; 2],
+    bytes: ValueId,
+    words: Words,
+) -> ValueId {
+    let zero = b.constant(Class::Word, 0);
+    let step = words.bytes();
+    let whole = whole_words(b, bytes, step);
+    let first = difference_run(b, runs, [zero, whole], Width::Word, step);
+    difference_run(b, runs, [first, bytes], Width::Byte, 1)
+}
+
+fn whole_words(b: &mut Builder<'_>, bytes: ValueId, step: u64) -> ValueId {
+    let mask = b.constant(
+        Class::Word,
+        (u64::MAX >> (64 - b.word().bits())) & !(step - 1),
+    );
+    b.binary(Binary::And, bytes, mask)
+}
+
+fn difference_run(
+    b: &mut Builder<'_>,
+    runs: [ValueId; 2],
+    [start, end]: [ValueId; 2],
+    width: Width,
+    step: u64,
+) -> ValueId {
+    b.loop_(&[start], &[Class::Word], |b, state| {
+        let at = state[0];
+        let done = b.compare(Relation::Equal, at, end);
+        b.exit_if(done, |b| b.break_(&[at]));
+        let [left, right] = runs.map(|base| {
+            let address = offset(b, base, at);
+            b.load(width, address, Offset::Words(0))
+        });
+        let same = b.compare(Relation::Equal, left, right);
+        b.exit_unless(same, |b| b.break_(&[at]));
+        let step = b.constant(Class::Word, step);
+        let next = b.binary(Binary::Add, at, step);
+        b.continue_(&[next]);
+    })[0]
 }
 
 #[derive(Clone, Copy)]
