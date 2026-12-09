@@ -17,12 +17,17 @@ pub(super) struct Joins {
 }
 
 impl Joins {
-    pub(super) fn of(source: &Program, uses: &[usize], sequence_limit: Option<u64>) -> Self {
+    pub(super) fn of(
+        source: &Program,
+        uses: &[usize],
+        sequence_limit: Option<u64>,
+        word_bits: u16,
+    ) -> Self {
         let mut joins = Self::default();
         for (region, _) in source.regions.iter_enumerated() {
             joins.region(source, uses, region, sequence_limit);
         }
-        joins.keep_profitable(source);
+        joins.keep_profitable(source, word_bits);
         joins
     }
 
@@ -62,21 +67,26 @@ impl Joins {
         self.removed.contains_key(&results[0])
     }
 
-    fn keep_profitable(&mut self, source: &Program) {
-        let keeps_join = source
+    fn keep_profitable(&mut self, source: &Program, word_bits: u16) {
+        if self.joined.is_empty() {
+            return;
+        }
+        // A short chain does too little to pay for a frame in linear memory
+        // on wasm32, or for a second join routine on other targets.
+        if word_bits == 32 || self.keeps_join(source) {
+            self.joined.retain(|_, concat| concat.runs >= 8);
+            self.removed.retain(|_, end| self.joined.contains_key(end));
+        }
+    }
+
+    fn keeps_join(&self, source: &Program) -> bool {
+        // Even other shapes can share the same packed join routine.
+        source
             .functions()
             .iter()
             .filter_map(super::super::Function::body)
             .flat_map(|body| source.walk_within(body))
-            .any(|(op, results)| {
-                matches!(*op, Op::BufferExtend { .. }) && !self.covers(results[0])
-            });
-        if keeps_join {
-            // Even other shapes can share the same packed join routine.
-            // A short chain saves too little code to pay for a second one.
-            self.joined.retain(|_, concat| concat.runs >= 8);
-            self.removed.retain(|_, end| self.joined.contains_key(end));
-        }
+            .any(|(op, results)| matches!(*op, Op::BufferExtend { .. }) && !self.covers(results[0]))
     }
 
     fn region(

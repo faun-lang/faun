@@ -37,8 +37,16 @@ fn interpolation_reserves_one_buffer() {
 fn only_unbounded_byte_sums_check_for_wrap() {
     let x86 = Emitted::of(Stage::Target, INTERPOLATION);
     assert_eq!(x86.function("seq.concat_bytes").count("call nat.fail("), 0);
-    let wasm = Emitted::of_target(Stage::Target, "wasm32-wasi", INTERPOLATION);
+    let long = INTERPOLATION.replace("[${a} and ${b}]", "[${a} and ${b} then ${a} then ${b}]");
+    let wasm = Emitted::of_target(Stage::Target, "wasm32-wasi", &long);
     assert!(wasm.function("seq.concat_bytes").count("call nat.fail(") > 0);
+}
+
+#[test]
+fn short_interpolation_keeps_its_joins_on_wasm32() {
+    let wasm = Emitted::of_target(Stage::Target, "wasm32-wasi", INTERPOLATION);
+    assert!(!wasm.has("seq.concat_bytes"));
+    assert!(wasm.function("main!").count("call seq.join.0(") > 0);
 }
 
 #[test]

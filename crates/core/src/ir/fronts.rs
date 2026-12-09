@@ -45,10 +45,9 @@ pub(super) fn fronts(
     sequence_limit: Option<u64>,
 ) -> Program {
     let uses = source.use_counts();
-    let joins = if matches!(word_bits, Some(32 | 64)) {
-        joins::Joins::of(source, &uses, sequence_limit)
-    } else {
-        joins::Joins::default()
+    let joins = match word_bits {
+        Some(word_bits @ (32 | 64)) => joins::Joins::of(source, &uses, sequence_limit, word_bits),
+        _ => joins::Joins::default(),
     };
     let found = rebuilt_fronts(source, &uses, &joins);
     if found.is_empty() && joins.is_empty() {
