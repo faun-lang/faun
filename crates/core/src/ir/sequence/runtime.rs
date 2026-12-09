@@ -157,6 +157,7 @@ impl Runtime {
         let bytes = buffer_bytes(b, capacity, stride, header, word_bytes);
         let (fresh, capacity) = if let Some(small) = self.small
             && walkers.is_none()
+            && header == Header::Scalar
             && matches!(element.size, 1 | 2 | 4 | 8)
         {
             let maximum = number(b, SMALL_BYTES / element.size);
@@ -1038,7 +1039,7 @@ fn each_claim(
     b: &mut Builder<'_>,
     claims: Claims,
     action: ClaimAction,
-    Element { packed, held, .. }: Element<'_>,
+    layout: Element<'_>,
     Span { from, to }: Span,
     place: &dyn Fn(&mut Builder<'_>, ValueId) -> ValueId,
 ) {
@@ -1047,7 +1048,7 @@ fn each_claim(
         let more = b.compare(Relation::Less, at, to);
         b.exit_unless(more, |b| b.break_(&[]));
         let element = place(b, at);
-        for ((offset, kind), &last) in packed.managed().zip(&held.leaves) {
+        for ((offset, kind), last) in layout.claims() {
             let at = Offset::Bytes(i32::try_from(offset).expect("checked object layout"));
             let value = b.load(Width::Word, element, at);
             match action {
