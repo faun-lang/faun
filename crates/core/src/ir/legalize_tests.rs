@@ -71,6 +71,58 @@ fn known_bytes(b: &mut Builder<'_>, shape: ShapeId, bytes: &[u8]) -> ValueId {
     )
 }
 
+#[test]
+fn walks_byte_addresses_when_the_offset_stays_in_the_loop() {
+    for uses_index in [false, true] {
+        let source = byte_walk(uses_index);
+        let config = fixed_heap(64, 512);
+        let lowered = legalize(&source, config).unwrap();
+        let main = lowered.entry();
+        let body = lowered.function(main).body().unwrap();
+        let address = lowered.walk(body).any(|(op, _)| {
+            let Op::Loop { body, .. } = *op else {
+                return false;
+            };
+            let params = lowered.values(lowered.region(body).params);
+            lowered.walk_within(body).any(|(op, output)| {
+                matches!(op, Op::Convert { value } if *value == params[1])
+                    && output
+                        .iter()
+                        .any(|&value| lowered.class(value) == Class::Address)
+            })
+        });
+        assert_eq!(address, !uses_index);
+        let expected = if uses_index { 3u8 } else { 10 };
+        let result = run(&lowered, main, &[], 64);
+        assert_eq!(result.returned().unwrap(), &[BigUint::from(expected)]);
+        no_live_objects(&lowered, &result, config);
+    }
+}
+
+fn byte_walk(uses_index: bool) -> Program {
+    let (mut source, main) = test_support::program("walk");
+    source.define(main, |b, _| {
+        let byte = Class::fixed(8);
+        let shape = b.shape(&[byte]);
+        let bytes = known_bytes(b, shape, &[99, 3, 7]);
+        let [zero, one, end] = [0, 1, 3].map(|n| b.constant(Class::Word, n));
+        let read = b.loop_(&[bytes, one, end, zero], &[Class::Word], |b, state| {
+            let [buffer, index, left, sum] = [state[0], state[1], state[2], state[3]];
+            let more = b.compare(Relation::Less, one, left);
+            let result = if uses_index { index } else { sum };
+            b.exit_unless(more, |b| b.break_(&[result]));
+            let element = b.buffer_field(byte, shape, BufferPosition::new(buffer, index), 0);
+            let element = b.convert(Class::Word, element);
+            let sum = b.binary(Binary::Add, sum, element);
+            let next = b.binary(Binary::Add, index, one);
+            let left = b.binary(Binary::Sub, left, one);
+            b.continue_(&[buffer, next, left, sum]);
+        });
+        b.ret(&read);
+    });
+    source
+}
+
 /// A buffer laid out before the program runs is immortal, so a table of
 /// views into it counts no claims to it however many rows it pushes: no row
 /// retains it, and the rows read back what was laid out.

@@ -13,6 +13,7 @@
 
 mod rewrite;
 use rewrite::Pass;
+mod byte_cursors;
 
 use std::{
     cell::{Cell, RefCell},
@@ -155,6 +156,7 @@ fn prepare_pass<'a>(
         blocks: RefCell::default(),
         tags: RefCell::default(),
         read_room: input_storage(source, output, config, &shapes),
+        cursors: byte_cursors::Cursors::default(),
         checked_words: super::bounds::CheckedWords::of(source, config.word_bits),
         plan,
         chunks,

@@ -1,3 +1,4 @@
+use super::byte_cursors::Cursors;
 use super::{
     Binary, Builder, CellForm, CellLibrary, Chunks, Class, Exit, Helper, Inline, InputStorage,
     Known, Library, Offset, Op, Packed, Plan, Program, RegionId, SequenceLibrary, ShapeId, Shapes,
@@ -60,6 +61,7 @@ enum BufferOwnership {
 pub(super) struct Pass<'a> {
     pub(super) checked_words: crate::ir::bounds::CheckedWords,
     pub(super) read_room: Option<InputStorage>,
+    pub(super) cursors: Cursors,
     pub(super) plan: Plan,
     pub(super) chunks: Option<Chunks>,
     pub(super) cell_form: Cell<CellForm>,
@@ -899,8 +901,12 @@ impl Pass<'_> {
         index: u32,
     ) -> ValueId {
         let packed = self.shapes.packed(shape);
-        let start = word(b, start);
-        let element = form.read(b, buffer, packed, start, self.shapes.header.word_bits());
+        let element = if self.cursors.reads_at_cursor(old_result) {
+            b.convert(Class::Address, start)
+        } else {
+            let start = word(b, start);
+            form.read(b, buffer, packed, start, self.shapes.header.word_bits())
+        };
         self.load_leaf(
             b,
             old_result,
@@ -1890,11 +1896,39 @@ impl Pass<'_> {
                 self.carry_root_heads(initial_roots, body);
                 let initial = self.owned_on_entry(b, body, initial);
                 let initial = self.reserved_on_entry(b, body, initial);
+                let initial = self.cursor_inputs(b, initial_roots, body, initial);
                 return b.loop_(&initial, &classes(), |b, params| {
                     self.region(b, body, params);
                 });
             }
         };
         vec![one]
+    }
+
+    fn cursor_inputs(
+        &self,
+        b: &mut Builder,
+        operands: crate::ir::Range,
+        body: RegionId,
+        mut initial: Vec<ValueId>,
+    ) -> Vec<ValueId> {
+        if self.word_bytes != 8 || !crate::ir::data_layout::switches::BYTE_CURSORS {
+            return initial;
+        }
+        let old = self.source.values(operands);
+        for cursor in self.cursors.plan(self.source, body, &self.shapes) {
+            let (buffer, form) = match cursor.buffer {
+                super::byte_cursors::Buffer::Carried(at) => (initial[at], self.list_form(old[at])),
+                super::byte_cursors::Buffer::Captured(value) => {
+                    (self.value(value), self.list_form(value))
+                }
+            };
+            let start = word(b, initial[cursor.start]);
+            let packed = self.shapes.packed(cursor.shape);
+            let address = form.read(b, buffer, packed, start, self.word_bits());
+            // The counter pass can compare the advancing word with its end.
+            initial[cursor.start] = b.convert(Class::Word, address);
+        }
+        initial
     }
 }
