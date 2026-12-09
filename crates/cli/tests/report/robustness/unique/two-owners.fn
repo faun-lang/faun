@@ -1,0 +1,10 @@
+Entry = {data: List(U8), id: Nat}
+
+main!(host) -> (
+  n = host.argument_count
+  data = List.repeat(U8.wrap(n), n + 1)
+  entries = [{data: data, id: n}, {data: data, id: n + 1}]
+  first = entries.get(n % 2).ok_or({data: [], id: 0})
+  host.println!("${first.id} ${first.data.len()}")
+  host.exit!(0)
+)

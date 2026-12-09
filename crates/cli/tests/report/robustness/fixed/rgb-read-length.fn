@@ -1,0 +1,16 @@
+Color = {name: Str, channels: List(U8)}
+
+palette : Nat -> Color
+palette(0) -> {name: "red", channels: [255, 0, 0]}
+palette(1) -> {name: "blue", channels: [0, 0, 255]}
+palette(_) -> {name: "green", channels: [0, 255, 0]}
+
+main!(host) -> (
+  count = host.argument_count
+  swatches = List.range(count + 1).map(|at| palette(at % 3))
+  color = swatches.get(count / 2).ok_or({name: "black", channels: [0, 0, 0]})
+  component = color.channels.get(count % 3).ok_or(0)
+  host.println!(color.channels.len().to_str())
+  host.println!("${color.name} ${component}")
+  host.exit!(0)
+)

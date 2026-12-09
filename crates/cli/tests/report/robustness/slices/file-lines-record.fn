@@ -1,0 +1,12 @@
+File = {lines: List(Str), size: Nat}
+
+main!(host) -> (
+  read = host.stdin.read_to_end!()
+  bytes = read.ok_or([])
+  text = Str.from_utf8(bytes).ok_or("")
+  lines = text.lines()
+  file = {lines: lines, size: text.len()}
+  host.println!(file.size.to_str())
+  host.println!(file.lines.get(host.argument_count / 2).ok_or(""))
+  host.exit!(0)
+)

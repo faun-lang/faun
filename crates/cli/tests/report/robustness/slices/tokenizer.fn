@@ -1,0 +1,10 @@
+tokens : (List(U8), List(List(U8))) -> List(List(U8))
+tokens([], built) -> built
+tokens(bytes, built) -> tokens(bytes.drop(3), built.append(bytes.take(3)))
+
+main!(host) -> (
+  input = host.args.get(1).ok_or([])
+  pieces = tokens(input, [])
+  host.println!(Str.from_utf8(pieces.get(host.argument_count / 2).ok_or([])).ok_or(""))
+  host.exit!(0)
+)

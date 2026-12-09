@@ -1,0 +1,13 @@
+Entry = {id: Nat, name: List(U8)}
+
+name_of : Entry -> List(U8)
+name_of(entry) -> entry.name
+
+main!(host) -> (
+  names = host.args.map(|name| name.take(8))
+  entries = List.range(names.len()).map(|id| {id: id, name: names.get(id).ok_or([])})
+  entry = entries.get(host.argument_count / 2).ok_or({id: 0, name: []})
+  host.println!(entry.id.to_str())
+  host.println!(Str.from_utf8(name_of(entry)).ok_or(""))
+  host.exit!(0)
+)

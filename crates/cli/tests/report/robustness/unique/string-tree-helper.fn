@@ -1,0 +1,17 @@
+Tree : [Empty, Node(Str, Tree, Tree)]
+
+tree : Nat -> Tree
+tree(0) -> Empty
+tree(n) -> Node(n.to_str(), tree(n - 1), tree(n / 2))
+
+size_of : Str -> Nat
+size_of(name) -> name.len()
+
+bytes : Tree -> Nat
+bytes(Empty) -> 0
+bytes(Node(name, left, right)) -> size_of(name) + bytes(left) + bytes(right)
+
+main!(host) -> (
+  host.println!(bytes(tree(host.argument_count % 8 + 1)).to_str())
+  host.exit!(0)
+)

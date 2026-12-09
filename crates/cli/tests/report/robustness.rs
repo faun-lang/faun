@@ -1,0 +1,97 @@
+use std::path::Path;
+
+use super::report_file;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Eligible,
+    Gap,
+    Rejected,
+}
+
+struct Case<'a> {
+    file: &'a str,
+    place: &'a str,
+    form: &'a str,
+    outcome: Outcome,
+    reason: &'a str,
+}
+
+fn cases() -> impl Iterator<Item = Case<'static>> {
+    include_str!("robustness/cases.tsv")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| {
+            let fields: Vec<_> = line.split('\t').collect();
+            let &[file, place, form, outcome, reason] = fields.as_slice() else {
+                panic!("expected five columns in {line}");
+            };
+            let outcome = match outcome {
+                "eligible" => Outcome::Eligible,
+                "gap" => Outcome::Gap,
+                "rejected" => Outcome::Rejected,
+                _ => panic!("unknown outcome in {line}"),
+            };
+            Case {
+                file,
+                place,
+                form,
+                outcome,
+                reason,
+            }
+        })
+}
+
+fn check(case: &Case<'_>) {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/report/robustness")
+        .join(case.file);
+    let report = report_file("x86_64-linux", &source, &[]);
+    let label = format!("  {}: ", case.form);
+    let observed: Vec<_> = report
+        .split("\nFamily ")
+        .skip(1)
+        .filter(|family| {
+            family
+                .lines()
+                .any(|line| line.starts_with("  Places: ") && line.contains(case.place))
+        })
+        .filter_map(|family| family.lines().find_map(|line| line.strip_prefix(&label)))
+        .collect();
+    if case.reason == "no reported place" {
+        assert!(observed.is_empty(), "{}: {observed:?}", case.file);
+        return;
+    }
+    let expected = if case.outcome == Outcome::Eligible {
+        "eligible".to_owned()
+    } else {
+        format!("skipped — {}", case.reason)
+    };
+    let reasons: Vec<_> = observed
+        .iter()
+        .map(|line| line.split_once(" (").map_or(*line, |(reason, _)| reason))
+        .collect();
+    assert_eq!(reasons, [expected], "{}\n{report}", case.file);
+}
+
+fn check_outcome(outcome: Outcome) {
+    for case in cases().filter(|case| case.outcome == outcome) {
+        check(&case);
+    }
+}
+
+#[test]
+fn reports_eligible_stored_families() {
+    check_outcome(Outcome::Eligible);
+}
+
+#[test]
+fn rejects_longer_shared_calls_mixed_sources_and_second_owners() {
+    check_outcome(Outcome::Rejected);
+}
+
+#[test]
+fn gap_proves_more_of_the_natural_stored_families() {
+    // Each row names the blocker where a natural program could use the form.
+    check_outcome(Outcome::Gap);
+}

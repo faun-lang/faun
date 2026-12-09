@@ -1,0 +1,14 @@
+fill : (Nat, List(U8)) -> List(U8)
+fill(0, bytes) -> bytes
+fill(count, bytes) -> fill(count - 1, bytes.append(U8.wrap(count % 10)))
+
+size_of : List(U8) -> Nat
+size_of(bytes) -> bytes.len()
+
+main!(host) -> (
+  count = host.argument_count
+  buffers = List.range(count + 1).map(|size| fill(size + 1, []))
+  bytes = buffers.get(count / 2).ok_or([])
+  host.println!(size_of(bytes).to_str())
+  host.exit!(0)
+)

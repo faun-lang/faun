@@ -1,0 +1,8 @@
+main!(host) -> (
+  read = host.stdin.read_to_end!()
+  bytes = read.ok_or([])
+  text = Str.from_utf8(bytes).ok_or("")
+  lines = text.lines()
+  host.println!(lines.sort().get(host.argument_count / 2).ok_or(""))
+  host.exit!(0)
+)
