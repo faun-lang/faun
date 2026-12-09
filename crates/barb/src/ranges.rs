@@ -11,6 +11,8 @@ use super::solve::{Solution, climbed, solve};
 use super::{Shape, shape};
 use crate::Bounds;
 
+mod sums;
+
 #[expect(
     dead_code,
     reason = "the alternative domains are selected at compile time"
@@ -40,12 +42,19 @@ pub(super) fn analyze(
     recognised: &super::facts::Recognised,
     assumed: &Assumed,
 ) -> Ranges {
-    let numeric = numeric(program, recognised, assumed);
-    let solved = match RELATIONAL_DOMAIN {
-        RelationalDomain::Octagons => solve::<Octagon>(&numeric),
-        RelationalDomain::Pentagons => solve::<Differences<true, true>>(&numeric),
-    };
+    let mut numeric = numeric(program, recognised, assumed);
+    let mut solved = numeric_ranges(&numeric);
+    if assumed.word.is_some_and(|bits| bits >= 32) && sums::bound(program, &mut numeric, &solved) {
+        solved = numeric_ranges(&numeric);
+    }
     mapped(program, solved)
+}
+
+fn numeric_ranges(numeric: &super::numeric::Numeric) -> Solution {
+    match RELATIONAL_DOMAIN {
+        RelationalDomain::Octagons => solve::<Octagon>(numeric),
+        RelationalDomain::Pentagons => solve::<Differences<true, true>>(numeric),
+    }
 }
 
 pub(super) fn fields(
