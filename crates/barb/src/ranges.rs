@@ -11,7 +11,7 @@ use super::solve::{Solution, climbed, solve};
 use super::{Shape, shape};
 use crate::Bounds;
 
-mod sums;
+pub(super) mod sums;
 
 #[expect(
     dead_code,
@@ -43,11 +43,10 @@ pub(super) fn analyze(
     assumed: &Assumed,
 ) -> Ranges {
     let mut numeric = numeric(program, recognised, assumed);
-    let mut solved = numeric_ranges(&numeric);
-    if assumed.word.is_some_and(|bits| bits >= 32) && sums::bound(program, &mut numeric, &solved) {
-        solved = numeric_ranges(&numeric);
+    if assumed.word.is_some_and(|bits| bits >= 32) {
+        numeric.reductions = sums::recognize(program, &numeric);
     }
-    mapped(program, solved)
+    mapped(program, numeric_ranges(&numeric))
 }
 
 fn numeric_ranges(numeric: &super::numeric::Numeric) -> Solution {

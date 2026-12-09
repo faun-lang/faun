@@ -176,6 +176,21 @@ fn list_sum_with_an_unbounded_initial_value_keeps_exact_addition() {
     assert_eq!(ran.stdout, reference.written);
 }
 
+#[test]
+fn a_term_that_grows_with_the_total_keeps_exact_addition() {
+    let source = BYTE_SUM.replace("sum + term.xor(7)", "sum + (sum + term.xor(7))");
+    let emitted = Emitted::of(Stage::Target, &source);
+    let main = emitted.function("main!");
+    assert!(main.count_in_loops("call nat.add(") > 0, "{main:?}");
+    let package = support::Package::new("growing-list-sum", &source);
+    let input = [0; 80];
+    let reference = support::run_file(&package.entry(), &input);
+    assert_eq!(reference.written, format!("{}\n", 7 * ((1u128 << 80) - 1)));
+    let ran = support::faun(&["run"], &package.entry(), &[], &input);
+    assert_eq!(ran.status, Some(0), "{}", ran.stderr);
+    assert_eq!(ran.stdout, reference.written);
+}
+
 /// The sum consumes both naturals, and neither needs releasing where both
 /// are small: each release is in the branch the sum takes where one is not,
 /// and tests no tag where both are small. The claim taken on the number

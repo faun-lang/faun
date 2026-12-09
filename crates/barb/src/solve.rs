@@ -1048,9 +1048,82 @@ struct Entry {
     side: usize,
     relations: Vec<Bound>,
     induction: Vec<Option<steps::PairBounds>>,
+    sum: Option<Box<SumState>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SumState {
+    initial: Option<super::ranges::sums::Initial>,
+    increment: Option<Bounds>,
+    total: usize,
+    count: usize,
+    count_limit: Bounds,
+}
+
+impl SumState {
+    const fn start(sum: &super::ranges::sums::Reduction) -> Self {
+        Self {
+            initial: None,
+            increment: None,
+            total: sum.total,
+            count: sum.count,
+            count_limit: sum.count_limit,
+        }
+    }
+
+    fn join(&mut self, other: &Self) -> bool {
+        let grew = other
+            .increment
+            .is_some_and(|increment| settle(&mut self.increment, increment, None));
+        grew | other
+            .initial
+            .as_ref()
+            .is_some_and(|initial| self.include(initial))
+    }
+
+    fn include(&mut self, initial: &super::ranges::sums::Initial) -> bool {
+        if let Some(stored) = &mut self.initial {
+            return stored.join(initial);
+        }
+        self.initial = Some(*initial);
+        true
+    }
+
+    fn limit(&self, increment: Bounds) -> Option<Bounds> {
+        let increment = self.increment.unwrap_or(Bounds::NOTHING).or(increment);
+        self.initial.as_ref()?.limit(increment)
+    }
 }
 
 impl Entry {
+    fn remember_sum<D>(&mut self, inputs: &CallInputs<D>, widen: Option<&Thresholds>) -> bool {
+        let Some(sum) = self.sum.as_mut().filter(|_| !inputs.from_itself) else {
+            return false;
+        };
+        if inputs.unknown.iter().any(|&unknown| unknown) {
+            return false;
+        }
+        let initial = super::ranges::sums::Initial::new(
+            inputs.values[sum.count].and(sum.count_limit),
+            inputs.values[sum.total],
+        );
+        let had_initial = sum.initial.is_some();
+        let grew = sum.include(&initial);
+        if grew && had_initial && widen.is_some() {
+            sum.initial = Some(super::ranges::sums::Initial::new(
+                sum.count_limit,
+                Bounds::ANY,
+            ));
+        }
+        grew
+    }
+
+    fn merge_increment(&mut self, increment: Bounds, widen: Option<&Thresholds>) -> bool {
+        self.sum.as_mut().is_some_and(|sum| {
+            !increment.is_nothing() && settle(&mut sum.increment, increment, widen)
+        })
+    }
+
     fn new(params: usize) -> Self {
         let side = if params > 1 { 2 * params } else { 0 };
         Self {
@@ -1059,13 +1132,18 @@ impl Entry {
             side,
             relations: vec![UNSAID; side * side],
             induction: Vec::new(),
+            sum: None,
         }
     }
 
     /// Widen to hold every call `other` holds. Answers whether anything
     /// grew.
     fn join(&mut self, other: &Self) -> bool {
-        let mut grew = false;
+        let mut grew = self
+            .sum
+            .as_mut()
+            .zip(other.sum.as_ref())
+            .is_some_and(|(stored, found)| stored.join(found));
         for (stored, &found) in self.values.iter_mut().zip(&other.values) {
             if let Some(found) = found {
                 grew |= settle(stored, found, None);
@@ -1131,7 +1209,7 @@ impl Entry {
         stepping: Option<&Loop>,
     ) -> bool {
         let passed = Passed::new(stepping, inputs.from_itself, &inputs.values);
-        let mut grew = false;
+        let mut grew = self.remember_sum(inputs, widen);
         for (at, (stored, &found)) in self.values.iter_mut().zip(&inputs.values).enumerate() {
             if passed.skips(at) {
                 continue;
@@ -1417,13 +1495,21 @@ const fn count(grown: &mut Grown, sweep: usize, round: Option<Round>) {
 }
 
 impl<D: Domain> Propagation<D> {
+    fn entry(numeric: &Numeric, plan: &Plan<D>, at: usize) -> Entry {
+        let mut entry = Entry::start(&numeric.functions[at], plan.loops[at].as_ref());
+        if D::DIRECT_FACTS
+            && let Some(Some(sum)) = numeric.reductions.get(at)
+            && plan.counted_results[at].is_none()
+        {
+            entry.sum = Some(Box::new(SumState::start(sum)));
+        }
+        entry
+    }
+
     fn start(numeric: &Numeric, plan: &Plan<D>) -> Self {
         let count = numeric.functions.len();
-        let entries = numeric
-            .functions
-            .iter()
-            .zip(&plan.loops)
-            .map(|(function, stepping)| Entry::start(function, stepping.as_ref()))
+        let entries = (0..count)
+            .map(|at| Self::entry(numeric, plan, at))
             .collect();
         let mut fields = vec![None; numeric.slots];
         for &SlotBounds { slot, bounds } in &numeric.outside {
@@ -1492,6 +1578,13 @@ impl<D: Domain> Propagation<D> {
         if settle(&mut answered, computed, None) && !computed.is_nothing() {
             return false;
         }
+        if let Some(sum) = &self.entries[at].sum
+            && !found
+                .increment
+                .within(sum.increment.unwrap_or(Bounds::NOTHING))
+        {
+            return false;
+        }
         let passed = found.calls.iter().all(|call| {
             let entry = &self.entries[call.callee];
             let mut merged = entry.clone();
@@ -1550,6 +1643,21 @@ impl<D: Domain> Propagation<D> {
         }
         again
     }
+
+    fn learn_walk(&mut self, plan: &Plan<D>, at: usize, found: Found<D>) -> Vec<usize> {
+        if found.increment.is_nothing() {
+            return self.learn(plan, found, Phase::Widening);
+        }
+        let key = GrowthKey::Entry(at);
+        let wide = self.grown.wide(key).then_some(&plan.thresholds);
+        let grew = self.entries[at].merge_increment(found.increment, wide);
+        let mut again = self.learn(plan, found, Phase::Widening);
+        if grew {
+            self.grown.grew(plan, key);
+            again.push(at);
+        }
+        again
+    }
 }
 
 /// One definition, once. Answers which definitions to walk again.
@@ -1588,7 +1696,7 @@ fn apply_walk<D: Domain>(
     }: WalkResult<D>,
 ) -> Vec<usize> {
     let result_shape = found.result_shape.take();
-    let mut again = stored.learn(plan, found, Phase::Widening);
+    let mut again = stored.learn_walk(plan, at, found);
     let wide = stored
         .grown
         .wide(GrowthKey::Result(at))
@@ -1621,6 +1729,7 @@ fn narrowed<D: Domain>(
         if !computed.is_nothing() {
             next.result_shape[at].take(found.result_shape.as_ref(), None);
         }
+        next.entries[at].merge_increment(found.increment, None);
         next.learn(plan, found, stored.phase);
     }
     // Narrowing widens nothing, so how often anything grew is as it was.
@@ -1675,7 +1784,7 @@ fn walk_narrowing<D: Domain>(
 /// call can pass a value past an entry's bound that the entry's relations
 /// rule out, which leaves the walk where it was.
 fn starts_alike<D: Domain>(layout: &Layout, first: &Entry, second: &Entry) -> bool {
-    if D::DIRECT_FACTS && first.induction != second.induction {
+    if D::DIRECT_FACTS && (first.induction != second.induction || first.sum != second.sum) {
         return false;
     }
     match (started::<D>(layout, first), started::<D>(layout, second)) {
@@ -1700,7 +1809,12 @@ fn starts_alike<D: Domain>(layout: &Layout, first: &Entry, second: &Entry) -> bo
     reason = "each pack built from what a definition is handed, and closed"
 )]
 fn started<D: Domain>(layout: &Layout, entry: &Entry) -> Option<InitialState<D>> {
-    let values: Vec<Bounds> = entry.values.iter().copied().collect::<Option<_>>()?;
+    let mut values: Vec<Bounds> = entry.values.iter().copied().collect::<Option<_>>()?;
+    if let Some(sum) = &entry.sum
+        && let Some(limit) = sum.limit(Bounds::NOTHING)
+    {
+        values[sum.total] = values[sum.total].and(limit);
+    }
     let params = values.len();
     let places: Vec<Option<PackPosition>> = (0..params).map(|at| layout.place(at)).collect();
     let mut members: Vec<Vec<usize>> = layout
@@ -1865,6 +1979,7 @@ struct Found<D> {
     written: Vec<RecordedBounds>,
     /// Walks apart, each with what it found besides.
     parts: Vec<Rc<Kept<D>>>,
+    increment: Bounds,
 }
 
 impl<D> Default for Found<D> {
@@ -1877,6 +1992,7 @@ impl<D> Default for Found<D> {
             apart: Vec::new(),
             written: Vec::new(),
             parts: Vec::new(),
+            increment: Bounds::NOTHING,
         }
     }
 }
