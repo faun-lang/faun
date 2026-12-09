@@ -388,6 +388,7 @@ const SCALAR_BUFFERS: u64 = 3;
 /// meaning, including in-place writes when only one sequence holds the slot.
 pub(super) fn scalar_workspace(p: &mut Program, heap: FunctionId) -> FunctionId {
     let slot_bytes = Header::Scalar.words() * 8 + SMALL_BYTES;
+    crate::ir::statics::pad(p, crate::ir::Origin::Globals, 64);
     let data = p.global(&vec![
         0;
         usize::try_from(slot_bytes * SCALAR_BUFFERS)
@@ -422,6 +423,7 @@ pub(super) fn scalar_workspace(p: &mut Program, heap: FunctionId) -> FunctionId 
 /// preceding read. The kernel supplies their zeroed headers and payloads.
 pub(in crate::ir) fn input_storage(p: &mut Program, capacity: u64) -> DataId {
     let bytes = (Header::Scalar.words() * 8 + capacity).next_multiple_of(8);
+    crate::ir::statics::pad(p, crate::ir::Origin::Globals, 64);
     p.global(&vec![
         0;
         usize::try_from(2 * bytes).expect("bounded input size")
