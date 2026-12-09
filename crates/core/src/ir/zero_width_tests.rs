@@ -493,6 +493,15 @@ fn comparison_arms(p: &Program, yes_tag: u64) {
     }
 }
 
+fn folded_comparison(p: &Program, tag: u64) {
+    let body = p.function(p.entry()).body().unwrap();
+    assert!(!p.every(body).any(|op| matches!(op, Op::Compare { .. })));
+    assert!(p.walk(body).any(|(op, results)| {
+        *op == Op::Constant { value: tag }
+            && p.class(results[0]).facts() == Some(barb::Bounds::at(tag))
+    }));
+}
+
 #[test]
 fn narrows_comparison_arms_and_fits_join() {
     for word_bits in [16, 32, 64] {
@@ -504,15 +513,10 @@ fn narrows_comparison_arms_and_fits_join() {
                 (Probe::BelowZero, [0, 0, 0, 0], Some(false)),
             ] {
                 let (lowered, optimized) = comparison_programs(word_bits, order, probe);
-                comparison_arms(&lowered, yes_tag);
-                if known.is_some_and(|yes| if yes { yes_tag == 0 } else { yes_tag == 1 }) {
-                    let body = lowered.function(lowered.entry()).body().unwrap();
-                    assert!(
-                        lowered.walk_within(body).any(|(op, results)| {
-                            matches!(op, Op::Convert { .. }) && lowered.class(results[0]) == ZERO
-                        }),
-                        "a proven zero is narrowed after the join"
-                    );
+                if let Some(yes) = known {
+                    folded_comparison(&lowered, if yes { yes_tag } else { 1 - yes_tag });
+                } else {
+                    comparison_arms(&lowered, yes_tag);
                 }
                 for (input, expected) in [0, 1, 2, 33].into_iter().zip(expected_values) {
                     for p in [&lowered, &optimized] {

@@ -35,6 +35,7 @@ mod construct;
 mod flow;
 mod host_calls;
 mod matches;
+mod ranges;
 mod typing;
 
 use super::{BufferPosition, BufferSlice};
@@ -1087,6 +1088,19 @@ impl Lowering<'_> {
     }
 
     fn body(
+        &self,
+        b: &mut super::Builder,
+        body: barb::Body,
+        locals: &mut Vec<Option<LoweredValue>>,
+        statics: &mut Vec<Option<Fact>>,
+    ) -> ReturnValue<LoweredValue> {
+        if let Some(search) = ranges::search(self, b, body, locals) {
+            return self.range_search(b, search, locals, statics);
+        }
+        self.lower_body(b, body, locals, statics)
+    }
+
+    fn lower_body(
         &self,
         b: &mut super::Builder,
         body: barb::Body,

@@ -128,6 +128,32 @@ fn eliminates_identity_matches() {
 }
 
 #[test]
+fn eliminates_identity_match_with_constant_tags() {
+    let mut program = Program::default();
+    let bool_ = program.declare_type("Bool");
+    program.define_type(
+        bool_,
+        &[constructor("False", &[]), constructor("True", &[])],
+    );
+    let comparison = program.declare("comparison", &[], bool_);
+    let function = program.declare("test", &[], bool_);
+    program.define(function, |b, _| {
+        let compared = b.call(comparison, &[]);
+        b.match_(compared, bool_, |b, ctor, _| {
+            let known = b.value(bool_, &crate::Value(ctor, vec![])).unwrap();
+            b.known(known)
+        })
+    });
+    program.set_entry(function);
+    structural(&mut program);
+    validate(&program).unwrap();
+
+    let body = program.function(function).body().unwrap();
+    assert!(program.bindings(body.bindings).is_empty());
+    assert!(matches!(program.expr(body.tail), Expr::Call(id, _) if id == comparison));
+}
+
+#[test]
 fn keeps_matches_that_change_values() {
     let mut program = Program::default();
     let bool_ = program.declare_type("Bool");
@@ -254,6 +280,28 @@ fn collapses_boolean_tag_round_trip() {
         "{}",
         program.render()
     );
+}
+
+#[test]
+fn folds_comparison_below_zero() {
+    let library = super::fixture::Library::new();
+    let mut program = library.program;
+    let function = program.declare("test", &[library.nat], library.bool_);
+    let one = program.declare("below_one", &[library.nat], library.bool_);
+    for (function, limit) in [(function, 0), (one, 1)] {
+        program.define(function, |b, args| {
+            let limit = b.number(library.nat, limit).unwrap();
+            let limit = b.known(limit);
+            b.call(library.less_than, &[args[0], limit])
+        });
+    }
+    program.set_entry(function);
+    super::normalize::identities(&mut program);
+    validate(&program).unwrap();
+
+    let tail = |function| program.expr(program.function(function).body().unwrap().tail);
+    assert!(matches!(tail(function), Expr::Con(ctor, _) if ctor == library.false_));
+    assert!(matches!(tail(one), Expr::Call(id, _) if id == library.less_than));
 }
 
 #[test]
