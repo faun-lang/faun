@@ -1002,11 +1002,17 @@ class WrongCode(unittest.TestCase):
         self.assertEqual(decide(scored)[0], "no change")
 
     def test_a_twin_that_runs_wrong_breaks_its_probes_cell(self):
-        natural = cell() | {"image": "/i", "ns": 5, "branches": 9}
+        natural = cell() | {
+            "image": "/i",
+            "ns": 5,
+            "branches": 9,
+            "minor_faults": 8,
+            "major_faults": 0,
+        }
         held = ratchet.held_to_twin(natural, {"status": "at 8: wrong output"})
         self.assertEqual(held["status"], "twin at 8: wrong output")
         self.assertTrue(held["status"].endswith(ratchet.WRONG))
-        for gone in ("speed", "memory", "ns", "branches", "image"):
+        for gone in ("speed", "memory", "ns", "branches", "image", *ratchet.FAULTS):
             self.assertNotIn(gone, held)
         self.assertEqual(held["size"], 5000)
         crashed = ratchet.held_to_twin(natural, {"status": "at 8: exit 3: stack"})
