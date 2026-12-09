@@ -132,8 +132,12 @@ impl rewrite::Pass for Simplify {
         } = op
             && let Some(chosen) = self.chosen(rebuild, condition, [then, otherwise])
         {
-            rebuild.stands_for(results[0], rebuild.value(chosen));
-            return true;
+            let chosen = rebuild.value(chosen);
+            let expected = rebuild.source().class(results[0]);
+            if !expected.is_frame() || b.class(chosen) == expected {
+                rebuild.stands_for(results[0], chosen);
+                return true;
+            }
         }
         if let Op::Binary {
             op: Binary::Monus,
