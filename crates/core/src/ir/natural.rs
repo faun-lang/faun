@@ -26,6 +26,7 @@ use heap::{
 pub(super) use heap::{
     CellBlocks, KeptHeap, KeptRuns, RunsHeap, SizeWord, block_bytes, most_block_bytes,
 };
+pub(super) use large::LARGE_BYTES;
 mod owned;
 use owned::allocator;
 mod operations;
@@ -355,6 +356,7 @@ impl SmallPaths {
 pub(super) struct Library {
     pub retain: FunctionId,
     pub release: FunctionId,
+    pub fail: FunctionId,
     /// Sharing one call reduces code size at sites that retain naturals.
     keep: FunctionId,
     drop: FunctionId,
@@ -380,6 +382,12 @@ impl Library {
     pub(super) fn resume_at(&self, b: &mut Builder<'_>, block: ValueId) {
         if let Some(rover) = self.rover {
             rover.resume_at(b, block);
+        }
+    }
+
+    pub(super) fn rejoin_remainder(&self, b: &mut Builder<'_>, block: ValueId) {
+        if let Some(rover) = self.rover {
+            rover.rejoin_remainder(b, block);
         }
     }
 
@@ -918,6 +926,7 @@ pub(super) fn append(
     let mut library = Library {
         retain,
         release,
+        fail,
         keep: unless_small(program, "nat.keep", retain),
         drop: unless_small(program, "nat.drop", release),
         small_paths: SmallPaths::from_config(config),

@@ -1,7 +1,8 @@
 //! Runtime support for sequence buffers.
 //! A slice shares its buffer and can change its start and length without
 //! copying.
-//! The buffer shares the natural allocator header, and word 2 is capacity.
+//! The buffer keeps the natural allocator's header offsets. Word 2 is
+//! capacity, and word 0 distinguishes grouped buffers from scratch slots.
 //! Where elements hold claims, words 3 and 4 bound the slots counted as
 //! holding them, and word 5 says which of its family's elements a buffer
 //! holds, where the family has several.
@@ -11,8 +12,10 @@
 //! At least [`MINIMUM_CAPACITY`] elements keep copying bounded over repeated
 //! pushes.
 
+mod allocator;
 mod runtime;
 use super::data_layout::element_at;
+pub(super) use allocator::Allocator;
 use runtime::copy_run;
 use runtime::define_after;
 use runtime::define_copies;
@@ -27,7 +30,7 @@ use runtime::in_place;
 use runtime::scalar_width;
 use runtime::scalar_workspace;
 use runtime::{CopyOrder, Destination, ElementLayout, Mover, Runtime, Walkers, room_for};
-pub(super) use runtime::{acquire_input, allocate, input_storage};
+pub(super) use runtime::{acquire_input, input_storage};
 
 use std::collections::BTreeMap;
 
@@ -212,6 +215,21 @@ fn key(element: Element<'_>) -> Key {
 }
 
 impl Library {
+    pub(super) fn allocate(
+        &self,
+        b: &mut Builder<'_>,
+        stride: ValueId,
+        capacity: ValueId,
+    ) -> ValueId {
+        runtime::allocate(
+            b,
+            self.runtime.allocate,
+            stride,
+            capacity,
+            u64::from(self.word_bits / 8),
+        )
+    }
+
     /// What gives up a buffer of `family` holding elements of `shape`, and
     /// what they hold.
     ///
@@ -1268,6 +1286,8 @@ pub(super) struct Objects<'a> {
     pub families: &'a Families,
     pub releases: &'a Releases,
     pub packed: &'a [Packed],
+    pub buffer_block: FunctionId,
+    pub claims: Claims,
 }
 
 impl Objects<'_> {
@@ -1308,9 +1328,13 @@ impl Objects<'_> {
             .collect();
         // A buffer known to hold elements holding nothing is given up as
         // its block, whatever else its family's buffers hold.
-        let family = self.holds_claims(shape).then_some(family);
+        let buffer = if self.holds_claims(shape) {
+            self.releases.of(Some(family)).routine
+        } else {
+            self.buffer_block
+        };
         Held {
-            buffer: self.releases.of(family).routine,
+            buffer,
             leaves,
             variant,
         }
@@ -1390,28 +1414,23 @@ fn define_releases(
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Build {
+    pub config: super::natural::Config,
+    pub allocator: Option<Allocator>,
+}
+
 /// Define the routines that give up buffers, which `objects` declares, and
 /// those that grow the sequences `needed` names: each a way of growing, the
 /// family of the buffer and the shape of its elements.
 pub(super) fn append(
     program: &mut Program,
     naturals: &NaturalLibrary,
-    claims: Claims,
     objects: Objects<'_>,
     needed: &[(Growth, Family, ShapeId)],
-    config: super::natural::Config,
+    build: Build,
 ) -> Library {
-    let word_bits = config.word_bits;
-    let runtime = Runtime {
-        claims,
-        block: naturals.release,
-        allocate: naturals.require(Helper::Allocate),
-        extend: extend_where_appended(program, naturals, needed),
-        small: (config.heap.is_requested() && word_bits == 64)
-            .then(|| scalar_workspace(program, naturals.require(Helper::Allocate))),
-        moving: Mover::of(program, config),
-        word_bits,
-    };
+    let runtime = buffer_runtime(program, naturals, objects, needed, build);
     let held = objects.held_elements();
     let walkers = define_all_walkers(program, runtime, objects, &held);
     define_releases(program, runtime, objects, (&held, &walkers));
@@ -1427,9 +1446,9 @@ pub(super) fn append(
         routines: growths.routines,
         grows: growths.grows,
         moving: runtime.moving,
-        word_bits,
+        word_bits: build.config.word_bits,
         claims: runtime.claims,
-        giving: SmallPaths::from_config(config),
+        giving: SmallPaths::from_config(build.config),
         runtime,
     };
     for (n, &element) in growths.joins.iter().enumerate() {
@@ -1439,6 +1458,33 @@ pub(super) fn append(
     drop(elements);
     library.held = held;
     library
+}
+
+fn buffer_runtime(
+    program: &mut Program,
+    naturals: &NaturalLibrary,
+    objects: Objects<'_>,
+    needed: &[(Growth, Family, ShapeId)],
+    Build { config, allocator }: Build,
+) -> Runtime {
+    let word_bits = config.word_bits;
+    let allocate = allocator.map_or_else(
+        || naturals.require(Helper::Allocate),
+        |blocks| blocks.allocate,
+    );
+    Runtime {
+        claims: objects.claims,
+        block: objects.buffer_block,
+        allocate,
+        extend: allocator.map_or_else(
+            || extend_where_appended(program, naturals, needed),
+            |blocks| blocks.grow,
+        ),
+        small: (config.heap.is_requested() && word_bits == 64)
+            .then(|| scalar_workspace(program, allocate)),
+        moving: Mover::of(program, config),
+        word_bits,
+    }
 }
 
 /// `nat.extend`, where a sequence grows at its end and the heap grows.

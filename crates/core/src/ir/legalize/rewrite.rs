@@ -839,18 +839,17 @@ impl Pass<'_> {
         fields: &[ValueId],
         (shape, form): (ShapeId, super::ListForm),
     ) -> ValueId {
-        let allocate = self
-            .cells
+        let sequences = self
+            .sequences
             .as_ref()
-            .expect("cell helpers were requested")
-            .allocate;
+            .expect("buffer helpers were requested");
         let packed = self.shapes.packed(shape);
         assert_eq!(
             packed.size, 1,
             "lowering repeats only an element of one byte"
         );
         let stride = b.constant(Class::Word, 1);
-        let fresh = sequence::allocate(b, allocate, stride, count, self.word_bytes);
+        let fresh = sequences.allocate(b, stride, count);
         let zero = b.constant(Class::Word, 0);
         let first = form.read(b, fresh, packed, zero, self.shapes.header.word_bits());
         let byte = packed
@@ -1479,11 +1478,10 @@ impl Pass<'_> {
                 self.repeat(b, count, &fields, (shape, self.list_form(results[0])))
             }
             Op::BufferRoom { count, shape } => {
-                let allocate = self
-                    .cells
+                let sequences = self
+                    .sequences
                     .as_ref()
-                    .expect("cell helpers were requested")
-                    .allocate;
+                    .expect("buffer helpers were requested");
                 let size = self.shapes.packed(shape).size;
                 let storage = self
                     .read_room
@@ -1491,9 +1489,7 @@ impl Pass<'_> {
                     .filter(|room| size == 1 && room.bounds.contains_key(&count));
                 let count = word(b, v(count));
                 let stride = b.constant(Class::Word, size);
-                let fresh = |b: &mut Builder| {
-                    sequence::allocate(b, allocate, stride, count, self.word_bytes)
-                };
+                let fresh = |b: &mut Builder| sequences.allocate(b, stride, count);
                 if let Some(storage) = storage {
                     sequence::acquire_input(b, storage.data, storage.capacity, fresh)
                 } else {

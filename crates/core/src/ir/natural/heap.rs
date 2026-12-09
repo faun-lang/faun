@@ -202,16 +202,17 @@ pub(super) fn growing(
     header(&mut state, 2, 1, word);
     header(&mut state, 3, size64(first_bytes), word);
     let kept_at = p.global(&state);
+    let grow = p.external("grow", &[W], crate::ir::Returns::Values(&[A]));
+    let coalesce = coalescing(p);
     let rover = Rover {
         heap,
         kept_at,
         word,
         freed: classes.and_then(|classes| classes.freed),
         mapped,
+        coalesce,
     };
     p.kept_heap = Some(KeptHeap::new(Place::Arenas { first: heap }, arena, classes));
-    let grow = p.external("grow", &[W], crate::ir::Returns::Values(&[A]));
-    let coalesce = coalescing(p);
     let claim = claiming(p, word);
     let allocate = declare(p, "nat.allocate", &[W], &[A]);
     // Apart from the search, taking a listed block or the heap's free end
@@ -502,6 +503,7 @@ pub(super) struct Rover {
     word: usize,
     freed: Option<Freed>,
     mapped: Option<Mapped>,
+    coalesce: FunctionId,
 }
 
 /// The last block too large for a size list freed since the last search,
@@ -712,6 +714,23 @@ impl Rover {
         b.when(behind, |b| {
             let kept = b.address_of(self.kept_at);
             b.store(Width::Word, kept, Offset::Words(1), offset);
+        });
+    }
+
+    /// Rejoin a free tail carved out of an allocation with the free space
+    /// after it so the next allocation can take it without a search.
+    pub(super) fn rejoin_remainder(self, b: &mut Builder<'_>, block: ValueId) {
+        let named = b.convert(W, block);
+        let Behind { offset, behind } = self.behind(b, named);
+        b.when(behind, |b| {
+            let kept = b.address_of(self.kept_at);
+            let named = b.load(Width::Word, kept, Offset::Words(0));
+            let arena = b.convert(A, named);
+            let end = b.load(Width::Word, arena, Offset::Words(1));
+            let size = b.call_one(self.coalesce, &[arena, offset, end]);
+            b.store(Width::Word, block, Offset::Words(0), size);
+            b.store(Width::Word, kept, Offset::Words(1), offset);
+            self.forget_freed(b);
         });
     }
 
@@ -1219,6 +1238,7 @@ pub(in crate::ir) struct KeptHeap {
     listed: Option<u64>,
     /// Where the program keeps cells in runs, the slots of their sizes.
     runs: Option<KeptRuns>,
+    buffers: Option<KeptRuns>,
 }
 
 /// The slots of the sizes of cells kept in runs: where they lie, how many
@@ -1264,6 +1284,10 @@ impl RunsHeap {
     pub(in crate::ir) const fn run_count(max: u64) -> u64 {
         max - 2
     }
+
+    pub(in crate::ir) const fn buffer_count(max: u64) -> u64 {
+        max - 3
+    }
 }
 
 impl KeptHeap {
@@ -1271,6 +1295,13 @@ impl KeptHeap {
     pub(in crate::ir) const fn with_runs(self, runs: KeptRuns) -> Self {
         Self {
             runs: Some(runs),
+            ..self
+        }
+    }
+
+    pub(in crate::ir) const fn with_buffer_runs(self, runs: KeptRuns) -> Self {
+        Self {
+            buffers: Some(runs),
             ..self
         }
     }
@@ -1283,6 +1314,7 @@ impl KeptHeap {
             immortal: arena.max,
             listed: classes.map(|classes| classes.listed),
             runs: None,
+            buffers: None,
         }
     }
 
@@ -1320,7 +1352,7 @@ pub fn live_objects(
     let Some(mut kept) = program.kept_heap else {
         return Some(0);
     };
-    if let Some(runs) = &mut kept.runs {
+    for runs in [&mut kept.runs, &mut kept.buffers].into_iter().flatten() {
         runs.slots_at = Some(u64::from(program.datum(runs.slots).start));
     }
     let memory = Memory {
@@ -1409,20 +1441,29 @@ impl Memory<'_> {
             if size == 0 || at + size > end {
                 return None;
             }
-            claimed += match kept.runs {
-                Some(runs) if count == RunsHeap::run_count(kept.immortal) => {
-                    self.claimed_cells(at, size, runs, kept)?
-                }
-                _ => usize::from(kept.is_claimed(count)),
-            };
+            claimed += self.claimed_block(at, size, count, kept)?;
             at += size;
         }
         Some(claimed)
     }
 
+    fn claimed_block(&self, at: u64, size: u64, count: u64, kept: KeptHeap) -> Option<usize> {
+        if count == RunsHeap::run_count(kept.immortal)
+            && let Some(runs) = kept.runs
+        {
+            return self.claimed_cells(at, size, runs, 0);
+        }
+        if count == RunsHeap::buffer_count(kept.immortal)
+            && let Some(runs) = kept.buffers
+        {
+            return self.claimed_cells(at, size, runs, 1);
+        }
+        Some(usize::from(kept.is_claimed(count)))
+    }
+
     /// How many cells of the run at `at`, `size` bytes, hold a claim: the
     /// newest run of its size is filled only to where its slot says.
-    fn claimed_cells(&self, at: u64, size: u64, runs: KeptRuns, kept: KeptHeap) -> Option<usize> {
+    fn claimed_cells(&self, at: u64, size: u64, runs: KeptRuns, count_word: u64) -> Option<usize> {
         let word = size64(self.word);
         let cell = self.word(at + 2 * word)?;
         let slots = runs.slots_at?;
@@ -1434,10 +1475,11 @@ impl Memory<'_> {
             Some(filled) => filled?,
             None => at + size,
         };
-        let (mut next, mut claimed) = (at + 4 * word, 0);
+        let (mut next, mut claimed) = (at + (4 + count_word) * word, 0);
+        let immortal = u64::MAX >> (64 - 8 * self.word);
         while cell > 0 && next + cell <= end {
-            let count = self.word(next)?;
-            claimed += usize::from(count != 0 && count != kept.immortal);
+            let count = self.word(next + count_word * word)?;
+            claimed += usize::from(count != 0 && count != immortal);
             next += cell;
         }
         Some(claimed)

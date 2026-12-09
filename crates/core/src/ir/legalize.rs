@@ -112,20 +112,58 @@ fn legalize_objects(
     if let Some(report) = report {
         report.objects(source, &cells, config);
     }
-    let sweep = cells
-        .run_sizes
-        .as_ref()
-        .ok()
-        .map(|_| output.declare("cell.sweep", &[], &[Class::Word]));
     let runtime = mapped_where_buffers(source, config);
-    let library = natural::append(&mut output, runtime, needs, cells.size_word(), sweep)?;
-    let runs = sweep.map(|sweep| cells.runs(&mut output, &library, sweep, config.word_bits));
+    let sweep = Sweeps::declare(&mut output, &cells, source, runtime);
+    let library = natural::append(&mut output, runtime, needs, cells.size_word(), sweep.all)?;
+    let runs = sweep
+        .cells
+        .map(|sweep| cells.runs(&mut output, &library, sweep, config.word_bits));
+    let allocator = sweep
+        .buffers
+        .map(|sweep| sequence::Allocator::append(&mut output, &library, runtime, sweep));
     let planned = cells.lay_out(source, &mut output, config.word_bits, runs)?;
-    let pass = prepare_pass(source, &mut output, config, library, divisors, planned)?;
+    let build = sequence::Build { config, allocator };
+    let pass = prepare_pass(source, &mut output, build, library, divisors, planned)?;
     pass.define_bodies(&mut output);
     validate_between_passes(&output)
         .map_err(|error| format!("after natural legalization: {error}"))?;
     Ok(output)
+}
+
+struct Sweeps {
+    all: Option<super::FunctionId>,
+    cells: Option<super::FunctionId>,
+    buffers: Option<super::FunctionId>,
+}
+
+impl Sweeps {
+    fn declare(output: &mut Program, cells: &CellPlan, source: &Program, config: Config) -> Self {
+        let cells = cells
+            .run_sizes
+            .as_ref()
+            .ok()
+            .map(|_| output.declare("cell.sweep", &[], &[Class::Word]));
+        let buffers = (sequence::Allocator::enabled(config) && has_class(source, Class::is_buffer))
+            .then(|| output.declare("buffer.sweep", &[], &[Class::Word]));
+        let all = match (cells, buffers) {
+            (Some(cells), Some(buffers)) => {
+                let all = output.declare("nat.sweep", &[], &[Class::Word]);
+                output.define(all, |b, _| {
+                    let cells = b.call_one(cells, &[]);
+                    let buffers = b.call_one(buffers, &[]);
+                    let any = b.binary(Binary::Or, cells, buffers);
+                    b.ret(&[any]);
+                });
+                Some(all)
+            }
+            (cells, buffers) => cells.or(buffers),
+        };
+        Self {
+            all,
+            cells,
+            buffers,
+        }
+    }
 }
 
 /// Lay out the managed shapes and build the ownership and region plans
@@ -133,7 +171,7 @@ fn legalize_objects(
 fn prepare_pass<'a>(
     source: &'a Program,
     output: &mut Program,
-    config: Config,
+    build: sequence::Build,
     library: Library,
     divisors: BTreeMap<ValueId, Word>,
     Planned {
@@ -143,8 +181,9 @@ fn prepare_pass<'a>(
         families,
     }: Planned,
 ) -> Result<Pass<'a>, String> {
+    let config = build.config;
     let ManagedRuntime { cells, sequences } =
-        managed_runtime(output, source, &library, config, &shapes, &families);
+        managed_runtime(output, source, &library, build, &shapes, &families);
     let constants = constants(source, output, config)?;
     let chunks = (!plan.constructors.is_empty())
         .then(|| Chunks::append(output, &library, &plan, config.word_bits));
@@ -288,23 +327,29 @@ fn managed_runtime(
     output: &mut Program,
     source: &Program,
     library: &Library,
-    config: Config,
+    build: sequence::Build,
     shapes: &Shapes,
     families: &cell::Families,
 ) -> ManagedRuntime {
     let has_buffers = has_class(source, Class::is_buffer);
     let has_cells = has_class(source, Class::is_object);
-    let cells = has_cells.then(|| cell::append(output, library, shapes.cells(families)));
+    let buffer_block = build
+        .allocator
+        .map_or(library.release, |allocator| allocator.release);
+    let cells =
+        has_cells.then(|| cell::append(output, library, shapes.cells(families), buffer_block));
     let sequences = cells.as_ref().filter(|_| has_buffers).map(|cells| {
         let objects = sequence::Objects {
             families,
             releases: &cells.releases,
             packed: &shapes.packed,
+            buffer_block,
+            claims: cells.claims,
         };
-        let needed: Vec<_> = growths(source, families, JoinRoutines::of(config))
+        let needed: Vec<_> = growths(source, families, JoinRoutines::of(build.config))
             .into_iter()
             .collect();
-        sequence::append(output, library, cells.claims, objects, &needed, config)
+        sequence::append(output, library, objects, &needed, build)
     });
     ManagedRuntime { cells, sequences }
 }
