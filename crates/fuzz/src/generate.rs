@@ -9,6 +9,7 @@
 
 mod cells;
 mod digest;
+mod forests;
 mod helpers;
 mod numbers;
 mod steps;
@@ -28,6 +29,10 @@ const DEEPEST_LOOP: usize = 2;
 
 /// The program `seed` names: the same on every machine.
 pub(crate) fn generate(seed: u64) -> Program {
+    let mut forest = Rng::new(seed ^ 0x464f_5245_5354);
+    if forest.chance(8) {
+        return forests::generate(&mut forest);
+    }
     let mut rng = Rng::new(seed);
     let profile = if rng.chance(12) {
         Profile::Status

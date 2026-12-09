@@ -23,11 +23,16 @@ impl Forest {
     pub(in crate::ir) fn of(program: &Program) -> Option<Self> {
         let entry = program.function(program.entry()).body()?;
         for (region, op, results) in sites(program, entry) {
-            let Op::Loop { body, .. } = *op else { continue };
+            let Op::Loop { initial, body } = *op else {
+                continue;
+            };
             for &root in results {
                 let Class::Buffer(buffer) = program.class(root) else {
                     continue;
                 };
+                if !fresh_accumulator(program, region, buffer, program.values(initial)) {
+                    continue;
+                }
                 let start = Start { region, body, root };
                 if let Some(forest) = Self::prove(program, entry, buffer, &start) {
                     return Some(forest);
@@ -35,6 +40,14 @@ impl Forest {
             }
         }
         None
+    }
+
+    pub(in crate::ir) fn releases(&self, p: &Program, body: RegionId) -> Vec<usize> {
+        sites(p, body)
+            .filter_map(|(region, op, _)| {
+                matches!(*op, Op::Release { value } if value == self.root).then_some(region.index())
+            })
+            .collect()
     }
 
     fn prove(program: &Program, entry: RegionId, buffer: TypeId, start: &Start) -> Option<Self> {
@@ -147,7 +160,7 @@ impl Forest {
                         )
                     })
             }
-            Op::BufferAppend { operands, .. } => {
+            Op::BufferAppend { operands, .. } | Op::BufferPush { operands, .. } => {
                 let [buffer, _, _, value] = p.values(operands) else {
                     return false;
                 };
@@ -204,7 +217,7 @@ impl Forest {
     fn builds_member(p: &Program, op: Op) -> bool {
         match op {
             Op::Cell { fields, .. } => !p.values(fields).is_empty(),
-            Op::BufferAppend { .. } => true,
+            Op::BufferAppend { .. } | Op::BufferPush { .. } => true,
             _ => false,
         }
     }
@@ -293,6 +306,24 @@ enum State {
 
 fn program_call(p: &Program, function: FunctionId) -> bool {
     p.function(function).body().is_some()
+}
+
+fn fresh_accumulator(p: &Program, region: RegionId, buffer: TypeId, initial: &[ValueId]) -> bool {
+    let mut buffers = initial
+        .iter()
+        .filter(|&&value| p.class(value) == Class::Buffer(buffer));
+    let Some(first) = buffers.next() else {
+        return false;
+    };
+    buffers.next().is_none()
+        && p.walk(region).any(|(op, results)| {
+            results == [*first]
+                && match *op {
+                    Op::BufferEmpty { .. } => true,
+                    Op::Known(id) => p.known(id).leaves.is_empty(),
+                    _ => false,
+                }
+        })
 }
 
 fn element(p: &Program, body: RegionId, buffer: TypeId) -> Option<TypeId> {
