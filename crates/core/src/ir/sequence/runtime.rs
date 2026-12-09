@@ -134,7 +134,7 @@ impl Runtime {
         element: Element<'_>,
         past: ValueId,
     ) -> ValueId {
-        if self.compact() {
+        if element.header.queried() {
             let bytes = self.block_size(b, buffer);
             let stride = number(b, element.packed.size);
             let need = buffer_bytes(
@@ -227,7 +227,8 @@ impl Runtime {
             let variant = number(b, variant);
             b.store(Width::Word, fresh, header.field(VARIANT), variant);
         }
-        let capacity = if let Some(size) = self.size
+        let capacity = if header.queried()
+            && let Some(size) = self.size
             && placed == Placed::AtEnd
         {
             let bytes = b.call_one(size, &[fresh]);

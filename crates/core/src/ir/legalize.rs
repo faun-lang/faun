@@ -113,7 +113,7 @@ fn legalize_objects(
         report.objects(source, &cells, config);
     }
     let runtime = mapped_where_buffers(source, config);
-    let sweep = Sweeps::declare(&mut output, &cells);
+    let sweep = Sweeps::declare(&mut output, &cells, config);
     let library = natural::append(&mut output, runtime, needs, cells.size_word(), sweep.all)?;
     let start = sweep.cells.zip(sweep.buffers).map(|_| {
         let allocate = library.require(Helper::Allocate);
@@ -146,7 +146,7 @@ struct Sweeps {
 }
 
 impl Sweeps {
-    fn declare(output: &mut Program, plan: &CellPlan) -> Self {
+    fn declare(output: &mut Program, plan: &CellPlan, config: Config) -> Self {
         let cells = plan
             .run_sizes
             .as_ref()
@@ -157,7 +157,8 @@ impl Sweeps {
             BufferRequests::OneSize(bytes) => bytes < sequence::POOLED_BYTES,
             BufferRequests::Variable => true,
         };
-        let buffers = pooled.then(|| output.declare("buffer.sweep", &[], &[Class::Word]));
+        let buffers = (pooled && super::data_layout::grouped_buffers(config))
+            .then(|| output.declare("buffer.sweep", &[], &[Class::Word]));
         let all = match (cells, buffers) {
             (Some(cells), Some(buffers)) => {
                 let all = output.declare("nat.sweep", &[], &[Class::Word]);

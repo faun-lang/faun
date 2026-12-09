@@ -6,7 +6,7 @@ mod list;
 mod report;
 
 pub use list::ListForm;
-pub(super) use list::{CAPACITY, Header, element_at};
+pub(super) use list::{CAPACITY, Header, element_at, stored_buffer_capacity};
 mod switches;
 
 pub use report::Report;
@@ -57,7 +57,11 @@ pub(super) enum Storage {
 }
 
 pub(super) const fn grouped_buffers(config: Config) -> bool {
-    switches::GROUPED_BUFFERS
+    switches::GROUPED_BUFFERS && compact_buffers(config)
+}
+
+const fn compact_buffers(config: Config) -> bool {
+    switches::COMPACT_BUFFERS
         && config.word_bits >= 32
         && config.heap.is_requested()
         && config.size_classes
@@ -74,7 +78,7 @@ pub(super) enum BufferRequests {
 
 impl BufferRequests {
     fn of(source: &Program, packed: &[Packed], config: Config) -> Self {
-        if !grouped_buffers(config) {
+        if !compact_buffers(config) {
             return Self::None;
         }
         let constants: BTreeMap<_, _> = source
