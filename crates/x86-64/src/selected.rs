@@ -81,6 +81,7 @@ impl Machine for X86<'_> {
     const EXIT_REGISTER: &'static [Reg] = &EXIT_REGISTER;
     const GPRS: RegSet = GPRS;
     const SCALARS: RegSet = SCALARS;
+    const INDEX_DISPLACEMENT: bool = true;
 
     fn external(
         selector: &mut Selector<'_, Self>,
@@ -464,6 +465,71 @@ mod tests {
         let allocated = select_and_allocate(&program).unwrap();
         let code = crate::encode::encode(&allocated);
         assert!(!code.bytes.is_empty());
+    }
+
+    fn indexed_slot(field: i32) -> crate::machine::Allocated {
+        let (mut program, main) = Program::new("main");
+        let slot = program.declare("slot", &[Class::Address, Class::Word, Class::Word], &[]);
+        program.define(slot, |b, params| {
+            let [buffer, index, value] = params[..] else {
+                unreachable!("a slot has a buffer, an index and a value");
+            };
+            let stride = b.constant(Class::Word, 24);
+            let skipped = b.binary(Binary::Mul, index, stride);
+            let header = b.constant(Class::Word, 48);
+            let offset = b.binary(Binary::Add, header, skipped);
+            let base = b.convert(Class::Word, buffer);
+            let at = b.binary(Binary::Add, base, offset);
+            let at = b.convert(Class::Address, at);
+            for field in [0, 8, field] {
+                b.store(Width::Word, at, Offset::Bytes(field), value);
+            }
+            b.ret(&[]);
+        });
+        program.define(main, |b, _| {
+            let zero = b.constant(Class::Word, 0);
+            b.ret(&[zero]);
+        });
+        select_and_allocate(&program).unwrap()
+    }
+
+    #[test]
+    fn three_slot_stores_use_one_multiply_and_displacements() {
+        use crate::machine::Inst;
+        let code = indexed_slot(16);
+        assert!(code.instructions().windows(4).any(|window| matches!(
+            window,
+            [
+                Inst::MultiplyImmediate { immediate: 24, .. },
+                Inst::StoreIndexed {
+                    displacement: 48,
+                    ..
+                },
+                Inst::StoreIndexed {
+                    displacement: 56,
+                    ..
+                },
+                Inst::StoreIndexed {
+                    displacement: 64,
+                    ..
+                },
+            ]
+        )));
+    }
+
+    #[test]
+    fn keeps_slot_base_add_when_displacement_would_widen() {
+        use crate::machine::Inst;
+        let code = indexed_slot(96);
+        let displacements: Vec<i32> = code
+            .instructions()
+            .iter()
+            .filter_map(|inst| match *inst {
+                Inst::StoreIndexed { displacement, .. } => Some(displacement),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(displacements, [0, 8, 96]);
     }
 
     #[test]
