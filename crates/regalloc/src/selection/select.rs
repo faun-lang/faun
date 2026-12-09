@@ -37,6 +37,8 @@ pub trait Machine: Sized {
     const SCALARS: RegSet;
     /// Whether an indexed memory operand can also hold a byte displacement.
     const INDEX_DISPLACEMENT: bool = false;
+    /// Whether a base-only memory operand can also hold a byte displacement.
+    const BASE_DISPLACEMENT: bool = Self::INDEX_DISPLACEMENT;
     const SCALED_ADD: Option<Self::Extra> = None;
 
     /// Selects a call of the routine `name`, which the program does not
@@ -410,7 +412,7 @@ impl Indexed {
             let Some(&(mut left, mut right)) = read.sums.get(&sum).filter(|_| once(sum)) else {
                 continue;
             };
-            if M::INDEX_DISPLACEMENT
+            if M::BASE_DISPLACEMENT
                 && source.class(sum) == Class::Word
                 && let Some((base, displacement)) =
                     read.base_and_displacement([left, right], offsets, M::WORD_BITS)

@@ -279,7 +279,14 @@ fn projected_countdown_checks_another_extent() {
     assert_eq!(returned(&value, value.entry()), [0u8.into()]);
 }
 
-fn element_updates(write_next: bool) -> Program {
+#[derive(Clone, Copy)]
+enum Update {
+    SameSlot,
+    AdjacentSlot,
+    ReadsIndex,
+}
+
+fn element_updates(update: Update) -> Program {
     let (mut p, main) = Program::new("main");
     p.bind_layout(Layout { word_bits: 64 }).unwrap();
     let buffer = p.global(&[0; 120]);
@@ -301,18 +308,30 @@ fn element_updates(write_next: bool) -> Program {
             let address = element_address(b, base, index);
             let address = b.convert(Class::Address, address);
             let byte = b.load_as(Width::Byte, address, Offset::Bytes(24), Class::fixed(8));
-            let one = b.convert(Class::fixed(8), one);
-            let value = b.binary(Binary::Xor, byte, one);
-            let written = element_address(b, base, if write_next { next } else { index });
-            let header = b.constant(Class::Word, 24);
-            let written = b.binary(Binary::Add, written, header);
-            let written = b.convert(Class::Address, written);
-            b.store(Width::Byte, written, Offset::Bytes(0), value);
+            let mixed = match update {
+                Update::ReadsIndex => index,
+                _ => one,
+            };
+            let mixed = b.convert(Class::fixed(8), mixed);
+            let value = b.binary(Binary::Xor, byte, mixed);
+            let written = match update {
+                Update::AdjacentSlot => next,
+                _ => index,
+            };
+            write_element(b, base, written, value);
             b.continue_(&[next]);
         });
         b.ret(&result);
     });
     p
+}
+
+fn write_element(b: &mut Builder, base: ValueId, index: ValueId, value: ValueId) {
+    let written = element_address(b, base, index);
+    let header = b.constant(Class::Word, 24);
+    let written = b.binary(Binary::Add, written, header);
+    let written = b.convert(Class::Address, written);
+    b.store(Width::Byte, written, Offset::Bytes(0), value);
 }
 
 fn element_address(b: &mut Builder, base: ValueId, index: ValueId) -> ValueId {
@@ -321,20 +340,28 @@ fn element_address(b: &mut Builder, base: ValueId, index: ValueId) -> ValueId {
     b.binary(Binary::Add, base, scaled)
 }
 
+fn first_loop(program: &Program) -> super::RegionId {
+    let entry = program.function(program.entry()).body().unwrap();
+    program
+        .every(entry)
+        .find_map(|op| match *op {
+            Op::Loop { body, .. } => Some(body),
+            _ => None,
+        })
+        .unwrap()
+}
+
 #[test]
 fn carries_the_address_of_an_updated_slot() {
-    for (write_next, products) in [(false, 0), (true, 2)] {
-        let source = element_updates(write_next);
+    for (update, products) in [
+        (Update::SameSlot, 0),
+        (Update::AdjacentSlot, 2),
+        (Update::ReadsIndex, 2),
+    ] {
+        let source = element_updates(update);
         let value = counters(&source);
         validate(&value).unwrap();
-        let entry = value.function(value.entry()).body().unwrap();
-        let body = value
-            .every(entry)
-            .find_map(|op| match *op {
-                Op::Loop { body, .. } => Some(body),
-                _ => None,
-            })
-            .unwrap();
+        let body = first_loop(&value);
         let multiplications = value
             .every(body)
             .filter(|op| {

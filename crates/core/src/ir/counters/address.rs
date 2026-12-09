@@ -11,28 +11,26 @@ use crate::ir::{
 };
 
 pub(super) fn carry(source: &Program) -> Option<Program> {
+    let mut candidates = source
+        .ops
+        .iter()
+        .filter_map(|op| candidate(source, *op))
+        .peekable();
+    candidates.peek()?;
     let definitions = definitions(source);
     let uses = source.use_counts();
     let mut cursors = Map::default();
-    for function in source.functions() {
-        let Some(body) = function.body() else {
-            continue;
+    for (initial, body) in candidates {
+        let reading = Reading {
+            source,
+            definitions: &definitions,
+            uses: &uses,
+            body,
+            initial: source.values(initial),
+            rounds: continues(source, body),
         };
-        for op in source.every(body) {
-            let Op::Loop { initial, body } = *op else {
-                continue;
-            };
-            let reading = Reading {
-                source,
-                definitions: &definitions,
-                uses: &uses,
-                body,
-                initial: source.values(initial),
-                rounds: continues(source, body),
-            };
-            if let Some(cursor) = LoopRead::of(&reading).cursor() {
-                cursors.insert(body, cursor);
-            }
+        if let Some(cursor) = LoopRead::of(&reading).cursor() {
+            cursors.insert(body, cursor);
         }
     }
     (!cursors.is_empty()).then(|| {
@@ -44,6 +42,20 @@ pub(super) fn carry(source: &Program) -> Option<Program> {
             },
         )
     })
+}
+
+fn candidate(source: &Program, op: Op) -> Option<(Range, RegionId)> {
+    let Op::Loop { initial, body } = op else {
+        return None;
+    };
+    let params = source.values(source.region(body).params);
+    let counted = || {
+        source.walk(body).any(|(op, _)| {
+            matches!(op, Op::Compare { relation: Relation::Equal, left, right }
+                if params.contains(left) || params.contains(right))
+        })
+    };
+    (!params.is_empty() && params.len() <= 4 && counted()).then_some((initial, body))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -60,10 +72,10 @@ impl Base {
         }
     }
 
-    fn invariant(&self, rebuild: &Rebuild<'_>, b: &mut Builder) -> ValueId {
+    fn invariant(&self, b: &mut Builder, entry: impl Fn(ValueId) -> ValueId) -> ValueId {
         let mut address = b.constant(Class::Word, 0);
         for &(value, times) in &self.terms {
-            let value = scale(b, rebuild.value(value), times);
+            let value = scale(b, entry(value), times);
             address = if b.known_number(address) == Some(0) {
                 value
             } else {
@@ -108,6 +120,10 @@ struct Slot {
 }
 
 impl Slots {
+    fn len(&self) -> usize {
+        self.loads.len() + self.stores.len()
+    }
+
     fn shares_slot(&self) -> bool {
         self.stores.values().any(|stored| {
             self.loads
@@ -146,7 +162,7 @@ struct Cursor {
     base: Base,
     slots: Slots,
     dead: Set<ValueId>,
-    end: Option<End>,
+    end: End,
 }
 
 struct End {
@@ -160,6 +176,8 @@ struct LoopRead<'a> {
     loads: Vec<Access>,
     stores: Vec<Access>,
     tests: Vec<(ValueId, ValueId, ValueId)>,
+    invariant: Set<ValueId>,
+    has_call: bool,
 }
 
 impl<'a> LoopRead<'a> {
@@ -175,39 +193,63 @@ impl<'a> LoopRead<'a> {
             loads: Vec::new(),
             stores: Vec::new(),
             tests: Vec::new(),
+            invariant: Self::invariant(reading),
+            has_call: false,
         };
         let mut regions = vec![reading.body];
         while let Some(region) = regions.pop() {
             for (op, results) in source.walk(region) {
-                found.local.extend(results);
-                match *op {
-                    Op::If {
-                        then_region,
-                        else_region,
-                        ..
-                    } => regions.extend([then_region, else_region]),
-                    Op::Load {
-                        address, offset, ..
-                    } => found.loads.push(Access { address, offset }),
-                    Op::Store {
-                        address, offset, ..
-                    } => found.stores.push(Access { address, offset }),
-                    Op::Compare {
-                        relation: Relation::Equal,
-                        left,
-                        right,
-                    } => {
-                        found.tests.push((results[0], left, right));
-                    }
-                    _ => {}
-                }
+                found.note(*op, results, region == reading.body, &mut regions);
             }
         }
         found
     }
 
+    fn note(&mut self, op: Op, results: &[ValueId], header: bool, regions: &mut Vec<RegionId>) {
+        self.local.extend(results);
+        match op {
+            Op::If {
+                then_region,
+                else_region,
+                ..
+            } => regions.extend([then_region, else_region]),
+            Op::Load {
+                address, offset, ..
+            } => self.loads.push(Access { address, offset }),
+            Op::Store {
+                address, offset, ..
+            } => self.stores.push(Access { address, offset }),
+            Op::Compare {
+                relation: Relation::Equal,
+                left,
+                right,
+            } if header => {
+                self.tests.push((results[0], left, right));
+            }
+            Op::Call { .. } | Op::Loop { .. } => self.has_call = true,
+            _ => {}
+        }
+    }
+
+    fn invariant(reading: &Reading<'_>) -> Set<ValueId> {
+        reading
+            .source
+            .values(reading.source.region(reading.body).params)
+            .iter()
+            .copied()
+            .enumerate()
+            .filter_map(|(at, param)| {
+                reading
+                    .rounds
+                    .iter()
+                    .all(|round| round[at] == param)
+                    .then_some(param)
+            })
+            .collect()
+    }
+
     fn cursor(&self) -> Option<Cursor> {
-        if self.loads.is_empty() || self.stores.is_empty() {
+        if self.has_call || self.loads.is_empty() || self.stores.is_empty() {
             return None;
         }
         let params = self
@@ -218,27 +260,16 @@ impl<'a> LoopRead<'a> {
             if self.reading.stepped(at, Binary::Add) != Some(1) {
                 return None;
             }
-            let mut slots = Map::<Base, Slots>::default();
-            self.group(index, &mut slots);
-            let (base, slots) = slots
-                .into_iter()
-                .filter(|(base, slots)| !base.terms.is_empty() && slots.shares_slot())
-                .max_by(|(base, slots), (other, other_slots)| {
-                    (
-                        slots.loads.len() + slots.stores.len(),
-                        base.stride,
-                        &base.terms,
-                    )
-                        .cmp(&(
-                            other_slots.loads.len() + other_slots.stores.len(),
-                            other.stride,
-                            &other.terms,
-                        ))
-                })?;
-            let (dead, end) = self.replaced(at, index, &base, &slots);
-            if end.is_none() && base.terms.len() == 1 && base.stride <= 8 {
+            let (base, slots) = self.shared_slots(index)?;
+            // Replacing all loop state leaves a single recurrence.
+            if !params.iter().all(|&param| {
+                param == index
+                    || self.invariant.contains(&param)
+                        && base.terms.iter().any(|&(term, _)| term == param)
+            }) {
                 return None;
             }
+            let (dead, end) = self.replaced(at, index, &base, &slots)?;
             Some(Cursor {
                 at,
                 base,
@@ -247,6 +278,21 @@ impl<'a> LoopRead<'a> {
                 end,
             })
         })
+    }
+
+    fn shared_slots(&self, index: ValueId) -> Option<(Base, Slots)> {
+        let mut groups = Map::default();
+        self.group(index, &mut groups);
+        groups
+            .into_iter()
+            .filter(|(base, slots)| !base.terms.is_empty() && slots.shares_slot())
+            .max_by(|(base, slots), (other, more)| {
+                (slots.len(), base.stride, &base.terms).cmp(&(
+                    more.len(),
+                    other.stride,
+                    &other.terms,
+                ))
+            })
     }
 
     fn group(&self, index: ValueId, slots: &mut Map<Base, Slots>) {
@@ -305,7 +351,7 @@ impl<'a> LoopRead<'a> {
             return true;
         }
         let class = self.reading.source.class(value);
-        if !self.local.contains(&value) {
+        if !self.local.contains(&value) || self.invariant.contains(&value) {
             if !matches!(class, Class::Address)
                 && !class.fits(Class::Word, self.reading.source.word())
             {
@@ -385,7 +431,7 @@ impl<'a> LoopRead<'a> {
         index: ValueId,
         base: &Base,
         slots: &Slots,
-    ) -> (Set<ValueId>, Option<End>) {
+    ) -> Option<(Set<ValueId>, End)> {
         let mut reads = Map::<ValueId, usize>::default();
         let mut dead = Set::default();
         for (accesses, group) in [(&self.loads, &slots.loads), (&self.stores, &slots.stores)] {
@@ -401,16 +447,15 @@ impl<'a> LoopRead<'a> {
             .iter()
             .any(|round| self.reading.uses[round[at].index()] != 1)
         {
-            return (dead, None);
+            return None;
         }
         let all = reads.get(&index).copied().unwrap_or(0) + self.reading.rounds.len() + 1;
-        let end = (all == self.reading.uses[index.index()])
-            .then(|| self.end(index, base))
-            .flatten();
-        if end.is_some() {
-            dead.extend(self.reading.rounds.iter().map(|round| round[at]));
+        if all != self.reading.uses[index.index()] {
+            return None;
         }
-        (dead, end)
+        let end = self.end(index, base)?;
+        dead.extend(self.reading.rounds.iter().map(|round| round[at]));
+        Some((dead, end))
     }
 
     fn forget(&self, value: ValueId, reads: &mut Map<ValueId, usize>, dead: &mut Set<ValueId>) {
@@ -449,7 +494,12 @@ impl<'a> LoopRead<'a> {
                 _ => None,
             }
         })?;
-        (fits(index) && fits(limit) && !self.local.contains(&limit)).then_some(End { test, limit })
+        // An end address replaces the old limit's register.
+        (fits(index)
+            && fits(limit)
+            && !self.local.contains(&limit)
+            && self.reading.uses[limit.index()] == 1)
+            .then_some(End { test, limit })
     }
 }
 
@@ -461,7 +511,7 @@ struct Carry {
 struct Open {
     body: RegionId,
     address: ValueId,
-    end: Option<ValueId>,
+    end: ValueId,
     step: ValueId,
     addresses: Map<u64, ValueId>,
 }
@@ -480,10 +530,8 @@ impl Pass for Carry {
             {
                 return true;
             }
-            if let Some(end) = open.end
-                && cursor.end.as_ref().is_some_and(|old| results == [old.test])
-            {
-                let test = b.compare(Relation::Equal, open.address, end);
+            if results == [cursor.end.test] {
+                let test = b.compare(Relation::Equal, open.address, open.end);
                 rebuild.stands_for(results[0], test);
                 return true;
             }
@@ -494,24 +542,15 @@ impl Pass for Carry {
         false
     }
 
-    fn exit(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, terminator: Terminator) -> bool {
+    fn exit(&mut self, _: &Rebuild<'_>, b: &mut Builder, terminator: Terminator) -> bool {
         let Some(Some(open)) = self.open.last() else {
             return false;
         };
         if terminator.exit != Exit::Continue {
             return false;
         }
-        let cursor = &self.cursors[&open.body];
-        let mut next: Vec<_> = rebuild
-            .source()
-            .values(terminator.values)
-            .iter()
-            .enumerate()
-            .filter(|&(at, _)| cursor.end.is_none() || at != cursor.at)
-            .map(|(_, &value)| rebuild.value(value))
-            .collect();
-        next.push(b.binary(Binary::Add, open.address, open.step));
-        b.continue_(&next);
+        let next = b.binary(Binary::Add, open.address, open.step);
+        b.continue_(&[next]);
         true
     }
 }
@@ -531,21 +570,24 @@ impl Carry {
             self.open.pop();
             return;
         };
-        let mut before = started(rebuild, b, initial, body);
-        let base = cursor.base.invariant(rebuild, b);
+        let before = started(rebuild, b, initial, body);
+        let original = rebuild
+            .source()
+            .values(rebuild.source().region(body).params);
+        let entry = |value| {
+            original
+                .iter()
+                .position(|&param| param == value)
+                .map_or_else(|| rebuild.value(value), |at| before[at])
+        };
+        let base = cursor.base.invariant(b, entry);
         let address = cursor.base.address(b, base, before[cursor.at]);
         let end = cursor
-            .end
-            .as_ref()
-            .map(|end| cursor.base.address(b, base, rebuild.value(end.limit)));
+            .base
+            .address(b, base, rebuild.value(cursor.end.limit));
         let step = b.constant(Class::Word, cursor.base.stride);
-        let replaced = end.map(|_| cursor.at);
-        if let Some(at) = replaced {
-            before.remove(at);
-        }
-        before.push(address);
-        let fresh = b.loop_(&before, &rebuild.classes(results), |b, params| {
-            let (&address, params) = params.split_last().expect("a cursor");
+        let fresh = b.loop_(&[address], &rebuild.classes(results), |b, params| {
+            let address = params[0];
             let addresses = self.cursors[&body].slots.addresses(b, address);
             self.open.push(Some(Open {
                 body,
@@ -554,11 +596,7 @@ impl Carry {
                 step,
                 addresses,
             }));
-            let mut mapped = params.to_vec();
-            if let Some(at) = replaced {
-                mapped.insert(at, address);
-            }
-            rebuild.region(b, body, &mapped, self);
+            rebuild.region(b, body, &before, self);
             self.open.pop();
         });
         for (&was, now) in results.iter().zip(fresh) {

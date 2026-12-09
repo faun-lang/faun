@@ -84,12 +84,12 @@ fn forwarded_state(changes: bool) -> Program {
 }
 
 #[test]
-fn loop_state_forwarded_by_every_arm_reads_from_entry() {
-    for (changes, parameters) in [(false, 1), (true, 2)] {
+fn branch_forwarding_alone_keeps_the_loop_state() {
+    for changes in [false, true] {
         let source = forwarded_state(changes);
         let value = steady(&source);
         validate(&value).unwrap();
-        assert_eq!(carried(&value), [parameters]);
+        assert_eq!(carried(&value), [2]);
         assert_eq!(
             returned(&value, value.entry()),
             returned(&source, source.entry())

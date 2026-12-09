@@ -165,13 +165,8 @@ impl Paired {
 /// Every value's defining instruction, where an instruction defines it.
 fn definitions(source: &Program) -> Vec<Option<Op>> {
     let mut found = vec![None; source.values_count()];
-    let ops = source
-        .functions()
-        .iter()
-        .filter_map(super::Function::body)
-        .flat_map(|body| source.walk_within(body));
-    for (op, results) in ops {
-        for &result in results {
+    for (op, &results) in source.ops.iter().zip(&source.results) {
+        for &result in source.values(results) {
             found[result.index()] = Some(*op);
         }
     }
