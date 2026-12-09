@@ -280,9 +280,10 @@ checked.
 
 ## Startup values and standard streams
 
-The arguments, `exit!`, the three standard streams, printing and the
-runners are built on every target with an operating system and on sim65.
-The environment, buffering, terminals and the exit split are not built.
+The arguments, `exit!`, the three standard streams, printing, the runners
+and a reader of lines are built on every target with an operating system
+and on sim65. The environment, buffering, terminals and the exit split are
+not built.
 
 - **A startup value is read from `Host` as a field is.** The target
   produces one only if the program reads it, so an extra one costs nothing.
@@ -349,6 +350,27 @@ The cost is that a program that discards its write results keeps running
 after its reader is gone, until its loop ends. A warning for a discarded
 write `Result` would catch it.
 
+### Why is a reader a value?
+
+A reader holds a stream, the bytes read from it and not yet returned, and
+whether it has ended. Each read returns the reader to read on from, so the
+program passes it along as it passes any state. Nothing is buffered in the
+host and nothing is global, and taking three lines asks for as many reads
+as those lines need, usually one.
+
+A line's end is searched for in the bytes not yet returned, and a chunk of
+64 KiB is read onto them only where none is there. So each byte is searched
+once, a line is a view of the chunk it lies in, and only a line a read cut
+in two is copied, once, when the next chunk is read onto it. `lines!` is
+built on it: on 100 MB of text it holds the chunks and the lines, and reads
+nothing twice.
+
+An older reader still holds what it held. Reading it again returns those
+bytes again, and then what follows in the stream, which the system's
+position has moved past. A reader of a file is a resource by containment,
+so the compiler rejects that. Standard input is not a resource, so a
+reader of it is not one either.
+
 ### Why does the host not buffer?
 
 Each write is one `write` syscall, one `fd_write` or one `WriteFile`.
@@ -398,9 +420,15 @@ it in place; otherwise it grows first, as a push does. A fresh chunk is a
 read onto `[]`. The reverse costs a copy of every byte: reading whole input
 in fresh chunks joins each onto the growing list.
 
-A file's size is a hint, never the end. A file can change while it is
-read, and one the system makes as it is read, such as under `/proc`, says
-zero.
+So reading to the end copies each byte out of the system once, and again
+only where the room runs out and grows. A file's size makes the room once:
+the first read asks for all of it and one byte more, which finds the end
+without growing. On 100 MB from a file that is one allocation of the input's
+size, an `fstat` and two reads, where chunks joined onto a growing list held
+290 MiB and made 1,600 reads. The size is a hint, never the end. A file can
+change while it is read, and one the system makes as it is read, such as
+under `/proc`, says zero, so the read goes on until the system says the
+end.
 
 A failed read returns the list unchanged beside the error. A read loop that
 meets an error keeps what it read.
