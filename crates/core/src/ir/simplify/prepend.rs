@@ -64,10 +64,11 @@ pub(super) struct Singletons {
 impl Singletons {
     pub(super) fn of(source: &Program, wrote: &Wrote, uses: &[usize]) -> Self {
         let mut singletons = Self::default();
-        if source
-            .ops
-            .iter()
-            .any(|op| matches!(op, Op::BufferExtend { .. }))
+        if source.word().bits() >= 32
+            && source
+                .ops
+                .iter()
+                .any(|op| matches!(op, Op::BufferExtend { .. }))
         {
             for region in source.regions.ids() {
                 singletons.region(source, wrote, uses, region);

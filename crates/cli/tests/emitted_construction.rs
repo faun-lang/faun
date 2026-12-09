@@ -111,6 +111,14 @@ fn bounded_decimals_are_written_in_the_join() {
 }
 
 #[test]
+fn decimal_joins_on_the_6502_keep_their_existing_formatter() {
+    let emitted = Emitted::of_target(Stage::Claims, "mos6502-sim65", DECIMAL);
+    let main = emitted.function("main!");
+    assert!(main.count("call nat_decimal_onto(") > 0);
+    assert!(main.count("call List.all(") > 0);
+}
+
+#[test]
 fn unbounded_decimal_uses_the_original_formatter() {
     let source = DECIMAL.replace("input % 1000", "input");
     let emitted = Emitted::of(Stage::Target, &source);

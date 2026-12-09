@@ -6,6 +6,9 @@ use super::{Fact, Lowering};
 
 impl Lowering<'_> {
     pub(super) fn ascii_built(&self, expr: ExprId, statics: &[Option<Fact>]) -> bool {
+        if self.word_bytes < 4 {
+            return false;
+        }
         let Expr::Call(function, args) = self.barb.expr(expr) else {
             return false;
         };

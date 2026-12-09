@@ -46,7 +46,8 @@ impl Lowering<'_> {
         };
         let owner = self.barb.ctor(first.ctor).owner;
         let scrutinee = scrutinee.expect("a tested value is carried");
-        if let Some(tag) = self.known_tag(b, scrutinee, owner)
+        if self.word_bytes >= 4
+            && let Some(tag) = self.known_tag(b, scrutinee, owner)
             && let Some(arm) = self
                 .barb
                 .arms(all_arms)
