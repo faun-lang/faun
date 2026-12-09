@@ -64,10 +64,43 @@ pub struct Program {
     pub(super) names: Vec<u8>,
     pub(super) symbols: Pool<Symbol, Range>,
     spelled: Derived<HashMap<Box<str>, Symbol>>,
+    source_sites: Derived<SourceSites>,
     pub(super) entry: Option<FnId>,
     /// Equivalent body rewrites preserve recognition results.
     recognised: Derived<Recognised>,
     floats_walked: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+struct SourceSites {
+    files: Vec<Box<str>>,
+    definitions: HashMap<Symbol, Line>,
+    expressions: HashMap<(Symbol, SourceTerm), Option<Line>>,
+}
+
+impl SourceSites {
+    fn file(&mut self, name: &str) -> usize {
+        if let Some(at) = self.files.iter().position(|file| &**file == name) {
+            at
+        } else {
+            let at = self.files.len();
+            self.files.push(name.into());
+            at
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Line {
+    file: usize,
+    number: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum SourceTerm {
+    Constructor(CtorId),
+    Call(Symbol),
+    Constant(ConstId),
 }
 
 /// Cached results do not affect program equality.
@@ -163,6 +196,75 @@ impl Program {
     #[must_use]
     pub fn ctor(&self, id: CtorId) -> &Ctor {
         &self.ctors[id]
+    }
+
+    /// Save the source location of a definition for reports.
+    pub fn note_definition(&mut self, id: FnId, file: &str, number: usize) {
+        let name = self.function(id).name;
+        let file = self.source_sites.0.file(file);
+        self.source_sites
+            .0
+            .definitions
+            .insert(name, Line { file, number });
+    }
+
+    pub(super) fn note_expression(&mut self, id: FnId, expr: ExprId, file: &str, number: usize) {
+        let name = self.function(id).name;
+        let Some(term) = self.source_term(expr) else {
+            return;
+        };
+        let file = self.source_sites.0.file(file);
+        let location = Some(Line { file, number });
+        self.source_sites
+            .0
+            .expressions
+            .entry((name, term))
+            .and_modify(|found| {
+                if *found != location {
+                    *found = None;
+                }
+            })
+            .or_insert(location);
+    }
+
+    fn source_term(&self, expr: ExprId) -> Option<SourceTerm> {
+        match self.expr(expr) {
+            Expr::Con(ctor, _) => Some(SourceTerm::Constructor(ctor)),
+            Expr::Call(id, _) => {
+                let callee = self.function(id);
+                let original = callee
+                    .variant
+                    .as_ref()
+                    .map_or(callee.name, |variant| variant.original);
+                Some(SourceTerm::Call(original))
+            }
+            Expr::Static(id) => Some(SourceTerm::Constant(id)),
+            Expr::Atom(_) | Expr::Match(..) => None,
+        }
+    }
+
+    /// The only source site in the function for this constructor, call or
+    /// literal. These keys survive term pool rebuilding. A generated
+    /// expression can share the same key as its source counterpart.
+    #[must_use]
+    pub fn expression_location(&self, id: FnId, expr: ExprId) -> Option<(&str, usize)> {
+        let function = self.function(id);
+        let source = &self.source_sites.0;
+        let term = self.source_term(expr)?;
+        let find = |name| source.expressions.get(&(name, term)).copied().flatten();
+        let found = find(function.name).or_else(|| find(function.variant.as_ref()?.original))?;
+        Some((&source.files[found.file], found.number))
+    }
+
+    /// A function's definition site where source locations were requested.
+    #[must_use]
+    pub fn source_location(&self, id: FnId) -> Option<(&str, usize)> {
+        let function = self.function(id);
+        let definitions = &self.source_sites.0.definitions;
+        let found = definitions
+            .get(&function.name)
+            .or_else(|| definitions.get(&function.variant.as_ref()?.original))?;
+        Some((&*self.source_sites.0.files[found.file], found.number))
     }
 
     #[must_use]

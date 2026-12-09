@@ -43,6 +43,16 @@ impl Builder<'_> {
         builder.scope(arity, build)
     }
 
+    /// Save an optional source location for the expression just emitted.
+    pub fn note_expression(&mut self, function: FnId, value: Atom, file: &str, line: usize) {
+        if self.level.checked_sub(1).map(Local) == Some(value.0)
+            && let Some(&expression) = self.pending.last()
+        {
+            self.program
+                .note_expression(function, expression, file, line);
+        }
+    }
+
     /// A saturated constructor application.
     pub fn con(&mut self, ctor: CtorId, args: &[Atom]) -> Atom {
         let args = self.program.terms.store_atoms(args.iter().copied());

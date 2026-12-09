@@ -148,7 +148,7 @@ impl Lowering<'_> {
             (arms[1], arms[0])
         };
         let join = self.join(result);
-        let len = scrutinee.values()[2];
+        let len = b.list_length(scrutinee.values());
         let zero = b.constant(Class::Word, 0);
         let is_empty = b.compare(Relation::Equal, len, zero);
         let results = b.if_(
@@ -281,9 +281,11 @@ impl Lowering<'_> {
         let barb::TypeShape::Sequence { recursive, .. } = barb::type_shape(self.barb, owner) else {
             unreachable!("a sequence's constructor belongs to a sequence");
         };
-        let &[buffer, first, len] = scrutinee.values() else {
-            unreachable!("sequence representation must be a buffer, start offset and length");
-        };
+        let crate::ir::BufferSlice {
+            buffer,
+            start: first,
+            len,
+        } = b.list_slice(scrutinee.values());
         for (at, carried) in self.fields_carried(ctor).enumerate() {
             let field = carried.map(|carried| {
                 if at == recursive {
@@ -293,7 +295,8 @@ impl Lowering<'_> {
                     // says it can be: the host's count of its arguments
                     // says more.
                     let shorter = b.binary_at(Class::Word, Binary::Sub, len, one);
-                    return LoweredValue::of(carried, &[buffer, later, shorter]);
+                    let fields = b.list_form(buffer).pack(buffer, later, shorter);
+                    return LoweredValue::of(carried, &fields);
                 }
                 let shape = self.element_shape(b, ctor, at);
                 let values: Vec<_> = (0u32..)

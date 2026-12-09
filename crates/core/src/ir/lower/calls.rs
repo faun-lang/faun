@@ -384,23 +384,23 @@ impl Lowering<'_> {
             .expect("a prepended sequence is carried")
             .leaves();
         let lowered = |atom: barb::Atom| {
-            let values = locals[atom.0.index()]
+            locals[atom.0.index()]
                 .as_ref()
                 .expect("a prepended sequence is carried")
-                .values();
-            BufferSlice::new(values[0], values[1], values[2])
+                .values()
         };
-        let (from, onto) = (lowered(from), lowered(onto));
+        let (from, onto) = (b.list_slice(lowered(from)), b.list_slice(lowered(onto)));
         let [buffer, first] = if order == PrependOrder::Reverse {
             b.buffer_prepend(onto, from, shape)
         } else {
             b.buffer_extend(from, onto, shape)
         };
         let len = b.binary_at(Class::Word, Binary::Add, onto.len, from.len);
-        LoweredValue::Flat {
+        LoweredValue::list(
             leaves,
-            values: [buffer, first, len].as_slice().into(),
-        }
+            b.list_form(buffer),
+            BufferSlice::new(buffer, first, len),
+        )
     }
 
     /// A sequence without as many of its first elements as a count says:
@@ -418,8 +418,12 @@ impl Lowering<'_> {
         let sequence = locals[sequence.0.index()]
             .as_ref()
             .expect("a dropped sequence is carried");
-        let (leaves, values) = (sequence.leaves(), sequence.values());
-        let (buffer, first, len) = (values[0], values[1], values[2]);
+        let leaves = sequence.leaves();
+        let BufferSlice {
+            buffer,
+            start: first,
+            len,
+        } = b.list_slice(sequence.values());
         let count = Self::scalar(locals, count);
         if b.class(count).fits(Class::Word, b.word()) {
             let rest = b.binary_at(Class::Word, Binary::Monus, len, count);
@@ -428,18 +432,20 @@ impl Lowering<'_> {
                 DroppedStart::Unread => count,
             };
             let later = b.binary(Binary::Add, first, skipped);
-            return LoweredValue::Flat {
+            return LoweredValue::list(
                 leaves,
-                values: [buffer, later, rest].as_slice().into(),
-            };
+                b.list_form(buffer),
+                BufferSlice::new(buffer, later, rest),
+            );
         }
         let skipped = Self::skipped(b, count, len, None);
         let later = b.binary(Binary::Add, first, skipped);
         let rest = b.binary_at(Class::Word, Binary::Sub, len, skipped);
-        LoweredValue::Flat {
+        LoweredValue::list(
             leaves,
-            values: [buffer, later, rest].as_slice().into(),
-        }
+            b.list_form(buffer),
+            BufferSlice::new(buffer, later, rest),
+        )
     }
 
     /// A sequence's first elements: the same buffer from the same start,
@@ -456,13 +462,18 @@ impl Lowering<'_> {
         let sequence = locals[sequence.0.index()]
             .as_ref()
             .expect("a taken sequence is carried");
-        let (leaves, values) = (sequence.leaves(), sequence.values());
-        let (buffer, first, len) = (values[0], values[1], values[2]);
+        let leaves = sequence.leaves();
+        let BufferSlice {
+            buffer,
+            start: first,
+            len,
+        } = b.list_slice(sequence.values());
         let kept = Self::skipped(b, Self::scalar(locals, count), len, None);
-        LoweredValue::Flat {
+        LoweredValue::list(
             leaves,
-            values: [buffer, first, kept].as_slice().into(),
-        }
+            b.list_form(buffer),
+            BufferSlice::new(buffer, first, kept),
+        )
     }
 
     /// A sequence followed by one more element: written after its last,
@@ -489,9 +500,11 @@ impl Lowering<'_> {
             .as_ref()
             .expect("an appended sequence is carried");
         let leaves = sequence.leaves();
-        let &[buffer, first, len] = sequence.values() else {
-            unreachable!("sequence representation must be a buffer, start offset and length");
-        };
+        let BufferSlice {
+            buffer,
+            start: first,
+            len,
+        } = b.list_slice(sequence.values());
         let element = usize::from(recursive == 0);
         let fields = self.element_leaves(b, push, element, value, locals);
         let shape = self.element_shape(b, push, element);
@@ -499,10 +512,11 @@ impl Lowering<'_> {
             b.buffer_append(BufferSlice::new(buffer, first, len), shape, &fields);
         let one = b.constant(Class::Word, 1);
         let longer = b.binary_at(Class::Word, Binary::Add, len, one);
-        LoweredValue::Flat {
+        LoweredValue::list(
             leaves,
-            values: [written, start, longer].as_slice().into(),
-        }
+            b.list_form(written),
+            BufferSlice::new(written, start, longer),
+        )
     }
 
     /// A sequence with the element a count reaches replaced by a value: the
@@ -522,32 +536,45 @@ impl Lowering<'_> {
             .as_ref()
             .expect("a replaced sequence is carried");
         let leaves = sequence.leaves();
-        let &[buffer, first, len] = sequence.values() else {
-            unreachable!("sequence representation must be a buffer, start offset and length");
-        };
+        let BufferSlice {
+            buffer,
+            start: first,
+            len,
+        } = b.list_slice(sequence.values());
         let element = usize::from(recursive == 0);
         let fields = self.element_leaves(b, push, element, value, locals);
         let shape = self.element_shape(b, push, element);
         let index = Self::skipped(b, Self::scalar(locals, count), len, None);
         let sequence = BufferSlice::new(buffer, first, len);
-        let written = if below(b, index, len) {
-            b.buffer_replace(sequence, index, shape, &fields).to_vec()
+        let written = Self::replace_in_range(b, sequence, index, shape, &fields);
+        LoweredValue::list(
+            leaves,
+            b.list_form(written[0]),
+            BufferSlice::new(written[0], written[1], len),
+        )
+    }
+
+    fn replace_in_range(
+        b: &mut Builder,
+        sequence: BufferSlice,
+        index: ValueId,
+        shape: super::ShapeId,
+        fields: &[ValueId],
+    ) -> Vec<ValueId> {
+        if below(b, index, sequence.len) {
+            b.buffer_replace(sequence, index, shape, fields).to_vec()
         } else {
-            let within = b.compare(Relation::Less, index, len);
-            let classes = [b.class(buffer), Class::Word];
+            let within = b.compare(Relation::Less, index, sequence.len);
+            let classes = [b.class(sequence.buffer), Class::Word];
             b.if_(
                 within,
                 &classes,
                 |b| {
-                    let written = b.buffer_replace(sequence, index, shape, &fields);
+                    let written = b.buffer_replace(sequence, index, shape, fields);
                     b.yield_(&written);
                 },
-                |b| b.yield_(&[buffer, first]),
+                |b| b.yield_(&[sequence.buffer, sequence.start]),
             )
-        };
-        LoweredValue::Flat {
-            leaves,
-            values: [written[0], written[1], len].as_slice().into(),
         }
     }
 
@@ -628,7 +655,7 @@ impl Lowering<'_> {
                 .as_ref()
                 .expect("a counted sequence is carried")
                 .values();
-            b.list_form(values[0]).length(values)
+            b.list_length(values)
         };
         // A length is held in a word, which is what the tier above was told
         // a length can be; only a class with no greatest number needs it

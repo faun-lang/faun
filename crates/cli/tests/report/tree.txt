@@ -1,37 +1,24 @@
 Target x86_64-linux
-Value layouts
-Nat: scalar; tag: see numeric class; niches: none offered
-  because scalar width follows the value's bounds
-Tree: cell, 8 bytes; tag: see cell storage; niches: none offered
-  because aggregate uses an indirect representation
-  skipped by-value sum: a field refers back to the type
-U8: scalar; tag: see numeric class; niches: none offered
-  because scalar width follows the value's bounds
+Types
+Nat: scalar
+  Why: scalar width follows the value's bounds
+Tree: cell, 8 bytes. region constructor 0 holds 0 bytes. Tag: null or node
+  Why: aggregate uses an indirect representation
+  Skipped by-value sum: a field refers back to the type
+    Why: empty case is null and the root owns the region
+  region constructor 1 holds 16 bytes. Tag: null or node
+    Why: empty case is null and the root owns the region
+U8: scalar
+  Why: scalar width follows the value's bounds
 
-Object storage
-Tree: cell, 8 bytes; niches: none offered
-  region constructor 0: 0 bytes payload, 0 bytes header; tag: null or node
-    header: none
-    leaves: []
-    because empty case is null and the root owns the region
-  region constructor 1: 16 bytes payload, 0 bytes header; tag: null or node
-    header: none
-    leaves: [cell at byte 0 (load 8 bytes, shift 0), cell at byte 8 (load 8 bytes, shift 0)]
-    because empty case is null and the root owns the region
-
-Function contracts
-start main!
-  result 1: word; entry ABI
+Functions
+main!
+  result 1: word (copied at program entry)
 tree
-  parameter v0: 0..18446744073709551615; register
-  result 1: Tree; register, owned
+  parameter v0: word (copied in registers)
+  result 1: Tree (owned in registers)
 size
-  parameter v0: Tree; register, borrowed
-  result 1: natural; register, owned
-argument_count
-  result 1: 0..18446744073709551615; provider ABI
-exit!
-  parameter v0: word; provider ABI
-  never returns
+  parameter v0: Tree (borrowed in registers)
+  result 1: natural (owned in registers)
 
-Barb variants
+Specialized functions

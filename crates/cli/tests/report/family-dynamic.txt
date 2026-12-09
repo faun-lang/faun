@@ -1,0 +1,10 @@
+Stored list families
+Family 1
+  Places: Words.Full field 1
+  Stored length: at most 140737488355327
+  May grow: family-dynamic.fn:4, definition of word
+  Unique: eligible
+  Slices of one source: skipped — the slices do not have one outer list to hold their source (family-dynamic.fn:9, source expression in words)
+  Bounded: skipped — the length bound exceeds 254 elements (family-dynamic.fn:9, source expression in words)
+  Fixed: skipped — stored lengths are not always equal (family-dynamic.fn:9, source expression in words)
+  Interned: skipped — a stored value is not a known constant (family-dynamic.fn:4, definition of word)

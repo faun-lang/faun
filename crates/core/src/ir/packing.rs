@@ -124,6 +124,14 @@ pub(super) struct Packed {
 }
 
 impl Packed {
+    pub(super) fn write(&self, b: &mut Builder, object: ValueId, at: u64, values: &[ValueId]) {
+        for unit in &self.units {
+            let offset = i32::try_from(at + unit.offset).expect("checked object layout");
+            let value = unit.value(b, values);
+            b.store(unit.width, object, super::Offset::Bytes(offset), value);
+        }
+    }
+
     /// Use bit packing only when it produces a smaller layout.
     pub(super) fn of(classes: &[Class], word_bits: u16) -> Self {
         Self::choose(classes, word_bits).0

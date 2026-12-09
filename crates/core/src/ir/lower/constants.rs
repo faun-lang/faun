@@ -268,14 +268,16 @@ impl Lowering<'_> {
                 count: 0,
                 leaves: KnownLeaves::new(Vec::new()),
             });
-            return Some(Rc::new(Formed::Leaves(Rc::from(vec![
+            let form = b.buffer_form(self.buffer(owner));
+            let empty = form.pack(
                 KnownLeaf::Object(none),
                 KnownLeaf::Number(0),
                 KnownLeaf::Number(0),
-            ]))));
+            );
+            return Some(Rc::new(Formed::Leaves(empty)));
         }
         let rest = Self::formed_of(atoms[recursive], statics)?;
-        let len = self.formed_len(&rest)? + 1;
+        let len = self.formed_len(&rest, b.buffer_form(self.buffer(owner)))? + 1;
         let element = match self.field_carried(ctor, element) {
             Some(carried) => {
                 let formed = Self::formed_of(atoms[element], statics)?;
@@ -286,7 +288,7 @@ impl Lowering<'_> {
         Some(Rc::new(Formed::Pushed { element, rest, len }))
     }
 
-    fn formed_len(&self, formed: &Formed) -> Option<u64> {
+    fn formed_len(&self, formed: &Formed, form: crate::ir::ListForm) -> Option<u64> {
         match formed {
             Formed::Constant(value) => {
                 let value = barb::single_field_constant(self.barb, self.barb.constant(*value));
@@ -295,11 +297,17 @@ impl Lowering<'_> {
                 };
                 u64::try_from(spine.elements().len()).ok()
             }
-            Formed::Leaves(leaves) => match leaves.get(2) {
-                Some(KnownLeaf::Number(len)) => Some(*len),
-                _ => None,
-            },
+            Formed::Leaves(leaves)
+                if leaves.len()
+                    == usize::try_from(form.words()).expect("a list has a few leaves") =>
+            {
+                match form.length(leaves) {
+                    KnownLeaf::Number(len) => Some(*len),
+                    _ => None,
+                }
+            }
             Formed::Pushed { len, .. } => Some(*len),
+            Formed::Leaves(_) => None,
         }
     }
 
@@ -340,7 +348,11 @@ impl Lowering<'_> {
             at = rest;
         }
         let base = self.formed_leaves(b, at, carried)?;
-        let Some(&KnownLeaf::Object(base)) = base.first() else {
+        let Class::Buffer(buffer_type) = self.classes(&carried)[0] else {
+            return None;
+        };
+        let form = b.buffer_form(buffer_type);
+        let &KnownLeaf::Object(base) = form.buffer(&base) else {
             return None;
         };
         let base = b.known_of(base).clone();
@@ -353,11 +365,14 @@ impl Lowering<'_> {
             count,
             leaves: KnownLeaves::new(leaves),
         });
-        Some(vec![
-            KnownLeaf::Object(id),
-            KnownLeaf::Number(0),
-            KnownLeaf::Number(u64::from(count)),
-        ])
+        Some(
+            form.pack(
+                KnownLeaf::Object(id),
+                KnownLeaf::Number(0),
+                KnownLeaf::Number(u64::from(count)),
+            )
+            .to_vec(),
+        )
     }
 
     fn lower_formed_value(
@@ -734,7 +749,7 @@ impl Lowering<'_> {
 
     fn static_leaves(&self, b: &mut Builder, value: barb::Constant<'_>, out: &mut Vec<ValueId>) {
         if self.is_sequence(value.owner()) {
-            out.extend(self.static_sequence(b, value));
+            out.extend(self.static_sequence(b, value).iter().copied());
             return;
         }
         let storage = self.carries[value.owner().index()];
@@ -830,7 +845,7 @@ impl Lowering<'_> {
     ) -> Option<()> {
         let storage = self.carries[value.owner().index()];
         if matches!(storage, Storage::Seq(_)) {
-            out.extend(self.known_sequence(b, value)?);
+            out.extend(self.known_sequence(b, value)?.iter().cloned());
             return Some(());
         }
         let value = barb::single_field_constant(self.barb, value);
@@ -881,7 +896,11 @@ impl Lowering<'_> {
         out
     }
 
-    fn known_sequence(&self, b: &mut Builder, value: barb::Constant<'_>) -> Option<[KnownLeaf; 3]> {
+    fn known_sequence(
+        &self,
+        b: &mut Builder,
+        value: barb::Constant<'_>,
+    ) -> Option<Rc<[KnownLeaf]>> {
         let owner = peeled(self.barb, value.owner()).expect("a sequence is not cyclic");
         let barb::TypeShape::Sequence {
             push, recursive, ..
@@ -904,11 +923,12 @@ impl Lowering<'_> {
             count,
             leaves: KnownLeaves::new(leaves),
         });
-        Some([
+        let form = b.buffer_form(self.buffer(owner));
+        Some(form.pack(
             KnownLeaf::Object(buffer),
             KnownLeaf::Number(0),
             KnownLeaf::Number(u64::from(count)),
-        ])
+        ))
     }
 
     fn known_elements(
@@ -950,7 +970,7 @@ impl Lowering<'_> {
     }
 
     /// Push elements from the end because the sequence grows at the front.
-    fn static_sequence(&self, b: &mut Builder, value: barb::Constant<'_>) -> [ValueId; 3] {
+    fn static_sequence(&self, b: &mut Builder, value: barb::Constant<'_>) -> Rc<[ValueId]> {
         let owner = peeled(self.barb, value.owner()).expect("a sequence is not cyclic");
         let barb::TypeShape::Sequence {
             push, recursive, ..
@@ -973,11 +993,8 @@ impl Lowering<'_> {
         if bytes.is_empty() {
             let shape = self.element_shape(b, push, usize::from(recursive == 0));
             let none = b.constant(Class::Word, 0);
-            return [
-                b.buffer_empty(self.buffer(value.owner()), shape),
-                none,
-                none,
-            ];
+            let buffer = b.buffer_empty(self.buffer(value.owner()), shape);
+            return b.list_form(buffer).pack(buffer, none, none);
         }
         let known = self.lower_known_sequence(b, value);
         known.expect("a nonempty constant byte sequence must have a static layout")
@@ -987,15 +1004,18 @@ impl Lowering<'_> {
         &self,
         b: &mut Builder,
         value: barb::Constant<'_>,
-    ) -> Option<[ValueId; 3]> {
-        let [KnownLeaf::Object(buffer), _, KnownLeaf::Number(len)] =
-            self.known_sequence(b, value)?
+    ) -> Option<Rc<[ValueId]>> {
+        let ty = self.buffer(value.owner());
+        let form = b.buffer_form(ty);
+        let known = self.known_sequence(b, value)?;
+        let (&KnownLeaf::Object(buffer), &KnownLeaf::Number(len)) =
+            (form.buffer(&known), form.length(&known))
         else {
-            unreachable!("a known sequence is a buffer, a start and a length");
+            unreachable!("a known sequence has a constant buffer and length");
         };
-        let buffer = b.push_known(buffer, Class::Buffer(self.buffer(value.owner())));
+        let buffer = b.push_known(buffer, Class::Buffer(ty));
         let start = b.constant(Class::Word, 0);
-        Some([buffer, start, b.constant(Class::Word, len)])
+        Some(form.pack(buffer, start, b.constant(Class::Word, len)))
     }
 
     /// This path handles known elements that still need runtime construction.
@@ -1005,7 +1025,7 @@ impl Lowering<'_> {
         value: barb::Constant<'_>,
         spine: barb::SpineView<'_>,
         sequence: SequenceShape,
-    ) -> [ValueId; 3] {
+    ) -> Rc<[ValueId]> {
         let elements = spine.elements();
         let shape = self.element_shape(b, sequence.push, usize::from(sequence.recursive == 0));
         let len = u64::try_from(elements.len()).expect("a length fits 64 bits");
@@ -1023,7 +1043,8 @@ impl Lowering<'_> {
             );
             [buffer, first] = b.buffer_push(BufferSlice::new(buffer, first, len), shape, &values);
         }
-        [buffer, first, b.constant(Class::Word, len)]
+        b.list_form(buffer)
+            .pack(buffer, first, b.constant(Class::Word, len))
     }
 
     fn static_element(

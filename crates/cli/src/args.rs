@@ -12,6 +12,13 @@ use faun_frontend::platform::DebugMode;
 use crate::{NATIVE, TARGETS};
 
 #[derive(Clone, Debug)]
+pub(crate) struct ReportCommand {
+    pub target: &'static dyn Target,
+    pub source: PathBuf,
+    pub runtime: bool,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) enum Command {
     Check {
         target: &'static dyn Target,
@@ -43,10 +50,7 @@ pub(crate) enum Command {
         /// The one definition to print, in place of the whole program.
         only: Option<String>,
     },
-    Report {
-        target: &'static dyn Target,
-        source: PathBuf,
-    },
+    Report(ReportCommand),
     Bundle {
         target: &'static dyn Target,
         source: PathBuf,
@@ -242,7 +246,7 @@ fn describe_missing_argument(
 
 fn describe_positional(command: &str, metavar: &str) -> Option<&'static str> {
     match (command, metavar) {
-        ("check" | "build" | "run" | "test" | "emit", "PATH") => Some("a source file"),
+        ("check" | "build" | "run" | "test" | "emit" | "report", "PATH") => Some("a source file"),
         ("bundle" | "fetch" | "uses", "PATH") => Some("a package's root module"),
         ("emit", "STAGE") => Some("a stage to print: barb, machine, claims or target"),
         _ => None,
@@ -361,11 +365,21 @@ fn emit() -> impl Parser<Invocation> {
 
 fn report() -> impl Parser<Invocation> {
     let target = target();
+    let runtime = long("runtime")
+        .help("Include compiler and host routines and machine field offsets")
+        .switch();
     let source = positional::<PathBuf>("PATH").help("The source file to compile");
-    with_color(construct!(Command::Report { target, source }))
-        .to_options()
-        .descr("Report data layouts and function contracts")
-        .command("report")
+    with_color(
+        construct!(ReportCommand {
+            target,
+            runtime,
+            source
+        })
+        .map(Command::Report),
+    )
+    .to_options()
+    .descr("Report data layouts and function contracts")
+    .command("report")
 }
 
 fn bundle() -> impl Parser<Invocation> {

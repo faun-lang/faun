@@ -60,14 +60,17 @@ packing, cell headers, runs and region placement. Shape IDs are kept in
 their existing order so the runtime routines and data keep theirs.
 
 A list type carries a `ListForm`. The slice form supplies its leaves,
-header and step. Element access and the growth and release routine keys
-use the form. A cell form describes its allocation, with a separate
+header and step. Lowering asks the form to assemble a list value or
+describe a range of its elements. Buffer operations take those ranges.
+Element access and the growth and release routine keys use the form. A cell form describes its allocation, with a separate
 header layout for the tag. The switches in
 `crates/core/src/ir/data_layout/switches.rs` select the existing optional
 decisions at compile time.
 
 Run `faun report --target x86_64-linux FILE` to see value layouts,
-surviving object shapes, call contracts and Barb variants. Value sizes for
+surviving object shapes, call contracts and Barb variants. Add `--runtime`
+for host routines, compiler helpers and individual machine fields.
+Value sizes for
 products and sums count their logical leaves. The object section gives
 physical strides, offsets and headers. The compiler records the choices
 during its normal passes, and the report prints them in stable order.
@@ -75,9 +78,25 @@ during its normal passes, and the report prints them in stable order.
 Add a form by defining its storage and operations, then giving the plan
 the proof it needs to select the form and the reason to record when the
 proof fails. Key any new runtime routines by the form they implement.
-Test the selected form and a program where its proof fails. A form with a
-different value arity or a variable stride also needs to move the
-remaining fixed-slice consumers onto the form's operations.
+Test the selected form and a program where its proof fails. A form with
+a variable stride needs its own element step and runtime routines for
+operations that now use fixed-stride buffer copies.
+
+The report traces stored lists through Barb, where field identities and
+length bounds are still available. Each write, read and call connects
+values with union-find. All callers of one formal parameter join, including
+callers of Barb variants of the same function. The walk records facts
+once and reads them for the completed families. Machine IR supplies
+buffer element sizes and may-claim, index and growth evidence by buffer
+type. A buffer type can cover several storage families, so that evidence
+can rule out a form in more than one family.
+
+The report shows which of five proposed stored forms the analysis can
+qualify. It considers the two-word inline budget for Bounded and Fixed
+and looks for one constant source for the slices of an outer list.
+It shows the source expression where it can identify one, or the
+function definition where later rewriting has obscured the expression.
+The family analysis runs only for the report.
 
 ## Where counts are placed
 

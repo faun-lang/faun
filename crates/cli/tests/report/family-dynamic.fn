@@ -1,0 +1,19 @@
+Words : [Empty, Full(Str, Words, Words)]
+
+word : Nat -> Str
+word(0) -> "a"
+word(n) -> word(n - 1).concat("b")
+
+words : Nat -> Words
+words(0) -> Empty
+words(n) -> Full(word(n), words(n - 1), Empty)
+
+at : (Words, Nat) -> Str
+at(Empty, _) -> ""
+at(Full(first, _, _), 0) -> first
+at(Full(_, rest, _), n) -> at(rest, n - 1)
+
+main!(host) -> (
+  n = host.argument_count
+  host.exit!(U8.wrap(at(words(n + 1), n / 2).len()))
+)

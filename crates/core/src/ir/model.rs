@@ -357,6 +357,8 @@ impl Comparison {
     }
 }
 
+/// An element range in the buffer IR. Its coordinates are independent of
+/// how the source list value is carried across a call or stored in a field.
 #[derive(Clone, Copy, Debug)]
 pub struct BufferSlice {
     pub buffer: ValueId,
@@ -368,6 +370,14 @@ impl BufferSlice {
     #[must_use]
     pub const fn new(buffer: ValueId, start: ValueId, len: ValueId) -> Self {
         Self { buffer, start, len }
+    }
+
+    pub(super) const fn operands(self) -> [ValueId; 3] {
+        [self.buffer, self.start, self.len]
+    }
+
+    pub(super) fn read(operands: &[ValueId]) -> Self {
+        Self::new(operands[0], operands[1], operands[2])
     }
 }
 

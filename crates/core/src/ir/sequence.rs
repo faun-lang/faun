@@ -12,6 +12,7 @@
 //! pushes.
 
 mod runtime;
+use super::data_layout::element_at;
 use runtime::copy_run;
 use runtime::define_after;
 use runtime::define_copies;
@@ -22,7 +23,6 @@ use runtime::define_reserve;
 use runtime::define_room;
 use runtime::define_takers;
 use runtime::define_walkers;
-use runtime::element_at;
 use runtime::in_place;
 use runtime::scalar_width;
 use runtime::scalar_workspace;
@@ -44,86 +44,11 @@ use super::{
 const A: Class = Class::Address;
 const W: Class = Class::Word;
 
-const CAPACITY: i32 = 2;
+use super::data_layout::CAPACITY;
+pub(super) use super::data_layout::Header;
 const LOW: i32 = 3;
 const HIGH: i32 = 4;
 const VARIANT: i32 = 5;
-
-/// What lies before a buffer's elements. The release knows no layout, so the
-/// top bit of the capacity says which header a buffer has. No buffer is half
-/// the address space, so no capacity needs that bit.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Header {
-    /// The allocator's size and count, and the capacity.
-    Scalar,
-    /// Those, the slots counted as holding claims, and the variant.
-    Described,
-}
-
-impl Header {
-    pub(super) const fn fields(self) -> &'static str {
-        match self {
-            Self::Scalar => "block size, count, capacity",
-            Self::Described => {
-                "block size, count, capacity and flag, first live slot, end of live slots, variant"
-            }
-        }
-    }
-
-    pub(super) const fn words(self) -> u64 {
-        match self {
-            Self::Scalar => 3,
-            Self::Described => 6,
-        }
-    }
-
-    /// The header of a buffer laid out in the image holding `count`
-    /// elements: immortal, so nothing writes it, frees it or reads its
-    /// variant.
-    pub(super) fn known(self, count: u64, word_bits: u16) -> Vec<u64> {
-        let immortal = u64::MAX >> (64 - word_bits);
-        match self {
-            Self::Scalar => vec![0, immortal, count],
-            Self::Described => {
-                let capacity = count | 1 << (word_bits - 1);
-                vec![0, immortal, capacity, 0, count, 0]
-            }
-        }
-    }
-
-    fn capacity(self, b: &mut Builder<'_>, buffer: ValueId, word_bits: u16) -> ValueId {
-        let word = b.load(Width::Word, buffer, Offset::Words(CAPACITY));
-        match self {
-            Self::Scalar => word,
-            Self::Described => {
-                let mask = number(b, (1 << (word_bits - 1)) - 1);
-                b.binary(Binary::And, word, mask)
-            }
-        }
-    }
-
-    fn store_capacity(
-        self,
-        b: &mut Builder<'_>,
-        buffer: ValueId,
-        capacity: ValueId,
-        word_bits: u16,
-    ) {
-        let word = match self {
-            Self::Scalar => capacity,
-            Self::Described => {
-                let mark = number(b, 1 << (word_bits - 1));
-                b.binary(Binary::Or, capacity, mark)
-            }
-        };
-        b.store(Width::Word, buffer, Offset::Words(CAPACITY), word);
-    }
-
-    fn is_described(b: &mut Builder<'_>, buffer: ValueId, word_bits: u16) -> ValueId {
-        let word = b.load(Width::Word, buffer, Offset::Words(CAPACITY));
-        b.shift(W, super::Direction::Down, word, word_bits - 1)
-    }
-}
 
 /// A minimum capacity avoids repeated copies of very short sequences.
 const MINIMUM_CAPACITY: u64 = 8;
@@ -535,7 +460,7 @@ impl Library {
             &[A, W],
             |b| {
                 if self.copied_width(element.packed).is_some() {
-                    self.turn(b, element.packed, from_run);
+                    self.turn(b, element, from_run);
                 } else {
                     let first = element.address(b, from, from_start, self.word_bits);
                     let stride = number(b, element.packed.size);
@@ -716,21 +641,21 @@ impl Library {
     pub(super) fn turn(
         &self,
         b: &mut Builder<'_>,
-        element: &Packed,
+        element: Element<'_>,
         BufferSlice {
             buffer,
             start: from_start,
             len: count,
         }: BufferSlice,
     ) {
-        let first = self.element(b, buffer, element, from_start);
-        let width = if element.size == u64::from(self.word_bits / 8) {
+        let first = element.address(b, buffer, from_start, self.word_bits);
+        let width = if element.form.step(element.packed) == u64::from(self.word_bits / 8) {
             Width::Word
-        } else if let Some(width) = self.copied_width(element) {
+        } else if let Some(width) = self.copied_width(element.packed) {
             width
         } else {
             let copies = self.copies.expect("growing by a sequence copies one");
-            let stride = number(b, element.size);
+            let stride = number(b, element.form.step(element.packed));
             b.call(copies.reverse, &[first, count, stride]);
             return;
         };
@@ -739,8 +664,8 @@ impl Library {
         let one = number(b, 1);
         let past = b.binary(Binary::Add, from_start, count);
         let at = b.binary(Binary::Sub, past, one);
-        let last = self.element(b, buffer, element, at);
-        let stride = number(b, element.size);
+        let last = element.address(b, buffer, at, self.word_bits);
+        let stride = number(b, element.form.step(element.packed));
         b.loop_(&[first, last], &[], |b, state| {
             let (low, high) = (b.convert(W, state[0]), b.convert(W, state[1]));
             let met = b.compare(Relation::Less, low, high);
@@ -1258,32 +1183,6 @@ impl Library {
                 b.yield_(&[front]);
             },
         )[0]
-    }
-
-    pub(super) fn element(
-        &self,
-        b: &mut Builder<'_>,
-        buffer: ValueId,
-        element: &Packed,
-        index: ValueId,
-    ) -> ValueId {
-        ListForm::Slice.read(b, buffer, element, index, self.word_bits)
-    }
-}
-
-impl ListForm {
-    pub(super) fn read(
-        self,
-        b: &mut Builder<'_>,
-        buffer: ValueId,
-        element: &Packed,
-        index: ValueId,
-        word_bits: u16,
-    ) -> ValueId {
-        let stride = number(b, self.step(element));
-        match self {
-            Self::Slice => element_at(b, buffer, self.header(element), stride, index, word_bits),
-        }
     }
 }
 

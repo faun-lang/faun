@@ -41,8 +41,11 @@ fn program(checked: &crate::Checked, entry: Symbol) -> Result<barb::Program, Pas
 pub(crate) fn lower_package_to_barb(
     program: p::Program,
     cx: &Context,
+    source_locations: bool,
 ) -> Result<barb::Program, PassError> {
-    Lowerer::new(program, cx)?.lower()
+    let mut lowerer = Lowerer::new(program, cx)?;
+    lowerer.source_locations = source_locations;
+    lowerer.lower()
 }
 
 pub(crate) struct Definition {
@@ -103,6 +106,7 @@ struct Lowerer<'a> {
     /// Comparisons are absent unless the program matches a numeral.
     numerals: Option<Numerals>,
     output: barb::Program,
+    source_locations: bool,
 }
 
 impl<'a> Lowerer<'a> {
@@ -124,6 +128,7 @@ impl<'a> Lowerer<'a> {
             unreachable_ids: HashMap::default(),
             numerals: None,
             output: barb::Program::default(),
+            source_locations: false,
         };
         lowerer.discover()?;
         Ok(lowerer)
@@ -536,6 +541,12 @@ impl<'a> Lowerer<'a> {
             let result = self.type_ids[&result];
             let name = function_name(&function.key, &self.cx.symbols);
             let id = self.output.declare_named(&name, &borrowed, result);
+            if self.source_locations {
+                let site = function.site;
+                let location = self.cx.location(site.module, site.span);
+                self.output
+                    .note_definition(id, &source_name(&location), location.line);
+            }
             if let p::Definition::External(provider) = function.definition {
                 let provider = self.cx.symbols.text(provider);
                 self.output.set_external_symbol(id, provider);
@@ -583,6 +594,7 @@ impl<'a> Lowerer<'a> {
                 prelude: self.prelude,
                 numerals: self.numerals,
                 result_type: &to,
+                source: None,
             };
             self.output.define(id, |builder, parameters| {
                 builder.match_(
@@ -643,6 +655,10 @@ impl<'a> Lowerer<'a> {
                 prelude: self.prelude,
                 numerals: self.numerals,
                 result_type,
+                source: self.source_locations.then_some(Source {
+                    cx: self.cx,
+                    function: function_id,
+                }),
             };
             self.output.define(function_id, |builder, parameters| {
                 let values = parameters
@@ -715,6 +731,19 @@ struct Numerals {
     within: FnId,
 }
 
+struct Source<'a> {
+    cx: &'a Context,
+    function: FnId,
+}
+
+fn source_name(location: &crate::diagnostic::Location) -> std::borrow::Cow<'_, str> {
+    location
+        .path
+        .file_name()
+        .unwrap_or(location.path.as_os_str())
+        .to_string_lossy()
+}
+
 struct EmitContext<'a> {
     type_ids: &'a HashMap<Type, TypeId>,
     constructor_ids: &'a HashMap<(Symbol, Type), CtorId>,
@@ -727,9 +756,23 @@ struct EmitContext<'a> {
     numerals: Option<Numerals>,
     /// The function's result type is the destination for a propagated `Err`.
     result_type: &'a Type,
+    source: Option<Source<'a>>,
 }
 
 impl EmitContext<'_> {
+    fn note_expression(&self, builder: &mut Builder<'_>, value: Atom, expression: &Expr) {
+        if let Some(source) = &self.source {
+            let site = expression.site();
+            let location = source.cx.location(site.module, site.span);
+            builder.note_expression(
+                source.function,
+                value,
+                &source_name(&location),
+                location.line,
+            );
+        }
+    }
+
     fn widen(&self, builder: &mut Builder<'_>, value: Atom, from: Type, to: Type) -> Atom {
         if from == to {
             return value;
@@ -907,7 +950,7 @@ mod tests {
         crate::second_class::check(&specialized, &typed, &cx).unwrap();
         let program = crate::callbacks::lower(specialized).unwrap();
         let program = p::compile(program, &cx).unwrap();
-        let mut program = lower_package_to_barb(program, &cx).unwrap();
+        let mut program = lower_package_to_barb(program, &cx, false).unwrap();
         barb::test_support::schedule(&mut program);
         let rendered = program.render();
         // The entry is the host's `start!` of `main!`, both inlined into it, and
