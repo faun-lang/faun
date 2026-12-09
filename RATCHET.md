@@ -28,6 +28,10 @@ each image. The terminal table sums the faults over matched cells,
 separately for workloads and probes. These counts are diagnostic and
 carry no weight in the score.
 
+Where Callgrind profiles an image, the report also records simulated
+last-level misses and branch mispredicts. The terminal table sums each
+count over matched profiles. The counts carry no additional score weight.
+
 With Valgrind and `prlimit` on PATH, the JSON report also gives
 `estimated_cycles` for the suite's x86-64 Faun images. Use
 `just eval --cycles all` to include the probes and their reference twins,

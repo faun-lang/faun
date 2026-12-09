@@ -144,8 +144,11 @@ destination: .skip 4160
         # Twelve ordinary instructions, two loads, one taken branch and one misprediction.
         # The 130 cold cache lines still count, as do the three rep starts.
         self.assertEqual(
-            actual, Estimate(12 + 2 + 1 + 15 + 130 * 110 + 3 * 40 + 65, 4102)
+            actual.estimated_cycles, 12 + 2 + 1 + 15 + 130 * 110 + 3 * 40 + 65
         )
+        self.assertEqual(actual.rep_bytes, 4102)
+        self.assertEqual(actual.last_level_misses, 130)
+        self.assertGreater(actual.branch_mispredicts, 1)
 
     @unittest.skipUnless(
         importlib.util.find_spec("wasmtime") and shutil.which("wasm-tools"),
@@ -227,7 +230,8 @@ totals: 6 4 5 1 2 3 1 1 0 3 2
 """
         expected = 6 + 9 + 60 + 200 + 3 + 30 + 2 * 31 + 3 * 11
         self.assertEqual(
-            from_profile(image + code, profile.splitlines()), Estimate(expected, 0)
+            from_profile(image + code, profile.splitlines()),
+            Estimate(expected, 0, 2, 2),
         )
 
     def test_divide_width_uses_the_opcode_and_operand_prefixes(self):

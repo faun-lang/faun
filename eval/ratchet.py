@@ -54,6 +54,7 @@ TARGETS = (X86, WASM, MOS)
 # build it.
 METRICS = ("speed", "memory", "size", "compile")
 FAULTS = ("minor_faults", "major_faults")
+SIMULATED = ("simulated_last_level_misses", "simulated_branch_mispredicts")
 UNITS = {
     X86: ("instructions", "KiB resident", "bytes", "instructions"),
     WASM: ("fuel", "bytes of linear memory touched", "bytes", "instructions"),
@@ -1249,7 +1250,11 @@ def estimate_cell(valgrind, workload, sides, oracle, include_cycles):
                 counts = cycles.estimate(
                     valgrind, image, arguments, stdin, expected["stdout"], SECONDS
                 )
-                estimates[digest] = {"rep_bytes": counts.rep_bytes}
+                estimates[digest] = {
+                    "rep_bytes": counts.rep_bytes,
+                    SIMULATED[0]: counts.last_level_misses,
+                    SIMULATED[1]: counts.branch_mispredicts,
+                }
                 if include_cycles:
                     estimates[digest]["estimated_cycles"] = counts.estimated_cycles
             except (
@@ -1345,7 +1350,7 @@ def table(cells, scored):
         lines.append(f"{heading:22}" + "".join(labels))
         lines.append(f"{'':22}" + "".join(columns))
         lines += table_rows(cells, probing, mean)
-    lines += fault_rows(cells)
+    lines += diagnostic_rows(cells)
     lines += family_rows(scored["spreads"])
     lines += changed_lines(scored["changed"])
     moved = sorted(
@@ -1367,8 +1372,24 @@ def table(cells, scored):
     return "\n".join(lines)
 
 
-def fault_rows(cells):
+def diagnostic_rows(cells):
     lines = []
+    for keys, title, labels in (
+        (FAULTS, "page faults", ("minor faults", "major faults")),
+        (SIMULATED, "simulated events", ("last-level misses", "branch mispredicts")),
+    ):
+        rows = matched_totals(cells, keys)
+        if rows:
+            lines.append(
+                f"x86-64 {title}, incumbent → candidate (sums over matched cells)"
+            )
+            lines.append(f"  {'':9} {'cells':>5} {labels[0]:>24} {labels[1]:>24}")
+            lines.extend(rows)
+    return lines
+
+
+def matched_totals(cells, keys):
+    rows = []
     for probing, label in ((False, "workloads"), (True, "probes")):
         paired = [
             sides
@@ -1376,7 +1397,7 @@ def fault_rows(cells):
             if target == X86
             and name.startswith(PROBE) == probing
             and all(
-                k in sides[side] for side in ("incumbent", "candidate") for k in FAULTS
+                k in sides[side] for side in ("incumbent", "candidate") for k in keys
             )
         ]
         if paired:
@@ -1385,19 +1406,12 @@ def fault_rows(cells):
                     f"{sum(pair[side][key] for pair in paired):,}"
                     for side in ("incumbent", "candidate")
                 )
-                for key in FAULTS
+                for key in keys
             ]
-            lines.append(
+            rows.append(
                 f"  {label:9} {len(paired):>5} {columns[0]:>24} {columns[1]:>24}"
             )
-    if lines:
-        lines.insert(
-            0, "x86-64 page faults, incumbent → candidate (sums over matched cells)"
-        )
-        lines.insert(
-            1, f"  {'':9} {'cells':>5} {'minor faults':>24} {'major faults':>24}"
-        )
-    return lines
+    return rows
 
 
 def changed_lines(changed):
