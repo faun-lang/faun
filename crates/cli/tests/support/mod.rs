@@ -660,6 +660,8 @@ struct OpenFile {
     name: String,
     at: usize,
     append: bool,
+    /// The standard stream this descriptor is a copy of, if it is one.
+    copy_of: Option<u64>,
 }
 
 /// Linux's `open` flags, as far as the host module needs them.
@@ -709,6 +711,7 @@ impl Streams {
             name,
             at: 0,
             append: flags & O_APPEND != 0,
+            copy_of: None,
         }));
         Ok(u64::try_from(self.open.len()).expect("a descriptor") + 2)
     }
@@ -728,8 +731,27 @@ impl Streams {
         Ok(taken)
     }
 
+    /// A new descriptor for the standard stream `fd`, as `fcntl`'s
+    /// `F_DUPFD_CLOEXEC` gives one.
+    fn duplicate(&mut self, fd: u64) -> u64 {
+        self.open.push(Some(OpenFile {
+            name: String::new(),
+            at: 0,
+            append: false,
+            copy_of: Some(fd),
+        }));
+        u64::try_from(self.open.len()).expect("a descriptor") + 2
+    }
+
+    /// The standard stream `fd` is a copy of, or `fd` itself.
+    fn original(&self, fd: u64) -> u64 {
+        let at = fd.checked_sub(3).and_then(|at| usize::try_from(at).ok());
+        at.and_then(|at| self.open.get(at)?.as_ref()?.copy_of)
+            .unwrap_or(fd)
+    }
+
     fn write_to(&mut self, fd: u64, bytes: &[u8]) -> Result<usize, u64> {
-        match fd {
+        match self.original(fd) {
             1 if self.errno.is_some() => return Err(self.errno.expect("a failing write")),
             1 => self.output.extend_from_slice(bytes),
             2 => {}
@@ -831,6 +853,7 @@ impl Host for Streams {
                 self.open(&name, word(&args[2]))
             }
             "close!" => self.close(word(&args[0])),
+            "duplicate!" => Ok(self.duplicate(word(&args[0]))),
             "argument_count" => Ok(1),
             "argument_array" => Ok(self.arguments),
             _ => return Err(Error::Host(name.to_owned())),

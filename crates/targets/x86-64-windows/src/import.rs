@@ -4,6 +4,7 @@ pub(crate) enum Import {
     AddVectoredExceptionHandler,
     CloseHandle,
     CreateFileW,
+    DuplicateHandle,
     ExitProcess,
     GetCommandLineW,
     GetConsoleOutputCP,
@@ -26,10 +27,11 @@ pub(crate) enum Import {
 }
 
 impl Import {
-    pub(crate) const ALL: [Self; 22] = [
+    pub(crate) const ALL: [Self; 23] = [
         Self::AddVectoredExceptionHandler,
         Self::CloseHandle,
         Self::CreateFileW,
+        Self::DuplicateHandle,
         Self::ExitProcess,
         Self::GetCommandLineW,
         Self::GetConsoleOutputCP,

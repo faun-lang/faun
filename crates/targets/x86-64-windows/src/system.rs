@@ -103,6 +103,8 @@ const CURRENT_PROCESS: i32 = -1;
 const COMMAND_LINE: u64 = 0;
 const READ_CONSOLE: u64 = 1;
 const FILE_SIZE: u64 = 2;
+const DUPLICATE: u64 = 3;
+const DUPLICATE_SAME_ACCESS: u64 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Routine {
@@ -117,6 +119,7 @@ enum Routine {
     CommandLine,
     ReadConsole,
     FileSize,
+    Duplicate,
     Exit,
 }
 
@@ -287,6 +290,7 @@ impl Windows {
             Routine::CommandLine => self.call_import(Import::GetCommandLineW, out),
             Routine::ReadConsole => self.read_console(out),
             Routine::FileSize => self.file_size(out),
+            Routine::Duplicate => self.duplicate(out),
             Routine::Exit => self.end_process(out),
         }
     }
@@ -373,6 +377,30 @@ impl Windows {
         self.load_handle(out);
         out.asm.add3(Reg::Rdx, Reg::Rsp, None, HANDLE);
         self.call_import(Import::GetFileSizeEx, out);
+        let failed = out.asm.label();
+        let done = out.asm.label();
+        out.asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 32);
+        out.asm.jump_if(Condition::Equal, failed);
+        out.asm.load(MemoryWidth::Word, Reg::Rax, Reg::Rsp, HANDLE);
+        out.asm.jump(done);
+        out.asm.bind(failed);
+        self.load_error(out);
+        out.asm.bind(done);
+    }
+
+    /// Returns a handle of this process's own for the stream `rdi` is, or the
+    /// error, negated.
+    fn duplicate(&mut self, out: &mut Emitter) {
+        self.load_handle(out);
+        out.mov_reg(Reg::Rdx, Reg::Rcx, RegisterWidth::Word);
+        out.asm.mov_sext_imm32(Reg::Rcx, CURRENT_PROCESS);
+        out.asm.mov_sext_imm32(Reg::R8, CURRENT_PROCESS);
+        out.asm.add3(Reg::R9, Reg::Rsp, None, HANDLE);
+        out.forget_all();
+        for (at, value) in [(5, 0), (6, 0), (7, DUPLICATE_SAME_ACCESS)] {
+            store_constant_argument(out, at, value);
+        }
+        self.call_import(Import::DuplicateHandle, out);
         let failed = out.asm.label();
         let done = out.asm.label();
         out.asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 32);
@@ -575,6 +603,7 @@ pub(crate) fn number(routine: &str) -> Option<u64> {
         "command_line" => Some(COMMAND_LINE),
         "read_console!" => Some(READ_CONSOLE),
         "size!" => Some(FILE_SIZE),
+        "duplicate!" => Some(DUPLICATE),
         _ => None,
     }
 }
@@ -622,6 +651,7 @@ impl System for Windows {
             Operation::Numbered(COMMAND_LINE) => self.call(Routine::CommandLine, out),
             Operation::Numbered(READ_CONSOLE) => self.call(Routine::ReadConsole, out),
             Operation::Numbered(FILE_SIZE) => self.call(Routine::FileSize, out),
+            Operation::Numbered(DUPLICATE) => self.call(Routine::Duplicate, out),
             Operation::EpollWait | Operation::Numbered(_) => {
                 unreachable!("Windows provides no {operation:?}")
             }

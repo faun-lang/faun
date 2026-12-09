@@ -8,7 +8,7 @@
 import shared.types {Mode.*, OpenError, ReadError, WriteError, CloseError}
 import text {located, utf8_lossy}
 
-export {Handle, input, output, errors, longest_read, longest_append, outcome, opened, is_passing, open!, path, flags, rights, exit!, stop, command_unit, random!, clock!, sleep!, open_error, read_error, write_error, close_error}
+export {Handle, Held, held!, held_error, input, output, errors, longest_read, longest_append, outcome, opened, is_passing, open!, path, flags, rights, exit!, stop, command_unit, random!, clock!, sleep!, open_error, read_error, write_error, close_error}
 
 # Something open, by Windows's number for it, until it is closed.
 Handle : [Handle(U32)].(
@@ -28,6 +28,7 @@ Stream : [Stream(U32)].(
   read! : (Stream, List(U8), Nat) => (List(U8), Nat)
   write! : (Stream, List(U8)) => Nat
   size! : Stream => Nat
+  duplicate! : Stream => Nat
   read_console! : (Stream, Nat) => (List(U8), Nat)
 
   write_pieces! : (Stream, List(List(U8))) => Nat
@@ -79,6 +80,20 @@ piece_written!(output, rest, went, len, answer) -> outcome(answer) is (
   Ok(moved) if moved < len then went + moved
   Ok(moved) then pieces_written!(output, rest, went + moved)
 )
+
+# A stream held by one writer: a handle of its own for it, which closing
+# leaves the stream open.
+Held = Handle
+
+held! : Stream => Result(Held, Nat)
+held!(stream) -> (
+  answer = stream.duplicate!()
+  opened(answer)
+)
+
+held_error : Nat -> [TooManyOpen, Other(Nat)]
+held_error(4) -> TooManyOpen
+held_error(code) -> Other(code)
 
 input : Input
 input = Input

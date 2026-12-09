@@ -2,7 +2,7 @@
 # target checks this, so a host whose method drifts from the others' fails
 # here, rather than in a program that ran on the others.
 
-import std.host {Host, Stdin, Stdout, Stderr, Files, File, Reader, Line, Chunk, Appended, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError}
+import std.host {Host, Stdin, Stdout, Stderr, Files, File, Output, Reader, Line, Writer, Chunk, Appended, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError}
 
 host_exit! : (Host, U8) => []
 host_exit!(host, status) -> host.exit!(status)
@@ -81,6 +81,36 @@ stdout_write_pieces!(output, pieces) -> output.write_pieces!(pieces)
 
 stdout_write_all_pieces! : (Stdout, List(List(U8))) => Result(Nat, WriteError)
 stdout_write_all_pieces!(output, pieces) -> output.write_all_pieces!(pieces)
+
+stdout_take! : Stdout => Result(Output, [TooManyOpen, Other(Nat)])
+stdout_take!(output) -> output.take!()
+
+output_write! : (Output, List(U8)) => Result(Nat, WriteError)
+output_write!(output, bytes) -> output.write!(bytes)
+
+output_write_all_pieces! : (Output, List(List(U8))) => Result(Nat, WriteError)
+output_write_all_pieces!(output, pieces) -> output.write_all_pieces!(pieces)
+
+output_close! : Output => Result({}, CloseError)
+output_close!(output) -> output.close!()
+
+writer_new : Output -> Writer(Output)
+writer_new(output) -> Writer.new(output)
+
+writer_write! : (Writer(Output), List(U8)) => (Writer(Output), Result({}, WriteError))
+writer_write!(writer, bytes) -> writer.write!(bytes)
+
+writer_write_pieces! : (Writer(File), List(List(U8))) => (Writer(File), Result({}, WriteError))
+writer_write_pieces!(writer, pieces) -> writer.write_pieces!(pieces)
+
+writer_flush! : Writer(Output) => (Writer(Output), Result({}, WriteError))
+writer_flush!(writer) -> writer.flush!()
+
+writer_finish! : Writer(File) => (File, Result({}, WriteError))
+writer_finish!(writer) -> writer.finish!()
+
+writer_close! : Writer(Output) => Result({}, [BrokenPipe, NoSpace, Other(Nat)])
+writer_close!(writer) -> writer.close!()
 
 stderr_write! : (Stderr, List(U8)) => Result(Nat, WriteError)
 stderr_write!(output, bytes) -> output.write!(bytes)

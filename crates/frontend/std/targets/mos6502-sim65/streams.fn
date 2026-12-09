@@ -3,9 +3,9 @@
 import std {Succ}
 import shared.types {Chunk, Appended, Mode, OpenError, ReadError, WriteError, CloseError}
 import shared.streams {filled, appended, read_all!, read_text!, read_lines!, write_everything!, write_every_piece!}
-import system {Handle, input, longest_read, longest_append, outcome, opened, read_error, output, write_error, errors, path, open!, flags, rights, is_passing, open_error, close_error}
+import system {Handle, Held, held!, held_error, input, longest_read, longest_append, outcome, opened, read_error, output, write_error, errors, path, open!, flags, rights, is_passing, open_error, close_error}
 
-export {Stdin.*, Stdout.*, Stderr.*, Files.*, File, dbg_shown}
+export {Stdin.*, Stdout.*, Stderr.*, Files.*, File, Output, dbg_shown}
 
 Stdin : [Stdin].(
   # Up to `count` bytes, fewer where fewer are ready, or `End` where none
@@ -67,6 +67,50 @@ Stdout : [Stdout].(
   # All of the bytes of `pieces`, in order: how many that is.
   write_all_pieces! : (Stdout, List(List(U8))) => Result(Nat, WriteError)
   write_all_pieces!(output, pieces) -> write_every_piece!(output, pieces)
+
+  # Standard output as a resource: the program must close it, so a writer
+  # holding it cannot be dropped unfinished or used twice. Where the system
+  # gives one, it is a descriptor of its own, so closing it leaves `Stdout`
+  # open.
+  take! : Stdout => Result(Output, [TooManyOpen, Other(Nat)])
+  take!(_) -> (
+    taken = held!(output)
+    taken.map_ok(Output).map_err(held_error)
+  )
+)
+
+# Standard output taken by `Stdout.take!`: written as `Stdout` is, and the
+# program's to close.
+Output : [Output(Held)].(
+  # Some of `bytes`, from the first: how many went.
+  write! : (Output, List(U8)) => Result(Nat, WriteError)
+  write!(Output(held), bytes) -> (
+    went = held.write!(bytes)
+    outcome(went).map_err(write_error)
+  )
+
+  # All of `bytes`: how many that is.
+  write_all! : (Output, List(U8)) => Result(Nat, WriteError)
+  write_all!(output, bytes) -> write_everything!(output, bytes)
+
+  # Some of the bytes of `pieces`, in one call where the system writes
+  # several at once: how many went, from the first piece's first.
+  write_pieces! : (Output, List(List(U8))) => Result(Nat, WriteError)
+  write_pieces!(Output(held), pieces) -> (
+    went = held.write_pieces!(pieces)
+    outcome(went).map_err(write_error)
+  )
+
+  # All of the bytes of `pieces`, in order: how many that is.
+  write_all_pieces! : (Output, List(List(U8))) => Result(Nat, WriteError)
+  write_all_pieces!(output, pieces) -> write_every_piece!(output, pieces)
+
+  # Done with it: the error closing it met, if any.
+  close! : Output => Result({}, CloseError)
+  close!(Output(held)) -> (
+    closed = held.close!()
+    outcome(closed).map_ok(|_| {}).map_err(close_error)
+  )
 )
 
 Stderr : [Stderr].(

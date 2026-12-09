@@ -1,0 +1,9 @@
+error: `main!` does not consume or return the `Writer` from `Writer.write!` on every path
+ --> a_writer_of_taken_standard_output_is_finished_before_the_program_ends.fn:6:14
+  |
+6 |   (out, _) = Writer.new(output).write!("hi\n".to_utf8())
+  |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this `Writer` is created here
+7 |   host.exit!(0)
+  |   ------------- not consumed before `main!` returns
+  |
+  = help: consume it, as `close!` does, or return it

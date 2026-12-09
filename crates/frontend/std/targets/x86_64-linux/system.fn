@@ -7,7 +7,7 @@
 
 import shared.types {Mode.*, Ip.*, Address, Change.*, OpenError, ReadError, WriteError, CloseError, BindError, AcceptError, ReceiveError, SendError, sockaddr}
 
-export {Handle, Stream, Stops, input, output, errors, longest_read, longest_append, outcome, opened, is_passing, open!, path, flags, rights, exit!, stop, argument_count, argument, random!, clock!, sleep!, open_socket!, reuse!, sockaddr, accept!, open_watcher!, register!, changes!, catch_stops!, accepts_again, open_error, read_error, write_error, close_error, bind_error, accept_error, receive_error, send_error}
+export {Handle, Held, held!, held_error, Stream, Stops, input, output, errors, longest_read, longest_append, outcome, opened, is_passing, open!, path, flags, rights, exit!, stop, argument_count, argument, random!, clock!, sleep!, open_socket!, reuse!, sockaddr, accept!, open_watcher!, register!, changes!, catch_stops!, accepts_again, open_error, read_error, write_error, close_error, bind_error, accept_error, receive_error, send_error}
 
 # Something open, by Linux's number for it, until it is closed.
 Handle : [Handle(U32)].(
@@ -30,8 +30,23 @@ Stream : [Stream(U32)].(
   write! : (Stream, List(U8)) => Nat
   write_pieces! : (Stream, List(List(U8))) => Nat
   size! : Stream => Nat
+  duplicate! : (Stream, Nat, Nat) => Nat
 )
 
+
+# A stream held by one writer: a descriptor of its own for it, closed in
+# any program this one starts, which closing leaves the stream open.
+Held = Handle
+
+held! : Stream => Result(Held, Nat)
+held!(stream) -> (
+  answer = stream.duplicate!(1030, 3)
+  opened(answer)
+)
+
+held_error : Nat -> [TooManyOpen, Other(Nat)]
+held_error(24) -> TooManyOpen
+held_error(code) -> Other(code)
 
 input : Stream
 input = Stream(0)
