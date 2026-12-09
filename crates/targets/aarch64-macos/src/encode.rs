@@ -93,7 +93,9 @@ fn layout(allocated: &Allocated) -> Layout {
 fn conditional_word(inst: Inst, offset: i64) -> u32 {
     match inst {
         Inst::JumpIf { cond, .. } => 0x5400_0000 | field(offset, 19, 5) | cond.code(),
-        Inst::JumpZero { reg, test, width, .. } => {
+        Inst::JumpZero {
+            reg, test, width, ..
+        } => {
             0x3400_0000
                 | (width.size_bit() << 31)
                 | (u32::from(test == ZeroTest::Nonzero) << 24)
@@ -623,11 +625,7 @@ mod tests {
         }
     }
 
-    fn conditional_image(
-        make: impl FnOnce(Label) -> Inst,
-        from: usize,
-        to: usize,
-    ) -> Allocated {
+    fn conditional_image(make: impl FnOnce(Label) -> Inst, from: usize, to: usize) -> Allocated {
         let mut code = Instructions::default();
         let target = code.label();
         for at in 0..=from.max(to) {
@@ -637,7 +635,10 @@ mod tests {
             code.push(NOP);
         }
         code.insts_mut()[from] = make(target);
-        Allocated { code, functions: Vec::new() }
+        Allocated {
+            code,
+            functions: Vec::new(),
+        }
     }
 
     #[test]
@@ -672,11 +673,17 @@ mod tests {
             test: ZeroTest::Nonzero,
             target,
         };
-        let flag = |target| Inst::JumpIf { cond: Cond::Gt, target };
+        let flag = |target| Inst::JumpIf {
+            cond: Cond::Gt,
+            target,
+        };
         let forward = encode(&conditional_image(compare, 0, 262_144));
         assert_eq!(&forward.words[..2], &[0xB400_0047, 0x1404_0000]);
         let backward = encode(&conditional_image(flag, 262_145, 0));
-        assert_eq!(&backward.words[262_145..262_147], &[0x5400_004D, 0x17FB_FFFE]);
+        assert_eq!(
+            &backward.words[262_145..262_147],
+            &[0x5400_004D, 0x17FB_FFFE]
+        );
     }
 
     #[test]
@@ -694,11 +701,17 @@ mod tests {
         code.push(NOP);
         code.bind(second);
         code.push(Inst::Return);
-        let allocated = Allocated { code, functions: Vec::new() };
+        let allocated = Allocated {
+            code,
+            functions: Vec::new(),
+        };
         let expanded = layout(&allocated);
         assert_eq!(&expanded.expanded[..2], &[true, true]);
         let encoded = encode(&allocated);
-        assert_eq!(&encoded.words[..4], &[0xB718_0043, 0x1400_2000, 0xB718_0043, 0x1400_2000]);
+        assert_eq!(
+            &encoded.words[..4],
+            &[0xB718_0043, 0x1400_2000, 0xB718_0043, 0x1400_2000]
+        );
         assert_eq!(encoded.words[8193], 0xD65F_03C0);
         assert_eq!(encoded.words[8195], 0xD65F_03C0);
     }
