@@ -75,6 +75,7 @@ impl Releases {
                 continue;
             }
             let release = Release {
+                regional: cells.regional(family),
                 cells,
                 claims,
                 releases: &releases,
@@ -108,6 +109,7 @@ impl Classes {
             (
                 cases[family.index()].without_children(),
                 plain[family.index()],
+                cells.regional(family),
             )
         });
         loop {
@@ -131,9 +133,7 @@ impl Classes {
             .iter()
             .map(|family| {
                 let cases = &cases[family.index()];
-                !cases.list.is_empty()
-                    || !cases.elements.holding.is_empty()
-                    || cells.runs.is_some() && !cases.plain.is_empty()
+                cases.needs_release(cells.runs.is_some())
             })
             .collect();
         Self {
@@ -245,6 +245,10 @@ struct Element {
 }
 
 impl Cases {
+    const fn needs_release(&self, runs: bool) -> bool {
+        !self.list.is_empty() || !self.elements.holding.is_empty() || runs && !self.plain.is_empty()
+    }
+
     fn of(cells: Cells<'_>, family: Family) -> Self {
         let families = cells.families;
         let mut plain: BTreeMap<Option<u64>, Vec<Which>> = BTreeMap::new();
@@ -354,6 +358,7 @@ fn held_leaves(cells: Cells<'_>, family: Family, shape: ShapeId) -> Vec<HeldLeaf
 
 /// The routine giving up the cells of one class of families.
 struct Release<'a> {
+    regional: bool,
     cells: Cells<'a>,
     claims: Claims,
     releases: &'a Releases,
@@ -467,10 +472,12 @@ impl Release<'_> {
                 self.release(b, leaf, value);
             }
         }
-        match (self.cells.runs, case.size) {
-            (Some(runs), Some(size)) => runs.free(b, object, size),
-            _ => {
-                b.call(self.claims.naturals, &[object]);
+        if !self.regional {
+            match (self.cells.runs, case.size) {
+                (Some(runs), Some(size)) => runs.free(b, object, size),
+                _ => {
+                    b.call(self.claims.naturals, &[object]);
+                }
             }
         }
         let Some(tail) = tail else {

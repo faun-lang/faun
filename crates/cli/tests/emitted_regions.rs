@@ -404,3 +404,93 @@ fn parsed_tree_read_by_a_reader_of_counted_cells_is_built_in_cells() {
     assert_parsed_into_cells(&cost);
     assert_eq!(cost.printed(), "21400");
 }
+
+/// The list being built is fresh, and the parser returns a separate slice
+/// of the input. Nested forms own lists of their own.
+const FOREST: &str = "
+    Form : [Number(Nat), Nested(List(Form))]
+    Parsed = Result((Form, List(U8)), [Stopped])
+
+    form : List(U8) -> Parsed
+    form([]) -> Err(Stopped)
+    form(['(', *rest]) -> inside(rest, [])
+    form([byte, *rest]) -> Ok((Number(byte.to_nat()), rest))
+
+    inside : (List(U8), List(Form)) -> Parsed
+    inside([], _) -> Err(Stopped)
+    inside([')', *rest], found) -> Ok((Nested(found), rest))
+    inside(text, found) -> (
+      (next, rest) = form(text)?
+      inside(rest, found.append(next))
+    )
+
+    forest : (List(U8), List(Form)) -> Result(List(Form), [Stopped])
+    forest([], found) -> Ok(found)
+    forest(text, found) -> (
+      (next, rest) = form(text)?
+      forest(rest, found.append(next))
+    )
+
+    weight : Form -> Nat
+    weight(Number(n)) -> n
+    weight(Nested(children)) -> children.map(weight).sum() + 1
+";
+
+fn run_forest(body: &str, input: &[u8]) -> support::Called {
+    let package = support::Package::new("forest", &format!("{FOREST}\nmain!(host) -> ({body})"));
+    support::run_counting_calls(&package.entry(), input)
+}
+
+#[test]
+fn forest_resets_after_its_last_read() {
+    let called = run_forest(
+        "
+        read = host.stdin.read_to_end!()
+        text = read.ok_or([])
+        forest(text, []) is Ok(forms) else return host.exit!(1)
+        host.println!(forms.map(weight).sum().to_str())
+        host.exit!(0)
+        ",
+        b"(a(b))c",
+    );
+    assert_eq!(called.status, 0);
+    assert_eq!(called.written.trim(), "296");
+    assert_eq!(called.calls_to("destination.bump"), 5, "{called:?}");
+    assert_eq!(called.calls_to("destination.reset"), 1, "{called:?}");
+}
+
+#[test]
+fn failed_forest_resets_after_its_partial_result_is_dropped() {
+    let called = run_forest(
+        "
+        read = host.stdin.read_to_end!()
+        text = read.ok_or([])
+        forest(text, []) is Ok(forms) else return host.exit!(1)
+        host.println!(forms.map(weight).sum().to_str())
+        host.exit!(0)
+        ",
+        b"a(b",
+    );
+    assert_eq!(called.status, 1);
+    assert_eq!(called.calls_to("destination.bump"), 2, "{called:?}");
+    assert_eq!(called.calls_to("destination.reset"), 1, "{called:?}");
+}
+
+#[test]
+fn forest_with_a_member_read_after_the_root_remains_counted() {
+    let called = run_forest(
+        "
+        read = host.stdin.read_to_end!()
+        text = read.ok_or([])
+        forest(text, []) is Ok(forms) else return host.exit!(1)
+        kept = forms.first().ok_or(Number(0))
+        host.println!(forms.map(weight).sum().to_str())
+        host.println!(weight(kept).to_str())
+        host.exit!(0)
+        ",
+        b"(a(b))c",
+    );
+    assert_eq!(called.status, 0);
+    assert_eq!(called.written.trim(), "296\n197");
+    assert_eq!(called.calls_to("destination.bump"), 0, "{called:?}");
+}

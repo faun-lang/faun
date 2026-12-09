@@ -26,7 +26,7 @@ use super::data_layout::{CellForm, CellPlan, ListForm, shapes_of};
 use super::natural::{self, Config, Helper, Inline, Library, Needs};
 use super::ownership::managed;
 use super::packing::{Packed, Unit};
-use super::region::{self, Chunks, Plan};
+use super::region::{self, Chunks, Destination, Forest, Plan};
 use super::reuse::Reuse;
 use super::sequence::{self, Growth, Library as SequenceLibrary};
 use super::word_comparisons::{Word, word_values};
@@ -112,6 +112,7 @@ fn legalize_objects(
     if let Some(report) = report {
         report.objects(source, &cells, config);
     }
+    let forest = forest(source, &cells, config.word_bits);
     let sweep = cells
         .run_sizes
         .as_ref()
@@ -121,11 +122,70 @@ fn legalize_objects(
     let library = natural::append(&mut output, runtime, needs, cells.size_word(), sweep)?;
     let runs = sweep.map(|sweep| cells.runs(&mut output, &library, sweep, config.word_bits));
     let planned = cells.lay_out(source, &mut output, config.word_bits, runs)?;
-    let pass = prepare_pass(source, &mut output, config, library, divisors, planned)?;
+    let prepared = Preparation {
+        config,
+        divisors,
+        planned,
+        forest,
+    };
+    let pass = prepare_pass(source, &mut output, library, prepared)?;
     pass.define_bodies(&mut output);
     validate_between_passes(&output)
         .map_err(|error| format!("after natural legalization: {error}"))?;
     Ok(output)
+}
+
+fn forest(source: &Program, cells: &CellPlan, word_bits: u16) -> Option<Forest> {
+    if word_bits != 64 || cells.run_sizes.is_err() || !cells.plan.constructors.is_empty() {
+        return None;
+    }
+    let forest = Forest::of(source)?;
+    for (op, results) in source
+        .functions()
+        .iter()
+        .filter_map(super::Function::body)
+        .flat_map(|body| source.walk_within(body))
+    {
+        if let Op::Cell { shape, .. } = *op
+            && source.class(results[0]) == Class::Cell(forest.cell)
+            && cell::Runs::cell_bytes(cells.packed[shape.index()].size, 8) > region::CAPACITY
+        {
+            return None;
+        }
+    }
+    Some(forest)
+}
+
+struct Preparation {
+    config: Config,
+    divisors: BTreeMap<ValueId, Word>,
+    planned: Planned,
+    forest: Option<Forest>,
+}
+
+struct ForestStorage {
+    plan: Forest,
+    runtime: Destination,
+    handle: Cell<Option<ValueId>>,
+}
+
+impl ForestStorage {
+    fn append(output: &mut Program, library: &Library, plan: Forest) -> Self {
+        for &builder in &plan.builders {
+            output.append_parameter(builder, "destination", Class::Frame(super::Slot::Borrowed));
+        }
+        Self {
+            plan,
+            runtime: Destination::append(output, library),
+            handle: Cell::new(None),
+        }
+    }
+
+    const fn address(&self) -> ValueId {
+        self.handle
+            .get()
+            .expect("a forest builder has a destination")
+    }
 }
 
 /// Lay out the managed shapes and build the ownership and region plans
@@ -133,25 +193,33 @@ fn legalize_objects(
 fn prepare_pass<'a>(
     source: &'a Program,
     output: &mut Program,
-    config: Config,
     library: Library,
-    divisors: BTreeMap<ValueId, Word>,
-    Planned {
-        shapes,
-        plan,
-        owned,
-        families,
-    }: Planned,
+    Preparation {
+        config,
+        divisors,
+        forest,
+        planned:
+            Planned {
+                shapes,
+                plan,
+                owned,
+                families,
+            },
+    }: Preparation,
 ) -> Result<Pass<'a>, String> {
+    let destination = forest.as_ref().map(|forest| forest.cell);
+    let runtime = shapes.cells(&families, destination);
     let ManagedRuntime { cells, sequences } =
-        managed_runtime(output, source, &library, config, &shapes, &families);
+        managed_runtime(output, source, &library, config, runtime);
+    let forest = forest.map(|plan| ForestStorage::append(output, &library, plan));
     let constants = constants(source, output, config)?;
     let chunks = (!plan.constructors.is_empty())
         .then(|| Chunks::append(output, &library, &plan, config.word_bits));
     let reserved = super::reserved::reserved(source, &|shape| shapes.plain(shape));
     Ok(Pass {
         unique: super::uniqueness::unique(source, &owned, &|shape| shapes.plain(shape)),
-        reuse: reuse(source, &library, &shapes, &plan),
+        reuse: reuse(source, &library, &shapes, &plan, destination),
+        forest,
         blocks: RefCell::default(),
         tags: RefCell::default(),
         read_room: input_storage(source, output, config, &shapes),
@@ -180,14 +248,28 @@ fn prepare_pass<'a>(
 /// Which cells are built in the blocks of ones given up. A target counting
 /// claims by calls is short of room for code, and to free a block and ask
 /// for another is two calls.
-fn reuse(source: &Program, library: &Library, shapes: &Shapes, plan: &Plan) -> Reuse {
+fn reuse(
+    source: &Program,
+    library: &Library,
+    shapes: &Shapes,
+    plan: &Plan,
+    destination: Option<super::TypeId>,
+) -> Reuse {
     if library.counting.is_none() {
         return Reuse::default();
     }
     let reuse = Reuse::of(
         source,
         &|given, built| shapes.words(given) == shapes.words(built),
-        &|function| plan.constructors.contains(&function),
+        &|function| {
+            plan.constructors.contains(&function)
+            || destination.is_some_and(|ty| source.function(function).body().is_some_and(|body| {
+                source.walk_within(body).any(|(op, results)| {
+                    matches!(*op, Op::Release { value } if source.class(value) == Class::Cell(ty))
+                        || matches!(*op, Op::Cell { .. } if source.class(results[0]) == Class::Cell(ty))
+                })
+            }))
+        },
     );
     for &(region, at) in reuse.kept.keys() {
         let released = source.walk(region).nth(at).map(|(op, _)| *op);
@@ -289,19 +371,18 @@ fn managed_runtime(
     source: &Program,
     library: &Library,
     config: Config,
-    shapes: &Shapes,
-    families: &cell::Families,
+    runtime: cell::Cells<'_>,
 ) -> ManagedRuntime {
     let has_buffers = has_class(source, Class::is_buffer);
     let has_cells = has_class(source, Class::is_object);
-    let cells = has_cells.then(|| cell::append(output, library, shapes.cells(families)));
+    let cells = has_cells.then(|| cell::append(output, library, runtime));
     let sequences = cells.as_ref().filter(|_| has_buffers).map(|cells| {
         let objects = sequence::Objects {
-            families,
+            families: runtime.families,
             releases: &cells.releases,
-            packed: &shapes.packed,
+            packed: runtime.packed,
         };
-        let needed: Vec<_> = growths(source, families, JoinRoutines::of(config))
+        let needed: Vec<_> = growths(source, runtime.families, JoinRoutines::of(config))
             .into_iter()
             .collect();
         sequence::append(output, library, cells.claims, objects, &needed, config)
@@ -558,8 +639,13 @@ impl Shapes {
     }
 
     /// What the program's cells are, for writing their release routines.
-    fn cells<'a>(&'a self, families: &'a cell::Families) -> cell::Cells<'a> {
+    fn cells<'a>(
+        &'a self,
+        families: &'a cell::Families,
+        destination: Option<super::TypeId>,
+    ) -> cell::Cells<'a> {
         cell::Cells {
+            destination,
             header: self.header,
             families,
             codes: &self.codes,
