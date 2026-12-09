@@ -7,7 +7,7 @@ use super::ExternalValueBounds;
 use super::model::{CtorId, FnId, TypeId};
 use super::octagon::Octagon;
 use super::program::Program;
-use super::solve::{Solution, solve};
+use super::solve::{Solution, climbed, solve};
 use super::{Shape, shape};
 use crate::Bounds;
 
@@ -38,7 +38,7 @@ pub(super) fn fields(
     assumed: &Assumed,
 ) -> Vec<Bounds> {
     let numeric = super::numeric::extract(program, recognised, assumed);
-    let solved = solve::<super::octagon::Intervals>(&numeric);
+    let solved = climbed::<super::octagon::Intervals>(&numeric);
     mapped(program, solved).fields
 }
 
