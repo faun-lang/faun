@@ -251,8 +251,10 @@ impl Joins {
     }
 
     fn record(&mut self, scan: &Scan<'_>, end: &Join, joined: Joined, sequence_limit: Option<u64>) {
+        let mut pieces = scan.coalesced(&joined.parts, end.run);
+        keep_repeated_decimals(&mut pieces);
         let concat = Concat {
-            pieces: scan.coalesced(&joined.parts, end.run),
+            pieces,
             runs: joined.parts.len(),
             maximum: scan.maximum(&joined.parts, sequence_limit, end.run),
         };
@@ -295,6 +297,33 @@ enum Piece {
         part: BufferSlice,
         decimal: Decimal,
     },
+}
+
+fn keep_repeated_decimals(pieces: &mut [Piece]) {
+    let mut counts = HashMap::<_, usize>::default();
+    for piece in &*pieces {
+        if let Piece::Decimal {
+            decimal: Decimal::Natural { number, .. },
+            ..
+        } = piece
+        {
+            *counts.entry(*number).or_default() += 1;
+        }
+    }
+    // Preserve the existing formatter calls until their dynamic preparation can be shared.
+    for piece in pieces {
+        if let Piece::Decimal {
+            part,
+            decimal: Decimal::Natural { number, .. },
+        } = piece
+            && counts[number] > 1
+        {
+            *piece = Piece::Borrowed {
+                part: *part,
+                anchor: None,
+            };
+        }
+    }
 }
 
 impl Piece {

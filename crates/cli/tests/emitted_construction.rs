@@ -155,6 +155,35 @@ fn unbounded_decimal_selects_its_writer_at_runtime() {
     assert_eq!(main.count("call nat.from_word(9223372036854775808)"), 0);
 }
 
+#[test]
+fn printing_one_number_keeps_the_single_formatter_loop() {
+    let source = r#"
+        main!(host) -> (
+          n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(0)
+          host.println!("${n}")
+          host.exit!(0)
+        )
+    "#;
+    let emitted = Emitted::of(Stage::Target, source);
+    assert!(!emitted.has("nat_decimal_onto"));
+    assert!(!emitted.has("seq.decimal_length"));
+}
+
+#[test]
+fn repeating_an_unbounded_decimal_keeps_its_formatter() {
+    let source = r#"
+        main!(host) -> (
+          n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(0)
+          host.print!("[${n} by ${n}]")
+          host.exit!(0)
+        )
+    "#;
+    let emitted = Emitted::of(Stage::Target, source);
+    let main = emitted.function("main!");
+    assert!(main.count("call nat_decimal_onto(") > 0);
+    assert_eq!(main.count("call seq.decimal_length("), 0);
+}
+
 const SIGNED_DECIMAL: &str = r#"
     main!(host) -> (
       n = Int.from_utf8(host.args.get(1).ok_or([])).ok_or(0)

@@ -37,7 +37,84 @@ pub(super) fn written_where_called(demand: &Demand<'_>, entry: barb::FnId) -> Ve
             break;
         }
     }
-    hosts.iter().map(Option::is_some).collect()
+    program
+        .function_ids()
+        .zip(hosts)
+        .map(|(id, site)| site.is_some_and(|(caller, _)| !needs_decimal_call(demand, caller, id)))
+        .collect()
+}
+
+fn needs_decimal_call(demand: &Demand<'_>, host: barb::FnId, formatter: barb::FnId) -> bool {
+    if demand.routines.word() != 64
+        || !super::decimal::prepends_decimal(demand.program, demand.facts, formatter)
+    {
+        return false;
+    }
+    let program = demand.program;
+    let bytes = program.function(formatter).result;
+    program
+        .function(host)
+        .body()
+        .is_some_and(|body| has_byte_chain(demand, body, program.params(host).len(), bytes))
+}
+
+fn has_byte_chain(demand: &Demand<'_>, body: barb::Body, base: usize, bytes: barb::TypeId) -> bool {
+    let program = demand.program;
+    let bindings = program.bindings(body.bindings);
+    bindings
+        .iter()
+        .chain([&body.tail])
+        .enumerate()
+        .any(|(at, &expr)| match program.expr(expr) {
+            barb::Expr::Call(join, args) if byte_join(demand, join, bytes) => {
+                extends_literal_join(demand, bindings, base, bytes, args)
+            }
+            barb::Expr::Match(_, arms) => program.arms(arms).iter().any(|arm| {
+                has_byte_chain(
+                    demand,
+                    arm.body,
+                    base + at + program.fields(arm.ctor).len(),
+                    bytes,
+                )
+            }),
+            _ => false,
+        })
+}
+
+fn byte_join(demand: &Demand<'_>, join: barb::FnId, bytes: barb::TypeId) -> bool {
+    demand.facts.sequence_operation(join) == Some(barb::SequenceOperation::Prepend)
+        && demand.program.params(join) == [bytes, bytes]
+}
+
+fn extends_literal_join(
+    demand: &Demand<'_>,
+    bindings: &[barb::ExprId],
+    base: usize,
+    bytes: barb::TypeId,
+    args: barb::Range,
+) -> bool {
+    let program = demand.program;
+    let binding = |atom: barb::Atom| {
+        bindings
+            .get(atom.0.index().checked_sub(base)?)
+            .map(|&id| program.expr(id))
+    };
+    let [first, _] = program.atoms(args) else {
+        return false;
+    };
+    let Some(barb::Expr::Call(earlier, args)) = binding(*first) else {
+        return false;
+    };
+    let [prefix, _] = program.atoms(args) else {
+        return false;
+    };
+    let Some(barb::Expr::Static(value)) = binding(*prefix) else {
+        return false;
+    };
+    let barb::TypeShape::Sequence { push, .. } = barb::type_shape(program, bytes) else {
+        return false;
+    };
+    byte_join(demand, earlier, bytes) && program.constant(value).constructor() == push
 }
 
 /// A target without native floating-point instructions uses the routine body.

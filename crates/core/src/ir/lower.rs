@@ -438,9 +438,7 @@ fn declare(
         let named = demand.named_params(id);
         let named = borrow_parameters(&named);
         // External signatures use the provider contract before width analysis.
-        if written[id.index()]
-            && !(routines.word() == 64 && decimal::prepends_decimal(program, facts, id))
-        {
+        if written[id.index()] {
             let demand::Signature { params, returns } = demand.signature(id);
             callees.push(Callee::Inline { params, returns });
             continue;
