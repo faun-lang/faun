@@ -768,6 +768,10 @@ impl Pass<'_> {
         };
         let typed = self.element(operands[0], shape);
         let [owned, front, element] = sequences.replace_unique(b, typed, sequence, index);
+        if packed.has_stored() {
+            Self::store_leaves(b, Payload::new(element, 0), packed, &claimed);
+            return [owned, front];
+        }
         let units = packed
             .units
             .iter()
