@@ -174,6 +174,27 @@ fn appends_from_the_same_backing_buffer() {
     );
 }
 
+#[test]
+fn replaces_a_bounded_element_in_a_unique_list() {
+    let source = format!(
+        "{NAMES}{}",
+        "
+main!(host) -> (
+  items = names(host.argument_count + 1)
+  items.set(0, \"blue\") is Ok(updated) else return host.exit!(2)
+  host.println!(updated.join(\" \"))
+  host.exit!(0)
+)
+"
+    );
+    let report = layout(&source);
+    assert_eq!(
+        report.contains("bounded, 7 bytes, length at most 6"),
+        ENABLED
+    );
+    assert_runs(&source, "blue forest\n");
+}
+
 fn layout(source: &str) -> String {
     let package = Package::new("bounded-layout", source);
     let ran = Command::new(env!("CARGO_BIN_EXE_faun"))
