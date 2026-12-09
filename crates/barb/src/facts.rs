@@ -196,7 +196,7 @@ pub struct Facts {
     trees: Vec<super::TreeRole>,
     comparisons: Vec<Option<super::FloatComparison>>,
     pure: Vec<bool>,
-    prefixes: Vec<bool>,
+    prefixes: Vec<super::prefix::Prefix>,
     repeats: Vec<Option<super::Repeated>>,
 }
 
@@ -205,7 +205,15 @@ impl Facts {
     /// common first elements dropped: see `prefix.rs`.
     #[must_use]
     pub fn skips_common_prefix(&self, id: FnId) -> bool {
-        self.prefixes.get(id.index()).copied().unwrap_or(false)
+        self.prefixes
+            .get(id.index())
+            .is_some_and(|prefix| prefix.skips)
+    }
+
+    /// The cases returned by a structural sequence equality or ordering.
+    #[must_use]
+    pub fn sequence_equality(&self, id: FnId) -> Option<super::SequenceEquality> {
+        self.prefixes.get(id.index())?.equality
     }
 
     /// What the function puts before its sequence a counted number of

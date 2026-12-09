@@ -43,7 +43,7 @@ pub(crate) fn emit(asm: &mut Assembler, block: Block) {
             asm.multiply(Reg::R8, Reg::Rax);
             Source::Filled
         }
-        BlockKind::Difference | BlockKind::Find(_) => {
+        BlockKind::Difference | BlockKind::Equal | BlockKind::Find(_) => {
             unreachable!("preparation writes out comparisons and searches")
         }
     };

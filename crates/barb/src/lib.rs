@@ -95,6 +95,7 @@ pub use counting::{BitCount, Count, Counts};
 pub use external_bounds::ExternalValueBounds;
 pub use facts::{Facts, Operation, SequenceOperation};
 pub use float_compare::FloatComparison;
+pub use prefix::SequenceEquality;
 pub use repeat::Repeated;
 pub use rotation::Rotation;
 pub(crate) use split::Counted;
