@@ -50,13 +50,16 @@ impl<H: Host> Machine<'_, H> {
     fn copy(&mut self, overlap: Overlap, [from, to]: [u64; 2], bytes: u64) -> Result<(), Error> {
         let meets = from < to.saturating_add(bytes) && to < from.saturating_add(bytes);
         match overlap {
-            Overlap::Disjoint if meets && bytes > 0 => {
+            Overlap::Disjoint | Overlap::DisjointShort if meets && bytes > 0 => {
                 return Err(invalid("a disjoint block copy whose runs overlap"));
+            }
+            Overlap::DisjointShort if bytes > 16 => {
+                return Err(invalid("a short block copy longer than 16 bytes"));
             }
             Overlap::Downward if to > from => {
                 return Err(invalid("a downward block copy writing above its source"));
             }
-            Overlap::Disjoint | Overlap::Downward => {}
+            Overlap::Disjoint | Overlap::DisjointShort | Overlap::Downward => {}
         }
         let read = self.memory.read(from, length(bytes)?)?.to_vec();
         self.counts.copies += 1;

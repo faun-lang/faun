@@ -21,7 +21,7 @@ use super::machine::{
     Alu, Assembler, Condition, IndexedAddress, Label, MemoryWidth, Reg, RegisterWidth,
     ShiftDirection, StringMove,
 };
-use faun_core::ir::block::{Block, BlockKind};
+use faun_core::ir::block::{Block, BlockKind, Overlap};
 
 /// Below this, a run is copied by words rather than by `rep movsb`.
 const STRING_BYTES: i32 = 256;
@@ -35,6 +35,12 @@ enum Source {
 }
 
 pub(crate) fn emit(asm: &mut Assembler, block: Block) {
+    if block.kind == BlockKind::Copy(Overlap::DisjointShort) {
+        let done = asm.label();
+        short(asm, Source::Copied, done);
+        asm.bind(done);
+        return;
+    }
     let source = match block.kind {
         BlockKind::Copy(_) => Source::Copied,
         BlockKind::Fill => {

@@ -109,6 +109,8 @@ impl Lowering<'_> {
         if let Some(result) = self.direct_byte_equality(b, expr, function, arguments, locals) {
             return ReturnValue::Value(result);
         }
+        let owned = self.arguments_with_owners(b, function, arguments, locals);
+        let locals = owned.as_ref().map_or(locals, |owned| &owned.locals);
         let (results, result_class) = match &self.callees[function.index()] {
             Callee::Instruction(operation) => {
                 // An operand the enclosing branch bounds is read at the
@@ -307,11 +309,7 @@ impl Lowering<'_> {
                 // The loop iterates at the classes its parameters are,
                 // which is where it starts too, however narrow what starts
                 // it is.
-                for (arg, &required) in args.iter_mut().zip(params) {
-                    if b.class(*arg) != required {
-                        *arg = b.convert(required, *arg);
-                    }
-                }
+                self.fit_loop_args(b, expr, function, &mut args, params);
                 if let Some(enclosing_loop) = self.enclosing_loop(function) {
                     self.lower_nested_loop(b, function, &args, enclosing_loop);
                     return ReturnValue::Never;
@@ -319,6 +317,11 @@ impl Lowering<'_> {
                 let Some(left) = self.inlined(b, function, &args, returns) else {
                     return ReturnValue::Never;
                 };
+                if let Some(owned) = owned {
+                    for anchor in owned.anchors {
+                        b.keep(anchor);
+                    }
+                }
                 (left, None)
             }
             Callee::Function(callee) => {
@@ -338,7 +341,13 @@ impl Lowering<'_> {
                     b.break_(&args);
                     return ReturnValue::Never;
                 }
-                (b.call(callee, &args), None)
+                let results = b.call(callee, &args);
+                if let Some(owned) = owned {
+                    for anchor in owned.anchors {
+                        b.keep(anchor);
+                    }
+                }
+                (results, None)
             }
             &Callee::AsLength(checked) => {
                 let args = self.call_arguments(function, arguments, locals);
@@ -757,6 +766,53 @@ impl Lowering<'_> {
             values.extend_from_slice(lowered.values());
         }
         values
+    }
+
+    fn fit_loop_args(
+        &self,
+        b: &mut Builder,
+        expr: barb::ExprId,
+        function: barb::FnId,
+        args: &mut [ValueId],
+        required: &[Class],
+    ) {
+        if b.word().bits() != 32 {
+            for (arg, &class) in args.iter_mut().zip(required) {
+                *arg = b.convert(class, *arg);
+            }
+            return;
+        }
+        let bounds = self.facts.argument_bounds(expr);
+        let mut next = 0;
+        for (at, (&ty, &used)) in self
+            .barb
+            .params(function)
+            .iter()
+            .zip(&self.takes[function.index()])
+            .enumerate()
+        {
+            if !used || !self.carries[ty.index()].carried() {
+                continue;
+            }
+            let carried = self.carried(ty, barb::Bounds::ANY);
+            for _ in self.classes(&carried) {
+                let arg = args[next];
+                let class = required[next];
+                let fits = matches!(carried, Carried::One(_))
+                    && matches!(b.class(arg), Class::Word | Class::Bounded(_))
+                    && matches!(class, Class::Bounded(_))
+                    && bounds
+                        .get(at)
+                        .is_some_and(|&bound| width(bound).fits(class, b.word()));
+                args[next] = if fits {
+                    b.fit_word(class, arg)
+                } else {
+                    b.convert(class, arg)
+                };
+                next += 1;
+            }
+        }
+        debug_assert_eq!(next, args.len());
     }
 
     /// The one value a scalar local is held in.

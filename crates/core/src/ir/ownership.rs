@@ -59,10 +59,27 @@ pub(super) struct Addresses(HashMap<ValueId, ValueId>);
 impl Addresses {
     pub(super) fn of(source: &Program) -> Self {
         let mut buffers = HashMap::default();
+        let stored = !source.stored_lists.is_empty();
         for body in source.functions().iter().filter_map(Function::body) {
             for (op, results) in source.walk_within(body) {
-                if let Op::BufferAt { buffer, .. } = *op {
-                    buffers.insert(results[0], buffer);
+                let [result] = results else { continue };
+                let holder = match *op {
+                    Op::BufferAt { buffer, .. } => Some(buffer),
+                    Op::BufferField { buffer, .. } | Op::CellField { cell: buffer, .. }
+                        if stored && source.class(*result) == Class::Address =>
+                    {
+                        Some(buffer)
+                    }
+                    Op::Convert { value, .. } if stored => buffers.get(&value).copied(),
+                    Op::Binary {
+                        op: super::Binary::Add,
+                        left,
+                        right,
+                    } if stored => buffers.get(&left).or_else(|| buffers.get(&right)).copied(),
+                    _ => None,
+                };
+                if let Some(holder) = holder {
+                    buffers.insert(*result, holder);
                 }
             }
         }
@@ -72,6 +89,10 @@ impl Addresses {
     /// Whether `value` is an address taken in a buffer.
     pub(super) fn is_in_buffer(&self, value: ValueId) -> bool {
         self.0.contains_key(&value)
+    }
+
+    pub(super) fn holder(&self, value: ValueId) -> Option<ValueId> {
+        self.0.get(&value).copied()
     }
 }
 

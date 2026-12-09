@@ -53,22 +53,7 @@ impl Lowering<'_> {
     }
 
     pub(super) fn is_byte_sequence(&self, ty: barb::TypeId) -> bool {
-        if !self.is_sequence(ty) {
-            return false;
-        }
-        let Some(list) = peeled(self.barb, ty) else {
-            return false;
-        };
-        let barb::TypeShape::Sequence {
-            push, recursive, ..
-        } = barb::type_shape(self.barb, list)
-        else {
-            return false;
-        };
-        matches!(
-            self.field_carried(push, 1 - recursive),
-            Some(Carried::One(byte)) if byte.width().is_some_and(|bits| (1..=8).contains(&bits))
-        )
+        self.is_sequence(ty) && super::byte_stored(self.barb, self.facts, &self.carries, ty)
     }
 
     /// A body is known only when every required value is known.
@@ -203,7 +188,7 @@ impl Lowering<'_> {
         statics: &[Option<Fact>],
     ) -> Option<Rc<Formed>> {
         let owner = self.barb.ctor(ctor).owner;
-        if !self.carries[owner.index()].carried() {
+        if self.stores_text(ctor) || !self.carries[owner.index()].carried() {
             return None;
         }
         if barb::single_field(self.barb, owner).is_some() {
@@ -436,8 +421,7 @@ impl Lowering<'_> {
                 None => self.expr(b, binding, locals, statics),
             };
             if let ReturnValue::Value(value) = value {
-                locals[local] =
-                    Some(self.known_length(b, value, self.facts.expression_bounds(binding)));
+                locals[local] = Some(self.binding_length(b, binding, value));
             }
         }
     }
@@ -673,11 +657,7 @@ impl Lowering<'_> {
                     continue;
                 }
                 let field = fields[at - usize::from(at > recursive)];
-                match self.field_carried(push, at) {
-                    Some(Carried::One(class)) => values.push(self.static_value(b, class, field)),
-                    Some(Carried::Flat(_)) => self.static_leaves(b, field, &mut values),
-                    None => {}
-                }
+                self.stored_constant(b, push, at, field, &mut values);
             }
             rest = b.cell(ty, self.barb.tag(push), shape, &values);
         }
@@ -700,6 +680,9 @@ impl Lowering<'_> {
         else {
             unreachable!("a spine constant held as one value has a wide step");
         };
+        if self.stores_text(push) && !spine.elements().is_empty() {
+            return None;
+        }
         let shape = self.cell_shape(b, empty);
         let mut rest = b.known_object(crate::ir::Known {
             tag: Some(self.barb.tag(empty)),
@@ -709,19 +692,8 @@ impl Lowering<'_> {
         });
         let shape = self.cell_shape(b, push);
         for fields in spine.elements().iter().rev() {
-            let mut leaves = Vec::new();
-            for at in 0..=fields.len() {
-                if at == recursive {
-                    leaves.push(KnownLeaf::Object(rest));
-                    continue;
-                }
-                let field = fields[at - usize::from(at > recursive)];
-                match self.field_carried(push, at) {
-                    Some(Carried::One(class)) => leaves.push(self.known_value(b, class, field)?),
-                    Some(Carried::Flat(_)) => self.known_leaves(b, field, &mut leaves)?,
-                    None => {}
-                }
-            }
+            let leaves =
+                self.known_spine_fields(b, SequenceShape { push, recursive }, fields, rest)?;
             rest = b.known_object(crate::ir::Known {
                 tag: Some(self.barb.tag(push)),
                 shape,
@@ -730,6 +702,29 @@ impl Lowering<'_> {
             });
         }
         Some(rest)
+    }
+
+    fn known_spine_fields(
+        &self,
+        b: &mut Builder,
+        SequenceShape { push, recursive }: SequenceShape,
+        fields: &[barb::Constant<'_>],
+        rest: crate::ir::KnownId,
+    ) -> Option<Vec<KnownLeaf>> {
+        let mut leaves = Vec::new();
+        for at in 0..=fields.len() {
+            if at == recursive {
+                leaves.push(KnownLeaf::Object(rest));
+                continue;
+            }
+            let field = fields[at - usize::from(at > recursive)];
+            match self.field_carried(push, at) {
+                Some(Carried::One(class)) => leaves.push(self.known_value(b, class, field)?),
+                Some(Carried::Flat(_)) => self.known_leaves(b, field, &mut leaves)?,
+                None => {}
+            }
+        }
+        Some(leaves)
     }
 
     fn static_fields(
@@ -775,7 +770,13 @@ impl Lowering<'_> {
             return known_object(b, id, Class::Cell(ty));
         }
         let mut fields = Vec::new();
-        self.static_fields(b, ctor, &mut fields);
+        if self.stores_text(ctor.constructor()) {
+            for (at, value) in ctor.fields().into_iter().enumerate() {
+                self.stored_constant(b, ctor.constructor(), at, value, &mut fields);
+            }
+        } else {
+            self.static_fields(b, ctor, &mut fields);
+        }
         let shape = self.cell_shape(b, ctor.constructor());
         b.cell(ty, self.barb.tag(ctor.constructor()), shape, &fields)
     }
@@ -786,6 +787,9 @@ impl Lowering<'_> {
         b: &mut Builder,
         ctor: barb::ConstructorView<'_>,
     ) -> Option<crate::ir::KnownId> {
+        if self.stores_text(ctor.constructor()) {
+            return None;
+        }
         let mut leaves = Vec::new();
         self.known_fields(b, ctor, &mut leaves)?;
         let shape = self.cell_shape(b, ctor.constructor());
@@ -914,6 +918,9 @@ impl Lowering<'_> {
             unreachable!("a sequence constant is a spine");
         };
         let element = usize::from(recursive == 0);
+        if self.stores_field(push, element) && !spine.elements().is_empty() {
+            return None;
+        }
         let shape = self.element_shape(b, push, element);
         let KnownElements { leaves, count } =
             self.known_elements(b, spine, SequenceShape { push, recursive })?;
@@ -1057,12 +1064,37 @@ impl Lowering<'_> {
         let mut values = Vec::new();
         for (at, &field) in fields.iter().enumerate() {
             let at = if at >= recursive { at + 1 } else { at };
-            match self.field_carried(push, at) {
-                Some(Carried::One(class)) => values.push(self.static_value(b, class, field)),
-                Some(Carried::Flat(_)) => self.static_leaves(b, field, &mut values),
-                None => {}
-            }
+            self.stored_constant(b, push, at, field, &mut values);
         }
         values
+    }
+
+    fn stored_constant(
+        &self,
+        b: &mut Builder,
+        ctor: barb::CtorId,
+        at: usize,
+        field: barb::Constant<'_>,
+        out: &mut Vec<ValueId>,
+    ) {
+        let Some(carried) = self.field_carried(ctor, at) else {
+            return;
+        };
+        let from = out.len();
+        match carried {
+            Carried::One(class) => out.push(self.static_value(b, class, field)),
+            Carried::Flat(_) => self.static_leaves(b, field, out),
+        }
+        if !self.stores_field(ctor, at) {
+            return;
+        }
+        let lowered = LoweredValue::of(carried, &out[from..]);
+        out.truncate(from);
+        if self.stored.field(ctor, at).is_some() {
+            let view = Self::byte_view(b, &lowered);
+            out.extend([view.address, view.len]);
+        } else {
+            out.extend(self.encode_field(b, ctor, at, &lowered, carried));
+        }
     }
 }

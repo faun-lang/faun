@@ -5,6 +5,7 @@ use super::report_file;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Outcome {
     Eligible,
+    Partial,
     Gap,
     Rejected,
 }
@@ -28,6 +29,7 @@ fn cases() -> impl Iterator<Item = Case<'static>> {
             };
             let outcome = match outcome {
                 "eligible" => Outcome::Eligible,
+                "partial" => Outcome::Partial,
                 "gap" => Outcome::Gap,
                 "rejected" => Outcome::Rejected,
                 _ => panic!("unknown outcome in {line}"),
@@ -72,10 +74,19 @@ fn check(case: &Case<'_>) {
         .map(|line| line.split_once(" (").map_or(*line, |(reason, _)| reason))
         .collect();
     assert!(
-        !reasons.is_empty() && reasons.iter().all(|reason| *reason == expected),
+        matches_outcome(&reasons, &expected, case.outcome),
         "{} expected {expected}, observed {reasons:?}\n{report}",
         case.file
     );
+}
+
+fn matches_outcome(reasons: &[&str], expected: &str, outcome: Outcome) -> bool {
+    match outcome {
+        Outcome::Partial => {
+            reasons.len() == 2 && reasons.contains(&"eligible") && reasons.contains(&expected)
+        }
+        _ => !reasons.is_empty() && reasons.iter().all(|reason| *reason == expected),
+    }
 }
 
 fn check_outcome(outcome: Outcome) {
@@ -87,6 +98,11 @@ fn check_outcome(outcome: Outcome) {
 #[test]
 fn reports_eligible_stored_families() {
     check_outcome(Outcome::Eligible);
+}
+
+#[test]
+fn proves_bounded_hands_even_with_an_unbounded_deck() {
+    check_outcome(Outcome::Partial);
 }
 
 #[test]

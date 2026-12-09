@@ -1,5 +1,21 @@
 use super::{Class, Offset, Program, Relation, Width, conversions_taking_nothing};
 
+#[test]
+fn keeps_a_proven_fit_without_eliding_an_unproven_conversion() {
+    let (mut program, main) = Program::new_with_params("main", &[("count", Class::Word)]);
+    let mut proven = None;
+    let mut truncated = None;
+    program.define(main, |b, args| {
+        let count = args[0];
+        proven = Some(b.fit_word(Class::fixed(8), count));
+        truncated = Some(b.convert(Class::fixed(4), count));
+        b.ret(&[count]);
+    });
+    let whole = conversions_taking_nothing(&program);
+    assert!(whole[proven.unwrap().index()]);
+    assert!(!whole[truncated.unwrap().index()]);
+}
+
 /// `v < 4` bounds `v` in the arm where it holds, so two bits keep all of
 /// it there; in the other arm, and before the branch, they need not.
 #[test]

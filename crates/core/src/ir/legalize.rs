@@ -77,6 +77,7 @@ pub(crate) fn legalize_reporting(
     let needs = inspect(source, config, &divisors)?;
     if let Some(report) = &mut report {
         report.contracts(source);
+        report.stored_accesses(source);
     }
     let has_naturals = has_class(source, |class| class == Class::Natural);
     let has_cells = has_class(source, Class::is_object);
@@ -241,7 +242,6 @@ fn prepare_pass<'a>(
     let constants = constants(source, output, config)?;
     let chunks = (!plan.constructors.is_empty())
         .then(|| Chunks::append(output, &library, &plan, config.word_bits));
-    let reserved = super::reserved::reserved(source, &|shape| shapes.plain(shape));
     Ok(Pass {
         unique: super::uniqueness::unique(source, &owned, &|shape| shapes.plain(shape)),
         reuse: reuse(source, &library, &shapes, &plan, destination),
@@ -250,6 +250,7 @@ fn prepare_pass<'a>(
         tags: RefCell::default(),
         read_room: input_storage(source, output, config, &shapes),
         checked_words: super::bounds::CheckedWords::of(source, config.word_bits),
+        byte_borrows: super::data_layout::ByteBorrows::of(source),
         plan,
         chunks,
         cell_form: Cell::new(CellForm::Counted),
@@ -260,6 +261,7 @@ fn prepare_pass<'a>(
         source,
         library,
         cells,
+        reserved: super::reserved::reserved(source, &|shape| shapes.plain(shape)),
         shapes,
         families,
         word_bytes: u64::from(config.word_bits / 8),
@@ -267,7 +269,6 @@ fn prepare_pass<'a>(
         constants,
         divisors,
         values: vec![Cell::new(None); source.values_count()],
-        reserved,
     })
 }
 
@@ -290,7 +291,11 @@ fn reuse(
     }
     let mut reuse = Reuse::of(
         source,
-        &|given, built| shapes.words(given) == shapes.words(built),
+        &|given, built| {
+            !shapes.packed(given).has_stored()
+                && !shapes.packed(built).has_stored()
+                && shapes.words(given) == shapes.words(built)
+        },
         &|function| {
             plan.constructors.contains(&function)
             || destination.is_some_and(|ty| source.function(function).body().is_some_and(|body| {

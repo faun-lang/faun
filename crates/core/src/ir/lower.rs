@@ -23,6 +23,7 @@ mod externals;
 pub use externals::barb_target;
 use externals::byte_element;
 use externals::byte_shaped;
+pub(super) use externals::byte_stored;
 use externals::contract;
 use externals::declared_bounds;
 use externals::leaf_names;
@@ -39,6 +40,8 @@ mod flow;
 mod host_calls;
 mod matches;
 mod ranges;
+mod stored;
+mod tagged_text;
 mod typing;
 
 #[cfg(test)]
@@ -85,6 +88,14 @@ pub(crate) fn lower_reporting(
     let facts = optimized.facts();
     let entry = program.entry();
     let demand = Demand::discover(program, facts, routines, entry, report.is_some())?;
+    let stored = super::data_layout::StoredLists::choose(
+        program,
+        facts,
+        &demand.carries,
+        routines.word(),
+        routines.length().high,
+    );
+    let demand = demand.with_bounded_fields(&stored)?;
     let (mut machine, main) = entry_program(program, &demand, routines)?;
     let entry_ids = FunctionIds {
         source: entry,
@@ -97,9 +108,12 @@ pub(crate) fn lower_reporting(
         report.trace_families(program, facts, routines.length().high);
         record_returned_pieces(optimized, &callees, &mut machine, report);
         report.note_destination_calls(program, optimized.destination_calls());
+        report.stored_lists = stored.describe(program);
+    } else if stored.has_bounded() {
+        record_borrowed_results(optimized, &callees, &mut machine);
     }
 
-    let lowering = lowering(demand, routines, callees, &mut machine);
+    let lowering = lowering(demand, routines, callees, &mut machine, &stored);
     for (id, callee) in program.function_ids().zip(&lowering.callees) {
         if matches!(callee, Callee::Function(_)) && program.function(id).body().is_some() {
             lowering.function(&mut machine, id)?;
@@ -107,6 +121,15 @@ pub(crate) fn lower_reporting(
     }
     validate_between_passes(&machine)?;
     Ok(constant_calls::replace_constant_calls(&machine))
+}
+
+fn record_borrowed_results(optimized: &barb::Optimized, callees: &[Callee], machine: &mut Program) {
+    for (source, callee) in optimized.program().function_ids().zip(callees) {
+        if let Callee::Function(id) = *callee {
+            machine.functions[id].contract.returned_pieces =
+                optimized.returned_pieces(source).into();
+        }
+    }
 }
 
 fn record_returned_pieces(
@@ -149,6 +172,7 @@ fn lowering<'a>(
     routines: &Routines,
     callees: Vec<Callee>,
     machine: &mut Program,
+    stored: &'a super::data_layout::StoredLists,
 ) -> Lowering<'a> {
     Lowering {
         floats: routines.floats(),
@@ -165,6 +189,10 @@ fn lowering<'a>(
         takes: demand.takes,
         callees,
         byte_equalities: std::cell::RefCell::default(),
+        stored,
+        dense_tags: demand.dense_tags,
+        byte_owners: std::cell::RefCell::default(),
+        byte_views: std::cell::RefCell::default(),
         error: std::cell::RefCell::default(),
         formed_calls: std::cell::RefCell::default(),
         looping: std::cell::RefCell::default(),
@@ -831,6 +859,7 @@ struct Round {
 enum ReturnTo {
     Entry,
     Function(Vec<Class>),
+    Count(Class),
 }
 
 /// The entry's implicit status is a host word, not a request for modulo.
@@ -866,14 +895,30 @@ fn returned(
                 .collect();
             b.ret(&values);
         }
+        (ReturnValue::Value(lowered), ReturnTo::Count(class)) => {
+            returned_count(b, lowered.one(), *class);
+        }
         (ReturnValue::Nothing, ReturnTo::Entry) => {
             let status = b.constant(Class::Word, 0);
             b.ret(&[status]);
         }
-        (ReturnValue::Nothing, ReturnTo::Function(_)) => b.ret(&[]),
+        (ReturnValue::Nothing, ReturnTo::Function(_) | ReturnTo::Count(_)) => b.ret(&[]),
         (ReturnValue::Never, _) => (),
     }
     Ok(())
+}
+
+fn returned_count(b: &mut super::Builder, value: ValueId, class: Class) {
+    let actual = b.class(value);
+    let fit = if matches!(actual, Class::Word | Class::Bounded(_))
+        && !b.fits(actual, class)
+        && class.width().is_some_and(|bits| (33..64).contains(&bits))
+    {
+        b.fit_word(class, value)
+    } else {
+        met(b, value, class)
+    };
+    b.ret(&[fit]);
 }
 
 #[derive(Clone, Copy)]
@@ -909,6 +954,10 @@ struct Lowering<'a> {
     takes: Vec<Vec<bool>>,
     callees: Vec<Callee>,
     byte_equalities: std::cell::RefCell<BTreeMap<super::TypeId, FunctionId>>,
+    stored: &'a super::data_layout::StoredLists,
+    dense_tags: tagged_text::DenseTags,
+    byte_views: std::cell::RefCell<BTreeMap<ValueId, stored::ViewOwner>>,
+    byte_owners: std::cell::RefCell<BTreeMap<super::TypeId, FunctionId>>,
     /// Region callbacks return values, so lowering records a deferred layout
     /// error.
     error: std::cell::RefCell<Option<String>>,
@@ -969,6 +1018,31 @@ impl Lowering<'_> {
         LoweredValue::list(*leaves, form, BufferSlice { len, ..slice })
     }
 
+    fn binding_length(
+        &self,
+        b: &mut super::Builder,
+        binding: barb::ExprId,
+        value: LoweredValue,
+    ) -> LoweredValue {
+        let bounds = self.facts.expression_bounds(binding);
+        if self.word_bytes == 8
+            && bounds.low != 0
+            && bounds.high == Some(bounds.low)
+            && let barb::Expr::Call(function, _) = self.barb.expr(binding)
+            && matches!(self.callees[function.index()], Callee::Function(_))
+            && self.facts.result_bounds(function) != bounds
+            && let LoweredValue::Flat { leaves, .. } = &value
+            && self.sequences.contains(leaves)
+            && self.is_byte_sequence(self.barb.function(function).result)
+        {
+            let slice = b.list_slice(value.values());
+            let len = b.fit_word(Class::Bounded(bounds), slice.len);
+            let form = b.list_form(slice.buffer);
+            return LoweredValue::list(*leaves, form, BufferSlice { len, ..slice });
+        }
+        self.known_length(b, value, bounds)
+    }
+
     /// Whether a value of `ty` is held as a sequence.
     fn is_sequence(&self, ty: barb::TypeId) -> bool {
         matches!(self.carries[ty.index()], Storage::Seq(_))
@@ -1003,6 +1077,9 @@ impl Lowering<'_> {
     /// The shape an object of `ctor` is stored as: every leaf of every field
     /// that carries anything, in order.
     fn cell_shape(&self, b: &mut super::Builder, ctor: barb::CtorId) -> ShapeId {
+        if self.stored.has_bounded() {
+            return self.stored_shape(b, ctor, 0..self.barb.fields(ctor).len());
+        }
         let leaves: Vec<Class> = self
             .fields_carried(ctor)
             .flatten()
@@ -1014,6 +1091,9 @@ impl Lowering<'_> {
     /// The shape of each element of the sequence `push` builds, whose
     /// element is its field `element`.
     fn element_shape(&self, b: &mut super::Builder, push: barb::CtorId, element: usize) -> ShapeId {
+        if self.stored.has_bounded() {
+            return self.stored_shape(b, push, element..element + 1);
+        }
         let leaves = self
             .field_carried(push, element)
             .map(|carried| self.classes(&carried).to_vec())
@@ -1084,11 +1164,19 @@ impl Lowering<'_> {
             return ReturnTo::Entry;
         }
         let result = self.barb.function(id).result;
-        ReturnTo::Function(
-            self.carries[result.index()]
-                .representation(self.facts.result_bounds(id))
-                .map_or_else(Vec::new, |carried| self.classes(&carried).to_vec()),
-        )
+        let carried = self.carries[result.index()].representation(self.facts.result_bounds(id));
+        if let Some(Carried::One(class @ Class::Bounded(_))) = carried
+            && self.word_bytes == 8
+            && peeled(self.barb, result).is_some_and(|ty| {
+                matches!(
+                    barb::type_shape(self.barb, ty),
+                    barb::TypeShape::Natural { .. }
+                )
+            })
+        {
+            return ReturnTo::Count(class);
+        }
+        ReturnTo::Function(carried.map_or_else(Vec::new, |carried| self.classes(&carried).to_vec()))
     }
 
     /// The source parameters, as the machine ones hold them. Erased and
@@ -1305,6 +1393,7 @@ impl Lowering<'_> {
             return self.range_search(b, search, locals, statics);
         }
         self.lower_body(b, body, locals, statics)
+            .map(|value| self.own_bytes(b, value))
     }
 
     fn lower_body(
@@ -1340,9 +1429,7 @@ impl Lowering<'_> {
             let later = bindings[at + 1..].iter().chain([&body.tail]).copied();
             let modular = modular.at(at);
             let value = match self.bound(b, binding, later, modular, locals, statics) {
-                ReturnValue::Value(value) => {
-                    Some(self.known_length(b, value, self.facts.expression_bounds(binding)))
-                }
+                ReturnValue::Value(value) => Some(self.binding_length(b, binding, value)),
                 ReturnValue::Nothing => None,
                 ReturnValue::Never => return ReturnValue::Never,
             };
