@@ -26,6 +26,9 @@ impl Lowering<'_> {
         locals: &Locals,
         statics: &[Option<Fact>],
     ) -> ReturnValue<LoweredValue> {
+        if let Some(result) = self.byte_order_as_equality(b, binding, &mut later, locals) {
+            return ReturnValue::Value(result);
+        }
         if let barb::Expr::Call(function, arguments) = self.barb.expr(binding)
             && matches!(
                 self.callees[function.index()],
@@ -98,6 +101,9 @@ impl Lowering<'_> {
         locals: &Locals,
         statics: &[Option<Fact>],
     ) -> ReturnValue<LoweredValue> {
+        if let Some(result) = self.direct_byte_equality(b, expr, function, arguments, locals) {
+            return ReturnValue::Value(result);
+        }
         let (results, result_class) = match &self.callees[function.index()] {
             Callee::Instruction(operation) => {
                 // An operand the enclosing branch bounds is read at the

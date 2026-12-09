@@ -145,6 +145,18 @@ impl Builder<'_> {
         self.program.shape(classes)
     }
 
+    pub(super) fn define_routine(
+        &mut self,
+        name: &str,
+        params: &[Class],
+        returns: &[Class],
+        body: impl FnOnce(&mut Builder, &[ValueId]),
+    ) -> FunctionId {
+        let routine = self.program.declare(name, params, returns);
+        self.program.define(routine, body);
+        routine
+    }
+
     pub(super) const fn types(&mut self) -> &mut super::program::Types {
         &mut self.program.types
     }
@@ -584,8 +596,8 @@ impl Builder<'_> {
     pub fn block(&mut self, block: super::block::Block, operands: &[ValueId]) -> Option<ValueId> {
         let operands = self.program.store_operands(operands);
         let op = Op::Block { block, operands };
-        if block.returns_index() {
-            Some(self.push_one(op, Class::Word))
+        if let Some(class) = block.result() {
+            Some(self.push_one(op, class))
         } else {
             self.push(op, &[]);
             None
