@@ -634,7 +634,9 @@ fn observed_buffer(
     results: &[ValueId],
 ) -> Option<([Option<ValueId>; 2], ObservedShape)> {
     let (value, other, shape) = match op {
-        Op::BufferRoom { shape, .. } | Op::BufferRepeat { shape, .. } => (results[0], None, shape),
+        Op::BufferRoom { shape, .. }
+        | Op::BufferRepeat { shape, .. }
+        | Op::BufferConcat { shape, .. } => (results[0], None, shape),
         Op::BufferPush { operands, shape }
         | Op::BufferAppend { operands, shape }
         | Op::BufferReplace { operands, shape }

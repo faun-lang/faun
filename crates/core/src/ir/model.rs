@@ -1,6 +1,8 @@
 //! Machine IR values and IDs are created through [`super::Program`].
 //! IDs refer to pools owned by that program.
 
+use std::num::NonZeroU64;
+
 use barb::Bounds;
 pub use barb::index::Range;
 use barb::index::index;
@@ -484,6 +486,13 @@ pub enum Op {
     BufferExtend {
         operands: Range,
         shape: ShapeId,
+    },
+    /// Copies borrowed byte slices in order to a fresh buffer. The first slice has a known nonzero length.
+    BufferConcat {
+        operands: Range,
+        shape: ShapeId,
+        /// Sum of the bounds on the lengths, where each is known.
+        maximum: Option<NonZeroU64>,
     },
     /// Operands are the buffer, start, length, and a count. Consumes the
     /// buffer claim and requires elements that own no claims. Returns a

@@ -1,6 +1,6 @@
-use crate::ir::DataId;
 use crate::ir::block::{Block, BlockKind, Native, Overlap, Placement, is_short};
 use crate::ir::natural::WordAccess;
+use crate::ir::{Class, DataId, Slot};
 
 use super::{
     A, Binary, BufferMove, BufferSlice, Builder, CAPACITY, Claims, Copies, Element, FunctionId,
@@ -174,6 +174,18 @@ impl Runtime {
         Destination { fresh, capacity }
     }
 
+    fn byte_destination(self, b: &mut Builder<'_>, count: ValueId) -> ValueId {
+        let (fresh, capacity) = if let Some(small) = self.small {
+            let maximum = number(b, SMALL_BYTES);
+            let result = b.call(small, &[count, count, maximum]);
+            (result[0], result[1])
+        } else {
+            (b.call_one(self.allocate, &[count]), count)
+        };
+        Header::Scalar.store_capacity(b, fresh, capacity, self.word_bits);
+        fresh
+    }
+
     /// Make `object` larger without copying its elements, where nothing
     /// else holds it, its sequence starts at its first element, and it is
     /// the heap's last block or a mapping of its own, and return it where it
@@ -266,6 +278,68 @@ impl Runtime {
         b.call(layout.element.held.buffer, &[object]);
         fresh
     }
+}
+
+/// The caller borrows each (address, length) until all pieces have been
+/// copied. The first piece is nonempty, so the result needs a real buffer.
+pub(super) fn define_concat(
+    program: &mut Program,
+    runtime: Runtime,
+    fail: Option<FunctionId>,
+) -> FunctionId {
+    let frame = Class::Frame(Slot::Borrowed);
+    let id = program.declare("seq.concat_bytes", &[frame, W], &[A]);
+    program.define(id, |b, args| {
+        let (first, bytes) = (args[0], args[1]);
+        let word_bytes = u64::from(runtime.word_bits / 8);
+        let stride = number(b, 2 * word_bytes);
+        let total = concat_length(b, first, bytes, stride, fail);
+        let fresh = runtime.byte_destination(b, total);
+        let header = number(b, Header::Scalar.words() * word_bytes);
+        let start = byte_offset(b, fresh, header);
+        let zero = number(b, 0);
+        b.loop_(&[first, bytes, start], &[], |b, state| {
+            let (piece, left, cursor) = (state[0], state[1], state[2]);
+            let addr = b.load(Width::Word, piece, Offset::Words(0));
+            let addr = b.convert(A, addr);
+            let len = b.load(Width::Word, piece, Offset::Words(1));
+            runtime
+                .moving
+                .copy(b, BufferMove::new(addr, len, cursor), Overlap::Disjoint);
+            let left = b.binary(Binary::Sub, left, stride);
+            let done = b.compare(Relation::Equal, left, zero);
+            b.exit_if(done, |b| b.break_(&[]));
+            let piece = b.binary(Binary::Add, piece, stride);
+            let cursor = byte_offset(b, cursor, len);
+            b.continue_(&[piece, left, cursor]);
+        });
+        b.ret(&[fresh]);
+    });
+    id
+}
+
+fn concat_length(
+    b: &mut Builder<'_>,
+    first: ValueId,
+    bytes: ValueId,
+    stride: ValueId,
+    fail: Option<FunctionId>,
+) -> ValueId {
+    let zero = number(b, 0);
+    b.loop_(&[first, bytes, zero], &[W], |b, state| {
+        let (piece, left, total) = (state[0], state[1], state[2]);
+        let len = b.load(Width::Word, piece, Offset::Words(1));
+        let sum = b.binary(Binary::Add, total, len);
+        if let Some(fail) = fail {
+            let wrapped = b.compare(Relation::Less, sum, total);
+            b.fail_if(wrapped, fail);
+        }
+        let left = b.binary(Binary::Sub, left, stride);
+        let done = b.compare(Relation::Equal, left, zero);
+        b.exit_if(done, |b| b.break_(&[sum]));
+        let piece = b.binary(Binary::Add, piece, stride);
+        b.continue_(&[piece, left, sum]);
+    })[0]
 }
 
 /// The width a scalar `size` bytes wide is read and written as, where it

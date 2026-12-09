@@ -227,6 +227,11 @@ impl<'a> Types<'a> {
             Op::BufferRoom { shape, .. } | Op::BufferRepeat { shape, .. } => {
                 self.store(p.class(results[0]), shape);
             }
+            Op::BufferConcat {
+                operands, shape, ..
+            } => {
+                self.concat(p.values(operands), results[0], shape);
+            }
             Op::BufferMove { operands, shape } | Op::BufferReserve { operands, shape } => {
                 self.store(p.class(p.values(operands)[0]), shape);
             }
@@ -236,6 +241,13 @@ impl<'a> Types<'a> {
                 self.store(p.class(operands[3]), shape);
             }
             _ => {}
+        }
+    }
+
+    fn concat(&mut self, parts: &[ValueId], result: ValueId, shape: ShapeId) {
+        self.store(self.p.class(result), shape);
+        for part in parts.chunks_exact(3) {
+            self.store(self.p.class(part[0]), shape);
         }
     }
 
