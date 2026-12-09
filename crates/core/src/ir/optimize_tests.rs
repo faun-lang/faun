@@ -1298,6 +1298,34 @@ fn a_difference_can_exceed_an_independent_limit() {
     assert_eq!(returns(&held), BigUint::from(1u8));
 }
 
+#[test]
+fn a_positive_difference_keeps_its_bounded_subtraction() {
+    let class = Class::Bounded(Bounds {
+        low: 1,
+        high: Some(16),
+    });
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let left = opaque(b, 1016);
+        let right = opaque(b, 1000);
+        let result = b.binary_at(class, Binary::Monus, left, right);
+        let result = b.convert(Class::Word, result);
+        b.ret(&[result]);
+    });
+    let held = super::optimize_lowered(&p, 64);
+    assert_eq!(
+        count_at(&held, |op, result| matches!(
+            op,
+            Op::Binary {
+                op: Binary::Monus,
+                ..
+            }
+        ) && result == class),
+        1
+    );
+    assert_eq!(returns(&held), BigUint::from(16u8));
+}
+
 /// A shift and a sum of numbers no bits wide are the constant zero, which
 /// a target can hold at that width; a byte's shift beside them stays.
 #[test]

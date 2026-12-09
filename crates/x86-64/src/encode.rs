@@ -136,6 +136,21 @@ pub fn encode(program: &Allocated) -> Code {
                 plus,
                 bits,
             } => asm.scale(dst, src, times, plus, bits),
+            Inst::ScaledAdd {
+                dst,
+                base,
+                index,
+                scale,
+            } => {
+                asm.step();
+                asm.emit_indexed(
+                    &[0x8D],
+                    RegisterWidth::Low32,
+                    dst,
+                    IndexedAddress { base, index, scale },
+                    0,
+                );
+            }
             Inst::Add3 {
                 dst,
                 base,

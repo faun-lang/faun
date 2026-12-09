@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use crate::Bounds;
-use crate::octagon::Domain;
+use crate::octagon::{Constraint, Domain, Sign, node};
 use crate::packs::PackPosition;
 
 use super::{Thresholds, settle};
@@ -25,6 +25,8 @@ pub(super) struct State<D> {
     /// The values narrowed since this was last emptied, which what they
     /// were evaluated from may learn from during backward propagation.
     pub(super) narrowed: Vec<usize>,
+    /// Constant shifts from local guards, which the order packs project away.
+    pub(super) shifts: Vec<Constraint>,
 }
 
 impl<D> Clone for State<D> {
@@ -36,6 +38,7 @@ impl<D> Clone for State<D> {
             members: self.members.clone(),
             fresh: self.fresh.clone(),
             narrowed: self.narrowed.clone(),
+            shifts: self.shifts.clone(),
         }
     }
 
@@ -47,6 +50,7 @@ impl<D> Clone for State<D> {
         self.members.clone_from(&source.members);
         self.fresh.clone_from(&source.fresh);
         self.narrowed.clone_from(&source.narrowed);
+        self.shifts.clone_from(&source.shifts);
     }
 }
 
@@ -74,8 +78,30 @@ impl<D: Domain> State<D> {
         true
     }
 
+    pub(super) fn keep_shift(&mut self, constraint: Constraint) {
+        let (x, y) = constraint.variables();
+        if constraint.bound < -1
+            && constraint.from == node(x, Sign::Positive)
+            && constraint.to == node(y, Sign::Positive)
+            && !self.shifts.contains(&constraint)
+        {
+            self.shifts.push(constraint);
+        }
+    }
+
+    pub(super) fn truncate(&mut self, level: usize) {
+        self.values.truncate(level);
+        self.places.truncate(level);
+        self.fresh.truncate(level);
+        self.shifts.retain(|shift| {
+            let (x, y) = shift.variables();
+            x < level && y < level
+        });
+    }
+
     /// What either of two states holds, of the values both have.
     pub(super) fn join(&mut self, other: &Self) {
+        self.shifts.retain(|shift| other.shifts.contains(shift));
         for (stored, other) in self.values.iter_mut().zip(&other.values) {
             *stored = stored.or(*other);
         }

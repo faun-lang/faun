@@ -137,24 +137,7 @@ impl rewrite::Pass for Simplify {
             rebuild.stands_for(results[0], rebuild.value(chosen));
             return true;
         }
-        if let Op::Binary {
-            op: Binary::Monus,
-            left,
-            right,
-        } = op
-            && self.implied.never_stops[results[0].index()]
-        {
-            let class = rebuild.source().class(results[0]);
-            let (left, right) = (rebuild.value(left), rebuild.value(right));
-            let bounded =
-                if b.class(left).fits(class, self.word) && b.class(right).fits(class, self.word) {
-                    b.binary_at(class, Binary::Sub, left, right)
-                } else {
-                    let wide = self.word.widest(b.class(left), b.class(right));
-                    let bounded = b.binary_at(wide, Binary::Sub, left, right);
-                    b.convert(class, bounded)
-                };
-            rebuild.stands_for(results[0], bounded);
+        if self.exact_difference(rebuild, b, op, results) {
             return true;
         }
         if let Op::Compare { .. } = op

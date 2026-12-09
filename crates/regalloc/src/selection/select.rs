@@ -37,6 +37,7 @@ pub trait Machine: Sized {
     const SCALARS: RegSet;
     /// Whether an indexed memory operand can also hold a byte displacement.
     const INDEX_DISPLACEMENT: bool = false;
+    const SCALED_ADD: Option<Self::Extra> = None;
 
     /// Selects a call of the routine `name`, which the program does not
     /// define.
@@ -255,6 +256,7 @@ struct Flow {
 #[derive(Debug)]
 struct Indexed {
     addresses: rustc_hash::FxHashMap<ValueId, ScaledSum>,
+    scaled_adds: rustc_hash::FxHashMap<ValueId, ScaledSum>,
     absorbed: rustc_hash::FxHashSet<ValueId>,
 }
 
@@ -300,13 +302,22 @@ impl Indexed {
         let read = Self::read(source);
         let mut found = Self {
             addresses: rustc_hash::FxHashMap::default(),
+            scaled_adds: rustc_hash::FxHashMap::default(),
             absorbed: rustc_hash::FxHashSet::default(),
         };
         let sums = found.sums::<M>(source, &read, &uses);
+        found.fold_addresses(&read, &uses, sums);
+        if M::SCALED_ADD.is_some() {
+            found.find_scaled_adds(source, &read, &uses);
+        }
+        found
+    }
+
+    fn fold_addresses(&mut self, read: &Reads, uses: &[usize], sums: Vec<SummedAddress>) {
         // A shift is folded only if every sum that reads it scales it in an
         // address. Otherwise it is computed anyway, and the address adds it
         // unscaled.
-        let scaled = Self::scaled(&read, &sums);
+        let scaled = Self::scaled(read, &sums);
         let folded = |value: ValueId| scaled.get(&value) == Some(&uses[value.index()]);
         for SummedAddress {
             address,
@@ -324,7 +335,7 @@ impl Indexed {
                 (left, None)
             };
             let (index, scale) = shift.map_or((right, 0), |shift| read.shifted[&shift]);
-            found.addresses.insert(
+            self.addresses.insert(
                 address,
                 ScaledSum {
                     base,
@@ -333,10 +344,43 @@ impl Indexed {
                     displacement,
                 },
             );
-            found.absorbed.extend([sum, address]);
-            found.absorbed.extend(shift);
+            self.absorbed.extend([sum, address]);
+            self.absorbed.extend(shift);
         }
-        found
+    }
+
+    fn find_scaled_adds(&mut self, source: &Program, read: &Reads, uses: &[usize]) {
+        let small = |value| {
+            matches!(source.class(value), Class::Bounded(_))
+                && source.class(value).width().is_some_and(|bits| bits <= 32)
+        };
+        for (&sum, &(left, right)) in &read.sums {
+            if !small(sum) || self.absorbed.contains(&sum) {
+                continue;
+            }
+            for (base, shift) in [(left, right), (right, left)] {
+                let Some(&(index, scale @ 1..=3)) = read.shifted.get(&shift) else {
+                    continue;
+                };
+                if uses[shift.index()] == 1
+                    && small(base)
+                    && small(index)
+                    && !read.constants.contains_key(&base)
+                {
+                    self.absorbed.insert(shift);
+                    self.scaled_adds.insert(
+                        sum,
+                        ScaledSum {
+                            base,
+                            index,
+                            scale,
+                            displacement: 0,
+                        },
+                    );
+                    break;
+                }
+            }
+        }
     }
 
     fn scaled(read: &Reads, sums: &[SummedAddress]) -> rustc_hash::FxHashMap<ValueId, usize> {
@@ -772,6 +816,26 @@ impl<M: Machine> Selector<'_, M> {
         self.preheaders[block.index()] = preheader;
     }
 
+    fn emit_scaled_add(&mut self, block: BlockId, result: ValueId) -> bool {
+        let Some((operation, sum)) =
+            M::SCALED_ADD.zip(self.indexed.scaled_adds.get(&result).copied())
+        else {
+            return false;
+        };
+        self.emit(
+            block,
+            Opcode::Target(operation),
+            Some(result),
+            &[sum.base, sum.index],
+            Immediate::Shift {
+                direction: Direction::Up,
+                by: sum.scale,
+                bits: 32,
+            },
+        );
+        true
+    }
+
     fn emit_rotate(&mut self, block: BlockId, result: ValueId, rotate: rotates::Rotate) {
         let bits = rotate.bits;
         match rotate.count {
@@ -878,6 +942,9 @@ impl<M: Machine> Selector<'_, M> {
                 }
                 if let Some(&rotate) = self.rotates.roots.get(&result) {
                     self.emit_rotate(block, result, rotate);
+                    continue;
+                }
+                if self.emit_scaled_add(block, result) {
                     continue;
                 }
             }

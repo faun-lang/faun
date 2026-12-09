@@ -201,7 +201,7 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("bool", [152, 76, 193]),
     ("nat", [201, 145, 280]),
     ("width", [151, 55, 176]),
-    ("argc", [159, 61, 189]),
+    ("argc", [152, 61, 189]),
     ("expressions", [155, 59, 182]),
     ("hello", [229, 190, 254]),
     // One runtime call, full-result comparison, startup and image headers:

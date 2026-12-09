@@ -32,6 +32,7 @@ pub(super) struct Ranges {
     pub called: Vec<bool>,
     pub result_bounds: Vec<Bounds>,
     pub fields: Vec<Bounds>,
+    pub exact_differences: Vec<bool>,
 }
 
 pub(super) fn analyze(
@@ -111,6 +112,7 @@ fn mapped(program: &Program, solution: Solution) -> Ranges {
         called,
         result_bounds: solution.result_bounds.into_iter().map(anything).collect(),
         fields,
+        exact_differences: solution.exact_differences,
     }
 }
 

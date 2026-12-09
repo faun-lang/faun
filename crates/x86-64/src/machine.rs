@@ -388,6 +388,12 @@ pub enum Inst {
         index: Option<Reg>,
         plus: i32,
     },
+    ScaledAdd {
+        dst: Reg,
+        base: Reg,
+        index: Reg,
+        scale: u8,
+    },
     Divide(RegisterWidth),
     /// This is `inc`, which sets every flag but the carry, so a loop can count
     /// without losing the carry between its digits.
@@ -571,6 +577,18 @@ impl Inst {
             | Self::Alu { dst, src, .. } => !dst.is_xmm() && !src.is_xmm(),
             // `rsp` cannot be a scaled index register.
             Self::Scale { dst, src, .. } => !dst.is_xmm() && !src.is_xmm() && src != Reg::Rsp,
+            Self::ScaledAdd {
+                dst,
+                base,
+                index,
+                scale,
+            } => {
+                !dst.is_xmm()
+                    && !base.is_xmm()
+                    && !index.is_xmm()
+                    && index != Reg::Rsp
+                    && (1..=3).contains(&scale)
+            }
             Self::Add3 {
                 dst, base, index, ..
             } => {
@@ -1179,6 +1197,15 @@ impl Assembler {
                 plus,
             });
         }
+    }
+
+    pub(crate) fn scaled_add(&mut self, dst: Reg, base: Reg, index: Reg, scale: u8) {
+        self.push(Inst::ScaledAdd {
+            dst,
+            base,
+            index,
+            scale,
+        });
     }
 
     pub(crate) fn fold_add3(&mut self, dst: Reg, base: Reg, constant: Reg) -> bool {

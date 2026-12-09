@@ -6,6 +6,7 @@ mod constants;
 mod room;
 mod rounds;
 mod select;
+mod sums;
 mod thread;
 
 pub use room::stack_argument_room;
