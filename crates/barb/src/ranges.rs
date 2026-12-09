@@ -42,7 +42,7 @@ pub(super) fn analyze(
     recognised: &super::facts::Recognised,
     assumed: &Assumed,
 ) -> Ranges {
-    let numeric = super::numeric::extract(program, recognised, assumed);
+    let numeric = numeric(program, recognised, assumed);
     let solved = measured(|| match RELATIONAL_DOMAIN {
         RelationalDomain::Octagons => solve::<Octagon>(&numeric),
         RelationalDomain::Zones => solve::<Differences<false>>(&numeric),
@@ -56,7 +56,7 @@ pub(super) fn fields(
     recognised: &super::facts::Recognised,
     assumed: &Assumed,
 ) -> Vec<Bounds> {
-    let numeric = super::numeric::extract(program, recognised, assumed);
+    let numeric = numeric(program, recognised, assumed);
     let solved = measured(|| match RELATIONAL_DOMAIN {
         RelationalDomain::Octagons => climbed::<Intervals>(&numeric),
         RelationalDomain::Zones | RelationalDomain::Pentagons => {
@@ -64,6 +64,18 @@ pub(super) fn fields(
         }
     });
     mapped(program, solved).fields
+}
+
+fn numeric(
+    program: &Program,
+    recognised: &super::facts::Recognised,
+    assumed: &Assumed,
+) -> super::numeric::Numeric {
+    let mut numeric = super::numeric::extract(program, recognised, assumed);
+    if !matches!(RELATIONAL_DOMAIN, RelationalDomain::Octagons) {
+        numeric.limit_sequence_results(program);
+    }
+    numeric
 }
 
 fn measured(solve: impl FnOnce() -> Solution) -> Solution {

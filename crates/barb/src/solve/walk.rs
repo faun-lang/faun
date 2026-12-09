@@ -715,14 +715,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     && let Some(length) = &self.plan.counted_results[callee] =>
             {
                 self.result_record = None;
-                let bounds = length.bounds(&stored);
-                if callee == self.id {
-                    bounds.and(
-                        length.induction_bounds(self.plan.loops[callee].as_ref(), self.induction),
-                    )
-                } else {
-                    bounds
-                }
+                self.counted_call_bounds(callee, length, &stored)
             }
             (None, None)
                 if float.is_none()
@@ -792,6 +785,26 @@ impl<D: Domain> FunctionWalk<'_, D> {
             Bounds::NOTHING
         } else {
             computed
+        }
+    }
+
+    fn counted_call_bounds(
+        &self,
+        callee: usize,
+        length: &super::counted_result::Length,
+        inputs: &[Bounds],
+    ) -> Bounds {
+        let cap = self
+            .numeric
+            .result_length_limits
+            .get(callee)
+            .copied()
+            .flatten();
+        let bounds = length.bounds(inputs).and(Bounds { low: 0, high: cap });
+        if callee == self.id {
+            bounds.and(length.induction_bounds(self.plan.loops[callee].as_ref(), self.induction))
+        } else {
+            bounds
         }
     }
 

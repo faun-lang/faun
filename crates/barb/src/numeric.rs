@@ -31,6 +31,7 @@ pub(super) struct Numeric {
     /// An equality test gives a widening threshold to the parameter it checks.
     pub tested: Vec<ParameterTest>,
     pub length: Option<Bounds>,
+    pub result_length_limits: Vec<Option<u64>>,
     /// The limit applies if length arithmetic fits in the target word.
     pub pushed: Option<Bounds>,
     /// The solver indexes its findings by Barb term.
@@ -313,6 +314,7 @@ pub(super) fn extract(
         divisors,
         tested,
         length: assumed.length,
+        result_length_limits: Vec::new(),
         pushed: assumed.forwarded_length_bound.and(assumed.length),
         terms: program.exprs_count(),
     }
@@ -340,15 +342,37 @@ pub(super) fn unknown(program: &Program, roots: &[TypeId]) -> Vec<SlotBounds> {
     seeds.finish()
 }
 
+impl Numeric {
+    pub(super) fn limit_sequence_results(&mut self, program: &Program) {
+        let Some(limit) = self.pushed.and_then(|bounds| bounds.high) else {
+            return;
+        };
+        self.result_length_limits = program
+            .function_ids()
+            .map(|id| {
+                let result = unwrapped(program, program.function(id).result);
+                matches!(
+                    super::type_shape(program, result),
+                    super::TypeShape::Sequence { .. }
+                )
+                .then_some(limit)
+            })
+            .collect();
+    }
+}
+
 fn counts(program: &Program, ty: TypeId) -> bool {
-    let mut ty = ty;
+    matches!(shape(program, unwrapped(program, ty)), Shape::Spine { .. })
+}
+
+fn unwrapped(program: &Program, mut ty: TypeId) -> TypeId {
     for _ in 0..program.types().len() {
         match single_field(program, ty) {
             Some(wrapper) => ty = wrapper.field,
             None => break,
         }
     }
-    matches!(shape(program, ty), Shape::Spine { .. })
+    ty
 }
 
 fn tag_count(program: &Program, ty: TypeId) -> Option<u64> {
