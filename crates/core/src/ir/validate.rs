@@ -4,7 +4,7 @@ use super::model::{
     Binary, Class, Definition, Exit, Function, FunctionId, Op, Origin, Range, RegionId, Returns,
     ShapeId, Symbol, Terminator, ValueId, Width,
 };
-use super::program::Program;
+use super::program::{Convertible, Program};
 use super::{Alignment, Slot};
 use barb::index::{Id, Pool};
 
@@ -1201,6 +1201,12 @@ impl Checker<'_> {
         };
         if !extra.is_empty() || !super::fronts::byte_shape(self.program, shape) {
             return Err("a concatenation needs complete slices of bytes".into());
+        }
+        if !matches!(
+            self.program.convertible.get(&first[2]),
+            Some(Convertible::Constant(1..))
+        ) {
+            return Err("a concatenation starts with a known nonempty slice".into());
         }
         let buffer = self.sequence(*first)?;
         for &part in rest {
