@@ -6,6 +6,37 @@ use super::{
 
 impl Display for Report {
     fn fmt(&self, out: &mut Formatter<'_>) -> fmt::Result {
+        self.write_types(out)?;
+        writeln!(out, "\nFunctions")?;
+        for function in self
+            .functions
+            .iter()
+            .filter(|function| self.show_runtime || !function.runtime)
+        {
+            function.fmt(out)?;
+        }
+        writeln!(out, "\nSpecialized functions")?;
+        for variant in &self.variants {
+            writeln!(
+                out,
+                "{} -> {} ({})",
+                variant.original, variant.name, variant.reason
+            )?;
+            writeln!(out, "  {}", variant.signature.join(", "))?;
+        }
+        if !self.families.shown.is_empty() {
+            writeln!(out, "\nStored list families")?;
+            for (at, family) in self.families.shown.iter().enumerate() {
+                writeln!(out, "Family {}", at + 1)?;
+                family.fmt(out)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Report {
+    fn write_types(&self, out: &mut Formatter<'_>) -> fmt::Result {
         writeln!(out, "Types")?;
         let objects: std::collections::BTreeMap<_, _> = self
             .objects
@@ -26,23 +57,6 @@ impl Display for Report {
             .filter(|object| !described.contains(&object.id))
         {
             write_object(out, object, self.show_runtime)?;
-        }
-        writeln!(out, "\nFunctions")?;
-        for function in self
-            .functions
-            .iter()
-            .filter(|function| self.show_runtime || !function.runtime)
-        {
-            function.fmt(out)?;
-        }
-        writeln!(out, "\nSpecialized functions")?;
-        for variant in &self.variants {
-            writeln!(
-                out,
-                "{} -> {} ({})",
-                variant.original, variant.name, variant.reason
-            )?;
-            writeln!(out, "  {}", variant.signature.join(", "))?;
         }
         Ok(())
     }

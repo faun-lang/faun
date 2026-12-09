@@ -1,6 +1,7 @@
 //! Layout choices at source demand and after target fitting.
 //! Physical layouts use the surviving instructions, including statics.
 
+mod families;
 mod list;
 mod report;
 

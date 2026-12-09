@@ -10,7 +10,7 @@ use bit_counts::{CountMethod, CountPlan, bits_counted};
 mod demand;
 pub(super) use demand::Demand;
 use demand::field_carried;
-use demand::reachable;
+pub(super) use demand::reachable;
 mod loops;
 use loops::calls_of;
 use loops::float_here;
@@ -91,6 +91,7 @@ pub(crate) fn lower_reporting(
     transfer_facts(&mut machine, program, &callees, facts);
     if let Some(report) = report {
         super::data_layout::describe_values(report, &demand, &machine, routines.word());
+        report.trace_families(program, facts);
         for (id, callee) in program.function_ids().zip(&callees) {
             if let Callee::Function(machine_id) = *callee
                 && program.function(id).body().is_some()

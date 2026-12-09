@@ -587,7 +587,7 @@ fn mark_parameter(atom: barb::Atom, found: &mut [bool]) {
 }
 
 /// Demand, result analysis, and emission must agree about refined types.
-pub(super) fn reachable(
+pub(in crate::ir) fn reachable(
     program: &barb::Program,
     arms: barb::Range,
     bounds: barb::Bounds,

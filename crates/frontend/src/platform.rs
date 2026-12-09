@@ -6,6 +6,7 @@
 pub struct Platform {
     name: String,
     debug: DebugMode,
+    source_locations: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +32,7 @@ impl Platform {
         Self {
             name: name.into(),
             debug: DebugMode::Disabled,
+            source_locations: false,
         }
     }
 
@@ -39,6 +41,17 @@ impl Platform {
     pub const fn with_debug(mut self, debug: DebugMode) -> Self {
         self.debug = debug;
         self
+    }
+
+    /// Preserve source occurrences for diagnostics about optimized layouts.
+    #[must_use]
+    pub const fn with_source_locations(mut self) -> Self {
+        self.source_locations = true;
+        self
+    }
+
+    pub(crate) const fn source_locations(&self) -> bool {
+        self.source_locations
     }
 
     #[must_use]

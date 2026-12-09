@@ -1,6 +1,7 @@
 //! Record layout choices and function contracts where the pipeline makes them.
 
 use std::collections::{BTreeMap, BTreeSet};
+mod families;
 mod print;
 
 use super::{Aggregate, Cause, CellForm, CellPlan, ListForm, Packing, Storage};
@@ -17,6 +18,7 @@ pub struct Report {
     abi: CallAbi,
     show_runtime: bool,
     source_functions: BTreeSet<String>,
+    families: families::ReportFamilies,
     values: Vec<ValueLayout>,
     objects: Vec<ObjectLayout>,
     functions: Vec<Function>,
@@ -25,6 +27,7 @@ pub struct Report {
 
 #[derive(Debug)]
 struct ValueLayout {
+    source: barb::TypeId,
     object: Option<TypeId>,
     name: String,
     form: &'static str,
@@ -186,7 +189,6 @@ impl Report {
 
     pub(in crate::ir) fn objects(&mut self, program: &Program, plan: &CellPlan, config: Config) {
         let shapes = observed_shapes(program, plan);
-        let word = u64::from(config.word_bits / 8);
         self.objects = program
             .type_ids()
             .filter_map(|ty| {
@@ -207,7 +209,7 @@ impl Report {
                         Holds::Elements(form) if object.members.is_empty() => {
                             list_bytes(form, config.word_bits)
                         }
-                        _ => word,
+                        _ => u64::from(config.word_bits / 8),
                     },
                     members: object
                         .members
@@ -224,6 +226,8 @@ impl Report {
             })
             .collect();
         self.objects.sort_by(|a, b| a.name.cmp(&b.name));
+        self.families
+            .finish(&self.values, &self.objects, config.word_bits);
     }
 
     /// Include variants that survived Barb's sweep.
@@ -320,6 +324,7 @@ fn describe_value(
     let bytes = size
         .or_else(|| range.map(|_| leaves.iter().map(|&class| bytes_of(class, word_bits)).sum()));
     Some(ValueLayout {
+        source: ty,
         object: object_type(storage, leaves),
         name: source_name(demand.program, ty).to_owned(),
         form,

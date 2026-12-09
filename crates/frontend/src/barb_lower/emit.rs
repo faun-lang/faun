@@ -572,6 +572,19 @@ fn emit_expr(
     expression: &Expr,
     locals: &HashMap<LocalId, Atom>,
 ) -> Atom {
+    let value = emit_value(context, builder, expression, locals);
+    if !matches!(expression.kind, ExprKind::Local(_)) {
+        context.note_expression(builder, value, expression);
+    }
+    value
+}
+
+fn emit_value(
+    context: &EmitContext<'_>,
+    builder: &mut Builder<'_>,
+    expression: &Expr,
+    locals: &HashMap<LocalId, Atom>,
+) -> Atom {
     match &expression.kind {
         ExprKind::Function(_, never)
         | ExprKind::ConstructorFunction(_, never)

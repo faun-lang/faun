@@ -39,6 +39,19 @@ fn reports_current_value_and_object_forms() {
 }
 
 #[test]
+fn reports_joined_fields_and_unbounded_stored_lists() {
+    for (name, expected) in [
+        ("family", include_str!("report/family.txt")),
+        ("family-dynamic", include_str!("report/family-dynamic.txt")),
+    ] {
+        let output = report("x86_64-linux", name);
+        let (_, families) = output.split_once("\nStored list families\n").unwrap();
+        let (_, expected) = expected.split_once('\n').unwrap();
+        assert_eq!(families, expected, "{name}");
+    }
+}
+
+#[test]
 fn reports_a_tree_that_cannot_use_a_region() {
     assert_eq!(
         report("mos6502-sim65", "tree"),
