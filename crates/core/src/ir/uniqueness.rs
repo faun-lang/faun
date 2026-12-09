@@ -23,6 +23,8 @@ pub(super) struct Unique {
     pub(super) replaced: HashMap<ValueId, Vec<usize>>,
     /// Appends to a buffer nothing else holds.
     pub(super) appended: HashSet<ValueId>,
+    /// Carried buffers whose next value comes only from appending to them.
+    pub(super) append_loops: HashMap<RegionId, Vec<usize>>,
     /// Each loop's buffers made ones nothing else holds on entry.
     pub(super) owned: HashMap<RegionId, Vec<Owned>>,
 }
@@ -542,6 +544,42 @@ impl<'a> Walk<'a> {
                 .push(Owned { at, shape, by });
         }
         self.written_in_place(plain, &carried, &mut known, found);
+        self.carry_append_bounds(&carried, found);
+    }
+
+    fn carry_append_bounds(&self, carried: &Carried, found: &mut Unique) {
+        for &(body, index) in carried {
+            let params = self.source.values(self.source.region(body).params);
+            let param = params[index];
+            if self.rewrite(param) != Rewrite::Appending {
+                continue;
+            }
+            if self.continues.get(&body).is_some_and(|rounds| {
+                rounds
+                    .iter()
+                    .all(|round| self.append_chain(found, round.values[index], param))
+            }) {
+                found.append_loops.entry(body).or_default().push(index);
+            }
+        }
+        for positions in found.append_loops.values_mut() {
+            positions.sort_unstable();
+        }
+    }
+
+    /// An append to an owned buffer either keeps it or makes the only
+    /// replacement for it. A join of different values needs another proof.
+    fn append_chain(&self, found: &Unique, mut value: ValueId, param: ValueId) -> bool {
+        while value != param {
+            if !found.appended.contains(&value) {
+                return false;
+            }
+            let Some(Op::BufferAppend { operands, .. }) = self.definition(value) else {
+                return false;
+            };
+            value = self.source.values(operands)[0];
+        }
+        true
     }
 
     /// Each replacement and append written in place, its buffer one

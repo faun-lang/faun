@@ -92,6 +92,7 @@ pub(super) struct Pass<'a> {
     /// loops make theirs one on entry.
     pub(super) unique: crate::ir::uniqueness::Unique,
     pub(super) reserved: crate::ir::reserved::Reserved,
+    pub(super) append_bounds: AppendBounds,
     /// Which cells are built in the block of one given up.
     pub(super) reuse: Reuse,
     /// The block kept at each place a cell is given up, as a word, which is
@@ -99,6 +100,12 @@ pub(super) struct Pass<'a> {
     pub(super) blocks: RefCell<HashMap<Site, Block>>,
     /// What is known of each cell's tag where the code being written runs.
     pub(super) tags: RefCell<KnownTags>,
+}
+
+#[derive(Default)]
+pub(super) struct AppendBounds {
+    current_loop: Cell<Option<RegionId>>,
+    values: RefCell<HashMap<ValueId, ValueId>>,
 }
 
 /// The tag of each cell known where the code being written runs: one built
@@ -1319,6 +1326,55 @@ impl Pass<'_> {
         }
     }
 
+    fn append_bound_places(&self, body: RegionId) -> impl Iterator<Item = usize> + '_ {
+        let compact = self
+            .sequences
+            .as_ref()
+            .is_some_and(SequenceLibrary::compact);
+        let reserved = self
+            .reserved
+            .loops
+            .get(&body)
+            .map(|counted| counted.sequence);
+        self.unique
+            .append_loops
+            .get(&body)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(move |&at| compact && reserved != Some(at))
+    }
+
+    fn loop_body(
+        &self,
+        b: &mut Builder,
+        body: RegionId,
+        mut initial: Vec<ValueId>,
+        results: &[Class],
+    ) -> Vec<ValueId> {
+        let places: Vec<_> = self.append_bound_places(body).collect();
+        let original = initial.len();
+        for &at in &places {
+            let bound = self.buffers().block_end(b, initial[at]);
+            initial.push(bound);
+        }
+        let outer = self.append_bounds.current_loop.replace(Some(body));
+        let result = b.loop_(&initial, results, |b, params| {
+            let originals = self.source.values(self.source.region(body).params);
+            let bounds = places
+                .iter()
+                .map(|&at| originals[at])
+                .zip(&params[original..]);
+            self.append_bounds
+                .values
+                .borrow_mut()
+                .extend(bounds.map(|(old, &new)| (old, new)));
+            self.region(b, body, params);
+        });
+        self.append_bounds.current_loop.set(outer);
+        result
+    }
+
     fn exit(&self, b: &mut Builder, region: RegionId, terminator: Terminator) {
         let leaving = self.source.values(terminator.values);
         let mut outgoing: Vec<_> = leaving.iter().map(|&old| self.value(old)).collect();
@@ -1326,6 +1382,15 @@ impl Pass<'_> {
             && let Some(places) = self.merging.borrow().get(&region)
         {
             outgoing.extend(self.yielded_heads(b, leaving, places));
+        }
+        if terminator.exit == Exit::Continue
+            && let Some(body) = self.append_bounds.current_loop.get()
+        {
+            let bounds = self.append_bounds.values.borrow();
+            outgoing.extend(
+                self.append_bound_places(body)
+                    .map(|at| bounds[&leaving[at]]),
+            );
         }
         b.leave(terminator.exit, &outgoing);
     }
@@ -1589,6 +1654,24 @@ impl Pass<'_> {
                 };
                 let sequence = BufferSlice::new(buffer, start, len);
                 let element = self.element(operands[0], shape);
+                let bound = self
+                    .append_bounds
+                    .values
+                    .borrow()
+                    .get(&operands[0])
+                    .copied();
+                if let Some(bound) = bound
+                    && matches!(ownership, BufferOwnership::Unique)
+                {
+                    let [room, front, into, limit] =
+                        self.buffers().after_bounded(b, element, sequence, bound);
+                    Self::store_leaves(b, Payload::new(into, 0), element.packed, &claimed);
+                    self.append_bounds
+                        .values
+                        .borrow_mut()
+                        .insert(results[0], limit);
+                    return vec![room, front];
+                }
                 return self
                     .append(b, sequence, ownership, element, &claimed)
                     .to_vec();
@@ -1886,9 +1969,7 @@ impl Pass<'_> {
                 self.carry_root_heads(initial_roots, body);
                 let initial = self.owned_on_entry(b, body, initial);
                 let initial = self.reserved_on_entry(b, body, initial);
-                return b.loop_(&initial, &classes(), |b, params| {
-                    self.region(b, body, params);
-                });
+                return self.loop_body(b, body, initial, &classes());
             }
         };
         vec![one]

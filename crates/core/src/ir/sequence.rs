@@ -935,6 +935,49 @@ impl Library {
         [room, front, into]
     }
 
+    /// The first byte past the block. A constant has no writable room.
+    pub(super) fn block_end(&self, b: &mut Builder<'_>, buffer: ValueId) -> ValueId {
+        let size = self.runtime.block_size(b, buffer);
+        let at = b.convert(W, buffer);
+        b.binary(Binary::Add, at, size)
+    }
+
+    /// Reuse the carried bound until an append can move or extend the block.
+    pub(super) fn after_bounded(
+        &self,
+        b: &mut Builder<'_>,
+        element: Element<'_>,
+        sequence: BufferSlice,
+        bound: ValueId,
+    ) -> [ValueId; 4] {
+        let end = b.binary(Binary::Add, sequence.start, sequence.len);
+        let into = element.address(b, sequence.buffer, end, self.word_bits);
+        let address = b.convert(W, into);
+        let taken = if element.packed.size == 0 {
+            b.binary(Binary::Add, address, end)
+        } else {
+            address
+        };
+        let stride = number(b, element.packed.size.max(1));
+        let past = b.binary(Binary::Add, taken, stride);
+        let short = b.compare(Relation::Less, bound, past);
+        let state = b.if_(
+            short,
+            &[A, W, A, W],
+            |b| {
+                let after = self.routines[&(Growth::Extend, key(element))];
+                let one = number(b, 1);
+                let room = b.call_one(after, &[sequence.buffer, sequence.start, sequence.len, one]);
+                let zero = number(b, 0);
+                let into = element.address(b, room, sequence.len, self.word_bits);
+                let bound = self.block_end(b, room);
+                b.yield_(&[room, zero, into, bound]);
+            },
+            |b| b.yield_(&[sequence.buffer, sequence.start, into, bound]),
+        );
+        [state[0], state[1], state[2], state[3]]
+    }
+
     /// A buffer nothing else holds with room for `count` more elements of
     /// `element`, which hold no claims, at `end` of the sequence, whose
     /// claim this takes; and where the sequence starts in it.
