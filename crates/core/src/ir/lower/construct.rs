@@ -69,7 +69,7 @@ impl Lowering<'_> {
         locals: &Locals,
     ) -> ValueId {
         let mut fields = Vec::new();
-        self.field_values(b, ctor, args, locals, &mut fields);
+        self.object_fields(b, ctor, args, locals, &mut fields);
         let shape = self.cell_shape(b, ctor);
         let ty = self.cells(self.barb.ctor(ctor).owner);
         b.cell(ty, self.barb.tag(ctor), shape, &fields)
@@ -208,6 +208,11 @@ impl Lowering<'_> {
         let lowered = locals[value.0.index()]
             .as_ref()
             .expect("a carried element carries a value");
+        if self.stored.field(ctor, element).is_some() {
+            let view = Self::byte_view(b, lowered);
+            return vec![view.address, view.len];
+        }
+        let lowered = self.own_bytes(b, lowered.clone());
         lowered
             .values()
             .iter()
@@ -255,9 +260,27 @@ impl Lowering<'_> {
             let lowered = locals[atom.0.index()]
                 .as_ref()
                 .expect("a carried field to carry a value");
+            let lowered = self.own_bytes(b, lowered.clone());
             for (&value, &class) in lowered.values().iter().zip(self.classes(&carried)) {
                 out.push(met(b, value, class));
             }
+        }
+    }
+
+    fn object_fields(
+        &self,
+        b: &mut Builder,
+        ctor: barb::CtorId,
+        args: barb::Range,
+        locals: &Locals,
+        out: &mut Vec<ValueId>,
+    ) {
+        if !self.stored.stores_in(ctor) {
+            self.field_values(b, ctor, args, locals, out);
+            return;
+        }
+        for (at, &atom) in self.barb.atoms(args).iter().enumerate() {
+            out.extend(self.element_leaves(b, ctor, at, atom, locals));
         }
     }
 }

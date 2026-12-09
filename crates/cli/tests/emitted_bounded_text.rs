@@ -1,0 +1,197 @@
+mod support;
+
+use std::process::Command;
+
+use support::emitted::{Emitted, Stage};
+use support::{Package, faun};
+
+const TREE: &str = "
+Tree : [Empty, Leaf(Str), Fork(Tree, Tree)]
+
+leaves : (Nat, Nat) -> Tree
+leaves(at, 0) -> Leaf(if at % 2 == 0 then \"AB0001\" else \"CD2345\")
+leaves(at, depth) -> Fork(leaves(at * 2, depth - 1), leaves(at * 2 + 1, depth - 1))
+
+total : Tree -> Nat
+total(Empty) -> 0
+total(Leaf(code)) -> code.len()
+total(Fork(left, right)) -> total(left) + total(right)
+
+edge : Tree -> Nat
+edge(Empty) -> 0
+edge(Leaf(code)) -> code.to_utf8().first().ok_or(0).to_nat()
+edge(Fork(_, right)) -> edge(right)
+
+main!(host) -> (
+  tree = leaves(host.argument_count, 4)
+  host.println!(total(tree).to_str())
+  host.println!(edge(tree).to_str())
+  host.exit!(0)
+)
+";
+
+const NAMES: &str = "
+names : Nat -> List(Str)
+names(0) -> []
+names(n) -> [if n % 2 == 0 then \"red\" else \"forest\", *names(n - 1)]
+
+total : List(Str) -> Nat
+total([]) -> 0
+total([name, *rest]) -> name.len() + total(rest)
+";
+
+const ESCAPES: &str = "
+pick : (List(Str), Nat) -> Str
+pick([], _) -> \"\"
+pick([name, *_], 0) -> name
+pick([_, *rest], n) -> pick(rest, n - 1)
+
+main!(host) -> (
+  items = names(host.argument_count + 6)
+  host.println!(items.len().to_str())
+  host.println!(pick(items, 0))
+  name = pick(items, host.argument_count)
+  host.println!(name)
+  host.exit!(0)
+)
+";
+
+const TURNS: &str = "
+turn : List(Str) -> List(Str)
+turn([]) -> []
+turn([word, *rest]) -> rest.append(word)
+
+main!(host) -> (
+  items = names(host.argument_count + 6)
+  turned = turn(items)
+  host.println!(turned.join(\" \"))
+  host.println!(items.join(\" \"))
+  host.exit!(0)
+)
+";
+
+const LENGTHS: &str = "
+first : List(Str) -> Nat
+first([]) -> 0
+first([name, *_]) -> name.len()
+
+main!(host) -> (
+  items = names(host.argument_count + 6)
+  host.println!(total(items).to_str())
+  host.println!(first(items).to_str())
+  host.exit!(0)
+)
+";
+
+const READER: &str = "
+score : List(U8) -> Nat
+score([]) -> 0
+score([a, *rest]) ->
+  if a.to_nat() < 68 then a.to_nat() + score(rest)
+  else a.to_nat() * 2 + score(rest)
+";
+
+const ENABLED: bool = option_env!("FAUN_BOUNDED_TEXT").is_some();
+
+#[test]
+fn reads_a_fixed_cell_field_as_a_view() {
+    let report = layout(TREE);
+    assert_eq!(
+        report.contains("bounded, 6 bytes, length at most 6"),
+        ENABLED
+    );
+    assert!(!Emitted::of(Stage::Target, TREE).has("bounded.own"));
+    assert_runs(TREE, "96\n67\n");
+}
+
+#[test]
+fn stores_two_lengths_in_one_slot() {
+    let source = format!("{NAMES}{LENGTHS}");
+    let report = layout(&source);
+    assert_eq!(
+        report.contains("bounded, 7 bytes, length at most 6"),
+        ENABLED
+    );
+    assert!(!Emitted::of(Stage::Target, &source).has("bounded.own"));
+    assert_runs(&source, "33\n6\n");
+}
+
+#[test]
+fn keeps_slices_when_a_longer_value_reaches_the_store() {
+    let source = format!("{NAMES}{LENGTHS}").replace("forest", "sixteen byte text");
+    let report = layout(&source);
+    assert!(report.contains("heap element holds 24 bytes"), "{report}");
+    if ENABLED {
+        assert!(report.contains("store reaches length 17"), "{report}");
+    }
+    assert_runs(&source, "77\n17\n");
+}
+
+#[test]
+fn copies_a_field_that_outlives_its_holder() {
+    let source = format!("{NAMES}{ESCAPES}");
+    assert_eq!(
+        Emitted::of(Stage::Target, &source).has("bounded.own"),
+        ENABLED
+    );
+    assert_runs(&source, "7\nforest\nred\n");
+}
+
+#[test]
+fn lets_an_empty_field_outlive_its_holder() {
+    let source = format!("{NAMES}{ESCAPES}").replace("forest", "");
+    assert_eq!(
+        Emitted::of(Stage::Target, &source).has("bounded.own"),
+        ENABLED
+    );
+    assert_runs(&source, "7\n\nred\n");
+}
+
+#[test]
+fn passes_a_view_to_a_borrowed_byte_reader() {
+    let source = format!(
+        "{READER}{}",
+        TREE.replace(
+            "code.to_utf8().first().ok_or(0).to_nat()",
+            "score(code.to_utf8())"
+        )
+    );
+    let report = layout(&source);
+    assert_eq!(report.contains("1 borrowed calls, 0 owned copies"), ENABLED);
+    assert_eq!(
+        Emitted::of(Stage::Target, &source).count("call bounded.own("),
+        0
+    );
+    assert_runs(&source, "96\n409\n");
+}
+
+#[test]
+fn appends_from_the_same_backing_buffer() {
+    let source = format!("{NAMES}{TURNS}");
+    assert_runs(
+        &source,
+        "red forest red forest red forest forest\nforest red forest red forest red forest\n",
+    );
+}
+
+fn layout(source: &str) -> String {
+    let package = Package::new("bounded-layout", source);
+    let ran = Command::new(env!("CARGO_BIN_EXE_faun"))
+        .args(["report", "--runtime"])
+        .arg(package.entry())
+        .output()
+        .unwrap();
+    assert!(
+        ran.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    String::from_utf8(ran.stdout).unwrap()
+}
+
+fn assert_runs(source: &str, expected: &str) {
+    let package = Package::new("bounded-run", source);
+    let ran = faun(&["run"], &package.entry(), &[], b"");
+    assert_eq!(ran.status, Some(0), "{}", ran.stderr);
+    assert_eq!(ran.stdout, expected);
+}

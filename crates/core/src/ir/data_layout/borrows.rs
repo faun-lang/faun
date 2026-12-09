@@ -1,0 +1,204 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::ir::{Class, Exit, FunctionId, Op, Passing, Program, RegionId, ShapeId, ValueId};
+
+/// Places where a byte view can use the ordinary reader's slice registers.
+#[derive(Default)]
+pub(in crate::ir) struct ByteBorrows(BTreeSet<ValueId>);
+
+impl ByteBorrows {
+    pub(in crate::ir) fn of(source: &Program) -> Self {
+        if source.stored_lists.is_empty() {
+            return Self::default();
+        }
+        let copies = copies(source);
+        if copies.is_empty() {
+            return Self::default();
+        }
+        let readers = Readers::of(source);
+        let mut borrowed = copies.keys().copied().collect::<BTreeSet<_>>();
+        for (id, _) in source.regions.iter_enumerated() {
+            let mut kept = BTreeSet::new();
+            for (op, _) in source.walk(id).rev() {
+                match *op {
+                    Op::Keep { value } => {
+                        kept.insert(value);
+                    }
+                    Op::Release { .. } => {}
+                    Op::Call { function, args } => {
+                        for (at, arg) in source.values(args).iter().enumerate() {
+                            if let Some(address) = copies.get(arg)
+                                && !(kept.contains(address) && readers.reads(function, at))
+                            {
+                                borrowed.remove(arg);
+                            }
+                        }
+                    }
+                    _ => {
+                        for operand in source.operands(op) {
+                            borrowed.remove(&operand);
+                        }
+                    }
+                }
+            }
+            for value in source.outgoing(id) {
+                borrowed.remove(value);
+            }
+        }
+        Self(borrowed)
+    }
+
+    pub(in crate::ir) fn contains(&self, value: ValueId) -> bool {
+        self.0.contains(&value)
+    }
+}
+
+fn copies(source: &Program) -> BTreeMap<ValueId, ValueId> {
+    source
+        .ops
+        .iter()
+        .zip(&source.results)
+        .filter_map(|(op, results)| {
+            let Op::Call { function, args } = *op else {
+                return None;
+            };
+            let [result] = source.values(*results) else {
+                return None;
+            };
+            let [address, _length] = source.values(args) else {
+                return None;
+            };
+            source
+                .function(function)
+                .contract
+                .bounded_copy
+                .then_some((*result, *address))
+        })
+        .collect()
+}
+
+struct Readers {
+    params: Vec<Vec<Option<ValueId>>>,
+}
+
+impl Readers {
+    fn of(source: &Program) -> Self {
+        let mut readers = Self {
+            params: initial(source),
+        };
+        loop {
+            let mut refused = Vec::new();
+            for (id, function) in source.functions.iter_enumerated() {
+                let Some(body) = function.body() else {
+                    continue;
+                };
+                for (at, param) in readers.params[id.index()].iter().enumerate() {
+                    if let Some(value) = param
+                        && !readers.only_reads(source, body, *value, None)
+                    {
+                        refused.push((id, at));
+                    }
+                }
+            }
+            if refused.is_empty() {
+                return readers;
+            }
+            for (id, at) in refused {
+                readers.params[id.index()][at] = None;
+            }
+        }
+    }
+
+    fn reads(&self, function: FunctionId, at: usize) -> bool {
+        self.params[function.index()]
+            .get(at)
+            .is_some_and(Option::is_some)
+    }
+
+    fn only_reads(
+        &self,
+        p: &Program,
+        body: RegionId,
+        value: ValueId,
+        carried: Option<usize>,
+    ) -> bool {
+        if !keeps_slot(p, body, value, carried) {
+            return false;
+        }
+        p.walk(body).all(|(op, _)| match *op {
+            Op::If {
+                then_region,
+                else_region,
+                ..
+            } => {
+                !p.operands(op).any(|operand| operand == value)
+                    && self.only_reads(p, then_region, value, carried)
+                    && self.only_reads(p, else_region, value, carried)
+            }
+            Op::Loop { initial, body } => self.read_loop(p, p.values(initial), body, value),
+            Op::BufferField { buffer, shape, .. } if buffer == value => byte(p, shape),
+            Op::BufferDifference { shape, .. } => {
+                !p.operands(op).any(|operand| operand == value) || byte(p, shape)
+            }
+            Op::Call { function, args } => p
+                .values(args)
+                .iter()
+                .enumerate()
+                .all(|(at, &arg)| arg != value || self.reads(function, at)),
+            Op::Keep { .. } => true,
+            _ => !p.operands(op).any(|operand| operand == value),
+        })
+    }
+
+    fn read_loop(&self, p: &Program, initial: &[ValueId], body: RegionId, value: ValueId) -> bool {
+        let params = p.values(p.region(body).params);
+        self.only_reads(p, body, value, None)
+            && initial
+                .iter()
+                .zip(params)
+                .enumerate()
+                .all(|(at, (&from, &param))| {
+                    from != value || self.only_reads(p, body, param, Some(at))
+                })
+    }
+}
+
+/// A loop may advance the start and length of a borrowed slice. Its buffer
+/// can go around in the same parameter, with no other exit carrying it.
+fn keeps_slot(p: &Program, body: RegionId, value: ValueId, carried: Option<usize>) -> bool {
+    let Some(term) = p.region(body).terminator else {
+        return true;
+    };
+    let carried = carried.filter(|_| term.exit == Exit::Continue);
+    p.values(term.values)
+        .iter()
+        .enumerate()
+        .all(|(at, &out)| (out == value) == (carried == Some(at)))
+}
+
+fn initial(source: &Program) -> Vec<Vec<Option<ValueId>>> {
+    source
+        .functions()
+        .iter()
+        .map(|function| {
+            let borrowed = function.contract.returned_pieces.is_empty();
+            let Some(body) = function.body().filter(|_| borrowed) else {
+                return Vec::new();
+            };
+            source.parameters[function.parameters.range()]
+                .iter()
+                .zip(source.values(source.region(body).params))
+                .map(|(param, &value)| {
+                    (param.passing == Some(Passing::Borrowed)
+                        && matches!(source.class(value), Class::Buffer(_)))
+                    .then_some(value)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn byte(source: &Program, shape: ShapeId) -> bool {
+    !source.stored_lists.contains_key(&shape)
+        && matches!(source.shaped(shape), [class] if class.width().is_some_and(|bits| (1..=8).contains(&bits)))
+}
