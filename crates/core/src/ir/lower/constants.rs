@@ -38,7 +38,8 @@ impl Lowering<'_> {
             self.aggregate_static(binding) || formed.is_some() && self.formed_aggregate(binding);
         let fact = self
             .propagate_static(binding, statics)
-            .or_else(|| formed.map(Fact::Formed));
+            .or_else(|| formed.map(Fact::Formed))
+            .or_else(|| self.ascii_built(binding, statics).then_some(Fact::Ascii));
         let build = if defer {
             BuildAt::FirstRead
         } else {
@@ -189,7 +190,7 @@ impl Lowering<'_> {
         match statics[atom.0.index()].as_ref()? {
             Fact::Formed(formed) => Some(formed.clone()),
             Fact::Bytes(Known { value, skip: None }) => Some(Rc::new(Formed::Constant(*value))),
-            Fact::Bytes(_) => None,
+            Fact::Bytes(_) | Fact::Ascii => None,
         }
     }
 

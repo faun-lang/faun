@@ -1208,8 +1208,22 @@ impl<H: Host> Machine<'_, H> {
             }
             Op::BufferConcat { operands, .. } => {
                 let mut elements = Vec::new();
-                for part in self.ids(operands)?.chunks_exact(3) {
-                    elements.extend_from_slice(self.elements(Sequence::read(part))?);
+                let values = self.ids(operands)?;
+                for (part, source) in values
+                    .chunks_exact(3)
+                    .zip(self.program.values(operands).chunks_exact(3))
+                {
+                    if self.program.class(source[0]).is_number() {
+                        let number = self
+                            .value(part[0])?
+                            .small()
+                            .ok_or_else(|| invalid("decimal word"))?;
+                        let text = number.to_string();
+                        elements
+                            .extend(text.bytes().map(|byte| vec![Number::from(u64::from(byte))]));
+                    } else {
+                        elements.extend_from_slice(self.elements(Sequence::read(part))?);
+                    }
                 }
                 self.buffers.push(elements);
                 Number::from(self.buffers.len())

@@ -22,6 +22,147 @@ const INTERPOLATION: &str = r#"
     )
     "#;
 
+const DECIMAL: &str = r#"
+    main!(host) -> (
+      input = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(0)
+      n = input % 1000
+      m = n + 1001
+      piece = n.to_str()
+      host.print!("[${piece} kg; ${m} units]")
+      host.exit!(0)
+    )
+    "#;
+
+const SINGLETON: &str = "
+    main!(host) -> (
+      bytes = host.args.get(1).ok_or([])
+      byte = U8.wrap(bytes.len() + 48)
+      piece = [byte]
+      host.stdout.write_all!(bytes.concat(piece))
+      host.exit!(0)
+    )
+    ";
+
+#[test]
+fn a_byte_joined_to_the_end_is_appended_without_a_temporary() {
+    let emitted = Emitted::of(Stage::Claims, SINGLETON);
+    let main = emitted.function("main!");
+    assert_eq!(main.count("= buffer_append "), 3);
+    assert_eq!(main.count("= buffer_push "), 0);
+    assert_eq!(main.count("= buffer_extend "), 0);
+}
+
+#[test]
+fn a_byte_piece_with_another_reader_stays_materialized() {
+    let source = SINGLETON.replace(
+        "piece = [byte]",
+        "piece = [byte]\n      host.stdout.write_all!(piece)",
+    );
+    let emitted = Emitted::of(Stage::Claims, &source);
+    assert!(emitted.function("main!").count("= buffer_extend ") > 0);
+}
+
+#[test]
+fn a_byte_piece_built_before_an_effect_stays_materialized() {
+    let source = SINGLETON.replace(
+        "piece = [byte]",
+        "piece = [byte]\n      host.print!(\"begin\")",
+    );
+    let emitted = Emitted::of(Stage::Claims, &source);
+    assert!(emitted.function("main!").count("= buffer_extend ") > 0);
+}
+
+const MAPPED_BYTE: &str = "
+    to_byte : U8 -> List(U8)
+    to_byte(byte) -> [U8.wrap(byte.to_nat() + 1)]
+    main!(host) -> (
+      input = host.args.get(1).ok_or([])
+      output = input.map(to_byte).join([','])
+      host.stdout.write_all!(output)
+      host.exit!(0)
+    )
+    ";
+
+#[test]
+fn a_mapped_byte_piece_is_appended_after_the_first_iteration() {
+    let emitted = Emitted::of(Stage::Claims, MAPPED_BYTE);
+    let main = emitted.function("main!");
+    assert_eq!(main.count("= buffer_append "), 3);
+    assert_eq!(main.count("= buffer_extend "), 1);
+}
+
+#[test]
+fn a_mapped_piece_of_unproven_length_stays_materialized() {
+    let source = MAPPED_BYTE.replace(
+        "[U8.wrap(byte.to_nat() + 1)]",
+        "if byte == 0 then [] else [U8.wrap(byte.to_nat() + 1), byte]",
+    );
+    let emitted = Emitted::of(Stage::Claims, &source);
+    assert_eq!(emitted.function("main!").count("= buffer_extend "), 2);
+}
+
+#[test]
+fn bounded_decimals_are_written_in_the_join() {
+    let emitted = Emitted::of(Stage::Target, DECIMAL);
+    let main = emitted.function("main!");
+    assert_eq!(main.count("call seq.decimal_length("), 1);
+    assert_eq!(main.count("call nat_decimal_onto("), 0);
+    assert_eq!(main.count("call seq.concat_bytes("), 1);
+}
+
+#[test]
+fn decimal_joins_on_the_6502_keep_their_existing_formatter() {
+    let emitted = Emitted::of_target(Stage::Claims, "mos6502-sim65", DECIMAL);
+    let main = emitted.function("main!");
+    assert!(main.count("call nat_decimal_onto(") > 0);
+    assert!(main.count("call List.all(") > 0);
+}
+
+#[test]
+fn unbounded_decimal_uses_the_original_formatter() {
+    let source = DECIMAL.replace("input % 1000", "input");
+    let emitted = Emitted::of(Stage::Target, &source);
+    assert!(!emitted.has("seq.decimal_length"));
+    assert!(emitted.function("main!").count("call nat_decimal_onto(") > 0);
+}
+
+#[test]
+fn decimal_pieces_with_another_reader_stay_materialized() {
+    let source = DECIMAL.replace(
+        "piece = n.to_str()",
+        "piece = n.to_str()\n      host.print!(piece)",
+    );
+    let emitted = Emitted::of(Stage::Target, &source);
+    assert!(emitted.function("main!").count("call nat_decimal_onto(") > 0);
+}
+
+#[test]
+fn decimal_pieces_built_before_an_effect_stay_materialized() {
+    let source = DECIMAL.replace(
+        "piece = n.to_str()",
+        "piece = n.to_str()\n      host.print!(\"begin\")",
+    );
+    let emitted = Emitted::of(Stage::Target, &source);
+    assert!(emitted.function("main!").count("call nat_decimal_onto(") > 0);
+}
+
+#[test]
+fn a_digit_buffer_with_unproved_bytes_keeps_the_ascii_test() {
+    let emitted = Emitted::of(
+        Stage::Claims,
+        r#"
+        main!(host) -> (
+          bytes = host.args.get(1).ok_or([])
+          n = Nat.from_utf8(bytes).ok_or(0)
+          text = Str.from_ascii(n.to_str().to_utf8().concat(bytes)).ok_or("")
+          host.print!(text)
+          host.exit!(0)
+        )
+        "#,
+    );
+    assert!(emitted.function("main!").count("call List.all(") > 0);
+}
+
 #[test]
 fn interpolation_reserves_one_buffer() {
     let emitted = Emitted::of(Stage::Claims, INTERPOLATION);

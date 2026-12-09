@@ -488,6 +488,7 @@ pub enum Op {
         shape: ShapeId,
     },
     /// Copies borrowed byte slices in order to a fresh buffer. The first slice has a known nonzero length.
+    /// A subsequent part may instead hold a word magnitude, zero, and its decimal length.
     BufferConcat {
         operands: Range,
         shape: ShapeId,
