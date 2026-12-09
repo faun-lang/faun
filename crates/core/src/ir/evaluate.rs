@@ -1084,7 +1084,7 @@ impl<H: Host> Machine<'_, H> {
         elements: &mut Vec<Vec<Number>>,
     ) -> Result<(), Error> {
         use super::sequence::{DECIMAL_FLAGS, DECIMAL_TAG, NEGATIVE_TAG};
-        let dynamic = format.dynamic & (1 << at) != 0;
+        let dynamic = format.dynamic() & (1 << at) != 0;
         let raw = if dynamic {
             self.value(part[2])?
                 .small()
@@ -1092,7 +1092,7 @@ impl<H: Host> Machine<'_, H> {
         } else {
             0
         };
-        let negative = format.signed && raw & NEGATIVE_TAG != 0;
+        let negative = format.has_sign() && raw & NEGATIVE_TAG != 0;
         if negative {
             elements.push(vec![Number::from(u64::from(b'-'))]);
         }

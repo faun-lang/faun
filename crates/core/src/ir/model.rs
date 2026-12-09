@@ -390,9 +390,30 @@ pub struct BufferPosition {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ConcatFormat {
-    pub(super) dynamic: u32,
-    pub(super) signed: bool,
+pub struct ConcatFormat(u32);
+
+impl ConcatFormat {
+    pub(super) const MAX_PARTS: usize = 24;
+    const SIGNED: u32 = 1 << Self::MAX_PARTS;
+    const WIDTH_SHIFT: u32 = 25;
+
+    pub(super) fn new(dynamic: u32, signed: bool, maximum: Option<NonZeroU64>) -> Self {
+        assert!(dynamic < Self::SIGNED && (!signed || dynamic != 0));
+        let width = maximum.map_or(127, |maximum| u64::BITS - maximum.get().leading_zeros());
+        Self((width << Self::WIDTH_SHIFT) | (u32::from(signed) * Self::SIGNED) | dynamic)
+    }
+
+    pub(super) const fn dynamic(self) -> u32 {
+        self.0 & (Self::SIGNED - 1)
+    }
+
+    pub(super) const fn has_sign(self) -> bool {
+        self.0 & Self::SIGNED != 0
+    }
+
+    pub(super) fn needs_length_check(self, bits: u16) -> bool {
+        self.0 >> Self::WIDTH_SHIFT > u32::from(bits)
+    }
 }
 
 impl BufferPosition {
@@ -500,8 +521,6 @@ pub enum Op {
         shape: ShapeId,
         /// These parts have a buffer owner, a start or magnitude, and a tagged length.
         format: ConcatFormat,
-        /// Sum of the bounds on the lengths, where each is known.
-        maximum: Option<NonZeroU64>,
     },
     /// Operands are the buffer, start, length, and a count. Consumes the
     /// buffer claim and requires elements that own no claims. Returns a

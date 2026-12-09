@@ -1211,12 +1211,11 @@ impl Checker<'_> {
         if !extra.is_empty() || !super::fronts::byte_shape(self.program, shape) {
             return Err("a concatenation needs complete slices of bytes".into());
         }
-        let dynamic = format.dynamic;
-        if parts.len() > 32
+        let dynamic = format.dynamic();
+        if parts.len() > super::ConcatFormat::MAX_PARTS
             || u64::from(dynamic) >> parts.len() != 0
             || dynamic & 1 != 0
             || (dynamic != 0 && self.program.word().bits() != 64)
-            || (format.signed && dynamic == 0)
         {
             return Err("invalid dynamic byte concatenation parts".into());
         }

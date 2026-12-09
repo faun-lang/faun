@@ -158,8 +158,8 @@ impl Joins {
                     parts.push(piece.write(rebuild, b, shape));
                 }
             }
-            let format = super::super::model::ConcatFormat { dynamic, signed };
-            let written = b.buffer_concat(&parts, shape, format, concat.maximum);
+            let format = super::super::ConcatFormat::new(dynamic, signed, concat.maximum);
+            let written = b.buffer_concat(&parts, shape, format);
             concat.keep_anchors(rebuild, b);
             let start = b.constant(Class::Word, 0);
             rebuild.stands_for(results[0], written);

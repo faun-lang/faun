@@ -343,7 +343,6 @@ impl Builder<'_> {
         parts: &[BufferSlice],
         shape: ShapeId,
         format: super::model::ConcatFormat,
-        maximum: Option<std::num::NonZeroU64>,
     ) -> ValueId {
         let values: Vec<_> = parts.iter().flat_map(|part| part.operands()).collect();
         let operands = self.program.store_operands(&values);
@@ -352,7 +351,6 @@ impl Builder<'_> {
                 operands,
                 shape,
                 format,
-                maximum,
             },
             self.class(parts[0].buffer),
         )
