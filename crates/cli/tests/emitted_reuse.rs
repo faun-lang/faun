@@ -83,7 +83,7 @@ fn shared_node_is_copied() {
 /// `node` iterates before it builds, so once it is inlined the node is
 /// built inside a loop.
 #[test]
-fn gap_node_built_in_a_loop_reuses_its_block() {
+fn node_built_in_a_loop_reuses_its_block() {
     let cost = StepCost::of(&format!(
         "{TREE}
         node : (Tree, U32, Tree, Nat) -> Tree
@@ -96,7 +96,7 @@ fn gap_node_built_in_a_loop_reuses_its_block() {
         "
     ));
     assert_eq!(cost.printed(), "3120");
-    assert_gap(cost.allocations() == 0, &cost);
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
 }
 
 /// A block fits only a cell as large, so a cell of another size is
@@ -444,4 +444,152 @@ fn loop_every_caller_starts_empty_reads_no_count() {
     );
     let walk = emitted.function("walk");
     assert_eq!(walk.count(COUNT), 0, "{walk:?}");
+}
+
+const LIST_TREE: &str = "
+    Branch : {children: List(Branch), fixed: U32, key: U32}
+
+    build : (Nat, U32) -> Branch
+    build(0, key) -> Branch({children: [], fixed: key * 5, key})
+    build(depth, key) -> Branch({
+      children: [build(depth - 1, key * 2), build(depth - 1, key * 2 + 1)],
+      fixed: key * 5,
+      key
+    })
+
+    weigh : Branch -> U32
+    weigh(Branch({children, fixed, key})) -> fixed + key + children.map(weigh).sum()
+
+    bump : Branch -> Branch
+    bump(Branch({children, fixed, key})) -> Branch({children: children.map(bump), fixed, key: key + 1})
+";
+
+#[test]
+fn recursive_list_map_reuses_slots() {
+    for tree in [
+        LIST_TREE.to_owned(),
+        LIST_TREE
+            .replace("fixed: U32", "fixed: Nat")
+            .replace(
+                "fixed: key * 5",
+                "fixed: 1208925819614629174706176 + key.to_nat() * 5",
+            )
+            .replace("fixed + key", "U32.wrap(fixed) + key"),
+    ] {
+        check_recursive_list_map_reuse(&tree);
+    }
+}
+
+fn check_recursive_list_map_reuse(tree: &str) {
+    let cost = StepCost::of(&format!(
+        "{tree}
+        rounds : (Branch, Nat) -> Branch
+        rounds(tree, 0) -> tree
+        rounds(tree, left) -> rounds(bump(tree), left - 1)
+        app : {{stdin: List(U8), *}} -> Str
+        app(input) -> weigh(rounds(build(3, 1), input.stdin.len())).to_str()
+        "
+    ));
+    assert_eq!(cost.printed(), "3720");
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
+}
+
+#[test]
+fn recursive_list_map_copies_when_the_caller_keeps_the_tree() {
+    let cost = StepCost::of(&format!(
+        "{LIST_TREE}
+        rounds : (Branch, Nat, U32) -> U32
+        rounds(tree, 0, sum) -> sum + weigh(tree)
+        rounds(tree, left, sum) ->
+          rounds(bump(tree), left - 1, sum + weigh(tree))
+        app : {{stdin: List(U8), *}} -> Str
+        app(input) -> rounds(build(3, 1), input.stdin.len(), 0).to_str()
+        "
+    ));
+    assert_eq!(cost.printed(), "446220");
+    assert!(cost.allocations() > 0, "{cost:?}");
+}
+
+#[test]
+fn recursive_list_map_keeps_a_shared_descendant() {
+    let cost = StepCost::of(&format!(
+        "{LIST_TREE}
+        app : {{stdin: List(U8), *}} -> Str
+        app(input) -> (
+          child = build(2, U32.wrap(input.stdin.len()))
+          left = Branch({{children: [child], fixed: 0, key: 1}})
+          right = Branch({{children: [child], fixed: 0, key: 2}})
+          updated = bump(left)
+          (weigh(updated) + weigh(right)).to_str()
+        )
+        "
+    ));
+    assert_eq!(cost.printed(), "50495");
+}
+
+#[test]
+fn recursive_list_map_can_change_the_child_count() {
+    let cost = StepCost::of(&format!(
+        "{LIST_TREE}
+        prune : Branch -> Branch
+        prune(Branch({{children, fixed, key}})) ->
+          Branch({{children: children.take(1).map(prune), fixed, key}})
+        app : {{stdin: List(U8), *}} -> Str
+        app(input) -> (
+          old = build(3, U32.wrap(input.stdin.len()))
+          trimmed = prune(old)
+          (weigh(trimmed) + weigh(old)).to_str()
+        )
+        "
+    ));
+    assert_eq!(cost.printed(), "120210");
+}
+
+#[test]
+fn recursive_list_map_preserves_a_tree_when_a_node_returns_early() {
+    let cost = StepCost::of(&format!(
+        "{LIST_TREE}
+        cut : Branch -> Branch
+        cut(Branch({{children, fixed, key}})) -> (
+          (key == 2) is False else return Branch({{children: [], fixed, key: key + 1}})
+          Branch({{children: children.map(cut), fixed, key: key + 1}})
+        )
+        app : {{stdin: List(U8), *}} -> Str
+        app(input) -> (
+          old = build(3, U32.wrap(input.stdin.len() / 200))
+          updated = cut(old)
+          (weigh(updated) + weigh(old)).to_str()
+        )
+        "
+    ));
+    assert_eq!(cost.printed(), "1167");
+}
+
+#[test]
+fn recursive_list_map_can_change_a_constructor() {
+    let cost = StepCost::of(
+        "
+        Tree : [Old(List(Tree), U32), New(List(Tree), U32)]
+
+        build : (Nat, U32) -> Tree
+        build(0, key) -> Old([], key)
+        build(depth, key) -> Old([build(depth - 1, key + 1)], key)
+
+        change : Tree -> Tree
+        change(Old(children, key)) -> New(children.map(change), key)
+        change(New(children, key)) -> New(children.map(change), key)
+
+        weigh : Tree -> U32
+        weigh(Old(children, key)) -> key + children.map(weigh).sum()
+        weigh(New(children, key)) -> 2 * key + children.map(weigh).sum()
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          old = build(3, U32.wrap(input.stdin.len()))
+          changed = change(old)
+          (weigh(changed) + weigh(old)).to_str()
+        )
+        ",
+    );
+    assert_eq!(cost.printed(), "2418");
 }

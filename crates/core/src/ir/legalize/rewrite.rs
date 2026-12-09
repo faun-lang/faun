@@ -17,6 +17,8 @@ use std::{
 
 use rustc_hash::FxHashMap as HashMap;
 
+mod map;
+
 /// Where a value was read from: a cell, the shape it was read as, and the
 /// leaf.
 #[derive(Clone, Copy)]
@@ -241,7 +243,11 @@ impl Pass<'_> {
                     };
                     forest.handle.set(handle);
                 }
-                self.region(b, body, params);
+                if let Some(map) = self.reusable_map(id, body) {
+                    self.map(b, body, params, map);
+                } else {
+                    self.region(b, body, params);
+                }
             });
         }
     }
@@ -577,14 +583,14 @@ impl Pass<'_> {
             },
             |b| {
                 let object = self.new_block(b, constructor).at;
-                Self::store_units(b, Payload::new(object, payload), kept, &claimed);
+                Self::store_units(b, Payload::new(object, payload), kept, |at| claimed[at]);
                 b.yield_(&[object]);
             },
         )[0];
         // After both arms, so that the one reusing a block stays empty: a
         // new block that came with its header is written it once more.
         self.store_header(b, object, constructor);
-        Self::store_units(b, Payload::new(object, payload), written, &claimed);
+        Self::store_units(b, Payload::new(object, payload), written, |at| claimed[at]);
         self.tagged(b, object, constructor)
     }
 
@@ -631,11 +637,11 @@ impl Pass<'_> {
         b: &mut Builder,
         Payload { object, offset: at }: Payload,
         units: impl IntoIterator<Item = &'u Unit>,
-        values: &[ValueId],
+        values: impl Fn(usize) -> ValueId + Copy,
     ) {
         for unit in units {
             let offset = i32::try_from(at + unit.offset).expect("checked object layout");
-            let value = unit.value(b, values);
+            let value = unit.value_from(b, values);
             b.store(unit.width, object, Offset::Bytes(offset), value);
         }
     }
@@ -823,7 +829,7 @@ impl Pass<'_> {
             .units
             .iter()
             .filter(|unit| !self.is_unchanged_unit(unit, self.source.shaped(shape), unchanged));
-        Self::store_units(b, Payload::new(element, 0), units, &claimed);
+        Self::store_units(b, Payload::new(element, 0), units, |at| claimed[at]);
         [owned, front]
     }
 
