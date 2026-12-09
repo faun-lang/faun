@@ -963,6 +963,16 @@ impl Pass<'_> {
     ) -> ValueId {
         let packed = self.shapes.packed(shape);
         let start = word(b, start);
+        if let Some(offset) = packed.address_offset(index) {
+            let stride = b.constant(Class::Word, form.step(packed));
+            let skipped = b.binary(Binary::Mul, start, stride);
+            let at = crate::ir::cell::byte_offset(b, buffer, skipped);
+            let offset = b.constant(
+                Class::Word,
+                form.header(packed).words() * self.word_bytes + offset,
+            );
+            return crate::ir::cell::byte_offset(b, at, offset);
+        }
         let element = form.read(b, buffer, packed, start, self.shapes.header.word_bits());
         self.load_leaf(
             b,
