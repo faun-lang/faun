@@ -1,8 +1,7 @@
 //! `AArch64` instruction encoding, and the placement of labels and data.
 //!
-//! An instruction's own fields decide how many words it takes, so the words
-//! before each label are counted first and branches are written afterwards,
-//! when every position is known.
+//! Count the words before each label, expanding out-of-range conditional
+//! branches until positions are stable. Write the final code afterwards.
 
 use barb::float::Format;
 use faun_core::ir::{DataId, FunctionId};
@@ -32,16 +31,94 @@ pub(crate) struct Code {
     pub(crate) functions: Vec<FunctionStart>,
 }
 
-#[expect(clippy::too_many_lines, reason = "one placement per kind of branch")]
+fn conditional(inst: Inst) -> Option<(Label, u32)> {
+    match inst {
+        Inst::TestBit { target, .. } => Some((target, 14)),
+        Inst::JumpIf { target, .. } | Inst::JumpZero { target, .. } => Some((target, 19)),
+        _ => None,
+    }
+}
+
+fn displacement(target: usize, here: usize) -> i64 {
+    i64::try_from(target).expect("a small image") - i64::try_from(here).expect("a small image")
+}
+
+fn fits(value: i64, bits: u32) -> bool {
+    let limit = 1i64 << (bits - 1);
+    (-limit..limit).contains(&value)
+}
+
+struct Layout {
+    starts: Vec<usize>,
+    expanded: Vec<bool>,
+}
+
+fn layout(allocated: &Allocated) -> Layout {
+    let insts = allocated.instructions();
+    let sizes: Vec<_> = insts.iter().map(|&inst| words(inst).len()).collect();
+    let branches: Vec<_> = insts
+        .iter()
+        .enumerate()
+        .filter_map(|(at, &inst)| {
+            let (target, bits) = conditional(inst)?;
+            Some((at, allocated.label_position(target), bits))
+        })
+        .collect();
+    let mut starts = vec![0; insts.len() + 1];
+    let mut expanded = vec![false; insts.len()];
+    loop {
+        let mut word = 0;
+        for (at, &length) in sizes.iter().enumerate() {
+            starts[at] = word;
+            word += length + usize::from(expanded[at]);
+        }
+        starts[insts.len()] = word;
+
+        // Growing code only increases the magnitude of a displacement.
+        // A new expansion can push another branch across its boundary,
+        // so repeat until every remaining short branch fits.
+        let mut changed = false;
+        for &(from, to, bits) in &branches {
+            if !expanded[from] && !fits(displacement(starts[to], starts[from]), bits) {
+                expanded[from] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            return Layout { starts, expanded };
+        }
+    }
+}
+
+fn conditional_word(inst: Inst, offset: i64) -> u32 {
+    match inst {
+        Inst::JumpIf { cond, .. } => 0x5400_0000 | field(offset, 19, 5) | cond.code(),
+        Inst::JumpZero { reg, test, width, .. } => {
+            0x3400_0000
+                | (width.size_bit() << 31)
+                | (u32::from(test == ZeroTest::Nonzero) << 24)
+                | field(offset, 19, 5)
+                | reg.code()
+        }
+        Inst::TestBit { reg, bit, test, .. } => {
+            0x3600_0000
+                | (u32::from(bit >> 5) << 31)
+                | (u32::from(test == ZeroTest::Nonzero) << 24)
+                | (u32::from(bit & 31) << 19)
+                | field(offset, 14, 5)
+                | reg.code()
+        }
+        _ => unreachable!("conditional branch"),
+    }
+}
+
 pub(crate) fn encode(allocated: &Allocated) -> Code {
     let insts = allocated.instructions();
-    let mut starts = Vec::with_capacity(insts.len() + 1);
-    let mut at = 0;
+    let Layout { starts, expanded } = layout(allocated);
+    let end = starts[insts.len()];
     let mut literals: Vec<u64> = Vec::new();
     let mut literal_at = rustc_hash::FxHashMap::<u64, usize>::default();
     for inst in insts {
-        starts.push(at);
-        at += words(*inst).len();
         if let Inst::LoadLiteral { value, .. } = *inst {
             literal_at.entry(value).or_insert_with(|| {
                 literals.push(value);
@@ -49,49 +126,30 @@ pub(crate) fn encode(allocated: &Allocated) -> Code {
             });
         }
     }
-    starts.push(at);
     // The literal pool follows the code and is aligned to eight bytes.
-    let pool = at.next_multiple_of(2);
+    let pool = end.next_multiple_of(2);
     let label_word = |label: Label| starts[allocated.label_position(label)];
-    let mut words_out = Vec::with_capacity(at);
+    let mut words_out = Vec::with_capacity(end);
     let mut relocs = Vec::new();
     for (index, inst) in insts.iter().enumerate() {
         let here = starts[index];
-        let offset = |label: Label| {
-            i64::try_from(label_word(label)).expect("a small image")
-                - i64::try_from(here).expect("a small image")
-        };
+        let offset = |label: Label| displacement(label_word(label), here);
         match *inst {
             Inst::Jump { target } => words_out.push(0x1400_0000 | field(offset(target), 26, 0)),
             Inst::Call { target } => words_out.push(0x9400_0000 | field(offset(target), 26, 0)),
-            Inst::JumpIf { cond, target } => {
-                words_out.push(0x5400_0000 | field(offset(target), 19, 5) | cond.code());
+            Inst::JumpIf { target, .. }
+            | Inst::JumpZero { target, .. }
+            | Inst::TestBit { target, .. } => {
+                if expanded[index] {
+                    // Invert the condition and skip the next instruction.
+                    // The unconditional B's displacement is from its own PC.
+                    let inverse = inst.inverted(target).expect("conditional branch");
+                    words_out.push(conditional_word(inverse, 2));
+                    words_out.push(0x1400_0000 | field(offset(target) - 1, 26, 0));
+                } else {
+                    words_out.push(conditional_word(*inst, offset(target)));
+                }
             }
-            Inst::JumpZero {
-                reg,
-                test,
-                width,
-                target,
-            } => words_out.push(
-                0x3400_0000
-                    | (width.size_bit() << 31)
-                    | (u32::from(test == ZeroTest::Nonzero) << 24)
-                    | field(offset(target), 19, 5)
-                    | reg.code(),
-            ),
-            Inst::TestBit {
-                reg,
-                bit,
-                test,
-                target,
-            } => words_out.push(
-                0x3600_0000
-                    | (u32::from(bit >> 5) << 31)
-                    | (u32::from(test == ZeroTest::Nonzero) << 24)
-                    | (u32::from(bit & 31) << 19)
-                    | field(offset(target), 14, 5)
-                    | reg.code(),
-            ),
             Inst::LoadLiteral { dst, value } => {
                 let word = pool + 2 * literal_at[&value];
                 let distance =
@@ -140,9 +198,8 @@ pub(crate) fn encode(allocated: &Allocated) -> Code {
 }
 
 fn field(value: i64, bits: u32, shift: u32) -> u32 {
-    let limit = 1i64 << (bits - 1);
     assert!(
-        (-limit..limit).contains(&value),
+        fits(value, bits),
         "an aarch64 branch reaches {value} words, past its {bits} bits"
     );
     let mask = (1u32 << bits) - 1;
@@ -551,6 +608,100 @@ fn pair(transfer: Transfer, first: Reg, second: Reg, offset: i32) -> u32 {
 mod tests {
     use super::*;
     use crate::machine::ShiftKind;
+
+    use crate::machine::Cond;
+    use faun_core::targets::code::Code as Instructions;
+
+    const NOP: Inst = Inst::Raw(0xD503_201F);
+
+    fn bit(target: Label) -> Inst {
+        Inst::TestBit {
+            reg: Reg::x(3),
+            bit: 35,
+            test: ZeroTest::Zero,
+            target,
+        }
+    }
+
+    fn conditional_image(
+        make: impl FnOnce(Label) -> Inst,
+        from: usize,
+        to: usize,
+    ) -> Allocated {
+        let mut code = Instructions::default();
+        let target = code.label();
+        for at in 0..=from.max(to) {
+            if at == to {
+                code.bind(target);
+            }
+            code.push(NOP);
+        }
+        code.insts_mut()[from] = make(target);
+        Allocated { code, functions: Vec::new() }
+    }
+
+    #[test]
+    fn test_bit_keeps_both_signed_range_boundaries() {
+        // tbz x3, #35, target. Offsets are measured in instruction words.
+        let forward = encode(&conditional_image(bit, 0, 8191));
+        assert_eq!(forward.words[0], 0xB61B_FFE3);
+        assert_eq!(forward.words[1], 0xD503_201F);
+
+        let backward = encode(&conditional_image(bit, 8192, 0));
+        assert_eq!(backward.words[8192], 0xB61C_0003);
+        assert_eq!(backward.words[8193], 0);
+    }
+
+    #[test]
+    fn test_bit_expands_just_outside_both_signed_boundaries() {
+        let forward = encode(&conditional_image(bit, 0, 8192));
+        // tbnz x3, #35, +8; b +32768
+        assert_eq!(&forward.words[..2], &[0xB718_0043, 0x1400_2000]);
+        assert_eq!(forward.words[8193], 0xD503_201F);
+
+        let backward = encode(&conditional_image(bit, 8193, 0));
+        // The second instruction's PC is now 8194, not 8193.
+        assert_eq!(&backward.words[8193..8195], &[0xB718_0043, 0x17FF_DFFE]);
+    }
+
+    #[test]
+    fn compare_and_flag_branches_invert_without_touching_registers_or_flags() {
+        let compare = |target| Inst::JumpZero {
+            reg: Reg::x(7),
+            width: RegisterWidth::Word,
+            test: ZeroTest::Nonzero,
+            target,
+        };
+        let flag = |target| Inst::JumpIf { cond: Cond::Gt, target };
+        let forward = encode(&conditional_image(compare, 0, 262_144));
+        assert_eq!(&forward.words[..2], &[0xB400_0047, 0x1404_0000]);
+        let backward = encode(&conditional_image(flag, 262_145, 0));
+        assert_eq!(&backward.words[262_145..262_147], &[0x5400_004D, 0x17FB_FFFE]);
+    }
+
+    #[test]
+    fn expansion_rechecks_displacements_and_moves_labels() {
+        let mut code = Instructions::default();
+        let first = code.label();
+        let second = code.label();
+        code.push(bit(first)); // Initially exactly +8191.
+        code.push(bit(second)); // Initially +8192, so this is expanded first.
+        for _ in 2..8191 {
+            code.push(NOP);
+        }
+        code.bind(first);
+        code.push(Inst::Return);
+        code.push(NOP);
+        code.bind(second);
+        code.push(Inst::Return);
+        let allocated = Allocated { code, functions: Vec::new() };
+        let expanded = layout(&allocated);
+        assert_eq!(&expanded.expanded[..2], &[true, true]);
+        let encoded = encode(&allocated);
+        assert_eq!(&encoded.words[..4], &[0xB718_0043, 0x1400_2000, 0xB718_0043, 0x1400_2000]);
+        assert_eq!(encoded.words[8193], 0xD65F_03C0);
+        assert_eq!(encoded.words[8195], 0xD65F_03C0);
+    }
 
     fn single_word(inst: Inst) -> u32 {
         let words = words(inst);
