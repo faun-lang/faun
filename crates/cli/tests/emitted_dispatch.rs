@@ -8,6 +8,7 @@
 mod support;
 
 use support::emitted::{Emitted, Stage};
+use support::{MACHINES, Package, faun};
 
 /// `score` over a list of `ways`, a type declared as `ways`, with `arms`
 /// matching each element.
@@ -97,4 +98,60 @@ fn arm_of_several_tags_is_tested_last() {
     let score = emitted.function("score");
     assert_eq!(score.count("= Less "), 0, "{score:?}");
     assert_eq!(score.count("= Equal "), 4, "{score:?}");
+}
+
+#[test]
+fn disjoint_ranges_share_sorted_bounds() {
+    let emitted = Emitted::of(
+        Stage::Claims,
+        "
+        score : (List(U8), Nat) -> Nat
+        score([], n) -> n
+        score([byte, *rest], n) -> byte is (
+          50..59 then 5 + score(rest, n)
+          20..29 then 1 + score(rest, n)
+          30..39 then 2 + score(rest, n)
+          10..19 then 1 + score(rest, n)
+          40..49 then 4 + score(rest, n)
+          70..79 then 7 + score(rest, n)
+          _ then n
+        )
+
+        main!(host) -> (
+          bytes = List.range(host.args.len() + 120).map(|i| U8.wrap(i % 90))
+          host.exit!(U8.wrap(score(bytes, 1) + score(bytes, 2)))
+        )
+        ",
+    );
+    let score = emitted.function("score");
+    assert_eq!(score.count("= Less "), 7, "{score:?}");
+    assert_eq!(score.count("= Equal "), 1, "{score:?}");
+}
+
+#[test]
+fn overlapping_ranges_keep_guard_order() {
+    let package = Package::new(
+        "guarded-ranges",
+        "
+        ready : Nat -> Bool
+        ready(0) -> True
+        ready(n) -> ready(n)
+
+        pick : (U8, Nat) -> Nat
+        pick(20..49, gate) if gate == 1 then 1
+        pick(30..59, gate) if ready(gate) then 2
+        pick(40..69, _) -> 3
+        pick(_, _) -> 4
+
+        main!(host) -> (
+          byte = U8.wrap(host.args.len() + 40)
+          host.exit!(U8.wrap(pick(byte, 1) + pick(byte, 0) * 10))
+        )
+        ",
+    );
+    for target in MACHINES {
+        let target = format!("--target={target}");
+        let ran = faun(&["run", &target], &package.entry(), &[], b"");
+        assert_eq!(ran.status, Some(21), "{target} {}", ran.stderr);
+    }
 }

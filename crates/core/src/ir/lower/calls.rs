@@ -793,6 +793,11 @@ impl Lowering<'_> {
     ) -> ValueId {
         match operation {
             barb::Operation::Equals { yes, no } | barb::Operation::LessThan { yes, no } => {
+                if let Class::Bounded(bounds) = class
+                    && bounds.high == Some(bounds.low)
+                {
+                    return b.constant(class, bounds.low);
+                }
                 let relation = if matches!(operation, barb::Operation::Equals { .. }) {
                     Relation::Equal
                 } else {

@@ -1,8 +1,16 @@
 use super::{
     Binary, BufferPosition, Callee, Carried, Class, Fact, Locals, LoweredValue, Lowering, Relation,
-    ReturnValue, Storage, TagArm, ValueId, met, reachable, tag_plan, uninhabited, widest, yielded,
+    ReturnValue, Storage, TagArm, ValueId, met, reachable, tag_plan, uninhabited, widest, width,
+    yielded,
 };
 use crate::ir::Builder;
+
+use super::ranges::{Leaf, Search, Segment};
+
+struct RangeArm {
+    segment: Segment,
+    result: ReturnValue<Carried>,
+}
 
 impl Lowering<'_> {
     fn widest(
@@ -464,23 +472,94 @@ impl Lowering<'_> {
         let (below, rest) = arms.split_at(arms.len() / 2);
         // The join of a suffix is wide enough for any arms within it.
         let result = below[0].suffix;
-        let join = self.join(result);
         let first_of_rest = u64::from(self.barb.tag(rest[0].arm.ctor));
         let pivot = b.constant(b.class(tag), first_of_rest);
         let is_below = b.compare(Relation::Less, tag, pivot);
+        self.search_halves(b, is_below, result, |b, below_pivot| {
+            let arms = if below_pivot { below } else { rest };
+            self.searched(b, tag, arms, lower)
+        })
+    }
+
+    fn search_halves(
+        &self,
+        b: &mut Builder,
+        is_below: ValueId,
+        result: ReturnValue<Carried>,
+        lower: impl Fn(&mut Builder, bool) -> ReturnValue<LoweredValue>,
+    ) -> ReturnValue<LoweredValue> {
+        let join = self.join(result);
         let results = b.if_(
             is_below,
             &join,
             |b| {
-                let result = self.searched(b, tag, below, lower);
-                yielded(b, result, &join);
+                let returned = lower(b, true);
+                yielded(b, returned, &join);
             },
             |b| {
-                let result = self.searched(b, tag, rest, lower);
-                yielded(b, result, &join);
+                let returned = lower(b, false);
+                yielded(b, returned, &join);
             },
         );
         result.map(|carried| LoweredValue::of(carried, &results))
+    }
+
+    pub(super) fn range_search(
+        &self,
+        b: &mut Builder,
+        search: Search,
+        locals: &Locals,
+        statics: &[Option<Fact>],
+    ) -> ReturnValue<LoweredValue> {
+        let mut carried: Vec<_> = locals
+            .iter()
+            .map(|value| value.as_ref().map(|value| value.carried(b)))
+            .collect();
+        let arms = search
+            .segments
+            .into_iter()
+            .map(|segment| {
+                carried.resize(segment.leaf.level, None);
+                let result = self.body_result(segment.leaf.body, &mut carried);
+                RangeArm { segment, result }
+            })
+            .collect::<Vec<_>>();
+        let lower = |b: &mut Builder, leaf: Leaf| {
+            let mut inner = locals.to_vec();
+            let mut inner_statics = statics.to_vec();
+            inner.resize(leaf.level, None);
+            inner_statics.resize(leaf.level, None);
+            self.body(b, leaf.body, &mut inner, &mut inner_statics)
+        };
+        self.search_ranges(b, search.subject, &arms, search.first_split, &lower)
+    }
+
+    fn search_ranges(
+        &self,
+        b: &mut Builder,
+        subject: ValueId,
+        arms: &[RangeArm],
+        split: Option<usize>,
+        lower: &impl Fn(&mut Builder, Leaf) -> ReturnValue<LoweredValue>,
+    ) -> ReturnValue<LoweredValue> {
+        if let [only] = arms {
+            return lower(b, only.segment.leaf);
+        }
+        let (below, rest) = arms.split_at(split.unwrap_or(arms.len() / 2));
+        let start = rest[0].segment.start;
+        let pivot = if let Ok(number) = u64::try_from(start) {
+            b.constant(width(barb::Bounds::at(number)), number)
+        } else {
+            b.natural(&num_bigint::BigUint::from(start))
+        };
+        let is_below = self.arithmetic().compare(b, Relation::Less, subject, pivot);
+        let result = arms.iter().fold(ReturnValue::Never, |joint, arm| {
+            self.widest(joint, arm.result)
+        });
+        self.search_halves(b, is_below, result, |b, below_pivot| {
+            let arms = if below_pivot { below } else { rest };
+            self.search_ranges(b, subject, arms, None, lower)
+        })
     }
 
     /// Matching a cell or a tagged union asks which constructor its tag
