@@ -1,6 +1,7 @@
 //! What x86-64 tells the shared selector, [`faun_regalloc::selection`]:
 //! its opcodes, and where each instruction's operands must or may be.
 
+mod invariants;
 mod register_allocate;
 
 use super::machine::Reg;
@@ -53,10 +54,11 @@ fn block_operand(immediate: Immediate, use_at: usize) -> Option<Reg> {
     registers.get(use_at).copied()
 }
 
-/// The one opcode only x86-64 selects: waiting for events on an epoll.
+/// Operations selected only on x86-64.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Extra {
     EpollWait,
+    FloatConstant,
     ScaledAdd,
 }
 
@@ -88,7 +90,11 @@ impl Machine for X86<'_> {
     fn drafted(selector: &mut Selector<'_, Self>) {
         selector
             .draft
+            .share_byte_bases(selector.source, &selector.preheaders);
+        selector
+            .draft
             .schedule_byte_sums(Extra::ScaledAdd, &selector.preheaders);
+        invariants::hoist(selector);
     }
 
     fn external(
@@ -363,7 +369,7 @@ impl Placed for Inst {
     fn allowed(self, role: Role, use_at: usize) -> RegSet {
         match self.opcode {
             Opcode::FloatNotAbove if role == Role::Use => XMMS,
-            Opcode::Float => XMMS,
+            Opcode::Float | Opcode::Target(Extra::FloatConstant) => XMMS,
             // Every scalar already fits a word, so this conversion emits no
             // instruction and must not force an otherwise floating chain
             // through the integer bank.
@@ -731,6 +737,79 @@ mod tests {
             sum
         };
         b.convert(Class::Word, sum)
+    }
+
+    #[test]
+    fn indexed_bytes_share_their_base_when_both_inputs_stop_being_live() {
+        for keep_buffer in [false, true] {
+            let program = indexed_bytes(keep_buffer);
+            let selected = select(&program, &NoSystem).unwrap();
+            let adds = selected
+                .instructions
+                .iter()
+                .filter(|inst| inst.opcode == Opcode::Add && inst.immediate == Immediate::Bits(64))
+                .count();
+            assert_eq!(adds, if keep_buffer { 10 } else { 3 });
+            let nearby = selected
+                .instructions
+                .iter()
+                .filter(|inst| {
+                    inst.opcode == Opcode::Load
+                        && matches!(
+                            inst.immediate,
+                            Immediate::Memory {
+                                offset: Offset::Bytes(1),
+                                ..
+                            }
+                        )
+                })
+                .count();
+            assert_eq!(nearby, if keep_buffer { 0 } else { 3 });
+            assert!(selected.instructions.iter().any(|inst| {
+                inst.opcode == Opcode::Add && inst.immediate == Immediate::Bits(8)
+            }));
+        }
+    }
+
+    fn indexed_bytes(keep_buffer: bool) -> Program {
+        let (mut program, main) = Program::new("main");
+        program.define(main, |b, _| {
+            let zero = b.constant(Class::Word, 0);
+            b.ret(&[zero]);
+        });
+        let scan = program.declare("scan", &[Class::Address, Class::Word, Class::Word], &[]);
+        program.define(scan, |b, params| {
+            let [buffer, start, end] = [params[0], params[1], params[2]];
+            let zero = b.constant(Class::Word, 0);
+            let base = b.convert(Class::Word, buffer);
+            b.loop_(&[zero], &[], |b, state| {
+                let at = state[0];
+                let done = b.compare(faun_core::ir::Relation::Equal, at, end);
+                b.exit_if(done, |b| b.break_(&[]));
+                let one = b.constant(Class::Word, 1);
+                for (mask, displacement) in [(1, 0), (2, 0), (3, 0), (4, 127), (5, 0)] {
+                    let bits = b.constant(Class::Word, mask);
+                    let index = b.binary(Binary::Xor, at, bits);
+                    let index = if mask == 5 {
+                        let index = b.convert(Class::fixed(8), index);
+                        b.binary_at(Class::fixed(8), Binary::Add, index, one)
+                    } else {
+                        b.binary(Binary::Add, index, one)
+                    };
+                    let offset = b.binary(Binary::Add, start, index);
+                    let address = b.binary(Binary::Add, base, offset);
+                    let address = b.convert(Class::Address, address);
+                    b.load(Width::Byte, address, Offset::Bytes(displacement));
+                }
+                let next = b.binary(Binary::Add, at, one);
+                b.continue_(&[next]);
+            });
+            if keep_buffer {
+                b.store(Width::Byte, buffer, Offset::Bytes(0), zero);
+            }
+            b.ret(&[]);
+        });
+        program
     }
 
     #[test]
