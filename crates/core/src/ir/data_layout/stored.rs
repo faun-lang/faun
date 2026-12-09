@@ -71,14 +71,19 @@ impl StoredLists {
         choice.form()
     }
 
-    pub(in crate::ir) fn stores_in(&self, ctor: CtorId) -> bool {
-        self.choices
-            .range((ctor, 0)..=(ctor, usize::MAX))
-            .any(|(&(ctor, at), _)| self.field(ctor, at).is_some())
-    }
-
     pub(in crate::ir) const fn has_bounded(&self) -> bool {
         self.any
+    }
+
+    pub(in crate::ir) fn has_flat(&self, program: &Program, carries: &[Storage]) -> bool {
+        self.any
+            && self.choices.keys().any(|&(ctor, at)| {
+                self.field(ctor, at).is_some()
+                    && matches!(
+                        carries[program.ctor(ctor).owner.index()],
+                        Storage::Flat(_) | Storage::Tagged(_)
+                    )
+            })
     }
 
     pub(in crate::ir) fn describe(&self, program: &Program) -> Vec<String> {
@@ -153,7 +158,9 @@ fn decide(
 
 fn has_slot(program: &Program, carries: &[Storage], (ctor, at): (CtorId, usize)) -> bool {
     let ty = program.ctor(ctor).owner;
-    matches!(carries[ty.index()], Storage::Cell(_))
-        || matches!(barb::type_shape(program, ty), TypeShape::Sequence { recursive, .. }
+    matches!(
+        carries[ty.index()],
+        Storage::Cell(_) | Storage::Flat(_) | Storage::Tagged(_)
+    ) || matches!(barb::type_shape(program, ty), TypeShape::Sequence { recursive, .. }
             if recursive != at)
 }

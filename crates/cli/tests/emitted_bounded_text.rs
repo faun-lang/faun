@@ -166,6 +166,49 @@ fn passes_a_view_to_a_borrowed_byte_reader() {
 }
 
 #[test]
+fn compares_bounded_fields_without_owning_them() {
+    let source = include_str!("../../../probes/strsort/main.fn");
+    assert_eq!(
+        layout(source).contains("2 borrowed calls, 0 owned copies"),
+        ENABLED
+    );
+    assert!(!Emitted::of(Stage::Target, source).has("call bounded.own("));
+}
+
+#[test]
+fn stores_text_inside_flattened_sum_elements() {
+    let source = r#"
+Event : [Say({code: Nat, text: Str}), Add({left: Nat, right: Nat})]
+
+events : Nat -> List(Event)
+events(0) -> []
+events(n) -> (
+  value = n % 64
+  event = if n % 2 == 0 then Say({code: value, text: if n % 4 == 0 then "forest" else "red"})
+    else Add({left: value, right: value % 7})
+  [event, *events(n - 1)]
+)
+
+score : Event -> Nat
+score(Say({code, text})) -> code + text.len()
+score(Add({left, right})) -> left + right
+
+main!(host) -> (
+  values = events(host.argument_count + 2)
+  at = values.get(host.argument_count).ok_or(Add({left: 0, right: 0}))
+  host.println!(score(at).to_str())
+  host.println!(values.map(score).sum().to_str())
+  host.exit!(0)
+)
+"#;
+    assert_eq!(layout(source).contains("bounded text at byte"), ENABLED);
+    assert_runs(source, "5\n13\n");
+    let longer = source.replace("forest", "sixteen byte text");
+    assert!(!layout(&longer).contains("bounded text at byte"));
+    assert_runs(&longer, "5\n13\n");
+}
+
+#[test]
 fn appends_from_the_same_backing_buffer() {
     let source = format!("{NAMES}{TURNS}");
     assert_runs(

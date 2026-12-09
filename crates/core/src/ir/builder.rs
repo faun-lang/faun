@@ -699,6 +699,15 @@ impl Builder<'_> {
         result
     }
 
+    pub(super) fn fit_word(&mut self, class: Class, value: ValueId) -> ValueId {
+        if self.fits(self.class(value), class) {
+            return self.convert(class, value);
+        }
+        let result = self.push_one(Op::Convert { value }, class);
+        self.program.fitted.insert(result);
+        result
+    }
+
     pub fn call(&mut self, function: FunctionId, args: &[ValueId]) -> Vec<ValueId> {
         let returns = self.program.functions[function].returns.classes();
         let args = self.program.store_operands(args);

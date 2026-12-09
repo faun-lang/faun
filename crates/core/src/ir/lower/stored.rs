@@ -1,5 +1,6 @@
 use barb::CtorId;
 
+use super::tagged_text::{Fields, TextSlot};
 use super::{Callee, Carried, Class, Locals, LoweredValue, Lowering};
 use crate::ir::data_layout::ByteView;
 use crate::ir::packing::StoredField;
@@ -8,6 +9,12 @@ use crate::ir::{BufferPosition, Builder, Relation, ShapeId, TypeId, ValueId};
 pub(super) struct OwnedArguments {
     pub(super) locals: Vec<Option<LoweredValue>>,
     pub(super) anchors: Vec<ValueId>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ViewOwner {
+    length: ValueId,
+    buffer: TypeId,
 }
 
 impl Lowering<'_> {
@@ -23,14 +30,137 @@ impl Lowering<'_> {
             if let Some(form) = self.stored.field(ctor, at) {
                 stored.push(StoredField {
                     index: classes.len(),
+                    length: classes.len() + 1,
                     form,
                 });
                 classes.extend([Class::Address, Class::Word]);
             } else if let Some(carried) = self.field_carried(ctor, at) {
+                let base = classes.len();
                 classes.extend_from_slice(self.classes(&carried));
+                for slot in self.nested_text(ctor, at) {
+                    classes[base + slot.owner] = Class::Address;
+                    classes[base + slot.start] = Class::fixed(0);
+                    classes[base + slot.length] = Class::Word;
+                    stored.push(StoredField {
+                        index: base + slot.owner,
+                        length: base + slot.length,
+                        form: slot.form,
+                    });
+                }
             }
         }
         b.shape_storing(&classes, &stored)
+    }
+
+    pub(super) fn stores_field(&self, ctor: CtorId, at: usize) -> bool {
+        self.stored.field(ctor, at).is_some() || !self.nested_text(ctor, at).is_empty()
+    }
+
+    pub(super) fn stores_text(&self, ctor: CtorId) -> bool {
+        self.stored.has_bounded()
+            && (0..self.barb.fields(ctor).len()).any(|at| self.stores_field(ctor, at))
+    }
+
+    fn nested_text(&self, ctor: CtorId, at: usize) -> Vec<TextSlot> {
+        Fields {
+            program: self.barb,
+            facts: self.facts,
+            carries: &self.carries,
+            leaves: &self.leaves,
+            stored: self.stored,
+            tags: &self.dense_tags,
+        }
+        .nested(ctor, at)
+    }
+
+    pub(super) fn encode_field(
+        &self,
+        b: &mut Builder,
+        ctor: CtorId,
+        at: usize,
+        lowered: &LoweredValue,
+        carried: Carried,
+    ) -> Vec<ValueId> {
+        let layout = self.nested_text(ctor, at);
+        let mut values = lowered.values().to_vec();
+        for slot in &layout {
+            let bytes = b.shape(&[Class::fixed(8)]);
+            let data = b.buffer_at(
+                BufferPosition::new(values[slot.owner], values[slot.start]),
+                bytes,
+            );
+            values[slot.owner] = data;
+            values[slot.start] = b.constant(Class::fixed(0), 0);
+        }
+        let classes = self.classes(&carried);
+        for (index, value) in values.iter_mut().enumerate() {
+            if !layout
+                .iter()
+                .any(|slot| slot.owner == index || slot.start == index)
+            {
+                *value = self.fit_owned(b, *value, classes[index]);
+            }
+        }
+        values
+    }
+
+    pub(super) fn read_field(
+        &self,
+        b: &mut Builder,
+        ctor: CtorId,
+        at: usize,
+        mut index: u32,
+        mut read: impl FnMut(&mut Builder, Class, u32) -> ValueId,
+    ) -> Option<LoweredValue> {
+        let carried = self.field_carried(ctor, at)?;
+        if self.stored.field(ctor, at).is_some() {
+            return Some(self.view_at(b, carried, read, &mut index));
+        }
+        let layout = self.nested_text(ctor, at);
+        let classes = self.classes(&carried);
+        let mut values = Vec::new();
+        for (leaf, &class) in classes.iter().enumerate() {
+            let value = if layout.iter().any(|slot| slot.owner == leaf) {
+                read(b, Class::Address, index)
+            } else if layout.iter().any(|slot| slot.start == leaf) {
+                b.constant(Class::Word, 0)
+            } else {
+                read(b, class, index)
+            };
+            values.push(value);
+            index += 1;
+        }
+        for slot in layout {
+            let Class::Buffer(buffer) = classes[slot.owner] else {
+                unreachable!("text slice")
+            };
+            self.byte_views.borrow_mut().insert(
+                values[slot.owner],
+                ViewOwner {
+                    length: values[slot.length],
+                    buffer,
+                },
+            );
+        }
+        Some(LoweredValue::of(carried, &values))
+    }
+
+    pub(super) fn keep_local(b: &mut Builder, arg: ValueId, class: Class) -> ValueId {
+        if b.class(arg) == Class::Address && matches!(class, Class::Buffer(_)) {
+            arg
+        } else {
+            super::met(b, arg, class)
+        }
+    }
+
+    pub(super) fn fit_owned(&self, b: &mut Builder, arg: ValueId, class: Class) -> ValueId {
+        if b.class(arg) == Class::Address && matches!(class, Class::Buffer(_)) {
+            let view = self.byte_views.borrow()[&arg];
+            let routine = self.owner_routine(b, view.buffer);
+            b.call_one(routine, &[arg, view.length])
+        } else {
+            super::met(b, arg, class)
+        }
     }
 
     pub(super) fn byte_view(b: &mut Builder, value: &LoweredValue) -> ByteView {
@@ -44,6 +174,7 @@ impl Lowering<'_> {
     }
 
     pub(super) fn view_at(
+        &self,
         b: &mut Builder,
         carried: Carried,
         mut read: impl FnMut(&mut Builder, Class, u32) -> ValueId,
@@ -53,14 +184,63 @@ impl Lowering<'_> {
         let len = read(b, Class::Word, *index + 1);
         *index += 2;
         let zero = b.constant(Class::Word, 0);
+        let Class::Buffer(buffer) = self.classes(&carried)[0] else {
+            unreachable!("text slice")
+        };
+        self.byte_views.borrow_mut().insert(
+            data,
+            ViewOwner {
+                length: len,
+                buffer,
+            },
+        );
         LoweredValue::of(carried, &[data, zero, len])
     }
 
     pub(super) fn own_bytes(&self, b: &mut Builder, value: LoweredValue) -> LoweredValue {
-        if !value.is_byte_view(b) {
-            return value;
+        if value.is_byte_view(b) {
+            return self.own_view(b, &value).0;
         }
-        self.own_view(b, &value).0
+        self.own_nested(b, value).0
+    }
+
+    fn has_nested_view(&self, value: &LoweredValue) -> bool {
+        self.stored.has_bounded()
+            && value
+                .values()
+                .iter()
+                .any(|id| self.byte_views.borrow().contains_key(id))
+    }
+
+    fn own_nested(&self, b: &mut Builder, value: LoweredValue) -> (LoweredValue, Vec<ValueId>) {
+        if !self.has_nested_view(&value) {
+            return (value, Vec::new());
+        }
+        let run = value.leaves();
+        let mut values = value.values().to_vec();
+        let mut anchors = Vec::new();
+        for (&class, value) in self.leaves[run.range()].iter().zip(&mut values) {
+            if b.class(*value) == Class::Address && matches!(class, Class::Buffer(_)) {
+                anchors.push(*value);
+                *value = self.fit_owned(b, *value, class);
+            }
+        }
+        (LoweredValue::of(Carried::Flat(run), &values), anchors)
+    }
+
+    pub(super) fn local_field(&self, b: &mut Builder, value: LoweredValue) -> LoweredValue {
+        if let [data, start, length] = value.values()
+            && value.is_byte_view(b)
+            && !(b.known_number(*start) == Some(0)
+                && self
+                    .byte_views
+                    .borrow()
+                    .get(data)
+                    .is_some_and(|view| view.length == *length))
+        {
+            return self.own_bytes(b, value);
+        }
+        value
     }
 
     fn own_view(&self, b: &mut Builder, value: &LoweredValue) -> (LoweredValue, ValueId) {
@@ -89,7 +269,7 @@ impl Lowering<'_> {
         let is_view = |atom: &barb::Atom| {
             locals[atom.0.index()]
                 .as_ref()
-                .is_some_and(|value| value.is_byte_view(b))
+                .is_some_and(|value| value.is_byte_view(b) || self.has_nested_view(value))
         };
         if !self.stored.has_bounded() || !args.iter().any(is_view) {
             return None;
@@ -107,13 +287,15 @@ impl Lowering<'_> {
         let mut anchors = Vec::new();
         for at in owned {
             let value = replaced[at].take().expect("the argument is carried");
-            if !value.is_byte_view(b) {
-                replaced[at] = Some(value);
-                continue;
-            }
-            let (value, anchor) = self.own_view(b, &value);
-            replaced[at] = Some(value);
-            anchors.push(anchor);
+            replaced[at] = Some(if value.is_byte_view(b) {
+                let (value, anchor) = self.own_view(b, &value);
+                anchors.push(anchor);
+                value
+            } else {
+                let (value, nested) = self.own_nested(b, value);
+                anchors.extend(nested);
+                value
+            });
         }
         Some(OwnedArguments {
             locals: replaced,
@@ -137,7 +319,7 @@ impl Lowering<'_> {
                     return false;
                 };
                 let item = if *operation == Append { 1 } else { 2 };
-                at == item && self.stored.field(push, 1 - recursive).is_some()
+                at == item && self.stores_field(push, 1 - recursive)
             }
             Callee::External { routine, .. } => routine.parameters.iter().all(|parameter| {
                 matches!(

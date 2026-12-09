@@ -340,6 +340,7 @@ fn restores_local_scope_after_nonreturning_binding() {
     let facts = barb::test_support::analyze(&source);
     let routines = Routines::default();
     let demand = Demand::discover(&source, &facts, &routines, entry, false).unwrap();
+    let stored = super::super::data_layout::StoredLists::default();
     let lowering = Lowering {
         floats: false,
         wide_not_above: None,
@@ -353,7 +354,9 @@ fn restores_local_scope_after_nonreturning_binding() {
         error: std::cell::RefCell::default(),
         formed_calls: std::cell::RefCell::default(),
         byte_equalities: std::cell::RefCell::default(),
-        stored: super::super::data_layout::StoredLists::default(),
+        stored: &stored,
+        dense_tags: demand.dense_tags,
+        byte_views: std::cell::RefCell::default(),
         byte_owners: std::cell::RefCell::default(),
         looping: std::cell::RefCell::default(),
         round: std::cell::RefCell::default(),

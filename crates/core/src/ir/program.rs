@@ -46,6 +46,8 @@ pub struct Program {
     /// What wrote each constant and conversion, so that a builder
     /// converting one again writes the constant or converts the original.
     pub(super) convertible: rustc_hash::FxHashMap<ValueId, Convertible>,
+    /// Converts that reclassify a word using the source range proof.
+    pub(super) fitted: rustc_hash::FxHashSet<ValueId>,
     /// Where the allocator keeps its blocks, for a test to read after a run.
     pub(super) kept_heap: Option<super::natural::KeptHeap>,
 }
