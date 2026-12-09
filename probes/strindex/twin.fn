@@ -54,7 +54,7 @@ weight_at(words, i) -> (
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   words = built(n)
   total = List.range(n).fold(0, |sum, i| (sum * 31 + weight_at(words, i * 7919 % n)) % 65521)
   host.println!("${count(words)} ${mixed(words, total)}")

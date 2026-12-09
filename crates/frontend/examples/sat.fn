@@ -148,7 +148,7 @@ expect solve(List.range(40).map(|n| [Yes(n), Not(n)])).is_ok()
 expect satisfiable(australia) & satisfiable(List.range(40).map(|n| [Yes(n), Not(n)]))
   & !satisfiable(colouring([1, 2, 3], pairs([1, 2, 3]), [Red, Green]))
 
-app : {args: List(Str)} -> Str
+app : {args: List(List(U8))} -> Str
 app(_) -> solve(australia).map_ok(legend).ok_or("no colouring")
 
 main!(host) -> host.run!(app)

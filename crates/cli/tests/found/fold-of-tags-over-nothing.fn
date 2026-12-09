@@ -7,7 +7,7 @@ import std.host {Host}
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
   v = (n is (
     281474976710655 then List.repeat(0, 0).map2(List.range(n).map(|x| List.repeat(0, 0)), |y, z| 0).fold(List.range(1).map(|x| A2).fold(A1(List.repeat(A0, 0), (U8.wrap(0), 0)), |a, x| C1(A1, n, A1)), |a, x| A1(List.repeat(A0, 0), (U8.wrap(0), 0)))
     m then A1(List.repeat(A0, 0), (U8.wrap(0), 0))

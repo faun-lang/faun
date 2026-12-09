@@ -162,7 +162,7 @@ fn runners_print_result() {
         "run",
         "import std.host {Host}
 
-         answer : {args: List(Str), *} -> Nat
+         answer : {args: List(List(U8)), *} -> Nat
          answer(_) -> 42
 
          main! : Host => []
@@ -267,7 +267,7 @@ fn runners_pass_arguments() {
     let run = |package: &support::Package, args: &[&str]| run(package, args, "");
     let counting = support::Package::new(
         "run-args",
-        "count : {args: List(Str)} -> Nat
+        "count : {args: List(List(U8))} -> Nat
          count({args}) -> args.len()
 
          main!(host) -> host.run!(count)",
@@ -282,8 +282,8 @@ fn runners_pass_arguments() {
 
     let second = support::Package::new(
         "run-result-args",
-        "second : {args: List(Str)} -> Result(Str, [OutOfBounds])
-         second({args}) -> args.get(1)
+        "second : {args: List(List(U8))} -> Result(Str, [OutOfBounds, InvalidUtf8])
+         second({args}) -> Str.from_utf8(args.get(1)?)
 
          main!(host) -> host.run!(second)",
     );
@@ -560,7 +560,7 @@ fn reports_stack_overflow() {
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-const WAITS: &str = "waits : {args: List(Str), stdin: List(U8)} -> Nat
+const WAITS: &str = "waits : {args: List(List(U8)), stdin: List(U8)} -> Nat
     waits(input) -> input.stdin.len()
 
     main!(host) -> host.run_stdin!(waits)";
@@ -667,7 +667,7 @@ fn find_running_program(faun: u32, package: &str) -> Option<u32> {
 fn stdin_runner_passes_input() {
     let both = support::Package::new(
         "run-input",
-        "both : {args: List(Str), stdin: List(U8)} -> Str
+        "both : {args: List(List(U8)), stdin: List(U8)} -> Str
          both({args, stdin}) -> (
            text = Str.from_utf8(stdin).ok_or(\"\")
            \"${args.len()} ${text}\"
@@ -684,9 +684,9 @@ fn stdin_runner_passes_input() {
     );
     let named = support::Package::new(
         "run-result-input",
-        "named : {args: List(Str), stdin: List(U8)} -> Result(Str, [OutOfBounds])
+        "named : {args: List(List(U8)), stdin: List(U8)} -> Result(Str, [OutOfBounds, InvalidUtf8])
          named({args, stdin}) -> (
-           name = args.get(1)?
+           name = Str.from_utf8(args.get(1)?)?
            text = Str.from_utf8(stdin).ok_or(\"\")
            Ok(\"${name}: ${text}\")
          )

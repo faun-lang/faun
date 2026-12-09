@@ -27,17 +27,18 @@ bracketed(regex, line) -> (
   Str.from_utf8(out.concat(bytes.drop(from))).ok_or(line)
 )
 
-app : {args: List(Str), stdin: List(U8), *} -> Str
+app : {args: List(List(U8)), stdin: List(U8), *} -> Str
 app(input) -> (
-  input.args is [_, pattern] else return "usage: grep PATTERN < TEXT"
+  input.args is [_, pattern_bytes] else return "usage: grep PATTERN < TEXT"
+  Str.from_utf8(pattern_bytes) is Ok(pattern) else return "error: pattern is not UTF-8"
   Regex.compile(pattern) is (
     Ok(regex) then Str.from_utf8(input.stdin).map_ok(|text| marked(regex, text).join("\n")).ok_or("error: standard input is not UTF-8")
     Err(BadPattern({at, problem})) then "error: ${problem} at byte ${at} of `${pattern}`"
   )
 )
 
-expect app({args: ["grep", "o+"], stdin: "fog\nsky\nmoon\n".to_utf8()}) == "1: f[o]g\n3: m[oo]n"
-expect app({args: ["grep", ""], stdin: "é".to_utf8()}) == "1: []é[]"
-expect app({args: ["grep", "a("], stdin: []}) == "error: Unbalanced at byte 1 of `a(`"
+expect app({args: ["grep", "o+"].map(Str.to_utf8), stdin: "fog\nsky\nmoon\n".to_utf8()}) == "1: f[o]g\n3: m[oo]n"
+expect app({args: ["grep", ""].map(Str.to_utf8), stdin: "é".to_utf8()}) == "1: []é[]"
+expect app({args: ["grep", "a("].map(Str.to_utf8), stdin: []}) == "error: Unbalanced at byte 1 of `a(`"
 
 main!(host) -> host.run_stdin!(app)

@@ -9,7 +9,7 @@ dropped(count) -> [0].fold(List.range(count % 2), |kept, _| kept.drop(count)).pr
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
   lists = List.repeat(List.range(1), n).map(|list| dropped(67108864 - n).concat(list))
   host.println!("${lists}")
   host.exit!(0)

@@ -60,12 +60,12 @@ pairs : List(a) -> List((a, a))
 pairs([]) -> []
 pairs([first, *rest]) -> rest.map(|other| (first, other)).concat(pairs(rest))
 
-app : {args: List(Str)} -> Str
+app : {args: List(List(U8))} -> Str
 app(input) -> (
-  holes = input.args.get(1).and_then(|text| Nat.from_str(text).err_as(OutOfBounds)).ok_or(7)
+  holes = Nat.from_utf8(input.args.get(1).ok_or([])).ok_or(7)
   if solve(pigeons(holes)).is_ok() then "sat" else "unsat"
 )
 
-expect app({args: ["sat", "3"]}) == "unsat"
+expect app({args: ["sat", "3"].map(Str.to_utf8)}) == "unsat"
 
 main!(host) -> host.run!(app)

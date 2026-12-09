@@ -1,5 +1,4 @@
-//! Tests that a program reads its arguments as text, and what becomes of one
-//! that is not.
+//! Arguments carry bytes through to the application.
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 mod support;
 
@@ -24,41 +23,39 @@ fn run_with_invalid(target: &str, program: &str) -> Output {
 /// The targets whose runner passes any bytes on, as WASI's does not.
 const TARGETS: [&str; 2] = ["x86_64-linux", "mos6502-sim65"];
 
+/// Checks the argument beside a rotation whose inferred range is wider than a byte.
 #[test]
-fn program_ends_where_argument_is_not_text() {
+fn argument_preserves_non_utf8_bytes() {
     for target in TARGETS {
-        let ended = run_with_invalid(
-            target,
-            r#"main!(host) -> (
-              host.println!("${host.args.len()}")
-              host.exit!(0)
-            )"#,
-        );
-        assert_eq!(ended.status.code(), Some(1), "{target}");
-        assert_eq!(ended.stdout, b"", "{target}");
-        let said = b"error: this argument is not valid UTF-8: b\xFFd\n";
-        assert_eq!(ended.stderr, said, "{target}");
-    }
-}
-
-/// The bytes reported are an argument's, though another list of bytes in the
-/// program holds a rotation, which Barb's ranges bound wider than a byte.
-#[test]
-fn program_ends_where_argument_is_not_text_beside_rotated_bytes() {
-    for target in TARGETS {
-        let ended = run_with_invalid(
+        let ran = run_with_invalid(
             target,
             r#"main!(host) -> (
               turned = U8.wrap(65).rotate_left(host.argument_count * 8)
               _ = host.stdout.write!([turned])
-              host.println!("${host.args.len()}")
+              argument = host.args.get(1).ok_or([])
+              host.println!("${argument}")
               host.exit!(0)
             )"#,
         );
-        assert_eq!(ended.status.code(), Some(1), "{target}");
-        assert_eq!(ended.stdout, b"A", "{target}");
-        let said = b"error: this argument is not valid UTF-8: b\xFFd\n";
-        assert_eq!(ended.stderr, said, "{target}");
+        assert_eq!(ran.status.code(), Some(0), "{target}");
+        assert_eq!(ran.stdout, b"A[98, 255, 100]\n", "{target}");
+        assert!(ran.stderr.is_empty(), "{target}: {ran:?}");
+    }
+}
+
+#[test]
+fn stdin_runner_passes_non_utf8_arguments() {
+    for target in TARGETS {
+        let ran = run_with_invalid(
+            target,
+            r"main!(host) -> host.run_stdin!(app)
+
+            app : {args: List(List(U8)), stdin: List(U8)} -> Result(Str, [InvalidUtf8])
+            app({args, stdin: _}) -> Str.from_utf8(args.get(1).ok_or([]))",
+        );
+        assert_eq!(ran.status.code(), Some(0), "{target}");
+        assert_eq!(ran.stdout, b"Err(InvalidUtf8)\n", "{target}");
+        assert!(ran.stderr.is_empty(), "{target}: {ran:?}");
     }
 }
 
@@ -70,7 +67,7 @@ fn unread_argument_need_not_be_text() {
             target,
             "main!(host) -> host.run!(app)
 
-             app : {args: List(Str)} -> Nat
+             app : {args: List(List(U8))} -> Nat
              app(_) -> 7",
         );
         assert_eq!(ran.status.code(), Some(0), "{target}");
@@ -90,7 +87,8 @@ fn arguments_stay_as_they_were() {
             Err(_) then "none"
             Ok(file) then held!(file)
           )
-          host.println!("${none} ${host.args.drop(1)}")
+          args = host.args.drop(1).map(|arg| Str.from_utf8(arg).ok_or(""))
+          host.println!("${none} ${args}")
           host.exit!(0)
         )
 

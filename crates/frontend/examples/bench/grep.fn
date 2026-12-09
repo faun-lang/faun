@@ -106,14 +106,15 @@ atom(['\\', byte, *rest]) -> Ok((Char(byte), rest))
 atom([byte, *rest]) if byte != '*' then Ok((Char(byte), rest))
 atom(_) -> Err(Malformed)
 
-app : {args: List(Str), stdin: List(U8), *} -> Str
+app : {args: List(List(U8)), stdin: List(U8), *} -> Str
 app(input) -> (
-  input.args is [_, pattern] else return "usage: grep PATTERN < TEXT"
+  input.args is [_, pattern_bytes] else return "usage: grep PATTERN < TEXT"
+  Str.from_utf8(pattern_bytes) is Ok(pattern) else return "error: pattern is not UTF-8"
   parse(pattern) is Ok(regex) else return "error: `${pattern}` is not a pattern"
   Str.from_utf8(input.stdin) is Ok(text) else return "error: standard input is not UTF-8"
   "${text.lines().count(|line| regex.matches(line))}"
 )
 
-expect app({args: ["grep", ".*b.*"], stdin: "abc\nxyz\nb\n".to_utf8()}) == "2"
+expect app({args: ["grep", ".*b.*"].map(Str.to_utf8), stdin: "abc\nxyz\nb\n".to_utf8()}) == "2"
 
 main!(host) -> host.run_stdin!(app)

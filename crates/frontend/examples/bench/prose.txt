@@ -359,7 +359,7 @@ streams declares:
 
 ```
 Host : [Host].(
-  args : Host -> List(Str)
+  args : Host -> List(List(U8))
   argument_count : Host -> Nat
   exit! : (Host, U8) => []
   stdin : Host -> Stdin
@@ -878,8 +878,8 @@ expectation was written; what the compiler settled while compiling, it
 settled before the program ran.
 
 `Host` also has two runners, the quick way to a whole program: `run!` hands
-a pure function `{args: List(Str)}`, and `run_stdin!` reads standard input to
-its end first and hands `{args: List(Str), stdin: List(U8)}`: the bytes as
+a pure function `{args: List(List(U8))}`, and `run_stdin!` reads standard input to
+its end first and hands `{args: List(List(U8)), stdin: List(U8)}`: the bytes as
 they came, so a program hashing or decoding them pays for no text check, and
 one wanting text asks `Str.from_utf8` itself. Each prints what the function
 answers by its `to_str` and a line's end, and finishes with status nought. A
@@ -900,10 +900,10 @@ An entry's `main!` is `Host => []`, whether or not it says so: one written
 without a signature is given that one, so its `host` is a `Host` from the
 start and what it asks of it is found on `Host` without importing it.
 
-`Host` is authority and holds nothing. `host.args` is the arguments the program
-was run with as text, its own name first, so
-`host.args.get(1).ok_or("world")` is the first after its name. A program ends
-with an error where it reads `args` and one is not valid text.
+`Host` is authority and holds nothing. `host.args` holds the program name and
+each argument as bytes. `host.args.get(1)` reads the first argument after the
+name. Use `Str.from_utf8` where an argument must be text, or `Nat.from_utf8`
+where it must hold a decimal natural.
 `host.argument_count` is how many there are, and reads none of them. The system
 provides only that and a byte of an argument, or on Windows a unit of the command
 line, and the rest is Faun in `targets/shared/arguments.fn` and the Windows target's

@@ -155,7 +155,7 @@ finish!(output, value) -> (
 # Run `app` on the arguments and what standard input held, as `finish!` does.
 # Input that could not be read is reported on `errors`, and the app is not run:
 # one, or two where even that could not be written.
-serve_stdin! : (o, w, Result(List(U8), ReadError), List(Str), {args: List(Str), stdin: List(U8)} -> a) => U8 where
+serve_stdin! : (o, w, Result(List(U8), ReadError), List(List(U8)), {args: List(List(U8)), stdin: List(U8)} -> a) => U8 where
   o.write_all! : (o, List(U8)) => Result(Nat, WriteError),
   w.write_all! : (w, List(U8)) => Result(Nat, WriteError),
   Printable(a)

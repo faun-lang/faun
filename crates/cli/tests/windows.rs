@@ -84,7 +84,11 @@ fn arguments_arrive_whole() {
     let package = Package::new(
         "windows-arguments",
         r#"main!(host) -> (
-          host.print_lines!(host.args.drop(1).map(|argument| "[${argument}]"))
+          lines = host.args.drop(1).map(|bytes| (
+            argument = Str.from_utf8(bytes).ok_or("")
+            "[${argument}]"
+          ))
+          host.print_lines!(lines)
           host.exit!(U8.of_nat(199 + host.args.len()))
         )"#,
     );
@@ -136,7 +140,7 @@ fn stack_overflow_is_reported() {
         down(0) -> 0
         down(n) -> 1 + down(n - 1) * 3 % 7
         main!(host) -> (
-          depth = Nat.from_str(host.args.get(1).ok_or("")).ok_or(0)
+          depth = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(0)
           host.println!("${down(depth)}")
           host.exit!(0)
         )"#,
@@ -220,7 +224,7 @@ read!(Ok(file)) -> (
 
 main! : Host => []
 main!(host) -> (
-  act!(host, host.args.drop(1))
+  act!(host, host.args.drop(1).map(|arg| Str.from_utf8(arg).ok_or("")))
   host.exit!(0)
 )
 

@@ -11,7 +11,7 @@ Held : [Listed(List(U16)), Counted(Nat)].(
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
   constant = List.repeat(Listed([]), n).get(0).ok_or(Counted(8589934591))
   computed = List.repeat(Listed([]), n).get(0).ok_or(Counted(8589934591 + n))
   chosen = if n > 0 then Listed([]) else Counted(8589934591)

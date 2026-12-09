@@ -17,8 +17,12 @@ import std.host {Host}
 
 main! : Host => []
 main!(host) -> (
-  names = host.args.drop(1).filter(|arg| !arg.starts_with("--dir="))
-  dirs = host.args.filter(|arg| arg.starts_with("--dir=")).map(|arg| arg.drop_prefix("--dir="))
+  host.args.drop(1).try_map(Str.from_utf8) is Ok(args) else return (
+    _ = host.stderr.write_all!("arguments must be UTF-8\n".to_utf8())
+    host.exit!(2)
+  )
+  names = args.filter(|arg| !arg.starts_with("--dir="))
+  dirs = args.filter(|arg| arg.starts_with("--dir=")).map(|arg| arg.drop_prefix("--dir="))
   found = opened!(host, dirs)
   now = host.wall_clock.now!()
   status = shown!(host, found, now, names)

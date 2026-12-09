@@ -9,7 +9,7 @@ tallied(keys) -> keys.fold(Map.empty, |counts, key| if counts.contains(key) then
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   counts = tallied(List.range(n).map(|i| i * i % 97))
   host.println!("${counts.len()} ${counts.fold(0, |sum, key, count| sum + key * count)}")
   host.exit!(0)

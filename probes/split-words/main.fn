@@ -14,7 +14,7 @@ written(text, left) -> written(lettered(text, left, 3 + left % 7), left - 1)
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   words = Str.from_ascii(written([], n)).ok_or("").split(" ")
   mixed = words.fold(0, |sum, word| (sum * 31 + word.len() + word.to_utf8().first().ok_or(0).to_nat()) % 65521)
   host.println!("${mixed} ${words.len()}")

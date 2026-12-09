@@ -12,7 +12,7 @@ Fault = [Bad, Worse(Nat)]
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
   v80 = n
   v97 = (n is (
     18446744073709551614 then List.range(n).map(|x99| List.repeat(0, 0)).fold_right(List.repeat(A1(U64.wrap(0)), 0), |x102, a101| List.repeat(A1(U64.wrap(0)), 0).append(A1(U64.wrap(0))))

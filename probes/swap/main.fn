@@ -9,7 +9,7 @@ swapped(values, index, value) -> values.swap(index, value)
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   (sum, left) = List.range(n).fold((0, List.repeat(0, 64)), |(sum, values), i| (
     (was, now) = swapped(values, i * 7 % 64, i)
     ((sum + was) % 1000003, now)

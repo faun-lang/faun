@@ -20,7 +20,7 @@ mixed(bodies, sum) -> bodies.fold(sum, |sum, body| (sum * 31 + weight(body)) % 6
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   bodies = List.range(n).fold(built(n), |bodies, j| bodies.update(j * 7919 % n, |body| {mass: 1 + j % 50, *body}))
   host.println!("${bodies.len()} ${mixed(bodies, 0)}")
   host.exit!(0)

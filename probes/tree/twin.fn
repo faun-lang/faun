@@ -11,7 +11,7 @@ sum(entries) -> entries.fold(0, |sum, (key, i)| (sum * 31 + key + i) % 100000000
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   half = List.range(n).filter(|i| i % 2 == 1 | i / 2 >= n / 2).map(|i| (key(i), i)).sort()
   host.println!("${half.len()} ${sum(half)}")
   host.exit!(0)

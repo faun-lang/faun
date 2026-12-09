@@ -8,7 +8,7 @@ use support::{MACHINES, Package, Ran, faun};
 /// `count` flags and bytes, some struck out, read back.
 const REPEATED: &str = r#"
 main!(host) -> (
-  count = Nat.from_str(host.args.get(1).ok_or("0")).ok_or(0)
+  count = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(0)
   flags = List.repeat(True, count).put(1, False)
   bytes = List.repeat(U8.of_nat(7), count + 1)
   host.println!("${flags.count(|flag| flag)} ${bytes.fold(0, |sum, byte| sum + byte.to_nat())}")

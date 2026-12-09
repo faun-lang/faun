@@ -14,7 +14,7 @@ joined(out, left) -> joined(out.concat(squares(U8.wrap(left), 6)), left - 1)
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   all = joined([], n)
   host.println!("${all.fold(0, |sum, byte| (sum * 31 + byte.to_nat()) % 65521)} ${all.len()}")
   host.exit!(0)

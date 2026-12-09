@@ -6,7 +6,7 @@ import std.host {Host}
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
   byte = U64.of_u8(U8.of_nat(n)).leading_zeros()
   short = U64.of_u16(U16.of_nat(n)).leading_zeros()
   host.println!("${byte} ${short} ${U64.of_nat(n).leading_zeros()}")
