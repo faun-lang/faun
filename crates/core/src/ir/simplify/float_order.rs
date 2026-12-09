@@ -380,16 +380,20 @@ impl Rank {
         let patterns = self.patterns;
         let class = patterns.class();
         let raw = b.convert(class, rebuild.value(self.raw));
-        let sign = b.constant(class, patterns.sign);
-        let all = b.constant(class, patterns.format.greatest());
-        let nonnegative = b.compare(Relation::Less, raw, sign);
-        let nonnegative = b.convert(Class::fixed(1), nonnegative);
-        let mask = b.select(nonnegative, sign, all);
-        let key = b.binary(Binary::Xor, raw, mask);
-        let nan = b.constant(class, patterns.sign | patterns.nan());
-        let is_nan = patterns.is_nan(b, raw);
-        let is_nan = b.convert(Class::fixed(1), is_nan);
-        b.select(is_nan, nan, key)
+        let magnitude = Class::fixed(patterns.format.bits() - 1);
+        let cutoff = b.constant(magnitude, patterns.infinity + 1);
+        let positive_bits = b.convert(magnitude, raw);
+        let is_number = b.compare(Relation::Less, positive_bits, cutoff);
+        let observed = b.if_(
+            is_number,
+            &[class],
+            |b| b.yield_(&[raw]),
+            |b| {
+                let nan = b.constant(class, patterns.nan());
+                b.yield_(&[nan]);
+            },
+        )[0];
+        patterns.number_key(b, observed)
     }
 
     fn constant(
@@ -416,6 +420,26 @@ impl Rank {
 }
 
 impl Patterns {
+    fn number_key(self, b: &mut Builder, raw: ValueId) -> ValueId {
+        let class = self.class();
+        let sign_test = b.constant(Class::Bounded(barb::Bounds::at(self.sign)), self.sign);
+        let nonnegative = b.compare(Relation::Less, raw, sign_test);
+        b.if_(
+            nonnegative,
+            &[class],
+            |b| {
+                let sign = b.constant(class, self.sign);
+                let key = b.binary(Binary::Xor, raw, sign);
+                b.yield_(&[key]);
+            },
+            |b| {
+                let all = b.constant(class, self.format.greatest());
+                let key = b.binary(Binary::Xor, raw, all);
+                b.yield_(&[key]);
+            },
+        )[0]
+    }
+
     fn is_nan(self, b: &mut Builder, value: ValueId) -> ValueId {
         let doubled = b.binary_at(Class::fixed(64), Binary::Add, value, value);
         let doubled = b.convert(self.class(), doubled);
