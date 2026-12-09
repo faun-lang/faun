@@ -777,34 +777,19 @@ impl Lowering<'_> {
     ) -> ValueId {
         let class = self.width(expr);
         let mut steps = Steps::of(affine, class);
-        let mut next = || steps.next();
         let mut result = None;
-        for &barb::AffineTerm { atom, coefficient } in &affine.terms {
-            let value = Self::scalar(locals, atom);
-            let term = match coefficient {
-                1 => value,
-                // Preserve the primitive operation already present in x+x.
-                // Machine simplification can make fixed-width doubling a
-                // shift, while runtime naturals retain their cheaper add.
-                2 => self
-                    .arithmetic()
-                    .lower(b, barb::Operation::Add, next(), value, value),
-                _ => {
-                    let coefficient = b.constant(width(barb::Bounds::at(coefficient)), coefficient);
-                    self.arithmetic()
-                        .lower(b, barb::Operation::Mul, next(), value, coefficient)
-                }
-            };
+        for terms in coefficient_runs(&affine.terms, class) {
+            let term = self.affine_term(b, locals, terms, &mut steps);
             result = Some(result.map_or(term, |lowered| {
                 self.arithmetic()
-                    .lower(b, barb::Operation::Add, next(), lowered, term)
+                    .lower(b, barb::Operation::Add, steps.next(), lowered, term)
             }));
         }
         if affine.constant != 0 || result.is_none() {
             let constant = b.constant(width(barb::Bounds::at(affine.constant)), affine.constant);
             result = Some(result.map_or(constant, |lowered| {
                 self.arithmetic()
-                    .lower(b, barb::Operation::Add, next(), lowered, constant)
+                    .lower(b, barb::Operation::Add, steps.next(), lowered, constant)
             }));
         }
         met(
@@ -813,6 +798,62 @@ impl Lowering<'_> {
             class,
         )
     }
+
+    fn affine_term(
+        &self,
+        b: &mut Builder,
+        locals: &Locals,
+        terms: &[barb::AffineTerm],
+        steps: &mut Steps,
+    ) -> ValueId {
+        let [first, rest @ ..] = terms else {
+            unreachable!("an affine term group is nonempty")
+        };
+        let arithmetic = self.arithmetic();
+        let mut value = Self::scalar(locals, first.atom);
+        for term in rest {
+            let addend = Self::scalar(locals, term.atom);
+            value = arithmetic.lower(b, barb::Operation::Add, steps.next(), value, addend);
+        }
+        match first.coefficient {
+            1 => value,
+            // Preserve the primitive operation already present in x+x.
+            // Machine simplification can make fixed-width doubling a
+            // shift, while runtime naturals retain their cheaper add.
+            2 => arithmetic.lower(b, barb::Operation::Add, steps.next(), value, value),
+            scale => {
+                let coefficient = b.constant(width(barb::Bounds::at(scale)), scale);
+                arithmetic.lower(b, barb::Operation::Mul, steps.next(), value, coefficient)
+            }
+        }
+    }
+}
+
+fn coefficient_runs(
+    terms: &[barb::AffineTerm],
+    class: Class,
+) -> impl Iterator<Item = &[barb::AffineTerm]> {
+    terms.chunk_by(move |left, right| {
+        matches!(class, Class::Bounded(_))
+            && left.coefficient > 1
+            && left.coefficient == right.coefficient
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn equal_scales_share_a_product_only_in_bounded_arithmetic() {
+    let terms = [1, 2, 2, 4, 2].map(|coefficient| barb::AffineTerm {
+        atom: barb::Atom(barb::Local::at(0)),
+        coefficient,
+    });
+    let groups = |class| {
+        coefficient_runs(&terms, class)
+            .map(<[_]>::len)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(groups(Class::Bounded(barb::Bounds::at(255))), [1, 2, 1, 1]);
+    assert_eq!(groups(Class::Natural), [1, 1, 1, 1, 1]);
 }
 
 /// The class of each operation an affine form is lowered to, in order. A
@@ -826,10 +867,8 @@ struct Steps {
 impl Steps {
     fn of(affine: &barb::Affine, whole: Class) -> Self {
         let parts = affine.terms.len() + usize::from(affine.constant != 0);
-        let products = affine
-            .terms
-            .iter()
-            .filter(|term| term.coefficient != 1)
+        let products = coefficient_runs(&affine.terms, whole)
+            .filter(|terms| terms[0].coefficient != 1)
             .count();
         Self {
             left: parts.saturating_sub(1) + products,
