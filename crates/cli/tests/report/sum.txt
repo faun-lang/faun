@@ -17,6 +17,9 @@ Functions
 main!
   result 1: word (copied at program entry)
 events
-  result may retain storage from parameter 2
+  result can be built in the region of parameter 2
+
+Destination calls
+start main! calling events at line 21 of sum.fn: result may build in a region owned here, reset after generated expression 25
 
 Specialized functions

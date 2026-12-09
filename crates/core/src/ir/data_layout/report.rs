@@ -1,6 +1,7 @@
 //! Record layout choices and function contracts where the pipeline makes them.
 
 use std::collections::{BTreeMap, BTreeSet};
+mod destinations;
 mod families;
 mod print;
 
@@ -18,6 +19,7 @@ pub struct Report {
     abi: CallAbi,
     show_runtime: bool,
     source_functions: BTreeMap<String, ResultStorage>,
+    destination_calls: Vec<destinations::Call>,
     families: families::ReportFamilies,
     values: Vec<ValueLayout>,
     objects: Vec<ObjectLayout>,
@@ -84,7 +86,7 @@ struct ResultStorage {
 #[derive(Clone, Debug)]
 struct Destination {
     fields: Vec<String>,
-    parameters: Box<[usize]>,
+    storage: barb::Containment,
 }
 
 #[derive(Clone, Debug)]
@@ -188,7 +190,7 @@ impl Report {
             .iter()
             .map(|result| Destination {
                 fields: describe_path(source, &result.fields),
-                parameters: result.parameters.clone(),
+                storage: result.storage,
             })
             .collect();
         self.source_functions.insert(
