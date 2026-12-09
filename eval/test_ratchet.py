@@ -1118,6 +1118,7 @@ class Compilers(unittest.TestCase):
             (repo / "src").mkdir(parents=True)
             (repo / "Cargo.toml").write_text(
                 '[package]\nname = "faun"\nversion = "0.1.0"\nedition = "2024"\n'
+                "[workspace]\n"
             )
             (repo / "src/main.rs").touch()
             subprocess.run(
