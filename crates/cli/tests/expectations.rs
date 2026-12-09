@@ -566,6 +566,30 @@ fn floats_parse_compute_and_print() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(6));
 }
 
+#[test]
+fn fixed_rounds_exact_binary_values() {
+    let package = Package::new(
+        "fixed-rounding",
+        r#"expect F64.of_bits(0x4034ccac00000000).to_fixed(3) == "20.799"
+           expect F64.of_bits(0x4034ccac0d6e7dae).to_fixed(3) == "20.800"
+           expect F64.of_bits(0x3fbfffffffffffff).to_fixed(2) == "0.12"
+           expect 0.125.to_fixed(2) == "0.12"
+           expect F64.of_bits(0x3fc0000000000001).to_fixed(2) == "0.13"
+           expect 0.375.to_fixed(2) == "0.38"
+           expect 2.5.to_fixed(0) == "2"
+           expect (-3.5).to_fixed(0) == "-4"
+           expect 1.0e20.to_fixed(2) == "100000000000000000000.00"
+           expect F64.of_bits(1).to_fixed(324) == "0.".concat("0".repeat(323)).concat("5")
+           expect (-0.001).to_fixed(2) == "-0.00"
+           expect F64.of_bits(0x4034ccac0d6e7dae).to_str() == "20.799500312304808"
+           expect "${F64.of_bits(0x4034ccac0d6e7dae)}" == "20.799500312304808""#,
+    );
+    assert_eq!(
+        support::test_file(&package.entry()),
+        Checked::all_passed(13)
+    );
+}
+
 const BITWISE: [(&str, &str); 4] = [
     ("12 10", "8 14 6 12 1 12288 0 8"),
     ("0 0", "0 0 0 1 1 0 0 0"),
