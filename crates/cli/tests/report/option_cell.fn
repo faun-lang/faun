@@ -1,0 +1,28 @@
+Option(a) : [None, Some(a)]
+
+Tree : [Leaf, Node(Tree, Tree)]
+
+tree : Nat -> Tree
+tree(0) -> Leaf
+tree(n) -> Node(tree(n - 1), Leaf)
+
+choices : (Nat, List(Option(Tree))) -> List(Option(Tree))
+choices(0, built) -> built
+choices(n, built) -> (
+  item = n % 2 is (
+    0 then None
+    _ then Some(tree(n))
+  )
+  choices(n - 1, built.append(item))
+)
+
+size : Option(Tree) -> U8
+size(None) -> 0
+size(Some(Leaf)) -> 1
+size(Some(Node(_, _))) -> 2
+
+main!(host) -> (
+  n = host.argument_count
+  item = choices(n + 1, []).get(n / 2).ok_or(None)
+  host.exit!(size(item))
+)

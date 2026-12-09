@@ -21,6 +21,10 @@ use system::Windows;
 pub struct X86_64Windows;
 
 impl Target for X86_64Windows {
+    fn call_abi(&self) -> faun_core::targets::CallAbi {
+        faun_x86_64::CALL_ABI
+    }
+
     fn name(&self) -> &'static str {
         "x86_64-windows"
     }

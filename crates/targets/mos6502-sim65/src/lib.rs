@@ -92,6 +92,10 @@ pub(crate) const WORD_BITS: u16 = 16;
 pub struct Mos6502Sim65;
 
 impl Target for Mos6502Sim65 {
+    fn call_abi(&self) -> faun_core::targets::CallAbi {
+        faun_core::targets::CallAbi::ZeroPage
+    }
+
     fn name(&self) -> &'static str {
         "mos6502-sim65"
     }

@@ -50,6 +50,7 @@ pub(in crate::ir) struct Families {
     alike: Vec<std::rc::Rc<Held>>,
     /// The types each family's objects may be, in order.
     members: Vec<Members>,
+    list_forms: Vec<Option<super::super::ListForm>>,
 }
 
 /// What the objects of some types are built as and written with.
@@ -96,6 +97,10 @@ impl Families {
         index: u32,
     ) -> Option<Family> {
         self.children[family.0].get(&(shape, index)).copied()
+    }
+
+    pub(in crate::ir) fn list_form(&self, family: Family) -> Option<super::super::ListForm> {
+        self.list_forms[family.index()]
     }
 
     /// The shapes of the elements written to a family's buffers, in order.
@@ -296,6 +301,7 @@ impl<'a> Types<'a> {
             .map(|group| std::rc::Rc::new(self.held_by(group)))
             .collect();
         Families {
+            list_forms: self.list_forms(&order),
             of_value,
             built: order.iter().map(|all| self.held_by(all).built).collect(),
             elements: order.iter().map(|all| self.held_by(all).elements).collect(),
@@ -306,6 +312,16 @@ impl<'a> Types<'a> {
             children,
             members: order,
         }
+    }
+
+    fn list_forms(&self, order: &[Members]) -> Vec<Option<super::super::ListForm>> {
+        order
+            .iter()
+            .map(|members| match self.p.type_(members[0]).holds {
+                super::super::Holds::Elements(form) => Some(form),
+                super::super::Holds::Cells => None,
+            })
+            .collect()
     }
 
     /// What an object of any of `members` may hold at each leaf.

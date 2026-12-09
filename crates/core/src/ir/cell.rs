@@ -21,6 +21,7 @@ pub(super) use family::{Built, Families, Family};
 pub(super) use release::Releases;
 pub(super) use runs::Runs;
 
+use super::data_layout::{Cause, TAG_IN_ADDRESS};
 use super::natural::{
     CellBlocks, Counted, Counting, Helper, Library as NaturalLibrary, SizeWord, block_bytes,
     most_block_bytes,
@@ -39,7 +40,7 @@ pub(super) struct Header {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Layout {
+pub(super) enum Layout {
     /// Both are the low bits of a cell's address, the tag lowest and
     /// exclusive-ored with `flip`, and word 0 is the block's size alone. A
     /// block starts on a word, so a word of 8 bytes leaves three bits, of 4
@@ -72,39 +73,80 @@ pub(super) struct Needs {
     pub flip: u32,
 }
 
+pub(super) struct HeaderChoice {
+    pub header: Header,
+    pub rejected_address: Option<Cause>,
+    pub rejected_shared: Option<Cause>,
+}
+
 impl Header {
     /// The narrowest header that holds what `needs` says, on any program:
     /// the layouts that share word 0, widest size first given up, then
     /// tag and variant apart.
+    #[cfg(test)]
     pub(super) fn of(word_bits: u16, needs: Needs) -> Self {
+        Self::choose(word_bits, needs).header
+    }
+
+    pub(super) fn choose(word_bits: u16, needs: Needs) -> HeaderChoice {
         let tag_bits = bits(needs.greatest_tag);
-        if tag_bits + bits(needs.greatest_variant) <= address_bits(word_bits) {
+        let needed = tag_bits + bits(needs.greatest_variant);
+        let available = address_bits(word_bits);
+        let address = if !TAG_IN_ADDRESS {
+            Cause::Disabled("TAG_IN_ADDRESS")
+        } else if needed > available {
+            Cause::AddressBits { needed, available }
+        } else {
             let flip = u64::from(needs.flip);
             assert!(flip >> tag_bits == 0, "the tag flipped is one of the tags");
-            return Self {
-                word_bits,
-                layout: Layout::Address { tag_bits, flip },
+            return HeaderChoice {
+                header: Self {
+                    word_bits,
+                    layout: Layout::Address { tag_bits, flip },
+                },
+                rejected_address: None,
+                rejected_shared: None,
             };
+        };
+        let (layout, rejected_shared) = match Self::shared_layout(word_bits, needs) {
+            Ok(layout) => (layout, None),
+            Err(cause) => (
+                Self::apart(word_bits, needs.greatest_tag.max(needs.greatest_variant)),
+                Some(cause),
+            ),
+        };
+        HeaderChoice {
+            header: Self { word_bits, layout },
+            rejected_address: Some(address),
+            rejected_shared,
+        }
+    }
+
+    fn shared_layout(word_bits: u16, needs: Needs) -> Result<Layout, Cause> {
+        if !needs.nested {
+            return Err(Cause::NoNestedCells);
+        }
+        if needs.region_nodes {
+            return Err(Cause::HeadedRegion);
         }
         let word = u64::from(word_bits / 8);
         let block = most_block_bytes(Self::capacity_past(2 * word, needs.fields, word), word);
-        let shared = Self::shared_layouts(word_bits, needs.greatest_tag)
+        Self::shared_layouts(word_bits, needs.greatest_tag)
             .into_iter()
             .find(|&(size_bits, tag_bits)| {
-                needs.nested
-                    && !needs.region_nodes
-                    && block >> size_bits == 0
+                block >> size_bits == 0
                     && needs.greatest_tag >> tag_bits == 0
                     && needs.greatest_variant >> (word_bits - size_bits - tag_bits) == 0
-            });
-        let layout = match shared {
-            Some((size_bits, tag_bits)) => Layout::Shared {
+            })
+            .map(|(size_bits, tag_bits)| Layout::Shared {
                 size_bits,
                 tag_bits,
-            },
-            None => Self::apart(word_bits, needs.greatest_tag.max(needs.greatest_variant)),
-        };
-        Self { word_bits, layout }
+            })
+            .ok_or(Cause::SharedWordBits)
+    }
+
+    pub(super) const fn layout(self) -> Layout {
+        self.layout
     }
 
     /// The splits of word 0 into size and tag bits to try, in order. A

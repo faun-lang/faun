@@ -365,7 +365,7 @@ impl Laying<'_> {
         } else if known.tag.is_some() {
             self.header.fields() + packed.size
         } else {
-            let header = super::sequence::Header::of(packed).words();
+            let header = super::ListForm::Slice.header(packed).words();
             header * self.word + u64::from(known.count) * packed.size
         };
         laid.next_multiple_of(self.word)
@@ -397,7 +397,7 @@ impl Laying<'_> {
             self.cell_header(at, tag, packed.size == 0 && self.header.is_in_address());
             (at + self.header.fields(), 0)
         } else {
-            let header = super::sequence::Header::of(packed);
+            let header = super::ListForm::Slice.header(packed);
             self.words(at, &header.known(u64::from(known.count), self.word_bits));
             (at + header.words() * self.word, packed.size)
         };

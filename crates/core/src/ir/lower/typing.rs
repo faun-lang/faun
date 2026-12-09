@@ -39,16 +39,21 @@ impl Typing {
     }
 
     /// The type of the buffers a sequence of `element` is held as.
-    pub(super) fn elements(&mut self, program: &barb::Program, element: barb::TypeId) -> TypeId {
+    pub(super) fn elements(
+        &mut self,
+        program: &barb::Program,
+        element: barb::TypeId,
+    ) -> (TypeId, crate::ir::ListForm) {
         let held = peeled(program, element).unwrap_or(element);
-        self.of_source(program, held, Holds::Elements)
+        let form = crate::ir::ListForm::Slice;
+        (self.of_source(program, held, Holds::Elements(form)), form)
     }
 
     fn of_source(&mut self, program: &barb::Program, held: barb::TypeId, holds: Holds) -> TypeId {
         // A type of cells and a type of buffers of its values are two types.
         let at = match holds {
             Holds::Cells => held.index() * 2,
-            Holds::Elements => held.index() * 2 + 1,
+            Holds::Elements(_) => held.index() * 2 + 1,
         };
         if let Some(ty) = self.of[at] {
             return ty;
@@ -56,7 +61,7 @@ impl Typing {
         let name = program.name(program.type_(held).name);
         let name = match holds {
             Holds::Cells => name.to_owned(),
-            Holds::Elements => format!("List({name})"),
+            Holds::Elements(_) => format!("List({name})"),
         };
         let ty = TypeId::at(self.declared.len());
         self.declared.push(Declared::Built { name, holds });

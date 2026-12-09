@@ -30,6 +30,10 @@ pub(crate) const ARG_COUNT: usize = 8;
 pub struct Aarch64Macos;
 
 impl Target for Aarch64Macos {
+    fn call_abi(&self) -> faun_core::targets::CallAbi {
+        select::CALL_ABI
+    }
+
     fn name(&self) -> &'static str {
         "aarch64-macos"
     }

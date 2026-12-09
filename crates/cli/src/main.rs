@@ -9,6 +9,7 @@ mod args;
 mod bundle;
 mod emit;
 mod fetch;
+mod report;
 
 use std::fs;
 use std::io::{self, IsTerminal, Write};
@@ -110,6 +111,7 @@ fn run_command(command: Command, reports: Reports) -> Result<ExitCode, Diagnosti
             source,
             only,
         } => emit::emit(stage, &source, target, only.as_deref()).map(|()| ExitCode::SUCCESS),
+        Command::Report { target, source } => report::report(&source, target, reports),
         Command::Bundle {
             target,
             source,

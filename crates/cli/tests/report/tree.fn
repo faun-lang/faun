@@ -1,0 +1,11 @@
+Tree : [Leaf, Node(Tree, Tree)]
+
+tree : Nat -> Tree
+tree(0) -> Leaf
+tree(n) -> Node(tree(n - 1), tree(n / 2))
+
+size : Tree -> Nat
+size(Leaf) -> 1
+size(Node(left, right)) -> size(left) + size(right)
+
+main!(host) -> host.exit!(U8.wrap(size(tree(host.argument_count))))

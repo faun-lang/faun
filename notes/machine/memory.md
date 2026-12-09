@@ -51,6 +51,34 @@ and passes it down as a parameter
 ([computation](../computation.md#a-constant-is-evaluated-once)), so it is
 counted as any other value is.
 
+## The layout plan
+
+`crates/core/src/ir/data_layout.rs` owns the layout choices. Lowering
+chooses the value form when it demands a type. After target fitting and
+claims placement, the plan uses surviving shapes to choose element
+packing, cell headers, runs and region placement. Shape IDs are kept in
+their existing order so the runtime routines and data keep theirs.
+
+A list type carries a `ListForm`. The slice form supplies its leaves,
+header and step. Element access and the growth and release routine keys
+use the form. A cell form describes its allocation, with a separate
+header layout for the tag. The switches in
+`crates/core/src/ir/data_layout/switches.rs` select the existing optional
+decisions at compile time.
+
+Run `faun report --target x86_64-linux FILE` to see value layouts,
+surviving object shapes, call contracts and Barb variants. Value sizes for
+products and sums count their logical leaves. The object section gives
+physical strides, offsets and headers. The compiler records the choices
+during its normal passes, and the report prints them in stable order.
+
+Add a form by defining its storage and operations, then giving the plan
+the proof it needs to select the form and the reason to record when the
+proof fails. Key any new runtime routines by the form they implement.
+Test the selected form and a program where its proof fails. A form with a
+different value arity or a variable stride also needs to move the
+remaining fixed-slice consumers onto the form's operations.
+
 ## Where counts are placed
 
 Every retain and release is placed after the program's representation is

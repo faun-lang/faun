@@ -21,6 +21,10 @@ use std::path::{Path, PathBuf};
 pub struct Armv6mMkr1010;
 
 impl Target for Armv6mMkr1010 {
+    fn call_abi(&self) -> faun_core::targets::CallAbi {
+        faun_thumb::CALL_ABI
+    }
+
     fn name(&self) -> &'static str {
         "armv6m-mkr1010"
     }

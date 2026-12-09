@@ -413,6 +413,11 @@ type Inst = selection::Inst<Extra>;
 /// results past these are returned on the stack.
 const RESULT_REGISTERS: [Reg; 6] = [Reg::Rax, Reg::Rdx, Reg::Rcx, Reg::Rsi, Reg::Rdi, Reg::R8];
 
+pub const CALL_ABI: faun_core::targets::CallAbi = faun_core::targets::CallAbi::Registers {
+    arguments: X86::ARG_REGISTERS.len(),
+    results: RESULT_REGISTERS.len(),
+};
+
 /// The program's entry returns its exit status here.
 const EXIT_REGISTER: [Reg; 1] = [Reg::Rdi];
 

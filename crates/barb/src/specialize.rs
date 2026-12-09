@@ -299,6 +299,17 @@ impl Sites {
 fn copied(program: &mut Program, id: FnId, body: Body, key: &Key) -> FnId {
     let suffix = program.functions().len().to_string();
     let copy = program.declare_variant(id, &suffix, |_| {});
+    let known = key
+        .0
+        .iter()
+        .enumerate()
+        .filter_map(|(at, &value)| value.map(|value| (at, value)))
+        .collect();
+    let variant = program.functions[copy]
+        .variant
+        .as_mut()
+        .expect("a declared variant");
+    std::rc::Rc::make_mut(variant).reason = super::model::VariantReason::Constants(known);
     let body = bind_constants(program, body, key);
     renamed(program, body, id, copy);
     program.replace_body(copy, body);

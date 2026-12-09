@@ -1,6 +1,6 @@
 use super::{
-    Binary, Builder, CellLibrary, Chunks, Class, Exit, Helper, Inline, InputStorage, Known,
-    Library, Offset, Op, Packed, Plan, Program, RegionId, SequenceLibrary, ShapeId, Shapes,
+    Binary, Builder, CellForm, CellLibrary, Chunks, Class, Exit, Helper, Inline, InputStorage,
+    Known, Library, Offset, Op, Packed, Plan, Program, RegionId, SequenceLibrary, ShapeId, Shapes,
     Terminator, Unit, ValueId, Width, Word, always_small, constant_factor, helper_for, managed,
     natural, region, representation, sequence, word,
 };
@@ -62,8 +62,7 @@ pub(super) struct Pass<'a> {
     pub(super) read_room: Option<InputStorage>,
     pub(super) plan: Plan,
     pub(super) chunks: Option<Chunks>,
-    pub(super) constructing: Cell<bool>,
-    pub(super) nullable_builder: Cell<bool>,
+    pub(super) cell_form: Cell<CellForm>,
     /// The chunks of each root's tree, as the word that heads their list.
     pub(super) root_heads: RefCell<BTreeMap<ValueId, ValueId>>,
     /// For each arm of a branch whose results are roots, the places of
@@ -225,9 +224,7 @@ impl Pass<'_> {
             let Some(body) = function.body() else {
                 continue;
             };
-            self.nullable_builder
-                .set(self.plan.nullable.builders.contains(&id));
-            self.constructing.set(self.plan.constructors.contains(&id));
+            self.cell_form.set(CellForm::in_function(&self.plan, id));
             let entry = id == self.source.entry();
             output.define(id, |b, params| {
                 if entry {
@@ -286,9 +283,7 @@ impl Pass<'_> {
                 let object = self.shapes.header.counted(b, value, code, true);
                 self.library.retain_object(b, object);
             }
-            Class::Buffer(_) => self
-                .library
-                .retain_object(b, natural::Counted::block(value)),
+            Class::Buffer(_) => self.list_form(old).claim(b, &self.library, value),
             _ => {}
         }
     }
@@ -348,9 +343,20 @@ impl Pass<'_> {
             .as_ref()
             .expect("buffer helpers were requested");
         sequence::Element {
+            form: self.list_form(old),
             packed: self.shapes.packed(shape),
             held: sequences.held(self.families.of_value(old), shape),
         }
+    }
+
+    fn list_form(&self, buffer: ValueId) -> super::ListForm {
+        self.list_form_for_family(self.families.find(buffer))
+    }
+
+    fn list_form_for_family(&self, family: Option<Family>) -> super::ListForm {
+        family
+            .and_then(|family| self.families.list_form(family))
+            .expect("a buffer family")
     }
 
     /// Give up a claim to `value`, of `class`; a cell's or a buffer's of
@@ -373,8 +379,10 @@ impl Pass<'_> {
             }
             Class::Buffer(_) => {
                 let last = self.last(family).routine;
-                self.library
-                    .release_object(b, natural::Counted::block(value), last);
+                let form = family
+                    .and_then(|family| self.families.list_form(family))
+                    .unwrap_or_default();
+                form.release(b, &self.library, value, last);
             }
             _ => {}
         }
@@ -385,7 +393,7 @@ impl Pass<'_> {
     /// up alone.
     fn constructor(&self, cell: ValueId, tag: u32, shape: ShapeId) -> Constructor {
         let built = Built { tag, shape };
-        let variant = if self.constructing.get() {
+        let variant = if self.cell_form.get().is_regional() {
             0
         } else {
             self.families.variant(self.families.of_value(cell), built)
@@ -401,23 +409,22 @@ impl Pass<'_> {
         claimed: &[ValueId],
     ) -> ValueId {
         let Built { tag, shape } = constructor.built;
-        if self.nullable_builder.get() {
-            return self.nullable_cell(b, shape, claimed);
-        }
-        // Without fields every one is the same, and none is allocated.
-        if claimed.is_empty() {
-            let block = b.address_of(self.shapes.bare[&tag]);
-            return self.shapes.header.tagged(b, block, tag, 0);
-        }
         let packed = self.shapes.packed(shape);
-        let object = if self.constructing.get() {
-            let bytes = region::node_bytes(packed, self.shapes.header);
-            let bytes = b.constant(Class::Word, bytes);
-            let node = b.call_one(self.chunks.expect("region constructor").allocate, &[bytes]);
-            self.store_header(b, node, constructor);
-            node
-        } else {
-            self.new_cell(b, constructor)
+        let object = match self.cell_form.get().constructor(!claimed.is_empty()) {
+            CellForm::NullableRegion => return self.nullable_cell(b, shape, claimed),
+            // Without fields every one is the same, and none is allocated.
+            CellForm::Static => {
+                let block = b.address_of(self.shapes.bare[&tag]);
+                return self.shapes.header.tagged(b, block, tag, 0);
+            }
+            CellForm::Region => {
+                let bytes = region::node_bytes(packed, self.shapes.header);
+                let bytes = b.constant(Class::Word, bytes);
+                let node = b.call_one(self.chunks.expect("region constructor").allocate, &[bytes]);
+                self.store_header(b, node, constructor);
+                node
+            }
+            CellForm::Counted => self.new_cell(b, constructor),
         };
         let fields = self.fields_at();
         Self::store_leaves(b, Payload::new(object, fields), packed, claimed);
@@ -633,14 +640,19 @@ impl Pass<'_> {
         element: sequence::Element<'_>,
         claimed: &[ValueId],
     ) -> [ValueId; 2] {
-        let packed = element.packed;
         let sequences = self
             .sequences
             .as_ref()
             .expect("buffer helpers were requested");
         let [room, front] = sequences.room(b, element, sequence);
-        let element = sequences.element(b, room, packed, front);
-        Self::store_leaves(b, Payload::new(element, 0), packed, claimed);
+        let at = element.form.read(
+            b,
+            room,
+            element.packed,
+            front,
+            self.shapes.header.word_bits(),
+        );
+        element.form.write(b, at, element.packed, claimed);
         [room, front]
     }
 
@@ -1015,8 +1027,7 @@ impl Pass<'_> {
                 Op::Release { value } if Some(value) == parent => {
                     let plain = !self.plan.nullable.cells.contains_key(&value)
                         && !self.root_heads.borrow().contains_key(&value)
-                        && !self.constructing.get()
-                        && !self.nullable_builder.get();
+                        && !self.cell_form.get().is_regional();
                     return plain.then_some(Destructure {
                         claims,
                         release: place,
@@ -1510,10 +1521,13 @@ impl Pass<'_> {
                 shape,
             } => {
                 let start = word(b, v(start));
-                self.sequences
-                    .as_ref()
-                    .expect("buffer helpers were requested")
-                    .element(b, v(buffer), self.shapes.packed(shape), start)
+                self.list_form(buffer).read(
+                    b,
+                    v(buffer),
+                    self.shapes.packed(shape),
+                    start,
+                    self.shapes.header.word_bits(),
+                )
             }
             Op::BufferDifference { operands, shape } => {
                 let o: Vec<_> = self
@@ -1869,5 +1883,31 @@ impl Pass<'_> {
             }
         };
         vec![one]
+    }
+}
+
+impl crate::ir::ListForm {
+    fn write(self, b: &mut Builder, at: ValueId, packed: &Packed, fields: &[ValueId]) {
+        match self {
+            Self::Slice => Pass::store_leaves(b, Payload::new(at, 0), packed, fields),
+        }
+    }
+
+    fn claim(self, b: &mut Builder, library: &Library, buffer: ValueId) {
+        match self {
+            Self::Slice => library.retain_object(b, natural::Counted::block(buffer)),
+        }
+    }
+
+    fn release(
+        self,
+        b: &mut Builder,
+        library: &Library,
+        buffer: ValueId,
+        last: crate::ir::FunctionId,
+    ) {
+        match self {
+            Self::Slice => library.release_object(b, natural::Counted::block(buffer), last),
+        }
     }
 }

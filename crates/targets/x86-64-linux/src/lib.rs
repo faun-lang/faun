@@ -21,6 +21,10 @@ use system::{Linux, SignalStack};
 pub struct X86_64Linux;
 
 impl Target for X86_64Linux {
+    fn call_abi(&self) -> faun_core::targets::CallAbi {
+        faun_x86_64::CALL_ABI
+    }
+
     fn name(&self) -> &'static str {
         "x86_64-linux"
     }

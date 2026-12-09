@@ -1,0 +1,723 @@
+//! Record layout choices and function contracts where the pipeline makes them.
+
+use std::collections::{BTreeMap, BTreeSet};
+mod print;
+
+use super::{Aggregate, Cause, CellForm, CellPlan, ListForm, Packing, Storage};
+use crate::ir::cell::Layout;
+use crate::ir::lower::Demand;
+use crate::ir::natural::Config;
+use crate::ir::packing::{BUFFER, CELL, NATURAL, Packed, bytes_of};
+use crate::ir::{Class, Holds, Op, Passing, Program, Returns, ShapeId, TypeId, ValueId};
+use crate::targets::CallAbi;
+
+/// Value layouts, physical storage and call contracts gathered by the compiler.
+#[derive(Debug, Default)]
+pub struct Report {
+    abi: CallAbi,
+    values: Vec<ValueLayout>,
+    objects: Vec<ObjectLayout>,
+    functions: Vec<Function>,
+    variants: Vec<Variant>,
+}
+
+#[derive(Debug)]
+struct ValueLayout {
+    name: String,
+    form: &'static str,
+    bytes: Option<u64>,
+    leaves: Vec<String>,
+    tag: &'static str,
+    reason: &'static str,
+    rejected: Option<Rejection>,
+}
+
+#[derive(Debug)]
+struct ObjectLayout {
+    name: String,
+    form: &'static str,
+    bytes: u64,
+    members: Vec<String>,
+    shapes: Vec<ObjectShape>,
+}
+
+#[derive(Debug)]
+struct ObjectShape {
+    label: String,
+    size: u64,
+    header: u64,
+    header_fields: &'static str,
+    tag: String,
+    fields: Vec<String>,
+    reason: &'static str,
+    rejected: Vec<Rejection>,
+}
+
+#[derive(Debug)]
+struct Rejection {
+    form: &'static str,
+    cause: Cause,
+}
+
+#[derive(Debug)]
+struct Function {
+    name: String,
+    params: Vec<Parameter>,
+    results: Option<Vec<Transfer>>,
+}
+
+#[derive(Debug)]
+struct Parameter {
+    name: String,
+    transfer: Transfer,
+}
+
+#[derive(Debug)]
+struct Transfer {
+    class: String,
+    passing: Option<Passing>,
+    location: Location,
+    frame: bool,
+}
+
+#[derive(Debug)]
+struct Variant {
+    name: String,
+    original: String,
+    reason: String,
+    signature: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Location {
+    Direct,
+    Register,
+    Stack,
+    ZeroPage,
+    WasmValue,
+    Entry,
+    Provider,
+}
+
+impl From<CallAbi> for CallPlaces {
+    fn from(abi: CallAbi) -> Self {
+        match abi {
+            CallAbi::Direct => Self::Fixed(Location::Direct),
+            CallAbi::Registers { arguments, results } => Self::Registers { arguments, results },
+            CallAbi::Wasm => Self::Fixed(Location::WasmValue),
+            CallAbi::ZeroPage => Self::Fixed(Location::ZeroPage),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CallPlaces {
+    Fixed(Location),
+    Registers { arguments: usize, results: usize },
+}
+
+impl CallPlaces {
+    const fn parameter(self, at: usize) -> Location {
+        match self {
+            Self::Fixed(where_) => where_,
+            Self::Registers { arguments, .. } => register_or_stack(at, arguments),
+        }
+    }
+
+    const fn result(self, at: usize) -> Location {
+        match self {
+            Self::Fixed(where_) => where_,
+            Self::Registers { results, .. } => register_or_stack(at, results),
+        }
+    }
+}
+
+const fn register_or_stack(at: usize, registers: usize) -> Location {
+    if at < registers {
+        Location::Register
+    } else {
+        Location::Stack
+    }
+}
+
+impl Report {
+    pub(crate) const fn call_abi(&mut self, abi: CallAbi) {
+        self.abi = abi;
+    }
+
+    pub(in crate::ir) fn contracts(&mut self, program: &Program) {
+        self.functions = program
+            .functions
+            .iter_enumerated()
+            .map(|(id, function)| {
+                let places = if id == program.entry() {
+                    CallPlaces::Fixed(Location::Entry)
+                } else if function.external().is_some() {
+                    CallPlaces::Fixed(Location::Provider)
+                } else {
+                    CallPlaces::from(self.abi)
+                };
+                describe_contract(program, function, places)
+            })
+            .collect();
+    }
+
+    pub(in crate::ir) fn objects(&mut self, program: &Program, plan: &CellPlan, config: Config) {
+        let shapes = observed_shapes(program, plan);
+        let word = u64::from(config.word_bits / 8);
+        self.objects = program
+            .type_ids()
+            .filter_map(|ty| {
+                let object = program.type_(ty);
+                if object.members.is_empty() && !shapes.contains_key(&ty) {
+                    return None;
+                }
+                let form = match object.holds {
+                    Holds::Cells if object.members.is_empty() => "cell",
+                    Holds::Elements(form) if object.members.is_empty() => list_name(form),
+                    _ => "slot",
+                };
+                Some(ObjectLayout {
+                    name: object.name.to_string(),
+                    form,
+                    bytes: match object.holds {
+                        Holds::Elements(form) if object.members.is_empty() => {
+                            list_bytes(form, config.word_bits)
+                        }
+                        _ => word,
+                    },
+                    members: object
+                        .members
+                        .iter()
+                        .map(|&ty| program.type_(ty).name.to_string())
+                        .collect(),
+                    shapes: shapes
+                        .get(&ty)
+                        .into_iter()
+                        .flatten()
+                        .map(|&shape| describe_shape(plan, config, object.holds, shape))
+                        .collect(),
+                })
+            })
+            .collect();
+        self.objects.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+
+    /// Include variants that survived Barb's sweep.
+    pub fn variants(&mut self, program: &barb::Program) {
+        self.variants = program
+            .function_ids()
+            .filter_map(|id| {
+                let function = program.function(id);
+                let variant = function.variant.as_deref()?;
+                let signature = program
+                    .params(id)
+                    .iter()
+                    .copied()
+                    .chain([function.result])
+                    .map(|ty| source_name(program, ty).to_owned())
+                    .collect();
+                Some(Variant {
+                    name: program.name(function.name).to_owned(),
+                    original: program.name(variant.original).to_owned(),
+                    reason: variant.reason.describe(program),
+                    signature,
+                })
+            })
+            .collect();
+        self.variants
+            .sort_by(|a, b| (&a.original, &a.name).cmp(&(&b.original, &b.name)));
+    }
+}
+
+fn describe_contract(
+    program: &Program,
+    function: &crate::ir::Function,
+    places: CallPlaces,
+) -> Function {
+    let params = program
+        .signature(function.params)
+        .iter()
+        .zip(&program.parameters[function.parameters.range()])
+        .enumerate()
+        .map(|(at, (&class, parameter))| Parameter {
+            name: program.name(parameter.name).to_owned(),
+            transfer: transfer(program, class, parameter.passing, places.parameter(at)),
+        })
+        .collect();
+    let results = match function.returns {
+        Returns::Never => None,
+        Returns::Values(range) => Some(
+            program
+                .signature(range)
+                .iter()
+                .enumerate()
+                .map(|(at, &class)| {
+                    transfer(program, class, Some(Passing::Owned), places.result(at))
+                })
+                .collect(),
+        ),
+    };
+    Function {
+        name: program.name(function.name).to_owned(),
+        params,
+        results,
+    }
+}
+
+pub(in crate::ir) fn describe_values(
+    report: &mut Report,
+    demand: &Demand<'_>,
+    machine: &Program,
+    word_bits: u16,
+) {
+    report.values = demand
+        .carries
+        .iter()
+        .copied()
+        .enumerate()
+        .filter_map(|(at, form)| {
+            let ty = <barb::TypeId as barb::index::Id>::at(at);
+            describe_value(demand, machine, ty, form, word_bits)
+        })
+        .collect();
+    report.values.sort_by(|a, b| a.name.cmp(&b.name));
+}
+
+fn describe_value(
+    demand: &Demand<'_>,
+    machine: &Program,
+    ty: barb::TypeId,
+    storage: Storage,
+    word_bits: u16,
+) -> Option<ValueLayout> {
+    let (form, size, range, tag, reason) = value_details(storage, machine, demand, word_bits)?;
+    let leaves = range.map_or(&[][..], |range| &demand.leaves[range.range()]);
+    let bytes = size
+        .or_else(|| range.map(|_| leaves.iter().map(|&class| bytes_of(class, word_bits)).sum()));
+    Some(ValueLayout {
+        name: source_name(demand.program, ty).to_owned(),
+        form,
+        bytes,
+        leaves: leaves
+            .iter()
+            .copied()
+            .map(|class| source_leaf(machine, class))
+            .collect(),
+        tag,
+        reason,
+        rejected: value_rejection(demand, ty),
+    })
+}
+
+fn value_rejection(demand: &Demand<'_>, ty: barb::TypeId) -> Option<Rejection> {
+    demand
+        .rejected
+        .as_ref()
+        .and_then(|rejected| rejected[ty.index()])
+        .map(|(form, cause)| Rejection {
+            form: match form {
+                Aggregate::Product(_) => "flat product",
+                Aggregate::Sum(_) => "by-value sum",
+            },
+            cause,
+        })
+}
+
+type ValueDetails = (
+    &'static str,
+    Option<u64>,
+    Option<barb::Range>,
+    &'static str,
+    &'static str,
+);
+
+fn value_details(
+    storage: Storage,
+    machine: &Program,
+    demand: &Demand<'_>,
+    word_bits: u16,
+) -> Option<ValueDetails> {
+    let words = u64::from(word_bits / 8);
+    let details = match storage {
+        Storage::Undemanded | Storage::Erased => return None,
+        Storage::Scalar => (
+            "scalar",
+            None,
+            None,
+            "see numeric class",
+            "scalar width follows the value's bounds",
+        ),
+        Storage::Cell(_) => (
+            "cell",
+            Some(words),
+            None,
+            "see cell storage",
+            "aggregate uses an indirect representation",
+        ),
+        Storage::Flat(run) => (
+            "flat product",
+            None,
+            Some(run),
+            "none",
+            "acyclic product fits the leaf limit",
+        ),
+        Storage::Tagged(run) => (
+            "by-value sum",
+            None,
+            Some(run),
+            "first leaf",
+            "acyclic sum fits the slot limit",
+        ),
+        Storage::Seq(run) => sequence_details(machine, &demand.leaves, run, word_bits),
+    };
+    Some(details)
+}
+
+fn sequence_details(
+    machine: &Program,
+    leaves: &[Class],
+    run: barb::Range,
+    word_bits: u16,
+) -> ValueDetails {
+    let Class::Buffer(ty) = leaves[run.range().start] else {
+        unreachable!("a sequence declares its buffer");
+    };
+    let Holds::Elements(form) = machine.type_(ty).holds else {
+        unreachable!("a buffer holds elements");
+    };
+    (
+        list_name(form),
+        Some(list_bytes(form, word_bits)),
+        Some(run),
+        "none",
+        "slices share a buffer",
+    )
+}
+
+fn source_name(program: &barb::Program, ty: barb::TypeId) -> &str {
+    program.name(program.type_(ty).name)
+}
+
+fn source_leaf(program: &Program, class: Class) -> String {
+    if let Some(ty) = class.object_type() {
+        return program.type_(ty).name.to_string();
+    }
+    scalar(class)
+}
+
+fn transfer(
+    program: &Program,
+    class: Class,
+    passing: Option<Passing>,
+    location: Location,
+) -> Transfer {
+    let class_name = class
+        .object_type()
+        .map_or_else(|| scalar(class), |ty| program.type_(ty).name.to_string());
+    Transfer {
+        class: class_name,
+        passing: if matches!(class, Class::Natural | Class::Cell(_) | Class::Buffer(_)) {
+            passing
+        } else {
+            None
+        },
+        location,
+        frame: class.is_frame(),
+    }
+}
+
+fn scalar(class: Class) -> String {
+    match class {
+        Class::Natural => "natural".to_owned(),
+        Class::Word => "word".to_owned(),
+        Class::Address => "address".to_owned(),
+        Class::Frame(_) => "frame address".to_owned(),
+        Class::Bounded(bounds) => bounds.high.map_or_else(
+            || format!("{}..", bounds.low),
+            |max| format!("{}..{max}", bounds.low),
+        ),
+        Class::Cell(_) => "cell reference".to_owned(),
+        Class::Buffer(_) => "buffer reference".to_owned(),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct ObservedShape {
+    tag: Option<u32>,
+    shape: ShapeId,
+    storage: CellForm,
+}
+
+fn observed_shapes(
+    program: &Program,
+    plan: &CellPlan,
+) -> BTreeMap<TypeId, BTreeSet<ObservedShape>> {
+    let mut observed: BTreeMap<TypeId, BTreeSet<_>> = BTreeMap::new();
+    for (id, function) in program.functions.iter_enumerated() {
+        let Some(body) = function.body() else {
+            continue;
+        };
+        let storage = CellForm::in_function(&plan.plan, id);
+        for (op, results) in program.walk_within(body) {
+            let Some((values, shape)) = objects_in(program, *op, results, storage) else {
+                continue;
+            };
+            for value in values.into_iter().flatten() {
+                if let Some(ty) = program.class(value).object_type() {
+                    let members = &program.type_(ty).members;
+                    let types = if members.is_empty() {
+                        std::slice::from_ref(&ty)
+                    } else {
+                        members
+                    };
+                    for &ty in types {
+                        observed.entry(ty).or_default().insert(shape);
+                    }
+                }
+            }
+        }
+    }
+    observed
+}
+
+fn objects_in(
+    program: &Program,
+    op: Op,
+    results: &[ValueId],
+    storage: CellForm,
+) -> Option<([Option<ValueId>; 2], ObservedShape)> {
+    let object = |value, tag, shape, storage| {
+        Some((
+            [Some(value), None],
+            ObservedShape {
+                tag,
+                shape,
+                storage,
+            },
+        ))
+    };
+    match op {
+        Op::Known(known) => {
+            let known = program.known(known);
+            object(results[0], known.tag, known.shape, CellForm::Static)
+        }
+        Op::Cell { tag, shape, fields } => object(
+            results[0],
+            Some(tag),
+            shape,
+            storage.constructor(!fields.is_empty()),
+        ),
+        Op::BufferEmpty { shape } => object(results[0], None, shape, CellForm::Static),
+        _ => observed_buffer(program, op, results),
+    }
+}
+
+fn observed_buffer(
+    program: &Program,
+    op: Op,
+    results: &[ValueId],
+) -> Option<([Option<ValueId>; 2], ObservedShape)> {
+    let (value, other, shape) = match op {
+        Op::BufferRoom { shape, .. } | Op::BufferRepeat { shape, .. } => (results[0], None, shape),
+        Op::BufferPush { operands, shape }
+        | Op::BufferAppend { operands, shape }
+        | Op::BufferReplace { operands, shape }
+        | Op::BufferMove { operands, shape }
+        | Op::BufferReserve { operands, shape } => (program.values(operands)[0], None, shape),
+        Op::BufferExtend { operands, shape } | Op::BufferPrepend { operands, shape } => {
+            let operands = program.values(operands);
+            (operands[0], Some(operands[3]), shape)
+        }
+        _ => return None,
+    };
+    Some((
+        [Some(value), other],
+        ObservedShape {
+            tag: None,
+            shape,
+            storage: CellForm::Counted,
+        },
+    ))
+}
+
+fn describe_shape(
+    plan: &CellPlan,
+    config: Config,
+    holds: Holds,
+    shape: ObservedShape,
+) -> ObjectShape {
+    let packed = &plan.packed[shape.shape.index()];
+    let word = u64::from(config.word_bits / 8);
+    let mut rejected = Vec::new();
+    let (header, tag, reason) = match holds {
+        Holds::Elements(form) => {
+            let reason = packing_reason(plan.packing[shape.shape.index()], &mut rejected);
+            (
+                form.header(packed).words() * word,
+                "none".to_owned(),
+                reason,
+            )
+        }
+        Holds::Cells => cell_shape(plan, config, shape, &mut rejected),
+    };
+    let habitat = match shape.storage {
+        CellForm::Static => "image",
+        CellForm::Counted if holds == Holds::Cells && plan.run_sizes.is_ok() => "cell run",
+        CellForm::Counted => "heap",
+        CellForm::Region | CellForm::NullableRegion => "region",
+    };
+    let label = shape.tag.map_or_else(
+        || format!("{habitat} element"),
+        |tag| format!("{habitat} constructor {tag}"),
+    );
+    ObjectShape {
+        label,
+        size: packed.size,
+        header,
+        tag,
+        header_fields: header_fields(plan, holds, shape, packed),
+        fields: fields(packed, config.word_bits),
+        reason,
+        rejected,
+    }
+}
+
+fn packing_reason(packing: Packing, rejected: &mut Vec<Rejection>) -> &'static str {
+    match packing {
+        Packing::Bits => "bit packing reduces element stride",
+        Packing::Bytes(cause) => {
+            rejected.push(Rejection {
+                form: "bit packing",
+                cause,
+            });
+            "fields have independent byte positions"
+        }
+    }
+}
+
+fn cell_shape(
+    plan: &CellPlan,
+    config: Config,
+    shape: ObservedShape,
+    rejected: &mut Vec<Rejection>,
+) -> (u64, String, &'static str) {
+    let word = u64::from(config.word_bits / 8);
+    if shape.storage == CellForm::NullableRegion {
+        return (
+            0,
+            "null or node".to_owned(),
+            "empty case is null and the root owns the region",
+        );
+    }
+    rejected.extend(cell_rejections(plan, shape.storage));
+    let (tag, reason) = tag_location(plan.tags.header.layout(), config.word_bits);
+    let header = match shape.storage {
+        CellForm::Region => plan.tags.header.fields() - 2 * word,
+        CellForm::Counted if plan.run_sizes.is_ok() => word,
+        _ => plan.tags.header.fields(),
+    };
+    (header, tag, reason)
+}
+
+fn cell_rejections(plan: &CellPlan, storage: CellForm) -> impl Iterator<Item = Rejection> {
+    let counted = storage == CellForm::Counted;
+    [
+        ("region", plan.rejected_regions.filter(|_| counted)),
+        (
+            "cell run",
+            plan.run_sizes.as_ref().err().copied().filter(|_| counted),
+        ),
+        ("tag in address", plan.tags.rejected_address),
+        ("tag in size word", plan.tags.rejected_shared),
+    ]
+    .into_iter()
+    .filter_map(|(form, cause)| {
+        Some(Rejection {
+            form,
+            cause: cause?,
+        })
+    })
+}
+
+fn tag_location(layout: Layout, word_bits: u16) -> (String, &'static str) {
+    match layout {
+        Layout::Address { tag_bits, flip } => (
+            format!("{tag_bits} address bits, xor {flip}"),
+            "program tags and variants fit the aligned address",
+        ),
+        Layout::Shared {
+            size_bits,
+            tag_bits,
+        } => (
+            format!("{tag_bits} bits in size word after {size_bits} size bits"),
+            "tags and variants fit beside the block size",
+        ),
+        Layout::Apart { part } => (
+            format!("{}-byte header field", part.bytes(word_bits)),
+            "separate header fields hold tags and variants",
+        ),
+    }
+}
+
+fn header_fields(
+    plan: &CellPlan,
+    holds: Holds,
+    shape: ObservedShape,
+    packed: &Packed,
+) -> &'static str {
+    match holds {
+        Holds::Elements(form) => form.header(packed).fields(),
+        Holds::Cells if shape.storage == CellForm::NullableRegion => "none",
+        Holds::Cells if shape.storage == CellForm::Region => {
+            if plan.tags.header.is_in_address() {
+                "none"
+            } else {
+                "tag, variant"
+            }
+        }
+        Holds::Cells if shape.storage == CellForm::Counted && plan.run_sizes.is_ok() => "count",
+        Holds::Cells => match plan.tags.header.layout() {
+            Layout::Address { .. } => "block size, count",
+            Layout::Shared { .. } => "block size with tag and variant, count",
+            Layout::Apart { .. } => "block size, count, tag, variant",
+        },
+    }
+}
+
+fn fields(packed: &Packed, word_bits: u16) -> Vec<String> {
+    packed
+        .leaves
+        .iter()
+        .map(|leaf| {
+            let Some(width) = leaf.width else {
+                return "erased".to_owned();
+            };
+            let kind = match leaf.kind {
+                BUFFER => "buffer",
+                CELL => "cell",
+                NATURAL => "natural",
+                _ => "scalar",
+            };
+            let load = width.bytes(word_bits);
+            let shift = leaf.shift;
+            let mask = leaf
+                .mask
+                .map_or_else(String::new, |bits| format!(", {bits}-bit mask"));
+            format!(
+                "{kind} at byte {} (load {load} bytes, shift {shift}{mask})",
+                leaf.offset
+            )
+        })
+        .collect()
+}
+
+const fn list_name(form: ListForm) -> &'static str {
+    match form {
+        ListForm::Slice => "slice",
+    }
+}
+
+fn list_bytes(form: ListForm, word_bits: u16) -> u64 {
+    form.words() * u64::from(word_bits / 8)
+}

@@ -42,6 +42,16 @@ impl Builder<'_> {
         self.program.class(value)
     }
 
+    pub(super) fn list_form(&self, buffer: ValueId) -> super::ListForm {
+        let Class::Buffer(ty) = self.class(buffer) else {
+            unreachable!("a buffer has a list form");
+        };
+        let super::Holds::Elements(form) = self.program.type_(ty).holds else {
+            unreachable!("a buffer holds elements");
+        };
+        form
+    }
+
     /// Whether a value of class `actual` may be read as `expected`: see
     /// [`Program::fits`].
     #[must_use]

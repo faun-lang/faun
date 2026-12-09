@@ -55,3 +55,8 @@ pub fn generate(program: &Program) -> Result<Generated, String> {
         stack: lowered.stack,
     })
 }
+
+pub const CALL_ABI: faun_core::targets::CallAbi = faun_core::targets::CallAbi::Registers {
+    arguments: select::CALL_REGISTERS.len(),
+    results: select::CALL_REGISTERS.len(),
+};

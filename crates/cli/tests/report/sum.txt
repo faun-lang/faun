@@ -1,0 +1,37 @@
+Target x86_64-linux
+Value layouts
+Event: by-value sum, 3 bytes; tag: first leaf; niches: none offered
+  leaves: 0..2, 0..255, 0..6
+  because acyclic sum fits the slot limit
+List<Event>: slice, 24 bytes; tag: none; niches: none offered
+  leaves: List(Event), word, word
+  because slices share a buffer
+Nat: scalar; tag: see numeric class; niches: none offered
+  because scalar width follows the value's bounds
+Result<Event, [OutOfBounds]>: by-value sum, 4 bytes; tag: first leaf; niches: none offered
+  leaves: 0..1, 0..2, 0..255, 0..6
+  because acyclic sum fits the slot limit
+U8: scalar; tag: see numeric class; niches: none offered
+  because scalar width follows the value's bounds
+
+Object storage
+List(Event): slice, 24 bytes; niches: none offered
+  heap element: 2 bytes payload, 24 bytes header; tag: none
+    header: block size, count, capacity
+    leaves: [scalar at byte 0 (load 2 bytes, shift 11), scalar at byte 0 (load 1 bytes, shift 0), scalar at byte 0 (load 2 bytes, shift 8, 3-bit mask)]
+    because bit packing reduces element stride
+  image element: 2 bytes payload, 24 bytes header; tag: none
+    header: block size, count, capacity
+    leaves: [scalar at byte 0 (load 2 bytes, shift 11), scalar at byte 0 (load 1 bytes, shift 0), scalar at byte 0 (load 2 bytes, shift 8, 3-bit mask)]
+    because bit packing reduces element stride
+
+Function contracts
+start main!
+  result 1: word; entry ABI
+argument_count
+  result 1: 0..18446744073709551615; provider ABI
+exit!
+  parameter v0: word; provider ABI
+  never returns
+
+Barb variants

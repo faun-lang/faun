@@ -346,12 +346,4 @@ pub(super) fn byte_shaped(program: &barb::Program, id: barb::TypeId) -> bool {
 
 /// Read through one-field products. Bounded by the declared types, so a
 /// cycle ends the walk rather than running forever.
-pub(super) fn peeled(program: &barb::Program, mut id: barb::TypeId) -> Option<barb::TypeId> {
-    for _ in 0..=program.types().len() {
-        match barb::type_shape(program, id) {
-            barb::TypeShape::Wrapper { field, .. } => id = field,
-            _ => return Some(id),
-        }
-    }
-    None
-}
+pub(in crate::ir::lower) use crate::ir::data_layout::peeled;

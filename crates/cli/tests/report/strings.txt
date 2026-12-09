@@ -1,0 +1,48 @@
+Target x86_64-linux
+Value layouts
+List<Str>: slice, 24 bytes; tag: none; niches: none offered
+  leaves: List(List<U8>), word, word
+  because slices share a buffer
+List<U8>: slice, 24 bytes; tag: none; niches: none offered
+  leaves: List(Nat), word, word
+  because slices share a buffer
+Nat: scalar; tag: see numeric class; niches: none offered
+  because scalar width follows the value's bounds
+Result<Str, [OutOfBounds]>: by-value sum, 25 bytes; tag: first leaf; niches: none offered
+  leaves: 0..1, word, word, List(Nat)
+  because acyclic sum fits the slot limit
+Str: slice, 24 bytes; tag: none; niches: none offered
+  leaves: List(Nat), word, word
+  because slices share a buffer
+U8: scalar; tag: see numeric class; niches: none offered
+  because scalar width follows the value's bounds
+
+Object storage
+List(List<U8>): slice, 24 bytes; niches: none offered
+  heap element: 24 bytes payload, 48 bytes header; tag: none
+    header: block size, count, capacity and flag, first live slot, end of live slots, variant
+    leaves: [buffer at byte 0 (load 8 bytes, shift 0), scalar at byte 8 (load 8 bytes, shift 0), scalar at byte 16 (load 8 bytes, shift 0)]
+    because fields have independent byte positions
+    skipped bit packing: bit packing leaves the stride unchanged
+  image element: 24 bytes payload, 48 bytes header; tag: none
+    header: block size, count, capacity and flag, first live slot, end of live slots, variant
+    leaves: [buffer at byte 0 (load 8 bytes, shift 0), scalar at byte 8 (load 8 bytes, shift 0), scalar at byte 16 (load 8 bytes, shift 0)]
+    because fields have independent byte positions
+    skipped bit packing: bit packing leaves the stride unchanged
+List(Nat): slice, 24 bytes; niches: none offered
+  image element: 1 bytes payload, 24 bytes header; tag: none
+    header: block size, count, capacity
+    leaves: [scalar at byte 0 (load 1 bytes, shift 0)]
+    because fields have independent byte positions
+    skipped bit packing: no runtime writes to this shape
+
+Function contracts
+start main!
+  result 1: word; entry ABI
+argument_count
+  result 1: 0..18446744073709551615; provider ABI
+exit!
+  parameter v0: word; provider ABI
+  never returns
+
+Barb variants

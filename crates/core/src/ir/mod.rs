@@ -70,6 +70,7 @@ mod claims;
 mod common;
 mod contract;
 mod counters;
+mod data_layout;
 mod digits;
 #[cfg(any(test, feature = "test-support"))]
 pub mod evaluate;
@@ -118,13 +119,16 @@ pub use choices::choose;
 pub use claims::{elide as elide_claims, place as place_claims};
 pub use contract::{Contract, Effects, Frequency, Passing};
 pub use counters::counters;
+pub use data_layout::{ListForm, Report};
 pub use fit::{Budget, fit};
 pub use frame::{Alignment, FRAME_LIMIT, FrameLayout, Slot};
 pub use high_products::expand_high_products;
 pub use layout::Layout;
 pub use legalize::legalize;
+pub(crate) use legalize::legalize_reporting;
 pub use lower::barb_target;
 pub use lower::lower;
+pub(crate) use lower::lower_reporting;
 #[cfg(test)]
 pub(crate) use lower::{built, lower_built};
 pub use merge_ifs::merge_ifs;

@@ -33,7 +33,7 @@ pub struct Type {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Holds {
     Cells,
-    Elements,
+    Elements(super::ListForm),
 }
 
 /// Separating immutable data lets targets omit unused writable regions.

@@ -624,10 +624,11 @@ impl Lowering<'_> {
                 b.binary(Binary::Sub, total, skipped)
             })
         } else {
-            locals[sequence.0.index()]
+            let values = locals[sequence.0.index()]
                 .as_ref()
                 .expect("a counted sequence is carried")
-                .values()[2]
+                .values();
+            b.list_form(values[0]).length(values)
         };
         // A length is held in a word, which is what the tier above was told
         // a length can be; only a class with no greatest number needs it

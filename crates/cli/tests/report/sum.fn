@@ -1,0 +1,23 @@
+Event : [Tick, Key(U8), Move(U8, U8)]
+
+events : (Nat, List(Event)) -> List(Event)
+events(0, built) -> built
+events(n, built) -> (
+  event = n % 3 is (
+    0 then Tick
+    1 then Key(U8.wrap(n))
+    _ then Move(U8.wrap(n), U8.wrap(n % 7))
+  )
+  events(n - 1, built.append(event))
+)
+
+total : Event -> U8
+total(Tick) -> 0
+total(Key(key)) -> key
+total(Move(x, y)) -> x + y
+
+main!(host) -> (
+  n = host.argument_count
+  event = events(n + 1, []).get(n / 2).ok_or(Tick)
+  host.exit!(total(event))
+)

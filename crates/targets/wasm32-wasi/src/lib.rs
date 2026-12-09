@@ -27,6 +27,10 @@ pub(crate) const WORD_BITS: u16 = 32;
 pub struct Wasm32Wasi;
 
 impl Target for Wasm32Wasi {
+    fn call_abi(&self) -> faun_core::targets::CallAbi {
+        faun_core::targets::CallAbi::Wasm
+    }
+
     fn name(&self) -> &'static str {
         "wasm32-wasi"
     }

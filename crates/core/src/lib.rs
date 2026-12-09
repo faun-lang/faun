@@ -61,7 +61,28 @@ pub fn lower_to_machine_ir_watched(
     routines: &platform::Routines,
     watch: ir::Watch<'_>,
 ) -> Result<ir::Program, String> {
-    let lowered = ir::lower(program, routines)?;
+    lower_watching(program, routines, watch, None)
+}
+
+/// Lower a program while recording its value layouts.
+///
+/// # Errors
+/// Names what the machine tier cannot represent.
+pub fn lower_to_machine_ir_reported(
+    program: &barb::Optimized,
+    routines: &platform::Routines,
+    report: &mut ir::Report,
+) -> Result<ir::Program, String> {
+    lower_watching(program, routines, &mut |_, _| {}, Some(report))
+}
+
+fn lower_watching(
+    program: &barb::Optimized,
+    routines: &platform::Routines,
+    watch: ir::Watch<'_>,
+    report: Option<&mut ir::Report>,
+) -> Result<ir::Program, String> {
+    let lowered = ir::lower_reporting(program, routines, report)?;
     ir::validate_between_passes(&lowered)?;
     let [lower, fronts, simplify, _, common, prune, accumulate] = MACHINE_PASSES;
     watch(lower, &lowered);
