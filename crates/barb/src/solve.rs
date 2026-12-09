@@ -17,6 +17,7 @@ use super::packs::{Layout, LayoutContext, PackPosition, Recursion};
 use crate::Bounds;
 
 mod counted_result;
+mod extents;
 mod state;
 mod steps;
 #[cfg(test)]
@@ -77,6 +78,7 @@ pub(super) struct Solution {
     pub parameter_bounds: Vec<Option<Vec<Bounds>>>,
     pub result_bounds: Vec<Option<Bounds>>,
     pub slots: Vec<Option<Bounds>>,
+    pub exact_differences: Vec<bool>,
     /// Visits are counted during widening.
     #[cfg(test)]
     pub walks: Vec<usize>,
@@ -216,6 +218,7 @@ fn finished<D: Domain>(
         vec![Bounds::NOTHING; numeric.terms],
     );
     let mut apart = Vec::new();
+    let mut differences = vec![None; numeric.terms];
     for at in 0..numeric.functions.len() {
         if let Some(WalkResult { computed, found }) = walk(
             numeric,
@@ -229,6 +232,7 @@ fn finished<D: Domain>(
             if last == LastWalk::Checked && !stored.holds(plan, at, computed, &found) {
                 return None;
             }
+            record_differences(&mut differences, &found.written);
             apart.extend(found.apart);
         }
     }
@@ -243,9 +247,25 @@ fn finished<D: Domain>(
         parameter_bounds,
         result_bounds,
         slots: stored.fields,
+        exact_differences: exact_differences(differences),
         #[cfg(test)]
         walks: plan.walks.take(),
     })
+}
+
+fn exact_differences(differences: Vec<Option<bool>>) -> Vec<bool> {
+    differences
+        .into_iter()
+        .map(|fact| fact == Some(true))
+        .collect()
+}
+
+fn record_differences(stored: &mut [Option<bool>], found: &[RecordedBounds]) {
+    for &record in found {
+        if let RecordedBounds::Difference { expr, exact } = record {
+            stored[expr] = Some(stored[expr].unwrap_or(true) && exact);
+        }
+    }
 }
 
 /// What each definition is passed and answers: its general entry and
@@ -434,6 +454,7 @@ struct Plan<D> {
     loops: Vec<Option<Loop>>,
     counted_results: Vec<Option<counted_result::Length>>,
     extent_lengths: Vec<Option<counted_result::Length>>,
+    extents: extents::Extents,
     /// Cached narrowing results require unchanged dependencies.
     walked: RefCell<Vec<Option<CachedWalk<D>>>>,
     specialized_sites: RefCell<Vec<bool>>,
@@ -617,6 +638,11 @@ impl<D: Domain> Plan<D> {
         } else {
             Vec::new()
         };
+        let extents = if extent_lengths.is_empty() {
+            extents::Extents::default()
+        } else {
+            extents::solve(numeric, &extent_lengths, &callers)
+        };
         let result_parameters: Vec<_> = counted_results
             .iter()
             .zip(&numeric.functions)
@@ -674,6 +700,7 @@ impl<D: Domain> Plan<D> {
             loops,
             counted_results,
             extent_lengths,
+            extents,
             walked: RefCell::new(vec![None; count]),
             specialized_sites: RefCell::new(vec![false; numeric.terms]),
             kept: RefCell::new(vec![Vec::new(); count]),
@@ -921,6 +948,7 @@ fn replay(written: &[RecordedBounds], terms: &mut [Bounds], matched: &mut [Bound
         let (into, stored) = match record {
             RecordedBounds::Scrutinee { expr, bounds } => (&mut matched[expr], bounds),
             RecordedBounds::Term { expr, bounds } => (&mut terms[expr], bounds),
+            RecordedBounds::Difference { .. } => continue,
         };
         *into = into.or(stored);
     }
@@ -1818,6 +1846,7 @@ struct SpecializedCall {
 enum RecordedBounds {
     Term { expr: usize, bounds: Bounds },
     Scrutinee { expr: usize, bounds: Bounds },
+    Difference { expr: usize, exact: bool },
 }
 
 /// What one walk forwards.

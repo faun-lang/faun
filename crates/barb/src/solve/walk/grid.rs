@@ -8,25 +8,29 @@ use super::{Defined, FunctionWalk};
 
 pub(in crate::solve) fn has_coordinates(numeric: &Numeric) -> bool {
     numeric.functions.iter().any(|function| {
-        let Evaluation::Body(body) = &function.evaluation else {
-            return false;
-        };
-        let (mut quotient, mut remainder) = (false, false);
-        super::super::visit(body, &mut |term| {
-            if let Kind::Call(call) = &term.kind {
-                match call
-                    .recognition
-                    .arithmetic
-                    .map(|arithmetic| arithmetic.operation)
-                {
-                    Some(Operation::Div) => quotient = true,
-                    Some(Operation::Mod) => remainder = true,
-                    _ => {}
-                }
-            }
-        });
-        quotient && remainder
+        matches!(&function.evaluation, Evaluation::Body(body) if reads_coordinates(body))
     })
+}
+
+pub(in crate::solve) fn reads_coordinates(body: &crate::numeric::Block) -> bool {
+    let mut quotients = Vec::new();
+    let mut remainders = Vec::new();
+    super::super::visit(body, &mut |term| {
+        if let Kind::Call(call) = &term.kind
+            && let &[dividend, divisor] = call.args.as_slice()
+        {
+            match call
+                .recognition
+                .arithmetic
+                .map(|arithmetic| arithmetic.operation)
+            {
+                Some(Operation::Div) => quotients.push((dividend, divisor)),
+                Some(Operation::Mod) => remainders.push((dividend, divisor)),
+                _ => {}
+            }
+        }
+    });
+    quotients.iter().any(|pair| remainders.contains(pair))
 }
 
 #[derive(Clone, Copy)]
@@ -84,9 +88,15 @@ impl Coordinates {
 
 impl<D: Domain> FunctionWalk<'_, D> {
     pub(super) fn below_product(&self, index: Var, product: Var) -> bool {
-        let Some(Defined::Operation(Operation::Mul, first, second)) =
-            self.defined[self.grid_source(product)]
-        else {
+        let factors = self.plan.extents.at(self.id, self.site).or_else(|| {
+            let Defined::Operation(Operation::Mul, first, second) =
+                self.defined[self.grid_source(product)]?
+            else {
+                return None;
+            };
+            Some([first, second])
+        });
+        let Some([first, second]) = factors else {
             return false;
         };
         [(first, second), (second, first)]

@@ -490,3 +490,62 @@ fn the_quotient_of_a_position_below_a_product_is_below_the_height() {
     assert_eq!(compared("width * height").count("Yield(246)"), 0);
     assert_eq!(compared("length").count("Yield(246)"), 1);
 }
+
+fn rectangular_times(guard: &str, backedge: &str) -> Emitted {
+    Emitted::of(
+        Stage::Target,
+        &format!(
+            r"
+next : (List(U8), List(U8), Nat, Nat) -> List(U8)
+next(image, onto, width, height) -> onto.enumerate().map(|(at, old)| (
+  x = at % width
+  y = at / width
+  if x > 0 & x + 1 < width & y > 0 & {guard} then (
+    first = image.get(at - width - 1).ok_or(247)
+    last = image.get(at + width + 1).ok_or(246)
+    first + last
+  ) else old
+))
+
+main!(host) -> (
+  width = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(3)
+  height = Nat.from_utf8(host.args.get(2).ok_or([])).ok_or(5)
+  count = Nat.from_utf8(host.args.get(3).ok_or([])).ok_or(11)
+  rounds = Nat.from_utf8(host.args.get(4).ok_or([])).ok_or(3)
+  amount = width * height
+  image = List.repeat(U8.wrap(count), amount)
+  other = List.repeat(U8.wrap(count + 1), amount)
+  (image, _) = rounds.times((image, other), |(a, b)| (
+    b = next(a, b, width, height)
+    (next(b, a, width, height), {backedge})
+  ))
+  host.exit!(U8.wrap(image.map(.to_nat()).sum()))
+)
+"
+        ),
+    )
+}
+
+#[test]
+fn both_rectangular_extents_are_preserved_through_times() {
+    let grid = rectangular_times("y + 1 < height", "b");
+    assert_eq!(grid.count("Yield(246)"), 0);
+    assert_eq!(grid.count("Yield(247)"), 0);
+}
+
+#[test]
+fn a_missing_edge_guard_leaves_the_neighbour_check_inside_times() {
+    let grid = rectangular_times("y < height", "b");
+    assert_eq!(grid.count("Yield(246)"), 1);
+    assert_eq!(grid.count("Yield(247)"), 0);
+}
+
+#[test]
+fn a_replaced_buffer_cannot_use_the_initial_extent() {
+    let grid = rectangular_times(
+        "y + 1 < height",
+        "if count > 50 then List.repeat(0, count) else b",
+    );
+    assert_eq!(grid.count("Yield(246)"), 1);
+    assert_eq!(grid.count("Yield(247)"), 1);
+}

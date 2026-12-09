@@ -21,7 +21,7 @@ use super::{
 use super::{PendingCall, RecordedBounds};
 
 mod grid;
-pub(super) use grid::has_coordinates;
+pub(super) use grid::{has_coordinates, reads_coordinates};
 
 #[expect(
     clippy::too_many_lines,
@@ -1224,7 +1224,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
     }
 
     fn grid_result(
-        &self,
+        &mut self,
         arithmetic: Option<ArithmeticRecognition>,
         sequence: Option<SequenceOperation>,
         args: &[Var],
@@ -1243,7 +1243,14 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 }),
                 _,
                 &[left, right],
-            ) if stored.low == 0 => bounds_of(self.neighbour_difference(left, right), None),
+            ) if !self.plan.extent_lengths.is_empty() => {
+                let least = self.neighbour_difference(left, right);
+                self.found.written.push(RecordedBounds::Difference {
+                    expr: self.site,
+                    exact: least.is_some(),
+                });
+                bounds_of(least, None)
+            }
             (
                 Some(ArithmeticRecognition {
                     operation: Operation::LessThan { .. },

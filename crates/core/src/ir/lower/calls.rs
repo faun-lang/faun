@@ -123,12 +123,9 @@ impl Lowering<'_> {
                         self.affine(b, expr, affine, locals),
                     ));
                 }
-                return ReturnValue::Value(LoweredValue::One(self.operation(
-                    b,
-                    *operation,
-                    self.width(expr),
-                    &args,
-                )));
+                return ReturnValue::Value(LoweredValue::One(
+                    self.instruction(b, expr, *operation, &args),
+                ));
             }
             Callee::Rotation(rotation) => {
                 let args = self.call_arguments(function, arguments, locals);
@@ -767,6 +764,29 @@ impl Lowering<'_> {
 
     /// Materialize a target-independent affine summary as machine arithmetic.
     /// Earlier bindings may still have emitted their source operations; the
+    fn instruction(
+        &self,
+        b: &mut Builder,
+        expr: barb::ExprId,
+        operation: barb::Operation,
+        args: &[ValueId],
+    ) -> ValueId {
+        let class = self.width(expr);
+        let word = self.arithmetic();
+        if operation == barb::Operation::Monus
+            && self.facts.is_exact_difference(expr)
+            && word.bits() >= 32
+            && class.fits(Class::Word, word)
+            && args
+                .iter()
+                .all(|&value| b.class(value).fits(Class::Word, word))
+        {
+            b.binary_at(class, Binary::Sub, args[0], args[1])
+        } else {
+            self.operation(b, operation, class, args)
+        }
+    }
+
     /// machine optimizer removes those when this expression bypasses them.
     fn affine(
         &self,

@@ -201,6 +201,16 @@ pub struct Facts {
 }
 
 impl Facts {
+    /// Whether every execution of the difference fits without saturation.
+    #[must_use]
+    pub fn is_exact_difference(&self, id: ExprId) -> bool {
+        self.ranges
+            .exact_differences
+            .get(id.index())
+            .copied()
+            .unwrap_or(false)
+    }
+
     /// Whether the function, of two sequences, returns the same with their
     /// common first elements dropped: see `prefix.rs`.
     #[must_use]
