@@ -15,6 +15,7 @@ impl Display for Report {
         {
             function.fmt(out)?;
         }
+        self.write_expanded_pieces(out)?;
         writeln!(out, "\nSpecialized functions")?;
         for variant in &self.variants {
             writeln!(
@@ -36,6 +37,23 @@ impl Display for Report {
 }
 
 impl Report {
+    fn write_expanded_pieces(&self, out: &mut Formatter<'_>) -> fmt::Result {
+        let names: std::collections::BTreeSet<_> = self
+            .functions
+            .iter()
+            .map(|function| function.name.as_str())
+            .collect();
+        for (name, pieces) in &self.source_functions {
+            if !pieces.is_empty() && !names.contains(name.as_str()) {
+                writeln!(out, "{name}")?;
+                for piece in pieces {
+                    Display::fmt(piece, out)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn write_types(&self, out: &mut Formatter<'_>) -> fmt::Result {
         writeln!(out, "Types")?;
         let objects: std::collections::BTreeMap<_, _> = self
@@ -174,7 +192,21 @@ impl Display for Function {
                 }
                 Ok(())
             }
+        }?;
+        for piece in &self.pieces {
+            Display::fmt(piece, out)?;
         }
+        Ok(())
+    }
+}
+
+impl Display for super::Piece {
+    fn fmt(&self, out: &mut Formatter<'_>) -> fmt::Result {
+        write!(out, "  result")?;
+        for field in &self.fields {
+            write!(out, " / {field}")?;
+        }
+        writeln!(out, " is a piece of parameter {}", self.parameter + 1)
     }
 }
 
