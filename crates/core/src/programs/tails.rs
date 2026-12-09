@@ -3,7 +3,7 @@
 //! A test makes `steps` more than its target's stack has frames for. Each
 //! program exits with a number below 97, which [`all`] gives.
 
-use crate::ir::Class::Word;
+use crate::ir::Class::{self, Word};
 use crate::ir::{Binary, Builder, FunctionId, Offset, Program, Relation, ValueId, Width};
 
 fn word(b: &mut Builder, value: u64) -> ValueId {
@@ -71,6 +71,51 @@ pub fn counts_by_turns(steps: u64) -> Program {
         let steps = word(b, steps);
         let zero = word(b, 0);
         let total = b.call_one(down, &[steps, zero]);
+        b.ret(&[total]);
+    });
+    program
+}
+
+/// Two functions counting down by turns, each passing the other a new box.
+///
+/// `boxing(n, box)` and `unboxing(n, box)` read the total from the box they
+/// are given. The caller holds a claim to the box it builds, which goes
+/// with the box.
+///
+/// One box holds the total once and the other twice, so that neither
+/// function rebuilds the box it is given in place, which would own it
+/// anyway.
+#[must_use]
+pub fn passes_boxes_by_turns(steps: u64) -> Program {
+    let (mut program, main) = super::program("main");
+    let boxed = Class::Cell(super::CELLS);
+    let boxing = program.declare("boxing", &[Word, boxed], &[Word]);
+    let unboxing = program.declare("unboxing", &[Word, boxed], &[Word]);
+    for (function, other, step, words) in [(boxing, unboxing, 1, 1), (unboxing, boxing, 2, 2)] {
+        program.define(function, |b, args| {
+            let given = b.shape(&vec![Word; words]);
+            let built = b.shape(&vec![Word; 3 - words]);
+            let total = b.cell_field(Word, given, args[1], 0);
+            let total = counted(
+                b,
+                args[0],
+                1,
+                |_| vec![total],
+                |b, less| {
+                    let next = added(b, total, step);
+                    let next = b.cell(super::CELLS, 0, built, &vec![next; 3 - words]);
+                    b.call(other, &[less, next])
+                },
+            );
+            b.ret(&total);
+        });
+    }
+    program.define(main, |b, _| {
+        let one = b.shape(&[Word]);
+        let steps = word(b, steps);
+        let zero = word(b, 0);
+        let first = b.cell(super::CELLS, 0, one, &[zero]);
+        let total = b.call_one(boxing, &[steps, first]);
         b.ret(&[total]);
     });
     program
@@ -200,11 +245,16 @@ fn weigh(words: &[u64]) -> u64 {
 
 /// Every program here, at `steps`, with the status it exits with.
 #[must_use]
-pub fn all(steps: u64) -> [(&'static str, Program, u64); 3] {
+pub fn all(steps: u64) -> [(&'static str, Program, u64); 4] {
     [
         (
             "counts by turns",
             counts_by_turns(steps),
+            counted_by_turns(steps),
+        ),
+        (
+            "passes boxes by turns",
+            passes_boxes_by_turns(steps),
             counted_by_turns(steps),
         ),
         (

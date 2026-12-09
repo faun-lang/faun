@@ -10,7 +10,10 @@
 //! A call stays a call where its caller would still have work after it:
 //! giving up a claim to what it passes to a borrowed parameter, a region
 //! the call reads, or a slot of its own frame that it lends. So too where
-//! the function returns other than its caller.
+//! the function returns other than its caller. Within a cycle of such calls
+//! the first never happens: there `ownership` makes the parameter owned.
+
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::ownership::{Addresses, Borrows, managed};
 use super::region::Plan;
@@ -55,6 +58,45 @@ pub(super) fn sites(source: &Program) -> Vec<Site> {
         }
     }
     finder.found
+}
+
+/// The calls of [`sites`] on a cycle of them: each one's function reaches
+/// its caller by calls in tail position.
+///
+/// An endless chain of such calls ends going round one cycle, so a chain
+/// outside every cycle is no longer than the program has functions.
+pub(super) fn cycles(source: &Program) -> Vec<Site> {
+    let sites = sites(source);
+    let mut calls: HashMap<FunctionId, Vec<FunctionId>> = HashMap::default();
+    for site in &sites {
+        calls.entry(site.caller).or_default().push(site.function);
+    }
+    let mut reached: HashMap<FunctionId, HashSet<FunctionId>> = HashMap::default();
+    sites
+        .into_iter()
+        .filter(|site| {
+            reached
+                .entry(site.function)
+                .or_insert_with(|| reachable(&calls, site.function))
+                .contains(&site.caller)
+        })
+        .collect()
+}
+
+fn reachable(
+    calls: &HashMap<FunctionId, Vec<FunctionId>>,
+    from: FunctionId,
+) -> HashSet<FunctionId> {
+    let mut reached = HashSet::from_iter([from]);
+    let mut pending = vec![from];
+    while let Some(caller) = pending.pop() {
+        for &function in calls.get(&caller).into_iter().flatten() {
+            if reached.insert(function) {
+                pending.push(function);
+            }
+        }
+    }
+    reached
 }
 
 /// `source` with each call `found` written as the exit of its region.

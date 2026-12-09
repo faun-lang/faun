@@ -12,10 +12,13 @@
 //! argument's last use. A parameter nothing consumes is borrowed, so reading
 //! one costs its caller nothing, except where the function never returns.
 //! Owning is decided to a fixed point, since passing a parameter on to an
-//! owned one consumes it.
+//! owned one consumes it. A call in a cycle of tail calls consumes what it
+//! passes unless the caller's caller holds the claim: nothing runs after
+//! the call to give up the caller's own, so the call can become a jump.
 
 use rustc_hash::FxHashMap as HashMap;
 
+use super::tail::{Lent, Site};
 use super::{Class, Function, FunctionId, Op, Program, RegionId, Returns, ValueId};
 
 /// Whether a value's class carries a reference count.
@@ -139,9 +142,10 @@ pub(super) fn owned_parameters(source: &Program) -> Vec<Vec<bool>> {
         .map(|function| owned_at_first(source, function))
         .collect();
     let wanted = super::reuse::wanted(source);
+    let cycles = super::tail::cycles(source);
     loop {
-        let mut changed = false;
         let borrows = Borrows::of(source, &owned);
+        let mut changed = handed_over(source, &cycles, &borrows, &mut owned);
         for (id, function) in source.functions.iter_enumerated() {
             let Some(body) = function.body() else {
                 continue;
@@ -170,6 +174,30 @@ pub(super) fn owned_parameters(source: &Program) -> Vec<Vec<bool>> {
             return owned;
         }
     }
+}
+
+/// Give each parameter that a call in a cycle of tail calls passes a value
+/// its caller holds a claim to, a claim of its own: the caller has nothing
+/// left to do after the call to give its claim up, so it passes it on.
+/// Whether any parameter became owned.
+fn handed_over(
+    source: &Program,
+    cycles: &[Site],
+    borrows: &Borrows,
+    owned: &mut [Vec<bool>],
+) -> bool {
+    let lent = Lent::of(source, owned, borrows);
+    let mut changed = false;
+    for site in cycles {
+        for (at, &arg) in source.values(site.args).iter().enumerate() {
+            let param = &mut owned[site.function.index()][at];
+            if !*param && managed(source.class(arg)) && !lent.is(arg) {
+                *param = true;
+                changed = true;
+            }
+        }
+    }
+    changed
 }
 
 /// A function that never returns owns every managed parameter: its
