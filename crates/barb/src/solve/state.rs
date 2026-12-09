@@ -167,67 +167,154 @@ impl Shape {
 /// -- passed in, answered by a call, read out of a field -- has none, and
 /// its fields are what was built into their slots anywhere.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Record(Vec<(usize, Vec<Bounds>)>);
+pub(super) struct Record {
+    cases: Option<Vec<Case>>,
+    pub(super) elements: Option<Bounds>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Case {
+    ctor: usize,
+    fields: Vec<Bounds>,
+    elements: Vec<Option<Bounds>>,
+}
 
 impl Record {
     pub(super) const fn empty() -> Self {
-        Self(Vec::new())
+        Self {
+            cases: Some(Vec::new()),
+            elements: None,
+        }
     }
 
     pub(super) fn of(ctor: usize, fields: Vec<Bounds>) -> Self {
-        Self(vec![(ctor, fields)])
+        Self::of_fields(ctor, fields, Vec::new())
+    }
+
+    pub(super) fn of_fields(
+        ctor: usize,
+        fields: Vec<Bounds>,
+        elements: Vec<Option<Bounds>>,
+    ) -> Self {
+        Self {
+            cases: Some(vec![Case {
+                ctor,
+                fields,
+                elements,
+            }]),
+            elements: None,
+        }
+    }
+
+    pub(super) const fn list(elements: Bounds) -> Self {
+        Self {
+            cases: None,
+            elements: Some(elements),
+        }
+    }
+
+    pub(super) fn unknown_cases(cases: &[(usize, usize)]) -> Self {
+        let cases = cases
+            .iter()
+            .map(|&(ctor, count)| Case {
+                ctor,
+                fields: vec![Bounds::ANY; count],
+                elements: Vec::new(),
+            })
+            .collect();
+        Self {
+            cases: Some(cases),
+            elements: None,
+        }
+    }
+
+    pub(super) fn narrow_field(&mut self, ctor: usize, at: usize, bounds: Bounds) {
+        if let Some(case) = self
+            .cases
+            .iter_mut()
+            .flatten()
+            .find(|case| case.ctor == ctor)
+        {
+            case.fields[at] = case.fields[at].and(bounds);
+        }
     }
 
     /// What the value's fields were built with where it is `ctor`; nothing
     /// where it never is.
     pub(super) fn fields(&self, ctor: usize) -> Option<&[Bounds]> {
-        self.0
-            .iter()
-            .find(|&&(constructor, _)| constructor == ctor)
-            .map(|(_, fields)| fields.as_slice())
+        self.case(ctor).map(|case| case.fields.as_slice())
+    }
+
+    pub(super) fn field_elements(&self, ctor: usize, at: usize) -> Option<Bounds> {
+        self.case(ctor)?.elements.get(at).copied().flatten()
+    }
+
+    fn case(&self, ctor: usize) -> Option<&Case> {
+        self.cases.as_ref()?.iter().find(|case| case.ctor == ctor)
     }
 
     /// Either this or `other`, each field that grows widened where `widen`
     /// says, as [`settle`] widens a bound.
     fn widened(&self, other: &Self, widen: Option<&Thresholds>) -> Self {
-        let mut joined = self.0.clone();
-        for (ctor, fields) in &other.0 {
-            if let Some((_, stored)) = joined
-                .iter_mut()
-                .find(|(constructor, _)| constructor == ctor)
-            {
-                for (stored, &field) in stored.iter_mut().zip(fields) {
-                    let mut kept = Some(*stored);
-                    settle(&mut kept, field, widen);
-                    *stored = kept.unwrap_or(*stored);
-                }
-            } else {
-                joined.push((*ctor, fields.clone()));
-            }
+        if self.cases.as_ref().is_some_and(Vec::is_empty) {
+            return other.clone();
         }
-        // In order of constructor, so two records of the same are equal.
-        joined.sort_unstable_by_key(|&(ctor, _)| ctor);
-        Self(joined)
+        if other.cases.as_ref().is_some_and(Vec::is_empty) {
+            return self.clone();
+        }
+        let cases = widen_cases(self.cases.as_ref(), other.cases.as_ref(), widen);
+        let elements = widen_elements(self.elements, other.elements, widen);
+        Self { cases, elements }
     }
 
     /// Either this or `other`.
     fn join(&self, other: &Self) -> Self {
-        let mut joined = self.0.clone();
-        for (ctor, fields) in &other.0 {
-            if let Some((_, stored)) = joined
-                .iter_mut()
-                .find(|(constructor, _)| constructor == ctor)
-            {
-                for (stored, &field) in stored.iter_mut().zip(fields) {
-                    *stored = stored.or(field);
-                }
-            } else {
-                joined.push((*ctor, fields.clone()));
-            }
-        }
-        joined.sort_unstable_by_key(|&(ctor, _)| ctor);
-        Self(joined)
+        self.widened(other, None)
     }
+}
+
+fn widen_cases(
+    cases: Option<&Vec<Case>>,
+    other: Option<&Vec<Case>>,
+    widen: Option<&Thresholds>,
+) -> Option<Vec<Case>> {
+    let mut joined = cases?.clone();
+    for case in other? {
+        if let Some(stored) = joined.iter_mut().find(|stored| stored.ctor == case.ctor) {
+            stored.widen(case, widen);
+        } else {
+            joined.push(case.clone());
+        }
+    }
+    // In order of constructor, so two records of the same are equal.
+    joined.sort_unstable_by_key(|case| case.ctor);
+    Some(joined)
+}
+
+impl Case {
+    fn widen(&mut self, other: &Self, widen: Option<&Thresholds>) {
+        for (stored, &field) in self.fields.iter_mut().zip(&other.fields) {
+            let mut kept = Some(*stored);
+            settle(&mut kept, field, widen);
+            *stored = kept.unwrap_or(*stored);
+        }
+        if other.elements.is_empty() {
+            self.elements.clear();
+        }
+        for (stored, &incoming) in self.elements.iter_mut().zip(&other.elements) {
+            *stored = widen_elements(*stored, incoming, widen);
+        }
+    }
+}
+
+fn widen_elements(
+    prior: Option<Bounds>,
+    incoming: Option<Bounds>,
+    widen: Option<&Thresholds>,
+) -> Option<Bounds> {
+    let mut bounds = Some(prior?);
+    settle(&mut bounds, incoming?, widen);
+    bounds
 }
 
 /// What every arm a match reaches answers was built as, while each says.

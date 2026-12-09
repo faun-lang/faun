@@ -80,6 +80,8 @@ fn numeric(
         numeric.limit_sequence_results(program);
         numeric.read_external_records(program, assumed);
         numeric.slices = super::pieces::analyze(program, &|id| recognised.sequences[id.index()]);
+        numeric.returned_lengths = super::returned_lengths::infer(program, &numeric.slices);
+        numeric.list_elements = super::list_elements::ListElements::new(program);
     }
     numeric
 }

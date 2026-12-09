@@ -18,6 +18,8 @@ use crate::Bounds;
 
 mod counted_result;
 mod extents;
+mod join;
+mod radix;
 mod state;
 mod steps;
 #[cfg(test)]
@@ -453,6 +455,8 @@ struct Plan<D> {
     /// Where a definition steps its parameters, their closed forms.
     loops: Vec<Option<Loop>>,
     counted_results: Vec<Option<counted_result::Length>>,
+    digit_builds: Vec<Option<radix::Radix>>,
+    joins: Vec<Option<join::Join>>,
     extent_lengths: Vec<Option<counted_result::Length>>,
     extents: extents::Extents,
     /// Cached narrowing results require unchanged dependencies.
@@ -488,38 +492,17 @@ impl<D: Domain> Plan<D> {
     fn new(numeric: &Numeric) -> Self {
         let relates = D::RELATES;
         let count = numeric.functions.len();
-        let mut calls = vec![Vec::new(); count];
-        let mut callers = vec![Vec::new(); count];
-        let mut readers = vec![Vec::new(); numeric.slots];
-        let mut result_dependencies = vec![Vec::new(); count];
-        for (at, function) in numeric.functions.iter().enumerate() {
-            if let Evaluation::Body(body) = &function.evaluation {
-                visit(body, &mut |term| match &term.kind {
-                    Kind::Call(Call {
-                        callee,
-                        recognition,
-                        ..
-                    }) => {
-                        calls[at].push(super::FnId::at(*callee));
-                        // Recognized operations depend on their operands alone.
-                        if recognition.arithmetic.is_none() && recognition.sequence.is_none() {
-                            callers[*callee].push(at);
-                            result_dependencies[at].push(*callee);
-                        }
-                    }
-                    Kind::Match { arms, .. } => {
-                        for arm in arms {
-                            for &FieldBinding { field, .. } in &arm.fields {
-                                if let Field::Slot { slot, .. } = field {
-                                    readers[slot].push(at);
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
-                });
-            }
-        }
+        let joins = if D::DIRECT_FACTS {
+            join::Join::learn(numeric)
+        } else {
+            Vec::new()
+        };
+        let Uses {
+            calls,
+            mut callers,
+            mut readers,
+            result_dependencies,
+        } = Uses::of(numeric, &joins);
         let rounds = super::calls::rounds(&calls);
         let mut rank = vec![0; count];
         let mut recursive = vec![false; count];
@@ -699,6 +682,12 @@ impl<D: Domain> Plan<D> {
             reads,
             loops,
             counted_results,
+            digit_builds: if D::DIRECT_FACTS {
+                radix::Radix::learn(numeric)
+            } else {
+                Vec::new()
+            },
+            joins,
             extent_lengths,
             extents,
             walked: RefCell::new(vec![None; count]),
@@ -783,6 +772,61 @@ impl CountScan {
                     self.block(&arm.body);
                     self.is.truncate(level);
                     self.rest_of.truncate(level);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+struct Uses {
+    calls: Vec<Vec<super::FnId>>,
+    callers: Vec<Vec<usize>>,
+    readers: Vec<Vec<usize>>,
+    result_dependencies: Vec<Vec<usize>>,
+}
+
+impl Uses {
+    fn of(numeric: &Numeric, joins: &[Option<join::Join>]) -> Self {
+        let count = numeric.functions.len();
+        let mut uses = Self {
+            calls: vec![Vec::new(); count],
+            callers: vec![Vec::new(); count],
+            readers: vec![Vec::new(); numeric.slots],
+            result_dependencies: vec![Vec::new(); count],
+        };
+        for (at, function) in numeric.functions.iter().enumerate() {
+            if let Evaluation::Body(body) = &function.evaluation {
+                visit(body, &mut |term| uses.read(at, &term.kind, joins));
+            }
+        }
+        uses
+    }
+
+    fn read(&mut self, at: usize, kind: &Kind, joins: &[Option<join::Join>]) {
+        match kind {
+            Kind::Call(Call {
+                callee,
+                recognition,
+                ..
+            }) => {
+                self.calls[at].push(super::FnId::at(*callee));
+                if let Some(Some(join)) = joins.get(*callee) {
+                    self.readers[join.slot()].push(at);
+                }
+                // Recognized operations depend on their operands alone.
+                if recognition.arithmetic.is_none() && recognition.sequence.is_none() {
+                    self.callers[*callee].push(at);
+                    self.result_dependencies[at].push(*callee);
+                }
+            }
+            Kind::Match { arms, .. } => {
+                for arm in arms {
+                    for &FieldBinding { field, .. } in &arm.fields {
+                        if let Field::Slot { slot, .. } = field {
+                            self.readers[slot].push(at);
+                        }
+                    }
                 }
             }
             _ => {}
