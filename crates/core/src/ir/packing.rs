@@ -1,6 +1,7 @@
 //! Place shape leaves in memory for a target word width.
 //! Zero-width leaves need no storage. Managed leaves use whole words.
 
+use super::data_layout::{ByteView, StoredList};
 use super::{Binary, Builder, Class, Direction, ValueId, Width};
 
 pub(super) const SCALAR: u64 = 0;
@@ -121,6 +122,19 @@ pub(super) struct Packed {
     /// The element stride must be a multiple of the alignment.
     pub size: u64,
     pub align: u64,
+    stored: Vec<StoredSlot>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct StoredField {
+    pub(super) index: usize,
+    pub(super) form: StoredList,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StoredSlot {
+    field: StoredField,
+    offset: u64,
 }
 
 impl Packed {
@@ -130,6 +144,60 @@ impl Packed {
             let value = unit.value(b, values);
             b.store(unit.width, object, super::Offset::Bytes(offset), value);
         }
+        for slot in &self.stored {
+            let index = slot.field.index;
+            let view = ByteView {
+                address: values[index],
+                len: values[index + 1],
+            };
+            slot.field.form.store(b, object, at + slot.offset, view);
+        }
+    }
+
+    pub(super) fn storing(classes: &[Class], word_bits: u16, stored: &[StoredField]) -> Self {
+        let mut ordinary = classes.to_vec();
+        for field in stored {
+            ordinary[field.index..field.index + 2].fill(Class::fixed(0));
+        }
+        let mut layout = Self::plain(&ordinary, word_bits);
+        let mut end = layout.size;
+        for &field in stored {
+            layout.stored.push(StoredSlot { field, offset: end });
+            end += u64::from(field.form.bytes());
+        }
+        layout.size = end.next_multiple_of(layout.align);
+        layout
+    }
+
+    pub(super) fn read_stored(
+        &self,
+        b: &mut Builder,
+        object: ValueId,
+        at: u64,
+        index: usize,
+    ) -> Option<ValueId> {
+        self.stored.iter().find_map(|slot| {
+            let offset = at + slot.offset;
+            let form = slot.field.form;
+            if index == slot.field.index {
+                Some(form.read_address(b, object, offset))
+            } else if index == slot.field.index + 1 {
+                let offset = i32::try_from(offset).expect("checked object layout");
+                Some(form.read_length(b, object, offset))
+            } else {
+                None
+            }
+        })
+    }
+
+    pub(super) const fn has_stored(&self) -> bool {
+        !self.stored.is_empty()
+    }
+
+    pub(super) fn stored_slots(&self) -> impl Iterator<Item = (usize, u64, StoredList)> + '_ {
+        self.stored
+            .iter()
+            .map(|slot| (slot.field.index, slot.offset, slot.field.form))
     }
 
     /// Use bit packing only when it produces a smaller layout.
@@ -225,6 +293,7 @@ impl Packed {
             units,
             size: offset.next_multiple_of(align),
             align,
+            stored: Vec::new(),
         }
     }
     pub(super) fn managed(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
@@ -236,6 +305,10 @@ impl Packed {
 
     /// Values follow the original leaf order.
     pub(super) fn lay(&self, values: &[u64], word_bits: u16) -> Vec<u8> {
+        assert!(
+            self.stored.is_empty() || values.is_empty(),
+            "known inline text needs its bytes"
+        );
         let mut laid = vec![0; usize::try_from(self.size).expect("a size fits the host")];
         for unit in &self.units {
             let mut whole: u64 = 0;

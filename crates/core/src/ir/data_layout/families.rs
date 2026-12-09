@@ -20,13 +20,25 @@ use graph::{Evidence, Graph, Node, Place, Site};
 pub(super) use summary::{Family, SiteLabel};
 
 pub(super) fn analyze(program: &Program, facts: &Facts, length_limit: Option<u64>) -> Vec<Family> {
+    evidence(program, facts, length_limit).families
+}
+
+pub(super) struct Stores {
+    pub(super) families: Vec<Family>,
+    pub(super) constants: BTreeMap<(CtorId, usize), SiteLabel>,
+}
+
+pub(super) fn evidence(program: &Program, facts: &Facts, length_limit: Option<u64>) -> Stores {
     let mut flow = Flow::new(program, facts);
     for id in program.function_ids() {
         if facts.is_called(id) || program.entry() == id {
             flow.function(id);
         }
     }
-    summary::summarize(program, flow.graph, length_limit)
+    Stores {
+        families: summary::summarize(program, flow.graph, length_limit),
+        constants: flow.constants,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -61,6 +73,7 @@ struct Flow<'a> {
     interfaces: Vec<Interface>,
     literals: BTreeMap<(TypeId, Box<[u8]>), usize>,
     list_fields: BTreeMap<TypeId, bool>,
+    constants: BTreeMap<(CtorId, usize), SiteLabel>,
 }
 
 impl<'a> Flow<'a> {
@@ -72,6 +85,7 @@ impl<'a> Flow<'a> {
             interfaces: Vec::new(),
             literals: BTreeMap::new(),
             list_fields: BTreeMap::new(),
+            constants: BTreeMap::new(),
         };
         flow.interfaces = program
             .function_ids()
@@ -476,6 +490,12 @@ impl<'a> Flow<'a> {
         site: Site,
     ) {
         for (at, field) in fields {
+            if is_stored(self.program, ctor, at) && sequence(self.program, field.owner()).is_some()
+            {
+                self.constants
+                    .entry((ctor, at))
+                    .or_insert_with(|| SiteLabel::from_barb(self.program, site));
+            }
             let value = self.constant(field, site);
             self.write_fields(output, ctor, std::iter::once((at, value)), site);
         }

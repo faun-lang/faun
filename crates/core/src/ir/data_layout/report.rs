@@ -21,6 +21,8 @@ pub struct Report {
     source_functions: BTreeMap<String, ResultStorage>,
     destination_calls: Vec<destinations::Call>,
     families: families::ReportFamilies,
+    pub(in crate::ir) stored_lists: Vec<String>,
+    stored_accesses: Vec<String>,
     values: Vec<ValueLayout>,
     objects: Vec<ObjectLayout>,
     functions: Vec<Function>,
@@ -804,9 +806,21 @@ fn fields(packed: &Packed, word_bits: u16) -> Vec<String> {
     packed
         .leaves
         .iter()
-        .map(|leaf| {
+        .enumerate()
+        .filter_map(|(index, leaf)| {
+            for (at, offset, form) in packed.stored_slots() {
+                if at == index {
+                    return Some(format!(
+                        "bounded text at byte {offset} ({} bytes)",
+                        form.bytes()
+                    ));
+                }
+                if at + 1 == index {
+                    return None;
+                }
+            }
             let Some(width) = leaf.width else {
-                return "erased".to_owned();
+                return Some("erased".to_owned());
             };
             let kind = match leaf.kind {
                 BUFFER => "buffer",
@@ -819,10 +833,10 @@ fn fields(packed: &Packed, word_bits: u16) -> Vec<String> {
             let mask = leaf
                 .mask
                 .map_or_else(String::new, |bits| format!(", {bits}-bit mask"));
-            format!(
+            Some(format!(
                 "{kind} at byte {} (load {load} bytes, shift {shift}{mask})",
                 leaf.offset
-            )
+            ))
         })
         .collect()
 }

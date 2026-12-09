@@ -33,6 +33,18 @@ impl Display for Report {
                 family.fmt(out)?;
             }
         }
+        if !self.stored_lists.is_empty() {
+            writeln!(out, "\nStored text layouts")?;
+            for layout in &self.stored_lists {
+                writeln!(out, "{layout}")?;
+            }
+        }
+        if !self.stored_accesses.is_empty() {
+            writeln!(out, "\nStored text access sites")?;
+            for access in &self.stored_accesses {
+                writeln!(out, "{access}")?;
+            }
+        }
         Ok(())
     }
 }
