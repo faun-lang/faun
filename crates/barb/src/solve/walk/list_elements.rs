@@ -1,0 +1,120 @@
+use std::rc::Rc;
+
+use crate::Bounds;
+use crate::facts::SequenceOperation;
+use crate::numeric::{Arm, Built, Field, Test, Var};
+use crate::octagon::Domain;
+
+use super::{FunctionWalk, Record};
+
+impl<D: Domain> FunctionWalk<'_, D> {
+    pub(super) fn constant_element_lengths(&mut self, expr: usize) {
+        if let Some(Some(bounds)) = self.numeric.list_elements.constants.get(expr) {
+            self.result_record = Some(Rc::new(Record::list(*bounds)));
+        }
+    }
+
+    pub(super) fn built_record(&self, ctor: usize, built: &Built, args: &[Var]) -> Record {
+        let Some(&Some(item)) = self.numeric.list_elements.constructors.get(ctor) else {
+            let mut record = self.record_with_fields(ctor, args);
+            if matches!(built, Built::Wrap) {
+                record.elements = self.elements(args[0]);
+            }
+            return record;
+        };
+        let elements = match built {
+            Built::Empty => Some(Bounds::NOTHING),
+            Built::Push(rest) => self
+                .elements_or_empty(args[*rest])
+                .map(|bounds| bounds.or(self.state.values[args[item]])),
+            _ => None,
+        };
+        let mut record = Record::of(
+            ctor,
+            args.iter().map(|&arg| self.state.values[arg]).collect(),
+        );
+        record.elements = elements;
+        record
+    }
+
+    pub(super) fn record_with_fields(&self, ctor: usize, args: &[Var]) -> Record {
+        let fields = args.iter().map(|&arg| self.state.values[arg]).collect();
+        if args.iter().any(|&arg| self.elements(arg).is_some()) {
+            let elements = args.iter().map(|&arg| self.elements(arg)).collect();
+            Record::of_fields(ctor, fields, elements)
+        } else {
+            Record::of(ctor, fields)
+        }
+    }
+
+    pub(super) fn tracks_list_result(&self, callee: usize) -> bool {
+        self.numeric
+            .list_elements
+            .results
+            .get(callee)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub(super) fn sequence_element_lengths(
+        &mut self,
+        callee: usize,
+        op: SequenceOperation,
+        args: &[Var],
+    ) {
+        if !self.tracks_list_result(callee) {
+            return;
+        }
+        let pushed = match op {
+            SequenceOperation::Append => Some(self.state.values[args[1]]),
+            SequenceOperation::Replace => Some(self.state.values[args[2]]),
+            SequenceOperation::ReverseOnto | SequenceOperation::Prepend => {
+                self.elements_or_empty(args[1])
+            }
+            SequenceOperation::Take | SequenceOperation::Drop => Some(Bounds::NOTHING),
+            SequenceOperation::Length => None,
+        };
+        if let Some((left, right)) = self.elements_or_empty(args[0]).zip(pushed) {
+            self.result_record = Some(Rc::new(Record::list(left.or(right))));
+        }
+    }
+
+    pub(super) fn destructured_elements(
+        &self,
+        on: Var,
+        arm: &Arm,
+        at: usize,
+        field: Field,
+        record: Option<&Record>,
+    ) -> Option<Bounds> {
+        match field {
+            Field::Slot { .. } => record?.field_elements(arm.ctor, at),
+            Field::Rest | Field::Whole => self.elements(on),
+        }
+    }
+
+    pub(super) fn bound_element(&self, on: Var, arm: &Arm, at: usize) -> Option<Bounds> {
+        let item = self
+            .numeric
+            .list_elements
+            .constructors
+            .get(arm.ctor)
+            .copied()
+            .flatten()?;
+        (matches!(arm.test, Test::Step(_)) && item == at)
+            .then(|| self.elements(on))
+            .flatten()
+    }
+
+    pub(super) fn elements(&self, local: Var) -> Option<Bounds> {
+        self.records[local].as_ref()?.elements
+    }
+
+    fn elements_or_empty(&self, local: Var) -> Option<Bounds> {
+        if self.state.values[local].high == Some(0) {
+            Some(Bounds::NOTHING)
+        } else {
+            self.elements(local)
+        }
+    }
+}

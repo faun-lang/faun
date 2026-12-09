@@ -115,8 +115,32 @@ fn substitutes_through_wrappers_and_multiple_constructors() {
                 },
             ]),
             parameter: 0,
+            whole: true,
         }]
     );
+}
+
+#[test]
+fn removing_an_element_loses_the_equal_length_fact() {
+    let mut lists = Lists::new();
+    let p = &mut lists.program;
+    let text = p.declare_type("Text");
+    p.define_type(text, &[constructor("Text", &[lists.list])]);
+    let wrap = p.ctor_at(text, 0);
+    let cut = p.declare("cut", &[lists.list], text);
+    p.define(cut, |b, args| {
+        b.match_(args[0], lists.list, |b, ctor, fields| {
+            let kept = if ctor == lists.empty {
+                args[0]
+            } else {
+                fields[1]
+            };
+            b.con(wrap, &[kept])
+        })
+    });
+    let pieces = lists.pieces(cut);
+    assert_eq!(pieces.len(), 1);
+    assert!(!pieces[0].whole);
 }
 
 #[test]
@@ -145,6 +169,7 @@ fn merges_disagreeing_fields_independently() {
                 index: 0
             }]),
             parameter: 1,
+            whole: true,
         }]
     );
 }

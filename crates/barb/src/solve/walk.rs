@@ -21,6 +21,7 @@ use super::{
 use super::{PendingCall, RecordedBounds};
 
 mod grid;
+mod list_elements;
 pub(super) use grid::{has_coordinates, reads_coordinates};
 
 #[expect(
@@ -722,6 +723,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 self.result_record = record
                     .as_ref()
                     .map(|record| Rc::new(Record::of(record.ctor, record.fields.clone())));
+                self.constant_element_lengths(term.expr);
                 *value
             }
             Kind::Build {
@@ -736,8 +738,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                         bounds: self.state.values[arg],
                     });
                 }
-                let fields = args.iter().map(|&arg| self.state.values[arg]).collect();
-                self.result_record = Some(Rc::new(Record::of(*ctor, fields)));
+                self.result_record = Some(Rc::new(self.built_record(*ctor, built, args)));
                 match *built {
                     Built::Wrap => args
                         .first()
@@ -790,7 +791,10 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 }),
                 _,
             ) => operation(op, tags, stored[0], stored[1]),
-            (None, Some(op)) => self.sequence(op, &stored),
+            (None, Some(op)) => {
+                self.sequence_element_lengths(callee, op, args);
+                self.sequence(op, &stored)
+            }
             // A list length bound cannot impose a new constraint on the
             // original number.
             (None, None)
@@ -798,11 +802,22 @@ impl<D: Domain> FunctionWalk<'_, D> {
             {
                 stored[0].and(*cap)
             }
+            (None, None) if let Some(Some(radix)) = self.plan.digit_builds.get(callee) => radix
+                .length(&stored)
+                .and(self.length.unwrap_or(Bounds::ANY)),
+            (None, None) if let Some(Some(join)) = self.plan.joins.get(callee) => join
+                .length(&stored, self.fields, self.elements(args[0]))
+                .and(self.length.unwrap_or(Bounds::ANY)),
             (None, None)
                 if D::DIRECT_FACTS
                     && let Some(length) = &self.plan.counted_results[callee] =>
             {
-                self.result_record = None;
+                self.result_record =
+                    if self.tracks_list_result(callee) && self.covered(callee, args, &stored) {
+                        self.called_record(callee)
+                    } else {
+                        None
+                    };
                 self.counted_call_bounds(callee, length, &stored)
             }
             (None, None)
@@ -814,7 +829,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 return if call.exit == CallExit::Diverges {
                     Bounds::NOTHING
                 } else {
-                    computed
+                    self.returned_lengths(callee, &stored, computed)
                 };
             }
             // The callee's entry may exclude calls analyzed separately, so its
@@ -865,6 +880,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         {
             self.result_implications = Some(Rc::new(self.comparison(compare, tags, args)));
         }
+        computed = self.returned_lengths(callee, &stored, computed);
         let inputs = self.build_call_inputs(callee, args, stored);
         self.found.calls.push(PendingCall { callee, inputs });
         if call.exit == CallExit::Diverges {
@@ -872,6 +888,27 @@ impl<D: Domain> FunctionWalk<'_, D> {
         } else {
             computed
         }
+    }
+
+    fn returned_lengths(&mut self, callee: usize, inputs: &[Bounds], mut result: Bounds) -> Bounds {
+        let Some(facts) = self.numeric.returned_lengths.get(callee) else {
+            return result;
+        };
+        if !D::DIRECT_FACTS || result.is_nothing() {
+            return result;
+        }
+        for piece in &facts.pieces {
+            let bound = piece.bounds(inputs);
+            if let Some(field) = piece.field {
+                let record = self
+                    .result_record
+                    .get_or_insert_with(|| Rc::new(Record::unknown_cases(&facts.cases)));
+                Rc::make_mut(record).narrow_field(field.constructor.index(), field.index, bound);
+            } else {
+                result = result.and(bound);
+            }
+        }
+        result
     }
 
     fn called_record(&self, callee: usize) -> Option<Rc<Record>> {
@@ -1464,11 +1501,9 @@ impl<D: Domain> FunctionWalk<'_, D> {
         else {
             return self.records[value].clone();
         };
-        let stored = fields
-            .iter()
-            .map(|&field| self.state.values[field])
-            .collect();
-        Some(Rc::new(Record::of(*ctor, stored)))
+        let mut record = self.record_with_fields(*ctor, fields);
+        record.elements = self.elements(value);
+        Some(Rc::new(record))
     }
 
     fn gather(
@@ -1682,6 +1717,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         let first = self.state.values.len();
         let built = record.as_ref().and_then(|record| record.fields(arm.ctor));
         for (at, &FieldBinding { site, field }) in arm.fields.iter().enumerate() {
+            let elements = self.destructured_elements(on, arm, at, field, record.as_deref());
             let stored = match field {
                 Field::Whole => whole,
                 Field::Rest => rest,
@@ -1690,6 +1726,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                         .and_then(|fields| fields.get(at))
                         .copied()
                         .or(within)
+                        .or_else(|| self.bound_element(on, arm, at))
                         .unwrap_or_else(|| self.fields[slot].unwrap_or(Bounds::NOTHING));
                     tags.map_or(built, |count| {
                         built.and(Bounds {
@@ -1701,6 +1738,8 @@ impl<D: Domain> FunctionWalk<'_, D> {
             };
             let place = self.layout().place(site);
             self.push(stored, place);
+            self.records
+                .push(elements.map(|bounds| Rc::new(Record::list(bounds))));
         }
         // The destructured fields refine the record only within this arm.
         let slots = arm
