@@ -233,3 +233,54 @@ fn position_from_an_independent_count_is_checked() {
     assert_eq!(comparisons(&value), 1);
     assert_eq!(returned(&value, value.entry()), [1u8.into()]);
 }
+
+fn divided(width: u64, step: u64) -> Program {
+    let (mut program, main) = Program::new("main");
+    program.define(main, |b, _| {
+        let class = Class::fixed(16);
+        let width = b.constant(class, width);
+        let zero = b.constant(class, 0);
+        let end = b.constant(class, 12);
+        let step = b.constant(class, step);
+        let result = b.loop_(&[zero, zero], &[class], |b, state| {
+            let [at, sum] = [state[0], state[1]];
+            let finished = b.compare(Relation::Equal, at, end);
+            b.exit_if(finished, |b| b.break_(&[sum]));
+            let quotient = b.binary(Binary::Div, at, width);
+            let remainder = b.binary(Binary::Mod, at, width);
+            let quotient = b.binary_at(class, Binary::Mul, quotient, end);
+            let digit = b.binary(Binary::Add, quotient, remainder);
+            let sum = b.binary(Binary::Add, digit, sum);
+            let next = b.binary(Binary::Add, at, step);
+            b.continue_(&[next, sum]);
+        });
+        b.ret(&result);
+    });
+    program
+}
+
+#[test]
+fn division_follows_an_exact_unit_counter() {
+    for (width, step, divisions) in [(3, 1, 0), (0, 1, 0), (3, 2, 1)] {
+        let source = divided(width, step);
+        let held = counters(&source);
+        validate(&held).unwrap();
+        let entry = held.function(held.entry()).body().unwrap();
+        assert_eq!(
+            held.every(entry)
+                .filter(|op| matches!(
+                    op,
+                    Op::Binary {
+                        op: Binary::Div,
+                        ..
+                    }
+                ))
+                .count(),
+            divisions
+        );
+        assert_eq!(
+            returned(&held, held.entry()),
+            returned(&source, source.entry())
+        );
+    }
+}
