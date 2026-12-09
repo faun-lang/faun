@@ -60,6 +60,8 @@ mod alike;
 mod constant_calls;
 #[path = "lower/modular_powers.rs"]
 mod modular_powers;
+#[path = "lower/returned.rs"]
+mod returned_pieces;
 
 #[cfg(test)]
 #[path = "lower/tests.rs"]
@@ -95,6 +97,7 @@ pub(crate) fn lower_reporting(
         record_returned_pieces(optimized, &callees, &mut machine, report);
     }
 
+    let returned_buffers = returned_pieces::project(optimized, &demand, &callees, &machine);
     let lowering = lowering(demand, routines, callees, &mut machine);
     for (id, callee) in program.function_ids().zip(&lowering.callees) {
         if matches!(callee, Callee::Function(_)) && program.function(id).body().is_some() {
@@ -102,6 +105,7 @@ pub(crate) fn lower_reporting(
         }
     }
     validate_between_passes(&machine)?;
+    let machine = returned_pieces::substitute(machine, returned_buffers);
     Ok(constant_calls::replace_constant_calls(&machine))
 }
 

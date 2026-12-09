@@ -120,9 +120,17 @@ impl Found {
     }
 }
 
+pub(super) fn loop_aliases(source: &Program) -> Vec<Option<ValueId>> {
+    Found::of(source).same
+}
+
 /// What each `Continue` of the loop of `body` hands it: those in its arms,
 /// and not those of a loop within it, which iterate that loop.
 pub(super) fn continues(source: &Program, body: RegionId) -> Vec<Vec<ValueId>> {
+    loop_exits(source, body, Exit::Continue)
+}
+
+pub(super) fn loop_exits(source: &Program, body: RegionId, kind: Exit) -> Vec<Vec<ValueId>> {
     let mut found = Vec::new();
     let mut regions = vec![body];
     while let Some(region) = regions.pop() {
@@ -137,7 +145,7 @@ pub(super) fn continues(source: &Program, body: RegionId) -> Vec<Vec<ValueId>> {
             }
         }
         if let Some(exit) = source.region(region).terminator
-            && exit.exit == Exit::Continue
+            && exit.exit == kind
         {
             found.push(source.values(exit.values).to_vec());
         }
