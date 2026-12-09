@@ -22,7 +22,7 @@ use std::{
 use num_bigint::BigUint;
 
 use super::cell::{self, Library as CellLibrary};
-use super::data_layout::{CellForm, CellPlan, ListForm, grouped_buffers, shapes_of};
+use super::data_layout::{BufferRequests, CellForm, CellPlan, ListForm, shapes_of};
 use super::natural::{self, Config, Helper, Inline, Library, Needs};
 use super::ownership::managed;
 use super::packing::{Packed, Unit};
@@ -113,14 +113,23 @@ fn legalize_objects(
         report.objects(source, &cells, config);
     }
     let runtime = mapped_where_buffers(source, config);
-    let sweep = Sweeps::declare(&mut output, &cells, source, runtime);
+    let sweep = Sweeps::declare(&mut output, &cells);
     let library = natural::append(&mut output, runtime, needs, cells.size_word(), sweep.all)?;
+    let start = sweep.cells.zip(sweep.buffers).map(|_| {
+        let allocate = library.require(Helper::Allocate);
+        cell::Runs::shared_start(&mut output, allocate, u64::from(config.word_bits / 8))
+    });
     let runs = sweep
         .cells
-        .map(|sweep| cells.runs(&mut output, &library, sweep, config.word_bits));
-    let allocator = sweep
-        .buffers
-        .map(|sweep| sequence::Allocator::append(&mut output, &library, runtime, sweep));
+        .map(|sweep| cells.runs(&mut output, &library, sweep, config.word_bits, start));
+    let allocator = cells.buffers.compact().then(|| {
+        sequence::Allocator::append(
+            &mut output,
+            &library,
+            runtime,
+            (sweep.buffers, start, cells.buffers),
+        )
+    });
     let planned = cells.lay_out(source, &mut output, config, runs)?;
     let build = sequence::Build { config, allocator };
     let pass = prepare_pass(source, &mut output, build, library, divisors, planned)?;
@@ -137,14 +146,18 @@ struct Sweeps {
 }
 
 impl Sweeps {
-    fn declare(output: &mut Program, cells: &CellPlan, source: &Program, config: Config) -> Self {
-        let cells = cells
+    fn declare(output: &mut Program, plan: &CellPlan) -> Self {
+        let cells = plan
             .run_sizes
             .as_ref()
             .ok()
             .map(|_| output.declare("cell.sweep", &[], &[Class::Word]));
-        let buffers = (grouped_buffers(config) && has_class(source, Class::is_buffer))
-            .then(|| output.declare("buffer.sweep", &[], &[Class::Word]));
+        let pooled = match plan.buffers {
+            BufferRequests::None => false,
+            BufferRequests::OneSize(bytes) => bytes < sequence::POOLED_BYTES,
+            BufferRequests::Variable => true,
+        };
+        let buffers = pooled.then(|| output.declare("buffer.sweep", &[], &[Class::Word]));
         let all = match (cells, buffers) {
             (Some(cells), Some(buffers)) => {
                 let all = output.declare("nat.sweep", &[], &[Class::Word]);
@@ -279,7 +292,7 @@ fn input_storage(
     config: Config,
     shapes: &Shapes,
 ) -> Option<InputStorage> {
-    if !config.heap.is_requested() || config.word_bits != 64 || grouped_buffers(config) {
+    if !config.heap.is_requested() || config.word_bits != 64 || shapes.compact_buffers {
         return None;
     }
     let mut bounds = BTreeMap::new();
@@ -370,9 +383,9 @@ fn skeleton(source: &Program) -> Program {
 }
 
 /// An empty buffer of elements of `packed`, as the data holds it.
-fn empty(packed: &Packed, config: Config) -> Vec<u8> {
+fn empty(packed: &Packed, config: Config, compact: bool) -> Vec<u8> {
     ListForm::Slice
-        .header(packed, grouped_buffers(config))
+        .header(packed, compact)
         .known(0, config.word_bits)
 }
 
@@ -443,6 +456,7 @@ fn empties(
     output: &mut Program,
     packed: &[Packed],
     config: Config,
+    compact: bool,
 ) -> Vec<Option<DataId>> {
     let empty_shapes = shapes_of(source, |op| match op {
         Op::BufferEmpty { shape } => Some(shape),
@@ -452,7 +466,7 @@ fn empties(
         .map(|at| {
             empty_shapes
                 .contains(&ShapeId::at(at))
-                .then(|| output.intern(&empty(&packed[at], config)))
+                .then(|| output.intern(&empty(&packed[at], config, compact)))
         })
         .collect()
 }
@@ -473,6 +487,7 @@ impl CellPlan {
             families,
             tags,
             codes,
+            buffers,
             ..
         } = self;
         plan.assert_uncounted(source);
@@ -483,7 +498,7 @@ impl CellPlan {
             runs,
         };
         Ok(Planned {
-            shapes: Shapes::of(source, output, config, laid)?,
+            shapes: Shapes::of(source, output, config, laid, buffers.compact())?,
             plan,
             owned,
             families,
@@ -507,6 +522,7 @@ impl CellPlan {
         library: &Library,
         sweep: crate::ir::FunctionId,
         word_bits: u16,
+        start: Option<super::FunctionId>,
     ) -> cell::Runs {
         let sizes = self.run_sizes.clone().expect("cells are kept in runs");
         let max = u64::MAX >> (64 - word_bits);
@@ -515,6 +531,7 @@ impl CellPlan {
             sweep,
             run: natural::RunsHeap::run_count(max),
             most_run: 1 << 16,
+            start,
         };
         let runs = cell::Runs::append(output, sizes, word_bits, heap);
         let (slots, count, stride) = runs.table();
@@ -542,6 +559,7 @@ struct Laid {
 
 /// Every shape a program holds laid out.
 struct Shapes {
+    compact_buffers: bool,
     word_bytes: u64,
     packed: Vec<Packed>,
     header: cell::Header,
@@ -570,6 +588,7 @@ impl Shapes {
             codes,
             runs,
         }: Laid,
+        compact_buffers: bool,
     ) -> Result<Self, String> {
         let word_bits = config.word_bits;
         // What any object holds lies past a header of six words at most,
@@ -581,16 +600,12 @@ impl Shapes {
         {
             return Err("an object's fields do not fit the target".into());
         }
-        let empties = empties(source, output, &packed, config);
+        let empties = empties(source, output, &packed, config, compact_buffers);
         let bare = bare(source, output, header);
-        let statics = super::statics::Statics::lay_out(
-            source,
-            output,
-            &packed,
-            header,
-            grouped_buffers(config),
-        )?;
+        let statics =
+            super::statics::Statics::lay_out(source, output, &packed, header, compact_buffers)?;
         Ok(Self {
+            compact_buffers,
             word_bytes: u64::from(word_bits / 8),
             packed,
             header,

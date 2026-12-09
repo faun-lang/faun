@@ -832,7 +832,13 @@ impl Pass<'_> {
             }
             End::Back => (start, b.binary(Binary::Add, start, len)),
         };
-        let element = form.read(b, buffer, packed, at, (self.shapes.header.word_bits(), self.buffers().compact()));
+        let element = form.read(
+            b,
+            buffer,
+            packed,
+            at,
+            (self.shapes.header.word_bits(), self.buffers().compact()),
+        );
         form.write(b, element, packed, claimed);
         vec![buffer, front]
     }
@@ -856,7 +862,13 @@ impl Pass<'_> {
         );
         let fresh = sequences.allocate(b, packed, count);
         let zero = b.constant(Class::Word, 0);
-        let first = form.read(b, fresh, packed, zero, (self.shapes.header.word_bits(), self.buffers().compact()));
+        let first = form.read(
+            b,
+            fresh,
+            packed,
+            zero,
+            (self.shapes.header.word_bits(), self.buffers().compact()),
+        );
         let byte = packed
             .units
             .first()
@@ -878,7 +890,13 @@ impl Pass<'_> {
     ) -> ValueId {
         let packed = self.shapes.packed(shape);
         let [left, right] = runs.map(|(BufferPosition { buffer, start }, form)| {
-            form.read(b, buffer, packed, start, (self.shapes.header.word_bits(), self.buffers().compact()))
+            form.read(
+                b,
+                buffer,
+                packed,
+                start,
+                (self.shapes.header.word_bits(), self.buffers().compact()),
+            )
         });
         let size = b.constant(Class::Word, packed.size);
         let bytes = b.binary(Binary::Mul, count, size);
@@ -904,7 +922,13 @@ impl Pass<'_> {
     ) -> ValueId {
         let packed = self.shapes.packed(shape);
         let start = word(b, start);
-        let element = form.read(b, buffer, packed, start, (self.shapes.header.word_bits(), self.buffers().compact()));
+        let element = form.read(
+            b,
+            buffer,
+            packed,
+            start,
+            (self.shapes.header.word_bits(), self.buffers().compact()),
+        );
         self.load_leaf(
             b,
             old_result,

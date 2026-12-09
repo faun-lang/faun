@@ -1257,6 +1257,7 @@ pub(in crate::ir) struct RunsHeap {
     pub sweep: FunctionId,
     pub run: u64,
     pub most_run: u64,
+    pub start: Option<FunctionId>,
 }
 
 impl RunsHeap {
