@@ -967,6 +967,7 @@ impl<M: Machine> Selector<'_, M> {
                 | SourceOp::BufferPrepend { .. }
                 | SourceOp::BufferExtend { .. }
                 | SourceOp::BufferReserve { .. }
+                | SourceOp::BufferConcat { .. }
                 | SourceOp::BufferRoom { .. }
                 | SourceOp::BufferAt { .. }
                 | SourceOp::BufferDifference { .. }

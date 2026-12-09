@@ -64,7 +64,11 @@ pub(crate) fn optimize_watched(
     names: [&'static str; 4],
     watch: Watch<'_>,
 ) -> Program {
-    let fronted = super::fronts::fronts(program);
+    let word_bits = match optimization {
+        Optimization::Lowered(bits) => Some(bits),
+        _ => None,
+    };
+    let fronted = super::fronts::fronts(program, word_bits);
     watch(names[0], &fronted);
     let simplified = simplify::simplify(&fronted, optimization);
     watch(names[1], &simplified);

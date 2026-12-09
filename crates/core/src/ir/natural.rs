@@ -355,6 +355,7 @@ impl SmallPaths {
 pub(super) struct Library {
     pub retain: FunctionId,
     pub release: FunctionId,
+    pub fail: FunctionId,
     /// Sharing one call reduces code size at sites that retain naturals.
     keep: FunctionId,
     drop: FunctionId,
@@ -918,6 +919,7 @@ pub(super) fn append(
     let mut library = Library {
         retain,
         release,
+        fail,
         keep: unless_small(program, "nat.keep", retain),
         drop: unless_small(program, "nat.drop", release),
         small_paths: SmallPaths::from_config(config),

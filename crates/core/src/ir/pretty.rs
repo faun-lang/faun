@@ -430,6 +430,11 @@ impl<'a> Printer<'a> {
                 self.arguments(program.values(operands)),
                 shape.index()
             ),
+            Op::BufferConcat { operands, shape } => format!(
+                "buffer_concat {} of s{}",
+                self.arguments(program.values(operands)),
+                shape.index()
+            ),
             Op::BufferReserve { operands, shape } => format!(
                 "buffer_reserve {} of s{}",
                 self.arguments(program.values(operands)),
