@@ -1,25 +1,27 @@
-use std::path::Path;
 use std::process::ExitCode;
 
 use faun_core::ir::Report;
-use faun_core::targets::Target;
 use faun_frontend::diagnostic::Diagnostic;
 
-use crate::args::Reports;
+use crate::args::{ReportCommand, Reports};
 use crate::{report_warnings, resolve_packages};
 
-pub(crate) fn report(
-    source: &Path,
-    target: &dyn Target,
-    reports: Reports,
-) -> Result<ExitCode, Diagnostic> {
-    let checked = faun_frontend::lower_to_barb_using(
+pub(crate) fn report(command: ReportCommand, reports: Reports) -> Result<ExitCode, Diagnostic> {
+    let ReportCommand {
+        target,
         source,
+        runtime,
+    } = command;
+    let checked = faun_frontend::lower_to_barb_using(
+        &source,
         &faun_driver::platform(target),
-        &resolve_packages(source)?,
+        &resolve_packages(&source)?,
     )?;
     let barb = faun_driver::optimize(report_warnings(checked, reports)?, target);
     let mut report = Report::default();
+    if runtime {
+        report.include_runtime();
+    }
     report.variants(barb.program());
     let machine = faun_core::lower_to_machine_ir_reported(&barb, &target.routines(), &mut report)
         .map_err(Diagnostic::compiler_bug)?;

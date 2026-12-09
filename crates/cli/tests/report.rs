@@ -5,12 +5,13 @@ fn report(target: &str, name: &str) -> String {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/report")
         .join(format!("{name}.fn"));
-    report_file(target, &source)
+    report_file(target, &source, &[])
 }
 
-fn report_file(target: &str, source: &Path) -> String {
+fn report_file(target: &str, source: &Path, flags: &[&str]) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_faun"))
         .args(["report", "--target", target])
+        .args(flags)
         .arg(source)
         .output()
         .unwrap();
@@ -49,8 +50,8 @@ fn reports_a_tree_that_cannot_use_a_region() {
 fn reports_constants_that_distinguish_barb_copies() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../frontend/examples/benchmarks-game/fasta/main.fn");
-    let text = report_file("x86_64-linux", &source);
-    let (_, variants) = text.split_once("\nBarb variants\n").unwrap();
+    let text = report_file("x86_64-linux", &source, &[]);
+    let (_, variants) = text.split_once("\nSpecialized functions\n").unwrap();
     assert!(
         variants.contains(r#"parameter 2 = ">ONE Homo sapiens alu\n""#),
         "{variants}"
@@ -59,4 +60,14 @@ fn reports_constants_that_distinguish_barb_copies() {
         variants.contains(r#"parameter 2 = ">TWO IUB ambiguity codes\n""#),
         "{variants}"
     );
+}
+
+#[test]
+fn shows_host_calls_on_request() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/report/tree.fn");
+    let brief = report_file("x86_64-linux", &source, &[]);
+    let detailed = report_file("x86_64-linux", &source, &["--runtime"]);
+    assert!(!brief.lines().any(|line| line == "argument_count"));
+    assert!(detailed.lines().any(|line| line == "argument_count"));
+    assert!(detailed.contains("word (copied by the host)"));
 }

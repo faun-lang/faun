@@ -6,19 +6,36 @@ use super::{
 
 impl Display for Report {
     fn fmt(&self, out: &mut Formatter<'_>) -> fmt::Result {
-        writeln!(out, "Value layouts")?;
+        writeln!(out, "Types")?;
+        let objects: std::collections::BTreeMap<_, _> = self
+            .objects
+            .iter()
+            .map(|object| (object.id, object))
+            .collect();
+        let mut described = std::collections::BTreeSet::new();
         for value in &self.values {
-            value.fmt(out)?;
+            let object = value.object.and_then(|id| objects.get(&id).copied());
+            if let Some(object) = object {
+                described.insert(object.id);
+            }
+            write_value(out, value, object, self.show_runtime)?;
         }
-        writeln!(out, "\nObject storage")?;
-        for object in &self.objects {
-            object.fmt(out)?;
+        for object in self
+            .objects
+            .iter()
+            .filter(|object| !described.contains(&object.id))
+        {
+            write_object(out, object, self.show_runtime)?;
         }
-        writeln!(out, "\nFunction contracts")?;
-        for function in &self.functions {
+        writeln!(out, "\nFunctions")?;
+        for function in self
+            .functions
+            .iter()
+            .filter(|function| self.show_runtime || !function.runtime)
+        {
             function.fmt(out)?;
         }
-        writeln!(out, "\nBarb variants")?;
+        writeln!(out, "\nSpecialized functions")?;
         for variant in &self.variants {
             writeln!(
                 out,
@@ -31,48 +48,87 @@ impl Display for Report {
     }
 }
 
-impl Display for ValueLayout {
-    fn fmt(&self, out: &mut Formatter<'_>) -> fmt::Result {
-        write!(out, "{}: {}", self.name, self.form)?;
-        if let Some(bytes) = self.bytes {
-            write!(out, ", {bytes} bytes")?;
-        }
-        writeln!(out, "; tag: {}; niches: none offered", self.tag)?;
-        if !self.leaves.is_empty() {
-            writeln!(out, "  leaves: {}", self.leaves.join(", "))?;
-        }
-        writeln!(out, "  because {}", self.reason)?;
-        if let Some(rejected) = &self.rejected {
-            rejected.fmt(out)?;
-        }
-        Ok(())
+fn write_value(
+    out: &mut Formatter<'_>,
+    value: &ValueLayout,
+    object: Option<&ObjectLayout>,
+    details: bool,
+) -> fmt::Result {
+    write!(out, "{}: {}", value.name, value.form)?;
+    if let Some(bytes) = value.bytes {
+        write!(out, ", {bytes} bytes")?;
     }
+    let shapes = object.map_or(&[][..], |object| &object.shapes);
+    if let Some(shape) = shapes.first() {
+        write!(out, ". {shape}")?;
+    } else if value.tag == "first leaf" {
+        write!(out, ". Tag comes first")?;
+    }
+    writeln!(out)?;
+    writeln!(out, "  Why: {}", value.reason)?;
+    if let Some(rejected) = &value.rejected {
+        rejected.fmt(out)?;
+    }
+    if details && !value.leaves.is_empty() {
+        writeln!(out, "  Value fields: {}", value.leaves.join(", "))?;
+    }
+    write_shapes(out, shapes, details, FirstShape::AlreadyShown)
 }
 
-impl Display for ObjectLayout {
-    fn fmt(&self, out: &mut Formatter<'_>) -> fmt::Result {
-        writeln!(
-            out,
-            "{}: {}, {} bytes; niches: none offered",
-            self.name, self.form, self.bytes
-        )?;
-        if !self.members.is_empty() {
-            writeln!(out, "  members: {}", self.members.join(", "))?;
-            writeln!(out, "  because several object types share this leaf")?;
+fn write_object(out: &mut Formatter<'_>, object: &ObjectLayout, details: bool) -> fmt::Result {
+    writeln!(
+        out,
+        "{}: {}, {} bytes",
+        object.name, object.form, object.bytes
+    )?;
+    if !object.members.is_empty() {
+        writeln!(out, "  Holds any of {}", object.members.join(", "))?;
+        writeln!(out, "  Why: these types share one field")?;
+    }
+    write_shapes(out, &object.shapes, details, FirstShape::Show)
+}
+
+#[derive(Clone, Copy)]
+enum FirstShape {
+    Show,
+    AlreadyShown,
+}
+
+fn write_shapes(
+    out: &mut Formatter<'_>,
+    shapes: &[super::ObjectShape],
+    details: bool,
+    first: FirstShape,
+) -> fmt::Result {
+    for (at, shape) in shapes.iter().enumerate() {
+        if at > 0 || matches!(first, FirstShape::Show) {
+            writeln!(out, "  {shape}")?;
         }
-        for shape in &self.shapes {
-            writeln!(
+        writeln!(out, "    Why: {}", shape.reason)?;
+        if details && !shape.fields.is_empty() {
+            writeln!(out, "    Fields: {}", shape.fields.join(", "))?;
+        }
+        for rejected in &shape.rejected {
+            write!(out, "  ")?;
+            rejected.fmt(out)?;
+        }
+    }
+    Ok(())
+}
+
+impl Display for super::ObjectShape {
+    fn fmt(&self, out: &mut Formatter<'_>) -> fmt::Result {
+        let unit = if self.size == 1 { "byte" } else { "bytes" };
+        write!(out, "{} holds {} {unit}", self.label, self.size)?;
+        if self.header > 0 {
+            write!(
                 out,
-                "  {}: {} bytes payload, {} bytes header; tag: {}",
-                shape.label, shape.size, shape.header, shape.tag
+                ", header {} bytes: {}",
+                self.header, self.header_fields
             )?;
-            writeln!(out, "    header: {}", shape.header_fields)?;
-            writeln!(out, "    leaves: [{}]", shape.fields.join(", "))?;
-            writeln!(out, "    because {}", shape.reason)?;
-            for rejected in &shape.rejected {
-                write!(out, "  ")?;
-                rejected.fmt(out)?;
-            }
+        }
+        if self.tag != "none" {
+            write!(out, ". Tag: {}", self.tag)?;
         }
         Ok(())
     }
@@ -104,29 +160,30 @@ impl Display for Function {
 impl Display for Transfer {
     fn fmt(&self, out: &mut Formatter<'_>) -> fmt::Result {
         let place = match self.location {
-            Location::Direct => "direct ABI value",
-            Location::Register => "register",
-            Location::Stack => "call frame slot",
-            Location::ZeroPage => "zero-page pair",
-            Location::WasmValue => "Wasm value",
-            Location::Entry => "entry ABI",
-            Location::Provider => "provider ABI",
+            Location::Direct => "passed directly",
+            Location::Register => "in registers",
+            Location::Stack => "on the stack",
+            Location::ZeroPage => "in zero-page memory",
+            Location::WasmValue => "as a Wasm value",
+            Location::Entry => "at program entry",
+            Location::Provider => "by the host",
         };
-        write!(out, "{}; {place}", self.class)?;
+        let ownership = match self.passing {
+            Some(Passing::Borrowed) => "borrowed",
+            Some(Passing::Owned) => "owned",
+            None => "copied",
+        };
+        write!(out, "{} ({ownership} {place})", self.class)?;
         if self.frame {
-            write!(out, ", points to a frame slot")?;
+            write!(out, ", points into the stack")?;
         }
-        match self.passing {
-            Some(Passing::Borrowed) => write!(out, ", borrowed"),
-            Some(Passing::Owned) => write!(out, ", owned"),
-            None => Ok(()),
-        }
+        Ok(())
     }
 }
 
 impl Display for Rejection {
     fn fmt(&self, out: &mut Formatter<'_>) -> fmt::Result {
-        write!(out, "  skipped {}: ", self.form)?;
+        write!(out, "  Skipped {}: ", self.form)?;
         match self.cause {
             Cause::Disabled(switch) => writeln!(out, "{switch} is disabled"),
             Cause::TooManyLeaves { found, limit } => {

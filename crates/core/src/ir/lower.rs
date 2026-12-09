@@ -91,6 +91,13 @@ pub(crate) fn lower_reporting(
     transfer_facts(&mut machine, program, &callees, facts);
     if let Some(report) = report {
         super::data_layout::describe_values(report, &demand, &machine, routines.word());
+        for (id, callee) in program.function_ids().zip(&callees) {
+            if let Callee::Function(machine_id) = *callee
+                && program.function(id).body().is_some()
+            {
+                report.note_function(machine.name(machine.function(machine_id).name));
+            }
+        }
     }
 
     let lowering = lowering(demand, routines, callees, &mut machine);

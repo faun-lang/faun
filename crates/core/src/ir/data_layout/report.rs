@@ -15,6 +15,8 @@ use crate::targets::CallAbi;
 #[derive(Debug, Default)]
 pub struct Report {
     abi: CallAbi,
+    show_runtime: bool,
+    source_functions: BTreeSet<String>,
     values: Vec<ValueLayout>,
     objects: Vec<ObjectLayout>,
     functions: Vec<Function>,
@@ -23,6 +25,7 @@ pub struct Report {
 
 #[derive(Debug)]
 struct ValueLayout {
+    object: Option<TypeId>,
     name: String,
     form: &'static str,
     bytes: Option<u64>,
@@ -34,6 +37,7 @@ struct ValueLayout {
 
 #[derive(Debug)]
 struct ObjectLayout {
+    id: TypeId,
     name: String,
     form: &'static str,
     bytes: u64,
@@ -61,6 +65,7 @@ struct Rejection {
 
 #[derive(Debug)]
 struct Function {
+    runtime: bool,
     name: String,
     params: Vec<Parameter>,
     results: Option<Vec<Transfer>>,
@@ -141,6 +146,15 @@ const fn register_or_stack(at: usize, registers: usize) -> Location {
 }
 
 impl Report {
+    /// Include provider calls, compiler helpers, and machine field offsets.
+    pub const fn include_runtime(&mut self) {
+        self.show_runtime = true;
+    }
+
+    pub(in crate::ir) fn note_function(&mut self, name: &str) {
+        self.source_functions.insert(name.to_owned());
+    }
+
     pub(crate) const fn call_abi(&mut self, abi: CallAbi) {
         self.abi = abi;
     }
@@ -157,7 +171,15 @@ impl Report {
                 } else {
                     CallPlaces::from(self.abi)
                 };
-                describe_contract(program, function, places)
+                let name = program.name(function.name);
+                let mut contract = describe_contract(program, function, places);
+                contract.runtime = id != program.entry() && !self.source_functions.contains(name);
+                if id == program.entry() {
+                    name.strip_prefix("start ")
+                        .unwrap_or(name)
+                        .clone_into(&mut contract.name);
+                }
+                contract
             })
             .collect();
     }
@@ -178,6 +200,7 @@ impl Report {
                     _ => "slot",
                 };
                 Some(ObjectLayout {
+                    id: ty,
                     name: object.name.to_string(),
                     form,
                     bytes: match object.holds {
@@ -259,6 +282,7 @@ fn describe_contract(
         ),
     };
     Function {
+        runtime: false,
         name: program.name(function.name).to_owned(),
         params,
         results,
@@ -296,6 +320,7 @@ fn describe_value(
     let bytes = size
         .or_else(|| range.map(|_| leaves.iter().map(|&class| bytes_of(class, word_bits)).sum()));
     Some(ValueLayout {
+        object: object_type(storage, leaves),
         name: source_name(demand.program, ty).to_owned(),
         form,
         bytes,
@@ -308,6 +333,14 @@ fn describe_value(
         reason,
         rejected: value_rejection(demand, ty),
     })
+}
+
+fn object_type(storage: Storage, leaves: &[Class]) -> Option<TypeId> {
+    match storage {
+        Storage::Cell(ty) => Some(ty),
+        Storage::Seq(_) => leaves.first()?.object_type(),
+        _ => None,
+    }
 }
 
 fn value_rejection(demand: &Demand<'_>, ty: barb::TypeId) -> Option<Rejection> {
@@ -356,14 +389,14 @@ fn value_details(
             "aggregate uses an indirect representation",
         ),
         Storage::Flat(run) => (
-            "flat product",
+            "fields stored together",
             None,
             Some(run),
             "none",
             "acyclic product fits the leaf limit",
         ),
         Storage::Tagged(run) => (
-            "by-value sum",
+            "tag and shared fields",
             None,
             Some(run),
             "first leaf",
@@ -387,7 +420,7 @@ fn sequence_details(
         unreachable!("a buffer holds elements");
     };
     (
-        list_name(form),
+        form.description(),
         Some(list_bytes(form, word_bits)),
         Some(run),
         "none",
@@ -403,7 +436,7 @@ fn source_leaf(program: &Program, class: Class) -> String {
     if let Some(ty) = class.object_type() {
         return program.type_(ty).name.to_string();
     }
-    scalar(class)
+    scalar(class, program.word().bits())
 }
 
 fn transfer(
@@ -412,9 +445,10 @@ fn transfer(
     passing: Option<Passing>,
     location: Location,
 ) -> Transfer {
-    let class_name = class
-        .object_type()
-        .map_or_else(|| scalar(class), |ty| program.type_(ty).name.to_string());
+    let class_name = class.object_type().map_or_else(
+        || scalar(class, program.word().bits()),
+        |ty| program.type_(ty).name.to_string(),
+    );
     Transfer {
         class: class_name,
         passing: if matches!(class, Class::Natural | Class::Cell(_) | Class::Buffer(_)) {
@@ -427,12 +461,17 @@ fn transfer(
     }
 }
 
-fn scalar(class: Class) -> String {
+fn scalar(class: Class, word_bits: u16) -> String {
     match class {
         Class::Natural => "natural".to_owned(),
         Class::Word => "word".to_owned(),
         Class::Address => "address".to_owned(),
         Class::Frame(_) => "frame address".to_owned(),
+        Class::Bounded(bounds)
+            if bounds.low == 0 && bounds.high == Some(u64::MAX >> (64 - word_bits)) =>
+        {
+            "word".to_owned()
+        }
         Class::Bounded(bounds) => bounds.high.map_or_else(
             || format!("{}..", bounds.low),
             |max| format!("{}..{max}", bounds.low),
@@ -642,19 +681,19 @@ fn cell_rejections(plan: &CellPlan, storage: CellForm) -> impl Iterator<Item = R
 
 fn tag_location(layout: Layout, word_bits: u16) -> (String, &'static str) {
     match layout {
-        Layout::Address { tag_bits, flip } => (
-            format!("{tag_bits} address bits, xor {flip}"),
+        Layout::Address { tag_bits, .. } => (
+            format!("in the address (low bits used: {tag_bits})"),
             "program tags and variants fit the aligned address",
         ),
         Layout::Shared {
             size_bits,
             tag_bits,
         } => (
-            format!("{tag_bits} bits in size word after {size_bits} size bits"),
+            format!("in the block size word ({tag_bits} bits after {size_bits} size bits)"),
             "tags and variants fit beside the block size",
         ),
         Layout::Apart { part } => (
-            format!("{}-byte header field", part.bytes(word_bits)),
+            format!("in a {}-byte header field", part.bytes(word_bits)),
             "separate header fields hold tags and variants",
         ),
     }

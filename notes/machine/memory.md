@@ -67,7 +67,9 @@ header layout for the tag. The switches in
 decisions at compile time.
 
 Run `faun report --target x86_64-linux FILE` to see value layouts,
-surviving object shapes, call contracts and Barb variants. Value sizes for
+surviving object shapes, call contracts and Barb variants. Add `--runtime`
+for host routines, compiler helpers and individual machine fields.
+Value sizes for
 products and sums count their logical leaves. The object section gives
 physical strides, offsets and headers. The compiler records the choices
 during its normal passes, and the report prints them in stable order.

@@ -58,6 +58,12 @@ impl ListForm {
         self.pack(Class::Buffer(buffer), Class::Word, Class::Word)
     }
 
+    pub(in crate::ir) const fn description(self) -> &'static str {
+        match self {
+            Self::Slice => "three words (buffer, start, length)",
+        }
+    }
+
     pub(in crate::ir) const fn words(self) -> u64 {
         match self {
             Self::Slice => 3,
