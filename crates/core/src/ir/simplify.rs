@@ -32,7 +32,7 @@ const LOW_DEPTH: u8 = 32;
 #[must_use]
 pub(super) fn simplify(source: &Program, optimization: Optimization) -> Program {
     let lowered_for = match optimization {
-        Optimization::Lowered(bits) => Some(bits),
+        Optimization::Lowered { word_bits, .. } => Some(word_bits),
         _ => None,
     };
     let word_bits = source.layout.map(|layout| layout.word_bits);

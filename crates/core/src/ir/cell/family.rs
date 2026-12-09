@@ -227,7 +227,9 @@ impl<'a> Types<'a> {
             Op::BufferRoom { shape, .. } | Op::BufferRepeat { shape, .. } => {
                 self.store(p.class(results[0]), shape);
             }
-            Op::BufferConcat { operands, shape } => {
+            Op::BufferConcat {
+                operands, shape, ..
+            } => {
                 self.concat(p.values(operands), results[0], shape);
             }
             Op::BufferMove { operands, shape } | Op::BufferReserve { operands, shape } => {

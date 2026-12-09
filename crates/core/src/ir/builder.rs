@@ -298,11 +298,20 @@ impl Builder<'_> {
         self.two(Op::BufferExtend { operands, shape })
     }
 
-    pub(super) fn buffer_concat(&mut self, parts: &[BufferSlice], shape: ShapeId) -> ValueId {
+    pub(super) fn buffer_concat(
+        &mut self,
+        parts: &[BufferSlice],
+        shape: ShapeId,
+        maximum: Option<u64>,
+    ) -> ValueId {
         let values: Vec<_> = parts.iter().flat_map(|part| part.operands()).collect();
         let operands = self.program.store_operands(&values);
         self.push_one(
-            Op::BufferConcat { operands, shape },
+            Op::BufferConcat {
+                operands,
+                shape,
+                maximum,
+            },
             self.class(parts[0].buffer),
         )
     }

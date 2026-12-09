@@ -396,10 +396,14 @@ impl<'a> Rebuild<'a> {
                 )
                 .to_vec()
             }
-            Op::BufferConcat { operands, shape } => {
+            Op::BufferConcat {
+                operands,
+                shape,
+                maximum,
+            } => {
                 let operands = self.args(operands);
                 let parts: Vec<_> = operands.chunks_exact(3).map(BufferSlice::read).collect();
-                vec![b.buffer_concat(&parts, shape)]
+                vec![b.buffer_concat(&parts, shape, maximum)]
             }
             Op::BufferReserve { operands, shape } => {
                 let operands = self.args(operands);

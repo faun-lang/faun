@@ -740,7 +740,7 @@ impl Library {
         element: Element<'_>,
         parts: &[BufferSlice],
         empty: ValueId,
-        fail: FunctionId,
+        fail: Option<FunctionId>,
     ) -> ValueId {
         let zero = number(b, 0);
         let mut ends = Vec::with_capacity(parts.len());
@@ -748,8 +748,10 @@ impl Library {
         let mut total = parts[0].len;
         for part in &parts[1..] {
             let end = b.binary(Binary::Add, total, part.len);
-            let wrapped = b.compare(Relation::Less, end, total);
-            b.fail_if(wrapped, fail);
+            if let Some(fail) = fail {
+                let wrapped = b.compare(Relation::Less, end, total);
+                b.fail_if(wrapped, fail);
+            }
             ends.push(total);
             total = end;
         }
