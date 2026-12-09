@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use barb::{CtorId, Facts, Program, TypeShape};
 
-use super::families::{self, Family, SiteLabel};
+use super::families::{self, SiteLabel, StoredBounds};
 use super::{Storage, StoredList, switches};
 use crate::ir::lower::byte_stored;
 
@@ -21,6 +21,7 @@ struct Choice {
 struct Refused {
     reason: &'static str,
     at: SiteLabel,
+    max: Option<u64>,
 }
 
 impl Choice {
@@ -42,23 +43,22 @@ impl StoredLists {
         }
         let stores = families::evidence(program, facts, length_limit);
         let mut choices = BTreeMap::new();
-        for family in stores.families {
-            for &position in &family.positions {
-                if !byte_stored(
-                    program,
-                    facts,
-                    carries,
-                    program.fields(position.0)[position.1],
-                ) {
-                    continue;
-                }
-                let choice = decide(
-                    &family,
-                    stores.constants.get(&position),
-                    has_slot(program, carries, position),
-                );
-                add_choice(&mut choices, position, choice);
+        for (position, bound) in stores.positions {
+            if !byte_stored(
+                program,
+                facts,
+                carries,
+                program.fields(position.0)[position.1],
+            ) {
+                continue;
             }
+            let choice = decide(
+                bound,
+                length_limit,
+                stores.constants.get(&position),
+                has_slot(program, carries, position),
+            );
+            choices.insert(position, choice);
         }
         let any = choices
             .values()
@@ -100,7 +100,12 @@ impl StoredLists {
                         );
                         (layout, &choice.site)
                     }
-                    Err(refused) => (format!("slice, {}", refused.reason), &refused.at),
+                    Err(refused) => {
+                        let length = refused
+                            .max
+                            .map_or_else(String::new, |max| format!(", length at most {max}"));
+                        (format!("slice, {}{length}", refused.reason), &refused.at)
+                    }
                 };
                 let where_ = site.location.as_deref().unwrap_or(&site.function);
                 format!("{owner}.{field}: {layout} ({where_})")
@@ -109,27 +114,40 @@ impl StoredLists {
     }
 }
 
-fn decide(family: &Family, constant: Option<&SiteLabel>, slot: bool) -> Result<Choice, Refused> {
-    let bound = family.bounds.as_ref().map_err(|at| Refused {
-        reason: "store has no supported length proof",
-        at: at.clone(),
-    })?;
+fn decide(
+    found: StoredBounds,
+    length_limit: Option<u64>,
+    constant: Option<&SiteLabel>,
+    slot: bool,
+) -> Result<Choice, Refused> {
+    let exact = found.bounds.high == Some(found.bounds.low);
+    let max = found
+        .bounds
+        .high
+        .filter(|high| Some(*high) != length_limit || exact)
+        .ok_or_else(|| Refused {
+            reason: "store has no supported length proof",
+            at: found.site.clone(),
+            max: None,
+        })?;
     if let Some(at) = constant {
         return Err(Refused {
             reason: "constant holder uses the static slice layout",
             at: at.clone(),
+            max: Some(max),
         });
     }
-    if bound.max <= 15 && !slot {
+    if max <= 15 && !slot {
         return Err(Refused {
             reason: "carrier uses the flattened value layout",
-            at: bound.at.clone(),
+            at: found.site,
+            max: Some(max),
         });
     }
     Ok(Choice {
-        max: bound.max,
-        exact: family.fixed.as_ref().ok().copied(),
-        site: bound.at.clone(),
+        max,
+        exact: exact.then_some(max),
+        site: found.site,
     })
 }
 
@@ -138,30 +156,4 @@ fn has_slot(program: &Program, carries: &[Storage], (ctor, at): (CtorId, usize))
     matches!(carries[ty.index()], Storage::Cell(_))
         || matches!(barb::type_shape(program, ty), TypeShape::Sequence { recursive, .. }
             if recursive != at)
-}
-
-fn add_choice(
-    choices: &mut BTreeMap<(CtorId, usize), Result<Choice, Refused>>,
-    position: (CtorId, usize),
-    choice: Result<Choice, Refused>,
-) {
-    let std::collections::btree_map::Entry::Occupied(mut entry) = choices.entry(position) else {
-        choices.insert(position, choice);
-        return;
-    };
-    let Ok(prior) = entry.get_mut() else { return };
-    match choice {
-        Err(_) => {
-            let _ = entry.insert(choice);
-        }
-        Ok(current) => {
-            if prior.exact != current.exact {
-                prior.exact = None;
-            }
-            if current.max > prior.max {
-                prior.max = current.max;
-                prior.site = current.site;
-            }
-        }
-    }
 }
