@@ -80,8 +80,12 @@ fn numeric(
         numeric.limit_sequence_results(program);
         numeric.read_external_records(program, assumed);
         numeric.slices = super::pieces::analyze(program, &|id| recognised.sequences[id.index()]);
-        numeric.returned_lengths = super::returned_lengths::infer(program, &numeric.slices);
-        numeric.list_elements = super::list_elements::ListElements::new(program);
+        // The 16-bit emitter spent more cycles on the additional conversions.
+        numeric.text_lengths = assumed.word.is_none_or(|word| word >= 32);
+        if numeric.text_lengths {
+            numeric.returned_lengths = super::returned_lengths::infer(program, &numeric.slices);
+            numeric.list_elements = super::list_elements::ListElements::new(program);
+        }
     }
     numeric
 }
