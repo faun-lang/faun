@@ -39,10 +39,14 @@ struct BuiltFront {
 }
 
 /// Rewrite every such front in `source`.
-pub(super) fn fronts(source: &Program, word_bits: Option<u16>) -> Program {
+pub(super) fn fronts(
+    source: &Program,
+    word_bits: Option<u16>,
+    sequence_limit: Option<u64>,
+) -> Program {
     let uses = source.use_counts();
     let joins = if matches!(word_bits, Some(32 | 64)) {
-        joins::Joins::of(source, &uses)
+        joins::Joins::of(source, &uses, sequence_limit)
     } else {
         joins::Joins::default()
     };

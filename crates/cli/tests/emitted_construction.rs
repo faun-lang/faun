@@ -13,21 +13,28 @@ use support::assert_gap;
 use support::emitted::{Emitted, Stage};
 use support::step_cost::{STEPS, StepCost};
 
+const INTERPOLATION: &str = r#"
+    main!(host) -> (
+      a = Str.from_utf8(host.args.get(1).ok_or([])).ok_or("")
+      b = Str.from_utf8(host.args.get(2).ok_or([])).ok_or("")
+      host.println!("[${a} and ${b}]")
+      host.exit!(0)
+    )
+    "#;
+
 #[test]
 fn interpolation_reserves_one_buffer() {
-    let emitted = Emitted::of(
-        Stage::Claims,
-        r#"
-        main!(host) -> (
-          a = Str.from_utf8(host.args.get(1).ok_or([])).ok_or("")
-          b = Str.from_utf8(host.args.get(2).ok_or([])).ok_or("")
-          host.println!("[${a} and ${b}]")
-          host.exit!(0)
-        )
-        "#,
-    );
+    let emitted = Emitted::of(Stage::Claims, INTERPOLATION);
     assert_eq!(emitted.count("= buffer_concat "), 1);
     assert_eq!(emitted.count("= buffer_extend "), 0);
+}
+
+#[test]
+fn only_unbounded_byte_sums_check_for_wrap() {
+    let x86 = Emitted::of(Stage::Target, INTERPOLATION);
+    assert_eq!(x86.function("main!").count("call nat.fail("), 0);
+    let wasm = Emitted::of_target(Stage::Target, "wasm32-wasi", INTERPOLATION);
+    assert!(wasm.function("main!").count("call nat.fail(") > 0);
 }
 
 #[test]

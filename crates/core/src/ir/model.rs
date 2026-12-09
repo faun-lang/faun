@@ -489,6 +489,8 @@ pub enum Op {
     BufferConcat {
         operands: Range,
         shape: ShapeId,
+        /// Sum of the bounds on the lengths, where each is known.
+        maximum: Option<u64>,
     },
     /// Operands are the buffer, start, length, and a count. Consumes the
     /// buffer claim and requires elements that own no claims. Returns a

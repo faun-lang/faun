@@ -9,15 +9,15 @@ use super::super::{
 
 #[derive(Default)]
 pub(super) struct Joins {
-    joined: HashMap<ValueId, Vec<BufferSlice>>,
+    joined: HashMap<ValueId, Concat>,
     removed: HashSet<ValueId>,
 }
 
 impl Joins {
-    pub(super) fn of(source: &Program, uses: &[usize]) -> Self {
+    pub(super) fn of(source: &Program, uses: &[usize], sequence_limit: Option<u64>) -> Self {
         let mut joins = Self::default();
         for (region, _) in source.regions.iter_enumerated() {
-            joins.region(source, uses, region);
+            joins.region(source, uses, region, sequence_limit);
         }
         joins
     }
@@ -37,15 +37,16 @@ impl Joins {
         shape: ShapeId,
         results: &[ValueId],
     ) -> bool {
-        if let Some(parts) = self.joined.get(&results[0]) {
+        if let Some(concat) = self.joined.get(&results[0]) {
             let value = |old| rebuild.value(old);
-            let parts: Vec<_> = parts
+            let parts: Vec<_> = concat
+                .parts
                 .iter()
                 .map(|part| {
                     BufferSlice::new(value(part.buffer), value(part.start), value(part.len))
                 })
                 .collect();
-            let written = b.buffer_concat(&parts, shape);
+            let written = b.buffer_concat(&parts, shape, concat.maximum);
             let start = b.constant(super::super::Class::Word, 0);
             rebuild.stands_for(results[0], written);
             rebuild.stands_for(results[1], start);
@@ -54,7 +55,13 @@ impl Joins {
         self.removed.contains(&results[0])
     }
 
-    fn region(&mut self, source: &Program, uses: &[usize], region: RegionId) {
+    fn region(
+        &mut self,
+        source: &Program,
+        uses: &[usize],
+        region: RegionId,
+        sequence_limit: Option<u64>,
+    ) {
         if source
             .walk(region)
             .filter(|(op, _)| matches!(op, Op::BufferExtend { .. }))
@@ -83,11 +90,23 @@ impl Joins {
                 scan.collect(part, end.run, &mut joined);
             }
             if joined.parts.len() >= 3 && scan.starts_with_literal(&joined.parts) {
+                let maximum = scan.maximum(&joined.parts, sequence_limit);
                 self.removed.extend(joined.removed);
-                self.joined.insert(end.buffer, joined.parts);
+                self.joined.insert(
+                    end.buffer,
+                    Concat {
+                        parts: joined.parts,
+                        maximum,
+                    },
+                );
             }
         }
     }
+}
+
+struct Concat {
+    parts: Vec<BufferSlice>,
+    maximum: Option<u64>,
 }
 
 #[derive(Default)]
@@ -183,6 +202,13 @@ impl Scan<'_> {
             Some(Op::Constant { value }) => Some(*value),
             _ => None,
         }
+    }
+
+    fn maximum(&self, parts: &[BufferSlice], sequence_limit: Option<u64>) -> Option<u64> {
+        parts.iter().try_fold(0u64, |sum, part| {
+            let maximum = self.number(part.len).or(sequence_limit)?;
+            sum.checked_add(maximum)
+        })
     }
 }
 
