@@ -47,8 +47,13 @@ shares(codes, k) -> (
   total = codes.len() - k + 1
   runs(codes, k).to_list()
     .sort_on(|(key, count)| (total - count.to_nat(), key))
-    .map(|(key, count)| "${named(key, k)} ${(100.0 * F64.of_nat(count.to_nat()) / F64.of_nat(total)).to_fixed(3)}")
+    .map(|(key, count)| "${named(key, k)} ${frequency(count, total)}")
 )
+
+# The C twin computes the percentage in binary32 before printing it.
+frequency : (U32, Nat) -> Str
+frequency(count, total) -> (100.0 * F32.of_u32(count) / F32.of_nat(total)).to_fixed(3)
+expect frequency(1665, 8005) == "20.799"
 
 # How often `run` occurs in `codes`.
 occurrences : (List(U64), Str) -> Str
